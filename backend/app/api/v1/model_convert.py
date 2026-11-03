@@ -1032,6 +1032,8 @@ def _register_collision_status_dir(task_id: str, dirpath) -> None:
 
 # ★ 最近一次状态缓存（task_id → 数据）：CLI 心跳线程复写 status.json 用（见 _run_cli_capture）
 _LAST_STATUS: dict[str, dict] = {}
+# ★ 2026-11-03（#62）：进度单调记忆（仅 running/queued 期间生效，终态清除）
+_LAST_PROGRESS: dict[str, int] = {}
 
 
 def _reset_stale_camera(mdl) -> None:
@@ -1052,26 +1054,57 @@ def _reset_stale_camera(mdl) -> None:
 
 
 def _write_status(task_id: str, status: str, progress: int, message: str, **extra):
-    """写入转换状态（status.json；碰撞体任务只更新内存 + DB，不落文件）。"""
+    """写入转换状态（status.json；碰撞体任务只更新内存 + DB，不落文件）。
+
+    ★★ 2026-11-03（#62 用户诉求"LOD 转换遇到问题要能看出、能修"）两处加固：
+      ① **进度单调**：阶段百分比映射本身不单调（实测 15%→8%→10%），用户会看到进度倒退。
+         这里用 `_LAST_PROGRESS` 记忆并取 max（仅 running/queued 期间），终态时清空。
+      ② **同步写 DB（只更新已存在行）**：此前只写 status.json ⇒ 转换记录页读 DB，
+         进度永远停在启动时的 5%、失败态也不刷新，只能靠重启补。现每拍同步一次。
+    """
+    global _LAST_PROGRESS
+    try:
+        prog = max(0, min(int(progress), 100))
+    except Exception:
+        prog = 0
+    if status in ("running", "queued", "paused"):
+        prev = _LAST_PROGRESS.get(task_id)
+        if prev is not None and prog < prev:
+            prog = prev          # 单调：不倒退（真实原因见上方注释）
+        _LAST_PROGRESS[task_id] = prog
+    else:
+        _LAST_PROGRESS.pop(task_id, None)
+
     data = {
         "task_id": task_id,
         "status": status,
-        "progress": min(progress, 100),
+        "progress": prog,
         "message": message,
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         **extra,
     }
-    _LAST_STATUS[task_id] = {"status": status, "progress": min(progress, 100),
+    _LAST_STATUS[task_id] = {"status": status, "progress": prog,
                              "message": message, "extra": dict(extra)}
+
+    # ② DB 实时同步（只 UPDATE 已存在行，绝不新建脏记录；无事件循环时静默跳过）
+    try:
+        import asyncio as _aio
+        _loop = _aio.get_running_loop()
+        _aio.ensure_future(_touch_db_progress(task_id, status, prog, message))
+    except RuntimeError:
+        pass                    # 线程/同步上下文：仅写 status.json
+    except Exception as e:      # noqa: BLE001
+        logger.debug(f"[{task_id}] 调度进度写 DB 失败（不影响转换）: {e}")
+
     # ★ 碰撞体任务：状态只进 DB（_upsert_db_record）+ 内存，不落模型目录（保持目录干净）
     if _status_disabled(task_id):
-        logger.debug(f"[{task_id}] status={status} progress={progress}（DB-only 任务）")
+        logger.debug(f"[{task_id}] status={status} progress={prog}（DB-only 任务）")
         return
     p = _status_path(task_id)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        logger.debug(f"[{task_id}] status={status} progress={progress} msg={message}")
+        logger.debug(f"[{task_id}] status={status} progress={prog} msg={message}")
     except Exception as e:
         logger.warning(f"[{task_id}] 写状态文件失败: {e}")
     # ★ 任务级持久日志（2026-10-11）：status.json 是覆盖式快照、uvicorn.log 会被重启
@@ -1217,6 +1250,42 @@ async def _upsert_db_record(
     except Exception as e:
         # DB 写入失败不应阻塞主流程（磁盘 status.json 仍是主要状态源）
         logger.warning(f"[{task_id}] DB 持久化失败（非致命）: {e}")
+
+
+async def _touch_db_progress(task_id: str, status: str, progress: int, message: str) -> None:
+    """只更新**已存在**的 convert_tasks 行（绝不新建），用于把实时进度/失败态同步到 UI。
+
+    ★ 2026-11-03（#62）：`_write_status` 原先只写 status.json，而转换记录页读 DB
+    ⇒ 页面进度永远停在启动时的 5%、失败也不刷新（实测 status.json=18% / DB=5%）。
+    这里由 `_write_status` 每拍 ensure_future 调用；无记录（例如记录已被删除或该任务
+    从未落库）时静默返回，避免制造"未知文件"脏行。
+    """
+    from sqlalchemy import select
+    from app.models.convert_task import ConvertTask
+    from app.database import async_session_maker
+    try:
+        async with async_session_maker() as db:
+            r = await db.execute(select(ConvertTask).where(ConvertTask.task_id == task_id))
+            row = r.scalar_one_or_none()
+            if row is None:
+                return
+            p = min(int(progress), 100)
+            if row.status != status:
+                row.status = status
+            if row.progress != p:
+                row.progress = p
+            if message and (row.message or "") != message:
+                row.message = message
+            # 与 _upsert 同理：内容没变也要推进 updated_at（否则前端僵尸判定误杀）
+            try:
+                from sqlalchemy import func as _func
+                row.updated_at = _func.now()
+            except Exception:  # noqa: BLE001
+                pass
+            await db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[{task_id}] 进度写 DB 失败（非致命）: {e}")
+
 
 # ==================== 转换引擎 ====================
 
@@ -2673,9 +2742,24 @@ async def _run_cli_capture(
         _cli_log(f"CLI 启动: {' '.join(a)}")
         # ★ Popen + stdout 活动监控（替代 subprocess.run）：既能完整捕获输出，
         #   又能在卡死/超时第一时间 tree-kill，不等满 timeout_sec。
+        # ★ 2026-11-03（#62）：splat-transform 是 Node 进程，其默认 old-space 上限约 4GB；
+        #   实测 30M 点模型 LOD2 抽稀 peak cpu=3.67GB 后 exit=1（疑似堆溢出，报错里带
+        #   --scratch-dir 的栈）。这里给 node CLI 显式抬高堆上限（LOD_HEAP_MB 可覆盖）。
+        #   非 node 命令不注入，避免影响其它工具。
+        _env = None
+        try:
+            if a and os.path.basename(str(a[0])).lower() in ("node", "node.exe"):
+                _heap = str(os.environ.get("LOD_HEAP_MB", "8192"))
+                _env = dict(os.environ)
+                _prev = _env.get("NODE_OPTIONS", "")
+                _env["NODE_OPTIONS"] = (_prev + f" --max-old-space-size={_heap}").strip()
+                _cli_log(f"node 堆上限 = {_heap}MB（NODE_OPTIONS 注入，防大模型抽稀 OOM）")
+        except Exception as _ee:  # noqa: BLE001
+            _env = None
+            _cli_log(f"注入 NODE_OPTIONS 失败（忽略）: {_ee}")
         proc = _sp.Popen(
             a, stdout=_sp.PIPE, stderr=_sp.STDOUT,
-            bufsize=1, text=True, encoding="utf-8", errors="ignore",
+            bufsize=1, text=True, encoding="utf-8", errors="ignore", env=_env,
         )
         _last_act = {"t": _t0}
         _out: list = []
@@ -3018,6 +3102,36 @@ async def _build_lod_official_impl(
 
     tmp_dir = out_dir / "_lod_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    # ★★ 2026-11-03（#62 用户诉求"LOD 转换遇到问题要能看出、能修"）：
+    #   开工前**自检磁盘与内存**，不足就直接给出**可操作**的失败原因，而不是让 CLI
+    #   跑到一半 exit=1（实测：D 盘 99% 时跑到 LOD2 才失败，白烧 20 分钟 + 17GB）。
+    #   经验值：中间 PLY 约为源文件体积的 10~20 倍（30M 点 = 解码 7GB + morton 6.7GB
+    #   + 各粗档 4GB+），这里按"至少 6GB 余量"把关；内存按可用 5GB 把关（堆上限 8GB）。
+    try:
+        import shutil as _shutil
+        _free_gb = _shutil.disk_usage(str(tmp_dir)).free / 2**30
+        if _free_gb < 6.0:
+            raise RuntimeError(
+                f"磁盘空间不足：目标盘仅剩 {_free_gb:.1f}GB，LOD 建造至少需 ~6GB 空闲"
+                f"（中间 PLY 约为源文件的 10~20 倍）。请先清理 models/converted 下的 "
+                f"_lod_tmp 残留（转换记录页可勾选删除失败产物）后重试。")
+    except RuntimeError:
+        raise
+    except Exception as e:  # noqa: BLE001 —— 自检本身失败不阻断
+        logger.debug(f"[lod] 磁盘自检跳过: {e}")
+    try:
+        import psutil as _psu
+        _avail_gb = _psu.virtual_memory().available / 2**30
+        if _avail_gb < 5.0:
+            raise RuntimeError(
+                f"可用内存不足：当前 {_avail_gb:.1f}GB，大模型 LOD 抽稀需 ≥5GB 可用"
+                f"（node 堆上限已设为 {os.environ.get('LOD_HEAP_MB', '8192')}MB）。"
+                f"请关闭其它占用内存的进程后重试；小模型可忽略此提示继续。")
+    except RuntimeError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[lod] 内存自检跳过: {e}")
 
     _assembled_ok = False
     try:
