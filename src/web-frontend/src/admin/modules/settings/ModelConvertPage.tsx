@@ -1128,22 +1128,62 @@ const ModelConvertPage: React.FC = () => {
             );
           })()}
           <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
-            onClick={async () => {
-              if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
-              setRecords(prev => prev.filter(r => r.id !== record.id));
-              // 同步清理本地 localStorage 缓存，避免刷新后幽灵记录重现
-              try {
-                const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(saved.filter((r: any) => r.id !== record.id)));
-              } catch { /* ignore */ }
-              // 调用后端接口真正删除数据库记录 + 清理输出目录
-              try {
-                await axiosInstance.delete(`/settings/model-convert/history/${record.id}`);
-              } catch (err: any) {
-                message.error(`删除失败: ${err?.response?.data?.detail || err.message}`);
-                // 删除失败时重新拉取列表，恢复真实状态
-                loadHistory();
-              }
+            onClick={() => {
+              // ★ 2026-11-03（用户硬约束）：源文件（上传的 sog/ply…）**永不删除**；
+              //   这里只允许额外清理"转换生成且失败"的产物（converted/<名称>/ 含 _lod_tmp）。
+              //   已完成任务的产物正被模型引用 ⇒ 后端会拒绝，这里也提示不要勾。
+              let delArtifacts = false;
+              const isFailed = record.status === 'failed' || record.status === 'error';
+              Modal.confirm({
+                title: `删除转换记录：${record.fileName || record.id}`,
+                width: 520,
+                content: (
+                  <div style={{ fontSize: 13, lineHeight: 1.9 }}>
+                    <div>默认只删除记录与状态文件（run.log / status.json）。</div>
+                    {isFailed ? (
+                      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 8 }}>
+                        <input type="checkbox" defaultChecked
+                          onChange={(e) => { delArtifacts = e.target.checked; }} />
+                        <span>
+                          同时删除<b>转换失败生成的产物</b>（converted/&lt;名称&gt;/，含 _lod_tmp 中间文件）
+                          <div style={{ color: '#999', fontSize: 12 }}>实测残留可达数 GB~数十 GB，建议勾选以释放空间</div>
+                        </span>
+                      </label>
+                    ) : (
+                      <div style={{ color: '#999', marginTop: 8 }}>
+                        该记录不是失败状态：其产物正被模型引用，不能在此删除（如需释放空间请先删除对应模型）。
+                      </div>
+                    )}
+                    <div style={{ marginTop: 10, padding: '6px 8px', background: '#fff7e6', border: '1px solid #ffe58f', borderRadius: 4, color: '#ad6800' }}>
+                      ⚠️ 模型<b>源文件永不删除</b>（上传的 .sog/.ply/.spz 等是用户资产，本操作不会触碰）
+                    </div>
+                  </div>
+                ),
+                okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
+                onOk: async () => {
+                  if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
+                  setRecords(prev => prev.filter(r => r.id !== record.id));
+                  try {
+                    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved.filter((r: any) => r.id !== record.id)));
+                  } catch { /* ignore */ }
+                  try {
+                    const res = await axiosInstance.delete(`/settings/model-convert/history/${record.id}`, {
+                      params: delArtifacts ? { delete_artifacts: 1 } : {},
+                    });
+                    const d = res?.data || {};
+                    if (delArtifacts && d.freed_gb) {
+                      message.success(`已删除，释放 ${d.freed_gb} GB`);
+                    }
+                    if (Array.isArray(d.skipped) && d.skipped.length) {
+                      message.warning(d.skipped.join('；'));
+                    }
+                  } catch (err: any) {
+                    message.error(`删除失败: ${err?.response?.data?.detail || err.message}`);
+                    loadHistory();
+                  }
+                },
+              });
             }} /></Tooltip>
         </Space>
       ),

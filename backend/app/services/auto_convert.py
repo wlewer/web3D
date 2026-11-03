@@ -311,6 +311,7 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             _build_lod_official,
             _load_lod_convert_config,
             _upsert_db_record,
+            _write_status,
         )
         # ★ 2026-10-18：auto-lod 全流程落 ConvertTask（带 model_id）——此前只写 status.json
         #   磁盘文件，模型列表/转换记录/批次状态三处 UI 均不可见（用户看不到上传后 LOD 进度）。
@@ -424,6 +425,15 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
         logger.warning(f"[auto-lod] LOD 建造失败（保持原始格式）: {src_name} — {e}")
         # ★ 失败也落 DB（带 model_id）：列表显示「转换失败」可重试，不再静默消失
         try:
+            # ★★ 2026-11-03 修（#62）：失败**必须同时写 status.json**。
+            #   原来只写 DB ⇒ status.json 停在 running；而启动期 _cleanup_orphan_tasks()
+            #   是扫 status.json 判孤儿的，会把已失败的任务当"重启中断"**自动重新排队**
+            #   （实测：冰河期 30M 点任务失败后 status.json 仍为 running 18%，
+            #   一旦重启就会白烧一轮 30 分钟 + 17GB 磁盘）。
+            try:
+                _write_status(task_id, "failed", 0, f"LOD 建造失败（保持原始格式可继续用）: {str(e)[:200]}")
+            except Exception:
+                pass
             await _upsert_db_record(
                 task_id, "failed", 0,
                 f"LOD 建造失败（保持原始格式可继续用）: {str(e)[:200]}",

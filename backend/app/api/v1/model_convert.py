@@ -508,6 +508,40 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"  # 模型文件根目录（stream_url 的 /static-models 物理根）
 OUTPUT_DIR = MODELS_DIR / "converted"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ── 删除辅助（2026-11-03，#62：记录删除时清理残留文件）─────────────────────────
+def _dir_bytes(p: Path) -> int:
+    total = 0
+    try:
+        for r, _d, fs in os.walk(p):
+            for f in fs:
+                try:
+                    total += os.path.getsize(os.path.join(r, f))
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return total
+
+
+def _safe_under(target: Path, roots: list) -> tuple:
+    """realpath 校验：目标必须位于某个允许根之下，且不是根本身。防 `../` 穿越。"""
+    try:
+        t = target.resolve()
+        for root in roots:
+            try:
+                r = Path(root).resolve()
+            except Exception:
+                continue
+            if r == t:
+                return False, f"拒绝对根目录操作: {t}"
+            if str(t).startswith(str(r) + os.sep):
+                return True, ""
+        return False, f"路径越界（不在允许根内）: {t}"
+    except Exception as e:
+        return False, f"路径校验失败: {e}"
+
 logger.info(f"Convert OUTPUT_DIR: {OUTPUT_DIR}")
 
 # CPU 转换线程池（最多 2 个并发转换任务）
@@ -4217,57 +4251,99 @@ async def get_convert_history(
     return items
 
 
-@router.delete("/model-convert/history/{record_id}", summary="删除单条转换记录")
+@router.delete("/model-convert/history/{record_id}", summary="删除单条转换记录（可选删失败产物）")
 async def delete_convert_history(
     record_id: str,
+    delete_artifacts: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
     """
-    删除数据库中的转换记录，并同步清理对应的输出目录（meta.json/webp/output 等）。
-    record_id 既可以是 ConvertTask.id（UUID），也可以是 task_id（目录名）。
+    删除数据库中的转换记录，并同步清理对应的输出目录（run.log/status.json）。
+
+    ★★ 2026-11-03 用户明确的硬约束（不得违反）：
+      · **模型源文件永不删除**（上传的 .sog/.ply/.spz 等是用户资产）⇒ 本接口**没有**
+        也不会有 delete_source 参数；任何路径都不会 unlink 源文件。
+      · 只清理**转换过程生成的**文件；且其中只有**失败/未完成**任务的产物可删
+        （`delete_artifacts=true`）。已完成任务的产物正被 models_3d.model_url 引用，
+        删掉会打断线上展示 ⇒ 明确拒绝并给出提示。
+      · 运行中的任务一律不删文件（避免删掉正在写的产物）。
+    安全边界：只接受 MODELS_DIR/converted 下的路径（realpath 校验，防 `../` 穿越）。
     """
     from app.models.convert_task import ConvertTask
     from sqlalchemy import select
 
     task_id_for_cleanup = record_id
     deleted_db = False
+    file_name = None
+    rec_status = None
 
     try:
-        # 先按 UUID 主键查找
         result = await db.execute(select(ConvertTask).where(ConvertTask.id == record_id))
         rec = result.scalar_one_or_none()
-        if rec:
+        if rec is None:
+            result = await db.execute(select(ConvertTask).where(ConvertTask.task_id == record_id))
+            rec = result.scalar_one_or_none()
+        if rec is not None:
             task_id_for_cleanup = rec.task_id
+            file_name = rec.file_name
+            rec_status = rec.status
+            if delete_artifacts and rec.status == "running":
+                raise HTTPException(status_code=409, detail="该任务仍在运行，请先停止/等待结束再删除产物")
             await db.delete(rec)
             await db.commit()
             deleted_db = True
-        else:
-            # 再按 task_id 查找
-            result = await db.execute(select(ConvertTask).where(ConvertTask.task_id == record_id))
-            rec = result.scalar_one_or_none()
-            if rec:
-                task_id_for_cleanup = rec.task_id
-                await db.delete(rec)
-                await db.commit()
-                deleted_db = True
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(f"删除数据库转换记录失败 record_id={record_id}: {e}")
         await db.rollback()
 
-    # 同步清理输出目录
+    info = {"artifacts": [], "skipped": [], "freed_bytes": 0}
+
+    # ① run.log / status.json 目录（原有行为，仅状态文件，不含模型数据）
     try:
         task_dir = OUTPUT_DIR / task_id_for_cleanup
-        if task_dir.exists() and task_dir.is_dir():
+        ok, _why = _safe_under(task_dir, [OUTPUT_DIR])
+        if ok and task_dir.exists() and task_dir.is_dir():
+            info["freed_bytes"] += _dir_bytes(task_dir)
             shutil.rmtree(task_dir, ignore_errors=True)
-            logger.info(f"已删除转换输出目录: {task_dir}")
+            logger.info(f"已删除任务状态目录: {task_dir}")
     except Exception as e:
-        logger.warning(f"删除转换输出目录失败 {task_id_for_cleanup}: {e}")
+        logger.warning(f"删除任务状态目录失败 {task_id_for_cleanup}: {e}")
+
+    # ② 失败任务的产物 + _lod_tmp（**绝不触碰源文件**）
+    if delete_artifacts:
+        stem = os.path.splitext(file_name)[0] if file_name else None
+        if not stem:
+            info["skipped"].append("产物：记录缺少文件名，无法定位目录")
+        elif rec_status == "completed":
+            info["skipped"].append("产物：该记录已完成，产物正被模型引用；如需释放空间请先删除对应模型")
+        else:
+            art = OUTPUT_DIR / stem
+            ok, why = _safe_under(art, [OUTPUT_DIR])
+            if not ok:
+                info["skipped"].append(f"产物：{why}")
+            elif not art.exists():
+                info["skipped"].append(f"产物：目录不存在（{art.name}）")
+            else:
+                n = _dir_bytes(art)
+                shutil.rmtree(art, ignore_errors=True)
+                info["freed_bytes"] += n
+                info["artifacts"].append({"path": str(art), "bytes": n})
+                logger.info(f"已删除失败转换产物（含 _lod_tmp）: {art} ({n/2**30:.2f}GB)")
 
     return {
         "success": True,
         "deleted_db": deleted_db,
         "task_id": task_id_for_cleanup,
+        "file_name": file_name,
+        "record_status": rec_status,
+        "delete_artifacts": delete_artifacts,
+        "freed_gb": round(info["freed_bytes"] / 2**30, 3),
+        "artifacts": info["artifacts"],
+        "skipped": info["skipped"],
+        "note": "源文件永不删除（仅清理转换生成的文件）",
         "message": "记录已删除" if deleted_db else "本地记录/目录已清理",
     }
 
