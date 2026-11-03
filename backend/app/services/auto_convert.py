@@ -436,9 +436,19 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
         except Exception as _ce:  # noqa: BLE001 —— 绝不影响 LOD 主流程
             logger.warning(f"[collision] 碰撞体接力提交跳过（忽略）: {_ce}")
         # ★ 完成态落 DB（带 model_id）：模型列表「转换中」标签随即消失、刷新出 LOD 徽标
+        _done_msg = f"分级 LOD 建造完成（{lod_size // 1048576}MB），已原地升级为 lod-sog 流式"
+        # ★★ 2026-11-04 修（与失败分支同一条尺子）：成功路径此前**只写 DB、不写 status.json**，
+        #   导致 status.json 永远停在组装前的「running 90% 开始逐档校验」——
+        #   ① 转换监控页（读 status.json）显示 90% 永不结束；② 重启时 _cleanup_orphan_tasks
+        #   扫到 running 且无进程 ⇒ 判孤儿并把 auto-lod 重新排队，白烧一整轮组装
+        #   （冰河期 30M 点实测：产物 1.6GB 已发布、DB 已 completed，界面却卡在 90%）。
+        try:
+            _write_status(task_id, "completed", 100, _done_msg)
+        except Exception:  # noqa: BLE001
+            pass
         await _upsert_db_record(
             task_id, "completed", 100,
-            f"分级 LOD 建造完成（{lod_size // 1048576}MB），已原地升级为 lod-sog 流式",
+            _done_msg,
             file_name=src_name, source_format=_src_ext,
             target_format="lod-sog", model_id=model_id,
             output_path=str(meta_path),
