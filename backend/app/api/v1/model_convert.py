@@ -3481,16 +3481,21 @@ async def _build_lod_official_impl(
             except OSError as _se:
                 logger.warning(f"[{task_id}] 清理 staging 残缺产物 {_stale.name} 失败: {_se}")
         stage_meta = tmp_dir / "lod-meta.json"
-        args = tool + ["-g", gpu_mode, "-w", "-i", str(sh_iterations),
-                       str(_decimate_src), "--tag-lod", "0"]
-        for i, p in enumerate(coarse_lvls):
-            args += [str(p), "--tag-lod", str(i + 1)]
-        args += [str(stage_meta), "--lod-chunk-count", str(chunk_count),
-                 "--lod-chunk-extent", str(chunk_extent),
-                 "--lod-chunk-min", str(lod_chunk_min),
-                 "--webp-effort", str(webp_effort),
-                 # ★ 组装同样可能深合并 → 必须给落盘位置（同 #62 真因）
-                 "--scratch-dir", str(_scratch)]
+
+        def _build_lod_args(_cc: int, _ce: int) -> list:
+            _a = tool + ["-g", gpu_mode, "-w", "-i", str(sh_iterations),
+                         str(_decimate_src), "--tag-lod", "0"]
+            for _i, _p in enumerate(coarse_lvls):
+                _a += [str(_p), "--tag-lod", str(_i + 1)]
+            _a += [str(stage_meta), "--lod-chunk-count", str(_cc),
+                   "--lod-chunk-extent", str(_ce),
+                   "--lod-chunk-min", str(lod_chunk_min),
+                   "--webp-effort", str(webp_effort),
+                   # ★ 组装同样可能深合并 → 必须给落盘位置（同 #62 真因）
+                   "--scratch-dir", str(_scratch)]
+            return _a
+
+        args = _build_lod_args(chunk_count, chunk_extent)
         logger.info(f"[{task_id}] 官方 LOD 命令: {' '.join(args)}")
         # ★ CPU/WARP 组装极慢，单独上调超时下限，避免合规产物被默认 1800s 误杀
         assemble_timeout = int(timeout_sec)
@@ -3505,7 +3510,44 @@ async def _build_lod_official_impl(
             #   那一趟正是留下残缺 staging、随后重试产出 25% 薄档的起点。真卡死由上面的
             #   CPU-推进 stall 哨兵负责（2026-10-30 已改成「无输出≠卡死」），故这里放宽硬上限。
             assemble_timeout = max(assemble_timeout, 14400)
-        out = await _run_cli_capture(args, assemble_timeout, cpu_fallback=False, task_id=task_id)
+        # ★★ 2026-11-03（#62 实测报错）：组装在 Intel 核显上跑 80 分钟后
+        #   `DXGI_ERROR_DEVICE_HUNG (0x887A0006)`（驱动 TDR：单次 GPU 提交超过系统阈值被掐断）。
+        #   ★ 画质红线（用户明确要求"不许偷工减料"）：
+        #     本重试**不改任何画质要素** —— 点集、SH 阶数、`--webp-effort`(4=无损)、
+        #     `--lod-chunk-min` 全部保持原值；仅调整**流式切片粒度**（块更小、数量更多），
+        #     让每次 GPU 栅格化更短、低于 TDR 阈值。产物内容与分辨率不变，只是分块更细。
+        _grid_attempts = [(chunk_count, chunk_extent)]
+        if gpu_mode != "cpu":
+            _grid_attempts.append((max(int(chunk_count), 256) * 2, max(4, int(chunk_extent) // 2)))
+        out = None
+        for _ai, (_cc, _ce) in enumerate(_grid_attempts):
+            if _ai:
+                _task_log(task_id,
+                          f"GPU 组装 TDR 后重试 {_ai + 1}/{len(_grid_attempts)}：仅改分块粒度 "
+                          f"count={_cc} extent={_ce}；画质点集/SH/webp-effort(4 无损) 均不变")
+            args = _build_lod_args(_cc, _ce)
+            logger.info(f"[{task_id}] 官方 LOD 命令: {' '.join(args)}")
+            try:
+                out = await _run_cli_capture(args, assemble_timeout, cpu_fallback=False, task_id=task_id)
+                break
+            except Exception as _ae:
+                _msg = str(_ae)
+                _hung = ("DEVICE_HUNG" in _msg) or ("DXGI_ERROR" in _msg) or ("createDevice" in _msg)
+                if _hung and _ai < len(_grid_attempts) - 1:
+                    _task_log(task_id, "检测到 GPU 驱动 TDR(DEVICE_HUNG) ⇒ 清理半产物，等 20s 驱动恢复后重试")
+                    try:
+                        for _it in list(tmp_dir.iterdir()):
+                            if _it.is_dir() and re.fullmatch(r"\d+_\d+", _it.name):
+                                shutil.rmtree(_it, ignore_errors=True)
+                            elif _it.name == "lod-meta.json":
+                                _it.unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    await asyncio.sleep(20)
+                    continue
+                raise
+        if out is None:
+            raise RuntimeError("LOD 组装失败（GPU TDR 重试用尽；产物画质未降，可直接重试）")
         logger.info(f"[{task_id}] 官方 LOD 输出:\n{out[-4000:]}")
 
         # ★ 收尾校验：官方声明的分块必须全部落盘，否则视为失败（禁止产出半成品）。

@@ -1167,14 +1167,14 @@ const ModelConvertPage: React.FC = () => {
               </>
             );
           })()}
-          {r.status === 'failed' && r.taskId && (
+          {record.status === 'failed' && record.taskId && (
             <Tooltip title="重试（断点续做：复用已完成的粗档，只补未完成层级）">
               <Button type="link" size="small" icon={<ReloadOutlined />}
-                loading={retryLoading === r.taskId}
+                loading={retryLoading === record.taskId}
                 onClick={async () => {
-                  setRetryLoading(r.taskId!);
+                  setRetryLoading(record.taskId!);
                   try {
-                    const res = await axiosInstance.post(`/settings/model-convert/retry/${r.taskId}`);
+                    const res = await axiosInstance.post(`/settings/model-convert/retry/${record.taskId}`);
                     message.success(res?.data?.message || '已重新排队');
                     loadHistory();
                   } catch (err: any) {
