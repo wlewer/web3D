@@ -15,7 +15,10 @@ param(
     [int]$Port = 8000,
     [switch]$CheckOnly
 )
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# ★ 2026-11-04：不要设成 UTF8——PowerShell 的 [Console]::OutputEncoding 会**改整个共享控制台**的
+#   输出码页（SetConsoleOutputCP）。设 UTF8 会让调用方(启动.bat 是 GBK/936 编码)后续 echo 的中文
+#   全变乱码（实测 [3]/[4]/[5] 段乱码正是此因）。这里用系统 GBK(936) 保持不变，与 .bat 一致。
+[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
 
 function Get-PortState([int]$p) {
     $listening = @(Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue)

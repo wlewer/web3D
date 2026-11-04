@@ -49,34 +49,34 @@ function kill(pid) {
 
 const holders = netstatHolders(PORT);
 if (!holders.length) {
-  console.log(`[clear-port] 端口 ${PORT} 当前空闲，无需清障 ✅`);
+  console.log(`[clear-port] port ${PORT} is free, no cleanup needed [OK]`);
   process.exit(0);
 }
-console.log(`[clear-port] 端口 ${PORT} 被占用，开始清障：`);
+console.log(`[clear-port] port ${PORT} in use, cleaning up:`);
 let blocked = [];
 for (const pid of holders) {
-  if (Number(pid) === SELF_PID) { console.log(`  跳过 PID ${pid}（本脚本自身）`); continue; }
+  if (Number(pid) === SELF_PID) { console.log(`  skip PID ${pid} (this script)`); continue; }
   const img = imageOf(pid);
   const low = img.toLowerCase();
   if (SELF_STACK.has(low)) {
-    console.log(`  ⚠️ 跳过 PID ${pid} ${img} —— 属于我们自己的技术栈（可能是另一个 vite / IDE 本体），请人工确认后关闭`);
+    console.log(`  [!] skip PID ${pid} ${img} - our own stack (another vite/IDE?), close manually after confirming`);
     blocked.push(`${img}(PID ${pid})`);
     continue;
   }
   if (SYSTEM_PROTECT.has(low)) {
-    console.log(`  ⛔ 跳过 PID ${pid} ${img} —— Windows 关键系统进程，禁止触碰`);
+    console.log(`  [X] skip PID ${pid} ${img} - critical Windows process, forbidden`);
     blocked.push(`${img}(PID ${pid})`);
     continue;
   }
   const ok = kill(pid);
-  console.log(`  ${ok ? '✅ 已结束' : '❌ 结束失败'} PID ${pid} ${img}`);
+  console.log(`  ${ok ? '[OK] killed' : '[X] kill failed'} PID ${pid} ${img}`);
   if (!ok) blocked.push(`${img}(PID ${pid})`);
 }
 // 复验
 const remain = netstatHolders(PORT);
 if (!remain.length) {
-  console.log(`[clear-port] 端口 ${PORT} 已释放 ✅`);
+  console.log(`[clear-port] port ${PORT} released [OK]`);
   process.exit(0);
 }
-console.log(`[clear-port] ⚠️ 端口 ${PORT} 仍被占用：${remain.join(', ')}（含护栏拦截：${blocked.join('、') || '无'}）。请人工处理后再启动。`);
+console.log(`[clear-port] [!] port ${PORT} still in use: ${remain.join(', ')} (guarded: ${blocked.join(',') || 'none'}). Handle manually before start.`);
 process.exit(1);
