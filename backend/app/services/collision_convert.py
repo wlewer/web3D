@@ -3572,7 +3572,11 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
               f"密度={_dens_pct}% 自检={'通过' if not _walk_bad else '不达标：' + '；'.join(_walk_bad)}")
     except Exception:  # noqa: BLE001
         pass
-    return True
+    # ★★ 2026-11-04 修正：返回"是否真正达标"，而非"是否产出了文件"。
+    #   原实现无论 walk 门是否通过都 return True ⇒ run_collision_batch 误判成功、**跳过混合/房间兜底**，
+    #   导致"能站但走不通/选错簇小孤岛"这类产物被留在库里（假达标）。改为门不过返回 False，
+    #   让批处理按既定策略自动兜底（混合→房间），兜底仍不过则如实留失败状态。
+    return not bool(_walk_bad)
 
 
 # ==================== C. 批次 ====================
