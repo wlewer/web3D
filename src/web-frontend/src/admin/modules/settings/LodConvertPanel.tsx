@@ -83,7 +83,7 @@ const GPU_MODE_OPTIONS = [
 ];
 
 const LodConvertPanel: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [value, setValue] = useState<LodConvertDefaults>(DEFAULTS);
   const [ratiosText, setRatiosText] = useState<string>(DEFAULTS.lod_ratios.join(','));
   const [loading, setLoading] = useState(false);
@@ -233,11 +233,11 @@ const LodConvertPanel: React.FC = () => {
           },
         ]}
       />
-      {value.chunk_profile === 'custom' && (
-        <div style={{ fontSize: 12, color: '#d46b08', marginTop: -6, marginBottom: 8 }}>
-          当前为「自定义」参数（手动改过 block 值）——不会套用任何模板；点上方页签可恢复模板。
-        </div>
-      )}
+      <div style={{ fontSize: 11, color: value.chunk_profile === 'custom' ? '#d46b08' : '#8c8c8c', margin: '2px 0 6px' }}>
+        {value.chunk_profile === 'custom'
+          ? '当前为「自定义」参数：下面三项按你填的值执行，不套模板；点上方页签可恢复模板。'
+          : '下方三项由所选模板决定；手动改动任一数值会自动转为「自定义」。'}
+      </div>
 
       {/* ★ 两列卡片式紧凑布局（用户提议）：每行 2 个字段，字段内「标题在上、控件在下」→ 7 字段仅 4 行 */}
       <div
@@ -253,7 +253,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="启用规模分流"
-            desc="只对 <30MB 的源生效：开=源点数低于阈值时转单级 .sog；关=单级 .sog。≥30MB 的源一律强制建分级 LOD（不受本开关影响）。已有 lod-meta.json 的模型照常重建。"
+            desc="只对 <30MB 的源生效：① 未压缩源(.ply/.spz/.compressed.ply) 开+点数≥阈值→分级、否则→单级 .sog；② 已压缩源(.sog/.splat/.ksplat/.lcc) 开→分级（不看阈值）、关→单级；≥30MB 的任意源一律强制分级（不看本开关）。已有 lod-meta.json 的模型照常重建。"
           />
           <Switch
             checked={value.scale_split_enabled}
@@ -265,7 +265,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="分级阈值（Gaussian 数）"
-            desc="仅当「规模分流」开启且源 <30MB 时生效：源点数 ≥ 阈值走分级，< 阈值走单级 .sog。口径为源点数。"
+            desc="仅对「未经压缩的源（.ply/.spz/.compressed.ply）」且文件 <30MB 生效：≥ 阈值走分级，< 阈值走单级 .sog。已压缩源(.sog/.splat/.ksplat/.lcc) <30MB 时只由「规模分流」开关决定，不看此阈值；≥30MB 的任意源一律强制分级。"
           />
           <InputNumber
             min={1}
@@ -280,7 +280,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="分块粒度 chunk_count（K/块）"
-            desc="每块约 N×1024 个 Gaussian。值越大块越少越大。官方默认 512，本项目默认 256。"
+            desc="每块约 N×1024 个 Gaussian。块越大，块数/体积越小，但本机实测单块 GPU 耗时超线性上升（t∝K^2.43），总耗时反而更长且易撞 TDR。官方默认 512；本机「本机稳定」档为 64（见上方页签）。"
           />
           <InputNumber
             min={16}
@@ -295,7 +295,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="分块世界尺寸 chunk_extent（米）"
-            desc="空间分箱的边长（世界单位）。官方默认 16，与本项目一致。"
+            desc="单个分块允许的最大空间边长（米）。越大=块越少越粗；越小=切得越细、单块更轻。官方默认 16；本机「本机稳定」档为 2（配合 64K 才不撞 TDR）。"
           />
           <InputNumber
             min={1}
@@ -325,7 +325,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="LOD 各级比例"
-            desc="逗号分隔，每级为 0~1 的小数，对应源点数的抽取比例（由细到粗）。默认 0.05,0.25,0.6,1 = 最粗 5% 作 L1 剪影（首帧≤1.5s）→ 25% → 60% → 100% 全量。★ 此为 2026-10-11 GPU 稳定实录的验证组合，改动需重跑转换验证。"
+            desc="逗号分隔，每项 0~1，按「由粗到细」列出各 LOD 档相对源点数的保留比例。默认 0.05,0.25,0.6,1 = 最粗 5%（远景/首屏用，lod-meta 里编号最大）→ 25% → 60% → 100%（最细层=源全量，编号 0）。等级数 = 项数；改动会改变流式过渡的档数，需重跑验证。"
           />
           <Input
             value={ratiosText}
@@ -354,7 +354,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="转换超时（秒）"
-            desc="单次 CLI 步骤（抽稀/组装）的超时上限。默认 7200（2 小时）：GPU(auto) 通道 264MB/117万点组装实测 795s，967MB 级线性推算约 50 分钟，7200 留足余量；极端场景上限 86400（24h）。"
+            desc="单次 CLI 步骤的超时（秒），默认 7200。注意：GPU 组装另有硬下限 14400s（4h）——面板填更小的值对组装不生效（防止合法但慢的大场景被误杀）；抽稀等 CPU 步骤按本值。极端场景上限 86400（24h）。"
           />
           <InputNumber
             min={60}
@@ -409,13 +409,24 @@ const LodConvertPanel: React.FC = () => {
           />
         </div>
         <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6 }}>
-          失败/被杀时中间 PLY 本来就保留；本开关把同一份复用带到成功路径（「重导 LOD」可按批次临时覆盖）。
+          失败/被杀时中间 PLY 本来就保留；本开关把同一份复用带到成功路径（「重导 LOD」可按批次临时覆盖）。容量≈源点数×0.5GB/百万点（冰河期 3000万点实测 12.5GB）。
         </div>
       </div>
       </div>
 
       <div style={{ marginTop: 8, textAlign: 'right' }}>
-        <Button icon={<ReloadOutlined />} style={{ marginRight: 8 }} onClick={load} loading={loading}>
+        <Button
+          icon={<ReloadOutlined />}
+          style={{ marginRight: 8 }}
+          loading={loading}
+          onClick={() => modal.confirm({
+            title: '重新加载会丢弃未保存的改动',
+            content: '将用服务端已保存的配置覆盖当前表单（包括刚切换的档位页签）。继续？',
+            okText: '丢弃并重载',
+            cancelText: '取消',
+            onOk: () => load(),
+          })}
+        >
           重新加载
         </Button>
         <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>
