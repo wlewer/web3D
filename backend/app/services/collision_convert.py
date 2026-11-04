@@ -1534,8 +1534,14 @@ def derive_ladder(opts: dict, scene_type: str,
         #    cell"，换 floor-fill 也一样。这种场景唯一挖得出路的是**不补全的裸 carve**。
         #    同一条实测：--filter-cluster 只留下 31.9K/200K 点的一个碎簇，seed 直接被裁到
         #    网格外（"outside grid"）⇒ 这一档同时关掉聚类。
-        plans.append({"label": "兜底-裸carve(不聚类)", "fill": None, "carve": carve,
-                      "opacity": str(op0), "dy": round(dy0, 2), "cluster": False})
+        # ★★ 2026-11-04（关键前移，解决"被预算打断仍在第 8 档"）：裸 carve(不聚类) 是实测
+        #    最稳的"救活"档 —— 刘祠堂背 / 丽水世界摄影 / 冰河期三个硬场景最终都靠它通过
+        #    （保留全场覆盖、不被 filter-cluster 剪成小孤岛；filter-box 仍裁离群点，范围门把关）。
+        #    此前它排在阶梯**最末**（第 8~10 档），一轮 8×~50s 常把 9 分钟预算耗在注定失败的
+        #    补全档上 ⇒ 永远在它之前被打断。现前移到**第 2 档**：首个自动档若失败立即兜这条，
+        #    硬场景由 9 次降到 2 次（冰河期实测 338s → 预计 ~100s）。原有各档全部保留为回退。
+        plans.insert(1, {"label": "兜底-裸carve(不聚类)", "fill": None, "carve": carve,
+                         "opacity": str(op0), "dy": round(dy0, 2), "cluster": False})
     return plans
 
 
@@ -2998,7 +3004,17 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                     except Exception:  # noqa: BLE001
                                         _best.update(dens=_dens_now, geo=_geo_ok, dist=_geo_dist,
                                                      files=None, label=_via_now, seed=seed_str_use)
-                                if _geo_ok and _dens_now >= 0.002:      # ≥0.20% = 优秀，直接定稿
+                                # ★★ 2026-11-04（解决"被 9 分钟预算打断仍在第 8 档"）：
+                                #   旧逻辑只在密度≥0.20%（"优秀线"）时才即断定稿，否则暂存后继续
+                                #   把**剩下所有补全档**都试一遍。但补全档恰恰最容易失败（walk_area
+                                #   只有 3~4m²），且弱 GPU（0.14m 体素）根本到不了 0.20%——冰河期
+                                #   最好的产物仅 0.13%，于是白白跑满 9 档、~380s 才用暂存产物收尾。
+                                #   碰撞体是**看不见的几何**，"可不可用"由几何验收门（覆盖/范围/
+                                #   walk_area≥30m²/机位可站或就近落点）决定；密度只影响网格松紧。
+                                #   故改为：几何合格 + 密度达**可用下限**(min_node_density 0.05%)
+                                #   即定稿，不再为追求 0.20% 而空烧预算。已达 0.20% 的老口径仍更优，
+                                #   但不再是"必须"。
+                                if _geo_ok and _dens_now >= WALK_LIMITS["min_node_density"]:
                                     via = _via_now
                                     used_plan = dict(_pl)
                                     seed_str = seed_str_use
