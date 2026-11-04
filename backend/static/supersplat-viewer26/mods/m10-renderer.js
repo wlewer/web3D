@@ -553,7 +553,7 @@ class Viewer {
                 } catch (e) { /* ignore */ }
                 return info;
             })();
-            // quality budget
+            // quality budget（★ 桌面的 high/low 已被 _wbGpuTier 取代，保留 mobile 档）
             const budgets = {
                 mobile: {
                     low: 1,

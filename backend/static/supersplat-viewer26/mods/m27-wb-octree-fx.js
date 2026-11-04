@@ -2106,11 +2106,20 @@
     //   核显 4M（≈引擎出厂值，等于"不抬到爆"）、独显 16M（原行为）、未知 8M。
     //   依据：本仓复测 4M→29fps / 6.35M→17fps / 14.4M→8~12fps，核显上把预算抬到 16M
     //   只会让"停稳看"变成 PPT；抬升仍保留（独显照旧能拿到 L4 满细节）。
-    var L4_BUDGET_CAP = (function () {
+    // ⚠️ 时序坑（自审发现）：m27 在 m10 **之前**执行，而 m10 的 window.__wbGpuTier 要等
+    //   模型起来（renderer init）才挂上。若在这里就求值，永远拿不到 → 兜底 8M，
+    //   独显会平白丢掉 16M 的 L4 余量（回归）。⇒ 改为**使用时惰性解析**，解析一次即缓存。
+    var L4_BUDGET_CAP_FALLBACK = 8000000;
+    var _l4CapResolved = 0;
+    function l4BudgetCap() {
+        if (_l4CapResolved > 0) return _l4CapResolved;
         var t = (typeof window !== 'undefined') ? window.__wbGpuTier : null;
-        var m = (t && Number.isFinite(t.capM) && t.capM > 0) ? t.capM : 8;
-        return Math.round(m * 1000000);
-    })();
+        if (t && Number.isFinite(t.capM) && t.capM > 0) {
+            _l4CapResolved = Math.round(t.capM * 1000000);
+            return _l4CapResolved;
+        }
+        return L4_BUDGET_CAP_FALLBACK;
+    }
     var BUDGET_HYSTERESIS = 0.2;   // 需求比现值高出 20% 才动 ⇒ 整个揭幕只迈几步，避免每帧抖动
     var CAM_IDLE_MS = 700;         // 相机连续 700ms 无位姿变化才算"停下来看"
     var CAM_IDLE_EPS = 0.02;       // 世界系位移阈值（小于它视作没动）
@@ -2160,7 +2169,7 @@
                 STATE.camMoving = 0;
                 if (performance.now() - _camIdleAt < CAM_IDLE_MS) return;
             }
-            var want = Math.min(Math.max(Math.round(clamp01(TL.p) * src), factory), L4_BUDGET_CAP);
+            var want = Math.min(Math.max(Math.round(clamp01(TL.p) * src), factory), l4BudgetCap());
             // 终态必满量：迟滞只适用于途中。否则最后一级台阶（0.88→1.00 只差 13%）会被迟滞
             // 吃掉，L4 就停在 88% 细节 —— 上一轮实测正是这样（bud=12,776,730 ≠ n=14,490,378）。
             var needStep = (TL.p >= 1) ? (want > cur) : (want > cur * (1 + BUDGET_HYSTERESIS));
