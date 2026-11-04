@@ -1436,7 +1436,13 @@ def derive_ladder(opts: dict, scene_type: str,
     op0 = float(opts.get("voxel_opacity") or VOXEL_OPACITY)
     dy0 = max(SEED_GROUND_OFFSET, h * 0.5)
     fill0 = float(opts.get("fill_size") or FILL_SIZE)
-    need = 0.0 if not open_span else open_span / FILL_SPAN_FACTOR * CHESSBOARD_MARGIN
+    # ★ 2026-11-04：need_raw 是"按开放跨度该补多大"的**未封顶**值；need 是给
+    #   floor-fill 主档用的（受 FILL_DILATE_MAX 封顶，防止 XZ 大膨胀吞掉贴墙机位）。
+    #   另一条实测：大跨度展厅（开放跨度 15m）里，**未封顶**的 floor-fill(≈8.6m) 才产出
+    #   通过全部验收门的产物（29,595 节点 / 密度 0.2528%）；封顶到 0.6/1.6/2.56 全部因
+    #   "机位列向下无地面"被判不合格。故 opposite 兜底档保留 need_raw，并在大跨度时前置。
+    need_raw = 0.0 if not open_span else open_span / FILL_SPAN_FACTOR * CHESSBOARD_MARGIN
+    need = need_raw
     flag = _SCENE_FILL_FLAG.get(scene_type)
     if flag == "--voxel-floor-fill" and need > FILL_DILATE_MAX:
         need = FILL_DILATE_MAX      # 只封顶自动放宽的那一截，依据见 FILL_DILATE_MAX 注释
@@ -1479,9 +1485,25 @@ def derive_ladder(opts: dict, scene_type: str,
         ]
     other = _FILL_OPPOSITE.get(flag or "")
     if other:
-        plans.append({"label": f"兜底-{_FLAG_SHORT[other]}{fill1}",
-                      "fill": (other, str(fill1)),
+        # ★ 2026-11-04：opposite 档用**未封顶**的 need_raw（大跨度场景实测才够）；
+        #   开放跨度 ≥12m（大厅/街区级）时前移到第 2 档，避免把 8 次尝试耗在注定失败的
+        #   小半径补全上（冰河期实测：第 8 次才命中，单次 ~70s ⇒ 白花 ~9 分钟）。
+        _fill_other = round(min(FILL_MAX, max(float(opts.get("fill_size") or FILL_SIZE), need_raw)), 2)
+        plans.append({"label": f"兜底-{_FLAG_SHORT[other]}{_fill_other}",
+                      "fill": (other, str(_fill_other)),
                       "carve": carve, "opacity": str(op0), "dy": round(dy0 + 1.0, 2)})
+    # ★★ 2026-11-04（冰河期实测，一次性成功的关键）：**大跨度场景前置一档"大半径 floor-fill"**。
+    #   证据：该展厅（开放跨度 15m）在 8 次尝试里，只有 fill≈8.6m 的 floor-fill 产出通过
+    #   全部验收门的产物（29,595 节点 / 密度 0.2528% / 机位列站得住）；而 0.6/1.6/2.56
+    #   全部因"机位列向下无地面"被拒、ext-fill 只留 9% 孤岛。
+    #   做法：floor 主档 + 跨度≥12m 时，在第 2 档插入 need_raw 半径的 floor-fill
+    #   （不封顶到 FILL_DILATE_MAX —— 封顶值是为"贴墙机位"设的，大跨度展厅不适用）。
+    if (open_span and open_span >= 12.0 and flag == "--voxel-floor-fill"
+            and need_raw > FILL_DILATE_MAX):
+        _big = round(min(FILL_MAX, need_raw), 2)
+        plans.insert(1, {"label": f"outdoor/floor-fill{_big}",
+                         "fill": ("--voxel-floor-fill", str(_big)),
+                         "carve": carve, "opacity": str(op0), "dy": round(dy0, 2)})
     if flag:
         # ★★ 2026-10-30（2026年丽水世界摄影 实测）：开放场景里"补全"恰恰会把可走空间填死 ——
         #    external-fill 把整片街区空中封壳灌满 ⇒ CLI 报 "blocked after dilation, no free
@@ -2097,6 +2119,45 @@ def apply_auto_voxel(opts: dict, size: Optional[list],
         return o, None
 
 
+def _pick_coarse_for_collision(src: Optional[Path], size, voxel: float,
+                               target_pts: int) -> Optional[Path]:
+    """快路径：直接拿 LOD 的**粗档 PLY** 体素化，跳过 10 分钟级的全量抽稀。
+
+    为什么可以：`_coarse_*.ply` 是 LOD 建造时按同一批点抽稀出来的，点集是原模型的子集；
+    碰撞体只用到 0.2m 级几何，只要**点间距 ≤ 体素边长/2**（每体素边至少 2 个点）就够表达面。
+    例：冰河期 _coarse_2.ply = 1.5M 点 / 43.7×43.9m ⇒ 间距 3.6cm ≪ 0.22m/2=11cm。
+
+    选中条件（全部满足）：
+      ① 存在 `_lod_tmp/_coarse_*.ply`（即 LOD 已建过，中间件还在）；
+      ② 点数 ≥ 本次降采样目标（否则比"降采样到 X 点"还稀，没意义）；
+      ③ 点间距 sqrt(面积/点数) ≤ voxel/2。
+    由**粗到细**试，命中即用（最粗=最快）；验收门不过时，调用方的多轮逻辑会自动回退全量源。
+    `COLLISION_FAST_COARSE=0` 可整体关闭。
+    """
+    try:
+        if not src or str(os.environ.get("COLLISION_FAST_COARSE", "1")).strip() == "0":
+            return None
+        if not size or len(size) < 3:
+            return None
+        d = src.parent if src.parent.name == "_lod_tmp" else (src.parent / "_lod_tmp")
+        if not d.is_dir():
+            return None
+        cands = sorted(d.glob("_coarse_*.ply"), key=lambda q: q.stat().st_size)
+        if not cands:
+            return None
+        area = max(1.0, float(size[0]) * float(size[2]))
+        need_spacing = max(0.01, float(voxel) / 2.0)
+        for q in cands:
+            n = _estimate_splats(q)
+            if not n or n < max(1, int(target_pts)):
+                continue
+            if (area / n) ** 0.5 <= need_spacing:
+                return q
+        return None
+    except Exception:  # noqa: BLE001 —— 快路径失败一律回退（不影响原流程）
+        return None
+
+
 def _fill_plan(opts: dict, suggest: Optional[str] = None) -> tuple:
     """按 fill_mode 生成「跳数计划」；auto = 三跳兜底（默认）。
 
@@ -2251,6 +2312,50 @@ async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
         pass
     logger.warning(f"[collision] {task_id} 归一化未产出 PLY")
     return None
+
+
+def _cluster_stats(pts, cell: float = 1.0, sample: int = 200000) -> tuple:
+    """把点投影到 ~1m 体素格上做 26 邻接连通分量，返回 (簇数, 最大簇占比)。
+
+    用途：判断"是否多主体场景"。实测冰河期展厅（43.7×10×43.9m，多展柜+骨架）：
+    filter-cluster 只保留 seed 所在簇 ⇒ 产物是 3.9×6.7m 的孤岛（占 9%），
+    随后网格被裁到该孤岛，另一次尝试直接报 seed_outside。多簇场景必须关掉 filter-cluster。
+    """
+    try:
+        n_total = len(pts)
+        if n_total == 0:
+            return 0, 0.0
+        step = max(1, n_total // max(1, sample))
+        cells = set()
+        for i in range(0, n_total, step):
+            p = pts[i]
+            cells.add((int(p[0] // cell), int(p[1] // cell), int(p[2] // cell)))
+        if not cells:
+            return 0, 0.0
+        seen = set()
+        sizes = []
+        for c0 in cells:
+            if c0 in seen:
+                continue
+            stack = [c0]
+            seen.add(c0)
+            n = 0
+            while stack:
+                c = stack.pop()
+                n += 1
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for dz in (-1, 0, 1):
+                            nb = (c[0] + dx, c[1] + dy, c[2] + dz)
+                            if nb in cells and nb not in seen:
+                                seen.add(nb)
+                                stack.append(nb)
+            sizes.append(n)
+        sizes.sort(reverse=True)
+        tot = float(sum(sizes)) or 1.0
+        return len(sizes), sizes[0] / tot
+    except Exception:  # noqa: BLE001
+        return 0, 0.0
 
 
 async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, probe: dict,
@@ -2476,10 +2581,40 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     except Exception:  # noqa: BLE001 —— 仅用于展示，绝不影响生成
         pass
 
+    # ★★ 2026-11-04（"按模型大小处理"补齐）：降采样目标原来固定 20 万点，
+    #   对大场景会欠采样（20 万点铺 4000m² ⇒ 间距 14cm，比体素还粗，边界会糊/漏）。
+    #   改为按「场景面积 ÷ (体素/2)²」估算"每体素边至少 2 点"所需的点数，下限沿用原 20 万。
+    try:
+        if dec_target and _auto_size and len(_auto_size) >= 3:
+            _area = max(1.0, float(_auto_size[0]) * float(_auto_size[2]))
+            _need = int(_area / max(1e-6, (float(o["voxel_size"]) / 2.0) ** 2))
+            _tgt = max(int(dec_target), min(2_000_000, _need))
+            if _tgt != int(dec_target):
+                _diag(task_id, f"降采样目标按尺度自适应：{int(dec_target):,} → {_tgt:,} 点"
+                               f"（场景 {_area:.0f}m² ÷ (体素{o['voxel_size']}m/2)²）")
+                dec_target = _tgt
+    except Exception:  # noqa: BLE001
+        pass
+
     if direct:
         rounds = [("原始源", src)]
     else:
         rounds = [("预处理PLY", None), ("原始源", src)]   # 预处理失败 → 退回直连原始源
+
+    # ★★ 2026-11-04（用户点头的"快路径 + 质量兜底"）：LOD 粗档直接体素化
+    #   —— 跳过 10 分钟级抽稀；粗档验收不过（5m/密度/镜头列任一不达标）时，
+    #   循环会继续走后面的「预处理PLY → 原始源」轮次，等于自动回退全量源。
+    try:
+        _fast = _pick_coarse_for_collision(src, _auto_size, float(o["voxel_size"]),
+                                           int(dec_target or DECIMATE_TARGET))
+        if _fast is not None:
+            _fn = _estimate_splats(_fast)
+            _diag(task_id, f"快路径：用 LOD 粗档 {_fast.name}"
+                           f"（{_fn:,} 点，{_fast.stat().st_size / 2**20:.0f}MB）直接体素化，"
+                           f"跳过抽稀；验收不达标会自动回退全量源")
+            rounds = [("LOD粗档", _fast)] + rounds
+    except Exception as _fe:  # noqa: BLE001
+        logger.warning(f"[collision] {task_id} 快路径判定失败（忽略，走常规流程）: {_fe}")
     logger.info(f"[collision] {task_id} 策略: {plan['why']}（源={src.name if src else '-'}）")
     # ★ 临时目录改为「需要时才建」：只有走预处理时才创建，模型目录更干净。
     norm_dir = None
@@ -2648,6 +2783,21 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                     #   实测开放跨度 → fill 至少要能盖住一半；胶囊锁在人体/体素可解析下限；
                     #   opacity 只往"削薄墙"的单调方向放宽。第 1 档 = 界面填的值，
                     #   用户参数到这里才真正下发到 CLI。
+                    # ★★ 2026-11-04（一次性成功的关键）：多主体场景必须关 filter-cluster。
+                    #   实测：冰河期展厅被判 indoor、首选 ext-fill，但 filter-cluster 只留下
+                    #   seed 所在簇（3.9×6.7m，占 9%）⇒ 一次几何验收不过、一次报 seed_outside。
+                    #   判据：1m 体素连通簇 ≥3 且最大簇 <60% ⇒ 视为多主体，关掉聚类（保留 bbox 裁剪）。
+                    if o.get("filter_cluster") and _pts:
+                        try:
+                            _nc, _frac = _cluster_stats(_pts)
+                            if _nc >= 3 and _frac < 0.6:
+                                o["filter_cluster"] = False
+                                _diag(task_id, f"多簇场景（{_nc} 簇，最大簇仅 {_frac * 100:.0f}%）"
+                                               f"⇒ 关闭 filter-cluster，避免只保留一个小孤岛")
+                                await _state("running", last_state["pct"],
+                                             f"多主体场景（{_nc} 簇）⇒ 已关闭「隔离主体」，保留全场")
+                        except Exception:  # noqa: BLE001
+                            pass
                     _open_span = measure_open_span(_pts, _r_lo, _r_hi)
                     _ladder = derive_ladder(o, scene_type, _open_span)
                     _diag(task_id, f"尺度推导: 开放跨度={_open_span}m ⇒ 阶梯 "
@@ -2702,11 +2852,17 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                             _cleanup_voxel(home)
                             js, _bn = _voxel_paths(home)
                             _extra = list(_extra_box)
+                            _opacity = _pl.get("opacity") or str(o["voxel_opacity"])
                             if _pl.get("cluster", o.get("filter_cluster", True)):
-                                _extra += ["--filter-cluster"]      # ★ 官方第一步：隔离主体
+                                # ★★ 2026-11-04（一次性成功的关键修复）：显式给 res,op,min。
+                                #   官方默认 `--filter-cluster` = 1.0,0.999,0.1 —— op=0.999 只保留
+                                #   "几乎全不透"的点，实地/浅色地面被排除 ⇒ 只剩 seed 所在的小簇
+                                #   （冰河期实测：产物 3.9×6.7m，仅占模型占地 9%；另一 seed 直接
+                                #   seed_outside）。把聚类阈值与体素化阈值对齐（op=voxel_opacity）
+                                #   才能把整层地面留在同一簇里。
+                                _extra += ["--filter-cluster", f"1.0,{_opacity},0.1"]
                             if _pl.get("fill"):
                                 _extra += list(_pl["fill"])
-                            _opacity = _pl.get("opacity") or str(o["voxel_opacity"])
                             args = _splat_transform_cmd() + [
                                 str(round_src), str(js),
                                 # ★ 先烘焙「模型朝向」再谈 filter-box / seed：CLI 在**网格系**
