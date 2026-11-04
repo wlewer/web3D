@@ -151,12 +151,14 @@ const PlatformHealthPage: React.FC = () => {
     try { setPlugins(await apiFetch<PluginsResp>('/system/health/plugins')); } catch { /* ignore */ }
   }, []);
 
-  const runChecks = useCallback(async (opts?: { kinds?: string[] }) => {
+  const runChecks = useCallback(async (opts?: { kinds?: string[]; persist?: boolean }) => {
     setRunning(true); setErr('');
     try {
       const parts = [`deep=${deep ? 'true' : 'false'}`];
       if (runScope) parts.push(`scope=${encodeURIComponent(runScope)}`);
       if (opts?.kinds?.length) parts.push(`kinds=${encodeURIComponent(opts.kinds.join(','))}`);
+      // 页面打开时只是"预览当前状态"，不写运行历史/台账（避免每开一次页面多一条记录）；显式运行才记录。
+      if (opts?.persist === false) parts.push('persist=false');
       const d = await apiFetch<Report>(`/system/health/checks?${parts.join('&')}`);
       setRep(d); await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
       message.success(d.healthy ? '巡检完成：无高危问题' : `巡检完成：${d.counts.high} 个高危问题`);
@@ -193,7 +195,8 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins(); runChecks();
+    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins();
+    runChecks({ persist: false });   // 打开页面=预览当前状态，不写历史/台账（显式运行才记录）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

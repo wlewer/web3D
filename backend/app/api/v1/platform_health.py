@@ -73,15 +73,19 @@ async def health_checks(
     deep: bool = False,
     scope: Optional[str] = None,
     kinds: Optional[str] = None,
+    persist: bool = True,
     current_user: User = Depends(require_role("admin")),
 ):
     """只读巡检：不会修改任何东西。deep=true 才跑 tsc 等慢检查（约 1~2 分钟）。
 
     scope：只跑某个功能域（infra/pipeline/frontend/backend/media）——支持"局部针对"；
-    kinds：逗号分隔的检查项名，只跑指定项（更细的定向排查）。
+    kinds：逗号分隔的检查项名，只跑指定项（更细的定向排查）；
+    persist：是否把本次结果记入运行历史/生命周期台账。**页面打开时的预览应传 persist=false**
+             （避免"每开一次页面就多一条历史"的噪声，只有显式运行/自动/CLI 才记录）。
     """
     kind_list = [k.strip() for k in (kinds or "").split(",") if k.strip()] or None
-    rep = await ph.run_checks(deep=deep, fix=False, scope=scope, kinds=kind_list, trigger="manual")
+    rep = await ph.run_checks(deep=deep, fix=False, scope=scope, kinds=kind_list,
+                              trigger="manual", persist=persist)
     return rep
 
 
