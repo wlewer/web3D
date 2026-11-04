@@ -2190,6 +2190,12 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     #   与常规 carve 完全互斥（默认关，避免误伤有真实几何的室内模型）。
     o["room_mode"] = bool(src.get("room_mode"))
     _num("room_wall_h", 1.5, 8.0)          # 房间墙高（米），默认 3.0
+    # ★ 自动兜底（默认开）：常规 carve 若判不过几何门（"能站但不在室内地面/走不通"），
+    #   自动改用「合成房间」保证产出可走进的碰撞体（.colbak 保留旧产物，可手动重建精确版）。
+    if "auto_room_fallback" in src:
+        o["auto_room_fallback"] = bool(src["auto_room_fallback"])
+    else:
+        o.setdefault("auto_room_fallback", True)
     if "ground_y" in src:
         try:
             _gy = float(src["ground_y"])
@@ -3654,6 +3660,34 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                     await asyncio.sleep(20)     # 等驱动自恢复（与 LOD 的 TDR 重试同口径）
                     _ok = await _collision_task(model_id, _home, _rel, _url, probe,
                                                 extra_urls=extra_urls, opts=_opts_try, model_name=name)
+                # ★★ 2026-11-04 自动兜底（默认开）：常规 carve 全部失败（含 TDR 自愈）时，
+                #   自动改用「合成房间」保证产出可走进的碰撞体，避免"点了没产物"的死胡同。
+                #   仅当本轮不是用户显式 room_mode；旧产物 .colbak 保留，可随时手动重建精确版。
+                if (not _ok and not (opts or {}).get("room_mode")
+                        and bool((opts or {}).get("auto_room_fallback", True))):
+                    try:
+                        _mark(batch_id, current=f"{current} · 合成房间兜底")
+                        from app.services.collision_convert import build_room_collision as _rb
+                        _r = await _rb(model_id)
+                        if _r.get("ok"):
+                            _ok = True
+                            logger.info(f"[collision] {model_id} 常规 carve 失败 ⇒ 合成房间兜底成功：{_r}")
+                            try:
+                                from app.api.v1.model_convert import _upsert_db_record as _ups3
+                                await _ups3(
+                                    f"{TASK_PREFIX}{model_id[:8]}", "completed", 100,
+                                    f"常规失败→已用合成房间兜底（可走 {_r.get('walk_area_m2')}m²，"
+                                    f"连续性 {_r.get('continuity')}）；可手动重建成精确版",
+                                    file_name=f"碰撞体 · {name}" if name else f"碰撞体 · {model_id[:8]}",
+                                    target_format=TARGET_FORMAT, model_id=model_id,
+                                    output_path=str(_voxel_paths(_home)[0]) if _home else "",
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+                        else:
+                            logger.warning(f"[collision] {model_id} 合成房间兜底未达标：{_r.get('reason')}")
+                    except Exception as _e:  # noqa: BLE001
+                        logger.warning(f"[collision] {model_id} 合成房间兜底异常：{_e}")
                 if _ok:
                     done += 1
                 else:

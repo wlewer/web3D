@@ -357,6 +357,8 @@ export interface CollisionOpts {
    *  适合地面碎片/拥挤/超大模型——室内能稳定走进，代价是展品不参与碰撞、地面为近似平面。 */
   room_mode: boolean;
   room_wall_h: number;     // 合成房间墙高（米）
+  /** 常规 carve 判不过几何门时，自动改用合成房间兜底（默认开，避免"点了没产物"） */
+  auto_room_fallback: boolean;
   /** 手填真实地面高度（米，世界系）：模型跨 y<0 / 自动判错地面时用，留空=自动 */
   ground_y: number | null;
 }
@@ -366,7 +368,7 @@ const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   fill_mode: 'auto', scene_type: 'auto',
   auto_voxel: true, max_voxels: 24, decimate_target: 0,
   filter_box: true, filter_box_margin: 1.0, filter_cluster: true,
-  room_mode: false, room_wall_h: 3.0, ground_y: null,
+  room_mode: false, room_wall_h: 3.0, ground_y: null, auto_room_fallback: true,
 };
 // ★ 参数记忆：改过一次就记住（避免每次重新填）；读不到/损坏则回默认。
 const COLLISION_OPTS_KEY = 'admin_collision_opts_v2';
@@ -513,6 +515,18 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
     </Row>
+    {/* 自动兜底开关：常规 carve 判不过门时自动改用合成房间，避免"点了没产物" */}
+    <div style={{ marginTop: 6, fontSize: 11, color: '#8c8c8c', display: 'flex', alignItems: 'center', gap: 6 }}>
+      <Switch
+        size="small"
+        checked={value.auto_room_fallback !== false}
+        onChange={(v: boolean) => onChange({ ...value, auto_room_fallback: v })}
+      />
+      <span>常规失败时自动改用合成房间兜底</span>
+      <Tooltip title="常规 carve 若判不过几何门（能站但不在室内地面 / 场景走不通），自动改用「地板+四周墙」合成房间，保证有可走进的碰撞体；旧产物 .colbak 保留，可手动重建精确版。">
+        <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf' }} />
+      </Tooltip>
+    </div>
     {/* 说明压成一行 + tooltip（原来占 3 行） */}
     <div style={{ marginTop: 6, fontSize: 11, color: '#bfbfbf', display: 'flex', alignItems: 'center', gap: 4 }}>
       <Tooltip
