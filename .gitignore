@@ -262,3 +262,6 @@ src/web-frontend/test-artifacts/
 shots/
 oldfile/
 .workbuddy/tmp/
+
+# 运维巡检审计（运行时生成，本地保留不入库）
+AUTO-MODE.md
