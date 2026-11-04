@@ -953,6 +953,14 @@ _WALK_FREE_BAND = 1.7      # 引擎 hover 0.2 + 胶囊高 1.5：地面顶面之�
 _WALK_RADIUS = 0.2         # 与引擎胶囊半径一致，横向取净空样本
 _GRID_COVERAGE_MIN = 0.25  # 产物水平占地至少要覆盖模型占地的 25%（防 filter-cluster 只留孤岛）
 _RELOCATE_MAX = 6.0        # 镜头列站不住时，向外找最近可站点的搜索半径（米）
+# ★ 2026-11-04（与引擎同口径）：前端行走控制器 m05-camera.js 的 SEARCH_RADIUS=5m
+#   （findCylinderSpawn / findSpawnAlongView / findFallbackSpawn）⇒ 切行走时若机位正下方
+#   站不住，会在原点 5m 内**就近落点**，并不要求机位列正下方必须有地面。
+#   验收门此前"机位列站不住即判死"，比引擎实际行为更严 —— 会把"就近 3.6m 落点就能正常走"
+#   的合格产物永久判死（冰河期实测：裸 carve 档已全覆盖模型、镜头列最近可站在 3.6m，
+#   仍被判失败，8 档全部卡在此条）。故此处与引擎 SEARCH_RADIUS 对齐：
+#   最近可站点 ≤ 5m 即接受（并在 metrics 记录落点距离，供阶梯按"偏差最小"择优），超出才判死。
+_RELOCATE_TOL = 5.0        # 允许的就近落点半径（米，= 引擎 SEARCH_RADIUS）
 _GRID_RANGE_MAX = 2.2      # 产物任一轴超过模型对应尺寸的 2.2 倍 = 离群点没裁掉
 _MIN_WALK_AREA = 30.0      # 从海报落点能走通的面积下限（m²）；实测正常街道几百 m²
 
@@ -1138,23 +1146,33 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
                 f"z {g.min[2]:.1f}~{g.min[2] + span_z:.1f}）⇒ 切行走必然被搬走")
             out["ok"] = False
         floor = g.standable_below(cx, cz, cy + 0.6) if in_grid else None
+        relocated_m = None
+        if floor is None:
+            # ★ 与引擎同口径（见 _RELOCATE_TOL）：机位列站不住 ≠ 产物不可用。
+            #   前端切行走会在原点 5m 内就近落点 ⇒ 最近可站点在半径内即接受，
+            #   并以该落点地面高度作为后续"能走通面积"的基准；超出半径才判死。
+            nearest = _nearest_standable(g, cx, cz, cy, _RELOCATE_MAX)
+            out["metrics"]["nearest_standable"] = nearest
+            _d = nearest["dist"] if nearest else None
+            if nearest and _d is not None and _d <= _RELOCATE_TOL:
+                relocated_m = float(_d)
+                floor = nearest["floor_y"]
+                out["metrics"]["relocated_m"] = round(relocated_m, 2)
+            else:
+                out["issues"].append(
+                    f"镜头机位 ({cx:.1f}, {cy:.1f}, {cz:.1f}) 这一列向下找不到可站立地面"
+                    f"（需要实心地面 + 上方 {_WALK_FREE_BAND}m 净空），"
+                    + (f"最近可站处在 {_d:.1f}m 外（超出引擎 {_RELOCATE_TOL:.0f}m 就近落点半径）"
+                       f" ⇒ 切行走会跳走" if nearest
+                       else f"且 {_RELOCATE_MAX:.0f}m 内没有任何可站点 ⇒ 切行走必然下坠或卡死"))
+                out["ok"] = False
+                return out
         out["metrics"]["camera_column"] = {
             "cam": [round(cx, 2), round(cy, 2), round(cz, 2)],
             "floor_y": round(floor, 2) if floor else None,
             "drop": round(cy - floor, 2) if floor else None,
+            "relocated_m": round(relocated_m, 2) if relocated_m is not None else None,
         }
-        nearest = None
-        if floor is None:
-            nearest = _nearest_standable(g, cx, cz, cy, _RELOCATE_MAX)
-            out["metrics"]["nearest_standable"] = nearest
-            _d = nearest["dist"] if nearest else None
-            out["issues"].append(
-                f"镜头机位 ({cx:.1f}, {cy:.1f}, {cz:.1f}) 这一列向下找不到可站立地面"
-                f"（需要实心地面 + 上方 {_WALK_FREE_BAND}m 净空），"
-                + (f"最近可站处在 {_d:.1f}m 外 ⇒ 切行走会跳走" if nearest
-                   else f"且 {_RELOCATE_MAX:.0f}m 内没有任何可站点 ⇒ 切行走必然下坠或卡死"))
-            out["ok"] = False
-            return out
         # ③ 成片性：不看"平面占比"（长条街道的分母是整包底面，正常街道也只有 6%），
         #    直接算**从海报落点能走通的面积** —— 这才是"进去能不能走"的口径。
         #    实测依据（2026-10-31 刘祠堂背裸 carve）：平面占比 6%，但真实前端连点三下走了
@@ -2938,10 +2956,18 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                                                _auto_size)
                                 _geo_ok = bool(_geo.get("ok"))
                                 _gm = _geo.get("metrics") or {}
-                                # 偏差距离：镜头列站得住 = 0（只差平面成片度）；否则取最近可站点距离
-                                _floor_ok = ((_gm.get("camera_column") or {}).get("floor_y")) is not None
-                                _geo_dist = 0.0 if _floor_ok else float(
-                                    (_gm.get("nearest_standable") or {}).get("dist") or 999.0)
+                                # 偏差距离：镜头列正下方站得住 = 0；就近落点(mm)取落点距离；
+                                # 完全站不住取最近可站点距离。阶梯按"偏差最小"择优，故 0 < 就近落点 < 无。
+                                _cam_col = _gm.get("camera_column") or {}
+                                _reloc = _cam_col.get("relocated_m")
+                                _floor_ok = _cam_col.get("floor_y") is not None
+                                if _floor_ok and not _reloc:
+                                    _geo_dist = 0.0
+                                elif _reloc is not None:
+                                    _geo_dist = float(_reloc)
+                                else:
+                                    _geo_dist = float(
+                                        (_gm.get("nearest_standable") or {}).get("dist") or 999.0)
                                 if not _gm.get("camera_in_grid", True) \
                                         or float(_gm.get("range_ratio") or 1.0) > _GRID_RANGE_MAX:
                                     _geo_dist = 999.0     # 不可信产物不参与"偏差最小"评比
@@ -3204,12 +3230,18 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
 
     await _update_model_row(model_id, apply)
     _walk_bad = walk_check.get("issues") or []
+    # ★ 如实自证：机位列正下方站不住、但在引擎 5m 就近落点半径内时，产物是合格的，
+    #   但要让用户知道"切行走会就近落点约 X 米"，而不是误以为零偏差。
+    _reloc_m = ((walk_check.get("metrics") or {}).get("camera_column") or {}).get("relocated_m")
+    _reloc_note = (f"｜切行走就近落点 {_reloc_m:.1f}m（机位正下方无地面，引擎 5m 内自动落点）"
+                   if _reloc_m else "")
     await _state(
         "completed", 100,
         f"碰撞体生成完成（源 {src.name}［{src_kind}］，{via} 策略，体素 {o['voxel_size']}m，"
         f"{'水平 ' + '×'.join(str(v) for v in hz) + 'm，' if hz else ''}"
         f"{size_bytes // 1024}KB，耗时 {duration_sec}s）"
         + (f"｜{_upright_note}" if _upright_note else "")
+        + _reloc_note
         + (f"｜⚠ 行走自检不达标：{'；'.join(_walk_bad)}" if _walk_bad else "｜行走自检通过"),
         output_path=str(js),
         file_size=f"{max(1, size_bytes // 1024)}KB",
