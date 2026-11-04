@@ -2102,7 +2102,15 @@
      *   边界：出厂值只当**下限**（永不压到引擎给的值以下）；封顶 L4_BUDGET_CAP；
      *     移动端与非桌面 shell 一律让位（m10/m26 自己的分级预算不在本项范围）。
      */
-    var L4_BUDGET_CAP = 16000000;
+    // ★ 2026-11-04：抬升上限改由显卡分级决定（m10 的 window.__wbGpuTier）——
+    //   核显 4M（≈引擎出厂值，等于"不抬到爆"）、独显 16M（原行为）、未知 8M。
+    //   依据：本仓复测 4M→29fps / 6.35M→17fps / 14.4M→8~12fps，核显上把预算抬到 16M
+    //   只会让"停稳看"变成 PPT；抬升仍保留（独显照旧能拿到 L4 满细节）。
+    var L4_BUDGET_CAP = (function () {
+        var t = (typeof window !== 'undefined') ? window.__wbGpuTier : null;
+        var m = (t && Number.isFinite(t.capM) && t.capM > 0) ? t.capM : 8;
+        return Math.round(m * 1000000);
+    })();
     var BUDGET_HYSTERESIS = 0.2;   // 需求比现值高出 20% 才动 ⇒ 整个揭幕只迈几步，避免每帧抖动
     var CAM_IDLE_MS = 700;         // 相机连续 700ms 无位姿变化才算"停下来看"
     var CAM_IDLE_EPS = 0.02;       // 世界系位移阈值（小于它视作没动）

@@ -15,13 +15,33 @@
 
 const PUSH_URL = '/api/v1/settings/debug/push';
 
+// ★★ 2026-11-04（LOD 大模型卡顿治理）：打点请求必须可整体关闭 + 限流。
+//   现状：后端"scope 未开启则不记录"，但**请求照发**——showcase 每次揭幕/遥测/转发
+//   都会 POST 一次 0.3KB，实测 Network 里成百上千条 push 与 webp 分块抢连接，拖慢流式加载。
+//   关闭方式：URL 带 ?dbg=0，或 localStorage.wb_debug_push='0'（运维/访客侧都生效）。
+//   限流：任意 60s 窗口最多 120 条，超出直接丢弃（宁可少打点，不影响业务）。
+const PUSH_OFF = (() => {
+  try {
+    if (typeof location !== 'undefined' && /[?&]dbg=0(?:[&#]|$)/.test(location.search)) return true;
+    return localStorage.getItem('wb_debug_push') === '0';
+  } catch {
+    return false;
+  }
+})();
+let _winStart = 0;
+let _winCount = 0;
+
 export function debugPush(
   scope: string,
   message: string,
   fields?: Record<string, unknown>,
   level: 'debug' | 'info' | 'warn' | 'error' = 'info',
 ): void {
+  if (PUSH_OFF) return;                                   // ★ 全局关闭（?dbg=0 / localStorage）
   try {
+    const now = Date.now();
+    if (now - _winStart > 60000) { _winStart = now; _winCount = 0; }
+    if (++_winCount > 120) return;                        // ★ 每分钟最多 120 条，防洪泛抢连接
     const token = localStorage.getItem('access_token');   // 后台页有登录态就带上，公开页没有也照常上报
     void fetch(PUSH_URL, {
       method: 'POST',

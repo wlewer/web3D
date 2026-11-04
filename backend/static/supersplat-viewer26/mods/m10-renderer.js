@@ -514,6 +514,45 @@ class Viewer {
             this.navCursor = new NavCursor(app, camera, collision ?? null, events, state);
             this.debugPanel = new DebugPanel(global, this.cameraManager);
             const { gsplat } = app.scene;
+            // ★★ 2026-11-04（LOD 大模型卡顿的根因治理）：按显卡分级"每帧泼溅预算"。
+            //   实测（本仓 2026-11-02 复测）：drawn 72.5万→52~60fps；380万→29fps；635万→17fps；
+            //   1437万→8~12fps。即"每帧画多少点"才是帧率的唯一主因，而引擎出厂预算给桌面 4M，
+            //   对 Intel 核显明显偏高；再叠加 m27 的"停稳后把预算抬到 16M"⇒ 静止时直接 8~12fps。
+            //   ⇒ 这里按显卡分级给默认预算（不改动任何功能路径，只是把默认值调到与算力匹配）：
+            //       Intel/核显/软件渲染 → 2M（m27 抬升上限 4M）
+            //       独显(NVIDIA/AMD/Apple) → 4M（上限仍 16M，行为与以前一致）
+            //       未知 → 3M（上限 8M）
+            //   可用 URL 覆盖：?wbbudget=4（M 为单位）；?wbgpu=skip 跳过探测。
+            const _wbGpuTier = (() => {
+                const q = (typeof location !== 'undefined' && location.search) || '';
+                const info = { cls: 'unknown', name: '', budgetM: 3, capM: 8 };
+                if (/[?&]wbgpu=skip/.test(q)) { try { window.__wbGpuTier = info; } catch (e) {} return info; }
+                let name = '';
+                try {
+                    const cv = document.createElement('canvas');
+                    const gl = cv.getContext('webgl2') || cv.getContext('webgl');
+                    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+                    name = (ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || '';
+                    // 探测用的临时 WebGL 上下文必须主动释放，否则白占一个（浏览器上限 ~16 个），
+                    // 极端情况下会把主画布的上下文挤掉。
+                    try { const lc = gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } catch (e2) { /* ignore */ }
+                } catch (e) { /* 探测失败按 unknown */ }
+                const n = String(name).toLowerCase();
+                if (/intel|iris|uhd graphics|hd graphics|llvmpipe|swiftshader|software/.test(n)) {
+                    info.cls = 'intel'; info.budgetM = 2; info.capM = 4;
+                } else if (/nvidia|geforce|rtx|gtx|quadro|amd|radeon|apple m\d/.test(n)) {
+                    info.cls = 'discrete'; info.budgetM = 4; info.capM = 16;
+                }
+                info.name = name;
+                const mo = q.match(/[?&]wbbudget=([\d.]+)/);
+                if (mo) { const v = parseFloat(mo[1]); if (Number.isFinite(v) && v >= 0.5) info.budgetM = v; }
+                try { window.__wbGpuTier = info; } catch (e) { /* ignore */ }
+                try {
+                    console.log('[wb:gpu] tier=' + info.cls + ' budget=' + info.budgetM + 'M cap=' + info.capM
+                        + 'M renderer="' + name + '"');
+                } catch (e) { /* ignore */ }
+                return info;
+            })();
             // quality budget
             const budgets = {
                 mobile: {
@@ -530,8 +569,12 @@ class Viewer {
                     if (config.budget !== undefined && Number.isFinite(config.budget) && config.budget > 0) {
                         return config.budget;
                     }
-                    const quality = platform.mobile ? budgets.mobile : budgets.desktop;
-                    return state.performanceMode ? quality.low : quality.high;
+                    if (platform.mobile) {
+                        return state.performanceMode ? budgets.mobile.low : budgets.mobile.high;
+                    }
+                    // ★ 桌面按显卡分级（见 _wbGpuTier）：性能模式再减半（不低于 1M）
+                    if (state.performanceMode) return Math.max(1, Math.round(_wbGpuTier.budgetM / 2));
+                    return _wbGpuTier.budgetM;
                 };
                 gsplat.splatBudget = budget() * 1000000;
                 gsplatComponent.lodRangeMin = 0;
