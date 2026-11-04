@@ -1284,6 +1284,41 @@ def walk_verdict(model_dir: Path, cam: Optional[list],
     return chk
 
 
+def floor_diag_line(model_dir: Path, cam: Optional[list],
+                    expected_size: Optional[list] = None, check: Optional[dict] = None) -> str:
+    """一行"地面判定自证"：明确地面是【按网格相对】判的（不是世界 y=0），
+    并说明模型是否跨 y<0、机位列为何可站/不可站、地面连续性——直接回答"到底怎么判地面的"。
+
+    用途：写进碰撞任务的诊断日志，让"模型在世界水平线之下是否判不出地面"这类疑问，
+    在产物里就有据可查（实测负 Y 的可站地面照样能被识别）。
+    """
+    ylo = yhi = None
+    try:
+        v = _read_json(_voxel_paths(model_dir)[0]) or {}
+        gb = v.get("gridBounds") or {}
+        ylo = (gb.get("min") or [None, None, None])[1]
+        yhi = (gb.get("max") or [None, None, None])[1]
+    except Exception:  # noqa: BLE001
+        pass
+    below = "（含 y<0，按网格相对照常判）" if (ylo is not None and ylo < 0) else "（均在 y≥0）"
+    chk = check if check is not None else walk_verdict(model_dir, cam, expected_size)
+    m = chk.get("metrics") or {}
+    col = m.get("camera_column") or {}
+    _reloc = col.get("relocated_m")
+    if col.get("floor_y") is not None and not _reloc:
+        cam_desc = f"机位列首可站地面 y={col['floor_y']}m（drop {col.get('drop')}）"
+    elif _reloc:
+        cam_desc = (f"机位列正下方无『实心+1.7m净空』地面，引擎就近落点 {_reloc}m 处可站"
+                    f"(y={col.get('floor_y')}m)")
+    else:
+        ns = m.get("nearest_standable") or {}
+        cam_desc = ("机位列自『相机+0.6m』向下无『实心且上方1.7m净空』的地面"
+                    + (f"，最近可站 {ns.get('dist')}m 外(y={ns.get('floor_y')})" if ns else "，且附近无可站点"))
+    cont = m.get("floor_continuity")
+    return (f"地面判定（网格相对，非世界 y=0）：网格Y {ylo}~{yhi}m {below}；{cam_desc}"
+            + (f"；地面连续性(可站面主平面占比)={cont}" if cont is not None else ""))
+
+
 def _nearest_standable(g: "_VoxelGrid", cx: float, cz: float,
                        cy: float, max_r: float) -> Optional[dict]:
     """以海报机位为中心向外找最近的可站立点 → {dist, x, z, floor_y} / None。
@@ -3203,6 +3238,11 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     # ★ 行走可用性自检 + 几何验收门（统一走 walk_verdict，与事后复审 /reaudit-collision 同口径）
     #   不达标 → metadata.walk_ok=False，界面提示重建；结论随 metadata 落库，界面能看到具体原因
     walk_check = await asyncio.to_thread(walk_verdict, home, _cam, _auto_size)
+    # ★ 地面判定自证（回答"怎么判地面/模型在 y<0 之下能否判"）：网格相对、负Y照常判，写进诊断日志。
+    try:
+        _diag(task_id, floor_diag_line(home, _cam, _auto_size, check=walk_check))
+    except Exception:  # noqa: BLE001
+        pass
     # ★ 范围自检：碰撞体 sceneBounds 不该远大于模型自身包围盒（大到 2.5 倍以上说明离群点没裁掉，
     #   引擎会在稀疏巨型网格里找不到立足点 ⇒ 进得去走不了，实测丽水莲都 300m 高即为此）
     try:
