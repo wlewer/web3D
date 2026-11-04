@@ -9,7 +9,7 @@
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
+import { App, Button, Card, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
@@ -191,68 +191,47 @@ const LodConvertPanel: React.FC = () => {
 
   return (
     <Card loading={loading} style={{ maxWidth: 760 }}>
-      {/* ★ 左右并排两个 Alert（紧凑利用 drawer 宽度，info + warning 并列） */}
+      {/* ★★ 2026-11-04（用户反馈：原两条横幅价值低、且半失实）：
+           ① 原「官方建议 ≥100 万走分级」——官方文档并无此建议，且「规模分流」开关**只对 <30MB 文件生效**
+              （≥30MB 一律强制建 LOD，见 model_convert.py:1983），放在首屏当"总纲"是误导；
+           ② 原「源格式必须是原始 PLY」——并不"必须"：.sog/.spz/meta.json 都会先归一化成 PLY
+              （代价是二次量化），只是"PLY 优先"。
+           改为：首屏只放**当前生效配置摘要**（档位 / 三参数 / 来源 / 分流状态），细节收进 ⓘ。 */}
       <div
         style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          columnGap: 12,
-          alignItems: 'start',
+          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+          background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6,
+          padding: '8px 12px', margin: '2px 0 4px', fontSize: 12, color: '#595959',
         }}
       >
-        <Alert
-          type="info"
-          style={{ padding: '8px 0', border: 'none', borderRadius: 0 }}
-          message={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              Streamed SOG 分级转换参数
-              <Tooltip
-                title={
-                  <div style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
-                    官方建议：≥ 100 万 Gaussian 才生成分级 Streamed SOG；更小的模型用单文件 .sog 反而更快（体积优势）。
-                    默认「规模分流」关闭，行为与改造前一致。
-                    各字段详细说明见下面各标题旁的 ⓘ 图标（鼠标悬停查看）。
-                  </div>
-                }
-              >
-                <InfoCircleOutlined style={{ cursor: 'help', fontSize: 14 }} />
-              </Tooltip>
-            </span>
+        <Tag color={value.chunk_profile === 'official' ? 'volcano' : value.chunk_profile === 'custom' ? 'gold' : 'green'}>
+          {value.chunk_profile === 'official' ? '质量优先 / 官方'
+            : value.chunk_profile === 'custom' ? '自定义参数' : '本机稳定 / 自动降档'}
+        </Tag>
+        <span>每块 <b>{value.chunk_count}K</b> · extent <b>{value.chunk_extent}m</b> · min <b>{value.lod_chunk_min}K</b></span>
+        <span>
+          规模分流：
+          <b>{value.scale_split_enabled ? '开' : '关'}</b>
+          {value.scale_split_enabled
+            ? `（<${Math.round(Number(value.min_lod_splats) / 10000)}万点的源转单级 .sog）`
+            : '（仅影响 <30MB 文件；≥30MB 一律强制建分级 LOD）'}
+        </span>
+        <Tooltip
+          title={
+            <div style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
+              <b>源格式</b>：优先原始 PLY（一次量化、无损）。没有 PLY 时 .sog/.spz/meta.json 会被先归一化成 PLY
+              再建 LOD——属于二次量化，色彩/位置精度会再掉一档，仅在无 PLY 可用时接受。
+              <br /><br />
+              <b>规模分流</b>：≥30MB 的源一律建分级 LOD（强制，不受开关影响）；&lt;30MB 才看本开关 + 阈值，关着就走单级 .sog。
+              <br /><br />
+              <b>档位</b>：safe=64K/2m（本机核显实测跑通）；official=512K/16m（官方默认，块少体积小，需较强 GPU）。
+            </div>
           }
-          description={<span style={{ fontSize: 12 }}>官方建议 ≥ 100 万走分级，默认「规模分流」关闭。ⓘ 看完整说明。</span>}
-        />
-
-        {/* ★ 源格式硬性约束：标题始终可见（防踩坑），详细说明收进 ⓘ 避免占空间 */}
-        <Alert
-          type="warning"
-          style={{ padding: '8px 0', border: 'none', borderRadius: 0, marginTop: 0 }}
-          message={
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              ⚠ 源格式必须是原始 PLY（output.ply）
-              <Tooltip
-                title={
-                  <div style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
-                    <b>优先原始 PLY 直转</b>（一次量化零损失，本机已验证的主通道）。
-                    无原始 PLY 的存量模型，后端自动走 SOG/SPZ 降级归一化——会触发<b>二次量化</b>，
-                    色彩与位置精度<b>再降一档</b>，仅在无源可用时接受。
-
-                    <b>为什么：</b>sog-lod 的设计意图是「<b>原始高斯 → 一次量化 → 结束</b>」，
-                    <b>不要走「量化 → 再量化」</b>。
-
-                    <b>运维建议：</b>模型入库时<b>保留 PLY 源文件</b> —— SOG 供前端展示（体积小、加载快），
-                    PLY 作为再加工源（供 LOD 转换 / 重新压缩）。
-
-                    注：耗时瓶颈 = 抽稀 merge priorities（纯 CPU 计算）+ 组装 k-means（GPU）。
-                    GPU(auto) 通道实录：264MB/117万点全链路约 18 分钟（抽稀 ~4 分钟 + 组装 13 分钟）。
-                  </div>
-                }
-              >
-                <InfoCircleOutlined style={{ cursor: 'help', fontSize: 14 }} />
-              </Tooltip>
-            </span>
-          }
-          description={<span style={{ fontSize: 12 }}>二次量化会损精度。ⓘ 看完整说明（4 段）。</span>}
-        />
+        >
+          <span style={{ cursor: 'help', color: '#8c8c8c' }}>
+            <InfoCircleOutlined /> 参数依据
+          </span>
+        </Tooltip>
       </div>
 
       {/* ★★ 2026-11-04（用户诉求）：分块档位模板（页签二选一，默认「本机稳定」）
@@ -310,7 +289,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="启用规模分流"
-            desc="开启后：源 PLY 点数低于阈值的模型改生成单文件 .sog（符合官方建议）。已有 lod-meta.json 的模型不受影响，仍重建分级产物。"
+            desc="只对 <30MB 的源生效：开=源点数低于阈值时转单级 .sog；关=单级 .sog。≥30MB 的源一律强制建分级 LOD（不受本开关影响）。已有 lod-meta.json 的模型照常重建。"
           />
           <Switch
             checked={value.scale_split_enabled}
@@ -322,7 +301,7 @@ const LodConvertPanel: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
             title="分级阈值（Gaussian 数）"
-            desc="源 PLY 点数 ≥ 该值走分级 Streamed SOG，< 走单文件 .sog。口径为源 PLY 点数（非 lod-meta.json 的堆叠总量）。"
+            desc="仅当「规模分流」开启且源 <30MB 时生效：源点数 ≥ 阈值走分级，< 阈值走单级 .sog。口径为源点数。"
           />
           <InputNumber
             min={1}
