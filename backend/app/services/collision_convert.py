@@ -3750,6 +3750,40 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                     await asyncio.sleep(20)     # 等驱动自恢复（与 LOD 的 TDR 重试同口径）
                     _ok = await _collision_task(model_id, _home, _rel, _url, probe,
                                                 extra_urls=extra_urls, opts=_opts_try, model_name=name)
+                # ★★ 2026-11-04 更优兜底：常规 carve 失败时，**优先尝试混合**(真实几何+地板)，
+                #   仅对可快速解码源(PLY/meta.json，非 lod-meta/SOG)尝试，避免慢源再触发长解码；
+                #   混合失败/非快源再走下方"合成房间"兜底。
+                if (not _ok and not (opts or {}).get("room_mode") and not (opts or {}).get("hybrid_mode")
+                        and bool((opts or {}).get("auto_room_fallback", True))):
+                    try:
+                        _try_src = _pick_source(_home, _url, extra_urls, model_id)
+                        _fast = bool(_try_src and _try_src.suffix.lower() in (".ply", ".json")
+                                     and "lod-meta" not in _try_src.name.lower())
+                    except Exception:  # noqa: BLE001
+                        _fast = False
+                    if _fast:
+                        try:
+                            _mark(batch_id, current=f"{current} · 混合兜底")
+                            from app.services.collision_convert import build_hybrid_collision as _hb
+                            _rh = await _hb(model_id)
+                            if _rh.get("ok"):
+                                _ok = True
+                                logger.info(f"[collision] {model_id} 常规失败 ⇒ 混合兜底成功：{_rh}")
+                                try:
+                                    from app.api.v1.model_convert import _upsert_db_record as _ups4
+                                    await _ups4(
+                                        f"{TASK_PREFIX}{model_id[:8]}", "completed", 100,
+                                        f"常规失败→已用混合兜底（真实几何+地板，可走 {_rh.get('walk_area_m2')}m²）",
+                                        file_name=f"碰撞体 · {name}" if name else f"碰撞体 · {model_id[:8]}",
+                                        target_format=TARGET_FORMAT, model_id=model_id,
+                                        output_path=str(_voxel_paths(_home)[0]) if _home else "",
+                                    )
+                                except Exception:  # noqa: BLE001
+                                    pass
+                            else:
+                                logger.info(f"[collision] {model_id} 混合兜底未达标，转合成房间：{_rh.get('reason')}")
+                        except Exception as _e:  # noqa: BLE001
+                            logger.warning(f"[collision] {model_id} 混合兜底异常：{_e}")
                 # ★★ 2026-11-04 自动兜底（默认开）：常规 carve 全部失败（含 TDR 自愈）时，
                 #   自动改用「合成房间」保证产出可走进的碰撞体，避免"点了没产物"的死胡同。
                 #   安全护栏：仅当模型**已有网格产物**（home 有 scene.voxel.json）时才自动兜底——
