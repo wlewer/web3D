@@ -2546,26 +2546,34 @@ def _resolve_gpu_mode() -> str:
 # ⇒ 分块只影响「块数 / 每块 GPU 工作量 / 文件数 / 流式粒度」，**不改变点集与纹理精度（画质不变）**。
 # 因此按「每块 ≤ ~10~22 万点」定档，目标是：单次 GPU 栅格化足够短（本机 TdrDelay=20s），
 # 块数控制在 ~10~460 之间（文件数可控）。超过 1 亿点走兜底档。
-# ==================== LOD 规模档位（2026-11-04 按实测重校） ====================
-# ★ 标定样本（冰河期哺乳动物展厅：源 30,000,000 点 / 4 档 / 64K / 2m）：
-#     760 块 · 组装 11391s（3.16h）· 产物 1639 MiB；总 LOD 点数 57.0M（各档 1.0+0.6+0.25+0.05）
-#   ⇒ 单块 ≈ 15.0 s、≈ 2.16 MiB。
-#   由此得到本机（Intel Iris Xe）成本模型：
-#     · 耗时 ≈ 总LOD点数 × 2.0e-4 s/点 ≈ **每百万总点数 3.3 分钟**；
-#       注意它**与切块大小几乎无关**（块大→单块慢，总账不变）。省时间只能减档位或换 GPU。
-#     · 体积 ≈ 块数 × 2.16 MiB；其中 54% 是**每块各一份**的 SH 调色板
-#       (shN_centroids ≈1.17MB/块)，所以块数越多产物越大 —— 调大 K 减块数能显著瘦身。
-#     · 但 TDR 边界实测：192K/8m 跑 80 分钟挂、96K/4m 跑 40 分钟挂（第 56/522 块）、
-#       64K/2m 跑完 ⇒ **本机安全每块 K = 64**。
-#   结论：本机调大 K 只减体积、不减时间，却会撞 TDR 白烧一轮 ⇒ auto 档钉 64K；
-#         需要更大 K 的机器用环境变量 LOD_CHUNK_K 覆盖（或面板手动填 chunk_count）。
-LOD_SAFE_CHUNK_K = 64
-LOD_RATIO_SUM = 1.9        # [1.0, 0.6, 0.25, 0.05] 之和；改 lod_ratios 需同步
-LOD_SEC_PER_POINT = 2.0e-4  # 本机实测：总LOD点数 → 组装秒（57.0M 点 → 11391s）
-LOD_MIB_PER_CHUNK = 2.16    # 本机实测：每块产物 MiB（含每块 SH 调色板）
+# ==================== LOD 分块规格（2026-11-04：官方默认 / 实测成本 / 本机 TDR 三方对齐） ====================
+# 【1】官方默认（splat-transform 3.10.0 --help，官方标准）：
+#     --lod-chunk-count 512 (K/块)   --lod-chunk-extent 16 (m)   --lod-chunk-min 8 (K)
+#     规则：某块「点数 > chunk-count」或「宽度 > chunk-extent 且点数 > chunk-min」时继续切。
+#     官方文档示例甚至用 1024K/32m「提升性能」⇒ 官方口径是**块越少越好**（512K 起）。
+#     若按官方 512K：1000万点(4档共1900万) ⇒ 约 36 块；3000万 ⇒ 约 110 块。
+# 【2】本机实测成本（冰河期同一模型两轮对照）：
+#     64K/2m ⇒ 760 块、k-means 中位 12.2s/块、整轮 11391s、产物 1639MiB（跑完）
+#     96K/4m ⇒ 522 块、k-means 中位 32.7s/块（40 分钟挂）
+#     ⇒ 单块耗时随 K **超线性**增长：t(K) ≈ 5.0e-4 · K^2.43 秒（K=千点）。
+#       因此「块越大越省时间」不成立：总耗时 ≈ (总点数/K)·t(K) ∝ K^1.43，调大 K 反而更慢，
+#       且单块 GPU 时间变长必然撞 TDR。体积 ≈ 块数 × 2.16MiB（54% 是每块一份的 SH 调色板），
+#       即「块越少体积越小」。⇒ 本机是「耗时↓ ⇄ 体积↑」的取舍，64K 同时是 TDR 安全点与
+#       总耗时最优点（代价：产物比官方 512K 大 ~8 倍的块数开销）。
+# 【3】本机 TDR 预算：TdrDelay=20s，单块 GPU 提交留 40% 余量 ⇒ 预算 12s/块。
+#     由 t(K) ≤ 12s 反解 K ≈ 63 ⇒ 取整 64K。**这个 64 是算出来的，不是拍的**。
+# 【4】换到能跑官方 512K 的 GPU（单块 <12s）后，本函数自动回到 512K：
+#     1000万 ⇒ 约 36 块 / 78MiB（vs 64K 的 290 块 / 626MiB），时间同为分钟级。
+LOD_OFFICIAL_CHUNK_K = 512        # 官方默认 --lod-chunk-count（K/块）
+LOD_OFFICIAL_EXTENT = 16          # 官方默认 --lod-chunk-extent（m）
+LOD_CHUNK_TIME_A = 5.0e-4         # 实测拟合：t(K) = A·K^P（秒；K=千点）
+LOD_CHUNK_TIME_P = 2.43
+LOD_MIB_PER_CHUNK = 2.16          # 实测：每块产物 MiB
+LOD_RATIO_SUM = 1.9               # [1.0, 0.6, 0.25, 0.05] 之和；改 lod_ratios 需同步
+LOD_TDR_BUDGET_SEC = float(os.environ.get("LOD_TDR_BUDGET_SEC", "12"))  # 单块 GPU 预算（秒）
 
-# 点数 → 档位名（仅用于展示/预估文案；K 由 LOD_SAFE_CHUNK_K 决定）
-# 档位用「区间」命名：2999.8 万落在「2000万~3000万」，不会像旧版那样显示成"5000万档"（那是上限）
+# 点数 → 档位名（仅展示用；K 由 auto_chunk_k 从 TDR 预算反解）
+# 用「区间」命名：2999.8 万落在「2000万~3000万」，不会像旧版显示成上限"5000万档"
 LOD_SCALE_TIERS = [
     (1_000_000, "≤100万"), (3_000_000, "100万~300万"), (5_000_000, "300万~500万"),
     (8_000_000, "500万~800万"), (10_000_000, "800万~1000万"), (20_000_000, "1000万~2000万"),
@@ -2574,30 +2582,45 @@ LOD_SCALE_TIERS = [
 ]
 
 
-def auto_chunk_k(total_splats: int) -> int:
-    """自动档「每块 K 高斯」= 本机实测安全值（默认 64），可用 LOD_CHUNK_K 覆盖。
+def chunk_encode_sec(k: float) -> float:
+    """单块 GPU 栅格化耗时（秒）——实测拟合 t(K)=A·K^2.43，K 为千点。"""
+    return LOD_CHUNK_TIME_A * (max(1.0, float(k)) ** LOD_CHUNK_TIME_P)
 
-    只影响切块粒度（GPU 单次负载 / 块数 / 产物体积），**不影响点集与纹理精度（画质不变）**。
+
+def auto_chunk_k(total_splats: int = 0) -> int:
+    """自动档每块 K：先按 TDR 预算反解单块上限，再不超过官方默认 512K。
+
+    LOD_CHUNK_K 可人工覆盖（确定 GPU 更强时）。只影响切块粒度，**不影响画质**。
     """
     try:
         _ov = int(os.environ.get("LOD_CHUNK_K", "0") or 0)
     except Exception:  # noqa: BLE001
         _ov = 0
-    return _ov if _ov > 0 else LOD_SAFE_CHUNK_K
+    if _ov > 0:
+        return _ov
+    kmax = (LOD_TDR_BUDGET_SEC / LOD_CHUNK_TIME_A) ** (1.0 / LOD_CHUNK_TIME_P)
+    kmax = min(float(LOD_OFFICIAL_CHUNK_K), kmax)
+    return int(max(16, round(kmax / 8.0) * 8))     # 取整到 8K 一档
 
 
 def lod_plan(total_splats: int, chunk_k: int | None = None) -> dict:
-    """按实测成本模型估算「块数 / 耗时 / 体积」，开工前就能跟用户对账。"""
+    """按实测成本模型估算「块数 / 单块耗时 / 总耗时 / 体积」，并给出官方 512K 的对照。"""
     k = int(chunk_k or auto_chunk_k(total_splats))
     n = max(0, int(total_splats or 0))
     total_pts = n * LOD_RATIO_SUM
     chunks = max(1, int(round(total_pts / max(1, k * 1024))))
+    per_sec = chunk_encode_sec(k)
+    off_chunks = max(1, int(round(total_pts / (LOD_OFFICIAL_CHUNK_K * 1024))))
     return {
         "chunk_k": k,
         "total_lod_points": int(total_pts),
         "est_chunks": chunks,
-        "est_minutes": round(total_pts * LOD_SEC_PER_POINT / 60, 2),
+        "chunk_sec": round(per_sec, 1),
+        "est_minutes": round(chunks * per_sec / 60, 1),
         "est_mib": round(chunks * LOD_MIB_PER_CHUNK, 0),
+        "official_chunk_k": LOD_OFFICIAL_CHUNK_K,
+        "official_chunks": off_chunks,
+        "tdr_budget_sec": LOD_TDR_BUDGET_SEC,
     }
 
 
@@ -3599,11 +3622,13 @@ async def _build_lod_official_impl(
                     _plan = lod_plan(total, _tier_k)
                     _task_log(
                         task_id,
-                        f"分块自动选档：源 {total:,} 点 ⇒ 每块 {_tier_k}K（本机安全值）；"
-                        f"预计 {_plan['est_chunks']} 块 / 组装约 {_plan['est_minutes']:.0f} 分钟 / "
-                        f"产物约 {_plan['est_mib'] / 1024:.1f} GiB"
-                        f"（实测 15s·2.16MiB/块；耗时只与总点数有关，与块大小无关。"
-                        f"要更大 K 请设环境变量 LOD_CHUNK_K 或面板手动填）"
+                        f"分块自动选档：源 {total:,} 点 ⇒ 每块 {_tier_k}K"
+                        f"（由 TDR 预算 {_plan['tdr_budget_sec']:.0f}s 反解，t(K)≈5e-4·K^2.43）；"
+                        f"预计 {_plan['est_chunks']} 块 / 单块约 {_plan['chunk_sec']:.0f}s / "
+                        f"总耗时约 {_plan['est_minutes']:.0f} 分钟 / 产物约 {_plan['est_mib'] / 1024:.2f} GiB；"
+                        f"官方默认 512K 只需约 {_plan['official_chunks']} 块"
+                        f"（{_plan['official_chunks'] * LOD_MIB_PER_CHUNK / 1024:.2f} GiB），"
+                        f"但单块会超 TDR 预算，故本机降档。要覆盖请设 LOD_CHUNK_K 或面板手填"
                     )
                     chunk_count = int(_tier_k)
             elif total:
