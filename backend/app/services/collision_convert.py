@@ -2186,6 +2186,17 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     st = str(src.get("scene_type") or "auto").lower()
     if st in ("auto", "indoor", "outdoor", "object"):
         o["scene_type"] = st
+    # ★ 2026-11-04 合成房间（碰撞专用稳定兜底）：显式开启才走「地板+四周墙」空心壳，
+    #   与常规 carve 完全互斥（默认关，避免误伤有真实几何的室内模型）。
+    o["room_mode"] = bool(src.get("room_mode"))
+    _num("room_wall_h", 1.5, 8.0)          # 房间墙高（米），默认 3.0
+    if "ground_y" in src:
+        try:
+            _gy = float(src["ground_y"])
+            if _gy == _gy:                 # 允许负值（模型跨 y<0 时用户手填真实地面）
+                o["ground_y"] = round(_gy, 3)
+        except (TypeError, ValueError):
+            pass
     return o
 
 
@@ -2608,6 +2619,35 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             return False
     except OSError as e:
         await _state("failed", 0, f"模型目录不可用（{home}）：{e}")
+        return False
+
+    # ★★ 2026-11-04 合成房间分支（碰撞专用稳定兜底）：显式开启 room_mode 时，
+    #   不再走 carve 常规通道，直接用「地板+四周墙」空心壳（复用 build_room_collision 的
+    #   备份/回滚/验收同一套逻辑）。与常规通道互斥，默认关，避免误伤有真实几何的室内模型。
+    if o.get("room_mode"):
+        from app.services.collision_convert import build_room_collision as _build_room
+        await _state("running", 20,
+                     "合成房间碰撞：按真实地面层生成「地板+四周墙」空心壳（碰撞专用，不动渲染画面）..."
+                     + (f"（手填地面 y={o.get('ground_y')}m）" if o.get("ground_y") is not None else ""))
+        async with _global_build_lock(task_id):
+            r = await _build_room(
+                model_id,
+                wall_h=float(o.get("room_wall_h") or 3.0),
+                voxel_size=(float(o["voxel_size"]) if o.get("voxel_size") else None),
+                ground_y=(float(o["ground_y"]) if o.get("ground_y") is not None else None),
+            )
+        if r.get("ok"):
+            await _state(
+                "completed", 100,
+                f"合成房间完成：可走 {r.get('walk_area_m2')}m²、地面连续性 {r.get('continuity')}、"
+                f"墙高 {o.get('room_wall_h') or 3.0}m（{r.get('sec')}s）",
+                file_size=f"{round((r.get('size_bytes') or 0) / 1024)} KB",
+            )
+            return True
+        await _state("failed", 0,
+                     f"合成房间未达标：{r.get('reason')}"
+                     + (f"（{r.get('issues')}）" if r.get("issues") else "")
+                     + (f"（{r.get('err')}）" if r.get("err") else ""))
         return False
     # ★ 生成前记录目录清单：成功后核对"只多了 2 个产物文件"，保证模型目录不被污染
     try:
@@ -3733,6 +3773,134 @@ async def _stream_then_collision(relay: list) -> None:
             await _lod_task(_mid, _abs, _expect)
         except Exception as e:  # noqa: BLE001 —— 单个模型失败不影响后续模型
             logger.warning(f"[collision] 接力转流式异常（{_name}）: {e}")
+
+
+async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
+                               voxel_size: Optional[float] = None,
+                               ground_y: Optional[float] = None) -> dict:
+    """为「地面碎片/拥挤/超大」的模型生成【合成房间碰撞】（碰撞专用、不动渲染画面）。
+
+    流程：先备份现有产物(.colbak) → 用现有网格(世界系)的占地+地面层生成"地板+四周墙"空心房间
+    → 调 splat-transform 体素化 → 用产品**同一套** walk_verdict 验收 → 不达标自动回滚。
+    ground_y：用户手填的真实地面高度（米，世界系），给了就**不再自动猜地面**（优先于网格最平层）。
+    安全：只写 scene.voxel.*，绝不改渲染/model_url/删源文件；失败回滚，可一键恢复旧产物。
+    返回 {ok, walk_area_m2, floor_y, voxel_size, sec, ...}。
+    """
+    from app.utils.model_path import detect_collision_url
+    from app.services import auto_convert as _ac
+    from app.services import synthetic_room as _sr
+    from app.api.v1.model_convert import _splat_transform_cmd
+
+    home = home_dir(model_id, _read_model_url_sync(model_id) or "")
+    rel = None
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            if row is None:
+                return {"ok": False, "reason": "no_model"}
+            _murl = row.model_url or ""
+        home = home_dir(model_id, _murl)
+        rel = home_rel(model_id, _murl)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": f"db_error:{e}"}
+    if home is None or rel is None:
+        return {"ok": False, "reason": "shared_dir（需先转流式/LOD 获得独立目录）"}
+    home.mkdir(parents=True, exist_ok=True)
+    # 世界系占地 + 地面：优先现有网格(world)；否则用世界 bbox 底
+    g = _VoxelGrid.load(home)
+    res = voxel_size
+    if g is not None:
+        nx, ny, nz = g.num
+        best = (0, 0)
+        for iy in range(ny):
+            c = sum(1 for ix in range(nx) for iz in range(nz) if g.solid_ix(ix, iy, iz))
+            if c > best[0]:
+                best = (c, iy)
+        floor_y = g.min[1] + (best[1] + 1) * g.res
+        b_lo = [g.min[0], floor_y, g.min[2]]
+        b_hi = [g.min[0] + nx * g.res, floor_y + wall_h, g.min[2] + nz * g.res]
+        if res is None:
+            res = g.res
+    else:
+        bF_lo, bF_hi, _s = _bounds_for(model_id, _murl)
+        tf = await _display_transform(model_id)
+        b_lo, b_hi = _aabb_to_world(bF_lo, bF_hi, tf)
+        floor_y = float(b_lo[1])
+        b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
+        if res is None:
+            res = 0.14
+    # ★ 用户手填地面优先：模型跨 y<0 / 自动最平层可能不是真实地面时，按真实地面重建地板
+    if ground_y is not None:
+        floor_y = float(ground_y)
+        b_lo = [b_lo[0], floor_y, b_lo[2]]
+        b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
+    if res is None:
+        res = 0.14
+    size = [round(b_hi[0] - b_lo[0], 2), round(wall_h, 2), round(b_hi[2] - b_lo[2], 2)]
+    cli = _splat_transform_cmd()
+    saved = _backup_voxel(home)
+    _t0 = time.time()
+    br = _sr.build_room_voxel(cli, home, b_lo=b_lo, b_hi=b_hi, floor_y_world=float(floor_y),
+                              voxel_size=float(res), wall_h=wall_h)
+    if not br.get("ok"):
+        _restore_voxel(saved)
+        return {"ok": False, "reason": "build_failed", "err": br.get("err")}
+    cam = await _saved_camera(model_id)
+    verdict = walk_verdict(home, cam, size)
+    if not verdict.get("ok"):
+        _restore_voxel(saved)           # 验收不过 → 回滚旧产物，绝不留残次品
+        return {"ok": False, "reason": "walk_gate_failed", "issues": verdict.get("issues")}
+    _retain_backup(saved)
+    js, bn = _voxel_paths(home)
+    try:
+        size_bytes = js.stat().st_size + bn.stat().st_size
+    except OSError:
+        size_bytes = 0
+    url = detect_collision_url(rel)
+    hz = _voxel_horizontal(js)
+    m = verdict.get("metrics") or {}
+
+    def apply(row):
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        prev = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        walk_ok = bool(hz is None or (hz[0] >= MIN_WALK_HORIZONTAL and hz[1] >= MIN_WALK_HORIZONTAL))
+        meta["collision"] = {
+            **prev, "has_collision": True,
+            "eligible": walk_ok, "reason": "ready" if walk_ok else "ready_but_small",
+            "url": url, "horizontal": hz or prev.get("horizontal"),
+            "size": size, "size_bytes": size_bytes,
+            "duration_sec": round(time.time() - _t0, 1),
+            "fill_strategy": "合成房间(room·碰撞专用·室内近似地面)",
+            "source_kind": "synthetic_room",
+            "walk_ok": verdict.get("ok", True), "walk_issues": verdict.get("issues") or [],
+            "walk_metrics": m,
+            "products": ["scene.voxel.json", "scene.voxel.bin"],
+            "auto_voxel_note": f"合成房间：地板+四周墙(空心壳)，地面 y≈{round(float(floor_y),2)}m；"
+                               f"内部为空(展品不参与碰撞)、地面为近似平面",
+            "generated_at": _now_iso(),
+        }
+        row.metadata_json = meta
+    await _ac._update_model_row(model_id, apply)
+    return {"ok": True, "walk_area_m2": m.get("walk_area_m2"), "floor_y": round(float(floor_y), 2),
+            "voxel_size": float(res), "sec": round(time.time() - _t0, 1),
+            "continuity": m.get("floor_continuity"), "size_bytes": size_bytes}
+
+
+def _read_model_url_sync(model_id: str) -> Optional[str]:
+    """同步读 model_url（仅用于在 async DB 查询前估算 home，失败返回 None）。"""
+    try:
+        c = _db(True)
+        c.row_factory = __import__("sqlite3").Row
+        try:
+            r = c.execute("select model_url from models_3d where id=?", (model_id,)).fetchone()
+            return r["model_url"] if r else None
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 async def submit_collision_batch(model_ids: list, force: bool = False,

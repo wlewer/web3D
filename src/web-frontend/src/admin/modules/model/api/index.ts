@@ -254,6 +254,12 @@ export const modelApi = {
         carve_r?: number;
         fill_size?: number;
         fill_mode?: 'auto' | 'room' | 'outdoor' | 'none';
+        /** 合成房间（碰撞专用稳定兜底）：用「地板+四周墙」空心壳代替 carve */
+        room_mode?: boolean;
+        room_wall_h?: number;
+        /** 手填真实地面 Y（米，世界系，可负）；留空=自动判地面 */
+        ground_y?: number | null;
+        [k: string]: unknown;
       };
     },
   ) => {
@@ -271,6 +277,21 @@ export const modelApi = {
       model_ids: modelIds, force: opts?.force, opts: opts?.opts,
     });
   },
+
+  /**
+   * 【合成房间碰撞】单模型同步生成「地板+四周墙」空心壳碰撞体（碰撞专用稳定兜底）。
+   * 先备份旧产物(.colbak)，walk_verdict 不达标自动回滚；不改渲染画面 / model_url / 源文件。
+   */
+  buildRoomCollision: (modelId: string, opts?: { wall_h?: number; voxel_size?: number; ground_y?: number | null }) =>
+    axiosInstance.post<{
+      ok: boolean; reason?: string; walk_area_m2?: number; floor_y?: number;
+      voxel_size?: number; sec?: number; continuity?: number; size_bytes?: number; err?: string;
+    }>('/settings/model-convert/build-room-collision', {
+      model_id: modelId,
+      wall_h: opts?.wall_h,
+      voxel_size: opts?.voxel_size,
+      ground_y: opts?.ground_y,
+    }, { timeout: 600_000 }),
 
   /**
    * 碰撞体任务诊断日志（提交参数 / 每档尝试的 CLI 命令与统计 / 判定原因 / 失败原因）。

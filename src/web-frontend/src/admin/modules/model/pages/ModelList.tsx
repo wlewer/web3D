@@ -353,6 +353,12 @@ export interface CollisionOpts {
   filter_box: boolean;     // 按模型包围盒裁掉离群点（防碰撞体被天空噪点撑爆 ⇒ 走不动）
   filter_box_margin: number; // 裁剪边距（米）
   filter_cluster: boolean; // 官方第一步：按 seed 只保留连通簇（去掉远离主体的 floaters）
+  /** 合成房间（碰撞专用稳定兜底）：跳过 carve，直接用「地板+四周墙」空心壳。
+   *  适合地面碎片/拥挤/超大模型——室内能稳定走进，代价是展品不参与碰撞、地面为近似平面。 */
+  room_mode: boolean;
+  room_wall_h: number;     // 合成房间墙高（米）
+  /** 手填真实地面高度（米，世界系）：模型跨 y<0 / 自动判错地面时用，留空=自动 */
+  ground_y: number | null;
 }
 const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   // 默认与后端 DEFAULT_OPTS 一致（carve_h 1.7 = 1.5 胶囊 + 0.2 悬空；预算是 2400 万，与行走自检上限对齐）
@@ -360,6 +366,7 @@ const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   fill_mode: 'auto', scene_type: 'auto',
   auto_voxel: true, max_voxels: 24, decimate_target: 0,
   filter_box: true, filter_box_margin: 1.0, filter_cluster: true,
+  room_mode: false, room_wall_h: 3.0, ground_y: null,
 };
 // ★ 参数记忆：改过一次就记住（避免每次重新填）；读不到/损坏则回默认。
 const COLLISION_OPTS_KEY = 'admin_collision_opts_v2';
@@ -375,6 +382,9 @@ function loadCollisionOpts(): CollisionOpts {
     //   悄悄套到所有模型——室内展厅就显示成户外。这里每次默认回到「自动判定」，由服务端按
     //   可走层高度重新判（现已被修正为能正确判室内）。
     merged.scene_type = 'auto';
+    // 合成房间是"每模型"的一次性兜底开关：不全局记忆（否则每次默认开着，误伤正常模型）
+    merged.room_mode = false;
+    if (!Number.isFinite(Number(merged.room_wall_h)) || Number(merged.room_wall_h) <= 0) merged.room_wall_h = 3.0;
     if (!Number.isFinite(Number(merged.max_voxels)) || Number(merged.max_voxels) <= 0) merged.max_voxels = 24;
     return merged;
   } catch {
@@ -458,6 +468,48 @@ const CollisionOptsForm: React.FC<{
           placeholder="0=自动"
           value={value.decimate_target}
           onChange={(v) => onChange({ ...value, decimate_target: v ?? 0 })}
+        />
+      </Col>
+    </Row>
+    {/* 合成房间（碰撞专用稳定兜底）：显式开启才走「地板+四周墙」空心壳，与 carve 互斥 */}
+    <Row gutter={8} align="middle" style={{ marginTop: 6 }}>
+      <Col span={8}>
+        <Space size={6}>
+          <Switch
+            size="small"
+            checked={!!value.room_mode}
+            onChange={(v: boolean) => onChange({ ...value, room_mode: v })}
+          />
+          <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>合成房间碰撞</span>
+          <Tooltip
+            title={(
+              <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+                <div>跳过 carve，直接用「地板+四周墙」空心壳生成碰撞体，<b>碰撞专用、不动渲染画面</b>。</div>
+                <div style={{ marginTop: 4 }}>适用：地面碎片/拥挤/超大模型——室内能稳定走进；不达标自动回滚旧产物。</div>
+                <div style={{ marginTop: 4, color: '#faad14' }}>代价：房间内部为空（<b>展品不参与碰撞</b>），地面为<b>近似平面</b>。</div>
+              </div>
+            )}
+          >
+            <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf' }} />
+          </Tooltip>
+        </Space>
+      </Col>
+      <Col span={8}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>房间墙高 (m)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} min={1.5} max={8} step={0.1}
+          disabled={!value.room_mode}
+          value={value.room_wall_h}
+          onChange={(v) => onChange({ ...value, room_wall_h: v ?? 3.0 })}
+        />
+      </Col>
+      <Col span={8}>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>真实地面 Y (m，可负)</div>
+        <InputNumber
+          size="small" style={{ width: '100%' }} step={0.1}
+          placeholder="留空=自动判地面"
+          value={value.ground_y as any}
+          onChange={(v) => onChange({ ...value, ground_y: (v === null || v === undefined) ? null : Number(v) })}
         />
       </Col>
     </Row>

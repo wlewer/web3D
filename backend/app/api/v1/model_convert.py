@@ -5912,6 +5912,33 @@ async def build_collision(
     return await submit_collision_batch(ids, force=force, opts=opts)
 
 
+@router.post("/model-convert/build-room-collision",
+             summary="生成【合成房间碰撞】（地面碎片/拥挤/超大模型的稳定兜底·碰撞专用）")
+async def build_room_collision_api(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """把碰撞做成"地板+四周墙"的空心房间壳——数据差/拥挤/超大也能稳定走进室内。
+
+    body: {"model_id": "...", "wall_h"?: 3.0, "voxel_size"?: 0.14}
+    安全：先备份旧产物(.colbak)；只写 scene.voxel.*；walk_verdict 不达标自动回滚；不改渲染/model_url。
+    代价：房间内部为空、展品不参与碰撞、地面近似平面（见返回 auto_voxel_note）。
+    """
+    body = await request.json()
+    mid = str(body.get("model_id") or "").strip()
+    if not mid:
+        return {"ok": False, "message": "需要 model_id"}
+    from app.services.collision_convert import build_room_collision
+    vs = body.get("voxel_size")
+    gy = body.get("ground_y")
+    return await build_room_collision(
+        mid,
+        wall_h=float(body.get("wall_h") or 3.0),
+        voxel_size=(float(vs) if vs else None),
+        ground_y=(float(gy) if gy is not None and str(gy).strip() != "" else None),
+    )
+
+
 @router.get("/model-convert/build-collision/status", summary="查询碰撞体生成批次状态")
 async def build_collision_status(current_user: User = Depends(require_role("admin"))):
     """返回最近批次状态列表（最新在前），前端轮询显示「生成中/排队中/完成/失败」。"""

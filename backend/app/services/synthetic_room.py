@@ -96,11 +96,12 @@ def generate_room_ply(out_ply: Path, *, b_lo, b_hi, floor_y_world: float,
     return count
 
 
-def build_room_voxel(cli_js: str, out_dir: Path, *, b_lo, b_hi, floor_y_world: float,
+def build_room_voxel(cli_cmd, out_dir: Path, *, b_lo, b_hi, floor_y_world: float,
                      voxel_size: float, wall_h: float = 3.0, opacity: float = 0.1,
                      timeout: int = 300) -> dict:
     """生成合成房间 PLY → 调 splat-transform 体素化为 <out_dir>/scene.voxel.json(+bin)。
 
+    cli_cmd：完整命令前缀（如 ["node", ".../cli.mjs"] 或 ["splat-transform.cmd"]）。
     返回 {ok, points, sec, out, err}。仅写 out_dir 内 scene.voxel.*；不碰任何源文件/渲染。
     """
     import time
@@ -108,10 +109,12 @@ def build_room_voxel(cli_js: str, out_dir: Path, *, b_lo, b_hi, floor_y_world: f
     out_dir.mkdir(parents=True, exist_ok=True)
     ply = out_dir / "_synthetic_room.ply"
     dst = out_dir / "scene.voxel.json"
+    if isinstance(cli_cmd, str):
+        cli_cmd = ["node", cli_cmd]
     t0 = time.time()
     try:
         n = generate_room_ply(ply, b_lo=b_lo, b_hi=b_hi, floor_y_world=floor_y_world, wall_h=wall_h)
-        r = subprocess.run(["node", cli_js, str(ply), str(dst),
+        r = subprocess.run([*cli_cmd, str(ply), str(dst),
                             "--voxel-size", str(voxel_size), "--voxel-opacity", str(opacity)],
                            capture_output=True, timeout=timeout)
         ok = (r.returncode == 0 and dst.is_file())
