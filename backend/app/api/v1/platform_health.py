@@ -20,6 +20,7 @@ from app.models.user import User
 from app.dependencies import require_role
 from app.services import platform_health as ph
 from app.services import health_store as hs
+from app.services import health_state as hstate
 
 router = APIRouter()
 
@@ -122,3 +123,17 @@ async def health_set_settings(body: SettingsBody, current_user: User = Depends(r
     except Exception:  # noqa: BLE001
         st["scheduler_running"] = False
     return st
+
+
+# ==================== 问题生命周期台账（新/持续/已恢复） ====================
+@router.get("/health/issues/states", summary="问题台账（按指纹归并的持续事件）")
+async def health_issue_states(
+    status: Optional[str] = None,
+    limit: int = 200,
+    current_user: User = Depends(require_role("admin")),
+):
+    """把多次巡检归并成"事件"：每条含 first_seen/last_seen/occurrences/status(new|ongoing|resolved)。
+
+    status 可选过滤；默认按 新→持续→已恢复、再按最近活跃排序。
+    """
+    return {"states": hstate.list_states(status=status, limit=limit), "counts": hstate.counts()}

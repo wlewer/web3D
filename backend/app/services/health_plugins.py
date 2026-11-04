@@ -17,7 +17,7 @@ _LOCAL_CLI = ROOT / "node_modules" / "@playcanvas" / "splat-transform" / "bin" /
 
 @register_check("dependency_splat_transform", scope="pipeline", order=70,
                 title="依赖：splat-transform CLI（LOD/碰撞）", default_severity="high",
-                module="LOD / 碰撞",
+                module="LOD / 碰撞", route="/admin/settings/model-convert", entry="ModelConvertPage",
                 description="确认 LOD 转换 / 碰撞体素化所需的 splat-transform 可用"
                             "（全局 CLI 或仓库 node_modules 内的 cli.mjs，与运行时选择一致）。",
                 boundary="只检测可用性，不自动安装依赖（装包属外部变更，需人工确认）。")
@@ -35,6 +35,7 @@ def check_splat_cli(ctx: Ctx) -> list:
 
 @register_check("dependency_opencv", scope="media", order=80, title="依赖：opencv（视频抽帧）",
                 default_severity="high", module="视频抽帧",
+                route="/admin/media/video-imgs", entry="VideoToImgsPage",
                 description="抽帧真正依赖 cv2.VideoCapture（media.py）；import 失败则视频抽帧不可用。",
                 boundary="ffmpeg 仅个别冷门容器需要，不作硬依赖（避免误报）；只检测不安装。")
 def check_opencv(ctx: Ctx) -> list:

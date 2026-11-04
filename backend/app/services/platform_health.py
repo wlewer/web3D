@@ -69,7 +69,7 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                    fixable: bool = False, title: str = "", only_deep: bool = False,
                    default_severity: str = "medium", description: str = "",
                    boundary: str = "", fixer: Optional[str] = None,
-                   module: str = ""):
+                   module: str = "", route: str = "", entry: str = ""):
     """注册一个巡检项（插件化入口）。checker 签名：fn(ctx) -> list[dict]（可为 async）。
 
     返回的 dict 至少含：kind / severity(high|medium|low) / detail；
@@ -81,8 +81,10 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
       · boundary        ：安全边界/不做什么（如"只报告、不自动改模型源文件"），
                           这是**安全设计**而非功能缺失，必须在界面写清；
       · fixer           ：可自修时对应的修复器名（出现在审计里，便于追溯）；
-      · module          ：更细的功能模块归属（如"模型转换/碰撞""查看器/编辑器"），
-                          比 scope 更贴近"具体在哪个功能模块界面"，用于问题定位。
+      · module          ：更细的功能模块归属（如"模型转换/碰撞""查看器/编辑器"）；
+      · route           ：该问题对应的**后台功能模块界面路径**（如 /admin/settings/model-convert），
+                          前端把"功能模块"列做成可点直达链接 → "具体在哪个界面"一目了然；
+      · entry           ：注册入口/组件名（菜单 component_key 或模块标识），用于"按注册入口巡检"归类。
     """
     if default_severity not in SEVERITY_RANK:
         default_severity = "medium"
@@ -93,15 +95,16 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                          "only_deep": only_deep, "fn": fn,
                          "default_severity": default_severity,
                          "description": description, "boundary": boundary,
-                         "fixer": fixer, "module": module}
+                         "fixer": fixer, "module": module, "route": route, "entry": entry}
         return fn
     return deco
 
 
 def registered() -> list:
-    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修/模块归属）。"""
+    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修/模块归属/界面路径）。"""
     return [{"name": c["name"], "scope": c["scope"], "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
-             "module": c.get("module", ""), "title": c["title"],
+             "module": c.get("module", ""), "route": c.get("route", ""), "entry": c.get("entry", ""),
+             "title": c["title"],
              "fixable": c["fixable"], "only_deep": c["only_deep"],
              "default_severity": c.get("default_severity", "medium"),
              "description": c.get("description", ""),
@@ -240,6 +243,7 @@ def audit_tail(n: int = 60) -> list:
 # ==================== 内置检查项 ====================
 @register_check("services", scope="infra", order=10, fixable=True, title="服务端口存活",
                 default_severity="high", fixer="start_service", module="系统服务/端口",
+                route="", entry="系统服务/端口",
                 description="检测后端(8000)/前端(5173)端口是否监听；掉线则站点不可用。",
                 boundary="仅当无 splat-transform 建造进程时才自动拉起；有建造任务时只报告，"
                          "避免打断数小时的 LOD/碰撞。")
@@ -269,6 +273,7 @@ def check_services(ctx: Ctx) -> list:
 @register_check("task_consistency", scope="pipeline", order=20, fixable=True,
                 title="任务记录与进程一致性（僵尸/终态）",
                 default_severity="high", fixer="fix_zombie / fix_terminal", module="模型转换 / 碰撞",
+                route="/admin/settings/model-convert", entry="ModelConvertPage",
                 description="核对 convert_tasks 心跳与实际建造进程：僵尸（已死仍 running）、"
                             "终态未写（产物已在但记录还 running）、隐形建造（有进程但无记录）。",
                 boundary="只改任务记录的 status/progress（并同步 status.json）；"
@@ -315,7 +320,7 @@ def check_task_consistency(ctx: Ctx) -> list:
 
 
 @register_check("disk", scope="infra", order=30, title="磁盘余量",
-                default_severity="high", module="磁盘/存储",
+                default_severity="high", module="磁盘/存储", route="", entry="系统存储",
                 description="检测磁盘剩余空间；低于 15GB 告警（<10GB 会拖累 LOD/碰撞、写产物失败）。",
                 boundary="只报告，不自动清理（清盘可能误删用户模型/产物，属不可逆操作）。")
 def check_disk(ctx: Ctx) -> list:
@@ -331,6 +336,7 @@ def check_disk(ctx: Ctx) -> list:
 
 @register_check("lod_tmp", scope="pipeline", order=40, title="中间件占用",
                 default_severity="low", module="LOD 中间件",
+                route="/admin/settings/model-convert", entry="ModelConvertPage",
                 description="统计各模型 _lod_tmp 中间件合计体积；keep_intermediates 缓存过大时提示。",
                 boundary="只报告，不自动删除（中间件用于重建秒级复用，删除需人工择机）。")
 def check_lod_tmp(ctx: Ctx) -> list:
@@ -349,6 +355,7 @@ def check_lod_tmp(ctx: Ctx) -> list:
 
 @register_check("viewer_assets", scope="frontend", order=50, title="viewer 脚本引用完整性",
                 default_severity="high", module="查看器 / 编辑器",
+                route="/admin/templates", entry="supersplat-viewer26",
                 description="核对 viewer index.html 里 <script src> 引用的 mod 文件是否都在盘上"
                             "（重命名/删除会导致白屏或功能静默消失，服务端却 200）。",
                 boundary="只读比对文件存在性，不改任何前端文件。")
@@ -374,7 +381,7 @@ def check_viewer_assets(ctx: Ctx) -> list:
 
 
 @register_check("router_mounts", scope="backend", order=60, title="路由挂载一致性",
-                default_severity="high", module="后端路由",
+                default_severity="high", module="后端路由", route="", entry="backend/main.py",
                 description="静态核对 main.py：include_router(X.router) 但未 import X ⇒ 启动即失败的前置检查。",
                 boundary="只读源码比对，不改代码（连启动都失败的项应由开发修复）。")
 def check_router_mounts(ctx: Ctx) -> list:
@@ -401,6 +408,7 @@ def check_router_mounts(ctx: Ctx) -> list:
 
 @register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True,
                 title="前端类型检查（深度，慢）", default_severity="high", module="前端工程",
+                route="", entry="web-frontend(tsc)",
                 description="跑 tsc --noEmit 抓 TypeScript 类型错误（约 1~2 分钟，仅深度巡检执行）。",
                 boundary="只读类型检查，不改代码。")
 def check_frontend_typecheck(ctx: Ctx) -> list:
@@ -528,6 +536,8 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                 it["scope"] = c["scope"]
                 it["scope_cn"] = SCOPE_CN.get(c["scope"], c["scope"])
                 it["module"] = c.get("module", "")
+                it["route"] = c.get("route", "")
+                it["entry"] = c.get("entry", "")
                 it["fixable"] = bool(c["fixable"])
                 it["severity_rank"] = SEVERITY_RANK.get(it.get("severity"), 1)
                 issues.append(it)
@@ -538,7 +548,8 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         except Exception as e:  # noqa: BLE001 —— 检查器自己坏了也要可见
             issues.append({"check": c["name"], "scope": c["scope"],
                            "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
-                           "module": c.get("module", ""), "kind": "checker_error",
+                           "module": c.get("module", ""), "route": c.get("route", ""),
+                           "entry": c.get("entry", ""), "kind": "checker_error",
                            "severity": "medium", "subject": c["name"], "severity_rank": 1,
                            "detail": f"检查器异常：{type(e).__name__}: {e}"})
 
@@ -565,6 +576,14 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "audit_lines": lines,
     }
     if persist:
+        # ★ 问题生命周期台账：本次出现的 new/ongoing，本次跑了但消失的→resolved
+        #   （只对 checks_run 内的项判恢复，避免"局部/定向巡检"把没跑到的项误判为已恢复）。
+        #   reconcile 会就地给 rep["issues"] 富化 lifecycle/first_seen/occurrences。
+        try:
+            from app.services import health_state as _hstate
+            _hstate.reconcile(rep)
+        except Exception:  # noqa: BLE001 —— 台账异常绝不影响巡检结果
+            pass
         try:
             from app.services import health_store as _hs
             rep["run_id"] = _hs.save_run(rep, trigger_by=trigger, duration_ms=rep["duration_ms"])

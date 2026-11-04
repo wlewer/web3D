@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons';
 import UnifiedTable, { type UnifiedTableColumn } from '@/admin/components/UnifiedTable';
 import { message } from '@/shared/message';
+import { useNavigate } from 'react-router-dom';
 
 const API_BASE = '/api/v1';
 
@@ -39,15 +40,24 @@ async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 type Sev = 'high' | 'medium' | 'low';
+type Lifecycle = 'new' | 'ongoing' | 'resolved';
 interface Issue {
-  check: string; scope: string; scope_cn: string; module: string; kind: string;
-  severity: Sev; severity_rank: number; subject?: string; detail?: string; action?: string; fixable?: boolean;
+  check: string; scope: string; scope_cn: string; module: string; route?: string; entry?: string;
+  kind: string; severity: Sev; severity_rank: number; subject?: string; detail?: string;
+  action?: string; fixable?: boolean;
+  lifecycle?: Lifecycle; first_seen?: string; occurrences?: number; is_new?: boolean;
+}
+interface LedgerRow {
+  fingerprint: string; check_name: string; scope: string; kind: string; subject?: string;
+  severity: Sev; detail?: string; first_seen: string; last_seen: string; occurrences: number;
+  status: Lifecycle;
 }
 interface Report {
   ts: string; mode: string; trigger: string; deep: boolean; checks_run: string[];
   issues: Issue[]; counts: { total: number; high: number; medium: number; low: number };
   status: 'green' | 'yellow' | 'red'; healthy: boolean; fixed_count: number;
   duration_ms: number; audit_lines: string[]; run_id?: number | null;
+  lifecycle_summary?: { new: number; ongoing: number; resolved: number };
 }
 interface RunRow {
   id: number; ts: string; trigger_by: string; mode: string; deep: number;
@@ -75,14 +85,22 @@ const STATUS_META: Record<string, { badge: 'success' | 'warning' | 'error'; text
   red: { badge: 'error', text: '红 · 高危', alert: 'error' },
 };
 const TRIGGER_CN: Record<string, string> = { manual: '手动', auto: '自动', cli: '命令行' };
+const LC_META: Record<string, { color: string; text: string }> = {
+  new: { color: 'red', text: '新' },
+  ongoing: { color: 'orange', text: '持续' },
+  resolved: { color: 'green', text: '已恢复' },
+};
 
 const PlatformHealthPage: React.FC = () => {
+  const navigate = useNavigate();
   const [deep, setDeep] = useState(false);
   const [runScope, setRunScope] = useState('');          // 手动巡检范围：''=全局
   const [running, setRunning] = useState(false);
   const [applying, setApplying] = useState(false);
   const [rep, setRep] = useState<Report | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
+  const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [ledgerCounts, setLedgerCounts] = useState<{ new: number; ongoing: number; resolved: number }>({ new: 0, ongoing: 0, resolved: 0 });
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
   const [audit, setAudit] = useState<string[]>([]);
   const [settings, setSettings] = useState<HealthSettings>({
@@ -106,16 +124,24 @@ const PlatformHealthPage: React.FC = () => {
   const loadSettings = useCallback(async () => {
     try { setSettings(await apiFetch<HealthSettings>('/system/health/settings')); } catch { /* ignore */ }
   }, []);
+  const loadLedger = useCallback(async () => {
+    try {
+      const d = await apiFetch<{ states: LedgerRow[]; counts: { new: number; ongoing: number; resolved: number } }>('/system/health/issues/states?limit=300');
+      setLedger(d.states || []); setLedgerCounts(d.counts || { new: 0, ongoing: 0, resolved: 0 });
+    } catch { /* ignore */ }
+  }, []);
 
-  const runChecks = useCallback(async () => {
+  const runChecks = useCallback(async (opts?: { kinds?: string[] }) => {
     setRunning(true); setErr('');
     try {
-      const q = `deep=${deep ? 'true' : 'false'}${runScope ? `&scope=${encodeURIComponent(runScope)}` : ''}`;
-      const d = await apiFetch<Report>(`/system/health/checks?${q}`);
-      setRep(d); await Promise.all([loadAudit(), loadHistory()]);
+      const parts = [`deep=${deep ? 'true' : 'false'}`];
+      if (runScope) parts.push(`scope=${encodeURIComponent(runScope)}`);
+      if (opts?.kinds?.length) parts.push(`kinds=${encodeURIComponent(opts.kinds.join(','))}`);
+      const d = await apiFetch<Report>(`/system/health/checks?${parts.join('&')}`);
+      setRep(d); await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
       message.success(d.healthy ? '巡检完成：无高危问题' : `巡检完成：${d.counts.high} 个高危问题`);
     } catch (e: any) { setErr(e?.message || '巡检失败'); } finally { setRunning(false); }
-  }, [deep, runScope, loadAudit, loadHistory]);
+  }, [deep, runScope, loadAudit, loadHistory, loadLedger]);
 
   const fix = useCallback(async (dryRun: boolean) => {
     setApplying(true); setErr('');
@@ -124,10 +150,10 @@ const PlatformHealthPage: React.FC = () => {
         method: 'POST', body: JSON.stringify({ confirm: true, dry_run: dryRun, deep }),
       });
       if (d.issues) setRep(d);
-      await Promise.all([loadAudit(), loadHistory()]);
+      await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
       message.success(dryRun ? '预演完成（未做任何修改）' : `自修完成：处理 ${d.fixed_count ?? 0} 项`);
     } catch (e: any) { setErr(e?.message || '执行失败'); } finally { setApplying(false); }
-  }, [deep, loadAudit, loadHistory]);
+  }, [deep, loadAudit, loadHistory, loadLedger]);
 
   const saveSettings = useCallback(async (patch: Partial<HealthSettings>) => {
     try {
@@ -140,7 +166,7 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); runChecks();
+    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); runChecks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -165,8 +191,27 @@ const PlatformHealthPage: React.FC = () => {
       render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
     },
     {
-      title: '功能模块', dataIndex: 'module', key: 'module', width: 150,
-      render: (v: string, r) => <Space size={4}><Tag>{r.scope_cn || r.scope}</Tag><span style={{ fontSize: 12 }}>{v || '—'}</span></Space>,
+      title: '功能模块', dataIndex: 'module', key: 'module', width: 170,
+      render: (v: string, r) => (
+        <Space size={4}>
+          <Tag>{r.scope_cn || r.scope}</Tag>
+          {r.route
+            ? <Typography.Link style={{ fontSize: 12 }} onClick={() => navigate(r.route!)} title={`直达 ${r.route}`}>{v || '—'}</Typography.Link>
+            : <span style={{ fontSize: 12 }}>{v || '—'}</span>}
+        </Space>
+      ),
+    },
+    {
+      title: '生命周期', dataIndex: 'lifecycle', key: 'lifecycle', width: 120,
+      render: (v: Lifecycle | undefined, r) => {
+        if (!v) return <Typography.Text type="secondary">—</Typography.Text>;
+        const m = LC_META[v];
+        return (
+          <Tooltip title={`首次发现 ${r.first_seen || '-'} ｜ 累计观察 ${r.occurrences ?? 1} 次`}>
+            <Tag color={m.color}>{m.text}{r.occurrences && r.occurrences > 1 ? ` ×${r.occurrences}` : ''}</Tag>
+          </Tooltip>
+        );
+      },
     },
     { title: '类型', dataIndex: 'kind', key: 'kind', width: 160, ellipsis: true },
     { title: '对象', dataIndex: 'subject', key: 'subject', width: 170, ellipsis: true },
@@ -219,6 +264,24 @@ const PlatformHealthPage: React.FC = () => {
     { title: '深度项', dataIndex: 'only_deep', key: 'only_deep', width: 80, fixed: 'right', render: (v: boolean) => (v ? <Tag color="purple">是</Tag> : '—') },
   ];
 
+  const ledgerColumns: UnifiedTableColumn<LedgerRow>[] = [
+    {
+      title: '状态', dataIndex: 'status', key: 'status', width: 90, fixed: 'left',
+      render: (v: Lifecycle) => <Badge status={v === 'new' ? 'error' : v === 'ongoing' ? 'warning' : 'success'} text={LC_META[v]?.text || v} />,
+    },
+    { title: '功能模块', dataIndex: 'check_name', key: 'check_name', width: 190 },
+    { title: '类型', dataIndex: 'kind', key: 'kind', width: 150, ellipsis: true },
+    { title: '对象', dataIndex: 'subject', key: 'subject', width: 160, ellipsis: true },
+    {
+      title: '级别', dataIndex: 'severity', key: 'severity', width: 80,
+      render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
+    },
+    { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
+    { title: '首次发现', dataIndex: 'first_seen', key: 'first_seen', width: 160 },
+    { title: '最近观察', dataIndex: 'last_seen', key: 'last_seen', width: 160 },
+    { title: '观察次数', dataIndex: 'occurrences', key: 'occurrences', width: 90, sorter: (a, b) => a.occurrences - b.occurrences },
+  ];
+
   const manualActions = (
     <Space wrap>
       <Tooltip title="巡检范围：全局=所有域；选具体域=只针对该功能模块（局部巡检）">
@@ -228,7 +291,13 @@ const PlatformHealthPage: React.FC = () => {
       <Tooltip title="勾选后追加前端 tsc 类型检查等慢项（约 1~2 分钟）">
         <Space size={4}><span style={{ fontSize: 12, color: '#8c8c8c' }}>深度</span><Switch size="small" checked={deep} onChange={setDeep} /></Space>
       </Tooltip>
-      <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={runChecks}>运行巡检</Button>
+      <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={() => runChecks()}>运行巡检</Button>
+      <Tooltip title="只跑『可自修』的检查项（僵尸/终态/服务），做定向体检">
+        <Button icon={<ToolOutlined />} loading={running}
+          onClick={() => runChecks({ kinds: registry.filter((r) => r.fixable).map((r) => r.name) })}>
+          只跑可自修项
+        </Button>
+      </Tooltip>
       <Button icon={<ApiOutlined />} loading={applying} onClick={() => fix(true)}>预演自修</Button>
       <Popconfirm title="执行安全自修？"
         description="仅处理三类：僵尸记录标失联 / 终态补写 completed / 服务掉线拉起。有建造进程时服务类自动跳过。"
@@ -263,8 +332,20 @@ const PlatformHealthPage: React.FC = () => {
         <UnifiedTable<Issue>
           storageKey="platform_health_issues" columns={issueColumns} dataSource={shownIssues}
           rowKey={(r) => `${r.scope}-${r.kind}-${r.subject || ''}-${r.check}`}
-          toolbar={issuesToolbar} scroll={{ x: 1200 }} pagination={{ pageSize: 10 }}
+          toolbar={issuesToolbar} scroll={{ x: 1320 }} pagination={{ pageSize: 10 }}
           emptyText={<Empty description={rep?.issues.length ? '无匹配筛选的问题' : '没有发现问题（健康）'} />}
+        />
+      ),
+    },
+    {
+      key: 'ledger', label: <Space><HistoryOutlined />问题台账（新{ledgerCounts.new}/持续{ledgerCounts.ongoing}/已恢复{ledgerCounts.resolved}）</Space>,
+      children: (
+        <UnifiedTable<LedgerRow>
+          storageKey="platform_health_ledger" columns={ledgerColumns} dataSource={ledger}
+          rowKey="fingerprint"
+          actions={<Button size="small" icon={<ReloadOutlined />} onClick={loadLedger}>刷新台账</Button>}
+          scroll={{ x: 1360 }} pagination={{ pageSize: 10 }}
+          emptyText={<Empty description="暂无问题事件" />}
         />
       ),
     },
@@ -330,6 +411,7 @@ const PlatformHealthPage: React.FC = () => {
             </Col>
           </Row>
         ) : <Empty description="尚未运行" />}
+        <StatusTrend runs={runs} />
       </Card>
 
       <Card size="small" style={{ marginBottom: 12 }}
@@ -390,5 +472,24 @@ const Metric: React.FC<{ label: string; value: React.ReactNode; color?: string }
     <div style={{ fontSize: 12, color: '#8c8c8c' }}>{label}</div>
   </div>
 );
+
+/** 近 N 次巡检状态趋势（红/黄/绿点，最新在右）：一眼看出"是在变好还是变坏"。 */
+const StatusTrend: React.FC<{ runs: RunRow[] }> = ({ runs }) => {
+  const recent = useMemo(() => [...runs].slice(0, 20).reverse(), [runs]);
+  if (recent.length < 2) return null;
+  const dot = (s: string) => (s === 'red' ? '#cf1322' : s === 'yellow' ? '#d46b08' : '#389e0d');
+  return (
+    <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>近 {recent.length} 次趋势：</Typography.Text>
+      <Space size={4}>
+        {recent.map((r) => (
+          <Tooltip key={r.id} title={`${r.ts} · ${TRIGGER_CN[r.trigger_by] || r.trigger_by} · ${r.mode === 'fix' ? '自修' : '只读'} · 高${r.high}/中${r.medium}/低${r.low}`}>
+            <span style={{ display: 'inline-block', width: 12, height: 12, borderRadius: '50%', background: dot(r.status) }} />
+          </Tooltip>
+        ))}
+      </Space>
+    </div>
+  );
+};
 
 export default PlatformHealthPage;
