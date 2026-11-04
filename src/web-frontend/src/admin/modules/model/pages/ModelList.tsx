@@ -954,6 +954,32 @@ const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
           <span style={{ color: '#bfbfbf' }}>（判错地面可手填「真实地面 Y」或用「合成房间碰撞」）</span>
         </div>
       )}
+      {/* ★ 行走自证（如实上屏，非估算）：可走面积=从海报落点【连通可达】的米²；连续性=可站面
+          主平面占比；可站面=引擎实际落脚高度；室内占比=可走面积/模型占地（低占比给橙色建议，
+          不判死——户外街道本就占比低，不能误杀）。 */}
+      {ready && (() => {
+        const wm: any = cm?.walk_metrics || {};
+        const col: any = wm.camera_column || {};
+        const area = wm.walk_area_m2;
+        const cont = wm.floor_continuity;
+        const icov = wm.interior_coverage;
+        if (area == null && cont == null && col.floor_y == null) return null;
+        const lowCov = typeof icov === 'number' && icov < 0.05;
+        return (
+          <div style={{ marginTop: 4, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
+            <span style={{ color: '#8c8c8c' }}>行走自证：</span>
+            可走 {area != null ? `${area}m²` : '—'}（出生点连通）
+            {cont != null ? ` · 连续性 ${Math.round(Number(cont) * 100)}%` : ''}
+            {col.floor_y != null ? ` · 可站面 y=${col.floor_y}m` : ''}
+            {typeof icov === 'number' ? ` · 室内占比 ${Math.round(icov * 100)}%` : ''}
+            {lowCov && (
+              <span style={{ color: '#fa8c16' }}>
+                {' '}· ⓘ 室内可走占比偏低，可能只走一小片（可加大体素预算或用合成房间）
+              </span>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );;
 };
