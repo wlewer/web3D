@@ -341,6 +341,23 @@ def probe_collision(model_id: str, model_url: str) -> dict:
         "seed": None,
         "probed_at": _now_iso(),
     }
+    # ★ 2026-11-04：地面分析（已有碰撞产物时，独立于包围盒逻辑，任何 return 前都带上）——
+    #   返回检测到的地面高度Y / 最平水平层覆盖率 / 判定，供"仅分析"如实展示"地面准不准/在哪段位"。
+    try:
+        _home0 = home_dir(model_id, model_url)
+        if _home0 is not None and _voxel_paths(_home0)[0].is_file():
+            _g0 = _VoxelGrid.load(_home0)
+            if _g0 is not None:
+                _by, _cov = _best_layer_coverage(_g0, stride=4)
+                out["ground"] = {
+                    "detected_floor_y": _by,
+                    "best_layer_coverage": _cov,
+                    "verdict": ("地面较连续（可正常出）" if _cov >= 45 else
+                                "地面部分/碎片（室内杂或地面被遮挡；需更细体素/合成地面/补拍）" if _cov >= 25 else
+                                "地面极稀疏（点云缺连续地面，建议补拍或合成地面）"),
+                }
+    except Exception:  # noqa: BLE001
+        pass
     try:
         rel = home_rel(model_id, model_url)
         if rel is None:
@@ -1284,19 +1301,22 @@ def walk_verdict(model_dir: Path, cam: Optional[list],
     return chk
 
 
-def _best_layer_coverage(g: "_VoxelGrid") -> tuple:
+def _best_layer_coverage(g: "_VoxelGrid", stride: int = 1) -> tuple:
     """最"平铺"的水平层：返回 (best_y, best_cov_pct)。用来判断【点云里到底有没有一片连续地面】。
-    覆盖 = 该 Y 层实心 XZ 格 / 全部 XZ 格。低 ⇒ 地面稀疏/碎片，再细体素也补不出"真实地面"。"""
+    覆盖 = 该 Y 层实心 XZ 格 / 采样 XZ 格。低 ⇒ 地面稀疏/碎片，再细体素也补不出"真实地面"。
+    stride>1 抽样加速（仅供探针/诊断用，精度够）。"""
     try:
         nx, ny, nz = g.num
-        base = nx * nz
+        st = max(1, int(stride))
+        xs = range(0, nx, st); zs = range(0, nz, st)
+        base = len(xs) * len(zs)
         if base <= 0:
             return (None, 0.0)
         best = (0, None)
         for iy in range(ny):
             cnt = 0
-            for ix in range(nx):
-                for iz in range(nz):
+            for ix in xs:
+                for iz in zs:
                     if g.solid_ix(ix, iy, iz):
                         cnt += 1
             if cnt > best[0]:
@@ -1341,7 +1361,7 @@ def floor_diag_line(model_dir: Path, cam: Optional[list],
     try:
         g = _VoxelGrid.load(model_dir)
         if g is not None:
-            by, cov = _best_layer_coverage(g)
+            by, cov = _best_layer_coverage(g, stride=4)
             _verdict = ("较连续（可正常出）" if cov >= 45 else
                         "部分/碎片（室内杂、点多被展品挡；需更细体素/合成地面/补拍）" if cov >= 25 else
                         "地面极稀疏（点云缺连续地面，建议补拍或合成地面）")
