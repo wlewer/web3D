@@ -19,11 +19,12 @@ from pydantic import BaseModel
 from app.models.user import User
 from app.dependencies import require_role
 from app.services import platform_health as ph
+from app.services import health_store as hs
 
 router = APIRouter()
 
 
-@router.get("/health/registry", summary="已注册的巡检项清单")
+@router.get("/health/registry", summary="已注册的巡检项清单（含说明/边界/默认级别/可修）")
 async def health_registry(current_user: User = Depends(require_role("admin"))):
     return {"checks": ph.registered(), "count": len(ph.registered())}
 
@@ -35,7 +36,7 @@ async def health_checks(
     current_user: User = Depends(require_role("admin")),
 ):
     """只读巡检：不会修改任何东西。deep=true 才跑 tsc 等慢检查（约 1~2 分钟）。"""
-    rep = await ph.run_checks(deep=deep, fix=False, scope=scope)
+    rep = await ph.run_checks(deep=deep, fix=False, scope=scope, trigger="manual")
     return rep
 
 
@@ -58,7 +59,8 @@ async def health_fix(body: FixBody, current_user: User = Depends(require_role("a
     """
     if not body.confirm:
         return {"success": False, "message": "需要 confirm=true 才执行自修（可先用 dry_run=true 预演）"}
-    rep = await ph.run_checks(deep=body.deep, fix=not body.dry_run, kinds=body.kinds)
+    rep = await ph.run_checks(deep=body.deep, fix=not body.dry_run, kinds=body.kinds,
+                              trigger="manual")
     rep["success"] = True
     return rep
 
@@ -67,3 +69,43 @@ async def health_fix(body: FixBody, current_user: User = Depends(require_role("a
 async def health_audit(lines: int = 80, current_user: User = Depends(require_role("admin"))):
     n = max(1, min(int(lines or 80), 500))
     return {"lines": ph.audit_tail(n)}
+
+
+# ==================== 列表信息记录（历史）+ 手自一体配置 ====================
+@router.get("/health/history", summary="巡检运行历史（后台列表记录）")
+async def health_history(limit: int = 50, current_user: User = Depends(require_role("admin"))):
+    return {"runs": hs.list_runs(limit)}
+
+
+@router.get("/health/history/{run_id}", summary="单次巡检详情（含全量 issues）")
+async def health_history_detail(run_id: int, current_user: User = Depends(require_role("admin"))):
+    d = hs.get_run(run_id)
+    if not d:
+        return {"found": False}
+    d["found"] = True
+    return d
+
+
+class SettingsBody(BaseModel):
+    enabled: Optional[bool] = None
+    auto_fix: Optional[bool] = None
+    interval_min: Optional[int] = None
+    deep: Optional[bool] = None
+    disabled_checks: Optional[list] = None
+
+
+@router.get("/health/settings", summary="读取自动巡检配置")
+async def health_get_settings(current_user: User = Depends(require_role("admin"))):
+    st = hs.get_settings()
+    try:
+        from app.services import health_scheduler as sched
+        st["scheduler_running"] = sched.is_running()
+    except Exception:  # noqa: BLE001
+        st["scheduler_running"] = False
+    return st
+
+
+@router.post("/health/settings", summary="更新自动巡检配置（手自一体开关）")
+async def health_set_settings(body: SettingsBody, current_user: User = Depends(require_role("admin"))):
+    patch = {k: v for k, v in body.dict().items() if v is not None}
+    return hs.set_settings(patch)

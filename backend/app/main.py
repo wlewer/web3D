@@ -819,10 +819,26 @@ def create_application() -> FastAPI:
         elif seed_path:
             logger.info("[AutoSeed] 跳过：当前目标库为 SQLite，无需自动同步")
 
+    # 平台健康巡检：自动调度器（手自一体；默认 enabled=False ⇒ 不自动跑，行为与今天一致）
+    @application.on_event("startup")
+    async def _start_health_scheduler():
+        try:
+            from app.services import health_store as _hs, health_scheduler as _sched
+            _hs.init()
+            _sched.start()
+            logger.info("[health] 自动巡检调度器已启动（enabled 由后台开关控制）")
+        except Exception as e:  # noqa: BLE001 —— 调度器异常不得影响服务启动
+            logger.warning(f"[health] 自动巡检调度器启动失败（忽略）: {e}")
+
     # 关闭事件
     @application.on_event("shutdown")
     async def shutdown_event():
         logger.info("Shutting down application")
+        try:
+            from app.services import health_scheduler as _sched
+            await _sched.stop()
+        except Exception:  # noqa: BLE001
+            pass
         # 关闭Redis连接
         redis_manager = get_redis_manager()
         await redis_manager.disconnect()

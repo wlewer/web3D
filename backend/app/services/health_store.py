@@ -1,0 +1,260 @@
+# -*- coding: utf-8 -*-
+"""健康巡检的持久化层（后台列表记录 + 自动调度配置的唯一真源）。
+
+职责（与 app/services/platform_health.py 配套）：
+  · health_runs  ：每次巡检一行（时间/触发方/模式/红绿黄状态/各级计数/耗时/issues 全量 JSON）
+  · health_settings：手自一体配置（是否自动、是否自动修复、间隔分钟、禁用检查项）
+
+为什么单独一层：巡检结果要能在后台「列表信息记录好」（历史可追溯、可统计趋势），
+而配置要能被 API（页面开关）、scheduler（自动循环）、CLI 三方共用同一份真源。
+
+存储选型：直接复用 web3d.db（sqlite3），与 platform_health._fix_* 的写库方式一致；
+所有写操作短事务 + timeout，避免与业务侧 SQLAlchemy 连接长时间争锁。表结构幂等创建。
+"""
+import json
+import sqlite3
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+DB = Path(__file__).resolve().parents[3] / "backend" / "web3d.db"
+
+# 自动调度默认值（默认关闭 = 与今天行为一致，零影响；开启后才周期性巡检/自修）
+DEFAULT_SETTINGS = {
+    "enabled": False,       # 自动巡检总开关
+    "auto_fix": False,      # 自动修复（仅对 fixable 项；有建造进程时服务类仍跳过）
+    "interval_min": 30,     # 自动巡检间隔（分钟）
+    "deep": False,          # 自动巡检是否含深度检查（tsc，慢）
+    "disabled_checks": [],  # 禁用（不参与自动巡检）的检查项名
+}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS health_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts             TEXT NOT NULL,
+  trigger_by     TEXT DEFAULT 'manual',   -- manual | auto | cli
+  mode           TEXT DEFAULT 'dry-run',  -- dry-run | fix
+  deep           INTEGER DEFAULT 0,
+  status         TEXT DEFAULT 'green',    -- green | yellow | red
+  total          INTEGER DEFAULT 0,
+  high           INTEGER DEFAULT 0,
+  medium         INTEGER DEFAULT 0,
+  low            INTEGER DEFAULT 0,
+  fixed          INTEGER DEFAULT 0,
+  duration_ms    INTEGER DEFAULT 0,
+  scopes         TEXT DEFAULT '[]',       -- 本次覆盖的 scope 列表 JSON
+  issues_json    TEXT DEFAULT '[]',       -- 全量问题 JSON（供详情回看）
+  created_at     TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_health_runs_ts ON health_runs(ts);
+
+CREATE TABLE IF NOT EXISTS health_settings (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled         INTEGER DEFAULT 0,
+  auto_fix        INTEGER DEFAULT 0,
+  interval_min    INTEGER DEFAULT 30,
+  deep            INTEGER DEFAULT 0,
+  disabled_checks TEXT DEFAULT '[]',
+  updated_at      TEXT
+);
+"""
+
+_initialized = False
+
+
+def _conn(ro: bool = False) -> sqlite3.Connection:
+    if ro and DB.is_file():
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=8)
+    else:
+        c = sqlite3.connect(str(DB), timeout=10)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def init() -> bool:
+    """幂等建表 + 写入默认设置行。返回是否可用（DB 不存在则 False，不抛异常）。"""
+    global _initialized
+    if _initialized:
+        return True
+    if not DB.is_file():
+        return False
+    try:
+        c = _conn()
+        try:
+            c.executescript(_SCHEMA)
+            c.execute(
+                "INSERT OR IGNORE INTO health_settings"
+                "(id, enabled, auto_fix, interval_min, deep, disabled_checks, updated_at)"
+                " VALUES(1, 0, 0, 30, 0, '[]', ?)",
+                (datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),),
+            )
+            c.commit()
+        finally:
+            c.close()
+        _initialized = True
+        return True
+    except Exception:  # noqa: BLE001 —— 持久化不可用绝不能拖垮巡检本身
+        return False
+
+
+def save_run(rep: dict, trigger_by: str = "manual", duration_ms: int = 0) -> Optional[int]:
+    """把一次 run_checks 的结果落库，返回新行 id（失败返回 None，绝不抛）。"""
+    if not init():
+        return None
+    counts = rep.get("counts") or {}
+    scopes = sorted({i.get("scope") for i in (rep.get("issues") or []) if i.get("scope")})
+    fixed = sum(1 for i in (rep.get("issues") or []) if i.get("action"))
+    try:
+        c = _conn()
+        try:
+            cur = c.execute(
+                "INSERT INTO health_runs(ts, trigger_by, mode, deep, status, total, high,"
+                " medium, low, fixed, duration_ms, scopes, issues_json)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    rep.get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                    trigger_by, rep.get("mode") or "dry-run", 1 if rep.get("deep") else 0,
+                    rep.get("status") or "green",
+                    int(counts.get("total") or 0), int(counts.get("high") or 0),
+                    int(counts.get("medium") or 0), int(counts.get("low") or 0),
+                    fixed, int(duration_ms or 0),
+                    json.dumps(scopes, ensure_ascii=False),
+                    json.dumps(rep.get("issues") or [], ensure_ascii=False),
+                ),
+            )
+            c.commit()
+            # 只保留最近 500 条，防止无限增长
+            c.execute("DELETE FROM health_runs WHERE id NOT IN "
+                      "(SELECT id FROM health_runs ORDER BY id DESC LIMIT 500)")
+            c.commit()
+            return int(cur.lastrowid)
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def list_runs(limit: int = 50) -> list:
+    """运行历史（最新在前）。issues_json 摘要不展开，避免列表过大。"""
+    if not init():
+        return []
+    n = max(1, min(int(limit or 50), 500))
+    try:
+        c = _conn(ro=True)
+        try:
+            rows = []
+            for r in c.execute(
+                "SELECT id, ts, trigger_by, mode, deep, status, total, high, medium, low,"
+                " fixed, duration_ms, scopes FROM health_runs ORDER BY id DESC LIMIT ?", (n,)):
+                d = dict(r)
+                d["scopes"] = _safe_json(d.get("scopes"), [])
+                rows.append(d)
+            return rows
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def get_run(run_id: int) -> Optional[dict]:
+    """单次运行详情（含全量 issues）。"""
+    if not init():
+        return None
+    try:
+        c = _conn(ro=True)
+        try:
+            r = c.execute("SELECT * FROM health_runs WHERE id=?", (int(run_id),)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            d["scopes"] = _safe_json(d.get("scopes"), [])
+            d["issues"] = _safe_json(d.get("issues_json"), [])
+            d.pop("issues_json", None)
+            return d
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def get_settings() -> dict:
+    """读取配置（缺失/DB 不可用 → 返回默认，保证调用方永远拿到完整字段）。"""
+    out = dict(DEFAULT_SETTINGS)
+    if not init():
+        return out
+    try:
+        c = _conn(ro=True)
+        try:
+            r = c.execute("SELECT * FROM health_settings WHERE id=1").fetchone()
+            if r:
+                out["enabled"] = bool(r["enabled"])
+                out["auto_fix"] = bool(r["auto_fix"])
+                out["interval_min"] = int(r["interval_min"] or 30)
+                out["deep"] = bool(r["deep"])
+                out["disabled_checks"] = _safe_json(r["disabled_checks"], [])
+                out["updated_at"] = r["updated_at"]
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def set_settings(patch: dict) -> dict:
+    """部分更新配置（只接受白名单字段），返回最新完整配置。"""
+    if not init():
+        return get_settings()
+    cur = get_settings()
+    enabled = bool(patch.get("enabled", cur["enabled"]))
+    auto_fix = bool(patch.get("auto_fix", cur["auto_fix"]))
+    try:
+        interval = int(patch.get("interval_min", cur["interval_min"]))
+    except (TypeError, ValueError):
+        interval = cur["interval_min"]
+    interval = max(1, min(interval, 24 * 60))
+    deep = bool(patch.get("deep", cur["deep"]))
+    disabled = patch.get("disabled_checks", cur["disabled_checks"])
+    if not isinstance(disabled, list):
+        disabled = cur["disabled_checks"]
+    disabled = [str(x) for x in disabled]
+    try:
+        c = _conn()
+        try:
+            c.execute(
+                "UPDATE health_settings SET enabled=?, auto_fix=?, interval_min=?, deep=?,"
+                " disabled_checks=?, updated_at=? WHERE id=1",
+                (1 if enabled else 0, 1 if auto_fix else 0, interval, 1 if deep else 0,
+                 json.dumps(disabled, ensure_ascii=False),
+                 datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")),
+            )
+            c.commit()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return get_settings()
+
+
+def last_auto_ts() -> Optional[str]:
+    """最近一次自动巡检的时间（scheduler 用来判断是否到点）。"""
+    if not init():
+        return None
+    try:
+        c = _conn(ro=True)
+        try:
+            r = c.execute("SELECT ts FROM health_runs WHERE trigger_by='auto'"
+                          " ORDER BY id DESC LIMIT 1").fetchone()
+            return r["ts"] if r else None
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _safe_json(raw, default):
+    try:
+        v = json.loads(raw) if isinstance(raw, str) else raw
+        return v if isinstance(v, type(default)) else default
+    except Exception:  # noqa: BLE001
+        return default
