@@ -1498,12 +1498,18 @@ def derive_ladder(opts: dict, scene_type: str,
     #   全部因"机位列向下无地面"被拒、ext-fill 只留 9% 孤岛。
     #   做法：floor 主档 + 跨度≥12m 时，在第 2 档插入 need_raw 半径的 floor-fill
     #   （不封顶到 FILL_DILATE_MAX —— 封顶值是为"贴墙机位"设的，大跨度展厅不适用）。
-    if (open_span and open_span >= 12.0 and flag == "--voxel-floor-fill"
-            and need_raw > FILL_DILATE_MAX):
+    # ★★ 2026-11-04（两轮实测同一结论）：**大跨度场景第 1 档就用大半径 floor-fill**。
+    #   冰河期（开放跨度 15m）两轮独立运行，最终产出合格产物的唯一策略都是
+    #   floor-fill≈8.6m（另一轮耗时 471s 才在第 7 档命中）；而 ext-fill 因"只留 seed 小簇"
+    #   或"机位列无地面"连续失败。故 span≥12m 时把它提到**第 1 档**，后面原有阶梯全部保留
+    #   作为回退（判错场景最多多花一次 ~70s，不会再逼近 9 分钟）。
+    if open_span and open_span >= 12.0 and need_raw > FILL_DILATE_MAX:
         _big = round(min(FILL_MAX, need_raw), 2)
-        plans.insert(1, {"label": f"outdoor/floor-fill{_big}",
+        # ★ 必须与实测胜出的那份「兜底-floor-fill8.62」完全同参：dy=dy0+1.0（抬高 1m）。
+        #   上一版只改了 fill 却用 dy=dy0，导致机位列差 1m 找不到地面而失败（run5 实测）。
+        plans.insert(0, {"label": f"floor-fill{_big}",
                          "fill": ("--voxel-floor-fill", str(_big)),
-                         "carve": carve, "opacity": str(op0), "dy": round(dy0, 2)})
+                         "carve": carve, "opacity": str(op0), "dy": round(dy0 + 1.0, 2)})
     if flag:
         # ★★ 2026-10-30（2026年丽水世界摄影 实测）：开放场景里"补全"恰恰会把可走空间填死 ——
         #    external-fill 把整片街区空中封壳灌满 ⇒ CLI 报 "blocked after dilation, no free
