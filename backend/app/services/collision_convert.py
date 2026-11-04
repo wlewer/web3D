@@ -3838,6 +3838,8 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
 
     home = home_dir(model_id, _read_model_url_sync(model_id) or "")
     rel = None
+    _prev_kind = None
+    _prev_floor = None
     try:
         from sqlalchemy import select as _sel
         from app.database import async_session_maker as _asm
@@ -3847,6 +3849,14 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
             if row is None:
                 return {"ok": False, "reason": "no_model"}
             _murl = row.model_url or ""
+            try:
+                _meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+                _col = _meta.get("collision") or {}
+                _prev_kind = _col.get("source_kind")
+                _pf = _col.get("room_floor_y")
+                _prev_floor = float(_pf) if _pf is not None else None
+            except Exception:  # noqa: BLE001
+                _prev_kind, _prev_floor = None, None
         home = home_dir(model_id, _murl)
         rel = home_rel(model_id, _murl)
     except Exception as e:  # noqa: BLE001
@@ -3854,36 +3864,67 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
     if home is None or rel is None:
         return {"ok": False, "reason": "shared_dir（需先转流式/LOD 获得独立目录）"}
     home.mkdir(parents=True, exist_ok=True)
-    # 世界系占地 + 地面：优先现有网格(world)；否则用世界 bbox 底
+    # 世界系占地 + 地面：优先现有网格(world)拿**水平 footprint**；地面高度按下述优先序，
+    # ★ 绝不用网格 min/最密层反推地面 —— 实测合成地板的体素厚度使网格底比传入 floor_y 低约
+    #   0.29m，从网格反推会让每次重建漂移（先上漂后下漂都发生过）。
     g = _VoxelGrid.load(home)
     res = voxel_size
     if g is not None:
         nx, ny, nz = g.num
+        b_xz_lo = [g.min[0], g.min[2]]
+        b_xz_hi = [g.min[0] + nx * g.res, g.min[2] + nz * g.res]
+        if res is None:
+            res = g.res
+    else:
+        b_xz_lo = b_xz_hi = None
+    # 地面高度优先序：① 用户手填 ground_y（真值）② 已落库的 room_floor_y（幂等重建，绝不漂）
+    #   ③ 首次生成：现网格最密层 +1 体素（对真实几何是合理地面估计）
+    if ground_y is not None:
+        floor_y = float(ground_y)
+        _floor_src = "ground_y(用户手填)"
+    elif _prev_kind == "synthetic_room" and _prev_floor is not None:
+        floor_y = _prev_floor
+        _floor_src = f"复用上次落库({_prev_floor}m·幂等)"
+    elif g is not None:
+        ny = g.num[1]
         best = (0, 0)
         for iy in range(ny):
-            c = sum(1 for ix in range(nx) for iz in range(nz) if g.solid_ix(ix, iy, iz))
+            c = sum(1 for ix in range(g.num[0]) for iz in range(g.num[2]) if g.solid_ix(ix, iy, iz))
             if c > best[0]:
                 best = (c, iy)
         floor_y = g.min[1] + (best[1] + 1) * g.res
-        b_lo = [g.min[0], floor_y, g.min[2]]
-        b_hi = [g.min[0] + nx * g.res, floor_y + wall_h, g.min[2] + nz * g.res]
-        if res is None:
-            res = g.res
+        _floor_src = "首次·最密层估计"
     else:
         bF_lo, bF_hi, _s = _bounds_for(model_id, _murl)
         tf = await _display_transform(model_id)
         b_lo, b_hi = _aabb_to_world(bF_lo, bF_hi, tf)
         floor_y = float(b_lo[1])
-        b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
-        if res is None:
-            res = 0.14
-    # ★ 用户手填地面优先：模型跨 y<0 / 自动最平层可能不是真实地面时，按真实地面重建地板
-    if ground_y is not None:
-        floor_y = float(ground_y)
+        _floor_src = "首次·模型bbox底"
+    # 水平占地：优先网格 footprint（已裁离群点）；无网格用世界 bbox
+    if b_xz_lo is not None:
+        b_lo = [b_xz_lo[0], floor_y, b_xz_lo[1]]
+        b_hi = [b_xz_hi[0], floor_y + wall_h, b_xz_hi[1]]
+    else:
         b_lo = [b_lo[0], floor_y, b_lo[2]]
         b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
     if res is None:
         res = 0.14
+    # ★ 体素预算夹紧（防 TDR）：薄壳房间虽空，但体素总数 = 各轴格数之积；25×38m 展厅在
+    #   0.05m 下约 2200 万格 > 弱 GPU 8M 上限 ⇒ 必然 DEVICE_HUNG。这里按体积/预算反解最小体素边长，
+    #   只"放大体素"保证能跑完（房间是平面+薄墙，粗体素不影响可走性）。用户显式设的边长只在
+    #   会超预算时才被放大，且返回/日志会记录实际生效值。
+    try:
+        _budget = 8_000_000 if gpu_is_weak() else 24_000_000
+        _dim = [max(1e-3, float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
+        _tot = (_dim[0] / res) * (_dim[1] / res) * (_dim[2] / res)
+        if _tot > _budget:
+            import math as _math
+            _new = round((_dim[0] * _dim[1] * _dim[2] / _budget) ** (1.0 / 3.0), 3)
+            logger.info(f"[collision] {model_id} 合成房间体素 {res}m 预估 {_tot/1e6:.1f}M 格超预算 "
+                        f"{_budget/1e6:.0f}M ⇒ 放大到 {_new}m（防止体素化 TDR）")
+            res = _new
+    except Exception:  # noqa: BLE001 —— 预算计算失败不阻断（极端情况下仍按原值尝试）
+        pass
     size = [round(b_hi[0] - b_lo[0], 2), round(wall_h, 2), round(b_hi[2] - b_lo[2], 2)]
     cli = _splat_transform_cmd()
     saved = _backup_voxel(home)
@@ -3920,6 +3961,8 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
             "duration_sec": round(time.time() - _t0, 1),
             "fill_strategy": "合成房间(room·碰撞专用·室内近似地面)",
             "source_kind": "synthetic_room",
+            "room_floor_y": round(float(floor_y), 3),
+            "room_floor_source": _floor_src,
             "walk_ok": verdict.get("ok", True), "walk_issues": verdict.get("issues") or [],
             "walk_metrics": m,
             "products": ["scene.voxel.json", "scene.voxel.bin"],
@@ -3930,6 +3973,7 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
         row.metadata_json = meta
     await _ac._update_model_row(model_id, apply)
     return {"ok": True, "walk_area_m2": m.get("walk_area_m2"), "floor_y": round(float(floor_y), 2),
+            "floor_src": _floor_src,
             "voxel_size": float(res), "sec": round(time.time() - _t0, 1),
             "continuity": m.get("floor_continuity"), "size_bytes": size_bytes}
 
