@@ -3662,32 +3662,43 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                                                 extra_urls=extra_urls, opts=_opts_try, model_name=name)
                 # ★★ 2026-11-04 自动兜底（默认开）：常规 carve 全部失败（含 TDR 自愈）时，
                 #   自动改用「合成房间」保证产出可走进的碰撞体，避免"点了没产物"的死胡同。
-                #   仅当本轮不是用户显式 room_mode；旧产物 .colbak 保留，可随时手动重建精确版。
+                #   安全护栏：仅当模型**已有网格产物**（home 有 scene.voxel.json）时才自动兜底——
+                #   此时房间占地取自真实既有网格(footprint 可信)；无网格的首生成失败不自动兜底，
+                #   否则会按原始 bbox 造出可能失控的巨型房间（交由用户显式勾选 room_mode）。
                 if (not _ok and not (opts or {}).get("room_mode")
                         and bool((opts or {}).get("auto_room_fallback", True))):
+                    _has_grid = False
                     try:
-                        _mark(batch_id, current=f"{current} · 合成房间兜底")
-                        from app.services.collision_convert import build_room_collision as _rb
-                        _r = await _rb(model_id)
-                        if _r.get("ok"):
-                            _ok = True
-                            logger.info(f"[collision] {model_id} 常规 carve 失败 ⇒ 合成房间兜底成功：{_r}")
-                            try:
-                                from app.api.v1.model_convert import _upsert_db_record as _ups3
-                                await _ups3(
-                                    f"{TASK_PREFIX}{model_id[:8]}", "completed", 100,
-                                    f"常规失败→已用合成房间兜底（可走 {_r.get('walk_area_m2')}m²，"
-                                    f"连续性 {_r.get('continuity')}）；可手动重建成精确版",
-                                    file_name=f"碰撞体 · {name}" if name else f"碰撞体 · {model_id[:8]}",
-                                    target_format=TARGET_FORMAT, model_id=model_id,
-                                    output_path=str(_voxel_paths(_home)[0]) if _home else "",
-                                )
-                            except Exception:  # noqa: BLE001
-                                pass
-                        else:
-                            logger.warning(f"[collision] {model_id} 合成房间兜底未达标：{_r.get('reason')}")
-                    except Exception as _e:  # noqa: BLE001
-                        logger.warning(f"[collision] {model_id} 合成房间兜底异常：{_e}")
+                        _has_grid = _VoxelGrid.load(_home) is not None
+                    except Exception:  # noqa: BLE001
+                        _has_grid = False
+                    if not _has_grid:
+                        logger.info(f"[collision] {model_id} 常规失败但无既有网格(footprint 不可信) "
+                                    f"⇒ 跳过自动合成房间兜底（可手动勾选 room_mode 并填 ground_y）")
+                    else:
+                        try:
+                            _mark(batch_id, current=f"{current} · 合成房间兜底")
+                            from app.services.collision_convert import build_room_collision as _rb
+                            _r = await _rb(model_id)
+                            if _r.get("ok"):
+                                _ok = True
+                                logger.info(f"[collision] {model_id} 常规 carve 失败 ⇒ 合成房间兜底成功：{_r}")
+                                try:
+                                    from app.api.v1.model_convert import _upsert_db_record as _ups3
+                                    await _ups3(
+                                        f"{TASK_PREFIX}{model_id[:8]}", "completed", 100,
+                                        f"常规失败→已用合成房间兜底（可走 {_r.get('walk_area_m2')}m²，"
+                                        f"连续性 {_r.get('continuity')}）；可手动重建成精确版",
+                                        file_name=f"碰撞体 · {name}" if name else f"碰撞体 · {model_id[:8]}",
+                                        target_format=TARGET_FORMAT, model_id=model_id,
+                                        output_path=str(_voxel_paths(_home)[0]) if _home else "",
+                                    )
+                                except Exception:  # noqa: BLE001
+                                    pass
+                            else:
+                                logger.warning(f"[collision] {model_id} 合成房间兜底未达标：{_r.get('reason')}")
+                        except Exception as _e:  # noqa: BLE001
+                            logger.warning(f"[collision] {model_id} 合成房间兜底异常：{_e}")
                 if _ok:
                     done += 1
                 else:
