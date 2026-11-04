@@ -1266,6 +1266,11 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
         #    实测依据（2026-10-31 刘祠堂背裸 carve）：平面占比 6%，但真实前端连点三下走了
         #    0.11/1.24/2.09m，机位 XZ 一点没偏 ⇒ 占比低不等于走不动。
         step = max(1.0, min(span_x, span_z) / 60.0)
+        # ★ 超大网格（>5000㎡，如 200m 长街道）逐列×净空扫描开销巨大（亿级体素查询 ⇒ 分钟级），
+        #   这里按面积再抽稀，把采样列数收敛到 ~1500；仅大场景触发，小场景(冰河期/丽水)不受影响。
+        _area_m2 = span_x * span_z
+        if _area_m2 > 5000.0:
+            step = max(step, (_area_m2 / 1500.0) ** 0.5)
         nx = int(span_x / step) + 1
         nz = int(span_z / step) + 1
         band = 3.0                      # 允许 ±3m 的高差（台阶/缓坡）
