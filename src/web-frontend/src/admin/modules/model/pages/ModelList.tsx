@@ -930,6 +930,16 @@ const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
           </span>
         </div>
       )}
+      {/* ★ 地面判定自证：自动判出的最平层高度/覆盖率/结论。模型跨 y<0 或判错地面时，
+          用户可在下方参数「真实地面 Y」手填校正，或改用「合成房间碰撞」稳定走进。 */}
+      {cm?.ground && (
+        <div style={{ marginTop: 4, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
+          <span style={{ color: '#8c8c8c' }}>地面判定：</span>
+          自动识别最平层 y={cm.ground.detected_floor_y ?? '—'}m、覆盖 {cm.ground.best_layer_coverage ?? '—'}%
+          {cm.ground.verdict ? ` · ${cm.ground.verdict}` : ''}
+          <span style={{ color: '#bfbfbf' }}>（判错地面可手填「真实地面 Y」或用「合成房间碰撞」）</span>
+        </div>
+      )}
     </div>
   );;
 };
