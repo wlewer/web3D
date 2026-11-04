@@ -5939,6 +5939,32 @@ async def build_room_collision_api(
     )
 
 
+@router.post("/model-convert/build-hybrid-collision",
+             summary="生成【混合碰撞】(真实几何+合成地板·保留展品/墙碰撞，地面连续)")
+async def build_hybrid_collision_api(
+    request: Request,
+    current_user: User = Depends(require_role("admin")),
+):
+    """真实点云粗体素 + 合成连续地板，一次体素化 —— 比"空房间"更贴近真实。
+
+    body: {"model_id": "...", "wall_h"?: 3.0, "voxel_size"?: 0.2, "ground_y"?: 0.42}
+    安全：先备份(.colbak)；只写 scene.voxel.*；walk_verdict 不达标自动回滚；不改渲染/model_url。
+    """
+    body = await request.json()
+    mid = str(body.get("model_id") or "").strip()
+    if not mid:
+        return {"ok": False, "message": "需要 model_id"}
+    from app.services.collision_convert import build_hybrid_collision
+    vs = body.get("voxel_size")
+    gy = body.get("ground_y")
+    return await build_hybrid_collision(
+        mid,
+        wall_h=float(body.get("wall_h") or 3.0),
+        voxel_size=(float(vs) if vs else None),
+        ground_y=(float(gy) if gy is not None and str(gy).strip() != "" else None),
+    )
+
+
 @router.get("/model-convert/build-collision/status", summary="查询碰撞体生成批次状态")
 async def build_collision_status(current_user: User = Depends(require_role("admin"))):
     """返回最近批次状态列表（最新在前），前端轮询显示「生成中/排队中/完成/失败」。"""

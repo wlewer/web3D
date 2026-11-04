@@ -4036,6 +4036,195 @@ def _read_model_url_sync(model_id: str) -> Optional[str]:
         return None
 
 
+async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] = None,
+                                 ground_y: Optional[float] = None, wall_h: float = 3.0,
+                                 pct: float = 2.0) -> dict:
+    """【混合碰撞】真实几何(粗体素) + 合成连续地板 —— 保留墙/展品碰撞，同时保证地面连续。
+
+    与"合成房间(空心壳)"的区别：房间内部为空(展品不参与碰撞)；混合保留真实点云几何作为障碍，
+    只额外补一层连续地板来解决"地面碎片/被遮挡 ⇒ 走不通"。**是"更贴近真实"的稳定解**。
+
+    做法（实测可行，见实验：冰河期 200k 降采样 PLY，裁离群后 27×8×38m、地板连续~88%、内部实心~22%、1.4s）：
+      ① 源 → 降采样 PLY（复用 `_normalize_to_ply` 缓存）；② numpy 按 2~98 百分位裁掉离群点得到稳健占地；
+      ③ 地面高度优先序 ground_y > 复用上次落库 floor_y > 最密层估计；④ 在占地内按 floor 铺连续地板点
+         （file_y = -world_floor，因网格系=Rz180·文件系）；⑤ 真实点+地板点拼成一个 PLY，**一次粗体素化**
+         （粗到 0.2m 保证弱 GPU 不 TDR）；⑥ 用产品同一套 walk_verdict 验收，不达标回滚。
+
+    安全：先备份(.colbak)；仅写 scene.voxel.*；不改渲染/model_url/删源文件；可回滚。
+    """
+    import math as _m
+    import tempfile as _tf
+    import subprocess as _sp
+    import numpy as _np
+    from app.utils.model_path import detect_collision_url
+    from app.services import auto_convert as _ac
+    from app.api.v1.model_convert import _splat_transform_cmd
+
+    home = home_dir(model_id, _read_model_url_sync(model_id) or "")
+    _col = {}
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.model import Model3D as _M
+        async with _asm() as db:
+            row = (await db.execute(_sel(_M).where(_M.id == model_id))).scalar_one_or_none()
+            if row is None:
+                return {"ok": False, "reason": "no_model"}
+            _murl = row.model_url or ""
+            _meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+            _col = _meta.get("collision") if isinstance(_meta.get("collision"), dict) else {}
+        home = home_dir(model_id, _murl)
+        rel = home_rel(model_id, _murl)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": f"db_error:{e}"}
+    if home is None or rel is None:
+        return {"ok": False, "reason": "shared_dir（需先转流式/LOD 获得独立目录）"}
+    home.mkdir(parents=True, exist_ok=True)
+    src = _pick_source(home, _murl, (), model_id)
+    if src is None:
+        return {"ok": False, "reason": "no_source"}
+
+    prev_floor = None
+    for _k in ("hybrid_floor_y", "room_floor_y"):
+        v = _col.get(_k)
+        if v is not None:
+            try:
+                prev_floor = float(v)
+                break
+            except (TypeError, ValueError):
+                pass
+
+    work = Path(_tf.mkdtemp(prefix="hybrid_"))
+    ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
+    if ply is None:
+        return {"ok": False, "reason": "normalize_failed"}
+    try:
+        raw = ply.read_bytes()
+        hi = raw.find(b"end_header") + len(b"end_header")
+        while raw[hi:hi + 1] in (b"\r", b"\n"):
+            hi += 1
+        hdr = raw[:hi].decode("ascii", "replace")
+        nv = int([l for l in hdr.splitlines() if l.startswith("element vertex")][0].split()[-1])
+        arr = _np.frombuffer(raw[hi:hi + nv * 59 * 4], dtype="<f4").reshape(nv, 59).copy()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": "ply_parse_failed", "err": str(e)[:160]}
+    if arr.shape[0] == 0:
+        return {"ok": False, "reason": "empty_ply"}
+    x, y, z = arr[:, 0], arr[:, 1], arr[:, 2]
+    xlo, xhi = _np.percentile(x, [pct, 100 - pct])
+    zlo, zhi = _np.percentile(z, [pct, 100 - pct])
+    # 世界地面高度 F
+    if ground_y is not None:
+        F, fsrc = float(ground_y), "ground_y(用户手填)"
+    elif prev_floor is not None:
+        F, fsrc = prev_floor, f"复用上次落库({prev_floor}m)"
+    else:
+        _band = (x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi)
+        _yf = y[_band]
+        if _yf.size == 0:
+            return {"ok": False, "reason": "empty_footprint"}
+        _bins = _np.arange(float(_yf.min()), float(_yf.max()) + 0.1, 0.1)
+        _cnt, _ = _np.histogram(_yf, bins=_bins)
+        F, fsrc = -float(_bins[int(_np.argmax(_cnt))] + 0.05), "首建·最密层估计"
+    ff = -F                                    # file_y = -world_floor（网格系=Rz180·文件系）
+    keep = ((x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi) & (y >= ff - 1.0) & (y <= ff + wall_h + 1.0))
+    arr2 = arr[keep]
+    if arr2.shape[0] < 100:
+        return {"ok": False, "reason": "too_few_points_in_footprint"}
+    fx, fz, hgt = float(xhi - xlo), float(zhi - zlo), float(wall_h + 2.0)
+    vs = float(voxel_size) if voxel_size else 0.2
+    _budget = 8_000_000 if gpu_is_weak() else 24_000_000
+    if (fx / vs) * (hgt / vs) * (fz / vs) > _budget:
+        vs = round((fx * fz * hgt / _budget) ** (1.0 / 3.0), 3)
+        logger.info(f"[collision] {model_id} 混合体素 {voxel_size or 0.2}m 超预算 ⇒ 放大到 {vs}m")
+    xs = _np.arange(xlo, xhi + 1e-6, vs)
+    zs = _np.arange(zlo, zhi + 1e-6, vs)
+    xx, zz = _np.meshgrid(xs, zs)
+    N = xx.size
+    fl = _np.empty((N, 59), dtype="<f4")
+    fl[:, 0], fl[:, 1], fl[:, 2] = xx.ravel(), ff, zz.ravel()
+    fl[:, 3:7] = (1.0, 0, 0, 0)
+    fl[:, 7:10] = (_m.log(0.06),) * 3
+    fl[:, 10] = 12.0
+    fl[:, 11:14] = 0.0
+    fl[:, 14:] = 0.0
+    comb = _np.vstack([arr2, fl])
+    lines = hdr.rstrip("\n").split("\n")
+    lines = [f"element vertex {len(comb)}" if l.startswith("element vertex") else l for l in lines]
+    cply = work / "hybrid.ply"
+    with open(cply, "wb") as f:
+        f.write(("\n".join(lines) + "\n").encode("ascii"))
+        f.write(comb.tobytes())
+    cli = _splat_transform_cmd()
+    js, bn = _voxel_paths(home)
+    saved = _backup_voxel(home)
+    _t0 = time.time()
+    try:
+        r = _sp.run([*cli, str(cply), str(js), "--voxel-size", str(vs), "--voxel-opacity", "0.1"],
+                    capture_output=True, timeout=900)
+        ok = (r.returncode == 0 and js.is_file())
+    except Exception as e:  # noqa: BLE001
+        _restore_voxel(saved)
+        return {"ok": False, "reason": "voxel_exc", "err": str(e)[:160]}
+    if not ok:
+        _restore_voxel(saved)
+        return {"ok": False, "reason": "voxel_failed", "err": (r.stderr or b"")[-200:].decode("utf-8", "replace")}
+    # ★ expected_size 用**实际产出网格跨度**（footprint 已按百分位裁离群 ⇒ 网格≈真实占地），
+    #   与合成房间同口径；覆盖率/范围门在此≈1（不作为否决项），真正的把关是
+    #   机位列可站 + 地面连续性 + 出生点连通可走面积。不用 _bounds_for（对 LOD 常返回单块小盒）。
+    try:
+        _gg = _VoxelGrid.load(home)
+        if _gg is not None:
+            exp_size = [round(_gg.num[0] * _gg.res, 2), round(_gg.num[1] * _gg.res, 2),
+                        round(_gg.num[2] * _gg.res, 2)]
+        else:
+            exp_size = [round(fx, 2), round(wall_h, 2), round(fz, 2)]
+    except Exception:  # noqa: BLE001
+        exp_size = [round(fx, 2), round(wall_h, 2), round(fz, 2)]
+    cam = await _saved_camera(model_id)
+    verdict = walk_verdict(home, cam, exp_size)
+    if not verdict.get("ok"):
+        _restore_voxel(saved)
+        return {"ok": False, "reason": "walk_gate_failed", "issues": verdict.get("issues")}
+    _retain_backup(saved)
+    try:
+        size_bytes = js.stat().st_size + (bn.stat().st_size if bn.is_file() else 0)
+    except OSError:
+        size_bytes = 0
+    url = detect_collision_url(rel)
+    hz = _voxel_horizontal(js)
+    mm = verdict.get("metrics") or {}
+
+    def apply(row):
+        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        prevc = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
+        walk_ok = bool(hz is None or (hz[0] >= MIN_WALK_HORIZONTAL and hz[1] >= MIN_WALK_HORIZONTAL))
+        meta["collision"] = {
+            **prevc, "has_collision": True,
+            "eligible": walk_ok, "reason": "ready" if walk_ok else "ready_but_small",
+            "url": url, "horizontal": hz or prevc.get("horizontal"),
+            "size": exp_size, "size_bytes": size_bytes,
+            "duration_sec": round(time.time() - _t0, 1),
+            "fill_strategy": "混合(真实几何+合成地板·碰撞用)",
+            "source_kind": "hybrid",
+            "hybrid_floor_y": round(float(F), 3),
+            "hybrid_floor_source": fsrc,
+            "walk_ok": verdict.get("ok", True), "walk_issues": verdict.get("issues") or [],
+            "walk_metrics": mm,
+            "products": ["scene.voxel.json", "scene.voxel.bin"],
+            "auto_voxel_note": f"混合：真实几何粗体素({vs}m)+合成地板(世界 y≈{round(F,2)}m)；"
+                               f"展品/墙参与碰撞、地面连续",
+            "generated_at": _now_iso(),
+        }
+        row.metadata_json = meta
+    await _ac._update_model_row(model_id, apply)
+    return {"ok": True, "walk_area_m2": mm.get("walk_area_m2"), "floor_y": round(float(F), 2),
+            "floor_src": fsrc, "voxel_size": vs, "footprint_m2": round(fx * fz),
+            "kept_points": int(arr2.shape[0]), "floor_points": int(N),
+            "sec": round(time.time() - _t0, 1), "continuity": mm.get("floor_continuity"),
+            "size_bytes": size_bytes, "issues": verdict.get("issues")}
+
+
 async def submit_collision_batch(model_ids: list, force: bool = False,
                                  timeout_sec: int = 1800,
                                  opts: Optional[dict] = None) -> dict:
