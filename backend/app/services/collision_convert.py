@@ -4143,11 +4143,44 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
                 pass
 
     work = Path(_tf.mkdtemp(prefix="hybrid_"))
+    ply = None
     if source_ply is not None and Path(source_ply).is_file():
         ply = Path(source_ply)          # 显式给定已解码 PLY：跳过慢解码（用于复用缓存/离线验证）
         logger.info(f"[collision] {model_id} 混合使用指定 PLY: {ply}")
     else:
-        ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
+        # ★ 慢源(SOG/SPZ/lod-meta)重建时，优先复用"占地匹配"的已解码缓存 PLY，免重复 >10 分钟解码。
+        #   保守匹配：仅慢源触发 + 双向占地均在元数据 ±20% 内（避免复用错模型的 PLA）。
+        _slow = (src is not None and (
+            src.suffix.lower() in (".sog", ".splat", ".spz", ".ksplat", ".lcc")
+            or src.name.lower() == "lod-meta.json"))
+        _hz = _col.get("horizontal")
+        if _slow and isinstance(_hz, (list, tuple)) and len(_hz) >= 2:
+            try:
+                import glob as _glob
+                _cdir = Path(_tf.gettempdir()) / "collision_dec"
+                _tx, _tz = float(_hz[0]), float(_hz[1])
+                for _cp in sorted(_glob.glob(str(_cdir / "*.ply")), key=os.path.getsize, reverse=True):
+                    try:
+                        _rb = Path(_cp).read_bytes()
+                        _h = _rb.find(b"end_header") + len(b"end_header")
+                        while _rb[_h:_h + 1] in (b"\r", b"\n"):
+                            _h += 1
+                        _hd = _rb[:_h].decode("ascii", "replace")
+                        _nv = int([l for l in _hd.splitlines() if l.startswith("element vertex")][0].split()[-1])
+                        _a = _np.frombuffer(_rb[_h:_h + _nv * 59 * 4], dtype="<f4").reshape(_nv, 59)
+                        _xw = float(_np.percentile(_a[:, 0], 98) - _np.percentile(_a[:, 0], 2))
+                        _zw = float(_np.percentile(_a[:, 2], 98) - _np.percentile(_a[:, 2], 2))
+                        if abs(_xw - _tx) / max(1.0, _tx) <= 0.2 and abs(_zw - _tz) / max(1.0, _tz) <= 0.2:
+                            ply = Path(_cp)
+                            logger.info(f"[collision] {model_id} 复用占地匹配已解码PLY "
+                                        f"{Path(_cp).name}({_xw:.1f}×{_zw:.1f}m≈元数据{_tx:.1f}×{_tz:.1f}m)")
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+            except Exception:  # noqa: BLE001
+                pass
+        if ply is None:
+            ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
     if ply is None:
         return {"ok": False, "reason": "normalize_failed"}
     try:
