@@ -357,6 +357,8 @@ export interface CollisionOpts {
    *  适合地面碎片/拥挤/超大模型——室内能稳定走进，代价是展品不参与碰撞、地面为近似平面。 */
   room_mode: boolean;
   room_wall_h: number;     // 合成房间墙高（米）
+  /** 混合碰撞：真实几何粗体素 + 合成地板（保留展品/墙碰撞，地面连续）；与 room_mode 互斥 */
+  hybrid_mode: boolean;
   /** 常规 carve 判不过几何门时，自动改用合成房间兜底（默认开，避免"点了没产物"） */
   auto_room_fallback: boolean;
   /** 手填真实地面高度（米，世界系）：模型跨 y<0 / 自动判错地面时用，留空=自动 */
@@ -368,7 +370,7 @@ const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   fill_mode: 'auto', scene_type: 'auto',
   auto_voxel: true, max_voxels: 24, decimate_target: 0,
   filter_box: true, filter_box_margin: 1.0, filter_cluster: true,
-  room_mode: false, room_wall_h: 3.0, ground_y: null, auto_room_fallback: true,
+  room_mode: false, room_wall_h: 3.0, ground_y: null, auto_room_fallback: true, hybrid_mode: false,
 };
 // ★ 参数记忆：改过一次就记住（避免每次重新填）；读不到/损坏则回默认。
 const COLLISION_OPTS_KEY = 'admin_collision_opts_v2';
@@ -386,6 +388,7 @@ function loadCollisionOpts(): CollisionOpts {
     merged.scene_type = 'auto';
     // 合成房间是"每模型"的一次性兜底开关：不全局记忆（否则每次默认开着，误伤正常模型）
     merged.room_mode = false;
+    merged.hybrid_mode = false;
     if (!Number.isFinite(Number(merged.room_wall_h)) || Number(merged.room_wall_h) <= 0) merged.room_wall_h = 3.0;
     if (!Number.isFinite(Number(merged.max_voxels)) || Number(merged.max_voxels) <= 0) merged.max_voxels = 24;
     return merged;
@@ -407,8 +410,9 @@ function optsForApi(o: CollisionOpts): Record<string, unknown> {
 function adoptRecommendation(record: any, o: CollisionOpts): CollisionOpts {
   const cm: any = record?.collisionMeta || record?.collision_meta;
   const mode = cm?.recommend?.mode;
-  if (mode === 'room') return { ...o, room_mode: true, auto_room_fallback: true };
-  if (mode === 'carve') return { ...o, room_mode: false, auto_room_fallback: true };
+  if (mode === 'room') return { ...o, room_mode: true, hybrid_mode: false, auto_room_fallback: true };
+  if (mode === 'hybrid') return { ...o, hybrid_mode: true, room_mode: false, auto_room_fallback: true };
+  if (mode === 'carve') return { ...o, room_mode: false, hybrid_mode: false, auto_room_fallback: true };
   return o;
 }
 
@@ -490,7 +494,7 @@ const CollisionOptsForm: React.FC<{
           <Switch
             size="small"
             checked={!!value.room_mode}
-            onChange={(v: boolean) => onChange({ ...value, room_mode: v })}
+            onChange={(v: boolean) => onChange({ ...value, room_mode: v, hybrid_mode: v ? false : value.hybrid_mode })}
           />
           <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>合成房间碰撞</span>
           <Tooltip
@@ -525,6 +529,18 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
     </Row>
+    {/* 混合碰撞：真实几何粗体素 + 合成地板（保留展品/墙碰撞、地面连续），与合成房间互斥 */}
+    <div style={{ marginTop: 6, fontSize: 11, color: '#8c8c8c', display: 'flex', alignItems: 'center', gap: 6 }}>
+      <Switch
+        size="small"
+        checked={!!value.hybrid_mode}
+        onChange={(v: boolean) => onChange({ ...value, hybrid_mode: v, room_mode: v ? false : value.room_mode })}
+      />
+      <span style={{ color: value.hybrid_mode ? '#1677ff' : '#8c8c8c' }}>混合碰撞（真实几何+补地板）</span>
+      <Tooltip title="保留真实点云粗体素作为墙/展品障碍，另补一层连续地板解决'地面碎片走不通'。比'合成房间'(空壳、展品不参与)更贴近真实；比'常规 carve'更能保证地面连续。需源可解码。">
+        <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf' }} />
+      </Tooltip>
+    </div>
     {/* 自动兜底开关：常规 carve 判不过门时自动改用合成房间，避免"点了没产物" */}
     <div style={{ marginTop: 6, fontSize: 11, color: '#8c8c8c', display: 'flex', alignItems: 'center', gap: 6 }}>
       <Switch
@@ -952,7 +968,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           <InfoCircleOutlined style={{ marginRight: 6, color: cm.recommend.mode === 'room' ? '#fa8c16' : '#52c41a' }} />
           <b>{cm.recommend.label}</b>
           {cm.recommend.reason ? <span style={{ color: '#8c8c8c' }}> — {cm.recommend.reason}</span> : null}
-          {onAdopt && (cm.recommend.mode === 'room' || cm.recommend.mode === 'carve') && (
+          {onAdopt && (cm.recommend.mode === 'room' || cm.recommend.mode === 'hybrid' || cm.recommend.mode === 'carve') && (
             <Button size="small" type="link" style={{ padding: '0 6px', fontSize: 12 }} onClick={onAdopt}>
               采纳建议（已调到参数面板）
             </Button>

@@ -344,20 +344,27 @@ def _recommend_mode(out: dict) -> dict:
                     "reason": f"现有产物判不达标：{why}。合成房间可稳定走进室内；若要贴近真实地面，"
                               f"可先在参数里手填「真实地面 Y」再重建常规 carve"}
         return {"mode": "keep", "label": "现有可用", "reason": "现有碰撞体已通过验收，无需重建（如需更精确可手填地面 Y 重跑）"}
-    # 尚未生成：按地面覆盖率 / 占地规模建议
+    # 尚未生成：按地面覆盖率 / 占地规模建议（carve 最真实 / hybrid 真实+补地板 / room 最稳）
     if cov is not None:
         if cov < 25:
             return {"mode": "room", "label": "建议：合成房间（地面极稀疏）",
                     "reason": f"最平层覆盖仅 {cov}%，点云缺连续地面，常规 carve 只会出小口袋/走不通"}
-        if cov < 45 and area >= 600:
+        if cov < 60 and area < 3000:
+            return {"mode": "hybrid", "label": "建议：混合碰撞（真实几何+补地板）",
+                    "reason": f"最平层 {cov}%（地面部分碎片），保留真实墙/展品作障碍并补连续地板，比空房间更贴近真实"}
+        if cov < 60 and area >= 3000:
             return {"mode": "room", "label": "建议：合成房间（大占地+地面碎片）",
-                    "reason": f"占地 ≈{round(area)}㎡ 且最平层仅 {cov}%，真实地面碎片化，carve 易判不过"}
+                    "reason": f"占地 ≈{round(area)}㎡ 且最平层仅 {cov}%，真实地面碎片化，房间更省更稳"}
         return {"mode": "carve", "label": "建议：常规 carve", "reason": f"地面较连续（最平层 {cov}%），真实几何碰撞更贴合"}
-    # 无地面信息：按占地/高度粗判（与大场景阈值一致）
+    # 无地面信息：按占地/高度粗判
     sz = out.get("size") or [0, 0, 0]
-    if area >= 800 or (len(sz) >= 2 and float(sz[1] or 0) > 12):
+    _h = float(sz[1] or 0) if len(sz) >= 2 else 0
+    if area >= 3000 or _h > 20:
         return {"mode": "room", "label": "建议：合成房间（超大/高噪声）",
                 "reason": f"占地 ≈{round(area)}㎡、包高 {sz[1] if len(sz) >= 2 else '?'}m，常规 carve 易被离群点/碎片拖垮"}
+    if area >= 800:
+        return {"mode": "hybrid", "label": "建议：混合碰撞（真实几何+补地板）",
+                "reason": f"占地 ≈{round(area)}㎡ 偏大，保留真实几何并补地板，兼顾贴近与稳定"}
     return {"mode": "carve", "label": "建议：常规 carve", "reason": "规模适中，优先真实几何 carve，必要时失败会自动兜底合成房间"}
 
 
@@ -2233,6 +2240,8 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     # ★ 2026-11-04 合成房间（碰撞专用稳定兜底）：显式开启才走「地板+四周墙」空心壳，
     #   与常规 carve 完全互斥（默认关，避免误伤有真实几何的室内模型）。
     o["room_mode"] = bool(src.get("room_mode"))
+    # ★ 混合模式：真实几何粗体素 + 合成地板（保留展品/墙碰撞，地面连续）；与 carve / room 互斥。
+    o["hybrid_mode"] = bool(src.get("hybrid_mode"))
     _num("room_wall_h", 1.5, 8.0)          # 房间墙高（米），默认 3.0
     # ★ 自动兜底（默认开）：常规 carve 若判不过几何门（"能站但不在室内地面/走不通"），
     #   自动改用「合成房间」保证产出可走进的碰撞体（.colbak 保留旧产物，可手动重建精确版）。
@@ -2696,6 +2705,32 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             return True
         await _state("failed", 0,
                      f"合成房间未达标：{r.get('reason')}"
+                     + (f"（{r.get('issues')}）" if r.get("issues") else "")
+                     + (f"（{r.get('err')}）" if r.get("err") else ""))
+        return False
+    # ★★ 混合分支（真实几何粗体素 + 合成地板）：与 carve/room 互斥，显式开启才走。
+    if o.get("hybrid_mode"):
+        from app.services.collision_convert import build_hybrid_collision as _build_hybrid
+        await _state("running", 20,
+                     "混合碰撞：真实几何粗体素+合成地板（保留展品/墙碰撞，地面连续）..."
+                     + (f"（手填地面 y={o.get('ground_y')}m）" if o.get("ground_y") is not None else ""))
+        async with _global_build_lock(task_id):
+            r = await _build_hybrid(
+                model_id,
+                voxel_size=(float(o["voxel_size"]) if o.get("voxel_size") else None),
+                ground_y=(float(o["ground_y"]) if o.get("ground_y") is not None else None),
+                wall_h=float(o.get("room_wall_h") or 3.0),
+            )
+        if r.get("ok"):
+            await _state(
+                "completed", 100,
+                f"混合完成：可走 {r.get('walk_area_m2')}m²、连续性 {r.get('continuity')}、"
+                f"真实点 {r.get('kept_points')}+地板点 {r.get('floor_points')}（{r.get('sec')}s）",
+                file_size=f"{round((r.get('size_bytes') or 0) / 1024)} KB",
+            )
+            return True
+        await _state("failed", 0,
+                     f"混合未达标：{r.get('reason')}"
                      + (f"（{r.get('issues')}）" if r.get("issues") else "")
                      + (f"（{r.get('err')}）" if r.get("err") else ""))
         return False
