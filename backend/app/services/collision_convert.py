@@ -319,6 +319,48 @@ def _bounds_for(model_id: str, model_url: str) -> tuple:
     return None, None, "none"
 
 
+def _recommend_mode(out: dict) -> dict:
+    """依据探针已有信号给出**模式建议**（carve / room / ground / keep），附一句依据。
+
+    Why：用户难以判断"该用常规 carve 还是合成房间还是手填地面"，选错就会得到"能站但走不通/
+    不在室内地面"的产物。这里把**判据摊开成建议**，让选择有据可依（不改任何验收门，仅建议）。
+    返回 {mode, label, reason}；mode ∈ carve/room/ground/keep。
+    """
+    reason = out.get("reason") or ""
+    if reason in ("no_source", "no_bounds", "shared_dir", "horizontal_too_small", "probe_error"):
+        return {"mode": "none", "label": "不可生成", "reason": COLLISION_REASON_CN.get(reason, reason)}
+    hz = out.get("horizontal") or [0, 0]
+    try:
+        area = float(hz[0]) * float(hz[1])
+    except Exception:  # noqa: BLE001
+        area = 0.0
+    ground = out.get("ground") or {}
+    cov = ground.get("best_layer_coverage")
+    if out.get("has_collision"):
+        if out.get("walk_ok") is False:
+            why = (out.get("walk_issues") or ["几何验收不达标"])[0]
+            return {"mode": "room",
+                    "label": "建议：合成房间（或手填地面 Y 重跑）",
+                    "reason": f"现有产物判不达标：{why}。合成房间可稳定走进室内；若要贴近真实地面，"
+                              f"可先在参数里手填「真实地面 Y」再重建常规 carve"}
+        return {"mode": "keep", "label": "现有可用", "reason": "现有碰撞体已通过验收，无需重建（如需更精确可手填地面 Y 重跑）"}
+    # 尚未生成：按地面覆盖率 / 占地规模建议
+    if cov is not None:
+        if cov < 25:
+            return {"mode": "room", "label": "建议：合成房间（地面极稀疏）",
+                    "reason": f"最平层覆盖仅 {cov}%，点云缺连续地面，常规 carve 只会出小口袋/走不通"}
+        if cov < 45 and area >= 600:
+            return {"mode": "room", "label": "建议：合成房间（大占地+地面碎片）",
+                    "reason": f"占地 ≈{round(area)}㎡ 且最平层仅 {cov}%，真实地面碎片化，carve 易判不过"}
+        return {"mode": "carve", "label": "建议：常规 carve", "reason": f"地面较连续（最平层 {cov}%），真实几何碰撞更贴合"}
+    # 无地面信息：按占地/高度粗判（与大场景阈值一致）
+    sz = out.get("size") or [0, 0, 0]
+    if area >= 800 or (len(sz) >= 2 and float(sz[1] or 0) > 12):
+        return {"mode": "room", "label": "建议：合成房间（超大/高噪声）",
+                "reason": f"占地 ≈{round(area)}㎡、包高 {sz[1] if len(sz) >= 2 else '?'}m，常规 carve 易被离群点/碎片拖垮"}
+    return {"mode": "carve", "label": "建议：常规 carve", "reason": "规模适中，优先真实几何 carve，必要时失败会自动兜底合成房间"}
+
+
 def probe_collision(model_id: str, model_url: str) -> dict:
     """单模型碰撞体探针（**同步阻塞**：可能读 PLY 头 + 1% 采样，异步侧务必 asyncio.to_thread）。
 
@@ -388,6 +430,7 @@ def probe_collision(model_id: str, model_url: str) -> dict:
                     out["walk_metrics"] = wc.get("metrics") or {}
                 except Exception:  # noqa: BLE001
                     pass
+            out["recommend"] = _recommend_mode(out)
             return out
 
         lo, hi, src = _bounds_for(model_id, model_url)
@@ -423,6 +466,7 @@ def probe_collision(model_id: str, model_url: str) -> dict:
         ]
         # fill 策略提示（仅给人看；生成端是三跳自动重试，不依赖它）
         out["suggest_fill"] = "outdoor" if (size[1] < 6 and size[0] > 30 and size[2] > 30) else "room"
+        out["recommend"] = _recommend_mode(out)
         return out
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[collision] 探针异常 {model_id}: {e}")

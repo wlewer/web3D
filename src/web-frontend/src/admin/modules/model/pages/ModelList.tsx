@@ -931,6 +931,19 @@ const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
         />
       </div>
       {/* ★ 2026-10-31 用户要求删掉「原因：…」独立行：结论标签的 tooltip 已给出同一句原因 */}
+      {/* ★ 系统模式建议（带依据）：把 probe 的判据摊开成"该用 carve / 合成房间 / 手填地面"，
+          减少用户选错模式导致"能站但走不通"。不改验收门，仅建议。 */}
+      {cm?.recommend && cm.recommend.mode && cm.recommend.mode !== 'none' && cm.recommend.mode !== 'keep' && (
+        <div style={{
+          marginTop: 6, fontSize: 12, lineHeight: 1.6, padding: '4px 8px', borderRadius: 4,
+          background: cm.recommend.mode === 'room' ? '#fff7e6' : '#f6ffed',
+          border: `1px solid ${cm.recommend.mode === 'room' ? '#ffe0a3' : '#c6f0c2'}`,
+        }}>
+          <InfoCircleOutlined style={{ marginRight: 6, color: cm.recommend.mode === 'room' ? '#fa8c16' : '#52c41a' }} />
+          <b>{cm.recommend.label}</b>
+          {cm.recommend.reason ? <span style={{ color: '#8c8c8c' }}> — {cm.recommend.reason}</span> : null}
+        </div>
+      )}
       {/* 体素边长被自动放宽时给一句说明（用户可在参数里关掉或改预算） */}
       {ready && cm?.auto_voxel_note && (
         <div style={{ marginTop: 4, fontSize: 11, color: '#fa8c16' }}>ⓘ {cm.auto_voxel_note}</div>
