@@ -90,18 +90,33 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
         default_severity = "medium"
 
     def deco(fn):
+        # ★ 插件契约校验（规则化，避免"代码模块无规则"）：不合规不抛（否则拖垮启动），
+        #   而是记录到 _contract_errors，由 plugin_contract 自检项在巡检里**可见**。
+        import re as _re
+        errs = []
+        if not _re.match(r"^[a-z][a-z0-9_]{2,40}$", name):
+            errs.append("name 须匹配 ^[a-z][a-z0-9_]{2,40}$（小写+下划线，3~41 字符）")
+        if fixable and not fixer:
+            errs.append("fixable=True 但未声明 fixer 名（审计无法追溯修复器）")
+        if not boundary:
+            errs.append("缺少 boundary（安全边界说明：不做什么）")
+        if not description:
+            errs.append("缺少 description（查什么/为什么）")
+        if name in _CHECKS:
+            errs.append("检查项重名（覆盖了先前注册的同名项）")
         _CHECKS[name] = {"name": name, "scope": scope, "order": order,
                          "fixable": fixable, "title": title or name,
                          "only_deep": only_deep, "fn": fn,
                          "default_severity": default_severity,
                          "description": description, "boundary": boundary,
-                         "fixer": fixer, "module": module, "route": route, "entry": entry}
+                         "fixer": fixer, "module": module, "route": route, "entry": entry,
+                         "_contract_errors": errs}
         return fn
     return deco
 
 
 def registered() -> list:
-    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修/模块归属/界面路径）。"""
+    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修/模块归属/界面路径/契约违规）。"""
     return [{"name": c["name"], "scope": c["scope"], "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
              "module": c.get("module", ""), "route": c.get("route", ""), "entry": c.get("entry", ""),
              "title": c["title"],
@@ -109,7 +124,8 @@ def registered() -> list:
              "default_severity": c.get("default_severity", "medium"),
              "description": c.get("description", ""),
              "boundary": c.get("boundary", ""),
-             "fixer": c.get("fixer")}
+             "fixer": c.get("fixer"),
+             "contract_errors": c.get("_contract_errors", [])}
             for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))]
 
 
@@ -440,8 +456,28 @@ def check_frontend_typecheck(ctx: Ctx) -> list:
     return []
 
 
-# ==================== 修复实现（每个修复都必须"复核生效"才算完成，杜绝假修复） ====================
-_PORT_BY_NAME = {name: port for port, name in PORTS}
+@register_check("plugin_contract", scope="core", order=5, title="插件契约合规",
+                default_severity="medium", module="健康巡检 / 插件",
+                description="校验所有已注册检查项是否符合插件契约（命名/边界/修复器/重名），"
+                            "并报告插件目录里导入失败的模块（坏插件可见、不崩溃）。",
+                boundary="只读校验注册表与加载日志；不改插件、不卸载任何检查项。")
+def check_plugin_contract(ctx: Ctx) -> list:
+    out = []
+    for c in _CHECKS.values():
+        for e in c.get("_contract_errors") or []:
+            out.append({"kind": "plugin_contract_violation", "severity": "medium",
+                        "subject": c["name"], "detail": f"契约不合规：{e}"})
+    try:
+        from app.services import health_plugins as _hp
+        for mod, err in _hp.load_errors():
+            out.append({"kind": "plugin_load_error", "severity": "high", "subject": mod,
+                        "detail": f"插件导入失败（该检查项未生效）：{str(err)[:160]}"})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+# ==================== 修复实现（每个修复都必须"复核生效"才算完成，杜绝假修复） ====================_PORT_BY_NAME = {name: port for port, name in PORTS}
 
 
 def _start_service(which: str, verify_sec: int = 20) -> tuple:
