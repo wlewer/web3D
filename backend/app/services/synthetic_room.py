@@ -39,16 +39,25 @@ _HDR_PROPS = (
 
 def generate_room_ply(out_ply: Path, *, b_lo, b_hi, floor_y_world: float,
                       wall_h: float = 3.0, inset: float = 0.3,
-                      step: float = 0.10, gauss_scale: float = 0.06,
-                      opacity_logit: float = 12.0) -> int:
+                      step: Optional[float] = None, gauss_scale: float = 0.06,
+                      opacity_logit: float = 12.0, max_points: int = 400_000) -> int:
     """在世界系给定包围盒 b_lo~b_hi 与地面高度 floor_y_world 下，生成"房间壳"3DGS PLY。
 
     返回写入的点数。房间范围 = bbox 内缩 inset；地板在 floor_y_world；墙从 floor_y_world 到 +wall_h。
     点按 file=(-x,-y,z) 生成以对齐 CLI 的 Rz180 输出（见模块头注释）。
+
+    ★ step 自适应（2026-11-04 修"大场景崩溃"）：原来写死 0.10m，46×201m 这类大占地会生成
+      上百万点 / 数百 MB PLY，直接把体素化进程拖崩（实测 exit 2）。现在 step=None 时按
+      面积把总点数**封顶在 max_points**（默认 40 万，PLY≈90MB），保证不同规模的模型都能稳。
     """
     xmin, xmax = float(b_lo[0]) + inset, float(b_hi[0]) - inset
     zmin, zmax = float(b_lo[2]) + inset, float(b_hi[2]) - inset
     fy = float(floor_y_world)
+    # 自适应步长：小场景维持 0.10m 精度；大场景按面积放大，点数封顶 max_points
+    if step is None:
+        _area = max(1.0, (xmax - xmin) * (zmax - zmin))
+        step = max(0.10, math.sqrt(_area / max(1, int(max_points))))
+    step = max(0.02, float(step))
     rot = (1.0, 0.0, 0.0, 0.0)
     scl = (math.log(gauss_scale),) * 3
     fdc = (0.0, 0.0, 0.0)
