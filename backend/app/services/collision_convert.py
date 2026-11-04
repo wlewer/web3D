@@ -1284,14 +1284,35 @@ def walk_verdict(model_dir: Path, cam: Optional[list],
     return chk
 
 
+def _best_layer_coverage(g: "_VoxelGrid") -> tuple:
+    """最"平铺"的水平层：返回 (best_y, best_cov_pct)。用来判断【点云里到底有没有一片连续地面】。
+    覆盖 = 该 Y 层实心 XZ 格 / 全部 XZ 格。低 ⇒ 地面稀疏/碎片，再细体素也补不出"真实地面"。"""
+    try:
+        nx, ny, nz = g.num
+        base = nx * nz
+        if base <= 0:
+            return (None, 0.0)
+        best = (0, None)
+        for iy in range(ny):
+            cnt = 0
+            for ix in range(nx):
+                for iz in range(nz):
+                    if g.solid_ix(ix, iy, iz):
+                        cnt += 1
+            if cnt > best[0]:
+                best = (cnt, iy)
+        if best[1] is None:
+            return (None, 0.0)
+        return (round(g.min[1] + best[1] * g.res, 2), round(best[0] / base * 100, 1))
+    except Exception:  # noqa: BLE001
+        return (None, 0.0)
+
+
 def floor_diag_line(model_dir: Path, cam: Optional[list],
                     expected_size: Optional[list] = None, check: Optional[dict] = None) -> str:
     """一行"地面判定自证"：明确地面是【按网格相对】判的（不是世界 y=0），
-    并说明模型是否跨 y<0、机位列为何可站/不可站、地面连续性——直接回答"到底怎么判地面的"。
-
-    用途：写进碰撞任务的诊断日志，让"模型在世界水平线之下是否判不出地面"这类疑问，
-    在产物里就有据可查（实测负 Y 的可站地面照样能被识别）。
-    """
+    并说明模型是否跨 y<0、机位列为何可站/不可站、地面连续性、以及**地面可恢复性**
+    （最佳水平层覆盖率 → 判断"点云里到底有没有一片连续地面"）——直接回答"到底怎么判/能否真实解决"。"""
     ylo = yhi = None
     try:
         v = _read_json(_voxel_paths(model_dir)[0]) or {}
@@ -1315,8 +1336,20 @@ def floor_diag_line(model_dir: Path, cam: Optional[list],
         cam_desc = ("机位列自『相机+0.6m』向下无『实心且上方1.7m净空』的地面"
                     + (f"，最近可站 {ns.get('dist')}m 外(y={ns.get('floor_y')})" if ns else "，且附近无可站点"))
     cont = m.get("floor_continuity")
+    # 地面可恢复性：最平铺水平层覆盖率（判断"点云本身有没有连续地面"）
+    feas = ""
+    try:
+        g = _VoxelGrid.load(model_dir)
+        if g is not None:
+            by, cov = _best_layer_coverage(g)
+            _verdict = ("较连续（可正常出）" if cov >= 45 else
+                        "部分/碎片（室内杂、点多被展品挡；需更细体素/合成地面/补拍）" if cov >= 25 else
+                        "地面极稀疏（点云缺连续地面，建议补拍或合成地面）")
+            feas = f"；地面可恢复性：最佳水平层 y≈{by}m 覆盖 {cov}% → {_verdict}"
+    except Exception:  # noqa: BLE001
+        pass
     return (f"地面判定（网格相对，非世界 y=0）：网格Y {ylo}~{yhi}m {below}；{cam_desc}"
-            + (f"；地面连续性(可站面主平面占比)={cont}" if cont is not None else ""))
+            + (f"；地面连续性(可站面主平面占比)={cont}" if cont is not None else "") + feas)
 
 
 def _nearest_standable(g: "_VoxelGrid", cx: float, cz: float,
