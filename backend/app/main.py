@@ -25,6 +25,7 @@ from app.api.v1 import audit_logs as audit_logs_router
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
+from app.api.v1 import platform_health as platform_health_router
 from app.api.v1 import db_migrate as db_migrate_router
 from app.api.v1 import preview as preview_router
 from app.core.redis_client import get_redis_manager
@@ -313,6 +314,8 @@ def create_application() -> FastAPI:
     
     # 系统状态/连通性测试（无认证）
     application.include_router(system_router.router, prefix="/api/v1/system", tags=["系统"])
+    # 平台健康巡检（后台自动化）：巡检项注册表 / 只读巡检 / 三类安全自修 / 审计
+    application.include_router(platform_health_router.router, prefix="/api/v1/system", tags=["平台健康巡检"])
 
     # 数据库迁移（SQLite -> PostgreSQL，仅管理员）
     application.include_router(db_migrate_router.router, prefix="/api/v1", tags=["数据库迁移"])

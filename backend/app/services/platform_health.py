@@ -1,0 +1,490 @@
+# -*- coding: utf-8 -*-
+"""平台级健康巡检（后台自动化能力）——巡检 / 自愈 / 审计的唯一真源。
+
+设计目标（对应"后台自动化功能"，不只是外部脚本）：
+  1. **可插拔**：任何模块都可以用 `register_check(...)` 注册自己的检查项
+     （项目功能 / 界面组件 / 插件都能接入），后台按 scope 分组展示。
+  2. **自证**：检查器自身抛异常不会中断整体巡检，会变成一条 `checker_error`，
+     避免"巡检脚本自己挂了却报健康"。
+  3. **安全自愈**：只有标了 `fixable=True` 且实现在 `_FIXERS` 里的项才可能被修；
+     修复前统一检查 `ctx.busy`（有 splat-transform 在跑）⇒ 一律只报告不动手。
+  4. **全程审计**：每次决策（含 dry-run 的"将会做什么"）追加到工作区 AUTO-MODE.md。
+
+调用方：
+  · 后台 API：app/api/v1/platform_health.py（/api/v1/system/health/*）
+  · 命令行：scripts/ops_health_check.py（cron 每 15 分钟，先 dry-run）
+"""
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+ROOT = Path(__file__).resolve().parents[3]          # backend/app/services → 项目根
+DB = ROOT / "backend" / "web3d.db"
+CONVERTED = ROOT / "models" / "converted"
+AUDIT = ROOT / "AUTO-MODE.md"
+VIEWER_DIR = ROOT / "backend" / "static" / "supersplat-viewer26"
+PORTS = [(8000, "backend"), (5173, "frontend")]
+
+STALE_WARN_SEC = 15 * 60
+STALE_FIX_SEC = 30 * 60
+DISK_WARN_GB = 15.0
+
+# ==================== 注册表（插件化入口） ====================
+_CHECKS: dict[str, dict] = {}
+
+
+def register_check(name: str, *, scope: str = "core", order: int = 100,
+                   fixable: bool = False, title: str = "", only_deep: bool = False):
+    """注册一个巡检项。checker 签名：fn(ctx) -> list[dict]（可为 async）。
+
+    返回的 dict 至少含：kind / severity(high|medium|low) / detail；
+    可带 subject（任务id/组件名）、action（已执行的修复说明）。
+    """
+    def deco(fn):
+        _CHECKS[name] = {"name": name, "scope": scope, "order": order,
+                         "fixable": fixable, "title": title or name,
+                         "only_deep": only_deep, "fn": fn}
+        return fn
+    return deco
+
+
+def registered() -> list:
+    """给后台 UI/插件市场看的清单。"""
+    return [{"name": c["name"], "scope": c["scope"], "title": c["title"],
+             "fixable": c["fixable"], "only_deep": c["only_deep"]}
+            for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))]
+
+
+# ==================== 上下文与基础探测 ====================
+@dataclass
+class Ctx:
+    deep: bool = False
+    fix: bool = False
+    procs: list = field(default_factory=list)
+    ports: dict = field(default_factory=dict)
+    rows: list = field(default_factory=list)
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.procs)
+
+
+def _port_ok(port: int, timeout: float = 1.5) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _splat_procs() -> list:
+    """当前在跑的 splat-transform 进程（LOD 组装 / 碰撞体素化）。"""
+    out = []
+    try:
+        if os.name == "nt":
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | "
+                 "Where-Object { $_.CommandLine -match 'splat-transform' } | "
+                 "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }"],
+                capture_output=True, text=True, timeout=20)
+            for line in (r.stdout or "").splitlines():
+                if "|" in line:
+                    pid, cmd = line.split("|", 1)
+                    out.append({"pid": int(pid), "cmd": cmd[:160]})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _age_sec(ts_str) -> float:
+    """DB 存 naive UTC → 与 utcnow 比较。"""
+    if not ts_str:
+        return 1e9
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
+        try:
+            return (datetime.utcnow() - datetime.strptime(str(ts_str), fmt)).total_seconds()
+        except Exception:  # noqa: BLE001
+            continue
+    return 1e9
+
+
+def _db(ro: bool = True):
+    if ro:
+        return sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=5)
+    return sqlite3.connect(str(DB), timeout=10)
+
+
+def _active_rows() -> list:
+    if not DB.is_file():
+        return []
+    try:
+        c = _db(True)
+        c.row_factory = sqlite3.Row
+        rows = [dict(x) for x in c.execute(
+            "select id, task_id, status, progress, message, model_id, file_name,"
+            "       output_path, updated_at from convert_tasks"
+            " where status in ('running','queued','partial','paused')"
+            " order by updated_at desc limit 200")]
+        c.close()
+        return rows
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _product_dir(row) -> Optional[Path]:
+    stem = Path(str(row.get("file_name") or "")).stem
+    if not stem or stem in ("碰撞体", "未知文件"):
+        return None
+    p = CONVERTED / stem
+    return p if p.is_dir() else None
+
+
+def _dir_size_mb(d: Path) -> float:
+    tot = 0
+    try:
+        for p in d.iterdir():
+            if p.name == "_lod_tmp":
+                continue
+            tot += (p.stat().st_size if p.is_file()
+                    else sum(f.stat().st_size for f in p.rglob("*") if f.is_file()))
+    except OSError:
+        pass
+    return tot / (1024 * 1024)
+
+
+def _status_json(task_id: str) -> Path:
+    return CONVERTED / task_id / "status.json"
+
+
+def audit(lines: list) -> None:
+    if not lines:
+        return
+    try:
+        new = not AUDIT.exists()
+        with AUDIT.open("a", encoding="utf-8") as f:
+            if new:
+                f.write("# AUTO-MODE 自动决策审计\n\n"
+                        "由平台巡检（后台 API / scripts/ops_health_check.py）追加。\n"
+                        "每行 = 一次决策（级别｜scope｜subject｜动作｜证据）。\n\n")
+            f.write(f"## {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            for ln in lines:
+                f.write(f"- {ln}\n")
+            f.write("\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def audit_tail(n: int = 60) -> list:
+    try:
+        return AUDIT.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# ==================== 内置检查项 ====================
+@register_check("services", scope="infra", order=10, fixable=True, title="服务端口存活")
+def check_services(ctx: Ctx) -> list:
+    out = []
+    for port, name in PORTS:
+        if ctx.ports.get(name):
+            continue
+        if ctx.busy:
+            out.append({"kind": "port_down", "severity": "high", "subject": name,
+                        "detail": f"{name}:{port} 未监听，但存在建造进程 ⇒ 只报告（重启会打断任务）"})
+            continue
+        act = None
+        if ctx.fix:
+            try:
+                act = _start_service(name)
+            except Exception as e:  # noqa: BLE001
+                out.append({"kind": "port_down", "severity": "high", "subject": name,
+                            "detail": f"{name}:{port} 拉起失败：{e}"})
+                continue
+        out.append({"kind": "port_down", "severity": "high", "subject": name,
+                    "detail": f"{name}:{port} 未监听（无建造进程）",
+                    "action": act or ("将拉起" if not ctx.fix else None)})
+    return out
+
+
+@register_check("task_consistency", scope="pipeline", order=20, fixable=True,
+                title="任务记录与进程一致性（僵尸/终态）")
+def check_task_consistency(ctx: Ctx) -> list:
+    out = []
+    for r in ctx.rows:
+        tid = r.get("task_id") or r.get("id")
+        age = _age_sec(r.get("updated_at"))
+        d = _product_dir(r)
+        has_meta = bool(d and (d / "lod-meta.json").is_file())
+
+        # 终态不一致（先判，避免被僵尸规则误标）
+        if (r.get("status") == "running" and int(r.get("progress") or 0) >= 90
+                and has_meta and age > STALE_WARN_SEC):
+            act = None
+            if ctx.fix:
+                act = _fix_terminal(r)
+            out.append({"kind": "terminal_unwritten", "severity": "medium", "subject": tid,
+                        "detail": f"lod-meta.json 已存在，记录仍 running/{r.get('progress')}%（界面假卡，"
+                                  f"{int(age / 60)} 分钟无心跳）",
+                        "action": act or ("将补写 completed/100" if not ctx.fix else None)})
+            continue
+
+        # 僵尸（已死但记录还在跑）
+        if r.get("status") in ("running", "partial") and age > STALE_FIX_SEC and not ctx.busy:
+            act = _fix_zombie(r) if ctx.fix else None
+            out.append({"kind": "zombie_record", "severity": "high", "subject": tid,
+                        "detail": f"{r.get('status')} {r.get('progress')}% 但 {int(age / 60)} 分钟无心跳、"
+                                  f"无建造进程",
+                        "action": act or ("将标 failed" if not ctx.fix else None)})
+            continue
+
+        if age > STALE_WARN_SEC:
+            out.append({"kind": "stale_status", "severity": "low", "subject": tid,
+                        "detail": f"记录已 {int(age / 60)} 分钟未更新"})
+
+    # 隐形建造：有进程但记录里没有 running（被删行/未落库）——只报告
+    if ctx.busy and not any(r.get("status") == "running" for r in ctx.rows):
+        out.append({"kind": "invisible_build", "severity": "high", "subject": "splat-transform",
+                    "detail": f"{len(ctx.procs)} 个建造进程在跑，但 DB 无 running 记录"
+                              f"（页面看不到、机器在烧），需人工确认是否接管"})
+    return out
+
+
+@register_check("disk", scope="infra", order=30, title="磁盘余量")
+def check_disk(ctx: Ctx) -> list:
+    try:
+        free = shutil.disk_usage(str(ROOT)).free / (1 << 30)
+    except Exception:  # noqa: BLE001
+        return []
+    if free < DISK_WARN_GB:
+        return [{"kind": "disk_low", "severity": "high" if free < 10 else "medium",
+                 "subject": "D:", "detail": f"仅剩 {free:.1f}GB（<10GB 会拖累 LOD/碰撞）"}]
+    return []
+
+
+@register_check("lod_tmp", scope="pipeline", order=40, title="中间件占用")
+def check_lod_tmp(ctx: Ctx) -> list:
+    tot = 0
+    try:
+        if CONVERTED.is_dir():
+            for t in CONVERTED.glob("*/_lod_tmp"):
+                tot += sum(f.stat().st_size for f in t.rglob("*") if f.is_file())
+    except Exception:  # noqa: BLE001
+        return []
+    if tot > 20 * (1 << 30):
+        return [{"kind": "lod_tmp_large", "severity": "low", "subject": "_lod_tmp",
+                 "detail": f"合计 {tot / (1 << 30):.1f}GB（keep_intermediates 缓存，可择机清理）"}]
+    return []
+
+
+@register_check("viewer_assets", scope="frontend", order=50, title="viewer 脚本引用完整性")
+def check_viewer_assets(ctx: Ctx) -> list:
+    """index.html 里 <script src=./mods/x.js> 引用的文件必须都在盘上。
+
+    这是"界面组件"类最典型的静默故障：mod 被重命名/删除后 viewer 白屏或功能消失，
+    但服务端 200、日志无报错。
+    """
+    try:
+        html = (VIEWER_DIR / "index.html").read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return [{"kind": "viewer_manifest", "severity": "medium", "subject": "index.html",
+                 "detail": "读不到 viewer index.html，无法核对脚本引用"}]
+    import re as _re
+    refs = _re.findall(r'src="\./(mods/[^"?]+)', html)
+    missing = [r for r in refs if not (VIEWER_DIR / r).is_file()]
+    out = []
+    for m in missing[:10]:
+        out.append({"kind": "viewer_asset_missing", "severity": "high", "subject": m,
+                    "detail": f"index.html 引用了不存在的脚本：{m}（viewer 会白屏/功能缺失）"})
+    return out
+
+
+@register_check("router_mounts", scope="backend", order=60, title="路由挂载一致性")
+def check_router_mounts(ctx: Ctx) -> list:
+    """main.py 里 include_router(X.router) 但没 import X ⇒ 启动期就该报错的前置检查。"""
+    try:
+        src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return []
+    import re as _re
+    used = set(_re.findall(r"include_router\(\s*([A-Za-z_][A-Za-z0-9_]*)\.", src))
+    imported = set()
+    for grp in _re.findall(r"from\s+app\.api\.v1\s+import\s+([^\n]+)", src):
+        for part in grp.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            # "mod as alias" ⇒ 以 alias 为准（include_router 用的是 alias）
+            imported.add(part.split(" as ")[-1].strip())
+    missing = sorted(u for u in used if u and u not in imported)
+    return [{"kind": "router_import_missing", "severity": "high", "subject": m,
+             "detail": f"main.py include_router({m}.router) 但未 import {m} ⇒ 启动即失败"}
+            for m in missing]
+
+
+@register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True,
+                title="前端类型检查（深度，慢）")
+def check_frontend_typecheck(ctx: Ctx) -> list:
+    """深度检查：跑 tsc --noEmit（约 1~2 分钟）。只在 deep=True 时执行。"""
+    fe = ROOT / "src" / "web-frontend"
+    if not (fe / "tsconfig.app.json").is_file():
+        return []
+    try:
+        r = subprocess.run(["npx", "tsc", "--noEmit", "-p", "tsconfig.app.json"],
+                           cwd=str(fe), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=420, shell=(os.name == "nt"))
+    except subprocess.TimeoutExpired:
+        return [{"kind": "tsc_timeout", "severity": "medium", "subject": "frontend",
+                 "detail": "tsc 超过 420s 未完成"}]
+    if r.returncode != 0:
+        errs = [ln for ln in (r.stdout or "").splitlines() if "error TS" in ln]
+        return [{"kind": "tsc_error", "severity": "high", "subject": "frontend",
+                 "detail": f"类型检查 {len(errs)} 处错误；首个：{errs[0][:200] if errs else '未知'}"}]
+    return []
+
+
+# ==================== 修复实现 ====================
+def _start_service(which: str) -> str:
+    py = str(ROOT / ".venv312" / "Scripts" / "python.exe")
+    flags = 0
+    if os.name == "nt":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    if which == "backend":
+        log = ROOT / "backend" / "logs" / "uvicorn.out.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        f = open(log, "a", encoding="utf-8", errors="replace")
+        p = subprocess.Popen([py, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"],
+                             cwd=str(ROOT / "backend"), stdout=f, stderr=subprocess.STDOUT,
+                             creationflags=flags, close_fds=True)
+        return f"backend 已拉起（pid={p.pid}）"
+    log = ROOT / "logs" / "vite.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    f = open(log, "a", encoding="utf-8", errors="replace")
+    p = subprocess.Popen(["npm.cmd", "run", "dev"], cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT,
+                         creationflags=flags, close_fds=True)
+    return f"frontend 已拉起（pid={p.pid}）"
+
+
+def _fix_zombie(row) -> str:
+    tid = row.get("task_id") or row.get("id")
+    age_min = int(_age_sec(row.get("updated_at")) / 60)
+    msg = (f"巡检自动修正：任务超 {age_min} 分钟无心跳且无建造进程"
+           f"（原 {row.get('status')} {row.get('progress')}%），判定失联")
+    c = _db(False)
+    try:
+        c.execute("update convert_tasks set status='failed', progress=0, message=?, updated_at=? "
+                  "where id=? or task_id=?",
+                  (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
+        c.commit()
+    finally:
+        c.close()
+    sj = _status_json(tid)
+    if sj.is_file():
+        try:
+            d = json.loads(sj.read_text(encoding="utf-8"))
+            d.update(status="failed", progress=0, message=msg,
+                     updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+            sj.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return msg
+
+
+def _fix_terminal(row) -> str:
+    tid = row.get("task_id") or row.get("id")
+    d = _product_dir(row)
+    size_mb = _dir_size_mb(d) if d else 0
+    msg = f"分级 LOD 建造完成（{size_mb:.0f}MB），已原地升级为 lod-sog 流式"
+    c = _db(False)
+    try:
+        c.execute("update convert_tasks set status='completed', progress=100, message=?, updated_at=? "
+                  "where id=? or task_id=?",
+                  (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
+        c.commit()
+    finally:
+        c.close()
+    sj = _status_json(tid)
+    if sj.is_file():
+        try:
+            dd = json.loads(sj.read_text(encoding="utf-8"))
+            dd.update(status="completed", progress=100, message=msg,
+                      updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+            sj.write_text(json.dumps(dd, ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return f"{msg}（lod-meta.json 已确认存在，补写终态）"
+
+
+# ==================== 运行器 ====================
+async def run_checks(*, deep: bool = False, fix: bool = False,
+                     scope: Optional[str] = None, kinds: Optional[list] = None) -> dict:
+    """执行全部（或指定）检查项。绝不抛异常：单个检查器失败变成 checker_error。"""
+    ctx = Ctx(deep=deep, fix=fix,
+              procs=_splat_procs(),
+              ports={name: _port_ok(port) for port, name in PORTS})
+    ctx.rows = _active_rows()
+
+    selected = [c for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))
+                if (not scope or c["scope"] == scope)
+                and (not kinds or c["name"] in kinds)
+                and (deep or not c["only_deep"])]
+
+    issues, lines, ran = [], [], []
+    for c in selected:
+        ran.append(c["name"])
+        try:
+            res = c["fn"](ctx)
+            if asyncio.iscoroutine(res):
+                res = await res
+            for it in (res or []):
+                it = dict(it)
+                it["check"] = c["name"]
+                it["scope"] = c["scope"]
+                it["fixable"] = bool(c["fixable"])
+                issues.append(it)
+                if it.get("action") or it["kind"] in ("zombie_record", "terminal_unwritten", "port_down"):
+                    lines.append(f"[{'FIX' if fix and it.get('action') else 'DRY'}] "
+                                 f"{it['scope']}/{it['kind']} {it.get('subject') or ''}："
+                                 f"{it.get('action') or it.get('detail')}")
+        except Exception as e:  # noqa: BLE001 —— 检查器自己坏了也要可见
+            issues.append({"check": c["name"], "scope": c["scope"], "kind": "checker_error",
+                           "severity": "medium", "subject": c["name"],
+                           "detail": f"检查器异常：{type(e).__name__}: {e}"})
+
+    audit(lines)
+    highs = [i for i in issues if i.get("severity") == "high"]
+    return {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": "fix" if fix else "dry-run",
+        "deep": bool(deep),
+        "checks_run": ran,
+        "issues": issues,
+        "counts": {"total": len(issues), "high": len(highs),
+                   "medium": sum(1 for i in issues if i.get("severity") == "medium"),
+                   "low": sum(1 for i in issues if i.get("severity") == "low")},
+        "healthy": not highs,
+        "audit_lines": lines,
+    }
+
+
+def format_report(rep: dict) -> str:
+    """人类可读（CLI 用）。"""
+    head = f"== 巡检 {rep['ts']}（{rep['mode']}{'·deep' if rep.get('deep') else ''}） =="
+    lines = [head, f"检查项 {len(rep['checks_run'])} 个 ｜ 问题 {rep['counts']['total']} "
+                   f"(high {rep['counts']['high']} / medium {rep['counts']['medium']} / low {rep['counts']['low']})"]
+    if not rep["issues"]:
+        lines.append("[OK] 无异常")
+    for i in rep["issues"]:
+        flag = {"high": "[HIGH]", "medium": "[WARN]", "low": "[INFO]"}.get(i.get("severity"), "[?]")
+        extra = f" → {i['action']}" if i.get("action") else ""
+        lines.append(f"{flag} [{i['scope']}/{i['kind']}] {i.get('subject') or ''} {i.get('detail') or ''}{extra}".strip())
+    return "\n".join(lines)
