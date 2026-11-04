@@ -44,7 +44,7 @@ type Lifecycle = 'new' | 'ongoing' | 'resolved';
 interface Issue {
   check: string; scope: string; scope_cn: string; module: string; route?: string; entry?: string;
   kind: string; severity: Sev; severity_rank: number; subject?: string; detail?: string;
-  action?: string; fixable?: boolean;
+  action?: string; fixable?: boolean; fix_verified?: boolean;
   lifecycle?: Lifecycle; first_seen?: string; occurrences?: number; is_new?: boolean;
 }
 interface LedgerRow {
@@ -56,6 +56,7 @@ interface Report {
   ts: string; mode: string; trigger: string; deep: boolean; checks_run: string[];
   issues: Issue[]; counts: { total: number; high: number; medium: number; low: number };
   status: 'green' | 'yellow' | 'red'; healthy: boolean; fixed_count: number;
+  fix_report?: { attempted: number; verified: number; unverified: number };
   duration_ms: number; audit_lines: string[]; run_id?: number | null;
   lifecycle_summary?: { new: number; ongoing: number; resolved: number };
 }
@@ -153,7 +154,14 @@ const PlatformHealthPage: React.FC = () => {
       });
       if (d.issues) setRep(d);
       await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
-      message.success(dryRun ? '预演完成（未做任何修改）' : `自修完成：处理 ${d.fixed_count ?? 0} 项`);
+      const fr = d.fix_report || { attempted: 0, verified: 0, unverified: 0 };
+      if (dryRun) {
+        message.success(`预演完成：将处理 ${fr.attempted} 项（未做任何修改）`);
+      } else if (fr.unverified > 0) {
+        message.warning(`自修完成：确认修复 ${fr.verified} 项，${fr.unverified} 项未确认（需人工排查）`);
+      } else {
+        message.success(`自修完成：确认修复 ${fr.verified} 项（均已复核生效）`);
+      }
     } catch (e: any) { setErr(e?.message || '执行失败'); } finally { setApplying(false); }
   }, [deep, loadAudit, loadHistory, loadLedger]);
 
@@ -222,9 +230,13 @@ const PlatformHealthPage: React.FC = () => {
     { title: '对象', dataIndex: 'subject', key: 'subject', width: 170, ellipsis: true },
     { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
     {
-      title: '处理', dataIndex: 'action', key: 'action', width: 200, fixed: 'right',
+      title: '处理', dataIndex: 'action', key: 'action', width: 240, fixed: 'right',
       render: (v: string | undefined, r) => {
-        if (v) return <Typography.Text type="success">{v}</Typography.Text>;
+        if (v) {
+          if (r.fix_verified === true) return <Typography.Text type="success">✅ 已修复并复核：{v}</Typography.Text>;
+          if (r.fix_verified === false) return <Typography.Text type="danger">⚠ 修复未确认：{v}</Typography.Text>;
+          return <Typography.Text type="secondary">预演：{v}</Typography.Text>;
+        }
         if (!r.fixable) return <Tag>仅报告（不可自动修）</Tag>;
         return <Tag color="orange">可自修 · 本次未触发</Tag>;
       },
@@ -442,7 +454,7 @@ const PlatformHealthPage: React.FC = () => {
               <Metric label="高（红）" value={rep.counts.high} color="#cf1322" />
               <Metric label="中（黄）" value={rep.counts.medium} color="#d46b08" />
               <Metric label="低（绿）" value={rep.counts.low} color="#389e0d" />
-              <Metric label="已修" value={rep.fixed_count} color="#1677ff" />
+              <Metric label="已修(复核)" value={rep.fix_report?.verified ?? 0} color="#1677ff" />
               <Metric label="耗时(ms)" value={rep.duration_ms} />
             </Space>
             <StatusTrend runs={runs} />

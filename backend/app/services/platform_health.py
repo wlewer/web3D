@@ -256,17 +256,20 @@ def check_services(ctx: Ctx) -> list:
             out.append({"kind": "port_down", "severity": "high", "subject": name,
                         "detail": f"{name}:{port} 未监听，但存在建造进程 ⇒ 只报告（重启会打断任务）"})
             continue
-        act = None
         if ctx.fix:
             try:
-                act = _start_service(name)
+                ok, act = _start_service(name)
             except Exception as e:  # noqa: BLE001
                 out.append({"kind": "port_down", "severity": "high", "subject": name,
-                            "detail": f"{name}:{port} 拉起失败：{e}"})
+                            "detail": f"{name}:{port} 拉起失败：{e}", "fix_verified": False})
                 continue
+            # 修复成功（端口已确认监听）→ 降级为 medium（已恢复，留痕）；未确认 → 仍 high
+            out.append({"kind": "port_down", "severity": "medium" if ok else "high", "subject": name,
+                        "detail": f"{name}:{port} 未监听（无建造进程）",
+                        "action": act, "fix_verified": ok})
+            continue
         out.append({"kind": "port_down", "severity": "high", "subject": name,
-                    "detail": f"{name}:{port} 未监听（无建造进程）",
-                    "action": act or ("将拉起" if not ctx.fix else None)})
+                    "detail": f"{name}:{port} 未监听（无建造进程）", "action": "将拉起"})
     return out
 
 
@@ -289,22 +292,29 @@ def check_task_consistency(ctx: Ctx) -> list:
         # 终态不一致（先判，避免被僵尸规则误标）
         if (r.get("status") == "running" and int(r.get("progress") or 0) >= 90
                 and has_meta and age > STALE_WARN_SEC):
-            act = None
+            it = {"kind": "terminal_unwritten", "severity": "medium", "subject": tid,
+                  "detail": f"lod-meta.json 已存在，记录仍 running/{r.get('progress')}%（界面假卡，"
+                            f"{int(age / 60)} 分钟无心跳）"}
             if ctx.fix:
-                act = _fix_terminal(r)
-            out.append({"kind": "terminal_unwritten", "severity": "medium", "subject": tid,
-                        "detail": f"lod-meta.json 已存在，记录仍 running/{r.get('progress')}%（界面假卡，"
-                                  f"{int(age / 60)} 分钟无心跳）",
-                        "action": act or ("将补写 completed/100" if not ctx.fix else None)})
+                ok, act = _fix_terminal(r)
+                it["action"] = act
+                it["fix_verified"] = ok
+            else:
+                it["action"] = "将补写 completed/100"
+            out.append(it)
             continue
 
         # 僵尸（已死但记录还在跑）
         if r.get("status") in ("running", "partial") and age > STALE_FIX_SEC and not ctx.busy:
-            act = _fix_zombie(r) if ctx.fix else None
-            out.append({"kind": "zombie_record", "severity": "high", "subject": tid,
-                        "detail": f"{r.get('status')} {r.get('progress')}% 但 {int(age / 60)} 分钟无心跳、"
-                                  f"无建造进程",
-                        "action": act or ("将标 failed" if not ctx.fix else None)})
+            it = {"kind": "zombie_record", "severity": "high", "subject": tid,
+                  "detail": f"{r.get('status')} {r.get('progress')}% 但 {int(age / 60)} 分钟无心跳、无建造进程"}
+            if ctx.fix:
+                ok, act = _fix_zombie(r)
+                it["action"] = act
+                it["fix_verified"] = ok
+            else:
+                it["action"] = "将标 failed"
+            out.append(it)
             continue
 
         if age > STALE_WARN_SEC:
@@ -430,8 +440,17 @@ def check_frontend_typecheck(ctx: Ctx) -> list:
     return []
 
 
-# ==================== 修复实现 ====================
-def _start_service(which: str) -> str:
+# ==================== 修复实现（每个修复都必须"复核生效"才算完成，杜绝假修复） ====================
+_PORT_BY_NAME = {name: port for port, name in PORTS}
+
+
+def _start_service(which: str, verify_sec: int = 20) -> tuple:
+    """拉起服务并**轮询端口确认监听**，返回 (是否真正恢复, 真实说明)。
+
+    ★ 真实性关键：旧实现 Popen 后立刻回"已拉起（pid）"，但 uvicorn 可能因端口占用/启动报错
+      根本没监听 ⇒ 那是"假修复"。现在拉起后最多等 verify_sec 秒轮询端口，
+      确认监听才算修复成功；否则如实报告"命令已发出但端口未监听，需人工排查"。
+    """
     py = str(ROOT / ".venv312" / "Scripts" / "python.exe")
     flags = 0
     if os.name == "nt":
@@ -443,26 +462,36 @@ def _start_service(which: str) -> str:
         p = subprocess.Popen([py, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"],
                              cwd=str(ROOT / "backend"), stdout=f, stderr=subprocess.STDOUT,
                              creationflags=flags, close_fds=True)
-        return f"backend 已拉起（pid={p.pid}）"
-    log = ROOT / "logs" / "vite.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    f = open(log, "a", encoding="utf-8", errors="replace")
-    p = subprocess.Popen(["npm.cmd", "run", "dev"], cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT,
-                         creationflags=flags, close_fds=True)
-    return f"frontend 已拉起（pid={p.pid}）"
+    else:
+        log = ROOT / "logs" / "vite.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        f = open(log, "a", encoding="utf-8", errors="replace")
+        p = subprocess.Popen(["npm.cmd", "run", "dev"], cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT,
+                             creationflags=flags, close_fds=True)
+    # 轮询确认真正监听
+    port = _PORT_BY_NAME.get(which, 0)
+    waited, step = 0.0, 1.0
+    while waited < verify_sec:
+        time.sleep(step)
+        waited += step
+        if port and _port_ok(port):
+            return True, f"{which} 已拉起并确认监听（pid={p.pid}，{waited:.0f}s）"
+    return False, (f"{which} 拉起命令已发出（pid={p.pid}），但端口 {port} 在 {verify_sec}s 内未监听"
+                   f" ⇒ 未确认修复成功，需人工排查（端口占用/启动报错）")
 
 
-def _fix_zombie(row) -> str:
+def _fix_zombie(row) -> tuple:
     tid = row.get("task_id") or row.get("id")
     age_min = int(_age_sec(row.get("updated_at")) / 60)
     msg = (f"巡检自动修正：任务超 {age_min} 分钟无心跳且无建造进程"
            f"（原 {row.get('status')} {row.get('progress')}%），判定失联")
     c = _db(False)
     try:
-        c.execute("update convert_tasks set status='failed', progress=0, message=?, updated_at=? "
-                  "where id=? or task_id=?",
-                  (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
+        cur = c.execute("update convert_tasks set status='failed', progress=0, message=?, updated_at=? "
+                        "where id=? or task_id=?",
+                        (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
         c.commit()
+        changed = cur.rowcount
     finally:
         c.close()
     sj = _status_json(tid)
@@ -474,20 +503,24 @@ def _fix_zombie(row) -> str:
             sj.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
-    return msg
+    # ★ 复核：回读确认状态真的变成 failed（rowcount>0 且 DB 现状为 failed）才算修复完成
+    ok = changed > 0 and _row_status_now(tid, row.get("id")) == "failed"
+    return ok, msg + (f"（已复核：记录状态=failed，影响 {changed} 行）" if ok
+                      else f"（复核未通过：影响 {changed} 行 / 现状={_row_status_now(tid, row.get('id'))} ⇒ 未确认修复）")
 
 
-def _fix_terminal(row) -> str:
+def _fix_terminal(row) -> tuple:
     tid = row.get("task_id") or row.get("id")
     d = _product_dir(row)
     size_mb = _dir_size_mb(d) if d else 0
     msg = f"分级 LOD 建造完成（{size_mb:.0f}MB），已原地升级为 lod-sog 流式"
     c = _db(False)
     try:
-        c.execute("update convert_tasks set status='completed', progress=100, message=?, updated_at=? "
-                  "where id=? or task_id=?",
-                  (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
+        cur = c.execute("update convert_tasks set status='completed', progress=100, message=?, updated_at=? "
+                        "where id=? or task_id=?",
+                        (msg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
         c.commit()
+        changed = cur.rowcount
     finally:
         c.close()
     sj = _status_json(tid)
@@ -499,7 +532,26 @@ def _fix_terminal(row) -> str:
             sj.write_text(json.dumps(dd, ensure_ascii=False), encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
-    return f"{msg}（lod-meta.json 已确认存在，补写终态）"
+    ok = changed > 0 and _row_status_now(tid, row.get("id")) == "completed"
+    return ok, msg + (f"（已复核：记录状态=completed，影响 {changed} 行）" if ok
+                      else f"（复核未通过：影响 {changed} 行 / 现状={_row_status_now(tid, row.get('id'))}）")
+
+
+def _row_status_now(task_id, row_id) -> Optional[str]:
+    """回读 convert_tasks 当前状态，用于修复后复核（读不到返回 None）。
+    ★ 用普通连接（非 mode=ro）：只读 URI 连接在 WAL 下可能看不到刚提交的那一笔，
+      会把"已生效"误判成"未确认"（假阴性），这里用普通连接回读保证复核结论准确。"""
+    try:
+        c = sqlite3.connect(str(DB), timeout=10)
+        c.row_factory = sqlite3.Row
+        try:
+            r = c.execute("select status from convert_tasks where id=? or task_id=?",
+                          (row_id, task_id)).fetchone()
+            return r["status"] if r else None
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ==================== 运行器 ====================
@@ -542,7 +594,10 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                 it["severity_rank"] = SEVERITY_RANK.get(it.get("severity"), 1)
                 issues.append(it)
                 if it.get("action") or it["kind"] in ("zombie_record", "terminal_unwritten", "port_down"):
-                    lines.append(f"[{'FIX' if fix and it.get('action') else 'DRY'}] "
+                    _tag = "DRY"
+                    if fix and it.get("action"):
+                        _tag = "FIX-OK" if it.get("fix_verified") else "FIX-FAIL"
+                    lines.append(f"[{_tag}] "
                                  f"{it['scope']}/{it['kind']} {it.get('subject') or ''}："
                                  f"{it.get('action') or it.get('detail')}")
         except Exception as e:  # noqa: BLE001 —— 检查器自己坏了也要可见
@@ -561,6 +616,12 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
               "high": sum(1 for i in issues if i.get("severity") == "high"),
               "medium": sum(1 for i in issues if i.get("severity") == "medium"),
               "low": sum(1 for i in issues if i.get("severity") == "low")}
+    # ★ 修复真实性汇总：attempted=尝试修复数，verified=复核确认已生效数，unverified=命令已发但未确认。
+    #   "最终完成修复"以 verified 为准，绝不用 attempted 冒充修好（避免假绿/摆设）。
+    _att = [i for i in issues if i.get("fix_verified") is not None]
+    fix_report = {"attempted": len(_att),
+                  "verified": sum(1 for i in _att if i.get("fix_verified") is True),
+                  "unverified": sum(1 for i in _att if i.get("fix_verified") is False)}
     rep = {
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "mode": "fix" if fix else "dry-run",
@@ -572,6 +633,7 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "status": status_color(counts),      # green | yellow | red
         "healthy": counts["high"] == 0,
         "fixed_count": sum(1 for i in issues if i.get("action")),
+        "fix_report": fix_report,
         "duration_ms": int((time.time() - _t0) * 1000),
         "audit_lines": lines,
     }
