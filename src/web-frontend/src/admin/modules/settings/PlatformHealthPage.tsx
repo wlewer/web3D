@@ -286,7 +286,8 @@ const PlatformHealthPage: React.FC = () => {
     { title: '高', dataIndex: 'high', key: 'high', width: 56, render: (v: number) => <span style={{ color: v ? '#cf1322' : undefined, fontWeight: v ? 600 : undefined }}>{v}</span> },
     { title: '中', dataIndex: 'medium', key: 'medium', width: 56, render: (v: number) => <span style={{ color: v ? '#d46b08' : undefined }}>{v}</span> },
     { title: '低', dataIndex: 'low', key: 'low', width: 56 },
-    { title: '已修', dataIndex: 'fixed', key: 'fixed', width: 64 },
+    { title: '已修', dataIndex: 'fixed', key: 'fixed', width: 64,
+      render: (v: number) => <Tooltip title="仅计『复核确认生效』的修复；不含预览意图与未确认(FIX-FAIL)"><span style={{ color: v ? '#389e0d' : undefined }}>{v}</span></Tooltip> },
     { title: '耗时(ms)', dataIndex: 'duration_ms', key: 'duration_ms', width: 100 },
     { title: '覆盖域', dataIndex: 'scopes', key: 'scopes', ellipsis: true, render: (v: string[]) => (v || []).map((s) => <Tag key={s}>{s}</Tag>) },
   ];

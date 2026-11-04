@@ -113,7 +113,11 @@ def save_run(rep: dict, trigger_by: str = "manual", duration_ms: int = 0) -> Opt
         return None
     counts = rep.get("counts") or {}
     scopes = sorted({i.get("scope") for i in (rep.get("issues") or []) if i.get("scope")})
-    fixed = sum(1 for i in (rep.get("issues") or []) if i.get("action"))
+    # ★ 2026-11-04（审核真实性）："已修"只记**复核确认生效**的数量，绝不用"有 action 的条数"冒充——
+    #   后者会把 dry-run 的"将拉起/将标 failed"意图、以及 FIX-FAIL(命令发了但未确认生效)都算成已修，
+    #   导致历史页在"只读"行或失败修复上显示"已修 N"，是在说谎。以 fix_report.verified 为准。
+    _fr = rep.get("fix_report") or {}
+    fixed = int(_fr.get("verified") or 0)
     try:
         c = _conn()
         try:

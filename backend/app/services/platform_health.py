@@ -670,7 +670,7 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "counts": counts,
         "status": status_color(counts),      # green | yellow | red
         "healthy": counts["high"] == 0,
-        "fixed_count": sum(1 for i in issues if i.get("action")),
+        "fixed_count": fix_report["verified"],   # ★ 只算"复核确认生效"，不把意图/未确认当已修
         "fix_report": fix_report,
         "duration_ms": int((time.time() - _t0) * 1000),
         "audit_lines": lines,
