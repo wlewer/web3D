@@ -1988,6 +1988,47 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     return o
 
 
+_WEAK_GPU_CACHE: Optional[bool] = None
+
+
+def gpu_is_weak() -> bool:
+    """是否弱 GPU（Intel 核显/软件渲染）。
+
+    为什么需要：`.voxel.json` 是**官方 GPU-only 特性**（`splat-transform --help`：
+    "GPU (used by ... GPU voxelization: --filter-cluster, --filter-floaters, .voxel.json output)"，
+    且 `-g cpu` 明确"incompatible with GPU-only features"）⇒ 体素化没有 CPU 兜底，
+    单次 GPU 负载一旦超过 TDR(20s) 就必然失败。实测冰河期 30M 点：0.15m → 2344 万体素，
+    跑 149.5s 后 DXGI_ERROR_DEVICE_HUNG 被看门狗终止。
+    ⇒ 弱 GPU 上把"体素预算"压到 800 万（同一场景放宽到约 0.22m，仍在行走自检 0.30m 门槛内）。
+    覆盖开关：COLLISION_GPU_WEAK=1/0。
+    """
+    global _WEAK_GPU_CACHE
+    env = str(os.environ.get("COLLISION_GPU_WEAK", "")).strip()
+    if env in ("0", "1"):
+        return env == "1"
+    if _WEAK_GPU_CACHE is not None:
+        return _WEAK_GPU_CACHE
+    weak = False
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+            r = _sp.run(["powershell", "-NoProfile", "-Command",
+                         "(Get-CimInstance Win32_VideoController).Name -join ';'"],
+                        capture_output=True, text=True, timeout=15)
+            n = (r.stdout or "").lower()
+            weak = bool(n.strip()) and any(k in n for k in
+                                           ("intel", "iris", "uhd", "hd graphics",
+                                            "llvmpipe", "swiftshader", "basic display"))
+    except Exception:  # noqa: BLE001
+        weak = False
+    _WEAK_GPU_CACHE = weak
+    try:
+        logger.info(f"[collision] GPU 分级：{'弱(核显/软件渲染)' if weak else '独显/未知'}")
+    except Exception:  # noqa: BLE001
+        pass
+    return weak
+
+
 def apply_auto_voxel(opts: dict, size: Optional[list],
                      hard_cap: int = 120_000_000) -> tuple:
     """按包围盒 + 体素预算自动放宽体素边长（可关；用户显式设的值只会被"变大"不会变小）。
@@ -2011,6 +2052,12 @@ def apply_auto_voxel(opts: dict, size: Optional[list],
         auto_on = bool(o.get("auto_voxel", True))
         o["_voxel_budget_src_total"] = int(total)
         budget = float(o.get("max_voxels") or 24_000_000) if auto_on else float(hard_cap)
+        # ★ 2026-11-04：弱 GPU 单次体素化扛不住大网格（GPU-only、无 CPU 兜底，见 gpu_is_weak）
+        _weak = gpu_is_weak()
+        if _weak:
+            hard_cap = min(hard_cap, 8_000_000)
+            if not auto_on:
+                budget = min(budget, 8_000_000.0)
         o["_voxel_budget"] = int(budget)      # 放宽前的预算（下面可能按面积放大后再覆盖）
         # ★ 2026-10-31 预算随占地面积自动放大（封顶 9600 万）：24M 是按「客厅级」场景定的，
         #   直接套到 4 万 m² 的街区会放宽到 0.25m+、胶囊被抬到 0.7m+，走起来像巨人。
@@ -2019,6 +2066,8 @@ def apply_auto_voxel(opts: dict, size: Optional[list],
             _area = max(1.0, float(size[0]) * float(size[2]))
             if _area > 4000.0:
                 budget = min(96_000_000.0, budget * _area / 4000.0)
+            if _weak:
+                budget = min(budget, 8_000_000.0)   # 弱 GPU 硬上限（见 gpu_is_weak）
         o["_voxel_budget"] = int(budget)
         if total <= budget:
             return o, None
@@ -2841,10 +2890,15 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             _diag(task_id, f"诊断日志: {diag_path(task_id)}")
         except Exception:  # noqa: BLE001
             pass
+        # ★ 2026-11-04：last_err 来自共用 CLI 包装，里面带着「LOD 组装禁用 CPU 兜底」的措辞，
+        #   放到碰撞体上会误导（体素化是 GPU-only，压根没有 CPU 路径）。这里剥掉并补正确说明。
+        _le = (last_err or '未知原因').replace("（LOD 组装禁用 CPU 兜底，WARP 小时级必超时）", "")
+        if any(k in _le for k in ("DEVICE_HUNG", "设备丢失", "device lost", "0x887A0006")):
+            _le += "（体素化是官方 GPU-only 特性，无 CPU 兜底；已自动放宽体素重试，仍失败请再放宽体素或换 GPU）"
         await _state(
             "failed", 0,
             f"碰撞体生成失败【源 {plan['kind']}｜{('约 %s 点' % format(est, ',')) if est else '点数未知'}"
-            f"｜通道 {plan['mode']}】：{last_err or '未知原因'}{_hint}",
+            f"｜通道 {plan['mode']}】：{_le}{_hint}",
         )
         return False
 
@@ -3078,6 +3132,19 @@ def _mark(batch_id: str, **kw) -> None:
             logger.warning(f"[collision] 批次状态落盘失败（将退化为仅内存态）: {e}")
 
 
+async def _read_task_message(task_id: str) -> str:
+    """读 ConvertTask 的 message（用于判断失败是否 GPU 卡死 → 决定要不要自愈重跑）。"""
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker as _asm
+        from app.models.convert_task import ConvertTask as _CT
+        async with _asm() as db:
+            m = (await db.execute(_sel(_CT.message).where(_CT.id == task_id))).scalar_one_or_none()
+        return str(m or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 async def _read_model_url(model_id: str) -> Optional[str]:
     """读模型当前的 model_url（排队期间可能被 LOD/流式转换改写，开跑前需复核）。"""
     try:
@@ -3138,8 +3205,33 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                             logger.info(f"[collision] {model_id} model_url 已变更，改用新目录: {_r2}")
                 except Exception:  # noqa: BLE001
                     pass
-                if await _collision_task(model_id, _home, _rel, _url, probe,
-                                         extra_urls=extra_urls, opts=opts, model_name=name):
+                _ok = await _collision_task(model_id, _home, _rel, _url, probe,
+                                            extra_urls=extra_urls, opts=opts, model_name=name)
+                # ★★ 2026-11-04 自愈（用户诉求：碰撞失败不能就这么算了）：
+                #   `.voxel.json` 是官方 **GPU-only** 特性（--help 明确 -g cpu 与 GPU-only 不兼容）
+                #   ⇒ 体素化没有 CPU 兜底，单次 GPU 负载超 TDR 就必然失败（实测 2344 万体素跑
+                #   149s 后 DEVICE_HUNG）。这里按「放宽体素边长 → 重跑」自愈最多 2 次
+                #   （典型 0.15→0.22→0.33m），只减小网格规模；**不改模型、不改其他画质参数**。
+                _esc = 0
+                _opts_try = opts
+                while not _ok and _esc < 2:
+                    _why = await _read_task_message(f"{TASK_PREFIX}{model_id[:8]}")
+                    if not _why or not any(k in _why for k in
+                                           ("DEVICE_HUNG", "设备丢失", "device lost", "卡死", "0x887A0006")):
+                        break
+                    _vs = float((_opts_try or {}).get("voxel_size") or 0.05)
+                    if _vs >= 0.45:
+                        break
+                    _esc += 1
+                    _nv = round(min(0.45, max(_vs * 1.5, _vs + 0.05)), 3)
+                    _opts_try = dict(_opts_try or {})
+                    _opts_try["voxel_size"] = _nv
+                    logger.warning(f"[collision] {model_id} 体素化 GPU 卡死 ⇒ 自愈第 {_esc} 次："
+                                   f"体素 {_vs}m → {_nv}m 重跑（只降网格规模，不动画质参数）")
+                    await asyncio.sleep(20)     # 等驱动自恢复（与 LOD 的 TDR 重试同口径）
+                    _ok = await _collision_task(model_id, _home, _rel, _url, probe,
+                                                extra_urls=extra_urls, opts=_opts_try, model_name=name)
+                if _ok:
                     done += 1
                 else:
                     failed += 1
