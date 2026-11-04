@@ -33,10 +33,16 @@ async def health_registry(current_user: User = Depends(require_role("admin"))):
 async def health_checks(
     deep: bool = False,
     scope: Optional[str] = None,
+    kinds: Optional[str] = None,
     current_user: User = Depends(require_role("admin")),
 ):
-    """只读巡检：不会修改任何东西。deep=true 才跑 tsc 等慢检查（约 1~2 分钟）。"""
-    rep = await ph.run_checks(deep=deep, fix=False, scope=scope, trigger="manual")
+    """只读巡检：不会修改任何东西。deep=true 才跑 tsc 等慢检查（约 1~2 分钟）。
+
+    scope：只跑某个功能域（infra/pipeline/frontend/backend/media）——支持"局部针对"；
+    kinds：逗号分隔的检查项名，只跑指定项（更细的定向排查）。
+    """
+    kind_list = [k.strip() for k in (kinds or "").split(",") if k.strip()] or None
+    rep = await ph.run_checks(deep=deep, fix=False, scope=scope, kinds=kind_list, trigger="manual")
     return rep
 
 
@@ -91,6 +97,7 @@ class SettingsBody(BaseModel):
     auto_fix: Optional[bool] = None
     interval_min: Optional[int] = None
     deep: Optional[bool] = None
+    scope: Optional[str] = None
     disabled_checks: Optional[list] = None
 
 

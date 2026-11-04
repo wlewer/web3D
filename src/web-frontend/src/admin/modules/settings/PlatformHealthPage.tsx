@@ -2,18 +2,15 @@
  * 平台健康巡检（后台自动化 · 手自一体）
  *
  * 数据源（唯一真源 backend/app/services/platform_health.py，与 CLI/调度器共用）：
- *   GET  /api/v1/system/health/registry        注册项（说明/边界/默认级别/可修/修复器）
- *   GET  /api/v1/system/health/checks          只读巡检（deep=true 含 tsc）
+ *   GET  /api/v1/system/health/registry        注册项（说明/边界/默认级别/可修/修复器/模块）
+ *   GET  /api/v1/system/health/checks          只读巡检（deep / scope / kinds 支持"全局·局部·定向"）
  *   POST /api/v1/system/health/fix             安全自修（confirm + dry_run）
  *   GET  /api/v1/system/health/history         运行历史（后台列表记录）
  *   GET  /api/v1/system/health/audit           AUTO-MODE.md 审计尾部
- *   GET/POST /api/v1/system/health/settings    手自一体配置
+ *   GET/POST /api/v1/system/health/settings    手自一体配置（含自动范围 scope）
  *
- * 规范遵循（对齐后台既有页面）：
- *   · 列表统一用 UnifiedTable（列设置/排序/列宽持久化；操作列 fixed:right；scroll.x 数值）；
- *   · message 走 @/shared/message 全局实例；危险操作用 Popconfirm 二次确认；
- *   · 状态色对齐 Elasticsearch/K8s 绿黄红语义，列表默认「级别优先」（后端已排序）；
- *   · 布局自适应：不写死整页高度，窄屏由 antd Row/Col + 表格横向滚动兜底。
+ * 规范：列表统一 UnifiedTable；message 走 @/shared/message；危险操作 Popconfirm；
+ *       状态色对齐 ES/K8s 绿黄红；列表级别优先；布局自适应。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -43,14 +40,14 @@ async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
 
 type Sev = 'high' | 'medium' | 'low';
 interface Issue {
-  check: string; scope: string; kind: string; severity: Sev; severity_rank: number;
-  subject?: string; detail?: string; action?: string; fixable?: boolean;
+  check: string; scope: string; scope_cn: string; module: string; kind: string;
+  severity: Sev; severity_rank: number; subject?: string; detail?: string; action?: string; fixable?: boolean;
 }
-interface Counts { total: number; high: number; medium: number; low: number }
 interface Report {
   ts: string; mode: string; trigger: string; deep: boolean; checks_run: string[];
-  issues: Issue[]; counts: Counts; status: 'green' | 'yellow' | 'red'; healthy: boolean;
-  fixed_count: number; duration_ms: number; audit_lines: string[]; run_id?: number | null;
+  issues: Issue[]; counts: { total: number; high: number; medium: number; low: number };
+  status: 'green' | 'yellow' | 'red'; healthy: boolean; fixed_count: number;
+  duration_ms: number; audit_lines: string[]; run_id?: number | null;
 }
 interface RunRow {
   id: number; ts: string; trigger_by: string; mode: string; deep: number;
@@ -58,12 +55,13 @@ interface RunRow {
   low: number; fixed: number; duration_ms: number; scopes: string[];
 }
 interface RegistryRow {
-  name: string; scope: string; title: string; fixable: boolean; only_deep: boolean;
-  default_severity: Sev; description: string; boundary: string; fixer?: string | null;
+  name: string; scope: string; scope_cn: string; module: string; title: string;
+  fixable: boolean; only_deep: boolean; default_severity: Sev; description: string;
+  boundary: string; fixer?: string | null;
 }
 interface HealthSettings {
   enabled: boolean; auto_fix: boolean; interval_min: number; deep: boolean;
-  disabled_checks: string[]; updated_at?: string; scheduler_running?: boolean;
+  scope: string; disabled_checks: string[]; updated_at?: string; scheduler_running?: boolean;
 }
 
 const SEV_META: Record<string, { color: string; text: string }> = {
@@ -80,6 +78,7 @@ const TRIGGER_CN: Record<string, string> = { manual: '手动', auto: '自动', c
 
 const PlatformHealthPage: React.FC = () => {
   const [deep, setDeep] = useState(false);
+  const [runScope, setRunScope] = useState('');          // 手动巡检范围：''=全局
   const [running, setRunning] = useState(false);
   const [applying, setApplying] = useState(false);
   const [rep, setRep] = useState<Report | null>(null);
@@ -87,12 +86,12 @@ const PlatformHealthPage: React.FC = () => {
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
   const [audit, setAudit] = useState<string[]>([]);
   const [settings, setSettings] = useState<HealthSettings>({
-    enabled: false, auto_fix: false, interval_min: 30, deep: false, disabled_checks: [],
+    enabled: false, auto_fix: false, interval_min: 30, deep: false, scope: '', disabled_checks: [],
   });
   const [err, setErr] = useState('');
   const [activeTab, setActiveTab] = useState('issues');
-  const [fScope, setFScope] = useState<string>('');
-  const [fSev, setFSev] = useState<string>('');
+  const [fScope, setFScope] = useState('');
+  const [fSev, setFSev] = useState('');
 
   const loadRegistry = useCallback(async () => {
     try { const d = await apiFetch<{ checks: RegistryRow[] }>('/system/health/registry'); setRegistry(d.checks || []); }
@@ -111,11 +110,12 @@ const PlatformHealthPage: React.FC = () => {
   const runChecks = useCallback(async () => {
     setRunning(true); setErr('');
     try {
-      const d = await apiFetch<Report>(`/system/health/checks?deep=${deep ? 'true' : 'false'}`);
+      const q = `deep=${deep ? 'true' : 'false'}${runScope ? `&scope=${encodeURIComponent(runScope)}` : ''}`;
+      const d = await apiFetch<Report>(`/system/health/checks?${q}`);
       setRep(d); await Promise.all([loadAudit(), loadHistory()]);
       message.success(d.healthy ? '巡检完成：无高危问题' : `巡检完成：${d.counts.high} 个高危问题`);
     } catch (e: any) { setErr(e?.message || '巡检失败'); } finally { setRunning(false); }
-  }, [deep, loadAudit, loadHistory]);
+  }, [deep, runScope, loadAudit, loadHistory]);
 
   const fix = useCallback(async (dryRun: boolean) => {
     setApplying(true); setErr('');
@@ -145,14 +145,18 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
 
   const overall = rep ? STATUS_META[rep.status] : null;
-  const scopes = useMemo(
-    () => Array.from(new Set((rep?.issues || []).map((i) => i.scope))).sort(),
-    [rep],
-  );
+  // 域选项（中文名）：来自注册表，保证"能选的范围 = 真实存在的检查项域"
+  const scopeOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    registry.forEach((r) => m.set(r.scope, r.scope_cn || r.scope));
+    return [{ value: '', label: '全局（所有域）' }, ...Array.from(m.entries()).map(([v, l]) => ({ value: v, label: `${l}（${v}）` }))];
+  }, [registry]);
+  const issueScopes = useMemo(() => Array.from(new Set((rep?.issues || []).map((i) => i.scope))).sort(), [rep]);
   const shownIssues = useMemo(
     () => (rep?.issues || []).filter((i) => (!fScope || i.scope === fScope) && (!fSev || i.severity === fSev)),
     [rep, fScope, fSev],
   );
+  const lastAuto = useMemo(() => runs.find((r) => r.trigger_by === 'auto'), [runs]);
 
   // ===== 列定义 =====
   const issueColumns: UnifiedTableColumn<Issue>[] = [
@@ -160,14 +164,20 @@ const PlatformHealthPage: React.FC = () => {
       title: '级别', dataIndex: 'severity', key: 'severity', width: 84, fixed: 'left',
       render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
     },
-    { title: '域', dataIndex: 'scope', key: 'scope', width: 96, render: (v: string) => <Tag>{v}</Tag> },
-    { title: '类型', dataIndex: 'kind', key: 'kind', width: 170, ellipsis: true },
-    { title: '对象', dataIndex: 'subject', key: 'subject', width: 180, ellipsis: true },
+    {
+      title: '功能模块', dataIndex: 'module', key: 'module', width: 150,
+      render: (v: string, r) => <Space size={4}><Tag>{r.scope_cn || r.scope}</Tag><span style={{ fontSize: 12 }}>{v || '—'}</span></Space>,
+    },
+    { title: '类型', dataIndex: 'kind', key: 'kind', width: 160, ellipsis: true },
+    { title: '对象', dataIndex: 'subject', key: 'subject', width: 170, ellipsis: true },
     { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
     {
-      title: '处理', dataIndex: 'action', key: 'action', width: 220, fixed: 'right',
-      render: (v?: string) => (v ? <Typography.Text type="success">{v}</Typography.Text>
-        : <Typography.Text type="secondary">—</Typography.Text>),
+      title: '处理', dataIndex: 'action', key: 'action', width: 200, fixed: 'right',
+      render: (v: string | undefined, r) => {
+        if (v) return <Typography.Text type="success">{v}</Typography.Text>;
+        if (!r.fixable) return <Tag>仅报告（不可自动修）</Tag>;
+        return <Tag color="orange">可自修 · 本次未触发</Tag>;
+      },
     },
   ];
 
@@ -195,34 +205,34 @@ const PlatformHealthPage: React.FC = () => {
   ];
 
   const registryColumns: UnifiedTableColumn<RegistryRow>[] = [
-    { title: '域', dataIndex: 'scope', key: 'scope', width: 100, fixed: 'left', render: (v: string) => <Tag>{v}</Tag> },
-    { title: '检查项', dataIndex: 'name', key: 'name', width: 200 },
-    { title: '说明（查什么·为什么）', dataIndex: 'description', key: 'description', width: 320, ellipsis: true },
-    { title: '安全边界（不做什么）', dataIndex: 'boundary', key: 'boundary', width: 320, ellipsis: true },
+    { title: '域', dataIndex: 'scope_cn', key: 'scope_cn', width: 110, fixed: 'left', render: (v: string, r) => <Tag>{v || r.scope}</Tag> },
+    { title: '功能模块', dataIndex: 'module', key: 'module', width: 140 },
+    { title: '检查项', dataIndex: 'name', key: 'name', width: 190 },
+    { title: '说明（查什么·为什么）', dataIndex: 'description', key: 'description', width: 300, ellipsis: true },
+    { title: '安全边界（不做什么）', dataIndex: 'boundary', key: 'boundary', width: 300, ellipsis: true },
     {
       title: '默认级别', dataIndex: 'default_severity', key: 'default_severity', width: 92,
       render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
     },
     { title: '可自修', dataIndex: 'fixable', key: 'fixable', width: 80, render: (v: boolean) => (v ? <Tag color="green">是</Tag> : '—') },
-    { title: '修复器', dataIndex: 'fixer', key: 'fixer', width: 170, render: (v?: string) => v || '—' },
+    { title: '修复器', dataIndex: 'fixer', key: 'fixer', width: 160, render: (v?: string) => v || '—' },
     { title: '深度项', dataIndex: 'only_deep', key: 'only_deep', width: 80, fixed: 'right', render: (v: boolean) => (v ? <Tag color="purple">是</Tag> : '—') },
   ];
 
   const manualActions = (
     <Space wrap>
+      <Tooltip title="巡检范围：全局=所有域；选具体域=只针对该功能模块（局部巡检）">
+        <Select size="small" style={{ width: 168 }} value={runScope} onChange={setRunScope}
+          options={scopeOptions} suffixIcon={<FilterOutlined />} />
+      </Tooltip>
       <Tooltip title="勾选后追加前端 tsc 类型检查等慢项（约 1~2 分钟）">
-        <Space size={4}>
-          <span style={{ fontSize: 12, color: '#8c8c8c' }}>深度</span>
-          <Switch size="small" checked={deep} onChange={setDeep} />
-        </Space>
+        <Space size={4}><span style={{ fontSize: 12, color: '#8c8c8c' }}>深度</span><Switch size="small" checked={deep} onChange={setDeep} /></Space>
       </Tooltip>
       <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={runChecks}>运行巡检</Button>
       <Button icon={<ApiOutlined />} loading={applying} onClick={() => fix(true)}>预演自修</Button>
-      <Popconfirm
-        title="执行安全自修？"
+      <Popconfirm title="执行安全自修？"
         description="仅处理三类：僵尸记录标失联 / 终态补写 completed / 服务掉线拉起。有建造进程时服务类自动跳过。"
-        okText="确定执行" cancelText="取消" onConfirm={() => fix(false)}
-      >
+        okText="确定执行" cancelText="取消" onConfirm={() => fix(false)}>
         <Button danger icon={<ToolOutlined />} loading={applying}>执行自修</Button>
       </Popconfirm>
       <Button icon={<ReloadOutlined />} onClick={() => { runChecks(); loadRegistry(); loadHistory(); loadSettings(); }}>刷新</Button>
@@ -232,22 +242,17 @@ const PlatformHealthPage: React.FC = () => {
   const issuesToolbar = (
     <Space wrap>
       <FilterOutlined style={{ color: '#8c8c8c' }} />
-      <Select
-        allowClear size="small" style={{ minWidth: 130 }} placeholder="全部域"
+      <Select allowClear size="small" style={{ minWidth: 130 }} placeholder="全部域"
         value={fScope || undefined} onChange={(v) => setFScope(v || '')}
-        options={scopes.map((s) => ({ label: s, value: s }))}
-      />
-      <Select
-        allowClear size="small" style={{ minWidth: 110 }} placeholder="全部级别"
+        options={issueScopes.map((s) => ({ label: s, value: s }))} />
+      <Select allowClear size="small" style={{ minWidth: 110 }} placeholder="全部级别"
         value={fSev || undefined} onChange={(v) => setFSev(v || '')}
-        options={[{ label: '高', value: 'high' }, { label: '中', value: 'medium' }, { label: '低', value: 'low' }]}
-      />
-      {(fScope || fSev) && (
-        <Button size="small" type="link" onClick={() => { setFScope(''); setFSev(''); }}>清除筛选</Button>
-      )}
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        显示 {shownIssues.length}/{rep?.issues.length || 0}（级别优先：高→中→低）
-      </Typography.Text>
+        options={[{ label: '高', value: 'high' }, { label: '中', value: 'medium' }, { label: '低', value: 'low' }]} />
+      {(fScope || fSev) && <Button size="small" type="link" onClick={() => { setFScope(''); setFSev(''); }}>清除筛选</Button>}
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>显示 {shownIssues.length}/{rep?.issues.length || 0}（级别优先：高→中→低）</Typography.Text>
+      <Space size={6} style={{ marginLeft: 8 }}>
+        <Badge status="error" text="红=高危" /><Badge status="warning" text="黄=降级" /><Badge status="success" text="绿=健康" />
+      </Space>
     </Space>
   );
 
@@ -256,13 +261,9 @@ const PlatformHealthPage: React.FC = () => {
       key: 'issues', label: <Space><TableOutlined />本次问题</Space>,
       children: (
         <UnifiedTable<Issue>
-          storageKey="platform_health_issues"
-          columns={issueColumns}
-          dataSource={shownIssues}
+          storageKey="platform_health_issues" columns={issueColumns} dataSource={shownIssues}
           rowKey={(r) => `${r.scope}-${r.kind}-${r.subject || ''}-${r.check}`}
-          toolbar={issuesToolbar}
-          scroll={{ x: 1120 }}
-          pagination={{ pageSize: 10 }}
+          toolbar={issuesToolbar} scroll={{ x: 1200 }} pagination={{ pageSize: 10 }}
           emptyText={<Empty description={rep?.issues.length ? '无匹配筛选的问题' : '没有发现问题（健康）'} />}
         />
       ),
@@ -271,14 +272,9 @@ const PlatformHealthPage: React.FC = () => {
       key: 'history', label: <Space><HistoryOutlined />运行历史</Space>,
       children: (
         <UnifiedTable<RunRow>
-          storageKey="platform_health_history"
-          columns={historyColumns}
-          dataSource={runs}
-          rowKey="id"
+          storageKey="platform_health_history" columns={historyColumns} dataSource={runs} rowKey="id"
           actions={<Button size="small" icon={<ReloadOutlined />} onClick={loadHistory}>刷新历史</Button>}
-          scroll={{ x: 1180 }}
-          pagination={{ pageSize: 10 }}
-          emptyText={<Empty description="暂无历史运行记录" />}
+          scroll={{ x: 1180 }} pagination={{ pageSize: 10 }} emptyText={<Empty description="暂无历史运行记录" />}
         />
       ),
     },
@@ -287,16 +283,10 @@ const PlatformHealthPage: React.FC = () => {
       children: (
         <>
           <UnifiedTable<RegistryRow>
-            storageKey="platform_health_registry"
-            columns={registryColumns}
-            dataSource={registry}
-            rowKey="name"
-            scroll={{ x: 1320 }}
-            pagination={false}
-          />
+            storageKey="platform_health_registry" columns={registryColumns} dataSource={registry}
+            rowKey="name" scroll={{ x: 1360 }} pagination={false} />
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
-            任何模块只要 <code>from app.services.platform_health import register_check</code> 并注册，
-            即自动纳入巡检 / 自愈 / 审计 / 本表——项目功能、界面组件、插件共用同一套标准，无需改页面或路由。
+            任何模块只要 <code>from app.services.platform_health import register_check</code> 并注册，即自动纳入巡检 / 自愈 / 审计 / 本表——项目功能、界面组件、插件共用同一套标准，无需改页面或路由。
           </Typography.Paragraph>
         </>
       ),
@@ -313,12 +303,9 @@ const PlatformHealthPage: React.FC = () => {
 
   return (
     <div style={{ padding: 16 }}>
-      {/* 状态总览 + 手动操作 */}
-      <Card
-        size="small" style={{ marginBottom: 12 }}
+      <Card size="small" style={{ marginBottom: 12 }}
         title={<Space><MedicineBoxOutlined />平台健康巡检（后台自动化 · 手自一体）</Space>}
-        extra={manualActions}
-      >
+        extra={manualActions}>
         {err && <Alert type="error" showIcon closable message={err} style={{ marginBottom: 12 }} onClose={() => setErr('')} />}
         {rep ? (
           <Row gutter={[12, 12]} align="middle">
@@ -326,7 +313,8 @@ const PlatformHealthPage: React.FC = () => {
               <Space size={12}>
                 <Badge status={overall?.badge} text={<b style={{ fontSize: 15 }}>{overall?.text}</b>} />
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {rep.ts} · {rep.mode === 'fix' ? '自修' : '只读'} · {TRIGGER_CN[rep.trigger] || rep.trigger} · {rep.checks_run.length} 项 · run#{rep.run_id ?? '-'}
+                  {rep.ts} · {rep.mode === 'fix' ? '自修' : '只读'} · {TRIGGER_CN[rep.trigger] || rep.trigger}
+                  {runScope ? ` · 范围 ${rep.checks_run.length} 项` : ' · 全局'} · run#{rep.run_id ?? '-'}
                 </Typography.Text>
               </Space>
             </Col>
@@ -344,54 +332,53 @@ const PlatformHealthPage: React.FC = () => {
         ) : <Empty description="尚未运行" />}
       </Card>
 
-      {/* 手自一体配置 */}
-      <Card
-        size="small" style={{ marginBottom: 12 }}
+      <Card size="small" style={{ marginBottom: 12 }}
         title={<Space><ThunderboltOutlined />自动巡检（手自一体 · 根据开关触发）
-          <Tooltip title="默认关闭；开启后由后端调度器按间隔自动巡检。自动修复仅覆盖平台已定义的『三类安全自修』，且存在建造进程时服务类修复自动跳过，绝不打断正在跑的 LOD/碰撞。">
+          <Tooltip title="默认关闭；开启后由后端调度器按间隔自动巡检。自动修复仅覆盖平台已定义的『三类安全自修』，且存在建造进程时服务类修复自动跳过，绝不打断正在跑的 LOD/碰撞。范围可全局或按域局部。">
             <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
           </Tooltip>
         </Space>}
-        extra={<Tag color={settings.scheduler_running ? 'green' : 'default'}>调度器 {settings.scheduler_running ? '运行中' : '未运行'}</Tag>}
-      >
+        extra={<Tag color={settings.scheduler_running ? 'green' : 'default'}>调度器 {settings.scheduler_running ? '运行中' : '未运行'}</Tag>}>
+        {settings.auto_fix && !settings.enabled && (
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+            message="已勾选『自动执行安全自修』，但『启用自动巡检』未开启 —— 当前不会触发任何自动动作。" />
+        )}
         <Row gutter={[16, 12]} align="middle">
+          <Col xs={12} md={6}><Space><Switch checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} /><span>启用自动巡检</span></Space></Col>
+          <Col xs={12} md={6}><Space><Switch checked={settings.auto_fix} disabled={!settings.enabled} onChange={(v) => saveSettings({ auto_fix: v })} /><span>自动执行安全自修</span></Space></Col>
           <Col xs={12} md={6}>
-            <Space><Switch checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} /><span>启用自动巡检</span></Space>
-          </Col>
-          <Col xs={12} md={6}>
-            <Space><Switch checked={settings.auto_fix} disabled={!settings.enabled} onChange={(v) => saveSettings({ auto_fix: v })} /><span>自动执行安全自修</span></Space>
-          </Col>
-          <Col xs={12} md={6}>
-            <Space>
-              <span>间隔</span>
-              <Select
-                style={{ width: 120 }} disabled={!settings.enabled}
-                value={settings.interval_min}
+            <Space><span>间隔</span>
+              <Select style={{ width: 120 }} disabled={!settings.enabled} value={settings.interval_min}
                 onChange={(v) => saveSettings({ interval_min: Number(v) })}
-                options={[5, 10, 15, 30, 60, 120, 360].map((m) => ({ label: `${m} 分钟`, value: m }))}
-              />
+                options={[5, 10, 15, 30, 60, 120, 360].map((m) => ({ label: `${m} 分钟`, value: m }))} />
             </Space>
           </Col>
-          <Col xs={12} md={6}>
-            <Space><Switch size="small" checked={settings.deep} disabled={!settings.enabled} onChange={(v) => saveSettings({ deep: v })} /><span>自动含深度检查</span></Space>
+          <Col xs={12} md={6}><Space><Switch size="small" checked={settings.deep} disabled={!settings.enabled} onChange={(v) => saveSettings({ deep: v })} /><span>自动含深度检查</span></Space></Col>
+          <Col xs={24} md={12}>
+            <Space>
+              <span style={{ color: '#8c8c8c' }}>自动范围：</span>
+              <Select style={{ width: 200 }} disabled={!settings.enabled} value={settings.scope || ''}
+                onChange={(v) => saveSettings({ scope: v })} options={scopeOptions} />
+            </Space>
+          </Col>
+          <Col xs={24} md={12}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              上次自动巡检：{lastAuto ? `${lastAuto.ts}（${lastAuto.status === 'green' ? '绿' : lastAuto.status === 'yellow' ? '黄' : '红'} · ${lastAuto.total} 问题）` : '（尚无自动运行记录）'}
+            </Typography.Text>
           </Col>
           <Col xs={24}>
             <Space align="start" wrap>
               <span style={{ color: '#8c8c8c' }}>禁用项（自动巡检不执行，手动仍可全量跑）：</span>
-              <Select
-                mode="multiple" allowClear style={{ minWidth: 420 }} placeholder="选择要禁用的检查项"
-                value={settings.disabled_checks}
-                onChange={(v) => saveSettings({ disabled_checks: v })}
-                options={registry.map((r) => ({ label: `${r.name}（${r.scope}）`, value: r.name }))}
-              />
+              <Select mode="multiple" allowClear style={{ minWidth: 420 }} placeholder="选择要禁用的检查项"
+                value={settings.disabled_checks} onChange={(v) => saveSettings({ disabled_checks: v })}
+                options={registry.map((r) => ({ label: `${r.name}（${r.scope_cn || r.scope}）`, value: r.name }))} />
             </Space>
           </Col>
         </Row>
       </Card>
 
-      {/* 列表区：统一 UnifiedTable */}
       <Card size="small">
-        <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} destroyInactiveTabPane={false} />
+        <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
       </Card>
     </div>
   );

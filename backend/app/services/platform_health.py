@@ -45,6 +45,12 @@ _CHECKS: dict[str, dict] = {}
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
 SEVERITY_CN = {"high": "高", "medium": "中", "low": "低"}
 
+# 域(scope) → 中文名：让"哪个功能模块"一眼可读，且供前端做"全局 / 按域"局部巡检选择。
+SCOPE_CN = {
+    "infra": "基础设施", "pipeline": "转换流水线", "frontend": "前端/界面",
+    "backend": "后端", "media": "媒体", "core": "核心",
+}
+
 
 def status_color(counts: dict) -> str:
     """整体健康色（对齐 Elasticsearch / Kubernetes 的绿-黄-红语义）：
@@ -62,7 +68,8 @@ def status_color(counts: dict) -> str:
 def register_check(name: str, *, scope: str = "core", order: int = 100,
                    fixable: bool = False, title: str = "", only_deep: bool = False,
                    default_severity: str = "medium", description: str = "",
-                   boundary: str = "", fixer: Optional[str] = None):
+                   boundary: str = "", fixer: Optional[str] = None,
+                   module: str = ""):
     """注册一个巡检项（插件化入口）。checker 签名：fn(ctx) -> list[dict]（可为 async）。
 
     返回的 dict 至少含：kind / severity(high|medium|low) / detail；
@@ -73,7 +80,9 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
       · description     ：一句话说明"它在查什么、为什么重要"（人类可读）；
       · boundary        ：安全边界/不做什么（如"只报告、不自动改模型源文件"），
                           这是**安全设计**而非功能缺失，必须在界面写清；
-      · fixer           ：可自修时对应的修复器名（出现在审计里，便于追溯）。
+      · fixer           ：可自修时对应的修复器名（出现在审计里，便于追溯）；
+      · module          ：更细的功能模块归属（如"模型转换/碰撞""查看器/编辑器"），
+                          比 scope 更贴近"具体在哪个功能模块界面"，用于问题定位。
     """
     if default_severity not in SEVERITY_RANK:
         default_severity = "medium"
@@ -84,14 +93,15 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                          "only_deep": only_deep, "fn": fn,
                          "default_severity": default_severity,
                          "description": description, "boundary": boundary,
-                         "fixer": fixer}
+                         "fixer": fixer, "module": module}
         return fn
     return deco
 
 
 def registered() -> list:
-    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修）。"""
-    return [{"name": c["name"], "scope": c["scope"], "title": c["title"],
+    """给后台 UI/插件市场看的清单（含说明/边界/默认级别/是否可修/模块归属）。"""
+    return [{"name": c["name"], "scope": c["scope"], "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
+             "module": c.get("module", ""), "title": c["title"],
              "fixable": c["fixable"], "only_deep": c["only_deep"],
              "default_severity": c.get("default_severity", "medium"),
              "description": c.get("description", ""),
@@ -229,7 +239,7 @@ def audit_tail(n: int = 60) -> list:
 
 # ==================== 内置检查项 ====================
 @register_check("services", scope="infra", order=10, fixable=True, title="服务端口存活",
-                default_severity="high", fixer="start_service",
+                default_severity="high", fixer="start_service", module="系统服务/端口",
                 description="检测后端(8000)/前端(5173)端口是否监听；掉线则站点不可用。",
                 boundary="仅当无 splat-transform 建造进程时才自动拉起；有建造任务时只报告，"
                          "避免打断数小时的 LOD/碰撞。")
@@ -258,7 +268,7 @@ def check_services(ctx: Ctx) -> list:
 
 @register_check("task_consistency", scope="pipeline", order=20, fixable=True,
                 title="任务记录与进程一致性（僵尸/终态）",
-                default_severity="high", fixer="fix_zombie / fix_terminal",
+                default_severity="high", fixer="fix_zombie / fix_terminal", module="模型转换 / 碰撞",
                 description="核对 convert_tasks 心跳与实际建造进程：僵尸（已死仍 running）、"
                             "终态未写（产物已在但记录还 running）、隐形建造（有进程但无记录）。",
                 boundary="只改任务记录的 status/progress（并同步 status.json）；"
@@ -305,7 +315,7 @@ def check_task_consistency(ctx: Ctx) -> list:
 
 
 @register_check("disk", scope="infra", order=30, title="磁盘余量",
-                default_severity="high",
+                default_severity="high", module="磁盘/存储",
                 description="检测磁盘剩余空间；低于 15GB 告警（<10GB 会拖累 LOD/碰撞、写产物失败）。",
                 boundary="只报告，不自动清理（清盘可能误删用户模型/产物，属不可逆操作）。")
 def check_disk(ctx: Ctx) -> list:
@@ -320,7 +330,7 @@ def check_disk(ctx: Ctx) -> list:
 
 
 @register_check("lod_tmp", scope="pipeline", order=40, title="中间件占用",
-                default_severity="low",
+                default_severity="low", module="LOD 中间件",
                 description="统计各模型 _lod_tmp 中间件合计体积；keep_intermediates 缓存过大时提示。",
                 boundary="只报告，不自动删除（中间件用于重建秒级复用，删除需人工择机）。")
 def check_lod_tmp(ctx: Ctx) -> list:
@@ -338,7 +348,7 @@ def check_lod_tmp(ctx: Ctx) -> list:
 
 
 @register_check("viewer_assets", scope="frontend", order=50, title="viewer 脚本引用完整性",
-                default_severity="high",
+                default_severity="high", module="查看器 / 编辑器",
                 description="核对 viewer index.html 里 <script src> 引用的 mod 文件是否都在盘上"
                             "（重命名/删除会导致白屏或功能静默消失，服务端却 200）。",
                 boundary="只读比对文件存在性，不改任何前端文件。")
@@ -364,7 +374,7 @@ def check_viewer_assets(ctx: Ctx) -> list:
 
 
 @register_check("router_mounts", scope="backend", order=60, title="路由挂载一致性",
-                default_severity="high",
+                default_severity="high", module="后端路由",
                 description="静态核对 main.py：include_router(X.router) 但未 import X ⇒ 启动即失败的前置检查。",
                 boundary="只读源码比对，不改代码（连启动都失败的项应由开发修复）。")
 def check_router_mounts(ctx: Ctx) -> list:
@@ -390,7 +400,7 @@ def check_router_mounts(ctx: Ctx) -> list:
 
 
 @register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True,
-                title="前端类型检查（深度，慢）", default_severity="high",
+                title="前端类型检查（深度，慢）", default_severity="high", module="前端工程",
                 description="跑 tsc --noEmit 抓 TypeScript 类型错误（约 1~2 分钟，仅深度巡检执行）。",
                 boundary="只读类型检查，不改代码。")
 def check_frontend_typecheck(ctx: Ctx) -> list:
@@ -516,6 +526,8 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                 it.setdefault("severity", c.get("default_severity", "medium"))
                 it["check"] = c["name"]
                 it["scope"] = c["scope"]
+                it["scope_cn"] = SCOPE_CN.get(c["scope"], c["scope"])
+                it["module"] = c.get("module", "")
                 it["fixable"] = bool(c["fixable"])
                 it["severity_rank"] = SEVERITY_RANK.get(it.get("severity"), 1)
                 issues.append(it)
@@ -524,7 +536,9 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                                  f"{it['scope']}/{it['kind']} {it.get('subject') or ''}："
                                  f"{it.get('action') or it.get('detail')}")
         except Exception as e:  # noqa: BLE001 —— 检查器自己坏了也要可见
-            issues.append({"check": c["name"], "scope": c["scope"], "kind": "checker_error",
+            issues.append({"check": c["name"], "scope": c["scope"],
+                           "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
+                           "module": c.get("module", ""), "kind": "checker_error",
                            "severity": "medium", "subject": c["name"], "severity_rank": 1,
                            "detail": f"检查器异常：{type(e).__name__}: {e}"})
 

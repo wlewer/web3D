@@ -26,6 +26,7 @@ DEFAULT_SETTINGS = {
     "auto_fix": False,      # 自动修复（仅对 fixable 项；有建造进程时服务类仍跳过）
     "interval_min": 30,     # 自动巡检间隔（分钟）
     "deep": False,          # 自动巡检是否含深度检查（tsc，慢）
+    "scope": "",            # 自动巡检范围：''=全局；否则只跑该域(scope) —— 支持"局部针对"
     "disabled_checks": [],  # 禁用（不参与自动巡检）的检查项名
 }
 
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS health_settings (
   auto_fix        INTEGER DEFAULT 0,
   interval_min    INTEGER DEFAULT 30,
   deep            INTEGER DEFAULT 0,
+  scope           TEXT DEFAULT '',
   disabled_checks TEXT DEFAULT '[]',
   updated_at      TEXT
 );
@@ -83,10 +85,17 @@ def init() -> bool:
         c = _conn()
         try:
             c.executescript(_SCHEMA)
+            # 迁移：老库 health_settings 无 scope 列时补上（幂等，忽略"已存在"错误）
+            try:
+                cols = {r["name"] for r in c.execute("PRAGMA table_info(health_settings)")}
+                if "scope" not in cols:
+                    c.execute("ALTER TABLE health_settings ADD COLUMN scope TEXT DEFAULT ''")
+            except Exception:  # noqa: BLE001
+                pass
             c.execute(
                 "INSERT OR IGNORE INTO health_settings"
-                "(id, enabled, auto_fix, interval_min, deep, disabled_checks, updated_at)"
-                " VALUES(1, 0, 0, 30, 0, '[]', ?)",
+                "(id, enabled, auto_fix, interval_min, deep, scope, disabled_checks, updated_at)"
+                " VALUES(1, 0, 0, 30, 0, '', '[]', ?)",
                 (datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),),
             )
             c.commit()
@@ -192,6 +201,7 @@ def get_settings() -> dict:
                 out["auto_fix"] = bool(r["auto_fix"])
                 out["interval_min"] = int(r["interval_min"] or 30)
                 out["deep"] = bool(r["deep"])
+                out["scope"] = (r["scope"] or "") if "scope" in r.keys() else ""
                 out["disabled_checks"] = _safe_json(r["disabled_checks"], [])
                 out["updated_at"] = r["updated_at"]
         finally:
@@ -214,6 +224,7 @@ def set_settings(patch: dict) -> dict:
         interval = cur["interval_min"]
     interval = max(1, min(interval, 24 * 60))
     deep = bool(patch.get("deep", cur["deep"]))
+    scope = str(patch.get("scope", cur.get("scope", "")) or "")
     disabled = patch.get("disabled_checks", cur["disabled_checks"])
     if not isinstance(disabled, list):
         disabled = cur["disabled_checks"]
@@ -223,9 +234,9 @@ def set_settings(patch: dict) -> dict:
         try:
             c.execute(
                 "UPDATE health_settings SET enabled=?, auto_fix=?, interval_min=?, deep=?,"
-                " disabled_checks=?, updated_at=? WHERE id=1",
+                " scope=?, disabled_checks=?, updated_at=? WHERE id=1",
                 (1 if enabled else 0, 1 if auto_fix else 0, interval, 1 if deep else 0,
-                 json.dumps(disabled, ensure_ascii=False),
+                 scope, json.dumps(disabled, ensure_ascii=False),
                  datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")),
             )
             c.commit()

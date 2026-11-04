@@ -47,9 +47,10 @@ async def run_tick_once() -> None:
         return
     disabled = set(st.get("disabled_checks") or [])
     kinds = [c["name"] for c in ph.registered() if c["name"] not in disabled]
+    scope = (st.get("scope") or "").strip() or None   # ''=全局；否则只巡检该域（局部针对）
     async with _lock:
         await ph.run_checks(deep=bool(st.get("deep")), fix=bool(st.get("auto_fix")),
-                            kinds=(kinds or None), trigger="auto")
+                            scope=scope, kinds=(kinds or None), trigger="auto")
 
 
 async def _loop() -> None:
