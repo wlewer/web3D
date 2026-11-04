@@ -9,7 +9,7 @@
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, Input, InputNumber, Select, Switch, Tooltip } from 'antd';
+import { Alert, App, Button, Card, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
@@ -45,6 +45,8 @@ interface LodConvertDefaults {
   timeout_sec: number;
   /** 官方 --lod-chunk-min：单块低于该高斯数(K)即不再按尺寸切分（默认 8） */
   lod_chunk_min: number;
+  /** 分块档位模板：safe=本机稳定(64K/2m) / official=质量优先(512K/16m) / custom=手改 */
+  chunk_profile: 'safe' | 'official' | 'custom';
   /**
    * 设备选择：'auto'（默认，自适应探测硬件 GPU，无则干净回退 CPU）/ 'cpu'（强制 CPU）/
    * 或数字适配器索引（如 '0'）。注意：'auto' 是配置语义，后端会翻译为自适应探测，绝不原样传给官方 CLI。
@@ -68,6 +70,7 @@ const DEFAULTS: LodConvertDefaults = {
   iterations: 1,
   timeout_sec: 7200,
   lod_chunk_min: 8,
+  chunk_profile: 'safe',
   gpu_mode: 'auto',
   keep_intermediates: true,
 };
@@ -103,6 +106,7 @@ const LodConvertPanel: React.FC = () => {
         iterations: Number(v.iterations ?? DEFAULTS.iterations),
         timeout_sec: Number(v.timeout_sec ?? DEFAULTS.timeout_sec),
         lod_chunk_min: Number(v.lod_chunk_min ?? DEFAULTS.lod_chunk_min),
+        chunk_profile: (v.chunk_profile === 'official' || v.chunk_profile === 'custom') ? v.chunk_profile : 'safe',
         gpu_mode: (typeof v.gpu_mode === 'string' && /^(auto|cpu|\d+)$/.test(v.gpu_mode))
           ? v.gpu_mode
           : DEFAULTS.gpu_mode,
@@ -147,6 +151,22 @@ const LodConvertPanel: React.FC = () => {
     } finally {
       setSaving(false);
     }
+  };
+
+  /** ★ 2026-11-04（用户诉求）：档位模板页签 —— 一键套用整组参数，并落库（下次转换生效）。
+   *  safe / official 两套与本机实测成本模型同源：块数=1.9×点数÷(K×1024)，体积=块数×2.16MiB。 */
+  const PROFILE_PRESETS: Record<'safe' | 'official', { chunk_count: number; chunk_extent: number; lod_chunk_min: number }> = {
+    safe: { chunk_count: 64, chunk_extent: 2, lod_chunk_min: 8 },
+    official: { chunk_count: 512, chunk_extent: 16, lod_chunk_min: 8 },
+  };
+  const applyProfile = (p: 'safe' | 'official') => {
+    const preset = PROFILE_PRESETS[p];
+    setValue((v) => ({ ...v, chunk_profile: p, ...preset }));
+    message.info(
+      p === 'official'
+        ? '已套用「质量优先 / 官方标准」：512K/块 · extent 16m（需较强 GPU，保存后下次转换生效）'
+        : '已套用「本机稳定 / 自动降档」：64K/块 · extent 2m（本机实测安全，保存后下次转换生效）',
+    );
   };
 
   /** 单字段行：左说明右控件 */
@@ -226,6 +246,47 @@ const LodConvertPanel: React.FC = () => {
         />
       </div>
 
+      {/* ★★ 2026-11-04（用户诉求）：分块档位模板（页签二选一，默认「本机稳定」）
+          · 切换页签 = 立即套用该档的 chunk_count/extent/min（点「保存设置」后落库，下次转换生效）
+          · 手改下面三个数值会自动标记为「自定义」，不再被模板覆盖 */}
+      <Tabs
+        size="small"
+        activeKey={value.chunk_profile === 'official' ? 'official' : 'safe'}
+        onChange={(k) => applyProfile(k as 'safe' | 'official')}
+        style={{ marginTop: 4 }}
+        items={[
+          {
+            key: 'safe',
+            label: <span>本机稳定 / 自动降档 <Tag color="green" style={{ marginLeft: 4 }}>推荐</Tag></span>,
+            children: (
+              <div style={{ fontSize: 12, lineHeight: 1.9, color: '#595959' }}>
+                <b>64K/块 · extent 2m · min 8K</b>（本机 Intel 核显实测跑通：3000万点 = 760 块 / 3.16 小时 / 1.64 GiB）
+                <div>块数≈1.9×点数÷64K — 100万≈29块 · 1000万≈290块 · 3000万≈870块</div>
+                <div>每块都短（约 12s），不会撞 Windows TDR；代价是块多、体积大（每块一份 SH 调色板）。</div>
+                <div style={{ color: '#8c8c8c' }}>⚠ 官方 512K 标准在本机单块要 ~32 分钟，必被 TDR(20s) 掐断，故默认降档。</div>
+              </div>
+            ),
+          },
+          {
+            key: 'official',
+            label: '质量优先 / 官方标准',
+            children: (
+              <div style={{ fontSize: 12, lineHeight: 1.9, color: '#595959' }}>
+                <b>512K/块 · extent 16m · min 8K</b>（官方 <code>--help</code> 默认值）
+                <div>块数≈1.9×点数÷512K — 100万≈4块 · 1000万≈36块 · 3000万≈109块</div>
+                <div>块少、体积约为「本机稳定」的 1/7.5；但单块 GPU 栅格化很重。<b>只能在较强 GPU 上跑</b>。</div>
+                <div style={{ color: '#8c8c8c' }}>⚠ 本机核显上会 TDR 失败（已有自动降半块重试兜底，但会白烧一轮）。</div>
+              </div>
+            ),
+          },
+        ]}
+      />
+      {value.chunk_profile === 'custom' && (
+        <div style={{ fontSize: 12, color: '#d46b08', marginTop: -6, marginBottom: 8 }}>
+          当前为「自定义」参数（手动改过 block 值）——不会套用任何模板；点上方页签可恢复模板。
+        </div>
+      )}
+
       {/* ★ 两列卡片式紧凑布局（用户提议）：每行 2 个字段，字段内「标题在上、控件在下」→ 7 字段仅 4 行 */}
       <div
         style={{
@@ -273,7 +334,7 @@ const LodConvertPanel: React.FC = () => {
             min={16}
             max={4096}
             value={value.chunk_count}
-            onChange={(n) => setValue((v) => ({ ...v, chunk_count: Number(n ?? DEFAULTS.chunk_count) }))}
+            onChange={(n) => setValue((v) => ({ ...v, chunk_count: Number(n ?? DEFAULTS.chunk_count), chunk_profile: 'custom' }))}
             style={{ width: '100%' }}
           />
         </div>
@@ -288,7 +349,7 @@ const LodConvertPanel: React.FC = () => {
             min={1}
             max={1024}
             value={value.chunk_extent}
-            onChange={(n) => setValue((v) => ({ ...v, chunk_extent: Number(n ?? DEFAULTS.chunk_extent) }))}
+            onChange={(n) => setValue((v) => ({ ...v, chunk_extent: Number(n ?? DEFAULTS.chunk_extent), chunk_profile: 'custom' }))}
             style={{ width: '100%' }}
           />
         </div>
@@ -303,7 +364,7 @@ const LodConvertPanel: React.FC = () => {
             min={1}
             max={1024}
             value={value.lod_chunk_min}
-            onChange={(n) => setValue((v) => ({ ...v, lod_chunk_min: Number(n ?? DEFAULTS.lod_chunk_min) }))}
+            onChange={(n) => setValue((v) => ({ ...v, lod_chunk_min: Number(n ?? DEFAULTS.lod_chunk_min), chunk_profile: 'custom' }))}
             style={{ width: '100%' }}
           />
         </div>

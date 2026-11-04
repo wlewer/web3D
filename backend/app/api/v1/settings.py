@@ -84,6 +84,11 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     #                复用判定本就是按「文件存在 + 头部点数相符」走的（失败路径已在用），本开关只是让
     #                成功路径也享受同一份复用，不改变任何产物内容。
     "keep_intermediates": True,
+    # ★ 2026-11-04（用户诉求）：分块档位模板（面板页签二选一）
+    #   safe   = 本机稳定/自动降档：64K/块、extent 2m、min 8K（本机 Intel 核显实测跑通；默认）
+    #   official = 质量优先/官方：512K/块、extent 16m、min 8K（官方 --help 默认；块少、体积小，需好 GPU）
+    #   自定义（面板直接改 chunk_count/extent/min）时置为 custom，后端不再套模板。
+    "chunk_profile": "safe",
 }
 LOD_CONVERT_KEY = "lod_convert_defaults"
 
@@ -591,6 +596,11 @@ def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
         out["gpu_mode"] = BUILTIN_LOD_CONVERT_DEFAULTS["gpu_mode"]
     else:
         out["gpu_mode"] = raw_gpu
+
+    # ★ 2026-11-04：分块档位模板白名单（safe/official/custom）；非法值回退 safe
+    raw_prof = str(out.get("chunk_profile") or "").lower()
+    out["chunk_profile"] = raw_prof if raw_prof in ("safe", "official", "custom") \
+        else BUILTIN_LOD_CONVERT_DEFAULTS["chunk_profile"]
 
     return out
 

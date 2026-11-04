@@ -2572,6 +2572,14 @@ LOD_MIB_PER_CHUNK = 2.16          # 实测：每块产物 MiB
 LOD_RATIO_SUM = 1.9               # [1.0, 0.6, 0.25, 0.05] 之和；改 lod_ratios 需同步
 LOD_TDR_BUDGET_SEC = float(os.environ.get("LOD_TDR_BUDGET_SEC", "12"))  # 单块 GPU 预算（秒）
 
+# ★ 2026-11-04（用户诉求：面板加「档位模板」页签，二选一，默认 safe）
+#   safe     = 本机稳定 / 自动降档（64K / 2m / 8K）：本机 Intel 核显实测唯一跑通的档
+#   official = 质量优先 / 官方默认（512K / 16m / 8K）：块少、体积小，但单块需好 GPU
+LOD_CHUNK_PROFILES = {
+    "safe": (64, 2, 8),
+    "official": (512, 16, 8),
+}
+
 # 点数 → 档位名（仅展示用；K 由 auto_chunk_k 从 TDR 预算反解）
 # 用「区间」命名：2999.8 万落在「2000万~3000万」，不会像旧版显示成上限"5000万档"
 LOD_SCALE_TIERS = [
@@ -3617,7 +3625,24 @@ async def _build_lod_official_impl(
         #   选档只影响块数与 GPU 单次负载，**不影响点集/纹理精度**；并顺带打印预估块数/耗时/体积。
         try:
             _tier_k = auto_chunk_k(total)
-            if total and int(chunk_count) == 512:      # 512 = 出厂默认 = 自动
+            # ★★ 2026-11-04（用户诉求：面板「档位模板」页签）：选了模板就整组覆盖
+            #   chunk_count/extent/min，且**不再走下面的 512 哨兵自动选档**（否则官方档会被降回 64）。
+            _profile = str(cfg.get("chunk_profile") or "").lower()
+            if _profile in LOD_CHUNK_PROFILES:
+                _pk, _pe, _pm = LOD_CHUNK_PROFILES[_profile]
+                chunk_count, chunk_extent, lod_chunk_min = int(_pk), int(_pe), int(_pm)
+                _plan = lod_plan(total, _pk)
+                _task_log(
+                    task_id,
+                    f"档位模板：{'质量优先/官方(512K/16m)' if _profile == 'official' else '本机稳定/自动降档(64K/2m)'}"
+                    f" ⇒ 每块 {_pk}K / extent {_pe}m / min {_pm}K；"
+                    f"预计 {_plan['est_chunks']} 块 / 单块约 {_plan['chunk_sec']:.0f}s / "
+                    f"总耗时约 {_plan['est_minutes']:.0f} 分钟 / 产物约 {_plan['est_mib'] / 1024:.2f} GiB"
+                    + (f"；官方 512K 对照：约 {_plan['official_chunks']} 块"
+                       f"（{_plan['official_chunks'] * LOD_MIB_PER_CHUNK / 1024:.2f} GiB）"
+                       if _profile != "official" else "")
+                )
+            elif total and int(chunk_count) == 512:      # 512 = 出厂默认 = 自动
                 if _tier_k != int(chunk_count):
                     _plan = lod_plan(total, _tier_k)
                     _task_log(
