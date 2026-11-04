@@ -108,4 +108,10 @@ async def health_get_settings(current_user: User = Depends(require_role("admin")
 @router.post("/health/settings", summary="更新自动巡检配置（手自一体开关）")
 async def health_set_settings(body: SettingsBody, current_user: User = Depends(require_role("admin"))):
     patch = {k: v for k, v in body.dict().items() if v is not None}
-    return hs.set_settings(patch)
+    st = hs.set_settings(patch)
+    try:
+        from app.services import health_scheduler as sched
+        st["scheduler_running"] = sched.is_running()
+    except Exception:  # noqa: BLE001
+        st["scheduler_running"] = False
+    return st
