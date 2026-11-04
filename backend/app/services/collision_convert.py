@@ -725,6 +725,27 @@ def _pick_source(home: Path, model_url: str, extra_urls: tuple = (),
     if home.is_dir():
         _tmpdir = home / "_lod_tmp"
         if _tmpdir.is_dir():
+            # ★★ 2026-11-04 修复（冰河期碰撞卡死真因）：_morton.ply 是**全量**重排 PLY
+            #   （冰河期 7.08GB / 3000 万点），normalize 要整读 7GB 再降到 20 万点 ⇒ 卡死/失败。
+            #   而同 _lod_tmp 的 _coarse_*.ply 是 LOD 各粗档（冰河期 _coarse_2=147 万点/354MB）。
+            #   碰撞最终只保留 20 万点 ⇒ 喂"最小的、点数≥DECIMATE_TARGET 的粗档"与喂全量**结果等价**，
+            #   但读取量小一个数量级。故优先选最小够用粗档，无合适粗档才退回 morton。
+            import re as _re
+
+            def _nv(pth: Path) -> int:
+                try:
+                    with open(pth, "rb") as _fh:
+                        _h = _fh.read(1024)
+                    _m = _re.search(rb"element vertex (\d+)", _h)
+                    return int(_m.group(1)) if _m else 0
+                except Exception:  # noqa: BLE001
+                    return 0
+
+            _coarses = [(p, _nv(p)) for p in _tmpdir.glob("_coarse_*.ply")]
+            _coarses = [(p, n) for (p, n) in _coarses if n >= DECIMATE_TARGET]
+            if _coarses:
+                _coarses.sort(key=lambda t: t[1])          # 最小的够用粗档
+                return _coarses[0][0]
             _morts = sorted(_tmpdir.glob("*_morton.ply"))
             if _morts:
                 return _morts[0]
