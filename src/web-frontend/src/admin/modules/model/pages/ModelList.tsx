@@ -402,6 +402,16 @@ function optsForApi(o: CollisionOpts): Record<string, unknown> {
   };
 }
 
+/** 采纳 probe 的模式建议：把参数面板一键调到建议档（room→开合成房间；carve→关合成房间）。
+ *  仅调整参数，不触发生成（生成仍由用户点按钮，避免误触）。 */
+function adoptRecommendation(record: any, o: CollisionOpts): CollisionOpts {
+  const cm: any = record?.collisionMeta || record?.collision_meta;
+  const mode = cm?.recommend?.mode;
+  if (mode === 'room') return { ...o, room_mode: true, auto_room_fallback: true };
+  if (mode === 'carve') return { ...o, room_mode: false, auto_room_fallback: true };
+  return o;
+}
+
 const CollisionOptsForm: React.FC<{
   value: CollisionOpts;
   onChange: (v: CollisionOpts) => void;
@@ -863,7 +873,7 @@ const CollisionUsedParams: React.FC<{
  *    · 未分析时只留一行提示；生成中只留一行进度（说明收进 tooltip）；
  *    · 结论行直接回答「前台会不会出现行走按钮」。
  */
-const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
+const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = ({ record, onAdopt }) => {
   const cm: any = (record as any).collisionMeta || (record as any).collision_meta;
   const ct: any = (record as any).collisionTask || (record as any).collision_task;
   const hz: number[] | undefined = cm?.horizontal;
@@ -942,6 +952,11 @@ const CollisionDiagnosis: React.FC<{ record: IModel }> = ({ record }) => {
           <InfoCircleOutlined style={{ marginRight: 6, color: cm.recommend.mode === 'room' ? '#fa8c16' : '#52c41a' }} />
           <b>{cm.recommend.label}</b>
           {cm.recommend.reason ? <span style={{ color: '#8c8c8c' }}> — {cm.recommend.reason}</span> : null}
+          {onAdopt && (cm.recommend.mode === 'room' || cm.recommend.mode === 'carve') && (
+            <Button size="small" type="link" style={{ padding: '0 6px', fontSize: 12 }} onClick={onAdopt}>
+              采纳建议（已调到参数面板）
+            </Button>
+          )}
         </div>
       )}
       {/* 体素边长被自动放宽时给一句说明（用户可在参数里关掉或改预算） */}
@@ -3835,7 +3850,8 @@ export const ModelList: React.FC = () => {
                     {active && <CollisionProgress ct={ct} />}
 
                     {/* ③ 判定清单（数值直接跟在行尾，结论一行说清"前台会不会有行走按钮"） */}
-                    <CollisionDiagnosis record={rec} />
+                    <CollisionDiagnosis record={rec}
+                      onAdopt={() => { updateCollisionOpts(adoptRecommendation(rec, collisionOpts)); message.success('已按建议调整参数'); }} />
 
                     {/* ④ 失败 / 中断：只给一行紧凑提示（详细原因在徽标 tooltip 里）
                         服务端因"重启打断"自动标失败的那种，会说明"已自动重新排队"，不让你白点重试 */}
@@ -3976,7 +3992,8 @@ export const ModelList: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {/* 结论只在「判定结果」右侧显示一次；进度条只在真在跑时出现 */}
               {running && <CollisionProgress ct={ct} />}
-              <CollisionDiagnosis record={collisionModal} />
+              <CollisionDiagnosis record={collisionModal}
+                onAdopt={() => { updateCollisionOpts(adoptRecommendation(collisionModal, collisionOpts)); message.success('已按建议调整参数，点「生成」即按此重建'); }} />
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Checkbox checked={collisionForce} onChange={(e) => setCollisionForce(e.target.checked)}>
                   <span style={{ fontSize: 12 }}>强制重建（已就绪时也重新生成）</span>
