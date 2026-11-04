@@ -2206,14 +2206,26 @@ async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
             logger.warning(f"[collision] {task_id} 预处理[{tag}]失败: {str(e)[:300]}")
             return False
 
-    ok = await _attempt([], "GPU")
-    if not ok and not is_ply:
-        # 非 PLY 源再给一次 CPU 解码机会（PLY 源解码是纯 CPU，重试无益）
-        try:
-            out_ply.unlink(missing_ok=True)
-        except OSError:
-            pass
-        ok = await _attempt(["-g", "cpu"], "CPU兜底")
+    # ★★ 2026-11-04（实测）：弱 GPU 上**先走 CPU**。SOG 反量化 + --decimate 本来就是 CPU 活，
+    #   走 GPU 通道没有收益，却会在 GPU 不稳时先吃掉 300s 看门狗（冰河期预处理因此卡满 5 分钟）。
+    #   CPU 解码慢但稳；失败再退回 GPU 兜底（与原逻辑对称）。
+    if gpu_is_weak():
+        ok = await _attempt(["-g", "cpu"], "CPU优先")
+        if not ok and not is_ply:
+            try:
+                out_ply.unlink(missing_ok=True)
+            except OSError:
+                pass
+            ok = await _attempt([], "GPU兜底")
+    else:
+        ok = await _attempt([], "GPU")
+        if not ok and not is_ply:
+            # 非 PLY 源再给一次 CPU 解码机会（PLY 源解码是纯 CPU，重试无益）
+            try:
+                out_ply.unlink(missing_ok=True)
+            except OSError:
+                pass
+            ok = await _attempt(["-g", "cpu"], "CPU兜底")
     if not ok:
         return None
     try:
