@@ -2817,6 +2817,22 @@ export const ModelList: React.FC = () => {
               onClick={() => handleReplaceFile(record)}
             />
           </Tooltip>
+          {/* ★ 姿态校正：打开官方 SuperSplat 编辑器工作台（带 ?model=&load=），
+              摆正 gizmo 后「一键同步」写回 metadata.renderConfig.modelTransform。
+              引擎消费该姿态转正模型；知天下等外部帧朝向不统一时用它可视化纠正。 */}
+          <Tooltip title="姿态校正（导入编辑器摆正后同步回）">
+            <Button
+              type="link"
+              size="small"
+              icon={<AimOutlined />}
+              onClick={() => {
+                const src = (record as any).streamUrl || (record as any).modelUrl || (record as any).modelUrlFallback;
+                if (!src) { message.warning('该模型无可加载的源文件，无法进入编辑器'); return; }
+                const url = `/admin/experimental/supersplat?model=${encodeURIComponent(record.id)}&load=${encodeURIComponent(src)}`;
+                window.open(url, '_blank', 'noopener,noreferrer');
+              }}
+            />
+          </Tooltip>
           {record.status === 'pending' && (
             <>
               <Popconfirm
