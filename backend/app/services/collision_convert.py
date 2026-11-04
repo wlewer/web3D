@@ -650,6 +650,17 @@ def _pick_source(home: Path, model_url: str, extra_urls: tuple = (),
                     return p
             return plies[0]
 
+    # ★★ 2026-11-04（实测提速）：LOD 中间件 `_lod_tmp/*_morton.ply` 是**只重排点序、未抽稀**的
+    #   全量 PLY —— 与源同点数、同画质（Morton 仅改变存储顺序）。碰撞最终只保留 20 万点，
+    #   用它等价无损，却省掉 SOG 的 webp 反量化（实测 30M 点 SOG 解码+抽稀要 5~8 分钟）。
+    #   ⚠️ 明确**不用 `_coarse_*.ply`**：那是抽稀过的粗档，质量低于原始源。
+    if home.is_dir():
+        _tmpdir = home / "_lod_tmp"
+        if _tmpdir.is_dir():
+            _morts = sorted(_tmpdir.glob("*_morton.ply"))
+            if _morts:
+                return _morts[0]
+
     if home.is_dir():
         # ② 同目录单级压缩源
         for ext in (".sog", ".splat", ".spz", ".ksplat", ".lcc"):
