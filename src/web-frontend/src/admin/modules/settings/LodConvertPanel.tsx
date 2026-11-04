@@ -112,6 +112,15 @@ const LodConvertPanel: React.FC = () => {
           : DEFAULTS.gpu_mode,
         keep_intermediates: v.keep_intermediates === true,
       };
+      // ★ 2026-11-04：档位模板与数值必须一致显示 —— 库里可能还存着旧的 512/8/8，
+      //   若 profile 是 safe/official，就把三个数值对齐成该模板，避免"页签说 64K、输入框却 512"。
+      const PRESETS: Record<string, { chunk_count: number; chunk_extent: number; lod_chunk_min: number }> = {
+        safe: { chunk_count: 64, chunk_extent: 2, lod_chunk_min: 8 },
+        official: { chunk_count: 512, chunk_extent: 16, lod_chunk_min: 8 },
+      };
+      if (PRESETS[merged.chunk_profile]) {
+        Object.assign(merged, PRESETS[merged.chunk_profile]);
+      }
       setValue(merged);
       setRatiosText(merged.lod_ratios.join(','));
     } catch (err) {
