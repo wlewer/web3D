@@ -476,6 +476,13 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
     }
 
 
+# 自动加载业务侧插件检查项（缺失/异常不影响核心巡检）
+try:  # noqa: SIM105
+    from app.services import health_plugins as _health_plugins  # noqa: F401
+except Exception:  # noqa: BLE001
+    pass
+
+
 def format_report(rep: dict) -> str:
     """人类可读（CLI 用）。"""
     head = f"== 巡检 {rep['ts']}（{rep['mode']}{'·deep' if rep.get('deep') else ''}） =="
