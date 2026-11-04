@@ -1091,6 +1091,11 @@ export const ModelList: React.FC = () => {
   const [uploadColorHex, setUploadColorHex] = useState('');
   const [uploadShowOnHomepage, setUploadShowOnHomepage] = useState(false);
   const [uploadSortOrder, setUploadSortOrder] = useState(0);
+  // 上传后是否自动生成碰撞体（默认关；开启后上传完成+自动分析达标即按当前参数自动排队生成）
+  const AUTO_GEN_KEY = 'admin_auto_gen_collision_upload';
+  const [autoGenCollision, setAutoGenCollision] = useState<boolean>(() => {
+    try { return localStorage.getItem(AUTO_GEN_KEY) === '1'; } catch { return false; }
+  });
 
   // ----- 编辑 -----
   const [editModalVisible, setEditModalVisible] = useState(false);
@@ -2240,6 +2245,17 @@ export const ModelList: React.FC = () => {
       try {
         await modelApi.probeCollision(newIds, { onlyMissing: true });
       } catch (e) { /* 探针失败不影响上传结果 */ }
+      // ★ 可选：上传后自动生成碰撞体（默认关）。开启后按当前参数自动排队生成；
+      //   服务端会跳过"过小/无源"的，共用目录的自动先转 LOD 再生成，大场景自动放宽体素+失败自愈。
+      if (autoGenCollision) {
+        try {
+          const gr = await modelApi.buildCollision(newIds, { opts: optsForApi(collisionOpts) });
+          const d = (gr as any)?.data;
+          message.info(`已自动提交碰撞体生成：${d?.total ?? 0} 个${d?.message ? `（${d.message}）` : ''}`, 8);
+        } catch (e: any) {
+          message.warning(`自动生成碰撞体提交失败：${e?.response?.data?.detail || e?.message || '未知错误'}`);
+        }
+      }
     }
     setUploading(false);
     handleUploadCancel();
@@ -3490,6 +3506,16 @@ export const ModelList: React.FC = () => {
               />
             </Col>
           </Row>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+            <Switch
+              checked={autoGenCollision}
+              onChange={(v) => { setAutoGenCollision(v); try { localStorage.setItem(AUTO_GEN_KEY, v ? '1' : '0'); } catch { /* ignore */ } }}
+            />
+            <span style={{ fontSize: 13 }}>上传后自动生成碰撞体</span>
+            <Tooltip title="默认关。开启后：上传完成→自动分析→对可生成模型按当前碰撞参数自动排队生成（服务端会跳过过小/无源、共用目录先转 LOD 再生成、大场景自动放宽体素防 TDR、失败自动兜底）。建议小模型/批量时开启；超大模型仍建议人工确认。">
+              <InfoCircleOutlined style={{ color: '#bfbfbf', cursor: 'help' }} />
+            </Tooltip>
+          </div>
           <Row gutter={16}>
             <Col span={8}>
               <div style={{ marginBottom: 8, fontWeight: 500 }}>展示名称</div>
