@@ -9,7 +9,7 @@
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
+import { App, Button, Card, ConfigProvider, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 
 // ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
@@ -190,68 +190,29 @@ const LodConvertPanel: React.FC = () => {
   );
 
   return (
-    <Card loading={loading} style={{ maxWidth: 760 }}>
-      {/* ★★ 2026-11-04（用户反馈：原两条横幅价值低、且半失实）：
-           ① 原「官方建议 ≥100 万走分级」——官方文档并无此建议，且「规模分流」开关**只对 <30MB 文件生效**
-              （≥30MB 一律强制建 LOD，见 model_convert.py:1983），放在首屏当"总纲"是误导；
-           ② 原「源格式必须是原始 PLY」——并不"必须"：.sog/.spz/meta.json 都会先归一化成 PLY
-              （代价是二次量化），只是"PLY 优先"。
-           改为：首屏只放**当前生效配置摘要**（档位 / 三参数 / 来源 / 分流状态），细节收进 ⓘ。 */}
-      <div
-        style={{
-          display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-          background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6,
-          padding: '8px 12px', margin: '2px 0 4px', fontSize: 12, color: '#595959',
-        }}
-      >
-        <Tag color={value.chunk_profile === 'official' ? 'volcano' : value.chunk_profile === 'custom' ? 'gold' : 'green'}>
-          {value.chunk_profile === 'official' ? '质量优先 / 官方'
-            : value.chunk_profile === 'custom' ? '自定义参数' : '本机稳定 / 自动降档'}
-        </Tag>
-        <span>每块 <b>{value.chunk_count}K</b> · extent <b>{value.chunk_extent}m</b> · min <b>{value.lod_chunk_min}K</b></span>
-        <span>
-          规模分流：
-          <b>{value.scale_split_enabled ? '开' : '关'}</b>
-          {value.scale_split_enabled
-            ? `（<${Math.round(Number(value.min_lod_splats) / 10000)}万点的源转单级 .sog）`
-            : '（仅影响 <30MB 文件；≥30MB 一律强制建分级 LOD）'}
-        </span>
-        <Tooltip
-          title={
-            <div style={{ whiteSpace: 'pre-line', lineHeight: 1.7 }}>
-              <b>源格式</b>：优先原始 PLY（一次量化、无损）。没有 PLY 时 .sog/.spz/meta.json 会被先归一化成 PLY
-              再建 LOD——属于二次量化，色彩/位置精度会再掉一档，仅在无 PLY 可用时接受。
-              <br /><br />
-              <b>规模分流</b>：≥30MB 的源一律建分级 LOD（强制，不受开关影响）；&lt;30MB 才看本开关 + 阈值，关着就走单级 .sog。
-              <br /><br />
-              <b>档位</b>：safe=64K/2m（本机核显实测跑通）；official=512K/16m（官方默认，块少体积小，需较强 GPU）。
-            </div>
-          }
-        >
-          <span style={{ cursor: 'help', color: '#8c8c8c' }}>
-            <InfoCircleOutlined /> 参数依据
-          </span>
-        </Tooltip>
-      </div>
-
-      {/* ★★ 2026-11-04（用户诉求）：分块档位模板（页签二选一，默认「本机稳定」）
-          · 切换页签 = 立即套用该档的 chunk_count/extent/min（点「保存设置」后落库，下次转换生效）
-          · 手改下面三个数值会自动标记为「自定义」，不再被模板覆盖 */}
+    <ConfigProvider componentSize="small">
+    <Card loading={loading} size="small" style={{ maxWidth: 760 }}>
+      {/* ★★ 2026-11-04（用户诉求·布局紧凑）：页签置顶；每页只留一行关键数字，长说明收进 ⓘ。
+          切换页签 = 立即套用该档 chunk_count/extent/min（点「保存设置」落库，下次转换生效）；
+          手改任一数值自动标记「自定义」，不再被模板覆盖。 */}
       <Tabs
         size="small"
         activeKey={value.chunk_profile === 'official' ? 'official' : 'safe'}
         onChange={(k) => applyProfile(k as 'safe' | 'official')}
-        style={{ marginTop: 4 }}
+        style={{ marginTop: 0 }}
         items={[
           {
             key: 'safe',
             label: <span>本机稳定 / 自动降档 <Tag color="green" style={{ marginLeft: 4 }}>推荐</Tag></span>,
             children: (
-              <div style={{ fontSize: 12, lineHeight: 1.9, color: '#595959' }}>
-                <b>64K/块 · extent 2m · min 8K</b>（本机 Intel 核显实测跑通：3000万点 = 760 块 / 3.16 小时 / 1.64 GiB）
-                <div>块数≈1.9×点数÷64K — 100万≈29块 · 1000万≈290块 · 3000万≈870块</div>
-                <div>每块都短（约 12s），不会撞 Windows TDR；代价是块多、体积大（每块一份 SH 调色板）。</div>
-                <div style={{ color: '#8c8c8c' }}>⚠ 官方 512K 标准在本机单块要 ~32 分钟，必被 TDR(20s) 掐断，故默认降档。</div>
+              <div style={{ fontSize: 12, lineHeight: 1.7, color: '#595959', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <b>64K/块 · 2m · min 8K</b>
+                <span>100万≈29块 · 1000万≈290块 · 3000万≈870块</span>
+                <Tooltip
+                  title={<div style={{ lineHeight: 1.7 }}>本机 Intel 核显实测跑通：3000万点 = 760 块 / 3.16 小时 / 1.64 GiB（每块约 12s）。代价是块多、体积大（每块一份 SH 调色板）。官方 512K 在本机单块约 32 分钟，必被 TDR(20s) 掐断，故默认降档。</div>}
+                >
+                  <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+                </Tooltip>
               </div>
             ),
           },
@@ -259,11 +220,14 @@ const LodConvertPanel: React.FC = () => {
             key: 'official',
             label: '质量优先 / 官方标准',
             children: (
-              <div style={{ fontSize: 12, lineHeight: 1.9, color: '#595959' }}>
-                <b>512K/块 · extent 16m · min 8K</b>（官方 <code>--help</code> 默认值）
-                <div>块数≈1.9×点数÷512K — 100万≈4块 · 1000万≈36块 · 3000万≈109块</div>
-                <div>块少、体积约为「本机稳定」的 1/7.5；但单块 GPU 栅格化很重。<b>只能在较强 GPU 上跑</b>。</div>
-                <div style={{ color: '#8c8c8c' }}>⚠ 本机核显上会 TDR 失败（已有自动降半块重试兜底，但会白烧一轮）。</div>
+              <div style={{ fontSize: 12, lineHeight: 1.7, color: '#595959', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <b>512K/块 · 16m · min 8K</b>
+                <span>100万≈4块 · 1000万≈36块 · 3000万≈109块</span>
+                <Tooltip
+                  title={<div style={{ lineHeight: 1.7 }}>官方 <code>--help</code> 默认值。块少、体积约为「本机稳定」的 1/7.5；但单块 GPU 栅格化很重，只能在较强 GPU 上跑。本机核显会 TDR（有降半块重试兜底，但会白烧一轮）。</div>}
+                >
+                  <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+                </Tooltip>
               </div>
             ),
           },
@@ -281,8 +245,8 @@ const LodConvertPanel: React.FC = () => {
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
           columnGap: 20,
-          rowGap: 16,
-          padding: '12px 0',
+          rowGap: 8,
+          padding: '4px 0 0',
         }}
       >
         {/* 1. 启用规模分流（分流开关）*/}
@@ -402,9 +366,11 @@ const LodConvertPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* ★ gpu_mode 与 keep_intermediates 并排两列，省一屏高度 */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: 20, alignItems: 'start', marginTop: 12 }}>
       {/* ★ 设备模式（全宽，官方 -g 适配）：自动探测 / 强制 CPU / 指定索引。
           与后端 _resolve_gpu_mode() 策略一致；'auto' 不会原样传给 CLI，而是翻译为自适应探测。 */}
-      <div style={{ marginTop: 14, padding: '12px 14px', background: '#fafafa', borderRadius: 8, border: '1px solid #f0f0f0' }}>
+      <div>
         <FieldLabel
           title="设备模式 gpu_mode（编码加速）"
           desc="转换编码用 GPU 还是 CPU。『自动』有硬件卡走 GPU（快一个量级），无则干净回退 CPU；『强制 CPU』用于无 GPU 服务器或排查 GPU 崩溃；『指定索引』对应官方 --list-gpus 的适配器序号。"
@@ -420,16 +386,18 @@ const LodConvertPanel: React.FC = () => {
             </Select.Option>
           ))}
         </Select>
-        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, lineHeight: 1.6 }}>
-          当前生效：保存后下次转换按此选择。★ 2026-10-11 实录：本机 Intel Iris Xe 核显走「自动」
-          组装 13m13s 一次通过（4 档 LOD / 10 分块 / 48.64MB）——GPU 通道已是本机稳定快车道，
-          <b>保持「自动」即可，勿选「强制 CPU」</b>（WARP 软渲染大模型小时级，仅排障用）。
-          GPU 稳定前提 = 注册表 TdrDelay/TdrDdiDelay=20 + 重启（已固化，详见闭环复盘文档第八章）。
+        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span>当前生效：保存后下次转换按此选择。本机实测核显走「自动」一次通过 —— 保持「自动」，勿选「强制 CPU」。</span>
+          <Tooltip
+            title={<div style={{ lineHeight: 1.7 }}>2026-10-11 实录：本机 Intel Iris Xe 核显走「自动」组装 13m13s 一次通过（4 档 LOD / 10 分块 / 48.64MB）。GPU 通道是本机稳定快车道；WARP 软渲染大模型小时级，仅排障用。GPU 稳定前提 = 注册表 TdrDelay/TdrDdiDelay=20 + 重启（已固化，见闭环复盘文档第八章）。</div>}
+          >
+            <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+          </Tooltip>
         </div>
       </div>
 
       {/* ★ 中间产物保留（全宽，建造策略）：只影响下次重建要重跑几步，不影响产物内容。 */}
-      <div style={{ marginTop: 14, padding: '12px 14px', background: '#fafafa', borderRadius: 8, border: '1px solid #f0f0f0' }}>
+      <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <FieldLabel
             title="保留中间 PLY keep_intermediates（下次重建只重跑组装）"
@@ -440,13 +408,13 @@ const LodConvertPanel: React.FC = () => {
             onChange={(c) => setValue((v) => ({ ...v, keep_intermediates: c }))}
           />
         </div>
-        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, lineHeight: 1.6 }}>
-          失败/被杀时中间 PLY <b>本来就保留</b>（供秒级复用），本开关只是把同一份复用带到成功路径。
-          模型列表「重导 LOD」弹框可按单批次临时覆盖此默认值。
+        <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6 }}>
+          失败/被杀时中间 PLY 本来就保留；本开关把同一份复用带到成功路径（「重导 LOD」可按批次临时覆盖）。
         </div>
       </div>
+      </div>
 
-      <div style={{ marginTop: 16, textAlign: 'right' }}>
+      <div style={{ marginTop: 8, textAlign: 'right' }}>
         <Button icon={<ReloadOutlined />} style={{ marginRight: 8 }} onClick={load} loading={loading}>
           重新加载
         </Button>
@@ -455,6 +423,7 @@ const LodConvertPanel: React.FC = () => {
         </Button>
       </div>
     </Card>
+    </ConfigProvider>
   );
 };
 
