@@ -725,30 +725,20 @@ def _pick_source(home: Path, model_url: str, extra_urls: tuple = (),
     if home.is_dir():
         _tmpdir = home / "_lod_tmp"
         if _tmpdir.is_dir():
-            # ★★ 2026-11-04 修复（冰河期碰撞卡死真因）：_morton.ply 是**全量**重排 PLY
-            #   （冰河期 7.08GB / 3000 万点），normalize 要整读 7GB 再降到 20 万点 ⇒ 卡死/失败。
-            #   而同 _lod_tmp 的 _coarse_*.ply 是 LOD 各粗档（冰河期 _coarse_2=147 万点/354MB）。
-            #   碰撞最终只保留 20 万点 ⇒ 喂"最小的、点数≥DECIMATE_TARGET 的粗档"与喂全量**结果等价**，
-            #   但读取量小一个数量级。故优先选最小够用粗档，无合适粗档才退回 morton。
-            import re as _re
-
-            def _nv(pth: Path) -> int:
-                try:
-                    with open(pth, "rb") as _fh:
-                        _h = _fh.read(1024)
-                    _m = _re.search(rb"element vertex (\d+)", _h)
-                    return int(_m.group(1)) if _m else 0
-                except Exception:  # noqa: BLE001
-                    return 0
-
-            _coarses = [(p, _nv(p)) for p in _tmpdir.glob("_coarse_*.ply")]
-            _coarses = [(p, n) for (p, n) in _coarses if n >= DECIMATE_TARGET]
-            if _coarses:
-                _coarses.sort(key=lambda t: t[1])          # 最小的够用粗档
-                return _coarses[0][0]
+            # ★★ 2026-11-04 纠正：`_coarse_*.ply` 是 **LOD 分块**（非整场降采样；实测冰河期
+            #   _coarse_* 的点 96% 挤在一小块 ⇒ 用它做碰撞只会得 35㎡ 小口袋却过门 = 危险产物）。
+            #   故不用 coarse。`*_morton.ply` 是全量整场，但可能极大（冰河期 7.08GB/3000万点），
+            #   normalize 整读会卡死 ⇒ 仅在体积合理(≤2GB)时才用；否则跳过，交给下方兜底链
+            #   选原始 .sog/model_url（整场可解码，虽慢但正确）。
             _morts = sorted(_tmpdir.glob("*_morton.ply"))
-            if _morts:
-                return _morts[0]
+            for _mp in _morts:
+                try:
+                    if _mp.stat().st_size <= 2 * 1024 ** 3:
+                        return _mp
+                    logger.info(f"[collision] 跳过超大 _morton.ply({round(_mp.stat().st_size/1e9,1)}GB)"
+                                f"⇒ 改从原始源/整场源解码（避免整读卡死）")
+                except OSError:
+                    continue
 
     if home.is_dir():
         # ② 同目录单级压缩源
@@ -4129,6 +4119,7 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
             _murl = row.model_url or ""
             _meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
             _col = _meta.get("collision") if isinstance(_meta.get("collision"), dict) else {}
+            _extra = (row.model_url_fallback or "", _meta.get("original_url") or "")
         home = home_dir(model_id, _murl)
         rel = home_rel(model_id, _murl)
     except Exception as e:  # noqa: BLE001
@@ -4136,7 +4127,7 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     if home is None or rel is None:
         return {"ok": False, "reason": "shared_dir（需先转流式/LOD 获得独立目录）"}
     home.mkdir(parents=True, exist_ok=True)
-    src = _pick_source(home, _murl, (), model_id)
+    src = _pick_source(home, _murl, _extra, model_id)
     if src is None:
         return {"ok": False, "reason": "no_source"}
 
