@@ -371,7 +371,10 @@ function loadCollisionOpts(): CollisionOpts {
     const merged: CollisionOpts = { ...DEFAULT_COLLISION_OPTS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
     // ★ 兜底清洗：老版本存过的值可能是空/非法（否则下拉框会显示空白）
     if (!['auto', 'room', 'outdoor', 'none'].includes(String(merged.fill_mode))) merged.fill_mode = 'auto';
-    if (!['auto', 'indoor', 'outdoor', 'object'].includes(String(merged.scene_type))) merged.scene_type = 'auto';
+    // ★ 场景类型是"每模型"语义，绝不做全局记忆：否则上一台（或上次误判）存的"户外"会
+    //   悄悄套到所有模型——室内展厅就显示成户外。这里每次默认回到「自动判定」，由服务端按
+    //   可走层高度重新判（现已被修正为能正确判室内）。
+    merged.scene_type = 'auto';
     if (!Number.isFinite(Number(merged.max_voxels)) || Number(merged.max_voxels) <= 0) merged.max_voxels = 24;
     return merged;
   } catch {
@@ -1384,7 +1387,7 @@ export const ModelList: React.FC = () => {
       //    ★ 使用 editMetadataRef 中保存的完整 metadataJson（列表页不包含该字段）
       const currentMeta = { ...editMetadataRef.current };
       const currentRenderConfig = { ...(currentMeta.renderConfig || {}) };
-      let newRenderConfig = { ...currentRenderConfig };
+      const newRenderConfig = { ...currentRenderConfig };
 
       if (editTransformEnabled) {
         // 角度 → 弧度（保留 4 位小数）

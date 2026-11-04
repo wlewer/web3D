@@ -1337,6 +1337,24 @@ SCENE_PRESETS = {
 }
 
 
+def _scene_size_for_detect(size: Optional[list]) -> Optional[list]:
+    """场景类型判定专用尺度：高度按"可走层"封顶（≤10m）。
+
+    ★ 2026-11-04 真凶：detect_scene_type 用整包 World bbox 的高度判"室内/户外"，
+      而点云里天空/吊顶/塔尖等离群会把 Y 撑到几十米（冰河期场景 Y≈41m）⇒ 43m 的**室内展厅**
+      被误判成"户外地形"，于是阶梯先试 floor-fill（补地面）而不是 ext-fill（封外墙），
+      直接跑偏。把高度按可走层封顶后，室内展厅能正确判为 indoor；户外大场景靠"水平>60m"仍判户外。
+    """
+    if not size or len(size) < 3:
+        return size
+    s = list(size)
+    try:
+        s[1] = min(float(s[1]), 10.0)
+    except (TypeError, ValueError):
+        pass
+    return s
+
+
 def detect_scene_type(probe: dict, size: Optional[list]) -> str:
     """粗判场景类型（仅用于决定"先试哪种补全"，失败会自动换另一种，不影响成功率）。
 
@@ -2593,7 +2611,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     carve = "{},{}".format(*capsule_floor(o))
     # ★ 官方 Studio 的"场景类型"三选（Indoor/Outdoor/Object）：决定先试哪种补全策略，
     #   失败会自动换另一种（_scene_plans），所以粗判不影响成功率。
-    scene_type = detect_scene_type(probe, _auto_size)
+    scene_type = detect_scene_type(probe, _scene_size_for_detect(_auto_size))
     _forced_type = str(o.get("scene_type") or "auto").lower()
     if _forced_type in ("indoor", "outdoor", "object"):
         scene_type = _forced_type      # 用户显式指定（官方 Studio 同款选择）优先于自动判定
@@ -2821,7 +2839,7 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                                     #   按它判会把街道判成"室内房间"⇒ 阶梯首选 ext-fill 把开放街道
                                     #   灌成实心（2026-10-31 刘祠堂背：中心柱全实心、找不到立足点）。
                                     if _forced_type not in ("indoor", "outdoor", "object"):
-                                        _st2 = detect_scene_type(probe, _auto_size)
+                                        _st2 = detect_scene_type(probe, _scene_size_for_detect(_auto_size))
                                         if _st2 != scene_type:
                                             _diag(task_id, f"场景类型按真实尺度重判: {scene_type} → {_st2}"
                                                            f"（真实尺度 {_sz}m）")
