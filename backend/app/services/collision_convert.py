@@ -963,6 +963,15 @@ _RELOCATE_MAX = 6.0        # 镜头列站不住时，向外找最近可站点的
 _RELOCATE_TOL = 5.0        # 允许的就近落点半径（米，= 引擎 SEARCH_RADIUS）
 _GRID_RANGE_MAX = 2.2      # 产物任一轴超过模型对应尺寸的 2.2 倍 = 离群点没裁掉
 _MIN_WALK_AREA = 30.0      # 从海报落点能走通的面积下限（m²）；实测正常街道几百 m²
+# ★ 2026-11-04（真凶）：可走地面"连续性"门槛——可站列的地面高度必须集中在一个主平面。
+#   真地板（房间/街道）几乎所有可站列都在同一 Y；而"展品顶/台座/碎面"会散落在多个高度。
+#   冰河期实测：190 个可站列散在 0.7/1.5/2.0/4.3m，主平面仅占 ~14% ⇒ 那是踩在展品顶上，
+#   不是室内地面。旧门只看 walk_area≥30m² + 覆盖，把这种"能站但不在室内地面上"的产物
+#   误判通过（= 日志说修好了其实没好）。这里要求主平面占比≥50% 才算连续地面。
+_FLOOR_CONTINUITY_MIN = 0.5
+# 室内可走占比下限：可走面积 / 模型水平占地。街道虽是长条（占比天然低），但连续性高即可；
+# 此项仅作"参考指标 + 极低阈值兜底"，主判据是连续性（避免误伤街道/走廊）。
+_INTERIOR_COVERAGE_MIN = 0.02
 
 
 class _VoxelGrid:
@@ -1183,13 +1192,16 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
         band = 3.0                      # 允许 ±3m 的高差（台阶/缓坡）
         ok_cols = [[False] * nz for _ in range(nx)]
         standable = 0
+        fy_ok: list = []               # 可站列的地面高度（用于"地面连续性"判定）
         for i in range(nx):
             px = g.min[0] + i * step
             for j in range(nz):
                 fy = g.standable_below(px, g.min[2] + j * step, floor + band)
                 ok = fy is not None and fy >= floor - band
                 ok_cols[i][j] = ok
-                standable += 1 if ok else 0
+                if ok:
+                    standable += 1
+                    fy_ok.append(round(float(fy), 1))
         # 从镜头最近的可站格出发做连通域（4 邻接）
         si = min(nx - 1, max(0, int(round((cx - g.min[0]) / step))))
         sj = min(nz - 1, max(0, int(round((cz - g.min[2]) / step))))
@@ -1222,11 +1234,31 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
                                    "ratio": round(standable / total_cols, 3) if total_cols else 0.0,
                                    "sample_step_m": round(step, 2)}
         out["metrics"]["walk_area_m2"] = area
+        # ★ 地面连续性：可站列地面高度的主平面占比（防"展品顶/碎面"冒充室内地面）
+        _dom = 0.0
+        if fy_ok:
+            import collections as _col
+            _dom = max(_col.Counter(fy_ok).values()) / len(fy_ok)
+        out["metrics"]["floor_continuity"] = round(_dom, 3)
+        # 室内可走占比（参考）：可走面积 / 模型水平占地
+        if expected_size and len(expected_size) >= 3:
+            try:
+                _foot = max(1.0, float(expected_size[0]) * float(expected_size[2]))
+                out["metrics"]["interior_coverage"] = round(area / _foot, 3)
+            except Exception:  # noqa: BLE001
+                pass
         if area < _MIN_WALK_AREA:
             out["issues"].append(
                 f"从海报落点能走通的面积只有 {area}m²"
                 f"（{reached} 个可站格 × {step:.1f}m，全局可站 {standable}/{total_cols}）"
                 f" ⇒ 只有一个坑能站，进去基本走不动")
+            out["ok"] = False
+        if fy_ok and _dom < _FLOOR_CONTINUITY_MIN:
+            _top = (__import__("collections").Counter(fy_ok).most_common(3))
+            out["issues"].append(
+                f"可走地面高度分散（主平面仅占 {_dom * 100:.0f}%：可站面散落在 "
+                f"{'、'.join(f'{y}m×{n}' for y, n in _top)} 等高度）⇒ 多数是展品顶/台座而非连续地面，"
+                f"切行走会踩在展品顶上/掉进缝里 ⇒ 判定为『能站但不在室内地面』，不可用")
             out["ok"] = False
     except Exception as e:  # noqa: BLE001 —— 验收异常不阻塞生成
         return {"ok": True, "issues": [], "metrics": {}, "skipped": f"几何验收异常: {str(e)[:80]}"}
@@ -3122,6 +3154,13 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         _le = (last_err or '未知原因').replace("（LOD 组装禁用 CPU 兜底，WARP 小时级必超时）", "")
         if any(k in _le for k in ("DEVICE_HUNG", "设备丢失", "device lost", "0x887A0006")):
             _le += "（体素化是官方 GPU-only 特性，无 CPU 兜底；已自动放宽体素重试，仍失败请再放宽体素或换 GPU）"
+        # ★ 2026-11-04 经验复盘：几何验收失败（尤其"可走地面高度分散/走通面积过小/孤岛"）不是
+        #   "参数没调对"能反复重试解决的——根因是当前体素粒度下源点云没有"连续室内地面"
+        #   （可站面落在展品顶/台座/噪声碎面上）。给出可执行方向，避免用户反复重建白烧。
+        if any(k in _le for k in ("可走地面高度分散", "能走通的面积", "小孤岛", "只覆盖模型占地")):
+            _le += ("（诊断：该模型在当前体素粒度下缺『连续室内地面』——可站面多落在展品顶/台座/碎面上，"
+                    "不是参数没调对。解决方向：①调大『百万体素上限』用更细体素（如 ≤0.08m，需更强 GPU）；"
+                    "②或采集端补拍连续地面。否则只会反复重建成同样的不可用产物）")
         await _state(
             "failed", 0,
             f"碰撞体生成失败【源 {plan['kind']}｜{('约 %s 点' % format(est, ',')) if est else '点数未知'}"
