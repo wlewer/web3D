@@ -2632,18 +2632,23 @@ def lod_plan(total_splats: int, chunk_k: int | None = None) -> dict:
     }
 
 
-def gauss_tier_label(total_splats: int) -> str:
-    """点数 → 「档位 · 每块 K」短文案（转换记录页自证用；预估块数/耗时见 run.log）。"""
+def gauss_tier_label(total_splats: int, chunk_k: int | None = None) -> str:
+    """点数 → 「档位 · 每块 K」短文案（转换记录页自证用）。
+
+    ★ 2026-11-04：K 必须优先用**产物真实值**（lod-meta.json 的 asset.chunkGaussians），
+      否则选了官方 512K 档建出来的产品，标签还会写"64K/块"——自证就变成自欺。
+    """
     try:
         n = int(total_splats)
     except Exception:
         return ""
     if n <= 0:
         return ""
+    _k = int(chunk_k) if chunk_k else auto_chunk_k(n)
     for limit, name in LOD_SCALE_TIERS:
         if n <= limit:
-            return f"{name} · {auto_chunk_k(n)}K/块"
-    return f"超大档 · {auto_chunk_k(n)}K/块"
+            return f"{name} · {_k}K/块"
+    return f"超大档 · {_k}K/块"
 
 
 # lod-meta.json 解析缓存：path_str → (mtime, info)。转换记录页每几秒轮询 history，
@@ -2677,19 +2682,25 @@ def _lod_meta_info(path) -> dict | None:
             if _lv.isdigit():
                 _per[_lv] = _per.get(_lv, 0) + 1
         _chunks = [int(_per.get(str(i), 0)) for i in range(len(_counts))]
+        _asset = _md.get("asset") or {}
+        try:
+            # ★ K 按 1024 计（CLI 的 --lod-chunk-count 64 ⇒ chunkGaussians=65536）；
+            #   这是**产物真实值**，可能与面板档位不同（撞 TDR 会自动降档）。
+            _real_k = int(_asset.get("chunkGaussians") or 0) // 1024 or None
+        except Exception:  # noqa: BLE001
+            _real_k = None
         _info = {
             "gaussians": _counts[0],           # 最细层 = 源全量
             "lodLevels": len(_counts),
             "lodLevelCounts": _counts,
             "lodChunkCounts": _chunks,         # 各档实际碎片目录数
             "lodChunkTotal": sum(_chunks),
-            "chunkTier": gauss_tier_label(_counts[0]),
+            # 档位标签用产物真实 K（不是面板/自动档），才能"界面如实自证"
+            "chunkTier": gauss_tier_label(_counts[0], _real_k),
         }
-        _asset = _md.get("asset") or {}
+        if _real_k:
+            _info["lodChunkK"] = _real_k
         try:
-            # ★ K 按 1024 计（CLI 的 --lod-chunk-count 64 ⇒ chunkGaussians=65536）；
-            #   与"源点数自动档"可能不同（组装撞 TDR 会自动降档），列出来才对得上账。
-            _info["lodChunkK"] = int(_asset.get("chunkGaussians") or 0) // 1024
             _info["lodChunkExtent"] = _asset.get("chunkExtent")
         except Exception:  # noqa: BLE001
             pass
@@ -2716,6 +2727,8 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "iterations": 1,
     "timeout_sec": 7200,
     "lod_chunk_min": 8,
+    # ★ 2026-11-04：DB 读取失败走兜底时也要按档位模板（否则会退化成 512/8 的"半自动"口径）
+    "chunk_profile": "safe",
     "keep_intermediates": True,
     # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
     #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
@@ -3449,6 +3462,12 @@ async def _build_lod_official_impl(
     # ★ 官方 --lod-chunk-min：单块低于该高斯数(K)即不再按尺寸切分（默认 8）。
     #   体积与层数微调旋钮，UI 抽屉/设置接口可动态下发。
     lod_chunk_min = int(cfg.get("lod_chunk_min") or 8)
+    # ★★ 2026-11-04（档位模板控制逻辑收口）：模板必须**在读入后、任何分支使用前**应用。
+    #   旧实现把模板放在归一化/morton 之后，导致「已有 lod-meta → 官方原生长度重分组」这一支
+    #   在模板生效前就用原始 cfg 值拼好了 CLI 命令（漏套模板）。
+    _profile = str(cfg.get("chunk_profile") or "").lower()
+    if _profile in LOD_CHUNK_PROFILES:
+        chunk_count, chunk_extent, lod_chunk_min = (int(x) for x in LOD_CHUNK_PROFILES[_profile])
     # ★ -i(SH 迭代) 动态控制唯一真源 = 设置键 "iterations"（UI 抽屉/设置接口/DB 同名）。
     #   旧键 "sh_iterations" 仅作历史数据兼容回退——此前键错位导致 UI 的迭代次数被
     #   无视、永远硬回退 1（动态控制失效实锤，2026-10-09 修复）。
@@ -3627,10 +3646,8 @@ async def _build_lod_official_impl(
             _tier_k = auto_chunk_k(total)
             # ★★ 2026-11-04（用户诉求：面板「档位模板」页签）：选了模板就整组覆盖
             #   chunk_count/extent/min，且**不再走下面的 512 哨兵自动选档**（否则官方档会被降回 64）。
-            _profile = str(cfg.get("chunk_profile") or "").lower()
             if _profile in LOD_CHUNK_PROFILES:
                 _pk, _pe, _pm = LOD_CHUNK_PROFILES[_profile]
-                chunk_count, chunk_extent, lod_chunk_min = int(_pk), int(_pe), int(_pm)
                 _plan = lod_plan(total, _pk)
                 _task_log(
                     task_id,
@@ -3766,11 +3783,26 @@ async def _build_lod_official_impl(
         if gpu_mode != "cpu":
             # ★ 修正（2026-11-03）：`--lod-chunk-count` 是"每块 K 点数"，**调小才变轻**。
             #   旧写法 *2 反而加重单块，方向错了。现在两块都减半（下限 64K / 4m）。
-            _grid_attempts.append((max(64, int(chunk_count) // 2), max(4, int(chunk_extent) // 2)))
-            # ★ 第三档（#68，2026-11-03 冰河期实测）：192K/8m 跑 80 分钟挂、96K/4m 跑 40 分钟
-            #   挂在第 56/522 块——两档都还不够轻仍会 TDR。再补一档 1/4 粒度（下限 64K / 2m），
-            #   同样只动流式切片粒度，画质要素（点集/SH/webp-effort/chunk-min）一律不变。
-            _grid_attempts.append((max(64, int(chunk_count) // 4), max(2, int(chunk_extent) // 4)))
+            # ★ 2026-11-04 修正（控制逻辑核对）：旧地板值 max(64,…)/max(4,…) 是给 8m/16m 时代写的，
+            #   safe 档 extent=2 时 max(4, 2//2)=4 ⇒ **比原值还大**（方向反了，块更重）。
+            #   改为「按比例变小、且永不超过原值」，地板降到 32K / 1m，保证每次重试都真的更轻。
+            for _div in (2, 4):
+                _cc = max(32, int(chunk_count) // _div)
+                _ce = max(1, int(chunk_extent) // _div)
+                _grid_attempts.append((min(_cc, int(chunk_count)), min(_ce, int(chunk_extent))))
+        # ★ 2026-11-04（控制逻辑核对）：safe 档是 64K/2m，两次降半都被 floor 夹回原值
+        #   ⇒ 三个 attempt 完全相同，会白跑 3 遍同样的必挂组装（每遍几十分钟）。
+        #   这里按 (cc, ce) 去重，保持顺序；同参数的"等 20s 再试"已由 _run_cli_capture 内部
+        #   的 GPU 兜底负责，这里不必重复。
+        _seen_grid, _uniq_grid = set(), []
+        for _g in _grid_attempts:
+            if _g not in _seen_grid:
+                _seen_grid.add(_g)
+                _uniq_grid.append(_g)
+        _grid_attempts = _uniq_grid
+        if len(_grid_attempts) == 1:
+            _task_log(task_id, f"组装无更细档可退（{_grid_attempts[0][0]}K/{_grid_attempts[0][1]}m 已是下限），"
+                               f"TDR 时不再重复同参数重试")
         # ★ 2026-11-03（#62 用户诉求「转换进度条与进程是否匹配准确」）：组装阶段此前钉死 45%，
         #   大模型跑 1~2 小时界面纹丝不动，既看不出在推进、也看不出已卡死。
         #   进度源改用 staging 里**真实产出的分块目录**（官方 CLI 每完成一块建一个 `<lod>_<idx>/`）。
