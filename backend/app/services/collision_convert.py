@@ -4084,7 +4084,8 @@ def _read_model_url_sync(model_id: str) -> Optional[str]:
 
 async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] = None,
                                  ground_y: Optional[float] = None, wall_h: float = 3.0,
-                                 pct: float = 2.0) -> dict:
+                                 pct: float = 2.0,
+                                 source_ply: Optional[Path] = None) -> dict:
     """【混合碰撞】真实几何(粗体素) + 合成连续地板 —— 保留墙/展品碰撞，同时保证地面连续。
 
     与"合成房间(空心壳)"的区别：房间内部为空(展品不参与碰撞)；混合保留真实点云几何作为障碍，
@@ -4142,7 +4143,11 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
                 pass
 
     work = Path(_tf.mkdtemp(prefix="hybrid_"))
-    ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
+    if source_ply is not None and Path(source_ply).is_file():
+        ply = Path(source_ply)          # 显式给定已解码 PLY：跳过慢解码（用于复用缓存/离线验证）
+        logger.info(f"[collision] {model_id} 混合使用指定 PLY: {ply}")
+    else:
+        ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
     if ply is None:
         return {"ok": False, "reason": "normalize_failed"}
     try:
