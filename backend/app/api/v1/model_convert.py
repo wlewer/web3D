@@ -5972,6 +5972,50 @@ async def build_collision_status(current_user: User = Depends(require_role("admi
     return collision_batch_status()
 
 
+@router.get("/model-convert/collision-audit",
+            summary="碰撞体检：全库已有产物按生成期同一 walk_verdict 口径复核汇总")
+async def collision_audit(current_user: User = Depends(require_role("admin"))):
+    """只读体检：对每个"已有碰撞产物"的模型，用**与生成时同一套** walk_verdict 复算结论，
+    汇总达标/不达标、按做法(hybrid/room/carve)分类、并列出不达标的模型（可直接定位去重建）。
+    目的：让"碰撞是否真的安全"可随时自证，不依赖口头承诺。"""
+    import asyncio
+    from sqlalchemy import select
+    from app.database import async_session_maker
+    from app.models.model import Model3D
+    from app.services.collision_convert import home_dir, walk_verdict, _saved_camera
+    async with async_session_maker() as db:
+        rows = (await db.execute(
+            select(Model3D.id, Model3D.name, Model3D.model_url, Model3D.metadata_json)
+        )).all()
+    total = len(rows)
+    okc = bad = 0
+    by_kind: dict = {}
+    items = []
+    for rid, name, url, meta in rows:
+        m = (meta if isinstance(meta, dict) else {}).get("collision") or {}
+        if not m.get("has_collision"):
+            continue
+        kind = m.get("source_kind") or "?"
+        by_kind[kind] = by_kind.get(kind, 0) + 1
+        d = home_dir(rid, url or "")
+        try:
+            cam = await _saved_camera(rid)
+            v = await asyncio.to_thread(walk_verdict, d, cam, m.get("size")) if d else {"ok": False, "issues": ["no_dir"]}
+        except Exception as e:  # noqa: BLE001
+            v = {"ok": False, "issues": [f"audit_error:{str(e)[:80]}"]}
+        ok = bool(v.get("ok"))
+        okc += 1 if ok else 0
+        bad += 0 if ok else 1
+        items.append({"id": rid, "name": name, "source_kind": kind, "walk_ok": ok,
+                      "horizontal": m.get("horizontal"), "issues": v.get("issues") or []})
+    return {
+        "total": total, "with_product": okc + bad, "walk_ok": okc, "walk_bad": bad,
+        "by_kind": by_kind,
+        "bad_items": [i for i in items if not i["walk_ok"]],
+        "items": items,
+    }
+
+
 @router.post("/model-convert/build-collision/auto-batch",
              summary="自动挑选全库「可生成碰撞体」的模型并排队（服务端串行，不影响前台）")
 async def build_collision_auto_batch(
