@@ -975,7 +975,15 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           )}
         </div>
       )}
-      {/* 体素边长被自动放宽时给一句说明（用户可在参数里关掉或改预算） */}
+      {/* ★ 世界Y友好提示：未生成时给"估计地面≈模型底世界Y"（仅参考；留空=自动按真实点云最密层判，更稳）。
+          对应"地面高于/低于世界0"的情况：自动判定用的是变换后世界系的真实几何，不套 y=0。 */}
+      {!ready && cm?.ground_hint != null && (
+        <div style={{ marginTop: 6, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
+          <span style={{ color: '#8c8c8c' }}>系统估计地面：</span>
+          ≈ {cm.ground_hint} m
+          <span style={{ color: '#bfbfbf' }}>（参考值，含离群点可能偏低；留空=生成时按真实点云最密层自动判地面，更稳）</span>
+        </div>
+      )}
       {ready && cm?.auto_voxel_note && (
         <div style={{ marginTop: 4, fontSize: 11, color: '#fa8c16' }}>ⓘ {cm.auto_voxel_note}</div>
       )}
@@ -2203,12 +2211,13 @@ export const ModelList: React.FC = () => {
     setUploading(true);
     let successCount = 0;
     let failCount = 0;
+    const newIds: string[] = [];
     // ★ 单文件 → 入库即自动建 LOD(autoLod=true)；多文件批量 → 跳过自动建 LOD，
     //   走快速单文件 SOG，由「批量转 LOD」按钮统一触发，避免占通道拖慢批量入库。
     const isBatch = uploadFileList.length > 1;
     for (const file of uploadFileList) {
       try {
-        await modelApi.upload(file.originFileObj || file, uploadCategory, {
+        const res = await modelApi.upload(file.originFileObj || file, uploadCategory, {
           displayName: uploadDisplayName || undefined,
           icon: uploadIcon || undefined,
           colorHex: uploadColorHex || undefined,
@@ -2216,17 +2225,27 @@ export const ModelList: React.FC = () => {
           sortOrder: uploadSortOrder || undefined,
           autoLod: !isBatch,
         });
+        const _id = (res as any)?.data?.id;
+        if (_id) newIds.push(String(_id));
         successCount++;
       } catch (err) {
         failCount++;
         console.error('Upload failed:', err);
       }
     }
+    // ★★ 上传即自动分析碰撞（免手动点「仅分析」）：对新入库模型跑一次探针并落库，
+    //   列表/编辑弹窗直接看到「可生成 + 建议模式 + 参数」。单传走后端自动 LOD 的，
+    //   LOD 完成后端还会再自动重探（probe_and_store）；这里给出即时初判，省一步手动。
+    if (newIds.length > 0) {
+      try {
+        await modelApi.probeCollision(newIds, { onlyMissing: true });
+      } catch (e) { /* 探针失败不影响上传结果 */ }
+    }
     setUploading(false);
     handleUploadCancel();
 
     if (successCount > 0) {
-      message.success(`上传完成: ${successCount} 个成功${failCount > 0 ? `, ${failCount} 个失败` : ''}`);
+      message.success(`上传完成: ${successCount} 个成功${failCount > 0 ? `, ${failCount} 个失败` : ''}（已自动分析碰撞可生成性）`);
       refetchData();
     } else {
       message.error('所有文件上传失败，请检查格式或联系管理员');

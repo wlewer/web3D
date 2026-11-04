@@ -463,6 +463,12 @@ def probe_collision(model_id: str, model_url: str) -> dict:
             return out
         out["size"] = size
         out["horizontal"] = [size[0], size[2]]
+        # ★ 友好提示：估计地面世界高度（≈模型底）。默认网格系=Rz180·文件系 ⇒ 世界 y 最小 = -file_maxY。
+        #   仅"参考值"（未生成前的近似，含离群点时可能偏低）；留空=生成时按真实点云最密层自动判，更稳。
+        try:
+            out["ground_hint"] = round(-float(hi[1]), 2)
+        except (TypeError, ValueError, IndexError):
+            pass
         out["eligible"] = size[0] >= MIN_WALK_HORIZONTAL and size[2] >= MIN_WALK_HORIZONTAL
         out["reason"] = "ready_to_generate" if out["eligible"] else "horizontal_too_small"
         # 种子点：包围盒中心 xz + 地面以上 1.0m（必须在可通行空间内且胶囊放得下）
