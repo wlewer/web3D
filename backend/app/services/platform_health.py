@@ -110,6 +110,7 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                          "default_severity": default_severity,
                          "description": description, "boundary": boundary,
                          "fixer": fixer, "module": module, "route": route, "entry": entry,
+                         "plugin_module": getattr(fn, "__module__", "") or "",
                          "_contract_errors": errs}
         return fn
     return deco
@@ -125,6 +126,7 @@ def registered() -> list:
              "description": c.get("description", ""),
              "boundary": c.get("boundary", ""),
              "fixer": c.get("fixer"),
+             "plugin_module": c.get("plugin_module", ""),
              "contract_errors": c.get("_contract_errors", [])}
             for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))]
 

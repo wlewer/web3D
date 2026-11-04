@@ -30,6 +30,44 @@ async def health_registry(current_user: User = Depends(require_role("admin"))):
     return {"checks": ph.registered(), "count": len(ph.registered())}
 
 
+@router.get("/health/plugins", summary="插件市场：按插件模块归组的检查项 + 契约/加载状态")
+async def health_plugins(current_user: User = Depends(require_role("admin"))):
+    """插件化清单：把每个检查项按"来源插件模块"归组，附契约违规与加载失败，供第三方接入/迁移查看。
+
+    数据源同 registered()（唯一真源）；不读盘、不执行任何检查，秒级。
+    """
+    checks = ph.registered()
+    groups: dict = {}
+    violations = 0
+    for c in checks:
+        mod = c.get("plugin_module") or ""
+        builtin = (mod == "app.services.platform_health")
+        short = "内置(builtin)" if builtin else (mod.rsplit(".", 1)[-1] or "unknown")
+        violations += len(c.get("contract_errors") or [])
+        g = groups.setdefault(short, {"plugin": short, "module_path": mod, "builtin": builtin, "checks": []})
+        g["checks"].append({
+            "name": c["name"], "title": c["title"], "scope_cn": c.get("scope_cn", c.get("scope")),
+            "module": c.get("module", ""), "fixable": c["fixable"], "only_deep": c["only_deep"],
+            "default_severity": c.get("default_severity"), "route": c.get("route", ""),
+            "contract_errors": c.get("contract_errors") or [],
+        })
+    try:
+        from app.services import health_plugins as hp
+        load_errors = [{"module": m, "error": str(e)[:200]} for m, e in hp.load_errors()]
+    except Exception:  # noqa: BLE001
+        load_errors = []
+    plugins = sorted(groups.values(), key=lambda g: (g["builtin"], g["plugin"]))
+    return {
+        "counts": {"checks": len(checks), "plugin_modules": len(plugins),
+                   "violations": violations, "load_errors": len(load_errors)},
+        "plugins": plugins,
+        "load_errors": load_errors,
+        "template": "backend/app/services/health_plugins/TEMPLATE.py.tpl",
+        "howto": "第三方接入：把 .py 丢进 backend/app/services/health_plugins/ 即自动发现；"
+                 "或迁移到自己的包后 `from app.services.platform_health import register_check` 注册。",
+    }
+
+
 @router.get("/health/checks", summary="执行平台健康巡检（只读）")
 async def health_checks(
     deep: bool = False,

@@ -14,10 +14,10 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Badge, Button, Card, Col, Divider, Empty, Popconfirm, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
+  Alert, Badge, Button, Card, Col, Divider, Empty, Popconfirm, Popover, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
 } from 'antd';
 import {
-  ApiOutlined, AuditOutlined, MedicineBoxOutlined, PlayCircleOutlined, QuestionCircleOutlined,
+  ApiOutlined, AppstoreOutlined, AuditOutlined, MedicineBoxOutlined, PlayCircleOutlined, QuestionCircleOutlined,
   ReloadOutlined, ThunderboltOutlined, ToolOutlined, HistoryOutlined, TableOutlined, FilterOutlined,
 } from '@ant-design/icons';
 import UnifiedTable, { type UnifiedTableColumn } from '@/admin/components/UnifiedTable';
@@ -68,7 +68,20 @@ interface RunRow {
 interface RegistryRow {
   name: string; scope: string; scope_cn: string; module: string; title: string;
   fixable: boolean; only_deep: boolean; default_severity: Sev; description: string;
-  boundary: string; fixer?: string | null;
+  boundary: string; fixer?: string | null; plugin_module?: string; contract_errors?: string[];
+}
+interface PluginCheck {
+  name: string; title: string; scope_cn: string; module: string; fixable: boolean;
+  only_deep: boolean; default_severity: Sev; route?: string; contract_errors: string[];
+}
+interface PluginGroup {
+  plugin: string; module_path: string; builtin: boolean; checks: PluginCheck[];
+}
+interface PluginsResp {
+  counts: { checks: number; plugin_modules: number; violations: number; load_errors: number };
+  plugins: PluginGroup[];
+  load_errors: { module: string; error: string }[];
+  template: string; howto: string;
 }
 interface HealthSettings {
   enabled: boolean; auto_fix: boolean; interval_min: number; deep: boolean;
@@ -101,6 +114,7 @@ const PlatformHealthPage: React.FC = () => {
   const [rep, setRep] = useState<Report | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [plugins, setPlugins] = useState<PluginsResp | null>(null);
   const [ledgerCounts, setLedgerCounts] = useState<{ new: number; ongoing: number; resolved: number }>({ new: 0, ongoing: 0, resolved: 0 });
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
   const [audit, setAudit] = useState<string[]>([]);
@@ -132,6 +146,9 @@ const PlatformHealthPage: React.FC = () => {
       const d = await apiFetch<{ states: LedgerRow[]; counts: { new: number; ongoing: number; resolved: number } }>('/system/health/issues/states?limit=300');
       setLedger(d.states || []); setLedgerCounts(d.counts || { new: 0, ongoing: 0, resolved: 0 });
     } catch { /* ignore */ }
+  }, []);
+  const loadPlugins = useCallback(async () => {
+    try { setPlugins(await apiFetch<PluginsResp>('/system/health/plugins')); } catch { /* ignore */ }
   }, []);
 
   const runChecks = useCallback(async (opts?: { kinds?: string[] }) => {
@@ -176,7 +193,7 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); runChecks();
+    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins(); runChecks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -196,6 +213,11 @@ const PlatformHealthPage: React.FC = () => {
   const regScopes = useMemo(() => Array.from(new Set(registry.map((r) => r.scope_cn || r.scope))).sort(), [registry]);
   const shownRegistry = useMemo(() => registry.filter((r) => !regScope || (r.scope_cn || r.scope) === regScope), [registry, regScope]);
   const shownLedger = useMemo(() => ledger.filter((r) => !ledgerStatus || r.status === ledgerStatus), [ledger, ledgerStatus]);
+  const pluginRows = useMemo(() => (plugins?.plugins || []).map((g) => ({
+    key: g.plugin, plugin: g.plugin, builtin: g.builtin, count: g.checks.length,
+    checks: g.checks.map((c) => c.name),
+    violations: g.checks.reduce((a, c) => a + (c.contract_errors?.length || 0), 0),
+  })), [plugins]);
 
   // ===== 列定义 =====
   const issueColumns: UnifiedTableColumn<Issue>[] = [
@@ -277,7 +299,19 @@ const PlatformHealthPage: React.FC = () => {
       render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
     },
     { title: '可自修', dataIndex: 'fixable', key: 'fixable', width: 80, render: (v: boolean) => (v ? <Tag color="green">是</Tag> : '—') },
-    { title: '修复器', dataIndex: 'fixer', key: 'fixer', width: 160, render: (v?: string) => v || '—' },
+    { title: '修复器', dataIndex: 'fixer', key: 'fixer', width: 150, render: (v?: string) => v || '—' },
+    {
+      title: '契约', dataIndex: 'contract_errors', key: 'contract_errors', width: 96,
+      render: (errs?: string[]) => {
+        if (!errs || errs.length === 0) return <Tag color="green">合规</Tag>;
+        return (
+          <Popover title="契约违规（点击看原因）" trigger="click" placement="left"
+            content={<ul style={{ paddingLeft: 16, margin: 0 }}>{errs.map((e, i) => <li key={i} style={{ fontSize: 12 }}>{e}</li>)}</ul>}>
+            <Tag color="red" style={{ cursor: 'pointer' }}>⚠ {errs.length} 条违规</Tag>
+          </Popover>
+        );
+      },
+    },
     { title: '深度项', dataIndex: 'only_deep', key: 'only_deep', width: 80, fixed: 'right', render: (v: boolean) => (v ? <Tag color="purple">是</Tag> : '—') },
   ];
 
@@ -297,6 +331,16 @@ const PlatformHealthPage: React.FC = () => {
     { title: '首次发现', dataIndex: 'first_seen', key: 'first_seen', width: 160 },
     { title: '最近观察', dataIndex: 'last_seen', key: 'last_seen', width: 160 },
     { title: '观察次数', dataIndex: 'occurrences', key: 'occurrences', width: 90, sorter: (a, b) => a.occurrences - b.occurrences },
+  ];
+
+  const pluginColumns: UnifiedTableColumn<any>[] = [
+    { title: '插件模块', dataIndex: 'plugin', key: 'plugin', width: 260, fixed: 'left',
+      render: (v: string, r: any) => <Space><Tag color={r.builtin ? 'blue' : 'green'}>{r.builtin ? '内置' : '插件'}</Tag>{v}</Space> },
+    { title: '检查项数', dataIndex: 'count', key: 'count', width: 96 },
+    { title: '包含检查项', dataIndex: 'checks', key: 'checks', ellipsis: true,
+      render: (v: string[]) => (v || []).map((n) => <Tag key={n}>{n}</Tag>) },
+    { title: '契约状态', dataIndex: 'violations', key: 'violations', width: 120, fixed: 'right',
+      render: (v: number) => (v ? <Tag color="red">⚠ {v} 条违规</Tag> : <Tag color="green">合规</Tag>) },
   ];
 
   const manualActions = (
@@ -416,6 +460,30 @@ const PlatformHealthPage: React.FC = () => {
             rowKey="name" toolbar={registryToolbar} scroll={{ x: 1360 }} pagination={false} />
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
             任何模块只要 <code>from app.services.platform_health import register_check</code> 并注册，即自动纳入巡检 / 自愈 / 审计 / 本表——项目功能、界面组件、插件共用同一套标准，无需改页面或路由。
+          </Typography.Paragraph>
+        </>
+      ),
+    },
+    {
+      key: 'plugins', label: <Space><AppstoreOutlined />插件市场</Space>,
+      children: (
+        <>
+          {plugins?.load_errors?.length ? (
+            <Alert type="error" showIcon style={{ marginBottom: 8 }}
+              message={`${plugins.load_errors.length} 个插件导入失败（未生效，需修复）`}
+              description={<ul style={{ paddingLeft: 16, margin: 0 }}>{plugins.load_errors.map((e, i) => <li key={i} style={{ fontSize: 12 }}><b>{e.module}</b>：{e.error}</li>)}</ul>} />
+          ) : null}
+          <Alert type="info" showIcon style={{ marginBottom: 8 }}
+            message={`共 ${plugins?.counts.checks ?? 0} 个检查项 · ${plugins?.counts.plugin_modules ?? 0} 个插件模块 · 契约违规 ${plugins?.counts.violations ?? 0} · 加载失败 ${plugins?.counts.load_errors ?? 0}`}
+            description={plugins?.howto} />
+          <UnifiedTable<any>
+            storageKey="platform_health_plugins" columns={pluginColumns} dataSource={pluginRows}
+            rowKey="key" actions={<Button size="small" icon={<ReloadOutlined />} onClick={loadPlugins}>刷新插件</Button>}
+            scroll={{ x: 820 }} pagination={false}
+            emptyText={<Empty description="暂无插件" />}
+          />
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
+            插件模板：<code>{plugins?.template || 'backend/app/services/health_plugins/TEMPLATE.py.tpl'}</code> —— 复制改名丢进插件目录即自动发现；也可迁移到你自己的包用 <code>register_check</code> 注册。
           </Typography.Paragraph>
         </>
       ),
