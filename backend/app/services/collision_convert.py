@@ -4161,6 +4161,13 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
                 _tx, _tz = float(_hz[0]), float(_hz[1])
                 for _cp in sorted(_glob.glob(str(_cdir / "*.ply")), key=os.path.getsize, reverse=True):
                     try:
+                        # ★ 新鲜度护栏：缓存 PLY 必须"不旧于源"才可复用；若源被重新上传/改写
+                        #   （源 mtime 更新），旧缓存属跨版本几何，复用会导致碰撞与画面错位 ⇒ 跳过。
+                        try:
+                            if src is not None and os.path.getmtime(_cp) + 1 < os.path.getmtime(src):
+                                continue
+                        except OSError:
+                            continue
                         _rb = Path(_cp).read_bytes()
                         _h = _rb.find(b"end_header") + len(b"end_header")
                         while _rb[_h:_h + 1] in (b"\r", b"\n"):
