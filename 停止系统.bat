@@ -1,41 +1,41 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal enabledelayedexpansion
 REM ========================================
-REM Web3D Âπ≥Âè∞ÂÅúÊ≠¢ËÑöÊú¨
-REM Ëá™Âä®Ê£ÄÊµãÂπ∂ÂÅúÊ≠¢ uvicorn/python ÂêéÁ´Ø„ÄÅÂâçÁ´Ø Vite„ÄÅNode ËΩ¨Êç¢ÊúçÂä°
+REM Web3D ∆ΩÃ®Õ£÷πΩ≈±æ
+REM ◊‘∂ØºÏ≤‚≤¢Õ£÷π uvicorn/python ∫Û∂À°¢«∞∂À Vite°¢Node ◊™ªª∑˛ŒÒ
 REM ========================================
 
 set "ROOT=%~dp0"
 
 echo.
 echo ========================================
-echo   Web3D Âπ≥Âè∞ÂÅúÊ≠¢Á®ãÂ∫è
+echo   Web3D ∆ΩÃ®Õ£÷π≥Ã–Ú
 echo ========================================
 echo.
 
-REM --- ÊåâÁ´ØÂè£Á≤æÂáÜÊùÄËøõÁ®ãÔºàÂÖàÊùÄÁ´ØÂè£ÔºåÈÅøÂÖçËØØ‰º§ IDEÔºâ ---
+REM --- ∞¥∂Àø⁄æ´◊º…±Ω¯≥Ã£®œ»…±∂Àø⁄£¨±‹√‚ŒÛ…À IDE£© ---
 for %%p in (8000 3001 5173 8080 8081) do (
     for /f "skip=1 tokens=5" %%a in ('netstat -ano ^| findstr /c:":%%p "') do (
-        echo [Á´ØÂè£ %%p] Ê≠£Âú®ÂÅúÊ≠¢ PID %%a ...
+        echo [∂Àø⁄ %%p] ’˝‘⁄Õ£÷π PID %%a ...
         taskkill /f /pid %%a >nul 2>&1
     )
 )
 
-REM --- ÂÖúÂ∫ïÔºöÊùÄÊéâÊâÄÊúâÂëΩ‰ª§Ë°åÂåÖÂê´ uvicorn ÁöÑ python.exe ËøõÁ®ã ---
+REM --- ∂µµ◊£∫…±µÙÀ˘”–√¸¡Ó––∞¸∫¨ uvicorn µƒ python.exe Ω¯≥Ã ---
 echo.
-echo [ËøõÁ®ãÊâ´Êèè] Êü•ÊâæÊÆãÁïô uvicorn ËøõÁ®ã...
+echo [Ω¯≥Ã…®√Ë] ≤È’“≤–¡Ù uvicorn Ω¯≥Ã...
 for /f "skip=1 tokens=2 delims=," %%a in ('wmic process where "commandline like '%%uvicorn%%'" get processid^,commandline /format:csv ^| findstr /i python') do (
-    echo   - ÂÅúÊ≠¢ uvicorn PID %%a
+    echo   - Õ£÷π uvicorn PID %%a
     taskkill /f /pid %%a >nul 2>&1
 )
 
-REM --- ÂÅúÊ≠¢ÂâçÁ´Ø Vite Á™óÂè£Ê†áÈ¢ò ---
+REM --- Õ£÷π«∞∂À Vite ¥∞ø⁄±ÍÃ‚ ---
 taskkill /FI "WINDOWTITLE eq Web3D Frontend*" /T /F >nul 2>&1
 
 echo.
 echo ========================================
-echo   Web3D Âπ≥Âè∞Â∑≤ÂÅúÊ≠¢
+echo   Web3D ∆ΩÃ®“—Õ£÷π
 echo ========================================
 echo.
 

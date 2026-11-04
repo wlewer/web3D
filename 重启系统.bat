@@ -1,29 +1,29 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal enabledelayedexpansion
 REM ========================================
-REM Web3D å¹³å°å¿«é€Ÿé‡å¯è„šæœ¬
-REM åœæ­¢æ‰€æœ‰ç›¸å…³è¿›ç¨‹åŽé‡æ–°å¯åŠ¨åŽç«¯ + å‰ç«¯
+REM Web3D Æ½Ì¨¿ìËÙÖØÆô½Å±¾
+REM Í£Ö¹ËùÓÐÏà¹Ø½ø³ÌºóÖØÐÂÆô¶¯ºó¶Ë + Ç°¶Ë
 REM ========================================
 
 set "ROOT=%~dp0"
 
 echo.
 echo ========================================
-echo   Web3D å¹³å°å¿«é€Ÿé‡å¯
+echo   Web3D Æ½Ì¨¿ìËÙÖØÆô
 echo ========================================
 echo.
-echo [1/2] æ­£åœ¨åœæ­¢çŽ°æœ‰æœåŠ¡...
+echo [1/2] ÕýÔÚÍ£Ö¹ÏÖÓÐ·þÎñ...
 
-REM --- æŒ‰ç«¯å£æ€è¿›ç¨‹ ---
+REM --- °´¶Ë¿ÚÉ±½ø³Ì ---
 for %%p in (8000 3001 5173 8080 8081) do (
     for /f "skip=1 tokens=5" %%a in ('netstat -ano ^| findstr /c:":%%p "') do (
-        echo   - ç«¯å£ %%p PID %%a
+        echo   - ¶Ë¿Ú %%p PID %%a
         taskkill /f /pid %%a >nul 2>&1
     )
 )
 
-REM --- å…œåº•ï¼šæ€æŽ‰æ‰€æœ‰ uvicorn ç›¸å…³ python è¿›ç¨‹ ---
+REM --- ¶µµ×£ºÉ±µôËùÓÐ uvicorn Ïà¹Ø python ½ø³Ì ---
 for /f "skip=1 tokens=2 delims=," %%a in ('wmic process where "commandline like '%%uvicorn%%'" get processid^,commandline /format:csv ^| findstr /i python') do (
     echo   - uvicorn PID %%a
     taskkill /f /pid %%a >nul 2>&1
@@ -32,10 +32,10 @@ for /f "skip=1 tokens=2 delims=," %%a in ('wmic process where "commandline like 
 timeout /t 2 /nobreak >nul
 
 echo.
-echo [2/2] æ­£åœ¨å¯åŠ¨æœåŠ¡...
-echo   - åŽç«¯: è°ƒç”¨ã€Œå¯åŠ¨æœ¬åœ°å¼€å‘.batã€
-call "%ROOT%å¯åŠ¨æœ¬åœ°å¼€å‘.bat"
+echo [2/2] ÕýÔÚÆô¶¯·þÎñ...
+echo   - ºó¶Ë: µ÷ÓÃ¡¸Æô¶¯±¾µØ¿ª·¢.bat¡¹
+call "%ROOT%Æô¶¯±¾µØ¿ª·¢.bat"
 
 echo.
-echo âœ… é‡å¯å®Œæˆ
+echo [OK] ÖØÆôÍê³É
 pause
