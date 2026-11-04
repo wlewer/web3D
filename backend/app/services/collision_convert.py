@@ -2389,6 +2389,20 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                    f"（bbox/seed 均已按世界系计算）")
     if auto_voxel_note:
         _diag(task_id, f"体素边长调整: {auto_voxel_note}")
+    # ★ 2026-11-04（用户诉求「做好分析日志」）：把上面只进 debug 通道的判定，压成一行写进
+    #   「转换记录」的可见消息 —— 不点 debug 面板也能一眼看到"用什么源、怎么降采样、
+    #   实际生效参数"，出问题能当场对账（此前这些只在 dbg 日志里，页面看不到）。
+    try:
+        await _state(
+            "running", 3,
+            f"分析：源={src.name if src else '-'}（{src_kind}，{est if est else '?'} 点）→ "
+            f"{'直连体素化' if direct else f'先降采样到 {dec_target:,} 点'}｜"
+            f"体素={o['voxel_size']}m 不透明度={o['voxel_opacity']} 胶囊={carve} "
+            f"补全={o.get('fill_mode')}/{o.get('fill_size')}m 场景={scene_type}"
+            + (f"｜{auto_voxel_note}" if auto_voxel_note else ""),
+        )
+    except Exception:  # noqa: BLE001 —— 仅用于展示，绝不影响生成
+        pass
 
     if direct:
         rounds = [("原始源", src)]
