@@ -24,15 +24,21 @@ def static_rel(url: str):
 
 def asset_rel(url: str):
     """把资产 url 解析为绝对路径：
-      · /static-models/<rel> → models/<rel>
-      · /static/<rel>        → backend/static/<rel>
-      · 其它（http/相对/空）→ None（外部资源不在本机核对范围）
+      · /static-models/<rel>  → models/<rel>
+      · /static/previews/<rel>→ previews/<rel>   （★ main.py:615 的挂载根是项目根 previews/，
+                                                    不是 backend/static/previews —— 旧实现按
+                                                    backend/static 找，文件其实在盘上也报"缺失"，
+                                                    实测"草莓"= 假红，会让巡检永远黄灯）
+      · /static/<rel>         → backend/static/<rel>
+      · 其它（http/相对/空）  → None（外部资源不在本机核对范围）
     """
     if not url:
         return None
     u = unquote(str(url).split("?")[0])
     if "/static-models/" in u:
         return ROOT / "models" / u.split("/static-models/", 1)[1]
+    if u.startswith("/static/previews/"):
+        return ROOT / "previews" / u[len("/static/previews/"):]
     if u.startswith("/static/"):
         return ROOT / "backend" / "static" / u[len("/static/"):]
     return None
