@@ -259,7 +259,6 @@ async def resume_task(task_id: str):
 
 
 @router.post("/model-convert/force-start/{task_id}")
-@router.post("/model-convert/force-start/{task_id}")
 async def force_start_task(task_id: str):
     """强制启动排队中的任务（跳过串行锁，立即开始转换）。
 

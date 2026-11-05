@@ -1699,20 +1699,6 @@ async def list_task_frames(task_id: str):
     }
 
 
-@router.get("/frames/{task_id}/matted/{filename}")
-async def get_matted_frame(task_id: str, filename: str):
-    """获取抠图文件（matted/ 子目录）。"""
-    if "/" in task_id or ".." in task_id or "/" in filename or ".." in filename:
-        raise HTTPException(status_code=400, detail="非法路径")
-    base = FRAMES_ROOT / task_id / "matted"
-    if not base.exists():
-        raise HTTPException(status_code=404, detail="任务不存在或无抠图结果")
-    file_path = base / filename
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(status_code=404, detail="抠图文件不存在")
-    return FileResponse(str(file_path))
-
-
 @router.get("/frames/{task_id}/{filename}")
 async def get_frame(task_id: str, filename: str):
     if "/" in task_id or "/" in filename or ".." in filename:
