@@ -2467,7 +2467,6 @@ async def increment_model_view(
     return {"views_count": model.views_count, "likes_count": model.likes_count}
 
 
-@router.post("/{model_id}/thumbnail")
 def _normalize_thumb_bytes(img_data: bytes, max_edge: int = 1024) -> bytes:
     """把上传的海报规范化成**真正的 JPEG**（扩展名 .jpg 与内容永远一致）。
 
@@ -2490,6 +2489,7 @@ def _normalize_thumb_bytes(img_data: bytes, max_edge: int = 1024) -> bytes:
     return buf.getvalue()
 
 
+@router.post("/{model_id}/thumbnail")
 async def upload_model_thumbnail(
     model_id: str,
     request: Request,
