@@ -2707,7 +2707,12 @@ async def download_model_lod_zip(
         if not u or not u.startswith("/static-models/"):
             continue
         rel = urllib.parse.unquote(u[len("/static-models/"):])
-        f = get_models_root() / rel
+        # ★ 越界防护：stream_url/model_url 可被 PUT 改写，必须是 models 根内的路径，
+        #   否则 ../../ 可让本接口把任意目录（含 lod-meta.json 的）打包下发。
+        _root = get_models_root().resolve()
+        f = (_root / rel).resolve()
+        if not f.is_relative_to(_root):
+            continue
         if f.is_file():
             lod_file = f if f.name == "lod-meta.json" else (f.parent / "lod-meta.json")
             if lod_file.exists():
