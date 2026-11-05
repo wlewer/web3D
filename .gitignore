@@ -159,6 +159,8 @@ backend-run.log
 frontend.log
 build-offline.log
 backenduvicorn.log
+# 本地启动/重启脚本写出的后端日志（.out/.err 两种后缀，含手工排障留下的副本）
+.uvicorn*
 
 # 🔴 敏感凭据（严禁提交！）
 docs/key.md
