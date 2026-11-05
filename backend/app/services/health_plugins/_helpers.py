@@ -87,9 +87,19 @@ def collision_issue_for(name: str, url: str, col: dict) -> list:
                            f"⇒ 写了空壳，前端碰撞不可用，需重建"}]
     if col.get("walk_ok") is False:
         iss = col.get("walk_issues") or []
-        out.append({"kind": "collision_walk_bad", "severity": "medium", "subject": name,
-                    "detail": "碰撞体已生成但行走自检不达标"
-                              + (f"：{str(iss[0])[:80]}" if iss else "") + " ⇒ 建议按当前朝向重建"})
+        # ★ 2026-11-05（#97）：已经**人工决策**"该产物不开放行走"的，降为 low（信息级）。
+        #   理由：这类产物会永久报 medium ⇒ 面板永远黄灯 ⇒ 人对告警麻木（真正的回归反而被淹）。
+        #   决策必须落数据（collision.walk_disabled={reason,at}），不是靠"眼不见"。
+        #   未标 decision 的仍按 medium 报（防新回归被静默）。
+        wd = col.get("walk_disabled")
+        if isinstance(wd, dict) and wd.get("reason"):
+            out.append({"kind": "collision_walk_disabled", "severity": "low", "subject": name,
+                        "detail": f"已决策不开放行走：{str(wd.get('reason'))[:80]}"
+                                  f"（{wd.get('at') or '未记日期'}）；碰撞体仍可用于飞行碰撞"})
+        else:
+            out.append({"kind": "collision_walk_bad", "severity": "medium", "subject": name,
+                        "detail": "碰撞体已生成但行走自检不达标"
+                                  + (f"：{str(iss[0])[:80]}" if iss else "") + " ⇒ 建议按当前朝向重建"})
     return out
 
 
