@@ -11,7 +11,7 @@
 边界：只读前端源码文件与路由表；不请求任何接口、不改文件、不写库。
 """
 from app.services.platform_health import register_check, Ctx
-from app.services.api_contract import audit, default_fe_root
+from app.services.api_contract import audit, audit_query_keys, default_fe_root
 
 
 @register_check("api_contract", scope="pipeline", order=34,
@@ -27,11 +27,25 @@ def check_api_contract(ctx: Ctx) -> list:
     except Exception:  # noqa: BLE001 —— 取不到前端源码/路由表就不下结论（宁可漏报不误报）
         return []
     miss = r.get("missing") or []
-    if not miss:
-        return []
-    shown = "、".join(miss[:5])
-    return [{
-        "kind": "api_path_missing", "severity": "medium", "subject": "frontend→backend",
-        "detail": f"{len(miss)} 条前端调用的路径后端没有对应路由（{shown}）"
-                  f" ⇒ 该按钮/轮询会 404；改前端路径或补后端路由",
-    }]
+    issues = []
+    if miss:
+        shown = "、".join(miss[:5])
+        issues.append({
+            "kind": "api_path_missing", "severity": "medium", "subject": "frontend→backend",
+            "detail": f"{len(miss)} 条前端调用的路径后端没有对应路由（{shown}）"
+                      f" ⇒ 该按钮/轮询会 404；改前端路径或补后端路由",
+        })
+    # 查询键：只判**内联字面量**（?${qs} 这类动态拼接跳过，避免误报）
+    try:
+        q = audit_query_keys(default_fe_root())
+    except Exception:  # noqa: BLE001
+        q = {"unknown": []}
+    if q.get("unknown"):
+        u = q["unknown"]
+        shown = "；".join(f"{f} → {b} 未知键 {','.join(k)}" for f, b, k, _d in u[:3])
+        issues.append({
+            "kind": "api_query_key_unknown", "severity": "medium", "subject": "frontend→backend",
+            "detail": f"{len(u)} 处前端字面量查询键后端未声明（{shown}）"
+                      f" ⇒ 参数会被忽略（分页/过滤静默失效）",
+        })
+    return issues

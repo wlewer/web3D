@@ -64,3 +64,54 @@ def audit(fe_root: pathlib.Path) -> dict:
 
 def default_fe_root() -> pathlib.Path:
     return ROOT / "src" / "web-frontend" / "src"
+
+
+_QPAT = re.compile(r"['\"`](/api/v1/[^'\"`\s]*\?[^'\"`\s]*)['\"`]")
+_KEY = re.compile(r"(?:^|&)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def audit_query_keys(fe_root: pathlib.Path) -> dict:
+    """字面量里**内联**的查询键（如 `?page_size=100`）是否被后端声明。
+
+    ★ 只处理内联字面量；`?${qs}` / URLSearchParams 拼接的动态键无法静态判定，一律跳过
+      （宁可漏报不误报——本轮实测 5 处「未匹配」全是这种拼接，人工核对键名后全部正确）。
+    返回 {sites, unknown:[(文件, base路径, 未知键, 已声明键)]}。
+    """
+    import json as _json
+    from fastapi.routing import APIRoute
+
+    from app.main import app
+    spec = app.openapi()
+    comp = []
+    for path, ops in spec.get("paths", {}).items():
+        declared = set()
+        for _m, op in ops.items():
+            for prm in op.get("parameters", []) or []:
+                if prm.get("in") == "query":
+                    declared.add(prm["name"])
+        comp.append((route_regex(path), path, declared))
+
+    sites, unknown = 0, []
+    for p in pathlib.Path(fe_root).rglob("*"):
+        if p.suffix not in (".ts", ".tsx", ".js", ".jsx"):
+            continue
+        try:
+            s = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _QPAT.finditer(s):
+            url = m.group(1)
+            if "${" in url:
+                continue                      # 动态拼接，跳过
+            base, qs = url.split("?", 1)
+            base = base.split("#")[0]
+            hit = [c for c in comp if c[0].match(base)]
+            if not hit:
+                continue
+            sites += 1
+            declared = set().union(*[h[2] for h in hit]) if hit else set()
+            keys = set(_KEY.findall(qs))
+            bad = keys - declared
+            if bad:
+                unknown.append((p.name, base, sorted(bad), sorted(declared)))
+    return {"sites": sites, "unknown": unknown}
