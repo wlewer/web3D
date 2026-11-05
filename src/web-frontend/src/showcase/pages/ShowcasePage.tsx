@@ -120,7 +120,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261105c1';
+const VIEWER_VERSION = '20261105d1';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -178,6 +178,9 @@ interface CardItem {
    *   .collision.glb 后下发）。有值才向 iframe 透传 ?collision= ⇒ 引擎放开行走模式。
    */
   collisionUrl?: string;
+  /** ★ 2026-11-05（#97）：碰撞体行走自检结论（后端 collision_meta.walk_ok）。
+   *  false ⇒ 父页传 nowalk=1，引擎不开放行走（避免"进得去走不了/被重定位"）。 */
+  collisionWalkOk?: boolean;
   /** ★ 产品标签（来自后端 product_tags / metadata_json.products） */
   products?: Array<{ nameZh: string; nameEn?: string; color: string }>;
 }
@@ -1265,11 +1268,14 @@ function ModelPreviewModal({
     //   加载失败引擎是 catch→null 静默回退，不影响出画，故此处无需再判失败分支。
     if (item.collisionUrl) {
       params.set('collision', iframeSrcPath(item.collisionUrl));
+      // ★ 2026-11-05（#97）：碰撞体自检不达标 ⇒ 显式关闭行走（引擎 nowalk=1）。
+      //   引擎原生只看"场景 ≥5m"，不知道 walk_ok ⇒ 刘祠这类产物会给出行走入口却走不动。
+      if (item.collisionWalkOk === false) params.set('nowalk', '1');
     }
     // ★ 第 22 轮：将后台引擎属性页签配置的 viewerParams 拼接到 URL（渲染+操控参数）
     viewerParamsToSearchParams(resolvedEntryParams, params);
     return `${viewerBase}?${params.toString()}`;
-  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, savedCam, item.modelTransform, item.collisionUrl, resolvedEntryParams, wbMode]);
+  }, [viewerBase, item.modelUrl, item.streamUrl, item.isStreaming, item.thumbnailUrl, item.thumbnailVersion, savedCam, item.modelTransform, item.collisionUrl, item.collisionWalkOk, resolvedEntryParams, wbMode]);
 
   // ★ iframe 四层颗粒点云预览（2026-09-29）：与 Spark 同内核（loadProgressiveGaussian previewOnly），
   //   剪影→薄膜→写实填充→纹理浮现 前三层在父页面透明 canvas 上先行；viewer26 首帧
@@ -3267,6 +3273,7 @@ export function ShowcasePage({ mode, labConfig, menuEngine = null, pageConfig }:
               modelTransform,
               // ★ 碰撞体（行走模式）：后端仅在磁盘上真有 scene.voxel.json/.bin 时才下发
               collisionUrl: m.collision_url || undefined,
+              collisionWalkOk: (m as any)?.collision_meta?.walk_ok ?? undefined,
               products,
             };
         });

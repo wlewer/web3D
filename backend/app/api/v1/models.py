@@ -126,6 +126,24 @@ def _read_live_progress(task_id: str):
     return None
 
 
+def _public_collision_meta(model) -> Optional[dict]:
+    """公开接口用的**精简**碰撞元信息（只用于前端判断"要不要开放行走"）。
+
+    ★ 2026-11-05（#97）：公开接口此前只下发 collision_url，不下发 walk_ok ⇒
+      前端无法知道"碰撞体存在但走不动"。实测刘祠：walk_ok=false（1.7m 净空可站面积 ~1m²、
+      机位在模型外侧约 1.3m），引擎只按"场景≥5m"放开 walk ⇒ 进得去走不了/被重定位 14~43m。
+      这里从**已落库的 metadata** 读取（零磁盘 IO）；没有该键时返回 None（前端按"未知"处理，行为不变）。
+    """
+    try:
+        md = model.metadata_json if isinstance(model.metadata_json, dict) else {}
+        col = md.get("collision") if isinstance(md.get("collision"), dict) else None
+        if not col:
+            return None
+        return {"walk_ok": col.get("walk_ok"), "horizontal": col.get("horizontal")}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
     """把「磁盘上真实的碰撞体指标」补进 collision_meta（只读，不写库）。
 
@@ -337,6 +355,8 @@ async def list_public_models(
                         resolve_collision_dir(model.id, raw_url)
                     )
                     resp.has_collision = bool(resp.collision_url)
+                    # ★ 2026-11-05（#97）：公开接口也要给 walk_ok，否则前端无法关闭"走不动"的行走入口
+                    resp.collision_meta = resp.collision_meta or _public_collision_meta(model)
                     # ★ LOD 优先：分级流式(lod-meta.json) 优先于单级流式(meta.json)。
                     #   纯 sog-lod 产物（无单级 meta.json）此前 stream_url 保持 DB 旧值(.ply/空)，
                     #   前端 isStreaming=!!stream_url → 不会走分级；此处对称补全。
@@ -413,6 +433,8 @@ async def list_public_models(
                     resolve_collision_dir(model.id, raw_url)
                 )
                 resp.has_collision = bool(resp.collision_url)
+                # ★ 2026-11-05（#97）：公开列表同样给 walk_ok（前端据此传 nowalk=1）
+                resp.collision_meta = resp.collision_meta or _public_collision_meta(model)
                 # ★ LOD 优先：分级流式(lod-meta.json) > 单级流式(meta.json)。
                 #   纯 sog-lod 产物（只有 lod-meta.json + 分块、无单级 meta.json）此前不会改写
                 #   stream_url → 前端仍走 DB 旧值(.ply)、不加载分级（文档 §9.6 未闭环项）。

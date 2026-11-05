@@ -15,7 +15,14 @@ class CameraManager {
     camera = new Camera();
     constructor(global, bbox, collision = null) {
         const { events, settings, state } = global;
-        const walkAllowed = isWalkAllowed(bbox, collision);
+        // ★ 2026-11-05（#97）：walk 入口不能只看"场景够不够大"，还要看**碰撞体自己能不能走**。
+        //   父页在 collision.walk_ok===false 时传 nowalk=1（实测刘祠：碰撞 1.7m 净空可站面积仅 ~1m²、
+        //   机位在模型外侧 1.3m ⇒ 进 walk 必被重定位 14~43m）。没有该参数时行为不变。
+        const walkAllowed = isWalkAllowed(bbox, collision) && !(global.config && global.config.nowalk);
+        window.__wbWalkAllowed = walkAllowed;
+        if (walkAllowed === false && collision && global.config && global.config.nowalk) {
+            console.log('[engine] 🚫 walk 已按父页声明关闭（collision.walk_ok=false）→ 默认 fly');
+        }
         const camera0 = settings.cameras[0]?.initial;
         const defaultFov = camera0?.fov ?? 75;
         const frameCamera = createFrameCamera(bbox, defaultFov);

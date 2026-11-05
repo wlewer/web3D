@@ -192,6 +192,9 @@
                 contents: /lod-meta\.json/i.test(contentUrl) ? undefined : fetch(contentUrl),
                 noui: url.searchParams.has('noui'),
                 noanim: url.searchParams.has('noanim'),
+                // ★ 2026-11-05（#97）：父页在 collision.walk_ok===false 时传 nowalk=1
+                //   ⇒ 引擎不提供行走模式（否则会出现"进得去走不了/被重定位 14~43m"）。
+                nowalk: url.searchParams.has('nowalk'),
                 nofx: url.searchParams.has('nofx'),
                 hpr: url.searchParams.has('hpr') ? ['', '1', 'true', 'enable'].includes(url.searchParams.get('hpr')) : undefined,
                 ministats: url.searchParams.has('ministats'),
@@ -796,7 +799,7 @@
         <script src="./mods/m03-ui.js?_cb=20261004"></script>
         <script src="./mods/m04-annotations.js?_cb=20261004"></script>
         <script src="./mods/m05-camera.js?_cb=20261105c3"></script>
-        <script src="./mods/m06-camera-mgr.js?_cb=20261031z9"></script>
+        <script src="./mods/m06-camera-mgr.js?_cb=20261105d1"></script>
         <script src="./mods/m07-debug.js?_cb=20261004"></script>
         <script src="./mods/m08-navigation.js?_cb=20261031a"></script>
         <script src="./mods/m09-pick.js?_cb=20261007e"></script>
