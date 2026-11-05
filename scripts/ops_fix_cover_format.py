@@ -28,6 +28,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 COVERS = ROOT / "backend" / "static" / "covers"
 BACKUP = ROOT / "backups" / "covers_orig_png"   # ★ 必须在静态目录之外，否则原图会被公开访问
 APPLY = "--apply" in sys.argv
+# ★ 默认"取小者"（个别小图 JPEG 反而更大就保留原格式）；--force-format 则无条件转 JPEG，
+#   保证"扩展名=内容"这一正确性目标 100% 达成（实测只有 1 张 +14KB）。
+FORCE = "--force-format" in sys.argv
 
 from PIL import Image, ImageChops, ImageStat  # noqa: E402
 
@@ -104,7 +107,7 @@ def main() -> int:
     BACKUP.mkdir(exist_ok=True)
     done = skipped = 0
     for f, old_len, new_len, _ in plans:
-        if new_len > old_len:
+        if new_len > old_len and not FORCE:
             skipped += 1
             continue
         new = to_jpeg(f.read_bytes())
