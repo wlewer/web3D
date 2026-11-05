@@ -40,19 +40,54 @@
         return c && c.p ? c.p : null;
     };
 
-    /** 该格能否站人：找地面 + 胶囊 5 点净空 */
-    const standable = (C, x, z, yFrom, yTo) => {
-        const hit = C.queryRay(x, yFrom, z, 0, -1, 0, yFrom - yTo);
-        if (!hit) return null;
-        const fy = hit.y;
-        const heights = CAP_HEIGHTS;
-        for (let i = 0; i < heights.length; i++) {
-            const y = fy + heights[i];
-            if (!C.isFreeAt(x, y, z)) return null;
-            if (!C.isFreeAt(x + CAP_R, y, z) || !C.isFreeAt(x - CAP_R, y, z)) return null;
-            if (!C.isFreeAt(x, y, z + CAP_R) || !C.isFreeAt(x, y, z - CAP_R)) return null;
+    /**
+     * 立面上 fy 为脚底时能否站人。
+     * ★★ 2026-11-05 同源修正（第二次，这次修到根子上）：
+     *   旧写法自己按"中心 + 轴向 ±0.2"采样 15 个点，而身体在引擎里是
+     *   `WalkController._checkCollision → collision.queryCapsule(半径0.2, 半高0.55)` 的
+     *   **扫掠胶囊（含四角）**。两把尺子不同 ⇒ 格子判"可站"、身体却顶住：
+     *   冰河期实测前方 0.6~1.0m 处 `isFreeAt` 九个高度全通，`queryCapsule` 却命中
+     *   push=[-0.12,0,0] ⇒ 走 1.6m 后 stall 归零、导航取消（用户观感＝点了不走）。
+     *   现在规划器直接问**同一个** queryCapsule：几何口径与物理完全一致
+     *   （eye=fy+1.5 ⇒ center=fy+0.95，half=0.55，r=0.2，同 m05 WalkController 常量）。
+     */
+    const columnClear = (C, x, fy, z) => {
+        const push = { x: 0, y: 0, z: 0 };
+        try {
+            if (C.queryCapsule(x, fy + 0.95, z, 0.55, CAP_R, push)) return false;
+        } catch (e) {
+            // 老式 MeshCollision 没有 queryCapsule ⇒ 退回原来的 5 高度轴向采样
+            const heights = CAP_HEIGHTS;
+            for (let i = 0; i < heights.length; i++) {
+                const y = fy + heights[i];
+                if (!C.isFreeAt(x, y, z)) return false;
+                if (!C.isFreeAt(x + CAP_R, y, z) || !C.isFreeAt(x - CAP_R, y, z)) return false;
+                if (!C.isFreeAt(x, y, z + CAP_R) || !C.isFreeAt(x, y, z - CAP_R)) return false;
+            }
         }
-        return fy;
+        return true;
+    };
+
+    /**
+     * 该格能否站人：找地面 + 胶囊净空。
+     * ★★ 2026-11-05 同源修正（与 m05 findSpawnAlongView 用同一套"分层续探"）：
+     *   旧写法只取射线**最先命中的面**，于是展品顶、悬挂装饰、抽稀尘埃壳都被当成"地面"。
+     *   冰河期实测后果：相邻格因此出现 1.2~1.6m 的假高差，超过 A* 的台阶约束
+     *   （STEP_UP=0.45），连通分量碎到 8 格 ⇒ 规划器只能给 partial 路径，走 0.3m 就停。
+     *   现在向下逐层续探（最多 4 层），取**能放下胶囊的最低那一层**作为地面 ——
+     *   台面只有在脚下真实地面确实放不下时才作数。
+     */
+    const standable = (C, x, z, yFrom, yTo) => {
+        let from = yFrom;
+        let best = null;
+        for (let layer = 0; layer < 4; layer++) {
+            const hit = C.queryRay(x, from, z, 0, -1, 0, from - yTo);
+            if (!hit) break;
+            const fy = hit.y;
+            if (columnClear(C, x, fy, z)) best = fy;
+            from = fy - 0.25;                 // 从命中面下方续探下一层
+        }
+        return best;
     };
 
     /** 建立局部导航栅格 */
@@ -265,6 +300,8 @@
         const px = -dz / L;
         const pz = dx / L;
         const steps = Math.max(2, Math.ceil(L / 0.15));
+        const push = { x: 0, y: 0, z: 0 };
+        const useCapsule = typeof C.queryCapsule === 'function';
         for (let s = 1; s < steps; s++) {
             if (performance.now() > deadline) return false;
             const t = s / steps;
@@ -275,6 +312,11 @@
             if (ci < 0 || cj < 0 || ci >= grid.nx || cj >= grid.nz) return false;
             const fy = grid.floor[cj * grid.nx + ci];
             if (!isFinite(fy)) return false;
+            if (useCapsule) {
+                // 与身体同一个判据（扫掠胶囊），不再用轴向采样近似
+                if (C.queryCapsule(x, fy + 0.95, z, 0.55, CAP_R, push)) return false;
+                continue;
+            }
             for (let h = 0; h < CAP_HEIGHTS.length; h++) {
                 const y = fy + CAP_HEIGHTS[h];
                 if (!C.isFreeAt(x, y, z)) return false;
@@ -328,7 +370,13 @@
             buildMs: Math.round(performance.now() - t0), start: !!s, goal: !!g };
         if (!s || !g) { state.last.reason = 'no-start-or-goal'; return null; }
         // 直线已经通 ⇒ 不规划（保持原手感，也省开销）
-        if (lineOfSight(grid, s.i, s.j, g.i, g.j)) {
+        // ★★ 2026-11-05 同源修正：`lineOfSight` 只看 0.3m 格子的**中心**，而身体是半径 0.2m
+        //   的胶囊 —— 不同源就会出现"规划说不用绕，走两步就顶死"（冰河期把碰撞体修准之后实测：
+        //   15s 只走 1.2m，pathLen=0，stall 触发后 cancel）。改用与拉直阶段同一把尺子
+        //   `worldCorridorClear`（世界系连续走廊 + 胶囊半径 + 5 个高度）复核一次，
+        //   不通就照常进 A*。超时同样进 A*（宁可多算一次，不给一条走不通的"直线"）。
+        if (lineOfSight(grid, s.i, s.j, g.i, g.j)
+            && worldCorridorClear(C, grid, s.j * grid.nx + s.i, g.j * grid.nx + g.i, _planDeadline)) {
             state.last.reason = 'straight-ok';
             return null;
         }

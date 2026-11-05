@@ -1136,10 +1136,18 @@ class _VoxelGrid:
         return not self.solid_ix(ix, iy, iz)
 
     def body_free(self, x: float, floor_y: float, z: float) -> bool:
-        """站立点 (x, floor_y, z) 能否塞下胶囊：中轴 + 半径 4 点在净空带内都不实心。"""
+        """站立点能否塞下人体胶囊 —— **与引擎 queryCapsule 同一把尺子**（2026-11-05）。
+
+        旧判据只采「中轴 + 4 个轴向点」，而引擎的身体是**扫掠胶囊**（含圆周各方向）。
+        实测冰河期：前方 0.6~1.0m 处轴向 9 个高度全判"自由"，`queryCapsule` 却命中
+        `push=[-0.12,0,0]` ⇒ 门里"52㎡ 能走"在引擎里走不到 1m 就被顶停。
+        门比物理松 = 假绿。现在按圆周 8 点（4 轴向 r + 4 斜向 r/√2）×逐高度采样。
+        """
         r = _WALK_RADIUS
+        d = round(r * 0.7071, 4)
         step = max(self.res, _WALK_FREE_BAND / 8.0)
-        pts = ((x, z), (x + r, z), (x - r, z), (x, z + r), (x, z - r))
+        pts = ((x, z), (x + r, z), (x - r, z), (x, z + r), (x, z - r),
+               (x + d, z + d), (x + d, z - d), (x - d, z + d), (x - d, z - d))
         h = self.res * 0.5
         while h <= _WALK_FREE_BAND:
             for px, pz in pts:
@@ -1337,11 +1345,69 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
                 out["metrics"]["interior_coverage"] = round(area / _foot, 3)
             except Exception:  # noqa: BLE001
                 pass
+        # ★ 2026-11-05 与运行时同分辨率（严格审查的最后一环）：
+        #   上面用 step≥1m 的 4 邻域做连通，等于允许"一步跨过 1m 内的障碍与高差"；
+        #   而 m28 A* 是 0.3m 格 + 8 邻域(禁擦角) + 台阶 ≤0.45m + 扫掠胶囊净空。
+        #   冰河期实测两者结论相反：门报 49㎡ 可走，A* 从机位只连通 6 格(0.5㎡)，
+        #   用户观感＝"点哪儿都不走" ⇒ 门比运行时宽松就是假绿。
+        #   这里按运行时同参再算一遍，并**取两者更严的一份**参与判定。
+        _E_CELL, _E_UP, _E_DOWN = 0.3, 0.45, 1.2
+        ex = int(span_x / _E_CELL) + 1
+        ez = int(span_z / _E_CELL) + 1
+        if ex * ez <= 60000:                       # 超大场景仍退回 1m 近似（开销闸门）
+            e_ok = [[False] * ez for _ in range(ex)]
+            e_fy = [[0.0] * ez for _ in range(ex)]
+            for i in range(ex):
+                px = g.min[0] + (i + 0.5) * _E_CELL
+                for j in range(ez):
+                    pz = g.min[2] + (j + 0.5) * _E_CELL
+                    fy2 = g.standable_below(px, pz, floor + band)
+                    if fy2 is not None and abs(fy2 - floor) <= band:
+                        e_ok[i][j] = True
+                        e_fy[i][j] = float(fy2)
+            esi = min(ex - 1, max(0, int((cx - g.min[0]) / _E_CELL)))
+            esj = min(ez - 1, max(0, int((cz - g.min[2]) / _E_CELL)))
+            if not e_ok[esi][esj]:
+                cand = None
+                for i in range(ex):
+                    for j in range(ez):
+                        if e_ok[i][j]:
+                            d2 = (i - esi) ** 2 + (j - esj) ** 2
+                            if cand is None or d2 < cand[0]:
+                                cand = (d2, i, j)
+                if cand is not None:
+                    esi, esj = cand[1], cand[2]
+            seen2 = set()
+            stack2 = []
+            if e_ok[esi][esj]:
+                seen2.add((esi, esj))
+                stack2.append((esi, esj))
+            while stack2:
+                i, j = stack2.pop()
+                for di in (-1, 0, 1):
+                    for dj in (-1, 0, 1):
+                        if not di and not dj:
+                            continue
+                        a, b = i + di, j + dj
+                        if not (0 <= a < ex and 0 <= b < ez) or (a, b) in seen2 or not e_ok[a][b]:
+                            continue
+                        if di and dj and (not e_ok[i + di][j] or not e_ok[i][j + dj]):
+                            continue                   # 禁擦角，同 m28
+                        dh = e_fy[a][b] - e_fy[i][j]
+                        if dh > _E_UP or dh < -_E_DOWN:
+                            continue                   # 台阶约束，同 m28
+                        seen2.add((a, b))
+                        stack2.append((a, b))
+            area_engine = round(len(seen2) * _E_CELL * _E_CELL, 1)
+        else:
+            area_engine = area
+        out["metrics"]["walk_area_engine_m2"] = area_engine
+        area = min(area, area_engine)
         if area < _MIN_WALK_AREA:
             out["issues"].append(
-                f"从海报落点能走通的面积只有 {area}m²"
-                f"（{reached} 个可站格 × {step:.1f}m，全局可站 {standable}/{total_cols}）"
-                f" ⇒ 只有一个坑能站，进去基本走不动")
+                f"从海报落点能走通的面积只有 {area}m²（1m 格口径 {reached} 格，"
+                f"引擎口径 0.3m 格 {area_engine}m²）⇒ 门与运行时同参后仍走不通，"
+                f"这个碰撞体不适合行走模式（应改用合成房间或提高几何精度）")
             out["ok"] = False
         if fy_ok and _dom < _FLOOR_CONTINUITY_MIN:
             _top = (__import__("collections").Counter(fy_ok).most_common(3))
@@ -2465,6 +2531,92 @@ def _norm_workdir(task_id: str, home: Path) -> Optional[Path]:
         except OSError:
             continue
     return None
+
+
+def _stream_decimate_ply(src: Path, out: Path, target: int) -> Optional[Path]:
+    """超大整场 PLY（如 `_lod_tmp/*_morton.ply`，实测 7.08GB / 3000 万点）流式抽稀。
+
+    ★ 为什么需要（2026-11-05，冰河期实锤）：`_normalize_to_ply` 走 CLI 整读，GB 级 PLY 会
+      把内存/时间打爆；此前 `_pick_source` 因此加了"仅 ≤2GB 才用 morton"的护栏，结果超大
+      morton 被跳过，hybrid 退而用 **LOD 分块** `_coarse_2.ply` —— 分块的 splat 尺寸被放得
+      极大，体素域被撑到 26.4×6.4×38.4m，而真实密集内容只有 5.8×3.6×25.1m，于是产物同时
+      出现"隐形墙（+z 少 8m）/ 空气地板（76.9% 在厅外）/ 走远端掉出世界"。
+      流式抽稀让"整场同口径源"重新可用：既不整读内存，也不降级到分块。
+    ★ 步长用质数：Morton 序是位交错的，2^k 步长会落在子格上（实测系统性漏掉离群区，
+      占地估计偏小 4 倍），质数步长打破混叠。
+    返回 None 表示不可用（非 binary_little_endian / 缺 xyz / 读失败），调用方回退 CLI 路径。
+    """
+    import numpy as np
+
+    try:
+        with open(src, "rb") as f:
+            hdr = b""
+            while not hdr.endswith(b"end_header\n"):
+                line = f.readline()
+                if not line:
+                    return None
+                hdr += line
+                if len(hdr) > 1_000_000:
+                    return None
+            txt = hdr.decode("ascii", "replace").splitlines()
+            if len(txt) < 2 or txt[0].strip() != "ply" or "binary_little_endian" not in txt[1]:
+                return None
+            nv = 0
+            props: list = []
+            for ln in txt[1:]:
+                if ln.startswith("element vertex"):
+                    nv = int(ln.split()[-1])
+                elif ln.startswith("property"):
+                    p = ln.split()[1:]
+                    if len(p) == 2 and p[0] == "float":
+                        props.append(p[1])
+                elif ln == "end_header":
+                    break
+            if nv <= 0 or "x" not in props or "y" not in props or "z" not in props:
+                return None
+            rec = 4 * len(props)
+            off = {nm: 4 * i for i, nm in enumerate(props)}
+            base = len(hdr)
+
+            stride = max(1, nv // max(1, target))
+            if stride % 2 == 0:
+                stride += 1                      # 避开 2 的因子，减少 Morton 子格混叠
+            keep_idx = range(0, nv, stride)
+            buf = np.empty((len(keep_idx), len(props)), dtype="<f4")
+            w = 0
+            # 逐记录 seek 读取：实测 7.08GB 文件上 2 万次随机读仅 ~1s，20 万次约 10~20s，
+            # 远好过自己分块（分块边界一旦算错就会静默产出天文数字坐标 —— 已踩过）。
+            for k in keep_idx:
+                f.seek(base + k * rec)
+                rb = f.read(rec)
+                if len(rb) < rec:
+                    break
+                buf[w] = np.frombuffer(rb, dtype="<f4")
+                w += 1
+            if w == 0:
+                return None
+            buf = buf[:w]
+            # ★ 自证闸门：坐标必须有限且在合理量级（>1e5 一律视为读错位）。
+            #   流式读取一旦错位就会静默产出 1e31 这类天文数字，下游 percentile/占地/体素
+            #   全被带偏却不报错 —— 这类"静默错"必须在这里拦住，而不是留给验收门猜。
+            _cix = [i for i, nm in enumerate(props) if nm in ("x", "y", "z")]
+            _v = buf[:, _cix]
+            if not np.isfinite(_v).all() or float(np.abs(_v).max()) > 1e5:
+                logger.warning(f"[collision] 流式抽稀坐标异常（疑似读取错位）"
+                               f"max|xyz|={float(np.nanmax(np.abs(_v))):.3g} ⇒ 放弃，回退 CLI")
+                return None
+            head = [f"ply", "format binary_little_endian 1.0",
+                    f"element vertex {w}"] + [f"property float {nm}" for nm in props] + ["end_header", ""]
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with open(out, "wb") as g:
+                g.write("\n".join(head).encode("ascii"))
+                g.write(buf.tobytes())
+            logger.info(f"[collision] 整场 PLY 流式抽稀 {src.name}: {nv} → {w} 点"
+                        f"（步长 {stride}，质数避免 Morton 子格混稀）")
+            return out if out.is_file() else None
+    except Exception as e:  # noqa: BLE001 —— 流式不可用就回退 CLI，不影响主流程
+        logger.warning(f"[collision] 流式抽稀失败（回退 CLI 解码）: {str(e)[:120]}")
+        return None
 
 
 async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
@@ -3692,6 +3844,94 @@ async def _read_model_url(model_id: str) -> Optional[str]:
         return None
 
 
+def pick_floor_world_y(file_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
+                       pct: float = 2.0, bin_m: float = 0.1):
+    """从点云 y 分布里挑"室内地面"的世界高度 —— **hybrid 与 room 共用同一条规则**。
+
+    规则（2026-11-05，取代"全局最密层"）：候选 = 计数 ≥ 峰值 50% 的层，
+    取其中**不高于机位 +0.5m 的最高一层**。
+    ★ 为什么不能用最密层：最密层可能是地板的**板底**、台座带或天花板沉积，
+      实测冰河期两种错法都出现过（选到 -0.105m 的板底 / 继承 -0.4m 的旧值），
+      后果是合成地板铺在画面地面之下，人一站就陷进地里。
+    """
+    import numpy as np
+
+    m = (xs >= xlo) & (xs <= xhi) & (zs >= zlo) & (zs <= zhi)
+    yv = np.asarray(file_ys)[m]
+    if yv.size == 0:
+        return None
+    bins = np.arange(float(yv.min()), float(yv.max()) + bin_m, bin_m)
+    cnt, _ = np.histogram(yv, bins=bins)
+    mx = int(cnt.max()) if cnt.size else 0
+    if not mx:
+        return None
+    cands = [float(bins[k]) for k in range(len(cnt)) if cnt[k] >= 0.5 * mx]
+    lim = (float(cam_y) + 0.5) if cam_y is not None else None
+    picked = None
+    for fy in sorted(cands):                                # 世界 y = −file y ⇒ file 越小 ⇒ 世界越高
+        if lim is None or -fy <= lim:
+            picked = fy
+            break
+    if picked is None:
+        picked = min(cands)                                 # 全部太高 ⇒ 取最高那层的最保守替代
+    return round(-float(picked), 3)
+
+
+async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
+                                  extra_urls: tuple = (), pct: float = 2.0) -> Optional[float]:
+    """从**当前源点云**估室内地面（世界 y）。room 分支专用。
+
+    ★ 2026-11-05 逻辑修复⑬：room 原来从"现网格"估地面，但那张网格正是它自己要覆盖的产物
+      （房间产物内部是空的，最密层就是它自己铺的地板）⇒ 一旦地面写错，之后每次重建都
+      从自己的错产物里读出同一个错值并"幂等"沿用，永远修不回来。地面高的真源只能是点云。
+    """
+    import tempfile as _tf
+
+    import numpy as np
+
+    src = _pick_source(home, murl, extra_urls, model_id)
+    # ★ 2026-11-05：优先 `_lod_tmp/*_morton.ply`（与前台同口径、可流式抽稀，秒级）；
+    #   `_pick_source` 对 >2GB 的 morton 有护栏会退到 lod-meta（整树解码 5~8 分钟），
+    #   而这里只需要 y 分布，流式抽样完全够用 ⇒ 不让"估地面"变成慢路径。
+    _td = home / "_lod_tmp"
+    if _td.is_dir():
+        for _mp in sorted(_td.glob("*_morton.ply")):
+            if _mp.is_file():
+                src = _mp
+                break
+    if src is None:
+        return None
+    cam = await _saved_camera(model_id)
+    work = Path(_tf.mkdtemp(prefix="floorest_"))
+    ply = None
+    try:
+        if src.suffix.lower() == ".ply" and src.is_file() and src.stat().st_size > 1_500_000_000:
+            ply = _stream_decimate_ply(src, work / "f.ply", DECIMATE_TARGET)
+        if ply is None:
+            ply = await _normalize_to_ply(src, work, f"floorest-{model_id[:8]}", 900, DECIMATE_TARGET)
+        if ply is None:
+            return None
+        raw = ply.read_bytes()
+        hi = raw.find(b"end_header") + len(b"end_header")
+        while raw[hi:hi + 1] in (b"\r", b"\n"):
+            hi += 1
+        lines = raw[:hi].decode("ascii", "replace").splitlines()
+        nv = int([l for l in lines if l.startswith("element vertex")][0].split()[-1])
+        props = [l.split()[2] for l in lines if l.startswith("property float ")]
+        if not props or any(p not in props for p in ("x", "y", "z")):
+            return None
+        recw = len(props)
+        a = np.frombuffer(raw[hi:hi + nv * recw * 4], dtype="<f4").reshape(nv, recw)
+        xs, ys, zs = a[:, props.index("x")], a[:, props.index("y")], a[:, props.index("z")]
+        xlo, xhi = np.percentile(xs, [pct, 100 - pct])
+        zlo, zhi = np.percentile(zs, [pct, 100 - pct])
+        return pick_floor_world_y(ys, float(xlo), float(xhi), float(zlo), float(zhi),
+                                  xs, zs, (cam[1] if cam else None), pct)
+    except Exception as e:  # noqa: BLE001 —— 估不到就退回原路径，不阻断生成
+        logger.warning(f"[collision] {model_id} 源地面估计失败: {str(e)[:120]}")
+        return None
+
+
 async def run_collision_batch(batch_id: str, items: list) -> None:
     """串行跑一批（每个内部仍抢 _global_build_lock，与 LOD 建造排队）。
 
@@ -4016,23 +4256,49 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
             res = g.res
     else:
         b_xz_lo = b_xz_hi = None
-    # 地面高度优先序：① 用户手填 ground_y（真值）② 已落库的 room_floor_y（幂等重建，绝不漂）
-    #   ③ 首次生成：现网格最密层 +1 体素（对真实几何是合理地面估计）
+    # 地面高度优先序：① 用户手填 ground_y（真值）② 与**当前网格估计对账通过**的落库值（幂等）
+    #   ③ 估计值本身。
+    # ★ 2026-11-05 逻辑修复⑫：②不再是"无条件复用落库值"。实测冰河期：上一轮把错估计
+    #   (-0.4m=上一代地板的板底) 写进了 room_floor_y，之后每次"幂等重建"都在继承这个错值，
+    #   眼睛高度比画面地面低 0.7m ⇒ 与前面几处"用上一次产物自己的数当参照"是同一类自我认证。
+    def _grid_floor_est(cam0) -> Optional[float]:
+        """当前网格 + 机位约束的地面估计：候选=计数≥峰值50% 的层，取不高于机位+0.5m 的最高层。"""
+        if g is None:
+            return None
+        cnts = [sum(1 for ix in range(g.num[0]) for iz in range(g.num[2])
+                    if g.solid_ix(ix, iy, iz)) for iy in range(g.num[1])]
+        mx = max(cnts) if cnts else 0
+        if not mx:
+            return None
+        cands = [iy for iy, c in enumerate(cnts) if c >= 0.5 * mx]
+        lim = (float(cam0[1]) + 0.5) if cam0 else None
+        for iy in sorted(cands, key=lambda k: -(g.min[1] + (k + 1) * g.res)):
+            top = g.min[1] + (iy + 1) * g.res
+            if lim is None or top <= lim:
+                return round(top, 3)
+        return round(g.min[1] + (max(range(len(cnts)), key=lambda k: cnts[k]) + 1) * g.res, 3)
+
+    _est = None
+    _est_src = ""
+    if ground_y is None:
+        # 真源优先：地面高从**当前源点云**估。只有源解不动时才退回"读现网格"——
+        # 现网格往往正是本次要覆盖的产物，从它反推等于用自己的旧结果当依据（-0.4m 就是这么锁死的）。
+        _est = await estimate_source_floor_y(model_id, home, _murl, ())
+        _est_src = "源点云"
+        if _est is None:
+            _cam_now = await _saved_camera(model_id)
+            _est = _grid_floor_est(_cam_now)
+            _est_src = "现网格回退"
     if ground_y is not None:
         floor_y = float(ground_y)
         _floor_src = "ground_y(用户手填)"
-    elif _prev_kind == "synthetic_room" and _prev_floor is not None:
-        floor_y = _prev_floor
-        _floor_src = f"复用上次落库({_prev_floor}m·幂等)"
-    elif g is not None:
-        ny = g.num[1]
-        best = (0, 0)
-        for iy in range(ny):
-            c = sum(1 for ix in range(g.num[0]) for iz in range(g.num[2]) if g.solid_ix(ix, iy, iz))
-            if c > best[0]:
-                best = (c, iy)
-        floor_y = g.min[1] + (best[1] + 1) * g.res
-        _floor_src = "首次·最密层估计"
+    elif _prev_floor is not None and _est is not None and abs(float(_prev_floor) - _est) <= 0.2:
+        floor_y = float(_prev_floor)
+        _floor_src = f"复用上次落库({_prev_floor}m·与当前网格估计 {_est}m 对账通过⇒幂等)"
+    elif _est is not None:
+        floor_y = _est
+        _floor_src = (f"{_est_src}估计({_est}m)；落库值 {_prev_floor}m 偏差 "
+                      f"{round(abs(float(_prev_floor) - _est), 2)}m>0.2 ⇒ 不继承错值")
     else:
         bF_lo, bF_hi, _s = _bounds_for(model_id, _murl)
         tf = await _display_transform(model_id)
@@ -4197,44 +4463,30 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
         ply = Path(source_ply)          # 显式给定已解码 PLY：跳过慢解码（用于复用缓存/离线验证）
         logger.info(f"[collision] {model_id} 混合使用指定 PLY: {ply}")
     else:
-        # ★ 慢源(SOG/SPZ/lod-meta)重建时，优先复用"占地匹配"的已解码缓存 PLY，免重复 >10 分钟解码。
-        #   保守匹配：仅慢源触发 + 双向占地均在元数据 ±20% 内（避免复用错模型的 PLA）。
-        _slow = (src is not None and (
-            src.suffix.lower() in (".sog", ".splat", ".spz", ".ksplat", ".lcc")
-            or src.name.lower() == "lod-meta.json"))
-        _hz = _col.get("horizontal")
-        if _slow and isinstance(_hz, (list, tuple)) and len(_hz) >= 2:
-            try:
-                import glob as _glob
-                _cdir = Path(_tf.gettempdir()) / "collision_dec"
-                _tx, _tz = float(_hz[0]), float(_hz[1])
-                for _cp in sorted(_glob.glob(str(_cdir / "*.ply")), key=os.path.getsize, reverse=True):
-                    try:
-                        # ★ 新鲜度护栏：缓存 PLY 必须"不旧于源"才可复用；若源被重新上传/改写
-                        #   （源 mtime 更新），旧缓存属跨版本几何，复用会导致碰撞与画面错位 ⇒ 跳过。
-                        try:
-                            if src is not None and os.path.getmtime(_cp) + 1 < os.path.getmtime(src):
-                                continue
-                        except OSError:
-                            continue
-                        _rb = Path(_cp).read_bytes()
-                        _h = _rb.find(b"end_header") + len(b"end_header")
-                        while _rb[_h:_h + 1] in (b"\r", b"\n"):
-                            _h += 1
-                        _hd = _rb[:_h].decode("ascii", "replace")
-                        _nv = int([l for l in _hd.splitlines() if l.startswith("element vertex")][0].split()[-1])
-                        _a = _np.frombuffer(_rb[_h:_h + _nv * 59 * 4], dtype="<f4").reshape(_nv, 59)
-                        _xw = float(_np.percentile(_a[:, 0], 98) - _np.percentile(_a[:, 0], 2))
-                        _zw = float(_np.percentile(_a[:, 2], 98) - _np.percentile(_a[:, 2], 2))
-                        if abs(_xw - _tx) / max(1.0, _tx) <= 0.2 and abs(_zw - _tz) / max(1.0, _tz) <= 0.2:
-                            ply = Path(_cp)
-                            logger.info(f"[collision] {model_id} 复用占地匹配已解码PLY "
-                                        f"{Path(_cp).name}({_xw:.1f}×{_zw:.1f}m≈元数据{_tx:.1f}×{_tz:.1f}m)")
-                            break
-                    except Exception:  # noqa: BLE001
-                        continue
-            except Exception:  # noqa: BLE001
-                pass
+        # ★★ 2026-11-05 逻辑修复①（缓存自我认证的环，已拆）：
+        #   旧写法用**上一次产物自己的占地** `collision.horizontal` 去 ±20% 模糊匹配临时区里
+        #   任意一份 PLY。错源 → 错产物 → 错 horizontal → 下一轮仍然匹配同一份错缓存，
+        #   于是"LOD 分块当整场源"这类错误会被永久粘住、且每次都能过验收门。
+        #   缓存只认精确键（_normalize_to_ply 内部：源绝对路径 + 大小 + mtime + 目标点数）。
+        # ★★ 2026-11-05 逻辑修复②（源口径）：优先 `_lod_tmp/*_morton.ply` —— 它与前台渲染的
+        #   lod-meta **同一空间口径**（只重排点序、未抽稀、同点数），流式抽稀秒级完成；
+        #   超大体积不再因此退化为分块 `_coarse_*.ply`（那会把碰撞域撑到内容的 4 倍）。
+        _mort: Optional[Path] = None
+        if src is not None and src.suffix.lower() == ".ply" and src.is_file() \
+                and src.stat().st_size > 1_500_000_000:
+            _mort = src                       # 已是整场 PLY，只是太大 ⇒ 流式抽稀而非整读
+        else:
+            _td = home / "_lod_tmp"
+            if _td.is_dir():
+                for _mp in sorted(_td.glob("*_morton.ply")):
+                    if _mp.is_file():
+                        _mort = _mp
+                        break
+        if _mort is not None:
+            ply = _stream_decimate_ply(_mort, work / "hybrid_stream.ply", DECIMATE_TARGET)
+            if ply is not None:
+                logger.info(f"[collision] {model_id} 混合改用整场同口径源流式抽稀 "
+                            f"{_mort.name}({round(_mort.stat().st_size / 1e9, 2)}GB)")
         if ply is None:
             ply = await _normalize_to_ply(src, work, f"hybrid-{model_id[:8]}", 1800, DECIMATE_TARGET)
     if ply is None:
@@ -4246,29 +4498,74 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
             hi += 1
         hdr = raw[:hi].decode("ascii", "replace")
         nv = int([l for l in hdr.splitlines() if l.startswith("element vertex")][0].split()[-1])
-        arr = _np.frombuffer(raw[hi:hi + nv * 59 * 4], dtype="<f4").reshape(nv, 59).copy()
+        # ★ 2026-11-05 逻辑修复③：记录宽度按表头属性数**动态**求。
+        #   旧写法硬编码 59 列 —— 属性数一变（不同管线产出的 PLY）就整体错位，
+        #   读出来的 x/y/z 实际是旋转/SH 分量，占地与地板高度全错却不报错。
+        _props = [l.split()[2] for l in hdr.splitlines() if l.startswith("property float ")]
+        recw = len(_props)
+        _need = ["x", "y", "z", "opacity", "scale_0", "scale_1", "scale_2",
+                 "rot_0", "rot_1", "rot_2", "rot_3"]
+        if recw < 3 or any(p not in _props for p in _need):
+            return {"ok": False, "reason": "ply_props_unsupported",
+                    "err": f"props={recw} 缺 {[p for p in _need if p not in _props]}"}
+        _ix, _iy, _iz = (_props.index("x"), _props.index("y"), _props.index("z"))
+        _irot = [_props.index(f"rot_{i}") for i in range(4)]
+        _isca = [_props.index(f"scale_{i}") for i in range(3)]
+        _iop = _props.index("opacity")
+        arr = _np.frombuffer(raw[hi:hi + nv * recw * 4], dtype="<f4").reshape(nv, recw).copy()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "reason": "ply_parse_failed", "err": str(e)[:160]}
     if arr.shape[0] == 0:
         return {"ok": False, "reason": "empty_ply"}
-    x, y, z = arr[:, 0], arr[:, 1], arr[:, 2]
+    x, y, z = arr[:, _ix], arr[:, _iy], arr[:, _iz]
     xlo, xhi = _np.percentile(x, [pct, 100 - pct])
     zlo, zhi = _np.percentile(z, [pct, 100 - pct])
-    # 世界地面高度 F
+    # ★ 2026-11-05 逻辑修复⑦：世界地面高度 F 不再无条件复用上次落库值。
+    #   旧值可能来自**另一个空间口径的产物**（本次就是：0.42m 是"LOD 分块源"产物量出来的），
+    #   与前面拆掉的模糊缓存属同一类自我认证：错产物 → 错地面高 → 下一轮继续采信。
+    #   做法：先用**当前源**估最密层，再与旧值对账；偏差 >0.5m 就以当前源为准
+    #   （用户手填 ground_y 仍是最高优先）。
+    _band = (x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi)
+    _yf = y[_band]
+    if _yf.size == 0:
+        return {"ok": False, "reason": "empty_footprint"}
+    _bins = _np.arange(float(_yf.min()), float(_yf.max()) + 0.1, 0.1)
+    _cnt, _ = _np.histogram(_yf, bins=_bins)
+    # ★ 2026-11-05 逻辑修复⑨（"最密层"≠"地面"）：旧判据取全局计数最大的层，实测冰河期选到
+    #   世界 y=−0.105m（地板下方的板底/沉积层），而真正可站地面在 +0.2m ⇒ 合成地板铺在真地面
+    #   之下 0.3m，验收门看到的"地面"全是展品顶，连通可走面积塌到 10~20㎡。
+    #   改为可复核的规则：**地面 = 不高于机位 0.5m 的最高的密集水平面**（计数 ≥ 峰值 50%）。
+    _thr = 0.5 * float(_cnt.max())
+    _cand = [float(_bins[k]) for k in range(len(_cnt)) if _cnt[k] >= _thr]
+    _cam0 = await _saved_camera(model_id)
+    _y_limit = (float(_cam0[1]) + 0.5) if _cam0 else None   # 世界系上限（机位上方 0.5m 以内）
+    if _y_limit is not None:
+        _ok = [c for c in _cand if -c <= _y_limit]          # 世界 y = -file y
+        if not _ok:
+            _ok = _cand
+        _fy = max(_ok, key=lambda c: -c)                    # 取"最高的那层地面"= 世界 y 最大
+    else:
+        _fy = max(_cand, key=lambda c: -c)
+    F_est = -_fy
     if ground_y is not None:
         F, fsrc = float(ground_y), "ground_y(用户手填)"
-    elif prev_floor is not None:
-        F, fsrc = prev_floor, f"复用上次落库({prev_floor}m)"
+    elif prev_floor is not None and abs(prev_floor - F_est) <= 0.2:
+        F, fsrc = prev_floor, f"复用上次落库({prev_floor}m，与当前源差 {round(prev_floor - F_est, 2)}m)"
     else:
-        _band = (x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi)
-        _yf = y[_band]
-        if _yf.size == 0:
-            return {"ok": False, "reason": "empty_footprint"}
-        _bins = _np.arange(float(_yf.min()), float(_yf.max()) + 0.1, 0.1)
-        _cnt, _ = _np.histogram(_yf, bins=_bins)
-        F, fsrc = -float(_bins[int(_np.argmax(_cnt))] + 0.05), "首建·最密层估计"
+        F, fsrc = F_est, (
+            f"当前源·最密层估计（旧落库 {prev_floor}m 偏差 {round(prev_floor - F_est, 2)}m"
+            f">0.2m ⇒ 不采信，防跨口径继承）" if prev_floor is not None
+            else "首建·机位下方最高密集层估计")
+        logger.info(f"[collision] {model_id} 地面高改判：旧 {prev_floor} → {round(F, 3)}m（{fsrc}）")
     ff = -F                                    # file_y = -world_floor（网格系=Rz180·文件系）
-    keep = ((x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi) & (y >= ff - 1.0) & (y <= ff + wall_h + 1.0))
+    # ★ 2026-11-05 逻辑修复⑧（Y 向筛选带的取反方向用反了，实测坐实）：
+    #   网格系 y = −文件 y，所以"世界地面以上 wall_h+1、以下 1"换算到文件系是
+    #     文件 y ∈ [ff − (wall_h+1), ff + 1]。
+    #   旧写法 `[ff-1.0, ff+wall_h+1.0]` 正好上下颠倒 ⇒ 只保留地面上 1m、地面下 4m，
+    #   实测产物网格 y[-2.4..1.6] 而内容顶到 3.2m：厅顶被切掉 ⇒ 1.7m 净空带超出网格上界
+    #   ⇒ `body_free` 对**每一列**都判 False ⇒ 全厅不可站（旧版靠"错源撑大的网格"意外掩盖了它）。
+    keep = ((x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi)
+            & (y >= ff - (wall_h + 1.0)) & (y <= ff + 1.0))
     arr2 = arr[keep]
     if arr2.shape[0] < 100:
         return {"ok": False, "reason": "too_few_points_in_footprint"}
@@ -4281,14 +4578,22 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     xs = _np.arange(xlo, xhi + 1e-6, vs)
     zs = _np.arange(zlo, zhi + 1e-6, vs)
     xx, zz = _np.meshgrid(xs, zs)
+    # ★ 2026-11-05 逻辑修复④：地板由"单片点阵"改为**多层厚板**。
+    #   实测旧产物地板只有 0.4m 厚（两层体素，世界 y 0.2..0.6），板下全空；
+    #   引擎 `_checkCollision` 用 `queryCapsule` 取**最小穿透轴**推出，当横向脱离比竖向更远时
+    #   会把人**向下顶穿板**；一旦落到板下，`_probeGround` 只向脚下探 1.0m，永远够不到头顶
+    #   地面 ⇒ 无限下坠、屏幕全黑（产品路径实测 4.2s 时 y=−9.06）。加厚到 1.2m，
+    #   "向下脱出"就不再是最近轴，同时板下有了可探到的实体。
+    _nlayers = max(1, int(round(1.2 / vs)))
     N = xx.size
-    fl = _np.empty((N, 59), dtype="<f4")
-    fl[:, 0], fl[:, 1], fl[:, 2] = xx.ravel(), ff, zz.ravel()
-    fl[:, 3:7] = (1.0, 0, 0, 0)
-    fl[:, 7:10] = (_m.log(0.06),) * 3
-    fl[:, 10] = 12.0
-    fl[:, 11:14] = 0.0
-    fl[:, 14:] = 0.0
+    fl = _np.zeros((N * _nlayers, recw), dtype="<f4")
+    for k in range(_nlayers):
+        seg = fl[k * N:(k + 1) * N]
+        seg[:, _ix], seg[:, _iz] = xx.ravel(), zz.ravel()
+        seg[:, _iy] = ff + k * vs                    # file y 越大 = 世界 y 越小 = 板越深
+        seg[:, _irot[0]] = 1.0
+        seg[:, _isca] = _m.log(0.06)
+        seg[:, _iop] = 12.0
     comb = _np.vstack([arr2, fl])
     lines = hdr.rstrip("\n").split("\n")
     lines = [f"element vertex {len(comb)}" if l.startswith("element vertex") else l for l in lines]
@@ -4300,8 +4605,29 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     js, bn = _voxel_paths(home)
     saved = _backup_voxel(home)
     _t0 = time.time()
+    # ★ 2026-11-05 逻辑修复⑤：与主分支同口径烘焙「模型姿态」。
+    #   `_collision_task` 一直把 modelTransform 经 -r/-t/-s 烘进网格（网格系==引擎世界系），
+    #   hybrid 这条分支漏了 ⇒ 凡做过姿态校正的模型，混合碰撞都会与画面差一个姿态旋转。
+    #   （冰河期 modelTransform 为空所以此前未暴露；属"同类通道不同尺子"的缺陷。）
+    tf = await _display_transform(model_id)
+    # ★ 2026-11-05 逻辑修复⑩（抽稀过狠 ⇒ splat 变胖，把 0.2..1.9m 净空带糊成实心）：
+    #   30M→20 万后每个 splat 线性放大约 5 倍，0.1 阈值下它们被判"占据"，可走连通面积塌到 10~20㎡。
+    #   实测扫档（冰河期，同一 comb.ply，只改 --voxel-opacity）：
+    #       op     可站/采样   主平面   从机位连通
+    #       0.10   53/182 29%   96%      20㎡
+    #       0.25   68/182 37%   96%       1㎡
+    #       0.35   73/182 40%   95%       2㎡
+    #       0.50   71/182 39%   93%      10㎡
+    #       0.65  101/182 56%   96%      35㎡
+    #   不做全局改参（会动别的模型），改用**点密度自适应**这条可复核规则：
+    #   点/㎡ 越低说明抽稀相对场地越狠、splat 越胖 ⇒ 阈值越高（腐蚀胖而稀的覆盖）。
+    #   丽水(14.5M 点/大场地)等高密度场景仍落在 0.1 档，不受影响。
+    _dens = arr2.shape[0] / max(1.0, float(xhi - xlo) * float(zhi - zlo))
+    _op_try = "0.1" if _dens >= 4000 else ("0.35" if _dens >= 2000 else "0.65")
+    logger.info(f"[collision] {model_id} 混合点密度={round(_dens)} 点/㎡ ⇒ --voxel-opacity={_op_try}")
     try:
-        r = _sp.run([*cli, str(cply), str(js), "--voxel-size", str(vs), "--voxel-opacity", "0.1"],
+        r = _sp.run([*cli, str(cply), str(js), *tf["cli"],
+                     "--voxel-size", str(vs), "--voxel-opacity", _op_try],
                     capture_output=True, timeout=900)
         ok = (r.returncode == 0 and js.is_file())
     except Exception as e:  # noqa: BLE001
@@ -4323,10 +4649,56 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     except Exception:  # noqa: BLE001
         exp_size = [round(fx, 2), round(wall_h, 2), round(fz, 2)]
     cam = await _saved_camera(model_id)
+    # ★★ 2026-11-05 逻辑修复⑥（产物必须与"当前源的内容盒"对齐 —— 严格自证）：
+    #   旧验收只问"能不能站/能不能走"，于是下面这些**源口径选错**的特征全都蒙过了门并标绿：
+    #     · 网格 26.4×6.4×38.4m vs 真实内容 5.8×3.6×25.1m（4.6 倍 ⇒ 用 LOD 分块当整场源）
+    #     · 可见厅延伸到 z≈+11.9 而网格只到 z=3.2 ⇒ 厅远端 8m 是隐形墙 + 走进去掉出世界
+    #     · 合成地板 883㎡ 中 76.9% 落在内容范围外 ⇒ 厅外空气地板
+    #   判据：X/Z 看"网格跨度 / 内容(p2..p98)跨度"倍数（>3 ⇒ 源口径可疑）；
+    #         Y 看**竖直包络**（网格顶盖住内容顶、网格底低于地面 0.5m）；
+    #         海报机位必须落在网格 XZ 内（否则进行走必被重定位）。
+    _gg2 = _VoxelGrid.load(home)
+
+    def _cspan(ci: int) -> float:
+        return float(_np.percentile(arr2[:, ci], 100 - pct) - _np.percentile(arr2[:, ci], pct))
+
+    content_span = [round(_cspan(_ix), 2), round(_cspan(_iy), 2), round(_cspan(_iz), 2)]
+    align_issues: list = []
+    # X/Z：碰撞域不该远大于内容（远大于 ⇒ 源口径错，如把 LOD 分块当整场源）
+    ratio_xz = [round(exp_size[i] / max(0.5, content_span[i]), 2) for i in (0, 2)]
+    if max(ratio_xz) > 3.0:
+        align_issues.append(
+            f"碰撞域/内容占地 XZ={ratio_xz}（{exp_size[0]}×{exp_size[2]}m vs "
+            f"{content_span[0]}×{content_span[2]}m）⇒ 源口径可疑（疑似 LOD 分块或跨空间缓存）")
+    # Y：不能用倍数！内容 p2..p98 的 Y 跨度只是"地面带厚度"，不是层高；
+    #   竖直方向要判的是**包络**：网格顶要盖住内容顶，网格底要低于地面（否则头顶/脚下无数据）。
+    _yhi_world = round(-float(_np.percentile(arr2[:, _iy], pct)), 2)        # 内容顶(世界)
+    _ylo_world = round(-float(_np.percentile(arr2[:, _iy], 100 - pct)), 2)  # 内容底(世界)
+    if _gg2 is not None:
+        _g_top = round(_gg2.min[1] + _gg2.num[1] * _gg2.res, 2)
+        _g_bot = round(_gg2.min[1], 2)
+        # 底界按**地面 F** 判，不按内容 p2：内容底部那截是地板下的尘埃，
+        # 要求网格去盖尘埃等于把"错源撑大的域"当成正确目标。
+        if _g_top < _yhi_world or _g_bot > round(float(F) - 0.5, 2):
+            align_issues.append(
+                f"竖直包络不足：网格 y[{_g_bot}..{_g_top}] 未盖住内容顶 {_yhi_world} 或地面 "
+                f"F={round(float(F),2)}−0.5（头顶/脚下无数据 ⇒ 引擎按『网格外=不可用』处理，"
+                f"表现为隐形天花板或掉出世界）")
+    if cam is not None and _gg2 is not None:
+        _gmin = _gg2.min
+        _gmax = [_gg2.min[i] + _gg2.num[i] * _gg2.res for i in range(3)]
+        if not (_gmin[0] - 0.5 <= cam[0] <= _gmax[0] + 0.5 and _gmin[2] - 0.5 <= cam[2] <= _gmax[2] + 0.5):
+            align_issues.append(
+                f"海报机位 ({round(cam[0], 2)}, {round(cam[2], 2)}) 落在碰撞网格 XZ "
+                f"[{round(_gmin[0], 1)}..{round(_gmax[0], 1)}]×[{round(_gmin[2], 1)}..{round(_gmax[2], 1)}] 之外"
+                f"⇒ 进入行走必被重定位（实测跳位 14~43m）")
     verdict = walk_verdict(home, cam, exp_size)
+    if align_issues:
+        verdict = {**verdict, "ok": False, "issues": (verdict.get("issues") or []) + align_issues}
     if not verdict.get("ok"):
         _restore_voxel(saved)
-        return {"ok": False, "reason": "walk_gate_failed", "issues": verdict.get("issues")}
+        return {"ok": False, "reason": "walk_gate_failed", "issues": verdict.get("issues"),
+                "content_span": content_span, "grid_over_content_xz": ratio_xz}
     _retain_backup(saved)
     try:
         size_bytes = js.stat().st_size + (bn.stat().st_size if bn.is_file() else 0)
@@ -4350,10 +4722,15 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
             "source_kind": "hybrid",
             "hybrid_floor_y": round(float(F), 3),
             "hybrid_floor_source": fsrc,
+            # ★ 2026-11-05：把"产物 vs 内容"的对账数字落库，界面与巡检可自证（不靠猜）
+            "floor_layers": _nlayers,
+            "content_span": content_span,
+            "grid_over_content_xz": ratio_xz,
             "walk_ok": verdict.get("ok", True), "walk_issues": verdict.get("issues") or [],
             "walk_metrics": mm,
             "products": ["scene.voxel.json", "scene.voxel.bin"],
-            "auto_voxel_note": f"混合：真实几何粗体素({vs}m)+合成地板(世界 y≈{round(F,2)}m)；"
+            "auto_voxel_note": f"混合：真实几何粗体素({vs}m, opacity={_op_try})+合成地板"
+                               f"({_nlayers}层/{round(1.2, 1)}m厚, 世界 y≈{round(F, 2)}m)；"
                                f"展品/墙参与碰撞、地面连续",
             "generated_at": _now_iso(),
         }

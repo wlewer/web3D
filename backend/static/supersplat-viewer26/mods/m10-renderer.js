@@ -408,56 +408,122 @@ class Viewer {
                     console.log(`[wb:fit] octree sceneBound 补全跳过: aabb=${!!_octAabb} res=${gsplatComponent.resource ? Object.keys(gsplatComponent.resource).slice(0, 12).join(',') : 'null'}`);
                 }
             }
-            // ★★ 2026-10-18 统一 LOD 取景紧凑化（修「LOD 萎缩一团」· 证据驱动）：
-            //   真源 = octree.nodeBoundsMinMax（所有节点 bound 的扁平数组 [minx..maxz]*N，局部空间），
-            //   与 m27 captureOctreeBounds 同源。实测叁月陶艺：内容中心(-20.8,-28,-54.9) 与
-            //   sceneBound 中心一致，但内容稳健半径仅 ~98.84，而 sceneBound.halfExtents.length=258.83
-            //   （= tree.bound 虚胖盒，2.6 倍）⇒ auto-fit 框空盒、模型缩成中央小球。
-            //   算法：对全部节点 bound 求 AABB 得内容中心；用节点中心到该中心的欧氏距离取 p85×1.15
-            //   作为稳健半径（剔除 root/离群远端瓦片）；以「中心+等半径球」构造紧凑盒，
-            //   setFromTransformedAabb 应用世界变换（含缩放）。仅显著更小(<70%)才采用，防误伤
-            //   legit 大范围稀疏场景。此处在 CameraManager 构造前执行 ⇒ 引擎原生 auto-fit 直接对
-            //   内容盒取景，无 re-fit 竞态。无论 customAabb 是否存在都执行（覆盖两条分支）。
+            // ★★ 2026-11-05 取景紧凑化改为「点质量加权内容盒」（#93：等半径球 + <70% 闸门作废）。
+            //   真源：八叉树**叶子单元盒**（= engine nodeBoundsMinMax，空间填充的 Morton 格）
+            //   + 每叶 level0 点数（内容质量）。旧口径把「单元中心的欧氏距离 p85×1.15」当成
+            //   半径构造**等半径球盒**：既把细长场景的薄轴灌成立方，又因 <70% 闸门而常常整体不
+            //   采用 ⇒ 退化成直接用 tree.bound（根 Morton 立方，比内容大数倍）。
+            //   12 个 LOD 模型离线预演（logs/_fit_tight_audit/final_rule.json，同式实现）：
+            //     · 冰河期哺乳动物展厅 tree.bound 43.7×41.0×43.9（HL 37.1）而内容 5.8×3.6×25.2；
+            //       旧球盒 HL 33.8 未过闸门 ⇒ 生产实际用虚胖盒 ⇒ 取景距离远 1.8 倍、
+            //       **环绕轴心偏离内容重心 7.9m**（= 环绕/拖动时模型横扫出画的直接来源）。
+            //       新口径 HL 20.6（0.55×）、盒心落到内容重心、点质量覆盖 99.8%。
+            //     · 丽水世界摄影 101.2→50.6（0.50×，盒心移 38.5m）；刘祠 168.8→96.0；
+            //       0b30/f27 48.4→36.5；叁月陶艺 170.7→158.4；真珠 2.0→2.0（覆盖 98.5%）。
+            //     · 清华日晷/4aa7：提案盒不比现状小 ⇒ 不采用（与今天一致，零回归）。
+            //     · 修掉旧口径两处退化：单叶模型（lodtest/7bb16…）球半径≈0 ⇒ 取景塌成点；
+            //       2 叶模型（ce1b）球覆盖仅 48.8% ⇒ 一半内容被裁出画外。
+            //   算法：逐轴点权 p2/p98 单元中心 + 带内单元半展补边；点质量覆盖 <95% 不采用；
+            //   盒钳制在原 sceneBound 内（只准收紧不准外扩）；收缩 <2% 不采用；叶子 <8 不紧凑化。
+            //   此处仍在 CameraManager 构造前执行 ⇒ 原生 auto-fit 直接对内容盒取景，无 re-fit 竞态。
+            //   ?wbtight=0 ⇒ 整块关闭本口径（同构建 A/B 用）。
             try {
                 const _oct = gsplatComponent.octree
                     || (gsplatComponent.resource && gsplatComponent.resource.octree)
                     || null;
-                const _bf = _oct && _oct.nodeBoundsMinMax;
-                if (_bf && _bf.length >= 6 && _bf.length % 6 === 0) {
-                    let mnx = Infinity, mny = Infinity, mnz = Infinity, mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
-                    for (let i = 0; i * 6 + 5 < _bf.length; i++) {
-                        const b = i * 6;
-                        if (_bf[b] < mnx) mnx = _bf[b]; if (_bf[b + 1] < mny) mny = _bf[b + 1]; if (_bf[b + 2] < mnz) mnz = _bf[b + 2];
-                        if (_bf[b + 3] > mxx) mxx = _bf[b + 3]; if (_bf[b + 4] > mxy) mxy = _bf[b + 4]; if (_bf[b + 5] > mxz) mxz = _bf[b + 5];
+                const _cells = [];
+                if (_oct && Array.isArray(_oct.nodes) && _oct.nodes.length) {
+                    for (const nd of _oct.nodes) {
+                        const b = nd.bounds;
+                        if (!b) continue;
+                        const mn = b.getMin();
+                        const mx = b.getMax();
+                        _cells.push([mn.x, mn.y, mn.z, mx.x, mx.y, mx.z, (nd.lods && nd.lods[0] && nd.lods[0].count) || 0]);
                     }
-                    const lcx = (mnx + mxx) / 2, lcy = (mny + mxy) / 2, lcz = (mnz + mxz) / 2;
-                    const _ds = [];
-                    for (let i = 0; i * 6 + 5 < _bf.length; i++) {
+                } else if (_oct && _oct.nodeBoundsMinMax && _oct.nodeBoundsMinMax.length >= 6) {
+                    const bf = _oct.nodeBoundsMinMax;
+                    for (let i = 0; i * 6 + 5 < bf.length; i++) {
                         const b = i * 6;
-                        const dx = ((_bf[b] + _bf[b + 3]) / 2) - lcx;
-                        const dy = ((_bf[b + 1] + _bf[b + 4]) / 2) - lcy;
-                        const dz = ((_bf[b + 2] + _bf[b + 5]) / 2) - lcz;
-                        _ds.push(Math.sqrt(dx * dx + dy * dy + dz * dz));
+                        _cells.push([bf[b], bf[b + 1], bf[b + 2], bf[b + 3], bf[b + 4], bf[b + 5], 1]);
                     }
-                    _ds.sort((a, b) => a - b);
-                    const _p85 = _ds.length ? _ds[Math.min(_ds.length - 1, Math.floor(_ds.length * 0.85))] : 0;
-                    const localRadius = Math.max(_p85 * 1.15, 0.001);
+                }
+                if (/[?&]wbtight=0\b/.test(location.search)) {
+                    console.log(`[wb:fit] LOD 紧凑化跳过（?wbtight=0 A/B 开关）`);
+                } else if (!_oct) {
+                    console.log(`[wb:fit] LOD 紧凑化跳过（无 octree ⇒ 非 LOD 通道，走 centers 百分位离群抑制）`);
+                } else if (_cells.length < 8) {
+                    console.log(`[wb:fit] LOD 紧凑化跳过（叶子 ${_cells.length}<8，样本不足以做分位）`);
+                } else {
+                    const _wsum = _cells.reduce((s, c) => s + c[6], 0) || 1;
+                    const wpct = (pairs, q) => {
+                        let acc = 0;
+                        for (const [v, w] of pairs) {
+                            acc += w;
+                            if (acc >= _wsum * q) return v;
+                        }
+                        return pairs[pairs.length - 1][0];
+                    };
+                    const ext = [0, 0, 0];
+                    const ctr = [0, 0, 0];
+                    for (let k = 0; k < 3; k++) {
+                        const pairs = _cells.map(c => [(c[k] + c[k + 3]) / 2, c[6]]).sort((a, b) => a[0] - b[0]);
+                        const lo = wpct(pairs, 0.02);
+                        const hi = wpct(pairs, 0.98);
+                        let pad = 0;
+                        for (const c of _cells) {
+                            const m = (c[k] + c[k + 3]) / 2;
+                            if (m >= lo - 1e-9 && m <= hi + 1e-9) pad = Math.max(pad, (c[k + 3] - c[k]) / 2);
+                        }
+                        ext[k] = Math.max(hi - lo, 0.001) + pad * 2;
+                        ctr[k] = (lo + hi) / 2;
+                    }
+                    // 点质量覆盖：单元中心落在盒内的叶子所承载的点数占比
+                    let covW = 0;
+                    for (const c of _cells) {
+                        let inside = true;
+                        for (let k = 0; k < 3; k++) {
+                            const m = (c[k] + c[k + 3]) / 2;
+                            if (m < ctr[k] - ext[k] / 2 - 1e-9 || m > ctr[k] + ext[k] / 2 + 1e-9) { inside = false; break; }
+                        }
+                        if (inside) covW += c[6];
+                    }
+                    const cov = covW / _wsum;
+                    // 世界系夹取：提案盒逐轴与现 sceneBound 求交 ⇒ 只准收紧，不准外扩
+                    const sbMin = sceneBound.getMin(), sbMax = sceneBound.getMax();
+                    const _sbExt = [sbMax.x - sbMin.x, sbMax.y - sbMin.y, sbMax.z - sbMin.z];
                     const _lb = new BoundingBox();
-                    _lb.setMinMax(
-                        new Vec3(lcx - localRadius, lcy - localRadius, lcz - localRadius),
-                        new Vec3(lcx + localRadius, lcy + localRadius, lcz + localRadius)
-                    );
+                    _lb.setMinMax(new Vec3(ctr[0] - ext[0] / 2, ctr[1] - ext[1] / 2, ctr[2] - ext[2] / 2),
+                        new Vec3(ctr[0] + ext[0] / 2, ctr[1] + ext[1] / 2, ctr[2] + ext[2] / 2));
                     const _tight = new BoundingBox();
                     _tight.setFromTransformedAabb(_lb, results[0].getWorldTransform());
-                    if (_tight.halfExtents.length() < sceneBound.halfExtents.length() * 0.7) {
-                        const _before = sceneBound.halfExtents.length();
-                        sceneBound.copy(_tight);
-                        console.log(`[wb:fit] LOD 紧凑化（nodeBoundsMinMax 稳健半径）: halfLen ${_before.toFixed(1)} → ${_tight.halfExtents.length().toFixed(1)}（节点 ${_ds.length} localR=${localRadius.toFixed(1)}）`);
+                    const _tmn = _tight.getMin(), _tmx = _tight.getMax();
+                    const loA = [Math.max(_tmn.x, sbMin.x), Math.max(_tmn.y, sbMin.y), Math.max(_tmn.z, sbMin.z)];
+                    const hiA = [Math.min(_tmx.x, sbMax.x), Math.min(_tmx.y, sbMax.y), Math.min(_tmx.z, sbMax.z)];
+                    if (hiA.some((v, k) => v <= loA[k])) {
+                        console.log(`[wb:fit] LOD 紧凑化跳过（提案盒与 sceneBound 求交为空）`);
+                    } else if (cov < 0.95) {
+                        console.log(`[wb:fit] LOD 紧凑化跳过（点质量覆盖 ${(cov * 100).toFixed(1)}%<95%，可能裁掉真实内容）`);
                     } else {
-                        console.log(`[wb:fit] LOD 紧凑化跳过（半径未显著更小）: halfLen ${sceneBound.halfExtents.length().toFixed(1)} tight=${_tight.halfExtents.length().toFixed(1)}（节点 ${_ds.length}）`);
+                        const _t = new BoundingBox();
+                        _t.setMinMax(new Vec3(loA[0], loA[1], loA[2]), new Vec3(hiA[0], hiA[1], hiA[2]));
+                        const _before = sceneBound.halfExtents.length();
+                        const _after = _t.halfExtents.length();
+                        if (_after <= _before * 0.98) {
+                            const _fmt = (a) => `${a[0].toFixed(1)}×${a[1].toFixed(1)}×${a[2].toFixed(1)}`;
+                            const _tmin = _t.getMin(), _tmax = _t.getMax();
+                            console.log(`[wb:fit] LOD 紧凑化（点质量加权内容盒）: halfLen ${_before.toFixed(1)} → ${_after.toFixed(1)}（${(_after / _before).toFixed(2)}×）` +
+                                ` ext ${_fmt(_sbExt)} → ${_fmt([_tmax.x - _tmin.x, _tmax.y - _tmin.y, _tmax.z - _tmin.z])}` +
+                                ` 中心 ${_fmt([_t.center.x, _t.center.y, _t.center.z])} 覆盖 ${(cov * 100).toFixed(1)}% 叶子 ${_cells.length}`);
+                            sceneBound.copy(_t);
+                            window.__wbFitTight = {
+                                halfLenBefore: _before, halfLenAfter: _after, coverage: cov, leaves: _cells.length,
+                                extBefore: _sbExt, extAfter: [_tmax.x - _tmin.x, _tmax.y - _tmin.y, _tmax.z - _tmin.z],
+                                center: [_t.center.x, _t.center.y, _t.center.z]
+                            };
+                        } else {
+                            console.log(`[wb:fit] LOD 紧凑化跳过（收缩不足 2%）: halfLen ${_before.toFixed(1)} tight=${_after.toFixed(1)} 覆盖 ${(cov * 100).toFixed(1)}% 叶子 ${_cells.length}`);
+                        }
                     }
-                } else {
-                    console.warn('[wb:fit] LOD 紧凑化跳过: 无 nodeBoundsMinMax（octree 未就绪）');
                 }
             } catch (e) {
                 console.warn('[wb:fit] LOD 统一紧凑化失败（沿用原 bound）:', e?.message);

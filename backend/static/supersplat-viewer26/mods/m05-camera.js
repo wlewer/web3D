@@ -681,9 +681,15 @@ const scratchPush = { x: 0, y: 0, z: 0 };
  * @param oz - Origin Z (world space).
  * @param radius - Sphere radius.
  * @param out - Receives the sphere centre on success.
+ * @param minY - Optional floor of the admissible band: candidate centres below
+ *   it are skipped. Fly cameras have no ground constraint, but they must not be
+ *   relocated *below* the surface the camera already stood above: the ice-age
+ *   hall saved its camera 13 cm above the floor, the sphere overlapped the floor
+ *   voxel, and the nearest free cell turned out to be 0.6 m under the slab —
+ *   first frame pitch black (meanLuma 0.1) and "forward" meant into the void.
  * @returns True if a valid placement was found.
  */
-const findSphereSpawn = (collision, ox, oy, oz, radius, out) => {
+const findSphereSpawn = (collision, ox, oy, oz, radius, out, minY) => {
     const step = collision.voxelResolution;
     const maxCells = Math.ceil(SEARCH_RADIUS / step);
     let bestDistSq = Infinity;
@@ -707,6 +713,7 @@ const findSphereSpawn = (collision, ox, oy, oz, radius, out) => {
                     const cx = ox + dx * step;
                     const cy = oy + dy * step;
                     const cz = oz + dz * step;
+                    if (minY !== undefined && cy < minY) continue;
                     if (collision.querySphere(cx, cy, cz, radius, scratchPush))
                         continue;
                     bestDistSq = distSq;
@@ -855,8 +862,21 @@ class FlyController {
     }
     onEnter(camera) {
         this.goto(camera);
-        if (this.collision &&
-            findSphereSpawn(this.collision, this._position.x, this._position.y, this._position.z, CAMERA_RADIUS, spawnProbe$1)) {
+        // ★★ 2026-11-05 飞行落点不许掉到「机位脚下已有的地面」之下（与行走同一把尺子）：
+        //   实测冰河期保存机位 y=0.18 在地板面 0.045 上方 13cm ⇒ 半径 0.2 的球与地板体素重叠
+        //   ⇒ 原「最近自由格」搜索把它挪到地板**下方 0.6m**（厅底之下），第一帧即全黑
+        //   （meanLuma 0.1），再按 W 就是往虚空里飞（5s 后 y=−8.46，离地 15m）。
+        //   行走侧从不犯这个错，因为它要求落点「下方有地面」；飞行无地面约束，
+        //   于是给它一条下限：脚下 2.5m 内探到地面 ⇒ 落点不得低于 地面+球半径。
+        //   探不到地面（本来就在空中/无碰撞体）⇒ 维持原行为，不加任何约束。
+        let minY;
+        const C = this.collision;
+        if (C && typeof C.queryRay === 'function') {
+            const hit = C.queryRay(this._position.x, this._position.y + 0.2, this._position.z, 0, -1, 0, 2.5);
+            if (hit && Number.isFinite(hit.y)) minY = hit.y + CAMERA_RADIUS;
+        }
+        if (C &&
+            findSphereSpawn(C, this._position.x, this._position.y, this._position.z, CAMERA_RADIUS, spawnProbe$1, minY)) {
             this._position.copy(spawnProbe$1);
             this._mover.reset(this._position);
         }
@@ -1203,7 +1223,18 @@ class OrbitController {
     _attach(camera) {
         p.position.copy(camera.position);
         p.angles.copy(camera.angles);
-        p.distance = Math.max(camera.distance, this.controller.zoomRange.x);
+        // ★ 2026-11-05 环绕 zoom 上下限按**当前场景尺度**给，废除 (0.01, ∞)：
+        //   实测冰河期连续滚轮把 distance 缩到 0 ⇒ 相机正好落进包围盒中心（厅上方 7.6m 的空中），
+        //   画面瞬间失焦；反向放大则一步把模型丢没。下限=人体尺度，上限=场景尺度×2.5。
+        //   ★★ 上限必须再与「进来的距离」取 max：#93 把取景盒从虚胖立方收到内容盒后
+        //   halfLen 会变小，若只按 halfLen×2.5 封顶，会把策展人保存的远机位**悄悄拉近**
+        //   （构图被改，属降级）。保存机位永远优先，上限只约束用户此后的滚轮外扩。
+        const _sb = window.__wbSceneBound;
+        const _half = (_sb && _sb.halfExtents) ? Math.max(1, _sb.halfExtents.length()) : 0;
+        const _lo = 0.6;
+        const _hi = _half ? Math.max(20, _half * 2.5, camera.distance || 0) : Infinity;
+        this.controller.zoomRange = new Vec2(_lo, _hi);
+        p.distance = Math.min(Math.max(camera.distance, _lo), _hi);
         this.controller.attach(p, false);
     }
 }
@@ -1389,6 +1420,10 @@ class WalkController {
     _spawn = new SpawnState();
     _spawnGrounded = false;
     _velocity = new Vec3();
+    /** 世界底闸门状态：连续自由落体计时 + 上一个确实着地的位置 */
+    _fallTime = 0;
+    _lastSafe = new Vec3();
+    _hasLastSafe = false;
     _pendingMove = [0, 0, 0];
     _accumulator = 0;
     _grounded = false;
@@ -1496,6 +1531,33 @@ class WalkController {
         // ground probe: cast a ray downward to find the terrain surface
         const groundY = this._probeGround(this._position);
         const hasGround = groundY !== null;
+        // ★★ 2026-11-05 世界底闸门（防"无限下坠"这一类，不是掩盖根因）：
+        //   `_probeGround` 只向脚下探 groundProbeRange(1.0m)，一旦掉到地板板底/网格之外，
+        //   就永远探不到地面 ⇒ 重力一直累加，实测冰河期 20s 内掉到 y=−1081m、屏幕全黑。
+        //   根因（碰撞体没覆盖可见厅）已在生成侧修掉；这里补的是**任何模型都不该出现的**
+        //   不可恢复状态：持续自由落体超过 2s 或落到网格底界以下 ⇒ 回到上一个确实着地的位置。
+        if (hasGround) {
+            this._fallTime = 0;
+        }
+        else {
+            this._fallTime += dt;
+            const _C = this.collision;
+            const _belowGrid = !!(_C && typeof _C.gridMinY === 'number'
+                && this._position.y - this.eyeHeight < _C.gridMinY);
+            if (this._fallTime > 2 || _belowGrid) {
+                if (this._hasLastSafe) {
+                    this._position.copy(this._lastSafe);
+                    this._prevPosition.copy(this._position);
+                    this._velocity.set(0, 0, 0);
+                    this._fallTime = 0;
+                    this._grounded = true;
+                }
+                else if (_belowGrid) {
+                    // 从没着地过（进场就在网格外）：停止下坠，避免一路掉出世界
+                    this._velocity.y = 0;
+                }
+            }
+        }
         // jump (require release before re-triggering)
         if (this._velocity.y < 0) {
             this._jumping = false;
@@ -1525,6 +1587,11 @@ class WalkController {
                 const springForce = -this.springStiffness * displacement - this.springDamping * this._velocity.y;
                 this._velocity.y += springForce * dt;
                 this._grounded = true;
+            }
+            if (this._grounded) {
+                // 记一次"确实站在地上"的位置，供世界底闸门回退
+                this._lastSafe.set(this._position.x, targetY, this._position.z);
+                this._hasLastSafe = true;
             }
         }
         else {
