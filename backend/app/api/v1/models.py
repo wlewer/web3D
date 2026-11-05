@@ -2446,6 +2446,28 @@ async def increment_model_view(
 
 
 @router.post("/{model_id}/thumbnail")
+def _normalize_thumb_bytes(img_data: bytes, max_edge: int = 1024) -> bytes:
+    """把上传的海报规范化成**真正的 JPEG**（扩展名 .jpg 与内容永远一致）。
+
+    ★ 2026-11-05（#66 根因）：旧实现无视 dataURL 的 MIME，一律写 `{id}_thumb.jpg`。
+    老客户端发的是 `data:image/png` ⇒ 实测 271 张封面里 **234 张是「PNG 字节 + .jpg 扩展名」**，
+    合计 162.4MB（占封面总体积 98%）；而真 JPEG 那 38 张只有 2.4MB（中位 50KB）。
+    浏览器能嗅探显示，但：① Content-Type 与内容不符；② 体积约是 JPEG 的 9 倍。
+    规则：已是 JPEG 原样返回（不二次压缩）；否则 RGB 化（去 alpha）+ 最长边 ≤max_edge + JPEG q85。
+    """
+    if img_data[:2] == b"\xff\xd8":
+        return img_data
+    from PIL import Image
+    import io as _io
+    im = Image.open(_io.BytesIO(img_data))
+    if im.mode != "RGB":
+        im = im.convert("RGB")      # RGBA/LA/P → RGB（海报是满屏渲染，alpha 恒 255）
+    im.thumbnail((max_edge, max_edge), Image.LANCZOS)   # 只缩不放
+    buf = _io.BytesIO()
+    im.save(buf, "JPEG", quality=85, optimize=True, subsampling=2)
+    return buf.getvalue()
+
+
 async def upload_model_thumbnail(
     model_id: str,
     request: Request,
@@ -2475,6 +2497,12 @@ async def upload_model_thumbnail(
         # 2. 解码 base64
         header, encoded = data_url.split(",", 1)
         img_data = base64.b64decode(encoded)
+        # ★ 2026-11-05（#66）：规范化成真正的 JPEG —— 扩展名 .jpg 必须与内容一致
+        _raw_len = len(img_data)
+        img_data = _normalize_thumb_bytes(img_data)
+        if len(img_data) != _raw_len:
+            logger.info(f"Thumbnail normalized: {_raw_len} -> {len(img_data)} bytes "
+                        f"({(len(img_data) / max(1, _raw_len)) * 100:.0f}%)")
 
         # 3. 确定保存路径
         current_dir = os.path.dirname(os.path.abspath(__file__))
