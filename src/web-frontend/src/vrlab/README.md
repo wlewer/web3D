@@ -186,8 +186,9 @@ node src/web-frontend/scripts/verify-vr-lab.mjs --lod-budget-m=0.12
 ## 已知边界（诚实）
 
 - **不是真实瓦片**：`?grid=N` 是同一资产的 N×N 实例，只验证"实例级剔除"这条通路；
-  真实空间分块要用 `vendors/splat-transform`（`--lod-chunk-count/-extent`）或 `vendors/vid2scene/ply-to-sog`
-  离线产物（见方案 §9 / §Stage 2）。
+  真实空间分块要用 `node_modules/@playcanvas/splat-transform`（v3.10.3，`--lod-chunk-count/-extent`）
+  或 `vendors/vid2scene/ply-to-sog` 离线产物（见方案 §9 / §Stage 2）。
+  ⚠️ `vendors/splat-transform` 是 v3.2.0 的**对照副本**，不是运行版本，别按它读参数语义。
 - **`paged` 需 `enableLod`**：无 pager 时 Spark 直接抛 `PagedSplats.pager not set`，所以本页默认不走 `.RAD`。
 - **软件光栅（headless）**：CI 里跑的是 SwiftShader，绝对帧率无意义，只看**相对差**与**结构性事实**（排序次数、activeSplats、是否超预算）。
 

@@ -237,7 +237,9 @@ INITIAL_OFFICIAL_REPOS = [
     {"repo_key": "splat-transform", "display_name": "splat-transform 转换库", "upstream": "https://github.com/playcanvas/splat-transform",
      "repo_type": "toolkit", "local_path": "vendors/splat-transform", "version": "v3.2.0", "commit": "8d6b801",
      "probe_paths": ["src/splat-transform", "vendors/splat-transform"],
-     "status": "synced", "note": "高斯泼溅转换工具库（PLY→SPZ/SOG）"},
+     "status": "outdated", "note": "⚠️ 此 vendored 副本仅作源码对照（v3.2.0，落后上游 v3.10.3）。"
+                                   "碰撞体/LOD 实际运行的是 node_modules/@playcanvas/splat-transform（v3.10.3），"
+                                   "由 model_convert._splat_transform_cmd() 按版本号取高者选定；勿按本副本读参数语义。"},
     {"repo_key": "engine", "display_name": "PlayCanvas 引擎", "upstream": "https://github.com/playcanvas/engine",
      "repo_type": "engine", "local_path": "vendors/engine", "version": "v2.22.0-beta.9", "commit": "d88289f",
      "probe_paths": ["src/engine", "vendors/engine"],
