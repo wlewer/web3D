@@ -5517,8 +5517,15 @@ async def reaudit(model_ids: Optional[list] = None, apply: bool = False,
         meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
         cm = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
         if not cm.get("has_collision"):
-            skipped_no_product += 1
-            continue
+            # ★ 2026-11-06（复审盲区修复）：盘上有 scene.voxel.json、但库里没有 has_collision 的
+            #   老批次产物（探测早于产物 / 元数据丢失），原实现直接 skipped ⇒ 复审与巡检永远
+            #   看不见它们，而 viewer 仍会把它当碰撞体启用行走。这里按同一真源补探：
+            #   能定位到产物就照常送判（缺 size ⇒ 只能出 partial 结论，**不回写**，只如实列出）。
+            from app.utils.model_path import get_models_root, resolve_collision_dir
+            _rel = resolve_collision_dir(row.id, row.model_url or "")
+            if not _rel or not (get_models_root() / _rel / "scene.voxel.json").exists():
+                skipped_no_product += 1
+                continue
         todo.append((row, meta, cm))
     truncated = max(0, len(todo) - max_models)
     todo = todo[:max_models]
