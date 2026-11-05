@@ -84,6 +84,35 @@ async def list_users(
         )
 
 
+@router.get("/stats")
+async def get_user_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    获取用户统计信息
+    Get user statistics
+    """
+    total = db.query(func.count(User.id)).scalar()
+    active = db.query(func.count(User.id)).filter(User.status == "active").scalar()
+    inactive = db.query(func.count(User.id)).filter(User.status == "inactive").scalar()
+    banned = db.query(func.count(User.id)).filter(User.status == "banned").scalar()
+    
+    # 按角色统计
+    roles = db.query(User.role, func.count(User.id)).group_by(User.role).all()
+    by_role = {role: count for role, count in roles}
+    
+    return {
+        "total": total,
+        "active": active,
+        "inactive": inactive,
+        "banned": banned,
+        "byRole": by_role,
+    }
+
+
+# ★ 2026-11-06：本路由必须注册在 /{user_id} **之前**，否则 "stats" 会被当成 user_id
+#   命中 get_user（FastAPI 按注册顺序匹配）⇒ /users/stats 永远 404。见下方同名端点已删除。
 @router.get("/{user_id}", response_model=UserResponse)
 async def get_user(
     user_id: str,
@@ -310,33 +339,6 @@ async def reset_password(
     logger.info(f"Password reset for user {user.username} by {current_user.username}")
     
     return {"message": "Password reset successfully"}
-
-
-@router.get("/stats")
-async def get_user_stats(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("admin")),
-):
-    """
-    获取用户统计信息
-    Get user statistics
-    """
-    total = db.query(func.count(User.id)).scalar()
-    active = db.query(func.count(User.id)).filter(User.status == "active").scalar()
-    inactive = db.query(func.count(User.id)).filter(User.status == "inactive").scalar()
-    banned = db.query(func.count(User.id)).filter(User.status == "banned").scalar()
-    
-    # 按角色统计
-    roles = db.query(User.role, func.count(User.id)).group_by(User.role).all()
-    by_role = {role: count for role, count in roles}
-    
-    return {
-        "total": total,
-        "active": active,
-        "inactive": inactive,
-        "banned": banned,
-        "byRole": by_role,
-    }
 
 
 # ==================== 列设置持久化 ====================
