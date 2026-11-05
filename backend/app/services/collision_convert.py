@@ -4800,6 +4800,13 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
         rows = (await db.execute(
             select(Model3D).where(Model3D.id.in_(list(model_ids)))
         )).scalars().all()
+        # ★ 2026-11-06：把库里**已存**的探针结论先取出来（回写前比对用）。
+        _stored_cm = {
+            str(r.id): (r.metadata_json.get("collision")
+                        if isinstance(r.metadata_json, dict)
+                        and isinstance(r.metadata_json.get("collision"), dict) else {})
+            for r in rows
+        }
         # ★ 2026-10-30 闭环控制（防重复入队）：已在跑/排队的模型直接跳过，
         #   否则连点两次会白烧一遍 GPU。
         #   ★ 关键细节：只认「新鲜」的任务（≤15 分钟有更新）——否则一次崩溃/暂停留下的
@@ -4832,6 +4839,22 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
             return await asyncio.to_thread(probe_collision, r.id, r.model_url or "")
 
     probes = list(await asyncio.gather(*[_probe_one(r) for r in rows])) if rows else []
+    # ★ 2026-11-06（界面如实自证）：探针是活体的，但**跳过分支从不回写** ⇒ 旧结论（如 shared_dir、
+    #   或早年的 horizontal_too_small）会一直挂在列表上，点「生成」时给出的却是另一套判定。
+    #   这里对「结论有变」的模型异步回写（口径同复审：只写探针真值；**不允许把已有的
+    #   has_collision=True 覆盖成 False**，防探针瞬时失败误伤已生成产物）。
+    for row, probe in zip(rows, probes):
+        try:
+            prev = _stored_cm.get(str(row.id)) or {}
+            changed = any(prev.get(k) != probe.get(k)
+                          for k in ("reason", "eligible", "has_collision"))
+            downgrade = prev.get("has_collision") is True and not probe.get("has_collision")
+            if changed and not downgrade and probe.get("reason") != "probe_error":
+                # 逐个 await（毫秒级单行 UPDATE）：既不依赖后台任务存活，也保证
+                # 「提交返回时列表里的结论已经与刚才那次探针一致」——可被测试复现。
+                await _store_probe(row.id, probe)
+        except Exception:  # noqa: BLE001
+            pass
     for row, probe in zip(rows, probes):
         model_url = row.model_url or ""
         d = home_dir(row.id, model_url)
