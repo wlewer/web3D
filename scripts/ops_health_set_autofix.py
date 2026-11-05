@@ -66,6 +66,23 @@ def _integrity_wired() -> bool:
             and "_ok_prod, _why = _lod_product_verified(d)" in src)
 
 
+def span_hours(runs) -> float:
+    """观察跨度（首末 auto 运行的间隔，小时）。次数是频率代理，跨度才是"观察期"本体。
+
+    ★ 目的：次数阈值(F2=24)是我拍的保守代理；把跨度同时打出来，便于判断
+      "是真的观察够了"还是"只是跑得勤"。两者都看，不做单指标结论。
+    """
+    if len(runs) < 2:
+        return 0.0
+    try:
+        from datetime import datetime as _dt
+        t0 = _dt.strptime(runs[0]["ts"], "%Y-%m-%d %H:%M:%S")
+        t1 = _dt.strptime(runs[-1]["ts"], "%Y-%m-%d %H:%M:%S")
+        return round((t1 - t0).total_seconds() / 3600, 1)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def evaluate(c):
     st = settings(c)
     runs = last_24h(c)
@@ -84,7 +101,8 @@ def main() -> int:
     c = db()
     st, runs, checks = evaluate(c)
     print("当前: enabled=%s auto_fix=%s interval=%s" % (st.get("enabled"), st.get("auto_fix"), st.get("interval_min")))
-    print("24h 内 auto 运行 %d 次；最后一条: %s" % (len(runs), runs[-1]["ts"] if runs else "无"))
+    print("24h 内 auto 运行 %d 次；观察跨度 %.1f 小时；最后一条: %s"
+          % (len(runs), span_hours(runs), runs[-1]["ts"] if runs else "无"))
     print("前置条件:")
     for k, v in checks.items():
         print(f"  [{'✔' if v else '✘'}] {k}")
