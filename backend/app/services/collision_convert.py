@@ -4625,10 +4625,30 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     _dens = arr2.shape[0] / max(1.0, float(xhi - xlo) * float(zhi - zlo))
     _op_try = "0.1" if _dens >= 4000 else ("0.35" if _dens >= 2000 else "0.65")
     logger.info(f"[collision] {model_id} 混合点密度={round(_dens)} 点/㎡ ⇒ --voxel-opacity={_op_try}")
+    # ★ 2026-11-05（#97 诊断，证据驱动）：hybrid 分支一直**没传 --filter-box**（主分支有）。
+    #   `git show 0f6f5c3` 证明改动前后都没有它 —— 不是本轮引入，是历史缺口。
+    #   后果：CLI 按"输入点全部范围"建域，离群/远端点直接决定网格大小。实测刘祠：
+    #   主分支算出的世界盒本应是 [-5.36,-2.35,-5.86, 5.82,4.74,6.82]（含机位），
+    #   但 hybrid 未传 ⇒ 实际产出网格 x[-5.6..21.6] z[-2.4..4.0]（27×6.4m，**没包住机位 z=−4.13**）
+    #   ⇒ 验收门拒绝。这里用本函数**自己已裁好的文件系带**（xlo..xhi × y带 × zlo..zhi）
+    #   经 tf 转到世界系并外扩 0.5m 作为 filter-box，与主分支同一把尺子。
     try:
-        r = _sp.run([*cli, str(cply), str(js), *tf["cli"],
-                     "--voxel-size", str(vs), "--voxel-opacity", _op_try],
-                    capture_output=True, timeout=900)
+        _w_lo, _w_hi = _aabb_to_world(
+            [float(xlo), float(ff - (wall_h + 1.0)), float(zlo)],
+            [float(xhi), float(ff + 1.0), float(zhi)], tf)
+        _pad = 0.5
+        _fbox = ["--filter-box", ",".join(f"{v:.3f}" for v in (
+            _w_lo[0] - _pad, _w_lo[1] - _pad, _w_lo[2] - _pad,
+            _w_hi[0] + _pad, _w_hi[1] + _pad, _w_hi[2] + _pad))]
+    except Exception as _e:  # noqa: BLE001 —— 算不出来就不传（维持旧行为，不阻断）
+        logger.warning(f"[collision] {model_id} hybrid filter-box 计算失败（不传）: {_e}")
+        _fbox = []
+    _args = [*cli, str(cply), str(js), *tf["cli"], *_fbox,
+             "--voxel-size", str(vs), "--voxel-opacity", _op_try]
+    # ★ 可观测性：#97 排查时 hybrid 没有任何 argv 日志，只能靠猜 —— 与主分支同口径留痕。
+    logger.info(f"[collision] {model_id} hybrid 体素 CLI: {' '.join(_args)}")
+    try:
+        r = _sp.run(_args, capture_output=True, timeout=900)
         ok = (r.returncode == 0 and js.is_file())
     except Exception as e:  # noqa: BLE001
         _restore_voxel(saved)
