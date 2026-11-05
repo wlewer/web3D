@@ -38,6 +38,8 @@ def scan_route_shadows(routes) -> list:
             ra = _route_regex(a.path)
             ma = a.methods or set()
             for b in routes[i + 1:]:
+                if a.path == b.path:
+                    continue      # 同路径重复由 scan_duplicate_routes 单独报，避免一条问题计两次
                 if not (ma & (b.methods or set())):
                     continue
                 if ra.match(_concrete_sample(b.path)):
@@ -47,12 +49,30 @@ def scan_route_shadows(routes) -> list:
     return res
 
 
+def scan_duplicate_routes(routes) -> list:
+    """纯函数：同一 (方法, 路径) 被注册多次 ⇒ 后者永不生效（OpenAPI 也会去重，肉眼看不见）。
+
+    返回 [(方法, 路径, [各次注册的端点名...])]。历史事故：force-start 装饰器写了两行；
+    media 的 matted/{filename} 定义了两遍（第二份的路径校验永远不生效）。
+    """
+    seen = {}
+    try:
+        for r in routes:
+            for m in sorted(r.methods or set()):
+                seen.setdefault((m, r.path), []).append(getattr(r.endpoint, "__name__", "?"))
+    except Exception:  # noqa: BLE001
+        return []
+    return [(m, p, names) for (m, p), names in seen.items() if len(names) > 1]
+
+
 @register_check("route_shadow", scope="pipeline", order=33,
-                title="路由遮蔽（具体路径被前序通配吞掉）", default_severity="medium",
+                title="路由遮蔽/重复注册（端点不可达）", default_severity="medium",
                 module="后端 API / 路由", route="/admin/platform-health",
-                description="检查 app.routes：同方法下，若前序通配路由（如 /users/{user_id}）能匹配"
-                            "后序具体路径（如 /users/stats），则该端点永远不可达。"
-                            "历史事故：/users/stats 从未可达；封面端点因装饰器绑错整条丢失。",
+                description="检查 app.routes 两件事：① 同方法下，前序通配路由（如 /users/{user_id}）"
+                            "能否吞掉后序具体路径（如 /users/stats）；② 同一 (方法,路径) 是否被注册多次"
+                            "（后者永不生效，OpenAPI 去重后肉眼不可见）。"
+                            "历史事故：/users/stats 从未可达；封面端点因装饰器绑错整条丢失；"
+                            "force-start 与 matted/{filename} 各被注册两次。",
                 boundary="只读路由表做静态匹配；不请求端点、不改路由、不写库不写文件。")
 def check_route_shadow(ctx: Ctx) -> list:
     try:
@@ -61,12 +81,21 @@ def check_route_shadow(ctx: Ctx) -> list:
         routes = [r for r in app.routes if isinstance(r, APIRoute)]
     except Exception:  # noqa: BLE001 —— 拿不到路由表就不下结论（宁可漏报不误报）
         return []
+    issues = []
     bad = scan_route_shadows(routes)
-    if not bad:
-        return []
-    shown = "；".join(f"{a} [{m}] 吞掉 {b}" for a, m, b in bad[:4])
-    return [{
-        "kind": "route_shadowed", "severity": "medium", "subject": "app.routes",
-        "detail": f"{len(bad)} 条端点被前序通配路由遮蔽、永远不可达（{shown}）"
-                  f" ⇒ 把具体路径注册到通配之前，或收敛通配类型",
-    }]
+    if bad:
+        shown = "；".join(f"{a} [{m}] 吞掉 {b}" for a, m, b in bad[:4])
+        issues.append({
+            "kind": "route_shadowed", "severity": "medium", "subject": "app.routes",
+            "detail": f"{len(bad)} 条端点被前序通配路由遮蔽、永远不可达（{shown}）"
+                      f" ⇒ 把具体路径注册到通配之前，或收敛通配类型",
+        })
+    dups = scan_duplicate_routes(routes)
+    if dups:
+        shown = "；".join(f"{m} {p} ×{len(n)}（{','.join(n[:3])}）" for m, p, n in dups[:4])
+        issues.append({
+            "kind": "route_duplicated", "severity": "medium", "subject": "app.routes",
+            "detail": f"{len(dups)} 条 (方法,路径) 被重复注册，后注册的实现永不生效（{shown}）"
+                      f" ⇒ 删掉重复那一份，否则改的是死代码",
+        })
+    return issues
