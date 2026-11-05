@@ -113,6 +113,28 @@ def _is_paused(task_id: str) -> bool:
     return task_id in _PAUSED_TASKS
 
 
+def _reset_task_attempt(task_id: str, reason: str = "") -> None:
+    """开始「新一次尝试」前，清理上一次遗留的**临时意图标记**（只动内存，不动状态文件）。
+
+    ★ 2026-11-05（#69 复现修复）：`cancel` 对"排队中"的任务只做 `_CANCELLED_TASKS.add`
+    （进程还没起，没有东西可杀），而 `retry` **复用同一 task_id** ⇒ LOD 通道在拿锁前的
+    第一行 `raise RuntimeError("任务已取消（排队中被用户停止）")` ⇒ 表现为「点重试后
+    1~6 秒失败、CLI 零输出」。实测复现（36MB 走 LOD 路径）：
+        status=failed progress=0 msg=自动分级 LOD 生成失败: 任务已取消（排队中被用户停止）
+    重试是用户明确表达的新意图，必须覆盖上一次的「停止」；force-start / paused 同理，
+    否则本会被继承上次的"强制发车/暂停"语义。
+    """
+    cleared = []
+    for name, buckets in (("_CANCELLED_TASKS", _CANCELLED_TASKS),
+                          ("_FORCE_START_TASKS", _FORCE_START_TASKS),
+                          ("_PAUSED_TASKS", _PAUSED_TASKS)):
+        if task_id in buckets:
+            buckets.discard(task_id)
+            cleared.append(name)
+    if cleared:
+        logger.info(f"[{task_id}] {reason or '新一次尝试'}：已清理上次遗留标记 {', '.join(cleared)}")
+
+
 @router.post("/model-convert/cancel/{task_id}")
 async def cancel_task(task_id: str):
     """取消/停止转换任务：排队中的任务直接出队，运行中的任务终止子进程。"""
@@ -299,6 +321,16 @@ async def retry_partial_task(
     task_dir = OUTPUT_DIR / task_id
     if not task_dir.exists():
         raise HTTPException(status_code=404, detail=f"任务目录不存在: {task_id}")
+    # ★ 2026-11-05（#69）：重试 = 用户明确的"新一次尝试"
+    #   ① 若同 task_id 仍有活进程 ⇒ 409（两次转换写同一产物目录会互相踩）；
+    #   ② 否则清掉上一次「停止」留下的 _CANCELLED_TASKS（以及 force-start/paused），
+    #      否则 LOD 通道会在拿锁前第一行就判"任务已取消"而秒退（CLI 零输出）。
+    _live_proc = _RUNNING_PROCS.get(task_id)
+    if _live_proc is not None and _live_proc.poll() is None:
+        raise HTTPException(
+            status_code=409,
+            detail="该任务仍有进程在运行：请先「停止」再重试（避免两次转换写同一产物目录）")
+    _reset_task_attempt(task_id, reason="重试")
     # 查找保留的源文件（input.sog / input.ply / input.spz 等）
     input_files = list(task_dir.glob("input.*"))
     if not input_files:
