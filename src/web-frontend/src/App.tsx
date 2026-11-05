@@ -156,7 +156,7 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           const matchedPage = item.page_component || item.route;
           // ★ 外部链接导航：config.external_url 存在时整页跳转（如 /app/streamed-sog/ 静态页），
           //   不经过 React renderPage（避免"页面未找到"），也不改变 React 内部路由
-          const externalUrl = (item.config as any)?.external_url;
+          const externalUrl = (item.config as Record<string, unknown> | undefined)?.external_url as string | undefined;
           // ★ 3D-SOG 实验模式：始终内部路由到 SogLabView 网格布局（恢复官网内打开），
           //   即使后台配了 external_url 也不整页跳转全屏静态页
           const SOG_LAB_ROUTES = ['streamed-sog-lab', '/app/streamed-sog/', 'streamed-sog'];
@@ -209,7 +209,10 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
 function AppContent() {
   // 从URL路径初始化页面状态
   const getPageFromPath = (navMenuItems?: NavMenuItem[] | null) => {
-    const path = window.location.pathname;
+    // 生产部署在子路径（base=/web3D/）时，pathname 带前缀 ⇒ 先剥离再匹配路由
+    const basePrefix = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+    let path = window.location.pathname;
+    if (basePrefix && path.startsWith(basePrefix)) path = path.slice(basePrefix.length) || '/';
     // 优先从 navItems 中查找 route 匹配（支持动态路由）
     if (navMenuItems && navMenuItems.length > 0) {
       const match = navMenuItems.find(item => item.route === path);
@@ -370,7 +373,7 @@ function AppContent() {
     if (currentPage === 'annotation-editor' || currentNavMenuItem?.page_component === 'annotation-editor') {
       return (
         <AnnotationEditorApp
-          pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
+          pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
         />
       );
     }
@@ -378,7 +381,7 @@ function AppContent() {
     // supersplat-gallery 跳过组件加载层直接渲染
     if (currentPage === 'supersplat-gallery') {
       // ★ 从当前 navItem 提取 gallery_layout 传给页面
-      const galleryLayoutKey = (currentNavMenuItem?.config as any)?.gallery_layout;
+      const galleryLayoutKey = (currentNavMenuItem?.config as Record<string, unknown> | undefined)?.gallery_layout as string | undefined;
       return <SuperSplatGalleryPage layoutKey={galleryLayoutKey} />;
     }
 
@@ -391,7 +394,7 @@ function AppContent() {
     const isSogLabByPage = currentPage === 'streamed-sog-lab' || currentPage === '/app/streamed-sog/' || currentPage === 'streamed-sog';
     const isSogLabByComp = currentNavMenuItem?.page_component === 'streamed-sog-lab';
     if (isSogLabByPage || isSogLabByComp) {
-      const sogConfig = (currentNavMenuItem?.config as Record<string, any>) || {};
+      const sogConfig = (currentNavMenuItem?.config as Record<string, unknown>) || {};
       return (
         <Suspense fallback={<div className="showcase-loading">Loading 3D-SOG Lab...</div>}>
           {/* ★ 修复：透传菜单绑定引擎（readMenuEngine），否则后台在「3D-SOG 实验室」菜单绑定引擎版本不生效 */}
@@ -477,8 +480,8 @@ function AppContent() {
         <Suspense fallback={<div className="showcase-loading">Loading Showcase...</div>}>
           {/* ★ 透传菜单绑定引擎（readMenuEngine），使 3D 展厅也能被后台引擎绑定控制 */}
           <LazyShowcasePage
-            menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})}
-            pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
+            menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, unknown>) || {})}
+            pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
           />
         </Suspense>
       )}
@@ -489,8 +492,8 @@ function AppContent() {
         </Suspense>
       )}
       {currentPage === 'gallery' && <GalleryPage
-        pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}}
-        menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, any>) || {})}
+        pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
+        menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, unknown>) || {})}
       />}
       {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
       {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
@@ -501,7 +504,7 @@ function AppContent() {
           <LazySparkLodDemo />
         </Suspense>
       )}
-      {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, any>) || {}} />}
+      {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}} />}
       {currentPage === 'park-overview-studio' && <ParkOverviewStudioPage />}
       {currentPage === 'view-model' && <PublishedViewerPage />}
       {currentPage === 'upload' && <UploadPage />}

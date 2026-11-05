@@ -203,6 +203,11 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
   const [status, setStatus] = useState('初始化…');
   /** GPU 路径（?gpu=1）实时指标：从 iframe 内渲染器读，每秒刷新 */
   const [gpuHud, setGpuHud] = useState<string>('');
+  /** ?hud=0 隐藏所有覆盖面板（自动化/截图用）；页面上也有按钮可随时切换 */
+  const [hudOff, setHudOff] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('hud') === '0';
+  });
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   // Stage 3：Governor 运行态（自动档位 / 切换次数 / 最近动作）
@@ -2127,8 +2132,15 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
     }
     if (cfg.pose) q.set('cam', [...cfg.pose.position, ...cfg.pose.target].join(','));
     if (cfg.fov) q.set('fov', String(cfg.fov));
-    if (new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search).get('sh') === '1') q.set('sh', '1');
-    return '/gpu-lab?' + q.toString();
+    // GPU_PASSTHROUGH：把渲染参数透传给 iframe，便于在真实入口里做对照实验
+    const passKeys = ['trunc', 'dpr', 'sh', 'ewa', 'aa', 'sigmul', 'maxr', 'gpuprof', 'devtier', 'lah', 'lal', 'filter', 'minr', 'ac', 'present', 'fuse', 'scatter', 'hyst', 'smb'];
+    const cur = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search);
+    for (const k of passKeys) {
+      const v = cur.get(k);
+      if (v != null) q.set(k, v);
+    }
+    const basePath = (import.meta.env.BASE_URL || '/').replace(/\/$/, '/');
+    return `${basePath}gpu-lab?${q.toString()}`;
   })();
 
   return (
@@ -2143,7 +2155,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
         />
       )}
       {/* 左下：GPU 路径实时指标（仅 ?gpu=1 显示） */}
-      {cfg.gpu && (
+      {cfg.gpu && !hudOff && (
         <div style={{
           position: 'absolute', left: 12, bottom: 12, zIndex: 20,
           padding: '8px 10px', background: 'rgba(10,16,26,.72)',
@@ -2153,8 +2165,23 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           {gpuHud || 'GPU 路径：等待渲染器上报指标…'}
         </div>
       )}
-      {/* 左上：配置与开关（top 由导航栏实际高度决定，见 panelTop；避免被站内导航挡住） */}
-      <div style={{ ...panel, top: panelTop, left: 12 }}>
+      {/* 一键收起/展开所有覆盖面板（看画面时用；?hud=0 直接默认隐藏） */}
+      <button
+        type="button"
+        onClick={() => setHudOff((v) => !v)}
+        title={hudOff ? '显示参数面板' : '隐藏参数面板（只看画面）'}
+        style={{
+          position: 'absolute', right: 12, bottom: 12, zIndex: 30,
+          padding: '6px 10px', borderRadius: 8, cursor: 'pointer',
+          background: 'rgba(14,20,30,.62)', color: '#cfe0f5',
+          border: '1px solid rgba(120,160,220,.35)',
+          font: '12px/1 system-ui, sans-serif', backdropFilter: 'blur(4px)',
+        }}
+      >
+        {hudOff ? '显示面板' : '隐藏面板'}
+      </button>
+      {/* 左上：配置与开关（?hud=0 时用 display:none 隐藏，便于截图/自动化） */}
+      <div style={{ ...panel, top: panelTop, left: 12, display: hudOff ? 'none' : undefined }}>
         <div style={{ fontWeight: 700, marginBottom: 6 }}>
           VRLab · 按需可视范围渲染 {cfg.vr ? <span style={{ color: '#6ee7a8' }}>ON</span> : <span style={{ color: '#f0a05a' }}>BASELINE</span>}
         </div>

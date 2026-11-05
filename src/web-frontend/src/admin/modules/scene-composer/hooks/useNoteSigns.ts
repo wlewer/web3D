@@ -213,7 +213,7 @@ export function useNoteSigns({
       } catch { /* 忽略该实例 */ }
     }
     renderer.setOccluders(boxes);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [geometryKey, ready, enabled, getObject3D, sceneEpoch]);
 
   // 每帧：yaw-billboard + 剔除 + 遮挡淡化；并自愈「场景已重建」

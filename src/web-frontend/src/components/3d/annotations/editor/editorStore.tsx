@@ -1347,7 +1347,7 @@ export const AnnotationEditorProvider: React.FC<{
     );
     if (store.getState().placingMode) attach();
     return () => { unsub(); detach(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [store]);
 
   // 快捷键（注册一次，handler 内读 getState）

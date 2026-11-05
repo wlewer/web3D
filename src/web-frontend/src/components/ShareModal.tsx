@@ -131,7 +131,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     copyEmbed: isZh ? '</> 复制嵌入代码' : '</> Copy Embed Code',
   };
 
-  // eslint-disable-next-line jsx-a11y/no-static-element-interactions
   return (
     <div
       className="share-modal-overlay"

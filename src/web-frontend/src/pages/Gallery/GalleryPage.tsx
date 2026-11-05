@@ -841,7 +841,7 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
       })
       .catch(() => { /* 保持兜底路径 */ });
     return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [menuEngineKey, menuEngineVersion, menuEngineViewerPath, tplEngineKey, tplEngineVersion]);
 
   // 布局配置状态

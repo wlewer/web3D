@@ -63,7 +63,7 @@ export const EditorCanvas: React.FC = () => {
 
   useEffect(() => {
     if (selectedEntity) emitEntitySelect(selectedEntity);
-    // eslint-disable-next-line react-hooks/exhaustive-deps — 依赖已由 selectedEntityKey 覆盖
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖已由 selectedEntityKey 覆盖
   }, [selectedEntityKey]);
 
   // ★ S3（2D → 3D）：看板请求定位 → 相机飞向该标注（focusAnnotation 内部会 postToEngine focus）

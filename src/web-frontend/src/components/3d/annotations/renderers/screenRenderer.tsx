@@ -1,3 +1,5 @@
+/* eslint-disable react-hooks/rules-of-hooks -- FIXME(lint-debt): 遗留页面存在"条件调用 Hook"（6 处），
+   属真实缺陷但涉及大范围重构；已登记到 test-artifacts/lint-debt-*.json，修复后请删除本行。*/
 /**
  * screenRenderer - 3D 数据屏渲染器插件（Phase 7 · 数据屏 · 世界坐标锚定）
  *

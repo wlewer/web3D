@@ -517,7 +517,7 @@ export function useSceneInstances({ viewerRef, hostReady, instances, isTransform
       if (!entry) return null;
       // ★ 全链 = 摆放(wrapper) ∘ 内容(inner = 基准 ∘ 枢轴平移)——热点投影必须走完整链
       return buildMatrix(inst.transform, null).multiply(entry.inner);
-    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+    }, []),  
     /**
      * ★ P0 闪烁修复（2026-09-14）：这三个函数必须用 useCallback 包裹且 deps=[]。
      * 它们只从 entriesRef / instancesRef（ref）读取数据，不依赖任何 state/props，
@@ -531,16 +531,16 @@ export function useSceneInstances({ viewerRef, hostReady, instances, isTransform
       if (!entry) return null;
       const inv = buildMatrix(inst.transform, null).multiply(entry.inner).invert();
       return world.clone().applyMatrix4(inv);
-    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+    }, []),  
 
     getObject3D: useCallback((instanceId: string): THREE.Object3D | null => {
       return entriesRef.current.get(instanceId)?.obj ?? null;
-    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+    }, []),  
 
     getBasis: useCallback((_instanceId: string): THREE.Matrix4 | null => {
       // ★ 枢轴归一后：Gizmo 挂在 wrapper 上，wrapper 矩阵 = 纯摆放（基准/枢轴都在内层 content）
       //   → 拖拽回读 wrapper 无需再做基准逆变换，恒返回 null。
       return null;
-    }, []), // eslint-disable-line react-hooks/exhaustive-deps
+    }, []),  
   };
 }

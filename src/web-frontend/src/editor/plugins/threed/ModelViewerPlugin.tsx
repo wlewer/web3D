@@ -22,7 +22,7 @@ const ViewerFallback: React.FC<Record<string, unknown>> = () => (
 );
 
 // ===== Lazy-loaded 3D viewer (avoids heavy dependency at module level) =====
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 const Lazy3DViewer: React.FC<Record<string, unknown>> = lazy(async () => {
   try {
     const mod = await import('../../../components/3d/Base3DViewer');

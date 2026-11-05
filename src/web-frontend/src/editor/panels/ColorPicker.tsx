@@ -223,7 +223,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
 
 ColorPicker.displayName = 'ColorPicker';
 
-// eslint-disable-next-line react-refresh/only-export-components
+ 
 function useMemo<T>(factory: () => T, deps: React.DependencyList): T {
   return React.useMemo(factory, deps);
 }

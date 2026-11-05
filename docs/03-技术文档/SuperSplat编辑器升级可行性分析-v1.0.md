@@ -130,3 +130,69 @@ cp -r dist backend/static/supersplat
 4. **唯一需验证**：升级后 `/app/supersplat/` 的 URL 参数协议（?load= / ?camera= / ?locklod）是否兼容 v2.32.3 官方行为
 
 **建议**：升级收益明显（v2.27.3 → v2.32.3 含 Downloadable Splats、Licenses、Walk Mode、Streamed LOD、Easy Upload、Collision Generation、GPU Histogram 等大量新功能）。若需执行，按 §4 步骤操作并在 §3.2 风险点做回归验证。
+
+---
+
+# 附录 A · 实际执行记录：v2.32.5 → v3.7.0（2026-11-03）
+
+> 上面 §1–§5 是当初 2.27.3 → 2.32.x 的分析。本附录是**本次跨大版本升级的实测记录**，
+> 结论与 §2「影响可控」有一处**必须修正的关键差异：v3 是 WebGPU-only**。
+
+## A.1 执行动作（全部可复现）
+
+```bash
+git -C src/supersplat fetch --tags origin          # 非 shallow，直接拿到 v3.7.0
+git -C src/supersplat checkout -q v3.7.0           # 原 HEAD=v2.32.5(e060989)，工作树干净
+cd src/supersplat && npm ci && npm run build       # rollup 产出 dist（1m02s，0 error）
+cp -r dist/. ../../backend/static/supersplat/      # 整目录覆盖（部署目录 30 个文件全部受 git 跟踪）
+rm -f backend/static/supersplat/sw.js{,.map}      # 见 A.3：3.x 已删除 service worker
+```
+
+依赖变化：playcanvas `2.23.3`、@playcanvas/splat-transform `3.10.2`、@playcanvas/pcui `6.1.4`、typescript `6.0.3`。
+产物差异：新增 `spz-e5Ws0702-*.js(+map)` 2 个分块；删除 `sw.js(+map)` 2 个（3.x 源码里已无 sw 文件，
+旧 dist 里那份是 2.32.5 构建残留 —— **dist 是 gitignore 的，不会自动清理，重构建后必须核对文件清单**）。
+
+## A.2 升级后实测（脚本 `src/web-frontend/scripts/_probe-editor-pose-baseline.mjs`）
+
+| 检查项 | 结果 |
+|---|---|
+| 版本徽标 | `SUPERSPLAT v3.7.0` ✅ |
+| `?load=/static-models/ztx/11/3/赛博蛇女.sog` | ✅ 场景管理器显示该文件，**高斯点 1,857,454 与源 meta 完全一致** |
+| `window.scene` | ✅ 仍在（`src/main.ts:280`） |
+| `scene.events.invoke('pivot')` 初值 | ✅ `[0, 0, 180]` —— **与 v2 同一基线**，姿态桥接语义跨版本不变 |
+| 左侧变换面板 | 位置 0/0/0、旋转 0/0/180、缩放 1（与 pivot 读数一致） |
+| service worker / CacheStorage | 实测 `getRegistrations()=[]`、`caches.keys()=[]`，且全仓 `serviceWorker.register` **0 命中** |
+
+## A.3 三条必须记住的结论（都推翻/修正了本文件正文的假设）
+
+1. **v3 需要 WebGPU，v2 有 WebGL 回退。**
+   软件渲染环境（`--use-angle=swiftshader`）下 3.7.0 直接报
+   `Unable to retrieve a WebGPU adapter`、`window.scene` 不生成，编辑器**起不来**；
+   同一探针在 `adapter=intel`（真实 GPU）下完全正常。
+   ⇒ 任何没有 WebGPU 的管理机（老 Chrome / 无 D3D12 / GPU 被 blocklist）升级后打不开编辑器。
+   上线前需在真实浏览器逐机确认一次。
+
+2. **不要为这个部署写「注销 SW / 清缓存」的自愈代码。**
+   3.x 的 `index.html` 自带清理逻辑，但**本部署从来没有注册过 SW**（全仓 0 命中），
+   所以不存在 cache-first 卡旧版本的问题；在父页调 `getRegistrations().unregister()`
+   反而会波及同源其他应用的 service worker。（本次曾写下这段代码，实测证据不足已回退。）
+
+3. **3.x 里 `app.root.findComponents('gsplat')` 读数不可靠**（实测返回 0，数据改为
+   chunked GPU 存储 + per-gaussian instance）。姿态一律从 `pivot.transform` 取，
+   与面板同源，不要用 entity/components 反推。
+
+## A.4 已知遗留（未动，需单独决策）
+
+- `release-offline/backend/static/supersplat/` 仍是 **v2.32.3**（离线包比线上旧 2 个版本 → 本次线上已到 3.7.0，差距扩大）
+- `backend/static/_clones/supersplat-copy/`、`backend/static/supersplat-sog/`（v2.32.3 + 3 处自研 patch）未动
+- `src/main.ts:59 getURLArgs()` 在 3.7.0 **仍把所有 URL 参数当 sceneConfig 覆盖项**塞进配置，
+  而我们的 `SuperSplatPage.tsx:32` 会拼 `?token=<JWT>` ⇒ JWT 进入编辑器配置（历史行为，非本次引入）。
+  编辑器并不需要这个参数，建议后续单独去掉。
+
+## A.5 回滚
+
+```bash
+git -C src/supersplat checkout -q v2.32.5
+git checkout -- backend/static/supersplat
+git clean -fd backend/static/supersplat        # 清掉本次新增的 spz-* 分块
+```

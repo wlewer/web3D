@@ -123,7 +123,7 @@ const EditorRoot: React.FC = () => {
 };
 
 /** 标注编辑器应用（错误隔离 + 全局提示 + Provider + 布局根） */
-export const AnnotationEditorApp: React.FC<{ pageConfig?: Record<string, any> }> = ({ pageConfig }) => (
+export const AnnotationEditorApp: React.FC<{ pageConfig?: Record<string, unknown> }> = ({ pageConfig }) => (
   <EditorErrorBoundary>
     <ToastProvider>
       <AnnotationEditorProvider pageConfig={pageConfig}>

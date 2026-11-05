@@ -92,7 +92,7 @@ const RenderDefaultsPanel: React.FC = () => {
     }
   };
 
-  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => { load();   }, []);
 
   /** 保存全局配置（仅保存整个 value，后端会补全缺失字段） */
   const save = async () => {

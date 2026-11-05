@@ -29,7 +29,7 @@ export function parseNumericInput(raw: string, current: number): ParseResult {
   let val: number;
   try {
     // 输入已过白名单，仅含算术字符，等价于沙箱内的纯算术求值
-    // eslint-disable-next-line no-new-func
+     
     val = Function(`"use strict";return (${s});`)() as number;
   } catch {
     return { ok: false };

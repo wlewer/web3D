@@ -27,8 +27,9 @@ def check_collision_integrity(ctx: Ctx) -> list:
                 "   and metadata_json like '%has_collision%' limit 400").fetchall()
         finally:
             c.close()
-    except Exception:  # noqa: BLE001
-        return []
+    except Exception as e:  # noqa: BLE001 —— 读不到库要如实"无法核对"，不能假绿
+        return [{"kind": "cannot_verify", "severity": "medium", "subject": "collision_integrity",
+                 "detail": f"无法读取 models_3d（{type(e).__name__}: {e}）⇒ 本项无法核对碰撞产物"}]
     for r in rows:
         try:
             meta = json.loads(r["metadata_json"] or "{}")

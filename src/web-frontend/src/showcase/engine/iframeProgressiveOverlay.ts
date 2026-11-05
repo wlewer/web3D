@@ -394,7 +394,7 @@ export class IframeProgressiveOverlay {
     const fov = this.camera.fov * (Math.PI / 180);
     const distance = Math.max(maxDim / (2 * Math.tan(fov / 2)), 0.01) * 1.6;
 
-    let cameraOffset = new THREE.Vector3(0, 0, distance);
+    const cameraOffset = new THREE.Vector3(0, 0, distance);
     const upVector = new THREE.Vector3(0, 1, 0);
 
     if (isFlat) {

@@ -20,7 +20,7 @@ import AnnotationToolbar from './AnnotationToolbar';
 export interface AnnotationResult {
   type: 'box' | 'polygon' | 'points';
   /** 归一化坐标 0~1 */
-  data: any;
+  data: unknown;
 }
 
 interface Point2D {

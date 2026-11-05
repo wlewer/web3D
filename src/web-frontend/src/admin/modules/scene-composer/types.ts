@@ -116,7 +116,7 @@ export interface InstanceTransform {
  * 服务端 to_document 已做同样归一，这里是本地草稿/旧缓存的最后防线。
  */
 export function normalizeTransform(raw: unknown): InstanceTransform {
-  const t = (raw ?? {}) as Record<string, any>;
+  const t = (raw ?? {}) as Record<string, unknown>;
   const pos = Array.isArray(t.position) && t.position.length >= 3 ? t.position : [0, 0, 0];
   const rot = Array.isArray(t.rotation) && t.rotation.length >= 3 ? t.rotation : [0, Number(t.rotationY) || 0, 0];
   return {

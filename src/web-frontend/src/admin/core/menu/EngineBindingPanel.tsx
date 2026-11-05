@@ -139,7 +139,7 @@ export const EngineBindingPanel: React.FC<EngineBindingPanelProps> = ({
         }
         rules={[
           {
-            validator: (_: any, val: string) => {
+            validator: (_: unknown, val: string) => {
               if (!val) return Promise.resolve();
               if (val.startsWith('/') || /^https?:\/\//.test(val)) return Promise.resolve();
               return Promise.reject(new Error('必须以 / 开头或为完整 http(s) 地址'));

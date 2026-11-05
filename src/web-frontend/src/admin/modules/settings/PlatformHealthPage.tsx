@@ -14,29 +14,28 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Badge, Button, Card, Col, Divider, Empty, Popconfirm, Popover, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
+  Alert, Badge, Button, Card, Col, Descriptions, Divider, Drawer, Empty, Input, Popconfirm, Popover, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
 } from 'antd';
 import {
-  ApiOutlined, AppstoreOutlined, AuditOutlined, MedicineBoxOutlined, PlayCircleOutlined, QuestionCircleOutlined,
-  ReloadOutlined, ThunderboltOutlined, ToolOutlined, HistoryOutlined, TableOutlined, FilterOutlined,
+  ApiOutlined, AppstoreOutlined, AuditOutlined, BellOutlined, DeleteOutlined, EyeOutlined, MedicineBoxOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined,
+  ReloadOutlined, SendOutlined, ThunderboltOutlined, ToolOutlined, HistoryOutlined, TableOutlined, FilterOutlined,
 } from '@ant-design/icons';
 import UnifiedTable, { type UnifiedTableColumn } from '@/admin/components/UnifiedTable';
+import axiosInstance from '@/admin/core/providers/axios';
 import { message } from '@/shared/message';
 import { useNavigate } from 'react-router-dom';
 
-const API_BASE = '/api/v1';
-
-async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const token = localStorage.getItem('access_token');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}${url}`, { ...options, headers });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try { const body = await res.json(); if (body?.detail) detail = body.detail; } catch { /* ignore */ }
-    throw new Error(detail);
+// ★ 统一走项目共享 axios 实例（带 401 → 刷新 token → 重试 拦截器）。
+//   旧实现用裸 fetch + localStorage 里的 access_token：access_token 过期后 401
+//   "Could not validate credentials"，且不会自动刷新 ⇒ 整页数据加载失败（截图真因）。
+//   共享实例会自动刷新并保持登录态，与后台其它页面一致。
+async function apiFetch<T>(url: string, options?: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown }): Promise<T> {
+  let data: unknown = options?.body;
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch { /* 保留原样 */ }
   }
-  return res.json() as Promise<T>;
+  const res = await axiosInstance.request<T>({ url, method: options?.method || 'GET', data, timeout: 0 });
+  return res.data;
 }
 
 type Sev = 'high' | 'medium' | 'low';
@@ -65,6 +64,12 @@ interface RunRow {
   status: 'green' | 'yellow' | 'red'; total: number; high: number; medium: number;
   low: number; fixed: number; duration_ms: number; scopes: string[];
 }
+interface RunDetail {
+  found: boolean; id: number; ts: string; trigger_by: string; mode: string; deep: number;
+  status: 'green' | 'yellow' | 'red'; total: number; high: number; medium: number; low: number;
+  fixed: number; duration_ms: number; scopes: string[]; issues: Issue[];
+  fix_report?: { attempted: number; verified: number; unverified: number };
+}
 interface RegistryRow {
   name: string; scope: string; scope_cn: string; module: string; title: string;
   fixable: boolean; only_deep: boolean; default_severity: Sev; description: string;
@@ -87,6 +92,16 @@ interface HealthSettings {
   enabled: boolean; auto_fix: boolean; interval_min: number; deep: boolean;
   scope: string; disabled_checks: string[]; updated_at?: string; scheduler_running?: boolean;
 }
+interface NotifyChannel { type: string; url: string; name?: string }
+interface NotifyConfig {
+  enabled: boolean; channels: NotifyChannel[]; flap_threshold: number;
+  notify_recovery: boolean; updated_at?: string;
+}
+const NOTIFY_TYPES = [
+  { value: 'wecom', label: '企业微信' }, { value: 'dingtalk', label: '钉钉' },
+  { value: 'feishu', label: '飞书' }, { value: 'slack', label: 'Slack' },
+  { value: 'generic', label: '自定义 Webhook' },
+];
 
 const SEV_META: Record<string, { color: string; text: string }> = {
   high: { color: 'error', text: '高' },
@@ -127,6 +142,13 @@ const PlatformHealthPage: React.FC = () => {
   const [fSev, setFSev] = useState('');
   const [regScope, setRegScope] = useState('');          // 注册表：按域筛选
   const [ledgerStatus, setLedgerStatus] = useState('');  // 台账：按状态筛选
+  const [detailOpen, setDetailOpen] = useState(false);   // 运行历史·详情抽屉
+  const [detailRun, setDetailRun] = useState<RunDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [notify, setNotify] = useState<NotifyConfig>({ enabled: false, channels: [], flap_threshold: 1, notify_recovery: true });
+  const [notifySaving, setNotifySaving] = useState(false);
+  const [notifyTesting, setNotifyTesting] = useState(false);
+  const [notifyTestResult, setNotifyTestResult] = useState<{ success: boolean; message: string; results: { type: string; name?: string; ok: boolean; msg: string }[] } | null>(null);
 
   const loadRegistry = useCallback(async () => {
     try { const d = await apiFetch<{ checks: RegistryRow[] }>('/system/health/registry'); setRegistry(d.checks || []); }
@@ -149,6 +171,12 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
   const loadPlugins = useCallback(async () => {
     try { setPlugins(await apiFetch<PluginsResp>('/system/health/plugins')); } catch { /* ignore */ }
+  }, []);
+  const openRunDetail = useCallback(async (id: number) => {
+    setDetailOpen(true); setDetailLoading(true); setDetailRun(null);
+    try { setDetailRun(await apiFetch<RunDetail>(`/system/health/history/${id}`)); }
+    catch (e: any) { message.error(`详情读取失败：${e?.message || e}`); }
+    finally { setDetailLoading(false); }
   }, []);
 
   const runChecks = useCallback(async (opts?: { kinds?: string[]; persist?: boolean }) => {
@@ -194,8 +222,28 @@ const PlatformHealthPage: React.FC = () => {
     } catch (e: any) { message.error(`保存失败：${e?.message || e}`); }
   }, []);
 
+  const loadNotify = useCallback(async () => {
+    try { setNotify(await apiFetch<NotifyConfig>('/system/health/notify')); } catch { /* ignore */ }
+  }, []);
+  const saveNotify = useCallback(async (patch: Partial<NotifyConfig>) => {
+    setNotifySaving(true);
+    try {
+      const st = await apiFetch<NotifyConfig>('/system/health/notify', { method: 'POST', body: JSON.stringify(patch) });
+      setNotify(st); message.success('告警通知配置已保存');
+    } catch (e: any) { message.error(`保存失败：${e?.message || e}`); } finally { setNotifySaving(false); }
+  }, []);
+  const testNotify = useCallback(async () => {
+    setNotifyTesting(true); setNotifyTestResult(null);
+    try {
+      const d = await apiFetch<{ success: boolean; message: string; results: any[] }>('/system/health/notify/test', { method: 'POST' });
+      setNotifyTestResult(d);
+      if (d.success) message.success('测试已发送，请查看目标群');
+      else message.warning(d.message || '发送失败');
+    } catch (e: any) { message.error(`测试失败：${e?.message || e}`); } finally { setNotifyTesting(false); }
+  }, []);
+
   useEffect(() => {
-    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins();
+    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins(); loadNotify();
     runChecks({ persist: false });   // 打开页面=预览当前状态，不写历史/台账（显式运行才记录）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -290,6 +338,10 @@ const PlatformHealthPage: React.FC = () => {
       render: (v: number) => <Tooltip title="仅计『复核确认生效』的修复；不含预览意图与未确认(FIX-FAIL)"><span style={{ color: v ? '#389e0d' : undefined }}>{v}</span></Tooltip> },
     { title: '耗时(ms)', dataIndex: 'duration_ms', key: 'duration_ms', width: 100 },
     { title: '覆盖域', dataIndex: 'scopes', key: 'scopes', ellipsis: true, render: (v: string[]) => (v || []).map((s) => <Tag key={s}>{s}</Tag>) },
+    {
+      title: '操作', key: 'op', width: 84, fixed: 'right',
+      render: (_: unknown, r: RunRow) => <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => openRunDetail(r.id)}>详情</Button>,
+    },
   ];
 
   const registryColumns: UnifiedTableColumn<RegistryRow>[] = [
@@ -531,7 +583,7 @@ const PlatformHealthPage: React.FC = () => {
             </Space>
             <StatusTrend runs={runs} />
           </div>
-        ) : <Empty description="尚未运行" />}
+        ) : <Empty description={err ? '加载失败，请点击右上角「刷新」重试' : '尚未运行'} />}
 
         <Divider style={{ margin: '14px 0 12px' }} />
 
@@ -581,11 +633,108 @@ const PlatformHealthPage: React.FC = () => {
             </Space>
           </Col>
         </Row>
+
+        {/* 告警通知：检测→通知闭环（跃迁/恢复/防抖），借鉴 Uptime Kuma / Alertmanager */}
+        <Divider style={{ margin: '12px 0 10px' }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+          <BellOutlined />
+          <b>告警通知（检测→通知闭环 · 跃迁/恢复/防抖）</b>
+          <Tooltip title="借鉴 Uptime Kuma / Alertmanager：仅在健康『跃迁恶化』或『恢复』时推送；连续 N 次不健康才告警，避免抖动轰炸。默认关闭，需开启开关才生效。支持企业微信/钉钉/飞书群机器人、Slack、自定义 Webhook。">
+            <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
+          </Tooltip>
+          <Tag color={notify.enabled && notify.channels.length ? 'green' : 'default'}>
+            {notify.enabled ? (notify.channels.length ? `已启用 · ${notify.channels.length} 渠道` : '已启用·未配渠道') : '未启用'}
+          </Tag>
+        </div>
+        <Row gutter={[16, 10]} align="middle">
+          <Col xs={12} md={4}><Space size={6}><Switch checked={notify.enabled} onChange={(v) => saveNotify({ enabled: v })} /><span>启用告警</span></Space></Col>
+          <Col xs={12} md={6}>
+            <Space size={6}><span style={{ color: '#8c8c8c' }}>连续</span>
+              <Select size="small" style={{ width: 78 }} value={notify.flap_threshold}
+                onChange={(v) => saveNotify({ flap_threshold: Number(v) })}
+                options={[1, 2, 3, 4, 5].map((n) => ({ label: `${n} 次`, value: n }))} />
+              <span>次不健康才告警</span>
+            </Space>
+          </Col>
+          <Col xs={12} md={5}><Space size={6}><Switch size="small" checked={notify.notify_recovery} onChange={(v) => saveNotify({ notify_recovery: v })} /><span>恢复时通知</span></Space></Col>
+        </Row>
+        <div style={{ marginTop: 8 }}>
+          {(notify.channels || []).map((ch, idx) => (
+            <Space key={idx} style={{ display: 'flex', marginBottom: 6 }} wrap>
+              <Select size="small" style={{ width: 130 }} value={ch.type} options={NOTIFY_TYPES}
+                onChange={(v) => { const arr = [...notify.channels]; arr[idx] = { ...arr[idx], type: v }; setNotify({ ...notify, channels: arr }); }} />
+              <Input size="small" style={{ width: 380 }} placeholder="webhook url（https://...）" value={ch.url}
+                onChange={(e) => { const arr = [...notify.channels]; arr[idx] = { ...arr[idx], url: e.target.value }; setNotify({ ...notify, channels: arr }); }} />
+              <Button size="small" danger icon={<DeleteOutlined />}
+                onClick={() => { const arr = notify.channels.filter((_, i) => i !== idx); setNotify({ ...notify, channels: arr }); saveNotify({ channels: arr }); }} />
+            </Space>
+          ))}
+          <Space wrap>
+            <Button size="small" icon={<PlusOutlined />}
+              onClick={() => setNotify({ ...notify, channels: [...(notify.channels || []), { type: 'wecom', url: '' }] })}>添加渠道</Button>
+            <Button size="small" icon={<SendOutlined />} loading={notifyTesting}
+              disabled={!notify.channels?.length} onClick={testNotify}>测试发送</Button>
+            <Button size="small" type="primary" loading={notifySaving}
+              onClick={() => saveNotify({ channels: notify.channels, enabled: notify.enabled, flap_threshold: notify.flap_threshold, notify_recovery: notify.notify_recovery })}>保存渠道</Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>群机器人填「完整 Webhook 地址」即可</Typography.Text>
+          </Space>
+          {notifyTestResult && (
+            <Alert style={{ marginTop: 8 }} type={notifyTestResult.success ? 'success' : 'error'} showIcon
+              message={notifyTestResult.message}
+              description={notifyTestResult.results?.length ? (
+                <ul style={{ paddingLeft: 16, margin: 0 }}>
+                  {notifyTestResult.results.map((r, i) => <li key={i} style={{ fontSize: 12 }}>{r.name || r.type}：{r.ok ? '✅ ok' : `❌ ${r.msg}`}</li>)}
+                </ul>
+              ) : undefined} />
+          )}
+        </div>
       </Card>
 
       <Card size="small" style={{ marginTop: 8 }}>
         <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
       </Card>
+
+      <Drawer
+        title={detailRun ? `巡检详情 · run#${detailRun.id}` : '巡检详情'}
+        width={760} open={detailOpen} onClose={() => setDetailOpen(false)}
+        destroyOnClose
+      >
+        {!detailRun ? <Empty description={detailLoading ? '加载中…' : '无数据'} /> : (
+          <>
+            <Descriptions size="small" column={2} bordered
+              items={[
+                { key: 'ts', label: '时间', children: detailRun.ts },
+                { key: 'trig', label: '触发', children: TRIGGER_CN[detailRun.trigger_by] || detailRun.trigger_by },
+                { key: 'mode', label: '模式', children: detailRun.mode === 'fix' ? '自修' : '只读' },
+                { key: 'deep', label: '深度', children: detailRun.deep ? '是' : '否' },
+                { key: 'status', label: '状态', children: STATUS_META[detailRun.status]?.text || detailRun.status },
+                { key: 'dur', label: '耗时(ms)', children: detailRun.duration_ms },
+                { key: 'cnt', label: '问题（高/中/低）', children: `${detailRun.total}（${detailRun.high}/${detailRun.medium}/${detailRun.low}）` },
+                { key: 'fix', label: '复核已修', children: detailRun.fixed },
+              ]}
+            />
+            <Divider style={{ margin: '14px 0 8px' }}>问题清单（{detailRun.issues?.length || 0}）</Divider>
+            {(detailRun.issues || []).length === 0 ? <Empty description="本次无问题" /> : (
+              <div style={{ maxHeight: 'calc(100vh - 340px)', overflow: 'auto' }}>
+                {detailRun.issues.map((i, idx) => (
+                  <div key={`${i.check}-${i.kind}-${i.subject || ''}-${idx}`}
+                    style={{ padding: '8px 0', borderBottom: '1px solid #f0f0f0' }}>
+                    <Space wrap size={6}>
+                      <Badge status={SEV_META[i.severity]?.color as any} text={SEV_META[i.severity]?.text || i.severity} />
+                      <Tag>{i.scope_cn || i.scope}</Tag>
+                      <Typography.Text strong>{i.kind}</Typography.Text>
+                      <Typography.Text type="secondary">{i.check}</Typography.Text>
+                      {i.subject && <Tag color="blue">{i.subject}</Tag>}
+                    </Space>
+                    <div style={{ fontSize: 12, color: '#595959', marginTop: 4, lineHeight: 1.6 }}>{i.detail}</div>
+                    {i.action && <div style={{ fontSize: 12, marginTop: 2, color: i.fix_verified === false ? '#cf1322' : '#389e0d' }}>{i.action}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </Drawer>
     </div>
   );
 };

@@ -635,7 +635,7 @@ export function createLowPolyHumanoid(opts = {}): THREE.Group {
 /** 加载进度指示器 */
 function Loader() {
   const { progress, active } = useProgress();
-  // eslint-disable-next-line react-hooks/rules-of-hooks
+   
   const [dots, setDots] = useState('');
   useEffect(() => {
     if (!active) return;
@@ -693,7 +693,7 @@ function buildGeneratedGroup(code: string): THREE.Group | null {
     const m = cleaned.match(/function\s+(create\w+)\s*\(/);
     if (!m) return null;
     const fnName = m[1];
-    // eslint-disable-next-line no-new-func
+     
     const factory = new Function('THREE', `${cleaned}\nreturn ${fnName}({ scale: 1 });`);
     const g = factory(THREE);
     if (g && (g as THREE.Object3D).isObject3D) return g as THREE.Group;

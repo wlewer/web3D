@@ -37,8 +37,8 @@ function detectGPU(): string {
 
 function detectWebGLVersion(): 1 | 2 | false {
   try {
-    if (!!document.createElement('canvas').getContext('webgl2')) return 2;
-    if (!!document.createElement('canvas').getContext('webgl')) return 1;
+    if (document.createElement('canvas').getContext('webgl2')) return 2;
+    if (document.createElement('canvas').getContext('webgl')) return 1;
     return false;
   } catch {
     return false;

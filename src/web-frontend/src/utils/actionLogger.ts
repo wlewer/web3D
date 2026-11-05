@@ -67,7 +67,7 @@ const DEFAULTS: Required<Pick<ActionLoggerOptions, 'enabled' | 'maxEntries' | 'c
 let state: Required<Pick<ActionLoggerOptions, 'enabled' | 'maxEntries' | 'consoleOutput' | 'autoListen'>> = { ...DEFAULTS };
 let ring: ActionLogEntry[] = [];
 let seq = 0;
-let listeners = new Set<(entry: ActionLogEntry) => void>();
+const listeners = new Set<(entry: ActionLogEntry) => void>();
 
 function now(): string {
   const d = new Date();
@@ -104,7 +104,7 @@ function push(entry: Omit<ActionLogEntry, 'ts'>, silent = false): ActionLogEntry
   if (ring.length > state.maxEntries) ring.splice(0, ring.length - state.maxEntries);
   seq++;
   if (!silent && state.consoleOutput) {
-    // eslint-disable-next-line no-console
+     
     console.debug(`[action] ${full.ts} [${full.type}] ${full.name}`, full.detail ?? '', full.path ? `| ${full.path}` : '');
   }
   listeners.forEach((fn) => { try { fn(full); } catch { /* listener 自身异常不阻断 */ } });

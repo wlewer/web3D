@@ -1126,7 +1126,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             const improved = refineMetrics?.IMPROVED;
             if (ssimB != null && ssimA != null) {
               message.success(
-                Boolean(improved)
+                improved
                   ? `精修完成！SSIM ${ssimB.toFixed(3)} → ${ssimA.toFixed(3)} ▲（已提升）`
                   : `精修完成！SSIM ${ssimB.toFixed(3)} → ${ssimA.toFixed(3)}（未提升，仅微调）`
               );

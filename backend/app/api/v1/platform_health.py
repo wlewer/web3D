@@ -21,6 +21,7 @@ from app.dependencies import require_role
 from app.services import platform_health as ph
 from app.services import health_store as hs
 from app.services import health_state as hstate
+from app.services import health_notify as hn
 
 router = APIRouter()
 
@@ -165,6 +166,37 @@ async def health_set_settings(body: SettingsBody, current_user: User = Depends(r
     except Exception:  # noqa: BLE001
         st["scheduler_running"] = False
     return st
+
+
+# ==================== 告警通知（检测→通知闭环，借鉴 Uptime Kuma / Alertmanager） ====================
+class NotifyBody(BaseModel):
+    enabled: Optional[bool] = None
+    channels: Optional[list] = None          # [{type,url,name?}] type: wecom|dingtalk|feishu|slack|generic
+    flap_threshold: Optional[int] = None     # 连续 N 次不健康才告警（防抖动）
+    notify_recovery: Optional[bool] = None
+
+
+@router.get("/health/notify", summary="读取告警通知配置（渠道/防抖阈值/恢复通知）")
+async def health_get_notify(current_user: User = Depends(require_role("admin"))):
+    return hn.get_config()
+
+
+@router.post("/health/notify", summary="更新告警通知配置（默认关闭，零影响）")
+async def health_set_notify(body: NotifyBody, current_user: User = Depends(require_role("admin"))):
+    patch = {k: v for k, v in body.dict().items() if v is not None}
+    return hn.set_config(patch)
+
+
+@router.post("/health/notify/test", summary="发送测试通知（验证渠道是否真能通）")
+async def health_test_notify(current_user: User = Depends(require_role("admin"))):
+    cfg = hn.get_config()
+    if not cfg.get("channels"):
+        return {"success": False, "message": "尚未配置任何通知渠道", "results": []}
+    results = hn.send_test(cfg)
+    return {"success": any(r.get("ok") for r in results),
+            "message": "已发送，请查看目标群是否收到" if any(r.get("ok") for r in results)
+                       else "全部渠道发送失败，请检查 url/网络",
+            "results": results}
 
 
 # ==================== 问题生命周期台账（新/持续/已恢复） ====================

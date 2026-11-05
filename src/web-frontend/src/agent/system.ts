@@ -51,7 +51,7 @@ export async function createAgentSystem(opts: AgentSystemOptions) {
     agent,
     host: opts.host,
     /** 统一派发入口：自动注入 host 上下文（插件 handler 可取宿主能力） */
-    dispatch: (type: string, payload: any, ctx: CommandContext = {}) =>
+    dispatch: (type: string, payload: unknown, ctx: CommandContext = {}) =>
       bus.dispatch(type, payload, { ...ctx, host: opts.host } as CommandContext & { host: Host }),
     /** 插件提供的全部 tool 定义（喂给 LLM 的"说明书"） */
     tools: () => registry.allTools(),

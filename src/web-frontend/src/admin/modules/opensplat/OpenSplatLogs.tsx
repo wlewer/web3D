@@ -343,7 +343,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
    */
   const openDirectory = async (task: any, dirType: 'work' | 'root' | 'log' = 'work') => {
     // 提取纯 uid（去掉 opensplat_ 前缀）
-    let rawId = task.task_id || task.uid || '';
+    const rawId = task.task_id || task.uid || '';
     const uid = rawId.replace(/^opensplat_/, '');
 
     let targetPath: string;

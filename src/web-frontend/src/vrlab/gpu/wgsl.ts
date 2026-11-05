@@ -11,7 +11,8 @@
  * 注：曾尝试"先压缩可见列表再排序"，实测更慢（原子压缩 + 间接派发开销 > 省下的排序量），已回退。
  */
 export const WGSL_COMPUTE = /* wgsl */ `
-  const BINS: u32 = 2048u;
+  const BINS: u32 = 16384u; // 深度桶（32768 实测无质量收益，prefix 成本翻倍 ⇒ 保留 16384）
+  const SEQ_SCATTER: bool = __SEQSCAT__;
   struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
   @group(0) @binding(0) var<uniform> u: Uni;
   @group(0) @binding(1) var<storage, read> pos: array<vec4<f32>>;
@@ -26,25 +27,47 @@ export const WGSL_COMPUTE = /* wgsl */ `
     if (i >= u.n) { return; }
     let clip = projOut[i * 3u];
     if (!(clip.w > 0.0)) {
-      keys[i] = 2047u;
-      atomicAdd(&hist[2047u], 1u);
+      keys[i] = BINS - 1u;
+      atomicAdd(&hist[BINS - 1u], 1u);
       return;
     }
     let ndc = clamp(clip.z / clip.w, -1.0, 1.0);
     let d = ndc * 0.5 + 0.5;
-    var k = u32(clamp((1.0 - d) * 2047.0, 0.0, 2047.0));
-    if (k >= 2048u) { k = 2047u; }
+    var k = u32(clamp((1.0 - d) * (f32(BINS) - 1.0), 0.0, f32(BINS) - 1.0));
+    if (k >= BINS) { k = BINS - 1u; }
     keys[i] = k;
     atomicAdd(&hist[k], 1u);
   }
 
-  @compute @workgroup_size(1)
-  fn prefix() {
-    var sum = 0u;
-    for (var b = 0u; b < BINS; b = b + 1u) {
-      let c = atomicLoad(&hist[b]);
-      atomicStore(&hist[b], sum);
-      sum = sum + c;
+  // 并行前缀和：256 线程 × 每线程 BINS/256 个桶（两阶段扫描），
+  // 避免"单线程遍历 16384 桶"成为帧内热点（实测曾占 8.4ms）
+  var<workgroup> partial: array<u32, 256>;
+
+  @compute @workgroup_size(256)
+  fn prefix(@builtin(local_invocation_id) lid: vec3<u32>) {
+    let tid = lid.x;
+    let CHUNK: u32 = BINS / 256u;
+    var localSum = 0u;
+    for (var i = 0u; i < CHUNK; i = i + 1u) {
+      localSum = localSum + atomicLoad(&hist[tid * CHUNK + i]);
+    }
+    partial[tid] = localSum;
+    workgroupBarrier();
+    if (tid == 0u) {
+      var acc = 0u;
+      for (var i = 0u; i < 256u; i = i + 1u) {
+        let v = partial[i];
+        partial[i] = acc;
+        acc = acc + v;
+      }
+    }
+    workgroupBarrier();
+    var run = partial[tid];
+    for (var i = 0u; i < CHUNK; i = i + 1u) {
+      let bidx = tid * CHUNK + i;
+      let c = atomicLoad(&hist[bidx]);
+      atomicStore(&hist[bidx], run);
+      run = run + c;
     }
   }
 
@@ -52,8 +75,13 @@ export const WGSL_COMPUTE = /* wgsl */ `
   fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.n) { return; }
+    // 诊断模式：顺序写（不做原子、不随机跳转）⇒ 用于区分"原子竞争"与"随机写内存"
+    if (SEQ_SCATTER) {
+      order[i] = i;
+      return;
+    }
     var k = keys[i];
-    if (k >= 2048u) { k = 2047u; }
+    if (k >= BINS) { k = BINS - 1u; }
     let slot = atomicAdd(&hist[k], 1u);
     if (slot < u.n) { order[slot] = i; }
   }
@@ -87,6 +115,8 @@ export const WGSL_INDIRECT = /* wgsl */ `
  */
 export const WGSL_RENDER_TEMPLATE = /* wgsl */ `
   const SIGMUL: f32 = __SIGMUL__;
+  const AC: f32 = __AC__; // 截断能量补偿（与 project 保持一致）
+  const SOFT_EDGE: bool = __SOFTEDGE__;
 
   struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
   struct Cam { right: vec4<f32>, up: vec4<f32>, fwd: vec4<f32>, viewport: vec4<f32>, eye: vec4<f32> };
@@ -94,6 +124,7 @@ export const WGSL_RENDER_TEMPLATE = /* wgsl */ `
   @group(0) @binding(1) var<uniform> cam: Cam;
   @group(0) @binding(4) var<storage, read> order: array<u32>;
   @group(0) @binding(8) var<storage, read> projOut: array<vec4<f32>>; // 每颗 3 个 vec4：clip / ellipse / color
+  @group(0) @binding(9) var<storage, read> fadeArr: array<f32>;        // 每颗的淡入系数（0..1）
 
   struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -108,14 +139,15 @@ export const WGSL_RENDER_TEMPLATE = /* wgsl */ `
     let clip = projOut[e];
     let ell = projOut[e + 1u];
     var out: VOut;
-    out.color = projOut[e + 2u];
+    let c0 = projOut[e + 2u];
+    out.color = vec4<f32>(c0.rgb, c0.a * fadeArr[idx]);
     out.uv = vec2<f32>(0.0);
 
-    var off = array<vec2<f32>, 6>(
-      vec2<f32>(-2.0, -2.0), vec2<f32>(2.0, -2.0), vec2<f32>(-2.0, 2.0),
-      vec2<f32>(-2.0, 2.0), vec2<f32>(2.0, -2.0), vec2<f32>(2.0, 2.0)
+    // 三角带（triangle-strip）只需 4 个顶点/颗：(-1,-1) (1,-1) (-1,1) (1,1)
+    var off = array<vec2<f32>, 4>(
+      vec2<f32>(-2.0, -2.0), vec2<f32>(2.0, -2.0), vec2<f32>(-2.0, 2.0), vec2<f32>(2.0, 2.0)
     );
-    let o = off[vi];
+    let o = off[min(vi, 3u)];
     out.uv = o * 0.5;
 
     // 被剔除（r1<=0）或透明 ⇒ 推到裁剪空间外，不产生任何填充
@@ -140,7 +172,11 @@ export const WGSL_RENDER_TEMPLATE = /* wgsl */ `
   fn fs(in: VOut) -> @location(0) vec4<f32> {
     let rr = dot(in.uv, in.uv);
     if (rr > 1.0) { discard; }
-    let a = in.color.a * exp(-0.5 * SIGMUL * SIGMUL * rr);
+    // 边缘软化：把"到 rr=1 的硬截断"改成最后 12% 的平滑过渡，减少硬切边造成的锯齿/颗粒
+    // WGSL 没有三元运算符：用 select(false值, true值, 条件)
+    let edgeFade = select(1.0, 1.0 - smoothstep(0.88, 1.0, rr), SOFT_EDGE);
+    // 截断补偿：四边形只到 Tσ，边缘权重 exp(-T²/2) 不等于 0，乘 AC 让总能量≈完整高斯
+    let a = in.color.a * exp(-0.5 * SIGMUL * SIGMUL * rr) * AC * edgeFade;
     if (a < 0.0025) { discard; }
     return vec4<f32>(in.color.rgb * a, a);
   }
@@ -225,11 +261,15 @@ export const WGSL_PROJECT = /* wgsl */ `
   const EWA_ON: bool = __EWA__;
   const SIGMUL: f32 = __SIGMUL__;
   const MAXR: f32 = __MAXR__;
+  const AC: f32 = __AC__; // 截断能量补偿：1/(1-exp(-T²/2))
+  const SHSTRIDE: u32 = __SHSTRIDE__u; // 每颗 SH 系数个数（9 或 24）
   const AA_ON: bool = __AA__;
   const FILTER: f32 = __FILTER__;
   const MINR: f32 = __MINR__;
   const SH_ON: bool = __SHON__;
   const SH_APPLY: bool = __SHAPPLY__;
+  const FUSE_KEY: bool = __FUSEKEY__;
+  const BINS: u32 = 16384u; // project 内做 keygen 需要用
 
   struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
   struct Cam { right: vec4<f32>, up: vec4<f32>, fwd: vec4<f32>, viewport: vec4<f32>, eye: vec4<f32> };
@@ -244,6 +284,8 @@ export const WGSL_PROJECT = /* wgsl */ `
   // ★ 一个缓冲装三样：每颗高斯 3 个 vec4（clip / ellipse / color），
   //   这样 project 只用 7 个 storage buffer（默认上限 8），不会爆 maxStorageBuffersPerShaderStage
   @group(0) @binding(7) var<storage, read_write> projOut: array<vec4<f32>>;
+  @group(0) @binding(10) var<storage, read_write> keys: array<u32>;
+  @group(0) @binding(11) var<storage, read_write> hist: array<atomic<u32>>;
 
 
   @compute @workgroup_size(256)
@@ -253,6 +295,19 @@ export const WGSL_PROJECT = /* wgsl */ `
     let c = pos[i].xyz;
     let clip = u.viewProj * vec4<f32>(c, 1.0);
     projOut[i * 3u] = clip;
+    // 可选：与投影同一次遍历算深度键（?fuse=0 关闭，退回独立 keygen）
+    if (FUSE_KEY) {
+    if (clip.w > 0.0) {
+      let ndc = clamp(clip.z / clip.w, -1.0, 1.0);
+      var kk = u32(clamp((1.0 - (ndc * 0.5 + 0.5)) * (f32(BINS) - 1.0), 0.0, f32(BINS) - 1.0));
+      if (kk >= BINS) { kk = BINS - 1u; }
+      keys[i] = kk;
+      atomicAdd(&hist[kk], 1u);
+    } else {
+      keys[i] = 16383u;
+      atomicAdd(&hist[16383u], 1u);
+    }
+    }
     if (!(clip.w > 0.05)) { projOut[i * 3u + 1u] = vec4<f32>(0.0); projOut[i * 3u + 2u] = vec4<f32>(0.0); return; }
 
     // 颜色：DC + SH1（视角相关）
@@ -261,10 +316,30 @@ export const WGSL_PROJECT = /* wgsl */ `
     if (SH_ON) {
       let dir = normalize(c - cam.eye.xyz);
       let SH_C1 = 0.4886025119029199;
-      let so = i * 9u;
-      let cr = SH_C1 * (-dir.y * sh1[so] + dir.z * sh1[so + 3u] - dir.x * sh1[so + 6u]);
-      let cg = SH_C1 * (-dir.y * sh1[so + 1u] + dir.z * sh1[so + 4u] - dir.x * sh1[so + 7u]);
-      let cb = SH_C1 * (-dir.y * sh1[so + 2u] + dir.z * sh1[so + 5u] - dir.x * sh1[so + 8u]);
+      // 8 个系数按"系数优先"存放：[c1R,c1G,c1B, c2R..c2B, … c8R..c8B]
+      let so = i * SHSTRIDE;
+      let C2A = 1.0925484305920792;
+      let C2B = 0.31539156525252005;
+      let C2C = 0.5462742152960396;
+      let yy = dir.y; let zz = dir.z; let xx = dir.x;
+      let cr = SH_C1 * (-yy * sh1[so] + zz * sh1[so + 3u] - xx * sh1[so + 6u])
+             + C2A * xx * yy * sh1[so + 9u]
+             - C2A * yy * zz * sh1[so + 12u]
+             + C2B * (3.0 * zz * zz - 1.0) * sh1[so + 15u]
+             - C2A * xx * zz * sh1[so + 18u]
+             + C2C * (xx * xx - yy * yy) * sh1[so + 21u];
+      let cg = SH_C1 * (-yy * sh1[so + 1u] + zz * sh1[so + 4u] - xx * sh1[so + 7u])
+             + C2A * xx * yy * sh1[so + 10u]
+             - C2A * yy * zz * sh1[so + 13u]
+             + C2B * (3.0 * zz * zz - 1.0) * sh1[so + 16u]
+             - C2A * xx * zz * sh1[so + 19u]
+             + C2C * (xx * xx - yy * yy) * sh1[so + 22u];
+      let cb = SH_C1 * (-yy * sh1[so + 2u] + zz * sh1[so + 5u] - xx * sh1[so + 8u])
+             + C2A * xx * yy * sh1[so + 11u]
+             - C2A * yy * zz * sh1[so + 14u]
+             + C2B * (3.0 * zz * zz - 1.0) * sh1[so + 17u]
+             - C2A * xx * zz * sh1[so + 20u]
+             + C2C * (xx * xx - yy * yy) * sh1[so + 23u];
       if (SH_APPLY) { rgb = clamp(base.rgb + vec3<f32>(cr, cg, cb), vec3<f32>(0.0), vec3<f32>(1.0)); }
     }
     projOut[i * 3u + 2u] = vec4<f32>(rgb, base.a);
@@ -323,6 +398,12 @@ export const WGSL_PROJECT = /* wgsl */ `
       projOut[i * 3u + 1u] = vec4<f32>(0.0); // r1 = 0 ⇒ 顶点阶段直接丢弃
       return;
     }
+    // ★ 超大 splat 剔除：原始半径远超上限通常意味着相机贴进了几何内部，
+    //   这类 splat clamp 之后仍会产生巨量填充（实测会让远距视角掉到 1fps）
+    if (max(r1, r2) > MAXR * 8.0) {
+      projOut[i * 3u + 1u] = vec4<f32>(0.0);
+      return;
+    }
     let clampK = min(1.0, MAXR / max(r1, r2));
     projOut[i * 3u + 1u] = vec4<f32>(r1 * clampK, r2 * clampK, cos(theta), sin(theta));
   }
@@ -338,7 +419,11 @@ export function buildProjectShader(o: RenderShaderOptions): string {
     .replace('__FILTER__', o.filterPx2.toFixed(3))
     .replace('__MINR__', o.minPx.toFixed(2))
     .replace('__SHON__', o.sh ? 'true' : 'false')
-    .replace('__SHAPPLY__', (o.shApply ?? o.sh) ? 'true' : 'false');
+    .replace('__SHAPPLY__', (o.shApply ?? o.sh) ? 'true' : 'false')
+    .replace('__AC__', (o.alphaComp ?? 1).toFixed(6))
+    .replace('__FUSEKEY__', (o.fuseKey ?? true) ? 'true' : 'false')
+    .replace('__SEQSCAT__', o.seqScatter ? 'true' : 'false')
+    .replace('__SHSTRIDE__', String(o.shCoeffs ?? 9));
 }
 
 export interface RenderShaderOptions {
@@ -351,6 +436,20 @@ export interface RenderShaderOptions {
   sh: boolean;
   /** 仅诊断：SH 计算但不应用（隔离数学 vs 管线） */
   shApply?: boolean;
+  /** 截断能量补偿因子（由 trunc 半径自动推出） */
+  alphaComp?: number;
+  /** 每颗 SH 系数个数（9=SH1, 24=SH1+SH2），默认 9 */
+  shCoeffs?: number;
+  /** 是否把 keygen 合并进 project（默认 true） */
+  fuseKey?: boolean;
+  /** 诊断：scatter 顺序写（不做原子），用于瓶颈判定 */
+  seqScatter?: boolean;
+  /** present pass 输出锐化强度（0 关闭；DRS 放大时建议 0.2~0.5） */
+  sharpen?: number;
+  /** present pass 是否做 sRGB 编码（默认 false，与产品基线一致） */
+  encodeSrgb?: boolean;
+  /** 片元边缘软化（默认开） */
+  softEdge?: boolean;
   /** 仅诊断：把 |sh1| 当颜色输出 */
   shDebug?: boolean;
   /** 0=关闭；1=计算但不应用（诊断）；2=正常使用 */
@@ -368,5 +467,70 @@ export function buildRenderShader(o: RenderShaderOptions): string {
     .replace('__MINR__', o.minPx.toFixed(2))
     .replace('__SHON__', o.sh ? 'true' : 'false')
     .replace('__SHAPPLY__', (o.shApply ?? o.sh) ? 'true' : 'false')
-    .replace('__SHDBG__', o.shDebug ? 'true' : 'false');
+    .replace('__SHDBG__', o.shDebug ? 'true' : 'false')
+    .replace('__AC__', (o.alphaComp ?? 1).toFixed(6))
+    .replace('__SOFTEDGE__', (o.softEdge ?? true) ? 'true' : 'false');
+}
+
+
+/**
+ * 输出色彩管线（sRGB 编码）
+ * ---------------------------------------------------------------------------
+ * 为什么需要：3DGS 的 alpha 混合发生在**线性域**，而 canvas（bgra8unorm）被浏览器按 sRGB 解释。
+ * 直接把线性值写进 canvas ⇒ 整体偏暗/偏色（实测与产品基线 Spark 的一致性只有 PSNR 15.5dB）。
+ * 正确做法：场景先混合到离屏纹理（线性），再由本 pass 做 sRGB 传递函数编码后输出。
+ */
+export const WGSL_PRESENT_TEMPLATE = /* wgsl */ `
+  @group(0) @binding(0) var src: texture_2d<f32>;
+  @group(0) @binding(1) var samp: sampler;
+
+  struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+  @vertex
+  fn vs(@builtin(vertex_index) vi: u32) -> VOut {
+    // 全屏三角形
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var out: VOut;
+    out.pos = vec4<f32>(p[vi], 0.0, 1.0);
+    out.uv = vec2<f32>((p[vi].x + 1.0) * 0.5, 1.0 - (p[vi].y + 1.0) * 0.5);
+    return out;
+  }
+
+  /** 线性 → sRGB（精确传递函数） */
+  fn srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+  }
+
+  const SHARPEN: f32 = __SHARPEN__;   // 0 = 关闭；建议 0.2~0.5（DRS 放大时改善锐度）
+  const ENC_SRGB: bool = __SRGB__;    // 是否做 sRGB 编码（产品基线 Spark 不做，默认 false）
+
+  @fragment
+  fn fs(in: VOut) -> @location(0) vec4<f32> {
+    var c = textureSample(src, samp, in.uv).rgb;
+    if (SHARPEN > 0.0) {
+      // 5 抽样锐化（中心 + 上下左右），纹理空间 1 像素偏移
+      let d = __TEXEL__; // 单个纹理像素的 uv 步长
+      let up = textureSample(src, samp, in.uv + vec2<f32>(0.0, -d.y)).rgb;
+      let dn = textureSample(src, samp, in.uv + vec2<f32>(0.0,  d.y)).rgb;
+      let lf = textureSample(src, samp, in.uv + vec2<f32>(-d.x, 0.0)).rgb;
+      let rt = textureSample(src, samp, in.uv + vec2<f32>( d.x, 0.0)).rgb;
+      let blur = (up + dn + lf + rt) * 0.25;
+      c = c + (c - blur) * SHARPEN;
+      c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    if (ENC_SRGB) { c = srgb(c); }
+    return vec4<f32>(c, 1.0);
+  }
+`;
+
+
+/** 生成 present 着色器（锐化强度 + 是否 sRGB 编码 + 纹理像素步长） */
+export function buildPresentShader(opts: { sharpen?: number; encodeSrgb?: boolean; texel?: [number, number] }): string {
+  const [tw, th] = opts.texel ?? [1 / 1000, 1 / 1000];
+  return WGSL_PRESENT_TEMPLATE
+    .replace('__SHARPEN__', (opts.sharpen ?? 0).toFixed(3))
+    .replace('__SRGB__', opts.encodeSrgb ? 'true' : 'false')
+    .replace('__TEXEL__', `vec2<f32>(${tw.toFixed(6)}, ${th.toFixed(6)})`);
 }

@@ -47,6 +47,6 @@ export function createAgentBase(opts: {
     registry: new CommandRegistry(bus),
     agent,
     /** 直接派发命令（UI / 脚本 / MCP 共用入口） */
-    dispatch: (type: string, payload: any, ctx: CommandContext = {}) => bus.dispatch(type, payload, ctx),
+    dispatch: (type: string, payload: unknown, ctx: CommandContext = {}) => bus.dispatch(type, payload, ctx),
   };
 }

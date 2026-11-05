@@ -433,6 +433,15 @@ def create_application() -> FastAPI:
     # ★ 文本型静态资源 gzip（小程序 web-view 首屏瓶颈：viewer26 = 29 个脚本约 3.5MB）
     #   只压 /app 下的 js/css/html/json…；模型二进制（ply/spz/sog/glb/webp）一律不压。
     application.add_middleware(SelectiveGZipMiddleware, minimum_size=1024, compresslevel=6)
+
+    # ★ SuperSplat 编辑器强制协商缓存（仅 /app/supersplat/ 前缀，2026-11-04）
+    #   背景：官方编辑器的 webp.wasm / webp.mjs / index.js **文件名不带内容哈希**，升级即同名覆盖。
+    #   实测 2.32.5 → 3.7.0 的 static/lib/webp/webp.wasm 内容已变（md5 不同）；若浏览器复用了旧 wasm
+    #   而 index.js 已是新版，WASM 版 libwebp 的 ABI 不匹配 → _webp_decode_rgba 恒返回 0 →
+    #   编辑器对**任何模型**都报 "WebP decode failed while loading ..."（用户实测：徽标已是 v3.7.0
+    #   却全部解码失败；全新浏览器配置无法复现 ⇒ 即旧资源复用的典型症状）。
+    #   注：真正生效的修复在 FixedMimeStaticFiles._apply_model_headers（把 .wasm/.mjs 纳入 no-cache），
+    #   见下方静态服务类；此处不额外挂全局中间件（避免包裹 SSE 流式接口）。
     
     # 配置限流中间件
     setup_rate_limiting(application)
@@ -482,9 +491,14 @@ def create_application() -> FastAPI:
                     #   彩虹噪点 + 反复校验失败闪烁（无痕模式正常实锤）。改协商缓存：
                     #   带 ETag/Last-Modified，命中即 304，正确性优先且开销极小。
                     resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
-                elif ext in ('.html', '.js', '.css'):
-                    # ★ 静态脚本/样式用 no-cache：浏览器每次都向服务器验证（304 即可），
+                elif ext in ('.html', '.js', '.css', '.mjs', '.wasm'):
+                    # ★ 静态脚本/样式/模块用 no-cache：浏览器每次都向服务器验证（304 即可），
                     #   避免改完 viewer26 后用户浏览器磁盘缓存命中导致修复不生效
+                    # ★ 2026-11-04 补 .mjs/.wasm（漏项实锤）：SuperSplat 编辑器 v2.32.5→v3.7.0 升级时
+                    #   index.js（.js，已 no-cache）刷新了，但 static/lib/webp/webp.wasm 命中旧缓存
+                    #   （.wasm 不在名单）⇒ 新 JS 配旧 WASM，libwebp ABI 不匹配，解码恒失败，
+                    #   编辑器对任何模型都报 "WebP decode failed while loading ..."。
+                    #   这类"同名不带哈希 + 不在协商名单"的资源，升级必然踩坑，故一并纳入。
                     resp.headers['Cache-Control'] = 'no-cache, must-revalidate'
 
             def file_response(self, *args, **kwargs):

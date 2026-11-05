@@ -479,7 +479,79 @@ def check_plugin_contract(ctx: Ctx) -> list:
     return out
 
 
-# ==================== 修复实现（每个修复都必须"复核生效"才算完成，杜绝假修复） ====================_PORT_BY_NAME = {name: port for port, name in PORTS}
+# ==================== 巡检自身健康（防止"没巡检却显绿"） ====================
+@register_check("data_source", scope="core", order=3, title="数据源可用性（巡检可信前提）",
+                default_severity="high", module="健康巡检 / 数据源",
+                route="/admin/settings/platform-health", entry="PlatformHealthPage",
+                description="核对巡检所依赖的 web3d.db 是否存在、关键表是否可查询。"
+                            "数据源不可达时，collision/lod/task 等依赖数据的检查会静默返回空，"
+                            "使结果『看起来健康』——本项把这种『测不了却显绿』如实标高危。",
+                boundary="只读探测（select count）；不建库、不改任何业务数据。")
+def check_data_source(ctx: Ctx) -> list:
+    if not DB.is_file():
+        return [{"kind": "db_missing", "severity": "high", "subject": "web3d.db",
+                 "detail": "web3d.db 不存在 ⇒ 依赖数据的检查无法核对，当前『健康』不可信"}]
+    try:
+        c = _db(True)
+        try:
+            for t in ("models_3d", "convert_tasks"):
+                c.execute(f"select count(*) from {t}").fetchone()
+        finally:
+            c.close()
+    except Exception as e:  # noqa: BLE001
+        return [{"kind": "db_unreachable", "severity": "high", "subject": "web3d.db",
+                 "detail": f"web3d.db 关键表查询失败（{type(e).__name__}: {e}）"
+                           f"⇒ 依赖数据的检查结果不可信"}]
+    return []
+
+
+def _auto_stale(last_auto: Optional[str], interval_min: int, now: Optional[datetime] = None,
+                slack_min: int = 5) -> Optional[bool]:
+    """★ 纯函数（可单测）：自动巡检是否已停摆。
+    返回 True=停摆、False=正常、None=从未运行过（另判）。宽限 = 2×间隔 + slack。"""
+    if not last_auto:
+        return None
+    now = now or datetime.now()
+    try:
+        dt = datetime.strptime(str(last_auto), "%Y-%m-%d %H:%M:%S")
+    except Exception:  # noqa: BLE001
+        return None
+    age_min = (now - dt).total_seconds() / 60.0
+    return age_min > max(1, int(interval_min)) * 2 + slack_min
+
+
+@register_check("watchdog_freshness", scope="core", order=4, title="自动巡检心跳（死信开关）",
+                default_severity="high", module="健康巡检 / 调度",
+                route="/admin/settings/platform-health", entry="PlatformHealthPage",
+                description="借鉴 Healthchecks.io 死信开关：自动巡检已启用但长时间未运行（调度器停摆/"
+                            "服务重启后未恢复）时告警——否则『没人巡检』会被误当成『一直健康』。",
+                boundary="只读检查历史与配置；不自动重启调度器（重启属运维动作，需人工确认）。")
+def check_watchdog_freshness(ctx: Ctx) -> list:
+    try:
+        from app.services import health_store as hs
+        st = hs.get_settings()
+        if not st.get("enabled"):
+            return []
+        interval = int(st.get("interval_min") or 30)
+        last = hs.last_auto_ts()
+        stale = _auto_stale(last, interval)
+        if stale is None:
+            return [{"kind": "auto_never_run", "severity": "medium", "subject": "scheduler",
+                     "detail": "已启用自动巡检但从未自动运行 ⇒ 调度器可能未启动，当前『绿色』不可信，"
+                               "请检查后端调度器/配置是否生效"}]
+        if stale:
+            age = int((datetime.now() - datetime.strptime(last)).total_seconds() / 60)
+            return [{"kind": "auto_stale", "severity": "high", "subject": "scheduler",
+                     "detail": f"自动巡检已 {age} 分钟未运行（间隔 {interval} 分钟，宽限 "
+                               f"{interval * 2 + 5}）⇒ 调度器停摆/重启后未恢复，"
+                               f"当前健康状态可能已过期，不可信"}]
+        return []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# ==================== 修复实现（每个修复都必须"复核生效"才算完成，杜绝假修复） ====================
+_PORT_BY_NAME = {name: port for port, name in PORTS}
 
 
 def _start_service(which: str, verify_sec: int = 20) -> tuple:
@@ -689,6 +761,13 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
             rep["run_id"] = _hs.save_run(rep, trigger_by=trigger, duration_ms=rep["duration_ms"])
         except Exception:  # noqa: BLE001
             rep["run_id"] = None
+        # ★ 告警通知（跃迁/恢复/防抖）：仅在真实巡检落库后触发；发送不阻塞主流程、失败不影响巡检。
+        try:
+            from app.services import health_notify as _hnotify
+            if rep.get("run_id") is not None:
+                rep["notify_results"] = await asyncio.to_thread(_hnotify.maybe_notify, rep)
+        except Exception:  # noqa: BLE001
+            rep["notify_results"] = []
     return rep
 
 

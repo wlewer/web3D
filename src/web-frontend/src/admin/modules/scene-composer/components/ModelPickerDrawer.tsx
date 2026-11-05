@@ -110,7 +110,7 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
     });
     return [...map.entries()].sort((a, b) => b[1] - a[1]);
   }, [list]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+   
   const filtered = useMemo(
     () => list.filter((m) => matchKw(m) && (fmt === 'all' || formatBadgeOf(m) === fmt)),
     [list, kw, fmt],

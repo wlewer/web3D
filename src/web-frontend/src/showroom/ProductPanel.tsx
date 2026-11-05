@@ -75,7 +75,7 @@ export function ProductPanel({
   // 切换商品时收起标注卡（非受控态；受控态由宿主按「当前商品是否含该标注」自愈）
   useEffect(() => {
     setInnerNoteId(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [product?.productKey]);
   const rootCls = `sr-right${collapsed ? ' is-collapsed' : ''}`;
   // ★ 空态：优先展示空间介绍（避免右侧空荡荡）

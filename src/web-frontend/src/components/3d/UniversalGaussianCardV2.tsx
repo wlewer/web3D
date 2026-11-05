@@ -546,7 +546,7 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
       const isFlat = maxSize > 0 && minSize / maxSize < 0.35;
 
       let cameraOffset: THREE.Vector3;
-      let upVector = new THREE.Vector3(0, 1, 0);
+      const upVector = new THREE.Vector3(0, 1, 0);
 
       if (isFlat && sy <= sx && sy <= sz) {
         // 扁平物体且Y轴最小：从上方俯视（适合盘状、扫描类模型）
