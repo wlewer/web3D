@@ -65,7 +65,7 @@ export function getWsUrl(): string {
 
 /**
  * 构建完整 API URL
- * @example buildApiUrl('/api/v1/generation/submit') → 'http://localhost:8000/api/v1/generation/submit'
+ * @example buildApiUrl('/api/v1/generation/upload') → 'http://localhost:8000/api/v1/generation/upload'
  */
 export function buildApiUrl(path: string): string {
   const base = getApiBase();

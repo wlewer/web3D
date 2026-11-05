@@ -115,26 +115,19 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       onOk: async () => {
         setStoppingTaskId(tid);
         try {
-          // ★ v2.60 同时停止 Docker 容器（Python early-stop 只停子进程，容器仍在运行）
-          const [stopResp, dockerResp] = await Promise.allSettled([
-            fetch(buildApiUrl(`/api/v1/experimental/task/${tid}/early-stop`), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-            }),
-            fetch(buildApiUrl('/api/v1/docker/containers/stop'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ task_id: tid }),
-            }),
-          ]);
-          const stopOk = stopResp.status === 'fulfilled' && stopResp.value?.ok;
-          const dockerOk = dockerResp.status === 'fulfilled' && dockerResp.value?.ok;
-          if (stopOk && dockerOk) {
-            message.success(`任务 ${tid} 已停止（Docker 容器已关闭）`);
-          } else if (stopOk) {
-            message.success(`任务 ${tid} 已停止（Docker 关闭可能延迟，请手动确认）`);
+          // ★ 2026-11-06（前端契约核对）：原来这里还并发 POST /api/v1/docker/containers/stop，
+          //   但后端根本没有该路由（恒 404），且 early-stop 内部已在收尾时调用
+          //   _cleanup_opensplat_docker_containers() 清理容器。保留它会永远走
+          //   「Docker 关闭可能延迟」分支，等于界面谎报容器未关。
+          const stopResp = await fetch(buildApiUrl(`/api/v1/experimental/task/${tid}/early-stop`), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+          });
+          const stopOk = stopResp.ok;
+          if (stopOk) {
+            message.success(`任务 ${tid} 已停止（容器由后端收尾一并清理）`);
           } else {
-            const d = stopResp.status === 'fulfilled' ? await stopResp.value?.json().catch(() => ({})) : {};
+            const d = await stopResp.json().catch(() => ({}));
             message.error(d.detail || `停止失败`);
           }
           fetchTasks(pagination.current, pagination.pageSize); // 刷新当前页

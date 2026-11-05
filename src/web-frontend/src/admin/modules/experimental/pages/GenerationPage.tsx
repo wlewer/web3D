@@ -66,7 +66,7 @@ const MODES: GenerationMode[] = [
       { text: '高质量', class: 'badge-gpu' },
       { text: 'GPU', class: 'badge-gpu' },
     ],
-    endpoint: '/api/v1/generation/hunyuan3d',
+    endpoint: '/api/v1/generation/upload',
     mockTime: 5000,
   },
   {
@@ -79,7 +79,7 @@ const MODES: GenerationMode[] = [
       { text: '极速', class: 'badge-fast' },
       { text: '9GB', class: 'badge-gpu' },
     ],
-    endpoint: '/api/v1/generation/sf3d',
+    endpoint: '/api/v1/generation/sf3d/upload',
     mockTime: 500,
   },
   {
@@ -92,7 +92,7 @@ const MODES: GenerationMode[] = [
       { text: '<1秒', class: 'badge-fast' },
       { text: '4-6GB', class: 'badge-gpu' },
     ],
-    endpoint: '/api/v1/generation/triposr',
+    endpoint: '/api/v1/generation/triposr/upload',
     mockTime: 800,
   },
   {
@@ -105,7 +105,7 @@ const MODES: GenerationMode[] = [
       { text: '高质量', class: 'badge-gpu' },
       { text: '8-12GB', class: 'badge-gpu' },
     ],
-    endpoint: '/api/v1/generation/instantmesh',
+    endpoint: '/api/v1/generation/instantmesh/upload',
     mockTime: 15000,
   },
   {
@@ -349,7 +349,7 @@ export const ExperimentalGeneration: React.FC = () => {
       }
 
       const result = await response.json();
-      const taskId = result.task_id;
+      const taskId = result.uid || result.task_id;
       setSuccess('任务已提交，正在生成3D模型...');
       
       // 真实轮询后端API获取生成进度
@@ -367,7 +367,7 @@ export const ExperimentalGeneration: React.FC = () => {
     
     pollTimerRef.current = setInterval(async () => {
       try {
-        const response = await fetch(buildApiUrl(`/api/v1/experimental/task/${taskId}`), {
+        const response = await fetch(buildApiUrl(`/api/v1/generation/status/${taskId}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -399,7 +399,7 @@ export const ExperimentalGeneration: React.FC = () => {
           setStatusText('生成完成！');
           
           // 设置真实模型URL
-          const modelUrl = buildApiUrl(`/api/v1/experimental/download/${taskId}`);
+          const modelUrl = buildApiUrl(`/api/v1/generation/download/${taskId}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
