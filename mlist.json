@@ -1,0 +1,1 @@
+{"detail":[{"type":"less_than_equal","loc":["query","page_size"],"msg":"Input should be less than or equal to 100","input":"400","ctx":{"le":100},"url":"https://errors.pydantic.dev/2.5/v/less_than_equal"}]}

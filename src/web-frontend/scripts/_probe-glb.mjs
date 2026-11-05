@@ -1,0 +1,16 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized"] });
+const p = await b.newPage({ viewport: { width: 1100, height: 660 } });
+const errs = [];
+p.on("console", m => { if (m.type() === "error" || m.type() === "warning") errs.push(m.type()+": "+m.text().slice(0,180)); });
+p.on("pageerror", e => errs.push("PAGEERR " + String(e).slice(0,200)));
+await p.goto(`http://localhost:5173/vr-lab?tiles=${encodeURIComponent("/vrlab-tiles/euro-living/tiles-manifest.json")}&stream=1&streamInit=256&occ=1&vr=1&lod=0&cull=1&t=eoc2${Date.now()}`, { waitUntil: "domcontentloaded", timeout: 90000 });
+await p.waitForFunction(() => { const l = window.__vrLab; if (!l || (l.meshes?.length ?? 0) === 0) return false; return (l.contentStats?.()?.nonBg ?? 0) > 0.05; }, undefined, { timeout: 240000, polling: 250 });
+await sleep(4000);
+const st = await p.evaluate(() => ({ occ: window.__vrLab.occlusion(), vis: (window.__vrLab.meshes??[]).filter(m=>m.visible).length, splats: window.__vrSummary().activeSplats.last, cs: window.__vrLab.contentStats() }));
+console.log(JSON.stringify(st, null, 2));
+console.log("errs:", errs.filter(e => !/Worker terminate/.test(e)).slice(0, 5));
+await b.close();

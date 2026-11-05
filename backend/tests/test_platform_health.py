@@ -1,0 +1,193 @@
+"""
+平台健康巡检 · 检测真实性单元测试
+
+覆盖：
+  · status_color 红黄绿阈值
+  · _PORT_BY_NAME 已正确定义（防回归：曾被注释吞掉导致服务自修 NameError）
+  · 碰撞产物核对（缺失 / 0 字节 / 不可解析 / 行走不达标 / 正常）
+  · 流式入口核对（lod-meta / SOG meta.json / .sog / 缺索引 / 缺分块 / 缺数据文件 / 正常）
+
+全部为纯函数/静态断言，不依赖网络或外部服务；需要文件的用例用 tmp_path，不碰业务数据。
+"""
+import json
+
+import pytest
+
+from app.services import platform_health as ph
+from app.services.health_plugins import _helpers
+
+
+# ---------------------------------------------------------------- 基础
+def test_port_by_name_defined():
+    # 回归保护：该行若被注释吞掉，服务掉线自修会抛 NameError 假失败
+    assert ph._PORT_BY_NAME == {"backend": 8000, "frontend": 5173}
+
+
+@pytest.mark.parametrize("counts,expect", [
+    ({"high": 1, "medium": 0}, "red"),
+    ({"high": 0, "medium": 2}, "yellow"),
+    ({"high": 0, "medium": 0}, "green"),
+    ({"high": 0, "medium": 0, "low": 3}, "green"),
+])
+def test_status_color(counts, expect):
+    assert ph.status_color(counts) == expect
+
+
+# ---------------------------------------------------------------- 碰撞产物
+def _mk_collision_dir(root, name, with_files=True, size=10):
+    d = root / "models" / name
+    d.mkdir(parents=True)
+    if with_files:
+        (d / "scene.voxel.json").write_bytes(b"x" * size)
+        (d / "scene.voxel.bin").write_bytes(b"y" * size)
+    return d
+
+
+def test_collision_unverifiable_url():
+    out = _helpers.collision_issue_for("m", "", {"has_collision": True})
+    assert len(out) == 1 and out[0]["kind"] == "collision_product_unverifiable"
+    assert out[0]["severity"] == "high"
+
+
+def test_collision_missing_product(monkeypatch, tmp_path):
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json", {"has_collision": True})
+    assert out[0]["kind"] == "collision_product_missing" and out[0]["severity"] == "high"
+
+
+def test_collision_empty_product(monkeypatch, tmp_path):
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=0)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json", {"has_collision": True})
+    assert out[0]["kind"] == "collision_product_empty" and out[0]["severity"] == "high"
+
+
+def test_collision_walk_bad(monkeypatch, tmp_path):
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=10)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json",
+        {"has_collision": True, "walk_ok": False, "walk_issues": ["地面分散"]})
+    assert out[0]["kind"] == "collision_walk_bad" and out[0]["severity"] == "medium"
+
+
+def test_collision_healthy(monkeypatch, tmp_path):
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=10)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json",
+        {"has_collision": True, "walk_ok": True})
+    assert out == []
+
+
+# ---------------------------------------------------------------- 流式入口
+def test_stream_unresolved():
+    out = _helpers.stream_issue_for("m", "", None)
+    assert out[0]["kind"] == "stream_entry_unresolved" and out[0]["severity"] == "high"
+
+
+def test_stream_file_missing(tmp_path):
+    out = _helpers.stream_issue_for("m", "/x/meta.json", tmp_path / "nope.json")
+    assert out[0]["kind"] == "stream_entry_missing" and out[0]["severity"] == "high"
+
+
+def test_stream_lod_meta_ok(tmp_path):
+    d = tmp_path
+    (d / "0_0").mkdir()
+    (d / "0_0" / "meta.json").write_text("{}", encoding="utf-8")
+    (d / "lod-meta.json").write_text(
+        json.dumps({"counts": [100, 50], "filenames": ["0_0/meta.json"]}), encoding="utf-8")
+    assert _helpers.stream_issue_for("m", "/x/lod-meta.json", d / "lod-meta.json") == []
+
+
+def test_stream_lod_empty_counts(tmp_path):
+    p = tmp_path / "lod-meta.json"
+    p.write_text(json.dumps({"counts": [0], "filenames": []}), encoding="utf-8")
+    out = _helpers.stream_issue_for("m", "/x/lod-meta.json", p)
+    assert out[0]["kind"] == "lod_index_empty"
+
+
+def test_stream_lod_missing_chunks(tmp_path):
+    p = tmp_path / "lod-meta.json"
+    p.write_text(json.dumps({"counts": [100], "filenames": ["0_0/meta.json"]}), encoding="utf-8")
+    out = _helpers.stream_issue_for("m", "/x/lod-meta.json", p)
+    assert out[0]["kind"] == "lod_chunks_missing"
+
+
+def test_stream_sog_meta_ok(tmp_path):
+    (tmp_path / "means_l.webp").write_bytes(b"x")
+    (tmp_path / "scales.webp").write_bytes(b"x")
+    (tmp_path / "quats.webp").write_bytes(b"x")
+    p = tmp_path / "meta.json"
+    p.write_text(json.dumps({
+        "count": 1000,
+        "means": {"files": ["means_l.webp"]},
+        "scales": {"files": ["scales.webp"]},
+        "quats": {"files": ["quats.webp"]},
+    }), encoding="utf-8")
+    assert _helpers.stream_issue_for("m", "/x/meta.json", p) == []
+
+
+def test_stream_sog_meta_empty_count(tmp_path):
+    p = tmp_path / "meta.json"
+    p.write_text(json.dumps({"count": 0}), encoding="utf-8")
+    out = _helpers.stream_issue_for("m", "/x/meta.json", p)
+    assert out[0]["kind"] == "sog_meta_empty"
+
+
+def test_stream_sog_data_missing(tmp_path):
+    p = tmp_path / "meta.json"
+    p.write_text(json.dumps({"count": 100, "means": {"files": ["means_l.webp"]}}),
+                 encoding="utf-8")
+    out = _helpers.stream_issue_for("m", "/x/meta.json", p)
+    assert out[0]["kind"] == "sog_data_missing"
+
+
+def test_stream_sog_binary(tmp_path):
+    p = tmp_path / "model.sog"
+    p.write_bytes(b"")
+    out = _helpers.stream_issue_for("m", "/x/model.sog", p)
+    assert out[0]["kind"] == "sog_empty"
+    p.write_bytes(b"data")
+    assert _helpers.stream_issue_for("m", "/x/model.sog", p) == []
+
+
+def test_stream_unreadable_json(tmp_path):
+    p = tmp_path / "meta.json"
+    p.write_text("{not json", encoding="utf-8")
+    out = _helpers.stream_issue_for("m", "/x/meta.json", p)
+    assert out[0]["kind"] == "stream_index_unreadable"
+
+
+# ---------------------------------------------------------------- 资产引用（404/空文件）
+def test_asset_rel_variants():
+    p1 = _helpers.asset_rel("/static-models/converted/a/model.spz")
+    p2 = _helpers.asset_rel("/static/previews/a.webp")
+    assert p1 is not None and p1.parts[-1] == "model.spz" and "models" in p1.parts
+    assert p2 is not None and p2.parts[-1] == "a.webp" and "static" in p2.parts
+    assert _helpers.asset_rel("https://cdn.example.com/x.webp") is None
+    assert _helpers.asset_rel("") is None
+
+
+def test_asset_issue_skip_external():
+    assert _helpers.asset_issue_for("m", "thumbnail_url", None, "medium") == []
+
+
+def test_asset_issue_missing(tmp_path):
+    out = _helpers.asset_issue_for("m", "thumbnail_url", tmp_path / "nope.webp", "medium")
+    assert out[0]["kind"] == "asset_missing" and out[0]["severity"] == "medium"
+
+
+def test_asset_issue_empty(tmp_path):
+    p = tmp_path / "a.webp"
+    p.write_bytes(b"")
+    out = _helpers.asset_issue_for("m", "model_url", p, "high")
+    assert out[0]["kind"] == "asset_empty" and out[0]["severity"] == "high"
+
+
+def test_asset_issue_ok(tmp_path):
+    p = tmp_path / "a.webp"
+    p.write_bytes(b"data")
+    assert _helpers.asset_issue_for("m", "model_url", p, "high") == []

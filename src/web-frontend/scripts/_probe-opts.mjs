@@ -1,0 +1,14 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 800, height: 500 } });
+const logs = [];
+p.on("console", m => logs.push(m.type()+": "+m.text().slice(0,200)));
+await p.goto(`http://localhost:5173/gpu-lab?bundle=${encodeURIComponent("/vrlab-assets/euro-living/webgpu-bundle.bin")}`, { waitUntil: "domcontentloaded", timeout: 120000 });
+await sleep(8000);
+console.log("opts:", JSON.stringify(await p.evaluate(() => window.__opts)));
+console.log("shader head:", JSON.stringify(await p.evaluate(() => window.__wgslHead), null, 1));
+console.log("logs:", logs.filter(l=>/WGSL|error|invalid/i.test(l)).slice(0,3));
+await b.close();

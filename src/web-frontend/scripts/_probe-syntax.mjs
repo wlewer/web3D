@@ -1,0 +1,14 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage();
+const errs = [];
+p.on("pageerror", e => errs.push(String(e).slice(0,300)));
+p.on("console", m => { if (m.type()==="error") errs.push("console: " + m.text().slice(0,200)); });
+await p.goto("http://localhost:5173/webgpu-splat-demo.html?n=1000", { waitUntil: "domcontentloaded", timeout: 60000 });
+await sleep(4000);
+console.log(errs.slice(0,4).join("\n"));
+console.log("hud:", await p.evaluate(() => document.getElementById("hud")?.textContent));
+await b.close();

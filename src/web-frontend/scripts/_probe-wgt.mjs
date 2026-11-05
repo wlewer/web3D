@@ -1,0 +1,16 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 1100, height: 720 } });
+const logs = [];
+p.on("console", m => logs.push(m.type()+": "+m.text().slice(0,220)));
+p.on("pageerror", e => logs.push("PAGEERR: "+String(e).slice(0,300)));
+await p.goto("http://localhost:5173/webgpu-splat-demo.html?wgTiles=" + encodeURIComponent("/vrlab-tiles/euro-living/webgpu-tiles.json"), { waitUntil: "domcontentloaded", timeout: 120000 });
+await sleep(15000);
+const st = await p.evaluate(() => ({ hud: document.getElementById("hud")?.textContent, wg: window.__wgStats, demo: window.__splatDemo, ready: window.__splatReady }));
+console.log(JSON.stringify({ wg: st.wg, demo: st.demo, ready: st.ready }, null, 1));
+console.log("hud:", (st.hud||"").slice(0,200));
+console.log("logs:", logs.filter(l=>/PAGEERR|error|按需/i.test(l)).slice(0,4));
+await b.close();

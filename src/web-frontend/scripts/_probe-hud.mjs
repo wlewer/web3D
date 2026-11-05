@@ -1,0 +1,12 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 1280, height: 760 } });
+await p.goto("http://localhost:5173/vr-lab?tiles=" + encodeURIComponent("/vrlab-tiles/euro-living/tiles-manifest.json") + "&gpu=1&vr=1", { waitUntil: "domcontentloaded", timeout: 120000 });
+await sleep(16000);
+const txt = await p.evaluate(() => document.body.innerText.split("\n").filter(l => /GPU 路径|fps|块 |档位/.test(l)).slice(0, 6));
+console.log("研发界面面板文本:", JSON.stringify(txt, null, 1));
+await p.screenshot({ path: "test-artifacts/vrlab-gpu-hud.png" });
+await b.close();

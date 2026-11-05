@@ -1,0 +1,13 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized"] });
+const p = await b.newPage({ viewport: { width: 1000, height: 620 } });
+const logs = [];
+p.on("console", m => logs.push(m.type()+": "+m.text().slice(0,240)));
+p.on("pageerror", e => logs.push("PAGEERR: "+String(e).slice(0,240)));
+await p.goto(`http://localhost:5173/vr-lab?tiles=${encodeURIComponent("/vrlab-tiles/euro-living/tiles-manifest.json")}&stream=1&streamInit=8&occ=1&vr=1&lod=0&cull=1&t=eglb${Date.now()}`, { waitUntil: "domcontentloaded", timeout: 90000 });
+await sleep(15000);
+console.log(logs.filter(l => /glb|occlud|GLTF|error/i.test(l)).slice(0, 8).join("\n"));
+await b.close();

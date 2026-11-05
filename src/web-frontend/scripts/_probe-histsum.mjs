@@ -1,0 +1,17 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 900, height: 560 } });
+await p.goto("http://localhost:5173/webgpu-splat-demo.html?n=150000", { waitUntil: "domcontentloaded", timeout: 60000 });
+await sleep(5000);
+const d = await p.evaluate(() => window.__splatDump?.());
+const hist = d?.hist || [];
+const sum = hist.reduce((a, b) => a + b, 0);
+const nonzero = hist.filter(v => v > 0).length;
+console.log("hist 总和 =", sum, "（N =", d?.n, "）非零桶 =", nonzero);
+console.log("hist 前 8 =", hist.slice(0, 8).join(","));
+console.log("hist 最大 =", Math.max(...hist));
+console.log("order 前 4 =", (d?.order||[]).slice(0,4).join(","));
+await b.close();

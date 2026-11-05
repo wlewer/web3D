@@ -1,0 +1,13 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 800, height: 500 } });
+const logs = [];
+p.on("console", m => logs.push(m.text().slice(0,300)));
+await p.goto(`http://localhost:5173/gpu-lab?bundle=${encodeURIComponent("/vrlab-assets/euro-living/webgpu-bundle.bin")}&sh=1`, { waitUntil: "domcontentloaded", timeout: 120000 });
+await p.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 120000, polling: 300 });
+await sleep(2000);
+console.log(JSON.stringify(await p.evaluate(() => window.__sh1Info), null, 1));
+await b.close();

@@ -1,0 +1,17 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 900, height: 560 } });
+const errs = [];
+p.on("console", m => { if (/Invalid|error/i.test(m.text()) && !/404/.test(m.text())) errs.push(m.text().slice(0,200)); });
+await p.goto("http://localhost:5173/webgpu-splat-demo.html?n=150000", { waitUntil: "domcontentloaded", timeout: 60000 });
+await sleep(5000);
+const d = await p.evaluate(() => window.__splatDump?.());
+console.log("uni tail (n at idx16):", (d?.uni||[]).slice(14,20).join(","));
+console.log("keys:", (d?.keys||[]).slice(0,8).join(","));
+console.log("hist:", (d?.hist||[]).slice(0,8).join(","));
+console.log("order:", (d?.order||[]).slice(0,8).join(","));
+console.log("invalid errs:", errs.slice(0,2));
+await b.close();

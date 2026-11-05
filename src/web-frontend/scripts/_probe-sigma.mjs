@@ -1,0 +1,18 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+for (const q of ["ewa=1&sigmul=3&maxr=96", "ewa=1&sigmul=2.5&maxr=72", "ewa=1&sigmul=2&maxr=64"]) {
+  const p = await b.newPage({ viewport: { width: 1000, height: 640 } });
+  const errs = [];
+  p.on("pageerror", e => errs.push(String(e).slice(0,160)));
+  await p.goto(`http://localhost:5173/webgpu-splat-demo.html?wgTiles=${encodeURIComponent("/vrlab-tiles/euro-living/webgpu-tiles.json")}&${q}`, { waitUntil: "domcontentloaded", timeout: 120000 });
+  await p.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 120000, polling: 300 });
+  await sleep(9000);
+  const px = await p.evaluate(() => window.__splatCountPixels(4));
+  const d = await p.evaluate(() => window.__splatDemo);
+  console.log(`${q}: fps=${d?.fps} 排序=${d?.sortMs}ms 非清屏=${(px.ratio*100).toFixed(1)}% ${errs[0]||''}`);
+  await p.close();
+}
+await b.close();
