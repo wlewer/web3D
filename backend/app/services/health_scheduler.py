@@ -16,7 +16,10 @@
   · 自动修复只可能发生在平台巡检已定义的"三类安全自修"范围内，绝无其它副作用。
 """
 import asyncio
+import os
+import time
 from datetime import datetime
+from pathlib import Path
 
 from app.services import platform_health as ph
 from app.services import health_store as hs
@@ -24,6 +27,48 @@ from app.services import health_store as hs
 _task: "asyncio.Task | None" = None
 _lock = asyncio.Lock()
 TICK_SEC = 60
+
+# ★ 2026-11-05（#81 开 auto_fix 前必堵的洞）：**跨进程互斥**
+#   原实现只有进程内 asyncio.Lock。而 app 配置 WORKERS=4，实测本机同时存在 2 个
+#   uvicorn 进程 ⇒ 开启自动巡检后每个进程各跑一份（轮询/写库重复）；一旦 auto_fix=1，
+#   还会**并发执行修复**（并发拉起服务/同时改任务状态），正是"越修越糟"。
+#   这里用 lock 文件（pid|ts）做单领导：拿不到就跳过本轮，600s 未续期视为陈旧可抢占。
+_TICK_LOCK = Path(__file__).resolve().parents[3] / "logs" / "health.tick.lock"
+TICK_LOCK_STALE_SEC = 600
+
+
+def _acquire_tick_lock() -> bool:
+    """跨进程单领导：本轮巡检只有第一个抢到锁的进程会执行。"""
+    try:
+        _TICK_LOCK.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(str(_TICK_LOCK), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f"{os.getpid()}|{time.time()}".encode("utf-8"))
+                os.close(fd)
+                return True
+            except FileExistsError:
+                try:
+                    raw = _TICK_LOCK.read_text(encoding="utf-8", errors="ignore").split("|")
+                    ts = float(raw[1]) if len(raw) > 1 else 0.0
+                except Exception:  # noqa: BLE001
+                    ts = 0.0
+                if time.time() - ts < TICK_LOCK_STALE_SEC:
+                    return False
+                try:
+                    _TICK_LOCK.unlink()
+                except OSError:
+                    return False
+        return False
+    except Exception:  # noqa: BLE001 —— 锁故障不得拖垮调度器
+        return False
+
+
+def _release_tick_lock() -> None:
+    try:
+        _TICK_LOCK.unlink()
+    except OSError:
+        pass
 
 
 def _elapsed_ok(interval_min: int) -> bool:
@@ -48,9 +93,15 @@ async def run_tick_once() -> None:
     disabled = set(st.get("disabled_checks") or [])
     kinds = [c["name"] for c in ph.registered() if c["name"] not in disabled]
     scope = (st.get("scope") or "").strip() or None   # ''=全局；否则只巡检该域（局部针对）
-    async with _lock:
-        await ph.run_checks(deep=bool(st.get("deep")), fix=bool(st.get("auto_fix")),
-                            scope=scope, kinds=(kinds or None), trigger="auto")
+    # ★ 跨进程单领导：多 worker/多实例下只让一个进程跑本轮（详情见 _acquire_tick_lock 注释）
+    if not _acquire_tick_lock():
+        return
+    try:
+        async with _lock:
+            await ph.run_checks(deep=bool(st.get("deep")), fix=bool(st.get("auto_fix")),
+                                scope=scope, kinds=(kinds or None), trigger="auto")
+    finally:
+        _release_tick_lock()
 
 
 async def _loop() -> None:

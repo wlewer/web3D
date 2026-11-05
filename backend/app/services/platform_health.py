@@ -310,6 +310,15 @@ def check_task_consistency(ctx: Ctx) -> list:
         # 终态不一致（先判，避免被僵尸规则误标）
         if (r.get("status") == "running" and int(r.get("progress") or 0) >= 90
                 and has_meta and age > STALE_WARN_SEC):
+            # ★ 2026-11-05：先只读校验产物是否真的完整（lod-meta 存在 ≠ 分块落齐）。
+            #   不完整就绝不自动标 completed（防假绿），只如实报告等待人工。
+            _ok_prod, _why = _lod_product_verified(d)
+            if not _ok_prod:
+                out.append({"kind": "terminal_product_incomplete", "severity": "medium",
+                            "subject": tid,
+                            "detail": f"记录仍 running/{r.get('progress')}% 且 lod-meta 已存在，但产物不完整"
+                                      f"（{_why}）⇒ 不自动标完成，需人工排查/重建"})
+                continue
             it = {"kind": "terminal_unwritten", "severity": "medium", "subject": tid,
                   "detail": f"lod-meta.json 已存在，记录仍 running/{r.get('progress')}%（界面假卡，"
                             f"{int(age / 60)} 分钟无心跳）"}
@@ -619,9 +628,42 @@ def _fix_zombie(row) -> tuple:
                       else f"（复核未通过：影响 {changed} 行 / 现状={_row_status_now(tid, row.get('id'))} ⇒ 未确认修复）")
 
 
+def _lod_product_verified(d: Optional[Path]) -> tuple:
+    """只读校验「分级 LOD 产物是否真的完成」——防 `_fix_terminal` 把半成品标成 completed（假绿）。
+
+    ★ 2026-11-05（#81 开 fix 前加固）：原 `_fix_terminal` 只看 `lod-meta.json` 是否存在，
+    而组装是"先写 lod-meta、再落各分块"——若在两者之间进程死掉/被杀，lod-meta 存在但分块
+    缺一半，标 completed 就是**假绿**（前端拿到 404 分块 ⇒ 模型显示不全）。
+    判据（只读、与生成侧产物同一把尺子）：
+      · lod-meta.json 可解析，version/filenames 齐全；
+      · filenames 引用的每个文件都在盘上（缺一个就说明组装没写完）。
+    成本：O(文件数) 次 stat（实测 LOD 产物 300~2000 个文件，毫秒级）。
+    """
+    if d is None or not d.is_dir():
+        return False, "产物目录不存在"
+    js = d / "lod-meta.json"
+    if not js.is_file():
+        return False, "lod-meta.json 不存在"
+    try:
+        meta = json.loads(js.read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001
+        return False, f"lod-meta.json 无法解析（{type(e).__name__}）"
+    names = meta.get("filenames")
+    if not isinstance(names, list) or not names:
+        return False, "lod-meta.json 缺 filenames（组装未写完）"
+    missing = [n for n in names if not (d / str(n)).is_file()]
+    if missing:
+        return False, f"{len(missing)}/{len(names)} 个分块文件缺失（如 {missing[0]}）"
+    return True, f"lod-meta + {len(names)} 个分块齐全"
+
+
 def _fix_terminal(row) -> tuple:
     tid = row.get("task_id") or row.get("id")
     d = _product_dir(row)
+    # ★ 先校验产物真的完整，再标 completed（否则宁可不修，也不能假绿）
+    ok_prod, why = _lod_product_verified(d)
+    if not ok_prod:
+        return False, f"未修复：lod-meta 存在但产物未完整（{why}）⇒ 需人工确认，不自动标完成"
     size_mb = _dir_size_mb(d) if d else 0
     msg = f"分级 LOD 建造完成（{size_mb:.0f}MB），已原地升级为 lod-sog 流式"
     c = _db(False)
