@@ -5550,20 +5550,31 @@ async def reaudit(model_ids: Optional[list] = None, apply: bool = False,
         old_issues = list(cm.get("walk_issues") or [])
         is_changed = (old_ok != new_ok) or (old_issues != list(j["issues"]))
         changed += 1 if is_changed else 0
+        # ★ 2026-11-05（严格审查后修）：原实现只在「结论变化」时回写 ⇒ 判据升级后
+        #   "结论不变但指标缺项"的产物永远补不上。实测丽水摄影/哈美术馆/宁夏三个产物
+        #   都缺 walk_area_engine_m2（该口径是 2026-11-05 才加的）⇒ 界面这一列永久空白。
+        #   改为「结论或指标有变化就回写」；且**合并而非替换**：只覆盖本次真正重算出的
+        #   非 None 键，旧键（voxels/plane/node_density/...）全部保留 —— 否则复审会把
+        #   更丰富的旧指标削掉，属反向退步。
+        old_metrics = dict(cm.get("walk_metrics") or {})
+        new_metrics = {k: v for k, v in (j.get("metrics") or {}).items() if v is not None}
+        merged_metrics = {**old_metrics, **new_metrics}
+        metrics_changed = merged_metrics != old_metrics
         entry = {
             "id": row.id, "name": row.name, "verdict": j["verdict"],
             "walk_ok_before": old_ok, "walk_ok_after": new_ok, "changed": is_changed,
+            "metrics_changed": metrics_changed,
             "size": j["size"], "camera": j["cam"],
             "issues": j["issues"], "metrics": j["brief"],
         }
-        if apply and is_changed and j["verdict"] == "full":
+        if apply and (is_changed or metrics_changed) and j["verdict"] == "full":
             # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
             #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE。
             new_meta = dict(meta)
             new_cm = dict(cm)
             new_cm["walk_ok"] = new_ok
             new_cm["walk_issues"] = list(j["issues"])
-            new_cm["walk_metrics"] = dict(j["metrics"])
+            new_cm["walk_metrics"] = merged_metrics
             new_cm["reaudited_at"] = _now_iso()
             new_meta["collision"] = new_cm
             async with async_session_maker() as db:
@@ -5572,12 +5583,14 @@ async def reaudit(model_ids: Optional[list] = None, apply: bool = False,
                     r2.metadata_json = new_meta
                     await db.commit()
                     written += 1
-        elif apply and is_changed and j["verdict"] == "partial":
+        elif apply and (is_changed or metrics_changed) and j["verdict"] == "partial":
             entry["not_written"] = "缺生成期 size（覆盖/范围未判定）⇒ 不回写，重建后自动补齐"
         results.append(entry)
 
+    _metrics_changed_n = sum(1 for e in results if e.get("metrics_changed"))
     msg = (f"复审 {audited} 个产物：完整判定 {full} 个，"
-           f"部分判定（缺 size）{partial} 个，结论有变化 {changed} 个")
+           f"部分判定（缺 size）{partial} 个，结论有变化 {changed} 个，"
+           f"指标补齐/更新 {_metrics_changed_n} 个")
     if apply:
         msg += f"；已回写 {written} 个"
         if partial:

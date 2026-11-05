@@ -5267,6 +5267,46 @@ async def scan_local_dirs():
     return scanned
 
 
+def _resolve_models_ply(file_path: str) -> Path:
+    """把入参解析成 **models/ 目录内的真实 .ply 文件**（越界一律拒绝）。
+
+    Why（2026-11-05 安全审计）：本端点原实现只做 `Path(file_path)`，仅当文件不存在
+    且以 `/static-models/` 开头时才映射到 models 根 ⇒ 管理员可传任意绝对路径
+    （如 `C:/Windows/win.ini`、`models/../backend/web3d.db`），读取任意文件并在其
+    **同目录**写出 `*_a{qq}.ply`。同文件的 `delete_convert_history` 早就有 realpath
+    包含性校验，这里漏了 ⇒ 统一成同一把尺子。
+
+    规则：
+      · `/static-models/<rel>` → models/<rel>；相对路径 → 相对仓库根；
+      · realpath 解析后必须位于 models/ 之内（防 `../` 与符号链接逃逸）；
+      · 必须是 .ply（本压缩器只吃 3DGS PLY，别的一律不读，少一层"读任意文件"的面）。
+    """
+    from app.utils.model_path import get_models_root
+
+    raw = (file_path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="file_path 不能为空")
+    if raw.startswith("/static-models/"):
+        cand = get_models_root() / raw[len("/static-models/"):]
+    else:
+        cand = Path(raw)
+        if not cand.is_absolute():
+            cand = PROJECT_ROOT / cand
+    try:
+        real = cand.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path}")
+    root = get_models_root().resolve()
+    try:
+        real.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=403,
+                            detail="只允许访问 models 目录内的文件（拒绝越界路径）")
+    if real.suffix.lower() != ".ply":
+        raise HTTPException(status_code=400, detail=f"仅支持 .ply 输入: {file_path}")
+    return real
+
+
 @router.post("/model-convert/anchor-compress", summary="Anchor 3DGS 压缩")
 async def anchor_compress(
     request: Request,
@@ -5306,13 +5346,8 @@ async def anchor_compress(
             detail=f"无效的 quality: {quality}。可选: {list(QUALITY_PRESETS.keys())}"
         )
 
-    # 映射到绝对路径
-    fp = Path(file_path)
-    if not fp.exists() and file_path.startswith('/static-models/'):
-        fp = PROJECT_ROOT / "models" / file_path[len('/static-models/'):]
-
-    if not fp.exists():
-        raise HTTPException(status_code=404, detail=f"文件不存在: {file_path}")
+    # 映射到绝对路径（★ 2026-11-05 安全加固：realpath 必须落在 models/ 内，且必须是 .ply）
+    fp = _resolve_models_ply(file_path)
 
     input_path = str(fp)
     output_path = str(fp.with_stem(fp.stem + f'_a{quality[:2]}'))
