@@ -1,24 +1,24 @@
 /**
- * 平台健康巡检（后台自动化 · 手自一体）
+ * 平台健康巡检（后台自动化 · 纯粹监测）
  *
  * 数据源（唯一真源 backend/app/services/platform_health.py，与 CLI/调度器共用）：
- *   GET  /api/v1/system/health/registry        注册项（说明/边界/默认级别/可修/修复器/模块）
- *   GET  /api/v1/system/health/checks          只读巡检（deep / scope / kinds 支持"全局·局部·定向"）
- *   POST /api/v1/system/health/fix             安全自修（confirm + dry_run）
- *   GET  /api/v1/system/health/history         运行历史（后台列表记录）
- *   GET  /api/v1/system/health/audit           AUTO-MODE.md 审计尾部
- *   GET/POST /api/v1/system/health/settings    手自一体配置（含自动范围 scope）
+ *   GET  /api/v1/system/health/registry        检查项清单（说明/边界/默认级别/模块）
+ *   GET  /api/v1/system/health/checks          只读巡检（deep / scope / kinds）
+ *   GET  /api/v1/system/health/history         运行历史
+ *   GET  /api/v1/system/health/issues/states   问题台账（新/持续/已恢复）
+ *   GET/POST /api/v1/system/health/settings    自动巡检配置
+ *   GET/POST /api/v1/system/health/notify      告警通知配置（跃迁/恢复/防抖）
  *
- * 规范：列表统一 UnifiedTable；message 走 @/shared/message；危险操作 Popconfirm；
- *       状态色对齐 ES/K8s 绿黄红；列表级别优先；布局自适应。
+ * 定位：只做「自动检测 + 通知」闭环，不含自修与开发者向信息，保持页面纯粹。
+ * 规范：列表统一 UnifiedTable；message 走 @/shared/message；状态色对齐 ES/K8s 绿黄红。
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, Badge, Button, Card, Col, Descriptions, Divider, Drawer, Empty, Input, Popconfirm, Popover, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
+  Alert, Badge, Button, Card, Col, Descriptions, Divider, Drawer, Empty, Input, Popover, Row, Select, Space, Switch, Tag, Tabs, Tooltip, Typography,
 } from 'antd';
 import {
-  ApiOutlined, AppstoreOutlined, AuditOutlined, BellOutlined, DeleteOutlined, EyeOutlined, MedicineBoxOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined,
-  ReloadOutlined, SendOutlined, ThunderboltOutlined, ToolOutlined, HistoryOutlined, TableOutlined, FilterOutlined,
+  BellOutlined, DeleteOutlined, EyeOutlined, MedicineBoxOutlined, PlayCircleOutlined, PlusOutlined, QuestionCircleOutlined,
+  ReloadOutlined, SendOutlined, ThunderboltOutlined, HistoryOutlined, TableOutlined, FilterOutlined,
 } from '@ant-design/icons';
 import UnifiedTable, { type UnifiedTableColumn } from '@/admin/components/UnifiedTable';
 import axiosInstance from '@/admin/core/providers/axios';
@@ -75,19 +75,6 @@ interface RegistryRow {
   fixable: boolean; only_deep: boolean; default_severity: Sev; description: string;
   boundary: string; fixer?: string | null; plugin_module?: string; contract_errors?: string[];
 }
-interface PluginCheck {
-  name: string; title: string; scope_cn: string; module: string; fixable: boolean;
-  only_deep: boolean; default_severity: Sev; route?: string; contract_errors: string[];
-}
-interface PluginGroup {
-  plugin: string; module_path: string; builtin: boolean; checks: PluginCheck[];
-}
-interface PluginsResp {
-  counts: { checks: number; plugin_modules: number; violations: number; load_errors: number };
-  plugins: PluginGroup[];
-  load_errors: { module: string; error: string }[];
-  template: string; howto: string;
-}
 interface HealthSettings {
   enabled: boolean; auto_fix: boolean; interval_min: number; deep: boolean;
   scope: string; disabled_checks: string[]; updated_at?: string; scheduler_running?: boolean;
@@ -125,14 +112,11 @@ const PlatformHealthPage: React.FC = () => {
   const [deep, setDeep] = useState(false);
   const [runScope, setRunScope] = useState('');          // 手动巡检范围：''=全局
   const [running, setRunning] = useState(false);
-  const [applying, setApplying] = useState(false);
   const [rep, setRep] = useState<Report | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
-  const [plugins, setPlugins] = useState<PluginsResp | null>(null);
   const [ledgerCounts, setLedgerCounts] = useState<{ new: number; ongoing: number; resolved: number }>({ new: 0, ongoing: 0, resolved: 0 });
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
-  const [audit, setAudit] = useState<string[]>([]);
   const [settings, setSettings] = useState<HealthSettings>({
     enabled: false, auto_fix: false, interval_min: 30, deep: false, scope: '', disabled_checks: [],
   });
@@ -157,9 +141,6 @@ const PlatformHealthPage: React.FC = () => {
   const loadHistory = useCallback(async () => {
     try { const d = await apiFetch<{ runs: RunRow[] }>('/system/health/history?limit=100'); setRuns(d.runs || []); } catch { /* ignore */ }
   }, []);
-  const loadAudit = useCallback(async () => {
-    try { const d = await apiFetch<{ lines: string[] }>('/system/health/audit?lines=80'); setAudit(d.lines || []); } catch { /* ignore */ }
-  }, []);
   const loadSettings = useCallback(async () => {
     try { setSettings(await apiFetch<HealthSettings>('/system/health/settings')); } catch { /* ignore */ }
   }, []);
@@ -168,9 +149,6 @@ const PlatformHealthPage: React.FC = () => {
       const d = await apiFetch<{ states: LedgerRow[]; counts: { new: number; ongoing: number; resolved: number } }>('/system/health/issues/states?limit=300');
       setLedger(d.states || []); setLedgerCounts(d.counts || { new: 0, ongoing: 0, resolved: 0 });
     } catch { /* ignore */ }
-  }, []);
-  const loadPlugins = useCallback(async () => {
-    try { setPlugins(await apiFetch<PluginsResp>('/system/health/plugins')); } catch { /* ignore */ }
   }, []);
   const openRunDetail = useCallback(async (id: number) => {
     setDetailOpen(true); setDetailLoading(true); setDetailRun(null);
@@ -188,29 +166,10 @@ const PlatformHealthPage: React.FC = () => {
       // 页面打开时只是"预览当前状态"，不写运行历史/台账（避免每开一次页面多一条记录）；显式运行才记录。
       if (opts?.persist === false) parts.push('persist=false');
       const d = await apiFetch<Report>(`/system/health/checks?${parts.join('&')}`);
-      setRep(d); await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
+      setRep(d); await Promise.all([loadHistory(), loadLedger()]);
       message.success(d.healthy ? '巡检完成：无高危问题' : `巡检完成：${d.counts.high} 个高危问题`);
     } catch (e: any) { setErr(e?.message || '巡检失败'); } finally { setRunning(false); }
-  }, [deep, runScope, loadAudit, loadHistory, loadLedger]);
-
-  const fix = useCallback(async (dryRun: boolean) => {
-    setApplying(true); setErr('');
-    try {
-      const d = await apiFetch<Report>('/system/health/fix', {
-        method: 'POST', body: JSON.stringify({ confirm: true, dry_run: dryRun, deep }),
-      });
-      if (d.issues) setRep(d);
-      await Promise.all([loadAudit(), loadHistory(), loadLedger()]);
-      const fr = d.fix_report || { attempted: 0, verified: 0, unverified: 0 };
-      if (dryRun) {
-        message.success(`预演完成：将处理 ${fr.attempted} 项（未做任何修改）`);
-      } else if (fr.unverified > 0) {
-        message.warning(`自修完成：确认修复 ${fr.verified} 项，${fr.unverified} 项未确认（需人工排查）`);
-      } else {
-        message.success(`自修完成：确认修复 ${fr.verified} 项（均已复核生效）`);
-      }
-    } catch (e: any) { setErr(e?.message || '执行失败'); } finally { setApplying(false); }
-  }, [deep, loadAudit, loadHistory, loadLedger]);
+  }, [deep, runScope, loadHistory, loadLedger]);
 
   const saveSettings = useCallback(async (patch: Partial<HealthSettings>) => {
     try {
@@ -243,7 +202,7 @@ const PlatformHealthPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadRegistry(); loadHistory(); loadAudit(); loadSettings(); loadLedger(); loadPlugins(); loadNotify();
+    loadRegistry(); loadHistory(); loadSettings(); loadLedger(); loadNotify();
     runChecks({ persist: false });   // 打开页面=预览当前状态，不写历史/台账（显式运行才记录）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -264,11 +223,6 @@ const PlatformHealthPage: React.FC = () => {
   const regScopes = useMemo(() => Array.from(new Set(registry.map((r) => r.scope_cn || r.scope))).sort(), [registry]);
   const shownRegistry = useMemo(() => registry.filter((r) => !regScope || (r.scope_cn || r.scope) === regScope), [registry, regScope]);
   const shownLedger = useMemo(() => ledger.filter((r) => !ledgerStatus || r.status === ledgerStatus), [ledger, ledgerStatus]);
-  const pluginRows = useMemo(() => (plugins?.plugins || []).map((g) => ({
-    key: g.plugin, plugin: g.plugin, builtin: g.builtin, count: g.checks.length,
-    checks: g.checks.map((c) => c.name),
-    violations: g.checks.reduce((a, c) => a + (c.contract_errors?.length || 0), 0),
-  })), [plugins]);
 
   // ===== 列定义 =====
   const issueColumns: UnifiedTableColumn<Issue>[] = [
@@ -302,18 +256,6 @@ const PlatformHealthPage: React.FC = () => {
     { title: '类型', dataIndex: 'kind', key: 'kind', width: 160, ellipsis: true },
     { title: '对象', dataIndex: 'subject', key: 'subject', width: 170, ellipsis: true },
     { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true },
-    {
-      title: '处理', dataIndex: 'action', key: 'action', width: 240, fixed: 'right',
-      render: (v: string | undefined, r) => {
-        if (v) {
-          if (r.fix_verified === true) return <Typography.Text type="success">✅ 已修复并复核：{v}</Typography.Text>;
-          if (r.fix_verified === false) return <Typography.Text type="danger">⚠ 修复未确认：{v}</Typography.Text>;
-          return <Typography.Text type="secondary">预演：{v}</Typography.Text>;
-        }
-        if (!r.fixable) return <Tag>仅报告（不可自动修）</Tag>;
-        return <Tag color="orange">可自修 · 本次未触发</Tag>;
-      },
-    },
   ];
 
   const historyColumns: UnifiedTableColumn<RunRow>[] = [
@@ -334,8 +276,6 @@ const PlatformHealthPage: React.FC = () => {
     { title: '高', dataIndex: 'high', key: 'high', width: 56, render: (v: number) => <span style={{ color: v ? '#cf1322' : undefined, fontWeight: v ? 600 : undefined }}>{v}</span> },
     { title: '中', dataIndex: 'medium', key: 'medium', width: 56, render: (v: number) => <span style={{ color: v ? '#d46b08' : undefined }}>{v}</span> },
     { title: '低', dataIndex: 'low', key: 'low', width: 56 },
-    { title: '已修', dataIndex: 'fixed', key: 'fixed', width: 64,
-      render: (v: number) => <Tooltip title="仅计『复核确认生效』的修复；不含预览意图与未确认(FIX-FAIL)"><span style={{ color: v ? '#389e0d' : undefined }}>{v}</span></Tooltip> },
     { title: '耗时(ms)', dataIndex: 'duration_ms', key: 'duration_ms', width: 100 },
     { title: '覆盖域', dataIndex: 'scopes', key: 'scopes', ellipsis: true, render: (v: string[]) => (v || []).map((s) => <Tag key={s}>{s}</Tag>) },
     {
@@ -354,8 +294,6 @@ const PlatformHealthPage: React.FC = () => {
       title: '默认级别', dataIndex: 'default_severity', key: 'default_severity', width: 92,
       render: (s: string) => <Badge status={SEV_META[s]?.color as any} text={SEV_META[s]?.text || s} />,
     },
-    { title: '可自修', dataIndex: 'fixable', key: 'fixable', width: 80, render: (v: boolean) => (v ? <Tag color="green">是</Tag> : '—') },
-    { title: '修复器', dataIndex: 'fixer', key: 'fixer', width: 150, render: (v?: string) => v || '—' },
     {
       title: '契约', dataIndex: 'contract_errors', key: 'contract_errors', width: 96,
       render: (errs?: string[]) => {
@@ -389,16 +327,6 @@ const PlatformHealthPage: React.FC = () => {
     { title: '观察次数', dataIndex: 'occurrences', key: 'occurrences', width: 90, sorter: (a, b) => a.occurrences - b.occurrences },
   ];
 
-  const pluginColumns: UnifiedTableColumn<any>[] = [
-    { title: '插件模块', dataIndex: 'plugin', key: 'plugin', width: 260, fixed: 'left',
-      render: (v: string, r: any) => <Space><Tag color={r.builtin ? 'blue' : 'green'}>{r.builtin ? '内置' : '插件'}</Tag>{v}</Space> },
-    { title: '检查项数', dataIndex: 'count', key: 'count', width: 96 },
-    { title: '包含检查项', dataIndex: 'checks', key: 'checks', ellipsis: true,
-      render: (v: string[]) => (v || []).map((n) => <Tag key={n}>{n}</Tag>) },
-    { title: '契约状态', dataIndex: 'violations', key: 'violations', width: 120, fixed: 'right',
-      render: (v: number) => (v ? <Tag color="red">⚠ {v} 条违规</Tag> : <Tag color="green">合规</Tag>) },
-  ];
-
   const manualActions = (
     <Space wrap>
       <Tooltip title="巡检范围：全局=所有域；选具体域=只针对该功能模块（局部巡检）">
@@ -409,18 +337,6 @@ const PlatformHealthPage: React.FC = () => {
         <Space size={4}><span style={{ fontSize: 12, color: '#8c8c8c' }}>深度</span><Switch size="small" checked={deep} onChange={setDeep} /></Space>
       </Tooltip>
       <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={() => runChecks()}>运行巡检</Button>
-      <Tooltip title="只跑『可自修』的检查项（僵尸/终态/服务），做定向体检">
-        <Button icon={<ToolOutlined />} loading={running}
-          onClick={() => runChecks({ kinds: registry.filter((r) => r.fixable).map((r) => r.name) })}>
-          只跑可自修项
-        </Button>
-      </Tooltip>
-      <Button icon={<ApiOutlined />} loading={applying} onClick={() => fix(true)}>预演自修</Button>
-      <Popconfirm title="执行安全自修？"
-        description="仅处理三类：僵尸记录标失联 / 终态补写 completed / 服务掉线拉起。有建造进程时服务类自动跳过。"
-        okText="确定执行" cancelText="取消" onConfirm={() => fix(false)}>
-        <Button danger icon={<ToolOutlined />} loading={applying}>执行自修</Button>
-      </Popconfirm>
       <Button icon={<ReloadOutlined />} onClick={() => { runChecks(); loadRegistry(); loadHistory(); loadSettings(); }}>刷新</Button>
     </Space>
   );
@@ -449,7 +365,7 @@ const PlatformHealthPage: React.FC = () => {
         value={regScope || undefined} onChange={(v) => setRegScope(v || '')}
         options={regScopes.map((s) => ({ label: s, value: s }))} />
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        共 {shownRegistry.length}/{registry.length} 个检查项 · 可自修 {registry.filter((r) => r.fixable).length} 项 · 深度项 {registry.filter((r) => r.only_deep).length} 项
+        共 {shownRegistry.length}/{registry.length} 个检查项 · 深度项 {registry.filter((r) => r.only_deep).length} 项
       </Typography.Text>
     </Space>
   );
@@ -515,41 +431,9 @@ const PlatformHealthPage: React.FC = () => {
             storageKey="platform_health_registry" columns={registryColumns} dataSource={shownRegistry}
             rowKey="name" toolbar={registryToolbar} scroll={{ x: 1360 }} pagination={false} />
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
-            任何模块只要 <code>from app.services.platform_health import register_check</code> 并注册，即自动纳入巡检 / 自愈 / 审计 / 本表——项目功能、界面组件、插件共用同一套标准，无需改页面或路由。
+            任何模块只要 <code>from app.services.platform_health import register_check</code> 并注册，即自动纳入巡检与本表——项目功能、界面组件、插件共用同一套标准，无需改页面或路由。
           </Typography.Paragraph>
         </>
-      ),
-    },
-    {
-      key: 'plugins', label: <Space><AppstoreOutlined />插件市场</Space>,
-      children: (
-        <>
-          {plugins?.load_errors?.length ? (
-            <Alert type="error" showIcon style={{ marginBottom: 8 }}
-              message={`${plugins.load_errors.length} 个插件导入失败（未生效，需修复）`}
-              description={<ul style={{ paddingLeft: 16, margin: 0 }}>{plugins.load_errors.map((e, i) => <li key={i} style={{ fontSize: 12 }}><b>{e.module}</b>：{e.error}</li>)}</ul>} />
-          ) : null}
-          <Alert type="info" showIcon style={{ marginBottom: 8 }}
-            message={`共 ${plugins?.counts.checks ?? 0} 个检查项 · ${plugins?.counts.plugin_modules ?? 0} 个插件模块 · 契约违规 ${plugins?.counts.violations ?? 0} · 加载失败 ${plugins?.counts.load_errors ?? 0}`}
-            description={plugins?.howto} />
-          <UnifiedTable<any>
-            storageKey="platform_health_plugins" columns={pluginColumns} dataSource={pluginRows}
-            rowKey="key" actions={<Button size="small" icon={<ReloadOutlined />} onClick={loadPlugins}>刷新插件</Button>}
-            scroll={{ x: 820 }} pagination={false}
-            emptyText={<Empty description="暂无插件" />}
-          />
-          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0 }}>
-            插件模板：<code>{plugins?.template || 'backend/app/services/health_plugins/TEMPLATE.py.tpl'}</code> —— 复制改名丢进插件目录即自动发现；也可迁移到你自己的包用 <code>register_check</code> 注册。
-          </Typography.Paragraph>
-        </>
-      ),
-    },
-    {
-      key: 'audit', label: <Space><AuditOutlined />自动决策审计</Space>,
-      children: (
-        <pre style={{ maxHeight: 440, overflow: 'auto', fontSize: 12, lineHeight: 1.7, margin: 0, background: '#fafafa', padding: 12, borderRadius: 6 }}>
-          {audit.length ? audit.join('\n') : '（暂无决策记录）'}
-        </pre>
       ),
     },
   ];
@@ -558,7 +442,7 @@ const PlatformHealthPage: React.FC = () => {
     <div style={{ padding: 12 }}>
       <Card
         size="small"
-        title={<Space><MedicineBoxOutlined />平台健康巡检（后台自动化 · 手自一体）</Space>}
+        title={<Space><MedicineBoxOutlined />平台健康巡检（后台 · 自动化监测）</Space>}
         extra={manualActions}
       >
         {err && <Alert type="error" showIcon closable message={err} style={{ marginBottom: 10 }} onClose={() => setErr('')} />}
@@ -578,7 +462,6 @@ const PlatformHealthPage: React.FC = () => {
               <Metric label="高（红）" value={rep.counts.high} color="#cf1322" />
               <Metric label="中（黄）" value={rep.counts.medium} color="#d46b08" />
               <Metric label="低（绿）" value={rep.counts.low} color="#389e0d" />
-              <Metric label="已修(复核)" value={rep.fix_report?.verified ?? 0} color="#1677ff" />
               <Metric label="耗时(ms)" value={rep.duration_ms} />
             </Space>
             <StatusTrend runs={runs} />
@@ -591,20 +474,15 @@ const PlatformHealthPage: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
           <Space size={6}>
             <ThunderboltOutlined />
-            <b>自动巡检（手自一体 · 根据开关触发）</b>
-            <Tooltip title="默认关闭；开启后由后端调度器按间隔自动巡检。自动修复仅覆盖『三类安全自修』，且存在建造进程时服务类修复自动跳过，绝不打断正在跑的 LOD/碰撞。范围可全局或按域局部。">
+            <b>自动巡检（按开关触发）</b>
+            <Tooltip title="默认关闭；开启后由后端调度器按间隔自动巡检，并按告警配置在健康跃迁/恢复时推送。范围可全局或按域局部。">
               <QuestionCircleOutlined style={{ color: '#8c8c8c' }} />
             </Tooltip>
           </Space>
           <Tag color={settings.scheduler_running ? 'green' : 'default'}>调度器 {settings.scheduler_running ? '运行中' : '未运行'}</Tag>
         </div>
-        {settings.auto_fix && !settings.enabled && (
-          <Alert type="warning" showIcon style={{ marginBottom: 10 }}
-            message="已勾选『自动执行安全自修』，但『启用自动巡检』未开启 —— 当前不会触发任何自动动作。" />
-        )}
         <Row gutter={[16, 10]} align="middle">
           <Col xs={12} md={6}><Space size={6}><Switch checked={settings.enabled} onChange={(v) => saveSettings({ enabled: v })} /><span>启用自动巡检</span></Space></Col>
-          <Col xs={12} md={6}><Space size={6}><Switch checked={settings.auto_fix} disabled={!settings.enabled} onChange={(v) => saveSettings({ auto_fix: v })} /><span>自动执行安全自修</span></Space></Col>
           <Col xs={12} md={5}>
             <Space size={6}><span>间隔</span>
               <Select size="small" style={{ width: 110 }} disabled={!settings.enabled} value={settings.interval_min}

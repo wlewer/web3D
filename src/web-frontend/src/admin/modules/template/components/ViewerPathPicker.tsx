@@ -7,8 +7,9 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Modal, Button, List, Breadcrumb, Spin, Empty, Alert } from 'antd';
 import { FolderOutlined, FileOutlined, ReloadOutlined, HomeOutlined, HddOutlined } from '@ant-design/icons';
 import { message } from '@/shared/message';
+import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
 
-const API_BASE = '/api/v1';
+// API 请求统一走 adminFetch（含 401 自动刷新）
 
 interface DirEntry {
   name: string;
@@ -30,19 +31,8 @@ interface ViewerPathPickerProps {
   onSelect: (path: string) => void;
 }
 
-async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const token = localStorage.getItem('access_token');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  const fullUrl = `${API_BASE}${url}`;
-  const res = await fetch(fullUrl, { ...options, headers: { ...headers, ...((options?.headers as Record<string, string>) || {}) } });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try { const body = await res.json(); if (body?.detail) detail = body.detail; } catch {}
-    throw new Error(detail);
-  }
-  return res.json();
-}
+// adminFetch 已从共享工具导入（含 401 自动刷新）
+
 
 export const ViewerPathPicker: React.FC<ViewerPathPickerProps> = ({ open, initialPath, onCancel, onSelect }) => {
   const [loading, setLoading] = useState(false);

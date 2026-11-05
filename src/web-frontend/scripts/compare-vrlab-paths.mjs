@@ -87,7 +87,7 @@ const LAL = process.env.LAL ? `&lal=${process.env.LAL}` : '';
 const TRUNC = (process.env.TRUNC ? `&trunc=${process.env.TRUNC}` : '') + (process.env.AC ? `&ac=${process.env.AC}` : '');
 const webgpu = await shot(
   'webgpu',
-  `${BASE}/vr-lab?tiles=${encodeURIComponent(TILES)}&pose=${POSE}&vr=1&gpu=1${TRUNC}${PRESENT}${LAH}${LAL}${SOFT}&t=${Date.now()}`,
+  `${BASE}/vr-lab?tiles=${encodeURIComponent(TILES)}&pose=${POSE}&vr=1&gpu=1${TRUNC}${PRESENT}${LAH}${LAL}${SOFT}&drs=0&t=${Date.now()}`,
   () => {
     const f = document.querySelector('iframe');
     const w = f?.contentWindow;

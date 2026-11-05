@@ -196,6 +196,13 @@ const btnStyle: React.CSSProperties = {
 export default function VrLabPage({ config }: LabPageProps = {}) {
   // ★ 参数来源优先级：URL > 后台菜单 config > 设备预设（见 deviceBudget.parseVrLabConfig）
   const cfg = parseVrLabConfig(typeof window === 'undefined' ? '' : window.location.search, config);
+  /** WebGPU 可用性（挂载时探测一次即可，能力细节由 gpu-lab 内的 __gpuCaps 提供） */
+  const [hasWebGPU] = useState<boolean>(() => typeof navigator !== 'undefined' && !!(navigator as unknown as { gpu?: unknown }).gpu);
+  /** 是否真的走 GPU(WebGPU) 路径：无 WebGPU 且允许回退时，自动降级到 WebGL2 路径 */
+  const allowFallback = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').get('fallback') !== '0';
+  const useGpuPath = cfg.gpu && (hasWebGPU || !allowFallback);
+  useEffect(() => { (window as unknown as Record<string, unknown>).__vrPath = useGpuPath ? 'webgpu' : 'webgl2'; }, [useGpuPath]);
+
   const hostRef = useRef<HTMLDivElement | null>(null);
   const engRef = useRef<VrEngine | null>(null);
   const [summary, setSummary] = useState<VrSummary | null>(null);
@@ -306,8 +313,8 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    // ★ GPU 路径（?gpu=1）：本页只渲染 WebGPU iframe，不再启动 WebGL 引擎（避免两套渲染同时吃 GPU）
-    if (cfg.gpu) {
+    // ★ GPU 路径（?gpu=1 且本机支持 WebGPU）：只渲染 WebGPU iframe；不支持时自动回退 WebGL2
+    if (useGpuPath) {
       // GPU 路径：由 iframe 里的 WebGPU 渲染器接管，本 effect 不启动 WebGL 引擎
       return;
     }
@@ -2146,7 +2153,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
   return (
     <div ref={hostRef} style={{ position: 'fixed', inset: 0, background: '#0b0e14', overflow: 'hidden' }}>
       {/* GPU 路径（实验）：同一份瓦片清单 + 同一套机位，交给 WebGPU 渲染器 */}
-      {cfg.gpu && (cfg.tiles || isGpuBundle) && (
+      {useGpuPath && (cfg.tiles || isGpuBundle) && (
         <iframe
           title="WebGPU 渲染路径（实验）"
           src={gpuSrc}
@@ -2155,7 +2162,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
         />
       )}
       {/* 左下：GPU 路径实时指标（仅 ?gpu=1 显示） */}
-      {cfg.gpu && !hudOff && (
+      {useGpuPath && !hudOff && (
         <div style={{
           position: 'absolute', left: 12, bottom: 12, zIndex: 20,
           padding: '8px 10px', background: 'rgba(10,16,26,.72)',
@@ -2163,6 +2170,18 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           color: '#dfe6f2', font: '12px/1.6 ui-monospace, monospace', whiteSpace: 'pre',
         }}>
           {gpuHud || 'GPU 路径：等待渲染器上报指标…'}
+        </div>
+      )}
+      {/* 回退提示：请求了 ?gpu=1 但本机没有 WebGPU ⇒ 自动走 WebGL2 */}
+      {cfg.gpu && !hasWebGPU && !hudOff && (
+        <div style={{
+          position: 'absolute', left: '50%', top: 8, transform: 'translateX(-50%)', zIndex: 40,
+          padding: '6px 12px', borderRadius: 8, background: 'rgba(120,60,20,.82)',
+          border: '1px solid rgba(255,170,90,.6)', color: '#ffe6c8',
+          font: '12px/1.5 system-ui, sans-serif', maxWidth: '92vw',
+        }}>
+          本机无 WebGPU ⇒ <b>已自动回退 WebGL2 路径</b>（画质/性能低于 WebGPU 路径）。
+          iOS 需 Safari 18+/iOS 18+；Android 需 Chrome 113+ 且开启硬件加速。加 <code>?fallback=0</code> 可关闭回退。
         </div>
       )}
       {/* 一键收起/展开所有覆盖面板（看画面时用；?hud=0 直接默认隐藏） */}

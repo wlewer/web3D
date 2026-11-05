@@ -15,24 +15,11 @@ import type { NavEngineConfig } from '@/types/template';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 import ViewerParamsForm from '../components/ViewerParamsForm';
 import type { ViewerParams } from '@/types/render-config';
+import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
 
-// ===== 使用原生 fetch 获取数据（避免 axios 拦截器的 camelCase 转换） =====
-const API_BASE = '/api/v1';
-async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const token = localStorage.getItem('access_token');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  const fullUrl = `${API_BASE}${url}`;
-  const res = await fetch(fullUrl, { ...options, headers: { ...headers, ...((options?.headers as Record<string, string>) || {}) } });
-  if (!res.ok) {
-    // 尝试读取响应体中的 detail
-    let detail = `${res.status} ${res.statusText}`;
-    try { const body = await res.json(); if (body?.detail) detail = body.detail; } catch {}
-    console.error(`[apiFetch] ${options?.method || 'GET'} ${fullUrl} → ${res.status}`, detail);
-    throw new Error(detail);
-  }
-  return res.json();
-}
+// API 请求统一走 adminFetch（含 401 自动刷新，保持原始 snake_case 不做转换）
+// adminFetch 已从共享工具导入（含 401 自动刷新，保持原始 snake_case 不做转换）
+
 
 // ===== 类型 =====
 

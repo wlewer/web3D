@@ -11,7 +11,7 @@
  * 注：曾尝试"先压缩可见列表再排序"，实测更慢（原子压缩 + 间接派发开销 > 省下的排序量），已回退。
  */
 export const WGSL_COMPUTE = /* wgsl */ `
-  const BINS: u32 = 16384u; // 深度桶（32768 实测无质量收益，prefix 成本翻倍 ⇒ 保留 16384）
+  const BINS: u32 = __BINS__u; // 深度桶数（由渲染选项注入，默认 16384）
   const SEQ_SCATTER: bool = __SEQSCAT__;
   struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
   @group(0) @binding(0) var<uniform> u: Uni;
@@ -269,7 +269,7 @@ export const WGSL_PROJECT = /* wgsl */ `
   const SH_ON: bool = __SHON__;
   const SH_APPLY: bool = __SHAPPLY__;
   const FUSE_KEY: bool = __FUSEKEY__;
-  const BINS: u32 = 16384u; // project 内做 keygen 需要用
+  const BINS: u32 = __BINS__u; // project 内做 keygen 需要用
 
   struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
   struct Cam { right: vec4<f32>, up: vec4<f32>, fwd: vec4<f32>, viewport: vec4<f32>, eye: vec4<f32> };
@@ -422,6 +422,7 @@ export function buildProjectShader(o: RenderShaderOptions): string {
     .replace('__SHAPPLY__', (o.shApply ?? o.sh) ? 'true' : 'false')
     .replace('__AC__', (o.alphaComp ?? 1).toFixed(6))
     .replace('__FUSEKEY__', (o.fuseKey ?? true) ? 'true' : 'false')
+    .replace('__BINS__', String(o.bins ?? 16384))
     .replace('__SEQSCAT__', o.seqScatter ? 'true' : 'false')
     .replace('__SHSTRIDE__', String(o.shCoeffs ?? 9));
 }
@@ -444,10 +445,18 @@ export interface RenderShaderOptions {
   fuseKey?: boolean;
   /** 诊断：scatter 顺序写（不做原子），用于瓶颈判定 */
   seqScatter?: boolean;
+  /** 深度桶数（越大同深度并列越少，排序越稳） */
+  bins?: number;
+  /** 静止画面冻结排序（相机/内容不变时跳过 proj+sort） */
+  staticSkip?: boolean;
   /** present pass 输出锐化强度（0 关闭；DRS 放大时建议 0.2~0.5） */
   sharpen?: number;
+  /** 离屏渲染目标相对画布的缩放（DRS） */
+  renderScale?: number;
   /** present pass 是否做 sRGB 编码（默认 false，与产品基线一致） */
   encodeSrgb?: boolean;
+  /** 片元 alpha 用 256 级 LUT 采样（默认开，省 exp()） */
+  lut?: boolean;
   /** 片元边缘软化（默认开） */
   softEdge?: boolean;
   /** 仅诊断：把 |sh1| 当颜色输出 */
@@ -534,3 +543,194 @@ export function buildPresentShader(opts: { sharpen?: number; encodeSrgb?: boolea
     .replace('__SRGB__', opts.encodeSrgb ? 'true' : 'false')
     .replace('__TEXEL__', `vec2<f32>(${tw.toFixed(6)}, ${th.toFixed(6)})`);
 }
+
+
+/**
+ * Tile Binning（tile-based 光栅化的第一步）
+ * ---------------------------------------------------------------------------
+ * 把每颗可见高斯按其屏幕 AABB 落到 16×16 的 tile 上，累计"每 tile 的高斯数"。
+ * 目的：量化"按 tile 收集 + 前到后合成 + α 早退"能把每像素混合次数压到多少。
+ */
+export const WGSL_TILEBIN = /* wgsl */ `
+  struct Uni2 { w: u32, h: u32, tile: u32, tilesX: u32 };
+  struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
+
+  @group(0) @binding(0) var<uniform> u2: Uni2;
+  @group(0) @binding(1) var<uniform> uni: Uni;
+  @group(0) @binding(2) var<storage, read> projOut: array<vec4<f32>>;
+  @group(0) @binding(3) var<storage, read_write> counts: array<atomic<u32>>;
+
+  @compute @workgroup_size(256)
+  fn tilebin(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= uni.n) { return; }
+    let e = i * 3u;
+    let clip = projOut[e];
+    let ell = projOut[e + 1u];
+    if (ell.x <= 0.0 || clip.w <= 0.0) { return; }
+
+    let ndc = clip.xy / clip.w;
+    let W = f32(u2.w);
+    let H = f32(u2.h);
+    let cx = (ndc.x * 0.5 + 0.5) * W;
+    let cy = (1.0 - (ndc.y * 0.5 + 0.5)) * H;
+    // 保守半径：椭圆两轴取大者（ell.x/ell.y 已是像素半轴）
+    let r = max(ell.x, ell.y);
+
+    let t = f32(u2.tile);
+    let maxTx = u2.tilesX;
+    let maxTy = u32(ceil(H / t));
+    let tx0 = u32(clamp(floor((cx - r) / t), 0.0, f32(maxTx) - 1.0));
+    let tx1 = u32(clamp(floor((cx + r) / t), 0.0, f32(maxTx) - 1.0));
+    let ty0 = u32(clamp(floor((cy - r) / t), 0.0, f32(maxTy) - 1.0));
+    let ty1 = u32(clamp(floor((cy + r) / t), 0.0, f32(maxTy) - 1.0));
+
+    for (var ty = ty0; ty <= ty1; ty = ty + 1u) {
+      for (var tx = tx0; tx <= tx1; tx = tx + 1u) {
+        atomicAdd(&counts[ty * maxTx + tx], 1u);
+      }
+    }
+  }
+`;
+
+
+/**
+ * Tile 列表构建（tile-based 光栅化第二步）
+ * ---------------------------------------------------------------------------
+ * count：每颗高斯按其屏幕 AABB 累加 tile 计数（与 TILEBIN 相同，独立出来便于单独计时）
+ * prefix：单工作组内做两遍扫描，把 counts 变成每 tile 的**起始偏移**
+ * fill：再次遍历高斯，按 tile 依次占用槽位写入索引；超出 CAP 的记 overflow（用于评估容量）
+ */
+export const WGSL_TILELIST = /* wgsl */ `
+  struct Uni3 { w: u32, h: u32, tile: u32, tilesX: u32, tiles: u32, cap: u32, n: u32, maxPairs: u32 };
+  struct Uni { viewProj: mat4x4<f32>, n: u32, pad0: u32, pad1: u32, pad2: u32 };
+
+  @group(0) @binding(0) var<uniform> u3: Uni3;
+  @group(0) @binding(1) var<uniform> uni: Uni;
+  @group(0) @binding(2) var<storage, read> projOut: array<vec4<f32>>;
+  @group(0) @binding(3) var<storage, read_write> counts: array<atomic<u32>>;
+  @group(0) @binding(4) var<storage, read_write> cursor: array<atomic<u32>>;
+  @group(0) @binding(5) var<storage, read_write> list: array<u32>;
+  @group(0) @binding(6) var<storage, read_write> overflow: array<atomic<u32>>;
+  @group(0) @binding(7) var<storage, read_write> head: array<atomic<u32>>;
+  @group(0) @binding(8) var<storage, read_write> next: array<u32>;
+  @group(0) @binding(9) var<storage, read_write> idxOf: array<u32>;
+
+  /** 计算某颗高斯的 tile 范围 */
+  fn tileRange(i: u32) -> vec4<u32> {
+    let e = i * 3u;
+    let clip = projOut[e];
+    let ell = projOut[e + 1u];
+    if (ell.x <= 0.0 || clip.w <= 0.0) { return vec4<u32>(1u, 0u, 1u, 0u); } // 空区间
+    let ndc = clip.xy / clip.w;
+    let W = f32(u3.w);
+    let H = f32(u3.h);
+    let cx = (ndc.x * 0.5 + 0.5) * W;
+    let cy = (1.0 - (ndc.y * 0.5 + 0.5)) * H;
+    let r = max(ell.x, ell.y);
+    let t = f32(u3.tile);
+    let maxTx = u3.tilesX;
+    let maxTy = u32(ceil(H / t));
+    let tx0 = u32(clamp(floor((cx - r) / t), 0.0, f32(maxTx) - 1.0));
+    let tx1 = u32(clamp(floor((cx + r) / t), 0.0, f32(maxTx) - 1.0));
+    let ty0 = u32(clamp(floor((cy - r) / t), 0.0, f32(maxTy) - 1.0));
+    let ty1 = u32(clamp(floor((cy + r) / t), 0.0, f32(maxTy) - 1.0));
+    return vec4<u32>(tx0, ty0, tx1, ty1);
+  }
+
+  @compute @workgroup_size(256)
+  fn tile_count(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u3.n) { return; }
+    let r = tileRange(i);
+    for (var ty = r.y; ty <= r.w; ty = ty + 1u) {
+      for (var tx = r.x; tx <= r.z; tx = tx + 1u) {
+        atomicAdd(&counts[ty * u3.tilesX + tx], 1u);
+      }
+    }
+  }
+
+  /**
+   * counts → 每 tile 起始偏移（exclusive scan）。
+   * 原型阶段用单线程串行（4992 个 tile 约数十微秒）；生产版应改为按索引次序的两级扫描。
+   */
+  @compute @workgroup_size(1)
+  fn tile_prefix() {
+    var acc = 0u;
+    for (var t = 0u; t < u3.tiles; t = t + 1u) {
+      let c = atomicLoad(&counts[t]);
+      atomicStore(&counts[t], acc);
+      acc = acc + c;
+    }
+    atomicStore(&overflow[1], acc); // 总 pairs（紧凑列表长度）
+  }
+
+  /**
+   * 紧凑布局填充：counts（已变成每 tile 起始偏移）作为游标，直接写进**单一连续列表**。
+   * 相比"每 tile 固定容量"，内存只需 总 pairs × 4B，且无需清零大缓冲。
+   */
+  /**
+   * 单趟链表（修正设计）：head[t] 指向该 tile 的链表头，next[e] 指向下一条。
+   * 每颗 splat 预留 MAXT 个槽（e = i*MAXT + k），因此**不需要全局分配器**、也不需要 count/prefix 两趟。
+   * 覆盖 tile 数超过 MAXT 的（超大高斯）记溢出，用于评估容量是否够。
+   */
+  @compute @workgroup_size(256)
+  fn tile_link(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u3.n) { return; }
+    let r = tileRange(i);
+    let tw = r.z - r.x + 1u;
+    let th = r.w - r.y + 1u;
+    let total = tw * th;
+    if (tw == 0u || th == 0u) { return; }
+    // 有界循环：最多写 cap 个 tile（避免超大高斯的原子风暴）
+    let cnt = min(total, u3.cap);
+    for (var j = 0u; j < cnt; j = j + 1u) {
+      let tx = r.x + (j % tw);
+      let ty = r.y + (j / tw);
+      let t = ty * u3.tilesX + tx;
+      let e = i * u3.cap + j;
+      next[e] = atomicExchange(&head[t], e);
+      idxOf[e] = i;
+    }
+    if (total > cnt) { atomicAdd(&overflow[0], total - cnt); }
+  }
+
+  @compute @workgroup_size(256)
+  fn tile_fill_compact(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u3.n) { return; }
+    let r = tileRange(i);
+    for (var ty = r.y; ty <= r.w; ty = ty + 1u) {
+      for (var tx = r.x; tx <= r.z; tx = tx + 1u) {
+        let t = ty * u3.tilesX + tx;
+        let slot = atomicAdd(&counts[t], 1u);
+        if (slot < u3.maxPairs) {
+          list[slot] = i;
+        } else {
+          atomicAdd(&overflow[0], 1u);
+        }
+      }
+    }
+  }
+
+  @compute @workgroup_size(256)
+  fn tile_fill(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u3.n) { return; }
+    let r = tileRange(i);
+    for (var ty = r.y; ty <= r.w; ty = ty + 1u) {
+      for (var tx = r.x; tx <= r.z; tx = tx + 1u) {
+        let t = ty * u3.tilesX + tx;
+        let k = atomicAdd(&cursor[t], 1u);
+        if (k < u3.cap) {
+          let start = atomicLoad(&counts[t]);
+          list[t * u3.cap + k] = i;
+          _ = start;
+        } else {
+          atomicAdd(&overflow[0], 1u);
+        }
+      }
+    }
+  }
+`;

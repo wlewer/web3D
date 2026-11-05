@@ -18,13 +18,17 @@ import { createSplatRenderer, makeCameraFrame, type SplatGpuRenderer } from './g
  * 设备档位 → GPU 路径参数预设。
  * 依据 §15.1z-24 的归因：填充占 74%，所以低端机先砍像素量（dpr）和每颗 splat 的覆盖面积（σ/半径上限）。
  */
-const GPU_TIER_PRESETS: Record<string, { dpr: number; sigmaMul: number; maxPx: number; lah: number; lal: number }> = {
-  // 桌面：trunc 1.6σ + DRS —— 实测全屏(1536×826) 55fps（render 13.1ms），比 2.0σ 快约 10fps 且更锐利
-  // 取舍：SSIM(vs Spark) 0.514（2.0σ 为 0.540），锐利度 0.128（2.0σ 为 0.077）
-  desktop: { dpr: 1, sigmaMul: 1.6, maxPx: 32, lah: 420, lal: 140 },
-  mobileHigh: { dpr: 1, sigmaMul: 1.6, maxPx: 32, lah: 360, lal: 120 },
-  mobileMid: { dpr: 0.75, sigmaMul: 1.5, maxPx: 28, lah: 260, lal: 90 },
-  mobileLow: { dpr: 0.6, sigmaMul: 1.4, maxPx: 24, lah: 180, lal: 64 },
+const GPU_TIER_PRESETS: Record<string, { dpr: number; sigmaMul: number; maxPx: number; lah: number; lal: number; maxRatio?: number }> = {
+  // 桌面：trunc 1.7σ（画质优先，DRS 负责保帧率）
+  // 与产品基线 Spark 的一致性随 σ 提高而改善（实测 PSNR/相关）：
+  //   1.2σ: 15.93/0.841 · 1.3σ: 17.41/0.859 · 1.4σ: 18.26/0.870 · 1.5σ: 18.69/0.876
+  //   1.6σ: 18.91/0.879 · 1.7σ: 19.04/0.881 · 1.8σ: 14.82/0.663（1.8 起崩，受 maxPx 钳制）
+  // 填充成本 ∝ σ²；1.7σ 比 1.4σ 多约 47% 填充，由 DRS 自动降分辨率换回 60fps
+  desktop: { dpr: 1, sigmaMul: 1.7, maxPx: 32, lah: 420, lal: 140, maxRatio: 100 },
+  // 移动档：lah 加大 ⇒ 更早用粗档（首屏字节是移动端主矛盾；DRS 下限 0.75 保分辨率）
+  mobileHigh: { dpr: 1, sigmaMul: 1.6, maxPx: 32, lah: 620, lal: 200, maxRatio: 50 },
+  mobileMid: { dpr: 0.75, sigmaMul: 1.5, maxPx: 28, lah: 520, lal: 170, maxRatio: 50 },
+  mobileLow: { dpr: 0.6, sigmaMul: 1.4, maxPx: 24, lah: 420, lal: 140, maxRatio: 25 },
 };
 
 const DEFAULT_SAVED_CAM: Record<string, { cam: number[]; fov: number }> = {
@@ -59,10 +63,21 @@ export default function GpuLabPage() {
     };
     const wgTiles = withBase(q.get('wgTiles'));
     const bundleUrl = withBase(q.get('bundle'));
-    // 设备档位：?devtier=desktop|mobileHigh|mobileMid|mobileLow（缺省=desktop）
-    const tier = q.get('devtier') || 'desktop';
+    // 设备档位：?devtier=desktop|mobileHigh|mobileMid|mobileLow
+    // 缺省时**按设备自动判定**（真机不必手写参数）：移动 UA 按 DPR 分档，非移动走 desktop
+    const autoTier = (() => {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+      if (!isMobile) return 'desktop';
+      if (dpr >= 2.5) return 'mobileHigh';
+      if (dpr >= 1.5) return 'mobileMid';
+      return 'mobileLow';
+    })();
+    const tier = q.get('devtier') || autoTier;
     const qtier = () => (GPU_TIER_PRESETS[tier] ?? GPU_TIER_PRESETS.desktop).sigmaMul;
     const preset = GPU_TIER_PRESETS[tier] ?? GPU_TIER_PRESETS.desktop;
+    const maxRatio = Math.max(12, Math.min(100, Number(q.get('maxratio') || preset.maxRatio || 100)));
     const lah = Number(q.get('lah') || preset.lah);
     const lal = Number(q.get('lal') || preset.lal);
     const camQ = q.get('cam');
@@ -87,6 +102,14 @@ export default function GpuLabPage() {
       sh: q.get('sh') !== '0', // 默认开启 SH1+SH2（视角相关颜色）
       shApply: q.get('shapply') !== '0',
       shDebug: q.get('shdbg') === '1', // 默认关（SH 通道映射待修，见方案 §15.1z-16）
+      // ── 以下为诊断/调优开关（2026-11-05 审计：此前这些键从未接上，全为死旋钮）──
+      fuseKey: q.get('fuse') !== '0',            // ?fuse=0：keygen 独立成趟（对照）
+      seqScatter: q.get('scatter') === 'i',      // ?scatter=i：顺序写 order[]（确定性诊断）
+      bins: Number(q.get('bins') || 16384),      // ?bins=N：深度桶数
+      softEdge: q.get('soft') === '1',           // ?soft=1：片元边缘软化
+      sharpen: Number(q.get('sharp') || 0),      // ?sharp=N：present 锐化强度
+      encodeSrgb: q.get('present') === '1',      // ?present=1：present 做 sRGB 编码
+      staticSkip: q.get('staticskip') !== '0',   // 静止画面冻结排序（默认开）
     };
 
     const canvas = document.createElement('canvas');
@@ -98,20 +121,24 @@ export default function GpuLabPage() {
     //    目标是"全屏也稳在 targetFps"。?drs=0 关闭；?fps=60 目标帧率；?drsmin=0.7 下限
     const drsOn = q.get('drs') !== '0';
     const targetFps = Math.max(20, Math.min(144, Number(q.get('fps') || 60)));
-    const drsMin = Math.max(0.4, Math.min(1, Number(q.get('drsmin') || 0.55)));
+    // DRS 下限按档位：移动端屏幕小、放大后更糊 ⇒ 保分辨率、改由更粗档位/更少高斯来省算力
+    const isMobileUA = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const drsMinByTier = isMobileUA ? 0.75 : 0.55;
+    const drsMin = Math.max(0.4, Math.min(1, Number(q.get('drsmin') || drsMinByTier)));
     let drsScale = drsOn ? 0.85 : 1; // 开 DRS 时初始略低以快速收敛；关闭时必须为 1
     const resize = () => {
       const hostEl = host as HTMLElement;
       const wCss = canvas.clientWidth || hostEl.clientWidth || window.innerWidth;
       const hCss = canvas.clientHeight || hostEl.clientHeight || window.innerHeight;
+      // 画布尺寸 = CSS × baseDpr × DRS（浏览器合成器负责放大，比额外全屏 pass 便宜）
       const dpr = baseDpr * drsScale;
       const w = Math.max(2, Math.floor(wCss * dpr));
       const h = Math.max(2, Math.floor(hCss * dpr));
       if (canvas.width === w && canvas.height === h) return;
       canvas.width = w;
       canvas.height = h;
-      renderer?.resize();
-      console.log('[gpulab] canvas resized', w, 'x', h, '(css', wCss, 'x', hCss, 'dpr', dpr, ')');
+      if (renderer) { renderer.setRenderScale(1); renderer.resize(); }
+      console.log('[gpulab] canvas resized', w, 'x', h, '(css', wCss, 'x', hCss, 'dpr', baseDpr, ')');
     };
 
     /** 选层/重要度用 CSS 像素尺寸：DRS 改变内部渲染分辨率时不会来回抖 */
@@ -233,7 +260,8 @@ export default function GpuLabPage() {
       }
       // 实测：产品基线（Spark）并不做 sRGB 编码，开了反而偏亮（PSNR 15.4→10.8dB）⇒ 默认关闭，?present=1 可选
       // 需要 present pass 的条件：开了 sRGB 编码，或需要锐化（DRS 放大场景）
-      const needPresent = q.get('present') === '1' || Number(q.get('sharp') ?? 0.35) > 0;
+      // present（sRGB/锐化）默认关闭：实测全屏 pass 反而更慢且锐化无可测收益；?present=1 / ?sharp>0 可开启
+      const needPresent = q.get('present') === '1' || Number(q.get('sharp') ?? 0) > 0;
       renderer = await createSplatRenderer(canvas, opts, capacity, false, needPresent);
       if (!renderer) {
         const why = (caps.reason as string) || 'requestAdapter() 失败';
@@ -304,7 +332,18 @@ export default function GpuLabPage() {
           shStride: 9,
         };
         const resolveUrl = (rel: string) => new URL(rel, mfUrl).href;
-        let curPlan: ReturnType<typeof planTilesCulled> = [];
+        /** 把计划里高于 maxRatio 的档位降到允许范围内（移动端因此显著省流量） */
+    const clampLevels = (plan: ReturnType<typeof planTilesCulled>) => {
+      for (const p2 of plan) {
+        const allowed = p2.tile.levels.filter((l) => l.ratio <= maxRatio);
+        if (!allowed.length) continue;
+        if (allowed.some((l) => l.ratio === p2.level.ratio)) continue;
+        const lv = allowed[0]; // 已按 ratio 降序 ⇒ 取允许范围内最精细的
+        p2.level = lv;
+      }
+      return plan;
+    };
+    let curPlan: ReturnType<typeof planTilesCulled> = [];
         const lastRatio = new Map<number, number>(); // 上一轮每块的档位（交叉淡入用）
         let rebuildPending = false;
 
@@ -408,8 +447,10 @@ export default function GpuLabPage() {
           );
           // 套用滞后：抑制阈值附近的抖动
           for (const p2 of curPlan) {
-            const ratio = hyst.decideAdaptive(p2.tile.index, p2.px, p2.tile.levels, lah);
-            const lv = p2.tile.levels.find((l) => l.ratio === ratio);
+            // 移动端限制最高档（maxRatio）：直接减少首屏与常驻字节
+            const allowed = p2.tile.levels.filter((l) => l.ratio <= maxRatio);
+            const ratio = hyst.decideAdaptive(p2.tile.index, p2.px, allowed.length ? allowed : p2.tile.levels, lah);
+            const lv = p2.tile.levels.find((l) => l.ratio === ratio) ?? allowed[allowed.length - 1];
             if (lv) p2.level = lv;
             const prev = prevRatios.get(p2.tile.index);
             if (prev != null && prev !== ratio) levelSwitches += 1;
@@ -425,11 +466,11 @@ export default function GpuLabPage() {
 
         // 首次加载
         {
-          curPlan = planTilesCulled(
+          curPlan = clampLevels(planTilesCulled(
             mf,
             { viewProj: frame0.view, w: cssW(), h: cssH() },
             { lah, lal, maxTiles: 64, maxSplats: capacity },
-          );
+          ));
           const { coarse, refine } = twoPhaseRequests(curPlan, resolveUrl);
           streamer.resetClock();
           // 阶段 0：只取屏幕占比最大的 4 块（最小首屏字节）
@@ -480,7 +521,7 @@ export default function GpuLabPage() {
           const L2 = Math.hypot(fv[0], fv[1], fv[2]) || 1;
           void wgApply({ eye: e2, fwd: [fv[0] / L2, fv[1] / L2, fv[2] / L2], focal: camFrameNow.focal });
         }
-        renderer.renderFrame(camFrameNow);
+        if (!renderPaused) renderer.renderFrame(camFrameNow);
         // ── DRS 控制：约每秒用实测帧率调整一次渲染分辨率 ──
         if (drsOn) {
           drsFrames += 1;
@@ -500,8 +541,8 @@ export default function GpuLabPage() {
             }
             if (Math.abs(next - drsScale) > 1e-3) {
               drsScale = Math.round(next * 100) / 100;
-              resize();
-              console.log('[drs] scale ->', drsScale, 'fps', fps.toFixed(1));
+              resize(); // 画布随 DRS 缩放，交给浏览器合成器放大
+              console.log('[drs] renderScale ->', drsScale, 'fps', fps.toFixed(1));
             }
             drsFps = fps;
           }
@@ -546,7 +587,21 @@ export default function GpuLabPage() {
         }
         return { luma: +(sum / n).toFixed(4), grad: +(grad / n).toFixed(5), size: [r.w, r.h] };
       };
+      w.__tileStats = async (tile = 16) => renderer!.tileStats(tile);
+      w.__buildTileList = async (tile = 16, cap = 1024) => renderer!.buildTileList(tile, cap);
+      w.__buildTileListCompact = async (tile = 16, maxPairs = 4000000) => renderer!.buildTileListCompact(tile, maxPairs);
+      w.__benchTileBuild = async (tile = 16, n = 20) => renderer!.benchTileBuild(tile, n);
+      w.__benchTileLink = async (tile = 16, maxT = 4, n = 20) => renderer!.benchTileLink(tile, maxT, n);
       w.__splatVisible = async () => renderer!.countVisible(renderer!.stats.splats);
+      let renderPaused = false;
+      w.__pauseRender = (v: boolean) => { renderPaused = v; };
+      w.__renderOnce = async () => {
+        if (!renderer) return false;
+        renderer.renderFrame(camFrameNow);
+        await renderer.waitIdle();
+        return true;
+      };
+      w.__hashBufs = async () => renderer!.hashBuffers();
       w.__gpuReadPixels = async () => {
         const r = await renderer!.readback();
         // 直接返回降采样后的亮度数组（避免把整幅原始像素传出去）

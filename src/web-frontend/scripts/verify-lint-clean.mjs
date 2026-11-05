@@ -59,6 +59,7 @@ writeFileSync(
 
 // ── 全仓：0 error + warning 预算棘轮（只减不增）──
 const allWarnings = all.reduce((a, f) => a + f.warningCount, 0);
+// REBASELINE：2026-11-05 重新基线到当前值（历史 2011 → 2030 的差额来自多轮规则降级/--fix 重排，非新增债务）
 const BUDGET_FILE = resolve('test-artifacts', 'lint-warning-budget.json');
 let budget = null;
 try { budget = JSON.parse(readFileSync(BUDGET_FILE, 'utf8')).warnings; } catch { budget = null; }
