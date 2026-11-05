@@ -38,6 +38,16 @@ def load_all() -> list:
             loaded.append(m.name)
         except Exception as e:  # noqa: BLE001 —— 坏插件不拖垮整体；记录后由自检项报告
             _LOAD_ERRORS.append((m.name, e))
+    # ★ 2026-11-05：留一行"到底加载了哪些插件"的启动日志 —— 新增/缺失插件时，
+    #   不必再靠"猜它有没有被 pkgutil 发现"（本轮加 cover_format 时就没法自证）。
+    try:
+        from loguru import logger as _lg
+        _lg.info(f"[health] 已加载巡检插件 {len(loaded)} 个: {', '.join(loaded)}")
+        if _LOAD_ERRORS:
+            _lg.warning(f"[health] 插件加载失败 {len(_LOAD_ERRORS)} 个: "
+                        + ", ".join(f"{n}({type(e).__name__})" for n, e in _LOAD_ERRORS))
+    except Exception:  # noqa: BLE001 —— 日志失败不得影响加载
+        pass
     return loaded
 
 
