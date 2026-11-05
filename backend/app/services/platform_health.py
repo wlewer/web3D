@@ -563,13 +563,32 @@ def check_watchdog_freshness(ctx: Ctx) -> list:
 _PORT_BY_NAME = {name: port for port, name in PORTS}
 
 
+def _tail_text(path: Path, limit: int = 500) -> str:
+    """读日志文件尾部（用于"拉起失败时如实带回原因"，不吞掉 stderr）。"""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        return raw[-limit:].replace("\n", " ⏎ ")
+    except Exception:  # noqa: BLE001
+        return "(日志不可读)"
+
+
 def _start_service(which: str, verify_sec: int = 20) -> tuple:
     """拉起服务并**轮询端口确认监听**，返回 (是否真正恢复, 真实说明)。
 
     ★ 真实性关键：旧实现 Popen 后立刻回"已拉起（pid）"，但 uvicorn 可能因端口占用/启动报错
       根本没监听 ⇒ 那是"假修复"。现在拉起后最多等 verify_sec 秒轮询端口，
       确认监听才算修复成功；否则如实报告"命令已发出但端口未监听，需人工排查"。
+
+    ★ 2026-11-05（#98）：开修两处"自己也会造假"的地方——
+      ① **先探端口**：已在监听就什么都不做。实测在 bat 重启窗口里端口刚被别的途径拉起时，
+         本函数仍会 Popen 一个注定绑不上端口的重复进程，却因"轮询到端口通"而回 ok=True
+         （假成功 + 多进程）。现在直接返回"已在监听，无需拉起"。
+      ② **进程提前退出**：轮询期间若子进程已退出（端口占用/依赖缺失/参数错），立刻返回失败
+         并带上日志尾部（以前会白等满 verify_sec 才报"未监听"，且看不到原因）。
     """
+    port = _PORT_BY_NAME.get(which, 0)
+    if port and _port_ok(port):
+        return True, f"{which} 已在监听（端口 {port}），无需拉起"
     py = str(ROOT / ".venv312" / "Scripts" / "python.exe")
     flags = 0
     if os.name == "nt":
@@ -587,14 +606,21 @@ def _start_service(which: str, verify_sec: int = 20) -> tuple:
         f = open(log, "a", encoding="utf-8", errors="replace")
         p = subprocess.Popen(["npm.cmd", "run", "dev"], cwd=str(ROOT), stdout=f, stderr=subprocess.STDOUT,
                              creationflags=flags, close_fds=True)
-    # 轮询确认真正监听
-    port = _PORT_BY_NAME.get(which, 0)
+    try:                       # 子进程已继承句柄，父进程这点句柄可以关（防泄漏）
+        f.close()
+    except Exception:          # noqa: BLE001
+        pass
+    # 轮询确认真正监听；同时盯子进程是否已退出（端口占用/启动报错时不必白等满时长）
     waited, step = 0.0, 1.0
     while waited < verify_sec:
         time.sleep(step)
         waited += step
         if port and _port_ok(port):
             return True, f"{which} 已拉起并确认监听（pid={p.pid}，{waited:.0f}s）"
+        rc = p.poll()
+        if rc is not None:
+            return False, (f"{which} 拉起后 {waited:.0f}s 内进程已退出（exit={rc}）⇒ 未确认修复，"
+                           f"需人工排查。日志尾部：{_tail_text(log)}")
     return False, (f"{which} 拉起命令已发出（pid={p.pid}），但端口 {port} 在 {verify_sec}s 内未监听"
                    f" ⇒ 未确认修复成功，需人工排查（端口占用/启动报错）")
 

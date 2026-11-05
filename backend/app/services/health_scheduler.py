@@ -121,11 +121,20 @@ def start() -> None:
 
 
 async def stop() -> None:
+    """停止调度器并等待任务退出。
+
+    ★ 2026-11-05（日志实证）：原实现 `except Exception` 抓不住 `asyncio.CancelledError`
+    （3.8+ 起它继承 BaseException，不是 Exception）⇒ 关停时 uvicorn 报
+    "Application shutdown failed"，且 main.shutdown_event 里排在后面的 redis 断开会被跳过。
+    这里显式吞掉取消信号（取消本来就表示"按预期停掉"）。
+    """
     global _task
     if _task is not None:
         _task.cancel()
         try:
             await _task
+        except asyncio.CancelledError:
+            pass
         except Exception:  # noqa: BLE001
             pass
         _task = None
