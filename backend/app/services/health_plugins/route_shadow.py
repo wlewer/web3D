@@ -65,12 +65,31 @@ def scan_duplicate_routes(routes) -> list:
     return [(m, p, names) for (m, p), names in seen.items() if len(names) > 1]
 
 
+def scan_helper_endpoints(routes) -> list:
+    """纯函数：端点函数名以下划线开头 ⇒ 路由很可能被绑到了内部辅助函数上（装饰器写错位置）。
+
+    历史事故：封面保存端点曾把 @router.post 绑到 `_normalize_thumb_bytes` 上，
+    真端点消失、helper 变成接口（表现为 POST 该路径返回 422「缺 query 参数」）。
+    返回 [(方法, 路径, 端点名)]。
+    """
+    res = []
+    try:
+        for r in routes:
+            name = getattr(r.endpoint, "__name__", "")
+            if name.startswith("_"):
+                res.append((",".join(sorted(r.methods or set())), r.path, name))
+    except Exception:  # noqa: BLE001
+        pass
+    return res
+
+
 @register_check("route_shadow", scope="pipeline", order=33,
-                title="路由遮蔽/重复注册（端点不可达）", default_severity="medium",
+                title="路由遮蔽/重复注册/绑错函数（端点不可达）", default_severity="medium",
                 module="后端 API / 路由", route="/admin/platform-health",
-                description="检查 app.routes 两件事：① 同方法下，前序通配路由（如 /users/{user_id}）"
+                description="检查 app.routes 三件事：① 同方法下，前序通配路由（如 /users/{user_id}）"
                             "能否吞掉后序具体路径（如 /users/stats）；② 同一 (方法,路径) 是否被注册多次"
-                            "（后者永不生效，OpenAPI 去重后肉眼不可见）。"
+                            "（后者永不生效，OpenAPI 去重后肉眼不可见）；③ 端点函数名是否以下划线开头"
+                            "（说明路由被绑到了内部辅助函数上）。"
                             "历史事故：/users/stats 从未可达；封面端点因装饰器绑错整条丢失；"
                             "force-start 与 matted/{filename} 各被注册两次。",
                 boundary="只读路由表做静态匹配；不请求端点、不改路由、不写库不写文件。")
@@ -97,5 +116,13 @@ def check_route_shadow(ctx: Ctx) -> list:
             "kind": "route_duplicated", "severity": "medium", "subject": "app.routes",
             "detail": f"{len(dups)} 条 (方法,路径) 被重复注册，后注册的实现永不生效（{shown}）"
                       f" ⇒ 删掉重复那一份，否则改的是死代码",
+        })
+    helpers = scan_helper_endpoints(routes)
+    if helpers:
+        shown = "；".join(f"{m} {p} → {n}" for m, p, n in helpers[:4])
+        issues.append({
+            "kind": "route_helper_bound", "severity": "high", "subject": "app.routes",
+            "detail": f"{len(helpers)} 条路由的端点函数名以下划线开头（{shown}）"
+                      f" ⇒ 装饰器很可能被绑到了内部辅助函数上，真端点已丢失",
         })
     return issues
