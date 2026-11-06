@@ -1442,8 +1442,16 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
                 f"{'、'.join(f'{y}m×{n}' for y, n in _top)} 等高度）⇒ 多数是展品顶/台座而非连续地面，"
                 f"切行走会踩在展品顶上/掉进缝里 ⇒ 判定为『能站但不在室内地面』，不可用")
             out["ok"] = False
-    except Exception as e:  # noqa: BLE001 —— 验收异常不阻塞生成
-        return {"ok": True, "issues": [], "metrics": {}, "skipped": f"几何验收异常: {str(e)[:80]}"}
+    except Exception as e:  # noqa: BLE001 —— 验收异常不阻塞生成，但**绝不能因此报"通过"**
+        # ★ 2026-11-06（《千年处州入画来》假绿根因之一）：旧写法返回 ok=True ⇒ 几何门一旦抛异常，
+        #   生成侧 3713 行 `walk_check.get("ok", True)` 就把这条产物记成 walk_ok=true，
+        #   而同一份网格现场重算 walk_verdict 是 ok=false（主平面 44%<50%）。
+        #   "判据没跑成"与"判据通过"是两件事：前者必须显式暴露为不达标/待复核，否则面板假绿、
+        #   用户按绿灯去走 → 踩展品顶/掉缝，比红难查得多。
+        return {"ok": False,
+                "issues": [f"几何验收未能执行（{type(e).__name__}: {str(e)[:80]}）"
+                           f"⇒ 不能判定可行走，请按『待复核』处理，勿当作达标"],
+                "metrics": {}, "skipped": f"几何验收异常: {str(e)[:80]}"}
     return out
 
 
@@ -3870,9 +3878,16 @@ async def _read_model_url(model_id: str) -> Optional[str]:
         return None
 
 
-def pick_floor_world_y(file_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
+def pick_floor_world_y(world_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
                        pct: float = 2.0, bin_m: float = 0.1):
-    """从点云 y 分布里挑"室内地面"的世界高度 —— **hybrid 与 room 共用同一条规则**。
+    """从点云 y 分布里挑"室内地面"的高度 —— **hybrid 与 room 共用同一条规则**。
+
+    ★ 入参必须是**世界/网格系**坐标（与 `walk_verdict`、`--filter-box`、机位同一把尺子）：
+      旧写法直接吃文件系 y 并按 `世界 y = −文件 y` 取反，那是 2026-10-31 世界系烘焙之前
+      的镜像假设。实测《千年处州入画来》：源是 Z-up（文件最平轴=Z，IQR=[24.2, 27.1, 1.2]）
+      且设过「模型朝向」(97.3°, -84.3°, 173.3°)，取反假设彻底失效 ⇒ 地面估到 1.905m，
+      而画面地面在 0.37m ⇒ 合成地板比真地面高 1.4m，机位反而在地板下方 0.56m（切行走必悬空）。
+      主分支早已用 `_to_world` 搬 filter-box/seed，这两条合成地面通道是最后没换尺子的。
 
     规则（2026-11-05，取代"全局最密层"）：候选 = 计数 ≥ 峰值 50% 的层，
     取其中**不高于机位 +0.5m 的最高一层**。
@@ -3883,7 +3898,7 @@ def pick_floor_world_y(file_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
     import numpy as np
 
     m = (xs >= xlo) & (xs <= xhi) & (zs >= zlo) & (zs <= zhi)
-    yv = np.asarray(file_ys)[m]
+    yv = np.asarray(world_ys)[m]
     if yv.size == 0:
         return None
     bins = np.arange(float(yv.min()), float(yv.max()) + bin_m, bin_m)
@@ -3894,13 +3909,13 @@ def pick_floor_world_y(file_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
     cands = [float(bins[k]) for k in range(len(cnt)) if cnt[k] >= 0.5 * mx]
     lim = (float(cam_y) + 0.5) if cam_y is not None else None
     picked = None
-    for fy in sorted(cands):                                # 世界 y = −file y ⇒ file 越小 ⇒ 世界越高
-        if lim is None or -fy <= lim:
-            picked = fy
+    for wy in sorted(cands, reverse=True):                  # 世界 y 从高往低找
+        if lim is None or wy <= lim:
+            picked = wy
             break
     if picked is None:
-        picked = min(cands)                                 # 全部太高 ⇒ 取最高那层的最保守替代
-    return round(-float(picked), 3)
+        picked = max(cands)                                 # 全部太高 ⇒ 取最高那层的最保守替代
+    return round(float(picked), 3)
 
 
 async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
@@ -3948,7 +3963,19 @@ async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
             return None
         recw = len(props)
         a = np.frombuffer(raw[hi:hi + nv * recw * 4], dtype="<f4").reshape(nv, recw)
-        xs, ys, zs = a[:, props.index("x")], a[:, props.index("y")], a[:, props.index("z")]
+        _ix, _iy, _iz = (props.index("x"), props.index("y"), props.index("z"))
+        # ★ 搬到世界/网格系再估地面（`_to_world` = 引擎实体变换，与主分支 filter-box/seed 同一把尺子）。
+        #   直接在文件系估会把「模型朝向」和源轴向（Z-up/X-up）整个丢掉 ⇒ 地面高算成 1.9m 这类
+        #   与画面差 1.4m 的错值，机位反落在合成地板下方。采样封顶 20 万点：纯 python 循环，
+        #   分布判据只需要样本量足够，不需要全点。
+        tf = await _display_transform(model_id)
+        _step = max(1, nv // 200_000)
+        _samp = [(float(q[_ix]), float(q[_iy]), float(q[_iz])) for q in a[::_step]]
+        _w = _to_world(_samp, tf)
+        if not _w:
+            return None
+        _wa = np.asarray(_w, dtype="<f4")
+        xs, ys, zs = _wa[:, 0], _wa[:, 1], _wa[:, 2]
         xlo, xhi = np.percentile(xs, [pct, 100 - pct])
         zlo, zhi = np.percentile(zs, [pct, 100 - pct])
         return pick_floor_world_y(ys, float(xlo), float(xhi), float(zlo), float(zhi),
@@ -4342,6 +4369,20 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
         b_lo, b_hi = _aabb_to_world(bF_lo, bF_hi, tf)
         floor_y = float(b_lo[1])
         _floor_src = "首次·模型bbox底"
+    # ★ 2026-11-06（《千年处州入画来》体验级闸门）：合成地面必须**在机位下方一个合理站高**。
+    #   `walk_verdict` 只看"这块合成地板连不连续、能不能走"，对"地板铺在画面什么高度"完全无感：
+    #   地面估到 1.905m 时它照样报 ok（实测 camera_column.drop=-0.56，即机位在地板**下方** 0.56m，
+    #   而画面地面在 0.37m ⇒ 切行走人浮在展品上方 1.4m）。判据没跑成 ≠ 判据通过，这里补上
+    #   "地板相对机位"这一把尺子：站高（机位y − 地面y）必须落在 [0.2, 2.2]m。
+    _cam_chk = await _saved_camera(model_id)
+    if _cam_chk is not None:
+        _eye = round(float(_cam_chk[1]) - float(floor_y), 3)
+        if not (0.2 <= _eye <= 2.2):
+            return {"ok": False, "reason": "floor_implausible",
+                    "err": (f"合成地面 y={round(float(floor_y), 2)}m 与机位 y={round(float(_cam_chk[1]), 2)}m "
+                            f"的站高={_eye}m 不在 [0.2, 2.2]m（{_floor_src}）"
+                            f"⇒ 按此铺地板会让人悬空/陷地，已拒绝执行；"
+                            f"请核对「模型朝向」或在后台手填地面高度")}
     # 水平占地：优先网格 footprint（已裁离群点）；无网格用世界 bbox
     if b_xz_lo is not None:
         b_lo = [b_xz_lo[0], floor_y, b_xz_lo[1]]
@@ -4554,6 +4595,33 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
         return {"ok": False, "reason": "ply_parse_failed", "err": str(e)[:160]}
     if arr.shape[0] == 0:
         return {"ok": False, "reason": "empty_ply"}
+    # ★ 2026-11-06（《千年处州入画来》实测拒绝，不再产出方向就错的地板）：
+    #   hybrid 的整套推导（裁带 `y ∈ [ff-(wall_h+1), ff+1]`、地板铺在 `iy`、`ff = -F`）
+    #   都建立在「文件 y 就是竖直方向、网格系=Rz180·文件系」这条历史假设上。
+    #   本例源是 **Z-up**（文件最平轴=Z，柱底 IQR=[24.2, 27.1, 1.2]）且设过「模型朝向」
+    #   (97.3°, -84.3°, 173.3°) ⇒ 裁带落到一根**水平轴**上：实测只留下 9.6×40.8m 的竖切薄片，
+    #   海报机位落在域外、地面带被切成墙面，验收门因此报的"源口径可疑"也是同一处误报
+    #   （它拿世界系网格跨度去比文件系投影跨度）。
+    #   与其花 900s 体素化一个注定错的东西，不如在这里明确失败并让"合成房间"兜底
+    #   （房间按世界系直接落格，不受源轴向影响）。
+    _tf_g = await _display_transform(model_id)
+    _up_g = None
+    try:
+        _step_g = max(1, arr.shape[0] // 60_000)
+        _up_g = detect_up_axis([tuple(float(v) for v in q)
+                                for q in arr[::_step_g][:, [_ix, _iy, _iz]]])
+    except Exception as _e:  # noqa: BLE001 —— 判据算不出就按旧行为继续（不因守卫而丢功能）
+        logger.warning(f"[collision] {model_id} hybrid 轴向守卫取样失败: {str(_e)[:100]}")
+    if _up_g is not None and _up_g.get("best") != 1:
+        return {"ok": False, "reason": "frame_assumption_invalid",
+                "err": (f"源竖直轴按地面平整度判为 {'XYZ'[_up_g['best']]}（不是 Y）"
+                        f"⇒ 混合碰撞的裁带/铺地板推导不成立，已拒绝执行；请走合成房间兜底"
+                        f"（iqr={_up_g.get('iqr')}）")}
+    if _tf_g.get("source") == "modelTransform":
+        return {"ok": False, "reason": "frame_assumption_invalid",
+                "err": (f"该模型设过「模型朝向」euler={_tf_g.get('euler')}°，"
+                        f"文件系与网格系不再是同一条竖直轴 ⇒ 混合碰撞的 `ff=-F` 假设不成立，"
+                        f"已拒绝执行；请走合成房间兜底")}
     x, y, z = arr[:, _ix], arr[:, _iy], arr[:, _iz]
     xlo, xhi = _np.percentile(x, [pct, 100 - pct])
     zlo, zhi = _np.percentile(z, [pct, 100 - pct])

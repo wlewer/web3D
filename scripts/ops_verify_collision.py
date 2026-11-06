@@ -19,6 +19,7 @@ import os
 import sqlite3
 import sys
 import time
+from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -144,22 +145,40 @@ def main():
         if min(sx, sz) < MIN_WALK_HORIZONTAL:
             bad.append(f'网格水平跨度不达标（min {min(sx, sz):.2f}m < {MIN_WALK_HORIZONTAL}m）')
 
-    print('=== ④ 地面连续性（产品同一把尺子）===')
+    print('=== ④ 行走判定（产品现行标准 walk_verdict = 质量自检 + 几何验收门）===')
+    # ★ 口径教训（2026-11-06）：这里最初用的是 _best_layer_coverage（最佳水平层覆盖率），
+    #   它给这份产物报 100%，而产品真正的门看的是 floor_continuity=44% ⇒ 我的验收器当时会
+    #   把不达标判成达标。判据必须与生成/复审同一把尺子，否则"绿灯"还是假的。
     sys.path.insert(0, os.path.join(ROOT, 'backend'))
     try:
-        from pathlib import Path
-        from app.services.collision_convert import _VoxelGrid, _best_layer_coverage
-        g = _VoxelGrid.load(Path(prod))
-        if g is None:
-            print('  网格加载失败 ⇒ invalid，不能据此判定达标')
-            return 1
-        by, cov = _best_layer_coverage(g, stride=4)
-        print(f'  最佳可站层 y={by}m  主平面覆盖率={round(cov, 1)}%  门槛≥{GATE_COVERAGE}% ⇒',
-              '通过' if cov >= GATE_COVERAGE else '不通过')
-        if cov < GATE_COVERAGE:
-            bad.append(f'连续地面主平面仅 {round(cov, 1)}% < {GATE_COVERAGE}%')
+        from app.services.collision_convert import walk_verdict
+        cp = r['camera_params']
+        cp = json.loads(cp) if isinstance(cp, str) else (cp or {})
+        cam = (cp.get('position') or cp.get('pos') or col.get('seed') or [None] * 3)[:3]
+        v = walk_verdict(Path(prod), cam if len(cam) == 3 else None,
+                         expected_size=col.get('size'))
+        m = v.get('metrics') or {}
+        print('  ok=', v.get('ok'),
+              '| floor_continuity=', m.get('floor_continuity'),
+              '| camera_in_grid=', m.get('camera_in_grid'),
+              '| walk_area_engine_m2=', m.get('walk_area_engine_m2'),
+              '| skipped=', v.get('skipped'))
+        for i in (v.get('issues') or [])[:3]:
+            print('   · 问题:', str(i)[:170])
+        # ★ 2026-11-06 补的第二把尺子：产品门只看"能不能站/能不能走"，对"地板铺在画面什么高度"
+        #   无感——《千年处州入画来》的合成地板估到 1.905m（画面地面 0.37m）时门照样报 ok。
+        #   站高 = 机位y − 机位列地面y，必须落在 [0.2, 2.2]m，否则人是悬空/陷地的。
+        cc = m.get('camera_column') or {}
+        if cc.get('floor_y') is not None and len(cam) == 3 and cam[1] is not None:
+            _eye = round(float(cam[1]) - float(cc['floor_y']), 3)
+            print(f'  机位列地面 floor_y={cc["floor_y"]}m  站高(机位y−地面y)={_eye}m  合理区间[0.2, 2.2]')
+            if not (0.2 <= _eye <= 2.2):
+                bad.append(f'站高 {_eye}m 不在 [0.2, 2.2]m ⇒ 切行走会悬空/陷地（地面与画面不符）')
+        if not v.get('ok'):
+            bad.append('产品 walk_verdict 判不达标' + (f'：{str((v.get("issues") or [""])[0])[:80]}'
+                                                     if v.get('issues') else ''))
     except Exception as e:
-        print('  判据调用失败:', type(e).__name__, str(e)[:120])
+        print('  判据调用失败:', type(e).__name__, str(e)[:140])
         return 1
 
     print('=== 结论 ===')
