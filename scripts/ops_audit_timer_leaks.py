@@ -75,9 +75,12 @@ def scan(source: str, filename: str = '<s>'):
                         'detail': '`' + handle + ' = setInterval(...)` 本文件内没有对应的 '
                                  'clearInterval(' + handle + ') '
                                  '⇒ 组件卸载后定时器继续跑（重复轮询 / 卸载后 setState）'})
-    for ln, etype, call_src, recv_is_signal in _listener_hits(source):
+    for ln, etype, call_src, recv_is_signal, persistent in _listener_hits(source):
         # 自释放写法：{ signal } 选项 / { once } 一次即摘 / 接收者本身是 AbortSignal
         if 'signal' in call_src or recv_is_signal or re.search(r"\bonce\b", call_src):
+            continue
+        # 接收者是本作用域 new 出来、随 dispose 一起消失的对象 ⇒ 不是泄漏（SceneCanvas 的 tc 即此类）
+        if not persistent:
             continue
         # 精确比对事件名（曾用 endswith 宽松匹配 ⇒ beforeunload 会被当成 unload 的释放而漏报）
         if etype in removed_types:
@@ -140,7 +143,45 @@ def _listener_hits(source: str):
     for m in _RE_ADD_LISTENER.finditer(source):
         pre = source[max(0, m.start() - 80):m.start()]
         yield (source.count('\n', 0, m.start()) + 1, m.group(1),
-               _call_text(source, m.start()), pre.rstrip().endswith('signal.'))
+               _call_text(source, m.start()), pre.rstrip().endswith('signal.'),
+               _is_persistent_target(_receiver_of(pre), source))
+
+
+def _owned_names(source: str):
+    """本文件里**自建**的对象名（`const x = new X(` / `document.createElement` / `new Audio(`…）。
+    挂在这些对象上的监听随对象一起回收，不构成泄漏 ⇒ 只有常驻目标（window/document/ref.current/外部元素）才值得报。"""
+    owned = set()
+    for m in re.finditer(
+            r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:new\s+[A-Za-z_$][\w$]*|document\.createElement\()",
+            source):
+        owned.add(m.group(1))
+    return owned
+
+
+def _receiver_of(pre: str) -> str:
+    """从右往左取 `.addEventListener` 左边的接收者表达式（标识符/点/括号段）。"""
+    tail = pre.rstrip()
+    j = len(tail)
+    while j > 0 and (tail[j - 1].isalnum() or tail[j - 1] in '_$.()'):
+        j -= 1
+    return tail[j:].rstrip('.')
+
+
+def _is_persistent_target(recv: str, source: str) -> bool:
+    """接收者是否是活过本次挂载的目标（值得报警）。"""
+    if not recv:
+        return True
+    base = recv.split('.')[0]
+    if re.search(r"\bwindow$|\bdocument$|\bglobalThis$", recv):
+        return True
+    if recv.endswith('.signal'):
+        return False                     # AbortSignal 上的监听由 abort()/once 负责收场
+    if recv.endswith('Ref.current') or recv.endswith('.current'):
+        return True                      # React ref 上的节点在 effect 重跑时是同一个
+    if base in _owned_names(source):
+        return False                     # 本作用域 new 出来的对象，dispose 后监听自然消失
+    # 未知来源：看它是否由 ref.current / 查询得到（保守当作常驻）
+    return True
 
 
 _FIXTURE = '''
@@ -162,17 +203,24 @@ window.removeEventListener('keydown', onKey);     // 配对：不报
 el.addEventListener('visibilitychange', onHide, { signal: ac.signal });  // AbortController 释放：不报
 el.addEventListener('progress', h2, { once: true });                     // once 一次即摘：不报
 signal.addEventListener('abort', h3);                                    // 接收者是 AbortSignal：不报
+const tc = new TransformControls(camera, canvas);
+tc.addEventListener('mouseDown', h4);                                    // 本作用域自建对象 + dispose 回收：不报
+const el2 = canvasRef.current;
+el2.addEventListener('pointerdown', h5);                                  // ← 报：ref 上的节点跨 effect 常驻
 // const commented = setInterval(() => {}, 1000); 注释行：不报
 '''
 
 
 def _selfcheck():
     hits = scan(_FIXTURE, 'fixture.ts')
-    kinds = sorted((h['kind'], h['line']) for h in hits)
-    assert kinds == [('listener_not_removed', 14), ('timer_not_cleared', 3)], \
-        f'负例校验失败，实际 {kinds}'
-    print('[自检] 通过：只命中"句柄从未释放的 setInterval"和"没有配对 remove 的监听"；'
-          '配对句柄 / ref.current / 注释行 全部放过')
+    listeners = sorted(h['detail'].split('监听 `')[1].split('`')[0]
+                       for h in hits if h['kind'] == 'listener_not_removed')
+    timers = [h for h in hits if h['kind'] == 'timer_not_cleared']
+    assert listeners == ['pointerdown', 'resize'], f'监听命中集合不符（应只报常驻目标）：{listeners}'
+    assert len(timers) == 1, f'定时器应命中 1 条：{timers}'
+    print('[自检] 通过：报 window 监听 + ref 节点监听 + 未释放 setInterval；'
+          '配对句柄 / { signal } / { once } / AbortSignal 接收者 / '
+          '本作用域 new 出来的对象 / 注释行 全部放过')
 
 
 def main():
