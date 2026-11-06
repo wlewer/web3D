@@ -417,7 +417,11 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             _st = {"pending": False}
 
             def _take_pending(row) -> None:
-                meta = row.metadata_json if isinstance(row.metadata_json, dict) else {}
+                # ★ 与 _mark_collision_pending 同一口径：**深拷贝**后再改。
+                #   顶层浅拷贝时 collision 仍是同一对象，就地写回会让 SQLAlchemy
+                #   认为属性未变 ⇒ pending=False 落不了库（标记清不掉，后续 LOD 会重复接力）。
+                import copy
+                meta = copy.deepcopy(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
                 col = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
                 _st["pending"] = bool(col.get("pending"))
                 if _st["pending"]:

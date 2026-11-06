@@ -4141,10 +4141,14 @@ async def _mark_collision_pending(model_id: str, pending: bool) -> None:
     from app.services.auto_convert import _update_model_row
 
     def apply(row) -> None:
-        # ★ 必须拷一份新 dict：Column(JSON) 没有 MutableDict 变更跟踪，
-        #   原地改完再赋回同一对象 ⇒ SQLAlchemy 认为属性没变 ⇒ 不发 UPDATE，
-        #   碰撞体元数据（has_collision/walk_ok/opts…）永远落不了库。
-        meta = dict(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
+        # ★ 必须**深拷贝**：Column(JSON) 没有 MutableDict 变更跟踪。
+        #   此前只拷了顶层（dict(...)），`collision` 这一层仍是同一对象，
+        #   就地写 col["pending"] 会把"旧值"一起改掉 ⇒ SQLAlchemy 比对新旧认为没变
+        #   ⇒ 不发 UPDATE、也不报错（2026-11-06《千年处州入画来》实测复现：
+        #   调用前后 DB 里 collision 完全一致，接力标记永远打不上，
+        #   共用目录的模型因此"转完 LOD 也不会生成碰撞体"）。
+        import copy
+        meta = copy.deepcopy(row.metadata_json) if isinstance(row.metadata_json, dict) else {}
         col = meta.get("collision") if isinstance(meta.get("collision"), dict) else {}
         col["pending"] = bool(pending)
         meta["collision"] = col
