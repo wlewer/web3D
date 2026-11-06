@@ -351,7 +351,10 @@ class CameraManager {
             while (dy < -180) dy += 360;
             const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
             const DUR = 280;
+            const gen = (this._focusGen || 0) + 1;   // ★ 连点/双击：让旧缓动自己退出，避免两段插值打架
+            this._focusGen = gen;
             const step = () => {
+                if (this._focusGen !== gen) return;
                 const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
                 const k = Math.min(1, (now - t0) / DUR);
                 const e = k < 1 ? 1 - Math.pow(2, -10 * k) : 1;
