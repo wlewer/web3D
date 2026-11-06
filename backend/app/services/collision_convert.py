@@ -514,6 +514,32 @@ async def probe_and_store(model_id: str, model_url: str, auto_build: bool = Fals
     开关打开时，延迟排队自动生成碰撞体 —— 即「上传/训练入库 → 自动分析 → 合格即自动生成」。
     ★ 批量分析（probe_models）永远传 False：否则一次「分析碰撞体」会把全库都塞进 GPU 队列。
     """
+    if not model_url:
+        # ★ 2026-11-06（我自己实跑踩出来的调用陷阱）：url 缺省时**绝不能**按"无源"去判定 ——
+        #   实测传 None 会把已有可用产物的记录抹成 has_collision=false / reason=shared_dir，
+        #   一次误调用就废掉一条好碰撞体（面板立刻显示"无碰撞体"，行走被门禁）。
+        #   回落顺序与碰撞落点同源：stream_url（LOD 流式地址）→ model_url。
+        #   ★ 不用 _read_model_url_sync（只读 model_url 且异常被自己吞成 None），也不用 _db
+        #     （那是 health_plugins._helpers 里的名字，本模块没有 ⇒ NameError，实测失效）；
+        #     用本模块既有的异步会话读法，与 probe_models 同源。
+        try:
+            from sqlalchemy import select as _sel
+            from app.database import async_session_maker as _asm
+            from app.models.model import Model3D as _M
+            async with _asm() as _db2:
+                _row = (await _db2.execute(
+                    _sel(_M.model_url, _M.stream_url).where(_M.id == model_id))).first()
+            if _row:
+                model_url = _row[1] or _row[0]
+        except Exception as e:  # noqa: BLE001 —— 读不到也绝不按"无源"落库
+            logger.warning(f"[collision] probe_and_store url 回落读取 DB 失败: {type(e).__name__}: {e}")
+        logger.warning(f"[collision] probe_and_store 未传 url ⇒ 回落 DB 地址再判定: {model_id} → "
+                       f"{(model_url or '（DB 里也没有）')[-80:]}")
+        if not model_url:
+            # 拿不到地址就**不下结论**：直接返回现状探针，避免把好产物写成"无碰撞体"
+            logger.error(f"[collision] probe_and_store {model_id} 无 url 且无法回落 ⇒ 跳过落库"
+                         f"（宁可漏判，不可抹掉已有可用产物）")
+            return {"skipped": True, "reason": "no_url_to_resolve", "model_id": model_id}
     probe = await asyncio.to_thread(probe_collision, model_id, model_url)
     await _store_probe(model_id, probe)
     if auto_build:
