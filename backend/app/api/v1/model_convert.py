@@ -3541,7 +3541,9 @@ async def _build_lod_official_impl(
             raise RuntimeError(
                 f"可用内存不足：当前 {_avail_gb:.1f}GB，大模型 LOD 抽稀需 ≥5GB 可用"
                 f"（node 堆上限已设为 {os.environ.get('LOD_HEAP_MB', '8192')}MB）。"
-                f"请关闭其它占用内存的进程后重试；小模型可忽略此提示继续。")
+                f"请关闭其它占用内存的进程后重试。"
+                f"（注：本闸门对所有尺寸一律硬拦，没有『小模型可忽略』的口子；"
+                f"它只拦 LOD 建造，不影响碰撞体——碰撞可用原始 .sog 单独生成。）")
     except RuntimeError:
         raise
     except Exception as e:  # noqa: BLE001
