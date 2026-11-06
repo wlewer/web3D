@@ -42,4 +42,42 @@ def check_collision_integrity(ctx: Ctx) -> list:
                                    col.get("url") or r["model_url"] or "", col)
         if len(out) >= 25:
             break
+
+    # ★ 2026-11-06：反向盲区——盘上有 scene.voxel.json，但库里没有 collision 块（老批次产物）。
+    #   viewer 会按盘上产物启用碰撞与行走，可库里没有 walk_ok 判定 ⇒ 前端拿不到"不可行走"的标注。
+    #   这里只如实列出（low），指向"手动重建/复审回填"，不自动写库、不动产物。
+    try:
+        from app.utils.model_path import get_models_root, resolve_collision_dir
+        root = get_models_root()
+        cc = _db(True)
+        cc.row_factory = sqlite3.Row
+        try:
+            orows = cc.execute(
+                "select id, name, model_url, metadata_json from models_3d"
+                " where status in ('approved','published') limit 500").fetchall()
+        finally:
+            cc.close()
+        missing = []
+        for r in orows:
+            try:
+                meta = json.loads(r["metadata_json"] or "{}")
+            except Exception:  # noqa: BLE001
+                meta = {}
+            col = meta.get("collision") if isinstance(meta.get("collision"), dict) else None
+            if col and col.get("has_collision"):
+                continue
+            rel = resolve_collision_dir(r["id"], r["model_url"] or "")
+            if rel and (root / rel / "scene.voxel.json").exists():
+                missing.append((r["name"] or r["id"])[:40])
+            if len(missing) >= 20:
+                break
+        if missing:
+            out.append({
+                "kind": "collision_meta_missing", "severity": "low", "subject": "collision",
+                "detail": f"{len(missing)} 个模型盘上有碰撞产物但库里无判定（viewer 会当可碰、"
+                          f"前端拿不到不可行走标注）：{'、'.join(missing[:8])}"
+                          f" ⇒ 待手动重建或复审回填（scripts/ops_audit_walk_products.py 可列全）",
+            })
+    except Exception:  # noqa: BLE001 —— 探测失败不下结论（宁可漏报不误报）
+        pass
     return out
