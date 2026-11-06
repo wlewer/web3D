@@ -16,6 +16,7 @@
 """
 import asyncio
 import json
+import logging
 import os
 import shutil
 import socket
@@ -26,6 +27,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[3]          # backend/app/services → 项目根
 DB = ROOT / "backend" / "web3d.db"
@@ -646,8 +649,10 @@ def _fix_zombie(row) -> tuple:
             d.update(status="failed", progress=0, message=msg,
                      updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             sj.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            # ★ status.json 没跟着改 ⇒ 重启时 _cleanup_orphan_tasks 仍视其为 running，
+            #   会把已处理完的任务当"中断"重新排队（实测会白烧一整轮组装），必须留痕。
+            logger.warning(f"[health] 写 {tid} 的 status.json(failed) 失败: {type(e).__name__}: {e}")
     # ★ 复核：回读确认状态真的变成 failed（rowcount>0 且 DB 现状为 failed）才算修复完成
     ok = changed > 0 and _row_status_now(tid, row.get("id")) == "failed"
     return ok, msg + (f"（已复核：记录状态=failed，影响 {changed} 行）" if ok
@@ -708,8 +713,9 @@ def _fix_terminal(row) -> tuple:
             dd.update(status="completed", progress=100, message=msg,
                       updated_at=time.strftime("%Y-%m-%d %H:%M:%S"))
             sj.write_text(json.dumps(dd, ensure_ascii=False), encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            # 同上：DB 已 completed 但 status.json 停在 running ⇒ 重启会被判孤儿重排
+            logger.warning(f"[health] 写 {tid} 的 status.json(completed) 失败: {type(e).__name__}: {e}")
     ok = changed > 0 and _row_status_now(tid, row.get("id")) == "completed"
     return ok, msg + (f"（已复核：记录状态=completed，影响 {changed} 行）" if ok
                       else f"（复核未通过：影响 {changed} 行 / 现状={_row_status_now(tid, row.get('id'))}）")
@@ -822,8 +828,9 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         try:
             from app.services import health_state as _hstate
             _hstate.reconcile(rep)
-        except Exception:  # noqa: BLE001 —— 台账异常绝不影响巡检结果
-            pass
+        except Exception as e:  # noqa: BLE001 —— 台账异常绝不影响巡检结果
+            # 但必须留痕：台账一旦坏掉，"新/持续/已恢复"会静默停在旧数据上
+            logger.warning(f"[health] 生命周期台账 reconcile 失败（本次台账未更新）: {type(e).__name__}: {e}")
         try:
             from app.services import health_store as _hs
             rep["run_id"] = _hs.save_run(rep, trigger_by=trigger, duration_ms=rep["duration_ms"])

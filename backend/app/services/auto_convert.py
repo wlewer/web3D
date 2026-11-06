@@ -457,8 +457,10 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
         #   （冰河期 30M 点实测：产物 1.6GB 已发布、DB 已 completed，界面却卡在 90%）。
         try:
             _write_status(task_id, "completed", 100, _done_msg)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            # 不写 status.json 的代价是实测过的：重启扫孤儿时把已完成任务重新排队（白烧一轮）
+            logger.warning(f"[{task_id}] 写 status.json(completed) 失败，重启后可能被误判为孤儿重排: "
+                           f"{type(e).__name__}: {e}")
         await _upsert_db_record(
             task_id, "completed", 100,
             _done_msg,
@@ -477,8 +479,9 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             #   一旦重启就会白烧一轮 30 分钟 + 17GB 磁盘）。
             try:
                 _write_status(task_id, "failed", 0, f"LOD 建造失败（保持原始格式可继续用）: {str(e)[:200]}")
-            except Exception:
-                pass
+            except Exception as we:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 写 status.json(failed) 失败，重启后可能被误判为孤儿重排: "
+                               f"{type(we).__name__}: {we}")
             await _upsert_db_record(
                 task_id, "failed", 0,
                 f"LOD 建造失败（保持原始格式可继续用）: {str(e)[:200]}",

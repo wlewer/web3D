@@ -12,11 +12,14 @@
 所有写操作短事务 + timeout，避免与业务侧 SQLAlchemy 连接长时间争锁。表结构幂等创建。
 """
 import json
+import logging
 import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 DB = Path(__file__).resolve().parents[3] / "backend" / "web3d.db"
 
@@ -210,8 +213,9 @@ def get_settings() -> dict:
                 out["updated_at"] = r["updated_at"]
         finally:
             c.close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        # ★ 静默返回默认值会让"开关没生效/巡检没跑"完全看不出来 ⇒ 必须留痕（行为不变）
+        logger.warning(f"[health] 读取 health_settings 失败，回退默认配置: {type(e).__name__}: {e}")
     return out
 
 
@@ -246,8 +250,9 @@ def set_settings(patch: dict) -> dict:
             c.commit()
         finally:
             c.close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        # ★ 保存失败却返回"读回来的值" ⇒ 界面显示成功、实际没落库（开关/自动修复会骗人）
+        logger.error(f"[health] 保存 health_settings 失败（本次改动未落库）: {type(e).__name__}: {e}")
     return get_settings()
 
 
