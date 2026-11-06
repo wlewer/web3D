@@ -83,6 +83,13 @@ DECIMATE_TARGET = int(os.environ.get("COLLISION_DECIMATE_TARGET", "200000") or 2
 # 长单跳（体素化常 10~30 分钟）期间的状态心跳间隔：保证 status.json 与 DB updated_at 连续更新，
 # 既让列表/转换记录页的"更新于 N 秒前"可信，也避免被「>50 分钟无更新 = 僵尸」误判。
 HEARTBEAT_SEC = float(os.environ.get("COLLISION_HEARTBEAT_SEC", "60") or 60)
+# ★ 2026-11-06 合成地面的「站高」闸门（体验级）：站高 = 机位 y − 合成地面 y。
+#   下界 0.2m：为负/贴地 ⇒ 机位在地板下方或与地板齐平（实测铺错 1.4m 时 drop=-0.56，
+#             切行走必然悬空/陷地）。
+#   上界 5.0m：只拦"荒谬"，不拦航拍机位（实测宁夏腾格里相机高出地面 3.25m 仍属合理取景；
+#             过窄（曾用 2.2）会把这类大场景的重建直接拒掉，属于用闸门替代真判据）。
+STAND_EYE_MIN = float(os.environ.get("COLLISION_STAND_EYE_MIN", "0.2") or 0.2)
+STAND_EYE_MAX = float(os.environ.get("COLLISION_STAND_EYE_MAX", "5.0") or 5.0)
 
 # 补全策略（默认 auto = 三跳全自动，用户零选择；P1 起可在前端/接口显式指定）：
 #   ① 裸 carve：室内/封闭场景能直接出可通行空间
@@ -3880,7 +3887,7 @@ async def _read_model_url(model_id: str) -> Optional[str]:
 
 def pick_floor_world_y(world_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
                        pct: float = 2.0, bin_m: float = 0.1):
-    """从点云 y 分布里挑"室内地面"的高度 —— **hybrid 与 room 共用同一条规则**。
+    """从点云里挑"室内地面"的高度 —— room 专用（hybrid 有自己的行内实现 + 轴向守卫）。
 
     ★ 入参必须是**世界/网格系**坐标（与 `walk_verdict`、`--filter-box`、机位同一把尺子）：
       旧写法直接吃文件系 y 并按 `世界 y = −文件 y` 取反，那是 2026-10-31 世界系烘焙之前
@@ -3889,33 +3896,49 @@ def pick_floor_world_y(world_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
       而画面地面在 0.37m ⇒ 合成地板比真地面高 1.4m，机位反而在地板下方 0.56m（切行走必悬空）。
       主分支早已用 `_to_world` 搬 filter-box/seed，这两条合成地面通道是最后没换尺子的。
 
-    规则（2026-11-05，取代"全局最密层"）：候选 = 计数 ≥ 峰值 50% 的层，
-    取其中**不高于机位 +0.5m 的最高一层**。
-    ★ 为什么不能用最密层：最密层可能是地板的**板底**、台座带或天花板沉积，
-      实测冰河期两种错法都出现过（选到 -0.105m 的板底 / 继承 -0.4m 的旧值），
-      后果是合成地板铺在画面地面之下，人一站就陷进地里。
+    规则（2026-11-06，取代"取不高于机位+0.5 的最高密集层"）：
+      ① 候选 = y 计数 ≥ 峰值 50% 的层（先筛"确有东西"的水平面）；
+      ② 有相机时只保留 **低于机位 0.2m 以上** 的层（地板不可能齐眼高）；
+      ③ 在候选里按 **XZ 覆盖格数** 取最大者 —— 地面是"一整片水平面"，
+         而墙/展柜的齐眼高带虽然点更多，却只覆盖一条线。
+      ★ 为什么必须换：实测丽水摄影 地面 y=0.34 覆盖 63%，而 1.74~2.44 的墙带覆盖仅 22~23%
+        但**点数更多** ⇒ 旧规则选到墙带，站高只剩 0.13m（相机几乎贴地）；千年处州同样
+        由覆盖度才能稳定选中 0.3~0.6m 的那块地板。
+      ★ 为什么不能用"全局最密层"：最密层可能是地板**板底**、台座带或天花板沉积
+        （实测冰河期选到 -0.105m 的板底 / 继承 -0.4m 的旧值 ⇒ 人一站就陷进地里）。
     """
     import numpy as np
 
     m = (xs >= xlo) & (xs <= xhi) & (zs >= zlo) & (zs <= zhi)
     yv = np.asarray(world_ys)[m]
-    if yv.size == 0:
+    if yv.size < 200:
         return None
+    xv, zv = np.asarray(xs)[m], np.asarray(zs)[m]
     bins = np.arange(float(yv.min()), float(yv.max()) + bin_m, bin_m)
     cnt, _ = np.histogram(yv, bins=bins)
     mx = int(cnt.max()) if cnt.size else 0
     if not mx:
         return None
-    cands = [float(bins[k]) for k in range(len(cnt)) if cnt[k] >= 0.5 * mx]
-    lim = (float(cam_y) + 0.5) if cam_y is not None else None
-    picked = None
-    for wy in sorted(cands, reverse=True):                  # 世界 y 从高往低找
-        if lim is None or wy <= lim:
-            picked = wy
-            break
-    if picked is None:
-        picked = max(cands)                                 # 全部太高 ⇒ 取最高那层的最保守替代
-    return round(float(picked), 3)
+    ci = np.clip(np.digitize(yv, bins) - 1, 0, len(cnt) - 1)
+    # 覆盖格：按点云实际占地切成 ~60×60 的格（不硬编码米数，场景大小无关）
+    _span_x = max(1e-6, float(xhi) - float(xlo))
+    _span_z = max(1e-6, float(zhi) - float(zlo))
+    _cell = max(0.25, max(_span_x, _span_z) / 60.0)
+    gx = np.floor((xv - float(xlo)) / _cell).astype(np.int64)
+    gz = np.floor((zv - float(zlo)) / _cell).astype(np.int64)
+    _key = gx * 100003 + gz
+    cand_idx = [k for k in range(len(cnt)) if cnt[k] >= 0.5 * mx]
+    if cam_y is not None:
+        under = [k for k in cand_idx if float(bins[k]) <= float(cam_y) - 0.2]
+        cand_idx = under or cand_idx          # 没有低于机位的层 ⇒ 保持原候选（由站高闸门兜底）
+    best_k, best_cov = None, -1
+    for k in cand_idx:
+        cov = int(np.unique(_key[ci == k]).size)
+        if cov > best_cov or (cov == best_cov and cnt[k] > cnt[best_k]):
+            best_k, best_cov = k, cov
+    if best_k is None:
+        return None
+    return round(float(bins[best_k]), 3)
 
 
 async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
@@ -4373,15 +4396,15 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
     #   `walk_verdict` 只看"这块合成地板连不连续、能不能走"，对"地板铺在画面什么高度"完全无感：
     #   地面估到 1.905m 时它照样报 ok（实测 camera_column.drop=-0.56，即机位在地板**下方** 0.56m，
     #   而画面地面在 0.37m ⇒ 切行走人浮在展品上方 1.4m）。判据没跑成 ≠ 判据通过，这里补上
-    #   "地板相对机位"这一把尺子：站高（机位y − 地面y）必须落在 [0.2, 2.2]m。
+    #   "地板相对机位"这一把尺子：站高（机位y − 地面y）必须落在 [STAND_EYE_MIN, STAND_EYE_MAX]m。
     _cam_chk = await _saved_camera(model_id)
     if _cam_chk is not None:
         _eye = round(float(_cam_chk[1]) - float(floor_y), 3)
-        if not (0.2 <= _eye <= 2.2):
+        if not (STAND_EYE_MIN <= _eye <= STAND_EYE_MAX):
             return {"ok": False, "reason": "floor_implausible",
                     "err": (f"合成地面 y={round(float(floor_y), 2)}m 与机位 y={round(float(_cam_chk[1]), 2)}m "
-                            f"的站高={_eye}m 不在 [0.2, 2.2]m（{_floor_src}）"
-                            f"⇒ 按此铺地板会让人悬空/陷地，已拒绝执行；"
+                            f"的站高={_eye}m 不在 [{STAND_EYE_MIN}, {STAND_EYE_MAX}]m（{_floor_src}）"
+                            f"⇒ 按此铺地板会让人悬空/陷地或与画面严重不符，已拒绝执行；"
                             f"请核对「模型朝向」或在后台手填地面高度")}
     # 水平占地：优先网格 footprint（已裁离群点）；无网格用世界 bbox
     if b_xz_lo is not None:

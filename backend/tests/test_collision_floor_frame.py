@@ -11,6 +11,8 @@ import math
 import numpy as np
 
 from app.services.collision_convert import (
+    STAND_EYE_MAX,
+    STAND_EYE_MIN,
     _rot_mat,
     _to_world,
     detect_up_axis,
@@ -77,17 +79,42 @@ def test_zup_source_needs_the_transform_before_picking():
 
 
 def test_standing_height_below_camera_is_the_experience_gate():
-    """站高（机位y − 地面y）必须为正且在 [0.2, 2.2]：负数=人在地板下方，大数=悬空。"""
+    """站高（机位y − 地面y）必须落在闸门区间：为负=人在地板下方，过大=与画面严重不符。"""
     pts, cam_y = _scene(floor_world_y=1.905, wall_y=0.4)     # 反例：地面铺到齐眼高
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
     xlo, xhi = np.percentile(x, [2, 98])
     zlo, zhi = np.percentile(z, [2, 98])
     bad = pick_floor_world_y(y, float(xlo), float(xhi), float(zlo), float(zhi), x, z, cam_y)
-    assert not (0.2 <= cam_y - bad <= 2.2), f"1.905m 的错地面本该被站高闸门拦下（站高={round(cam_y - bad, 3)}）"
+    assert not (STAND_EYE_MIN <= cam_y - bad <= STAND_EYE_MAX), \
+        f"1.905m 的错地面本该被站高闸门拦下（站高={round(cam_y - bad, 3)}）"
 
     pts2, cam_y2 = _scene()
     x2, y2, z2 = pts2[:, 0], pts2[:, 1], pts2[:, 2]
     ok = pick_floor_world_y(y2, float(np.percentile(x2, 2)), float(np.percentile(x2, 98)),
                             float(np.percentile(z2, 2)), float(np.percentile(z2, 98)), x2, z2, cam_y2)
-    assert 0.2 <= cam_y2 - ok <= 2.2
+    assert STAND_EYE_MIN <= cam_y2 - ok <= STAND_EYE_MAX
     assert math.isfinite(ok)
+
+
+def test_floor_prefers_wider_plane_over_denser_wall_band():
+    """覆盖度判别：墙带"每 0.1m 都密集"但只覆盖一条线；地面点更少却铺满整个 footprint。
+
+    实测来源（丽水摄影 2026-11-06）：地面 y=0.34 覆盖 63%、墙带 1.74~2.44 覆盖仅 22~23%，
+    但墙带点数更多 ⇒ 旧规则（取不高于机位+0.5 的最高密集层）选到墙带，站高只剩 0.13m。
+    """
+    gx, gz = np.meshgrid(np.linspace(-10, 10, 40), np.linspace(-10, 10, 40))
+    # 地面：铺满 footprint（1600 格）× 20 层点；y 不平整（5 个 0.1m 箱）⇒ 单箱点数被摊薄，
+    #   但每箱仍有 6400 点（与实测丽水"地面峰值 9791 / 墙带 8242~9703"同一量级关系）。
+    jitter = (np.arange(gx.size) % 5) * 0.1 - 0.2
+    floor = np.column_stack([
+        np.tile(gx.ravel(), 20), np.tile(0.4 + jitter, 20), np.tile(gz.ravel(), 20),
+    ])
+    # 墙带：位于 z≈9 的一条线，2 个箱里各 9000 点（单箱比地面峰值还高）
+    wall = np.vstack([
+        np.column_stack([np.linspace(-10, 10, 9000), np.full(9000, 1.85), np.full(9000, 9.0)]),
+        np.column_stack([np.linspace(-10, 10, 9000), np.full(9000, 1.95), np.full(9000, 9.0)]),
+    ])
+    pts = np.vstack([floor, wall])
+    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+    got = pick_floor_world_y(y, -10.0, 10.0, -10.0, 10.0, x, z, 1.68)
+    assert abs(got - 0.4) <= 0.3, f"应判为地面(≈0.4)，实得 {got}（说明又选了墙带）"
