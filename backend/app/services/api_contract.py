@@ -66,6 +66,48 @@ def default_fe_root() -> pathlib.Path:
     return ROOT / "src" / "web-frontend" / "src"
 
 
+_CALLPAT = re.compile(r"""(?:fetch|apiUrl)\(\s*[`'"](/api/v1/[^`'"]+)[`'"](.{0,240})""", re.S)
+_METH = re.compile(r"method:\s*[`'\"](\w+)")
+
+
+def audit_method_mismatch(fe_root: pathlib.Path) -> dict:
+    """前端 fetch/apiUrl 的 HTTP 方法是否被该路径允许（GET/POST/PUT/DELETE 写错 = 405 静默失败）。
+
+    与路径判据同思路：只判**能唯一对上后端模板**的字面量；对不上或跨多段的动态路径跳过。
+    返回 {sites, mismatches:[(文件, 方法, 路径, 允许的方法)]}。
+    """
+    from fastapi.routing import APIRoute, APIWebSocketRoute
+
+    from app.main import app
+    table = []
+    for r in app.routes:
+        if isinstance(r, APIWebSocketRoute):
+            table.append((re.sub(r"\{[^}]+\}", "X", r.path), {"WS"}))
+        elif isinstance(r, APIRoute):
+            table.append((re.sub(r"\{[^}]+\}", "X", r.path), set(r.methods or set())))
+
+    sites, bad = 0, []
+    for p in pathlib.Path(fe_root).rglob("*"):
+        if p.suffix not in (".ts", ".tsx"):
+            continue
+        try:
+            s = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _CALLPAT.finditer(s):
+            u = re.sub(r"\$\{[^}]*\}", "X", m.group(1)).split("?")[0]
+            hit = [t for t in table if t[0] == u]
+            if not hit:
+                continue
+            sites += 1
+            allowed = set().union(*[h[1] for h in hit])
+            mm = _METH.search(m.group(2))
+            meth = mm.group(1).upper() if mm else "GET"
+            if meth not in allowed:
+                bad.append((p.name, meth, u, sorted(allowed)))
+    return {"sites": sites, "mismatches": bad}
+
+
 _QPAT = re.compile(r"['\"`](/api/v1/[^'\"`\s]*\?[^'\"`\s]*)['\"`]")
 _KEY = re.compile(r"(?:^|&)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
