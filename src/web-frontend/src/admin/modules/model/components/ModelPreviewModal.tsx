@@ -51,7 +51,9 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   useEffect(() => {
     if (visible && model?.id && !fetchRef.current) {
       fetchRef.current = true;
-      modelApi.getById(model.id).then(res => setFullModelData(res.data)).catch(() => {});
+      // 失败留痕：拿不到 metadataJson 时预览信息会缺项，静默会让排查无从下手
+      modelApi.getById(model.id).then(res => setFullModelData(res.data))
+        .catch((err) => console.warn('获取模型完整数据失败（预览将缺少 metadataJson）:', err));
     }
     if (!visible) {
       fetchRef.current = false;

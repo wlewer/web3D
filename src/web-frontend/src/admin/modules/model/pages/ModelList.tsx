@@ -1516,7 +1516,9 @@ export const ModelList: React.FC = () => {
         setEditScale(1);
         setEditTransformEnabled(false);
         setEditSourceMeta(null);
-        void resolveExternalMeta(fullModel).then((m) => setEditSourceMeta(m)).catch(() => {});
+        // 失败留痕：拿不到编辑来源元数据 ⇒ 面板显示为空，静默会让人误判"这模型没有来源"
+        void resolveExternalMeta(fullModel).then((m) => setEditSourceMeta(m))
+          .catch((err) => console.warn('解析编辑来源元数据失败（面板将显示为空）:', err));
       }
       // ★ 读取镜头坐标（camera_params）
       setEditCameraParams((fullModel as any).camera_params || (fullModel as any).cameraParams || null);

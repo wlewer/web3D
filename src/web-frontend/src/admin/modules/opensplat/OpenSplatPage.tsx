@@ -362,7 +362,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           setMenuEngineFromApi(readMenuEngine(item.config));
         }
       })
-      .catch(() => {});
+      // 失败留痕：读不到菜单绑定的引擎 ⇒ 本页继续沿用默认引擎，与后台配置不一致却无痕迹
+      .catch((err) => console.warn('读取菜单引擎配置失败（将沿用默认引擎）:', err));
   }, [menuEngine]);
 
   // ★ 修复(2026-08-11)：原 useMemo 同步调用了 async 的 resolveViewer，拿到的 r 是 Promise，
