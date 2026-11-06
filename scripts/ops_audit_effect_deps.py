@@ -33,6 +33,26 @@ _RE_FIELD_READ = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\??\.\s*([A-Za-z_$
 
 _HOOK_HEAD = re.compile(r"use(?:Effect|Callback|Memo)\s*\(")
 
+_RE_STR = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:\\.|[^`\\])*`")
+
+
+def _strip_literals(src: str) -> str:
+    """把字符串字面量与注释替换成等长空格，避免把 `'/model.sog'` 里的 .sog 当成字段读。
+
+    ★ 2026-11-06 实测误报：`UnifiedSplatPreview` 里 `'/model.sog'` / `'/model.splat'`
+      被当成 `model.sog` / `model.splat` 读取 ⇒ 报了两处根本不存在的漏依赖。
+      含 `${...}` 的模板串**保留**（插值里是真的读取，应该算）。
+    """
+    def _repl(m):
+        t = m.group(0)
+        return t if '${' in t else ' ' * len(t)
+
+    src = _RE_STR.sub(_repl, src)
+    src = re.sub(r"/\*.*?\*/", lambda m: ' ' * len(m.group(0)), src, flags=re.S)
+    src = re.sub(r"//[^\n]*", lambda m: ' ' * len(m.group(0)), src)
+    return src
+
+
 
 def _files(root):
     for dirpath, dirnames, filenames in os.walk(root):
@@ -82,6 +102,7 @@ def scan(source: str, filename: str = '<s>'):
             cur['whole'] = cur['whole'] or whole
         # 块体 = 箭头函数体到 `}, [` 之前
         body = block[:block.rfind('},')]
+        body = _strip_literals(body)
         seen = set()
         for fm in _RE_FIELD_READ.finditer(body):
             base, field = fm.group(1), fm.group(2)
@@ -142,6 +163,10 @@ useEffect(() => {
   setStatus(s?.status);
   setN(s?.count);                     // count 未在依赖声明 ⇒ 报
 }, [s?.status]);
+
+useEffect(() => {
+  setMode(m?.kind === 'sog' ? '/model.sog' : '/meta.json');  // 字符串字面量里的 .sog 不是字段 ⇒ 不报
+}, [m?.kind]);
 '''
 
 

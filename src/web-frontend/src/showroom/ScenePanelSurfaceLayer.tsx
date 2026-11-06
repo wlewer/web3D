@@ -123,7 +123,7 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
-  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.text, panel.instanceId, panel.rotationY, panel.binding?.resource]);
+  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.text, panel.instanceId, panel.rotationY, panel.binding?.resource, panel.audioMode]);
 
   /**
    * 单次取数（轮询与「下钻立即刷新」共用）。
