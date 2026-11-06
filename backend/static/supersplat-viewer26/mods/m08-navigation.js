@@ -246,6 +246,9 @@ class NavInteraction {
     _pickCollision(offsetX, offsetY) {
         if (!this.collision || !this._global)
             return null;
+        // ★ 2026-11-06：按需渲染下相机实体世界矩阵可能滞后 ⇒ 射线算错（聚焦落到错误点）。
+        //   拾取前与当前机位同步（与 m12 doPick 同一入口）。
+        try { this._global.syncCamera?.(); } catch (_e) { /* 忽略 */ }
         const camera = this._global.camera;
         const cameraPos = camera.getPosition();
         camera.camera.screenToWorld(offsetX, offsetY, 1.0, tmpV$4);

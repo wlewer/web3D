@@ -603,6 +603,19 @@ class Capture {
             await new Promise((resolve) => {
                 this.app.once('frameend', () => resolve());
             });
+            // ★ 2026-11-06（用户反馈「拍照黑屏闪一下」）：离屏那帧一画完就**立刻把相机指回屏幕
+            //   并同步补一帧**。此前要等 GPU 降采样 + readback（真机实测相机被指向离屏 RT
+            //   长达 4.4s / 22 帧），整个窗口里 canvas 收不到任何帧 ⇒ 现场就是黑屏闪一下。
+            //   这里提前恢复，把「不上屏」的窗口压到离屏那一帧；finally 的恢复保持幂等。
+            try {
+                camera.aspectRatioMode = saved.aspectRatioMode;
+                camera.aspectRatio = saved.aspectRatio;
+                camera.horizontalFov = saved.horizontalFov;
+                this.setCameraTarget(saved.renderTarget);
+                this.app.render();      // 同步出帧 ⇒ 合成器拿到的仍是完整场景
+            } catch (_repaintErr) {
+                this.app.renderNextFrame = true;   // 同步补帧失败就退回按需出帧
+            }
             // box-downsample the supersampled render to the output size
             const dstRT = this.ensure('dstRT', outW, outH, false);
             const { scope } = device;

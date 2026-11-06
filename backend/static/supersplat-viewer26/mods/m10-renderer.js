@@ -572,6 +572,17 @@ class Viewer {
             this.collision = collision ?? null;
             this.sceneBound = sceneBound;
             applyCamera(this.cameraManager.camera);
+            // ★ 2026-11-06（拾取命中错点/未命中的根因）：按需渲染下相机实体只在出帧的 update
+            //   里同步；两次出帧之间（对齐枢纽、切模式后）相机实体的世界矩阵与裁剪面都可能是
+            //   旧值，而拾取 ray 正是用这份旧矩阵算的 ⇒ 射线偏到别处 ⇒ 单击/双击聚焦"未命中"
+            //   或落到远处的错误点（观感=镜头乱摆，像飞行）。这里把「实体同步」抽成唯一入口，
+            //   拾取前调用即可保证射线与当前渲染机位一致。
+            global.syncCamera = () => {
+                try {
+                    applyCamera(this.cameraManager.camera);
+                    global.camera.syncHierarchy();
+                } catch (_e) { /* 实体未就绪时忽略 */ }
+            };
             // ★ 点击落点光圈（官方 NavCursor：贴地椭圆环 + 跟随目标法线）。
             //   上游用 `!config.noui` 整段关掉，而 showcase/后台预览都是 noui 嵌入 ⇒ 用户
             //   从来没见它画出来过，"点了到底走哪个点"完全无从判断（实测 DOM 里连

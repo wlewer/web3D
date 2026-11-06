@@ -694,6 +694,9 @@ const main = async (canvas, settingsJson, config) => {
         //   精确拾取（标注 pickAt / doHover）不传 fast，行为不变。
         const fast = !!(opts && opts.fast);
         try {
+            // ★ 2026-11-06：拾取前先把相机实体同步到当前机位（按需渲染下实体世界矩阵可能滞后
+            //   于 cameraManager ⇒ 射线算错 ⇒ 聚焦落到错误点/未命中）。见 m10 global.syncCamera。
+            try { viewer.global?.syncCamera?.(); } catch (_e) { /* 同步失败按旧路径继续 */ }
             const rect = canvas.getBoundingClientRect();
             const x = clientX - rect.left;
             const y = clientY - rect.top;
@@ -746,8 +749,12 @@ const main = async (canvas, settingsJson, config) => {
                 if (!fast) window.parent.postMessage({ type: 'pick:error', message: 'camera not ready' }, '*');
                 return null;
             }
-            const from = cam.screenToWorld(x, y, cam.nearClip);
-            const to = cam.screenToWorld(x, y, cam.farClip);
+            // ★ 裁剪面可能因「未出帧」而残留旧值（near=0/far<=near）⇒ screenToWorld 返回无效点。
+            //   给一组安全兜底平面，保证射线一定可算。
+            const _near = (Number.isFinite(cam.nearClip) && cam.nearClip > 0) ? cam.nearClip : 0.1;
+            const _far = (Number.isFinite(cam.farClip) && cam.farClip > _near) ? cam.farClip : 5000;
+            const from = cam.screenToWorld(x, y, _near);
+            const to = cam.screenToWorld(x, y, _far);
             if (!from || !to || from.x === undefined) {
                 // ★ modal/iframe 下 screenToWorld 虽为 function 但返回无效（camera 引用失效）：
                 //   回退 pickSurface 同步命中（短超时避免首次建树长阻塞）。
@@ -771,16 +778,32 @@ const main = async (canvas, settingsJson, config) => {
             }
             const dir = new Vec3(to.x - from.x, to.y - from.y, to.z - from.z).normalize();
             let hit = null;
-            const maxDist = (cam.farClip - cam.nearClip) || 100;
+            const maxDist = (_far - _near) || 5000;
             const collision = viewer.collision;
             if (collision && typeof collision.queryRay === 'function') {
-                hit = collision.queryRay(from.x, from.y, from.z, dir.x, dir.y, dir.z, maxDist);
+                // ★ 2026-11-06：碰撞体内部异常（体素缓冲未就绪等）不能把整条拾取链打断，
+                //   否则单击聚焦/双击聚焦直接静默失效；异常交给后面的 AABB 降级。
+                try {
+                    hit = collision.queryRay(from.x, from.y, from.z, dir.x, dir.y, dir.z, maxDist);
+                } catch (_e) {
+                    hit = null;
+                }
+                // ★ 2026-11-06：碰撞体 queryRay 返回的是带 x/y/z 的命中点（不是 {point}），
+                //   旧代码只认 hit.point ⇒ 有碰撞体的模型命中被丢弃、继续走 pickSurface
+                //   （≤1.2s 超时且常返回 null）⇒ 单击/双击聚焦在这些模型上"未命中"。
+                if (hit && hit.point === undefined && hit.x !== undefined) {
+                    hit = { point: new Vec3(hit.x, hit.y, hit.z), normal: hit.normal || null };
+                }
             }
             if (!hit) {
                 // ★ 修「部分模型(巨石阵等)单击/双击无效」：m10 仅给全局 window.__wbSceneBound
                 //   赋值，某些模型/路径下 viewer.sceneBound 为 undefined ⇒ 降级链被跳过 ⇒ 命中恒 null。
                 //   优先 viewer.sceneBound，缺失时回退全局（m10 在 octree 路径捕获，必有效）。
-                const sb = viewer.sceneBound || window.__wbSceneBound;
+                // ★ 2026-11-06：优先取带 getMin/getMax 的包围盒（LOD 流式路径下 viewer.sceneBound
+                //   可能是别的结构，缺 getMin ⇒ 纯数学 slab 降级拿不到盒边界 ⇒ 聚焦又静默失效）。
+                const sb = (viewer.sceneBound && typeof viewer.sceneBound.getMin === 'function')
+                    ? viewer.sceneBound
+                    : (window.__wbSceneBound || viewer.sceneBound);
                 if (sb && typeof sb.intersectsRay === 'function') {
                     // ★ 2026-10-16 修复存量 bug：BoundingBox.intersectsRay 返回**布尔**，
                     //   交点写入第二参数；原代码把布尔当交点（hit.point=true ⇒ .x undefined
@@ -790,6 +813,44 @@ const main = async (canvas, settingsJson, config) => {
                     const result = sb.intersectsRay(new Ray(from, dir), _hitPoint);
                     if (result)
                         hit = { point: _hitPoint };
+                }
+                // ★ 2026-11-06 实测：本引擎 BoundingBox.intersectsRay 对同一条射线会返回 false
+                //   （同一组 origin/dir 用标准 slab 算法算出来 t∈[-8.1, 42.0]，明确相交）⇒ 无碰撞体
+                //   的模型（如上海展览中心 .sog）单击/双击聚焦全部"未命中"。这里补一条纯数学
+                //   slab 求交（不依赖引擎 Ray），命中点取进入面，作为 AABB 级目标点。
+                if (!hit && sb && typeof sb.getMin === 'function' && typeof sb.getMax === 'function') {
+                    const lo = sb.getMin(), hi = sb.getMax();
+                    const o = [from.x, from.y, from.z];
+                    const d = [dir.x, dir.y, dir.z];
+                    let tmin = -Infinity, tmax = Infinity, ok = true;
+                    for (let i = 0; i < 3; i++) {
+                        const mn = i === 0 ? lo.x : i === 1 ? lo.y : lo.z;
+                        const mx = i === 0 ? hi.x : i === 1 ? hi.y : hi.z;
+                        if (Math.abs(d[i]) < 1e-9) {
+                            if (o[i] < mn || o[i] > mx) { ok = false; break; }
+                        }
+                        else {
+                            let t1 = (mn - o[i]) / d[i];
+                            let t2 = (mx - o[i]) / d[i];
+                            if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+                            if (t1 > tmin) tmin = t1;
+                            if (t2 < tmax) tmax = t2;
+                        }
+                    }
+                    if (ok && Number.isFinite(tmax) && tmax >= Math.max(tmin, 0)) {
+                        // 相机在盒内时 tmin<0：取「射线到盒心的最近点」作为目标深度（落在模型内部），
+                        // 否则取进入面。避免把目标点落到相机自己身上（t=0）或盒的远端背面。
+                        let t;
+                        if (tmin > 0) {
+                            t = tmin;
+                        }
+                        else {
+                            const ctr = sb.center || { x: 0, y: 0, z: 0 };
+                            t = (ctr.x - o[0]) * d[0] + (ctr.y - o[1]) * d[1] + (ctr.z - o[2]) * d[2];
+                            t = Math.max(0, Math.min(t, tmax));
+                        }
+                        hit = { point: new Vec3(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t) };
+                    }
                 }
             }
             if (!hit || !hit.point || hit.point.x === undefined) {
@@ -1680,6 +1741,8 @@ const main = async (canvas, settingsJson, config) => {
     // ★ __wbCollision：碰撞体句柄（只读，验收/排障用）。__wbPickAt 未命中时会走 1.2s
     //   pickSurface 兜底 ⇒ 网格扫描一次几十秒；直查 queryRay/querySurfaceNormal 可同步量停距。
     window.__wbCollision = () => viewer.collision;
+    // ★ __wbSceneBoundLocal：viewer 侧取景盒（拾取降级链的首选盒，只读）
+    window.__wbSceneBoundLocal = () => viewer.sceneBound || null;
     window.__wbCam = () => {
         const c = viewer.cameraManager?.camera;
         return c ? {
