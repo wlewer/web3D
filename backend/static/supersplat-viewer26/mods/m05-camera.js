@@ -1231,8 +1231,12 @@ class OrbitController {
         //   （构图被改，属降级）。保存机位永远优先，上限只约束用户此后的滚轮外扩。
         const _sb = window.__wbSceneBound;
         const _half = (_sb && _sb.halfExtents) ? Math.max(1, _sb.halfExtents.length()) : 0;
-        const _lo = 0.6;
-        const _hi = _half ? Math.max(20, _half * 2.5, camera.distance || 0) : Infinity;
+        // ★ 2026-11-06（对齐官方滚轮手感）：官方 zoomRange=(0.01, ∞)，我们此前 (0.6, half*2.5) 太窄
+        //   ⇒ 近处看不到细节、远处一步就到底。保留"防塌/防丢"的兜底，但把量级放回官方附近：
+        //   下界 0.1m（远离 0 就不会像旧 bug 那样钻进包围盒中心失焦），
+        //   上界 6×half（42.7m 的场景≈256m，仍看得见模型，不会一步丢没）。
+        const _lo = 0.1;
+        const _hi = _half ? Math.max(20, _half * 6, camera.distance || 0) : Infinity;
         this.controller.zoomRange = new Vec2(_lo, _hi);
         p.distance = Math.min(Math.max(camera.distance, _lo), _hi);
         this.controller.attach(p, false);
