@@ -488,5 +488,9 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
                 file_name=src_name, source_format=_src_ext,
                 target_format="lod-sog", model_id=model_id,
             )
-        except Exception:
-            pass
+        except Exception as fe:  # noqa: BLE001
+            # ★ 2026-11-06（《千年处州入画来》实锤）：这里原先是 `except: pass` —— 终态写库一旦失败，
+            #   status.json 已是 failed 而 DB 仍停在重试轮写入的 running/5%，界面「转换中」挂了近 2 小时，
+            #   最后还被僵尸检测用「心跳超时」把真实原因（内存闸门）覆盖掉。静默必须有代价，故留痕。
+            logger.error(f"[auto-lod] 失败终态落库异常（界面会停在旧状态，需人工核对转换记录）: "
+                         f"{task_id} — {type(fe).__name__}: {fe}")

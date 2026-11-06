@@ -4873,6 +4873,17 @@ async def get_convert_history(
                                 stale_secs = time.time() - mtime
                                 if stale_secs > 1800:  # 30 分钟（原 10 分钟对 SOG 太短）
                                     zombie_reason = f"status.json 已 {stale_secs//60} 分钟未更新"
+                                    # ★ 2026-11-06（《千年处州入画来》实锤）：磁盘若已写明**终态 + 可操作原因**
+                                    #   （实测 status.json=failed「可用内存不足 2.2GB，需 ≥5GB」），
+                                    #   就不许再用「心跳超时」盖掉它——否则用户看到超时、真因只躺在磁盘里，
+                                    #   重试方向直接被带偏（本例 DB 挂了近 2 小时 running/5% 后就被改成超时）。
+                                    try:
+                                        _sd = json.loads(status_path.read_text(encoding="utf-8"))
+                                    except Exception:  # noqa: BLE001 —— 读不动就沿用通用超时文案
+                                        _sd = {}
+                                    if str(_sd.get("status") or "").lower() == "failed" and _sd.get("message"):
+                                        zombie_reason = (f"磁盘已记失败：{str(_sd['message'])[:180]}"
+                                                         f"（{stale_secs // 60} 分钟未更新）")
                                     is_zombie = True
                             except Exception:
                                 pass
