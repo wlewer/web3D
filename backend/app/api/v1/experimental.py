@@ -2232,7 +2232,15 @@ async def cleanup_old_checkpoints(
     try:
         data = await request.json()
         if isinstance(data, dict) and 'days' in data:
-            days = int(data.get('days', 7))
+            try:
+                days = int(data.get('days', 7))
+            except (TypeError, ValueError) as e:
+                # ★ 本接口会**删除**精修检查点文件：调用方明确传了 days 却解析失败时，
+                #   必须说明"实际按 days=当前值执行"，否则删的是另一批文件而无人知晓。
+                #   注意：只在"确实传了 days"时告警——无 body/非 JSON 属正常调用，不刷屏。
+                logger.warning(
+                    f"[OpenSplat] cleanup-checkpoints 的 days={data.get('days')!r} 无法解析，"
+                    f"仍按 days={days} 执行: {type(e).__name__}: {e}")
     except Exception:
         pass
 

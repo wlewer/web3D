@@ -1004,8 +1004,11 @@ async def _cleanup_orphan_tasks():
         try:
             from app.services.debug_log import cleanup_old
             cleanup_old(7)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _dl:  # noqa: BLE001 — 清理失败不阻塞启动
+            # 留痕：这一项静默失败意味着 logs/debug 不再按保留期回收，
+            # 磁盘会被慢慢写满（本项目实测发生过"磁盘濒临写满"事故）。
+            logger.warning(f"[Startup] Debug 日志保留期清理失败（logs/debug 不再自动回收）: "
+                           f"{type(_dl).__name__}: {_dl}")
     except Exception as _ce:  # noqa: BLE001
         logger.debug(f"[Startup] 碰撞体目录整理跳过: {_ce}")
 
@@ -1304,8 +1307,10 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
     try:
         with open(p.parent / "run.log", "a", encoding="utf-8") as _lf:
             _lf.write(f"[{data['updated_at']}] {status:>9} {min(progress,100):>3}% {message}\n")
-    except Exception:  # noqa: BLE001 — 日志失败绝不影响主流程
-        pass
+    except Exception as e:  # noqa: BLE001 — 日志失败绝不影响主流程
+        # 但不能全无声：run.log 是"成功案例走了哪条通道"的唯一追加式证据
+        # （status.json 会被覆盖、uvicorn.log 会被重启轮转），丢了就没法复盘。
+        logger.debug(f"[{task_id}] 写 run.log 失败（任务状态不受影响）: {type(e).__name__}: {e}")
 
 
 def _channel_label(cfg: dict, src_ply: Path) -> str:
