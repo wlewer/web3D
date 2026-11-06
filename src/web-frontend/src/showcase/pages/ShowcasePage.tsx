@@ -120,7 +120,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261105d1';
+const VIEWER_VERSION = '20261106a';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -947,7 +947,12 @@ function ModelPreviewModal({
   //   引擎本就内置三模式（m06 模式管理 + m08 键盘 1/2/3），仅缺 UI；此处父页按钮经 m12 消息通道
   //   （wb:set-camera-mode / wb:get-camera-mode / 回传 wb:camera-mode）驱动，与引擎零耦合。
   //   walk 仅在引擎侧 state.walkAllowed 为真时可用（需模型带碰撞数据 + 场景≥5m，同官方）。
-  const [camMode, setCamMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
+  // ★ 2026-11-06（如实自证）：初始值必须是「未知(null)」而不是猜 'orbit'。
+  //   引擎对「无动画、非物体体验、无碰撞」的大场景默认起步在 **fly**，
+  //   父页猜 orbit ⇒ 一打开就亮着「环绕」，用户按这个亮着的按钮去拖，
+  //   手感却是飞行（拖拽=原地转向）⇒ 用户报的「环绕按钮操控跟飞行一样」。
+  //   现在只在引擎回传 wb:camera-mode 后才点亮对应按钮（≤1s 轮询 + 立即 ack）。
+  const [camMode, setCamMode] = useState<'orbit' | 'fly' | 'walk' | null>(null);
   const [walkAllowed, setWalkAllowed] = useState(false);
   // ★ v2：三按钮列吸附在 iframe 内 m24 特效面板（#wb-fx-panel）正下方，右侧统一操控。
   //   每 1s 随轮询同测面板底边（iframe 同源可读 DOM）；面板缺失时回落垂直居中。

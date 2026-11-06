@@ -289,6 +289,19 @@ class CameraManager {
             // enter new controller
             const newController = getController(value);
             newController.onEnter(this.camera);
+            // ★ 2026-11-06（用户反馈「环绕按钮操控跟飞行一样」的主因）：
+            //   切换只做 onEnter，而 orbit 的枢纽 = 相机位置 + 视线 × camera.distance。
+            //   fly 期间 distance 从不更新（一直是上一段轨道/载入时的残留值），
+            //   从 fly 切回 orbit 时枢纽就落在"旧半径"上（可能贴脸、也可能飞出场景）
+            //   ⇒ 一拖就整屏横扫，观感与飞行一模一样。
+            //   载入时已有 alignOrbitPivotToScene 对齐，但**切换这一刻没有**——
+            //   这里补上，和载入走同一把尺子（枢纽对齐模型中心）。
+            if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound) {
+                try {
+                    alignOrbitPivotToScene(this, window.__wbSceneBound);
+                }
+                catch (_e) { /* 对齐失败不影响模式切换本身 */ }
+            }
         });
         // handle user scrubbing the animation timeline
         events.on('scrubAnim', (time) => {
@@ -596,7 +609,26 @@ const alignOrbitPivotToScene = (cm, sceneBound) => {
     const t = (ctr.x - cam.position.x) * fwd.x
         + (ctr.y - cam.position.y) * fwd.y
         + (ctr.z - cam.position.z) * fwd.z;
-    if (!Number.isFinite(t) || t <= 1e-3 || Math.abs(t - cam.distance) < 1e-3) return false;
+    if (!Number.isFinite(t)) return false;
+    // ★ 2026-11-06（用户反馈「环绕按钮操控像飞行」的第二个根因）：
+    //   t 只是"模型中心在视轴上的投影"。当中心严重偏离视轴时 t 会很小（实测千年处州
+    //   distance 11.700 → 2.925），此时把 distance 设成 t ⇒ 轨道枢纽落在相机嘴边，
+    //   拖动一下整屏横扫 = 用户说的"左右镜头摆动"，和飞行模式手感一模一样。
+    //   只有这种退化情形才改朝向：视线对准模型中心（相机位置不动）⇒ 枢纽正好落在中心上。
+    //   正常构图（中心基本在视轴上）仍然只改 distance，画面构图零变化（原设计不变）。
+    const dx = ctr.x - cam.position.x;
+    const dy = ctr.y - cam.position.y;
+    const dz = ctr.z - cam.position.z;
+    const ctrDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (ctrDist < 1e-3) return false;
+    if (t < 0.35 * ctrDist) {
+        console.log('[engine] 🎯 环绕枢纽改对准模型中心（视轴偏离过大）：dist',
+            cam.distance.toFixed(3), '→', ctrDist.toFixed(3));
+        cam.look(cam.position.clone(), ctr);
+        cm.snap();
+        return true;
+    }
+    if (t <= 1e-3 || Math.abs(t - cam.distance) < 1e-3) return false;
     console.log('[engine] 🎯 环绕枢纽对齐模型中心：distance', cam.distance.toFixed(3), '→', t.toFixed(3));
     cam.distance = t;
     cm.snap();
