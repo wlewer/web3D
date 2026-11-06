@@ -1010,6 +1010,12 @@ function ModelPreviewModal({
       }
       if (d.mode) setCamMode(d.mode);
       if (typeof d.walkAllowed === 'boolean') setWalkAllowed(d.walkAllowed);
+      // ★ 2026-11-06「界面如实自证」：回传只是一条通道，不能当唯一真源 ——
+      //   实测（上海展览中心）点「飞行」后引擎确实切到了 fly、wb:camera-mode 也确实到达
+      //   父页 window（同源、source 一致），但按钮高亮始终停在「环绕」⇒ 用户看到亮着的
+      //   环绕钮、拖拽却是飞行手感（就是本轮报的"环绕像飞行"）。
+      //   与其猜消息为什么丢，不如每秒**直读**同源引擎状态（下面 poll 里 syncFromEngine），
+      //   回传只用来做即时刷新（walk 被拒时立刻收起高亮）。
       // 引擎侧自己退出 walk/fly（按 ESC 等）后，把焦点收回父页，恢复父页快捷键
       const frame = iframeRef.current;
       if (d.mode && d.mode !== 'walk' && d.mode !== 'fly' && document.activeElement === frame) {
@@ -1017,10 +1023,23 @@ function ModelPreviewModal({
       }
     };
     window.addEventListener('message', onMsg);
+    // ★ 2026-11-06：直读引擎真值（同源 iframe 的 __wbGlobal().state），不依赖回传通道。
+    //   `m12-entry` 暴露了 `window.__wbGlobal()`；这是引擎**同一份**状态对象，读它必真。
+    const syncFromEngine = (): void => {
+      try {
+        const cw = iframeRef.current?.contentWindow as unknown as
+          { __wbGlobal?: () => { state?: { cameraMode?: string; walkAllowed?: boolean } } } | null;
+        const st = cw?.__wbGlobal?.().state;
+        const m = st?.cameraMode;
+        if (m === 'orbit' || m === 'fly' || m === 'walk') setCamMode(m);
+        if (typeof st?.walkAllowed === 'boolean') setWalkAllowed(st.walkAllowed);
+      } catch { /* 引擎未就绪 / 跨域：忽略 */ }
+    };
     // 轮询：抓取 walkAllowed（碰撞加载后才就绪）+ 引擎内键盘切换的当前模式
     const timer = setInterval(() => {
       const frame = iframeRef.current;
       if (frame?.contentWindow) frame.contentWindow.postMessage({ type: 'wb:get-camera-mode' }, '*');
+      syncFromEngine();
       // ★ v2：同步三按钮列位置 —— 吸附 iframe 内 m24 特效面板（#wb-fx-panel）下方 12px。
       //   ★ v3：矮 iframe 不再钳制上提；下方放不下就贴底；列高量自身实际高度。
       //   ★ v5：量面板内最后一个**可见按钮**的底边做锚点（容器 rect 可能不含 dur）。
@@ -1100,6 +1119,7 @@ function ModelPreviewModal({
     }, 1000);
     // ★ 2026-10-29 挂载即问一次（原先只等 1s 轮询，进场高亮会错 1s）
     iframeRef.current?.contentWindow?.postMessage({ type: 'wb:get-camera-mode' }, '*');
+    syncFromEngine();
     return () => {
       window.removeEventListener('message', onMsg);
       clearInterval(timer);
