@@ -145,13 +145,47 @@ def main():
         if min(sx, sz) < MIN_WALK_HORIZONTAL:
             bad.append(f'网格水平跨度不达标（min {min(sx, sz):.2f}m < {MIN_WALK_HORIZONTAL}m）')
 
-    print('=== ④ 行走判定（产品现行标准 walk_verdict = 质量自检 + 几何验收门）===')
-    # ★ 口径教训（2026-11-06）：这里最初用的是 _best_layer_coverage（最佳水平层覆盖率），
+    print('=== ④ 合成地面 vs 源点云世界地面（同一把尺子）===')
+    # 教训（2026-11-06）：历史混合产物出现过"地板铺在墙面高度"（丽水摄影记录 2.262m、
+    # 源点云世界系估计 0.34m 差 1.9m），而 walk_verdict 只看连续性照样报绿 ⇒
+    # 高度必须在验收器里单独对账（walk_verdict 结构上对高度无感）。
+    _fill = str(col.get('fill_strategy') or '')
+    _rec_floor = col.get('room_floor_y')
+    if _rec_floor is None:
+        _rec_floor = col.get('hybrid_floor_y')
+    if ('合成房间' in _fill or '混合' in _fill) and _rec_floor is not None:
+        _est = None
+        _cwd0 = os.getcwd()
+        try:
+            import asyncio as _aio
+            sys.path.insert(0, os.path.join(ROOT, 'backend'))
+            from app.services.collision_convert import estimate_source_floor_y, home_dir
+            _home = home_dir(r[0], r['model_url'] or '')
+            # app.database 的 sqlite 相对路径基于 cwd ⇒ 估地面期间切到 backend，结束还原
+            os.chdir(os.path.join(ROOT, 'backend'))
+            _est = _aio.run(estimate_source_floor_y(r[0], _home, r['model_url'] or '', ()))
+        except Exception as _e:
+            print('  源地面估计失败:', type(_e).__name__, str(_e)[:100])
+        finally:
+            os.chdir(_cwd0)
+        if isinstance(_est, (int, float)):
+            _gap = round(abs(float(_rec_floor) - float(_est)), 2)
+            print(f'  记录地板 {round(float(_rec_floor), 2)}m  源估计 {round(float(_est), 2)}m  差 {_gap}m')
+            if _gap > 0.5:
+                bad.append(f'合成地板与源点云世界地面差 {_gap}m'
+                           f'（记录 {round(float(_rec_floor), 2)} / 估计 {round(float(_est), 2)}）'
+                           f'⇒ 地板铺在别的高度（多为墙面带/板底），需重建')
+        elif _est is not None:
+            print('  源地面估计非数值:', _est)
+    else:
+        print('  跳过：非合成地面产物')
+
+    print('=== ⑤ 行走判定（产品现行标准 walk_verdict = 质量自检 + 几何验收门）===')    # ★ 口径教训（2026-11-06）：这里最初用的是 _best_layer_coverage（最佳水平层覆盖率），
     #   它给这份产物报 100%，而产品真正的门看的是 floor_continuity=44% ⇒ 我的验收器当时会
     #   把不达标判成达标。判据必须与生成/复审同一把尺子，否则"绿灯"还是假的。
     sys.path.insert(0, os.path.join(ROOT, 'backend'))
     try:
-        from app.services.collision_convert import walk_verdict
+        from app.services.collision_convert import walk_verdict, STAND_EYE_MIN, STAND_EYE_MAX
         cp = r['camera_params']
         cp = json.loads(cp) if isinstance(cp, str) else (cp or {})
         cam = (cp.get('position') or cp.get('pos') or col.get('seed') or [None] * 3)[:3]
@@ -167,13 +201,15 @@ def main():
             print('   · 问题:', str(i)[:170])
         # ★ 2026-11-06 补的第二把尺子：产品门只看"能不能站/能不能走"，对"地板铺在画面什么高度"
         #   无感——《千年处州入画来》的合成地板估到 1.905m（画面地面 0.37m）时门照样报 ok。
-        #   站高 = 机位y − 机位列地面y，必须落在 [0.2, 2.2]m，否则人是悬空/陷地的。
+        #   站高 = 机位y − 机位列地面y，必须落在产品同一区间 [STAND_EYE_MIN, STAND_EYE_MAX]。
         cc = m.get('camera_column') or {}
         if cc.get('floor_y') is not None and len(cam) == 3 and cam[1] is not None:
             _eye = round(float(cam[1]) - float(cc['floor_y']), 3)
-            print(f'  机位列地面 floor_y={cc["floor_y"]}m  站高(机位y−地面y)={_eye}m  合理区间[0.2, 2.2]')
-            if not (0.2 <= _eye <= 2.2):
-                bad.append(f'站高 {_eye}m 不在 [0.2, 2.2]m ⇒ 切行走会悬空/陷地（地面与画面不符）')
+            print(f'  机位列地面 floor_y={cc["floor_y"]}m  站高(机位y−地面y)={_eye}m  '
+                  f'合理区间[{STAND_EYE_MIN}, {STAND_EYE_MAX}]')
+            if not (STAND_EYE_MIN <= _eye <= STAND_EYE_MAX):
+                bad.append(f'站高 {_eye}m 不在 [{STAND_EYE_MIN}, {STAND_EYE_MAX}]m'
+                           f' ⇒ 切行走会悬空/陷地（地面与画面不符）')
         if not v.get('ok'):
             bad.append('产品 walk_verdict 判不达标' + (f'：{str((v.get("issues") or [""])[0])[:80]}'
                                                      if v.get('issues') else ''))
