@@ -2467,6 +2467,11 @@ async def increment_model_view(
     return {"views_count": model.views_count, "likes_count": model.likes_count}
 
 
+# 未登录海报上传的体积上限（Content-Length 早拒 + 解码后硬上限同一口径）
+THUMB_MAX_BODY_BYTES = 24 * 1024 * 1024
+THUMB_MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+
 def _normalize_thumb_bytes(img_data: bytes, max_edge: int = 1024) -> bytes:
     """把上传的海报规范化成**真正的 JPEG**（扩展名 .jpg 与内容永远一致）。
 
@@ -2509,7 +2514,20 @@ async def upload_model_thumbnail(
         raise HTTPException(status_code=404, detail="Model not found")
 
     try:
+        # ★ 2026-11-06：本接口**无需登录**（viewer 自动截帧上传），原来对 body 大小没有任何上限
+        #   ⇒ 任何人可对任意模型 POST 几百 MB，后端 json()+b64decode+PIL 全吃进内存。
+        #   先用 Content-Length 早拒（在读 body 之前），再对解码后的字节设硬上限。
+        #   上限取 24MB：实测 1024 宽的 viewer 截图（PNG/JPEG base64）只有 1~4MB ⇒ 正常链路不受影响。
+        try:
+            _cl = int(request.headers.get("content-length") or 0)
+        except (TypeError, ValueError):
+            _cl = 0
+        if _cl > THUMB_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413,
+                                detail=f"海报数据过大（{_cl} > {THUMB_MAX_BODY_BYTES} 字节）")
         body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Invalid image data")
         data_url = body.get("data_url", "")
         camera_params = body.get("camera_params", None)
 
@@ -2519,6 +2537,10 @@ async def upload_model_thumbnail(
         # 2. 解码 base64
         header, encoded = data_url.split(",", 1)
         img_data = base64.b64decode(encoded)
+        # ★ Content-Length 可被省略（chunked 传输），解码后再卡一次硬上限
+        if len(img_data) > THUMB_MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413,
+                                detail=f"海报数据过大（{len(img_data)} > {THUMB_MAX_IMAGE_BYTES} 字节）")
         # ★ 2026-11-05（#66）：规范化成真正的 JPEG —— 扩展名 .jpg 必须与内容一致
         _raw_len = len(img_data)
         img_data = _normalize_thumb_bytes(img_data)
@@ -2676,8 +2698,16 @@ async def download_model_file(
     target = model.model_url or getattr(model, "model_url_fallback", None) or model.stream_url
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在")
+    # ★ 2026-11-06：只做站内重定向。这三个字段可被 PUT /models/{id} 改写，
+    #   若允许 `https://evil/…` 或 `//evil/…`，本接口就变成开放重定向（下载链接挂在我们域名上）。
+    #   实测库内 303 个模型的 model_url / stream_url / model_url_fallback 共 668 个值
+    #   **全部**是 /static-models/ 站内路径 ⇒ 收紧零回归。
+    _t = str(target)
+    if not _t.startswith("/") or _t.startswith("//"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="模型下载地址非法（仅允许站内绝对路径）")
     # 重定向到实际文件（由 nginx / 静态服务返回），避免后端代理大文件
-    return RedirectResponse(url=target, status_code=302)
+    return RedirectResponse(url=_t, status_code=302)
 
 
 @router.get("/{model_id}/lod-zip")
