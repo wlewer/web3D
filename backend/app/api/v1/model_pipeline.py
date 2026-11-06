@@ -248,8 +248,8 @@ async def _run_pipeline_background(
                 "status": "failed",
                 "message": f"Pipeline failed: {e}",
             })
-        except Exception:
-            pass
+        except Exception as _e:
+            logger.error(f"[PipelineAPI] 失败状态写回 task_store 失败（{task_id} 可能长期显示运行中）: {type(_e).__name__}: {_e}")
 
 
 # ============== API端点 ==============

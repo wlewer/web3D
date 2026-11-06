@@ -93,8 +93,12 @@ def init() -> bool:
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(health_settings)")}
                 if "scope" not in cols:
                     c.execute("ALTER TABLE health_settings ADD COLUMN scope TEXT DEFAULT ''")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                # 只吞"列已存在"这一种预期情况；其它失败（表被锁、权限、库损坏）必须留痕，
+                # 否则 scope 列缺失会让「巡检范围」设置静默不生效。行为不变：仍然不抛出。
+                if "duplicate column name" not in str(_e).lower():
+                    logger.warning(f"[health] health_settings 补 scope 列失败（巡检范围设置可能不生效）: "
+                                   f"{type(_e).__name__}: {_e}")
             c.execute(
                 "INSERT OR IGNORE INTO health_settings"
                 "(id, enabled, auto_fix, interval_min, deep, scope, disabled_checks, updated_at)"
@@ -106,7 +110,11 @@ def init() -> bool:
             c.close()
         _initialized = True
         return True
-    except Exception:  # noqa: BLE001 —— 持久化不可用绝不能拖垮巡检本身
+    except Exception as _e:  # noqa: BLE001 —— 持久化不可用绝不能拖垮巡检本身
+        # 但这里返回 False 会让 init() 的所有调用方（save_run/get_settings/set_settings）
+        # **提前短路**，巡检历史与配置读写整体静默失效却毫无痕迹 ⇒ 必须留痕。
+        logger.warning(f"[health] 巡检持久化层初始化失败（历史记录/配置读写本次不生效）: "
+                       f"{type(_e).__name__}: {_e}")
         return False
 
 

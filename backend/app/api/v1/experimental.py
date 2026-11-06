@@ -1359,8 +1359,8 @@ print(json.dumps(r))'''
                     'progress': 0,
                     'message': f'[OpenSplat/Resume] 续训失败: {_e}',
                 }))
-            except Exception:
-                pass
+            except Exception as _e:
+                logger.error(f"[OpenSplat] 续训失败状态写不回任务存储（界面会一直显示训练中/排队中）: {type(_e).__name__}: {_e}")
 
     asyncio.create_task(asyncio.to_thread(_run_resume))
 

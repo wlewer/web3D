@@ -3,6 +3,8 @@
 import json
 import sqlite3
 
+from loguru import logger
+
 from app.services.platform_health import register_check, Ctx, ROOT, _db
 from ._helpers import collision_issue_for
 
@@ -78,6 +80,6 @@ def check_collision_integrity(ctx: Ctx) -> list:
                           f"前端拿不到不可行走标注）：{'、'.join(missing[:8])}"
                           f" ⇒ 待手动重建或复审回填（scripts/ops_audit_walk_products.py 可列全）",
             })
-    except Exception:  # noqa: BLE001 —— 探测失败不下结论（宁可漏报不误报）
-        pass
+    except Exception as _e:  # noqa: BLE001 —— 探测失败不下结论（宁可漏报不误报）
+        logger.debug(f"[health] 碰撞产物反向探测未完成（本项可能漏报）: {type(_e).__name__}: {_e}")
     return out

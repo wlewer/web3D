@@ -216,8 +216,8 @@ def dbg(scope: str, msg: str, level: str = "info", **fields) -> None:
                     p.write_text("…（更早日志已截断）\n" + tail, encoding="utf-8")
             except OSError:
                 pass
-    except Exception:  # noqa: BLE001 —— 调试日志绝不影响业务
-        pass
+    except Exception as _e:  # noqa: BLE001 —— 调试日志绝不影响业务
+        logger.debug(f"[debug] 调试日志写入失败（Debug 通道可能无声，业务不受影响）: {type(_e).__name__}: {_e}")
 
 
 def push(scope: str, msg: str, level: str = "info", **fields) -> None:

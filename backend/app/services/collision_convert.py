@@ -176,8 +176,8 @@ def _diag(task_id: str, msg: str, level: str = "info") -> None:
                 p.write_text("…（更早日志已截断）\n" + tail, encoding='utf-8')
         except OSError:
             pass
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[collision] 诊断日志写入失败（排障证据会缺失，生成流程不受影响）: {type(_e).__name__}: {_e}")
 
 
 def read_diag(task_id: str, lines: int = 300) -> list:

@@ -250,8 +250,8 @@ def audit(lines: list) -> None:
             for ln in lines:
                 f.write(f"- {ln}\n")
             f.write("\n")
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[health] AUTO-MODE 审计写入失败（本次决策没有留下审计记录）: {type(_e).__name__}: {_e}")
 
 
 def audit_tail(n: int = 60) -> list:
