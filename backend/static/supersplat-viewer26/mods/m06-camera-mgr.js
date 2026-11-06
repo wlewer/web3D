@@ -621,7 +621,9 @@ const alignOrbitPivotToScene = (cm, sceneBound) => {
     const dz = ctr.z - cam.position.z;
     const ctrDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (ctrDist < 1e-3) return false;
-    if (t < 0.35 * ctrDist) {
+    // ★ 2026-11-06 `t > 0` 是必要的：中心在相机**背后**时投影为负，若也走"对准中心"，
+    //   视觉上等于把镜头猛地翻转 180°（用户没要求换朝向）。背后就维持原 distance 不动作。
+    if (t > 0 && t < 0.35 * ctrDist) {
         console.log('[engine] 🎯 环绕枢纽改对准模型中心（视轴偏离过大）：dist',
             cam.distance.toFixed(3), '→', ctrDist.toFixed(3));
         cam.look(cam.position.clone(), ctr);
