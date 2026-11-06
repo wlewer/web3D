@@ -73,6 +73,37 @@ def test_collision_walk_bad(monkeypatch, tmp_path):
     assert out[0]["kind"] == "collision_walk_bad" and out[0]["severity"] == "medium"
 
 
+def test_collision_size_mismatch(monkeypatch, tmp_path):
+    """记录体积与盘上 bin 不一致 ⇒ 记录描述的不是当前生效产物（《千年处州入画来》实锤）。"""
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=32756)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json",
+        {"has_collision": True, "walk_ok": True, "size_bytes": 69958})
+    kinds = [x["kind"] for x in out]
+    assert "collision_size_mismatch" in kinds, kinds
+    assert any("不是当前生效产物" in x["detail"] for x in out)
+
+
+def test_collision_size_consistent_ok(monkeypatch, tmp_path):
+    """体积一致（含 10% 容差内）不该报，避免正常压缩抖动造成噪声告警。"""
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=70000)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json",
+        {"has_collision": True, "walk_ok": True, "size_bytes": 69958})
+    assert out == [], out
+
+
+def test_collision_no_size_recorded(monkeypatch, tmp_path):
+    """老记录没有 size_bytes 时不下结论（宁可漏报不误报）。"""
+    monkeypatch.setattr(_helpers, "ROOT", tmp_path)
+    _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=10)
+    out = _helpers.collision_issue_for(
+        "m", "/static-models/converted/abc/scene.voxel.json", {"has_collision": True})
+    assert out == [], out
+
+
 def test_collision_healthy(monkeypatch, tmp_path):
     monkeypatch.setattr(_helpers, "ROOT", tmp_path)
     _mk_collision_dir(tmp_path, "converted/abc", with_files=True, size=10)

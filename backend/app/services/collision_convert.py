@@ -4301,8 +4301,15 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
         _floor_src = f"复用上次落库({_prev_floor}m·与当前网格估计 {_est}m 对账通过⇒幂等)"
     elif _est is not None:
         floor_y = _est
-        _floor_src = (f"{_est_src}估计({_est}m)；落库值 {_prev_floor}m 偏差 "
-                      f"{round(abs(float(_prev_floor) - _est), 2)}m>0.2 ⇒ 不继承错值")
+        # ★ 2026-11-06（《千年处州入画来》实跑崩点）：**首次**建房间时落库的 room_floor_y 还不存在
+        #   （_prev_floor=None），而这条分支无条件 float(_prev_floor) 去算偏差 ⇒ TypeError 直接崩，
+        #   于是 suggest_fill="room" 的兜底路线第一次用必然失败（只有建过一次房间才走得到下面）。
+        if _prev_floor is None:
+            _floor_src = (f"{_est_src}估计({_est}m)；无历史落库地面值（首次建房间）"
+                          f"⇒ 直接采用当前网格估计")
+        else:
+            _floor_src = (f"{_est_src}估计({_est}m)；落库值 {_prev_floor}m 偏差 "
+                          f"{round(abs(float(_prev_floor) - _est), 2)}m>0.2 ⇒ 不继承错值")
     else:
         bF_lo, bF_hi, _s = _bounds_for(model_id, _murl)
         tf = await _display_transform(model_id)

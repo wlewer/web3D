@@ -85,6 +85,18 @@ def collision_issue_for(name: str, url: str, col: dict) -> list:
         return [{"kind": "collision_product_empty", "severity": "high", "subject": name,
                  "detail": f"碰撞体产物为 0 字节（{d.name}/{'、'.join(empty)}）"
                            f"⇒ 写了空壳，前端碰撞不可用，需重建"}]
+    # ★ 2026-11-06（《千年处州入画来》实锤）：记录 size_bytes=69,958B 而盘上 bin=32,756B
+    #   —— 完成行自报 0.16m/11571 节点，现网却是 0.2m/3771 节点，且那次改写**没有任何日志留痕**
+    #   （服务日志/runner 日志/碰撞任务日志三处都查不到）。⇒ "记录说的"与"引擎真正加载的"
+    #   不是同一份产物时，面板数字与验收结论都会骗人，必须单独报出来。
+    _sz = col.get("size_bytes")
+    _real = bn.stat().st_size
+    if isinstance(_sz, (int, float)) and _real and abs(_real - _sz) > max(4096, 0.1 * float(_sz)):
+        out.append({"kind": "collision_size_mismatch", "severity": "medium", "subject": name,
+                    "detail": f"记录体积 {int(_sz)}B 与盘上 scene.voxel.bin {_real}B 不一致"
+                              f"（差 {abs(_real - int(_sz)) / 1024:.1f}KiB）"
+                              f"⇒ 记录描述的不是当前生效产物（被后续写入或回退覆盖过），"
+                              f"面板数字/验收结论都不可信，需重建以对齐"}]
     if col.get("walk_ok") is False:
         iss = col.get("walk_issues") or []
         # ★ 2026-11-05（#97）：已经**人工决策**"该产物不开放行走"的，降为 low（信息级）。
