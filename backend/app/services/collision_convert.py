@@ -2825,8 +2825,8 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         """
         try:
             _write_status(task_id, status, pct, msg)
-        except Exception:  # noqa: BLE001 —— 写盘失败不影响任务
-            pass
+        except Exception as _e:  # noqa: BLE001 —— 写盘失败不影响任务
+            logger.warning(f"[collision] {task_id} 写 status.json 失败（转换/碰撞记录的进度与状态不会更新）: {type(_e).__name__}: {_e}")
         try:
             await _upsert_db_record(
                 task_id, status, pct, msg,
@@ -4033,8 +4033,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                                         target_format=TARGET_FORMAT, model_id=model_id,
                                         output_path=str(_voxel_paths(_home)[0]) if _home else "",
                                     )
-                                except Exception:  # noqa: BLE001
-                                    pass
+                                except Exception as _e:  # noqa: BLE001
+                                    logger.warning(f"[collision] {model_id} 混合兜底已成功，但转换记录回写失败（界面可能仍停在失败/进行中）: {type(_e).__name__}: {_e}")
                             else:
                                 logger.info(f"[collision] {model_id} 混合兜底未达标，转合成房间：{_rh.get('reason')}")
                         except Exception as _e:  # noqa: BLE001
@@ -4072,8 +4072,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                                         target_format=TARGET_FORMAT, model_id=model_id,
                                         output_path=str(_voxel_paths(_home)[0]) if _home else "",
                                     )
-                                except Exception:  # noqa: BLE001
-                                    pass
+                                except Exception as _e:  # noqa: BLE001
+                                    logger.warning(f"[collision] {model_id} 合成房间兜底已成功，但转换记录回写失败（界面可能仍停在失败/进行中）: {type(_e).__name__}: {_e}")
                             else:
                                 logger.warning(f"[collision] {model_id} 合成房间兜底未达标：{_r.get('reason')}")
                         except Exception as _e:  # noqa: BLE001
@@ -4097,8 +4097,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                         target_format=TARGET_FORMAT, model_id=model_id,
                         output_path=str(_voxel_paths(_home)[0]) if _home else "",
                     )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[collision] {model_id} 失败状态落库失败（该任务可能长期显示进行中）: {type(_e).__name__}: {_e}")
             finally:
                 _INFLIGHT.discard(model_id)      # 解除在途标记（无论成败）
             _mark(batch_id, done=done, failed=failed)
@@ -4127,8 +4127,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                     file_name=f"碰撞体 · {_it[5]}" if _it[5] else f"碰撞体 · {_mid[:8]}",
                     target_format=TARGET_FORMAT, model_id=_mid,
                 )
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[collision] 批次收尾状态落库失败（{_mid[:8]} 可能停在 queued/进行中）: {type(_e).__name__}: {_e}")
     logger.info(f"[collision] 批次 {batch_id} 结束: 完成={done} 失败={failed} 总计={total}")
 
 
@@ -4853,8 +4853,8 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
                 # 逐个 await（毫秒级单行 UPDATE）：既不依赖后台任务存活，也保证
                 # 「提交返回时列表里的结论已经与刚才那次探针一致」——可被测试复现。
                 await _store_probe(row.id, probe)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"[collision] {row.id[:8]} 探针结论回写失败（列表会继续显示过期结论）: {type(_e).__name__}: {_e}")
     for row, probe in zip(rows, probes):
         model_url = row.model_url or ""
         d = home_dir(row.id, model_url)
@@ -4905,8 +4905,8 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
         #   水平占地等关键指标（此前要等生成完成写 metadata 才有值，用户只能看到"待分析"）。
         try:
             _spawn(_store_probe(row.id, probe))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"[collision] {row.id[:8]} 提交时探针落库调度失败（生成中看不到水平占地等指标）: {type(_e).__name__}: {_e}")
 
     # ★ 共用目录模型：打 pending 标记 + 立刻排队做流式/LOD（完成后 _lod_task 自动接力碰撞体）
     if streaming_ids:
@@ -4960,8 +4960,8 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
             for _mid, _abs, _expect, _name in relay:
                 try:
                     await _mark_collision_pending(_mid, True)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[collision] {_mid[:8]} 打 collision.pending 失败（转完流式后不会自动接力生成碰撞体）: {type(_e).__name__}: {_e}")
             if relay:
                 _spawn(_stream_then_collision(relay))
                 logger.info(f"[collision] {len(relay)} 个共用目录模型已自动排队转流式，完成后自动生成碰撞体")
@@ -5223,8 +5223,8 @@ def migrate_legacy_collision_layout() -> int:
                     logger.info("[collision] 批次状态文件已迁移到 logs/.collision-batches.json")
                 else:
                     _old.unlink(missing_ok=True)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"[collision] 旧批次状态文件迁移后未能删除（可能残留两处状态源）: {type(_e).__name__}: {_e}")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[collision] 旧布局迁移失败（忽略）: {e}")
     if moved:
