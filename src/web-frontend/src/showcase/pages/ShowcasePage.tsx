@@ -120,7 +120,7 @@ function badgeFormatColor(f: string): string {
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
 const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261106c';
+const VIEWER_VERSION = '20261106d';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -2823,6 +2823,14 @@ function ModelPreviewModal({
             title={item.name}
             data-model-id={item.id}
             allow="autoplay; cross-origin-isolated; xr-spatial-tracking"
+            // ★ 2026-11-06：iframe 会在 L1↔L4 / 重新揭幕时重载，引擎侧状态（含速度倍率）
+            //   会回到官方默认 4 m/s。这里在每次 load 后把父页当前速度重发一次，
+            //   保证"速度滑块"不会因为换层被悄悄打回 1×（用户口径：速度必须稳定可控）。
+            onLoad={() => {
+              try {
+                sendCamSpeed(camSpeed);
+              } catch { /* 引擎未就绪则忽略，1s 轮询/下次 load 会补 */ }
+            }}
           />
           {/* ★ 四层颗粒预览层：盖在 iframe/poster 之上（z35），chips(z40) 仍在其上可见 */}
           {isGaussianPreview && (
