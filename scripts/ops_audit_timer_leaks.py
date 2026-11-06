@@ -30,7 +30,6 @@ _RE_SET_INTERVAL = re.compile(
 _RE_CLEAR_INTERVAL = re.compile(r"clearInterval\s*\(\s*([\w.$]+)")
 _RE_ADD_LISTENER = re.compile(r"addEventListener\s*\(\s*['\"`]([A-Za-z0-9_.-]+)['\"`]")
 _RE_REMOVE_LISTENER = re.compile(r"removeEventListener\s*\(\s*['\"`]([A-Za-z0-9_.-]+)['\"`]")
-_ADD_WITH_SIGNAL = re.compile(r"addEventListener\s*\([^)]*\bsignal\b")
 
 
 def _files(root):
@@ -76,16 +75,17 @@ def scan(source: str, filename: str = '<s>'):
                         'detail': '`' + handle + ' = setInterval(...)` 本文件内没有对应的 '
                                  'clearInterval(' + handle + ') '
                                  '⇒ 组件卸载后定时器继续跑（重复轮询 / 卸载后 setState）'})
-        for etype in _RE_ADD_LISTENER.findall(code):
-            # AbortController 管理的监听：addEventListener(t, fn, { signal }) 由 abort() 统一释放
-            if _ADD_WITH_SIGNAL.search(code):
-                continue
-            if etype in removed_types or any(k.endswith(etype) for k in removed_types):
-                continue
-            res.append({'kind': 'listener_not_removed', 'line': i,
-                        'filename': filename,
-                        'detail': '监听 `' + etype + '` 但本文件内没有 removeEventListener('
-                                 + etype + ') ⇒ 每次挂载都新增一个监听，回调叠加、实例无法回收'})
+    for ln, etype, call_src, recv_is_signal in _listener_hits(source):
+        # 自释放写法：{ signal } 选项 / { once } 一次即摘 / 接收者本身是 AbortSignal
+        if 'signal' in call_src or recv_is_signal or re.search(r"\bonce\b", call_src):
+            continue
+        # 精确比对事件名（曾用 endswith 宽松匹配 ⇒ beforeunload 会被当成 unload 的释放而漏报）
+        if etype in removed_types:
+            continue
+        res.append({'kind': 'listener_not_removed', 'line': ln,
+                    'filename': filename,
+                    'detail': '监听 `' + etype + '` 但本文件内没有 removeEventListener('
+                              + etype + ') ⇒ 每次挂载都新增一个监听，回调叠加、实例无法回收'})
     return sorted(res, key=lambda r: (r['line'], r['kind']))
 
 
@@ -100,6 +100,47 @@ def scan_tree(root):
         for hit in scan(src, os.path.relpath(path, root).replace('\\', '/')):
             out.append(hit)
     return sorted(out, key=lambda h: (h['filename'], h['line']))
+
+
+def _call_text(source: str, start: int) -> str:
+    """从 `addEventListener(` 起始处取到与之配平的右括号（含跨行参数）。
+    只认成对括号与引号，够用来判断 `{ signal }` 这类多行选项；解析不确定时宁可返回长串（少报）。"""
+    i = source.find('(', start)
+    if i < 0:
+        return ''
+    depth, out, quote = 0, [], ''
+    while i < len(source):
+        c = source[i]
+        if quote:
+            out.append(c)
+            if c == '\\':
+                i += 2
+                continue
+            if c == quote:
+                quote = ''
+        elif c in ('"', "'", '`'):
+            quote = c
+            out.append(c)
+        elif c == '(':
+            depth += 1
+            out.append(c)
+        elif c == ')':
+            depth -= 1
+            out.append(c)
+            if depth == 0:
+                break
+        else:
+            out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def _listener_hits(source: str):
+    """逐处 addEventListener：返回 (行号, 事件名, 该次调用文本)。"""
+    for m in _RE_ADD_LISTENER.finditer(source):
+        pre = source[max(0, m.start() - 80):m.start()]
+        yield (source.count('\n', 0, m.start()) + 1, m.group(1),
+               _call_text(source, m.start()), pre.rstrip().endswith('signal.'))
 
 
 _FIXTURE = '''
@@ -119,6 +160,8 @@ window.addEventListener('resize', onResize);      // ← 报：没有 removeEven
 window.addEventListener('keydown', onKey);
 window.removeEventListener('keydown', onKey);     // 配对：不报
 el.addEventListener('visibilitychange', onHide, { signal: ac.signal });  // AbortController 释放：不报
+el.addEventListener('progress', h2, { once: true });                     // once 一次即摘：不报
+signal.addEventListener('abort', h3);                                    // 接收者是 AbortSignal：不报
 // const commented = setInterval(() => {}, 1000); 注释行：不报
 '''
 

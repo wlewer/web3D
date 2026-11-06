@@ -66,19 +66,24 @@ export const SuperSplatPage: React.FC = () => {
   // 编辑器内部未处理异常（同源可监听）：读不到姿态时把真实原因显示出来，免去"盲猜"
   const [runtimeErr, setRuntimeErr] = useState('');
   const sourceRef = useRef<PoseSource | null>(null);
+  // 错误探针的释放把手：同一个 iframe window 上重复 attach 会叠出多份监听
+  const errProbeAbortRef = useRef<AbortController | null>(null);
 
   const attachErrorProbe = useCallback(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     try {
+      errProbeAbortRef.current?.abort();
+      const probeAbort = new AbortController();
+      errProbeAbortRef.current = probeAbort;
       win.addEventListener('error', (ev: ErrorEvent) => {
         setRuntimeErr(String(ev?.message || '编辑器脚本错误').slice(0, 160));
-      });
+      }, { signal: probeAbort.signal });
       win.addEventListener('unhandledrejection', (ev: Event) => {
         const reason = (ev as PromiseRejectionEvent).reason as { message?: string } | string | undefined;
         const text = typeof reason === 'object' ? reason?.message : reason;
         setRuntimeErr(String(text || '编辑器异步错误').slice(0, 160));
-      });
+      }, { signal: probeAbort.signal });
     } catch { /* 跨源则忽略 */ }
   }, []);
 

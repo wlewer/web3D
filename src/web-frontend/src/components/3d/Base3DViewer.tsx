@@ -2789,12 +2789,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     };
 
     // 防抖单击
-    container.addEventListener('click', (e: MouseEvent) => {
+    // 必须配平释放：同一 container 上若有第二个 click 监听，它进来时 clickTimer 已被第一个
+    // 监听设置 ⇒ 走 clearTimeout 分支直接 return，单击反而静默失效（StrictMode 双调用即如此）。
+    const onClickDebounced = (e: MouseEvent) => {
       if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
       clickTimer = setTimeout(() => { handleClick(e); clickTimer = null; }, 250);
-    });
+    };
+    container.addEventListener('click', onClickDebounced);
 
     return () => {
+      container.removeEventListener('click', onClickDebounced);
       if (clickTimer) clearTimeout(clickTimer);
       removeMarker();
     };
