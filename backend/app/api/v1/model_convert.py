@@ -105,8 +105,12 @@ def _kill_tree(proc: "subprocess.Popen") -> None:
     except Exception:
         try:
             proc.kill()
-        except Exception:
-            pass
+        except Exception as _e2:   # noqa: BLE001
+            # ★ 2026-11-06：子进程连 kill 都失败 ⇒ 它可能继续跑/变僵尸，占着 GPU 与锁。
+            #   这条有真实代价（下一次建造会被它拖慢/冲突），必须留痕。
+            logger.warning(
+                f"[kill] 子进程终止失败（pid={getattr(proc, 'pid', '?')}）："
+                f"{type(_e2).__name__}: {_e2} ⇒ 可能残留进程，请检查 tasklist")
 
 
 def _is_paused(task_id: str) -> bool:
@@ -728,8 +732,13 @@ def _refresh_build_lock(task_id: str) -> None:
         parts = raw.split("|")
         if len(parts) >= 2 and parts[1] == task_id:
             _BUILD_LOCK_FILE.write_text(f"{os.getpid()}|{task_id}|{time.time()}", encoding="utf-8")
-    except OSError:
-        pass
+    except OSError as _e:
+        # ★ 2026-11-06（静默吞异常按代价留痕）：心跳写失败 = 锁的 mtime 停住，
+        #   超过 65 分钟就会被下一个任务判成"陈旧"并抢占 ⇒ **两个建造并行**（正是用户
+        #   反馈的多进程抢 CPU/磁盘）。这条失败有真实代价，必须留痕，不能静默。
+        logger.warning(
+            f"[lock] 建造锁心跳写入失败（{type(_e).__name__}: {_e}）⇒ 锁可能被误判陈旧并抢占，"
+            f"请留意是否出现并发建造（task={task_id}）")
 
 
 def _try_acquire_build_lock_file(task_id: str) -> bool:
