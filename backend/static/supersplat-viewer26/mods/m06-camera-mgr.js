@@ -170,6 +170,30 @@ class CameraManager {
             }
             global.app.renderNextFrame = true;
         };
+        // ★ 2026-11-06 官方 click-to-focus 语义：把「环绕中心」落到用户点击的那个点上。
+        //   依据（官方 OrbitController 源码，m01-input.js:519 attach/update）：
+        //     枢轴 = pose.getFocus() = 相机位置 + 视线方向 × distance；
+        //     拖动只改朝向 ⇒ 相机沿球面绕这个枢轴转。
+        //   ⇒ 想让枢轴正好是点击点，必须同时「朝向对准该点 + distance=|点到相机|」（相机位置不动），
+        //     这正是官方 focus 的做法；只改 distance 不调朝向，枢轴仍会偏到视轴上。
+        //   注意：fly→orbit 双击那条路径先发 orbitTarget:set 再切模式，这里**不强行切模式**，
+        //   只改位姿并记时间戳（下面的模式切换对齐会因"刚有显式焦点"而不覆盖它）。
+        this.focusOrbitAt = (pos) => {
+            const cam = this.camera;
+            if (!pos || !cam || typeof pos.distance !== 'function') return false;
+            const d = cam.position.distance(pos);
+            if (!Number.isFinite(d) || d < 0.05) return false;
+            this._lastExplicitFocusTs = Date.now();
+            cam.look(cam.position.clone(), pos);      // 位置不动；朝向对准；distance=d
+            if (state.cameraMode === 'orbit') {
+                controllers.orbit.goto(cam);          // 重新 attach ⇒ 枢轴=点击点
+                this.snap();
+            }
+            console.log('[engine] 🎯 环绕中心=点击点',
+                [pos.x, pos.y, pos.z].map((v) => v.toFixed(2)).join(','), '· 半径', d.toFixed(2));
+            global.app.renderNextFrame = true;
+            return true;
+        };
         // application update
         this.update = (deltaTime, frame) => {
             // use dt of 0 if animation is paused
@@ -296,12 +320,19 @@ class CameraManager {
             //   ⇒ 一拖就整屏横扫，观感与飞行一模一样。
             //   载入时已有 alignOrbitPivotToScene 对齐，但**切换这一刻没有**——
             //   这里补上，和载入走同一把尺子（枢纽对齐模型中心）。
-            if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound) {
+            //   ★ 例外：刚发生过「点击定中心」（800ms 内）就不覆盖 —— 用户点的点优先于场景中心。
+            if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound
+                && (Date.now() - (this._lastExplicitFocusTs || 0)) > 800) {
                 try {
                     alignOrbitPivotToScene(this, window.__wbSceneBound);
                 }
                 catch (_e) { /* 对齐失败不影响模式切换本身 */ }
             }
+        });
+        // ★ 2026-11-06（用户口径）：单击命中 ⇒ 环绕中心=点击点（官方 click-to-focus）。
+        //   m08 在 orbit 单选/双击都会 fire 这个事件；m09 同事件只负责画落点环，互不影响。
+        events.on('orbitTarget:set', (pos) => {
+            try { this.focusOrbitAt(pos); } catch (_e) { /* 焦点失败不影响拾取环 */ }
         });
         // handle user scrubbing the animation timeline
         events.on('scrubAnim', (time) => {
