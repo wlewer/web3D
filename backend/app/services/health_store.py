@@ -27,6 +27,11 @@ DB = Path(__file__).resolve().parents[3] / "backend" / "web3d.db"
 DEFAULT_SETTINGS = {
     "enabled": False,       # 自动巡检总开关
     "auto_fix": False,      # 自动修复（仅对 fixable 项；有建造进程时服务类仍跳过）
+    # ★ 2026-11-06（#81 分阶段放开）：允许自愈的**插件名白名单**；空列表 = 所有 fixable 都允许。
+    #   为什么要它：目前只有 services（拉起掉线服务）和 task_consistency（改任务记录）会动手，
+    #   两者爆炸半径差一个量级。用户口径是"先只开 services"，用白名单而不是改 fixable 标志，
+    #   这样后台手动 /health/fix 仍可按需修任务记录，自动巡检却只碰服务。
+    "fix_plugins": [],
     "interval_min": 30,     # 自动巡检间隔（分钟）
     "deep": False,          # 自动巡检是否含深度检查（tsc，慢）
     "scope": "",            # 自动巡检范围：''=全局；否则只跑该域(scope) —— 支持"局部针对"
@@ -61,6 +66,7 @@ CREATE TABLE IF NOT EXISTS health_settings (
   deep            INTEGER DEFAULT 0,
   scope           TEXT DEFAULT '',
   disabled_checks TEXT DEFAULT '[]',
+  fix_plugins     TEXT DEFAULT '[]',
   updated_at      TEXT
 );
 """
@@ -93,6 +99,8 @@ def init() -> bool:
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(health_settings)")}
                 if "scope" not in cols:
                     c.execute("ALTER TABLE health_settings ADD COLUMN scope TEXT DEFAULT ''")
+                if "fix_plugins" not in cols:
+                    c.execute("ALTER TABLE health_settings ADD COLUMN fix_plugins TEXT DEFAULT '[]'")
             except Exception as _e:  # noqa: BLE001
                 # 只吞"列已存在"这一种预期情况；其它失败（表被锁、权限、库损坏）必须留痕，
                 # 否则 scope 列缺失会让「巡检范围」设置静默不生效。行为不变：仍然不抛出。
@@ -218,6 +226,7 @@ def get_settings() -> dict:
                 out["deep"] = bool(r["deep"])
                 out["scope"] = (r["scope"] or "") if "scope" in r.keys() else ""
                 out["disabled_checks"] = _safe_json(r["disabled_checks"], [])
+                out["fix_plugins"] = _safe_json(r["fix_plugins"], []) if "fix_plugins" in r.keys() else []
                 out["updated_at"] = r["updated_at"]
         finally:
             c.close()
@@ -245,14 +254,19 @@ def set_settings(patch: dict) -> dict:
     if not isinstance(disabled, list):
         disabled = cur["disabled_checks"]
     disabled = [str(x) for x in disabled]
+    fixp = patch.get("fix_plugins", cur.get("fix_plugins", []))
+    if not isinstance(fixp, list):
+        fixp = cur.get("fix_plugins", [])
+    fixp = [str(x) for x in fixp]
     try:
         c = _conn()
         try:
             c.execute(
                 "UPDATE health_settings SET enabled=?, auto_fix=?, interval_min=?, deep=?,"
-                " scope=?, disabled_checks=?, updated_at=? WHERE id=1",
+                " scope=?, disabled_checks=?, fix_plugins=?, updated_at=? WHERE id=1",
                 (1 if enabled else 0, 1 if auto_fix else 0, interval, 1 if deep else 0,
                  scope, json.dumps(disabled, ensure_ascii=False),
+                 json.dumps(fixp, ensure_ascii=False),
                  datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")),
             )
             c.commit()

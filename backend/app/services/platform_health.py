@@ -752,6 +752,15 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
               procs=_splat_procs(),
               ports={name: _port_ok(port) for port, name in PORTS})
     ctx.rows = _active_rows()
+    # ★ 2026-11-06（#81 分阶段放开自愈）：settings.fix_plugins 为**白名单**（空=不限制）。
+    #   自动巡检按"先只开 services"的策略跑时，task_consistency 等仍按 dry-run 出报告。
+    _fix_allow = None
+    if fix:
+        try:
+            from app.services import health_store as _hs
+            _fix_allow = (_hs.get_settings() or {}).get("fix_plugins") or None
+        except Exception as _e:  # noqa: BLE001 —— 读不到设置就按"不限制"，但如实记一行
+            audit([f"[WARN] 读取 fix_plugins 失败（按不限制处理）：{type(_e).__name__}: {_e}"])
 
     selected = [c for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))
                 if (not scope or c["scope"] == scope)
@@ -761,8 +770,12 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
     issues, lines, ran = [], [], []
     for c in selected:
         ran.append(c["name"])
+        _ctx = ctx
+        if _fix_allow and c["name"] not in _fix_allow:
+            from dataclasses import replace as _dc_replace
+            _ctx = _dc_replace(ctx, fix=False)   # 只对该插件降级为 dry-run，其余共享同一份快照
         try:
-            res = c["fn"](ctx)
+            res = c["fn"](_ctx)
             if asyncio.iscoroutine(res):
                 res = await res
             for it in (res or []):
