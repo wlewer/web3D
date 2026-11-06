@@ -2767,6 +2767,54 @@ async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
     return None
 
 
+def _decode_cache_ready(src: Optional[Path], decimate: Optional[int]) -> bool:
+    """只读判断：该源的预处理结果是否已在缓存里（= 再次 `_normalize_to_ply` 会秒开）。
+
+    只读不写；任何异常都按"未命中"处理（保守，绝不影响主流程）。
+    键与 `_normalize_to_ply` 完全一致：源绝对路径 + 大小 + mtime + 目标点数。
+    """
+    try:
+        if src is None:
+            return False
+        import hashlib as _hl
+        _st = src.stat()
+        _key = f"{src.resolve()}|{_st.st_size}|{int(_st.st_mtime)}|{decimate or 0}"
+        _h = _hl.md5(_key.encode('utf-8')).hexdigest()[:16]
+        _p = Path(tempfile.gettempdir()) / "collision_dec" / f"{_h}.ply"
+        return _p.is_file() and _p.stat().st_size > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _hybrid_source_is_cheap(home: Optional[Path], src: Optional[Path]) -> tuple:
+    """混合兜底是否「低成本可跑」——决定 carve 失败后要不要尝试混合，而不是直接落合成房间。
+
+    判据（任一成立即便宜；不成立则**不试**，避免为慢源再付一次整场解码）：
+      ① 快源：PLY / 单级 meta.json（非 lod-meta）
+      ② 整场同口径源就绪：`_lod_tmp/*_morton.ply`（混合内部走流式抽稀，秒级）
+      ③ 预处理缓存命中：carve 刚做过同样的解码/降采样（源+大小+mtime+点数一致才命中）
+    返回 (bool, reason)。
+    """
+    if src is None:
+        return False, "no_source"
+    try:
+        _name = src.name.lower()
+        if src.suffix.lower() in (".ply", ".json") and "lod-meta" not in _name:
+            return True, "fast_source"
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if home is not None and (home / "_lod_tmp").is_dir():
+            for _mp in (home / "_lod_tmp").glob("*_morton.ply"):
+                if _mp.is_file():
+                    return True, "morton_source"
+    except Exception:  # noqa: BLE001
+        pass
+    if _decode_cache_ready(src, DECIMATE_TARGET) or _decode_cache_ready(src, 0):
+        return True, "decode_cache"
+    return False, "slow_source"
+
+
 def _cluster_stats(pts, cell: float = 1.0, sample: int = 200000) -> tuple:
     """把点投影到 ~1m 体素格上做 26 邻接连通分量，返回 (簇数, 最大簇占比)。
 
@@ -4081,19 +4129,27 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                     await asyncio.sleep(20)     # 等驱动自恢复（与 LOD 的 TDR 重试同口径）
                     _ok = await _collision_task(model_id, _home, _rel, _url, probe,
                                                 extra_urls=extra_urls, opts=_opts_try, model_name=name)
-                # ★★ 2026-11-04 更优兜底：常规 carve 失败时，**优先尝试混合**(真实几何+地板)，
-                #   仅对可快速解码源(PLY/meta.json，非 lod-meta/SOG)尝试，避免慢源再触发长解码；
-                #   混合失败/非快源再走下方"合成房间"兜底。
+                # ★★ 2026-11-04 更优兜底：常规 carve 失败时，**优先尝试混合**(真实几何+地板)；
+                #   混合失败/不可低成本运行再走下方"合成房间"兜底。
+                # ★★ 2026-11-06 放宽触发条件（修「室内展厅被直接降级为空壳房间 ⇒ 穿展墙/展品」）：
+                #   旧判据只看「源后缀是否 PLY/单级 meta.json」⇒ LOD/流式模型的整场同口径源
+                #   （_lod_tmp/*_morton.ply）与「carve 刚做过的解码缓存」都被误判为慢，直接跳过混合。
+                #   现改为三选一「便宜才试」：快源 / 整场 morton 源 / 预处理缓存命中。
+                #   只影响失败兜底路径，慢源仍旧不试（避免重复整场解码），故不会增加耗时风险。
                 if (not _ok and not (opts or {}).get("room_mode") and not (opts or {}).get("hybrid_mode")
                         and bool((opts or {}).get("auto_room_fallback", True))):
                     try:
                         _try_src = _pick_source(_home, _url, extra_urls, model_id)
-                        _fast = bool(_try_src and _try_src.suffix.lower() in (".ply", ".json")
-                                     and "lod-meta" not in _try_src.name.lower())
                     except Exception:  # noqa: BLE001
-                        _fast = False
-                    if _fast:
+                        _try_src = None
+                    _cheap, _cheap_why = _hybrid_source_is_cheap(_home, _try_src)
+                    if not _cheap:
+                        logger.info(f"[collision] {model_id} 跳过混合兜底（{_cheap_why}）："
+                                    f"源={(_try_src.name if _try_src else 'none')}，直接评估合成房间")
+                    if _cheap:
                         try:
+                            logger.info(f"[collision] {model_id} 尝试混合兜底（{_cheap_why}）"
+                                        f"：源={(_try_src.name if _try_src else 'none')}")
                             _mark(batch_id, current=f"{current} · 混合兜底")
                             from app.services.collision_convert import build_hybrid_collision as _hb
                             _rh = await _hb(model_id)
