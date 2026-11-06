@@ -809,10 +809,16 @@ const main = async (canvas, settingsJson, config) => {
                     //   交点写入第二参数；原代码把布尔当交点（hit.point=true ⇒ .x undefined
                     //   ⇒ 恒 null）⇒ 降级链形同虚设，每次点击都只能等 pickSurface 建树/
                     //   1.2s 超时 ⇒ 单击聚焦/双击飞近迟缓 2-3s 的真凶。
-                    const _hitPoint = new Vec3();
-                    const result = sb.intersectsRay(new Ray(from, dir), _hitPoint);
-                    if (result)
-                        hit = { point: _hitPoint };
+                    //   ★ 2026-11-06：引擎 Ray 构造/求交若不可用会抛错，整条拾取链会被外层 catch 吞成
+                    //   null（= 点击彻底无声）；这里单独兜住，交给下方纯数学 slab 继续算。
+                    try {
+                        const _hitPoint = new Vec3();
+                        const result = sb.intersectsRay(new Ray(from, dir), _hitPoint);
+                        if (result)
+                            hit = { point: _hitPoint };
+                    } catch (_e) {
+                        hit = null;
+                    }
                 }
                 // ★ 2026-11-06 实测：本引擎 BoundingBox.intersectsRay 对同一条射线会返回 false
                 //   （同一组 origin/dir 用标准 slab 算法算出来 t∈[-8.1, 42.0]，明确相交）⇒ 无碰撞体
@@ -845,7 +851,10 @@ const main = async (canvas, settingsJson, config) => {
                             t = tmin;
                         }
                         else {
-                            const ctr = sb.center || { x: 0, y: 0, z: 0 };
+                            // 盒心缺失时用 min/max 中点（用世界原点当盒心会把目标点拉到错误深度）
+                            const ctr = sb.center || {
+                                x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2, z: (lo.z + hi.z) / 2,
+                            };
                             t = (ctr.x - o[0]) * d[0] + (ctr.y - o[1]) * d[1] + (ctr.z - o[2]) * d[2];
                             t = Math.max(0, Math.min(t, tmax));
                         }

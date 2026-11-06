@@ -2660,6 +2660,22 @@ def _stream_decimate_ply(src: Path, out: Path, target: int) -> Optional[Path]:
         return None
 
 
+def _dec_cache_path(src: Path, decimate: Optional[int]) -> Optional[Path]:
+    """预处理缓存文件路径（唯一真源：`_normalize_to_ply` 写入、便宜判据读取都用它）。
+
+    键 = 源绝对路径 + 大小 + mtime + 目标点数 ⇒ 源一变自动失效；只算路径，**不创建目录、不碰缓存内容**。
+    任何异常返回 None（调用方按"缓存不可用"处理，绝不影响主流程）。
+    """
+    try:
+        import hashlib as _hl
+        _st = src.stat()
+        _key = f"{src.resolve()}|{_st.st_size}|{int(_st.st_mtime)}|{decimate or 0}"
+        _h = _hl.md5(_key.encode('utf-8')).hexdigest()[:16]
+        return Path(tempfile.gettempdir()) / "collision_dec" / f"{_h}.ply"
+    except Exception:  # noqa: BLE001
+        return None
+
+
 async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
                             timeout_sec: int, decimate: Optional[int] = None) -> Optional[Path]:
     """预处理：源 → 临时 PLY（可选**同时降采样**），供体素化使用。
@@ -2686,18 +2702,12 @@ async def _normalize_to_ply(src: Path, work_dir: Path, task_id: str,
         pass
     # ★ 预处理结果缓存（系统临时区，7 天）：重试/重建同一模型时秒开，不必重复解码。
     #   键 = 源路径 + 大小 + mtime + 目标点数 ⇒ 源一变就自动失效。
-    cache_file = None
+    cache_file = _dec_cache_path(src, decimate)
     try:
-        import hashlib as _hl
-        _st = src.stat()
-        _key = f"{src.resolve()}|{_st.st_size}|{int(_st.st_mtime)}|{decimate or 0}"
-        _h = _hl.md5(_key.encode('utf-8')).hexdigest()[:16]
-        _cdir = Path(tempfile.gettempdir()) / "collision_dec"
-        _cdir.mkdir(parents=True, exist_ok=True)
-        cache_file = _cdir / f"{_h}.ply"
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
         # 顺手清理超过 7 天的旧缓存
         _cut = time.time() - 7 * 86400
-        for _old in _cdir.glob("*.ply"):
+        for _old in cache_file.parent.glob("*.ply"):
             try:
                 if _old.stat().st_mtime < _cut:
                     _old.unlink(missing_ok=True)
@@ -2776,12 +2786,8 @@ def _decode_cache_ready(src: Optional[Path], decimate: Optional[int]) -> bool:
     try:
         if src is None:
             return False
-        import hashlib as _hl
-        _st = src.stat()
-        _key = f"{src.resolve()}|{_st.st_size}|{int(_st.st_mtime)}|{decimate or 0}"
-        _h = _hl.md5(_key.encode('utf-8')).hexdigest()[:16]
-        _p = Path(tempfile.gettempdir()) / "collision_dec" / f"{_h}.ply"
-        return _p.is_file() and _p.stat().st_size > 0
+        _p = _dec_cache_path(src, decimate)
+        return bool(_p and _p.is_file() and _p.stat().st_size > 0)
     except Exception:  # noqa: BLE001
         return False
 

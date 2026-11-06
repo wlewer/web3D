@@ -37,7 +37,7 @@
 
 ---
 
-## 改动清单（共 12 处，全部带 `★` 标记）
+## 改动清单（共 15 处，全部带 `★` 标记；13~15 为 2026-11-06 增补）
 
 ### 改动 9：程序化飞行 `flyTo` + 父页点按定位协议 fly-to（★ 2026-10-06）
 
@@ -166,6 +166,34 @@ WASD/滚轮/空格照常。
 
 **re-apply 提示**：升级 bundle 后若「单击不走」复发 → 先读 `state.gamingControls`（不是读 cursor），再查上述两处
 `window.parent === window` 判据是否被覆盖，最后核对 `index.html` 的 `m08/m12` `_cb` 与父页 `VIEWER_VERSION`。
+
+---
+
+### 改动 13：拾取射线用「当前机位」的相机实体 + 碰撞命中形状归一化（★ 2026-11-06）
+
+**文件**：`mods/m10-renderer.js`（新增唯一同步入口 `global.syncCamera()`）、`mods/m12-entry.js`（`doPick`）、`mods/m08-navigation.js`（`_pickCollision`）
+**症状**：环绕模式下单击/双击聚焦「未命中」或落到远处错误点（观感=点一下镜头乱摆、像飞行）；有碰撞体的模型点击干脆无响应。
+**机制（三层）**：
+1. 按需渲染（`app.autoRender=false`）下，相机实体只在出帧的 `update` 里 `applyCamera`；两次出帧之间（对齐枢纽/切模式后）实体世界矩阵与裁剪面仍是旧值 ⇒ **拾取射线用的是旧矩阵**（实测射线起点从真实机位偏到 54,28,48）。
+2. 碰撞体 `queryRay` 返回带 `x/y/z` 的命中点，旧代码只认 `hit.point` ⇒ 命中被丢弃、继续等 `pickSurface` 1.2s 超时 ⇒ 恒 null。
+3. 本引擎 `BoundingBox.intersectsRay` 对确实相交的射线返回 false（标准 slab 算 t∈[-8.1,42.0]）⇒ 无碰撞体模型（如上海展览中心 .sog）聚焦永远未命中。
+**修复**：`global.syncCamera()`（applyCamera + syncHierarchy）作为唯一同步入口，`doPick`/`_pickCollision` 拾取前调用；命中形状归一化；裁剪面安全兜底；补纯数学 slab 求交（相机在盒内时取「射线到盒心最近点」，盒心缺失用 min/max 中点）；`intersectsRay`/`queryRay` 各自 try/catch，异常不打断降级链；包围盒优先取带 `getMin/getMax` 的。
+**验收**：`scripts/_probe-orbit-click-parity.mjs` 在上海展览中心（无碰撞）与千年处州（有碰撞）均 PASS —— 单击/双击终态角度差 0°、半径差 0、点击点重投影到画面中心误差 0px、无 `navigateTo`、模式保持 orbit；walk/fly 单击仍 `navigateTo`（`_probe-nav-modes.mjs`）。
+
+### 改动 14：拍照离屏帧后立即回屏补帧，消除黑屏闪（★ 2026-11-06）
+
+**文件**：`mods/m06-camera-mgr.js`（`Capture.grab`）
+**症状**：点「📷 截图保存」画面黑屏闪一下。
+**机制**：`grab` 把相机临时指向离屏 RT，原实现要等 GPU 降采样 + 读回全部做完（`finally`）才切回 ⇒ 实测相机被指向离屏 **4.4s / 22 个渲染帧**，这段时间 canvas 收不到帧。
+**修复**：离屏那帧 `frameend` 一回来就恢复 aspect/fov + 屏幕目标并同步 `app.render()` 补一帧（失败退回 `renderNextFrame`），再做降采样/读回；`finally` 保持幂等。
+**验收**：`_probe-photo-verify.mjs` / `_probe-photo-twice.mjs` —— 离屏重定向帧数 22→0；768² 产物正常、拍照前后相机位姿逐字节一致、连续两张均可。
+
+### 改动 15：拾取只读排障句柄 `__wbSceneBoundLocal`（★ 2026-11-06）
+
+**文件**：`mods/m12-entry.js`
+`window.__wbSceneBoundLocal()` 暴露 viewer 侧取景盒（与 `__wbGlobal`/`__wbCam`/`__wbCollision` 同款只读句柄，仅排障用，不参与生产逻辑）。
+
+**re-apply 提示**：升级后若「环绕点一下镜头乱摆」或「拍照黑屏」复发，先查 `m10` 的 `global.syncCamera` 是否还在初始化块里、`m12 doPick` 开头是否仍调用它，再核对 `index.html` 的 `m06/m08/m10/m12` `_cb` 与父页 `VIEWER_VERSION` 是否同步 bump。
 
 ---
 
