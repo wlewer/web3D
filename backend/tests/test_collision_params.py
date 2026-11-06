@@ -8,6 +8,7 @@ import math
 
 from app.services.collision_convert import (
     CARVE_VOXEL_MIN,
+    FILL_DILATE_MAX,
     _CARVE_MIN_H,
     _CARVE_MIN_R,
     capsule_floor,
@@ -107,14 +108,19 @@ def test_wide_street_gets_a_wide_floor_fill():
     """丽水莲都 213×108m 街区：街道开放跨度实测约 10m。
 
     官方 floorFillDilation 语义 = 距实心柱 > 2×size 的空柱判为外部、不补地面。
-    旧实现写死 2.0 ⇒ 只补 ≤4m 的跨度 ⇒ 街面中间没有地面 ⇒ carve 泛洪无路可走。
+    ★ 2026-10-31 实测修正（刘祠堂背）：floor-fill 的 dilation **只在 XZ** 生效，
+      半径一大就会把贴墙的镜头列连同附近的墙一起填死 ⇒ 主档必须封顶（FILL_DILATE_MAX），
+      "盖得住大跨度"由阶梯后面的档位负责（小半径 floor-fill → 大半径 → ext-fill 兜底）。
+      旧断言写在 [0] 上，等于要求"主档既要盖 10m 又不填死机位"——两者不可兼得，故已推翻。
     """
     open_span = 10.0
-    fill = float(derive_ladder(_opts(), "outdoor", open_span=open_span)[0]["fill"][1])
-    assert 2 * fill >= open_span, "补全半径盖不住实际开放跨度，地面会补不出来"
-    # 反向也必须成立：小房间不许被无脑灌一个巨大的 fill（会把天空也补成"室内"）
+    ladder = derive_ladder(_opts(), "outdoor", open_span=open_span)
+    fills = [float(p["fill"][1]) for p in ladder if p.get("fill")]
+    assert fills[0] <= FILL_DILATE_MAX, "主档不许被跨度推导放大（会填死贴墙机位）"
+    assert any(2 * f >= open_span for f in fills), "阶梯里必须有一档真能盖住实际开放跨度"
+    # 反向也必须成立：小房间不许被无脑灌一个巨大的主档 fill
     small = float(derive_ladder(_opts(), "indoor", open_span=3.0)[0]["fill"][1])
-    assert small <= 3.0, "小场景的 fill 不该被尺度推导放大到离谱"
+    assert small <= 3.0, "小场景的主档 fill 不该被尺度推导放大到离谱"
 
 
 def test_seed_sits_high_enough_for_the_capsule():
@@ -144,16 +150,24 @@ def test_open_span_measures_the_corridor_middle():
 
 
 def test_open_span_scales_with_the_scene():
-    """同一套推导，跨度必须随模型尺寸单调变大——这才是"动态"的依据。"""
+    """同一套推导，跨度必须随模型尺寸单调变大——这才是"动态"的依据。
+
+    ★ 与上一条同理：单调性看**整条阶梯的最大档**，不看主档（主档被 FILL_DILATE_MAX 封顶，
+      这是 2026-10-31 实测"XZ 膨胀会填死贴墙机位"之后的定稿口径）。
+    """
     narrow = measure_open_span(_walls([0.0, 6.0], (0.0, 10.0)),
                               [0, 0, 0], [6.0, 3.0, 10.0])
     wide = measure_open_span(_walls([0.0, 20.0], (0.0, 20.0)),
                             [0, 0, 0], [20.0, 3.0, 20.0])
     assert narrow is not None and wide is not None
     assert wide > narrow
-    f_narrow = float(derive_ladder(_opts(), "outdoor", open_span=narrow)[0]["fill"][1])
-    f_wide = float(derive_ladder(_opts(), "outdoor", open_span=wide)[0]["fill"][1])
-    assert f_wide > f_narrow, "大场景的补全距离必须比小场景更大"
+
+    def _max_fill(span):
+        return max(float(p["fill"][1]) for p in derive_ladder(_opts(), "outdoor", open_span=span)
+                   if p.get("fill"))
+
+    f_narrow, f_wide = _max_fill(narrow), _max_fill(wide)
+    assert f_wide > f_narrow, "大场景的补全距离必须比小场景更大（按阶梯最大档比）"
     assert 2 * f_wide >= wide
 
 

@@ -166,7 +166,10 @@ def test_asset_rel_variants():
     p1 = _helpers.asset_rel("/static-models/converted/a/model.spz")
     p2 = _helpers.asset_rel("/static/previews/a.webp")
     assert p1 is not None and p1.parts[-1] == "model.spz" and "models" in p1.parts
-    assert p2 is not None and p2.parts[-1] == "a.webp" and "static" in p2.parts
+    # ★ /static/previews 的挂载根是**项目根 previews/**（main.py:615），不是 backend/static/previews。
+    #   旧实现按 backend/static 找，文件明明在盘上却报"资产缺失"（实测"草莓"= 假红）。
+    assert p2 is not None and p2.parts[-1] == "a.webp" and "previews" in p2.parts
+    assert "static" not in p2.parts, "/static/previews 不该解析到 backend/static 下面"
     assert _helpers.asset_rel("https://cdn.example.com/x.webp") is None
     assert _helpers.asset_rel("") is None
 
