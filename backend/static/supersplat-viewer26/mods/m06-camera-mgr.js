@@ -126,9 +126,27 @@ class CameraManager {
         let transitionTimer = 1;
         let clearOrbitTargetOnTransitionEnd = false;
         // start a new camera transition from the current pose
+        // ★ 2026-11-06：就绪后引擎是"按需渲染"（m10 里 app.autoRender=false），
+        //   而过渡（startTransition）只在 update() 里推进 —— 没有帧就没有 update
+        //   ⇒ 官方那种"平滑对准/平滑切换"在我们这儿一帧都不动（实测：pick 后相机纹丝不动）。
+        //   这里在过渡期间用 rAF 持续请求渲染帧（最多 2s 兜底），过渡结束自动停。
+        let _trRaf = 0;
         const startTransition = () => {
             from.copy(this.camera);
             transitionTimer = 0;
+            if (_trRaf) return;
+            const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+            const tick = () => {
+                try { global.app.renderNextFrame = true; } catch (_e) { /* app 未就绪 */ }
+                const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                if (transitionTimer < 1 && now - t0 < 2000) {
+                    _trRaf = requestAnimationFrame(tick);
+                }
+                else {
+                    _trRaf = 0;
+                }
+            };
+            _trRaf = requestAnimationFrame(tick);
         };
         this.snap = () => {
             getController(state.cameraMode).onEnter(this.camera);
@@ -169,30 +187,6 @@ class CameraManager {
                 this.snap();
             }
             global.app.renderNextFrame = true;
-        };
-        // ★ 2026-11-06 官方 click-to-focus 语义：把「环绕中心」落到用户点击的那个点上。
-        //   依据（官方 OrbitController 源码，m01-input.js:519 attach/update）：
-        //     枢轴 = pose.getFocus() = 相机位置 + 视线方向 × distance；
-        //     拖动只改朝向 ⇒ 相机沿球面绕这个枢轴转。
-        //   ⇒ 想让枢轴正好是点击点，必须同时「朝向对准该点 + distance=|点到相机|」（相机位置不动），
-        //     这正是官方 focus 的做法；只改 distance 不调朝向，枢轴仍会偏到视轴上。
-        //   注意：fly→orbit 双击那条路径先发 orbitTarget:set 再切模式，这里**不强行切模式**，
-        //   只改位姿并记时间戳（下面的模式切换对齐会因"刚有显式焦点"而不覆盖它）。
-        this.focusOrbitAt = (pos) => {
-            const cam = this.camera;
-            if (!pos || !cam || typeof pos.distance !== 'function') return false;
-            const d = cam.position.distance(pos);
-            if (!Number.isFinite(d) || d < 0.05) return false;
-            this._lastExplicitFocusTs = Date.now();
-            cam.look(cam.position.clone(), pos);      // 位置不动；朝向对准；distance=d
-            if (state.cameraMode === 'orbit') {
-                controllers.orbit.goto(cam);          // 重新 attach ⇒ 枢轴=点击点
-                this.snap();
-            }
-            console.log('[engine] 🎯 环绕中心=点击点',
-                [pos.x, pos.y, pos.z].map((v) => v.toFixed(2)).join(','), '· 半径', d.toFixed(2));
-            global.app.renderNextFrame = true;
-            return true;
         };
         // application update
         this.update = (deltaTime, frame) => {
@@ -320,19 +314,12 @@ class CameraManager {
             //   ⇒ 一拖就整屏横扫，观感与飞行一模一样。
             //   载入时已有 alignOrbitPivotToScene 对齐，但**切换这一刻没有**——
             //   这里补上，和载入走同一把尺子（枢纽对齐模型中心）。
-            //   ★ 例外：刚发生过「点击定中心」（800ms 内）就不覆盖 —— 用户点的点优先于场景中心。
-            if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound
-                && (Date.now() - (this._lastExplicitFocusTs || 0)) > 800) {
+            if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound) {
                 try {
                     alignOrbitPivotToScene(this, window.__wbSceneBound);
                 }
                 catch (_e) { /* 对齐失败不影响模式切换本身 */ }
             }
-        });
-        // ★ 2026-11-06（用户口径）：单击命中 ⇒ 环绕中心=点击点（官方 click-to-focus）。
-        //   m08 在 orbit 单选/双击都会 fire 这个事件；m09 同事件只负责画落点环，互不影响。
-        events.on('orbitTarget:set', (pos) => {
-            try { this.focusOrbitAt(pos); } catch (_e) { /* 焦点失败不影响拾取环 */ }
         });
         // handle user scrubbing the animation timeline
         events.on('scrubAnim', (time) => {
@@ -343,14 +330,40 @@ class CameraManager {
         });
         // handle user picking in the scene
         events.on('pick', (position) => {
-            // switch to orbit camera on pick
+            // ★ 2026-11-06 自驱动缓动（官方语义：点击⇒把环绕中心平滑落到该点）。
+            //   为什么不复用引擎的 startTransition：它就绪后是"按需渲染"（app.autoRender=false），
+            //   过渡只在 update() 里推进，而 update 只在出帧时跑 ⇒ 实测 pick 后相机一帧都不动
+            //   （日志已证 pick 处理器确实执行、tmpCamera.distance=40.70，但画面/相机不变）。
+            //   这里自己用 rAF 逐帧写 angles/distance 并重挂轨道，视觉效果=官方那种平滑对准；
+            //   相机**位置不动**，只改朝向与半径，所以枢轴最后正好落在点击点。
+            if (!position) return;
             state.cameraMode = 'orbit';
-            // construct camera
-            tmpCamera.copy(this.camera);
-            tmpCamera.look(this.camera.position, position);
-            controllers.orbit.goto(tmpCamera);
-            startTransition();
-            clearOrbitTargetOnTransitionEnd = true;
+            const cam = this.camera;
+            if (!cam || typeof position.x !== 'number') return;
+            const dist = cam.position.distance(position);
+            if (!Number.isFinite(dist) || dist < 0.05) return;
+            const dir = new Vec3().sub2(position, cam.position).normalize();
+            const elev = Math.asin(Math.max(-1, Math.min(1, dir.y))) * 180 / Math.PI;
+            const azim = Math.atan2(-dir.x, -dir.z) * 180 / Math.PI;
+            const a0x = cam.angles.x, a0y = cam.angles.y, d0 = cam.distance;
+            let dy = azim - a0y;
+            while (dy > 180) dy -= 360;
+            while (dy < -180) dy += 360;
+            const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+            const DUR = 280;
+            const step = () => {
+                const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                const k = Math.min(1, (now - t0) / DUR);
+                const e = k < 1 ? 1 - Math.pow(2, -10 * k) : 1;
+                cam.angles.x = a0x + (elev - a0x) * e;
+                cam.angles.y = a0y + dy * e;
+                cam.distance = d0 + (dist - d0) * e;
+                controllers.orbit.goto(cam);      // 每帧重挂 ⇒ 枢轴跟随收敛到点击点
+                try { global.app.renderNextFrame = true; } catch (_e) { /* app 未就绪 */ }
+                if (k < 1) requestAnimationFrame(step);
+                else clearOrbitTargetOnTransitionEnd = true;
+            };
+            requestAnimationFrame(step);
         });
         events.on('annotation.activate', (annotation) => {
             events.fire('orbitTarget:clear');

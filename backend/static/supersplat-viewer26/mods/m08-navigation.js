@@ -411,45 +411,23 @@ class NavInteraction {
         if (!(event instanceof MouseEvent))
             return;
         const { events, state } = global;
-        // dblclick swaps the active mode and uses the picked target:
-        //   fly          → orbit, focus orbit at point
-        //   orbit / walk → fly, navigate fly toward point
+        // ★ 2026-11-06 对齐官方（实测 superspl.at 当前线上 bundle）：
+        //   双击在 walk ⇒ navigateTo(×2)；在 orbit/fly ⇒ 只发 `pick` + `orbitTarget:set`。
+        //   官方**没有**"双击飞近"，也不因双击切模式——单击/双击效果一致。
+        //   （此前 2026-10-07 的"orbit 内飞近"与"fly 双击切 orbit"都属自研偏离，已撤掉。）
         const request = ++this._targetPickRequest;
-        const target = await this._pickSceneTarget(event.offsetX, event.offsetY, true); // ★ 双击=镜头导航 ⇒ fast
+        const target = await this._pickSceneTarget(event.offsetX, event.offsetY, true);
         if (!target || request !== this._targetPickRequest)
             return;
         const currentMode = this._global?.state.cameraMode;
-        if (currentMode === 'fly') {
-            // 'pick' switches mode to orbit, which cancels the active fly nav
-            // and would clobber any pre-set orbit target — set it after.
+        if (currentMode === 'walk') {
+            if (!state.gamingControls) {
+                events.fire('navigateTo', target.position, target.normal, 2);
+            }
+        }
+        else {
             events.fire('pick', target.position);
             events.fire('orbitTarget:set', target.position, target.normal);
-        }
-        else if (currentMode === 'orbit') {
-            // ★ 2026-11-06（用户口径：官方「单击/双击都是同一中心环绕」）：
-            //   双击**不再**"飞近"——那样镜头会突然前冲，与单击不一致。
-            //   现在双击 == 单击：只把环绕中心落到命中点（相机位置不动），
-            //   后续拖拽都是绕这个点公转。
-            events.fire('orbitTarget:set', target.position, target.normal);
-        }
-        else if (currentMode === 'walk') {
-            // walk 内双击保留"飞近看这个部位"（位置沿视线推进到命中点前方 35%，
-            // 轨道中心=命中点 ⇒ 落地后拖拽仍是绕该部位的轨道旋转，手感连续）。
-            const cm = (typeof window !== 'undefined' && window.__wbCamMgr) ? window.__wbCamMgr() : null;
-            if (cm && typeof cm.flyTo === 'function' && cm.camera) {
-                const pos = cm.camera.position;
-                const hit = target.position;
-                const dist = Math.max(pos.distance(hit), 0.5);
-                const dir = new Vec3().sub2(hit, pos).normalize();
-                const np = new Vec3().copy(hit).sub(dir.mulScalar(dist * 0.35));
-                cm.flyTo(np, hit, 0.45);
-                return;
-            }
-            // 兜底：桥接不可用时走原生（切 fly + navigateTo 自动巡航）
-            state.cameraMode = 'fly';
-            // Modifiers apply against the destination mode (fly), not the source.
-            const speedMul = computeClickSpeedMul(event, 'fly');
-            events.fire('navigateTo', target.position, target.normal, speedMul);
         }
     };
     _onMobileTap = () => {
