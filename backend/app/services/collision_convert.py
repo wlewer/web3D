@@ -1478,8 +1478,8 @@ def floor_diag_line(model_dir: Path, cam: Optional[list],
         gb = v.get("gridBounds") or {}
         ylo = (gb.get("min") or [None, None, None])[1]
         yhi = (gb.get("max") or [None, None, None])[1]
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[collision] 地面判定自证信息生成失败（诊断里缺少地面可恢复性一行）: {type(_e).__name__}: {_e}")
     below = "（含 y<0，按网格相对照常判）" if (ylo is not None and ylo < 0) else "（均在 y≥0）"
     chk = check if check is not None else walk_verdict(model_dir, cam, expected_size)
     m = chk.get("metrics") or {}
@@ -3615,8 +3615,8 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                         f"（{_vsz[0]:.0f}×{_vsz[1]:.0f}×{_vsz[2]:.0f}m vs "
                         f"{_msz[0]:.1f}×{_msz[1]:.1f}×{_msz[2]:.1f}m），疑似离群点未裁掉 ⇒ 行走可能不可控")
                     walk_check["ok"] = False
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[collision] {task_id} 范围自检未能执行（离群点未裁的残次产物可能因此被放行）: {type(_e).__name__}: {_e}")
     # ★ 目录整洁自检：生成后核对只新增了 2 个产物文件（不删除、只告警 + 记录，防"模型目录被污染"）
     stray_files: list = []
     try:

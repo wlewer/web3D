@@ -24,6 +24,7 @@ import json
 import uuid
 import datetime
 import asyncio
+from loguru import logger
 from typing import Any, Optional
 
 import aiosqlite
@@ -267,8 +268,8 @@ async def migrate_sqlite_to_pg(
                 async with pg_engine.begin() as conn:
                     for _t in Base.metadata.tables.values():
                         await conn.execute(text(f'ALTER TABLE "{_t.name}" DISABLE TRIGGER ALL'))
-            except Exception:
-                pass  # 无权限等场景下退化为依赖插入顺序
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[Migrate] 迁移前禁用触发器失败，退化为依赖表插入顺序（外键/触发器可能导致部分表插入失败）: {type(_e).__name__}: {_e}")  # 无权限等场景下退化为依赖插入顺序
 
             for table in Base.metadata.sorted_tables:
                 tname = table.name
@@ -346,8 +347,8 @@ async def migrate_sqlite_to_pg(
             async with pg_engine.begin() as conn:
                 for _t in Base.metadata.tables.values():
                     await conn.execute(text(f'ALTER TABLE "{_t.name}" ENABLE TRIGGER ALL'))
-        except Exception:
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logger.error(f"[Migrate] 恢复 PG 触发器失败（目标库可能长期处于 DISABLE TRIGGER 状态，约束/触发器不再执行）: {type(_e).__name__}: {_e}")
 
         result["total_rows"] = sum(t.get("rows", 0) for t in result["tables"])
         return result

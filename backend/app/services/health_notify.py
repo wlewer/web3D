@@ -14,6 +14,7 @@
 安全：发送失败只记审计、绝不影响巡检主流程（巡检结果永远优先落库）。
 """
 import json
+from loguru import logger
 import sqlite3
 import time
 import urllib.request
@@ -71,7 +72,10 @@ def init() -> bool:
         finally:
             c.close()
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as _e:  # noqa: BLE001
+        # ★ 这里返回 False 会让**整个巡检通知功能静默停用**（配置读写都提前 return 默认值，
+        #   界面看不出任何异常），所以失败原因必须留痕；行为保持不变（仍返回 False）。
+        logger.warning(f"[health] 通知模块初始化失败，通知功能本次不生效: {type(_e).__name__}: {_e}")
         return False
 
 
@@ -92,8 +96,8 @@ def get_config() -> dict:
                 out["updated_at"] = r["updated_at"]
         finally:
             c.close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[health] 通知配置读取失败，按默认配置运行: {type(_e).__name__}: {_e}")
     return out
 
 
@@ -133,8 +137,8 @@ def set_config(patch: dict) -> dict:
             c.commit()
         finally:
             c.close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.error(f"[health] 通知配置保存失败（界面显示已保存，实际未落库）: {type(_e).__name__}: {_e}")
     return get_config()
 
 

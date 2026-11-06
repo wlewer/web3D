@@ -611,8 +611,8 @@ def _start_service(which: str, verify_sec: int = 20) -> tuple:
                              creationflags=flags, close_fds=True)
     try:                       # 子进程已继承句柄，父进程这点句柄可以关（防泄漏）
         f.close()
-    except Exception:          # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[health] 启动服务后关闭日志句柄失败（仅句柄未关，不影响服务）: {type(_e).__name__}: {_e}")
     # 轮询确认真正监听；同时盯子进程是否已退出（端口占用/启动报错时不必白等满时长）
     waited, step = 0.0, 1.0
     while waited < verify_sec:

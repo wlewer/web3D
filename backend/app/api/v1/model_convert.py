@@ -174,8 +174,8 @@ async def cancel_task(task_id: str):
         if proc and proc.poll() is None:
             try:
                 _send_sigcont(proc)
-            except Exception:
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 恢复(SIGCONT)发送失败：任务已从暂停名单移除但进程可能仍处于暂停: {type(_e).__name__}: {_e}")
     proc = _RUNNING_PROCS.get(task_id)
     if not proc or (proc and proc.poll() is not None):
         # 进程已不在或已死 → 直接标记失败
