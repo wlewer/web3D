@@ -388,7 +388,7 @@ const ShowcaseStaticViewer = forwardRef<
     // ★ menuEngine 用原始值入依赖：切换菜单绑定的引擎版本时需重新 mount 才能生效；
     //   用对象引用会因父组件每次渲染新建对象而无限重挂载
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [model.id, engine, deviceTier, menuEngine?.engine_key, menuEngine?.version, menuEngine?.viewer_path]);
+  }, [model.id, model.streamUrl, model.isStreaming, model.format, engine, deviceTier, menuEngine?.engine_key, menuEngine?.version, menuEngine?.viewer_path]);
 
   useImperativeHandle(ref, () => ({
     capture: () => emRef.current?.captureScreenshot() ?? Promise.resolve(null),
