@@ -4654,36 +4654,50 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
     #   做法：先用**当前源**估最密层，再与旧值对账；偏差 >0.5m 就以当前源为准
     #   （用户手填 ground_y 仍是最高优先）。
     _band = (x >= xlo) & (x <= xhi) & (z >= zlo) & (z <= zhi)
-    _yf = y[_band]
-    if _yf.size == 0:
+    if int(_band.sum()) == 0:
         return {"ok": False, "reason": "empty_footprint"}
-    _bins = _np.arange(float(_yf.min()), float(_yf.max()) + 0.1, 0.1)
-    _cnt, _ = _np.histogram(_yf, bins=_bins)
-    # ★ 2026-11-05 逻辑修复⑨（"最密层"≠"地面"）：旧判据取全局计数最大的层，实测冰河期选到
-    #   世界 y=−0.105m（地板下方的板底/沉积层），而真正可站地面在 +0.2m ⇒ 合成地板铺在真地面
-    #   之下 0.3m，验收门看到的"地面"全是展品顶，连通可走面积塌到 10~20㎡。
-    #   改为可复核的规则：**地面 = 不高于机位 0.5m 的最高的密集水平面**（计数 ≥ 峰值 50%）。
-    _thr = 0.5 * float(_cnt.max())
-    _cand = [float(_bins[k]) for k in range(len(_cnt)) if _cnt[k] >= _thr]
+    # ★ 2026-11-06（与 room 通道统一判据）：地面不再用"文件系里最高/最密的层"，
+    #   改用**世界系**的 XZ 覆盖度选层（`pick_floor_world_y`，与合成房间同一把尺子）。
+    #   实测丽水摄影：旧的"最高密集层"把混合地板铺到 2.26m（墙面带 —— 网格里该层覆盖 85%），
+    #   而源点云世界系真地面在 0.34m（覆盖 68%）⇒ 切行走等于站在墙裙上，而 walk_verdict
+    #   只看连续性照样报绿。判据必须看"是不是一整片水平面"，点数只用来产生候选。
     _cam0 = await _saved_camera(model_id)
-    _y_limit = (float(_cam0[1]) + 0.5) if _cam0 else None   # 世界系上限（机位上方 0.5m 以内）
-    if _y_limit is not None:
-        _ok = [c for c in _cand if -c <= _y_limit]          # 世界 y = -file y
-        if not _ok:
-            _ok = _cand
-        _fy = max(_ok, key=lambda c: -c)                    # 取"最高的那层地面"= 世界 y 最大
-    else:
-        _fy = max(_cand, key=lambda c: -c)
-    F_est = -_fy
+    F_est = None
+    try:
+        # 注意：此刻 arr2/keep 还没算（y 带依赖 F 本身）⇒ 用 footprint 内的原始点取样
+        _sel = arr[_band]
+        _sub = _sel[::max(1, _sel.shape[0] // 120_000)]
+        _wpts = _to_world([(float(q[_ix]), float(q[_iy]), float(q[_iz])) for q in _sub], _tf_g)
+        _wa = _np.asarray(_wpts, dtype="<f4")
+        _wx, _wy, _wz = _wa[:, 0], _wa[:, 1], _wa[:, 2]
+        _wxlo, _wxhi = _np.percentile(_wx, [pct, 100 - pct])
+        _wzlo, _wzhi = _np.percentile(_wz, [pct, 100 - pct])
+        _Fw = pick_floor_world_y(_wy, float(_wxlo), float(_wxhi), float(_wzlo), float(_wzhi),
+                                 _wx, _wz, (float(_cam0[1]) if _cam0 else None), pct)
+        if _Fw is not None:
+            F_est = float(_Fw)
+            logger.info(f"[collision] {model_id} hybrid 地面(世界系覆盖度)={round(F_est, 3)}m")
+    except Exception as _e:  # noqa: BLE001 —— 世界系取样失败退回旧的密集层估计（不阻断生成）
+        logger.warning(f"[collision] {model_id} hybrid 世界系地面估计失败（退回密集层）: {_e}")
+    if F_est is None:
+        # 兜底：旧口径「不高于机位 +0.5m 的最高密集层」（仅在取样失败时使用）
+        _yf = y[_band]
+        _bins = _np.arange(float(_yf.min()), float(_yf.max()) + 0.1, 0.1)
+        _cnt, _ = _np.histogram(_yf, bins=_bins)
+        _thr = 0.5 * float(_cnt.max())
+        _cand = [float(_bins[k]) for k in range(len(_cnt)) if _cnt[k] >= _thr]
+        _y_limit = (float(_cam0[1]) + 0.5) if _cam0 else None   # 世界系上限（机位上方 0.5m 以内）
+        _ok = [c for c in _cand if _y_limit is None or -c <= _y_limit] or _cand
+        F_est = -max(_ok, key=lambda c: -c)
     if ground_y is not None:
         F, fsrc = float(ground_y), "ground_y(用户手填)"
     elif prev_floor is not None and abs(prev_floor - F_est) <= 0.2:
         F, fsrc = prev_floor, f"复用上次落库({prev_floor}m，与当前源差 {round(prev_floor - F_est, 2)}m)"
     else:
         F, fsrc = F_est, (
-            f"当前源·最密层估计（旧落库 {prev_floor}m 偏差 {round(prev_floor - F_est, 2)}m"
+            f"当前源·世界系覆盖度估计（旧落库 {prev_floor}m 偏差 {round(prev_floor - F_est, 2)}m"
             f">0.2m ⇒ 不采信，防跨口径继承）" if prev_floor is not None
-            else "首建·机位下方最高密集层估计")
+            else "首建·世界系覆盖度估计（与合成房间同一把尺子）")
         logger.info(f"[collision] {model_id} 地面高改判：旧 {prev_floor} → {round(F, 3)}m（{fsrc}）")
     ff = -F                                    # file_y = -world_floor（网格系=Rz180·文件系）
     # ★ 2026-11-05 逻辑修复⑧（Y 向筛选带的取反方向用反了，实测坐实）：
