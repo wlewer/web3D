@@ -162,7 +162,7 @@ def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
         if not (need_h or need_w):
             return
         from app.services.collision_convert import (
-            home_dir, _voxel_paths, _voxel_horizontal, check_walk_quality,
+            home_dir, _voxel_paths, _voxel_horizontal, walk_verdict,
         )
         d = home_dir(model.id, raw_url)
         if d is None or not d.is_dir():
@@ -172,7 +172,23 @@ def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
             if hz:
                 col["horizontal"] = hz
         if need_w:
-            wc = check_walk_quality(d)
+            # ★ 2026-11-06（同一把尺子）：这里原来只跑 check_walk_quality（质量自检），
+            #   缺了"几何验收门"（机位列可站/净空/连续地面）⇒ 老产物一旦缺 walk_ok，
+            #   API 会按**半个判据**补出一个偏乐观的 walk_ok，前端据此放开行走 ⇒ 假绿。
+            #   改为 walk_verdict（= 生成定稿/复审/验收器同一口径），异常时退回质量自检
+            #   并显式标注"几何门未跑"，绝不静默报绿。
+            _cam = None
+            try:
+                _cp = model.camera_params
+                _cp = json.loads(_cp) if isinstance(_cp, str) else (_cp or {})
+                _cam = _cp.get("position") or _cp.get("pos") or None
+            except Exception:
+                _cam = None
+            try:
+                wc = walk_verdict(d, _cam, col.get("size"))
+            except Exception as _e:  # noqa: BLE001 —— 判据异常按"未跑成"处理
+                wc = {"ok": False, "issues": [f"几何验收未能执行（{type(_e).__name__}: {str(_e)[:80]}）"
+                                              f"⇒ 按『待复核』处理，勿当作达标"], "metrics": {}}
             col.setdefault("walk_ok", wc.get("ok"))
             col.setdefault("walk_issues", wc.get("issues") or [])
             col.setdefault("walk_metrics", wc.get("metrics") or {})
