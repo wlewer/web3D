@@ -353,8 +353,19 @@ class CameraManager {
             const DUR = 280;
             const gen = (this._focusGen || 0) + 1;   // ★ 连点/双击：让旧缓动自己退出，避免两段插值打架
             this._focusGen = gen;
+            let done = false;
+            const finish = () => {
+                if (done || this._focusGen !== gen) return;
+                done = true;
+                cam.angles.x = elev;
+                cam.angles.y = azim;
+                cam.distance = dist;
+                controllers.orbit.goto(cam);
+                try { global.app.renderNextFrame = true; } catch (_e) { /* app 未就绪 */ }
+                clearOrbitTargetOnTransitionEnd = true;
+            };
             const step = () => {
-                if (this._focusGen !== gen) return;
+                if (done || this._focusGen !== gen) return;
                 const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
                 const k = Math.min(1, (now - t0) / DUR);
                 const e = k < 1 ? 1 - Math.pow(2, -10 * k) : 1;
@@ -364,9 +375,12 @@ class CameraManager {
                 controllers.orbit.goto(cam);      // 每帧重挂 ⇒ 枢轴跟随收敛到点击点
                 try { global.app.renderNextFrame = true; } catch (_e) { /* app 未就绪 */ }
                 if (k < 1) requestAnimationFrame(step);
-                else clearOrbitTargetOnTransitionEnd = true;
+                else finish();
             };
             requestAnimationFrame(step);
+            // ★ 兜底（"点了没反应"防线）：rAF 在隐藏标签/无合成器环境会被节流甚至暂停，
+            //   那时缓动一帧都不跑 ⇒ 用户会以为点击无效。到点强制落到终态（幂等，done 去重）。
+            setTimeout(finish, DUR + 250);
         });
         events.on('annotation.activate', (annotation) => {
             events.fire('orbitTarget:clear');
