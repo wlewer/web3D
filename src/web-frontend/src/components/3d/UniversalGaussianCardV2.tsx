@@ -207,6 +207,9 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
   const isInteractingRef = useRef(false);
   const sparkReadyRef = useRef(false);
   const sparkFailedRef = useRef(false);
+  // webglcontext 监听的释放把手：initScene 会被「上下文恢复」回调再次调用，
+  // 不先撤销上一次就会在同一 canvas 上叠加监听 ⇒ 一次恢复触发多轮重建与多条渲染环。
+  const ctxListenerAbortRef = useRef<AbortController | null>(null);
   const renderingLockRef = useRef(false);
 
   // 默认装饰配置
@@ -255,6 +258,8 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
           console.warn('模型清理警告:', e);
         }
       }
+      ctxListenerAbortRef.current?.abort();
+      ctxListenerAbortRef.current = null;
       if (sparkRef.current) {
         sparkRef.current = null;
       }
@@ -826,8 +831,11 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
       }
     };
 
-    canvasRef.current.addEventListener('webglcontextlost', handleContextLost);
-    canvasRef.current.addEventListener('webglcontextrestored', handleContextRestored);
+    ctxListenerAbortRef.current?.abort();
+    const ctxAbort = new AbortController();
+    ctxListenerAbortRef.current = ctxAbort;
+    canvasRef.current.addEventListener('webglcontextlost', handleContextLost, { signal: ctxAbort.signal });
+    canvasRef.current.addEventListener('webglcontextrestored', handleContextRestored, { signal: ctxAbort.signal });
 
     // 创建SparkRenderer
     const spark = new SparkRenderer({ renderer });
@@ -1703,6 +1711,8 @@ export const UniversalGaussianCardV2 = forwardRef<UniversalGaussianCardRef, Univ
         try { skeletonRef.current.disposeNow(); } catch { /* ignore */ }
         skeletonRef.current = null;
       }
+      ctxListenerAbortRef.current?.abort();
+      ctxListenerAbortRef.current = null;
       if (sparkRef.current) {
         sparkRef.current = null;
       }

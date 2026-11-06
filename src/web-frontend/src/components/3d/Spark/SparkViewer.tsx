@@ -50,6 +50,9 @@ export function SparkViewer({
   const controlsRef = useRef<OrbitControls | null>(null);
   const sparkRef = useRef<SparkRenderer | null>(null);
   const splatMeshRef = useRef<SplatMesh | null>(null);
+  // 与 UniversalGaussianCardV2 同一把尺子：initScene 重跑要先撤销上一轮 context 监听，
+  // 否则同一 canvas 上监听叠加，一次恢复会触发多条渲染环。
+  const ctxListenerAbortRef = useRef<AbortController | null>(null);
   const frameIdRef = useRef<number>(0);
   const labelsGroupRef = useRef<THREE.Group | null>(null);
 
@@ -138,8 +141,11 @@ export function SparkViewer({
       }
     };
 
-    canvasRef.current.addEventListener('webglcontextlost', handleContextLost);
-    canvasRef.current.addEventListener('webglcontextrestored', handleContextRestored);
+    ctxListenerAbortRef.current?.abort();
+    const ctxAbort = new AbortController();
+    ctxListenerAbortRef.current = ctxAbort;
+    canvasRef.current.addEventListener('webglcontextlost', handleContextLost, { signal: ctxAbort.signal });
+    canvasRef.current.addEventListener('webglcontextrestored', handleContextRestored, { signal: ctxAbort.signal });
 
     // 初始化 Spark 渲染器
     const spark = new SparkRenderer({ renderer });
@@ -552,6 +558,8 @@ export function SparkViewer({
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(frameIdRef.current);
+      ctxListenerAbortRef.current?.abort();
+      ctxListenerAbortRef.current = null;
 
       // 清理 SplatMesh
       if (splatMeshRef.current) {
