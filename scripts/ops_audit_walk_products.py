@@ -34,7 +34,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "backend" / "web3d.db"
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.services.collision_convert import walk_verdict  # noqa: E402
+from app.services.collision_convert import (  # noqa: E402
+    MIN_WALK_HORIZONTAL,
+    _voxel_horizontal,
+    _voxel_paths,
+    walk_verdict,
+)
 from app.utils.model_path import get_models_root, resolve_collision_dir  # noqa: E402
 
 
@@ -99,7 +104,22 @@ def main() -> int:
         size = col.get("size") if isinstance(col.get("size"), list) else None
         try:
             v = walk_verdict(md, _cam_of(r["camera_params"]), size)
-            ok, issues = bool(v.get("ok")), v.get("issues") or []
+            ok, issues = bool(v.get("ok")), list(v.get("issues") or [])
+            # ★ 2026-11-06：这台审计器此前会把"库无机位 + 场景 3m 宽"的产物报成 ok=True
+            #   （实测 钢丝雕塑 FantasyWire）。两个原因叠加：
+            #   ① walk_verdict 的几何门需要机位，camera_params 为空时整道门被跳过；
+            #   ② 引擎自身还有一道硬门：场景水平 X/Z 均 ≥ MIN_WALK_HORIZONTAL 才放开行走。
+            #   这里把同一把尺子补上，并把"几何门没跑"显式标出来，避免再出假绿。
+            try:
+                hz = _voxel_horizontal(_voxel_paths(md)[0])
+            except Exception:
+                hz = None
+            if hz and min(hz) < MIN_WALK_HORIZONTAL:
+                ok = False
+                issues.append(
+                    f"水平跨度 {hz[0]}×{hz[1]}m < 引擎门 {MIN_WALK_HORIZONTAL}m ⇒ 引擎不会放开行走")
+            if _cam_of(r["camera_params"]) is None and ok:
+                issues.append("库无机位 ⇒ 几何门未执行（只跑了质量自检），ok 仅供参考")
         except Exception as e:  # 产物损坏/格式不识别 ⇒ 单列，不当成"通过"
             ok, issues = None, [f"{type(e).__name__}: {str(e)[:160]}"]
         rows.append({
