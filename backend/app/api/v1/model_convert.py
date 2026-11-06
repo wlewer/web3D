@@ -381,8 +381,8 @@ async def retry_partial_task(
         if f.is_file() and not f.name.startswith("input.") and f.name != "status.json":
             try:
                 f.unlink()
-            except Exception:
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 续传前清理旧产物碎片失败（残留碎片会被下次复用/统计）: {type(_e).__name__}: {_e}")
     _write_status(task_id, "queued", 0, f"续传排队中（复用 input{src_ext}，串行低内存模式）...")
     asyncio.create_task(_upsert_db_record(task_id, "queued", 0, "续传排队中"))
     # 复用串行锁：作为大文件走串行队列
@@ -1986,8 +1986,8 @@ async def _run_background_auto_convert(
                                 f"{int(_held_for)}s 且无存活 CLI 进程）→ 强制重置后继续")
                             try:
                                 _LARGE_FILE_LOCK.release()
-                            except Exception:  # noqa: BLE001
-                                pass
+                            except Exception as _e:  # noqa: BLE001
+                                logger.warning(f"[{task_id}] 大文件锁强制重置时 release 失败（锁可能仍被占用，后续 CLI 会卡在等锁循环）: {type(_e).__name__}: {_e}")
                             _ALOCK_OWNER.update(task_id=None, since=0)
                             continue
                         # 等锁期间把跨进程锁还回去，别占着别人的路
@@ -2220,8 +2220,8 @@ async def _run_background_auto_convert(
             try:
                 _LARGE_FILE_LOCK.release()
                 _ALOCK_OWNER.update(task_id=None, since=0)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 退出时释放进程内大文件锁失败（后续转换可能被误判为仍在占用）: {type(_e).__name__}: {_e}")
         if _xlock_held:
             _release_build_lock_file(task_id)
         # 进程句柄注销 + 取消标记清理（无论成功/失败/超时/取消，都清理注册表）
@@ -3184,8 +3184,8 @@ async def _run_cli_capture(
                 # ★ 2026-11-03（#62）：心跳同时续命建造锁，防止 65 分钟"超龄"被抢占后并行建造
                 try:
                     _refresh_build_lock(task_id)
-                except Exception:
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[{task_id}] 心跳续期建造锁失败（超过 65 分钟可能被其它进程抢占，导致并行建造）: {type(_e).__name__}: {_e}")
                 _last = _LAST_STATUS.get(task_id)
                 if _last and _last.get("status") == "running":
                     _write_status(task_id, "running", _last.get("progress", 0),
@@ -6960,8 +6960,8 @@ async def auto_convert_full(
     if sog_path.exists():
         try:
             sog_path.unlink()
-        except Exception:
-            pass  # 非致命错误，继续
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"删除旧 output.sog 失败（该文件会继续占磁盘，SOG→PLY 已转换完成不受影响）: {type(_e).__name__}: {_e}")  # 非致命错误，继续
 
     # 5. 更新数据库
     if model:

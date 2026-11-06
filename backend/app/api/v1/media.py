@@ -735,8 +735,8 @@ def _auto_matting_rembg(
                 try:
                     shutil.copy(p, out_dir / f"{Path(p).stem}{ext}")
                     out.append(out_dir / f"{Path(p).stem}{ext}")
-                except Exception:
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[REMBG] 抠图结果拷贝到输出目录失败 {Path(p).name}（该帧在结果里静默缺席）: {type(_e).__name__}: {_e}")
         if task_id:
             _update_progress(task_id, 'matting', int(((i + 1) / max(1, total)) * 100), i + 1, total)
     return out
@@ -1322,8 +1322,8 @@ def _auto_matting_sam2(
                 try:
                     shutil.copy(p, out_dir / f"{Path(p).stem}{ext}")
                     out.append(out_dir / f"{Path(p).stem}{ext}")
-                except Exception:
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logger.warning(f"[SAM2] 抠图结果拷贝到输出目录失败 {Path(p).name}（该帧在结果里静默缺席）: {type(_e).__name__}: {_e}")
         if task_id:
             _update_progress(task_id, 'matting', int(((i + 1) / max(1, total)) * 100), i + 1, total)
     return out

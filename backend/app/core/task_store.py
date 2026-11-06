@@ -110,8 +110,8 @@ def cleanup_runtime_snapshot(uid: str) -> None:
         rp = _runtime_path(uid)
         if rp.exists():
             rp.unlink()
-    except Exception:
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[TaskStore] 运行时快照删除失败 {uid}（陈旧快照会在重启后被当成本次状态恢复）: {type(_e).__name__}: {_e}")
 
 
 # ============== 历史任务持久化（tasks_meta.json） ==============

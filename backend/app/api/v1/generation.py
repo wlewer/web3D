@@ -495,8 +495,8 @@ async def opensplat_generate(
             if len(_logs) > _MAX:
                 for _old in _logs[: len(_logs) - _MAX]:
                     _old.unlink(missing_ok=True)
-    except Exception:
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"[Generation] 旧 opensplat 日志按时间清理失败（logs 目录可能持续增长）: {type(_e).__name__}: {_e}")
     # ★ 修复：total_iters_int 必须在路由作用域先算（原来只在 real_train_blocking 内部定义，
     #   但 set_task 在调用该函数之前就引用它 → NameError → 500）。
     #   迭代优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000（与 real_train_blocking 一致）

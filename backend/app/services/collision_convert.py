@@ -3536,8 +3536,8 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             try:
                 from app.api.v1.model_convert import _CANCELLED_TASKS
                 _CANCELLED_TASKS.discard(task_id)     # 取消标记用掉即清
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[collision] {task_id} 取消标记未清除（下次重试可能被误判为用户停止）: {type(_e).__name__}: {_e}")
             await _state("failed", 0, "碰撞体生成已取消（用户手动停止）；已有产物已回滚")
             logger.info(f"[collision] {task_id} 已按用户取消结束")
             _diag(task_id, "⛔ 用户取消（已回滚产物）", level="warn")
@@ -3960,8 +3960,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
                     logger.info(f"[collision] 批次 {batch_id} 跳过已取消任务: {name}")
                     _mark(batch_id, done=done, failed=failed)
                     continue
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[collision] 取消标记清理失败（残留标记会把下一次重试误杀，实测发生过）: {type(_e).__name__}: {_e}")
             if idx > 1 and TASK_GAP_SEC > 0:
                 await asyncio.sleep(TASK_GAP_SEC)          # ③ 让路空档
             try:
@@ -4106,8 +4106,8 @@ async def run_collision_batch(batch_id: str, items: list) -> None:
         for _it in items:
             try:
                 _INFLIGHT.discard(_it[0])      # 清空在途标记，避免重启后无法再提交
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[collision] 在途标记清理失败（{_it[0][:8]} 可能被永久判为「刚已提交过」而无法再次提交）: {type(_e).__name__}: {_e}")
         _mark(batch_id, status="paused", summary=f"已中断：完成={done} 失败={failed} 总计={total}")
         raise
     _mark(
