@@ -2857,7 +2857,9 @@ export const ModelList: React.FC = () => {
           {/* ★ 姿态校正：打开官方 SuperSplat 编辑器工作台（?model=&load=），摆正后一键同步写回
               renderConfig.modelTransform。★ load 源必须可被官方编辑器"单文件/单级"直接加载：
               多级 lod-meta.json 会弹出「选择 LOD 层级」并让姿态条卡在"未加载完成"。
-              故按优先级：单级 meta.json → 单文件(.sog/.ply/.spz...) → 其它(最后 lod-meta)。 */}
+              故按优先级：上传的源文件(.ply/.spz/ksplat… 或 uploads 下) → 单文件(.sog 等) → 其它非产物 → 单级 meta.json → 最后 lod-meta。
+              ★ 2026-11-06 修正：旧口径把「单级 meta.json」排在源文件之前 ⇒ 优先送转换产物（webp 打包），
+                官方编辑器导不进；现改为源文件优先，与后端碰撞/LOD 的原始源口径一致。 */}
           <Tooltip title="姿态校正（导入编辑器摆正后同步回）">
             <Button
               type="link"
@@ -2877,8 +2879,18 @@ export const ModelList: React.FC = () => {
                 const isMetaSingle = (u: string) => /\/meta\.json$/.test(base(u));           // 单级 SOG 索引（排除 lod-meta）
                 const isSingle3d = (u: string) => /\.(sog|ply|spz|splat|ksplat|lcc)$/.test(base(u));
                 const isLodMeta = (u: string) => /lod-meta\.json$/.test(base(u));
-                const src = cands.find(isMetaSingle) || cands.find(isSingle3d)
-                  || cands.find((u) => !isLodMeta(u)) || cands[0] || '';
+                const isWebp = (u: string) => /\.webp$/.test(base(u));                        // 转换碎片，官方编辑器导不进
+                // ★ 与后端同源口径对齐（collision_convert.py:703「⑥ DB 记录的原始源，.ply 优先」、
+                //   model_convert.py:5634「① model_url_fallback / metadata.original_url / original_sog_url（原始 PLY）」）：
+                //   **上传的源文件优先**；转换产物（单级 meta.json / 多级 lod-meta / webp）一律退到最后——
+                //   它们官方编辑器吃不进（姿态条永远卡"未加载完成"），用户实测反馈的就是这一条。
+                const isOriginalSource = (u: string) => {
+                  const b = base(u);
+                  return /\.(ply|spz|splat|ksplat|lcc)$/.test(b) || b.includes('/uploads/');
+                };
+                const src = cands.find(isOriginalSource) || cands.find(isSingle3d)
+                  || cands.find((u) => !isLodMeta(u) && !isMetaSingle(u) && !isWebp(u))
+                  || cands.find(isMetaSingle) || cands.find((u) => !isWebp(u)) || cands[0] || '';
                 if (!src) { message.warning('该模型无可加载的源文件，无法进入编辑器'); return; }
                 const url = `/admin/experimental/supersplat?model=${encodeURIComponent(record.id)}&load=${encodeURIComponent(src)}`;
                 window.open(url, '_blank', 'noopener,noreferrer');
