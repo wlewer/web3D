@@ -416,6 +416,15 @@ function adoptRecommendation(record: any, o: CollisionOpts): CollisionOpts {
   return o;
 }
 
+const ParamLabel: React.FC<{ text: string; tip: React.ReactNode }> = ({ text, tip }) => (
+  <div style={{ marginBottom: 3, fontSize: 12, color: '#666', display: 'flex', alignItems: 'center', gap: 4 }}>
+    <span>{text}</span>
+    <Tooltip title={(<div style={{ fontSize: 12, lineHeight: 1.8 }}>{tip}</div>)}>
+      <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf', fontSize: 12 }} />
+    </Tooltip>
+  </div>
+);
+
 const CollisionOptsForm: React.FC<{
   value: CollisionOpts;
   onChange: (v: CollisionOpts) => void;
@@ -423,7 +432,11 @@ const CollisionOptsForm: React.FC<{
   <>
     <Row gutter={8} style={{ marginBottom: 6 }}>
       <Col span={6}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>体素边长 (m)</div>
+        <ParamLabel text="体素边长 (m)" tip={<>
+          <div>把场景切成多大的小方块来做碰撞。默认 <b>0.05m</b>。</div>
+          <div style={{ marginTop: 4 }}>越小越精细（薄墙/细小机器也能挡），但体素数 ≈ 长×高×宽 ÷ 边长³ 会暴涨 ⇒ GPU 体素化变慢甚至卡死。</div>
+          <div style={{ marginTop: 4, color: '#faad14' }}>超预算会被「自动放宽」或混合内部预算自动放大（大车间实际可能到 0.1~0.2m）。建议：普通房间 0.05；大车间 0.08~0.10。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.01} max={0.5} step={0.01}
           value={value.voxel_size}
@@ -431,7 +444,11 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={6}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>实体阈值（不透明度）</div>
+        <ParamLabel text="实体阈值（不透明度）" tip={<>
+          <div>判断一个体素算不算「实心」的门槛，默认 <b>0.10</b>（范围 0.01~0.99）。</div>
+          <div style={{ marginTop: 4 }}>调小 ⇒ 更实（薄/淡的结构也算挡），但容易把空气和噪点判成墙、越走越窄；调大 ⇒ 更虚（淡墙/玻璃可能漏穿）。</div>
+          <div style={{ marginTop: 4 }}>没有明确理由就保持 0.10（与官方默认一致）。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.01} max={0.99} step={0.01}
           value={value.voxel_opacity}
@@ -439,7 +456,11 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={6}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>胶囊高 (m)</div>
+        <ParamLabel text="胶囊高 (m)" tip={<>
+          <div>验收「站得下 / 过得去」用的<b>人体高度</b>，默认 <b>1.7m</b>（运行时 1.5m 高 + 0.2m 悬空）。</div>
+          <div style={{ marginTop: 4, color: '#faad14' }}>必须 ≥ 运行时胶囊高，否则门比实际宽敞 = 假绿（界面说能走，人实际撞头）。</div>
+          <div style={{ marginTop: 4 }}>建议保持 1.7，不要调小。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={1.7} max={6} step={0.1}
           value={value.carve_h}
@@ -447,7 +468,11 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={6}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>胶囊半径 (m)</div>
+        <ParamLabel text="胶囊半径 (m)" tip={<>
+          <div>人体的<b>横向半径</b>，默认 <b>0.20m</b>（与引擎运行时一致）。</div>
+          <div style={{ marginTop: 4 }}>调小 ⇒ 窄缝被判“能过”，实际会卡住；调大 ⇒ 到处走不通。</div>
+          <div style={{ marginTop: 4 }}>建议与运行时保持一致，不要改。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.2} max={3} step={0.05}
           value={value.carve_r}
@@ -457,7 +482,11 @@ const CollisionOptsForm: React.FC<{
     </Row>
     <Row gutter={8} align="bottom">
       <Col span={8}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>补全距离 (m)</div>
+        <ParamLabel text="补全距离 (m)" tip={<>
+          <div>把地面碎片/缝隙向外<b>补齐的搜索半径</b>，默认 <b>1.6m</b>。</div>
+          <div style={{ marginTop: 4 }}>调大 ⇒ 地面更连续好走，但可能把空洞/楼下也补成地板；调小 ⇒ 地面碎片多、容易走不通。</div>
+          <div style={{ marginTop: 4 }}>默认 1.6 对多数室内场景够用。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.2} max={20} step={0.1}
           value={value.fill_size}
@@ -478,7 +507,11 @@ const CollisionOptsForm: React.FC<{
         </Select>
       </Col>
       <Col span={8}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>降采样点数</div>
+        <ParamLabel text="降采样点数" tip={<>
+          <div>体素化前先把点云降采样到多少点。<b>0 = 自动</b>（按源格式决定，通常 20 万）。</div>
+          <div style={{ marginTop: 4 }}>点数越多，墙/机器越细，但解码与体素化时间成倍增加；点太少 splat 会被“摊胖”，把净空糊成实心（走不通）。</div>
+          <div style={{ marginTop: 4, color: '#faad14' }}>建议：普通模型填 0；大车间发现墙/机器糊死或走不通时改 400000。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0} max={8000000} step={50000}
           placeholder="0=自动"
@@ -511,7 +544,11 @@ const CollisionOptsForm: React.FC<{
         </Space>
       </Col>
       <Col span={8}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>房间墙高 (m)</div>
+        <ParamLabel text="房间墙高 (m)" tip={<>
+          <div><b>仅「合成房间碰撞」生效</b>：四周外墙的高度，默认 <b>3.0m</b>。</div>
+          <div style={{ marginTop: 4 }}>太低 ⇒ 相机能看到/越过墙外；太高无副作用但产物略大。</div>
+          <div style={{ marginTop: 4 }}>应 ≥ 模型可走层高；该模式室内为空，<b>展品不参与碰撞</b>。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={1.5} max={8} step={0.1}
           disabled={!value.room_mode}
@@ -520,7 +557,11 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={8}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>真实地面 Y (m，可负)</div>
+        <ParamLabel text="真实地面 Y (m，可负)" tip={<>
+          <div>手填<b>世界坐标系下的地面高度</b>（可负）。<b>留空 = 自动</b>按点云最密层判。</div>
+          <div style={{ marginTop: 4 }}>自动判错（地面偏高/偏低 ⇒ 人悬空或陷地）时手填；合成房间与混合碰撞都会优先用这个值。</div>
+          <div style={{ marginTop: 4 }}>判断方法：在 Showcase 里切行走，看脚下离地大概多少，取反修正。</div>
+        </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} step={0.1}
           placeholder="留空=自动判地面"
@@ -701,21 +742,30 @@ const CollisionAutoVoxel: React.FC<{
   onChange: (v: CollisionOpts) => void;
 }> = ({ value, onChange }) => (
   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap', flexWrap: 'wrap' }}>
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <Checkbox
-        checked={value.auto_voxel}
-        onChange={(e) => onChange({ ...value, auto_voxel: e.target.checked })}
-      >
-        <span style={{ fontSize: 12 }}>自动放宽</span>
-      </Checkbox>
-      <InputNumber
-        size="small" style={{ width: 60 }} min={1} max={120} step={1}
-        disabled={!value.auto_voxel}
-        value={value.max_voxels}
-        onChange={(v) => onChange({ ...value, max_voxels: v ?? 24 })}
-      />
-      <span style={{ fontSize: 11, color: '#999' }}>百万体素上限</span>
-    </span>
+    <Tooltip title={(
+      <div style={{ fontSize: 12, lineHeight: 1.8 }}>
+        <div>超大场景<b>自动放宽体素边长</b>，保证体素数不超过右侧「百万体素上限」，防止 GPU 体素化卡死。</div>
+        <div style={{ marginTop: 4 }}>关掉则严格按你填的体素边长跑，超预算可能直接卡死/失败。</div>
+        <div style={{ marginTop: 4, color: '#faad14' }}>注意：这个上限<b>只对「常规 carve」生效</b>；勾了「混合碰撞」时，混合按本机 GPU 强弱自动夹紧（本机弱 GPU = 800 万体素），不读这个数字。</div>
+      </div>
+    )}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <Checkbox
+          checked={value.auto_voxel}
+          onChange={(e) => onChange({ ...value, auto_voxel: e.target.checked })}
+        >
+          <span style={{ fontSize: 12 }}>自动放宽</span>
+        </Checkbox>
+        <InputNumber
+          size="small" style={{ width: 60 }} min={1} max={120} step={1}
+          disabled={!value.auto_voxel}
+          value={value.max_voxels}
+          onChange={(v) => onChange({ ...value, max_voxels: v ?? 24 })}
+        />
+        <span style={{ fontSize: 11, color: '#999' }}>百万体素上限</span>
+        <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf', fontSize: 12 }} />
+      </span>
+    </Tooltip>
     <Tooltip title="按模型自身包围盒裁掉离群点（天空噪点等）。不裁会把碰撞体撑到几百米、上亿格 —— 引擎里进得去但走不动（实测丽水莲都 300m 高 / 91 亿格）。">
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         <Checkbox
