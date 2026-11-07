@@ -4597,6 +4597,13 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
         }
         row.metadata_json = meta
     await _ac._update_model_row(model_id, apply)
+    try:
+        _ior = (m.get("interior_obstacle_ratio") or {}).get("ratio")
+        if _ior is not None and float(_ior) < 0.02:
+            logger.warning(f"[collision] {model_id} 合成房间室内为空（室内阻挡率 {_ior}）"
+                           f"⇒ 行走会穿展墙/展品；要挡墙请改用混合碰撞")
+    except Exception:  # noqa: BLE001 —— 只读度量，日志失败不影响产出
+        pass
     return {"ok": True, "walk_area_m2": m.get("walk_area_m2"), "floor_y": round(float(floor_y), 2),
             "floor_src": _floor_src,
             "voxel_size": float(res), "sec": round(time.time() - _t0, 1),
@@ -5019,6 +5026,13 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
         }
         row.metadata_json = meta
     await _ac._update_model_row(model_id, apply)
+    try:
+        _ior = (mm.get("interior_obstacle_ratio") or {}).get("ratio")
+        if _ior is not None and float(_ior) < 0.05:
+            logger.warning(f"[collision] {model_id} 混合产物室内几乎无实体（室内阻挡率 {_ior}）"
+                           f"⇒ 展墙/展品仍可能被穿过，可减小体素或提高采样精度")
+    except Exception:  # noqa: BLE001 —— 只读度量，日志失败不影响产出
+        pass
     return {"ok": True, "walk_area_m2": mm.get("walk_area_m2"), "floor_y": round(float(F), 2),
             "floor_src": fsrc, "voxel_size": vs, "footprint_m2": round(fx * fz),
             "kept_points": int(arr2.shape[0]), "floor_points": int(N),
