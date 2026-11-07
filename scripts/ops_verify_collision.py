@@ -199,6 +199,15 @@ def main():
               '| skipped=', v.get('skipped'))
         for i in (v.get('issues') or [])[:3]:
             print('   · 问题:', str(i)[:170])
+        # ★ 2026-11-07 第三把尺子：室内阻挡率（产品门只判"能不能走"，不判"挡不挡室内"）。
+        #   ≈0 ⇒ 空壳房间（走路会穿展墙/展品）；明显>0 ⇒ 室内有真实墙/展品参与碰撞。
+        _ior = m.get('interior_obstacle_ratio') or {}
+        if _ior.get('ratio') is not None:
+            print(f'  室内阻挡率 interior_obstacle_ratio={_ior["ratio"]}'
+                  f'（挡 {_ior.get("blocked")}/{_ior.get("sampled")} 列，'
+                  f'净空带 {_ior.get("band_m")}m，步长 {_ior.get("step_m")}m）')
+        elif _ior.get('skipped'):
+            print(f'  室内阻挡率：不可判（{_ior.get("skipped")}）')
         # ★ 2026-11-06 补的第二把尺子：产品门只看"能不能站/能不能走"，对"地板铺在画面什么高度"
         #   无感——《千年处州入画来》的合成地板估到 1.905m（画面地面 0.37m）时门照样报 ok。
         #   站高 = 机位y − 机位列地面y，必须落在产品同一区间 [STAND_EYE_MIN, STAND_EYE_MAX]。

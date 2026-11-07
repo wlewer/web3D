@@ -1225,6 +1225,59 @@ async def _saved_camera(model_id: str) -> Optional[list]:
     return None
 
 
+def interior_obstacle_ratio(grid, floor_y: float, *,
+                            band_lo: float = 0.35, band_hi: float = 1.9,
+                            margin_ratio: float = 0.08, margin_min: float = 1.5,
+                            max_samples: int = 1200) -> dict:
+    """只读度量：室内「人体净空带」里有多少比例的采样列被实心体素占据。
+
+    为什么需要（2026-11-07）：`walk_verdict` 只判「能不能走」，**不判「挡不挡室内」**。
+    · 合成房间（地板+四周外墙）室内是空的 ⇒ 本指标 ≈ 0（走路会穿展墙/展品）
+    · 真实几何 carve（墙/展品都在）⇒ 本指标明显 > 0
+    因此它能把"能走但穿墙"这种假达标**量化出来**，用于重建实验的验收取证。
+
+    纪律：纯只读、采样封顶（默认 ≤1200 列 × 带内 0.25m 垂直步长），**不参与 ok 判定**，
+    任何异常返回 `{ratio: None, skipped:...}`，绝不影响生成/验收主流程。
+    """
+    try:
+        span_x = float(grid.num[0]) * float(grid.res)
+        span_z = float(grid.num[2]) * float(grid.res)
+        # 内缩边距：默认 1.5m，但小模型按短边 25% 收缩（避免内区被完全吃掉 ⇒ 直接跳过）
+        _small = min(span_x, span_z)
+        m = max(0.5, min(float(margin_min), _small * 0.25),
+                _small * float(margin_ratio))
+        x0, x1 = grid.min[0] + m, grid.min[0] + span_x - m
+        z0, z1 = grid.min[2] + m, grid.min[2] + span_z - m
+        if x1 <= x0 or z1 <= z0:
+            return {"ratio": None, "skipped": "interior_region_empty"}
+        step = max(0.5, ((x1 - x0) * (z1 - z0) / max(1, int(max_samples))) ** 0.5)
+        nx = max(1, int((x1 - x0) / step) + 1)
+        nz = max(1, int((z1 - z0) / step) + 1)
+        res = float(grid.res)
+        iy0 = max(0, int(math.floor((floor_y + band_lo - grid.min[1]) / res)))
+        iy1 = min(int(grid.num[1]) - 1, int(math.floor((floor_y + band_hi - grid.min[1]) / res)))
+        if iy1 < iy0:
+            return {"ratio": None, "skipped": "free_band_outside_grid"}
+        vy = max(1, int(math.ceil(0.25 / res)))       # 带内垂直采样步长 ≤ 0.25m
+        iys = list(range(iy0, iy1 + 1, vy)) or [iy0]
+        blocked = sampled = 0
+        for i in range(nx):
+            ix = int(math.floor((x0 + i * step - grid.min[0]) / res))
+            for j in range(nz):
+                iz = int(math.floor((z0 + j * step - grid.min[2]) / res))
+                sampled += 1
+                for iy in iys:
+                    if grid.solid_ix(ix, iy, iz):
+                        blocked += 1
+                        break
+        return {"ratio": round(blocked / sampled, 3) if sampled else None,
+                "blocked": blocked, "sampled": sampled,
+                "band_m": [round(band_lo, 2), round(band_hi, 2)],
+                "step_m": round(step, 2)}
+    except Exception as e:  # noqa: BLE001 —— 只读度量，失败不影响主流程
+        return {"ratio": None, "skipped": f"error:{type(e).__name__}"}
+
+
 def check_walk_geometry(model_dir: Path, cam: Optional[list],
                         grid: Optional["_VoxelGrid"] = None,
                         expected_size: Optional[list] = None) -> dict:
@@ -1308,6 +1361,10 @@ def check_walk_geometry(model_dir: Path, cam: Optional[list],
             "drop": round(cy - floor, 2) if floor else None,
             "relocated_m": round(relocated_m, 2) if relocated_m is not None else None,
         }
+        # ★ 2026-11-07 只读度量（不参与 ok）：室内净空带被实体占据的比例。
+        #   ≈0 ⇒ 空壳房间（能走但穿展墙/展品）；明显>0 ⇒ 室内有真实墙/展品参与碰撞。
+        #   重建实验的验收就靠它把"穿墙是否解决"量化出来，避免只能靠肉眼。
+        out["metrics"]["interior_obstacle_ratio"] = interior_obstacle_ratio(g, floor)
         # ③ 成片性：不看"平面占比"（长条街道的分母是整包底面，正常街道也只有 6%），
         #    直接算**从海报落点能走通的面积** —— 这才是"进去能不能走"的口径。
         #    实测依据（2026-10-31 刘祠堂背裸 carve）：平面占比 6%，但真实前端连点三下走了
@@ -4543,7 +4600,9 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
     return {"ok": True, "walk_area_m2": m.get("walk_area_m2"), "floor_y": round(float(floor_y), 2),
             "floor_src": _floor_src,
             "voxel_size": float(res), "sec": round(time.time() - _t0, 1),
-            "continuity": m.get("floor_continuity"), "size_bytes": size_bytes}
+            "continuity": m.get("floor_continuity"), "size_bytes": size_bytes,
+            # ★ 2026-11-07 只读度量：室内阻挡率（合成房间应≈0，真实几何应>0）
+            "interior_obstacle_ratio": m.get("interior_obstacle_ratio")}
 
 
 def _read_model_url_sync(model_id: str) -> Optional[str]:
@@ -4964,7 +5023,9 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
             "floor_src": fsrc, "voxel_size": vs, "footprint_m2": round(fx * fz),
             "kept_points": int(arr2.shape[0]), "floor_points": int(N),
             "sec": round(time.time() - _t0, 1), "continuity": mm.get("floor_continuity"),
-            "size_bytes": size_bytes, "issues": verdict.get("issues")}
+            "size_bytes": size_bytes, "issues": verdict.get("issues"),
+            # ★ 2026-11-07 只读度量：室内阻挡率（重建实验的核心验收数）
+            "interior_obstacle_ratio": mm.get("interior_obstacle_ratio")}
 
 
 async def submit_collision_batch(model_ids: list, force: bool = False,
