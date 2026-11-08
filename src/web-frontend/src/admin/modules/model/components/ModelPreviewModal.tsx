@@ -97,7 +97,9 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     // ★ Hook 已返回含入口的完整路径；仍在解析时（base 为空）不构造，交给上层 loading 守卫
     const base = resolvedViewerBase;
     if (!base) return '';
-    let url = `${base}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
+    // ★ 2026-11-08：不再加 `&ministats=true` —— 预览弹窗左下角那堆 Splats/Frame/GPU/VRAM 对用户无用，
+    //   且会压住画面；按需渲染不依赖它（无 ministats 时只在相机变化/流式新数据时出帧）。
+    let url = `${base}?content=${encodeURIComponent(contentUrl)}`;
     // ★ 传入 modelTransform（用于修正方向/位置/缩放）
     if (modelTransform) {
       url += `&modelTransform=${encodeURIComponent(JSON.stringify(modelTransform))}`;
@@ -188,17 +190,6 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
         <div><strong>创建时间：</strong>{new Date(model.createdAt).toLocaleString('zh-CN')}</div>
       </div>
 
-      {hasStreaming && (
-        <div style={{
-          marginBottom: 10, padding: '6px 12px', fontSize: 12,
-          background: 'linear-gradient(135deg, #667eea10, #764ba210)',
-          borderRadius: 6, border: '1px solid rgba(102,126,234,0.15)',
-          color: 'rgba(255,255,255,0.65)',
-        }}>
-          🚀 <b>流式渲染模式</b>：渐进式 LOD 加载，首帧极速呈现，体验更佳
-        </div>
-      )}
-
       {/* ===== 3D 预览区域 ===== */}
       {viewerLoading && hasStreaming ? (
         /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
@@ -232,15 +223,6 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             allow="xr-spatial-tracking; fullscreen"
           />
-          <div style={{
-            position: 'absolute', bottom: 10, right: 10, zIndex: 10,
-            background: 'rgba(0,0,0,0.7)', color: '#fff',
-            padding: '6px 10px', borderRadius: 4, fontSize: 11,
-            pointerEvents: 'none',
-          }}>
-            🖱️ 拖拽旋转 · 滚轮缩放 · 右键平移
-            {viewerReady && <span style={{ marginLeft: 8, color: '#52c41a' }}>● 流式</span>}
-          </div>
         </div>
       ) : modelUrl && supportedFormats.includes(format) ? (
         /* 无流式 → 回退 Three.js 渲染 */
@@ -255,15 +237,6 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
             autoCenter={true}
             modelTransform={modelTransform || undefined}
           />
-          <div style={{
-            position: 'absolute', bottom: 10, right: 10,
-            background: 'rgba(0,0,0,0.7)', color: '#fff',
-            padding: '6px 12px', borderRadius: 4, fontSize: 12,
-            pointerEvents: 'none', zIndex: 10,
-          }}>
-            🖱️ 拖拽旋转 · 滚轮缩放 · 右键平移
-            <span style={{ marginLeft: 8, color: '#faad14' }}>● 标准渲染</span>
-          </div>
         </div>
       ) : modelUrl ? (
         <div style={{
