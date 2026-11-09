@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>上传向导 v2 · 高保真样稿（白色后台风）</title>
+<style>
+  :root{--brand:#1677ff;--brand-bg:#e6f4ff;--brand-line:#91caff;--ok:#52c41a;--warn:#faad14;--bad:#ff4d4f;--txt:#1f2329;--sub:#8c8c8c;--line:#f0f0f0;--line2:#d9d9d9;--bg:#f5f5f5;--panel:#fff;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5715 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .modal{width:1180px;margin:24px auto;background:var(--panel);border-radius:8px;box-shadow:0 6px 16px rgba(0,0,0,.08),0 3px 6px -4px rgba(0,0,0,.12);overflow:hidden}
+  .hd{display:flex;align-items:center;gap:10px;padding:16px 24px;border-bottom:1px solid var(--line)}
+  .hd b{font-size:16px}
+  .hd .sub{color:var(--sub);font-size:13px}
+  .bd{padding:16px 24px 24px}
+  /* Steps */
+  .steps{display:flex;align-items:flex-start;gap:0;margin:4px 0 18px}
+  .st{flex:1;display:flex;align-items:center;gap:8px;position:relative}
+  .st .n{width:24px;height:24px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-size:12px;color:var(--sub);flex:none;background:#fff}
+  .st.on .n{background:var(--brand);border-color:var(--brand);color:#fff}
+  .st.done .n{background:var(--brand-bg);border-color:var(--brand-line);color:var(--brand)}
+  .st .t b{display:block;font-size:13px;font-weight:500}
+  .st .t small{color:var(--sub);font-size:12px}
+  .st:not(:last-child):after{content:"";position:absolute;right:12px;left:auto;top:12px;width:calc(100% - 180px);height:1px;background:var(--line)}
+  .st.on .t b{color:var(--brand)}
+  /* generic */
+  .grid{display:grid;grid-template-columns:220px 1fr 320px;gap:14px}
+  .card{border:1px solid var(--line);border-radius:8px;background:#fff}
+  .card .ch{padding:10px 12px;border-bottom:1px solid var(--line);font-size:13px;color:#595959;font-weight:500}
+  .card .cb{padding:10px 12px}
+  .btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 15px;border-radius:6px;border:1px solid var(--line2);background:#fff;font-size:14px;cursor:pointer;color:var(--txt)}
+  .btn.pri{background:var(--brand);border-color:var(--brand);color:#fff}
+  .btn.link{border:0;background:transparent;color:var(--brand);padding:0 4px}
+  .btn.sm{height:24px;padding:0 8px;font-size:12px}
+  .btns{display:flex;gap:8px;margin-top:16px;align-items:center}
+  .inp{width:100%;height:32px;border:1px solid var(--line2);border-radius:6px;padding:0 11px;font:inherit;background:#fff}
+  .sel{width:100%;height:32px;border:1px solid var(--line2);border-radius:6px;padding:0 8px;font:inherit;background:#fff;color:var(--txt)}
+  .ta{width:100%;border:1px solid var(--line2);border-radius:6px;padding:6px 11px;font:inherit;resize:vertical;min-height:32px}
+  .ta.err{border-color:var(--bad)}
+  .tag{display:inline-block;padding:0 7px;border:1px solid var(--line2);border-radius:4px;font-size:12px;line-height:20px;background:#fafafa;color:#595959}
+  .tag.ok{border-color:#b7eb8f;background:#f6ffed;color:#389e0d}
+  .tag.warn{border-color:#ffe58f;background:#fffbe6;color:#d48806}
+  .tag.bad{border-color:#ffccc7;background:#fff2f0;color:#cf1322}
+  .dot{width:8px;height:8px;border-radius:50%;background:#bfbfbf;flex:none}
+  .dot.ok{background:var(--ok)} .dot.run{background:var(--brand)}
+  /* step1 */
+  .drop{border:1px dashed var(--line2);border-radius:8px;background:#fafafa;text-align:center;padding:26px 16px;cursor:pointer}
+  .drop b{display:block;font-size:15px;font-weight:500;margin:6px 0 2px}
+  .drop small{color:var(--sub)}
+  .rowfile{display:grid;grid-template-columns:1.1fr 120px 2fr 32px;gap:10px;align-items:start;padding:10px 0;border-top:1px solid var(--line)}
+  .rowfile:first-child{border-top:0}
+  .del{color:var(--bad);text-align:center;line-height:32px;cursor:pointer}
+  /* step2 */
+  .qlist{max-height:520px;overflow:auto}
+  .qi{padding:8px 10px;border-radius:8px;border:1px solid transparent;cursor:pointer}
+  .qi:hover{background:#fafafa}
+  .qi.on{background:var(--brand-bg);border-color:var(--brand-line)}
+  .qi .l1{display:flex;align-items:center;gap:8px}
+  .qi .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qi .l2{font-size:12px;color:var(--sub);padding-left:16px}
+  .seg{display:inline-flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden;background:#fff}
+  .seg span{padding:3px 11px;font-size:13px;border-left:1px solid var(--line2);cursor:pointer;color:var(--txt)}
+  .seg span:first-child{border-left:0}
+  .seg span.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .stage{display:flex;justify-content:center;background:#fafafa;border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px}
+  .screen{background:#111;border-radius:6px;display:grid;place-items:center;color:#6b7280;position:relative;overflow:hidden}
+  .screen .blob{width:120px;height:150px;border-radius:16px;background:radial-gradient(circle at 50% 35%,rgba(140,180,255,.85),rgba(90,130,220,.35) 55%,transparent 72%);filter:blur(.4px)}
+  .screen .hint{position:absolute;bottom:8px;font-size:11px;color:#9aa3b2}
+  .pc{width:100%;height:456px} .po{width:360px;height:640px} .la{width:640px;height:360px}
+  .lbl{color:#595959;margin:6px 0}
+  .muted{color:var(--sub);font-size:12px}
+  .alert{margin-top:10px;border:1px solid #91caff;background:#e6f4ff;border-radius:6px;padding:8px 10px;font-size:12px;color:#0958d9}
+  /* step3 */
+  .desc{display:grid;grid-template-columns:110px 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:14px}
+  .desc div{padding:8px 12px;border-top:1px solid var(--line);font-size:13px}
+  .desc div:nth-child(-n+2){border-top:0}
+  .desc div:nth-child(odd){background:#fafafa;color:#595959}
+  .switch{width:44px;height:22px;border-radius:11px;background:rgba(0,0,0,.25);position:relative;cursor:pointer;flex:none}
+  .switch i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
+  .switch.on{background:var(--brand)} .switch.on i{left:24px}
+  .swline{display:flex;align-items:center;gap:8px;margin:10px 0}
+  .alertwarn{border:1px solid #ffe58f;background:#fffbe6;border-radius:6px;padding:8px 10px;font-size:12px;color:#ad6800}
+  /* step4 */
+  table.tb{width:100%;border-collapse:collapse;font-size:13px}
+  table.tb th{background:#fafafa;text-align:left;font-weight:500;color:#595959;padding:8px 10px;border-bottom:1px solid var(--line)}
+  table.tb td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  .publish{margin-top:14px;border:1px solid var(--line);border-radius:8px;padding:12px}
+  .publine{display:flex;align-items:center;gap:8px;margin:6px 0}
+  .note{color:var(--sub);font-size:12px}
+  .pane{display:none}
+  .pane.on{display:block}
+  /* 本机 Chrome 会把表单控件涂成自动填充绿色；样稿统一压回白底 */
+  input,textarea,select{background:#fff!important}
+  input:-webkit-autofill,textarea:-webkit-autofill{-webkit-box-shadow:0 0 0 1000px #fff inset!important}
+</style></head>
+<body>
+<div class="modal">
+  <div class="hd">
+    <b>上传模型（分步向导）</b>
+    <span class="sub">每一步只填必须由人决定的内容</span>
+    <span style="margin-left:auto" class="tag">高保真样稿 · 与实现一致</span>
+  </div>
+  <div class="bd">
+    <div class="steps">
+      <div class="st done" data-p="1"><span class="n">1</span><div class="t"><b>选文件</b><small>名称 / 介绍</small></div></div>
+      <div class="st on" data-p="2"><span class="n">2</span><div class="t"><b>摆正与开场画面</b><small>朝向 · 海报</small></div></div>
+      <div class="st" data-p="3"><span class="n">3</span><div class="t"><b>碰撞（可选）</b><small>体素档位</small></div></div>
+      <div class="st" data-p="4"><span class="n">4</span><div class="t"><b>发布</b><small>审核 · 渠道</small></div></div>
+    </div>
+
+    <!-- 1 -->
+    <div class="pane" id="p1">
+      <div class="drop">
+        <div style="font-size:22px;color:#bfbfbf">⤒</div>
+        <b>点击或拖拽模型文件到这里</b>
+        <small>.sog / .ply / .spz / .splat · 支持多选 · 大文件在后台转换</small>
+      </div>
+      <div style="margin-top:14px">
+        <div class="rowfile">
+          <input class="inp" value="杭州阿里总部" placeholder="模型名称（必填）" />
+          <select class="sel"><option>建筑</option><option>艺术</option><option>动物</option><option>美食</option><option selected>其他</option></select>
+          <textarea class="ta">浙江杭州阿里总部园区展厅，钢构中庭 + 玻璃幕墙，可绕行参观。</textarea>
+          <div class="del">✕</div>
+        </div>
+        <div class="rowfile">
+          <input class="inp" value="金台寺" />
+          <select class="sel"><option selected>建筑</option><option>艺术</option><option>动物</option><option>美食</option><option>其他</option></select>
+          <textarea class="ta">千年古刹，天王殿—大雄宝殿轴线，注意山门朝向为南。</textarea>
+          <div class="del">✕</div>
+        </div>
+        <div class="rowfile">
+          <input class="inp" value="赛博蛇女" />
+          <select class="sel"><option>建筑</option><option selected>艺术</option><option>动物</option><option>美食</option><option>其他</option></select>
+          <textarea class="ta" placeholder="详细介绍（展厅/材质/看点…会展示在前端详情里）"></textarea>
+          <div class="del">✕</div>
+        </div>
+      </div>
+      <div class="btns">
+        <button class="btn pri">上传 3 个并继续</button>
+        <button class="btn">取消</button>
+        <button class="btn link">其他格式（GLB/OBJ/STL/FBX…）走旧版上传</button>
+      </div>
+    </div>
+
+    <!-- 2 -->
+    <div class="pane on" id="p2">
+      <div class="grid">
+        <div class="card">
+          <div class="ch">队列（点击切换，草稿各自保留）</div>
+          <div class="cb qlist">
+            <div class="qi"><div class="l1"><span class="dot ok"></span><span class="nm">杭州阿里总部</span><span class="tag ok">海报✓</span></div><div class="l2">朝向已设 · 1/3</div></div>
+            <div class="qi on"><div class="l1"><span class="dot ok"></span><span class="nm">金台寺</span><span class="tag ok">海报✓</span></div><div class="l2">朝向已设 · 2/3</div></div>
+            <div class="qi"><div class="l1"><span class="dot"></span><span class="nm">赛博蛇女</span></div><div class="l2">朝向=引擎默认 · 3/3</div></div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+            <div class="seg" id="devseg"><span class="on">电脑</span><span>手机竖屏</span><span>手机横屏</span></div>
+            <button class="btn sm">↻</button>
+            <span class="muted">视口 自适应 × 456</span>
+          </div>
+          <div class="stage">
+            <div class="screen pc" id="screen"><div class="blob"></div><div class="hint">拖拽旋转 · 滚轮缩放（真实引擎预览）</div></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="lbl">朝向（写 renderConfig.modelTransform）</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm">X +90°</button><button class="btn sm">X -90°</button>
+            <button class="btn sm">Z +180°</button><button class="btn sm">复位</button>
+          </div>
+          <div class="muted" style="margin-top:6px">当前：X 0° / Y 0° / Z 180°</div>
+
+          <div class="lbl" style="margin-top:14px">开场画面（= 海报 = 下次打开的机位）</div>
+          <button class="btn pri" style="width:100%">用当前视角设为开场画面</button>
+          <div style="height:86px;margin-top:8px;border:1px dashed var(--line2);border-radius:6px;display:grid;place-items:center;color:var(--sub);font-size:12px">海报预览（抓取后显示）</div>
+          <div class="alert">朝向与开场画面都会<b>立即保存到数据库</b>；缺开场画面的模型在最后一步会被阻断发布。</div>
+
+          <div class="btns"><button class="btn">上一个</button><button class="btn pri">保存并下一个</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3 -->
+    <div class="pane" id="p3">
+      <div class="desc">
+        <div>已上传</div><div>3 个</div>
+        <div>已设开场画面</div><div>2 个</div>
+      </div>
+      <div class="swline"><span>为这批模型生成碰撞体（行走模式需要）</span><div class="switch on"><i></i></div></div>
+      <div class="swline"><span>档位</span><div class="seg"><span>快</span><span class="on">标准</span><span>精细</span></div></div>
+      <div class="alertwarn">碰撞体素化独占 GPU，多个模型会<b>串行</b>执行；日志可在「转换记录」里按任务查看。</div>
+      <div class="btns"><button class="btn pri">提交碰撞</button><button class="btn">跳过</button></div>
+    </div>
+
+    <!-- 4 -->
+    <div class="pane" id="p4">
+      <table class="tb">
+        <thead><tr><th style="width:180px">模型</th><th>详细介绍（发布前必填）</th><th style="width:80px">朝向</th><th style="width:90px">开场画面</th><th style="width:80px">碰撞</th><th style="width:80px">上传</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>杭州阿里总部</td>
+            <td><textarea class="ta">浙江杭州阿里总部园区展厅，钢构中庭 + 玻璃幕墙，可绕行参观。</textarea></td>
+            <td><span class="tag ok">已设</span></td><td><span class="tag ok">已设</span></td><td><span class="tag ok">已提交</span></td><td><span class="tag ok">完成</span></td>
+          </tr>
+          <tr>
+            <td>金台寺</td>
+            <td><textarea class="ta">千年古刹，天王殿—大雄宝殿轴线，注意山门朝向为南。</textarea></td>
+            <td><span class="tag ok">已设</span></td><td><span class="tag ok">已设</span></td><td><span class="tag">未生成</span></td><td><span class="tag ok">完成</span></td>
+          </tr>
+          <tr>
+            <td>赛博蛇女</td>
+            <td><textarea class="ta err" placeholder="展厅 / 材质 / 看点…（前台详情页展示）"></textarea></td>
+            <td><span class="tag warn">默认</span></td><td><span class="tag bad">缺</span></td><td><span class="tag">未生成</span></td><td><span class="tag ok">完成</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="publish">
+        <div class="publine"><div class="switch on"><i></i></div><span>审核通过并发布到前台</span><span class="note">关闭则只入库，模型保持「待审核」，前台不显示</span></div>
+        <div class="publine">
+          <div class="switch"><i></i></div><span>加入画廊网格</span>
+          <div class="switch"><i></i></div><span>同步到手机端</span>
+          <div class="switch"><i></i></div><span>加入官网首页</span>
+        </div>
+      </div>
+
+      <div class="btns">
+        <button class="btn">返回继续设置</button>
+        <button class="btn pri">发布 3 个并完成</button>
+        <span class="note">「审核通过」发布时按缺项阻断：缺详细介绍 / 缺开场画面（=海报=坐标系）不可发布。</span>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  var cur=2;
+  window.__show=function(p){
+    cur=p;
+    document.querySelectorAll('.pane').forEach(function(el){el.classList.toggle('on', el.id==='p'+p)});
+    document.querySelectorAll('.st').forEach(function(el){
+      el.classList.toggle('on', +el.dataset.p===p);
+      el.classList.toggle('done', +el.dataset.p<p);
+    });
+  };
+  document.querySelectorAll('.st').forEach(function(el){el.addEventListener('click',function(){window.__show(+el.dataset.p)})});
+  document.querySelectorAll('.switch').forEach(function(s){s.addEventListener('click',function(){s.classList.toggle('on')})});
+  document.querySelectorAll('#devseg span').forEach(function(s,i){
+    s.addEventListener('click',function(){
+      document.querySelectorAll('#devseg span').forEach(function(x){x.classList.remove('on')}); s.classList.add('on');
+      var sc=document.getElementById('screen');
+      sc.className='screen '+(i===0?'pc':i===1?'po':'la');
+      var t=document.querySelectorAll('.muted')[0];
+      t.textContent='视口 '+(i===0?'自适应 × 456':i===1?'360×640':'640×360');
+    });
+  });
+</script>
+</body></html>
