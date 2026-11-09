@@ -32,6 +32,8 @@ type ItemStatus = 'pending' | 'uploading' | 'ready' | 'error';
 
 interface WizardItem {
   key: string;
+  /** 文件去重键（AntD RcFile.uid）：重复 onChange 不会把同一文件加两行 */
+  uid: string;
   file?: File;
   id?: string;
   name: string;
@@ -65,7 +67,6 @@ const CATS: Array<{ value: Category; label: string }> = [
   { value: 'other', label: '其他' },
 ];
 
-const uid = (): string => Math.random().toString(36).slice(2, 10);
 const stem = (n: string): string => n.replace(/\.[^.]+$/, '');
 
 const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLegacyUpload }) => {
@@ -101,11 +102,17 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   }, []);
 
   const onPick = (files: File[]): void => {
-    const add: WizardItem[] = files.map((f) => ({
-      key: uid(), file: f, name: stem(f.name), description: '', category: 'other',
-      transform: null, status: 'pending',
-    }));
-    setItems((prev) => [...prev, ...add]);
+    const add: WizardItem[] = files.map((f) => {
+      const uid = (f as File & { uid?: string }).uid || `${f.name}:${f.size}:${f.lastModified}`;
+      return {
+        key: uid, uid, file: f, name: stem(f.name), description: '', category: 'other',
+        transform: null, status: 'pending',
+      };
+    });
+    setItems((prev) => {
+      const seen = new Set(prev.map((it) => it.uid));
+      return [...prev, ...add.filter((it) => !seen.has(it.uid))];
+    });
   };
 
   /** 第 1 步：逐个上传（串行，避免同时抢带宽/转换锁） */
@@ -120,7 +127,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       patch(it.key, { status: 'uploading', error: undefined });
       setBusy(`上传中 ${i + 1}/${todo.length}：${it.name}`);
       try {
-        const res = await modelApi.upload(it.file as File, it.category, { autoLod: true });
+        const res = await modelApi.upload(it.file as File, it.category, { autoLod: true, approve: false });
         const d = res?.data as { id?: string; modelUrl?: string; streamUrl?: string; name?: string };
         if (!d?.id) throw new Error('上传返回缺少 id');
         patch(it.key, { id: d.id, streamUrl: d.streamUrl, modelUrl: d.modelUrl, status: 'ready' });
@@ -178,7 +185,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   const rotate = (axis: 0 | 2, deg: number): void => {
     const base = cur?.transform ?? ENGINE_BASELINE;
     const rot: [number, number, number] = [...base.rotation] as [number, number, number];
-    rot[axis] = Math.round(rot[axis] + deg);
+    // 归一化到 [0,360)：避免出现 360°/6.2832rad 这种等价但难读的角度
+    const wrap = (d: number): number => {
+      const x = ((d % 360) + 360) % 360;
+      return x === 360 ? 0 : x;
+    };
+    rot[axis] = wrap(rot[axis] + deg);
     void applyTransform({ ...base, rotation: rot });
   };
 

@@ -159,6 +159,8 @@ export const modelApi = {
     showOnHomepage?: boolean;
     sortOrder?: number;
     autoLod?: boolean;
+    /** false = 入库为 pending（前台不可见），由「发布」步骤审核通过；不传 = 后端默认 approved */
+    approve?: boolean;
   }) => {
     const formData = new FormData();
     formData.append('file', file);
@@ -166,6 +168,7 @@ export const modelApi = {
     if (extraFields?.displayName) formData.append('display_name', extraFields.displayName);
     if (extraFields?.icon) formData.append('icon', extraFields.icon);
     if (extraFields?.colorHex) formData.append('color_hex', extraFields.colorHex);
+    if (extraFields?.approve !== undefined) formData.append('approve', String(extraFields.approve));
     if (extraFields?.showOnHomepage) {
       formData.append('show_on_homepage', 'true');
       formData.append('homepage_added', 'true');
