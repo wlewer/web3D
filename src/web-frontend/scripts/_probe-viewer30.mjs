@@ -52,6 +52,32 @@ if (btn) {
 await page.screenshot({ path: 'tests/out/v30-probe-showcase.png' });
 await page.close();
 
+// ---------- A2) 第二个入口 /supersplat-gallery（自动挂 iframe）----------
+//   ★ 注意：/gallery 当前是「纯海报卡」（0 个 stream 卡 / 0 iframe），不能用来验证；
+//     /supersplat-gallery 才是 3D 画廊（实测 ?engine=iframe30 时自动挂 6 个 viewer30 iframe）。
+async function galleryEngines(query) {
+  const pg = await browser.newPage({ viewport: { width: 1300, height: 860 } });
+  await pg.goto(`${BASE}/supersplat-gallery${query}`, { waitUntil: 'domcontentloaded', timeout: 90000 });
+  let found = [];
+  for (let i = 0; i < 30; i += 1) {
+    found = await pg.evaluate(() => Array.from(document.querySelectorAll('iframe'))
+      .map((f) => (f.getAttribute('src') || '').match(/\/app\/[^?]+/)?.[0])
+      .filter(Boolean));
+    if (found.length) break;
+    await sleep(1000);
+  }
+  await pg.close();
+  return found;
+}
+const gal30 = await galleryEngines('?engine=iframe30');
+check('第二入口(3D 画廊) ?engine=iframe30 → 30',
+  gal30.length > 0 && gal30.every((x) => /viewer30/.test(x)),
+  gal30.length ? `${gal30.length} 个 iframe，样本 ${gal30[0]}` : '未挂载 iframe（invalid）');
+const galDef = await galleryEngines('');
+check('第二入口默认仍 26（不受影响）',
+  galDef.length > 0 && galDef.every((x) => /viewer26/.test(x)),
+  galDef.length ? `${galDef.length} 个 iframe，样本 ${galDef[0]}` : '未挂载 iframe（invalid）');
+
 // ---------- B) 直连引擎：modelTransform / ?camera= ----------
 const p2 = await browser.newPage({ viewport: { width: 1000, height: 640 } });
 const errs = [];

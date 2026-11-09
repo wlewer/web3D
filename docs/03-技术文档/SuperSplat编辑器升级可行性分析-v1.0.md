@@ -248,3 +248,11 @@ iframe 命中 30、splat 实体欧拉逐位一致、画面正立清晰。
 
 **仍保留的限制**（见 B.3/B.4）：LOD+WebGL2 只出粗层；软件 GL 下大模型渲染预算偏低。
 版本表登记（`iframe30`）已补全描述字段并过健康检查：`status=OK / viewer 静态文件存在`。
+
+### B.6 探针扩到「第二入口」（2026-11-10）
+
+`_probe-viewer30.mjs` 现覆盖 **12 项**，新增两条并**修正一处假通过**：
+- 第二入口 `/supersplat-gallery?engine=iframe30` → 实测自动挂载 **6 个** iframe，**全部**为 `/app/supersplat-viewer30/`；
+- 同一入口默认（不带参数）→ 6 个 iframe 全部为 `viewer26`（未受影响）；
+- 修正：旧版本把「没挂载 iframe」当成通过；现改为**空列表即 invalid**，并注明 `/gallery` 当前是**纯海报卡**
+  （0 个 stream 卡 / 0 iframe），不能用来验证引擎分配。
