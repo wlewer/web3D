@@ -267,3 +267,6 @@ oldfile/
 
 # 运维巡检审计（运行时生成，本地保留不入库）
 AUTO-MODE.md
+
+# 本地 UI 验证用临时令牌（勿入库）
+backend/_ui_token.json
