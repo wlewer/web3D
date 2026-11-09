@@ -76,6 +76,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   const [busy, setBusy] = useState('');
   const [collisionTier, setCollisionTier] = useState<'fast' | 'standard' | 'fine'>('standard');
   const [collisionOn, setCollisionOn] = useState(false);
+  // 第 4 步发布选项（默认：审核通过=是，其余渠道=否，避免误上首页）
+  const [approveOnPublish, setApproveOnPublish] = useState(true);
+  const [showInGallery, setShowInGallery] = useState(false);
+  const [showInMobile, setShowInMobile] = useState(false);
+  const [showOnHomepage, setShowOnHomepage] = useState(false);
   const [frameKey, setFrameKey] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const { base: viewerBase } = useResolvedViewerBase('iframe');
@@ -86,6 +91,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   const resetAll = useCallback((): void => {
     setStep(0); setItems([]); setCursor(0); setDevice('pc'); setBusy('');
     setCollisionOn(false); setCollisionTier('standard');
+    setApproveOnPublish(true); setShowInGallery(false); setShowInMobile(false); setShowOnHomepage(false);
   }, []);
   const handleClose = useCallback((): void => { resetAll(); onClose(); }, [resetAll, onClose]);
   const handleDone = useCallback((): void => { resetAll(); onDone?.(); onClose(); }, [resetAll, onDone, onClose]);
@@ -239,6 +245,54 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
     }
   };
 
+  /** 第 4 步：发布 —— 基础信息 + 渠道开关 + 审核状态，全部走既有接口 */
+  const publishAll = async (): Promise<void> => {
+    const ready = items.filter((it) => it.id);
+    if (!ready.length) { message.warning('没有已上传成功的模型'); return; }
+    if (approveOnPublish) {
+      // 缺项阻断：介绍必填、开场画面（=海报=坐标系）必设，否则前端打开就是默认取景/可能倒立
+      const missingDesc = ready.filter((it) => !it.description.trim());
+      const missingPoster = ready.filter((it) => !it.posterSaved);
+      if (missingDesc.length || missingPoster.length) {
+        const parts: string[] = [];
+        if (missingDesc.length) parts.push(`${missingDesc.length} 个缺详细介绍`);
+        if (missingPoster.length) parts.push(`${missingPoster.length} 个缺开场画面`);
+        message.warning(`发布被阻断：${parts.join('、')}。补齐后再发布，或关闭「审核通过」仅保存草稿。`);
+        return;
+      }
+    }
+    setBusy('正在发布…');
+    try {
+      const flags = (showInGallery || showInMobile || showOnHomepage)
+        ? {
+          show_in_gallery: showInGallery,
+          show_in_mobile: showInMobile,
+          show_on_homepage: showOnHomepage,
+          homepage_added: showOnHomepage,
+        }
+        : {};
+      for (const it of ready) {
+        await modelApi.update(it.id as string, {
+          name: it.name.trim() || undefined,
+          description: it.description.trim() || undefined,
+          category: it.category,
+          ...flags,
+        } as never);
+      }
+      if (approveOnPublish) {
+        await modelApi.batchReview({ ids: ready.map((it) => it.id as string), status: 'approved' });
+      }
+      message.success(approveOnPublish
+        ? `已发布 ${ready.length} 个模型（审核通过，前台可见）`
+        : `已保存 ${ready.length} 个模型（仍为待审核，前台暂不可见）`);
+      handleDone();
+    } catch (e) {
+      message.error(`发布失败：${(e as Error).message}`);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const previewSrc = useMemo(() => {
     if (!cur || !viewerBase) return '';
     const content = cur.streamUrl || cur.modelUrl;
@@ -252,11 +306,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cur?.id, cur?.transform, cur?.streamUrl, cur?.modelUrl, viewerBase, frameKey]);
 
+  // 设备预览：与 /admin/mobile 同一套做法（只改 iframe 视口尺寸，不改数据）
   const frameBox = device === 'pc'
     ? { width: '100%', height: 456 }
     : device === 'portrait'
-      ? { width: 300, height: 520 }
-      : { width: 620, height: 300 };
+      ? { width: 360, height: 640 }
+      : { width: 640, height: 360 };
+  const viewportText = device === 'pc' ? '自适应 × 456' : device === 'portrait' ? '360×640' : '640×360';
 
   const readyCount = items.filter((it) => it.id).length;
   const posterCount = items.filter((it) => it.posterSaved).length;
@@ -290,7 +346,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
           { title: '选文件', description: '名称 / 介绍' },
           { title: '摆正与开场画面', description: '朝向 · 海报' },
           { title: '碰撞（可选）' },
-          { title: '完成' },
+          { title: '发布', description: '审核 · 渠道' },
         ]}
       />
 
@@ -397,6 +453,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                     options={[{ label: '电脑', value: 'pc' }, { label: '手机竖屏', value: 'portrait' }, { label: '手机横屏', value: 'landscape' }]}
                   />
                   <Tooltip title="重新加载预览"><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>视口 {viewportText}</Typography.Text>
                 </Space>
                 <div style={{ display: 'flex', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 10 }}>
                   {previewSrc ? (
@@ -471,13 +528,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
             <Alert type="warning" showIcon message={<span style={{ fontSize: 12 }}>碰撞体素化独占 GPU，多个模型会**串行**执行；日志可在「转换记录」里按任务查看。</span>} />
             <Space>
               <Button type="primary" onClick={() => void runCollision()} disabled={!collisionOn} loading={!!busy}>提交碰撞</Button>
-              <Button onClick={() => setStep(3)}>跳过</Button>
+              <Button onClick={() => { void (async () => { if (cur) await saveBasics(cur); setStep(3); })(); }}>跳过</Button>
             </Space>
           </Space>
         </>
       )}
 
-      {/* ---------- 4 完成 ---------- */}
+      {/* ---------- 4 发布 ---------- */}
       {step === 3 && (
         <>
           <Table
@@ -486,18 +543,56 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
             pagination={false}
             dataSource={items}
             columns={[
-              { title: '模型', dataIndex: 'name' },
-              { title: '介绍', render: (_: unknown, r: WizardItem) => (r.description ? <Tag color="green">已填</Tag> : <Tag>空</Tag>) },
-              { title: '朝向', render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">已设</Tag> : <Tag color="orange">默认</Tag>) },
-              { title: '开场画面', render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">已设</Tag> : <Tag color="red">缺</Tag>) },
-              { title: '碰撞', render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">已提交</Tag> : <Tag>未生成</Tag>) },
-              { title: '上传', render: (_: unknown, r: WizardItem) => (r.id ? <Tag color="green">完成</Tag> : <Tag color="red">{r.error || '失败'}</Tag>) },
+              { title: '模型', dataIndex: 'name', width: 180 },
+              {
+                title: '详细介绍（发布前必填）',
+                render: (_: unknown, r: WizardItem) => (
+                  r.id ? (
+                    <Input.TextArea
+                      value={r.description}
+                      placeholder="展厅 / 材质 / 看点…（前台详情页展示）"
+                      status={r.description.trim() ? undefined : 'error'}
+                      autoSize={{ minRows: 1, maxRows: 3 }}
+                      onChange={(e) => patch(r.key, { description: e.target.value })}
+                    />
+                  ) : <Tag color="red">{r.error || '上传失败'}</Tag>
+                ),
+              },
+              { title: '朝向', width: 80, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">已设</Tag> : <Tag color="orange">默认</Tag>) },
+              { title: '开场画面', width: 90, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">已设</Tag> : <Tag color="red">缺</Tag>) },
+              { title: '碰撞', width: 80, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">已提交</Tag> : <Tag>未生成</Tag>) },
+              { title: '上传', width: 80, render: (_: unknown, r: WizardItem) => (r.id ? <Tag color="green">完成</Tag> : <Tag color="red">失败</Tag>) },
             ]}
           />
+
+          <div style={{ marginTop: 14, padding: 12, border: '1px solid #f0f0f0', borderRadius: 8 }}>
+            <Space direction="vertical" size={8}>
+              <Space>
+                <Switch checked={approveOnPublish} onChange={setApproveOnPublish} />
+                <span>审核通过并发布到前台</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  关闭则只入库，模型保持「待审核」，前台不显示
+                </Typography.Text>
+              </Space>
+              <Space>
+                <Switch checked={showInGallery} onChange={setShowInGallery} disabled={!approveOnPublish} />
+                <span>加入画廊网格</span>
+                <Switch checked={showInMobile} onChange={setShowInMobile} disabled={!approveOnPublish} />
+                <span>同步到手机端</span>
+                <Switch checked={showOnHomepage} onChange={setShowOnHomepage} disabled={!approveOnPublish} />
+                <span>加入官网首页</span>
+              </Space>
+            </Space>
+          </div>
+
           <Space style={{ marginTop: 16 }}>
             <Button onClick={() => setStep(1)}>返回继续设置</Button>
-            <Button type="primary" onClick={handleDone}>完成</Button>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>“缺开场画面”的模型仍会保存，但前端打开时只能用引擎默认取景，建议补齐。</Typography.Text>
+            <Button type="primary" onClick={() => void publishAll()} loading={!!busy}>
+              {busy || (approveOnPublish ? `发布 ${readyCount} 个并完成` : `保存 ${readyCount} 个草稿并完成`)}
+            </Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              「审核通过」发布时按缺项阻断：缺详细介绍 / 缺开场画面（=海报=坐标系）不可发布；关闭审核开关则只入库为草稿。
+            </Typography.Text>
           </Space>
         </>
       )}
