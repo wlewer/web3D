@@ -856,7 +856,15 @@ const main = async (canvas, settingsJson, config) => {
                                 x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2, z: (lo.z + hi.z) / 2,
                             };
                             t = (ctr.x - o[0]) * d[0] + (ctr.y - o[1]) * d[1] + (ctr.z - o[2]) * d[2];
-                            t = Math.max(0, Math.min(t, tmax));
+                            // ★ 2026-11-04 修复「环绕退化成原地摇头」（用户实测：无碰撞体模型点击后
+                            //   光圈贴着相机、轨道半径≈0，左右只摇镜头）：
+                            //   盒心在射线**背后**时 t≤0，旧代码 Math.max(0,…) 会把目标钳到 t=0
+                            //   ⇒ 命中点 = 相机自身 ⇒ orbitTarget 把枢纽设在相机上 ⇒ 半径 0。
+                            //   改为取 **出口面 tmax**（相机在盒内时 tmax = 正对着的那面墙/天花板），
+                            //   保证目标点永远落在场景尺度上、且在视线前方。
+                            //   有碰撞体的模型走 queryRay 命中真实表面，根本进不到这里 ⇒ 互不影响。
+                            if (!(t > 1e-3)) t = tmax;
+                            t = Math.min(t, tmax);
                         }
                         hit = { point: new Vec3(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t) };
                     }

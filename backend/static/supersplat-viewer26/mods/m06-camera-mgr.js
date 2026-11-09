@@ -314,9 +314,19 @@ class CameraManager {
             //   ⇒ 一拖就整屏横扫，观感与飞行一模一样。
             //   载入时已有 alignOrbitPivotToScene 对齐，但**切换这一刻没有**——
             //   这里补上，和载入走同一把尺子（枢纽对齐模型中心）。
+            // ★★ 2026-11-04 收窄（审查修复）：上面这条只该治**病态**，不能每次都重算。
+            //   实测反例（质量回归套件）：飞行拖 6.6° 后切环绕，投影 t 从 209.92 变 188.11
+            //   （比值 1.12），旧行为会把 distance 改成 188.11 ⇒ 违反「切模式零跳变」，
+            //   且每次飞转都会再偏一点（5 次往返 209.92→310.63）。
+            //   故引入 needsOrbitPivotAlign 闸门：只有「视轴严重偏离中心」或「半径与投影
+            //   严重不符」这两类退化才对齐；正常构图/正常半径一律不碰。
             if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound) {
                 try {
-                    alignOrbitPivotToScene(this, window.__wbSceneBound);
+                    const why = needsOrbitPivotAlign(this, window.__wbSceneBound);
+                    if (why.need) {
+                        console.log('[engine] 切入环绕：枢纽需要重对齐', JSON.stringify(why));
+                        alignOrbitPivotToScene(this, window.__wbSceneBound);
+                    }
                 }
                 catch (_e) { /* 对齐失败不影响模式切换本身 */ }
             }
@@ -671,6 +681,54 @@ const restoreCameraState = (cm, state, snapshot) => {
 //   这里只把 distance 改成「模型中心在视轴上的投影」，position/angles/fov 一律不动
 //   ⇒ 画面构图零变化，仅旋转中心落到模型上（即官方 frameScene 的轨道语义）。
 //   中心在相机背后（内景/朝外取景）时投影 ≤ 0 ⇒ 保持原值，不强行翻转轨道。
+/**
+ * 判断「切入 orbit 这一刻」是否真的需要重对齐枢纽（2026-11-04，配合上方收窄）。
+ *
+ * 只在**退化**时返回 need=true，正常构图/正常半径一律不动 —— 这是保住
+ * 「切模式零跳变 / 多次往返 distance 不漂移」不变量的关键：
+ *   ① 视轴严重偏离模型中心：t < 0.35·|camera→center| ⇒ 枢纽会贴到相机嘴边
+ *      （实测千年处州 distance 11.700 但投影 t=2.925）
+ *   ② 半径与中心投影严重不符：d/t 出 [0.4, 2.5] ⇒ 半径是上一段轨道/载入残留
+ *      （实测 209.92/188.11=1.12 属正常波动，**不**该改）
+ * 边界：中心在相机背后（t ≤ 0）维持原 distance；无 center / NaN / d ≤ 0 一律不动。
+ */
+const needsOrbitPivotAlign = (cm, sceneBound) => {
+    const ctr = sceneBound && sceneBound.center;
+    const cam = cm && cm.camera;
+    if (!ctr || !cam) return { need: false, reason: 'no-center' };
+    const px = cam.position.x, py = cam.position.y, pz = cam.position.z;
+    const dx = ctr.x - px, dy = ctr.y - py, dz = ctr.z - pz;
+    const ctrDist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (!(ctrDist > 1e-3)) return { need: false, reason: 'center-at-camera' };
+    const fwd = new Vec3();
+    cam.calcFocusPoint(fwd);
+    fwd.sub(cam.position);
+    if (fwd.lengthSq() < 1e-12) return { need: false, reason: 'no-forward' };
+    fwd.normalize();
+    const t = dx * fwd.x + dy * fwd.y + dz * fwd.z;
+    const d = cam.distance;
+    if (!Number.isFinite(t) || !Number.isFinite(d)) return { need: false, reason: 'nan' };
+    const offAxis = t > 0 && t < 0.35 * ctrDist;
+    const badRadius = t > 0 && d > 0 && (d / t < 0.4 || d / t > 2.5);
+    return {
+        need: offAxis || badRadius,
+        t: +t.toFixed(3),
+        d: +d.toFixed(3),
+        ratio: t > 0 ? +(d / t).toFixed(3) : null,
+        ctrDist: +ctrDist.toFixed(3),
+        offAxis,
+        badRadius,
+    };
+};
+
+
+// ★ 诊断口（零开销，探针/回归用）：暴露闸门判定，便于验证"该对齐的仍对齐、不该动的不动"
+try {
+    window.__wbNeedsPivotAlign = (cm) => needsOrbitPivotAlign(
+        cm || (typeof window.__wbCamMgr === 'function' ? window.__wbCamMgr() : null),
+        window.__wbSceneBound);
+} catch (_e) { /* 非浏览器环境忽略 */ }
+
 const alignOrbitPivotToScene = (cm, sceneBound) => {
     const ctr = sceneBound && sceneBound.center;
     const cam = cm.camera;

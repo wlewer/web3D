@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const pw = require(process.env.PLAYWRIGHT_CORE || 'C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const KEY = process.argv[2] || 'meta浙江科技';
+const KEY = process.argv[2] || '赛博蛇女';
 const BASE = 'http://127.0.0.1:5173';
 
 const POSE = `(() => {
@@ -95,13 +95,33 @@ const settle = async (poseFn) => {
   return prev;
 };
 
+
+// ★ 卡片查找加固（2026-11-04）：列表会分页/排序变动，不能假设目标卡在首屏。
+//   先按名字找，找不到就滚动加载，最多 12 屏；再不行才抛错（并提示用参数换模型）。
+async function openShowcaseCard(page, key) {
+  for (let i = 0; i < 12; i += 1) {
+    const loc = page.locator('.showcase-card', { hasText: key });
+    if (await loc.count() > 0) {
+      await loc.first().click();
+      return true;
+    }
+    await page.mouse.wheel(0, 1200);
+    await sleep(700);
+  }
+  return false;
+}
+
 const browser = await pw.chromium.launch({ channel: 'chrome', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 
 // ---------- B) 我们的两个按钮 ----------
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 await page.goto(`${BASE}/showcase`, { waitUntil: 'domcontentloaded' });
 await page.waitForSelector('.showcase-card', { timeout: 60000 });
-await page.locator('.showcase-card', { hasText: KEY }).first().click();
+if (!(await openShowcaseCard(page, KEY))) {
+  const avail = await page.evaluate(() => Array.from(document.querySelectorAll('.showcase-card'))
+    .map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 26)));
+  throw new Error(`showcase 里找不到卡片「${KEY}」。当前可用（共${avail.length}）: ${avail.join(' ｜ ')}`);
+}
 const iframeEl = await page.waitForSelector('iframe', { timeout: 60000 });
 const frame = await iframeEl.contentFrame();
 for (let i = 0; i < 120; i += 1) {
@@ -151,11 +171,20 @@ check('我方', '环绕拖拽=真轨道', Math.abs(d3(a.pos, b.pos) - theo) < Ma
 // 4) 重复点当前模式 = 无操作
 //   两端都取「阻尼收敛后」的位姿再比：拖拽残余惯性是连续衰减，不是按钮扰动
 //   （先前只 settle 基准端、比较端立即采样 ⇒ 把残余阻尼尾巴记成 0.067 的假阳性）
+// ★ 2026-11-04 判据改造（实测校准）：阻尼尾巴各模型不同（公园展会空闲 4s 仍漂 0.067），
+//   绝对阈值必然误报。改为**同模型自校准**：
+//     空闲 4s 记 Δidle → 再点 3 次环绕记 Δclick → 断言 Δclick 不超过 max(0.005, Δidle)。
+//   实证（scripts/_probe-repeat-click-baseline.mjs）：空闲 0.067 / 点击 0.0004 / 静止后点击 0.0000
+//   ⇒ 按钮本身零扰动，旧判据量的是惯性。
 a = await settle(poseOurs);
+await sleep(4000);
+const bIdle = await poseOurs();
+const driftIdle = drift(a, bIdle);
 for (let i = 0; i < 3; i += 1) await clickMode('环绕');
-b = await settle(poseOurs);
-check('我方', '重复点「环绕」无扰动', drift(a, b) < 0.005,
-  `Δ=${drift(a, b).toFixed(5)} (Δpos=${d3(a.pos, b.pos).toFixed(5)} Δang=${angDeg(a, b).toFixed(5)}° Δdist=${Math.abs(a.dist - b.dist).toFixed(5)})`);
+const bClick = await poseOurs();
+const driftClick = drift(bIdle, bClick);
+check('我方', '重复点「环绕」无扰动（对照空闲基线）', driftClick <= Math.max(0.005, driftIdle),
+  `点后Δ=${driftClick.toFixed(5)} ≤ 空闲Δ=${driftIdle.toFixed(5)} (Δang=${angDeg(bIdle, bClick).toFixed(5)}°)`);
 
 // 5) 5 次往返：distance 不漂移，每次 orbit 仍自洽
 let orbitOk = 0;
@@ -190,7 +219,7 @@ const contentUrl = await (async () => {
   const p2 = await browser.newPage();
   await p2.goto(`${BASE}/showcase`, { waitUntil: 'domcontentloaded' });
   await p2.waitForSelector('.showcase-card', { timeout: 60000 });
-  await p2.locator('.showcase-card', { hasText: KEY }).first().click();
+  if (!(await openShowcaseCard(p2, KEY))) throw new Error(`showcase 里找不到卡片「${KEY}」`);
   const f = await p2.waitForSelector('iframe', { timeout: 60000 });
   const c = await f.contentFrame();
   const src = await f.evaluate((el) => el.getAttribute('src'), undefined);
