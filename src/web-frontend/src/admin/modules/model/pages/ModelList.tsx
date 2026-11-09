@@ -43,6 +43,7 @@ import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
 import { debugPush } from '../../../core/utils/debugLog';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
+import UploadWizard from '../components/UploadWizard';
 
 const { Option } = Select;
 
@@ -1133,6 +1134,8 @@ export const ModelList: React.FC = () => {
 
   // ----- 上传 -----
   const [uploadModalVisible, setUploadModalVisible] = useState(false);
+  // ★ 上传向导 v2（分步 + 批量队列）：替代原「一屏全填」弹窗入口
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [uploadCategory, setUploadCategory] = useState<string>('other');
   const [uploadFileList, setUploadFileList] = useState<any[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -2243,6 +2246,9 @@ export const ModelList: React.FC = () => {
   };
 
   // ----- 上传 -----
+  // ★ 2026-11-10：旧上传弹窗已被 UploadWizard（分步 + 批量队列）取代，
+  //   handleOpenUpload 成了无引用的孤儿（noUnusedLocals 直接报错），删除以恢复 typecheck。
+  // 旧版上传（非泼溅格式兜底）：由 UploadWizard 的「其他格式走旧版上传」调用
   const handleOpenUpload = () => {
     setUploadModalVisible(true);
     setUploadFileList([]);
@@ -3285,7 +3291,7 @@ export const ModelList: React.FC = () => {
                   type="primary"
                   size="small"
                   icon={<PlusOutlined />}
-                  onClick={handleOpenUpload}
+                  onClick={() => setWizardOpen(true)}
                 >
                   上传模型
                 </Button>
@@ -3511,6 +3517,14 @@ export const ModelList: React.FC = () => {
           />
         </Card>
       </div>
+
+      {/* ===== 上传向导 v2（分步 + 批量队列 + 逐模型摆正/海报/碰撞） ===== */}
+      <UploadWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); }}
+        onLegacyUpload={handleOpenUpload}
+      />
 
       {/* ===== 上传模型弹窗 ===== */}
       <Modal
