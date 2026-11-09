@@ -196,3 +196,38 @@ git -C src/supersplat checkout -q v2.32.5
 git checkout -- backend/static/supersplat
 git clean -fd backend/static/supersplat        # 清掉本次新增的 spz-* 分块
 ```
+
+---
+
+# 附录 B · viewer30 安全骨架（新版本并存，2026-11-04）
+
+> 目的：验证「复制官方新版本 → 后台登记 → `?engine=` 灰度」的升级路径**不动老版本 26**。
+
+## B.1 已落地
+
+| 项 | 值 |
+|---|---|
+| 目录 | `backend/static/supersplat-viewer30/`（官方 **@playcanvas/supersplat-viewer@1.42.0** 的 `public/` 全量：index.html/css/js/map + gsaf-decoder.wasm，**零 mods**） |
+| 补件 | `settings.json`（从 viewer26 复制；原因见 B.3-①） |
+| 版本表 | `render_engines`：`engine_key=iframe30`、`version=v1.0.0`、`engine_kind=iframe`、`viewer_path=/app/supersplat-viewer30/index.html`、`status=stable`、`priority=5`、`is_bindable=1`、`display_name=Viewer30 (官方1.42+自研)` |
+| 回滚 | `delete from render_engines where engine_key='iframe30'` + 删目录（**不影响** 26） |
+
+## B.2 实测
+
+- 直连：`/app/supersplat-viewer30/index.html?content=<模型meta.json>` → 正常渲染（截图 `src/web-frontend/tests/out/viewer30-boot2.png`）；
+  无头环境无 WebGPU 时控制台打印 `Renderer: webgl2` ⇒ **官方 1.42 的 WebGL 自动回退生效**（与 3.x 编辑器 WebGPU-only 不同）。
+- 分配链：`/showcase?engine=iframe30` → iframe 命中 `/app/supersplat-viewer30/index.html`；无 `?engine=` 仍为 viewer26 ✅
+
+## B.3 三个必须记住的坑（都是这次踩出来的）
+
+① **官方 npm 包不自带 `settings.json`**：`index.html` 默认 `settings=./settings.json`，缺文件 ⇒ 404 ⇒
+   初始化读 `background.color` 抛 `TypeError` ⇒ **整页白屏**。新版本目录必须补 settings。
+② **`?engine=` 只认 `status='stable'`**（`resolveViewer.ts:308-314` 用 `pickStable`；beta 会被跳过、直接落内置兜底 viewer26）。
+   故骨架期用 `stable + priority=5`：`pickGlobalStable` 取 priority 最高（iframe@100），它**永远不会**成为全局默认。
+③ **带 `modelTransform` 的模型会被强制钉回 viewer26**（`ShowcasePage.tsx:911`，因为旧查看器不认该参数）。
+   ⇒ viewer30 若要承载这类模型（库里 74 个），**最小 mods 必须先补 `modelTransform` 解析**。
+
+## B.4 下一步（最小 mods，尚未做）
+
+消息桥（`?camera=`/`camera-mode`/`save-camera`/`pick`/`annotation`/揭幕上报）+ `modelTransform` + 相机三态手感，
+验收用 `_probe-two-buttons.mjs`（我方 10 项）+ `?engine=iframe30` 灰度单菜单。
