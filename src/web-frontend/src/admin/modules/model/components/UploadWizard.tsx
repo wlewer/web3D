@@ -401,7 +401,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
           )}
 
           <Space style={{ marginTop: 16 }}>
-            <Button type="primary" onClick={() => void goto(1)} loading={!!busy}>
+            <Button type="primary" onClick={() => void goto(1)} loading={!!busy} disabled={!items.length}>
               {busy || `上传 ${items.filter((i) => !i.id).length} 个并继续`}
             </Button>
             {readyCount > 0 && <Button onClick={() => setStep(1)}>跳过上传，去摆正（已传 {readyCount} 个）</Button>}
