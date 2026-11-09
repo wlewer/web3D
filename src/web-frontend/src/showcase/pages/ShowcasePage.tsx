@@ -910,8 +910,11 @@ function ModelPreviewModal({
       // ★ 2026-09-23 修复倒立（用户实测：/showcase 倒立、/gallery 正常同一模型）：
       //   菜单引擎可能解析到**未实现 modelTransform 参数**的旧查看器（如 supersplat-sog /
       //   supersplat-viewer 均无该参数处理）；参数被忽略后 viewer26 的 else 分支还会硬翻
-      //   180° → 倒立。凡带方向校正的模型，一律钉回支持该参数的 viewer26。
-      if (item.modelTransform && !/viewer26/.test(resolved)) {
+      //   180° → 倒立。凡带方向校正的模型，一律钉回支持该参数的查看器。
+      // ★ 2026-11-09：viewer30（官方 1.42 + 自研桥）也已实测支持 modelTransform
+      //   （scripts/_probe-viewer30.mjs 探针：splat 实体 rotDeg/pos/scale 均按参数生效），
+      //   故放行 viewer30；其它引擎仍钉回 viewer26。
+      if (item.modelTransform && !/viewer(26|30)/.test(resolved)) {
         console.warn('[ShowcaseModal] 模型带方向校正，但解析到的查看器不支持 modelTransform，回退 viewer26:', resolved);
         resolved = VIEWER_HTML;
       }

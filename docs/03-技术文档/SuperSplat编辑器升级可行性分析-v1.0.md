@@ -231,3 +231,20 @@ git clean -fd backend/static/supersplat        # 清掉本次新增的 spz-* 分
 
 消息桥（`?camera=`/`camera-mode`/`save-camera`/`pick`/`annotation`/揭幕上报）+ `modelTransform` + 相机三态手感，
 验收用 `_probe-two-buttons.mjs`（我方 10 项）+ `?engine=iframe30` 灰度单菜单。
+
+## B.5 2026-11-09 复验与放开（探针化）
+
+`scripts/_probe-viewer30.mjs`（可复现，10/10 通过）：
+```
+✅ showcase 列表含卡片 ｜ ✅ ?engine=iframe30 命中 30 ｜ ✅ 父页揭幕（viewer-loaded 打通）
+✅ 引擎 loaded(progress=100) ｜ ✅ 点「飞行」→ fly ｜ ✅ 点「环绕」→ orbit
+✅ 父页高亮跟随 orbit ｜ ✅ modelTransform 已应用(splat 实体) ｜ ✅ ?camera= 已应用(相机实体) ｜ ✅ 无 pageerror
+```
+
+据此放开一处限制：**`ShowcasePage` 允许带 `modelTransform` 的模型落到 viewer30**
+（原逻辑只认 viewer26）。实测「赛博蛇女」库内校正 `[-153.2°, 69.71°, -62.29°]`：
+iframe 命中 30、splat 实体欧拉逐位一致、画面正立清晰。
+其它引擎（sog / supersplat-viewer）仍钉回 26 —— 它们没有 `modelTransform` 参数处理。
+
+**仍保留的限制**（见 B.3/B.4）：LOD+WebGL2 只出粗层；软件 GL 下大模型渲染预算偏低。
+版本表登记（`iframe30`）已补全描述字段并过健康检查：`status=OK / viewer 静态文件存在`。

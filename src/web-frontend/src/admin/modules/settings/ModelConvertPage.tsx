@@ -133,7 +133,9 @@ function formatChain(r: ConvertRecord): string[] {
     return ['meta.json', '碰撞体'];
   }
   if (tf.includes('lod') || tid.startsWith('auto-lod-') || tid.startsWith('batch-lod-')) {
-    return [srcLabel || '未知', 'PLY', 'LOD-SOG'];
+    // ★ 2026-11-09（用户诉求）：链路末段显示为 **LOD**，不再写 "LOD-SOG"
+    //   （产物本质是 lod-meta.json + 分块，后缀 -sog 只是内部 stream_format 取值，易让人误解格式）
+    return [srcLabel || '未知', 'PLY', 'LOD'];
   }
   if (tf === 'streaming' || tf === 'auto') {
     return [srcLabel || '未知', '流式 SOG'];
@@ -926,7 +928,30 @@ const ModelConvertPage: React.FC = () => {
       //   可与实际落盘目录逐档对数，判断分块是否切对了。鼠标悬停看逐档明细。
       title: '高斯点数/分块', key: 'gaussCol', width: 190,
       render: (_: any, r: ConvertRecord) => {
-        if (!r.gaussians) return <Text type="secondary" style={{ fontSize: 10 }}>—</Text>;
+        if (!r.gaussians) {
+          // ★ 2026-11-09（用户诉求）：「转换中」也要看得到进度，不再只有一根横杠。
+          //   点数/档位/分块只能由**产物 lod-meta.json** 反算（后端），转换完成前拿不到；
+          //   但「已产出 X / Y 块」和「抽稀 LODn（N 点 / r%）」后端已实时写进任务 message，
+          //   这里直接解析展示（悬停看完整 message），完成后自动切回精确统计。
+          const running = r.status === 'converting' || r.status === 'queued'
+            || r.status === 'pending' || r.status === 'paused';
+          if (running) {
+            const msg = String(r.message || '');
+            const chunk = msg.match(/已产出\s*(\d+)\s*\/\s*(\d+)\s*块/);
+            const decim = msg.match(/抽稀\s*LOD\d+\s*粗档（([\d,]+)\s*点\s*\/\s*(\d+)%）/);
+            const line1 = chunk ? `分块 ${chunk[1]}/${chunk[2]}` : (decim ? `抽稀 ${decim[1]} 点` : '构建中…');
+            const line2 = chunk ? `组装中 · ${r.progress}%` : (decim ? `LOD 抽稀 ${decim[2]}% · ${r.progress}%` : `${r.progress}%`);
+            return (
+              <Tooltip title={msg || '等待后端状态…'}>
+                <div>
+                  <Text style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{line1}</Text>
+                  <Text type="secondary" style={{ fontSize: 10, display: 'block' }}>{line2}</Text>
+                </div>
+              </Tooltip>
+            );
+          }
+          return <Text type="secondary" style={{ fontSize: 10 }}>—</Text>;
+        }
         const total = r.lodChunkTotal ?? 0;
         const lvCounts = r.lodLevelCounts || [];
         const chCounts = r.lodChunkCounts || [];
