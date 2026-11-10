@@ -37,9 +37,16 @@ await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(3000);
 
 /* 1. 上传 */
-await page.getByRole('button', { name: /上传模型/ }).first().click();
+await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 const modal = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal.waitFor({ state: 'visible' });
+// 清出服务端草稿，保证用例独立
+for (let i = 0; i < 20; i += 1) {
+  const n = await modal.locator('button:has(.anticon-delete)').count();
+  if (!n) break;
+  await modal.locator('button:has(.anticon-delete)').first().click();
+  await page.waitForTimeout(150);
+}
 await modal.locator('input[type=file]').setInputFiles(path.join(ROOT, 'robot-head.spz'));
 await page.waitForTimeout(500);
 await modal.locator('input.ant-input').first().fill(NAME);
@@ -62,21 +69,22 @@ check.push(['D 旋转工具可设 Z=90°', !!poseText && poseText.includes('Z 90
 await page.locator('.ant-modal-close').click();
 await page.waitForTimeout(1200);
 const btnText1 = (await page.getByRole('button', { name: /上传模型|继续上传/ }).first().textContent())?.trim();
-check.push(['D 关弹框后按钮显示待传', !!btnText1 && btnText1.includes('待传 1')]);
+check.push(['D 关弹框后按钮显示待传', !!btnText1 && /待传\s*\d+/.test(btnText1)]);
 await page.screenshot({ path: `${OUT}/D2-draft-badge.png` });
 
 /* 4. 刷新 → 仍然待传 */
 await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(3000);
 const btnText2 = (await page.getByRole('button', { name: /上传模型|继续上传/ }).first().textContent())?.trim();
-check.push(['D 刷新后仍显示待传（持久化）', !!btnText2 && btnText2.includes('待传 1')]);
+check.push(['D 刷新后仍显示待传（持久化）', !!btnText2 && /待传\s*\d+/.test(btnText2)]);
 
 /* 5. 重开向导 → 草稿恢复 */
 await page.getByRole('button', { name: /继续上传|上传模型/ }).first().click();
 const modal2 = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal2.waitFor({ state: 'visible' });
-const restored = await modal2.locator('input.ant-input').first().inputValue();
-check.push(['D 重开后队列恢复草稿', restored === NAME]);
+const restoredVals = await modal2.locator('input.ant-input').evaluateAll((els) => els.map((e) => e.value));
+const restored = restoredVals.includes(NAME);
+check.push(['D 重开后队列恢复草稿', restored]);
 await page.screenshot({ path: `${OUT}/D3-draft-restored.png` });
 await modal2.getByRole('button', { name: /跳过上传，去摆正/ }).click();
 await modal2.getByText('旋转工具').waitFor({ timeout: 20000 });
@@ -95,13 +103,12 @@ check.push(['D modelTransform 已落库 Z≈1.5708', !!rot && Math.abs(rot[2] - 
 const tr = page.locator('tr').filter({ hasText: NAME }).first();
 const catSel = tr.locator('.ant-select').first();
 await catSel.click();
-await page.locator('.ant-select-item-option').filter({ hasText: '食品' }).first().click();
+await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option').filter({ hasText: '食品' }).first().click();
 await page.waitForTimeout(1500);
 const afterFood = await (await fetch(`${API}/models/${row.id}`, { headers: auth })).json();
 check.push(['D 列表行内改分类=食品', afterFood.category === 'food']);
 
-await catSel.click();
-await page.locator('.ant-select-item-option').filter({ hasText: '新增类型' }).first().click();
+await tr.locator('.model-category-add').first().click();
 await page.waitForTimeout(500);
 const addModal = page.locator('.ant-modal').filter({ hasText: '新增模型类型' });
 await addModal.locator('input').fill('玩偶');

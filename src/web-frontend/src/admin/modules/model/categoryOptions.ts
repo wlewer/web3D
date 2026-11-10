@@ -74,9 +74,19 @@ export async function refreshCategories(): Promise<ModelCategoryItem[]> {
 export async function createCategory(label: string): Promise<ModelCategoryItem | null> {
   const name = label.trim();
   if (!name) return null;
-  const res = await modelCategoriesApi.create({ label: name });
-  await refreshCategories();
-  return res.data;
+  try {
+    const res = await modelCategoriesApi.create({ label: name });
+    await refreshCategories();
+    return res.data;
+  } catch (e) {
+    // 已存在（409）→ 直接复用已有项，避免"新增失败"导致类型没应用上
+    const status = (e as { response?: { status?: number } }).response?.status;
+    if (status === 409) {
+      const list = await refreshCategories();
+      return list.find((c) => c.code === name || c.label === name) || null;
+    }
+    throw e;
+  }
 }
 
 /** 下拉选项：服务端(enabled) 优先；未加载时用内置兜底；extra 用于补齐列表里出现的历史值 */

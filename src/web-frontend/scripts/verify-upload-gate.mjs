@@ -14,9 +14,16 @@ p.on('pageerror', e => errs.push(String(e).slice(0,200)));
 await p.addInitScript((t) => { localStorage.setItem('access_token', t.access_token); localStorage.setItem('refresh_token', t.refresh_token); localStorage.setItem('user_info', JSON.stringify(t.user_info)); }, tok);
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(2200);
-await p.getByRole('button', { name: /上传模型/ }).first().click();
+await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal.waitFor({ state: 'visible' });
+// 清出服务端草稿，保证用例只针对本次上传
+for (let i = 0; i < 20; i += 1) {
+  const n = await modal.locator('button:has(.anticon-delete)').count();
+  if (!n) break;
+  await modal.locator('button:has(.anticon-delete)').first().click();
+  await p.waitForTimeout(150);
+}
 await modal.locator('input[type=file]').setInputFiles(path.join(ROOT, 'robot-head.spz'));
 await p.waitForTimeout(400);
 await modal.locator('input.ant-input').first().fill('阻断测试·机器人头');

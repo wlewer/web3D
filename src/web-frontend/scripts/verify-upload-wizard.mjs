@@ -43,12 +43,19 @@ await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(1500);
 await page.getByText('共', { exact: false }).first().waitFor({ timeout: 30000 }).catch(() => {});
 await page.waitForTimeout(1200);
-await page.getByRole('button', { name: /上传模型/ }).first().click();
+await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 
 const modal = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal.waitFor({ state: 'visible', timeout: 20000 });
 
 /* ---------------- A. 单个全流程 ---------------- */
+// 队列里可能有服务端草稿：先清出队列（只移除队列项，不删模型），保证用例独立
+for (let i = 0; i < 20; i += 1) {
+  const n = await modal.locator('button:has(.anticon-delete)').count();
+  if (!n) break;
+  await modal.locator('button:has(.anticon-delete)').first().click();
+  await page.waitForTimeout(150);
+}
 log('A: pick single file');
 await modal.locator('input[type=file]').setInputFiles(path.join(ROOT, 'penguin.spz'));
 await page.waitForTimeout(600);
@@ -73,6 +80,9 @@ log('A: step2 reached in', ((Date.now() - t0) / 1000).toFixed(1), 's');
 await page.waitForTimeout(6000); // iframe engine boot
 await shot('A2-step2-preview');
 
+// 队列里可能还有服务端草稿：先切到本次上传的企鹅
+await modal.getByText('可爱玩偶·企鹅').first().click();
+await page.waitForTimeout(1500);
 log('A: rotate Z 0 then Z 180 (flip then restore) and capture poster');
 await modal.getByRole('button', { name: 'Z 0°' }).click();
 await page.waitForTimeout(6000);
@@ -113,17 +123,22 @@ await modal2.locator('input[type=file]').setInputFiles([
 ]);
 await page.waitForTimeout(800);
 const rows = modal2.locator('input.ant-input');
-const n = await rows.count();
-log('B rows=', JSON.stringify(await rows.evaluateAll((els) => els.map((e) => e.value))),
-  'drafts=', await page.evaluate(() => localStorage.getItem('web3d:upload-wizard-drafts:v1')));
-check.push(['B 批量两行', n === 2]);
-if (n >= 2) {
-  await rows.nth(0).fill('可爱玩偶·机器人头');
-  await rows.nth(1).fill('可爱玩偶·毛绒 Logo 台座');
-}
+const namesBefore = await rows.evaluateAll((els) => els.map((e) => e.value));
+log('B rows=', JSON.stringify(namesBefore));
+check.push(['B 批量两行(两个新文件都在)', namesBefore.includes('robot-head') && namesBefore.includes('furry-logo-pedestal')]);
+const rowOf = (stem) => modal2.locator('div').filter({ has: modal2.locator(`input.ant-input[value="${stem}"]`) }).last();
+// 直接按"行内 input 的当前值"定位，避免草稿占位导致索引错位
+const rowByName = async (stem) => {
+  const idx = (await rows.evaluateAll((els) => els.map((e) => e.value))).indexOf(stem);
+  return idx;
+};
+const i1 = await rowByName('robot-head');
+const i2 = await rowByName('furry-logo-pedestal');
+if (i1 >= 0) await rows.nth(i1).fill('可爱玩偶·机器人头');
+if (i2 >= 0) await rows.nth(i2).fill('可爱玩偶·毛绒 Logo 台座');
 const tas = modal2.locator('textarea');
-await tas.nth(0).fill('圆柱机器人头部，金属橙白配色，圆形镜头眼；批量测试行 A。');
-await tas.nth(1).fill('毛绒质感的品牌 Logo 台座，可用于展台底座；批量测试行 B。');
+if (i1 >= 0) await tas.nth(i1).fill('圆柱机器人头部，金属橙白配色，圆形镜头眼；批量测试行 A。');
+if (i2 >= 0) await tas.nth(i2).fill('毛绒质感的品牌 Logo 台座，可用于展台底座；批量测试行 B。');
 await shot('B1-batch-filled');
 
 log('B: upload batch …');

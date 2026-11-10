@@ -4,6 +4,7 @@
  * 场景：向导走到第 2/3 步关掉弹框、或浏览器刷新/断电 —— 已上传但还没发布完的模型不能丢。
  * 只持久化"已有服务端 id"的项（文件对象无法序列化）；未上传的文件在关闭时本来就没入库，不在此列。
  */
+import { axiosInstance } from '@/admin/core/providers';
 import type { PoseDeg } from '../api/modelTransform';
 
 export interface WizardDraft {
@@ -60,4 +61,53 @@ export function subscribeDrafts(cb: () => void): () => void {
     window.removeEventListener(EVT, cb);
     window.removeEventListener('storage', onStorage);
   };
+}
+
+/** 服务端"待完善"模型 → 草稿（跨设备/清缓存可恢复）
+ *  合并策略：以服务端为准（已发布/已删的本地项自动淘汰），本地未保存的编辑优先保留
+ */
+export async function syncServerDrafts(): Promise<WizardDraft[]> {
+  const res = await axiosInstance.get<{ data: Array<Record<string, unknown>> }>('/models/drafts');
+  const rows = res.data?.data || [];
+  const local = loadDrafts();
+  const localMap = new Map(local.map((d) => [d.id, d]));
+
+  const toDeg = (rad: number): number => {
+    const deg = Math.round((rad * 180) / Math.PI * 10000) / 10000;
+    return deg;
+  };
+  const mapped: WizardDraft[] = rows.map((r) => {
+    const id = String(r.id);
+    const meta = (r.metadataJson || {}) as { renderConfig?: { modelTransform?: { rotation?: number[]; position?: number[]; scale?: unknown } } };
+    const mt = meta.renderConfig?.modelTransform;
+    const base = localMap.get(id);
+    const serverDraft: WizardDraft = {
+      id,
+      name: String(r.name || ''),
+      description: String(r.description || ''),
+      category: String(r.category || 'other'),
+      transform: mt?.rotation ? {
+        rotation: [toDeg(Number(mt.rotation[0] || 0)), toDeg(Number(mt.rotation[1] || 0)), toDeg(Number(mt.rotation[2] || 0))],
+        position: (mt.position || [0, 0, 0]) as [number, number, number],
+        scale: typeof mt.scale === 'number' ? mt.scale : 1,
+      } : null,
+      posterSaved: !!r.thumbnailUrl,
+      streamUrl: (r.streamUrl as string) || undefined,
+      modelUrl: (r.modelUrl as string) || undefined,
+      savedAt: Date.now(),
+    };
+    if (!base) return serverDraft;
+    return {
+      ...serverDraft,
+      // 本地可能有尚未 PUT 的编辑，优先保留
+      name: base.name || serverDraft.name,
+      description: base.description || serverDraft.description,
+      category: base.category || serverDraft.category,
+      transform: base.transform ?? serverDraft.transform,
+      posterSaved: base.posterSaved || serverDraft.posterSaved,
+    };
+  });
+
+  saveDrafts(mapped);
+  return mapped;
 }

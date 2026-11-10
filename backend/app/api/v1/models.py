@@ -927,6 +927,48 @@ async def get_model_stats(
     }
 
 
+@router.get("/drafts")
+async def list_model_drafts(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin", "editor")),
+):
+    """待完善/待发布模型（上传向导中断后的恢复源）
+
+    判定：status='pending' 且（无海报 OR 无详细介绍 OR metadata_json.wizard_draft=true）。
+    —— 与浏览器 localStorage 无关，换设备/清缓存也能接着填。
+    注意：本路由必须注册在 /{model_id} 之前，否则会被动态段吞掉。
+    """
+    from sqlalchemy import or_
+
+    stmt = (
+        select(Model3D)
+        .where(Model3D.status == "pending")
+        .where(or_(
+            Model3D.thumbnail_url.is_(None),
+            Model3D.thumbnail_url == "",
+            Model3D.description.is_(None),
+            Model3D.description == "",
+        ))
+        .order_by(Model3D.created_at.desc())
+        .limit(200)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    data = [{
+        "id": m.id,
+        "name": m.name,
+        "description": m.description,
+        "category": m.category,
+        "format": m.format,
+        "modelUrl": m.model_url,
+        "streamUrl": m.stream_url,
+        "thumbnailUrl": m.thumbnail_url,
+        "metadataJson": m.metadata_json,
+        "cameraParams": m.camera_params,
+        "createdAt": m.created_at.isoformat() if m.created_at else None,
+    } for m in rows]
+    return {"data": data, "total": len(data)}
+
+
 @router.get("/{model_id}", response_model=ModelResponse)
 async def get_model(
     model_id: str,
@@ -1520,6 +1562,19 @@ async def delete_model(
     return None
 
 
+def _publish_blockers(model: Model3D) -> list[str]:
+    """审核通过前的必填校验：海报(缩略图) + 详细介绍。
+
+    —— 前端展示卡会直接吃 thumbnail_url；缺海报就是"骰子占位图"，所以后端必须兜底。
+    """
+    miss: list[str] = []
+    if not (model.thumbnail_url or "").strip():
+        miss.append("缺开场画面/海报")
+    if not (model.description or "").strip():
+        miss.append("缺详细介绍")
+    return miss
+
+
 @router.post("/{model_id}/review", response_model=ModelResponse)
 async def review_model(
     model_id: str,
@@ -1542,6 +1597,14 @@ async def review_model(
             detail="Model not found"
         )
     
+    if review_data.status == ModelStatus.APPROVED:
+        blockers = _publish_blockers(model)
+        if blockers:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="未填写完整，不能审核通过：" + "、".join(blockers),
+            )
+
     # 更新审核信息
     model.status = review_data.status.value
     model.reviewed_by = current_user.id
@@ -1641,7 +1704,14 @@ async def batch_review(
             detail="No models found with provided IDs"
         )
     
+    skipped: list[dict] = []
+    approved_ids: list[str] = []
     for model in models:
+        if review_data.status == ModelStatus.APPROVED:
+            blockers = _publish_blockers(model)
+            if blockers:
+                skipped.append({"id": str(model.id), "name": model.name, "reason": "、".join(blockers)})
+                continue
         model.status = review_data.status.value
         model.reviewed_by = current_user.id
         model.reviewed_at = datetime.utcnow()
@@ -1657,10 +1727,16 @@ async def batch_review(
             model.name or str(model.id), status=model.status,
             detail=review_data.rejection_reason if review_data.rejection_reason else None,
         )
+        if review_data.status == ModelStatus.APPROVED:
+            approved_ids.append(str(model.id))
 
-    logger.info(f"Batch review performed on {len(models)} models by {current_user.username}")
+    logger.info(f"Batch review performed on {len(models)} models by {current_user.username} (skipped {len(skipped)})")
 
-    return {"message": f"Successfully reviewed {len(models)} models"}
+    return {
+        "message": f"Successfully reviewed {len(models) - len(skipped)} models",
+        "approved": approved_ids,
+        "skipped": skipped,
+    }
 
 
 @router.patch("/{model_id}/archive")

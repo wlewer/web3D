@@ -44,7 +44,7 @@ import { modelApi } from '../api';
 import { debugPush } from '../../../core/utils/debugLog';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
 import UploadWizard from '../components/UploadWizard';
-import { loadDrafts, subscribeDrafts } from '../components/wizardDrafts';
+import { loadDrafts, subscribeDrafts, syncServerDrafts } from '../components/wizardDrafts';
 import { getCategoryOptions, createCategory, refreshCategories, subscribeCategories, getCategoriesVersion, getCachedCategories } from '../categoryOptions';
 import { modelCategoriesApi, type ModelCategoryItem } from '../api/modelCategories';
 import { tf } from '@/i18n/dict';
@@ -1239,6 +1239,8 @@ export const ModelList: React.FC = () => {
 
   // 首次进入拉取服务端类型字典（失败保留内置兜底）
   useEffect(() => { void refreshCategories().catch(() => {}); }, []);
+  // 首次进入与服务端"待完善"列表对齐（换设备/清缓存也能续传）
+  useEffect(() => { void syncServerDrafts().catch(() => {}); }, []);
 
   const loadTypeRows = useCallback(async () => {
     setTypeBusy(true);
@@ -1489,8 +1491,9 @@ export const ModelList: React.FC = () => {
       });
       message.success(status === 'approved' ? '审核通过' : '已驳回');
       refetchDataRef.current();
-    } catch {
-      message.error(tf('审核失败'));
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+      message.error(typeof d === 'string' ? d : tf('审核失败'));
     }
   }, []);
 
@@ -2489,7 +2492,7 @@ export const ModelList: React.FC = () => {
                 showSearch
                 optionFilterProp="label"
                 value={record.category}
-                options={[...categoryOptionsAll, { value: '__add__', label: tf('＋ 新增类型…') }]}
+                options={[{ value: '__add__', label: tf('＋ 新增类型…') }, ...categoryOptionsAll]}
                 style={{ width: 84, fontSize: 12 }}
                 popupMatchSelectWidth={160}
                 onClick={(e) => e.stopPropagation()}
@@ -2498,6 +2501,15 @@ export const ModelList: React.FC = () => {
                   void handleSetCategory(record, v);
                 }}
               />
+              <Tooltip title="新增类型">
+                <Button
+                  type="text"
+                  size="small"
+                  className="model-category-add"
+                  icon={<PlusOutlined />}
+                  onClick={(e) => { e.stopPropagation(); setCategoryAddFor(record); setCategoryAddName(''); }}
+                />
+              </Tooltip>
               {record.status === 'pending' && (
                 <Badge status="processing" color="gold" />
               )}
@@ -2517,7 +2529,7 @@ export const ModelList: React.FC = () => {
           size="small"
           value={category}
           bordered={false}
-          options={[...categoryOptionsAll, { value: '__add__', label: tf('＋ 新增类型…') }]}
+          options={[{ value: '__add__', label: tf('＋ 新增类型…') }, ...categoryOptionsAll]}
           style={{ width: 108 }}
           popupMatchSelectWidth={160}
           onChange={(v: string) => {
@@ -3046,17 +3058,25 @@ export const ModelList: React.FC = () => {
               }}
             />
           </Tooltip>
-          {record.status === 'pending' && (
+          {record.status === 'pending' && (() => {
+            // 未填完整（缺海报/缺介绍）不给通过 —— 与后端 _publish_blockers 同口径
+            const missing: string[] = [];
+            if (!record.thumbnailUrl) missing.push(tf('开场画面/海报'));
+            if (!(record.description || '').trim()) missing.push(tf('详细介绍'));
+            const canApprove = missing.length === 0;
+            return (
             <>
               <Popconfirm
-                title={tf('通过该模型？')}
+                title={canApprove ? tf('通过该模型？') : `未填写完整（缺${missing.join('、')}），请先在编辑里补齐`}
                 onConfirm={() => handleReview(record.id, 'approved')}
+                disabled={!canApprove}
               >
                 <Button
                   type="link"
                   size="small"
                   icon={<CheckCircleOutlined />}
-                  style={{ color: '#52c41a' }}
+                  disabled={!canApprove}
+                  style={{ color: canApprove ? '#52c41a' : '#bfbfbf' }}
                 />
               </Popconfirm>
               <Popconfirm
@@ -3071,7 +3091,8 @@ export const ModelList: React.FC = () => {
                 />
               </Popconfirm>
             </>
-          )}
+            );
+          })()}
           {(() => {
             const badge = getModelBadge(record);
             // ★ 流式（SOG/LOD）或打包 SOG 模型均可重导 LOD；已建 LOD 的模型也能「重导」
@@ -3384,7 +3405,7 @@ export const ModelList: React.FC = () => {
                   type="primary"
                   size="small"
                   icon={<PlusOutlined />}
-                  onClick={() => setWizardOpen(true)}
+                  onClick={() => { void syncServerDrafts().catch(() => {}).finally(() => setWizardOpen(true)); }}
                 >
                   {draftCount > 0 ? `继续上传（待传 ${draftCount}）` : '上传模型'}
                 </Button>
@@ -3618,8 +3639,8 @@ export const ModelList: React.FC = () => {
       {wizardOpen && (
         <UploadWizard
           open={wizardOpen}
-          onClose={() => setWizardOpen(false)}
-          onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); }}
+          onClose={() => { setWizardOpen(false); void syncServerDrafts().catch(() => {}); }}
+          onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); void syncServerDrafts().catch(() => {}); }}
           onLegacyUpload={handleOpenUpload}
         />
       )}

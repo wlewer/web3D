@@ -227,7 +227,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
     setBusy('');
     if (ok === 0) { message.error(tf('全部上传失败，请查看每行错误')); return false; }
     message.success(`已上传 ${ok}/${todo.length}`);
-    setCursor(0);
+    // 恢复的草稿会排在前面：定位到本次新上传的第一条，避免"摆正/海报"改到别的模型上
+    const firstNew = todo[0]?.key;
+    const idx = items.findIndex((i) => i.key === firstNew);
+    setCursor(idx >= 0 ? idx : 0);
     return true;
   };
 
@@ -368,11 +371,17 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
           ...flags,
         } as never);
       }
+      let skipped: Array<{ id: string; name: string; reason: string }> = [];
       if (approveOnPublish) {
-        await modelApi.batchReview({ ids: ready.map((it) => it.id as string), status: 'approved' });
+        const resp = await modelApi.batchReview({ ids: ready.map((it) => it.id as string), status: 'approved' });
+        skipped = ((resp?.data as { skipped?: Array<{ id: string; name: string; reason: string }> })?.skipped) || [];
       }
       // 已处理完的项立即从"待传草稿"里摘除（组件随即卸载，依赖 effect 会来不及跑）
-      removeDrafts(ready.map((it) => it.id as string));
+      const skippedIds = new Set(skipped.map((x) => x.id));
+      removeDrafts(ready.filter((it) => !skippedIds.has(it.id as string)).map((it) => it.id as string));
+      if (skipped.length) {
+        message.warning(`${skipped.length} 个模型未填写完整，未发布：` + skipped.map((x) => `${x.name}（${x.reason}）`).join('；'));
+      }
       message.success(approveOnPublish
         ? `已发布 ${ready.length} 个模型（审核通过，前台可见）`
         : `已保存 ${ready.length} 个模型（仍为待审核，前台暂不可见）`);
@@ -469,7 +478,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   />
                   <Select
                     value={it.category}
-                    options={[...categoryOptions, { value: '__add__', label: '＋ 新增类型…' }]}
+                    options={[{ value: '__add__', label: '＋ 新增类型…' }, ...categoryOptions]}
                     showSearch
                     optionFilterProp="label"
                     onChange={(v: string) => {
@@ -673,7 +682,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   <Select
                     size="small"
                     value={r.category}
-                    options={[...categoryOptions, { value: '__add__', label: '＋ 新增类型…' }]}
+                    options={[{ value: '__add__', label: '＋ 新增类型…' }, ...categoryOptions]}
                     showSearch
                     optionFilterProp="label"
                     style={{ width: 112 }}
