@@ -16,7 +16,7 @@
  *   - 竖线摆正 / 平面摆正（未验证的算法，容易把模型扶歪）→ 只留「旋转 ±90/180」与「进编辑器摆正」
  *   - 自动旋转/转速（预览里不驱动引擎，属于假控件）
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert, Button, Descriptions, Empty, Input, InputNumber, Modal, Segmented, Select, Slider, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
@@ -25,7 +25,7 @@ import { DeleteOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons'
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
 import { poseToStored, ENGINE_BASELINE, type PoseDeg } from '../api/modelTransform';
-import { getCategoryOptions, categoryLabel } from '../categoryOptions';
+import { getCategoryOptions, categoryLabel, createCategory, refreshCategories, subscribeCategories, getCategoriesVersion } from '../categoryOptions';
 import { loadDrafts, saveDrafts, removeDrafts, type WizardDraft } from './wizardDrafts';
 import { tf } from '@/i18n/dict';
 
@@ -124,7 +124,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   const [step, setStep] = useState(0);
   // ★ 恢复未传完/未发布的草稿（关弹框、刷新、断电后仍可继续）
   const [items, setItems] = useState<WizardItem[]>(() => loadDrafts().map(draftToItem));
-  const categoryOptions = useMemo(() => getCategoryOptions(items.map((i) => i.category)), [items]);
+  const catVersion = useSyncExternalStore(subscribeCategories, getCategoriesVersion, () => 0);
+  const categoryOptions = useMemo(
+    () => getCategoryOptions(items.map((i) => i.category)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [items, catVersion],
+  );
+  // 服务端类型字典（含新增项）
+  useEffect(() => { void refreshCategories().catch(() => {}); }, []);
+  const [addCatFor, setAddCatFor] = useState<string | null>(null);
+  const [addCatName, setAddCatName] = useState('');
 
   // 队列里有服务端 id 的项 → 持续持久化（localStorage）；无 id 的文件无法序列化，不落草稿
   useEffect(() => {
@@ -460,10 +469,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   />
                   <Select
                     value={it.category}
-                    options={categoryOptions}
+                    options={[...categoryOptions, { value: '__add__', label: '＋ 新增类型…' }]}
                     showSearch
                     optionFilterProp="label"
-                    onChange={(v: string) => patch(it.key, { category: v })}
+                    onChange={(v: string) => {
+                      if (v === '__add__') { setAddCatFor(it.key); setAddCatName(''); return; }
+                      patch(it.key, { category: v });
+                    }}
                   />
                   <Input.TextArea
                     value={it.description}
@@ -661,11 +673,14 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   <Select
                     size="small"
                     value={r.category}
-                    options={categoryOptions}
+                    options={[...categoryOptions, { value: '__add__', label: '＋ 新增类型…' }]}
                     showSearch
                     optionFilterProp="label"
                     style={{ width: 112 }}
-                    onChange={(v: string) => patch(r.key, { category: v })}
+                    onChange={(v: string) => {
+                      if (v === '__add__') { setAddCatFor(r.key); setAddCatName(''); return; }
+                      patch(r.key, { category: v });
+                    }}
                   />
                 ),
               },
@@ -707,6 +722,38 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
           </Space>
         </>
       )}
+      {/* 向导内新增类型（写服务端字典） */}
+      <Modal
+        title="新增模型类型"
+        open={!!addCatFor}
+        onCancel={() => setAddCatFor(null)}
+        okText="保存并应用"
+        cancelText="取消"
+        width={420}
+        onOk={async () => {
+          const name = addCatName.trim();
+          if (!name) { message.warning('请输入类型名称'); return; }
+          try {
+            const created = await createCategory(name);
+            if (addCatFor && created) patch(addCatFor, { category: created.code });
+            setAddCatFor(null);
+            setAddCatName('');
+          } catch (e) {
+            const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+            message.error(d || '新增类型失败');
+          }
+        }}
+      >
+        <Input
+          value={addCatName}
+          onChange={(e) => setAddCatName(e.target.value)}
+          maxLength={20}
+          placeholder="如：玩偶 / 花卉 / 文创"
+        />
+        <div style={{ color: '#999', fontSize: 12, marginTop: 6 }}>
+          新类型写入服务端字典，列表筛选/上传向导/编辑弹窗同步可用。
+        </div>
+      </Modal>
     </Modal>
   );
 };

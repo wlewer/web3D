@@ -34,6 +34,8 @@ from app.models.llm_model import LLMModelConfig  # noqa: F401
 # 3DGS 空间展厅：场景编排三表（scenes / scene_instances / scene_annotations）
 # 遗漏 import 会导致 schema_sync 不建表（见文件头「ORM 表遗漏」防线）
 from app.models.scene import Scene, SceneInstance, SceneAnnotation  # noqa: F401
+# 模型类型字典（后台可增改排序停用；遗漏 import 会导致 schema_sync 不建表）
+from app.models.model_category import ModelCategoryDict  # noqa: F401
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()

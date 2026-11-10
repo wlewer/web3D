@@ -1387,7 +1387,7 @@ async def create_model(
     new_model = Model3D(
         name=model_data.name,
         description=model_data.description,
-        category=model_data.category.value,
+        category=str(model_data.category),
         format=model_data.format.value,
         model_url=model_data.model_url,
         thumbnail_url=model_data.thumbnail_url,

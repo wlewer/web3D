@@ -28,6 +28,9 @@ from app.api.v1 import system as system_router
 from app.api.v1 import platform_health as platform_health_router
 from app.api.v1 import db_migrate as db_migrate_router
 from app.api.v1 import preview as preview_router
+from app.api.v1 import model_categories as model_categories_router
+# ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
+from app.api.v1 import template_packs as template_packs_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
@@ -277,11 +280,35 @@ def create_application() -> FastAPI:
         redirect_slashes=False,
     )
     
+    # ★ 后端固定文案 i18n（2026-11-10）：在响应出口统一按 Accept-Language / ?lang= 翻译
+    #   HTTPException.detail —— 真源 backend/app/locales/zh-CN.json，译文 {en-US,ja-JP,ko-KR}.json
+    #   全是本地文件（运行时零 API 依赖）；未命中回落中文；i18n 自身异常绝不影响业务响应。
+    from fastapi.responses import JSONResponse as _JSONResponse
+    from starlette.exceptions import HTTPException as _StarletteHTTPException
+    from app.core.i18n import normalize_lang as _normalize_lang, translate_detail as _translate_detail
+
+    @application.exception_handler(_StarletteHTTPException)
+    async def _i18n_http_exception_handler(request, exc):  # noqa: ANN001
+        try:
+            # 优先级：?lang= 显式指定 > Accept-Language > 默认中文
+            lang = _normalize_lang(request.query_params.get("lang") or request.headers.get("accept-language"))
+            detail = _translate_detail(exc.detail, lang)
+        except Exception:  # noqa: BLE001
+            detail = exc.detail
+        return _JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": detail},
+            headers=getattr(exc, "headers", None),
+        )
+
     # 先注册API路由（确保优先级高于静态文件）
     application.include_router(auth.router, prefix="/api/v1/auth", tags=["认证"])
     application.include_router(users.router, prefix="/api/v1/users", tags=["用户"])
     application.include_router(models.router, prefix="/api/v1/models", tags=["3D模型"])
+    application.include_router(model_categories_router.router, prefix="/api/v1", tags=["模型类型字典"])
     application.include_router(templates.router, prefix="/api/v1/templates", tags=["模板"])
+    # 模板库 · 成套模板包（海报/视频/展签/大屏）—— 后台维护、编辑器动态调用
+    application.include_router(template_packs_router.router, prefix="/api/v1", tags=["模板库"])
     application.include_router(generation.router, prefix="/api/v1", tags=["3D生成"])
     application.include_router(experimental.router, prefix="/api/v1", tags=["实验性功能"])
     application.include_router(quota.router, prefix="/api/v1", tags=["额度管理"])
@@ -484,7 +511,13 @@ def create_application() -> FastAPI:
                 resp.headers['content-type'] = cls._guess_mime(fp)
                 resp.headers['Accept-Ranges'] = 'bytes'   # ★ 声明支持 Range（渐进采样探测用）
                 ext = os.path.splitext(fp)[1].lower()
-                if ext in ('.splat', '.ply', '.spz', '.ksplat', '.sog', '.glb', '.gltf', '.webp', '.json'):
+                # ★ 2026-11-09（用户：二次进入别重新下模型）：
+                #   单文件高斯资产（ply/sog/splat/spz/ksplat）内容稳定、重导入通常换新路径，
+                #   给 1 小时强缓存；瓦片 webp 与分块 meta.json 仍走 no-cache（它们会被原地覆盖，
+                #   强缓存会导致"旧瓦片配新索引=彩虹噪点"，历史已踩过）。
+                if ext in ('.ply', '.sog', '.splat', '.spz', '.ksplat'):
+                    resp.headers['Cache-Control'] = 'public, max-age=3600'
+                elif ext in ('.glb', '.gltf', '.webp', '.json'):
                     # ★ 2026-10-16 修正（实测踩坑）：模型资产（瓦片 webp / 分块 meta.json / 根索引
                     #   lod-meta.json）都会被「重导 LOD」**原地覆盖**（同名文件内容全变）。此前
                     #   webp/分块 meta 设 immutable 24h 强缓存，导致客户端拿旧纹理配新索引 →

@@ -10,7 +10,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from 'react';
-import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown,  } from 'antd';
+import { Table, Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown,  } from 'antd';
 import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
@@ -45,7 +45,8 @@ import { debugPush } from '../../../core/utils/debugLog';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
 import UploadWizard from '../components/UploadWizard';
 import { loadDrafts, subscribeDrafts } from '../components/wizardDrafts';
-import { getCategoryOptions, addCustomCategory } from '../categoryOptions';
+import { getCategoryOptions, createCategory, refreshCategories, subscribeCategories, getCategoriesVersion, getCachedCategories } from '../categoryOptions';
+import { modelCategoriesApi, type ModelCategoryItem } from '../api/modelCategories';
 import { tf } from '@/i18n/dict';
 
 const { Option } = Select;
@@ -1224,7 +1225,66 @@ export const ModelList: React.FC = () => {
   // ----- 数据 -----
   const [data, setData] = useState<IModel[]>([]);
   /** 分类下拉：内置 + 自定义 + 当前列表里出现过的值 */
-  const categoryOptionsAll = useMemo(() => getCategoryOptions(data.map((d) => d.category)), [data]);
+  // 类型字典版本号：字典变更（新增/改名/停用）后重算下拉
+  const catVersion = useSyncExternalStore(subscribeCategories, getCategoriesVersion, () => 0);
+  const categoryOptionsAll = useMemo(
+    () => getCategoryOptions(data.map((d) => d.category)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data, catVersion],
+  );
+  const [typeManageOpen, setTypeManageOpen] = useState(false);
+  const [typeRows, setTypeRows] = useState<ModelCategoryItem[]>([]);
+  const [newTypeName, setNewTypeName] = useState('');
+  const [typeBusy, setTypeBusy] = useState(false);
+
+  // 首次进入拉取服务端类型字典（失败保留内置兜底）
+  useEffect(() => { void refreshCategories().catch(() => {}); }, []);
+
+  const loadTypeRows = useCallback(async () => {
+    setTypeBusy(true);
+    try {
+      await refreshCategories();
+      setTypeRows(getCachedCategories() || []);
+    } catch { message.error('加载类型字典失败'); }
+    finally { setTypeBusy(false); }
+  }, []);
+
+  const handleAddType = useCallback(async () => {
+    const name = newTypeName.trim();
+    if (!name) { message.warning('请输入类型名称'); return; }
+    try {
+      await modelCategoriesApi.create({ label: name });
+      setNewTypeName('');
+      await loadTypeRows();
+      message.success(`已新增类型「${name}」`);
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+      message.error(d || '新增失败');
+    }
+  }, [newTypeName, loadTypeRows]);
+
+  const handleUpdateType = useCallback(async (item: ModelCategoryItem, payload: { label?: string; sort_order?: number; enabled?: boolean }) => {
+    if (!item.id) return;
+    try {
+      await modelCategoriesApi.update(item.id, payload);
+      await loadTypeRows();
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+      message.error(d || '更新失败');
+    }
+  }, [loadTypeRows]);
+
+  const handleDeleteType = useCallback(async (item: ModelCategoryItem) => {
+    if (!item.id) return;
+    try {
+      await modelCategoriesApi.remove(item.id);
+      await loadTypeRows();
+      message.success('已删除');
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+      message.error(d || '删除失败');
+    }
+  }, [loadTypeRows]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -2425,6 +2485,9 @@ export const ModelList: React.FC = () => {
               <Select
                 size="small"
                 variant="borderless"
+                className="model-category-select"
+                showSearch
+                optionFilterProp="label"
                 value={record.category}
                 options={[...categoryOptionsAll, { value: '__add__', label: tf('＋ 新增类型…') }]}
                 style={{ width: 84, fontSize: 12 }}
@@ -3325,6 +3388,9 @@ export const ModelList: React.FC = () => {
                 >
                   {draftCount > 0 ? `继续上传（待传 ${draftCount}）` : '上传模型'}
                 </Button>
+                <Button size="small" onClick={() => { setTypeManageOpen(true); void loadTypeRows(); }}>
+                  类型管理
+                </Button>
                 {/* ★ 2026-10-30：生成/转换的统一入口（常驻可见，不依赖选中行）
                     P7 审查修复：① 每个动作语义唯一（不再"勾选后全库变选中"）
                                 ② 会跑分钟级/占 GPU 的动作一律二次确认
@@ -3558,6 +3624,91 @@ export const ModelList: React.FC = () => {
         />
       )}
 
+      {/* 类型字典管理（新增/改名/排序/停用/删除，服务端统一） */}
+      <Modal
+        title="类型字典管理"
+        open={typeManageOpen}
+        onCancel={() => setTypeManageOpen(false)}
+        footer={<Button onClick={() => setTypeManageOpen(false)}>关闭</Button>}
+        width={720}
+      >
+        <Space style={{ marginBottom: 12 }}>
+          <Input
+            value={newTypeName}
+            onChange={(e) => setNewTypeName(e.target.value)}
+            placeholder="新增类型名称（如：玩偶）"
+            style={{ width: 240 }}
+            maxLength={20}
+            onPressEnter={() => void handleAddType()}
+          />
+          <Button type="primary" onClick={() => void handleAddType()}>新增</Button>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            内置类型不可删除，可改名/排序/停用；仍被模型使用的类型需先改类型或停用
+          </Typography.Text>
+        </Space>
+        <Table
+          size="small"
+          rowKey={(r) => r.id || r.code}
+          loading={typeBusy}
+          pagination={false}
+          dataSource={typeRows}
+          columns={[
+            {
+              title: '名称', dataIndex: 'label', width: 180,
+              render: (label: string, r: ModelCategoryItem) => (
+                <Input
+                  size="small"
+                  defaultValue={label}
+                  maxLength={50}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v && v !== label) void handleUpdateType(r, { label: v });
+                  }}
+                />
+              ),
+            },
+            { title: '编码', dataIndex: 'code', width: 130, render: (c: string) => <Tag>{c}</Tag> },
+            {
+              title: '排序', dataIndex: 'sortOrder', width: 90,
+              render: (v: number, r: ModelCategoryItem) => (
+                <InputNumber
+                  size="small"
+                  defaultValue={v}
+                  style={{ width: 70 }}
+                  onBlur={(e) => {
+                    const n = Number((e.target as HTMLInputElement).value);
+                    if (!Number.isNaN(n) && n !== v) void handleUpdateType(r, { sort_order: n });
+                  }}
+                />
+              ),
+            },
+            {
+              title: '启用', dataIndex: 'enabled', width: 70,
+              render: (enabled: boolean, r: ModelCategoryItem) => (
+                <Switch size="small" checked={enabled} onChange={(v) => void handleUpdateType(r, { enabled: v })} />
+              ),
+            },
+            { title: '使用数', dataIndex: 'usage', width: 70 },
+            {
+              title: '类型', dataIndex: 'isBuiltin', width: 70,
+              render: (b: boolean) => (b ? <Tag color="blue">内置</Tag> : <Tag>自定义</Tag>),
+            },
+            {
+              title: '操作', width: 80,
+              render: (_: unknown, r: ModelCategoryItem) => (
+                <Popconfirm
+                  title={r.isBuiltin ? '内置类型不可删除' : `删除类型「${r.label}」？`}
+                  disabled={!!r.isBuiltin}
+                  onConfirm={() => void handleDeleteType(r)}
+                >
+                  <Button size="small" danger disabled={!!r.isBuiltin}>删除</Button>
+                </Popconfirm>
+              ),
+            },
+          ]}
+        />
+      </Modal>
+
       {/* 新增分类（行内 Select 的「＋ 新增类型…」） */}
       <Modal
         title={tf('新增模型类型')}
@@ -3569,10 +3720,15 @@ export const ModelList: React.FC = () => {
         onOk={async () => {
           const name = categoryAddName.trim();
           if (!name) { message.warning(tf('请输入类型名称')); return; }
-          addCustomCategory(name);
-          if (categoryAddFor) await handleSetCategory(categoryAddFor, name);
-          setCategoryAddFor(null);
-          setCategoryAddName('');
+          try {
+            const created = await createCategory(name);
+            if (categoryAddFor && created) await handleSetCategory(categoryAddFor, created.code);
+            setCategoryAddFor(null);
+            setCategoryAddName('');
+          } catch (e) {
+            const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+            message.error(d || '新增类型失败');
+          }
         }}
       >
         <Input
@@ -3582,7 +3738,7 @@ export const ModelList: React.FC = () => {
           placeholder={tf('如：玩偶 / 花卉 / 文创')}
         />
         <div style={{ color: '#999', fontSize: 12, marginTop: 6 }}>
-          新类型会立即出现在筛选、上传向导与编辑弹窗中；本机记住，跨模型可用。
+          新类型会立即写入服务端字典，出现在筛选、上传向导与编辑弹窗中。
         </div>
       </Modal>
 
