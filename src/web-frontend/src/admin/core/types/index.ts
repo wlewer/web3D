@@ -39,7 +39,8 @@ export interface IUserUpdateDTO extends Partial<IUserCreateDTO> {
 
 export type ModelStatus = 'pending' | 'approved' | 'rejected' | 'archived' | 'disabled';
 
-export type ModelCategory = 'character' | 'scene' | 'prop' | 'vehicle' | 'box' | 'animation' | 'nature' | 'animal' | 'architecture' | 'food' | 'industry' | 'art' | 'other';
+// 内置类别 + 允许自定义类别（后端 ModelUpdate.category 接受任意 <=20 字字符串）
+export type ModelCategory = 'character' | 'scene' | 'prop' | 'vehicle' | 'box' | 'animation' | 'nature' | 'animal' | 'architecture' | 'food' | 'industry' | 'art' | 'other' | (string & {});
 
 export interface IModel {
   id: string;

@@ -22,7 +22,7 @@ await p.waitForTimeout(400);
 await modal.locator('input.ant-input').first().fill('阻断测试·机器人头');
 await modal.locator('textarea').first().fill('阻断测试：故意不设置开场画面。');
 await modal.getByRole('button', { name: /上传 1 个并继续/ }).click();
-await modal.getByText('朝向（写 renderConfig.modelTransform）').waitFor({ timeout: 120000 });
+await modal.getByText('旋转工具').waitFor({ timeout: 120000 });
 await p.waitForTimeout(1500);
 await modal.locator('button:has-text("保存并下一个")').click();
 await modal.getByText('为这批模型生成碰撞体').waitFor({ timeout: 40000 });

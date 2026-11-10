@@ -23,7 +23,7 @@ const browser = await pw.chromium.launch({
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 const pageErrors = [];
 page.on('response', (r) => { if (r.url().includes('/api/v1/models') && r.status() >= 400) pageErrors.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()}`); });
-page.on('requestfailed', (r) => { if (r.url().includes('/api/v1/')) pageErrors.push(`REQFAIL ${r.request().method()} ${r.url()} ${r.failure()?.errorText}`); });
+page.on('requestfailed', (r) => { if (r.url().includes('/api/v1/')) pageErrors.push(`REQFAIL ${r.method()} ${r.url()} ${r.failure()?.errorText}`); });
 page.on('pageerror', (e) => pageErrors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('[antd: message]')) pageErrors.push(`console:${m.text().slice(0, 200)}`); });
 
@@ -37,6 +37,9 @@ const shot = async (name) => { await page.screenshot({ path: `${OUT}/${name}.png
 const check = [];
 
 await page.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
+// 清掉上次遗留草稿，保证用例从干净队列开始
+await page.evaluate(() => localStorage.removeItem('web3d:upload-wizard-drafts:v1'));
+await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(1500);
 await page.getByText('共', { exact: false }).first().waitFor({ timeout: 30000 }).catch(() => {});
 await page.waitForTimeout(1200);
@@ -61,7 +64,7 @@ log('A: upload (autoLod=true) …');
 await modal.getByRole('button', { name: /上传 1 个并继续/ }).click();
 const t0 = Date.now();
 const okStep2 = await Promise.race([
-  modal.getByText('朝向（写 renderConfig.modelTransform）').waitFor({ timeout: 240000 }).then(() => true),
+  modal.getByText('旋转工具').waitFor({ timeout: 240000 }).then(() => true),
   modal.locator('.ant-message-error, .ant-message-warning').first().waitFor({ timeout: 240000 }).then(async (el) => { log('toast:', await el.textContent()); return false; }),
 ]).catch((e) => { log('upload wait error:', String(e).slice(0, 160)); return false; });
 check.push(['A 上传并进入第 2 步', okStep2]);
@@ -70,20 +73,24 @@ log('A: step2 reached in', ((Date.now() - t0) / 1000).toFixed(1), 's');
 await page.waitForTimeout(6000); // iframe engine boot
 await shot('A2-step2-preview');
 
-log('A: rotate Z +180 twice (flip then restore) and capture poster');
-await modal.getByRole('button', { name: 'Z +180°' }).click();
+log('A: rotate Z 0 then Z 180 (flip then restore) and capture poster');
+await modal.getByRole('button', { name: 'Z 0°' }).click();
 await page.waitForTimeout(6000);
-await modal.getByRole('button', { name: 'Z +180°' }).click();
+await modal.getByRole('button', { name: 'Z 180°' }).click();
 await page.waitForTimeout(6000);
 const zText = (await modal.locator('text=/当前：X/').first().textContent())?.trim();
-log('A: pose after two rotations:', zText);
-check.push(['A 两次 Z+180 回到 180°', !!zText && zText.includes('180')]);
+log('A: pose after rotations:', zText);
+check.push(['A 旋转后回到 Z180', !!zText && zText.includes('Z 180')]);
 await modal.getByRole('button', { name: /用当前视角设为开场画面/ }).click();
 const posterOk = await modal.locator('text=海报✓').first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
 check.push(['A 开场画面/海报已保存', posterOk]);
 await shot('A3-step2-poster');
 
+await page.screenshot({ path: `${OUT}/A3b-before-next.png` });
 await modal.locator('button:has-text("保存并下一个")').click();
+await page.waitForTimeout(3000);
+await page.screenshot({ path: `${OUT}/A3c-after-next.png` });
+log('A: step texts=', JSON.stringify(await modal.locator('.ant-steps-item-title').evaluateAll((els) => els.map((e) => e.textContent))));
 await modal.getByText('为这批模型生成碰撞体').waitFor({ timeout: 40000 });
 await modal.getByRole('button', { name: /跳\s*过/ }).click();
 await modal.getByText('详细介绍（发布前必填）').waitFor({ timeout: 40000 });
@@ -98,7 +105,7 @@ await shot('A5-after-publish');
 
 /* ---------------- B. 批量第 1 步 ---------------- */
 log('B: batch pick 2 files');
-await page.getByRole('button', { name: /上传模型/ }).first().click();
+await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 const modal2 = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal2.waitFor({ state: 'visible', timeout: 20000 });
 await modal2.locator('input[type=file]').setInputFiles([
@@ -107,6 +114,8 @@ await modal2.locator('input[type=file]').setInputFiles([
 await page.waitForTimeout(800);
 const rows = modal2.locator('input.ant-input');
 const n = await rows.count();
+log('B rows=', JSON.stringify(await rows.evaluateAll((els) => els.map((e) => e.value))),
+  'drafts=', await page.evaluate(() => localStorage.getItem('web3d:upload-wizard-drafts:v1')));
 check.push(['B 批量两行', n === 2]);
 if (n >= 2) {
   await rows.nth(0).fill('可爱玩偶·机器人头');
@@ -119,7 +128,7 @@ await shot('B1-batch-filled');
 
 log('B: upload batch …');
 await modal2.getByRole('button', { name: /上传 2 个并继续/ }).click();
-const okBatch = await modal2.getByText('朝向（写 renderConfig.modelTransform）').waitFor({ timeout: 300000 }).then(() => true).catch(() => false);
+const okBatch = await modal2.getByText('旋转工具').waitFor({ timeout: 300000 }).then(() => true).catch(() => false);
 check.push(['B 批量上传后进入第 2 步', okBatch]);
 await shot('B2-batch-step2');
 await modal2.getByRole('button', { name: /取\s*消/ }).click().catch(() => {});
@@ -135,6 +144,7 @@ const drafts = arr.filter((m) => m.name === '可爱玩偶·机器人头' || m.na
 check.push(['API 批量两条仍是 pending', drafts.length === 2 && drafts.every((m) => m.status === 'pending')]);
 
 log('cleanup batch drafts');
+await page.evaluate(() => localStorage.removeItem('web3d:upload-wizard-drafts:v1'));
 for (const d of drafts) await fetch(`${API}/models/${d.id}`, { method: 'DELETE', headers: auth }).catch(() => {});
 
 log('pageErrors=', pageErrors.length);

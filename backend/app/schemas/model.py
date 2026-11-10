@@ -53,7 +53,8 @@ class ModelBase(BaseModel):
     """模型基础Schema"""
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
-    category: ModelCategory = ModelCategory.OTHER
+    # ★ 2026-11-10：分类放开为字符串（支持后台自定义新增类型），默认 other
+    category: str = Field('other', max_length=20)
     format: ModelFormat
     model_url: str
     thumbnail_url: Optional[str] = None
@@ -86,7 +87,7 @@ class ModelUpdate(BaseModel):
     """更新模型Schema"""
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
-    category: Optional[ModelCategory] = None
+    category: Optional[str] = Field(None, max_length=20)  # ★ 允许自定义分类
     thumbnail_url: Optional[str] = None
     tags: Optional[List[str]] = None
     metadata_json: Optional[Dict[str, Any]] = None
@@ -197,7 +198,6 @@ class ModelResponse(ModelBase):
         并对枚举字段做容错，避免单条脏数据导致整个列表接口 500。"""
         # 枚举合法值集合
         valid_formats = {f.value for f in ModelFormat}
-        valid_categories = {c.value for c in ModelCategory}
         valid_status = {s.value for s in ModelStatus}
 
         def _safe_enum(value, valid_set, default):
@@ -212,8 +212,6 @@ class ModelResponse(ModelBase):
             # 枚举容错（dict 输入）
             if 'format' in data:
                 data['format'] = _safe_enum(data['format'], valid_formats, 'glb')
-            if 'category' in data:
-                data['category'] = _safe_enum(data['category'], valid_categories, 'other')
             if 'status' in data:
                 data['status'] = _safe_enum(data['status'], valid_status, 'pending')
         else:
@@ -225,7 +223,6 @@ class ModelResponse(ModelBase):
             # 枚举容错（ORM 输入）
             for field, valid_set, default in (
                 ('format', valid_formats, 'glb'),
-                ('category', valid_categories, 'other'),
                 ('status', valid_status, 'pending'),
             ):
                 cur = getattr(data, field, None)

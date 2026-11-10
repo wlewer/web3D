@@ -9,7 +9,7 @@
  * - 流式渲染状态展示与服务端筛选
  */
 
-import React, { useState, useEffect, useRef, useMemo, useCallback, Fragment } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from 'react';
 import { Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown,  } from 'antd';
 import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
@@ -44,6 +44,9 @@ import { modelApi } from '../api';
 import { debugPush } from '../../../core/utils/debugLog';
 import { ModelPreviewModal } from '../components/ModelPreviewModal';
 import UploadWizard from '../components/UploadWizard';
+import { loadDrafts, subscribeDrafts } from '../components/wizardDrafts';
+import { getCategoryOptions, addCustomCategory } from '../categoryOptions';
+import { tf } from '@/i18n/dict';
 
 const { Option } = Select;
 
@@ -67,28 +70,11 @@ const SORT_FIELD_MAP: Record<string, string> = {
 
 /** 状态映射 */
 const statusMap: Record<ModelStatus, { color: string; text: string }> = {
-  pending: { color: 'gold', text: '待审核' },
-  approved: { color: 'green', text: '已通过' },
-  rejected: { color: 'red', text: '已驳回' },
-  archived: { color: 'default', text: '已归档' },
-  disabled: { color: '#999', text: '已禁用' },
-};
-
-/** 分类映射 */
-const categoryMap: Record<ModelCategory, string> = {
-  character: '角色',
-  scene: '场景',
-  prop: '道具',
-  vehicle: '载具',
-  box: '盒子',
-  animation: '动画',
-  nature: '自然',
-  animal: '动物',
-  architecture: '建筑',
-  food: '食品',
-  industry: '工业',
-  art: '艺术',
-  other: '其他',
+  pending: { color: 'gold', text: tf('待审核') },
+  approved: { color: 'green', text: tf('已通过') },
+  rejected: { color: 'red', text: tf('已驳回') },
+  archived: { color: 'default', text: tf('已归档') },
+  disabled: { color: '#999', text: tf('已禁用') },
 };
 
 /** 格式映射 */
@@ -434,9 +420,9 @@ const CollisionOptsForm: React.FC<{
     <Row gutter={8} style={{ marginBottom: 6 }}>
       <Col span={6}>
         <ParamLabel text="体素边长 (m)" tip={<>
-          <div>把场景切成多大的小方块来做碰撞。默认 <b>0.05m</b>。</div>
-          <div style={{ marginTop: 4 }}>越小越精细（薄墙/细小机器也能挡），但体素数 ≈ 长×高×宽 ÷ 边长³ 会暴涨 ⇒ GPU 体素化变慢甚至卡死。</div>
-          <div style={{ marginTop: 4, color: '#faad14' }}>超预算会被「自动放宽」或混合内部预算自动放大（大车间实际可能到 0.1~0.2m）。建议：普通房间 0.05；大车间 0.08~0.10。</div>
+          <div>{tf('把场景切成多大的小方块来做碰撞。默认')} <b>0.05m</b>。</div>
+          <div style={{ marginTop: 4 }}>{tf('越小越精细（薄墙/细小机器也能挡），但体素数 ≈ 长×高×宽 ÷ 边长³ 会暴涨 ⇒ GPU 体素化变慢甚至卡死。')}</div>
+          <div style={{ marginTop: 4, color: '#faad14' }}>{tf('超预算会被「自动放宽」或混合内部预算自动放大（大车间实际可能到 0.1~0.2m）。建议：普通房间 0.05；大车间 0.08~0.10。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.01} max={0.5} step={0.01}
@@ -446,9 +432,9 @@ const CollisionOptsForm: React.FC<{
       </Col>
       <Col span={6}>
         <ParamLabel text="实体阈值（不透明度）" tip={<>
-          <div>判断一个体素算不算「实心」的门槛，默认 <b>0.10</b>（范围 0.01~0.99）。</div>
-          <div style={{ marginTop: 4 }}>调小 ⇒ 更实（薄/淡的结构也算挡），但容易把空气和噪点判成墙、越走越窄；调大 ⇒ 更虚（淡墙/玻璃可能漏穿）。</div>
-          <div style={{ marginTop: 4 }}>没有明确理由就保持 0.10（与官方默认一致）。</div>
+          <div>{tf('判断一个体素算不算「实心」的门槛，默认')} <b>0.10</b>（范围 0.01~0.99）。</div>
+          <div style={{ marginTop: 4 }}>{tf('调小 ⇒ 更实（薄/淡的结构也算挡），但容易把空气和噪点判成墙、越走越窄；调大 ⇒ 更虚（淡墙/玻璃可能漏穿）。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('没有明确理由就保持 0.10（与官方默认一致）。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.01} max={0.99} step={0.01}
@@ -458,9 +444,9 @@ const CollisionOptsForm: React.FC<{
       </Col>
       <Col span={6}>
         <ParamLabel text="胶囊高 (m)" tip={<>
-          <div>验收「站得下 / 过得去」用的<b>人体高度</b>，默认 <b>1.7m</b>（运行时 1.5m 高 + 0.2m 悬空）。</div>
+          <div>{tf('验收「站得下 / 过得去」用的')}<b>{tf('人体高度')}</b>，默认 <b>1.7m</b>（运行时 1.5m 高 + 0.2m 悬空）。</div>
           <div style={{ marginTop: 4, color: '#faad14' }}>必须 ≥ 运行时胶囊高，否则门比实际宽敞 = 假绿（界面说能走，人实际撞头）。</div>
-          <div style={{ marginTop: 4 }}>建议保持 1.7，不要调小。</div>
+          <div style={{ marginTop: 4 }}>{tf('建议保持 1.7，不要调小。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={1.7} max={6} step={0.1}
@@ -470,9 +456,9 @@ const CollisionOptsForm: React.FC<{
       </Col>
       <Col span={6}>
         <ParamLabel text="胶囊半径 (m)" tip={<>
-          <div>人体的<b>横向半径</b>，默认 <b>0.20m</b>（与引擎运行时一致）。</div>
-          <div style={{ marginTop: 4 }}>调小 ⇒ 窄缝被判“能过”，实际会卡住；调大 ⇒ 到处走不通。</div>
-          <div style={{ marginTop: 4 }}>建议与运行时保持一致，不要改。</div>
+          <div>{tf('人体的')}<b>{tf('横向半径')}</b>，默认 <b>0.20m</b>（与引擎运行时一致）。</div>
+          <div style={{ marginTop: 4 }}>{tf('调小 ⇒ 窄缝被判“能过”，实际会卡住；调大 ⇒ 到处走不通。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('建议与运行时保持一致，不要改。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.2} max={3} step={0.05}
@@ -484,9 +470,9 @@ const CollisionOptsForm: React.FC<{
     <Row gutter={8} align="bottom">
       <Col span={8}>
         <ParamLabel text="补全距离 (m)" tip={<>
-          <div>把地面碎片/缝隙向外<b>补齐的搜索半径</b>，默认 <b>1.6m</b>。</div>
-          <div style={{ marginTop: 4 }}>调大 ⇒ 地面更连续好走，但可能把空洞/楼下也补成地板；调小 ⇒ 地面碎片多、容易走不通。</div>
-          <div style={{ marginTop: 4 }}>默认 1.6 对多数室内场景够用。</div>
+          <div>{tf('把地面碎片/缝隙向外')}<b>{tf('补齐的搜索半径')}</b>，默认 <b>1.6m</b>。</div>
+          <div style={{ marginTop: 4 }}>{tf('调大 ⇒ 地面更连续好走，但可能把空洞/楼下也补成地板；调小 ⇒ 地面碎片多、容易走不通。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('默认 1.6 对多数室内场景够用。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0.2} max={20} step={0.1}
@@ -495,27 +481,27 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={8}>
-        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>场景类型</div>
+        <div style={{ marginBottom: 3, fontSize: 12, color: '#666' }}>{tf('场景类型')}</div>
         <Select
           size="small" style={{ width: '100%' }}
           value={value.scene_type || 'auto'}
           onChange={(v) => onChange({ ...value, scene_type: v })}
         >
-          <Option value="auto">自动判定（推荐）</Option>
-          <Option value="indoor">室内 Indoor（补外墙封壳）</Option>
-          <Option value="outdoor">户外 Outdoor（补地面）</Option>
-          <Option value="object">单体 Object（不补全）</Option>
+          <Option value="auto">{tf('自动判定（推荐）')}</Option>
+          <Option value="indoor">{tf('室内 Indoor（补外墙封壳）')}</Option>
+          <Option value="outdoor">{tf('户外 Outdoor（补地面）')}</Option>
+          <Option value="object">{tf('单体 Object（不补全）')}</Option>
         </Select>
       </Col>
       <Col span={8}>
         <ParamLabel text="降采样点数" tip={<>
-          <div>体素化前先把点云降采样到多少点。<b>0 = 自动</b>（按源格式决定，通常 20 万）。</div>
-          <div style={{ marginTop: 4 }}>点数越多，墙/机器越细，但解码与体素化时间成倍增加；点太少 splat 会被“摊胖”，把净空糊成实心（走不通）。</div>
-          <div style={{ marginTop: 4, color: '#faad14' }}>建议：普通模型填 0；大车间发现墙/机器糊死或走不通时改 400000。</div>
+          <div>{tf('体素化前先把点云降采样到多少点。')}<b>0 = 自动</b>（按源格式决定，通常 20 万）。</div>
+          <div style={{ marginTop: 4 }}>{tf('点数越多，墙/机器越细，但解码与体素化时间成倍增加；点太少 splat 会被“摊胖”，把净空糊成实心（走不通）。')}</div>
+          <div style={{ marginTop: 4, color: '#faad14' }}>{tf('建议：普通模型填 0；大车间发现墙/机器糊死或走不通时改 400000。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={0} max={8000000} step={50000}
-          placeholder="0=自动"
+          placeholder={tf('0=自动')}
           value={value.decimate_target}
           onChange={(v) => onChange({ ...value, decimate_target: v ?? 0 })}
         />
@@ -530,13 +516,13 @@ const CollisionOptsForm: React.FC<{
             checked={!!value.room_mode}
             onChange={(v: boolean) => onChange({ ...value, room_mode: v, hybrid_mode: v ? false : value.hybrid_mode })}
           />
-          <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>合成房间碰撞</span>
+          <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>{tf('合成房间碰撞')}</span>
           <Tooltip
             title={(
               <div style={{ fontSize: 12, lineHeight: 1.8 }}>
-                <div>跳过 carve，直接用「地板+四周墙」空心壳生成碰撞体，<b>碰撞专用、不动渲染画面</b>。</div>
-                <div style={{ marginTop: 4 }}>适用：地面碎片/拥挤/超大模型——室内能稳定走进；不达标自动回滚旧产物。</div>
-                <div style={{ marginTop: 4, color: '#faad14' }}>代价：房间内部为空（<b>展品不参与碰撞</b>），地面为<b>近似平面</b>。</div>
+                <div>{tf('跳过 carve，直接用「地板+四周墙」空心壳生成碰撞体，')}<b>{tf('碰撞专用、不动渲染画面')}</b>。</div>
+                <div style={{ marginTop: 4 }}>{tf('适用：地面碎片/拥挤/超大模型——室内能稳定走进；不达标自动回滚旧产物。')}</div>
+                <div style={{ marginTop: 4, color: '#faad14' }}>{tf('代价：房间内部为空（')}<b>{tf('展品不参与碰撞')}</b>），地面为<b>{tf('近似平面')}</b>。</div>
               </div>
             )}
           >
@@ -546,9 +532,9 @@ const CollisionOptsForm: React.FC<{
       </Col>
       <Col span={8}>
         <ParamLabel text="房间墙高 (m)" tip={<>
-          <div><b>仅「合成房间碰撞」生效</b>：四周外墙的高度，默认 <b>3.0m</b>。</div>
-          <div style={{ marginTop: 4 }}>太低 ⇒ 相机能看到/越过墙外；太高无副作用但产物略大。</div>
-          <div style={{ marginTop: 4 }}>应 ≥ 模型可走层高；该模式室内为空，<b>展品不参与碰撞</b>。</div>
+          <div><b>{tf('仅「合成房间碰撞」生效')}</b>：四周外墙的高度，默认 <b>3.0m</b>。</div>
+          <div style={{ marginTop: 4 }}>{tf('太低 ⇒ 相机能看到/越过墙外；太高无副作用但产物略大。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('应 ≥ 模型可走层高；该模式室内为空，')}<b>{tf('展品不参与碰撞')}</b>。</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} min={1.5} max={8} step={0.1}
@@ -559,13 +545,13 @@ const CollisionOptsForm: React.FC<{
       </Col>
       <Col span={8}>
         <ParamLabel text="真实地面 Y (m，可负)" tip={<>
-          <div>手填<b>世界坐标系下的地面高度</b>（可负）。<b>留空 = 自动</b>按点云最密层判。</div>
-          <div style={{ marginTop: 4 }}>自动判错（地面偏高/偏低 ⇒ 人悬空或陷地）时手填；合成房间与混合碰撞都会优先用这个值。</div>
-          <div style={{ marginTop: 4 }}>判断方法：在 Showcase 里切行走，看脚下离地大概多少，取反修正。</div>
+          <div>{tf('手填')}<b>{tf('世界坐标系下的地面高度')}</b>（可负）。<b>留空 = 自动</b>{tf('按点云最密层判。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('自动判错（地面偏高/偏低 ⇒ 人悬空或陷地）时手填；合成房间与混合碰撞都会优先用这个值。')}</div>
+          <div style={{ marginTop: 4 }}>{tf('判断方法：在 Showcase 里切行走，看脚下离地大概多少，取反修正。')}</div>
         </>} />
         <InputNumber
           size="small" style={{ width: '100%' }} step={0.1}
-          placeholder="留空=自动判地面"
+          placeholder={tf('留空=自动判地面')}
           value={value.ground_y as any}
           onChange={(v) => onChange({ ...value, ground_y: (v === null || v === undefined) ? null : Number(v) })}
         />
@@ -578,7 +564,7 @@ const CollisionOptsForm: React.FC<{
         checked={!!value.hybrid_mode}
         onChange={(v: boolean) => onChange({ ...value, hybrid_mode: v, room_mode: v ? false : value.room_mode })}
       />
-      <span style={{ color: value.hybrid_mode ? '#1677ff' : '#8c8c8c' }}>混合碰撞（真实几何+补地板）</span>
+      <span style={{ color: value.hybrid_mode ? '#1677ff' : '#8c8c8c' }}>{tf('混合碰撞（真实几何+补地板）')}</span>
       <Tooltip title="保留真实点云粗体素作为墙/展品障碍，另补一层连续地板解决'地面碎片走不通'。比'合成房间'(空壳、展品不参与)更贴近真实；比'常规 carve'更能保证地面连续。需源可解码。">
         <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf' }} />
       </Tooltip>
@@ -590,8 +576,8 @@ const CollisionOptsForm: React.FC<{
         checked={value.auto_room_fallback !== false}
         onChange={(v: boolean) => onChange({ ...value, auto_room_fallback: v })}
       />
-      <span>常规失败时自动改用合成房间兜底</span>
-      <Tooltip title="常规 carve 若判不过几何门（能站但不在室内地面 / 场景走不通），自动改用「地板+四周墙」合成房间，保证有可走进的碰撞体；旧产物 .colbak 保留，可手动重建精确版。">
+      <span>{tf('常规失败时自动改用合成房间兜底')}</span>
+      <Tooltip title={tf('常规 carve 若判不过几何门（能站但不在室内地面 / 场景走不通），自动改用「地板+四周墙」合成房间，保证有可走进的碰撞体；旧产物 .colbak 保留，可手动重建精确版。')}>
         <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf' }} />
       </Tooltip>
     </div>
@@ -600,9 +586,9 @@ const CollisionOptsForm: React.FC<{
       <Tooltip
         title={(
           <div style={{ fontSize: 12, lineHeight: 1.8 }}>
-            <div>胶囊必须 ≥ 运行时（1.5m 高 / 0.2m 半径 / 眼高 1.3m），低于此值服务端会夹紧；其余参数按填写值执行，并在生成记录里保存实际生效值。</div>
+            <div>{tf('胶囊必须 ≥ 运行时（1.5m 高 / 0.2m 半径 / 眼高 1.3m），低于此值服务端会夹紧；其余参数按填写值执行，并在生成记录里保存实际生效值。')}</div>
             <div style={{ marginTop: 4 }}>降采样：0 = 按源格式自动（PLY 小点直连；SOG / 大模型先降到 20 万点，避免 BVH 阶段静默卡住）。</div>
-            <div style={{ marginTop: 4 }}>体素预算：网格体素数超预算会自动放大体素边长；行走可控性建议网格 ≤ 2400 万格。</div>
+            <div style={{ marginTop: 4 }}>{tf('体素预算：网格体素数超预算会自动放大体素边长；行走可控性建议网格 ≤ 2400 万格。')}</div>
           </div>
         )}
       >
@@ -660,32 +646,32 @@ function agoText(iso?: string): string {
 const CollisionInfoTip: React.FC<{ placement?: 'top' | 'right' | 'bottom' }> = ({ placement = 'right' }) => (
   <Popover
     placement={placement}
-    title="碰撞体是什么？为什么需要它？"
+    title={tf('碰撞体是什么？为什么需要它？')}
     overlayStyle={{ maxWidth: 360 }}
     content={(
       <div style={{ fontSize: 12, lineHeight: 1.85 }}>
         <div>
-          碰撞体（<code>scene.voxel.json</code> + <code>.bin</code>）是引擎<b>行走模式 Walk</b> 的前置产物，
-          由 <code>splat-transform</code> 体素化 + 胶囊挖空后处理生成（<b>与训练无关</b>，训练只产高斯点）。
+          碰撞体（<code>scene.voxel.json</code> + <code>.bin</code>）是引擎<b>{tf('行走模式 Walk')}</b> 的前置产物，
+          由 <code>splat-transform</code> {tf('体素化 + 胶囊挖空后处理生成（')}<b>{tf('与训练无关')}</b>，训练只产高斯点）。
         </div>
         <div style={{ marginTop: 6 }}>
-          <b>三跳自动策略</b>：裸 carve → 补外墙（室内）→ 补地面（户外），任一成功即停；
+          <b>{tf('三跳自动策略')}</b>：裸 carve → 补外墙（室内）→ 补地面（户外），任一成功即停；
           户外/地形会按探针建议优先补地面，少跑一跳。
         </div>
         <div style={{ marginTop: 6 }}>
-          服务端<b>全机串行排队</b>（与 LOD 建造共用一把机器级锁），进度见「转换记录」，
+          服务端<b>{tf('全机串行排队')}</b>（与 LOD 建造共用一把机器级锁），进度见「转换记录」，
           期间不影响模型正常渲染。
         </div>
         <div style={{ marginTop: 6, color: '#389e0d' }}>
-          <b>不重建 LOD、也不新建任何目录</b>：产物就写在<b>该模型自己的文件目录</b>里
+          <b>{tf('不重建 LOD、也不新建任何目录')}</b>：产物就写在<b>{tf('该模型自己的文件目录')}</b>里
           （<code>scene.voxel.json</code> + <code>.bin</code>，与 meta.json / lod-meta.json 同级），
           打开模型目录即可看到有没有生成碰撞体；不改动 lod-meta.json / 分块 / webp，也不改 model_url。
           取源优先级：PLY（最快、免解码）→ 同目录单级 SOG/meta.json → 原始上传地址兜底 →
           最后才用分级 lod-meta。共用目录（一个目录放多个模型）的模型无法安全写入 → 会提示先转 LOD。
         </div>
-        <div style={{ marginTop: 6 }}>失败会<b>自动回滚</b>，不会破坏已有可用碰撞体。</div>
+        <div style={{ marginTop: 6 }}>{tf('失败会')}<b>{tf('自动回滚')}</b>，不会破坏已有可用碰撞体。</div>
         <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px dashed #eee', opacity: 0.8 }}>
-          引擎另有一条硬门槛：场景水平占地 X、Z <b>各 ≥5m</b>，否则即使有碰撞体也不会显示行走按钮。
+          引擎另有一条硬门槛：场景水平占地 X、Z <b>{tf('各 ≥5m')}</b>，否则即使有碰撞体也不会显示行走按钮。
         </div>
       </div>
     )}
@@ -745,9 +731,9 @@ const CollisionAutoVoxel: React.FC<{
   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap', flexWrap: 'wrap' }}>
     <Tooltip title={(
       <div style={{ fontSize: 12, lineHeight: 1.8 }}>
-        <div>超大场景<b>自动放宽体素边长</b>，保证体素数不超过右侧「百万体素上限」，防止 GPU 体素化卡死。</div>
-        <div style={{ marginTop: 4 }}>关掉则严格按你填的体素边长跑，超预算可能直接卡死/失败。</div>
-        <div style={{ marginTop: 4, color: '#faad14' }}>注意：这个上限<b>只对「常规 carve」生效</b>；勾了「混合碰撞」时，混合按本机 GPU 强弱自动夹紧（本机弱 GPU = 800 万体素），不读这个数字。</div>
+        <div>{tf('超大场景')}<b>{tf('自动放宽体素边长')}</b>，保证体素数不超过右侧「百万体素上限」，防止 GPU 体素化卡死。</div>
+        <div style={{ marginTop: 4 }}>{tf('关掉则严格按你填的体素边长跑，超预算可能直接卡死/失败。')}</div>
+        <div style={{ marginTop: 4, color: '#faad14' }}>{tf('注意：这个上限')}<b>{tf('只对「常规 carve」生效')}</b>；勾了「混合碰撞」时，混合按本机 GPU 强弱自动夹紧（本机弱 GPU = 800 万体素），不读这个数字。</div>
       </div>
     )}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -755,7 +741,7 @@ const CollisionAutoVoxel: React.FC<{
           checked={value.auto_voxel}
           onChange={(e) => onChange({ ...value, auto_voxel: e.target.checked })}
         >
-          <span style={{ fontSize: 12 }}>自动放宽</span>
+          <span style={{ fontSize: 12 }}>{tf('自动放宽')}</span>
         </Checkbox>
         <InputNumber
           size="small" style={{ width: 60 }} min={1} max={120} step={1}
@@ -763,17 +749,17 @@ const CollisionAutoVoxel: React.FC<{
           value={value.max_voxels}
           onChange={(v) => onChange({ ...value, max_voxels: v ?? 24 })}
         />
-        <span style={{ fontSize: 11, color: '#999' }}>百万体素上限</span>
+        <span style={{ fontSize: 11, color: '#999' }}>{tf('百万体素上限')}</span>
         <InfoCircleOutlined style={{ cursor: 'help', color: '#bfbfbf', fontSize: 12 }} />
       </span>
     </Tooltip>
-    <Tooltip title="按模型自身包围盒裁掉离群点（天空噪点等）。不裁会把碰撞体撑到几百米、上亿格 —— 引擎里进得去但走不动（实测丽水莲都 300m 高 / 91 亿格）。">
+    <Tooltip title={tf('按模型自身包围盒裁掉离群点（天空噪点等）。不裁会把碰撞体撑到几百米、上亿格 —— 引擎里进得去但走不动（实测丽水莲都 300m 高 / 91 亿格）。')}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         <Checkbox
           checked={value.filter_box}
           onChange={(e) => onChange({ ...value, filter_box: e.target.checked })}
         >
-          <span style={{ fontSize: 12 }}>裁掉离群点</span>
+          <span style={{ fontSize: 12 }}>{tf('裁掉离群点')}</span>
         </Checkbox>
         <InputNumber
           size="small" style={{ width: 60 }} min={0} max={20} step={0.5}
@@ -784,13 +770,13 @@ const CollisionAutoVoxel: React.FC<{
         <span style={{ fontSize: 11, color: '#999' }}>m 边距</span>
       </span>
     </Tooltip>
-    <Tooltip title="官方流程第一步：用种子点选「连通簇」，只保留主体、丢掉远离主体的碎片与飞点（PlayCanvas 文档 recommended）。">
+    <Tooltip title={tf('官方流程第一步：用种子点选「连通簇」，只保留主体、丢掉远离主体的碎片与飞点（PlayCanvas 文档 recommended）。')}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
         <Checkbox
           checked={value.filter_cluster}
           onChange={(e) => onChange({ ...value, filter_cluster: e.target.checked })}
         >
-          <span style={{ fontSize: 12 }}>隔离主体</span>
+          <span style={{ fontSize: 12 }}>{tf('隔离主体')}</span>
         </Checkbox>
       </span>
     </Tooltip>
@@ -822,39 +808,39 @@ function collisionVerdict(record: IModel): { text: string; color: string; tip?: 
 
   if (ready) {
     if (tooSmall) {
-      return { text: '不可行走·尺寸<5m', color: 'warning', walk: false,
+      return { text: tf('不可行走·尺寸<5m'), color: 'warning', walk: false,
         tip: `场景水平 ${hz![0]}×${hz![1]}m，小于引擎门槛 5m，前台不会出现行走按钮` };
     }
     if (cm?.walk_ok === false) {
-      return { text: '可行走·需优化', color: 'warning', walk: true,
+      return { text: tf('可行走·需优化'), color: 'warning', walk: true,
         tip: `产物能用但自检不达标：${(cm?.walk_issues || []).join('；') || '规模过大'}（建议调大体素边长或提高体素预算后重建）` };
     }
-    return { text: '可行走', color: 'cyan', walk: true, tip: '前台会出现「行走 Walk」按钮（可按 F 进入）' };
+    return { text: tf('可行走'), color: 'cyan', walk: true, tip: tf('前台会出现「行走 Walk」按钮（可按 F 进入）') };
   }
   if (active) {
     return { text: `生成中 ${ct?.progress ?? 0}%`, color: 'processing', walk: false };
   }
-  if (st === 'queued') return { text: '排队中', color: 'default', walk: false, tip: '与 LOD 建造共用机器级锁，前一个完成后自动开始' };
-  if (stale) return { text: '已中断', color: 'warning', walk: false, tip: '服务重启/进程退出导致状态未收尾，可重试（多数会自动重排）' };
+  if (st === 'queued') return { text: tf('排队中'), color: 'default', walk: false, tip: tf('与 LOD 建造共用机器级锁，前一个完成后自动开始') };
+  if (stale) return { text: tf('已中断'), color: 'warning', walk: false, tip: tf('服务重启/进程退出导致状态未收尾，可重试（多数会自动重排）') };
   if (st === 'failed') {
     return isInterruptedMsg(ct?.message)
-      ? { text: '已中断', color: 'warning', walk: false, tip: String(ct?.message || '') }
-      : { text: '生成失败', color: 'error', walk: false, tip: String(ct?.message || '') };
+      ? { text: tf('已中断'), color: 'warning', walk: false, tip: String(ct?.message || '') }
+      : { text: tf('生成失败'), color: 'error', walk: false, tip: String(ct?.message || '') };
   }
   if (cm?.reason === 'shared_dir') {
     // 共用目录：不能直接写碰撞体，但"点一下"会自动先转流式再生成 ⇒ 给可执行结论，而不是"不适用"
-    return { text: '需先转流式', color: 'orange', walk: false,
-      tip: '该模型与其它模型共用文件目录，不能直接写碰撞体；点「一键生成碰撞体」会自动先转流式/LOD（生成独立目录），完成后再自动生成碰撞体' };
+    return { text: tf('需先转流式'), color: 'orange', walk: false,
+      tip: tf('该模型与其它模型共用文件目录，不能直接写碰撞体；点「一键生成碰撞体」会自动先转流式/LOD（生成独立目录），完成后再自动生成碰撞体') };
   }
   if (cm?.eligible) {
-    return { text: '可生成', color: 'orange', walk: false,
+    return { text: tf('可生成'), color: 'orange', walk: false,
       tip: cm?.reason === 'bounds_unknown' ? '有源文件但读不出尺寸，可生成（5m 门槛由引擎运行时判定）' : '探针判定可生成，尚未生成' };
   }
   if (cm?.reason) {
-    return { text: '不适用', color: 'default', walk: false,
+    return { text: tf('不适用'), color: 'default', walk: false,
       tip: COLLISION_REASON_TEXT[cm.reason] || String(cm.reason) };
   }
-  return { text: '未分析', color: 'default', walk: false, tip: '点「仅分析」判断能否支持行走（只读包围盒，不生成文件）' };
+  return { text: tf('未分析'), color: 'default', walk: false, tip: tf('点「仅分析」判断能否支持行走（只读包围盒，不生成文件）') };
 }
 
 // （列表列用的是带浮层细节的自定义渲染；面板/弹窗的结论统一走 collisionVerdict + 判定结果右侧标签）
@@ -876,7 +862,7 @@ const CollisionProgress: React.FC<{ ct: any }> = ({ ct }) => {
           status={queued || paused ? 'normal' : 'active'}
           style={{ flex: '1 1 auto', margin: 0, minWidth: 60 }}
         />
-        <Tooltip title="体素化不输出细粒度进度，按「跳」推进：约 15% → 20% → 55% → 85% → 100%；只要「更新于」在变就不是卡死">
+        <Tooltip title={tf('体素化不输出细粒度进度，按「跳」推进：约 15% → 20% → 55% → 85% → 100%；只要「更新于」在变就不是卡死')}>
           <span style={{ fontSize: 11, color: '#8c8c8c', flex: '0 0 auto' }}>
             {agoText(ct?.updated_at) ? `更新于 ${agoText(ct?.updated_at)}` : ''}
           </span>
@@ -921,10 +907,10 @@ const CollisionUsedParams: React.FC<{
   return (
     <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px dashed #e8e8e8' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 11, color: '#8c8c8c' }}>本模型实际生效：</span>
+        <span style={{ fontSize: 11, color: '#8c8c8c' }}>{tf('本模型实际生效：')}</span>
         <span style={{ fontSize: 11, color: '#1677ff' }}>{chips.join(' · ')}</span>
-        <Tooltip title="把这些值填进上面的参数框并关闭「自动放宽」＝以这台模型为准；重新勾上「自动放宽」即恢复自动。">
-          <Button size="small" onClick={lock}>按实际值锁定</Button>
+        <Tooltip title={tf('把这些值填进上面的参数框并关闭「自动放宽」＝以这台模型为准；重新勾上「自动放宽」即恢复自动。')}>
+          <Button size="small" onClick={lock}>{tf('按实际值锁定')}</Button>
         </Tooltip>
       </div>
       {!!used.why && (
@@ -987,7 +973,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
     }}>
       {/* ★ 一栏到底：标题 + 右侧统一结论标签（措辞与列表徽标同一套词表，不再出现"不可启用"这种两套说法） */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, whiteSpace: 'nowrap', minWidth: 0 }}>
-        <span style={{ color: '#595959', fontWeight: 500, flex: '0 0 auto' }}>判定结果</span>
+        <span style={{ color: '#595959', fontWeight: 500, flex: '0 0 auto' }}>{tf('判定结果')}</span>
         <div style={{ flex: '1 1 auto' }} />
         <Tooltip title={verdict.tip}>
           <Tag color={verdict.color} style={{ margin: 0, flex: '0 0 auto' }}>{verdict.text}</Tag>
@@ -1030,7 +1016,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           对应"地面高于/低于世界0"的情况：自动判定用的是变换后世界系的真实几何，不套 y=0。 */}
       {!ready && cm?.ground_hint != null && (
         <div style={{ marginTop: 6, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
-          <span style={{ color: '#8c8c8c' }}>系统估计地面：</span>
+          <span style={{ color: '#8c8c8c' }}>{tf('系统估计地面：')}</span>
           ≈ {cm.ground_hint} m
           <span style={{ color: '#bfbfbf' }}>（参考值，含离群点可能偏低；留空=生成时按真实点云最密层自动判地面，更稳）</span>
         </div>
@@ -1051,7 +1037,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           用户可在下方参数「真实地面 Y」手填校正，或改用「合成房间碰撞」稳定走进。 */}
       {cm?.ground && (
         <div style={{ marginTop: 4, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
-          <span style={{ color: '#8c8c8c' }}>地面判定：</span>
+          <span style={{ color: '#8c8c8c' }}>{tf('地面判定：')}</span>
           自动识别最平层 y={cm.ground.detected_floor_y ?? '—'}m、覆盖 {cm.ground.best_layer_coverage ?? '—'}%
           {cm.ground.verdict ? ` · ${cm.ground.verdict}` : ''}
           <span style={{ color: '#bfbfbf' }}>（判错地面可手填「真实地面 Y」或用「合成房间碰撞」）</span>
@@ -1070,7 +1056,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
         const lowCov = typeof icov === 'number' && icov < 0.05;
         return (
           <div style={{ marginTop: 4, fontSize: 11, color: '#595959', lineHeight: 1.6 }}>
-            <span style={{ color: '#8c8c8c' }}>行走自证：</span>
+            <span style={{ color: '#8c8c8c' }}>{tf('行走自证：')}</span>
             可走 {area != null ? `${area}m²` : '—'}（出生点连通）
             {cont != null ? ` · 连续性 ${Math.round(Number(cont) * 100)}%` : ''}
             {col.floor_y != null ? ` · 可站面 y=${col.floor_y}m` : ''}
@@ -1136,6 +1122,11 @@ export const ModelList: React.FC = () => {
   const [uploadModalVisible, setUploadModalVisible] = useState(false);
   // ★ 上传向导 v2（分步 + 批量队列）：替代原「一屏全填」弹窗入口
   const [wizardOpen, setWizardOpen] = useState(false);
+  // ★ 未发布草稿（已入库未发布）：上传按钮显示待传数量，重开向导自动恢复
+  const draftCount = useSyncExternalStore(subscribeDrafts, () => loadDrafts().length, () => 0);
+  // 行内「新增类型」弹窗
+  const [categoryAddFor, setCategoryAddFor] = useState<IModel | null>(null);
+  const [categoryAddName, setCategoryAddName] = useState('');
   const [uploadCategory, setUploadCategory] = useState<string>('other');
   const [uploadFileList, setUploadFileList] = useState<any[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -1232,6 +1223,8 @@ export const ModelList: React.FC = () => {
 
   // ----- 数据 -----
   const [data, setData] = useState<IModel[]>([]);
+  /** 分类下拉：内置 + 自定义 + 当前列表里出现过的值 */
+  const categoryOptionsAll = useMemo(() => getCategoryOptions(data.map((d) => d.category)), [data]);
   const [total, setTotal] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1390,7 +1383,7 @@ export const ModelList: React.FC = () => {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      message.success({ content: 'LOD 离线包已下载。传到手机后，在 APP 首页「导入 LOD 包」导入即可离线渲染', key });
+      message.success({ content: tf('LOD 离线包已下载。传到手机后，在 APP 首页「导入 LOD 包」导入即可离线渲染'), key });
     } catch (e: any) {
       // 后端 4xx/5xx 的 detail 藏在 blob 里（HTTPException 返回 JSON），解析出来给管理员看
       let detail = e?.message || '未知错误';
@@ -1437,7 +1430,7 @@ export const ModelList: React.FC = () => {
       message.success(status === 'approved' ? '审核通过' : '已驳回');
       refetchDataRef.current();
     } catch {
-      message.error('审核失败');
+      message.error(tf('审核失败'));
     }
   }, []);
 
@@ -1445,7 +1438,7 @@ export const ModelList: React.FC = () => {
   const handleDelete = useCallback(async (id: string) => {
     try {
       await modelApi.delete(id);
-      message.success('删除成功');
+      message.success(tf('删除成功'));
       const nextTotal = Math.max(0, totalRef.current - 1);
       const maxPage = Math.max(1, Math.ceil(nextTotal / pageSizeRef.current));
       const nextCurrent = Math.min(currentRef.current, maxPage);
@@ -1458,7 +1451,7 @@ export const ModelList: React.FC = () => {
       setRefreshKey(k => k + 1);
       setSelectedRowKeys(prev => prev.filter(k => k !== id));
     } catch {
-      message.error('删除失败');
+      message.error(tf('删除失败'));
     }
   }, []);
 
@@ -1472,7 +1465,21 @@ export const ModelList: React.FC = () => {
       message.success(`模型已${nextStatus === 'approved' ? '启用' : '禁用'}`);
       refetchDataRef.current();
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
+      setData(prevData);
+    }
+  }, []);
+
+  // 行内修改分类（乐观更新）
+  const handleSetCategory = useCallback(async (record: IModel, category: string) => {
+    const prevData = dataRef.current;
+    setData((prev) => prev.map((r) => (r.id === record.id ? { ...r, category } : r)));
+    try {
+      await modelApi.update(record.id, { category } as never);
+      message.success(tf('分类已更新'));
+      refetchDataRef.current();
+    } catch {
+      message.error(tf('更新分类失败'));
       setData(prevData);
     }
   }, []);
@@ -1491,7 +1498,7 @@ export const ModelList: React.FC = () => {
       message.success(checked ? '已加入首页展示' : '已从首页移除');
       refetchDataRef.current();
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
       setData(prevData);
     }
   }, []);
@@ -1508,7 +1515,7 @@ export const ModelList: React.FC = () => {
       // 通知 mobile 管理页面刷新
       window.dispatchEvent(new Event('mobile:updated'));
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
       setData(prevData);
     }
   }, []);
@@ -1640,13 +1647,13 @@ export const ModelList: React.FC = () => {
       }
 
       await modelApi.update(editingModel.id, payload);
-      message.success('模型信息已更新');
+      message.success(tf('模型信息已更新'));
       setEditModalVisible(false);
       setEditingModel(null);
       refetchDataRef.current();
     } catch (err) {
       console.error('保存失败:', err);
-      message.error('保存失败，请查看控制台');
+      message.error(tf('保存失败，请查看控制台'));
     }
   }, [editingModel, editCategory, editDescription, editTags, editDisplayName, editIcon, editColorHex, editSortOrder, editTransformEnabled, editRotX, editRotY, editRotZ, editPosX, editPosY, editPosZ, editScale]);
 
@@ -1665,10 +1672,10 @@ export const ModelList: React.FC = () => {
     setReplacing(true);
     try {
       await modelApi.replaceFile(replacingModelId.current, file);
-      message.success('模型文件已替换');
+      message.success(tf('模型文件已替换'));
       refetchDataRef.current();
     } catch {
-      message.error('文件替换失败，请检查文件格式');
+      message.error(tf('文件替换失败，请检查文件格式'));
     } finally {
       setReplacing(false);
       replacingModelId.current = null;
@@ -1733,7 +1740,7 @@ export const ModelList: React.FC = () => {
               lodBatchMapRef.current.delete(modelId);
               lodMissRef.current.delete(modelId);
               changed = true;
-              message.warning('LOD 批次状态已丢失（服务可能重启过），请刷新列表查看结果', 6);
+              message.warning(tf('LOD 批次状态已丢失（服务可能重启过），请刷新列表查看结果'), 6);
             }
             continue;
           }
@@ -1792,7 +1799,7 @@ export const ModelList: React.FC = () => {
       }
       // ★ 队列暂停时任务不会开跑：明确提示，避免"提交了但转换记录页没动静"的误解
       if (d?.queue_paused) {
-        message.warning('碰撞体队列当前处于暂停状态：点顶部「生成操作 → 继续碰撞体队列」后才会开始执行', 10);
+        message.warning(tf('碰撞体队列当前处于暂停状态：点顶部「生成操作 → 继续碰撞体队列」后才会开始执行'), 10);
       }
       // ★ 共用目录模型已自动先转流式：告诉用户接下来会自动生成碰撞体
       if (d?.streaming_scheduled) {
@@ -1984,7 +1991,7 @@ export const ModelList: React.FC = () => {
   ) => {
     const ids = mode === 'selected' ? (selectedRowKeys as string[]) : undefined;
     if (mode === 'selected' && (!ids || ids.length === 0)) {
-      message.info('请先在列表勾选要分析的模型');
+      message.info(tf('请先在列表勾选要分析的模型'));
       return;
     }
     setProbingCollision(true);
@@ -2056,17 +2063,17 @@ export const ModelList: React.FC = () => {
   /** 自动批量生成碰撞体（二次确认：分钟级、串行、会占 GPU） */
   const confirmAutoCollision = useCallback(() => {
     Modal.confirm({
-      title: '自动批量生成碰撞体？',
+      title: tf('自动批量生成碰撞体？'),
       width: 480,
       content: (
         <div style={{ fontSize: 13, lineHeight: 1.8 }}>
           口径：已通过审核 + 尚无碰撞体 + 有可体素化源 + 水平占地 ≥5m，
-          且该模型必须<b>独占一个文件目录</b>（共用目录的模型会跳过）。
-          服务端<b>逐个串行</b>执行（与 LOD 建造排队），单批最多 50 个，可随时「暂停队列」。
+          且该模型必须<b>{tf('独占一个文件目录')}</b>（共用目录的模型会跳过）。
+          服务端<b>{tf('逐个串行')}</b>执行（与 LOD 建造排队），单批最多 50 个，可随时「暂停队列」。
         </div>
       ),
-      okText: '开始生成',
-      cancelText: '取消',
+      okText: tf('开始生成'),
+      cancelText: tf('取消'),
       onOk: () => handleAutoBatchCollision(),
     });
   }, [handleAutoBatchCollision]);
@@ -2074,7 +2081,7 @@ export const ModelList: React.FC = () => {
   /** 自动批量转 LOD（二次确认） */
   const confirmAutoLod = useCallback(() => {
     Modal.confirm({
-      title: '自动批量转 LOD？',
+      title: tf('自动批量转 LOD？'),
       width: 460,
       content: (
         <div style={{ fontSize: 13, lineHeight: 1.8 }}>
@@ -2082,8 +2089,8 @@ export const ModelList: React.FC = () => {
           服务端顺序后台执行（分钟级重计算，与碰撞体任务互斥排队）。
         </div>
       ),
-      okText: '开始转换',
-      cancelText: '取消',
+      okText: tf('开始转换'),
+      cancelText: tf('取消'),
       onOk: () => handleLodAuto(),
     });
   }, [handleLodAuto]);
@@ -2124,7 +2131,7 @@ export const ModelList: React.FC = () => {
               collisionBatchMapRef.current.delete(modelId);
               collisionMissRef.current.delete(modelId);
               changed = true;
-              message.warning('碰撞体批次状态已丢失（服务可能重启过），请刷新列表查看结果', 6);
+              message.warning(tf('碰撞体批次状态已丢失（服务可能重启过），请刷新列表查看结果'), 6);
             }
             continue;
           }
@@ -2167,7 +2174,7 @@ export const ModelList: React.FC = () => {
       setSelectedRowKeys([]);
       setRefreshKey(k => k + 1);
     } catch {
-      message.error('批量删除失败');
+      message.error(tf('批量删除失败'));
     }
   }, [selectedRowKeys]);
 
@@ -2187,7 +2194,7 @@ export const ModelList: React.FC = () => {
     if (success > 0) {
       message.success(`${success} 个模型分类已更新${failed > 0 ? `，${failed} 个失败` : ''}`);
     } else {
-      message.error('批量修改分类失败');
+      message.error(tf('批量修改分类失败'));
     }
     setBatchCategoryModalVisible(false);
     setSelectedRowKeys([]);
@@ -2236,10 +2243,10 @@ export const ModelList: React.FC = () => {
       if (!fromItem || !toItem) return;
       await modelApi.update(fromItem.id, { sort_order: toItem.sortOrder || 0 } as any);
       await modelApi.update(toItem.id, { sort_order: fromItem.sortOrder || 0 } as any);
-      message.success('排序已更新');
+      message.success(tf('排序已更新'));
       refetchData();
     } catch {
-      message.error('排序失败');
+      message.error(tf('排序失败'));
     } finally {
       setReordering(false);
     }
@@ -2268,7 +2275,7 @@ export const ModelList: React.FC = () => {
 
   const handleUploadSubmit = async () => {
     if (uploadFileList.length === 0) {
-      message.warning('请先选择要上传的模型文件');
+      message.warning(tf('请先选择要上传的模型文件'));
       return;
     }
     setUploading(true);
@@ -2322,7 +2329,7 @@ export const ModelList: React.FC = () => {
       message.success(`上传完成: ${successCount} 个成功${failCount > 0 ? `, ${failCount} 个失败` : ''}（已自动分析碰撞可生成性）`);
       refetchData();
     } else {
-      message.error('所有文件上传失败，请检查格式或联系管理员');
+      message.error(tf('所有文件上传失败，请检查格式或联系管理员'));
     }
   };
 
@@ -2381,7 +2388,7 @@ export const ModelList: React.FC = () => {
       ),
     },
     {
-      title: '模型信息',
+      title: tf('模型信息'),
       dataIndex: 'name',
       key: 'name',
       width: 250,
@@ -2414,6 +2421,20 @@ export const ModelList: React.FC = () => {
                   </Tag>
                 );
               })()}
+              {/* ★ 类型始终可见且可直接改（不依赖「分类」列是否被列设置隐藏） */}
+              <Select
+                size="small"
+                variant="borderless"
+                value={record.category}
+                options={[...categoryOptionsAll, { value: '__add__', label: tf('＋ 新增类型…') }]}
+                style={{ width: 84, fontSize: 12 }}
+                popupMatchSelectWidth={160}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(v: string) => {
+                  if (v === '__add__') { setCategoryAddFor(record); setCategoryAddName(''); return; }
+                  void handleSetCategory(record, v);
+                }}
+              />
               {record.status === 'pending' && (
                 <Badge status="processing" color="gold" />
               )}
@@ -2423,19 +2444,28 @@ export const ModelList: React.FC = () => {
       ),
     },
     {
-      title: '分类',
+      title: tf('分类'),
       dataIndex: 'category',
       key: 'category',
-      width: 90,
+      width: 120,
       sorter: true,
-      render: (category: ModelCategory) => (
-        <Tag color="default" style={{ border: '1px solid #e8e8e8' }}>
-          {categoryMap[category]}
-        </Tag>
+      render: (category: string, record: IModel) => (
+        <Select
+          size="small"
+          value={category}
+          bordered={false}
+          options={[...categoryOptionsAll, { value: '__add__', label: tf('＋ 新增类型…') }]}
+          style={{ width: 108 }}
+          popupMatchSelectWidth={160}
+          onChange={(v: string) => {
+            if (v === '__add__') { setCategoryAddFor(record); setCategoryAddName(''); return; }
+            void handleSetCategory(record, v);
+          }}
+        />
       ),
     },
     {
-      title: '状态',
+      title: tf('状态'),
       dataIndex: 'status',
       key: 'status',
       width: 90,
@@ -2446,7 +2476,7 @@ export const ModelList: React.FC = () => {
       },
     },
     {
-      title: '启用',
+      title: tf('启用'),
       key: 'enabled',
       width: 70,
       render: (_: any, record: IModel) => {
@@ -2463,7 +2493,7 @@ export const ModelList: React.FC = () => {
       },
     },
     {
-      title: '首页',
+      title: tf('首页'),
       key: 'showOnHomepage',
       width: 70,
       render: (_: any, record: IModel) => (
@@ -2477,7 +2507,7 @@ export const ModelList: React.FC = () => {
       ),
     },
     {
-      title: '手机端',
+      title: tf('手机端'),
       key: 'showInMobile',
       width: 78,
       render: (_: any, record: IModel) => (
@@ -2491,7 +2521,7 @@ export const ModelList: React.FC = () => {
       ),
     },
     {
-      title: '展示名',
+      title: tf('展示名'),
       dataIndex: 'displayName',
       key: 'displayName',
       width: 110,
@@ -2500,7 +2530,7 @@ export const ModelList: React.FC = () => {
       render: (name?: string) => name || <span style={{ color: '#ccc' }}>-</span>,
     },
     {
-      title: '文件大小',
+      title: tf('文件大小'),
       dataIndex: 'fileSize',
       key: 'fileSize',
       width: 100,
@@ -2508,7 +2538,7 @@ export const ModelList: React.FC = () => {
       render: (size: number) => formatFileSize(size),
     },
     {
-      title: '流式渲染',
+      title: tf('流式渲染'),
       key: 'hasStreaming',
       dataIndex: 'hasStreaming',
       width: 110,
@@ -2533,13 +2563,13 @@ export const ModelList: React.FC = () => {
                 <div style={{ fontSize: 12 }}>
                   <div>{ltQueued ? 'LOD 排队等待中（同一时间全机只执行一个建造，前一个完成后自动开始）' : `LOD 转换中（服务端后台，分钟级重计算）${lt.progress ? ` ${lt.progress}%` : ''}`}</div>
                   <div style={{ marginTop: 4, opacity: 0.8 }}>{lt.message || ''}</div>
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>转换期间前端仍用原 SOG 源渲染，完成后自动切换分级 LOD</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('转换期间前端仍用原 SOG 源渲染，完成后自动切换分级 LOD')}</div>
                 </div>
               }
             >
               <Tag color={ltQueued ? 'default' : 'processing'} style={{ cursor: 'pointer' }}>
                 {ltQueued
-                  ? <><ClockCircleOutlined /> 排队中</>
+                  ? <><ClockCircleOutlined /> {tf('排队中')}</>
                   : <><LoadingOutlined /> 转换中{lt.progress ? ` ${lt.progress}%` : ''}</>}
               </Tag>
             </Tooltip>
@@ -2550,8 +2580,8 @@ export const ModelList: React.FC = () => {
           // ★ 2026-10-18 审查 P1-6：已有产物但上次重导失败——不互斥吞掉失败信息，
           //   主徽标旁挂红色「重导失败」副标（可点行内「重导 LOD」按钮重试）
           const retryFailTag = lt && ltFailed ? (
-            <Tooltip title={<div style={{ fontSize: 12 }}>上次重导失败：{lt.message || ''}<br />可点行内「重导 LOD」按钮重试</div>}>
-              <Tag color="error" style={{ marginInlineStart: 4, cursor: 'pointer' }}>重导失败</Tag>
+            <Tooltip title={<div style={{ fontSize: 12 }}>上次重导失败：{lt.message || ''}<br />{tf('可点行内「重导 LOD」按钮重试')}</div>}>
+              <Tag color="error" style={{ marginInlineStart: 4, cursor: 'pointer' }}>{tf('重导失败')}</Tag>
             </Tooltip>
           ) : null;
           return (
@@ -2570,7 +2600,7 @@ export const ModelList: React.FC = () => {
                   SOG 单文件/单级流式不显示）。点击→后端 /models/{id}/lod-zip 打包下载，
                   传手机后用 APP「导入 LOD 包」离线渲染（handleLodZip 见组件内注释）。 */}
               {st?.label === 'LOD' && (
-                <Tooltip title={<div style={{ fontSize: 12 }}>打包 LOD 离线包（zip）<br />微信等传手机 → APP「导入 LOD 包」→ 离线渲染</div>}>
+                <Tooltip title={<div style={{ fontSize: 12 }}>{tf('打包 LOD 离线包（zip）')}<br />{tf('微信等传手机 → APP「导入 LOD 包」→ 离线渲染')}</div>}>
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); void handleLodZip(record); }}
@@ -2608,7 +2638,7 @@ export const ModelList: React.FC = () => {
                 }
               >
                 <Tag color={st ? st.color : 'purple'} style={{ cursor: 'pointer', marginLeft: 26 }}>
-                  <CheckCircleOutlined /> {st ? st.label : '可流式'}
+                  <CheckCircleOutlined /> {st ? st.label : tf('可流式')}
                 </Tag>
               </Tooltip>
               {retryFailTag}
@@ -2623,7 +2653,7 @@ export const ModelList: React.FC = () => {
                 <div style={{ fontSize: 12 }}>
                   <div>LOD 转换失败（不影响使用，仍可继续用原文件渲染）</div>
                   <div style={{ marginTop: 4, opacity: 0.8 }}>{lt.message || ''}</div>
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>可点行内「建造 LOD」按钮重试</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('可点行内「建造 LOD」按钮重试')}</div>
                 </div>
               }
             >
@@ -2640,7 +2670,7 @@ export const ModelList: React.FC = () => {
         if (['ply', 'splat', 'spz', 'sog', 'ksplat', 'lcc'].includes(fmt)
           && (record.fileSize || 0) >= 30 * 1024 * 1024) {
           return (
-            <Tooltip title={<div style={{ fontSize: 12 }}>≥30MB 高斯模型，建议建造分级 LOD 流式（首帧更快、渐进加载）<br />点击本标签或行内建造图标一键转换</div>}>
+            <Tooltip title={<div style={{ fontSize: 12 }}>≥30MB 高斯模型，建议建造分级 LOD 流式（首帧更快、渐进加载）<br />{tf('点击本标签或行内建造图标一键转换')}</div>}>
               <Tag
                 onClick={() => openLodModal(record)}
                 style={{ color: '#fa8c16', borderColor: '#ffd591', cursor: 'pointer' }}
@@ -2661,7 +2691,7 @@ export const ModelList: React.FC = () => {
     {
       // ★ 2026-10-29 碰撞体列（行走模式 walk 的前置产物）——状态机与「流式渲染」列同构：
       //   生成中/排队中 → 已就绪 → 生成失败 → 可生成（探针判定合格）→ 不适用（给出原因）
-      title: '碰撞体',
+      title: tf('碰撞体'),
       key: 'hasCollision',
       dataIndex: 'hasCollision',
       width: 110,
@@ -2687,13 +2717,13 @@ export const ModelList: React.FC = () => {
                     ? '碰撞体排队等待中（全机同一时间只执行一个 splat-transform 重活，与 LOD 建造互斥）'
                     : `碰撞体生成中（服务端后台，分钟级重计算）${ct.progress ? ` ${ct.progress}%` : ''}`}</div>
                   <div style={{ marginTop: 4, opacity: 0.8 }}>{ct.message || ''}</div>
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>期间不影响模型正常渲染</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('期间不影响模型正常渲染')}</div>
                 </div>
               }
             >
               <Tag color={queued ? 'default' : 'processing'} style={{ cursor: 'pointer' }}>
                 {queued
-                  ? <><ClockCircleOutlined /> 排队中</>
+                  ? <><ClockCircleOutlined /> {tf('排队中')}</>
                   : <><LoadingOutlined /> 生成中{ct.progress ? ` ${ct.progress}%` : ''}</>}
               </Tag>
             </Tooltip>
@@ -2735,7 +2765,7 @@ export const ModelList: React.FC = () => {
                   {record.collisionUrl && (
                     <div style={{ marginTop: 4, wordBreak: 'break-all', opacity: 0.8 }}>{record.collisionUrl}</div>
                   )}
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击可重建（换源文件 / 调精度后需重建）</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('点击可重建（换源文件 / 调精度后需重建）')}</div>
                 </div>
               }
             >
@@ -2761,7 +2791,7 @@ export const ModelList: React.FC = () => {
                     ? '任务被服务重启/进程退出打断，服务端已自动标记（并尽量自动重新排队）'
                     : '碰撞体生成失败（不影响模型渲染，可重试）'}</div>
                   <div style={{ marginTop: 4, opacity: 0.8 }}>{ct.message || ''}</div>
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击可重试</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('点击可重试')}</div>
                 </div>
               }
             >
@@ -2786,7 +2816,7 @@ export const ModelList: React.FC = () => {
                   <div>{sizeUnknown
                     ? `可生成碰撞体（尺寸待定：源为 ${cm.source || 'model_url'}，5m 门槛交由引擎运行时判定）`
                     : `可生成碰撞体（水平 ${hzText} ≥ 5m，可用源：${cm.source || 'output.ply'}）`}</div>
-                  <div style={{ marginTop: 4, opacity: 0.6 }}>点击提交服务端生成（分钟级，全机串行排队）</div>
+                  <div style={{ marginTop: 4, opacity: 0.6 }}>{tf('点击提交服务端生成（分钟级，全机串行排队）')}</div>
                 </div>
               }
             >
@@ -2805,7 +2835,7 @@ export const ModelList: React.FC = () => {
         //    共用目录 ≠ 不适用：点一下会自动先转流式再生成，所以单独给一个可执行结论
         if (cm?.reason === 'shared_dir') {
           return (
-            <Tooltip title="与其它模型共用文件目录，直接写会互相覆盖；点「一键生成碰撞体」会自动先转流式/LOD 生成独立目录，完成后再自动生成碰撞体">
+            <Tooltip title={tf('与其它模型共用文件目录，直接写会互相覆盖；点「一键生成碰撞体」会自动先转流式/LOD 生成独立目录，完成后再自动生成碰撞体')}>
               <Tag color="orange" style={{ cursor: 'pointer' }} onClick={() => openCollisionModal(record)}>
                 <ClockCircleOutlined /> 需先转流式
               </Tag>
@@ -2831,7 +2861,7 @@ export const ModelList: React.FC = () => {
       },
     },
     {
-      title: '面数',
+      title: tf('面数'),
       dataIndex: 'polygonCount',
       key: 'polygonCount',
       width: 100,
@@ -2839,7 +2869,7 @@ export const ModelList: React.FC = () => {
       render: (count?: number) => count?.toLocaleString() || '-',
     },
     {
-      title: '文件路径',
+      title: tf('文件路径'),
       dataIndex: 'modelUrl',
       key: 'modelUrl',
       width: 200,
@@ -2849,7 +2879,7 @@ export const ModelList: React.FC = () => {
         if (!url) return '-';
         const displayPath = formatModelPath(url);
         return (
-          <Tooltip title={<>点击打开所在目录<br />完整路径: {url}</>}>
+          <Tooltip title={<>{tf('点击打开所在目录')}<br />完整路径: {url}</>}>
             <Space
               size={4}
               style={{ cursor: 'pointer', fontSize: 12, color: '#888' }}
@@ -2879,7 +2909,7 @@ export const ModelList: React.FC = () => {
       },
     },
     {
-      title: '创建时间',
+      title: tf('创建时间'),
       dataIndex: 'createdAt',
       key: 'createdAt',
       width: 170,
@@ -2887,13 +2917,13 @@ export const ModelList: React.FC = () => {
       render: (date: string) => formatDate(date),
     },
     {
-      title: '操作',
+      title: tf('操作'),
       key: 'action',
       fixed: 'right' as const,
       width: 150,
       render: (_: any, record: IModel) => (
         <Space size="small" style={{ display: 'flex', flexWrap: 'nowrap' }}>
-          <Tooltip title="编辑信息（含镜头坐标）">
+          <Tooltip title={tf('编辑信息（含镜头坐标）')}>
             <Button
               type="link"
               size="small"
@@ -2901,7 +2931,7 @@ export const ModelList: React.FC = () => {
               onClick={() => handleOpenEdit(record)}
             />
           </Tooltip>
-          <Tooltip title="替换模型文件">
+          <Tooltip title={tf('替换模型文件')}>
             <Button
               type="link"
               size="small"
@@ -2916,7 +2946,7 @@ export const ModelList: React.FC = () => {
               故按优先级：上传的源文件(.ply/.spz/ksplat… 或 uploads 下) → 单文件(.sog 等) → 其它非产物 → 单级 meta.json → 最后 lod-meta。
               ★ 2026-11-06 修正：旧口径把「单级 meta.json」排在源文件之前 ⇒ 优先送转换产物（webp 打包），
                 官方编辑器导不进；现改为源文件优先，与后端碰撞/LOD 的原始源口径一致。 */}
-          <Tooltip title="姿态校正（导入编辑器摆正后同步回）">
+          <Tooltip title={tf('姿态校正（导入编辑器摆正后同步回）')}>
             <Button
               type="link"
               size="small"
@@ -2947,7 +2977,7 @@ export const ModelList: React.FC = () => {
                 const src = cands.find(isOriginalSource) || cands.find(isSingle3d)
                   || cands.find((u) => !isLodMeta(u) && !isMetaSingle(u) && !isWebp(u))
                   || cands.find(isMetaSingle) || cands.find((u) => !isWebp(u)) || cands[0] || '';
-                if (!src) { message.warning('该模型无可加载的源文件，无法进入编辑器'); return; }
+                if (!src) { message.warning(tf('该模型无可加载的源文件，无法进入编辑器')); return; }
                 const url = `/admin/experimental/supersplat?model=${encodeURIComponent(record.id)}&load=${encodeURIComponent(src)}`;
                 window.open(url, '_blank', 'noopener,noreferrer');
               }}
@@ -2956,7 +2986,7 @@ export const ModelList: React.FC = () => {
           {record.status === 'pending' && (
             <>
               <Popconfirm
-                title="通过该模型？"
+                title={tf('通过该模型？')}
                 onConfirm={() => handleReview(record.id, 'approved')}
               >
                 <Button
@@ -2967,7 +2997,7 @@ export const ModelList: React.FC = () => {
                 />
               </Popconfirm>
               <Popconfirm
-                title="驳回该模型？"
+                title={tf('驳回该模型？')}
                 onConfirm={() => handleReview(record.id, 'rejected')}
               >
                 <Button
@@ -3002,7 +3032,7 @@ export const ModelList: React.FC = () => {
             );
           })()}
           <Popconfirm
-            title="确定要删除该模型吗？"
+            title={tf('确定要删除该模型吗？')}
             onConfirm={() => handleDelete(record.id)}
           >
             <Button type="link" size="small" danger icon={<DeleteOutlined />} />
@@ -3015,7 +3045,7 @@ export const ModelList: React.FC = () => {
     collisionLoadingId, submittedCollisionIds,
     handleOpenEdit, handleReplaceFile, handleBuildLod, openLodModal, handleToggleVisibility, handleToggleHomepage,
     handleToggleMobile, openCollisionModal,
-    handleReview, handleDelete,
+    handleReview, handleDelete, categoryOptionsAll, handleSetCategory,
   ]);
 
   // ==================== 渲染 ====================
@@ -3040,41 +3070,41 @@ export const ModelList: React.FC = () => {
                   active: boolean; apply: () => void;
                 }> = [
                   {
-                    key: 'total', label: '总模型', color: '#1677ff',
+                    key: 'total', label: tf('总模型'), color: '#1677ff',
                     value: statsData?.total ?? total, active: false,
                     apply: handleResetFilters,
                   },
                   {
-                    key: 'pending', label: '待审核', color: '#faad14',
+                    key: 'pending', label: tf('待审核'), color: '#faad14',
                     value: statsData?.pending ?? 0, active: statusFilter === 'pending',
                     apply: () => { setStatusFilter(statusFilter === 'pending' ? undefined : 'pending'); setCurrent(1); },
                   },
                   {
-                    key: 'approved', label: '已通过', color: '#52c41a',
+                    key: 'approved', label: tf('已通过'), color: '#52c41a',
                     value: statsData?.approved ?? 0, active: statusFilter === 'approved',
                     apply: () => { setStatusFilter(statusFilter === 'approved' ? undefined : 'approved'); setCurrent(1); },
                   },
                   {
-                    key: 'rejected', label: '已驳回', color: '#ff4d4f',
+                    key: 'rejected', label: tf('已驳回'), color: '#ff4d4f',
                     value: statsData?.rejected ?? 0, active: statusFilter === 'rejected',
                     apply: () => { setStatusFilter(statusFilter === 'rejected' ? undefined : 'rejected'); setCurrent(1); },
                   },
                   {
-                    key: 'streaming', label: '流式模型', color: '#eb2f96',
+                    key: 'streaming', label: tf('流式模型'), color: '#eb2f96',
                     value: statsData?.streaming ?? 0, active: streamingFilter === true,
                     apply: () => { setStreamingFilter(streamingFilter === true ? undefined : true); setCurrent(1); },
                   },
                   {
                     // ★ 2026-10-29：碰撞体已就绪模型数（= 可直接启用行走模式 Walk 的模型数）
                     //   与「流式模型」同构：点击联动筛选，再点取消（toggle）。
-                    key: 'collision', label: '碰撞体模型', color: '#13c2c2',
+                    key: 'collision', label: tf('碰撞体模型'), color: '#13c2c2',
                     value: statsData?.collision ?? 0, active: collisionFilter === true,
                     apply: () => { setCollisionFilter(collisionFilter === true ? undefined : true); setCurrent(1); },
                   },
                   {
                     // ★ 2026-10-30 P6：转换中（有 running/queued/paused 任务的模型，去重）
                     //   点击 → 列表只显示正在转换的模型（碰撞体 / LOD / 流式一并算），再点取消。
-                    key: 'converting', label: '转换中', color: '#1677ff',
+                    key: 'converting', label: tf('转换中'), color: '#1677ff',
                     value: statsData?.converting ?? 0, active: convertingFilter === true,
                     apply: () => { setConvertingFilter(convertingFilter === true ? undefined : true); setCurrent(1); },
                   },
@@ -3189,7 +3219,7 @@ export const ModelList: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {/* 搜索框 - 防抖搜索 */}
                 <Input.Search
-                  placeholder="搜索模型名称（支持防抖）"
+                  placeholder={tf('搜索模型名称（支持防抖）')}
                   allowClear
                   size="small"
                   value={searchInput}
@@ -3212,27 +3242,27 @@ export const ModelList: React.FC = () => {
                   onChange={(v) => setSearchMode(v)}
                   style={{ width: 80 }}
                 >
-                  <Option value="name">名称</Option>
-                  <Option value="multi">多字段</Option>
+                  <Option value="name">{tf('名称')}</Option>
+                  <Option value="multi">{tf('多字段')}</Option>
                 </Select>
 
                 {/* 分类筛选 */}
                 <Select
-                  placeholder="分类"
+                  placeholder={tf('分类')}
                   allowClear
                   size="small"
                   value={categoryFilter}
                   onChange={(v) => { setCategoryFilter(v); setCurrent(1); }}
                   style={{ width: 110 }}
                 >
-                  {Object.entries(categoryMap).map(([value, label]) => (
+                  {getCategoryOptions().map(({ value, label }) => (
                     <Option key={value} value={value}>{label}</Option>
                   ))}
                 </Select>
 
                 {/* 状态筛选 */}
                 <Select
-                  placeholder="状态"
+                  placeholder={tf('状态')}
                   allowClear
                   size="small"
                   value={statusFilter}
@@ -3246,7 +3276,7 @@ export const ModelList: React.FC = () => {
 
                 {/* 格式筛选 */}
                 <Select
-                  placeholder="格式"
+                  placeholder={tf('格式')}
                   allowClear
                   size="small"
                   value={formatFilter}
@@ -3260,28 +3290,28 @@ export const ModelList: React.FC = () => {
 
                 {/* 流式渲染筛选 */}
                 <Select
-                  placeholder="流式渲染"
+                  placeholder={tf('流式渲染')}
                   allowClear
                   size="small"
                   value={streamingFilter}
                   onChange={(v) => { setStreamingFilter(v); setCurrent(1); }}
                   style={{ width: 120 }}
                 >
-                  <Option value={true as any}>可流式</Option>
-                  <Option value={false as any}>无可流式</Option>
+                  <Option value={true as any}>{tf('可流式')}</Option>
+                  <Option value={false as any}>{tf('无可流式')}</Option>
                 </Select>
 
                 {/* ★ 碰撞体筛选（行走模式 walk 的前置产物；与「流式渲染」筛选同构） */}
                 <Select
-                  placeholder="碰撞体"
+                  placeholder={tf('碰撞体')}
                   allowClear
                   size="small"
                   value={collisionFilter}
                   onChange={(v) => { setCollisionFilter(v); setCurrent(1); }}
                   style={{ width: 110 }}
                 >
-                  <Option value={true as any}>已就绪</Option>
-                  <Option value={false as any}>无碰撞体</Option>
+                  <Option value={true as any}>{tf('已就绪')}</Option>
+                  <Option value={false as any}>{tf('无碰撞体')}</Option>
                 </Select>
               </div>
             )}
@@ -3293,7 +3323,7 @@ export const ModelList: React.FC = () => {
                   icon={<PlusOutlined />}
                   onClick={() => setWizardOpen(true)}
                 >
-                  上传模型
+                  {draftCount > 0 ? `继续上传（待传 ${draftCount}）` : '上传模型'}
                 </Button>
                 {/* ★ 2026-10-30：生成/转换的统一入口（常驻可见，不依赖选中行）
                     P7 审查修复：① 每个动作语义唯一（不再"勾选后全库变选中"）
@@ -3305,17 +3335,17 @@ export const ModelList: React.FC = () => {
                       {
                         key: 'col_auto',
                         icon: <DeploymentUnitOutlined />,
-                        label: '自动批量生成碰撞体（最多 50 个）',
+                        label: tf('自动批量生成碰撞体（最多 50 个）'),
                       },
                       {
                         key: 'col_probe_missing',
                         icon: <ExperimentOutlined />,
-                        label: '分析碰撞体 · 只补未标记的',
+                        label: tf('分析碰撞体 · 只补未标记的'),
                       },
                       {
                         key: 'col_probe_all',
                         icon: <ExperimentOutlined />,
-                        label: '分析碰撞体 · 全部重新分析（覆盖旧标记）',
+                        label: tf('分析碰撞体 · 全部重新分析（覆盖旧标记）'),
                       },
                       {
                         key: 'col_probe_sel',
@@ -3327,20 +3357,20 @@ export const ModelList: React.FC = () => {
                       {
                         key: 'col_reaudit_dry',
                         icon: <SafetyCertificateOutlined />,
-                        label: '复审碰撞体判定 · 试运行（不落库）',
+                        label: tf('复审碰撞体判定 · 试运行（不落库）'),
                         disabled: reauditing,
                       },
                       {
                         key: 'col_reaudit_apply',
                         icon: <SafetyCertificateOutlined />,
-                        label: '复审碰撞体判定 · 回写变化项',
+                        label: tf('复审碰撞体判定 · 回写变化项'),
                         disabled: reauditing,
                       },
                       { type: 'divider' as const },
                       {
                         key: 'lod_auto',
                         icon: <PartitionOutlined />,
-                        label: '自动批量转 LOD',
+                        label: tf('自动批量转 LOD'),
                       },
                       { type: 'divider' as const },
                       {
@@ -3354,28 +3384,28 @@ export const ModelList: React.FC = () => {
                         label: convertingFilter === true ? '取消「转换中」筛选' : '只看转换中的模型',
                       },
                       { type: 'divider' as const },
-                      { key: 'records', icon: <FolderOutlined />, label: '打开转换记录页' },
+                      { key: 'records', icon: <FolderOutlined />, label: tf('打开转换记录页') },
                     ],
                     onClick: ({ key }) => {
                       if (key === 'col_auto') confirmAutoCollision();
                       else if (key === 'col_probe_missing') void runProbe('all-missing');
                       else if (key === 'col_probe_all') {
                         Modal.confirm({
-                          title: '重新分析全部模型？',
-                          content: '会逐条重算所有已通过模型的可生成标记（上限 300 个/次），用于口径变更后刷新旧标记。',
-                          okText: '开始分析',
-                          cancelText: '取消',
+                          title: tf('重新分析全部模型？'),
+                          content: tf('会逐条重算所有已通过模型的可生成标记（上限 300 个/次），用于口径变更后刷新旧标记。'),
+                          okText: tf('开始分析'),
+                          cancelText: tf('取消'),
                           onOk: () => runProbe('all-refresh'),
                         });
                       } else if (key === 'col_probe_sel') void runProbe('selected');
                       else if (key === 'col_reaudit_dry') void runReaudit(false);
                       else if (key === 'col_reaudit_apply') {
                         Modal.confirm({
-                          title: '按现行标准回写碰撞体判定？',
-                          content: '只重算结论（是否达标 / 问题清单 / 指标），不重算产物；'
+                          title: tf('按现行标准回写碰撞体判定？'),
+                          content: tf('只重算结论（是否达标 / 问题清单 / 指标），不重算产物；')
                             + '缺生成期尺寸的产物不会被回写（那类要走重建补齐）。',
-                          okText: '开始回写',
-                          cancelText: '取消',
+                          okText: tf('开始回写'),
+                          cancelText: tf('取消'),
                           onOk: () => runReaudit(true),
                         });
                       }
@@ -3427,16 +3457,16 @@ export const ModelList: React.FC = () => {
                   size="small"
                   loading={batchCollisionLoading}
                   onClick={handleBatchBuildCollision}
-                  title="为选中模型生成碰撞体（scene.voxel.json），服务端全机串行执行，与 LOD 建造排队互斥"
+                  title={tf('为选中模型生成碰撞体（scene.voxel.json），服务端全机串行执行，与 LOD 建造排队互斥')}
                 >
                   批量生成碰撞体
                 </Button>
                 {/* ★ 2026-10-30【批量 B】：自动挑选全库合格者排队（无需勾选），服务端串行不影响前台 */}
                 <Popconfirm
-                  title="自动挑选全库可生成碰撞体的模型？"
+                  title={tf('自动挑选全库可生成碰撞体的模型？')}
                   description={<span style={{ fontSize: 12 }}>
                     口径：已通过审核 + 尚无碰撞体 + 有可体素化源 + 水平占地 ≥5m。<br />
-                    服务端<b>逐个串行</b>执行（与 LOD 建造排队），项间留空档；<br />
+                    服务端<b>{tf('逐个串行')}</b>{tf('执行（与 LOD 建造排队），项间留空档；')}<br />
                     可随时点「暂停队列」叫停。单批最多 50 个。
                   </span>}
                   okText="开始"
@@ -3447,7 +3477,7 @@ export const ModelList: React.FC = () => {
                     icon={<DeploymentUnitOutlined />}
                     size="small"
                     loading={autoBatchCollisionLoading}
-                    title="自动挑选全库「无碰撞体 + 尺寸≥5m + 有源文件」的模型，串行生成（室内/户外自动选补全策略）"
+                    title={tf('自动挑选全库「无碰撞体 + 尺寸≥5m + 有源文件」的模型，串行生成（室内/户外自动选补全策略）')}
                   >
                     自动批量生成
                   </Button>
@@ -3457,7 +3487,7 @@ export const ModelList: React.FC = () => {
                   danger={!collisionQueuePaused}
                   icon={collisionQueuePaused ? <ClockCircleOutlined /> : <LoadingOutlined />}
                   onClick={handleToggleCollisionQueue}
-                  title="暂停/继续碰撞体生成队列（在「两个模型之间」生效，不打断已在跑的体素化）"
+                  title={tf('暂停/继续碰撞体生成队列（在「两个模型之间」生效，不打断已在跑的体素化）')}
                 >
                   {collisionQueuePaused ? '继续队列' : '暂停队列'}
                 </Button>
@@ -3466,12 +3496,12 @@ export const ModelList: React.FC = () => {
                   size="small"
                   loading={probingCollision}
                   onClick={handleProbeCollision}
-                  title="分析模型是否可生成碰撞体（水平占地是否 ≥5m、有无可体素化源文件），结果写入 metadata 供列表打标记"
+                  title={tf('分析模型是否可生成碰撞体（水平占地是否 ≥5m、有无可体素化源文件），结果写入 metadata 供列表打标记')}
                 >
                   分析碰撞体
                 </Button>
                 <Popconfirm
-                  title="确定批量删除所选模型？（关联文件将被一并删除）"
+                  title={tf('确定批量删除所选模型？（关联文件将被一并删除）')}
                   onConfirm={handleBatchDelete}
                 >
                   <Button danger icon={<DeleteOutlined />} size="small">
@@ -3519,16 +3549,46 @@ export const ModelList: React.FC = () => {
       </div>
 
       {/* ===== 上传向导 v2（分步 + 批量队列 + 逐模型摆正/海报/碰撞） ===== */}
-      <UploadWizard
-        open={wizardOpen}
-        onClose={() => setWizardOpen(false)}
-        onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); }}
-        onLegacyUpload={handleOpenUpload}
-      />
+      {wizardOpen && (
+        <UploadWizard
+          open={wizardOpen}
+          onClose={() => setWizardOpen(false)}
+          onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); }}
+          onLegacyUpload={handleOpenUpload}
+        />
+      )}
+
+      {/* 新增分类（行内 Select 的「＋ 新增类型…」） */}
+      <Modal
+        title={tf('新增模型类型')}
+        open={!!categoryAddFor}
+        onCancel={() => setCategoryAddFor(null)}
+        okText="保存并应用"
+        cancelText="取消"
+        width={420}
+        onOk={async () => {
+          const name = categoryAddName.trim();
+          if (!name) { message.warning(tf('请输入类型名称')); return; }
+          addCustomCategory(name);
+          if (categoryAddFor) await handleSetCategory(categoryAddFor, name);
+          setCategoryAddFor(null);
+          setCategoryAddName('');
+        }}
+      >
+        <Input
+          value={categoryAddName}
+          onChange={(e) => setCategoryAddName(e.target.value)}
+          maxLength={20}
+          placeholder={tf('如：玩偶 / 花卉 / 文创')}
+        />
+        <div style={{ color: '#999', fontSize: 12, marginTop: 6 }}>
+          新类型会立即出现在筛选、上传向导与编辑弹窗中；本机记住，跨模型可用。
+        </div>
+      </Modal>
 
       {/* ===== 上传模型弹窗 ===== */}
       <Modal
-        title="上传模型"
+        title={tf('上传模型')}
         open={uploadModalVisible}
         onCancel={handleUploadCancel}
         width={640}
@@ -3549,12 +3609,12 @@ export const ModelList: React.FC = () => {
       >
         <Space direction="vertical" style={{ width: '100%' }}>
           <div>
-            <div style={{ marginBottom: 8, fontWeight: 500 }}>模型文件</div>
+            <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('模型文件')}</div>
             <Upload.Dragger {...uploadProps}>
               <p className="ant-upload-drag-icon">
                 <InboxOutlined />
               </p>
-              <p className="ant-upload-text">点击或拖拽文件到此区域</p>
+              <p className="ant-upload-text">{tf('点击或拖拽文件到此区域')}</p>
               <p className="ant-upload-hint">
                 支持格式: GLB, GLTF, PLY, SPZ, OBJ, FBX, STL, SPLAT<br />
                 可一次性选择多个文件上传
@@ -3563,24 +3623,24 @@ export const ModelList: React.FC = () => {
           </div>
           <Row gutter={16}>
             <Col span={12}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>模型分类</div>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('模型分类')}</div>
               <Select
                 value={uploadCategory}
                 onChange={setUploadCategory}
                 style={{ width: '100%' }}
               >
-                {Object.entries(categoryMap).map(([value, label]) => (
+                {getCategoryOptions().map(({ value, label }) => (
                   <Option key={value} value={value}>{label}</Option>
                 ))}
               </Select>
             </Col>
             <Col span={12}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>首页排序</div>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('首页排序')}</div>
               <InputNumber
                 value={uploadSortOrder}
                 onChange={(v) => setUploadSortOrder(v || 0)}
                 style={{ width: '100%' }}
-                placeholder="排序值（越大越靠前）"
+                placeholder={tf('排序值（越大越靠前）')}
               />
             </Col>
           </Row>
@@ -3589,34 +3649,34 @@ export const ModelList: React.FC = () => {
               checked={autoGenCollision}
               onChange={(v) => { setAutoGenCollision(v); try { localStorage.setItem(AUTO_GEN_KEY, v ? '1' : '0'); } catch { /* ignore */ } }}
             />
-            <span style={{ fontSize: 13 }}>上传后自动生成碰撞体</span>
-            <Tooltip title="默认关。开启后：上传完成→自动分析→对可生成模型按当前碰撞参数自动排队生成（服务端会跳过过小/无源、共用目录先转 LOD 再生成、大场景自动放宽体素防 TDR、失败自动兜底）。建议小模型/批量时开启；超大模型仍建议人工确认。">
+            <span style={{ fontSize: 13 }}>{tf('上传后自动生成碰撞体')}</span>
+            <Tooltip title={tf('默认关。开启后：上传完成→自动分析→对可生成模型按当前碰撞参数自动排队生成（服务端会跳过过小/无源、共用目录先转 LOD 再生成、大场景自动放宽体素防 TDR、失败自动兜底）。建议小模型/批量时开启；超大模型仍建议人工确认。')}>
               <InfoCircleOutlined style={{ color: '#bfbfbf', cursor: 'help' }} />
             </Tooltip>
           </div>
           <Row gutter={16}>
             <Col span={8}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>展示名称</div>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('展示名称')}</div>
               <Input
                 value={uploadDisplayName}
                 onChange={(e) => setUploadDisplayName(e.target.value)}
-                placeholder="如：蓝色大闪蝶"
+                placeholder={tf('如：蓝色大闪蝶')}
               />
             </Col>
             <Col span={8}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>图标/Emoji</div>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('图标/Emoji')}</div>
               <Input
                 value={uploadIcon}
                 onChange={(e) => setUploadIcon(e.target.value)}
-                placeholder="如：🦋"
+                placeholder={tf('如：🦋')}
               />
             </Col>
             <Col span={8}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>主题色</div>
+              <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('主题色')}</div>
               <Input
                 value={uploadColorHex}
                 onChange={(e) => setUploadColorHex(e.target.value)}
-                placeholder="如：#667eea"
+                placeholder={tf('如：#667eea')}
               />
             </Col>
           </Row>
@@ -3625,7 +3685,7 @@ export const ModelList: React.FC = () => {
               checked={uploadShowOnHomepage}
               onChange={setUploadShowOnHomepage}
             />
-            <span style={{ marginLeft: 8 }}>上传后立即在首页展示</span>
+            <span style={{ marginLeft: 8 }}>{tf('上传后立即在首页展示')}</span>
           </div>
         </Space>
       </Modal>
@@ -3643,28 +3703,28 @@ export const ModelList: React.FC = () => {
         {/* 顶部：基本信息（紧凑单行） */}
         <Row gutter={8} style={{ marginBottom: 10 }}>
           <Col span={6}>
-            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>模型名称</div>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('模型名称')}</div>
             <Input value={editingModel?.name || ''} disabled size="small" />
           </Col>
           <Col span={6}>
-            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>分类</div>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('分类')}</div>
             <Select
               value={editCategory}
               onChange={(v) => setEditCategory(v)}
               style={{ width: '100%' }}
               size="small"
             >
-              {Object.entries(categoryMap).map(([value, label]) => (
+              {getCategoryOptions().map(({ value, label }) => (
                 <Option key={value} value={value}>{label}</Option>
               ))}
             </Select>
           </Col>
           <Col span={12}>
-            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>标签（逗号分隔）</div>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('标签（逗号分隔）')}</div>
             <Input
               value={editTags}
               onChange={(e) => setEditTags(e.target.value)}
-              placeholder="如: 动物, 蝴蝶, 自然"
+              placeholder={tf('如: 动物, 蝴蝶, 自然')}
               size="small"
             />
           </Col>
@@ -3675,7 +3735,7 @@ export const ModelList: React.FC = () => {
               value={editDescription}
               onChange={(e) => setEditDescription(e.target.value)}
               autoSize={{ minRows: 1, maxRows: 3 }}
-              placeholder="模型描述信息"
+              placeholder={tf('模型描述信息')}
             />
           </Col>
         </Row>
@@ -3687,22 +3747,22 @@ export const ModelList: React.FC = () => {
           items={[
             {
               key: 'display',
-              label: <span><PictureOutlined /> 首页展示</span>,
+              label: <span><PictureOutlined /> {tf('首页展示')}</span>,
               children: (
                 <>
                   {/* 第一行：展示名称 + 图标 + 排序权重 */}
                   <Row gutter={8} style={{ marginBottom: 10 }}>
                     <Col span={9}>
-                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>展示名称</div>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('展示名称')}</div>
                       <Input
                         value={editDisplayName}
                         onChange={(e) => setEditDisplayName(e.target.value)}
-                        placeholder="如：蓝色大闪蝶"
+                        placeholder={tf('如：蓝色大闪蝶')}
                         size="small"
                       />
                     </Col>
                     <Col span={4}>
-                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>图标</div>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('图标')}</div>
                       <Input
                         value={editIcon}
                         onChange={(e) => setEditIcon(e.target.value)}
@@ -3712,14 +3772,14 @@ export const ModelList: React.FC = () => {
                       />
                     </Col>
                     <Col span={5}>
-                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>排序权重</div>
+                      <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('排序权重')}</div>
                       <InputNumber
                         value={editSortOrder}
                         onChange={(v) => setEditSortOrder(v || 0)}
                         style={{ width: '100%' }}
                         size="small"
                         min={0}
-                        placeholder="越大越靠前"
+                        placeholder={tf('越大越靠前')}
                       />
                     </Col>
                   </Row>
@@ -3777,7 +3837,7 @@ export const ModelList: React.FC = () => {
             },
             {
               key: 'transform',
-              label: <span><ToolOutlined /> 变换参数</span>,
+              label: <span><ToolOutlined /> {tf('变换参数')}</span>,
               children: (
                 <>
                   {/* ★ 原始 xyz 包围盒（2026-10-28）：供人工判断朝向——预览上下颠倒时手动 X+180 */}
@@ -3794,7 +3854,7 @@ export const ModelList: React.FC = () => {
                   {/* 顶部：开关 + 快捷按钮 */}
                   <Row align="middle" style={{ marginBottom: 10 }}>
                     <Col span={12}>
-                      <span style={{ fontSize: 12, color: '#666' }}>启用自定义变换（修复倒立/位移/缩放）</span>
+                      <span style={{ fontSize: 12, color: '#666' }}>{tf('启用自定义变换（修复倒立/位移/缩放）')}</span>
                     </Col>
                     <Col span={12} style={{ textAlign: 'right' }}>
                       <Switch
@@ -3807,10 +3867,10 @@ export const ModelList: React.FC = () => {
                   {editTransformEnabled && (
                     <div style={{ background: '#fafafa', padding: 10, borderRadius: 4 }}>
                       <div style={{ marginBottom: 8, fontSize: 11, color: '#999' }}>
-                        💡 旋转以<strong>角度</strong>为单位，自动转弧度存储
+                        💡 旋转以<strong>{tf('角度')}</strong>为单位，自动转弧度存储
                         {isGaussianFamily(editingModel?.format) && (
                           <span style={{ color: '#d48806' }}>
-                            ｜高斯族默认已含 <strong>Z 轴 180°</strong> 转正。知天下等外部帧朝向<strong>不统一</strong>，系统<strong>不再自动叠加 X 180°</strong>（2026-10-28：部分外部帧本就正立，自动扶正会误翻）；保存后预览若上下颠倒，回到此处点快捷「X+180°(上下颠倒)」扶正即可
+                            ｜高斯族默认已含 <strong>Z 轴 180°</strong> {tf('转正。知天下等外部帧朝向')}<strong>{tf('不统一')}</strong>，系统<strong>{tf('不再自动叠加 X 180°')}</strong>（2026-10-28：部分外部帧本就正立，自动扶正会误翻）；保存后预览若上下颠倒，回到此处点快捷「X+180°(上下颠倒)」扶正即可
                           </span>
                         )}
                       </div>
@@ -3829,12 +3889,12 @@ export const ModelList: React.FC = () => {
                       </Row>
                       <div style={{ fontSize: 11, marginBottom: 8 }}>
                         快捷：
-                        <Button size="small" type="link" onClick={() => { setEditRotX(0); setEditRotY(0); setEditRotZ(0); }} style={{ padding: '0 4px' }}>复位</Button>
+                        <Button size="small" type="link" onClick={() => { setEditRotX(0); setEditRotY(0); setEditRotZ(0); }} style={{ padding: '0 4px' }}>{tf('复位')}</Button>
                         <Button size="small" type="link" onClick={() => setEditRotX(180)} style={{ padding: '0 4px' }}>X+180° (上下颠倒)</Button>
                         <Button size="small" type="link" onClick={() => setEditRotZ(180)} style={{ padding: '0 4px' }}>Z+180° (前后颠倒)</Button>
                       </div>
                       {/* 位置 (3列紧凑) */}
-                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>位置偏移</div>
+                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>{tf('位置偏移')}</div>
                       <Row gutter={6} style={{ marginBottom: 8 }}>
                         <Col span={8}>
                           <InputNumber prefix="X" value={editPosX} onChange={(v) => setEditPosX(v ?? 0)} step={0.1} size="small" style={{ width: '100%' }} />
@@ -3847,7 +3907,7 @@ export const ModelList: React.FC = () => {
                         </Col>
                       </Row>
                       {/* 缩放 */}
-                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>缩放</div>
+                      <div style={{ marginBottom: 4, fontSize: 12, fontWeight: 500 }}>{tf('缩放')}</div>
                       <Row gutter={8} align="middle">
                         <Col span={6}>
                           <InputNumber
@@ -3902,8 +3962,8 @@ export const ModelList: React.FC = () => {
                             </Row>
                             <Row gutter={8} style={{ fontSize: 12 }}>
                               <Col span={12}>球坐标角 (α/β/γ) <code style={{ fontSize: 11 }}>{parsed.a.map((v: number) => v.toFixed(1) + '°').join(', ')}</code></Col>
-                              <Col span={6}>模式 <code style={{ fontSize: 11 }}>{parsed.cm || 'orbit'}</code></Col>
-                              <Col span={6}>动画 <code style={{ fontSize: 11 }}>{parsed.ap ? '⏸ 暂停' : '▶ 播放'} {typeof parsed.at === 'number' ? parsed.at.toFixed(2) + 's' : ''}</code></Col>
+                              <Col span={6}>{tf('模式')} <code style={{ fontSize: 11 }}>{parsed.cm || 'orbit'}</code></Col>
+                              <Col span={6}>{tf('动画')} <code style={{ fontSize: 11 }}>{parsed.ap ? '⏸ 暂停' : '▶ 播放'} {typeof parsed.at === 'number' ? parsed.at.toFixed(2) + 's' : ''}</code></Col>
                             </Row>
                           </>
                         );
@@ -3920,9 +3980,9 @@ export const ModelList: React.FC = () => {
                       }
                       return (
                         <Row gutter={8} style={{ fontSize: 12 }}>
-                          <Col span={8}><AimOutlined /> 位置 <code style={{ fontSize: 11 }}>{position.map((v: number) => v.toFixed(2)).join(', ')}</code></Col>
-                          <Col span={8}><EyeOutlined /> 注视点 <code style={{ fontSize: 11 }}>{target ? target.map((v: number) => v.toFixed(2)).join(', ') : '—'}</code></Col>
-                          <Col span={8}>缩放 <code style={{ fontSize: 11 }}>{zoom != null ? zoom.toFixed(2) : '—'}</code></Col>
+                          <Col span={8}><AimOutlined /> {tf('位置')} <code style={{ fontSize: 11 }}>{position.map((v: number) => v.toFixed(2)).join(', ')}</code></Col>
+                          <Col span={8}><EyeOutlined /> {tf('注视点')} <code style={{ fontSize: 11 }}>{target ? target.map((v: number) => v.toFixed(2)).join(', ') : '—'}</code></Col>
+                          <Col span={8}>{tf('缩放')} <code style={{ fontSize: 11 }}>{zoom != null ? zoom.toFixed(2) : '—'}</code></Col>
                         </Row>
                       );
                     })()}
@@ -3935,7 +3995,7 @@ export const ModelList: React.FC = () => {
               //   标题(名称+ⓘ+状态) → 进度(仅真在跑) → 判定清单(含数值) → 失败/中断提示 →
               //   操作 → **参数直接铺开**（不再折叠）。
               key: 'collision',
-              label: <span><DeploymentUnitOutlined /> 碰撞体（行走）</span>,
+              label: <span><DeploymentUnitOutlined /> {tf('碰撞体（行走）')}</span>,
               children: (() => {
                 const rec: any = editingModel;
                 if (!rec) return null;
@@ -3950,10 +4010,10 @@ export const ModelList: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {/* ① 标题 + 操作（★ 2026-10-31 用户要求：两个按钮上移到本行右侧，不再单占一行） */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontWeight: 600, fontSize: 13 }}>行走模式前置产物</span>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{tf('行走模式前置产物')}</span>
                       <CollisionInfoTip />
                       <div style={{ flex: 1 }} />
-                      {walkBad && <Tag color="warning" style={{ margin: 0 }}>自检不达标</Tag>}
+                      {walkBad && <Tag color="warning" style={{ margin: 0 }}>{tf('自检不达标')}</Tag>}
                       <Tooltip
                         title={active
                           ? '任务进行中，完成后自动刷新（也可在「转换记录」页看进度）'
@@ -4021,7 +4081,7 @@ export const ModelList: React.FC = () => {
 
                     {/* ③ 判定清单（数值直接跟在行尾，结论一行说清"前台会不会有行走按钮"） */}
                     <CollisionDiagnosis record={rec}
-                      onAdopt={() => { updateCollisionOpts(adoptRecommendation(rec, collisionOpts)); message.success('已按建议调整参数'); }} />
+                      onAdopt={() => { updateCollisionOpts(adoptRecommendation(rec, collisionOpts)); message.success(tf('已按建议调整参数')); }} />
 
                     {/* ④ 失败 / 中断：只给一行紧凑提示（详细原因在徽标 tooltip 里）
                         服务端因"重启打断"自动标失败的那种，会说明"已自动重新排队"，不让你白点重试 */}
@@ -4078,13 +4138,13 @@ export const ModelList: React.FC = () => {
         cancelText="取消"
         width={400}
       >
-        <div style={{ marginBottom: 8, fontWeight: 500 }}>选择新分类</div>
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('选择新分类')}</div>
         <Select
           value={batchCategory}
           onChange={(v) => setBatchCategory(v)}
           style={{ width: '100%' }}
         >
-          {Object.entries(categoryMap).map(([value, label]) => (
+          {getCategoryOptions().map(({ value, label }) => (
             <Option key={value} value={value}>{label}</Option>
           ))}
         </Select>
@@ -4114,7 +4174,7 @@ export const ModelList: React.FC = () => {
           <Option value={6}>较高 (effort 6)</Option>
           <Option value={8}>高质量 (effort 8，推荐修复近景涂抹)</Option>
         </Select>
-        <div style={{ marginBottom: 8, fontWeight: 500 }}>自定义 effort（0-9）</div>
+        <div style={{ marginBottom: 8, fontWeight: 500 }}>{tf('自定义 effort（0-9）')}</div>
         <InputNumber
           min={0}
           max={9}
@@ -4123,14 +4183,14 @@ export const ModelList: React.FC = () => {
           style={{ width: '100%', marginBottom: 12 }}
         />
         {/* ★ 中间产物复用开关：LOD 组装是唯一慢且易被打断的一步，中间 PLY 留着即可跳过前三步 */}
-        <div style={{ marginBottom: 6, fontWeight: 500 }}>保留服务端中间 PLY（下次重建只重跑组装）</div>
+        <div style={{ marginBottom: 6, fontWeight: 500 }}>{tf('保留服务端中间 PLY（下次重建只重跑组装）')}</div>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
           <Switch checked={lodKeepInter} onChange={(v: boolean) => setLodKeepInter(v)} />
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: 0, flex: 1 }}>
             建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → <b>GPU 组装</b>。前三步是分钟到几十分钟的
             CPU 慢步（1449 万点实测约 35 分钟），第四步才产出 <code>lod-meta.json</code>。
             开启后成功后不清 <code>_lod_tmp</code>，下次重导直接复用中间 PLY、只重组装；
-            代价是磁盘按源规模占用（该量级约 8GB）。<b>不影响任何产物画质</b>。
+            代价是磁盘按源规模占用（该量级约 8GB）。<b>{tf('不影响任何产物画质')}</b>。
           </Typography.Paragraph>
         </div>
       </Modal>
@@ -4163,10 +4223,10 @@ export const ModelList: React.FC = () => {
               {/* 结论只在「判定结果」右侧显示一次；进度条只在真在跑时出现 */}
               {running && <CollisionProgress ct={ct} />}
               <CollisionDiagnosis record={collisionModal}
-                onAdopt={() => { updateCollisionOpts(adoptRecommendation(collisionModal, collisionOpts)); message.success('已按建议调整参数，点「生成」即按此重建'); }} />
+                onAdopt={() => { updateCollisionOpts(adoptRecommendation(collisionModal, collisionOpts)); message.success(tf('已按建议调整参数，点「生成」即按此重建')); }} />
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <Checkbox checked={collisionForce} onChange={(e) => setCollisionForce(e.target.checked)}>
-                  <span style={{ fontSize: 12 }}>强制重建（已就绪时也重新生成）</span>
+                  <span style={{ fontSize: 12 }}>{tf('强制重建（已就绪时也重新生成）')}</span>
                 </Checkbox>
                 <CollisionAutoVoxel value={collisionOpts} onChange={updateCollisionOpts} />
               </div>

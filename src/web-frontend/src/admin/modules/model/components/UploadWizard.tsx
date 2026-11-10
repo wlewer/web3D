@@ -16,17 +16,19 @@
  *   - 竖线摆正 / 平面摆正（未验证的算法，容易把模型扶歪）→ 只留「旋转 ±90/180」与「进编辑器摆正」
  *   - 自动旋转/转速（预览里不驱动引擎，属于假控件）
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, Button, Descriptions, Empty, Input, Modal, Segmented, Select, Space, Steps,
+  Alert, Button, Descriptions, Empty, Input, InputNumber, Modal, Segmented, Select, Slider, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
 import { DeleteOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
 import { poseToStored, ENGINE_BASELINE, type PoseDeg } from '../api/modelTransform';
+import { getCategoryOptions, categoryLabel } from '../categoryOptions';
+import { loadDrafts, saveDrafts, removeDrafts, type WizardDraft } from './wizardDrafts';
+import { tf } from '@/i18n/dict';
 
-type Category = 'art' | 'animal' | 'architecture' | 'food' | 'other';
 type DeviceMode = 'pc' | 'portrait' | 'landscape';
 type ItemStatus = 'pending' | 'uploading' | 'ready' | 'error';
 
@@ -38,7 +40,7 @@ interface WizardItem {
   id?: string;
   name: string;
   description: string;
-  category: Category;
+  category: string;
   streamUrl?: string;
   modelUrl?: string;
   /** 度制姿态（未改过 = null ⇒ 用引擎基线 Z180，与库内无 modelTransform 时一致） */
@@ -50,6 +52,58 @@ interface WizardItem {
   error?: string;
 }
 
+/** 从持久化草稿重建队列项（无 File，已入库） */
+const draftToItem = (d: WizardDraft): WizardItem => ({
+  key: `draft:${d.id}`,
+  uid: `draft:${d.id}`,
+  id: d.id,
+  name: d.name,
+  description: d.description,
+  category: d.category || 'other',
+  streamUrl: d.streamUrl,
+  modelUrl: d.modelUrl,
+  transform: d.transform,
+  posterSaved: d.posterSaved,
+  status: 'ready',
+});
+
+/** 单轴旋转控件：滑杆拖完/输入框失焦才落库（避免连续 PUT） */
+const PoseAxis: React.FC<{
+  label: string;
+  value: number;
+  disabled?: boolean;
+  onCommit: (v: number) => void;
+}> = ({ label, value, disabled, onCommit }) => {
+  const [local, setLocal] = useState<number>(value);
+  // 外部（切换模型/复位）变更时同步显示：用 key 由父级控制重挂载，这里仅展示传入值
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: '18px 1fr 62px', gap: 6, alignItems: 'center', margin: '4px 0' }}>
+      <span style={{ color: '#8c8c8c' }}>{label}</span>
+      <Slider
+        min={0}
+        max={359}
+        value={local}
+        disabled={disabled}
+        tooltip={{ formatter: (v) => `${v}°` }}
+        onChange={(v) => setLocal(v)}
+        onChangeComplete={(v) => onCommit(v)}
+      />
+      <InputNumber
+        size="small"
+        min={0}
+        max={359}
+        value={local}
+        disabled={disabled}
+        formatter={(v) => `${v}°`}
+        parser={(v) => Number(String(v).replace('°', '')) as 0}
+        onChange={(v) => setLocal(Number(v ?? 0))}
+        onBlur={() => onCommit(local)}
+        onPressEnter={() => onCommit(local)}
+      />
+    </div>
+  );
+};
+
 export interface UploadWizardProps {
   open: boolean;
   onClose: () => void;
@@ -59,19 +113,36 @@ export interface UploadWizardProps {
   onLegacyUpload?: () => void;
 }
 
-const CATS: Array<{ value: Category; label: string }> = [
-  { value: 'art', label: '艺术' },
-  { value: 'architecture', label: '建筑' },
-  { value: 'animal', label: '动物' },
-  { value: 'food', label: '美食' },
-  { value: 'other', label: '其他' },
-];
-
 const stem = (n: string): string => n.replace(/\.[^.]+$/, '');
+/** 归一化到 [0,360) */
+const wrapDeg = (d: number): number => {
+  const x = ((d % 360) + 360) % 360;
+  return x === 360 ? 0 : x;
+};
 
 const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLegacyUpload }) => {
   const [step, setStep] = useState(0);
-  const [items, setItems] = useState<WizardItem[]>([]);
+  // ★ 恢复未传完/未发布的草稿（关弹框、刷新、断电后仍可继续）
+  const [items, setItems] = useState<WizardItem[]>(() => loadDrafts().map(draftToItem));
+  const categoryOptions = useMemo(() => getCategoryOptions(items.map((i) => i.category)), [items]);
+
+  // 队列里有服务端 id 的项 → 持续持久化（localStorage）；无 id 的文件无法序列化，不落草稿
+  useEffect(() => {
+    const drafts: WizardDraft[] = items
+      .filter((it) => !!it.id)
+      .map((it) => ({
+        id: it.id as string,
+        name: it.name,
+        description: it.description,
+        category: it.category,
+        transform: it.transform,
+        posterSaved: !!it.posterSaved,
+        streamUrl: it.streamUrl,
+        modelUrl: it.modelUrl,
+        savedAt: Date.now(),
+      }));
+    saveDrafts(drafts);
+  }, [items]);
   const [cursor, setCursor] = useState(0);
   const [device, setDevice] = useState<DeviceMode>('pc');
   const [busy, setBusy] = useState('');
@@ -103,7 +174,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
 
   const onPick = (files: File[]): void => {
     const add: WizardItem[] = files.map((f) => {
-      const uid = (f as File & { uid?: string }).uid || `${f.name}:${f.size}:${f.lastModified}`;
+      // 用 名称+大小+修改时间 做去重键（RcFile.uid 在多次 onChange 里可能不同，导致重复行）
+      const uid = `${f.name}:${f.size}`;
       return {
         key: uid, uid, file: f, name: stem(f.name), description: '', category: 'other',
         transform: null, status: 'pending',
@@ -118,8 +190,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   /** 第 1 步：逐个上传（串行，避免同时抢带宽/转换锁） */
   const doUpload = async (): Promise<boolean> => {
     const todo = items.filter((it) => !it.id && it.file);
-    if (!items.length) { message.warning('请先选择模型文件'); return false; }
-    if (items.some((it) => !it.name.trim())) { message.warning('模型名称不能为空'); return false; }
+    if (!items.length) { message.warning(tf('请先选择模型文件')); return false; }
+    if (items.some((it) => !it.name.trim())) { message.warning(tf('模型名称不能为空')); return false; }
     setBusy(`上传中 0/${todo.length}`);
     let ok = 0;
     for (let i = 0; i < todo.length; i += 1) {
@@ -144,7 +216,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       }
     }
     setBusy('');
-    if (ok === 0) { message.error('全部上传失败，请查看每行错误'); return false; }
+    if (ok === 0) { message.error(tf('全部上传失败，请查看每行错误')); return false; }
     message.success(`已上传 ${ok}/${todo.length}`);
     setCursor(0);
     return true;
@@ -182,22 +254,18 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
     }
   };
 
-  const rotate = (axis: 0 | 2, deg: number): void => {
+  /** 任一轴精确旋转：X/Y/Z 0–359°，写入 renderConfig.modelTransform 并重载预览 */
+  const commitAxis = (axis: 0 | 1 | 2, deg: number): void => {
     const base = cur?.transform ?? ENGINE_BASELINE;
     const rot: [number, number, number] = [...base.rotation] as [number, number, number];
-    // 归一化到 [0,360)：避免出现 360°/6.2832rad 这种等价但难读的角度
-    const wrap = (d: number): number => {
-      const x = ((d % 360) + 360) % 360;
-      return x === 360 ? 0 : x;
-    };
-    rot[axis] = wrap(rot[axis] + deg);
+    rot[axis] = wrapDeg(deg);
     void applyTransform({ ...base, rotation: rot });
   };
 
   /** 设为开场画面：抓引擎当前机位 + 缩略图，一次双写（保证海报与镜头一致） */
   const capturePoster = (): void => {
     const w = iframeRef.current?.contentWindow;
-    if (!w) { message.warning('预览尚未就绪'); return; }
+    if (!w) { message.warning(tf('预览尚未就绪')); return; }
     setBusy('正在抓取开场画面…');
     let cam: string | null = null;
     let shot: string | null = null;
@@ -210,7 +278,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
     };
     const timer = window.setTimeout(() => {
       if (shot) { cleanup(); void persist(); }
-      else { cleanup(); setBusy(''); message.error('抓取超时：引擎未返回缩略图'); }
+      else { cleanup(); setBusy(''); message.error(tf('抓取超时：引擎未返回缩略图')); }
     }, 12000);
     const cleanup = (): void => { window.removeEventListener('message', onMsg); window.clearTimeout(timer); };
     const persist = async (): Promise<void> => {
@@ -223,7 +291,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         patch(cur.key, { posterSaved: true, posterDataUrl: shot });
-        message.success('开场画面与海报已保存（同一视角）');
+        message.success(tf('开场画面与海报已保存（同一视角）'));
       } catch (e) {
         message.error(`保存开场画面失败：${(e as Error).message}`);
       } finally {
@@ -231,13 +299,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       }
     };
     window.addEventListener('message', onMsg);
-    try { w.postMessage('capture-thumbnail', '*'); } catch { cleanup(); setBusy(''); message.error('无法与预览通信'); }
+    try { w.postMessage('capture-thumbnail', '*'); } catch { cleanup(); setBusy(''); message.error(tf('无法与预览通信')); }
   };
 
   /** 第 3 步：碰撞 */
   const runCollision = async (): Promise<void> => {
     const targets = collisionOn ? items.filter((it) => it.id) : [];
-    if (!targets.length) { message.info('未开启碰撞，跳过'); return; }
+    if (!targets.length) { message.info(tf('未开启碰撞，跳过')); return; }
     setBusy(`提交碰撞 ${targets.length} 个…`);
     try {
       // ★ 档位 → 真实参数：后端没有 tier 字段，体素精度就是档位
@@ -260,7 +328,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
   /** 第 4 步：发布 —— 基础信息 + 渠道开关 + 审核状态，全部走既有接口 */
   const publishAll = async (): Promise<void> => {
     const ready = items.filter((it) => it.id);
-    if (!ready.length) { message.warning('没有已上传成功的模型'); return; }
+    if (!ready.length) { message.warning(tf('没有已上传成功的模型')); return; }
     if (approveOnPublish) {
       // 缺项阻断：介绍必填、开场画面（=海报=坐标系）必设，否则前端打开就是默认取景/可能倒立
       const missingDesc = ready.filter((it) => !it.description.trim());
@@ -294,6 +362,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       if (approveOnPublish) {
         await modelApi.batchReview({ ids: ready.map((it) => it.id as string), status: 'approved' });
       }
+      // 已处理完的项立即从"待传草稿"里摘除（组件随即卸载，依赖 effect 会来不及跑）
+      removeDrafts(ready.map((it) => it.id as string));
       message.success(approveOnPublish
         ? `已发布 ${ready.length} 个模型（审核通过，前台可见）`
         : `已保存 ${ready.length} 个模型（仍为待审核，前台暂不可见）`);
@@ -348,17 +418,17 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       width={1180}
       footer={null}
       destroyOnHidden
-      title={<Space><b>上传模型（分步向导）</b><Typography.Text type="secondary">每一步只填必须由人决定的内容</Typography.Text></Space>}
+      title={<Space><b>{tf('上传模型（分步向导）')}</b><Typography.Text type="secondary">{tf('每一步只填必须由人决定的内容')}</Typography.Text></Space>}
     >
       <Steps
         size="small"
         current={step}
         style={{ margin: '8px 0 16px' }}
         items={[
-          { title: '选文件', description: '名称 / 介绍' },
-          { title: '摆正与开场画面', description: '朝向 · 海报' },
-          { title: '碰撞（可选）' },
-          { title: '发布', description: '审核 · 渠道' },
+          { title: tf('选文件'), description: tf('名称 / 介绍') },
+          { title: tf('摆正与开场画面'), description: tf('朝向 · 海报') },
+          { title: tf('碰撞（可选）') },
+          { title: tf('发布'), description: tf('审核 · 渠道') },
         ]}
       />
 
@@ -375,34 +445,34 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
               if (files.length) onPick(files);
             }}
           >
-            <p style={{ fontSize: 15, margin: '8px 0 4px' }}>点击或拖拽模型文件到这里</p>
+            <p style={{ fontSize: 15, margin: '8px 0 4px' }}>{tf('点击或拖拽模型文件到这里')}</p>
             <p style={{ color: '#999', margin: 0 }}>.sog / .ply / .spz / .splat · 支持多选 · 大文件在后台转换</p>
           </Upload.Dragger>
 
           {items.length > 0 && (
             <div style={{ marginTop: 14 }}>
               {items.map((it) => (
-                <div key={it.key} style={{ display: 'grid', gridTemplateColumns: '1.1fr 120px 2fr 32px', gap: 10, alignItems: 'start', padding: '10px 0', borderTop: '1px solid #f0f0f0' }}>
+                <div key={it.key} style={{ display: 'grid', gridTemplateColumns: '1.1fr 130px 2fr 32px', gap: 10, alignItems: 'start', padding: '10px 0', borderTop: '1px solid #f0f0f0' }}>
                   <Input
                     value={it.name}
-                    placeholder="模型名称（必填）"
+                    placeholder={tf('模型名称（必填）')}
                     onChange={(e) => patch(it.key, { name: e.target.value })}
-                    disabled={!!it.id}
                   />
                   <Select
                     value={it.category}
-                    options={CATS}
-                    onChange={(v: Category) => patch(it.key, { category: v })}
-                    disabled={!!it.id}
+                    options={categoryOptions}
+                    showSearch
+                    optionFilterProp="label"
+                    onChange={(v: string) => patch(it.key, { category: v })}
                   />
                   <Input.TextArea
                     value={it.description}
-                    placeholder="详细介绍（展厅/材质/看点…会展示在前端详情里）"
+                    placeholder={tf('详细介绍（展厅/材质/看点…会展示在前端详情里）')}
                     autoSize={{ minRows: 1, maxRows: 4 }}
                     onChange={(e) => patch(it.key, { description: e.target.value })}
                   />
-                  <Tooltip title="移除">
-                    <Button type="text" danger icon={<DeleteOutlined />} onClick={() => setItems((prev) => prev.filter((x) => x.key !== it.key))} disabled={!!it.id} />
+                  <Tooltip title={it.id ? '从队列移除（不会删除已入库模型）' : '移除'}>
+                    <Button type="text" danger icon={<DeleteOutlined />} onClick={() => setItems((prev) => prev.filter((x) => x.key !== it.key))} />
                   </Tooltip>
                   {it.status === 'error' && (
                     <Typography.Text type="danger" style={{ gridColumn: '1 / span 4', fontSize: 12 }}>{it.error}</Typography.Text>
@@ -417,7 +487,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
               {busy || `上传 ${items.filter((i) => !i.id).length} 个并继续`}
             </Button>
             {readyCount > 0 && <Button onClick={() => setStep(1)}>跳过上传，去摆正（已传 {readyCount} 个）</Button>}
-            <Button onClick={handleClose}>取消</Button>
+            <Button onClick={handleClose}>{tf('取消')}</Button>
             {onLegacyUpload && (
               <Button type="link" onClick={() => { resetAll(); onClose(); onLegacyUpload(); }}>
                 其他格式（GLB/OBJ/STL/FBX…）走旧版上传
@@ -430,7 +500,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       {/* ---------- 2 摆正与开场画面 ---------- */}
       {step === 1 && (
         <>
-          {items.length === 0 ? <Empty description="没有待处理的模型" /> : (
+          {items.length === 0 ? <Empty description={tf('没有待处理的模型')} /> : (
             <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr 320px', gap: 14 }}>
               {/* 队列 */}
               <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: 6, maxHeight: 520, overflow: 'auto' }}>
@@ -447,7 +517,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontSize: 12, color: it.id ? '#52c41a' : '#bfbfbf' }}>●</span>
                       <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.name}</span>
-                      {it.posterSaved && <Tag color="green" style={{ marginInlineEnd: 0 }}>海报✓</Tag>}
+                      {it.posterSaved && <Tag color="green" style={{ marginInlineEnd: 0 }}>{tf('海报✓')}</Tag>}
                     </div>
                     <div style={{ fontSize: 11, color: '#999', paddingLeft: 16 }}>
                       {it.transform ? '朝向已设' : '朝向=引擎默认'} · {i + 1}/{items.length}
@@ -462,9 +532,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   <Segmented
                     value={device}
                     onChange={(v) => setDevice(v as DeviceMode)}
-                    options={[{ label: '电脑', value: 'pc' }, { label: '手机竖屏', value: 'portrait' }, { label: '手机横屏', value: 'landscape' }]}
+                    options={[{ label: tf('电脑'), value: 'pc' }, { label: tf('手机竖屏'), value: 'portrait' }, { label: tf('手机横屏'), value: 'landscape' }]}
                   />
-                  <Tooltip title="重新加载预览"><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
+                  <Tooltip title={tf('重新加载预览')}><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>视口 {viewportText}</Typography.Text>
                 </Space>
                 <div style={{ display: 'flex', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 10 }}>
@@ -473,27 +543,41 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                       key={`${cur?.key}-${frameKey}`}
                       ref={iframeRef}
                       src={previewSrc}
-                      title="预览"
+                      title={tf('预览')}
                       style={{ border: 0, borderRadius: 6, background: '#000', ...frameBox }}
                       allow="xr-spatial-tracking; fullscreen"
                     />
-                  ) : <Empty description="没有可预览的地址（等待上传/转换完成）" />}
+                  ) : <Empty description={tf('没有可预览的地址（等待上传/转换完成）')} />}
                 </div>
               </div>
 
               {/* 参数 */}
               <div>
-                <div style={{ marginBottom: 6, color: '#666' }}>朝向（写 renderConfig.modelTransform）</div>
-                <Space wrap size={6}>
-                  <Button size="small" onClick={() => rotate(0, 90)} disabled={!cur?.id}>X +90°</Button>
-                  <Button size="small" onClick={() => rotate(0, -90)} disabled={!cur?.id}>X -90°</Button>
-                  <Button size="small" onClick={() => rotate(2, 180)} disabled={!cur?.id}>Z +180°</Button>
-                  <Tooltip title="回到引擎默认（Z 轴 180° 转正，等同不存 modelTransform）">
-                    <Button size="small" onClick={() => void applyTransform(null)} disabled={!cur?.id}>复位</Button>
+                <div style={{ marginBottom: 6, color: '#666' }}>{tf('旋转工具（写 renderConfig.modelTransform，松手即存）')}</div>
+                <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: '6px 10px 2px' }}>
+                  {(() => {
+                    const pose = cur?.transform ?? ENGINE_BASELINE;
+                    return (['X', 'Y', 'Z'] as const).map((label, axis) => (
+                      <PoseAxis
+                        key={`${cur?.key ?? 'none'}-${label}-${pose.rotation[axis]}`}
+                        label={label}
+                        value={pose.rotation[axis]}
+                        disabled={!cur?.id}
+                        onCommit={(v) => commitAxis(axis as 0 | 1 | 2, v)}
+                      />
+                    ));
+                  })()}
+                </div>
+                <Space wrap size={6} style={{ marginTop: 8 }}>
+                  <Button size="small" onClick={() => commitAxis(0, 90)} disabled={!cur?.id}>X 90°</Button>
+                  <Button size="small" onClick={() => commitAxis(2, 0)} disabled={!cur?.id}>Z 0°</Button>
+                  <Button size="small" onClick={() => commitAxis(2, 180)} disabled={!cur?.id}>Z 180°</Button>
+                  <Tooltip title={tf('回到引擎默认（Z 轴 180° 转正，等同不存 modelTransform）')}>
+                    <Button size="small" onClick={() => void applyTransform(null)} disabled={!cur?.id}>{tf('复位')}</Button>
                   </Tooltip>
                 </Space>
                 <div style={{ marginTop: 6, fontSize: 12, color: '#999' }}>
-                  当前：{cur?.transform ? `X ${cur.transform.rotation[0]}° / Y ${cur.transform.rotation[1]}° / Z ${cur.transform.rotation[2]}°` : '引擎默认 Z180'}
+                  当前：{cur?.transform ? `X ${cur.transform.rotation[0]}° / Y ${cur.transform.rotation[1]}° / Z ${cur.transform.rotation[2]}°` : '引擎默认 Z180'} · 类型：{categoryLabel(cur?.category)}
                 </div>
 
                 <div style={{ margin: '14px 0 6px', color: '#666' }}>开场画面（= 海报 = 下次打开的机位）</div>
@@ -504,11 +588,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   <img src={cur.posterDataUrl} alt="poster" style={{ width: '100%', marginTop: 8, borderRadius: 6, border: '1px solid #f0f0f0' }} />
                 )}
                 <Alert style={{ marginTop: 10 }} type="info" showIcon
-                  message={<span style={{ fontSize: 12 }}>朝向与开场画面都会**立即保存到数据库**；未设置开场画面的模型在最后一步会被标红。</span>} />
+                  message={<span style={{ fontSize: 12 }}>{tf('朝向与开场画面都会**立即保存到数据库**；未设置开场画面的模型在最后一步会被标红。')}</span>} />
 
                 <Space style={{ marginTop: 12 }}>
-                  <Button onClick={() => { if (cursor > 0) setCursor(cursor - 1); }} disabled={cursor === 0}>上一个</Button>
-                  <Button type="primary" onClick={() => void nextItem()}>保存并下一个</Button>
+                  <Button onClick={() => { if (cursor > 0) setCursor(cursor - 1); }} disabled={cursor === 0}>{tf('上一个')}</Button>
+                  <Button type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
                 </Space>
               </div>
             </div>
@@ -520,27 +604,27 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
       {step === 2 && (
         <>
           <Descriptions column={1} size="small" bordered style={{ marginBottom: 14 }}>
-            <Descriptions.Item label="已上传"> {readyCount} 个 </Descriptions.Item>
-            <Descriptions.Item label="已设开场画面"> {posterCount} 个 </Descriptions.Item>
+            <Descriptions.Item label={tf('已上传')}> {readyCount} 个 </Descriptions.Item>
+            <Descriptions.Item label={tf('已设开场画面')}> {posterCount} 个 </Descriptions.Item>
           </Descriptions>
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Space>
-              <span>为这批模型生成碰撞体（行走模式需要）</span>
+              <span>{tf('为这批模型生成碰撞体（行走模式需要）')}</span>
               <Switch checked={collisionOn} onChange={setCollisionOn} />
             </Space>
             <Space>
-              <span>档位</span>
+              <span>{tf('档位')}</span>
               <Segmented
                 value={collisionTier}
                 onChange={(v) => setCollisionTier(v as 'fast' | 'standard' | 'fine')}
-                options={[{ label: '快', value: 'fast' }, { label: '标准', value: 'standard' }, { label: '精细', value: 'fine' }]}
+                options={[{ label: tf('快'), value: 'fast' }, { label: tf('标准'), value: 'standard' }, { label: tf('精细'), value: 'fine' }]}
                 disabled={!collisionOn}
               />
             </Space>
-            <Alert type="warning" showIcon message={<span style={{ fontSize: 12 }}>碰撞体素化独占 GPU，多个模型会**串行**执行；日志可在「转换记录」里按任务查看。</span>} />
+            <Alert type="warning" showIcon message={<span style={{ fontSize: 12 }}>{tf('碰撞体素化独占 GPU，多个模型会**串行**执行；日志可在「转换记录」里按任务查看。')}</span>} />
             <Space>
-              <Button type="primary" onClick={() => void runCollision()} disabled={!collisionOn} loading={!!busy}>提交碰撞</Button>
-              <Button onClick={() => { void (async () => { if (cur) await saveBasics(cur); setStep(3); })(); }}>跳过</Button>
+              <Button type="primary" onClick={() => void runCollision()} disabled={!collisionOn} loading={!!busy}>{tf('提交碰撞')}</Button>
+              <Button onClick={() => { void (async () => { if (cur) await saveBasics(cur); setStep(3); })(); }}>{tf('跳过')}</Button>
             </Space>
           </Space>
         </>
@@ -555,14 +639,14 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
             pagination={false}
             dataSource={items}
             columns={[
-              { title: '模型', dataIndex: 'name', width: 180 },
+              { title: tf('模型'), dataIndex: 'name', width: 180 },
               {
-                title: '详细介绍（发布前必填）',
+                title: tf('详细介绍（发布前必填）'),
                 render: (_: unknown, r: WizardItem) => (
                   r.id ? (
                     <Input.TextArea
                       value={r.description}
-                      placeholder="展厅 / 材质 / 看点…（前台详情页展示）"
+                      placeholder={tf('展厅 / 材质 / 看点…（前台详情页展示）')}
                       status={r.description.trim() ? undefined : 'error'}
                       autoSize={{ minRows: 1, maxRows: 3 }}
                       onChange={(e) => patch(r.key, { description: e.target.value })}
@@ -570,10 +654,25 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
                   ) : <Tag color="red">{r.error || '上传失败'}</Tag>
                 ),
               },
-              { title: '朝向', width: 80, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">已设</Tag> : <Tag color="orange">默认</Tag>) },
-              { title: '开场画面', width: 90, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">已设</Tag> : <Tag color="red">缺</Tag>) },
-              { title: '碰撞', width: 80, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">已提交</Tag> : <Tag>未生成</Tag>) },
-              { title: '上传', width: 80, render: (_: unknown, r: WizardItem) => (r.id ? <Tag color="green">完成</Tag> : <Tag color="red">失败</Tag>) },
+              {
+                title: tf('类型'),
+                width: 130,
+                render: (_: unknown, r: WizardItem) => (
+                  <Select
+                    size="small"
+                    value={r.category}
+                    options={categoryOptions}
+                    showSearch
+                    optionFilterProp="label"
+                    style={{ width: 112 }}
+                    onChange={(v: string) => patch(r.key, { category: v })}
+                  />
+                ),
+              },
+              { title: '朝向', width: 80, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
+              { title: '开场画面', width: 90, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
+              { title: '碰撞', width: 80, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : <Tag>{tf('未生成')}</Tag>) },
+              { title: '上传', width: 80, render: (_: unknown, r: WizardItem) => (r.id ? <Tag color="green">{tf('完成')}</Tag> : <Tag color="red">{tf('失败')}</Tag>) },
             ]}
           />
 
@@ -581,24 +680,24 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone, onLe
             <Space direction="vertical" size={8}>
               <Space>
                 <Switch checked={approveOnPublish} onChange={setApproveOnPublish} />
-                <span>审核通过并发布到前台</span>
+                <span>{tf('审核通过并发布到前台')}</span>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   关闭则只入库，模型保持「待审核」，前台不显示
                 </Typography.Text>
               </Space>
               <Space>
                 <Switch checked={showInGallery} onChange={setShowInGallery} disabled={!approveOnPublish} />
-                <span>加入画廊网格</span>
+                <span>{tf('加入画廊网格')}</span>
                 <Switch checked={showInMobile} onChange={setShowInMobile} disabled={!approveOnPublish} />
-                <span>同步到手机端</span>
+                <span>{tf('同步到手机端')}</span>
                 <Switch checked={showOnHomepage} onChange={setShowOnHomepage} disabled={!approveOnPublish} />
-                <span>加入官网首页</span>
+                <span>{tf('加入官网首页')}</span>
               </Space>
             </Space>
           </div>
 
           <Space style={{ marginTop: 16 }}>
-            <Button onClick={() => setStep(1)}>返回继续设置</Button>
+            <Button onClick={() => setStep(1)}>{tf('返回继续设置')}</Button>
             <Button type="primary" onClick={() => void publishAll()} loading={!!busy}>
               {busy || (approveOnPublish ? `发布 ${readyCount} 个并完成` : `保存 ${readyCount} 个草稿并完成`)}
             </Button>
