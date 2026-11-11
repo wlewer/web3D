@@ -297,3 +297,9 @@ scripts/.logs/
 *.pptx
 *.bmp
 .tmp_*
+
+# 测试运行产物（截图/探针输出）
+src/web-frontend/tests/out/
+tests/_probe_*.png
+tests/_out_*.png
+backend/static/_lod_test/
