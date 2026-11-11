@@ -85,8 +85,8 @@ export const modelApi = {
   /**
    * 更新模型
    */
-  update: (id: string, data: Partial<IModel>) => {
-    return axiosInstance.put<IModel>(`/models/${id}`, data);
+  update: (id: string, data: Partial<IModel>, config?: { timeout?: number }) => {
+    return axiosInstance.put<IModel>(`/models/${id}`, data, config);
   },
 
   /**
@@ -113,8 +113,8 @@ export const modelApi = {
   /**
    * 批量审核
    */
-  batchReview: (data: IModelBatchReview) => {
-    return axiosInstance.post('/models/batch-review', data);
+  batchReview: (data: IModelBatchReview, config?: { timeout?: number }) => {
+    return axiosInstance.post('/models/batch-review', data, config);
   },
 
   /**

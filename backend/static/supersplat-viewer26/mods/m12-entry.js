@@ -60,6 +60,18 @@ const loadGsplat = async (app, config, progressCallback) => {
                 asset
             });
             app.root.addChild(entity);
+            // ★ 2026-11-11：暴露给后台向导的"旋转工具"（拖动实时转，松手再落库）
+            //   角度单位为度（与 setLocalEulerAngles 一致）；读取同样返回度
+            window.__wbEntity = entity;
+            window.__wbSetModelRotation = (x, y, z) => {
+                try { entity.setLocalEulerAngles(x, y, z); } catch (e) { /* ignore */ }
+            };
+            window.__wbGetModelRotation = () => {
+                try {
+                    const e = entity.getLocalEulerAngles();
+                    return [e.x || 0, e.y || 0, e.z || 0];
+                } catch (e) { return [0, 0, 180]; }
+            };
             resolve(entity);
         });
         let watermark = 0;
@@ -1147,6 +1159,45 @@ const main = async (canvas, settingsJson, config) => {
         // ===== 心跳探测 =====
         if (msgType === 'ping') {
             window.parent.postMessage({ type: 'pong', version: 'viewer26-bridge-20260824' }, '*');
+            return;
+        }
+        // ===== ★ 2026-11-11：父页旋转工具（向导预览，拖动实时转模型）=====
+        //   content: { x, y, z } 角度（度）；只改模型自身欧拉角，不动相机
+        if (msgType === 'wb:model-rotate') {
+            try {
+                const c = msgContent || {};
+                const cur = (window.__wbGetModelRotation && window.__wbGetModelRotation()) || [0, 0, 180];
+                const x = typeof c.x === 'number' ? c.x : cur[0];
+                const y = typeof c.y === 'number' ? c.y : cur[1];
+                const z = typeof c.z === 'number' ? c.z : cur[2];
+                if (window.__wbSetModelRotation) window.__wbSetModelRotation(x, y, z);
+                window.parent.postMessage({ type: 'wb:model-rotate-done', rotation: [x, y, z] }, '*');
+            } catch (err) {
+                window.parent.postMessage({ type: 'wb:model-rotate-done', rotation: null }, '*');
+            }
+            return;
+        }
+        // ===== ★ 2026-11-11：父页缩放按钮（向导预览）=====
+        //   content: { dir: 'in' | 'out' } → 向 canvas 派发一次滚轮事件（复用引擎自身的滚轮缩放）
+        if (msgType === 'wb:zoom') {
+            try {
+                const dir = (msgContent && msgContent.dir) === 'out' ? 'out' : 'in';
+                const canvas = document.querySelector('canvas');
+                if (canvas) {
+                    canvas.dispatchEvent(new WheelEvent('wheel', {
+                        deltaY: dir === 'out' ? 120 : -120,
+                        deltaMode: 0,
+                        bubbles: true,
+                        cancelable: true,
+                        clientX: canvas.clientWidth / 2,
+                        clientY: canvas.clientHeight / 2,
+                        view: window,
+                    }));
+                }
+                window.parent.postMessage({ type: 'wb:zoom-done', dir }, '*');
+            } catch (err) {
+                window.parent.postMessage({ type: 'wb:zoom-done', dir: 'error' }, '*');
+            }
             return;
         }
         // ===== ★ 2026-10-05：父页首次交互 ⇒ 提前释放 L1 hold =====

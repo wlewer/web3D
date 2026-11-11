@@ -1,13 +1,13 @@
 /**
  * 验证类型字典：管理弹窗 / 新增 / 行内应用 / 上传向导下拉 / 删除保护
- * 依赖：backend/_ui_token.json（本机签发，勿提交）
+ * 依赖：backend/_ui_token_wizard.json（本机签发，勿提交）
  */
 import pw from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const OUT = 'tests/out/wizard-e2e';
-const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token.json', 'utf8'));
+const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
 const API = 'http://127.0.0.1:8000/api/v1';
 const auth = { Authorization: `Bearer ${tok.access_token}` };
 const TYPE = `UI类型${Date.now().toString(36).slice(-4)}`;

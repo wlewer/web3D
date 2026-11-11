@@ -269,4 +269,7 @@ oldfile/
 AUTO-MODE.md
 
 # 本地 UI 验证用临时令牌（勿入库）
-backend/_ui_token.json
+backend/_ui_token*.json
+
+# 本地模型/翻译缓存（NLLB/M2M100 等，数 GB，勿入库）
+.cache/

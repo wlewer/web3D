@@ -8,7 +8,7 @@ import pw from 'playwright-core';
 import fs from 'node:fs';
 
 const OUT = 'tests/out/wizard-e2e';
-const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token.json', 'utf8'));
+const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
 const check = [];
 const API = 'http://127.0.0.1:8000/api/v1';
 const auth = { Authorization: `Bearer ${tok.access_token}`, 'Content-Type': 'application/json' };

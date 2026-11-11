@@ -11,7 +11,7 @@ import path from 'node:path';
 
 const ROOT = 'D:/HBuilderProjects/web3D/models/可爱玩偶';
 const OUT = 'tests/out/wizard-e2e';
-const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token.json', 'utf8'));
+const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
 const API = 'http://127.0.0.1:8000/api/v1';
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const auth = { Authorization: `Bearer ${tok.access_token}` };
