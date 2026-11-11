@@ -21,7 +21,7 @@ import {
   Button, Empty, Input, Modal, Segmented, Select, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
-import { CompressOutlined, DeleteOutlined, ExpandOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
+import { CompressOutlined, DeleteOutlined, ExpandOutlined, ReloadOutlined, RotateRightOutlined, SaveOutlined } from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
 import { poseToStored, ENGINE_BASELINE, type PoseDeg } from '../api/modelTransform';
@@ -104,8 +104,9 @@ const RotateGizmo: React.FC<{
     <svg
       width={200}
       height={200}
+      data-testid="rotate-gizmo"
       viewBox="-100 -100 200 200"
-      style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%,-50%)', touchAction: 'none', cursor: disabled ? 'not-allowed' : 'grab', opacity: disabled ? 0.4 : 0.85 }}
+      style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 3, transform: 'translate(-50%,-50%)', touchAction: 'none', cursor: disabled ? 'not-allowed' : 'grab', opacity: disabled ? 0.4 : 0.85 }}
       onPointerDown={(e) => {
         if (disabled) return;
         const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
@@ -191,6 +192,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [posterOpen, setPosterOpen] = useState(false);
   /** 旋转器暂存姿态（未保存）；点「保存坐标」才落库 */
   const [pendingPose, setPendingPose] = useState<PoseDeg | null>(null);
+  /** 旋转模式：点击旋转图标才显示中心三环，并锁定画布相机（模型静止，方便调 XYZ） */
+  const [rotateMode, setRotateMode] = useState(false);
   /** 有未保存旋转时禁止切换/离开，避免把 A 的角度带到 B，或静默丢弃 */
   const blockIfDirty = (): boolean => {
     if (!pendingPose) return false;
@@ -209,6 +212,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     setStep(0); setItems([]); setCursor(0); setDevice('pc'); setBusy('');
     setCollisionOn(false); setCollisionTier('standard');
     setApproveOnPublish(true); setShowInGallery(false); setShowInMobile(false); setShowOnHomepage(false);
+    setRotateMode(false); setPendingPose(null);
   }, []);
   const handleClose = useCallback((): void => { resetAll(); onClose(); }, [resetAll, onClose]);
   const handleDone = useCallback((): void => { resetAll(); onDone?.(); onClose(); }, [resetAll, onDone, onClose]);
@@ -462,6 +466,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
+    setRotateMode(false);
     if (cur) await saveBasics(cur);
     if (cursor < items.length - 1) setCursor(cursor + 1);
     else setStep(2);
@@ -489,7 +494,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         )}
         {step === 1 && (
           <>
-            <Button onClick={() => { if (blockIfDirty()) return; if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
+            <Button onClick={() => { if (blockIfDirty()) return; setRotateMode(false); if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
               {cursor > 0 ? tf('上一个模型') : tf('上一步')}
             </Button>
             <Button type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
@@ -640,7 +645,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 {items.map((it, i) => (
                   <div
                     key={it.key}
-                    onClick={() => { if (cur && cur.key !== it.key) { if (blockIfDirty()) return; void saveBasics(cur).then(() => setCursor(i)); } }}
+                    onClick={() => { if (cur && cur.key !== it.key) { if (blockIfDirty()) return; setRotateMode(false); void saveBasics(cur).then(() => setCursor(i)); } }}
                     style={{
                       padding: '5px 8px', borderRadius: 6, cursor: 'pointer',
                       background: i === cursor ? '#e6f4ff' : 'transparent',
@@ -674,7 +679,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>{tf('视口')} {viewportText}</Typography.Text>
               </div>
               <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
-                {cur?.id && (
+                {rotateMode && (
+                  <div style={{ position: 'absolute', inset: 0, zIndex: 2, cursor: 'crosshair', background: 'rgba(0,0,0,0.02)' }} />
+                )}
+                {rotateMode && cur?.id && (
                   <RotateGizmo
                     key={`${cur?.key ?? 'none'}-${(pendingPose ?? cur?.transform)?.rotation.join(',') ?? 'base'}`}
                     pose={pendingPose ?? cur?.transform ?? ENGINE_BASELINE}
@@ -686,7 +694,19 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     }}
                   />
                 )}
-                <div style={{ position: 'absolute', right: 10, top: 10, zIndex: 2, display: 'flex', gap: 4, background: 'rgba(255,255,255,.92)', border: '1px solid #f0f0f0', borderRadius: 6, padding: 2 }}>
+                <div style={{ position: 'absolute', right: 10, top: 10, zIndex: 4, display: 'flex', gap: 4, background: 'rgba(255,255,255,.92)', border: '1px solid #f0f0f0', borderRadius: 6, padding: 2 }}>
+                  <Tooltip title={rotateMode ? tf('退出旋转（恢复相机）') : tf('旋转模型（锁定相机）')}>
+                    <Button
+                      size="small"
+                      type={rotateMode ? 'primary' : 'text'}
+                      icon={<RotateRightOutlined />}
+                      onClick={() => setRotateMode((v) => !v)}
+                      disabled={!cur?.id}
+                      style={{ paddingInline: 8 }}
+                    >
+                      {tf('旋转')}
+                    </Button>
+                  </Tooltip>
                   <Tooltip title={previewMax ? tf('还原布局（显示队列与参数）') : tf('放大画布')}>
                     <Button
                       size="small"
@@ -754,7 +774,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 </Button>
               </Space>
               <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                {tf('拖动画面中心彩环：红=X、蓝=Y、绿=Z；点「保存坐标」才落库，未保存则保持原坐标。')}
+                {tf('先点画布右上「旋转」进入旋转模式（相机锁定、模型静止）；拖彩环：红=X、蓝=Y、绿=Z；「保存坐标」才落库。')}
               </div>
 
               <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />

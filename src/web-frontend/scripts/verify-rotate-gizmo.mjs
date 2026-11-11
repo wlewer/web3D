@@ -26,6 +26,10 @@ const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步�
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
 await p.waitForTimeout(5000);
+check.push(['默认不显示旋转器', (await modal.locator('[data-testid="rotate-gizmo"]').count()) === 0]);
+await modal.getByRole('button', { name: /旋\s*转/ }).click();
+await p.waitForTimeout(500);
+check.push(['点「旋转」后出现中心三环', await modal.locator('[data-testid="rotate-gizmo"]').isVisible().catch(() => false)]);
 const fb = await modal.locator('iframe').first().boundingBox();
 const cx = fb.x + fb.width / 2; const cy = fb.y + fb.height / 2;
 const val = async (axis) => Number(await modal.locator(`span[data-axis="${axis}"]`).textContent());
