@@ -81,51 +81,6 @@ export interface UploadWizardProps {
   onDone?: () => void;
 }
 
-/** 旋转拖拽轴：彩环 = 单轴精确；环外/中心 = 自由（左右→Y，上下→X） */
-type RingAxis = 'x' | 'y' | 'z' | 'free';
-const RING_R = 92;
-
-const wrapDeg = (d: number): number => ((d % 360) + 360) % 360;
-const round1 = (d: number): number => Math.round(wrapDeg(d) * 10) / 10;
-
-/** 按指针到画布中心的相对位置，判断落在哪条环上（离所有环都远 ⇒ 自由拖拽） */
-const pickRingAxis = (dx: number, dy: number): RingAxis => {
-  const dX = Math.abs(Math.hypot(dx / 34, dy / RING_R) - 1); // 红：竖直环（绕 X）
-  const dY = Math.abs(Math.hypot(dx / RING_R, dy / 34) - 1); // 蓝：水平环（绕 Y）
-  const dZ = Math.abs(Math.hypot(dx, dy) / RING_R - 1);      // 绿：外环（绕 Z）
-  const min = Math.min(dX, dY, dZ);
-  if (min > 0.32) return 'free';
-  if (dX <= dY && dX <= dZ) return 'x';
-  if (dY <= dZ) return 'y';
-  return 'z';
-};
-
-/**
- * 旋转指示环（**只画不拖**）。
- * ★ 指针事件统一由画布覆盖层接管：之前把拖拽挂在 SVG 上，父级把当前角度拼进 key，
- *   每移动一次就重挂 SVG → 指针捕获丢失 → "拖一下就停/完全动不了"。
- */
-const RotateRings: React.FC<{ pose: PoseDeg; active: RingAxis | null }> = ({ pose, active }) => {
-  const dim = (a: RingAxis): number => (active && active !== a ? 0.3 : 0.9);
-  return (
-    <svg
-      width={230}
-      height={230}
-      viewBox="-115 -115 230 230"
-      data-testid="rotate-gizmo"
-      style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 3, transform: 'translate(-50%,-50%)', pointerEvents: 'none' }}
-    >
-      <circle r={RING_R} fill="none" stroke="#52c41a" strokeWidth={active === 'z' ? 4 : 2} opacity={dim('z')} />
-      <ellipse rx={34} ry={RING_R} fill="none" stroke="#ff4d4f" strokeWidth={active === 'x' ? 4 : 2} opacity={dim('x')} />
-      <ellipse rx={RING_R} ry={34} fill="none" stroke="#4096ff" strokeWidth={active === 'y' ? 4 : 2} opacity={dim('y')} />
-      <circle r="5" fill="#fff" opacity={0.85} />
-      <text x={-14} y={-RING_R - 8} fill="#ff4d4f" fontSize="12" fontWeight="bold">X {Math.round(pose.rotation[0])}°</text>
-      <text x={RING_R - 16} y={4} fill="#4096ff" fontSize="12" fontWeight="bold">Y {Math.round(pose.rotation[1])}°</text>
-      <text x={-RING_R - 10} y={RING_R + 4} fill="#52c41a" fontSize="12" fontWeight="bold">Z {Math.round(pose.rotation[2])}°</text>
-    </svg>
-  );
-};
-
 const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) => {
   const [step, setStep] = useState(0);
   // ★ 恢复未传完/未发布的草稿（关弹框、刷新、断电后仍可继续）
@@ -173,29 +128,45 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [posterOpen, setPosterOpen] = useState(false);
   /** 旋转器暂存姿态（未保存）；点「保存坐标」才落库 */
   const [pendingPose, setPendingPose] = useState<PoseDeg | null>(null);
-  /** 旋转模式：点击旋转图标才显示中心三环，并锁定画布相机（模型静止，方便调 XYZ） */
+  /** 旋转模式：点击「旋转」才在画布上挂官方 RotateGizmo（并显示世界网格） */
   const [rotateMode, setRotateMode] = useState(false);
-  /** 旋转拖拽（画布覆盖层统一处理；ref 保存起始值，避免 React 闭包/重挂导致漂移） */
-  const dragRef = useRef<{ axis: RingAxis; px: number; py: number; a0: number; base: [number, number, number] } | null>(null);
-  const [dragAxis, setDragAxis] = useState<RingAxis | null>(null);
-  // 旋转模式 ↔ 引擎世界网格（红X/蓝Z + 灰格）；模型异步加载完再补发一次，避免网格按兜底尺寸建
+  /** 当前姿态 ref（effect 里读最新值，避免把角度塞进依赖导致反复重发） */
+  const poseRef = useRef<PoseDeg>(ENGINE_BASELINE);
+  // 旋转模式 ↔ 引擎：世界网格 + 官方 RotateGizmo（同一开关，官方编辑器的旋转工具）
   useEffect(() => {
-    const post = (visible: boolean): void => {
-      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible } }, '*');
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return undefined;
+    const rot = poseRef.current.rotation;
+    const send = (): void => {
+      win.postMessage({ type: 'wb:grid', content: { visible: rotateMode } }, '*');
+      win.postMessage({ type: 'wb:gizmo', content: { visible: rotateMode, rotation: rot } }, '*');
     };
-    post(rotateMode);
+    send();
     if (!rotateMode) return undefined;
-    const t = window.setTimeout(() => post(true), 1500);
-    return () => window.clearTimeout(t);
+    // 模型异步加载/引擎异步就绪：补发两次，避免"点开时模型还没到 ⇒ 环没出来"
+    const t1 = window.setTimeout(send, 800);
+    const t2 = window.setTimeout(send, 2500);
+    return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
   }, [rotateMode, frameKey]);
 
-  // 引擎回执：网格/旋转失败要显式告知（静默失败会让用户以为「工具没实现」）
+  // 引擎回执：官方 gizmo 拖拽的实时角度 + 失败显式告知（静默失败会被误判为「没实现」）
   useEffect(() => {
     if (!open) return undefined;
     let warned = false;
     const onMsg = (e: MessageEvent): void => {
-      const d = e.data as { type?: string; ok?: boolean; rotation?: unknown } | null;
+      const d = e.data as { type?: string; ok?: boolean; reason?: string; rotation?: number[] } | null;
       if (!d || typeof d !== 'object') return;
+      if (d.type === 'wb:gizmo-state') {
+        if (!d.ok && !warned) {
+          warned = true;
+          message.warning(`旋转工具未就绪（${d.reason || '未知原因'}）：请点「重新加载预览」后重试`);
+        }
+        return;
+      }
+      if ((d.type === 'wb:gizmo-move' || d.type === 'wb:gizmo-done') && Array.isArray(d.rotation) && d.rotation.length === 3) {
+        setPendingPose({ ...poseRef.current, rotation: [d.rotation[0], d.rotation[1], d.rotation[2]] });
+        return;
+      }
       if (d.type === 'wb:grid-done' && d.ok === false && !warned) {
         warned = true;
         message.warning(tf('世界网格未生成：预览引擎尚未就绪，稍候重试或点「重新加载预览」'));
@@ -319,7 +290,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       );
       // ★ 官方编辑器同款体验：调整即时生效，不再重载 iframe（避免每次调整黑屏/重新加载）
       const r = next ? next.rotation : ENGINE_BASELINE.rotation;
-      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: r[0], y: r[1], z: r[2] } }, '*');
+      const win = iframeRef.current?.contentWindow;
+      win?.postMessage({ type: 'wb:model-rotate', content: { x: r[0], y: r[1], z: r[2] } }, '*');
+      // gizmo 已挂在实体上：同步一次让三环跟到最终姿态（否则环停在拖拽结束前的朝向）
+      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...r] } }, '*');
     } catch (e) {
       message.error(`保存朝向失败：${(e as Error).message}`);
     }
@@ -469,60 +443,15 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   /** 当前显示/待保存的姿态（未保存优先） */
   const poseNow = pendingPose ?? cur?.transform ?? ENGINE_BASELINE;
 
-  /** 进入/退出旋转模式：进入时锁定相机、回 PC 视口、显示世界网格 */
+  // 用 effect 同步最新姿态（res/refs 规则不允许渲染期写 ref）
+  useEffect(() => { poseRef.current = poseNow; }, [poseNow]);
+
+  /** 进入/退出旋转模式：进入时回 PC 视口（保证环与模型同心），并挂/摘官方 gizmo */
   const toggleRotateMode = (): void => {
     setRotateMode((v) => {
       if (!v) { setPreviewMax(false); setDevice('pc'); }
       return !v;
     });
-    dragRef.current = null;
-    setDragAxis(null);
-  };
-
-  const startRotateDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (!rotateMode || !cur?.id) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const dx = e.clientX - (rect.left + rect.width / 2);
-    const dy = e.clientY - (rect.top + rect.height / 2);
-    const axis = pickRingAxis(dx, dy);
-    dragRef.current = {
-      axis, px: e.clientX, py: e.clientY,
-      a0: (Math.atan2(dy, dx) * 180) / Math.PI,
-      base: [...poseNow.rotation] as [number, number, number],
-    };
-    setDragAxis(axis);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  };
-
-  const moveRotateDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
-    const d = dragRef.current;
-    if (!d || !cur?.id) return;
-    const dx = e.clientX - d.px;
-    const dy = e.clientY - d.py;
-    let [x, y, z] = d.base;
-    if (d.axis === 'x') {
-      x = round1(d.base[0] - dy * 0.6);
-    } else if (d.axis === 'y') {
-      y = round1(d.base[1] + dx * 0.6);
-    } else if (d.axis === 'free') {
-      y = round1(d.base[1] + dx * 0.5);
-      x = round1(d.base[0] - dy * 0.5);
-    } else {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const ang = (Math.atan2(e.clientY - (rect.top + rect.height / 2), e.clientX - (rect.left + rect.width / 2)) * 180) / Math.PI;
-      let dAng = ang - d.a0;
-      if (dAng > 180) dAng -= 360;
-      if (dAng < -180) dAng += 360;
-      z = round1(d.base[2] + dAng);
-    }
-    setPendingPose({ ...poseNow, rotation: [x, y, z] });
-    iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x, y, z } }, '*');
-  };
-
-  const endRotateDrag = (): void => {
-    dragRef.current = null;
-    setDragAxis(null);
   };
 
   const readyCount = items.filter((it) => it.id).length;
@@ -537,8 +466,6 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
     setRotateMode(false);
-    setDragAxis(null);
-    dragRef.current = null;
     if (cur) await saveBasics(cur);
     if (cursor < items.length - 1) setCursor(cursor + 1);
     else setStep(2);
@@ -739,21 +666,6 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
             <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 0 }}>
               {/* 画布 */}
               <div style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
-                {rotateMode && cur?.id && (
-                  <div
-                    data-testid="rotate-surface"
-                    onPointerDown={startRotateDrag}
-                    onPointerMove={moveRotateDrag}
-                    onPointerUp={endRotateDrag}
-                    onPointerCancel={endRotateDrag}
-                    onLostPointerCapture={endRotateDrag}
-                    onWheel={(e) => {
-                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:zoom', content: { dir: e.deltaY > 0 ? 'out' : 'in' } }, '*');
-                    }}
-                    style={{ position: 'absolute', inset: 0, zIndex: 2, cursor: dragAxis ? 'grabbing' : 'grab', touchAction: 'none', background: 'rgba(64,150,255,0.04)' }}
-                  />
-                )}
-                {rotateMode && cur?.id && <RotateRings pose={poseNow} active={dragAxis} />}
                 {previewSrc ? (
                   <iframe
                     key={`${cur?.key}-${frameKey}`}
@@ -764,13 +676,15 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     allow="xr-spatial-tracking; fullscreen"
                     onLoad={() => {
                       if (!rotateMode) return;
-                      const post = (visible: boolean): void => {
-                        iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible } }, '*');
+                      const send = (): void => {
+                        const win = iframeRef.current?.contentWindow;
+                        if (!win) return;
+                        win.postMessage({ type: 'wb:grid', content: { visible: true } }, '*');
+                        win.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: poseRef.current.rotation } }, '*');
                       };
-                      post(true);
-                      window.setTimeout(() => post(true), 1500);
-                      const r = poseNow.rotation;
-                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: r[0], y: r[1], z: r[2] } }, '*');
+                      send();
+                      window.setTimeout(send, 1200);
+                      window.setTimeout(send, 3000);
                     }}
                   />
                 ) : <Empty description={tf('等待上传/转换完成')} />}
@@ -802,21 +716,26 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     <Button size="small" disabled={!pendingPose} onClick={() => {
                       setPendingPose(null);
                       const base = cur?.transform ?? ENGINE_BASELINE;
-                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: base.rotation[0], y: base.rotation[1], z: base.rotation[2] } }, '*');
+                      const win = iframeRef.current?.contentWindow;
+                      win?.postMessage({ type: 'wb:model-rotate', content: { x: base.rotation[0], y: base.rotation[1], z: base.rotation[2] } }, '*');
+                      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...base.rotation] } }, '*');
                     }}>
                       {tf('撤销')}
                     </Button>
                     <Button size="small" disabled={!cur?.id} onClick={() => {
                       setPendingPose({ ...(cur?.transform ?? ENGINE_BASELINE), rotation: [...ENGINE_BASELINE.rotation] as [number, number, number] });
-                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: ENGINE_BASELINE.rotation[0], y: ENGINE_BASELINE.rotation[1], z: ENGINE_BASELINE.rotation[2] } }, '*');
+                      const win = iframeRef.current?.contentWindow;
+                      const b = ENGINE_BASELINE.rotation;
+                      win?.postMessage({ type: 'wb:model-rotate', content: { x: b[0], y: b[1], z: b[2] } }, '*');
+                      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...b] } }, '*');
                     }}>
                       {tf('复位')}
                     </Button>
                   </Space>
                   <div style={{ fontSize: 12, color: '#999', marginTop: 4, lineHeight: '18px' }}>
                     {rotateMode
-                      ? tf('旋转模式：画布已锁定相机。拖红环=X、蓝环=Y、绿环=Z；拖空白处左右=Y、上下=X；滚轮可缩放。点「保存坐标」才落库。')
-                      : tf('点上方「旋转」进入旋转模式：锁定相机并显示世界网格，用彩环纠正东倒西歪的模型。')}
+                      ? tf('旋转模式（官方工具）：直接拖模型上的彩环——红=绕X、绿=绕Y、蓝=绕Z；拖动时环变粗并显示角度参考线；空白处仍可环绕观察、滚轮缩放。点「保存坐标」才落库。')
+                      : tf('点上方「旋转」进入旋转模式：挂载官方 PlayCanvas 旋转工具 + 世界网格，直接在模型上纠正东倒西歪。')}
                   </div>
 
                   <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />
@@ -854,7 +773,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     onClick={() => {
                       if (cur && cur.key !== it.key) {
                         if (blockIfDirty()) return;
-                        setRotateMode(false); setDragAxis(null);
+                        setRotateMode(false);
                         void saveBasics(cur).then(() => setCursor(i));
                       }
                     }}

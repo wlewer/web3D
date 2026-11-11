@@ -234,7 +234,172 @@ const createApp = async (canvas, config) => {
         }
     };
 
-    // Create entity hierarchy
+    // ===== ★ 2026-11-12：官方 PlayCanvas RotateGizmo（上传向导「旋转」工具）=====
+    //   需求：后台上传向导要"直接在模型上的旋转工具"= 官方 SuperSplat 编辑器同款。
+    //   实现：m32-wb-official-gizmo.js 原样搬入 playcanvas/extras/gizmo 源码（见生成器
+    //         backend/scripts/build_official_gizmo.mjs），这里只做装配：
+    //     - 独立 Layer（clearDepthBuffer）⇒ 始终盖在模型上；
+    //     - rotationMode='orbit'（官方 RotateTool 同款）；
+    //     - 直接 attach 到模型实体（不引入官方 pivot/handler 体系）⇒ 转的就是模型自身；
+    //     - 官方把监听挂 canvas 上，会和 viewer26 相机输入抢同一事件 ⇒ 这里摘掉，
+    //       改用 document 捕获层驱动：命中环才截断（stopImmediatePropagation），
+    //       空白处照常环绕、滚轮照常缩放；
+    //     - 按需渲染（autoRender 关闭）⇒ 拖拽/hover 时主动 renderNextFrame。
+    let _wbGizmo = null;
+    let _wbGizmoLayer = null;
+    let _wbGizmoDragging = false;
+    let _wbGizmoBridge = null;
+    const _wbGizmoCanvas = () => app.graphicsDevice.canvas;
+    const _wbGizmoSize = () => {
+        const c = _wbGizmoCanvas();
+        return 1200 / Math.max(1, c.clientWidth || 0, c.clientHeight || 0);
+    };
+    const _wbGizmoDropBridge = () => {
+        if (!_wbGizmoBridge) return;
+        document.removeEventListener('pointerdown', _wbGizmoBridge.down, true);
+        document.removeEventListener('pointermove', _wbGizmoBridge.move, true);
+        document.removeEventListener('pointerup', _wbGizmoBridge.up, true);
+        document.removeEventListener('pointercancel', _wbGizmoBridge.up, true);
+        _wbGizmoBridge = null;
+    };
+    window.__wbSetGizmoVisible = (on) => {
+        try {
+            const lib = window.__wbOfficialGizmo;
+            if (!lib || !lib.RotateGizmo) {
+                return { ok: false, reason: 'gizmo-lib-missing' };
+            }
+            if (!on) {
+                if (_wbGizmo) {
+                    _wbGizmo.detach();
+                    _wbGizmo.root.enabled = false;
+                }
+                _wbGizmoDropBridge();
+                _wbGizmoDragging = false;
+                window.__wbGizmoOn = false;
+                app.renderNextFrame = true;
+                return { ok: true };
+            }
+            const ent = window.__wbEntity;
+            if (!ent) {
+                return { ok: false, reason: 'model-not-ready' };
+            }
+            const camEnt = app.root.findByName('camera');
+            if (!camEnt || !camEnt.camera) {
+                return { ok: false, reason: 'camera-not-ready' };
+            }
+            if (!_wbGizmoLayer) {
+                _wbGizmoLayer = lib.Gizmo.createLayer(app, 'WbRotateGizmo');
+            }
+            if (!_wbGizmo) {
+                _wbGizmo = new lib.RotateGizmo(camEnt.camera, _wbGizmoLayer);
+                _wbGizmo.rotationMode = 'orbit';
+                _wbGizmo.coordSpace = 'local';
+                _wbGizmo.snap = false;
+                _wbGizmo.size = _wbGizmoSize();
+                // 官方自带 canvas 监听会与相机输入冲突（同一元素上的监听无法靠 stopPropagation 拦截）
+                const cv = _wbGizmoCanvas();
+                cv.removeEventListener('pointerdown', _wbGizmo._onPointerDown);
+                cv.removeEventListener('pointermove', _wbGizmo._onPointerMove);
+                cv.removeEventListener('pointerup', _wbGizmo._onPointerUp);
+                _wbGizmo.on('render:update', () => { app.renderNextFrame = true; });
+                _wbGizmo.on('transform:start', () => { _wbGizmoDragging = true; });
+                _wbGizmo.on('transform:move', () => {
+                    app.renderNextFrame = true;
+                    try {
+                        const e = ent.getLocalEulerAngles();
+                        window.parent.postMessage({ type: 'wb:gizmo-move', rotation: [e.x, e.y, e.z] }, '*');
+                    } catch (_e) { /* ignore */ }
+                });
+                _wbGizmo.on('transform:end', () => {
+                    _wbGizmoDragging = false;
+                    app.renderNextFrame = true;
+                    try {
+                        const e = ent.getLocalEulerAngles();
+                        window.parent.postMessage({ type: 'wb:gizmo-done', rotation: [e.x, e.y, e.z] }, '*');
+                    } catch (_e) { /* ignore */ }
+                });
+            }
+            _wbGizmo.camera = camEnt.camera;
+            _wbGizmo.size = _wbGizmoSize();
+            _wbGizmo.attach([ent]);
+            // document 捕获层（早于 canvas 上的相机输入监听）：命中环才拦截
+            if (!_wbGizmoBridge) {
+                const down = (e) => {
+                    if (!_wbGizmo || !_wbGizmo.enabled) return;
+                    const hit = _wbGizmo._getSelection(e.offsetX, e.offsetY);
+                    if (!hit[0]) return;
+                    e.stopImmediatePropagation();
+                    e.preventDefault();
+                    _wbGizmo._onPointerDown(e);
+                };
+                const move = (e) => {
+                    if (!_wbGizmo || !_wbGizmoDragging) return;
+                    // 指针在 iframe 外松开时 button 已归零：按 up 收尾，避免拖拽状态卡死
+                    if (e.buttons === 0) { e.stopImmediatePropagation(); _wbGizmo._onPointerUp(e); return; }
+                    e.stopImmediatePropagation();
+                    _wbGizmo._onPointerMove(e);
+                };
+                const up = (e) => {
+                    if (!_wbGizmo || !_wbGizmoDragging) return;
+                    e.stopImmediatePropagation();
+                    _wbGizmo._onPointerUp(e);
+                };
+                _wbGizmoBridge = { down, move, up };
+                document.addEventListener('pointerdown', down, true);
+                document.addEventListener('pointermove', move, true);
+                document.addEventListener('pointerup', up, true);
+                document.addEventListener('pointercancel', up, true);
+            }
+            window.__wbGizmoOn = true;
+            app.renderNextFrame = true;
+            // 供父页/验收脚本定位环：把环半径与中心投影到屏幕像素（官方 gizmo 的 ringRadius=0.5）
+            // 归一化到 canvas 尺寸（0~1），父页按 iframe 显示尺寸换算，避免 canvas 像素比误差
+            let ringN = 0;
+            let centerN = null;
+            try {
+                const cv = _wbGizmoCanvas();
+                const pos = _wbGizmo.root.getLocalPosition();
+                const edge = new Vec3(pos.x + _wbGizmo._scale * 0.5, pos.y, pos.z);
+                const sp0 = new Vec2();
+                const sp1 = new Vec2();
+                camEnt.camera.worldToScreen(pos, sp0);
+                camEnt.camera.worldToScreen(edge, sp1);
+                ringN = Math.abs(sp1.x - sp0.x) / Math.max(1, cv.width);
+                centerN = [sp0.x / Math.max(1, cv.width), sp0.y / Math.max(1, cv.height)];
+            } catch (_e) { /* 投影失败不影响功能 */ }
+            return {
+                ok: true, size: _wbGizmo.size, ringN, centerN,
+                scale: _wbGizmo._scale, enabled: _wbGizmo.enabled
+            };
+        } catch (err) {
+            console.log('[wb-gizmo] failed', err);
+            window.__wbGizmoOn = false;
+            return { ok: false, reason: (err && err.message) || String(err) };
+        }
+    };
+    // 实时读取环的屏幕度量（相机/模型异步就绪后位置会变，父页与验收脚本按需查询）
+    window.__wbGizmoRing = () => {
+        try {
+            if (!_wbGizmo || !_wbGizmo.enabled) return null;
+            const camEnt = app.root.findByName('camera');
+            if (!camEnt || !camEnt.camera) return null;
+            const cv = _wbGizmoCanvas();
+            const pos = _wbGizmo.root.getLocalPosition();
+            const edge = new Vec3(pos.x + _wbGizmo._scale * 0.5, pos.y, pos.z);
+            const sp0 = new Vec2();
+            const sp1 = new Vec2();
+            camEnt.camera.worldToScreen(pos, sp0);
+            camEnt.camera.worldToScreen(edge, sp1);
+            return {
+                ok: true,
+                ringN: Math.abs(sp1.x - sp0.x) / Math.max(1, cv.width),
+                centerN: [sp0.x / Math.max(1, cv.width), sp0.y / Math.max(1, cv.height)]
+            };
+        } catch (e) {
+            return { ok: false, reason: (e && e.message) || String(e) };
+        }
+    };
+
     const cameraRoot = new Entity('camera root');
     app.root.addChild(cameraRoot);
     const camera = new Entity('camera');
@@ -1236,6 +1401,24 @@ const main = async (canvas, settingsJson, config) => {
         // ===== 心跳探测 =====
         if (msgType === 'ping') {
             window.parent.postMessage({ type: 'pong', version: 'viewer26-bridge-20260824' }, '*');
+            return;
+        }
+        // ===== ★ 2026-11-12：官方 RotateGizmo 开关（上传向导旋转模式）=====
+        //   content: { visible, rotation?: [x,y,z] } —— rotation 为度，用于开启前对齐当前姿态
+        if (msgType === 'wb:gizmo') {
+            const visible = !!(msgContent && msgContent.visible);
+            if (visible && msgContent && Array.isArray(msgContent.rotation) && window.__wbSetModelRotation) {
+                const r = msgContent.rotation;
+                window.__wbSetModelRotation(r[0], r[1], r[2]);
+            }
+            const res = window.__wbSetGizmoVisible
+                ? window.__wbSetGizmoVisible(visible)
+                : { ok: false, reason: 'gizmo-not-implemented' };
+            window.__wbGizmoInfo = res;
+            window.parent.postMessage({
+                type: 'wb:gizmo-state', visible, ok: !!res.ok, reason: res.reason || null,
+                ringN: res.ringN || 0, centerN: res.centerN || null
+            }, '*');
             return;
         }
         // ===== ★ 2026-11-11：世界网格开关（旋转模式）=====

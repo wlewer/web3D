@@ -1,5 +1,15 @@
 /**
- * 中心三环旋转器：X/Y/Z 三轴拖动 + 未保存态 + 撤销 + 保存落库
+ * 官方 PlayCanvas RotateGizmo 真机验收（上传向导第 2 步「旋转」）
+ *
+ * 验收口径（必须全部为"真实操控"证据，不接受仅 UI 出现）：
+ *   1. 点「旋转」后引擎回执 wb:gizmo-state{ok:true}，并给出环的屏幕位置（centerN/ringN）；
+ *   2. 鼠标拖拽环 → **引擎内模型欧拉角真实变化**（iframe 内 __wbGetModelRotation 读取）；
+ *   3. 拖拽结束引擎回 wb:gizmo-done{rotation}，前端出现「未保存」；
+ *   4. 撤销 → 引擎角度回到基线 0/0/180（未落库）；
+ *   5. 保存坐标 → 后端 metadata_json.renderConfig.modelTransform 落库；
+ *   6. 退出旋转 → wb:gizmo-state{visible:false} 且网格关闭。
+ *
+ * 依赖：backend/_ui_token_wizard.json（本机签发，勿提交）
  */
 import pw from 'playwright-core';
 import fs from 'node:fs';
@@ -7,71 +17,138 @@ import fs from 'node:fs';
 const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
 const API = 'http://127.0.0.1:8000/api/v1';
 const H = { Authorization: `Bearer ${tok.access_token}`, 'Content-Type': 'application/json' };
+const OUT = 'tests/out/wizard-e2e';
 const check = [];
+const NAME = '官方旋转器验证';
+
 const cleanup = async () => {
   const l = await (await fetch(`${API}/models?page=1&page_size=100`, { headers: H })).json();
-  for (const m of l.data || []) if (m.name === '旋转器验证') await fetch(`${API}/models/${m.id}`, { method: 'DELETE', headers: H });
+  for (const m of l.data || []) if (m.name === NAME) await fetch(`${API}/models/${m.id}`, { method: 'DELETE', headers: H });
 };
 await cleanup();
-const s = await (await fetch(`${API}/models/`, { method: 'POST', headers: H, body: JSON.stringify({ name: '旋转器验证', category: 'other', format: 'spz', model_url: '/static-models/robot-head.spz', file_size: 1 }) })).json();
+const s = await (await fetch(`${API}/models/`, {
+  method: 'POST', headers: H,
+  body: JSON.stringify({ name: NAME, category: 'other', format: 'spz', model_url: '/static-models/robot-head.spz', file_size: 1 }),
+})).json();
+if (!s?.id) throw new Error('创建测试模型失败');
 
-const b = await pw.chromium.launch({ channel: 'chrome', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage'] });
-const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
-await ctx.addInitScript((t) => { localStorage.setItem('access_token', t.access_token); localStorage.setItem('refresh_token', t.refresh_token); localStorage.setItem('user_info', JSON.stringify(t.user_info)); localStorage.removeItem('web3d:upload-wizard-drafts:v1'); }, tok);
-const p = await ctx.newPage();
-const gridMsgs = [];
-await p.exposeFunction('__onGrid', (m) => gridMsgs.push(m));
-await p.addInitScript(() => {
-  window.addEventListener('message', (e) => { if (e.data && e.data.type === 'wb:grid-done') window.__onGrid(e.data); });
+const b = await pw.chromium.launch({
+  channel: 'chrome', headless: true,
+  args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage'],
 });
+const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+await ctx.addInitScript((t) => {
+  localStorage.setItem('access_token', t.access_token);
+  localStorage.setItem('refresh_token', t.refresh_token);
+  localStorage.setItem('user_info', JSON.stringify(t.user_info));
+  localStorage.removeItem('web3d:upload-wizard-drafts:v1');
+}, tok);
+const p = await ctx.newPage();
+const msgs = { gizmo: [], grid: [], moves: [], dones: [] };
+await p.exposeFunction('__onMsg', (m) => {
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'wb:gizmo-state') msgs.gizmo.push(m);
+  if (m.type === 'wb:grid-done') msgs.grid.push(m);
+  if (m.type === 'wb:gizmo-move') msgs.moves.push(m);
+  if (m.type === 'wb:gizmo-done') msgs.dones.push(m);
+});
+await p.addInitScript(() => {
+  window.addEventListener('message', (e) => {
+    if (e.data && typeof e.data === 'object' && String(e.data.type || '').startsWith('wb:')) window.__onMsg(e.data);
+  });
+});
+
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(3500);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
+await modal.waitFor({ state: 'visible' });
+// 清掉队列里的其它草稿（只移除队列项，不删模型），只留本次验证对象
+for (let i = 0; i < 20; i += 1) {
+  const inputs = modal.locator('input.ant-input');
+  const n = await inputs.count();
+  let removed = false;
+  for (let j = 0; j < n; j += 1) {
+    const v = await inputs.nth(j).inputValue().catch(() => '');
+    if (v && v !== NAME) {
+      const del = modal.locator('button:has(.anticon-delete)').nth(j);
+      if (await del.count()) { await del.click(); removed = true; break; }
+    }
+  }
+  if (!removed) break;
+  await p.waitForTimeout(150);
+}
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
-await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
-await p.waitForTimeout(5000);
-check.push(['默认不显示旋转器', (await modal.locator('[data-testid="rotate-gizmo"]').count()) === 0]);
-const iframeBefore = await modal.locator('iframe').first().boundingBox(); // 基线：进入旋转前的画布位置
+await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 20000 });
+await p.waitForTimeout(6000); // 等引擎/模型就绪
+
+const frame = p.frames().find((f) => f.url().includes('supersplat-viewer26'));
+if (!frame) throw new Error('未找到引擎 iframe');
+const euler = async () => frame.evaluate(() => (window.__wbGetModelRotation ? window.__wbGetModelRotation().map((v) => Math.round(v * 10) / 10) : null));
+
+check.push(['默认不显示旋转器（引擎侧未挂载）', (await frame.evaluate(() => !!window.__wbGizmoOn)) === false]);
+
 await modal.getByRole('button', { name: /旋\s*转/ }).click();
-await p.waitForTimeout(900);
-check.push(['点「旋转」后出现中心三环', await modal.locator('[data-testid="rotate-gizmo"]').isVisible().catch(() => false)]);
-const queueBox = await modal.getByText('队列').first().boundingBox();
-const canvasBox0 = await modal.locator('iframe').first().boundingBox();
-check.push(['队列移到底部（不占左右两侧）', !!queueBox && !!canvasBox0 && queueBox.y > canvasBox0.y + canvasBox0.height - 4]);
-const canvasBox1 = await modal.locator('iframe').first().boundingBox();
-check.push(['画布足够宽（≥700px 且不窄于旋转前）', canvasBox1.width >= 700 && canvasBox1.width >= iframeBefore.width - 2]);
-check.push(['旋转覆盖层可操控（指针接管）', (await modal.locator('[data-testid="rotate-surface"]').count()) === 1]);
-check.push(['世界网格已开启（引擎回执 ok）', gridMsgs.some((m) => m && m.visible === true && m.ok === true)]);
+await p.waitForTimeout(3000);
+
+const state = msgs.gizmo.filter((m) => m.visible === true).pop();
+check.push(['引擎回执 gizmo ok（官方 RotateGizmo 已挂载）', !!state && state.ok === true]);
+const ring = await frame.evaluate(() => (window.__wbGizmoRing ? window.__wbGizmoRing() : null));
+check.push(['环已投影出屏幕位置（centerN/ringN，且尺寸合理）', !!ring && ring.ok === true && ring.ringN > 0.02 && ring.ringN < 0.3]);
+
 const fb = await modal.locator('iframe').first().boundingBox();
-const cx = fb.x + fb.width / 2; const cy = fb.y + fb.height / 2;
-const val = async (axis) => Number(await modal.locator(`span[data-axis="${axis}"]`).textContent());
-const drag = async (x1, y1, x2, y2) => { await p.mouse.move(x1, y1); await p.mouse.down(); await p.mouse.move(x2, y2, { steps: 8 }); await p.mouse.up(); await p.waitForTimeout(500); };
+const cx = fb.x + ring.centerN[0] * fb.width;
+const cy = fb.y + ring.centerN[1] * fb.height;
+const R = ring.ringN * fb.width;
 
-// Y（右侧水平环）
-await drag(cx + 80, cy, cx + 40, cy + 6);
-const y1 = await val('Y');
-// X（顶部竖直环）
-await drag(cx, cy - 82, cx - 4, cy - 42);
-const x1 = await val('X');
-// Z（斜向圆环）
-await drag(cx + 58, cy - 58, cx + 78, cy - 30);
-const z1 = await val('Z');
-check.push(['三轴均可拖动（X/Y/Z 都变化）', y1 !== 0 && x1 !== 0 && Math.abs(z1 - 180) > 0.5]);
-check.push(['未保存标记出现', await modal.locator('.ant-tag').filter({ hasText: '未保存' }).first().isVisible().catch(() => false)]);
-await p.screenshot({ path: 'tests/out/wizard-e2e/J2-gizmo-xyz.png' });
+const refreshRing = async () => {
+  const r2 = await frame.evaluate(() => (window.__wbGizmoRing ? window.__wbGizmoRing() : null));
+  return { x: fb.x + r2.centerN[0] * fb.width, y: fb.y + r2.centerN[1] * fb.height, r: r2.ringN * fb.width };
+};
 
-// 撤销 → 回到原坐标
+const drag = async (x1, y1, x2, y2) => {
+  await p.mouse.move(x1, y1);
+  await p.mouse.down();
+  await p.mouse.move(x2, y2, { steps: 12 });
+  await p.mouse.up();
+  await p.waitForTimeout(600);
+};
+
+const before = await euler();
+// 1) 水平环（+X 方向）：绕 Y
+let r1 = await refreshRing();
+await drag(r1.x + r1.r, r1.y, r1.x + r1.r * 0.7, r1.y + 14);
+const afterY = await euler();
+// 2) 竖直环（-Y 方向）：绕 X
+r1 = await refreshRing();
+await drag(r1.x, r1.y - r1.r, r1.x - 6, r1.y - r1.r * 0.7);
+const afterX = await euler();
+// 3) 外环 45°：绕 Z
+r1 = await refreshRing();
+await drag(r1.x + r1.r * 0.707, r1.y - r1.r * 0.707, r1.x + r1.r * 0.5, r1.y - r1.r * 0.86);
+const afterZ = await euler();
+
+const diff = (a, b2) => (a && b2 ? Math.max(Math.abs(a[0] - b2[0]), Math.abs(a[1] - b2[1]), Math.abs(a[2] - b2[2])) : 0);
+check.push(['拖 Y 环 → 引擎欧拉Y 真实变化', diff(before, afterY) > 3]);
+check.push(['拖 X 环 → 引擎欧拉 继续变化', diff(afterY, afterX) > 3]);
+check.push(['拖 Z 环 → 引擎欧拉 继续变化', diff(afterX, afterZ) > 3]);
+check.push(['拖拽过程引擎回传 wb:gizmo-move', msgs.moves.length > 0]);
+check.push(['松手引擎回传 wb:gizmo-done', msgs.dones.length > 0]);
+check.push(['前端出现「未保存」标记', await modal.locator('.ant-tag').filter({ hasText: '未保存' }).first().isVisible().catch(() => false)]);
+await p.screenshot({ path: `${OUT}/J2-gizmo-xyz.png` });
+
+// 撤销 → 引擎回基线
 await modal.getByRole('button', { name: /撤\s*销/ }).click();
-await p.waitForTimeout(600);
-const x2 = await val('X'); const y2 = await val('Y'); const z2 = await val('Z');
-check.push(['撤销回到原坐标', x2 === 0 && y2 === 0 && z2 === 180]);
-const before = await (await fetch(`${API}/models/${s.id}`, { headers: H })).json();
-check.push(['未保存时数据库未变', !before?.metadata_json?.renderConfig?.modelTransform]);
-await p.screenshot({ path: 'tests/out/wizard-e2e/J3-gizmo-undo.png' });
+await p.waitForTimeout(800);
+const afterUndo = await euler();
+check.push(['撤销 → 引擎回到基线 0/0/180', !!afterUndo && Math.abs(afterUndo[0]) < 1 && Math.abs(afterUndo[1]) < 1 && Math.abs(afterUndo[2] - 180) < 1]);
+const beforeDb = await (await fetch(`${API}/models/${s.id}`, { headers: H })).json();
+check.push(['未保存时数据库未变', !beforeDb?.metadata_json?.renderConfig?.modelTransform]);
 
 // 再转 + 保存
-await drag(cx + 80, cy, cx + 45, cy);
+r1 = await refreshRing();
+await drag(r1.x + r1.r, r1.y, r1.x + r1.r * 0.55, r1.y);
+const afterY2 = await euler();
 await modal.getByRole('button', { name: '保存坐标' }).click();
 let rot = null;
 for (let i = 0; i < 15; i += 1) {
@@ -80,13 +157,20 @@ for (let i = 0; i < 15; i += 1) {
   if (rot) break;
   await p.waitForTimeout(1000);
 }
-check.push(['保存后 modelTransform 落库', !!rot && (Math.abs(rot[0]) > 0.02 || Math.abs(rot[1]) > 0.02 || Math.abs(rot[2] - Math.PI) > 0.02)]);
-await modal.getByRole('button', { name: /旋\s*转/ }).first().click();
-await p.waitForTimeout(1800);
-check.push(['退出旋转后网格关闭', gridMsgs.some((m) => m && m.visible === false)]);
+const rotDeg = rot ? rot.map((v) => (Math.round((v * 180 / Math.PI) * 10) / 10)) : null;
+check.push(['保存后 modelTransform 落库（弧度契约）', !!rot]);
+check.push(['落库角度与引擎当前一致（±1°）', !!rotDeg && !!afterY2 && diff(rotDeg, afterY2) < 1.2]);
+await p.screenshot({ path: `${OUT}/J3-gizmo-saved.png` });
 
-console.log('\n===== J2 CHECKLIST =====');
+// 退出旋转 → gizmo 关闭 + 网格关闭
+await modal.getByRole('button', { name: /退出旋转/ }).click();
+await p.waitForTimeout(1800);
+const off = msgs.gizmo.filter((m) => m.visible === false).pop();
+check.push(['退出旋转 → 引擎回执 visible=false', !!off && off.ok === true]);
+check.push(['退出旋转 → 网格关闭', msgs.grid.some((m) => m && m.visible === false)]);
+
+console.log('\n===== J2(official gizmo) CHECKLIST =====');
 for (const [k, v] of check) console.log(v ? 'PASS' : 'FAIL', '-', k);
-console.log(JSON.stringify({ x1, y1, z1, x2, y2, z2, rot }));
+console.log(JSON.stringify({ before, afterX, afterY, afterZ, afterUndo, afterY2, rotDeg, R: Math.round(R), ringN: ring?.ringN }));
 await b.close();
 await cleanup();

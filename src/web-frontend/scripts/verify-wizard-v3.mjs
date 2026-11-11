@@ -52,7 +52,7 @@ await page.waitForTimeout(500);
 await modal.locator('input.ant-input').first().fill(NAME);
 
 await modal.getByRole('button', { name: /上传 1 个并继续/ }).click();
-await modal.getByText('旋转工具').waitFor({ timeout: 120000 });
+await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 120000 });
 await page.waitForTimeout(4000);
 await page.screenshot({ path: `${OUT}/D1-rotate-tool.png` });
 
@@ -80,7 +80,7 @@ await page.screenshot({ path: `${OUT}/D3-draft-restored.png` });
 const skip2 = modal2.getByRole('button', { name: /跳过上传，去摆正/ });
 if (await skip2.count()) await skip2.first().click();
 else await modal2.locator('.ant-modal-footer button.ant-btn-primary').click();
-await modal2.getByText('旋转工具').waitFor({ timeout: 20000 });
+await modal2.getByText('旋转工具', { exact: true }).waitFor({ timeout: 20000 });
 await page.waitForTimeout(1500);
 await page.locator('.ant-modal-close').click();
 await page.waitForTimeout(800);

@@ -60,14 +60,14 @@ if (await skipBtn.count()) {
   // 队列里只有已入库草稿时，主按钮即"继续下一步"
   await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 }
-const enteredStep2 = await modal.getByText('旋转工具').waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+const enteredStep2 = await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
 check.push(['G 第2步可进入', enteredStep2]);
-await modal.getByText('旋转工具').waitFor({ timeout: 10000 }).catch(() => {});
+await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 10000 }).catch(() => {});
 await p.waitForTimeout(4000);
 bx = await box();
 await p.screenshot({ path: `${OUT}/G2-step2-100.png` });
 check.push(['G 第2步高度≤920且 footer 可见', bx.height <= 920 && await inViewport('.ant-modal-footer button')]);
-check.push(['G 旋转工具/开场画面可见', await modal.getByText('旋转工具').isVisible().catch(() => false) && await modal.getByText('开场画面').first().isVisible().catch(() => false)]);
+check.push(['G 旋转工具/开场画面可见', await modal.getByText('旋转工具', { exact: true }).isVisible().catch(() => false) && await modal.getByText('开场画面').first().isVisible().catch(() => false)]);
 check.push(['G 设备切换=三个图标（画布上方、无中文）', (await modal.getByText('手机竖屏').count()) === 0 && (await modal.locator('.ant-segmented').first().locator('.ant-segmented-item').count()) === 3]);
 check.push(['G 队列在画布下方（横排）', await (async () => {
   const q = await modal.getByText('队列').first().boundingBox();
@@ -94,7 +94,7 @@ if (atStep3) {
   await modal.getByRole('button', { name: /上\s*一\s*步/ }).click();
   await p.waitForTimeout(1200);
 }
-check.push(['G 第3步可返回第2步', await modal.getByText('旋转工具').isVisible().catch(() => false)]);
+check.push(['G 第3步可返回第2步', await modal.getByText('旋转工具', { exact: true }).isVisible().catch(() => false)]);
 
 // 走到第4步：再次保存并下一个到 step3，然后"跳过"
 for (let i = 0; i < 15; i += 1) {

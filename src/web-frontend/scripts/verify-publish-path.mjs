@@ -40,7 +40,7 @@ for (let i = 0; i < 20; i += 1) {
   await p.waitForTimeout(150);
 }
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
-await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
+await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 20000 });
 await p.waitForTimeout(6000);
 await modal.getByRole('button', { name: /用当前视角抓拍/ }).click();
 await modal.locator('.ant-tag').filter({ hasText: '已设' }).first().waitFor({ timeout: 30000 }).catch(() => {});
