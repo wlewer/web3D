@@ -85,11 +85,18 @@ await p.waitForTimeout(6000); // 等引擎/模型就绪
 const frame = p.frames().find((f) => f.url().includes('supersplat-viewer26'));
 if (!frame) throw new Error('未找到引擎 iframe');
 const euler = async () => frame.evaluate(() => (window.__wbGetModelRotation ? window.__wbGetModelRotation().map((v) => Math.round(v * 10) / 10) : null));
+const camPos = async () => frame.evaluate(() => {
+  const g = window.__wbGlobal && window.__wbGlobal();
+  if (!g || !g.camera) return null;
+  const p = g.camera.getPosition();
+  return [p.x, p.y, p.z];
+});
+const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) : 0);
 
 check.push(['默认不显示旋转器（引擎侧未挂载）', (await frame.evaluate(() => !!window.__wbGizmoOn)) === false]);
 
 await modal.getByRole('button', { name: /旋\s*转/ }).click();
-await p.waitForTimeout(3000);
+await p.waitForTimeout(8000);
 
 const state = msgs.gizmo.filter((m) => m.visible === true).pop();
 check.push(['引擎回执 gizmo ok（官方 RotateGizmo 已挂载）', !!state && state.ok === true]);
@@ -115,6 +122,12 @@ const drag = async (x1, y1, x2, y2) => {
 };
 
 const before = await euler();
+// 先量"无输入时的相机漂移"（取景动画/阻尼收敛），用 3×漂移 作为判定阈值
+const camA = await camPos();
+await p.waitForTimeout(1500);
+const camB = await camPos();
+const drift = dist(camA, camB);
+const cam0 = camB;
 // 1) 水平环（+X 方向）：绕 Y
 let r1 = await refreshRing();
 await drag(r1.x + r1.r, r1.y, r1.x + r1.r * 0.7, r1.y + 14);
@@ -132,6 +145,20 @@ const diff = (a, b2) => (a && b2 ? Math.max(Math.abs(a[0] - b2[0]), Math.abs(a[1
 check.push(['拖 Y 环 → 引擎欧拉Y 真实变化', diff(before, afterY) > 3]);
 check.push(['拖 X 环 → 引擎欧拉 继续变化', diff(afterY, afterX) > 3]);
 check.push(['拖 Z 环 → 引擎欧拉 继续变化', diff(afterX, afterZ) > 3]);
+const cam1 = await camPos();
+check.push([`拖环时相机不动（移动 ${dist(cam0, cam1).toFixed(3)} ≤ max(0.05, 3×漂移 ${drift.toFixed(3)})）`, dist(cam0, cam1) <= Math.max(0.05, drift * 3)]);
+
+// 空白处拖动 → 相机仍可环绕（官方工具不锁场景交互）
+await drag(cx + 120, cy + 90, cx + 170, cy + 90);
+const cam2 = await camPos();
+check.push(['空白处拖动 → 相机仍可环绕观察', dist(cam1, cam2) > 0.05]);
+// 滚轮 → 仍可缩放
+const cam3 = await camPos();
+await p.mouse.move(cx, cy);
+await p.mouse.wheel(0, -400);
+await p.waitForTimeout(900);
+const cam4 = await camPos();
+check.push(['滚轮 → 相机仍可缩放', dist(cam3, cam4) > 0.02]);
 check.push(['拖拽过程引擎回传 wb:gizmo-move', msgs.moves.length > 0]);
 check.push(['松手引擎回传 wb:gizmo-done', msgs.dones.length > 0]);
 check.push(['前端出现「未保存」标记', await modal.locator('.ant-tag').filter({ hasText: '未保存' }).first().isVisible().catch(() => false)]);
@@ -147,8 +174,15 @@ check.push(['未保存时数据库未变', !beforeDb?.metadata_json?.renderConfi
 
 // 再转 + 保存
 r1 = await refreshRing();
-await drag(r1.x + r1.r, r1.y, r1.x + r1.r * 0.55, r1.y);
+await drag(r1.x + r1.r, r1.y, r1.x + r1.r * 0.6, r1.y);
+const mid1 = await euler();
+if (diff(mid1, afterUndo) <= 3) {
+  // 环太细可能擦边：补一次，确保确实改到角度
+  r1 = await refreshRing();
+  await drag(r1.x, r1.y - r1.r, r1.x, r1.y - r1.r * 0.62);
+}
 const afterY2 = await euler();
+check.push(['保存前确有新的角度变化', diff(afterY2, afterUndo) > 3]);
 await modal.getByRole('button', { name: '保存坐标' }).click();
 let rot = null;
 for (let i = 0; i < 15; i += 1) {
