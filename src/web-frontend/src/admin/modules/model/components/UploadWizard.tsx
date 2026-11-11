@@ -194,6 +194,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [pendingPose, setPendingPose] = useState<PoseDeg | null>(null);
   /** 旋转模式：点击旋转图标才显示中心三环，并锁定画布相机（模型静止，方便调 XYZ） */
   const [rotateMode, setRotateMode] = useState(false);
+  // 旋转模式 ↔ 引擎世界网格（红X/蓝Z + 灰格）
+  useEffect(() => {
+    iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible: rotateMode } }, '*');
+  }, [rotateMode]);
+
   /** 有未保存旋转时禁止切换/离开，避免把 A 的角度带到 B，或静默丢弃 */
   const blockIfDirty = (): boolean => {
     if (!pendingPose) return false;
@@ -634,9 +639,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       {/* ---------- 2 摆正与开场画面 ---------- */}
       {step === 1 && (
         items.length === 0 ? <Empty description={tf('没有待处理的模型')} /> : (
-          <div style={{ display: 'grid', gridTemplateColumns: previewMax ? 'minmax(0,1fr)' : '188px minmax(0,1fr) 300px', gap: 12, flex: 1, minHeight: 0 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: previewMax ? 'minmax(0,1fr)' : rotateMode ? 'minmax(0,1fr) 300px' : '188px minmax(0,1fr) 300px', gap: 12, flex: 1, minHeight: 0 }}>
             {/* 队列 */}
-            {!previewMax && (
+            {!previewMax && !rotateMode && (
             <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
               <div style={{ padding: '6px 10px', borderBottom: '1px solid #f5f5f5', fontSize: 12, color: '#8c8c8c', flex: 'none' }}>
                 {tf('队列')} · {items.length}
@@ -700,7 +705,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       size="small"
                       type={rotateMode ? 'primary' : 'text'}
                       icon={<RotateRightOutlined />}
-                      onClick={() => setRotateMode((v) => !v)}
+                      onClick={() => { setRotateMode((v) => { if (!v) setPreviewMax(false); return !v; }); }}
                       disabled={!cur?.id}
                       style={{ paddingInline: 8 }}
                     >
@@ -774,7 +779,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 </Button>
               </Space>
               <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                {tf('先点画布右上「旋转」进入旋转模式（相机锁定、模型静止）；拖彩环：红=X、蓝=Y、绿=Z；「保存坐标」才落库。')}
+                {tf('点画布右上「旋转」进入旋转模式：相机锁定、显示世界网格；拖彩环红=X、蓝=Y、绿=Z；「保存坐标」才落库。')}
               </div>
 
               <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />

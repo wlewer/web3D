@@ -157,6 +157,83 @@ const createApp = async (canvas, config) => {
     // texture asset starts loading, otherwise the <img> is fetched without the
     // crossorigin attribute and WebGL rejects it with SecurityError)
     app.loader.getHandler('texture').imgParser.crossOrigin = 'anonymous';
+    // ===== ★ 2026-11-11：世界坐标网格（对齐官方编辑器：灰格 + 红X / 蓝Z 轴）=====
+    //   旋转模式下由父页 postMessage('wb:grid') 开/关；按场景包围盒自适应尺寸与地面高度。
+    let _wbGridEntity = null;
+    const _wbMakeLineMesh = (positions, indices) => {
+        const mesh = new Mesh(app.graphicsDevice);
+        mesh.clear(true, false);
+        mesh.setPositions(positions);
+        mesh.setIndices(indices);
+        mesh.update(PRIMITIVE_LINES);
+        return mesh;
+    };
+    const _wbNiceStep = (raw) => {
+        const pow = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1e-6))));
+        const n = raw / pow;
+        const m = n >= 5 ? 5 : n >= 2 ? 2 : 1;
+        return m * pow;
+    };
+    window.__wbSetGridVisible = (on) => {
+        try {
+            if (_wbGridEntity) { _wbGridEntity.destroy(); _wbGridEntity = null; }
+            if (!on) { window.__wbGridOn = false; return false; }
+            const sb = window.__wbSceneBound;
+            const cx = sb && sb.center ? sb.center.x : 0;
+            const cz = sb && sb.center ? sb.center.z : 0;
+            const y0 = sb && sb.min ? sb.min.y + (sb.halfExtents ? sb.halfExtents.y * 0.002 : 0.002) : 0;
+            const half = sb && sb.halfExtents ? Math.max(sb.halfExtents.x, sb.halfExtents.z) * 1.15 : 5;
+            const step = _wbNiceStep((half * 2) / 16);
+
+            const gridPos = []; const gridIdx = [];
+            let gi = 0;
+            const addLine = (arr, idx, x1, z1, x2, z2, y) => {
+                arr.push(x1, y, z1, x2, y, z2);
+                idx.push(gi, gi + 1); gi += 2;
+            };
+            const nLines = Math.ceil(half / step);
+            for (let i = -nLines; i <= nLines; i++) {
+                const off = i * step;
+                addLine(gridPos, gridIdx, cx - half, cz + off, cx + half, cz + off, y0);
+                addLine(gridPos, gridIdx, cx + off, cz - half, cx + off, cz + half, y0);
+            }
+            const axisLen = half * 1.35;
+            const xPos = []; const xIdx = [];
+            xPos.push(cx - axisLen, y0 + 0.006, cz, cx + axisLen, y0 + 0.006, cz); xIdx.push(0, 1);
+            const zPos = []; const zIdx = [];
+            zPos.push(cx, y0 + 0.006, cz - axisLen, cx, y0 + 0.006, cz + axisLen); zIdx.push(0, 1);
+
+            const mkMat = (r, g, b, a) => {
+                const m = new StandardMaterial();
+                m.useLighting = false;
+                m.diffuse = new Color(0, 0, 0, 0);
+                m.emissive = new Color(r, g, b);
+                m.opacity = a;
+                m.blendType = BLEND_NORMAL;
+                m.depthWrite = false;
+                m.update();
+                return m;
+            };
+            const gridMI = new MeshInstance(_wbMakeLineMesh(gridPos, gridIdx), mkMat(0.55, 0.55, 0.55, 0.55));
+            gridMI.cull = false;
+            const xMI = new MeshInstance(_wbMakeLineMesh(xPos, xIdx), mkMat(1.0, 0.12, 0.12, 1.0));
+            xMI.cull = false;
+            const zMI = new MeshInstance(_wbMakeLineMesh(zPos, zIdx), mkMat(0.12, 0.38, 1.0, 1.0));
+            zMI.cull = false;
+            const ent = new Entity('wb-world-grid');
+            ent.addComponent('render', { meshInstances: [gridMI, xMI, zMI], castShadows: false, receiveShadows: false });
+            app.root.addChild(ent);
+            _wbGridEntity = ent;
+            window.__wbGridOn = true;
+            window.__wbGridInfo = { half, step, y: y0 };
+            return true;
+        } catch (err) {
+            console.log('[wb-grid] failed', err);
+            window.__wbGridOn = false;
+            return false;
+        }
+    };
+
     // Create entity hierarchy
     const cameraRoot = new Entity('camera root');
     app.root.addChild(cameraRoot);
@@ -1159,6 +1236,13 @@ const main = async (canvas, settingsJson, config) => {
         // ===== 心跳探测 =====
         if (msgType === 'ping') {
             window.parent.postMessage({ type: 'pong', version: 'viewer26-bridge-20260824' }, '*');
+            return;
+        }
+        // ===== ★ 2026-11-11：世界网格开关（旋转模式）=====
+        if (msgType === 'wb:grid') {
+            const visible = !!(msgContent && msgContent.visible);
+            const ok = window.__wbSetGridVisible ? window.__wbSetGridVisible(visible) : false;
+            window.parent.postMessage({ type: 'wb:grid-done', visible, ok, info: window.__wbGridInfo || null }, '*');
             return;
         }
         // ===== ★ 2026-11-11：父页旋转工具（向导预览，拖动实时转模型）=====

@@ -19,6 +19,11 @@ const b = await pw.chromium.launch({ channel: 'chrome', headless: true, args: ['
 const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
 await ctx.addInitScript((t) => { localStorage.setItem('access_token', t.access_token); localStorage.setItem('refresh_token', t.refresh_token); localStorage.setItem('user_info', JSON.stringify(t.user_info)); localStorage.removeItem('web3d:upload-wizard-drafts:v1'); }, tok);
 const p = await ctx.newPage();
+const gridMsgs = [];
+await p.exposeFunction('__onGrid', (m) => gridMsgs.push(m));
+await p.addInitScript(() => {
+  window.addEventListener('message', (e) => { if (e.data && e.data.type === 'wb:grid-done') window.__onGrid(e.data); });
+});
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(3500);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
@@ -27,9 +32,12 @@ await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
 await p.waitForTimeout(5000);
 check.push(['默认不显示旋转器', (await modal.locator('[data-testid="rotate-gizmo"]').count()) === 0]);
+const iframeBefore = await modal.locator('iframe').first().boundingBox();
 await modal.getByRole('button', { name: /旋\s*转/ }).click();
-await p.waitForTimeout(500);
+await p.waitForTimeout(900);
 check.push(['点「旋转」后出现中心三环', await modal.locator('[data-testid="rotate-gizmo"]').isVisible().catch(() => false)]);
+check.push(['旋转模式隐藏队列、画布变宽', !(await modal.getByText('队列').isVisible().catch(() => false)) && (await modal.locator('iframe').first().boundingBox()).width > iframeBefore.width + 40]);
+check.push(['世界网格已开启（引擎回执 ok）', gridMsgs.some((m) => m && m.visible === true && m.ok === true)]);
 const fb = await modal.locator('iframe').first().boundingBox();
 const cx = fb.x + fb.width / 2; const cy = fb.y + fb.height / 2;
 const val = async (axis) => Number(await modal.locator(`span[data-axis="${axis}"]`).textContent());
@@ -68,6 +76,9 @@ for (let i = 0; i < 15; i += 1) {
   await p.waitForTimeout(1000);
 }
 check.push(['保存后 modelTransform 落库', !!rot && (Math.abs(rot[0]) > 0.02 || Math.abs(rot[1]) > 0.02 || Math.abs(rot[2] - Math.PI) > 0.02)]);
+await modal.getByRole('button', { name: /旋\s*转/ }).first().click();
+await p.waitForTimeout(1800);
+check.push(['退出旋转后网格关闭', gridMsgs.some((m) => m && m.visible === false)]);
 
 console.log('\n===== J2 CHECKLIST =====');
 for (const [k, v] of check) console.log(v ? 'PASS' : 'FAIL', '-', k);
