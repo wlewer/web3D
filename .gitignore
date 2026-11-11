@@ -282,6 +282,7 @@ outputs/
 tests/data/
 yuexin-assets/
 src/web-frontend/.work/
+.work/
 src/web-frontend/public/vrlab-sog/
 src/web-frontend/public/vrlab-tiles/
 src/web-frontend/public/vrlab-assets/
