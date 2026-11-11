@@ -595,7 +595,7 @@ const CollisionOptsForm: React.FC<{
       >
         <InfoCircleOutlined style={{ cursor: 'help' }} />
       </Tooltip>
-      参数说明：胶囊下限 / 降采样规则 / 体素预算
+      {tf('参数说明：胶囊下限 / 降采样规则 / 体素预算')}
     </div>
   </>
 );
@@ -948,7 +948,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
         padding: '6px 10px', fontSize: 12, color: '#8c8c8c', lineHeight: 1.6,
       }}>
         <ClockCircleOutlined style={{ marginRight: 6 }} />
-        尚未分析。点「仅分析」判断该模型能否支持行走（读包围盒，秒级，不生成任何文件）。
+        {tf('尚未分析。点「仅分析」判断该模型能否支持行走（读包围盒，秒级，不生成任何文件）。')}
       </div>
     );
   }
@@ -1008,7 +1008,7 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           {cm.recommend.reason ? <span style={{ color: '#8c8c8c' }}> — {cm.recommend.reason}</span> : null}
           {onAdopt && (cm.recommend.mode === 'room' || cm.recommend.mode === 'hybrid' || cm.recommend.mode === 'carve') && (
             <Button size="small" type="link" style={{ padding: '0 6px', fontSize: 12 }} onClick={onAdopt}>
-              采纳建议（已调到参数面板）
+              {tf('采纳建议（已调到参数面板）')}
             </Button>
           )}
         </div>
@@ -1247,13 +1247,13 @@ export const ModelList: React.FC = () => {
     try {
       await refreshCategories();
       setTypeRows(getCachedCategories() || []);
-    } catch { message.error('加载类型字典失败'); }
+    } catch { message.error(tf('加载类型字典失败')); }
     finally { setTypeBusy(false); }
   }, []);
 
   const handleAddType = useCallback(async () => {
     const name = newTypeName.trim();
-    if (!name) { message.warning('请输入类型名称'); return; }
+    if (!name) { message.warning(tf('请输入类型名称')); return; }
     try {
       await modelCategoriesApi.create({ label: name });
       setNewTypeName('');
@@ -1281,7 +1281,7 @@ export const ModelList: React.FC = () => {
     try {
       await modelCategoriesApi.remove(item.id);
       await loadTypeRows();
-      message.success('已删除');
+      message.success(tf('已删除'));
     } catch (e) {
       const d = (e as { response?: { data?: { detail?: string } } }).response?.data?.detail;
       message.error(d || '删除失败');
@@ -1951,7 +1951,7 @@ export const ModelList: React.FC = () => {
                 {d.truncated ? `，另有 ${d.truncated} 个留待下次` : ''}</div>
               {reasonText && <div style={{ marginTop: 6, color: '#8c8c8c' }}>已跳过：{reasonText}</div>}
               <div style={{ marginTop: 6, color: '#8c8c8c' }}>
-                队列串行、每项之间留空档，可随时在列表上方点「暂停队列」叫停。
+                {tf('队列串行、每项之间留空档，可随时在列表上方点「暂停队列」叫停。')}
               </div>
             </div>
           ),
@@ -2501,7 +2501,7 @@ export const ModelList: React.FC = () => {
                   void handleSetCategory(record, v);
                 }}
               />
-              <Tooltip title="新增类型">
+              <Tooltip title={tf('新增类型')}>
                 <Button
                   type="text"
                   size="small"
@@ -2701,7 +2701,7 @@ export const ModelList: React.FC = () => {
                     )}
                     {record.hasStreaming && (
                       <div style={{ marginTop: 4, opacity: 0.6 }}>
-                        目录下包含流式文件
+                        {tf('目录下包含流式文件')}
                       </div>
                     )}
                     {lt && ltFailed && (
@@ -3235,7 +3235,7 @@ export const ModelList: React.FC = () => {
           onClose={() => setLoadError(null)}
           action={
             <Button size="small" onClick={refetchData}>
-              重试
+              {tf('重试')}
             </Button>
           }
           style={{ marginBottom: 12 }}
@@ -3292,7 +3292,7 @@ export const ModelList: React.FC = () => {
                     </Typography.Text>
                     {hasActiveFilter && (
                       <Button size="small" onClick={handleResetFilters}>
-                        重置筛选条件
+                        {tf('重置筛选条件')}
                       </Button>
                     )}
                   </Space>
@@ -3410,8 +3410,9 @@ export const ModelList: React.FC = () => {
                   {draftCount > 0 ? `继续上传（待传 ${draftCount}）` : '上传模型'}
                 </Button>
                 <Button size="small" onClick={() => { setTypeManageOpen(true); void loadTypeRows(); }}>
-                  类型管理
+                  {tf('类型管理')}
                 </Button>
+                <Button size="small" onClick={handleOpenUpload}>{tf('旧版上传')}</Button>
                 {/* ★ 2026-10-30：生成/转换的统一入口（常驻可见，不依赖选中行）
                     P7 审查修复：① 每个动作语义唯一（不再"勾选后全库变选中"）
                                 ② 会跑分钟级/占 GPU 的动作一律二次确认
@@ -3512,7 +3513,7 @@ export const ModelList: React.FC = () => {
                     icon={<DeploymentUnitOutlined />}
                     loading={lodAutoLoading || autoBatchCollisionLoading || probingCollision || reauditing}
                   >
-                    生成操作 ▾
+                    {tf('生成操作 ▾')}
                   </Button>
                 </Dropdown>
                 <Button
@@ -3521,7 +3522,7 @@ export const ModelList: React.FC = () => {
                   onClick={handleResetFilters}
                   disabled={!hasActiveFilter}
                 >
-                  重置筛选
+                  {tf('重置筛选')}
                 </Button>
               </Space>
             )}
@@ -3536,7 +3537,7 @@ export const ModelList: React.FC = () => {
                   loading={batchLodLoading}
                   onClick={handleBatchBuildLod}
                 >
-                  批量转 LOD
+                  {tf('批量转 LOD')}
                 </Button>
                 {/* ★ 2026-10-29 碰撞体（行走模式前置产物）：批量生成 + 批量分析打标记 */}
                 <Button
@@ -3546,7 +3547,7 @@ export const ModelList: React.FC = () => {
                   onClick={handleBatchBuildCollision}
                   title={tf('为选中模型生成碰撞体（scene.voxel.json），服务端全机串行执行，与 LOD 建造排队互斥')}
                 >
-                  批量生成碰撞体
+                  {tf('批量生成碰撞体')}
                 </Button>
                 {/* ★ 2026-10-30【批量 B】：自动挑选全库合格者排队（无需勾选），服务端串行不影响前台 */}
                 <Popconfirm
@@ -3554,7 +3555,7 @@ export const ModelList: React.FC = () => {
                   description={<span style={{ fontSize: 12 }}>
                     口径：已通过审核 + 尚无碰撞体 + 有可体素化源 + 水平占地 ≥5m。<br />
                     服务端<b>{tf('逐个串行')}</b>{tf('执行（与 LOD 建造排队），项间留空档；')}<br />
-                    可随时点「暂停队列」叫停。单批最多 50 个。
+                    {tf('可随时点「暂停队列」叫停。单批最多 50 个。')}
                   </span>}
                   okText="开始"
                   cancelText="取消"
@@ -3566,7 +3567,7 @@ export const ModelList: React.FC = () => {
                     loading={autoBatchCollisionLoading}
                     title={tf('自动挑选全库「无碰撞体 + 尺寸≥5m + 有源文件」的模型，串行生成（室内/户外自动选补全策略）')}
                   >
-                    自动批量生成
+                    {tf('自动批量生成')}
                   </Button>
                 </Popconfirm>
                 <Button
@@ -3585,14 +3586,14 @@ export const ModelList: React.FC = () => {
                   onClick={handleProbeCollision}
                   title={tf('分析模型是否可生成碰撞体（水平占地是否 ≥5m、有无可体素化源文件），结果写入 metadata 供列表打标记')}
                 >
-                  分析碰撞体
+                  {tf('分析碰撞体')}
                 </Button>
                 <Popconfirm
                   title={tf('确定批量删除所选模型？（关联文件将被一并删除）')}
                   onConfirm={handleBatchDelete}
                 >
                   <Button danger icon={<DeleteOutlined />} size="small">
-                    批量删除
+                    {tf('批量删除')}
                   </Button>
                 </Popconfirm>
                 <Button
@@ -3600,7 +3601,7 @@ export const ModelList: React.FC = () => {
                   size="small"
                   onClick={() => setBatchCategoryModalVisible(true)}
                 >
-                  批量修改分类
+                  {tf('批量修改分类')}
                 </Button>
               </>
             )}
@@ -3641,30 +3642,29 @@ export const ModelList: React.FC = () => {
           open={wizardOpen}
           onClose={() => { setWizardOpen(false); void syncServerDrafts().catch(() => {}); }}
           onDone={() => { setWizardOpen(false); refetchDataRef.current?.(); void syncServerDrafts().catch(() => {}); }}
-          onLegacyUpload={handleOpenUpload}
         />
       )}
 
       {/* 类型字典管理（新增/改名/排序/停用/删除，服务端统一） */}
       <Modal
-        title="类型字典管理"
+        title={tf('类型字典管理')}
         open={typeManageOpen}
         onCancel={() => setTypeManageOpen(false)}
-        footer={<Button onClick={() => setTypeManageOpen(false)}>关闭</Button>}
+        footer={<Button onClick={() => setTypeManageOpen(false)}>{tf('关闭')}</Button>}
         width={720}
       >
         <Space style={{ marginBottom: 12 }}>
           <Input
             value={newTypeName}
             onChange={(e) => setNewTypeName(e.target.value)}
-            placeholder="新增类型名称（如：玩偶）"
+            placeholder={tf('新增类型名称（如：玩偶）')}
             style={{ width: 240 }}
             maxLength={20}
             onPressEnter={() => void handleAddType()}
           />
-          <Button type="primary" onClick={() => void handleAddType()}>新增</Button>
+          <Button type="primary" onClick={() => void handleAddType()}>{tf('新增')}</Button>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            内置类型不可删除，可改名/排序/停用；仍被模型使用的类型需先改类型或停用
+            {tf('内置类型不可删除，可改名/排序/停用；仍被模型使用的类型需先改类型或停用')}
           </Typography.Text>
         </Space>
         <Table
@@ -3675,7 +3675,7 @@ export const ModelList: React.FC = () => {
           dataSource={typeRows}
           columns={[
             {
-              title: '名称', dataIndex: 'label', width: 180,
+              title: tf('名称'), dataIndex: 'label', width: 180,
               render: (label: string, r: ModelCategoryItem) => (
                 <Input
                   size="small"
@@ -3688,9 +3688,9 @@ export const ModelList: React.FC = () => {
                 />
               ),
             },
-            { title: '编码', dataIndex: 'code', width: 130, render: (c: string) => <Tag>{c}</Tag> },
+            { title: tf('编码'), dataIndex: 'code', width: 130, render: (c: string) => <Tag>{c}</Tag> },
             {
-              title: '排序', dataIndex: 'sortOrder', width: 90,
+              title: tf('排序'), dataIndex: 'sortOrder', width: 90,
               render: (v: number, r: ModelCategoryItem) => (
                 <InputNumber
                   size="small"
@@ -3704,25 +3704,25 @@ export const ModelList: React.FC = () => {
               ),
             },
             {
-              title: '启用', dataIndex: 'enabled', width: 70,
+              title: tf('启用'), dataIndex: 'enabled', width: 70,
               render: (enabled: boolean, r: ModelCategoryItem) => (
                 <Switch size="small" checked={enabled} onChange={(v) => void handleUpdateType(r, { enabled: v })} />
               ),
             },
-            { title: '使用数', dataIndex: 'usage', width: 70 },
+            { title: tf('使用数'), dataIndex: 'usage', width: 70 },
             {
-              title: '类型', dataIndex: 'isBuiltin', width: 70,
-              render: (b: boolean) => (b ? <Tag color="blue">内置</Tag> : <Tag>自定义</Tag>),
+              title: tf('类型'), dataIndex: 'isBuiltin', width: 70,
+              render: (b: boolean) => (b ? <Tag color="blue">{tf('内置')}</Tag> : <Tag>{tf('自定义')}</Tag>),
             },
             {
-              title: '操作', width: 80,
+              title: tf('操作'), width: 80,
               render: (_: unknown, r: ModelCategoryItem) => (
                 <Popconfirm
                   title={r.isBuiltin ? '内置类型不可删除' : `删除类型「${r.label}」？`}
                   disabled={!!r.isBuiltin}
                   onConfirm={() => void handleDeleteType(r)}
                 >
-                  <Button size="small" danger disabled={!!r.isBuiltin}>删除</Button>
+                  <Button size="small" danger disabled={!!r.isBuiltin}>{tf('删除')}</Button>
                 </Popconfirm>
               ),
             },
@@ -3759,7 +3759,7 @@ export const ModelList: React.FC = () => {
           placeholder={tf('如：玩偶 / 花卉 / 文创')}
         />
         <div style={{ color: '#999', fontSize: 12, marginTop: 6 }}>
-          新类型会立即写入服务端字典，出现在筛选、上传向导与编辑弹窗中。
+          {tf('新类型会立即写入服务端字典，出现在筛选、上传向导与编辑弹窗中。')}
         </div>
       </Modal>
 
@@ -3771,7 +3771,7 @@ export const ModelList: React.FC = () => {
         width={640}
         footer={[
           <Button key="cancel" onClick={handleUploadCancel}>
-            取消
+            {tf('取消')}
           </Button>,
           <Button
             key="upload"
@@ -3794,7 +3794,7 @@ export const ModelList: React.FC = () => {
               <p className="ant-upload-text">{tf('点击或拖拽文件到此区域')}</p>
               <p className="ant-upload-hint">
                 支持格式: GLB, GLTF, PLY, SPZ, OBJ, FBX, STL, SPLAT<br />
-                可一次性选择多个文件上传
+                {tf('可一次性选择多个文件上传')}
               </p>
             </Upload.Dragger>
           </div>
@@ -4065,7 +4065,7 @@ export const ModelList: React.FC = () => {
                         </Col>
                       </Row>
                       <div style={{ fontSize: 11, marginBottom: 8 }}>
-                        快捷：
+                        {tf('快捷：')}
                         <Button size="small" type="link" onClick={() => { setEditRotX(0); setEditRotY(0); setEditRotZ(0); }} style={{ padding: '0 4px' }}>{tf('复位')}</Button>
                         <Button size="small" type="link" onClick={() => setEditRotX(180)} style={{ padding: '0 4px' }}>X+180° (上下颠倒)</Button>
                         <Button size="small" type="link" onClick={() => setEditRotZ(180)} style={{ padding: '0 4px' }}>Z+180° (前后颠倒)</Button>
@@ -4115,7 +4115,7 @@ export const ModelList: React.FC = () => {
                       if (!raw) {
                         return (
                           <span style={{ fontSize: 12, color: '#999' }}>
-                            暂无 — 去 Showcase 打开模型点击「📷 截图保存」即可记录
+                            {tf('暂无 — 去 Showcase 打开模型点击「📷 截图保存」即可记录')}
                           </span>
                         );
                       }
@@ -4248,7 +4248,7 @@ export const ModelList: React.FC = () => {
                           }
                         }}
                       >
-                        仅分析
+                        {tf('仅分析')}
                       </Button>
                       {/* 诊断日志统一在 /admin/ai/logs 的「Debug 日志」面板查看（不在本界面做局部日志） */}
                     </div>
@@ -4288,7 +4288,7 @@ export const ModelList: React.FC = () => {
                     {/* ⑤ 参数：直接铺开（不再折叠隐藏），「自动放宽/裁剪离群点」跟在参数卡末尾 */}
                     <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 10px' }}>
                       <div style={{ fontSize: 12, color: '#595959', marginBottom: 6, fontWeight: 500 }}>
-                        生成参数
+                        {tf('生成参数')}
                         <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
                       </div>
                       <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />
@@ -4410,7 +4410,7 @@ export const ModelList: React.FC = () => {
               {/* 参数直接铺开，不再折叠隐藏 */}
               <div style={{ background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 6, padding: '8px 10px' }}>
                 <div style={{ fontSize: 12, color: '#595959', marginBottom: 6, fontWeight: 500 }}>
-                  生成参数
+                  {tf('生成参数')}
                   <span style={{ color: '#bfbfbf', fontWeight: 400 }}>（服务端会再夹紧到安全区间）</span>
                 </div>
                 <CollisionOptsForm value={collisionOpts} onChange={updateCollisionOpts} />

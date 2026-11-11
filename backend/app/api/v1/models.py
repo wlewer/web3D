@@ -2,12 +2,13 @@
 Web3D Backend - 3D模型API路由
 3D Model API endpoints with full CRUD operations
 """
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 from sqlalchemy import or_, func, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import NoSuchTableError, OperationalError, ProgrammingError, DataError
-from typing import Optional, Dict, Any
+from typing import List, Optional, Dict, Any
 import math
 import os
 import json
@@ -818,6 +819,12 @@ async def get_model_snapshot(
     }
 
 
+# 统计接口含"逐模型文件系统探测"（streamable/碰撞体），303 个模型约 2s；仪表盘/通知轮询用不到毫秒级新鲜度。
+# 10s TTL 缓存：同一进程内复用，避免每开一次页面就把全量文件探测跑一遍（只读统计，不影响业务数据）。
+_MODEL_STATS_CACHE: dict = {"ts": 0.0, "data": None}
+_MODEL_STATS_TTL = 10.0
+
+
 @router.get("/stats")
 async def get_model_stats(
     db: AsyncSession = Depends(get_db),
@@ -827,6 +834,10 @@ async def get_model_stats(
     获取模型统计信息
     Get model statistics
     """
+    import time as _t
+    _cached = _MODEL_STATS_CACHE.get("data")
+    if _cached is not None and (_t.time() - float(_MODEL_STATS_CACHE.get("ts") or 0)) <= _MODEL_STATS_TTL:
+        return dict(_cached)
     # ★ 定义 project_root
     from pathlib import Path
     current_file = Path(__file__).resolve()
@@ -912,7 +923,7 @@ async def get_model_stats(
         logger.warning(f"[models] 转换中统计失败: {_e}")
         converting = 0
 
-    return {
+    _out = {
         "total": total,
         "pending": pending,
         "approved": approved,
@@ -925,6 +936,12 @@ async def get_model_stats(
         "byCategory": by_category,
         "totalSize": total_size,
     }
+    try:
+        _MODEL_STATS_CACHE["ts"] = _t.time()
+        _MODEL_STATS_CACHE["data"] = dict(_out)
+    except Exception:  # noqa: BLE001
+        pass
+    return _out
 
 
 @router.get("/drafts")
@@ -946,8 +963,6 @@ async def list_model_drafts(
         .where(or_(
             Model3D.thumbnail_url.is_(None),
             Model3D.thumbnail_url == "",
-            Model3D.description.is_(None),
-            Model3D.description == "",
         ))
         .order_by(Model3D.created_at.desc())
         .limit(200)
@@ -1567,11 +1582,10 @@ def _publish_blockers(model: Model3D) -> list[str]:
 
     —— 前端展示卡会直接吃 thumbnail_url；缺海报就是"骰子占位图"，所以后端必须兜底。
     """
+    # 详细介绍改为选填（批量上传不必每次写）；海报仍必填，否则前台是占位图
     miss: list[str] = []
     if not (model.thumbnail_url or "").strip():
         miss.append("缺开场画面/海报")
-    if not (model.description or "").strip():
-        miss.append("缺详细介绍")
     return miss
 
 
@@ -1628,6 +1642,43 @@ async def review_model(
     )
 
     return ModelResponse.model_validate(model)
+
+
+class BatchVisibilityIn(BaseModel):
+    """批量设置可见性（单用途，避免用 PUT /{id} 全量覆盖造成字段丢失）"""
+    ids: List[str] = Field(..., min_length=1, max_length=50)
+    field: str = Field(..., description="show_in_gallery | show_in_mobile | mobile_visible | show_on_homepage")
+    value: bool = True
+    dry_run: bool = True
+
+
+_VIS_FIELDS = {"show_in_gallery", "show_in_mobile", "mobile_visible", "show_on_homepage"}
+
+
+@router.post("/batch-visibility", summary="批量设置模型可见性（默认 dry_run，需显式 apply）")
+async def batch_visibility(
+    req: BatchVisibilityIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """只改一个可见性字段；`dry_run=True` 只预览 from→to，不落库。
+
+    安全：字段白名单 + 最多 50 条 + 管理员；绝不整行覆盖（防丢字段）。
+    """
+    if req.field not in _VIS_FIELDS:
+        raise HTTPException(status_code=400, detail=f"不支持的字段：{req.field}")
+    rows = (await db.execute(select(Model3D).where(Model3D.id.in_(req.ids)))).scalars().all()
+    preview, changed = [], 0
+    for r in rows:
+        cur = bool(getattr(r, req.field, False))
+        preview.append({"id": r.id, "name": r.name, "from": cur, "to": bool(req.value)})
+        if (not req.dry_run) and cur != bool(req.value):
+            setattr(r, req.field, bool(req.value))
+            changed += 1
+    if not req.dry_run:
+        await db.commit()
+    return {"dry_run": req.dry_run, "matched": len(rows), "changed": changed,
+            "field": req.field, "preview": preview}
 
 
 @router.post("/batch-delete")

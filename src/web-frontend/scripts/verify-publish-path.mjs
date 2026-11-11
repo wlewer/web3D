@@ -8,8 +8,7 @@ const clean = async () => {
   for (const m of l.data || []) if (m.name === '提交路径验证') await fetch(`${API}/models/${m.id}`, { method: 'DELETE', headers: H });
 };
 await clean();
-const s = await (await fetch(`${API}/models/`, { method: 'POST', headers: H, body: JSON.stringify({ name: '提交路径验证', description: '', category: 'other', format: 'spz', model_url: '/static-models/robot-head.spz', file_size: 1, thumbnail_url: '/app/covers/9787a78a_thumb.jpg' }) })).json();
-if (s.id) await fetch(`${API}/models/${s.id}`, { method: 'PUT', headers: H, body: JSON.stringify({ thumbnail_url: '/app/covers/9787a78a_thumb.jpg' }) });
+const s = await (await fetch(`${API}/models/`, { method: 'POST', headers: H, body: JSON.stringify({ name: '提交路径验证', description: '', category: 'other', format: 'spz', model_url: '/static-models/robot-head.spz', file_size: 1 }) })).json();
 
 const b = await pw.chromium.launch({ channel: 'chrome', headless: true, args: ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--disable-dev-shm-usage'] });
 const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
@@ -24,16 +23,32 @@ await p.waitForTimeout(4000);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
 await modal.waitFor({ state: 'visible' });
+// 队列里可能有其他待发布模型：移除（不删库），只留本次验证模型
+for (let i = 0; i < 20; i += 1) {
+  const rows = modal.locator('div').filter({ has: modal.locator('input.ant-input') });
+  const inputs = modal.locator('input.ant-input');
+  const n = await inputs.count();
+  let removed = false;
+  for (let j = 0; j < n; j += 1) {
+    const v = await inputs.nth(j).inputValue().catch(() => '');
+    if (v && v !== '提交路径验证') {
+      const del = modal.locator('button:has(.anticon-delete)').nth(j);
+      if (await del.count()) { await del.click(); removed = true; break; }
+    }
+  }
+  if (!removed) break;
+  await p.waitForTimeout(150);
+}
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
-await p.waitForTimeout(2500);
+await p.waitForTimeout(6000);
+await modal.getByRole('button', { name: /用当前视角抓拍/ }).click();
+await modal.locator('.ant-tag').filter({ hasText: '已设' }).first().waitFor({ timeout: 30000 }).catch(() => {});
+await p.waitForTimeout(1000);
 for (let i = 0; i < 10; i++) { if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(()=>false)) break; const n = modal.getByRole('button', { name: /保存并下一个/ }); if (!(await n.count())) break; await n.click(); await p.waitForTimeout(700); }
 if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(()=>false)) { await modal.getByRole('button', { name: /跳\s*过/ }).click(); await p.waitForTimeout(1200); }
 const at4 = await modal.locator('.ant-table-row').first().waitFor({ timeout: 10000 }).then(()=>true).catch(()=>false);
 if (at4) {
-  const ta = modal.locator('textarea').first();
-  await ta.fill('提交路径验证介绍');
-  await p.waitForTimeout(500);
   await modal.getByRole('button', { name: /发布\s*\d+\s*个并完成/ }).click();
   await p.waitForTimeout(6000);
 }

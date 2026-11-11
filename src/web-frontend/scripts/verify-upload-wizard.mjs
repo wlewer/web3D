@@ -62,6 +62,8 @@ await page.waitForTimeout(600);
 const nameInputs = modal.locator('input.ant-input');
 check.push(['A 文件名预填', (await nameInputs.first().inputValue()) === 'penguin']);
 await nameInputs.first().fill('可爱玩偶·企鹅');
+await modal.getByRole('button', { name: /＋\s*介绍/ }).first().click();
+await page.waitForTimeout(200);
 await modal.locator('textarea').first().fill('低多边形风格企鹅摆件，白肚黑背，橙色喙与脚；适合桌面展示。');
 await modal.locator('.ant-select').first().click();
 await page.locator('.ant-select-item-option').filter({ hasText: '动物' }).first().click();
@@ -82,17 +84,10 @@ await shot('A2-step2-preview');
 
 // 队列里可能还有服务端草稿：先切到本次上传的企鹅
 await modal.getByText('可爱玩偶·企鹅').first().click();
-await page.waitForTimeout(1500);
-log('A: rotate Z 0 then Z 180 (flip then restore) and capture poster');
-await modal.getByRole('button', { name: 'Z 0°' }).click();
-await page.waitForTimeout(6000);
-await modal.getByRole('button', { name: 'Z 180°' }).click();
-await page.waitForTimeout(6000);
-const zText = (await modal.locator('text=/当前：X/').first().textContent())?.trim();
-log('A: pose after rotations:', zText);
-check.push(['A 旋转后回到 Z180', !!zText && zText.includes('Z 180')]);
-await modal.getByRole('button', { name: /用当前视角设为开场画面/ }).click();
-const posterOk = await modal.locator('text=海报✓').first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+await page.waitForTimeout(1200);
+log('A: capture poster');
+await modal.getByRole('button', { name: /用当前视角抓拍/ }).click();
+const posterOk = await modal.locator('.ant-tag').filter({ hasText: '已设' }).first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
 check.push(['A 开场画面/海报已保存', posterOk]);
 await shot('A3-step2-poster');
 
@@ -103,7 +98,7 @@ await page.screenshot({ path: `${OUT}/A3c-after-next.png` });
 log('A: step texts=', JSON.stringify(await modal.locator('.ant-steps-item-title').evaluateAll((els) => els.map((e) => e.textContent))));
 await modal.getByText('为这批模型生成碰撞体').waitFor({ timeout: 40000 });
 await modal.getByRole('button', { name: /跳\s*过/ }).click();
-await modal.getByText('详细介绍（发布前必填）').waitFor({ timeout: 40000 });
+await modal.locator('.ant-table-row').first().waitFor({ timeout: 40000 });
 await shot('A4-step3-collision');
 
 log('A: publish');
@@ -136,9 +131,7 @@ const i1 = await rowByName('robot-head');
 const i2 = await rowByName('furry-logo-pedestal');
 if (i1 >= 0) await rows.nth(i1).fill('可爱玩偶·机器人头');
 if (i2 >= 0) await rows.nth(i2).fill('可爱玩偶·毛绒 Logo 台座');
-const tas = modal2.locator('textarea');
-if (i1 >= 0) await tas.nth(i1).fill('圆柱机器人头部，金属橙白配色，圆形镜头眼；批量测试行 A。');
-if (i2 >= 0) await tas.nth(i2).fill('毛绒质感的品牌 Logo 台座，可用于展台底座；批量测试行 B。');
+
 await shot('B1-batch-filled');
 
 log('B: upload batch …');
