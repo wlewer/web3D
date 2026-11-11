@@ -3,7 +3,7 @@ import pw from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token.json', 'utf8'));
+const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
 const browser = await pw.chromium.launch({ channel: 'chrome', headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 await page.addInitScript((t) => {
@@ -19,7 +19,7 @@ const btn = page.getByRole('button', { name: /上传模型/ }).first();
 await btn.waitFor({ timeout: 20000 });
 await btn.click();
 await page.waitForTimeout(800);
-const modal = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = page.locator('.ant-modal').filter({ hasText: '选模型' });
 const visible = await modal.isVisible().catch(() => false);
 const facts = visible ? await modal.evaluate((el) => ({
   steps: [...el.querySelectorAll('.ant-steps-item-title')].map((x) => x.textContent?.trim()),

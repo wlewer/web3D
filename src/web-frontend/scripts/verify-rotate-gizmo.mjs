@@ -27,16 +27,21 @@ await p.addInitScript(() => {
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(3500);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 await modal.getByText('旋转工具').waitFor({ timeout: 20000 });
 await p.waitForTimeout(5000);
 check.push(['默认不显示旋转器', (await modal.locator('[data-testid="rotate-gizmo"]').count()) === 0]);
-const iframeBefore = await modal.locator('iframe').first().boundingBox();
+const iframeBefore = await modal.locator('iframe').first().boundingBox(); // 基线：进入旋转前的画布位置
 await modal.getByRole('button', { name: /旋\s*转/ }).click();
 await p.waitForTimeout(900);
 check.push(['点「旋转」后出现中心三环', await modal.locator('[data-testid="rotate-gizmo"]').isVisible().catch(() => false)]);
-check.push(['旋转模式隐藏队列、画布变宽', !(await modal.getByText('队列').isVisible().catch(() => false)) && (await modal.locator('iframe').first().boundingBox()).width > iframeBefore.width + 40]);
+const queueBox = await modal.getByText('队列').first().boundingBox();
+const canvasBox0 = await modal.locator('iframe').first().boundingBox();
+check.push(['队列移到底部（不占左右两侧）', !!queueBox && !!canvasBox0 && queueBox.y > canvasBox0.y + canvasBox0.height - 4]);
+const canvasBox1 = await modal.locator('iframe').first().boundingBox();
+check.push(['画布足够宽（≥700px 且不窄于旋转前）', canvasBox1.width >= 700 && canvasBox1.width >= iframeBefore.width - 2]);
+check.push(['旋转覆盖层可操控（指针接管）', (await modal.locator('[data-testid="rotate-surface"]').count()) === 1]);
 check.push(['世界网格已开启（引擎回执 ok）', gridMsgs.some((m) => m && m.visible === true && m.ok === true)]);
 const fb = await modal.locator('iframe').first().boundingBox();
 const cx = fb.x + fb.width / 2; const cy = fb.y + fb.height / 2;

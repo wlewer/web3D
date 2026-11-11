@@ -14,6 +14,8 @@ export interface WizardDraft {
   category: string;
   transform: PoseDeg | null;
   posterSaved: boolean;
+  /** 服务端海报 URL（thumbnail_url）；本地抓拍的 dataURL 只在本次会话有效 */
+  posterUrl?: string;
   streamUrl?: string;
   modelUrl?: string;
   savedAt: number;
@@ -92,6 +94,7 @@ export async function syncServerDrafts(): Promise<WizardDraft[]> {
         scale: typeof mt.scale === 'number' ? mt.scale : 1,
       } : null,
       posterSaved: !!r.thumbnailUrl,
+      posterUrl: (r.thumbnailUrl as string) || undefined,
       streamUrl: (r.streamUrl as string) || undefined,
       modelUrl: (r.modelUrl as string) || undefined,
       savedAt: Date.now(),

@@ -77,7 +77,7 @@ check.push(['模型行内应用新类型', detail.category === TYPE]);
 
 /* 4. 上传向导下拉含新类型 */
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const wiz = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const wiz = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await wiz.waitFor({ state: 'visible' });
 await wiz.locator('input[type=file]').setInputFiles(path.join('D:/HBuilderProjects/web3D/models/可爱玩偶', 'robot-head.spz'));
 await p.waitForTimeout(700);

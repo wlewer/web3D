@@ -3059,10 +3059,9 @@ export const ModelList: React.FC = () => {
             />
           </Tooltip>
           {record.status === 'pending' && (() => {
-            // 未填完整（缺海报/缺介绍）不给通过 —— 与后端 _publish_blockers 同口径
+            // 未填完整（缺海报）不给通过 —— 与后端 _publish_blockers 同口径（介绍为选填）
             const missing: string[] = [];
             if (!record.thumbnailUrl) missing.push(tf('开场画面/海报'));
-            if (!(record.description || '').trim()) missing.push(tf('详细介绍'));
             const canApprove = missing.length === 0;
             return (
             <>

@@ -15,7 +15,7 @@ await p.addInitScript((t) => { localStorage.setItem('access_token', t.access_tok
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(2200);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 // 清出服务端草稿，保证用例只针对本次上传
 for (let i = 0; i < 20; i += 1) {

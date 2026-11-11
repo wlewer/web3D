@@ -11,7 +11,7 @@ const p = await ctx.newPage();
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(3500);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
 await modal.getByText('旋转工具').waitFor({ timeout: 20000 });

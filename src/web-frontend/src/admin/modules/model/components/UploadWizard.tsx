@@ -21,7 +21,10 @@ import {
   Button, Empty, Input, Modal, Segmented, Select, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
-import { CompressOutlined, DeleteOutlined, ExpandOutlined, ReloadOutlined, RotateRightOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  CompressOutlined, DeleteOutlined, DesktopOutlined, ExpandOutlined, MobileOutlined,
+  ReloadOutlined, RotateRightOutlined, SaveOutlined,
+} from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
 import { poseToStored, ENGINE_BASELINE, type PoseDeg } from '../api/modelTransform';
@@ -78,69 +81,47 @@ export interface UploadWizardProps {
   onDone?: () => void;
 }
 
-/** 模型中心三环旋转器（类似编辑器 gizmo）：拖红环=X、蓝环=Y、绿环=Z；只改预览，保存才落库 */
-const RotateGizmo: React.FC<{
-  pose: PoseDeg;
-  disabled?: boolean;
-  onChange: (x: number, y: number, z: number) => void;
-}> = ({ pose, disabled, onChange }) => {
-  const [drag, setDrag] = useState<{ axis: 'x' | 'y' | 'z'; sx: number; sy: number; a0: number; x0: number; y0: number; z0: number } | null>(null);
-  const cur = { x: pose.rotation[0], y: pose.rotation[1], z: pose.rotation[2] };
-  const wrap = (d: number): number => ((d % 360) + 360) % 360;
-  const R = 82;
-  const RX = 82; const RY = 30;
+/** 旋转拖拽轴：彩环 = 单轴精确；环外/中心 = 自由（左右→Y，上下→X） */
+type RingAxis = 'x' | 'y' | 'z' | 'free';
+const RING_R = 92;
 
-  const pickAxis = (dx: number, dy: number): 'x' | 'y' | 'z' => {
-    const d = Math.hypot(dx, dy);
-    const dX = Math.abs(Math.hypot(dx / RY, dy / RX) - 1); // X：竖直环
-    const dY = Math.abs(Math.hypot(dx / RX, dy / RY) - 1); // Y：水平环
-    const dZ = Math.abs(d / R - 1);
-    if (dX <= dY && dX <= dZ) return 'x';
-    if (dY <= dZ) return 'y';
-    return 'z';
-  };
+const wrapDeg = (d: number): number => ((d % 360) + 360) % 360;
+const round1 = (d: number): number => Math.round(wrapDeg(d) * 10) / 10;
 
+/** 按指针到画布中心的相对位置，判断落在哪条环上（离所有环都远 ⇒ 自由拖拽） */
+const pickRingAxis = (dx: number, dy: number): RingAxis => {
+  const dX = Math.abs(Math.hypot(dx / 34, dy / RING_R) - 1); // 红：竖直环（绕 X）
+  const dY = Math.abs(Math.hypot(dx / RING_R, dy / 34) - 1); // 蓝：水平环（绕 Y）
+  const dZ = Math.abs(Math.hypot(dx, dy) / RING_R - 1);      // 绿：外环（绕 Z）
+  const min = Math.min(dX, dY, dZ);
+  if (min > 0.32) return 'free';
+  if (dX <= dY && dX <= dZ) return 'x';
+  if (dY <= dZ) return 'y';
+  return 'z';
+};
+
+/**
+ * 旋转指示环（**只画不拖**）。
+ * ★ 指针事件统一由画布覆盖层接管：之前把拖拽挂在 SVG 上，父级把当前角度拼进 key，
+ *   每移动一次就重挂 SVG → 指针捕获丢失 → "拖一下就停/完全动不了"。
+ */
+const RotateRings: React.FC<{ pose: PoseDeg; active: RingAxis | null }> = ({ pose, active }) => {
+  const dim = (a: RingAxis): number => (active && active !== a ? 0.3 : 0.9);
   return (
     <svg
-      width={200}
-      height={200}
+      width={230}
+      height={230}
+      viewBox="-115 -115 230 230"
       data-testid="rotate-gizmo"
-      viewBox="-100 -100 200 200"
-      style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 3, transform: 'translate(-50%,-50%)', touchAction: 'none', cursor: disabled ? 'not-allowed' : 'grab', opacity: disabled ? 0.4 : 0.85 }}
-      onPointerDown={(e) => {
-        if (disabled) return;
-        const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-        const dx = e.clientX - (rect.left + rect.width / 2);
-        const dy = e.clientY - (rect.top + rect.height / 2);
-        (e.currentTarget as Element).setPointerCapture(e.pointerId);
-        setDrag({ axis: pickAxis(dx, dy), sx: e.clientX, sy: e.clientY, a0: Math.atan2(dy, dx) * 180 / Math.PI, x0: cur.x, y0: cur.y, z0: cur.z });
-      }}
-      onPointerMove={(e) => {
-        if (!drag || disabled) return;
-        const dx = e.clientX - drag.sx;
-        const dy = e.clientY - drag.sy;
-        if (drag.axis === 'x') onChange(Math.round(wrap(drag.x0 - dy * 0.6) * 10) / 10, cur.y, cur.z);
-        else if (drag.axis === 'y') onChange(cur.x, Math.round(wrap(drag.y0 + dx * 0.6) * 10) / 10, cur.z);
-        else {
-          const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-          const ang = Math.atan2(e.clientY - (rect.top + rect.height / 2), e.clientX - (rect.left + rect.width / 2)) * 180 / Math.PI;
-          let dAng = ang - drag.a0;
-          if (dAng > 180) dAng -= 360;
-          if (dAng < -180) dAng += 360;
-          onChange(cur.x, cur.y, Math.round(wrap(drag.z0 + dAng) * 10) / 10);
-        }
-      }}
-      onPointerUp={() => setDrag(null)}
-      onPointerCancel={() => setDrag(null)}
-      onLostPointerCapture={() => setDrag(null)}
+      style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 3, transform: 'translate(-50%,-50%)', pointerEvents: 'none' }}
     >
-      <circle r={R} fill="none" stroke="#52c41a" strokeWidth={drag?.axis === 'z' ? 4 : 2} opacity={0.9} />
-      <ellipse rx={RY} ry={RX} fill="none" stroke="#ff4d4f" strokeWidth={drag?.axis === 'x' ? 4 : 2} opacity={0.9} />
-      <ellipse rx={RX} ry={RY} fill="none" stroke="#4096ff" strokeWidth={drag?.axis === 'y' ? 4 : 2} opacity={0.9} />
-      <circle r="4" fill="#fff" opacity={0.9} />
-      <text x="-4" y={-R - 4} fill="#ff4d4f" fontSize="11">X</text>
-      <text x={R - 4} y="4" fill="#4096ff" fontSize="11">Y</text>
-      <text x={-R - 10} y={R - 4} fill="#52c41a" fontSize="11">Z</text>
+      <circle r={RING_R} fill="none" stroke="#52c41a" strokeWidth={active === 'z' ? 4 : 2} opacity={dim('z')} />
+      <ellipse rx={34} ry={RING_R} fill="none" stroke="#ff4d4f" strokeWidth={active === 'x' ? 4 : 2} opacity={dim('x')} />
+      <ellipse rx={RING_R} ry={34} fill="none" stroke="#4096ff" strokeWidth={active === 'y' ? 4 : 2} opacity={dim('y')} />
+      <circle r="5" fill="#fff" opacity={0.85} />
+      <text x={-14} y={-RING_R - 8} fill="#ff4d4f" fontSize="12" fontWeight="bold">X {Math.round(pose.rotation[0])}°</text>
+      <text x={RING_R - 16} y={4} fill="#4096ff" fontSize="12" fontWeight="bold">Y {Math.round(pose.rotation[1])}°</text>
+      <text x={-RING_R - 10} y={RING_R + 4} fill="#52c41a" fontSize="12" fontWeight="bold">Z {Math.round(pose.rotation[2])}°</text>
     </svg>
   );
 };
@@ -194,10 +175,35 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [pendingPose, setPendingPose] = useState<PoseDeg | null>(null);
   /** 旋转模式：点击旋转图标才显示中心三环，并锁定画布相机（模型静止，方便调 XYZ） */
   const [rotateMode, setRotateMode] = useState(false);
-  // 旋转模式 ↔ 引擎世界网格（红X/蓝Z + 灰格）
+  /** 旋转拖拽（画布覆盖层统一处理；ref 保存起始值，避免 React 闭包/重挂导致漂移） */
+  const dragRef = useRef<{ axis: RingAxis; px: number; py: number; a0: number; base: [number, number, number] } | null>(null);
+  const [dragAxis, setDragAxis] = useState<RingAxis | null>(null);
+  // 旋转模式 ↔ 引擎世界网格（红X/蓝Z + 灰格）；模型异步加载完再补发一次，避免网格按兜底尺寸建
   useEffect(() => {
-    iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible: rotateMode } }, '*');
-  }, [rotateMode]);
+    const post = (visible: boolean): void => {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible } }, '*');
+    };
+    post(rotateMode);
+    if (!rotateMode) return undefined;
+    const t = window.setTimeout(() => post(true), 1500);
+    return () => window.clearTimeout(t);
+  }, [rotateMode, frameKey]);
+
+  // 引擎回执：网格/旋转失败要显式告知（静默失败会让用户以为「工具没实现」）
+  useEffect(() => {
+    if (!open) return undefined;
+    let warned = false;
+    const onMsg = (e: MessageEvent): void => {
+      const d = e.data as { type?: string; ok?: boolean; rotation?: unknown } | null;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'wb:grid-done' && d.ok === false && !warned) {
+        warned = true;
+        message.warning(tf('世界网格未生成：预览引擎尚未就绪，稍候重试或点「重新加载预览」'));
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [open]);
 
   /** 有未保存旋转时禁止切换/离开，避免把 A 的角度带到 B，或静默丢弃 */
   const blockIfDirty = (): boolean => {
@@ -460,6 +466,65 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       : { width: 640, height: 360 };
   const viewportText = device === 'pc' ? tf('自适应') : device === 'portrait' ? '360×640' : '640×360';
 
+  /** 当前显示/待保存的姿态（未保存优先） */
+  const poseNow = pendingPose ?? cur?.transform ?? ENGINE_BASELINE;
+
+  /** 进入/退出旋转模式：进入时锁定相机、回 PC 视口、显示世界网格 */
+  const toggleRotateMode = (): void => {
+    setRotateMode((v) => {
+      if (!v) { setPreviewMax(false); setDevice('pc'); }
+      return !v;
+    });
+    dragRef.current = null;
+    setDragAxis(null);
+  };
+
+  const startRotateDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!rotateMode || !cur?.id) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    const axis = pickRingAxis(dx, dy);
+    dragRef.current = {
+      axis, px: e.clientX, py: e.clientY,
+      a0: (Math.atan2(dy, dx) * 180) / Math.PI,
+      base: [...poseNow.rotation] as [number, number, number],
+    };
+    setDragAxis(axis);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+
+  const moveRotateDrag = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const d = dragRef.current;
+    if (!d || !cur?.id) return;
+    const dx = e.clientX - d.px;
+    const dy = e.clientY - d.py;
+    let [x, y, z] = d.base;
+    if (d.axis === 'x') {
+      x = round1(d.base[0] - dy * 0.6);
+    } else if (d.axis === 'y') {
+      y = round1(d.base[1] + dx * 0.6);
+    } else if (d.axis === 'free') {
+      y = round1(d.base[1] + dx * 0.5);
+      x = round1(d.base[0] - dy * 0.5);
+    } else {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ang = (Math.atan2(e.clientY - (rect.top + rect.height / 2), e.clientX - (rect.left + rect.width / 2)) * 180) / Math.PI;
+      let dAng = ang - d.a0;
+      if (dAng > 180) dAng -= 360;
+      if (dAng < -180) dAng += 360;
+      z = round1(d.base[2] + dAng);
+    }
+    setPendingPose({ ...poseNow, rotation: [x, y, z] });
+    iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x, y, z } }, '*');
+  };
+
+  const endRotateDrag = (): void => {
+    dragRef.current = null;
+    setDragAxis(null);
+  };
+
   const readyCount = items.filter((it) => it.id).length;
   const posterCount = items.filter((it) => it.posterSaved).length;
 
@@ -472,6 +537,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
     setRotateMode(false);
+    setDragAxis(null);
+    dragRef.current = null;
     if (cur) await saveBasics(cur);
     if (cursor < items.length - 1) setCursor(cursor + 1);
     else setStep(2);
@@ -529,38 +596,39 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     <Modal
       open={open}
       onCancel={handleClose}
-      width={[530, 1200, 760, 1080][step]}
+      width={[640, 1200, 760, 1080][step]}
       centered
       footer={footer}
       destroyOnHidden
       styles={{
         body: {
           height: step === 1
-            ? 'calc(100vh - 250px)'
+            ? 'calc(100vh - 226px)'
             : step === 3
               ? `${Math.min(720, 236 + Math.max(1, items.length) * 72)}px`
               : 'auto',
           minHeight: 0,
-          maxHeight: 720,
+          maxHeight: 780,
           display: 'flex',
           flexDirection: 'column',
-          paddingTop: 8,
+          paddingTop: 4,
         },
       }}
-      title={<Space size={8}><b>{tf('上传模型（分步向导）')}</b><Typography.Text type="secondary" style={{ fontSize: 12 }}>{tf('每一步只填必须由人决定的内容')}</Typography.Text></Space>}
+      title={
+        <Steps
+          size="small"
+          current={step}
+          labelPlacement="horizontal"
+          style={{ maxWidth: 'calc(100% - 40px)', marginBottom: -6 }}
+          items={[
+            { title: tf('选模型') },
+            { title: tf('预览') },
+            { title: tf('碰撞') },
+            { title: tf('提交') },
+          ]}
+        />
+      }
     >
-      <Steps
-        size="small"
-        current={step}
-        labelPlacement="horizontal"
-        style={{ margin: '0 0 10px', flex: 'none', maxWidth: 560 }}
-        items={[
-          { title: tf('选模型') },
-          { title: tf('预览') },
-          { title: tf('碰撞') },
-          { title: tf('提交') },
-        ]}
-      />
 
       {/* ---------- 1 选文件 ---------- */}
       {step === 0 && (
@@ -639,92 +707,53 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       {/* ---------- 2 摆正与开场画面 ---------- */}
       {step === 1 && (
         items.length === 0 ? <Empty description={tf('没有待处理的模型')} /> : (
-          <div style={{ display: 'grid', gridTemplateColumns: previewMax ? 'minmax(0,1fr)' : rotateMode ? 'minmax(0,1fr) 300px' : '188px minmax(0,1fr) 300px', gap: 12, flex: 1, minHeight: 0 }}>
-            {/* 队列 */}
-            {!previewMax && !rotateMode && (
-            <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              <div style={{ padding: '6px 10px', borderBottom: '1px solid #f5f5f5', fontSize: 12, color: '#8c8c8c', flex: 'none' }}>
-                {tf('队列')} · {items.length}
-              </div>
-              <div style={{ overflow: 'auto', padding: 4 }}>
-                {items.map((it, i) => (
-                  <div
-                    key={it.key}
-                    onClick={() => { if (cur && cur.key !== it.key) { if (blockIfDirty()) return; setRotateMode(false); void saveBasics(cur).then(() => setCursor(i)); } }}
-                    style={{
-                      padding: '5px 8px', borderRadius: 6, cursor: 'pointer',
-                      background: i === cursor ? '#e6f4ff' : 'transparent',
-                      border: i === cursor ? '1px solid #91caff' : '1px solid transparent',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontSize: 10, color: it.id ? '#52c41a' : '#bfbfbf' }}>●</span>
-                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 13 }}>{it.name}</span>
-                      {it.posterSaved && <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px' }}>✓</Tag>}
-                    </div>
-                    <div style={{ fontSize: 11, color: '#999', paddingLeft: 14 }}>
-                      {it.transform ? tf('朝向已设') : tf('朝向=默认')} · {i + 1}/{items.length}
-                    </div>
-                  </div>
-                ))}
-              </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
+            {/* 画布上方工具条：设备三图标 + 重载 + 旋转 + 放大（不压画布、不占高度） */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+              <Segmented
+                size="small"
+                value={device}
+                onChange={(v) => { if (!rotateMode) setDevice(v as DeviceMode); }}
+                disabled={rotateMode}
+                options={[
+                  { value: 'pc', icon: <span title={tf('电脑')}><DesktopOutlined /></span> },
+                  { value: 'portrait', icon: <span title={tf('手机竖屏')}><MobileOutlined /></span> },
+                  { value: 'landscape', icon: <span title={tf('手机横屏')}><span style={{ display: 'inline-flex', transform: 'rotate(90deg)' }}><MobileOutlined /></span></span> },
+                ]}
+              />
+              <Tooltip title={tf('重新加载预览')}><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{viewportText}</Typography.Text>
+              <div style={{ flex: 1 }} />
+              <Tooltip title={tf('旋转模型：锁定相机并显示世界网格，拖彩环调 XYZ，点「保存坐标」才落库')}>
+                <Button size="small" type={rotateMode ? 'primary' : 'default'} icon={<RotateRightOutlined />} onClick={toggleRotateMode} disabled={!cur?.id}>
+                  {rotateMode ? tf('退出旋转') : tf('旋转')}
+                </Button>
+              </Tooltip>
+              <Tooltip title={previewMax ? tf('还原布局（显示参数与队列）') : tf('放大画布')}>
+                <Button size="small" icon={previewMax ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setPreviewMax((v) => !v)} disabled={!cur?.id}>
+                  {previewMax ? tf('还原布局') : tf('放大画布')}
+                </Button>
+              </Tooltip>
             </div>
-            )}
 
-            {/* 预览 */}
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flex: 'none' }}>
-                <Segmented
-                  size="small"
-                  value={device}
-                  onChange={(v) => setDevice(v as DeviceMode)}
-                  options={[{ label: tf('电脑'), value: 'pc' }, { label: tf('手机竖屏'), value: 'portrait' }, { label: tf('手机横屏'), value: 'landscape' }]}
-                />
-                <Tooltip title={tf('重新加载预览')}><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>{tf('视口')} {viewportText}</Typography.Text>
-              </div>
-              <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
-                {rotateMode && (
-                  <div style={{ position: 'absolute', inset: 0, zIndex: 2, cursor: 'crosshair', background: 'rgba(0,0,0,0.02)' }} />
-                )}
+            <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 0 }}>
+              {/* 画布 */}
+              <div style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
                 {rotateMode && cur?.id && (
-                  <RotateGizmo
-                    key={`${cur?.key ?? 'none'}-${(pendingPose ?? cur?.transform)?.rotation.join(',') ?? 'base'}`}
-                    pose={pendingPose ?? cur?.transform ?? ENGINE_BASELINE}
-                    disabled={!cur?.id}
-                    onChange={(x, y, z) => {
-                      const base = cur?.transform ?? ENGINE_BASELINE;
-                      setPendingPose({ ...base, rotation: [x, y, z] });
-                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x, y, z } }, '*');
+                  <div
+                    data-testid="rotate-surface"
+                    onPointerDown={startRotateDrag}
+                    onPointerMove={moveRotateDrag}
+                    onPointerUp={endRotateDrag}
+                    onPointerCancel={endRotateDrag}
+                    onLostPointerCapture={endRotateDrag}
+                    onWheel={(e) => {
+                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:zoom', content: { dir: e.deltaY > 0 ? 'out' : 'in' } }, '*');
                     }}
+                    style={{ position: 'absolute', inset: 0, zIndex: 2, cursor: dragAxis ? 'grabbing' : 'grab', touchAction: 'none', background: 'rgba(64,150,255,0.04)' }}
                   />
                 )}
-                <div style={{ position: 'absolute', right: 10, top: 10, zIndex: 4, display: 'flex', gap: 4, background: 'rgba(255,255,255,.92)', border: '1px solid #f0f0f0', borderRadius: 6, padding: 2 }}>
-                  <Tooltip title={rotateMode ? tf('退出旋转（恢复相机）') : tf('旋转模型（锁定相机）')}>
-                    <Button
-                      size="small"
-                      type={rotateMode ? 'primary' : 'text'}
-                      icon={<RotateRightOutlined />}
-                      onClick={() => { setRotateMode((v) => { if (!v) setPreviewMax(false); return !v; }); }}
-                      disabled={!cur?.id}
-                      style={{ paddingInline: 8 }}
-                    >
-                      {tf('旋转')}
-                    </Button>
-                  </Tooltip>
-                  <Tooltip title={previewMax ? tf('还原布局（显示队列与参数）') : tf('放大画布')}>
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={previewMax ? <CompressOutlined /> : <ExpandOutlined />}
-                      onClick={() => setPreviewMax((v) => !v)}
-                      disabled={!cur?.id}
-                      style={{ paddingInline: 8 }}
-                    >
-                      {previewMax ? tf('还原布局') : tf('放大画布')}
-                    </Button>
-                  </Tooltip>
-                </div>
+                {rotateMode && cur?.id && <RotateRings pose={poseNow} active={dragAxis} />}
                 {previewSrc ? (
                   <iframe
                     key={`${cur?.key}-${frameKey}`}
@@ -733,75 +762,120 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     title={tf('预览')}
                     style={{ border: 0, borderRadius: 6, background: '#000', flex: 'none', ...frameBox }}
                     allow="xr-spatial-tracking; fullscreen"
+                    onLoad={() => {
+                      if (!rotateMode) return;
+                      const post = (visible: boolean): void => {
+                        iframeRef.current?.contentWindow?.postMessage({ type: 'wb:grid', content: { visible } }, '*');
+                      };
+                      post(true);
+                      window.setTimeout(() => post(true), 1500);
+                      const r = poseNow.rotation;
+                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: r[0], y: r[1], z: r[2] } }, '*');
+                    }}
                   />
                 ) : <Empty description={tf('等待上传/转换完成')} />}
               </div>
+
+              {/* 参数面板 */}
+              {!previewMax && (
+                <div style={{ width: 280, flex: 'none', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'auto', paddingRight: 2 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <b style={{ fontSize: 13 }}>{tf('旋转工具')}</b>
+                    {pendingPose && <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未保存')}</Tag>}
+                    <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>{categoryLabel(cur?.category)}</Typography.Text>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+                    {(['X', 'Y', 'Z'] as const).map((label, axis) => (
+                      <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '1px 8px', border: '1px solid #f0f0f0', borderRadius: 6, background: '#fafafa' }}>
+                        <span style={{ color: '#8c8c8c', fontSize: 12 }}>{label}</span>
+                        <span data-axis={label} style={{ fontSize: 13 }}>{Math.round(poseNow.rotation[axis] * 10) / 10}</span>
+                        <span style={{ color: '#bfbfbf', fontSize: 12 }}>°</span>
+                      </div>
+                    ))}
+                  </div>
+                  <Space size={6} style={{ marginTop: 8 }}>
+                    <Button size="small" type="primary" disabled={!pendingPose} onClick={() => {
+                      if (pendingPose) { void applyTransform(pendingPose); setPendingPose(null); }
+                    }}>
+                      {tf('保存坐标')}
+                    </Button>
+                    <Button size="small" disabled={!pendingPose} onClick={() => {
+                      setPendingPose(null);
+                      const base = cur?.transform ?? ENGINE_BASELINE;
+                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: base.rotation[0], y: base.rotation[1], z: base.rotation[2] } }, '*');
+                    }}>
+                      {tf('撤销')}
+                    </Button>
+                    <Button size="small" disabled={!cur?.id} onClick={() => {
+                      setPendingPose({ ...(cur?.transform ?? ENGINE_BASELINE), rotation: [...ENGINE_BASELINE.rotation] as [number, number, number] });
+                      iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: ENGINE_BASELINE.rotation[0], y: ENGINE_BASELINE.rotation[1], z: ENGINE_BASELINE.rotation[2] } }, '*');
+                    }}>
+                      {tf('复位')}
+                    </Button>
+                  </Space>
+                  <div style={{ fontSize: 12, color: '#999', marginTop: 4, lineHeight: '18px' }}>
+                    {rotateMode
+                      ? tf('旋转模式：画布已锁定相机。拖红环=X、蓝环=Y、绿环=Z；拖空白处左右=Y、上下=X；滚轮可缩放。点「保存坐标」才落库。')
+                      : tf('点上方「旋转」进入旋转模式：锁定相机并显示世界网格，用彩环纠正东倒西歪的模型。')}
+                  </div>
+
+                  <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <b style={{ fontSize: 13 }}>{tf('开场画面')}</b>
+                    {cur?.posterSaved ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{tf('已设')}</Tag> : <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未设')}</Tag>}
+                    <Button size="small" type="primary" ghost icon={<SaveOutlined />} onClick={capturePoster} loading={!!busy} disabled={!cur?.id} style={{ marginLeft: 'auto' }}>
+                      {tf('用当前视角抓拍')}
+                    </Button>
+                  </div>
+                  <div
+                    onClick={() => { if (cur?.posterDataUrl || cur?.posterUrl) setPosterOpen(true); }}
+                    style={{ marginTop: 6, width: '100%', flex: 1, minHeight: 150, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'grid', placeItems: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
+                  >
+                    {(cur?.posterDataUrl || cur?.posterUrl)
+                      ? <img src={cur.posterDataUrl || cur.posterUrl} alt="poster" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                      : <span style={{ fontSize: 12, color: '#bfbfbf' }}>{cur?.posterSaved ? tf('已保存') : tf('未抓拍（点上方按钮）')}</span>}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#999', lineHeight: '18px', marginTop: 4, flex: 'none' }}>
+                    {tf('开场画面 = 海报 = 下次打开的机位；与朝向一起立即保存。缺海报最后一步不能发布。')}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* 参数 */}
+            {/* 队列（底部横排，不挤压画布宽度） */}
             {!previewMax && (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'auto', paddingRight: 2 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <b style={{ fontSize: 13 }}>{tf('旋转工具')}</b>
-                {pendingPose && <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未保存')}</Tag>}
-                <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>{categoryLabel(cur?.category)}</Typography.Text>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
-                {(() => {
-                  const pose = pendingPose ?? cur?.transform ?? ENGINE_BASELINE;
-                  return (['X', 'Y', 'Z'] as const).map((label, axis) => (
-                    <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '1px 8px', border: '1px solid #f0f0f0', borderRadius: 6, background: '#fafafa' }}>
-                      <span style={{ color: '#8c8c8c', fontSize: 12 }}>{label}</span>
-                      <span data-axis={label} style={{ fontSize: 13 }}>{Math.round(pose.rotation[axis] * 10) / 10}</span>
-                      <span style={{ color: '#bfbfbf', fontSize: 12 }}>°</span>
+              <div style={{ flex: 'none', display: 'flex', gap: 8, overflowX: 'auto', border: '1px solid #f0f0f0', borderRadius: 8, padding: '6px 8px', background: '#fff' }}>
+                <span style={{ flex: 'none', fontSize: 12, color: '#8c8c8c', alignSelf: 'center', paddingRight: 2 }}>
+                  {tf('队列')} {items.length}
+                </span>
+                {items.map((it, i) => (
+                  <div
+                    key={it.key}
+                    onClick={() => {
+                      if (cur && cur.key !== it.key) {
+                        if (blockIfDirty()) return;
+                        setRotateMode(false); setDragAxis(null);
+                        void saveBasics(cur).then(() => setCursor(i));
+                      }
+                    }}
+                    style={{
+                      flex: 'none', width: 156, padding: '4px 8px', borderRadius: 6, cursor: 'pointer',
+                      background: i === cursor ? '#e6f4ff' : '#fafafa',
+                      border: i === cursor ? '1px solid #91caff' : '1px solid #f0f0f0',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 10, color: it.id ? '#52c41a' : '#bfbfbf' }}>●</span>
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }} title={it.name}>
+                        {i + 1}. {it.name}
+                      </span>
                     </div>
-                  ));
-                })()}
+                    <div style={{ fontSize: 11, color: '#999', paddingLeft: 14 }}>
+                      {it.transform ? tf('朝向已设') : tf('朝向=默认')} · {it.posterSaved ? tf('海报✓') : tf('缺海报')}
+                    </div>
+                  </div>
+                ))}
               </div>
-              <Space size={6} style={{ marginTop: 8 }}>
-                <Button size="small" type="primary" disabled={!pendingPose} onClick={() => {
-                  if (pendingPose) { void applyTransform(pendingPose); setPendingPose(null); }
-                }}>
-                  {tf('保存坐标')}
-                </Button>
-                <Button size="small" disabled={!pendingPose} onClick={() => {
-                  setPendingPose(null);
-                  const base = cur?.transform ?? ENGINE_BASELINE;
-                  iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: base.rotation[0], y: base.rotation[1], z: base.rotation[2] } }, '*');
-                }}>
-                  {tf('撤销')}
-                </Button>
-                <Button size="small" disabled={!cur?.id} onClick={() => {
-                  setPendingPose({ ...(cur?.transform ?? ENGINE_BASELINE), rotation: [...ENGINE_BASELINE.rotation] as [number, number, number] });
-                  iframeRef.current?.contentWindow?.postMessage({ type: 'wb:model-rotate', content: { x: ENGINE_BASELINE.rotation[0], y: ENGINE_BASELINE.rotation[1], z: ENGINE_BASELINE.rotation[2] } }, '*');
-                }}>
-                  {tf('复位')}
-                </Button>
-              </Space>
-              <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                {tf('点画布右上「旋转」进入旋转模式：相机锁定、显示世界网格；拖彩环红=X、蓝=Y、绿=Z；「保存坐标」才落库。')}
-              </div>
-
-              <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <b style={{ fontSize: 13 }}>{tf('开场画面')}</b>
-                {cur?.posterSaved ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{tf('已设')}</Tag> : <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未设')}</Tag>}
-                <Button size="small" type="primary" ghost icon={<SaveOutlined />} onClick={capturePoster} loading={!!busy} disabled={!cur?.id} style={{ marginLeft: 'auto' }}>
-                  {tf('用当前视角抓拍')}
-                </Button>
-              </div>
-              <div
-                onClick={() => { if (cur?.posterDataUrl || cur?.posterUrl) setPosterOpen(true); }}
-                style={{ marginTop: 6, width: '100%', height: 230, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'grid', placeItems: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
-              >
-                {(cur?.posterDataUrl || cur?.posterUrl)
-                  ? <img src={cur.posterDataUrl || cur.posterUrl} alt="poster" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-                  : <span style={{ fontSize: 12, color: '#bfbfbf' }}>{cur?.posterSaved ? tf('已保存') : tf('未抓拍（点上方按钮）')}</span>}
-              </div>
-              <div style={{ fontSize: 12, color: '#999', lineHeight: '18px', marginTop: 4 }}>
-                {tf('开场画面 = 海报 = 下次打开的机位；与朝向一起立即保存。缺海报最后一步不能发布。')}
-              </div>
-            </div>
             )}
           </div>
         )

@@ -21,7 +21,7 @@ p.on('requestfinished', async r => { const t = r.timing(); if (r.url().includes(
 await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(4000);
 await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 // 队列里可能有其他待发布模型：移除（不删库），只留本次验证模型
 for (let i = 0; i < 20; i += 1) {

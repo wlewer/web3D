@@ -38,7 +38,7 @@ await page.waitForTimeout(3000);
 
 /* 1. 上传 */
 await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = page.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 // 清出服务端草稿，保证用例独立
 for (let i = 0; i < 20; i += 1) {
@@ -71,7 +71,7 @@ check.push(['D 刷新后仍显示待传（持久化）', !!btnText2 && /待传\s
 
 /* 5. 重开向导 → 草稿恢复 */
 await page.getByRole('button', { name: /继续上传|上传模型/ }).first().click();
-const modal2 = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal2 = page.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal2.waitFor({ state: 'visible' });
 const restoredVals = await modal2.locator('input.ant-input').evaluateAll((els) => els.map((e) => e.value));
 const restored = restoredVals.includes(NAME);

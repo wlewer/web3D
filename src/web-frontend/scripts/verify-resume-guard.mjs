@@ -37,7 +37,7 @@ check.push(['无本地缓存也显示待传（服务端草稿）', !!label && /�
 await p.screenshot({ path: `${OUT}/F1-server-drafts.png` });
 
 await btn.click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 await p.waitForTimeout(1000);
 const names = await modal.locator('input.ant-input').evaluateAll((els) => els.map((e) => e.value));

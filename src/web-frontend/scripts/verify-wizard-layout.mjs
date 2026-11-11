@@ -35,7 +35,7 @@ await p.waitForTimeout(4000);
 
 const btn = p.getByRole('button', { name: /上传模型|继续上传/ }).first();
 await btn.click();
-const modal = p.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 await p.waitForTimeout(800);
 
@@ -49,6 +49,8 @@ const inViewport = async (sel) => {
 let bx = await box();
 await p.screenshot({ path: `${OUT}/G1-step1-100.png` });
 check.push(['G 第1步高度≤900且底部按钮可见', bx.height <= 900 && await inViewport('.ant-modal-footer button')]);
+check.push(['G 步骤条在模态框最顶部（标题区）', await modal.locator('.ant-modal-header .ant-steps').isVisible().catch(() => false)]);
+check.push(['G 已去掉左上角说明文案', (await modal.getByText('每一步只填必须由人决定的内容').count()) === 0]);
 
 // step2 via 跳过上传
 const skipBtn = modal.getByRole('button', { name: /跳过上传/ });
@@ -66,6 +68,12 @@ bx = await box();
 await p.screenshot({ path: `${OUT}/G2-step2-100.png` });
 check.push(['G 第2步高度≤920且 footer 可见', bx.height <= 920 && await inViewport('.ant-modal-footer button')]);
 check.push(['G 旋转工具/开场画面可见', await modal.getByText('旋转工具').isVisible().catch(() => false) && await modal.getByText('开场画面').first().isVisible().catch(() => false)]);
+check.push(['G 设备切换=三个图标（画布上方、无中文）', (await modal.getByText('手机竖屏').count()) === 0 && (await modal.locator('.ant-segmented').first().locator('.ant-segmented-item').count()) === 3]);
+check.push(['G 队列在画布下方（横排）', await (async () => {
+  const q = await modal.getByText('队列').first().boundingBox();
+  const f = await modal.locator('iframe').first().boundingBox();
+  return !!q && !!f && q.y > f.y + f.height - 4;
+})()]);
 
 // 走到 step3（逐条保存并下一个，直到出现碰撞）
 for (let i = 0; i < 15; i += 1) {

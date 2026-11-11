@@ -45,7 +45,7 @@ await page.getByText('共', { exact: false }).first().waitFor({ timeout: 30000 }
 await page.waitForTimeout(1200);
 await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
 
-const modal = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal = page.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible', timeout: 20000 });
 
 /* ---------------- A. 单个全流程 ---------------- */
@@ -111,7 +111,7 @@ await shot('A5-after-publish');
 /* ---------------- B. 批量第 1 步 ---------------- */
 log('B: batch pick 2 files');
 await page.getByRole('button', { name: /上传模型|继续上传/ }).first().click();
-const modal2 = page.locator('.ant-modal').filter({ hasText: '上传模型（分步向导）' });
+const modal2 = page.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal2.waitFor({ state: 'visible', timeout: 20000 });
 await modal2.locator('input[type=file]').setInputFiles([
   path.join(ROOT, 'robot-head.spz'), path.join(ROOT, 'furry-logo-pedestal.spz'),
