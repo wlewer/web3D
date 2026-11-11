@@ -46,6 +46,7 @@ import { Table, Popover, Checkbox, Button, Space, Empty, InputNumber } from 'ant
 import { SettingOutlined } from '@ant-design/icons';
 import type { TableProps, TableColumnsType, TableColumnType, TableColumnGroupType } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 // ==================== 常量 ====================
 
@@ -313,7 +314,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
     emptyText ?? (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description="暂无数据"
+        description={tf('暂无数据')}
         style={{ padding: '32px 0' }}
       />
     )
@@ -608,14 +609,14 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
   const settingsButton = useMemo(() => (
     <Popover
       content={settingsContent}
-      title="列设置"
+      title={tf('列设置')}
       trigger="click"
       open={popoverOpen}
       onOpenChange={setPopoverOpen}
       placement="bottomRight"
     >
       <Button type="text" size="small" icon={<SettingOutlined />}>
-        设置列
+        {tf('设置列')}
       </Button>
     </Popover>
   ), [settingsContent, popoverOpen]);

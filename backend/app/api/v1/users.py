@@ -86,22 +86,31 @@ async def list_users(
 
 @router.get("/stats")
 async def get_user_stats(
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("admin")),
 ):
     """
     获取用户统计信息
     Get user statistics
+
+    ★ 2026-11-10：改为异步查询。原实现用 db.query(...)（同步 Session API），
+      而 get_db 提供的是 AsyncSession ⇒ /users/stats 必 500（'AsyncSession' object has no attribute 'query'）。
     """
-    total = db.query(func.count(User.id)).scalar()
-    active = db.query(func.count(User.id)).filter(User.status == "active").scalar()
-    inactive = db.query(func.count(User.id)).filter(User.status == "inactive").scalar()
-    banned = db.query(func.count(User.id)).filter(User.status == "banned").scalar()
-    
+    async def _count(where=None) -> int:
+        stmt = select(func.count(User.id))
+        if where is not None:
+            stmt = stmt.where(where)
+        return (await db.execute(stmt)).scalar() or 0
+
+    total = await _count()
+    active = await _count(User.status == "active")
+    inactive = await _count(User.status == "inactive")
+    banned = await _count(User.status == "banned")
+
     # 按角色统计
-    roles = db.query(User.role, func.count(User.id)).group_by(User.role).all()
+    roles = (await db.execute(select(User.role, func.count(User.id)).group_by(User.role))).all()
     by_role = {role: count for role, count in roles}
-    
+
     return {
         "total": total,
         "active": active,

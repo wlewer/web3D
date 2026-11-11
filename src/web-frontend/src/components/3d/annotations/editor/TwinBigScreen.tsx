@@ -9,7 +9,7 @@
  */
 import React, { useRef, useState } from 'react';
 import { exportAnnotation } from '../exportAnnotation';
-import * as echarts from 'echarts';
+import * as echarts from '@/utils/echartsCore';
 import { useBindingData } from '../binding';
 import { getHudPanel } from './dashboardPanels';
 import { getDataset, datasetToBinding } from '../dataset/datasetRegistry';

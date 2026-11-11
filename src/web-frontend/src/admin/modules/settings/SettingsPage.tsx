@@ -4,6 +4,7 @@ import type { TabsProps } from 'antd';
 import {
   ApiOutlined,
   AimOutlined,
+  BgColorsOutlined,
   CloudOutlined,
   CopyOutlined,
   EyeInvisibleOutlined,
@@ -17,15 +18,45 @@ import {
 } from '@ant-design/icons';
 import {
   type ApiKeyCategory,
+  type AiLlmTestResult,
   settingsApi,
 } from './api';
 import ServiceEndpointPanel from './ServiceEndpointPanel';
 import ModelProtectionPanel from './ModelProtectionPanel';
+import EditorAppearancePanel from './EditorAppearancePanel';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 const { useToken } = theme;
 
 // =============== 工具函数 ===============
+
+/**
+ * 布尔配置值的容错解析。
+ * 后端库里历史存量出现过 Python 风格 "True"/"False"（不是 "1"/"0"），
+ * 原来只认 '1'/'true' 会把「已开启」渲染成关闭 —— 界面与库不一致，属假信息。
+ */
+export const parseBoolValue = (v: unknown): boolean =>
+  ['1', 'true', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase());
+
+/**
+ * 分类去重：全局 axios 拦截器会把对象的 snake_case key 额外生成 camelCase 别名
+ * （`ai_llm` → 再存一份 `aiLlm`），导致同一分类被手风琴渲染两次。
+ * 这里用「分类自身的 canonical key」（item.category）作为唯一键，别名一律丢弃。
+ */
+export const dedupeCategories = (
+  raw: Record<string, ApiKeyCategory> | undefined,
+): Record<string, ApiKeyCategory> => {
+  const out: Record<string, ApiKeyCategory> = {};
+  for (const [k, group] of Object.entries(raw || {})) {
+    if (!group || typeof group !== 'object') continue;
+    const canonical = group.items?.[0]?.category || k;
+    if (out[canonical]) continue;
+    out[canonical] = group;
+  }
+  return out;
+};
+
 
 /**
  * 来源标签：依据 key 的来源（db / env / none）展示，不再把「有值即环境变量」误判。
@@ -36,15 +67,15 @@ const { useToken } = theme;
  */
 const SourceTag: React.FC<{ source: string; hasValue: boolean }> = ({ source, hasValue }) => {
   if (source === 'none' && !hasValue) {
-    return <Tag color="warning" style={{ margin: 0 }}>未配置</Tag>;
+    return <Tag color="warning" style={{ margin: 0 }}>{tf('未配置')}</Tag>;
   }
   if (source === 'db') {
-    return <Tag color="success" style={{ margin: 0 }}>数据库</Tag>;
+    return <Tag color="success" style={{ margin: 0 }}>{tf('数据库')}</Tag>;
   }
   if (source === 'env') {
-    return <Tag color="processing" style={{ margin: 0 }}>环境变量</Tag>;
+    return <Tag color="processing" style={{ margin: 0 }}>{tf('环境变量')}</Tag>;
   }
-  return <Tag color="default" style={{ margin: 0 }}>已配置</Tag>;
+  return <Tag color="default" style={{ margin: 0 }}>{tf('已配置')}</Tag>;
 };
 
 /** 复制文本到剪贴板 */
@@ -123,7 +154,7 @@ const GenericCategoryBody: React.FC<{
         const value = (edited[key] !== undefined ? edited[key] : item.value) as string;
         const boolVal: boolean =
           inputType === 'bool' &&
-          (edited[key] !== undefined ? Boolean(edited[key]) : item.value === '1' || item.value === 'true');
+          (edited[key] !== undefined ? Boolean(edited[key]) : parseBoolValue(item.value));
         const control =
           inputType === 'bool' ? (
             <Switch checked={boolVal} onChange={(checked) => setEdited((prev) => ({ ...prev, [key]: checked }))} />
@@ -132,7 +163,7 @@ const GenericCategoryBody: React.FC<{
               value={value || undefined}
               onChange={(v) => setEdited((prev) => ({ ...prev, [key]: v }))}
               style={{ width: '100%' }}
-              placeholder="请选择"
+              placeholder={tf('请选择')}
               options={item.options ?? []}
             />
           ) : inputType === 'secret' ? (
@@ -155,7 +186,7 @@ const GenericCategoryBody: React.FC<{
               style={{ width: '100%', fontFamily: 'monospace' }}
               suffix={
                 value ? (
-                  <Tooltip title="复制">
+                  <Tooltip title={tf('复制')}>
                     <Button
                       type="text"
                       size="small"
@@ -316,7 +347,7 @@ const useApiKeyConfigs = () => {
     setLoading(true);
     try {
       const res = await settingsApi.getApiKeys();
-      setCategories(res.data.categories);
+      setCategories(dedupeCategories(res.data.categories));
     } catch (err) {
       console.error('获取 API 配置失败', err);
     } finally {
@@ -331,8 +362,59 @@ const useApiKeyConfigs = () => {
   return { categories, loading, refresh };
 };
 
-// =============== API 密钥配置 Tab ===============
+// =============== AI 参数顾问：连通性自检条 ===============
+// 关键：只探 /models 会误判（Key 有效但模型未开通 → 403 Unpurchased），所以后端真发 1 token。
+const AiLlmTestBar: React.FC = () => {
+  const [testing, setTesting] = useState(false);
+  const [res, setRes] = useState<AiLlmTestResult | null>(null);
 
+  const run = async () => {
+    setTesting(true);
+    try {
+      const { data } = await settingsApi.testAiLlmConfig();
+      setRes(data);
+    } catch (e: any) {
+      setRes({
+        ok: false,
+        provider: '',
+        model: '',
+        error: e?.response?.data?.detail || e?.message || '测试请求失败',
+        retryable: false,
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+      <Button size="small" onClick={run} loading={testing}>
+        {tf('测试连通性（按已保存配置）')}
+      </Button>
+      <Text type="secondary" style={{ fontSize: 12 }}>
+        {tf('真发 1 个 token；改完参数请先「保存修改」再测')}
+      </Text>
+      {res &&
+        (res.ok ? (
+          <Tag color="green">
+            {tf('连通')} {res.provider}/{res.model} · {res.latency_ms}ms
+          </Tag>
+        ) : (
+          <Space size={4} wrap>
+            <Tag color={res.retryable ? 'orange' : 'red'}>
+              {res.retryable ? tf('可重试') : tf('不可重试')}
+            </Tag>
+            <Text type="danger" style={{ fontSize: 12 }}>
+              {res.provider ? `${res.provider}/${res.model}：` : ''}
+              {res.error}
+            </Text>
+          </Space>
+        ))}
+    </div>
+  );
+};
+
+// =============== API 密钥配置 Tab ===============
 const ApiKeyTab = () => {
   const { categories, loading, refresh } = useApiKeyConfigs();
   const [edited, setEdited] = useState<Record<string, string | boolean>>({});
@@ -420,7 +502,12 @@ const ApiKeyTab = () => {
   const renderCategoryBody = (categoryKey: string, group: ApiKeyCategory) => {
     // 非混元3D 分类（如 ai_llm）走通用动态渲染，按后端 inputType / options 出控件
     if (categoryKey !== 'hunyuan3d') {
-      return <GenericCategoryBody categoryKey={categoryKey} group={group} edited={edited} setEdited={setEdited} />;
+      return (
+        <div>
+          {categoryKey === 'ai_llm' && <AiLlmTestBar />}
+          <GenericCategoryBody categoryKey={categoryKey} group={group} edited={edited} setEdited={setEdited} />
+        </div>
+      );
     }
     const secretIdItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_ID');
     const secretKeyItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_KEY');
@@ -435,22 +522,22 @@ const ApiKeyTab = () => {
       <div>
         {/* ① 选择 API 站点 */}
         {endpointItem && (
-          <SectionCard title="选择 API 站点" step="1" accent="#1677ff">
+          <SectionCard title={tf('选择 API 站点')} step="1" accent="#1677ff">
             <Radio.Group
               optionType="button"
               buttonStyle="solid"
               value={endpointVal}
               onChange={(e) => setEdited((prev) => ({ ...prev, [endpointKey]: e.target.value }))}
             >
-              <Radio.Button value="domestic">国内站</Radio.Button>
-              <Radio.Button value="intl">国际站（免费资源包）</Radio.Button>
+              <Radio.Button value="domestic">{tf('国内站')}</Radio.Button>
+              <Radio.Button value="intl">{tf('国际站（免费资源包）')}</Radio.Button>
             </Radio.Group>
           </SectionCard>
         )}
 
         {/* ② 腾讯云密钥 */}
         {secretIdItem && secretKeyItem && (
-          <SectionCard title="腾讯云密钥" step="2" accent="#722ed1">
+          <SectionCard title={tf('腾讯云密钥')} step="2" accent="#722ed1">
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <SecretField
                 label="SecretId"
@@ -535,7 +622,7 @@ const ApiKeyTab = () => {
   const tabItems: TabsProps['items'] = useMemo(() => [
     {
       key: 'keys',
-      label: '密钥配置',
+      label: tf('密钥配置'),
       icon: <KeyOutlined />,
       children: (
         <>
@@ -547,7 +634,7 @@ const ApiKeyTab = () => {
               message="检测到部分密钥 / 参数尚未配置"
               description={
                 <div>
-                  <p style={{ margin: '0 0 4px' }}>以下分类的密钥 / 参数尚未配置完整：</p>
+                  <p style={{ margin: '0 0 4px' }}>{tf('以下分类的密钥 / 参数尚未配置完整：')}</p>
                   <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                     {Object.entries(categories)
                       .filter(([_cat, group]) =>
@@ -580,7 +667,7 @@ const ApiKeyTab = () => {
     },
     {
       key: 'endpoint',
-      label: '部署访问地址',
+      label: tf('部署访问地址'),
       icon: <ApiOutlined />,
       children: (
         <>
@@ -593,7 +680,7 @@ const ApiKeyTab = () => {
     },
     {
       key: 'protection',
-      label: '模型保护',
+      label: tf('模型保护'),
       icon: <SafetyOutlined />,
       children: (
         <>
@@ -603,6 +690,12 @@ const ApiKeyTab = () => {
           <ModelProtectionPanel />
         </>
       ),
+    },
+    {
+      key: 'editor-appearance',
+      label: tf('编辑器外观'),
+      icon: <BgColorsOutlined />,
+      children: <EditorAppearancePanel />,
     },
   ], [categories, showGuide, loading, collapseItems, defaultActiveKey, token]);
 
@@ -627,8 +720,8 @@ const ApiKeyTab = () => {
           <Space size={8} wrap>
             {activeTab === 'keys' && (
               <>
-                <Button size="small" icon={<SyncOutlined />} onClick={handleSync}>同步</Button>
-                <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button>
+                <Button size="small" icon={<SyncOutlined />} onClick={handleSync}>{tf('同步')}</Button>
+                <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading}>{tf('刷新')}</Button>
                 <Button
                   size="small" type="primary" icon={<SaveOutlined />} loading={saving}
                   onClick={handleSave} disabled={Object.keys(edited).length === 0}

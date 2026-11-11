@@ -12,6 +12,7 @@ import React from 'react';
 import { FieldRenderer, type FieldDef } from '../FieldRenderer';
 import type { AnnotationBinding } from '../types/ModelAnnotationTypes';
 import type { ExtendedAnnotation } from './editorTypes';
+import { tf } from '@/i18n/dict';
 
 interface FieldRow {
   slot: string;
@@ -81,7 +82,7 @@ export const BindingConfigPanel: React.FC<{
           />
           <input
             style={inputStyle}
-            placeholder="JSON 路径，如 env.temperature"
+            placeholder={tf('JSON 路径，如 env.temperature')}
             value={r.path}
             onChange={(e) => updateRow(i, { path: e.target.value })}
           />

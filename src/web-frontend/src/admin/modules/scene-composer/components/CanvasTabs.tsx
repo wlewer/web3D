@@ -27,6 +27,7 @@ import { PlusOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { MAX_CANVAS_SLOTS } from '../hooks/useCanvasWorkspace';
 import type { SceneSummary } from '../api';
+import { tf } from '@/i18n/dict';
 
 /** 状态点语义（与设计稿一致：橙=待落库、绿=已发布、灰=草稿） */
 function dotClass(opts: { isActive: boolean; dirty: boolean; status?: string }): string {
@@ -68,14 +69,14 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
       // 注意：antd Modal 的 content 不渲染 Markdown，粗体必须用 JSX（写 **x** 会原样显示星号）
       content: isDirty ? (
         <span>
-          该画板有<b>未保存的改动</b>，删除后这些改动将丢失（数据为软删，可在库中恢复）。
+          该画板有<b>{tf('未保存的改动')}</b>，删除后这些改动将丢失（数据为软删，可在库中恢复）。
         </span>
       ) : (
         '删除后需在库中恢复；若该画板已发布，前台链接将失效。'
       ),
-      okText: '删除',
+      okText: tf('删除'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: tf('取消'),
       onOk: () => removeCanvas(target.id),
     });
   };
@@ -95,7 +96,7 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
                 className="sc-canvas-tab__rename"
                 defaultValue={doc.name}
                 maxLength={24}
-                placeholder="画板名"
+                placeholder={tf('画板名')}
                 onPressEnter={(e) => e.currentTarget.blur()}
                 onBlur={(e) => commitRename(e.currentTarget.value)}
               />
@@ -119,16 +120,16 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
               trigger={['click']}
               menu={{
                 items: [
-                  { key: 'close', label: '关闭（移出工作区，不删数据）' },
+                  { key: 'close', label: tf('关闭（移出工作区，不删数据）') },
                   { type: 'divider' as const },
-                  { key: 'delete', label: '删除画板…', danger: true },
+                  { key: 'delete', label: tf('删除画板…'), danger: true },
                 ],
                 onClick: ({ key }) => {
                   if (key === 'close') {
                     if (!closeCanvas(s.id)) {
-                      message.info('至少保留一个画板：库中已没有其它画板可换入（关闭 ≠ 删除）');
+                      message.info(tf('至少保留一个画板：库中已没有其它画板可换入（关闭 ≠ 删除）'));
                     } else if (isActive) {
-                      message.success('已移出工作区（数据仍在库中，点标签栏 tab 可换回）');
+                      message.success(tf('已移出工作区（数据仍在库中，点标签栏 tab 可换回）'));
                     }
                   } else if (key === 'delete') {
                     handleDelete(s);
@@ -136,7 +137,7 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
                 },
               }}
             >
-              <button type="button" className="sc-canvas-tab__more" title="更多操作" aria-label={`画板 ${s.name} 的更多操作`}>
+              <button type="button" className="sc-canvas-tab__more" title={tf('更多操作')} aria-label={`画板 ${s.name} 的更多操作`}>
                 ▾
               </button>
             </Dropdown>
@@ -150,7 +151,7 @@ export function CanvasTabs({ onCreateClick }: { onCreateClick: () => void }) {
           icon={<PlusOutlined />}
           disabled={canvasFull}
           onClick={onCreateClick}
-          aria-label="新建画板"
+          aria-label={tf('新建画板')}
         />
       </Tooltip>
 

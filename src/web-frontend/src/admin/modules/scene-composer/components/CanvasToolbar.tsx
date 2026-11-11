@@ -32,6 +32,7 @@ import { TOOL_DEFINITIONS, toolDefinitionOf, type CanvasTool, type TransformMode
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { EditorPrefs } from '../editorPrefs';
 import { checkSceneHealth, summarizeHealth, type Vec3 } from '../types';
+import { tf } from '@/i18n/dict';
 
 export type { ViewPresetName } from './toolbar/toolRegistry';
 
@@ -58,6 +59,11 @@ interface Props {
   /** ★ 编辑器偏好（选项栏控件 + ⚙️ 设置的单一真源） */
   editor: EditorPrefs;
   onEditorChange: (patch: Partial<EditorPrefs>) => void;
+  /** ★ 内容渲染方式等场景级设置（落 doc.data.overlay，不落 EditorPrefs） */
+  overlayPanelMode?: 'surface' | 'overlay' | 'auto';
+  onOverlayPanelModeChange?: (mode: 'surface' | 'overlay' | 'auto') => void;
+  overlayDeclutter?: boolean;
+  onOverlayDeclutterChange?: (v: boolean) => void;
   /** ★ 选项栏展开/收起（展开默认由注册表 optionsOpenDefault 决定） */
   optionsOpen: boolean;
   /** 保留字段（兼容页面层传参）；2026-09-23 起 UI 不再提供手动收起 */
@@ -96,6 +102,10 @@ export function CanvasToolbar({
   onSelectedWaypointIdChange,
   editor,
   onEditorChange,
+  overlayPanelMode,
+  onOverlayPanelModeChange,
+  overlayDeclutter,
+  onOverlayDeclutterChange,
   optionsOpen,
 
   viewPresetRef,
@@ -145,13 +155,13 @@ export function CanvasToolbar({
         ...room,
         defaultCamera: {
           id: 'cam-default',
-          label: '默认全景机位',
+          label: tf('默认全景机位'),
           position: cfg.position,
           target: cfg.target,
           zoom: cfg.zoom,
         },
       });
-      message.success('已记录默认机位');
+      message.success(tf('已记录默认机位'));
     } catch (e: any) {
       message.warning(`机位记录失败：${e?.message || '相机尚未就绪'}`);
     }
@@ -160,7 +170,7 @@ export function CanvasToolbar({
   const handleGotoCamera = () => {
     const cam = room?.defaultCamera;
     if (!cam) {
-      message.info('先调好视角，再点「记录机位」');
+      message.info(tf('先调好视角，再点「记录机位」'));
       return;
     }
     // ★ 优先走画布注册的平滑飞行（内部若正在飞行会先退出飞行，交还相机控制权）；
@@ -172,12 +182,12 @@ export function CanvasToolbar({
 
   const cameraMenu = {
     items: [
-      { key: 'goto', label: '回到机位', icon: <VideoCameraOutlined />, disabled: !room?.defaultCamera, onClick: handleGotoCamera },
-      { key: 'save', label: '记录机位', icon: <CameraOutlined />, onClick: handleSaveCamera },
+      { key: 'goto', label: tf('回到机位'), icon: <VideoCameraOutlined />, disabled: !room?.defaultCamera, onClick: handleGotoCamera },
+      { key: 'save', label: tf('记录机位'), icon: <CameraOutlined />, onClick: handleSaveCamera },
       { type: 'divider' as const },
       {
         key: 'reset',
-        label: '重置视角',
+        label: tf('重置视角'),
         icon: <ReloadOutlined />,
         // ★ 飞行中先退出再重置：否则自管 rAF 会逐帧覆盖 resetCamera 的结果
         onClick: () => { exitFlyRef?.current?.(); viewerRef.current?.resetCamera(); },
@@ -220,11 +230,11 @@ export function CanvasToolbar({
         {/* ── 撤销/重做 ── */}
         <span className="sc-toolbar__sep" />
         <Space size={2}>
-          <Tooltip title="撤销（Ctrl+Z）">
-            <Button size="small" type="text" icon={<UndoOutlined />} aria-label="撤销" disabled={!canUndo} onClick={undo} />
+          <Tooltip title={tf('撤销（Ctrl+Z）')}>
+            <Button size="small" type="text" icon={<UndoOutlined />} aria-label={tf('撤销')} disabled={!canUndo} onClick={undo} />
           </Tooltip>
-          <Tooltip title="重做（Ctrl+Shift+Z）">
-            <Button size="small" type="text" icon={<RedoOutlined />} aria-label="重做" disabled={!canRedo} onClick={redo} />
+          <Tooltip title={tf('重做（Ctrl+Shift+Z）')}>
+            <Button size="small" type="text" icon={<RedoOutlined />} aria-label={tf('重做')} disabled={!canRedo} onClick={redo} />
           </Tooltip>
         </Space>
 
@@ -233,7 +243,7 @@ export function CanvasToolbar({
         <Segmented
           size="small"
           className="sc-toolbar__tools"
-          aria-label="场景编辑工具"
+          aria-label={tf('场景编辑工具')}
           value={tool}
           onChange={(v) => onToolChange(v as CanvasTool)}
           options={TOOL_DEFINITIONS.filter((t) => !t.hidden).map((t) => ({
@@ -250,7 +260,7 @@ export function CanvasToolbar({
         {/* ── 机位 ▾（三合一：回到已记录 / 记录当前 / 重置视角）── */}
         <span className="sc-toolbar__sep" />
         <Dropdown menu={cameraMenu} trigger={['click']}>
-          <Button size="small" icon={<CameraOutlined />} title="机位：回到机位 / 记录机位 / 重置视角">
+          <Button size="small" icon={<CameraOutlined />} title={tf('机位：回到机位 / 记录机位 / 重置视角')}>
             机位
           </Button>
         </Dropdown>
@@ -266,7 +276,7 @@ export function CanvasToolbar({
               onClick={() => void reload()}
             >
               <span className="sc-save-state__dot" aria-hidden="true" />
-              {saveLabel}
+              <span className="sc-save-state__label">{saveLabel}</span>
             </button>
           ) : (
             <span
@@ -276,15 +286,15 @@ export function CanvasToolbar({
               aria-label={saveTitle}
             >
               <span className="sc-save-state__dot" aria-hidden="true" />
-              {saveLabel}
+              <span className="sc-save-state__label">{saveLabel}</span>
             </span>
           )}
         </Tooltip>
 
         {/* ── 右：预览 / 发布 ── */}
         <Space size={4}>
-          <Tooltip title="前台展厅预览">
-            <Button size="small" icon={<EyeOutlined />} onClick={onPreview}>预览</Button>
+          <Tooltip title={tf('前台展厅预览')}>
+            <Button size="small" icon={<EyeOutlined />} onClick={onPreview}>{tf('预览')}</Button>
           </Tooltip>
           <Tooltip title={`发布场景（${publishHealth.label}：${publishHealth.hint}）`}>
             <Button
@@ -306,7 +316,7 @@ export function CanvasToolbar({
         {/* ★ 2026-09-23 用户定稿：删除「选项」收起按钮——选项栏恒定展示（行高恒定已有保障），
             该开关只占空间。optionsOpen 仍由注册表默认值驱动，不再提供手动收起。 */}
         {/* ★ 2026-10-25：随设置抽屉页签化同步文案（场景 / 显示 / 偏好 / 帮助） */}
-        <Tooltip title="设置：场景 / 显示 / 偏好 / 帮助">
+        <Tooltip title={tf('设置：场景 / 显示 / 偏好 / 帮助')}>
           <Button size="small" icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)}>
             设置
           </Button>
@@ -324,6 +334,10 @@ export function CanvasToolbar({
         onClose={() => setSettingsOpen(false)}
         editor={editor}
         onEditorChange={onEditorChange}
+        overlayPanelMode={overlayPanelMode}
+        onOverlayPanelModeChange={onOverlayPanelModeChange}
+        overlayDeclutter={overlayDeclutter}
+        onOverlayDeclutterChange={onOverlayDeclutterChange}
         roomName={roomName}
         instanceCount={doc.instances.length}
         waypointCount={waypointCount}

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -46,6 +46,31 @@ async def get_recent_audit_logs(
     stmt = stmt.order_by(desc(AuditLog.created_at)).limit(limit)
     result = await db.execute(stmt)
     return result.scalars().all()
+
+
+@router.get("/daily-counts", summary="最近活动：按天的记录数（仪表盘页签用）")
+async def get_daily_counts(
+    days: int = Query(7, ge=1, le=90),
+    tz_offset_minutes: int = Query(0, ge=-840, le=840),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """真实按天聚合（不是前端按最近 N 条估算），页签上的数量以此为准。
+
+    created_at 在库中是 UTC；传 tz_offset_minutes（UTC+8 传 480）按本地日切分，
+    否则"今天/昨天"会和用户看到的记录差 8 小时。
+    """
+    since = datetime.utcnow() - timedelta(days=days)
+    modifier = f"{int(tz_offset_minutes):+d} minutes"
+    day_col = func.date(AuditLog.created_at, modifier).label("day")
+    stmt = (
+        select(day_col, func.count().label("count"))
+        .where(AuditLog.created_at >= since)
+        .group_by(day_col)
+        .order_by(desc(day_col))
+    )
+    rows = (await db.execute(stmt)).all()
+    return [{"day": str(r[0]), "count": int(r[1])} for r in rows]
 
 
 class AuditLogCreate(BaseModel):

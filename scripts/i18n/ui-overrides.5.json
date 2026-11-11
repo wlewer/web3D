@@ -1,0 +1,7 @@
+{
+ "企业微信": {"en-US":"WeCom","ja-JP":"WeCom","ko-KR":"WeCom","fr-FR":"WeCom","ru-RU":"WeCom","es-ES":"WeCom","de-DE":"WeCom","pt-BR":"WeCom","ar-SA":"WeCom"},
+ "Spark编辑器": {"en-US":"Spark editor","ja-JP":"Spark エディター","ko-KR":"Spark 에디터","fr-FR":"Éditeur Spark","ru-RU":"Редактор Spark","es-ES":"Editor Spark","de-DE":"Spark-Editor","pt-BR":"Editor Spark","ar-SA":"محرر Spark"},
+ "SuperSplat 模型抓取": {"en-US":"SuperSplat model capture","ja-JP":"SuperSplat モデル取得","ko-KR":"SuperSplat 모델 캡처","fr-FR":"Capture de modèle SuperSplat","ru-RU":"Захват модели SuperSplat","es-ES":"Captura de modelo SuperSplat","de-DE":"SuperSplat-Modellerfassung","pt-BR":"Captura de modelo SuperSplat","ar-SA":"التقاط نموذج SuperSplat"},
+ "例如：Web 3D": {"en-US":"e.g. Web 3D","ja-JP":"例：Web 3D","ko-KR":"예: Web 3D","fr-FR":"ex. : Web 3D","ru-RU":"напр.: Web 3D","es-ES":"p. ej.: Web 3D","de-DE":"z. B. Web 3D","pt-BR":"ex.: Web 3D","ar-SA":"مثال: Web 3D"},
+ "官网模型 (SuperSplatGalleryPage)": {"en-US":"Website model (SuperSplatGalleryPage)","ja-JP":"公式サイトモデル (SuperSplatGalleryPage)","ko-KR":"웹사이트 모델 (SuperSplatGalleryPage)","fr-FR":"Modèle du site (SuperSplatGalleryPage)","ru-RU":"Модель сайта (SuperSplatGalleryPage)","es-ES":"Modelo del sitio (SuperSplatGalleryPage)","de-DE":"Website-Modell (SuperSplatGalleryPage)","pt-BR":"Modelo do site (SuperSplatGalleryPage)","ar-SA":"نموذج الموقع (SuperSplatGalleryPage)"}
+}

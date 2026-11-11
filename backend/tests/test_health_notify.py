@@ -80,3 +80,31 @@ def test_auto_stale_respects_interval():
     assert ph._auto_stale(last, 30, now=now) is False
     last2 = (now - timedelta(minutes=70)).strftime("%Y-%m-%d %H:%M:%S")
     assert ph._auto_stale(last2, 30, now=now) is True
+
+
+# ---------------------------------------------------------------- 静默/抑制的如实披露
+def test_build_message_discloses_silenced_recovery():
+    """静默导致转绿时，通知必须说明"非真实恢复"，不能报假喜。"""
+    from app.services.health_notify import build_message
+
+    rep = {
+        "ts": "2026-11-11 10:00:00", "trigger": "auto", "status": "green",
+        "counts": {"total": 2, "high": 0, "medium": 0, "low": 2, "suppressed": 2,
+                   "silenced": 2, "inhibited": 0},
+        "issues": [
+            {"severity": "low", "scope": "pipeline", "kind": "x", "silenced": True, "detail": "d"},
+        ],
+    }
+    msg = build_message(rep, "recovery")
+    assert "静默" in msg and "不代表问题已消失" in msg
+    assert "（已静默）" in msg
+
+
+def test_build_message_no_note_when_no_suppression():
+    from app.services.health_notify import build_message
+
+    rep = {"ts": "t", "trigger": "auto", "status": "red",
+           "counts": {"total": 1, "high": 1, "medium": 0, "low": 0},
+           "issues": [{"severity": "high", "scope": "infra", "kind": "port_down", "detail": "d"}]}
+    msg = build_message(rep, "alert")
+    assert "静默" not in msg and "不代表问题已消失" not in msg

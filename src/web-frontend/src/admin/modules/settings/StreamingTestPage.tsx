@@ -12,6 +12,7 @@ import {
   ReloadOutlined, DashboardOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 const { Title } = Typography;
 const { Option } = Select;
@@ -337,7 +338,7 @@ const StreamingTestPage: React.FC = () => {
             filterOption={(input, option) =>
               (option?.children as any)?.toString().toLowerCase().includes(input.toLowerCase())
             }
-            placeholder="选择模型..."
+            placeholder={tf('选择模型...')}
           >
             {models.map(m => (
               <Option key={m.id} value={m.id}>
@@ -353,18 +354,18 @@ const StreamingTestPage: React.FC = () => {
             value={cameraMode}
             onChange={(v) => setCamera(v as 'orbit' | 'fly' | 'walk')}
             options={[
-              { label: '🔄 轨道', value: 'orbit' },
-              { label: '✈ 飞行', value: 'fly' },
-              { label: '🚶 步行', value: 'walk' },
+              { label: tf('🔄 轨道'), value: 'orbit' },
+              { label: tf('✈ 飞行'), value: 'fly' },
+              { label: tf('🚶 步行'), value: 'walk' },
             ]}
           />
-          <Tooltip title="居中场景 [F]">
+          <Tooltip title={tf('居中场景 [F]')}>
             <Button size="small" onClick={handleFrame}>📐 居中</Button>
           </Tooltip>
-          <Tooltip title="重置视角 [R]">
+          <Tooltip title={tf('重置视角 [R]')}>
             <Button size="small" onClick={handleReset}>↺ 重置</Button>
           </Tooltip>
-          <Tooltip title="保存当前镜头位置，下次加载自动恢复">
+          <Tooltip title={tf('保存当前镜头位置，下次加载自动恢复')}>
             <Button
               size="small"
               type={cameraParams ? 'primary' : 'default'}
@@ -373,7 +374,7 @@ const StreamingTestPage: React.FC = () => {
               📷 {cameraParams ? '镜头已存' : '保存镜头'}
             </Button>
           </Tooltip>
-          <Tooltip title="刷新">
+          <Tooltip title={tf('刷新')}>
             <Button
               size="small"
               icon={<ReloadOutlined />}
@@ -450,7 +451,7 @@ const StreamingTestPage: React.FC = () => {
             color: '#666', gap: 12,
           }}>
             <div style={{ fontSize: 48, opacity: 0.3 }}>🖼️</div>
-            <div style={{ fontSize: 16, color: '#999' }}>选择模型开始查看</div>
+            <div style={{ fontSize: 16, color: '#999' }}>{tf('选择模型开始查看')}</div>
           </div>
         )}
       </div>

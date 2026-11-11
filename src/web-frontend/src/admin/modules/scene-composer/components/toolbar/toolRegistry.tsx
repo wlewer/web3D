@@ -20,7 +20,7 @@
  */
 import type { ReactNode, RefObject, MutableRefObject } from 'react';
 import { useEffect, useState } from 'react';
-import { Button, Segmented, Space, Tooltip, Modal, message } from 'antd';
+import { Button, Segmented, Select, Space, Tooltip, Modal, message } from 'antd';
 import { UnitNumber } from '../UnitNumber';
 import {
   AimOutlined,
@@ -33,6 +33,7 @@ import {
   ClearOutlined,
   PlusOutlined,
   DeleteOutlined,
+  ProfileOutlined,
 } from '@ant-design/icons';
 import { createWaypointFromCamera, ROOM_SELECTION_ID } from '../../types';
 import type { InstanceTransform, SceneDocument, SceneInstance, Vec3 } from '../../types';
@@ -40,6 +41,7 @@ import { BADGE_D_MAX_M, BADGE_D_MIN_M } from '@/showroom/noteSignLayout';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { EditorPrefs } from '../../editorPrefs';
 import { OptChip, OptDivider, OptHint, OptSeg, OptToggle } from './optControls';
+import { tf } from '@/i18n/dict';
 
 /* ══ 工具模型类型 ══ */
 
@@ -71,6 +73,48 @@ const onPanelSubToolChange = (fn: () => void) => {
   };
 };
 
+/* ── 卡片子工具（落卡片：8 种 kind 里选一种）────────────────────────────
+   ★ 逐字照抄面板子工具的模块级单例 + 订阅范式：2026-09-21「子工具没有呢」与
+   2026-10-02「选项永久不可达」两个 bug 都是偏离该范式造成的。 */
+export type CardSubTool = 'gauge' | 'kpi' | 'table' | 'entity' | 'sop' | 'reminder' | 'alert' | 'text';
+let cardSubTool: CardSubTool = 'gauge';
+const cardSubListeners = new Set<() => void>();
+export const getCardSubTool = (): CardSubTool => cardSubTool;
+export const setCardSubTool = (t: CardSubTool) => {
+  cardSubTool = t;
+  cardSubListeners.forEach((fn) => fn());
+};
+
+function CardSubToolPicker() {
+  const [v, setV] = useState<CardSubTool>(getCardSubTool());
+  useEffect(() => {
+    const fn = () => setV(getCardSubTool());
+    cardSubListeners.add(fn);
+    return () => { cardSubListeners.delete(fn); };
+  }, []);
+  return (
+    <Select<CardSubTool>
+      size="small"
+      value={v}
+      style={{ width: 132 }}
+      aria-label={tf('卡片类型')}
+      options={[
+        { value: 'gauge', label: tf('圆牌读数') },
+        { value: 'kpi', label: tf('指标卡') },
+        { value: 'table', label: tf('项次表') },
+        { value: 'entity', label: tf('设备属性') },
+        { value: 'sop', label: tf('维修 SOP') },
+        { value: 'reminder', label: tf('知识提醒') },
+        { value: 'alert', label: tf('警示') },
+        { value: 'text', label: tf('文字') },
+      ]}
+      onChange={(t) => setCardSubTool(t)}
+    />
+  );
+}
+
+const renderDropCardOptions = () => <CardSubToolPicker />;
+
 /** 面板子工具选择器（落数据面板选项栏的可见入口） */
 function PanelSubToolPicker() {
   const [v, setV] = useState<PanelSubTool>(getPanelSubTool());
@@ -81,17 +125,17 @@ function PanelSubToolPicker() {
       value={v}
       onChange={(val) => setPanelSubTool(val as PanelSubTool)}
       options={[
-        { label: '看板', value: 'dashboard' },
-        { label: '展签', value: 'sign' },
-        { label: '海报', value: 'image' },
-        { label: '视频', value: 'video' },
+        { label: tf('看板'), value: 'dashboard' },
+        { label: tf('展签'), value: 'sign' },
+        { label: tf('海报'), value: 'image' },
+        { label: tf('视频'), value: 'video' },
       ]}
     />
   );
 }
 
 /** 画布工具 id：六选一互斥单选（新增工具在此追加字面量） */
-export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'track'] as const;
+export const TOOL_IDS = ['select', 'drop-instance', 'drop-hotspot', 'drop-note', 'drop-panel', 'drop-card', 'track'] as const;
 export type CanvasTool = (typeof TOOL_IDS)[number];
 
 /** TransformControls 模式（对标 SuperSplat：移动 / 旋转 / 缩放） */
@@ -170,60 +214,60 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
   const roomLocked = selectedId === ROOM_SELECTION_ID && !!editor.roomAsWorldAnchor;
   const handleTfReset = () => {
     if (!selectedId) {
-      message.info('先在画布选中一个商品');
+      message.info(tf('先在画布选中一个商品'));
       return;
     }
     if (roomLocked) {
-      message.info('底模已锁定为世界基准——可在 ⚙️ 设置 → 场景 中关闭「底模锁定为世界坐标系」后再改');
+      message.info(tf('底模已锁定为世界基准——可在 ⚙️ 设置 → 场景 中关闭「底模锁定为世界坐标系」后再改'));
       return;
     }
     if (transformMode === 'translate') updateTransform(selectedId, { position: [0, 0, 0] });
     else if (transformMode === 'rotate') updateTransform(selectedId, { rotation: [0, 0, 0] });
     else updateTransform(selectedId, { scale: 1 });
-    message.success('已重置该变换');
+    message.success(tf('已重置该变换'));
   };
   return (
     <>
       <OptSeg
-        label="变换"
+        label={tf('变换')}
         value={transformMode}
         options={[
-          { label: '移动', value: 'translate' as const },
-          { label: '旋转', value: 'rotate' as const },
-          { label: '缩放', value: 'scale' as const },
+          { label: tf('移动'), value: 'translate' as const },
+          { label: tf('旋转'), value: 'rotate' as const },
+          { label: tf('缩放'), value: 'scale' as const },
         ]}
         onChange={(v) => onTransformModeChange(v)}
       />
       <OptDivider />
       <OptSeg
-        label="Gizmo 坐标系"
+        label={tf('Gizmo 坐标系')}
         value={editor.coordSpace}
         tip="控制 TransformControls 的轴空间：世界 = 场景全局轴；局部 = 物体自身轴。环绕/飞行是相机模式，和这个坐标系无关。"
         options={[
-          { label: '世界', value: 'world' as const },
-          { label: '局部', value: 'local' as const },
+          { label: tf('世界'), value: 'world' as const },
+          { label: tf('局部'), value: 'local' as const },
         ]}
         onChange={(v) => onEditorChange({ coordSpace: v })}
       />
       <OptToggle
-        label="吸附"
+        label={tf('吸附')}
         checked={editor.snapEnabled}
         onChange={(v) => onEditorChange({ snapEnabled: v })}
         tip="拖动时按步进/角度对齐（网格与角度吸附）"
       />
       <OptSeg
-        label="角度"
+        label={tf('角度')}
         value={editor.snapAngle}
         options={[
           { label: '15°', value: '15' as const },
           { label: '45°', value: '45' as const },
-          { label: '关', value: 'off' as const },
+          { label: tf('关'), value: 'off' as const },
         ]}
         onChange={(v) => onEditorChange({ snapAngle: v })}
       />
       <OptDivider />
       <OptSeg
-        label="步进"
+        label={tf('步进')}
         value={editor.step}
         options={[
           { label: '0.1', value: '0.1' as const },
@@ -235,13 +279,13 @@ function renderSelectOptions(ctx: ToolOptionsContext): ReactNode {
       />
       <Tooltip title={roomLocked
         ? '底模已锁定为世界基准，不可重置（在 ⚙️ 设置 → 场景 中关闭「底模锁定为世界坐标系」后可改）'
-        : `按当前模式归位：位置归零 / 旋转清零 / 缩放归 1（= 模型资产原位；可 Ctrl+Z 撤销）`}>
+        : tf('按当前模式归位：位置归零 / 旋转清零 / 缩放归 1（= 模型资产原位；可 Ctrl+Z 撤销）')}>
         <Button size="small" icon={<ReloadOutlined />} disabled={!selectedId || roomLocked} onClick={handleTfReset}>
           重置该变换
         </Button>
       </Tooltip>
       <OptHint text={selectedId ? '拖 Gizmo 手柄即可变换' : '点画布选中商品后拖动手柄'} />
-      <Tooltip title="编辑器构建版本——反馈问题时请带上它，用于确认运行的是最新修复">
+      <Tooltip title={tf('编辑器构建版本——反馈问题时请带上它，用于确认运行的是最新修复')}>
         <span className="sc-toolbar__selhint" style={{ cursor: 'default', opacity: 0.65 }}>{COMPOSER_BUILD}</span>
       </Tooltip>
     </>
@@ -262,16 +306,16 @@ function renderDropInstanceOptions(ctx: ToolOptionsContext): ReactNode {
       </Button>
       <OptDivider />
       <OptSeg
-        label="落到"
+        label={tf('落到')}
         value={editor.landingMode}
         options={[
-          { label: '表面', value: 'surface' as const },
-          { label: '地面', value: 'ground' as const },
+          { label: tf('表面'), value: 'surface' as const },
+          { label: tf('地面'), value: 'ground' as const },
         ]}
         onChange={(v) => onEditorChange({ landingMode: v })}
       />
       <OptToggle
-        label="落完回到选择"
+        label={tf('落完回到选择')}
         checked={editor.returnAfterDrop}
         onChange={(v) => onEditorChange({ returnAfterDrop: v })}
         tip="落完自动切回「选择」工具，避免连续误落"
@@ -286,18 +330,18 @@ function renderDropHotspotOptions(ctx: ToolOptionsContext): ReactNode {
   const { instances, commit } = ctx;
   const handleHsClear = () => {
     if (!instances.some((it) => it.hotspot)) {
-      message.info('还没有热点可清除');
+      message.info(tf('还没有热点可清除'));
       return;
     }
     Modal.confirm({
-      title: '清除全部编号热点？',
-      content: '将移除所有商品的编号热点（可用 Ctrl+Z 撤销）。',
-      okText: '清除',
+      title: tf('清除全部编号热点？'),
+      content: tf('将移除所有商品的编号热点（可用 Ctrl+Z 撤销）。'),
+      okText: tf('清除'),
       okButtonProps: { danger: true },
-      cancelText: '取消',
+      cancelText: tf('取消'),
       onOk: () => {
         commit((d) => ({ ...d, instances: d.instances.map((it) => ({ ...it, hotspot: null })) }));
-        message.success('已清除全部热点');
+        message.success(tf('已清除全部热点'));
       },
     });
   };
@@ -320,12 +364,12 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
   const { editor, onEditorChange, instances, selectedId, commit } = ctx;
   const handleNoteClear = () => {
     if (!selectedId) {
-      message.info('先在画布选中一个商品');
+      message.info(tf('先在画布选中一个商品'));
       return;
     }
     const inst = instances.find((it) => it.instanceId === selectedId);
     if (!inst || inst.notes.length === 0) {
-      message.info('选中的商品还没有标注');
+      message.info(tf('选中的商品还没有标注'));
       return;
     }
     commit((d) => ({
@@ -337,20 +381,20 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
   return (
     <>
       <OptSeg
-        label="样式"
+        label={tf('样式')}
         value={editor.noteStyle}
         // ★ 2026-09-21 展签形态（A+B 混合）：auto=按摆放自动选立柱/引线；显式立柱 / 引线可覆盖
         options={[
-          { label: '自动', value: 'auto' as const },
-          { label: '立柱', value: 'pole' as const },
-          { label: '引线', value: 'leader' as const },
+          { label: tf('自动'), value: 'auto' as const },
+          { label: tf('立柱'), value: 'pole' as const },
+          { label: tf('引线'), value: 'leader' as const },
         ]}
         onChange={(v) => onEditorChange({ noteStyle: v })}
       />
       {/* ★ 大小 = 徽章直径（米）直接输入（2026-09-21 用户反馈：小/中/大档位没意义）；
           卡片宽按设计比例联动（0.12↔0.40）。 */}
       <div className="sc-opt-size">
-        <span className="sc-opt-size__label">大小</span>
+        <span className="sc-opt-size__label">{tf('大小')}</span>
         <UnitNumber
           unit="m"
           size="small"
@@ -366,7 +410,7 @@ function renderDropNoteOptions(ctx: ToolOptionsContext): ReactNode {
         />
       </div>
       <OptToggle
-        label="连续落点"
+        label={tf('连续落点')}
         checked={editor.noteChain}
         onChange={(v) => onEditorChange({ noteChain: v })}
         tip="落完不退出，可连续添加多个标注"
@@ -384,7 +428,7 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
   const handleWpAdd = () => {
     const viewer = viewerRef.current;
     if (!viewer) {
-      message.warning('3D 视图尚未就绪');
+      message.warning(tf('3D 视图尚未就绪'));
       return;
     }
     try {
@@ -402,14 +446,14 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
   };
   const handleWpDel = () => {
     if (!selectedWaypointId) {
-      message.info('先在画布点选一个航点');
+      message.info(tf('先在画布点选一个航点'));
       return;
     }
     commit((d) => ({ ...d, cruise: { ...d.cruise, waypoints: (d.cruise.waypoints ?? []).filter((w) => w.id !== selectedWaypointId) } }));
     // ★ S1-12：删完复位选中——旧实现留着已删 id：按钮仍可点、tooltip「移除高亮的航点」失真、
     //   再点一次走 filter 空删却又弹「已删除」（二次谎报）。与 RoomPanel.removeWaypointAt 的复位同口径。
     onSelectedWaypointIdChange?.(null);
-    message.success('已删除选中航点');
+    message.success(tf('已删除选中航点'));
   };
   return (
     <>
@@ -420,7 +464,7 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
       </Tooltip>
       {/* ★ 视角预设（顶/前/左/右）：动作型按钮组（非状态切换，不做激活高亮） */}
       <span className="sc-toolbar__optgroup">
-        <span className="sc-toolbar__optlabel">视角</span>
+        <span className="sc-toolbar__optlabel">{tf('视角')}</span>
         <Space size={2}>
           {(['top', 'front', 'left', 'right'] as ViewPresetName[]).map((p) => (
             <Button
@@ -428,7 +472,7 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
               size="small"
               onClick={() => {
                 const ok = viewPresetRef.current?.(p);
-                if (ok === false) message.info('当前没有可取景的内容（先添加航点或选择底模）');
+                if (ok === false) message.info(tf('当前没有可取景的内容（先添加航点或选择底模）'));
               }}
             >
               {p === 'top' ? '顶' : p === 'front' ? '前' : p === 'left' ? '左' : '右'}
@@ -438,7 +482,7 @@ function renderTrackOptions(ctx: ToolOptionsContext): ReactNode {
       </span>
       <OptDivider />
       <OptChip tone="ok">航点 {waypointCount}</OptChip>
-      <Tooltip title="把当前机位记录为新航点">
+      <Tooltip title={tf('把当前机位记录为新航点')}>
         <Button size="small" icon={<PlusOutlined />} onClick={handleWpAdd}>
           添加当前视角
         </Button>
@@ -473,18 +517,18 @@ function renderDropPanelOptions() {
 export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     id: 'select',
-    label: '选择',
+    label: tf('选择'),
     hotkey: 'V',
-    description: '点选商品；变换方式在下方选项栏',
+    description: tf('点选商品；变换方式在下方选项栏'),
     icon: <DragOutlined />,
     optionsOpenDefault: true,
     renderOptions: renderSelectOptions,
   },
   {
     id: 'drop-instance',
-    label: '落点',
+    label: tf('落点'),
     hotkey: 'I',
-    description: '点画布指定新商品落点（左键/右键均可，点桌面就站桌面）',
+    description: tf('点画布指定新商品落点（左键/右键均可，点桌面就站桌面）'),
     icon: <EnvironmentOutlined />,
     optionsOpenDefault: true,
     renderOptions: renderDropInstanceOptions,
@@ -494,9 +538,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     id: 'drop-hotspot',
-    label: '落编号热点',
+    label: tf('落编号热点'),
     hotkey: 'H',
-    description: '编号已自动跟随左栏顺序；点商品可微调编号气泡的 3D 锚点位置',
+    description: tf('编号已自动跟随左栏顺序；点商品可微调编号气泡的 3D 锚点位置'),
     icon: <AimOutlined />,
     // ★ 2026-10-02 修复「选项永久不可达」P0：选项栏的收起/展开按钮已按 09-23 定稿删除，
     //   optionsOpen 只由本默认值驱动；false 会让该工具的选项（起始编号/自动递增/清除热点）
@@ -509,9 +553,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     id: 'drop-note',
-    label: '落子标注',
+    label: tf('落子标注'),
     hotkey: 'N',
-    description: '给商品添加说明标注，可连落多个',
+    description: tf('给商品添加说明标注，可连落多个'),
     icon: <TagOutlined />,
     // ★ 同上（2026-10-02）：收起按钮已删，false 会让标注样式/大小/连续落点等选项永久打不开。
     optionsOpenDefault: true,
@@ -519,21 +563,31 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   },
   {
     id: 'drop-panel',
-    label: '落内容面板',
+    label: tf('落内容面板'),
     hotkey: 'P',
-    description: '点场景放置内容面板：看板 / 展签 / 海报 / 视频（真 3D 贴片，≤12 块）',
+    description: tf('点场景放置内容面板：看板 / 展签 / 海报 / 视频（真 3D 贴片，≤12 块）'),
     icon: <DashboardOutlined />,
     // ★ 2026-09-21 用户反馈「子工具没有呢」：默认收起让四个子工具隐形 → 激活即展开选项栏
     optionsOpenDefault: true,
     renderOptions: renderDropPanelOptions,
   },
   {
+    id: 'drop-card',
+    label: tf('落卡片'),
+    hotkey: 'C',
+    description: tf('点场景放置屏幕空间卡片（恒定像素、字永远清晰；≤240 张）'),
+    icon: <ProfileOutlined />,
+    // 同 drop-panel：子工具是 8 种卡，收起就"看不见入口"，必须默认展开
+    optionsOpenDefault: true,
+    renderOptions: renderDropCardOptions,
+  },
+  {
     // ★ 轨道：编辑对象是「镜头轨迹」而非场景内容 → 强调色区分（CSS .ant-segmented-item:last-child），
     //   但仍是同组互斥的第 5 个工具，不是模式开关
     id: 'track',
-    label: '轨道',
+    label: tf('轨道'),
     hotkey: 'T',
-    description: '编辑巡航相机轨迹——拖编号航点改线、Shift+拖调高度、单击选中；与上面 4 个工具互斥',
+    description: tf('编辑巡航相机轨迹——拖编号航点改线、Shift+拖调高度、单击选中；与上面 4 个工具互斥'),
     icon: <NodeIndexOutlined />,
     optionsOpenDefault: true,
     renderOptions: renderTrackOptions,

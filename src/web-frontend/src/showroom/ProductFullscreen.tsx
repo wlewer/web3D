@@ -15,12 +15,13 @@ import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer
 import type { ManifestProduct } from './manifestClient';
 // ★ B3：价格已结构化（新对象/历史旧 string 联合），展示统一走格式化器
 import { formatPriceDisplay } from '@/admin/modules/scene-composer/types';
+import { tf } from '@/i18n/dict';
 
 const VIEWS = [
-  { key: 'front', label: '正面', deg: 0 },
-  { key: 'left', label: '左侧', deg: 90 },
-  { key: 'back', label: '背面', deg: 180 },
-  { key: 'right', label: '右侧', deg: -90 },
+  { key: 'front', label: tf('正面'), deg: 0 },
+  { key: 'left', label: tf('左侧'), deg: 90 },
+  { key: 'back', label: tf('背面'), deg: 180 },
+  { key: 'right', label: tf('右侧'), deg: -90 },
 ] as const;
 
 interface Props {
@@ -160,7 +161,7 @@ export function ProductFullscreen({ open, product, seqLabel, onClose }: Props) {
             try { baseRef.current = viewerRef.current?.saveCameraConfig() ?? null; } catch { /* 取景失败则四视图退化 */ }
           }}
         />
-        <div className="sr-fs__hint">独立渲染控件 3DGS 模型 · 按住拖拽 360° 旋转 / 滚轮缩放 / 双击左键</div>
+        <div className="sr-fs__hint">{tf('独立渲染控件 3DGS 模型 · 按住拖拽 360° 旋转 / 滚轮缩放 / 双击左键')}</div>
       </div>
 
       <footer className="sr-fs__foot">

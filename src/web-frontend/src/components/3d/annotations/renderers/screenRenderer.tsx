@@ -9,7 +9,7 @@
  * ★ 数据源：面板 datasetId（或整体）复用 datasetRegistry/binding → mock/rest/ws。
  */
 import React, { useRef } from 'react';
-import * as echarts from 'echarts';
+import * as echarts from '@/utils/echartsCore';
 import * as THREE from 'three';
 import { useBindingData } from '../binding';
 import { getHudPanel } from '../editor/dashboardPanels';

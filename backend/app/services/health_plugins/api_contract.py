@@ -18,7 +18,7 @@ from app.services.api_contract import (audit, audit_method_mismatch, audit_query
                                         default_fe_root)
 
 
-@register_check("api_contract", scope="pipeline", order=34,
+@register_check("api_contract", scope="pipeline", order=34, cache_ttl=300, full_scan=True,
                 title="前后端接口契约（前端调用了不存在的路径）", default_severity="medium",
                 module="后端 API / 路由", route="/admin/platform-health",
                 description="抽取前端 `/api/v1/...` 字面量，与运行时 app.routes 比对："

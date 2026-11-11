@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { cameraPoseKey, subscribe } from '@/overlay/ticker';
 import { NoteSignRenderer, syncNoteSigns, type NoteSignHit, type NoteSignSig, type NoteSignSpec } from '@/showroom/noteSignRenderer';
 import { anchorWorldOf } from '../transformMath';
 import type { SceneInstance } from '../types';
@@ -132,6 +133,12 @@ export function useNoteSigns({
    * 兼作渲染器重建前的待展开缓存（刚落完点就切底模的场景）。
    */
   const expandedRef = useRef<string | null>(null);
+  /**
+   * 展签同步唤醒位（审查项 #9）：循环改为相机键门控后，「相机没动但展签本身变了」
+   * （新挂载/改锚点/展开卡片/换遮挡盒）不会改相机键——由对应 effect/回调置位，
+   * 让下一 tick 必跑一次 update()（朝向/剔除/遮挡淡化按新状态重算）。
+   */
+  const wakePaintRef = useRef(false);
   // getMatrix/getObject3D 每次渲染都是新引用 → 存 ref，避免同步 effect 空转
   const getMatrixRef = useRef(getMatrix);
   getMatrixRef.current = getMatrix;
@@ -176,6 +183,7 @@ export function useNoteSigns({
     const renderer = rendererRef.current;
     if (!renderer || !ready) return;
     syncNoteSigns(renderer, enabled ? buildSpecs(instances, getObject3D) : [], sigRef.current);
+    wakePaintRef.current = true;   // 集合/锚点可能已变：唤醒门控循环（见 wakePaintRef）
   }, [instances, ready, enabled, sceneEpoch]);
 
   // 遮挡盒：商品包围盒（高斯族包围盒退化时自动跳过 → 该件不参与遮挡淡化）
@@ -196,9 +204,9 @@ export function useNoteSigns({
     const renderer = rendererRef.current;
     if (!renderer || !ready || !enabled) {
       renderer?.setOccluders([]);
+      wakePaintRef.current = true;
       return;
-    }
-    const boxes: { box: THREE.Box3; id: string }[] = [];
+    }    const boxes: { box: THREE.Box3; id: string }[] = [];
     for (const inst of instancesRef.current) {
       if (!getMatrixRef.current?.(inst.instanceId)) continue;   // 未挂载：跳过
       const obj = getObject3D?.(inst.instanceId);
@@ -213,28 +221,40 @@ export function useNoteSigns({
       } catch { /* 忽略该实例 */ }
     }
     renderer.setOccluders(boxes);
+    wakePaintRef.current = true;   // 遮挡盒变了：淡化结论下一 tick 重算
      
   }, [geometryKey, ready, enabled, getObject3D, sceneEpoch]);
 
   // 每帧：yaw-billboard + 剔除 + 遮挡淡化；并自愈「场景已重建」
+  // ★ 审查项 #9：不再是无条件 60fps 的独立 rAF —— 挂进全页共享 ticker（30fps 上限），
+  //   只有「相机键变化 / 展签同步·展开·遮挡盒变化」才跑 renderer.update(cam)，
+  //   闸门口径与 useHotspotProjection.ts:52-77 同款。
+  //   已知代价：呼吸光环相位由 update() 推进，静止相机下编辑器主循环本就不出画（WebGL
+  //   按需渲染），画面无处可显；若其他键（如视频）按住主循环，光环会暂显静止——权衡记录于此。
   useEffect(() => {
     if (!ready) return;
-    let raf = 0;
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
+    let lastCamKey = '';
+    const h = subscribe((self) => {
       const cam = viewerRef.current?.getCamera();
-      if (cam) rendererRef.current?.update(cam);
-      const sceneNow = viewerRef.current?.getScene();
       const renderer = rendererRef.current;
+      if (cam && renderer) {
+        const key = cameraPoseKey(cam);
+        if (key !== lastCamKey || wakePaintRef.current) {
+          lastCamKey = key;
+          wakePaintRef.current = false;
+          renderer.update(cam);
+        }
+      }
+      const sceneNow = viewerRef.current?.getScene();
       if (renderer && sceneNow && sceneNow !== renderer.mountedScene) {
         renderer.dispose();
         rendererRef.current = null;
         sigRef.current.clear();
         setSceneEpoch((v) => v + 1);
       }
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+      self.markDirty();
+    }, { maxFps: 30 });
+    return () => h.stop();
   }, [ready, viewerRef]);
 
   // 选中商品 → 其名下标注徽章高亮（与展厅同语义）
@@ -250,6 +270,7 @@ export function useNoteSigns({
   const applyExpanded = useCallback((key: string | null) => {
     expandedRef.current = key;
     rendererRef.current?.setExpanded(key);
+    wakePaintRef.current = true;   // 展开卡片的朝向只在 update() 里补（setYawFacing(e.card)），必须唤醒
   }, []);
 
   const toggleNote = useCallback((key: string) => {

@@ -67,6 +67,13 @@ class SceneSave(BaseModel):
     panels: Optional[List[Dict[str, Any]]] = None
     coverUrl: Optional[str] = None
     data: Optional[Dict[str, Any]] = None
+    # ★ 看板距离剔除阈值（米）——落库位置是 `scenes.data.panel.cullM`（零迁移），
+    #   但**接口契约保持顶层**，与前端 SceneDocument.panelCullM 同名同语义。
+    #   历史案：这个键此前既不在载荷里、也没有对应列，导致编辑器设的值永远进不了清单。
+    panelCullM: Optional[float] = Field(
+        default=None,
+        description="看板距离剔除阈值（米；0=不剔除）。None=未传，保持原值",
+    )
 
 
 class SceneCreate(BaseModel):

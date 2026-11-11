@@ -38,6 +38,7 @@ import { normalizePanelYaw, type ScenePanel, type ScenePanelBinding, type SceneP
 import { PANEL_TEMPLATES, TEMPLATE_CATEGORY_LABEL, applyTemplateToPanel, panelTemplateOf } from '../panelTemplates';
 import { panelDesignAspect } from '@/showroom/panelSurfaceRenderer';
 import { DraftText } from './DraftText';
+import { tf } from '@/i18n/dict';
 
 /** 指标字段上限：与 sanitizePanels 的 6 条上限一致（超出的会在 hydrate 时被截断） */
 const MAX_FIELDS = 6;
@@ -51,6 +52,7 @@ const FIELD_HINT: Record<ScenePanelComponent, string> = {
   image: '不取数：显示「图片地址」内容（数据源/字段对图片面板不生效）',
   video: '不取数：播放「视频地址」内容，mp4/webm 静音循环、无边框（数据源/字段对视频屏不生效）',
   sign: '不取数：显示「标题 + 正文」（内容区编辑，数据源/字段对展签不生效）',
+  web: '不取数：整块嵌入网页（可交互）；尺寸即网页视口',
 };
 
 /** 组件简称（Select 下拉展示；与 types.ts 组件白名单一一对应） */
@@ -60,6 +62,7 @@ const COMPONENT_LABEL: Record<ScenePanelComponent, string> = {
   table: '表格',
   status: '状态',
   image: '图片海报',
+  web: '网页（可交互）',
   video: '视频屏',
   sign: '展签',
 };
@@ -76,10 +79,10 @@ const QUICK_YAWS = [0, 90, 180, 270];
  * 本表是「面板工具的子工具入口」单一真源：模板画廊分组、检查器选项、后续工具栏都从这里派生。
  */
 const PANEL_TOOL_GROUPS: Array<{ id: string; label: string; hint: string }> = [
-  { id: 'dashboard', label: '数据看板', hint: '指标卡 / 趋势线 / 数据表格 / 状态条（实时取数）' },
-  { id: 'media-img', label: '图片海报', hint: '静态图片（本站路径或外链），无边框全出血' },
-  { id: 'media-video', label: '视频屏', hint: 'mp4 / webm，静音循环、无边框全出血' },
-  { id: 'bigscreen', label: '大屏模板', hint: '多块面板组合的大屏编排（待接入）' },
+  { id: 'dashboard', label: tf('数据看板'), hint: '指标卡 / 趋势线 / 数据表格 / 状态条（实时取数）' },
+  { id: 'media-img', label: tf('图片海报'), hint: '静态图片（本站路径或外链），无边框全出血' },
+  { id: 'media-video', label: tf('视频屏'), hint: 'mp4 / webm，静音循环、无边框全出血' },
+  { id: 'bigscreen', label: tf('大屏模板'), hint: '多块面板组合的大屏编排（待接入）' },
 ];
 
 /** 模板卡片的迷你示意图（纯 CSS/SVG，无新依赖）——让「套用模板」像选图一样直观 */
@@ -222,7 +225,7 @@ export function PanelInspector({
 
   const runTest = async () => {
     if (!binding.datasourceId) {
-      message.warning('先绑定数据源再测试');
+      message.warning(tf('先绑定数据源再测试'));
       return;
     }
     setTesting(true);
@@ -230,7 +233,7 @@ export function PanelInspector({
     try {
       const r = await testPanelBinding(binding.datasourceId, binding.fields);
       if (r.error) setTestText({ ok: false, text: `取数失败：${r.error}` });
-      else if (r.fallback) setTestText({ ok: false, text: '数据源不可用 → 展厅将回退演示帧（永不白屏）' });
+      else if (r.fallback) setTestText({ ok: false, text: tf('数据源不可用 → 展厅将回退演示帧（永不白屏）') });
       else {
         const kv = Object.entries(r.data ?? {})
           .map(([k, v]) => `${k}=${String(v)}`)
@@ -261,7 +264,7 @@ export function PanelInspector({
     <div className="sc-panel">
       {/* 头部：类型 + 锚定方式（一行，坐标口径进 Tooltip） */}
       <div className="sc-insp__head">
-        <Tag color="blue" style={{ marginInlineEnd: 0 }}>数据面板</Tag>
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>{tf('数据面板')}</Tag>
         <span className="sc-hint" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           {panel.instanceId ? '挂商品' : '场景级'}
           <Tooltip
@@ -287,7 +290,7 @@ export function PanelInspector({
           <Select
             size="small"
             style={{ flex: 1, minWidth: 0 }}
-            placeholder="快速套用版式"
+            placeholder={tf('快速套用版式')}
             allowClear
             showSearch
             optionFilterProp="label"
@@ -310,7 +313,7 @@ export function PanelInspector({
         {/* ★ S3.26 模板库画廊（对齐设计原型）：按「子工具分类」分组的卡片，点卡片即套用（仅看板族） */}
         {isDashboard && (
         <Modal
-          title="模板库 · 点卡片套用"
+          title={tf('模板库 · 点卡片套用')}
           open={galleryOpen}
           onCancel={() => setGalleryOpen(false)}
           footer={null}
@@ -374,7 +377,7 @@ export function PanelInspector({
           />
           <DraftText
             value={panel.title ?? ''}
-            placeholder="可留空"
+            placeholder={tf('可留空')}
             onCommit={(v) => onPatch({ title: v || undefined })}
           />
         </div>
@@ -394,6 +397,27 @@ export function PanelInspector({
           />
         </div>
         )}
+
+        {/* ★ 渲染方式（2026-11-07 M3）：逐面板覆盖全局开关。
+            为什么必须有：同一场景里"海报要贴墙、看板要浮起来"是常态；
+            只有全局开关时作者只能二选一，等于逼他放弃其中一半效果。 */}
+        <div className="sc-field">
+          <Label
+            text="渲染方式"
+            tip="贴片：可被几何遮挡、能进截图，但字随距离变小且不可交互；浮层：恒定像素、字永远清晰、页签/翻页可点，但不进截图；自动：交互型浮动、媒体留贴片"
+          />
+          <Segmented
+            size="small"
+            block
+            value={panel.renderMode ?? 'auto'}
+            options={[
+              { value: 'auto', label: tf('自动') },
+              { value: 'surface', label: tf('贴片') },
+              { value: 'overlay', label: tf('浮层') },
+            ]}
+            onChange={(v) => onPatch({ renderMode: v as 'surface' | 'overlay' | 'auto' })}
+          />
+        </div>
         {/* ★ 展签正文（component='sign'）：内容即 title + text，无数据源/字段 */}
         {panel.component === 'sign' && (
           <div className="sc-field sc-field--stack">
@@ -404,7 +428,19 @@ export function PanelInspector({
               maxLength={300}
               value={panel.text ?? ''}
               onCommit={(v) => onPatch({ text: v || undefined })}
-              placeholder="这块展签要讲什么……"
+              placeholder={tf('这块展签要讲什么……')}
+            />
+          </div>
+        )}
+        {/* ★ 展签自动讲解（2026-11-09）：模板「默认开启解读播放」落位后为开，可按面板单独关。
+            展厅里点这块展签即朗读「标题 + 正文」——点击本身就是手势，符合浏览器自动播放策略 */}
+        {panel.component === 'sign' && (
+          <div className="sc-field">
+            <Label text="自动讲解" tip="展厅点击展签即朗读标题与正文；发布时自动合成语音文件（无文件时用浏览器 TTS）" />
+            <Switch
+              size="small"
+              checked={panel.autoRead === true}
+              onChange={(v) => onPatch({ autoRead: v || undefined })}
             />
           </div>
         )}
@@ -541,20 +577,20 @@ export function PanelInspector({
                       try {
                         if (panel.component === 'video') {
                           if (file.size > 200 * 1024 * 1024) {
-                            message.error('视频不能超过 200MB，请先压缩');
+                            message.error(tf('视频不能超过 200MB，请先压缩'));
                             return false;
                           }
                           const url = await uploadNoteVideo(file);
                           patchBinding({ resource: url });
-                          message.success('视频已上传，发布后自动静音循环播放');
+                          message.success(tf('视频已上传，发布后自动静音循环播放'));
                         } else {
                           const up = await compressImageFile(file);
                           const url = await uploadNoteImage(up);
                           patchBinding({ resource: url });
-                          message.success('图片已上传');
+                          message.success(tf('图片已上传'));
                         }
                       } catch (err) {
-                        message.error(`上传失败：${err instanceof Error ? err.message : '未知错误'}`);
+                        message.error(`上传失败：${err instanceof Error ? err.message : tf('未知错误')}`);
                       }
                       return false;   // 手动接管：不走 antd 默认上传
                     }}
@@ -584,9 +620,9 @@ export function PanelInspector({
                     style={{ width: '100%' }}
                     value={panel.audioMode ?? 'near'}
                     options={[
-                      { label: '静音', value: 'muted' },
-                      { label: '近场自动', value: 'near' },
-                      { label: '始终出声', value: 'always' },
+                      { label: tf('静音'), value: 'muted' },
+                      { label: tf('近场自动'), value: 'near' },
+                      { label: tf('始终出声'), value: 'always' },
                     ]}
                     onChange={(v) => onPatch({ audioMode: v as ScenePanel['audioMode'] })}
                   />
@@ -605,7 +641,7 @@ export function PanelInspector({
               <Select
                 size="small"
                 style={{ width: '100%' }}
-                placeholder="选择数据源"
+                placeholder={tf('选择数据源')}
                 loading={dsOptions === null}
                 allowClear
                 showSearch
@@ -633,7 +669,7 @@ export function PanelInspector({
                       size="small"
                       style={{ width: 84 }}
                       value={f.label}
-                      placeholder="显示名"
+                      placeholder={tf('显示名')}
                       onCommit={(draft) => setField(i, { label: draft })}
                     />
                     <DraftText
@@ -647,7 +683,7 @@ export function PanelInspector({
                       size="small"
                       style={{ width: 52 }}
                       value={f.unit ?? ''}
-                      placeholder="单位"
+                      placeholder={tf('单位')}
                       onCommit={(draft) => setField(i, { unit: draft || undefined })}
                     />
                     <Button
@@ -665,7 +701,7 @@ export function PanelInspector({
                   block
                   icon={<PlusOutlined />}
                   disabled={binding.fields.length >= MAX_FIELDS}
-                  onClick={() => patchBinding({ fields: [...binding.fields, { label: '指标', path: '' }] })}
+                  onClick={() => patchBinding({ fields: [...binding.fields, { label: tf('指标'), path: '' }] })}
                 >
                   添加字段 {binding.fields.length}/{MAX_FIELDS}
                 </Button>
@@ -677,7 +713,7 @@ export function PanelInspector({
               <Label text="刷新" tip="展厅面板按此间隔轮询取数（最小 2000ms；离屏或过远会自动暂停）" />
               <InputNumber
                 size="small"
-                aria-label="刷新间隔"
+                aria-label={tf('刷新间隔')}
                 value={binding.refreshMs}
                 min={2000}
                 step={1000}
@@ -697,7 +733,7 @@ export function PanelInspector({
               />
               <Switch
                 size="small"
-                aria-label="实体下钻"
+                aria-label={tf('实体下钻')}
                 checked={binding.entityScope === 'selected'}
                 onChange={(v) => patchBinding({ entityScope: v ? 'selected' : undefined })}
               />
@@ -730,7 +766,7 @@ export function PanelInspector({
               对准面板
             </Button>
           )}
-          <Tooltip title="删除该数据面板（可通过「撤销」恢复）">
+          <Tooltip title={tf('删除该数据面板（可通过「撤销」恢复）')}>
             <Button size="small" danger icon={<DeleteOutlined />} onClick={onDelete}>
               删除面板
             </Button>

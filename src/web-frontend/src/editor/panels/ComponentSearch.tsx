@@ -8,6 +8,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { Input, Empty } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 /** 搜索项接口 */
 export interface SearchableItem {
@@ -43,7 +44,7 @@ export interface ComponentSearchProps {
  * 提供带 debounce 的实时搜索能力，支持搜索空状态提示。
  */
 export const ComponentSearch: React.FC<ComponentSearchProps> = ({
-  placeholder = '搜索组件...',
+  placeholder = tf('搜索组件...'),
   onSearch,
   hasResults = true,
   value: controlledValue,

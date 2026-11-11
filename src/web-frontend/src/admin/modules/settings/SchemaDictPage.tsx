@@ -15,6 +15,7 @@ import {
 import { axiosInstance } from '@/admin/core/providers';
 import { message } from '@/shared/message';
 import { dbMigrateApi } from './api';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 
@@ -60,17 +61,17 @@ const ownerHash = (s: string) => {
 
 /** 常见字段名 -> 中文名映射，用于字段表格展示中文描述（DDL 无字段注释时的兜底） */
 const FIELD_CN: Record<string, string> = {
-  id: '主键ID', uid: '唯一标识', name: '名称', title: '标题', type: '类型',
+  id: '主键ID', uid: '唯一标识', name: '名称', title: tf('标题'), type: '类型',
   status: '状态', created_at: '创建时间', updated_at: '更新时间', deleted_at: '删除时间',
   user_id: '用户ID', username: '用户名', email: '邮箱', phone: '手机号',
   password: '密码', avatar: '头像', nickname: '昵称', role: '角色',
-  description: '描述', remark: '备注', config_key: '配置键', config_value: '配置值',
-  value: '值', key: '键', label: '标签', sort_order: '排序号',
+  description: tf('描述'), remark: '备注', config_key: '配置键', config_value: '配置值',
+  value: '值', key: '键', label: tf('标签'), sort_order: '排序号',
   is_active: '是否启用', is_deleted: '是否删除', tenant_id: '租户ID',
   file_name: '文件名', file_path: '文件路径', file_size: '文件大小',
   source_format: '源格式', target_format: '目标格式', progress: '进度',
-  message: '消息', output_path: '输出路径', url: '链接', path: '路径',
-  category: '分类', content: '内容', data: '数据', json: 'JSON数据',
+  message: tf('消息'), output_path: '输出路径', url: '链接', path: '路径',
+  category: '分类', content: tf('内容'), data: '数据', json: 'JSON数据',
   img_url: '图片链接', image: '图片', thumbnail: '缩略图',
   model_id: '模型ID', model_url: '模型链接', format: '格式',
   view_count: '浏览数', like_count: '点赞数', download_count: '下载数',
@@ -119,7 +120,7 @@ const SchemaDictPage: React.FC = () => {
       const total = data.totalRows ?? data.total_rows ?? 0;
       message.success(`迁移完成：${ok} 张表成功，共 ${total} 行`);
     } catch (e: any) {
-      message.error('迁移失败：' + (e?.response?.data?.detail || e?.message || '未知错误'));
+      message.error(tf('迁移失败：') + (e?.response?.data?.detail || e?.message || '未知错误'));
     } finally {
       setRunning(false);
     }
@@ -152,31 +153,31 @@ const SchemaDictPage: React.FC = () => {
       render: (cid: number) => <Text type="secondary">{cid}</Text>,
     },
     {
-      title: '字段名', dataIndex: 'name', key: 'name', width: 200,
+      title: tf('字段名'), dataIndex: 'name', key: 'name', width: 200,
       render: (name: string, record: any) => {
         const pk = val<boolean>(record, 'is_pk', 'isPk');
         return (
           <Space>
             <Text strong code={!pk}>{name}</Text>
-            {pk && <Tooltip title="主键"><KeyOutlined style={{ color: '#faad14' }} /></Tooltip>}
+            {pk && <Tooltip title={tf('主键')}><KeyOutlined style={{ color: '#faad14' }} /></Tooltip>}
           </Space>
         );
       },
     },
     {
-      title: '中文名', dataIndex: 'name', key: 'cnName', width: 140,
+      title: tf('中文名'), dataIndex: 'name', key: 'cnName', width: 140,
       render: (name: string) => <Text type="secondary">{fieldCn(name)}</Text>,
     },
     {
-      title: '类型', dataIndex: 'type', key: 'type', width: 120,
+      title: tf('类型'), dataIndex: 'type', key: 'type', width: 120,
       render: (type: string) => <Tag>{type}</Tag>,
     },
     {
-      title: '可空', dataIndex: 'nullable', key: 'nullable', width: 70,
-      render: (v: boolean) => v ? <Tag color="green">是</Tag> : <Tag color="red">否</Tag>,
+      title: tf('可空'), dataIndex: 'nullable', key: 'nullable', width: 70,
+      render: (v: boolean) => v ? <Tag color="green">{tf('是')}</Tag> : <Tag color="red">{tf('否')}</Tag>,
     },
     {
-      title: '默认值', dataIndex: 'default', key: 'default', width: 160,
+      title: tf('默认值'), dataIndex: 'default', key: 'default', width: 160,
       render: (val: any) => val !== null && val !== undefined
         ? <Text code style={{ fontSize: 11 }}>{String(val)}</Text>
         : <Text type="secondary">-</Text>,
@@ -227,7 +228,7 @@ const SchemaDictPage: React.FC = () => {
   // 外表列定义
   const tableColumns = [
     {
-      title: '表名', dataIndex: 'name', key: 'name', width: 260,
+      title: tf('表名'), dataIndex: 'name', key: 'name', width: 260,
       sorter: (a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')),
       render: (name: string) => {
         const color = COLORS[ownerHash(name) % COLORS.length];
@@ -240,7 +241,7 @@ const SchemaDictPage: React.FC = () => {
       },
     },
     {
-      title: '中文描述', dataIndex: 'comment', key: 'comment', width: 220,
+      title: tf('中文描述'), dataIndex: 'comment', key: 'comment', width: 220,
       render: (_: any, record: any) => {
         const c = record.comment || '';
         return c
@@ -249,14 +250,14 @@ const SchemaDictPage: React.FC = () => {
       },
     },
     {
-      title: '字段数', key: 'colCount', width: 90,
+      title: tf('字段数'), key: 'colCount', width: 90,
       sorter: (a: any, b: any) => getColCount(a) - getColCount(b),
       render: (_: any, record: any) => (
         <Tag color="processing">{getColCount(record)}</Tag>
       ),
     },
     {
-      title: '数据行', key: 'rowCount', width: 100,
+      title: tf('数据行'), key: 'rowCount', width: 100,
       sorter: (a: any, b: any) => getRowCount(a) - getRowCount(b),
       render: (_: any, record: any) => {
         const cnt = getRowCount(record);
@@ -264,7 +265,7 @@ const SchemaDictPage: React.FC = () => {
       },
     },
     {
-      title: '主键', key: 'pks', width: 180,
+      title: tf('主键'), key: 'pks', width: 180,
       render: (_: any, record: any) => {
         const cols: any[] = record.columns || [];
         const pkNames = cols
@@ -276,18 +277,18 @@ const SchemaDictPage: React.FC = () => {
       },
     },
     {
-      title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170,
+      title: tf('创建时间'), dataIndex: 'created_at', key: 'created_at', width: 170,
       sorter: (a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')),
       defaultSortOrder: 'descend' as const,
       render: (_: any, record: any) => {
         const t = record.created_at || '';
         return t
           ? <Text style={{ fontSize: 12 }}>{t}</Text>
-          : <Text type="secondary" style={{ fontSize: 12 }}>未知</Text>;
+          : <Text type="secondary" style={{ fontSize: 12 }}>{tf('未知')}</Text>;
       },
     },
     {
-      title: '估算大小', key: 'estSize', width: 100,
+      title: tf('估算大小'), key: 'estSize', width: 100,
       render: (_: any, record: any) => {
         const cnt = getRowCount(record);
         if (cnt === 0) return <Text type="secondary">-</Text>;
@@ -331,9 +332,9 @@ const SchemaDictPage: React.FC = () => {
         }}
       >
         {[
-          { title: '表总数', value: schema.total_tables, icon: <TableOutlined />, color: '#1677ff' },
-          { title: '视图', value: schema.total_views, icon: <EyeOutlined />, color: '#52c41a' },
-          { title: '数据总量', value: schema.total_rows, icon: <OrderedListOutlined />, color: '#722ed1' },
+          { title: tf('表总数'), value: schema.total_tables, icon: <TableOutlined />, color: '#1677ff' },
+          { title: tf('视图'), value: schema.total_views, icon: <EyeOutlined />, color: '#52c41a' },
+          { title: tf('数据总量'), value: schema.total_rows, icon: <OrderedListOutlined />, color: '#722ed1' },
         ].map((item) => (
           <div key={item.title} style={{ flex: 1, textAlign: 'center' }}>
             <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>{item.title}</div>
@@ -343,7 +344,7 @@ const SchemaDictPage: React.FC = () => {
           </div>
         ))}
         <div style={{ flex: 1.2, textAlign: 'center', borderLeft: '1px solid #e8e8e8', paddingLeft: 12 }}>
-          <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>数据库</div>
+          <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>{tf('数据库')}</div>
           <div style={{ fontSize: 14, fontWeight: 600, color: '#fa8c16' }}>
             <DatabaseOutlined /> SQLite
           </div>
@@ -365,13 +366,13 @@ const SchemaDictPage: React.FC = () => {
         title={
           <Space>
             <TableOutlined />
-            <Text strong>表列表</Text>
+            <Text strong>{tf('表列表')}</Text>
             <Text type="secondary">({filteredTables.length} / {schema.tables.length} 张)</Text>
           </Space>
         }
         extra={
           <Input
-            placeholder="搜索表名或字段名..."
+            placeholder={tf('搜索表名或字段名...')}
             prefix={<SearchOutlined />}
             allowClear
             value={search}
@@ -408,7 +409,7 @@ const SchemaDictPage: React.FC = () => {
           <Table
             dataSource={schema.views}
             columns={[
-              { title: '视图名', dataIndex: 'name', key: 'name', width: 200 },
+              { title: tf('视图名'), dataIndex: 'name', key: 'name', width: 200 },
               {
                 title: 'SQL', dataIndex: 'sql', key: 'sql',
                 render: (sql: string) => (
@@ -428,13 +429,13 @@ const SchemaDictPage: React.FC = () => {
 
       {/* 数据迁移抽屉 */}
       <Drawer
-        title="数据迁移：SQLite → PostgreSQL"
+        title={tf('数据迁移：SQLite → PostgreSQL')}
         width={580}
         open={migrateOpen}
         onClose={() => setMigrateOpen(false)}
         footer={
           <Space>
-            <Button onClick={() => setMigrateOpen(false)}>关闭</Button>
+            <Button onClick={() => setMigrateOpen(false)}>{tf('关闭')}</Button>
             <Button type="primary" loading={running} icon={<CloudUploadOutlined />} onClick={runMigrate}>
               开始迁移
             </Button>
@@ -446,19 +447,19 @@ const SchemaDictPage: React.FC = () => {
           showIcon
           style={{ marginBottom: 16 }}
           message="把开发机 SQLite（web3d.db）全量数据同步到目标 PostgreSQL"
-          description="目标表以后端 ORM 为权威自动建表；类型自动转换（JSON / 布尔 / 时间 / UUID 等）。默认目标为本地 PG（docker-compose.dev-pg.yml）。"
+          description={tf('目标表以后端 ORM 为权威自动建表；类型自动转换（JSON / 布尔 / 时间 / UUID 等）。默认目标为本地 PG（docker-compose.dev-pg.yml）。')}
         />
 
-        <Divider orientation="left">源（SQLite）</Divider>
+        <Divider orientation="left">{tf('源（SQLite）')}</Divider>
         <Input
-          placeholder="留空 = 默认开发机 web3d.db"
+          placeholder={tf('留空 = 默认开发机 web3d.db')}
           value={srcPath}
           onChange={e => setSrcPath(e.target.value)}
           addonBefore="SQLite 路径"
           style={{ marginBottom: 12 }}
         />
 
-        <Divider orientation="left">目标（PostgreSQL）</Divider>
+        <Divider orientation="left">{tf('目标（PostgreSQL）')}</Divider>
         <Input
           placeholder="postgresql://user:pass@host:port/db"
           value={pgUrl}
@@ -468,16 +469,16 @@ const SchemaDictPage: React.FC = () => {
         />
 
         <Space style={{ marginBottom: 8 }}>
-          <Text>模式：</Text>
+          <Text>{tf('模式：')}</Text>
           <Select value={mode} onChange={setMode} style={{ width: 220 }}>
-            <Select.Option value="upsert">增量同步（按主键更新）</Select.Option>
-            <Select.Option value="overwrite">覆盖（先清空再全量）</Select.Option>
+            <Select.Option value="upsert">{tf('增量同步（按主键更新）')}</Select.Option>
+            <Select.Option value="overwrite">{tf('覆盖（先清空再全量）')}</Select.Option>
           </Select>
         </Space>
 
         {result && (
           <>
-            <Divider orientation="left">迁移结果</Divider>
+            <Divider orientation="left">{tf('迁移结果')}</Divider>
             <Alert
               type={(result.tables || []).some((t: any) => t.status === 'write_error' || t.status === 'read_error')
                 ? 'warning' : 'success'}

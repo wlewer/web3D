@@ -23,6 +23,7 @@ import {
   detectPoseSource, readPose, subscribePoseChanges, poseEquals,
   type PoseRead, type PoseSource,
 } from '../poseBridge';
+import { tf } from '@/i18n/dict';
 
 // 语言文字
 function getLocaleText() {
@@ -252,7 +253,7 @@ export const SuperSplatPage: React.FC = () => {
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-              <span style={{ color: '#9a9a9a' }}>旋转</span>
+              <span style={{ color: '#9a9a9a' }}>{tf('旋转')}</span>
               <span style={{ fontFamily: 'monospace', fontSize: 13 }}>
                 {read
                   ? `X ${deg(read.pose.rotation[0])}°  Y ${deg(read.pose.rotation[1])}°  Z ${deg(read.pose.rotation[2])}°`
@@ -260,7 +261,7 @@ export const SuperSplatPage: React.FC = () => {
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-              <span style={{ color: '#9a9a9a' }}>位移</span>
+              <span style={{ color: '#9a9a9a' }}>{tf('位移')}</span>
               <span style={{ fontFamily: 'monospace', fontSize: 13 }}>
                 {read ? read.pose.position.map((v) => deg(v)).join(', ') : '—'}
               </span>

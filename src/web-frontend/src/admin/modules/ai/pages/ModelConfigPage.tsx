@@ -11,14 +11,28 @@ import { PlusOutlined } from '@ant-design/icons';
 import axiosInstance from '../../../core/providers/axios';
 import { ModelFormModal } from '../components/ModelFormModal';
 import type { ModelConfig } from '../types';
+import { tf } from '@/i18n/dict';
 
 const { Title, Text } = Typography;
+
+type TestResult = {
+  ok: boolean;
+  mode?: string;
+  status?: number;
+  latency_ms?: number;
+  models?: number | null;
+  error?: string;
+  retryable?: boolean;
+};
 
 export const ModelConfigPage: React.FC = () => {
   const [list, setList] = useState<ModelConfig[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ModelConfig | null>(null);
+  // 连通性结果按 id 留存：只在用户点「测试」后出现，绝不冒充实时
+  const [testingId, setTestingId] = useState<string>('');
+  const [results, setResults] = useState<Record<string, TestResult>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -45,21 +59,71 @@ export const ModelConfigPage: React.FC = () => {
     }
   };
 
+  const handleTest = async (m: ModelConfig) => {
+    setTestingId(m.id);
+    try {
+      const { data } = await axiosInstance.post<TestResult>(`/llm/models/${m.id}/test`, {});
+      setResults((prev) => ({ ...prev, [m.id]: data }));
+    } catch (e: any) {
+      // 404/500 也如实入表，避免界面看起来「什么都没发生」
+      setResults((prev) => ({
+        ...prev,
+        [m.id]: { ok: false, error: e?.response?.data?.detail || e?.message || '测试请求失败', retryable: false },
+      }));
+    } finally {
+      setTestingId('');
+    }
+  };
+
+  const renderTest = (r: ModelConfig) => {
+    const t = results[r.id];
+    if (!t) return <Text type="secondary">-</Text>;
+    if (t.ok) {
+      return (
+        <Space size={4} wrap>
+          <Tag color="green">{tf('连通')}</Tag>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {t.latency_ms}ms{t.mode === 'models' && t.models != null ? ` · ${t.models} ${tf('个模型')}` : ''}
+          </Text>
+        </Space>
+      );
+    }
+    return (
+      <Space size={4} wrap>
+        <Tag color={t.retryable ? 'orange' : 'red'}>
+          {t.retryable ? tf('可重试') : tf('不可重试')}
+        </Tag>
+        <Text
+          type="danger"
+          style={{ fontSize: 12, display: 'inline-block', maxWidth: 150, verticalAlign: 'middle' }}
+          ellipsis={{ tooltip: t.error }}
+        >
+          {t.error}
+        </Text>
+      </Space>
+    );
+  };
+
   const columns = [
-    { title: '配置名称', dataIndex: 'name', key: 'name', render: (v: string, r: ModelConfig) => (
-      <Space><Text strong>{v}</Text>{r.has_key && <Tag color="green">已配 Key</Tag>}</Space>
+    { title: tf('配置名称'), dataIndex: 'name', key: 'name', width: 170, render: (v: string, r: ModelConfig) => (
+      <div>
+        <Text strong>{v}</Text>
+        {r.has_key && <div><Tag color="green" style={{ marginTop: 2 }}>{tf('已配 Key')}</Tag></div>}
+      </div>
     )},
     { title: 'Base URL', dataIndex: 'base_url', key: 'base_url', ellipsis: true },
-    { title: '模型 ID', dataIndex: 'model_id', key: 'model_id' },
-    { title: '温度', dataIndex: 'temperature', key: 'temperature', width: 70 },
-    { title: '状态', dataIndex: 'is_active', key: 'is_active', width: 80, render: (v: boolean) => (
+    { title: tf('模型 ID'), dataIndex: 'model_id', key: 'model_id', width: 150, ellipsis: true },
+    { title: tf('温度'), dataIndex: 'temperature', key: 'temperature', width: 60 },
+    { title: tf('状态'), dataIndex: 'is_active', key: 'is_active', width: 70, render: (v: boolean) => (
       <Tag color={v ? 'success' : 'default'}>{v ? '启用' : '停用'}</Tag>
     )},
-    { title: '操作', key: 'ops', width: 140, render: (_: unknown, r: ModelConfig) => (
+    { title: tf('连通性'), key: 'conn', width: 200, render: (_: unknown, r: ModelConfig) => renderTest(r) },
+    { title: tf('操作'), key: 'ops', width: 180, render: (_: unknown, r: ModelConfig) => (
       <Space>
-        <Button type="link" size="small" onClick={() => { setEditing(r); setModalOpen(true); }}>编辑</Button>
-        <Popconfirm title="删除该模型配置？" okText="删除" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(r)}>
-          <Button type="link" size="small" danger>删除</Button>
+        <Button type="link" size="small" loading={testingId === r.id} onClick={() => handleTest(r)}>{tf('测试')}</Button>
+        <Button type="link" size="small" onClick={() => { setEditing(r); setModalOpen(true); }}>{tf('编辑')}</Button>
+        <Popconfirm title={tf('删除该模型配置？')} okText="删除" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(r)}>
+          <Button type="link" size="small" danger>{tf('删除')}</Button>
         </Popconfirm>
       </Space>
     )},
@@ -70,10 +134,10 @@ export const ModelConfigPage: React.FC = () => {
       <Card>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <div>
-            <Title level={4} style={{ margin: 0 }}>模型管理</Title>
-            <Text type="secondary">当前使用：<Tag color="purple" style={{ marginLeft: 4 }}>系统默认</Tag></Text>
+            <Title level={4} style={{ margin: 0 }}>{tf('模型管理')}</Title>
+            <Text type="secondary">{tf('当前使用：')}<Tag color="purple" style={{ marginLeft: 4 }}>{tf('系统默认')}</Tag></Text>
           </div>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setModalOpen(true); }}>新增模型</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setModalOpen(true); }}>{tf('新增模型')}</Button>
         </div>
 
         <Alert

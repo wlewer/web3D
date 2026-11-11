@@ -20,13 +20,14 @@ import { Tooltip } from 'antd';
 import { Base3DViewer, type Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { ManifestProduct } from './manifestClient';
 import { ProductFullscreen } from './ProductFullscreen';
+import { tf } from '@/i18n/dict';
 
 /** 四视图：名称 + 相对基准机位的水平旋转角（度） */
 const VIEWS = [
-  { key: 'front', label: '正面', deg: 0 },
-  { key: 'back', label: '背面', deg: 180 },
-  { key: 'left', label: '左侧', deg: 90 },
-  { key: 'right', label: '右侧', deg: -90 },
+  { key: 'front', label: tf('正面'), deg: 0 },
+  { key: 'back', label: tf('背面'), deg: 180 },
+  { key: 'left', label: tf('左侧'), deg: 90 },
+  { key: 'right', label: tf('右侧'), deg: -90 },
 ] as const;
 
 interface Props {
@@ -110,7 +111,7 @@ export function ProductViewer({ product, seqLabel }: Props) {
             }}
           />
         ) : (
-          <div className="sr-viewer__ph">该商品无可用模型文件</div>
+          <div className="sr-viewer__ph">{tf('该商品无可用模型文件')}</div>
         )}
 
         <span className="sr-viewer__badge">
@@ -120,12 +121,12 @@ export function ProductViewer({ product, seqLabel }: Props) {
 
         {/* ★ 右上角两个操作（对标设计稿）：重置视角 / 全屏独立预览 */}
         <div className="sr-viewer__ops">
-          <Tooltip title="重置视角">
+          <Tooltip title={tf('重置视角')}>
             <button type="button" className="sr-viewer__op" onClick={resetView}>
               <UndoOutlined />
             </button>
           </Tooltip>
-          <Tooltip title="全屏独立预览">
+          <Tooltip title={tf('全屏独立预览')}>
             <button type="button" className="sr-viewer__op" onClick={() => setFullscreen(true)} disabled={!url}>
               <ExpandOutlined />
             </button>

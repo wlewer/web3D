@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, Empty, Row, Space, Spin, Table, Tag, Tooltip, Typography, Popover } from 'antd';
 import { ReloadOutlined, LinkOutlined, AppstoreOutlined, MenuOutlined, ApiOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -123,7 +124,7 @@ export default function RouteEngineBinding() {
         message="本页只读监测，不提供编辑入口"
         description={
           <>
-            引擎绑定的权威编辑入口是 <a href="/admin/templates/nav-menus" target="_self"><b>导航菜单管理</b></a>。
+            引擎绑定的权威编辑入口是 <a href="/admin/templates/nav-menus" target="_self"><b>{tf('导航菜单管理')}</b></a>。
             编辑任意菜单 → 切到「渲染引擎」Tab → 选择引擎 + 锁定版本（可选）+ 自定义 viewer_path（可选）→ 保存。
             本页用于：① 一眼看清引擎被几个菜单绑定；② 发现「跟随全局」的高风险菜单并快速跳过去改。
           </>
@@ -137,13 +138,13 @@ export default function RouteEngineBinding() {
           showIcon
           message="加载失败"
           description={error}
-          action={<Button size="small" onClick={load}>重试</Button>}
+          action={<Button size="small" onClick={load}>{tf('重试')}</Button>}
           style={{ marginBottom: 16 }}
         />
       )}
 
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>{tf('刷新')}</Button>
         <Text type="secondary">
           共 <Text strong>{engines.length}</Text> 个引擎版本，
           <Text strong>{flattenedMenus.length}</Text> 个菜单（含子菜单），
@@ -152,9 +153,9 @@ export default function RouteEngineBinding() {
       </Space>
 
       {/* 第一区：引擎版本清单 */}
-      <Card title={<span><ApiOutlined /> 已注册引擎版本</span>} size="small" style={{ marginBottom: 16 }}>
+      <Card title={<span><ApiOutlined /> {tf('已注册引擎版本')}</span>} size="small" style={{ marginBottom: 16 }}>
         {engines.length === 0 ? (
-          <Empty description="暂无引擎版本" />
+          <Empty description={tf('暂无引擎版本')} />
         ) : (
           <Table
             size="small"
@@ -163,7 +164,7 @@ export default function RouteEngineBinding() {
             pagination={false}
             columns={[
               {
-                title: '可读名称',
+                title: tf('可读名称'),
                 dataIndex: 'display_name',
                 render: (_, r) => (
                   <Space direction="vertical" size={0}>
@@ -172,27 +173,27 @@ export default function RouteEngineBinding() {
                   </Space>
                 ),
               },
-              { title: '类型', dataIndex: 'engine_kind', render: (k) => <Tag>{k}</Tag>, width: 90 },
+              { title: tf('类型'), dataIndex: 'engine_kind', render: (k) => <Tag>{k}</Tag>, width: 90 },
               {
-                title: '状态',
+                title: tf('状态'),
                 dataIndex: 'status',
                 render: (s) => <Tag color={STATUS_COLOR[s]}>{s}</Tag>,
                 width: 90,
               },
-              { title: '优先级', dataIndex: 'priority', width: 80 },
+              { title: tf('优先级'), dataIndex: 'priority', width: 80 },
               {
-                title: 'viewer 路径',
+                title: tf('viewer 路径'),
                 dataIndex: 'viewer_path',
                 render: (p) => p ? <code style={{ fontSize: 11 }}>{p}</code> : <Text type="secondary">-</Text>,
               },
               {
-                title: '绑定菜单',
+                title: tf('绑定菜单'),
                 key: 'boundMenus',
                 width: 220,
                 render: (_, r) => {
                   const bound = engineBoundMenus.get(r.engine_key) || [];
                   if (bound.length === 0) {
-                    return <Tag color="default">未绑定</Tag>;
+                    return <Tag color="default">{tf('未绑定')}</Tag>;
                   }
                   // 使用 Popover 展示绑定的菜单详情
                   const content = (
@@ -216,9 +217,9 @@ export default function RouteEngineBinding() {
                               <Space>
                                 <Text strong style={{ fontSize: 12 }}>{pickLabel(m.label)}</Text>
                                 {m.is_visible ? (
-                                  <Tag color="green" style={{ fontSize: 10, margin: 0 }}>可见</Tag>
+                                  <Tag color="green" style={{ fontSize: 10, margin: 0 }}>{tf('可见')}</Tag>
                                 ) : (
-                                  <Tag color="default" style={{ fontSize: 10, margin: 0 }}>隐藏</Tag>
+                                  <Tag color="default" style={{ fontSize: 10, margin: 0 }}>{tf('隐藏')}</Tag>
                                 )}
                               </Space>
                               <Space size={4}>
@@ -264,9 +265,9 @@ export default function RouteEngineBinding() {
       </Card>
 
       {/* 第二区：菜单 → 引擎 绑定关系 */}
-      <Card title={<span><LinkOutlined /> 菜单路由 ↔ 引擎绑定</span>} size="small">
+      <Card title={<span><LinkOutlined /> {tf('菜单路由 ↔ 引擎绑定')}</span>} size="small">
         {flattenedMenus.length === 0 ? (
-          <Empty description="暂无菜单" />
+          <Empty description={tf('暂无菜单')} />
         ) : (
           <Table
             size="small"
@@ -275,43 +276,43 @@ export default function RouteEngineBinding() {
             pagination={false}
             columns={[
               {
-                title: '菜单',
+                title: tf('菜单'),
                 dataIndex: 'label',
                 width: 200,
                 render: (_, r) => (
                   <Space>
                     <Text strong>{pickLabel(r.label)}</Text>
-                    {!r.is_visible && <Tag color="default">隐藏</Tag>}
+                    {!r.is_visible && <Tag color="default">{tf('隐藏')}</Tag>}
                   </Space>
                 ),
               },
               {
-                title: '路由',
+                title: tf('路由'),
                 dataIndex: 'route',
                 render: (rt) => <code style={{ fontSize: 11 }}>{rt}</code>,
               },
               {
-                title: '组件',
+                title: tf('组件'),
                 dataIndex: 'page_component',
                 width: 160,
                 render: (c) => c ? <Text style={{ fontSize: 12 }}>{c}</Text> : <Text type="secondary">-</Text>,
               },
               {
-                title: '绑定引擎',
+                title: tf('绑定引擎'),
                 key: 'engine',
                 width: 280,
                 render: (_, r) => {
                   const re = r.config?.render_engine;
                   if (!re?.engine_key) {
                     return (
-                      <Tooltip title="未绑定：跟随全局 stable 策略（resolveViewer 兜底）。建议显式绑定以避免升级事故。">
-                        <Tag color="warning" icon={<AppstoreOutlined />}>跟随全局</Tag>
+                      <Tooltip title={tf('未绑定：跟随全局 stable 策略（resolveViewer 兜底）。建议显式绑定以避免升级事故。')}>
+                        <Tag color="warning" icon={<AppstoreOutlined />}>{tf('跟随全局')}</Tag>
                       </Tooltip>
                     );
                   }
                   const eng = engines.find(e => e.engine_key === re.engine_key);
                   const dispName = eng?.display_name || re.engine_key;
-                  const version = re.version || `最新 stable`;
+                  const version = re.version || tf('最新 stable');
                   const status = eng?.status || 'unknown';
                   return (
                     <Space size={4}>
@@ -320,7 +321,7 @@ export default function RouteEngineBinding() {
                       <Text type="secondary">@{version}</Text>
                       {re.viewer_path && (
                         <Tooltip title={`自定义路径：${re.viewer_path}`}>
-                          <Tag color="magenta">自定义路径</Tag>
+                          <Tag color="magenta">{tf('自定义路径')}</Tag>
                         </Tooltip>
                       )}
                     </Space>
@@ -328,7 +329,7 @@ export default function RouteEngineBinding() {
                 },
               },
               {
-                title: '编辑入口',
+                title: tf('编辑入口'),
                 key: 'edit',
                 width: 120,
                 render: (_, r) => (
@@ -347,13 +348,13 @@ export default function RouteEngineBinding() {
       </Card>
 
       {/* 第三区：路由清单（前后端路由对照） */}
-      <Card title={<span><LinkOutlined /> 前后端路由入口</span>} size="small" style={{ marginTop: 16 }}>
+      <Card title={<span><LinkOutlined /> {tf('前后端路由入口')}</span>} size="small" style={{ marginTop: 16 }}>
         <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
           前端路由（src/web-frontend/src/admin/core/menu/registry.ts）+ 后端路由（backend/app/main.py）的入口清单。点击跳转测试。
         </Paragraph>
         <Row gutter={8}>
           <Col span={12}>
-            <Title level={5}>前端后台路由</Title>
+            <Title level={5}>{tf('前端后台路由')}</Title>
             {[
               { path: '/admin/templates', component: 'AssetCenter', desc: '统一资产中心（引擎/路由/模板/组件）' },
               { path: '/admin/templates/nav-menus', component: 'NavMenuManagement', desc: '导航菜单 + 引擎绑定' },
@@ -366,7 +367,7 @@ export default function RouteEngineBinding() {
             ))}
           </Col>
           <Col span={12}>
-            <Title level={5}>官网前台入口（菜单绑定引擎生效）</Title>
+            <Title level={5}>{tf('官网前台入口（菜单绑定引擎生效）')}</Title>
             {flattenedMenus.filter(m => m.is_visible && !m.parent_id).slice(0, 12).map(m => {
               const re = m.config?.render_engine;
               return (
@@ -375,7 +376,7 @@ export default function RouteEngineBinding() {
                     <code style={{ fontSize: 12 }}>{m.route}</code>
                     {re?.engine_key
                       ? <Tag color="blue">{re.engine_key}{re.version ? `@${re.version}` : ''}</Tag>
-                      : <Tag color="default">跟随全局</Tag>}
+                      : <Tag color="default">{tf('跟随全局')}</Tag>}
                   </Space>
                   <div style={{ fontSize: 11, color: '#666' }}>{pickLabel(m.label)}</div>
                 </Card>

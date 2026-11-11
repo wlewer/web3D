@@ -18,6 +18,31 @@
 import asyncio
 import os
 import time
+
+from loguru import logger
+
+_last_fail_at = 0.0
+
+
+def _note_failure(where: str, e: BaseException) -> None:
+    """调度器失败必须留痕：日志 + （10 分钟内最多一次）进总控台。
+
+    原先三处 `except: pass` 会让"自动巡检连续失败"完全静默——
+    虽然有 auto_stale 检查兜底，但那是 30 分钟粒度，且不说明原因。
+    """
+    global _last_fail_at
+    try:
+        logger.warning(f"[health] 自动巡检异常（{where}）：{type(e).__name__}: {e}")
+    except Exception:  # noqa: BLE001
+        pass
+    now = time.time()
+    if now - _last_fail_at >= 600:
+        _last_fail_at = now
+        try:
+            from app.services import frontend_errors as _fe
+            _fe.capture_backend("task", f"health scheduler {where}: {type(e).__name__}: {e}", route="scheduler")
+        except Exception:  # noqa: BLE001
+            pass
 from datetime import datetime
 from pathlib import Path
 
@@ -105,12 +130,22 @@ async def run_tick_once() -> None:
 
 
 async def _loop() -> None:
-    # 启动后先等一个 tick 再判断，避免与 startup 其它初始化争抢
+    # ★ 启动预热（2026-11-10 性能优化）：重启后首次点开巡检页原本要 8.6s（冷缓存 + PowerShell + 首轮
+    #   静态扫描）。启动后 3s 跑一次 **不落库** 的只读巡检，把 TTL 缓存与 OS 文件缓存预热，
+    #   用户首次打开降到 ~0.5s。persist=False ⇒ 不写历史/台账，不产生噪声。
+    await asyncio.sleep(3)
+    try:
+        # 用 get_preview() 预热：同时填充 _CHECK_CACHE 与 _PREVIEW，
+        # 这样用户首次打开页面也能立即拿到结果（而不是同步跑一遍扫描）。
+        await ph.get_preview(trigger="auto")
+    except Exception as e:  # noqa: BLE001 —— 预热失败不影响服务，但要留痕
+        _note_failure("preheat", e)
+
     while True:
         try:
             await run_tick_once()
-        except Exception:  # noqa: BLE001 —— 调度器自身绝不拖垮服务
-            pass
+        except Exception as e:  # noqa: BLE001 —— 调度器自身绝不拖垮服务，但必须留痕
+            _note_failure("tick", e)
         await asyncio.sleep(TICK_SEC)
 
 

@@ -6,6 +6,7 @@
  */
 import { Modal, Button, Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 interface PolygonPoint {
   x: number;
@@ -76,15 +77,15 @@ export default function PolygonSelectModal({
             background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af',
             borderRadius: 6, padding: '6px 10px', fontSize: 12, marginBottom: 10, lineHeight: 1.5,
           }}>
-            在大图上 <strong>点击添加顶点</strong> 绘制多边形（≥3 点），<strong>双击第一个点</strong> 或点「闭合区域」完成选区。
-            选区为归一化坐标，<strong>批量抠图时会自动映射到每张图片</strong>，无需逐张标注。
+            在大图上 <strong>{tf('点击添加顶点')}</strong> {tf('绘制多边形（≥3 点），')}<strong>{tf('双击第一个点')}</strong> 或点「闭合区域」完成选区。
+            选区为归一化坐标，<strong>{tf('批量抠图时会自动映射到每张图片')}</strong>，无需逐张标注。
           </div>
 
           {/* 大图 + Canvas 叠加 */}
           <div style={{ position: 'relative', width: '100%', maxHeight: 460, overflow: 'hidden', borderRadius: 8, background: '#0f172a' }}>
             <img
               src={img}
-              alt="放大框选"
+              alt={tf('放大框选')}
               style={{ width: '100%', display: 'block', maxHeight: 460, objectFit: 'contain' }}
               draggable={false}
             />
@@ -121,14 +122,14 @@ export default function PolygonSelectModal({
                 <Button size="small" danger ghost disabled={points.length === 0} onClick={onUndoPoint}>
                   撤销
                 </Button>
-                <Button size="small" onClick={onClearPolygon}>清空重选</Button>
+                <Button size="small" onClick={onClearPolygon}>{tf('清空重选')}</Button>
               </>
             ) : (
               <Tag color="green" style={{ fontSize: 12 }}>✓ 选区已闭合</Tag>
             )}
 
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-              <Button size="small" onClick={onClose}>取消</Button>
+              <Button size="small" onClick={onClose}>{tf('取消')}</Button>
               {closed && (
                 <>
                   {/* 单张：仅当前参考帧 */}
@@ -136,7 +137,7 @@ export default function PolygonSelectModal({
                     <Button size="small" type="primary" icon={<ThunderboltOutlined />}
                       onClick={onMatSingle}
                       style={{ background: '#16a34a', borderColor: '#16a34a' }}
-                    >仅抠此张</Button>
+                    >{tf('仅抠此张')}</Button>
                   )}
                   {/* 批量：所有未抠图帧 */}
                   <Button size="small" type="primary" icon={<ThunderboltOutlined />}

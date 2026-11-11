@@ -1,46 +1,35 @@
 /**
- * 看板模板库（DSH-EChart 产品线 · 后台入口 MVP）
+ * 模板库（后台）· 多页签
+ * ==========================================================================
+ * 页签：大屏模板（原看板模板库）/ 海报 / 视频 / 展签
  *
- * 功能：
- *  - 网格展示从 100 套中精选的 10 套大屏模板（海报 + 名称 + 布局风格标签）。
- *  - 点击任一卡片 → 右侧抽屉，含 3 个页签：
- *      ① 连接跳转：直接打开模板原生 index.html（新窗口 + 弹窗内预览 iframe）。
- *      ② 插件    ：预览该模板「资产化」后会生成的插件清单 JSON（对接 DSH-EChart 设计）。
- *      ③ 编辑器  ：前往可视化搭建器（/editor/:id），后续把静态模板资产化为可编辑 PageSchema。
+ * ★ 为什么要合到一个页面（2026-11-08 用户诉求）：
+ *   「把海报、视频、展签模板列表都在这里加好页签维护，以后这里都编辑内容信息充实，
+ *    方便编辑器动态调用」——模板库是**一个库**，四类只是 kind 不同；分成四个页面后
+ *    作者要记四个入口，编辑器又要对接四套清单，必然漂移。
  *
- * 数据：见同目录 dashboardTemplates.ts。模板静态资源由后端 /app 挂载提供。
+ * ★ 数据来源：
+ *   · 大屏：静态 100 套精选 10 套（`dashboardTemplates.ts`，只读，用于"连接跳转/资产化"）
+ *   · 海报/视频/展签：后端 `template-packs`（JSON 存储，可增删改 + 启停），
+ *     与编辑器「组件库」同源 —— 后台改完，编辑器下次打开即生效。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Card,
-  Row,
-  Col,
-  Image,
-  Tag,
-  Tabs,
-  Drawer,
-  Button,
-  Typography,
-  Space,
-  Empty,
-  Segmented,
-  Tooltip,
+  Card, Row, Col, Image, Tag, Tabs, Drawer, Button, Typography, Space, Empty, Segmented, Tooltip,
 } from 'antd';
 import {
-  EyeOutlined,
-  ApiOutlined,
-  EditOutlined,
-  ExportOutlined,
-  AppstoreOutlined,
+  EyeOutlined, ApiOutlined, EditOutlined, ExportOutlined, AppstoreOutlined,
+  PictureOutlined, VideoCameraOutlined, TagsOutlined, IdcardOutlined,
 } from '@ant-design/icons';
 import {
-  DASHBOARD_TEMPLATES,
-  templateIndexUrl,
-  templatePosterUrl,
-  type DashboardTemplate,
+  DASHBOARD_TEMPLATES, templateIndexUrl, templatePosterUrl, type DashboardTemplate,
 } from './dashboardTemplates';
+import { TemplatePacksPanel } from './TemplatePacksPanel';
+import { listPacks } from './templatePacksApi';
+import './templateLibrary.css';
+import { tf } from '@/i18n/dict';
 
-const { Title, Paragraph, Text } = Typography;
+const { Paragraph, Text } = Typography;
 
 /** 生成「资产化插件清单」预览（对接 DSH-EChart 动态数据看板设计 v1.0） */
 function buildPluginManifest(t: DashboardTemplate) {
@@ -52,10 +41,8 @@ function buildPluginManifest(t: DashboardTemplate) {
     thumbnail: templatePosterUrl(t),
     source: `dashboard-templates/${t.folder}/index.html`,
     tags: [t.category],
-    // 资产化后产物（后续由编辑器/AI 生成）
     layout: 'layout.json（版式树，待资产化）',
     theme: 'theme.json（皮肤变量，待资产化）',
-    // 复用现有编辑器组件：容器/标题/KPI 牌/图表，不每套重写
     reusedComponents: ['layout.container', 'basic-ui.title-block', 'custom.kpi-card', 'chart.echart-*'],
   };
 }
@@ -73,7 +60,8 @@ const CategoryColors: Record<string, string> = {
   农业指挥: 'geekblue',
 };
 
-const DashboardTemplatesPage: React.FC = () => {
+/** 大屏模板：网格 + 抽屉（连接跳转 / 插件清单 / 进编辑器）—— 原页面能力原样保留 */
+function ScreenTemplatesPane() {
   const [active, setActive] = useState<DashboardTemplate | null>(null);
   const [filter, setFilter] = useState<string>('全部');
 
@@ -82,33 +70,21 @@ const DashboardTemplatesPage: React.FC = () => {
     return ['全部', ...Array.from(set)];
   }, []);
 
-  const list = useMemo(() => {
-    if (filter === '全部') return DASHBOARD_TEMPLATES;
-    return DASHBOARD_TEMPLATES.filter((t) => t.category === filter);
-  }, [filter]);
+  const list = useMemo(
+    () => (filter === '全部' ? DASHBOARD_TEMPLATES : DASHBOARD_TEMPLATES.filter((t) => t.category === filter)),
+    [filter],
+  );
 
   return (
-    <div style={{ padding: 24, minHeight: '100%' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <Title level={3} style={{ margin: 0 }}>
-            <AppstoreOutlined /> 看板模板库
-          </Title>
-          <Paragraph type="secondary" style={{ marginBottom: 0, marginTop: 4 }}>
-            从 100 套 HTML5 大屏模板中精选 {DASHBOARD_TEMPLATES.length} 套，后续可批量资产化为可编辑模板插件。
-          </Paragraph>
-        </div>
-        <Segmented
-          options={categories}
-          value={filter}
-          onChange={(v) => setFilter(v as string)}
-        />
+    <>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+        <Segmented options={categories} value={filter} onChange={(v) => setFilter(v as string)} />
       </div>
 
       {list.length === 0 ? (
-        <Empty description="该分类暂无模板" style={{ marginTop: 80 }} />
+        <Empty description={tf('该分类暂无模板')} style={{ marginTop: 80 }} />
       ) : (
-        <Row gutter={[20, 20]} style={{ marginTop: 20 }}>
+        <Row gutter={[20, 20]}>
           {list.map((t) => (
             <Col key={t.id} xs={24} sm={12} md={8} lg={6} xl={4}>
               <Card
@@ -130,17 +106,11 @@ const DashboardTemplatesPage: React.FC = () => {
                 }
               >
                 <Card.Meta
-                  title={
-                    <Tooltip title={t.name}>
-                      <span style={{ fontSize: 14 }}>{t.name}</span>
-                    </Tooltip>
-                  }
+                  title={<Tooltip title={t.name}><span style={{ fontSize: 14 }}>{t.name}</span></Tooltip>}
                   description={
                     <Space direction="vertical" size={6} style={{ width: '100%' }}>
                       <Tag color={CategoryColors[t.category] ?? 'default'}>{t.category}</Tag>
-                      <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
-                        {t.description}
-                      </Text>
+                      <Text type="secondary" ellipsis style={{ fontSize: 12 }}>{t.description}</Text>
                     </Space>
                   }
                 />
@@ -157,12 +127,7 @@ const DashboardTemplatesPage: React.FC = () => {
         onClose={() => setActive(null)}
         destroyOnHidden
         extra={
-          <Button
-            type="link"
-            icon={<ExportOutlined />}
-            href={active ? templateIndexUrl(active) : undefined}
-            target="_blank"
-          >
+          <Button type="link" icon={<ExportOutlined />} href={active ? templateIndexUrl(active) : undefined} target="_blank">
             新窗口打开
           </Button>
         }
@@ -173,34 +138,16 @@ const DashboardTemplatesPage: React.FC = () => {
             items={[
               {
                 key: 'jump',
-                label: (
-                  <span>
-                    <EyeOutlined /> 连接跳转
-                  </span>
-                ),
+                label: <span><EyeOutlined /> {tf('连接跳转')}</span>,
                 children: (
                   <Space direction="vertical" size={12} style={{ width: '100%' }}>
                     <Paragraph type="secondary">
-                      直接加载模板原生 <Text code>index.html</Text>（含内置 CSS/JS/图片），
-                      所见即买来的原始大屏效果。
+                      直接加载模板原生 <Text code>index.html</Text>（含内置 CSS/JS/图片），所见即买来的原始大屏效果。
                     </Paragraph>
-                    <Button
-                      type="primary"
-                      icon={<EyeOutlined />}
-                      href={templateIndexUrl(active)}
-                      target="_blank"
-                    >
+                    <Button type="primary" icon={<EyeOutlined />} href={templateIndexUrl(active)} target="_blank">
                       在浏览器新页面打开大屏
                     </Button>
-                    <div
-                      style={{
-                        border: '1px solid #2a3b5c',
-                        borderRadius: 8,
-                        overflow: 'hidden',
-                        background: '#000',
-                        height: 420,
-                      }}
-                    >
+                    <div style={{ border: '1px solid #2a3b5c', borderRadius: 8, overflow: 'hidden', background: '#000', height: 420 }}>
                       <iframe
                         title={active.name}
                         src={templateIndexUrl(active)}
@@ -212,58 +159,33 @@ const DashboardTemplatesPage: React.FC = () => {
               },
               {
                 key: 'plugin',
-                label: (
-                  <span>
-                    <ApiOutlined /> 插件
-                  </span>
-                ),
+                label: <span><ApiOutlined /> {tf('插件')}</span>,
                 children: (
                   <Space direction="vertical" size={12} style={{ width: '100%' }}>
                     <Paragraph type="secondary">
-                      按《DSH-EChart 动态数据看板设计 v1.0》，该静态模板资产化后会注册为一个「模板插件」，
-                      由编辑器一键套用。以下为预览清单（layout/theme 待在编辑器内生成）：
+                      按《DSH-EChart 动态数据看板设计 v1.0》，该静态模板资产化后会注册为一个「模板插件」，由编辑器一键套用。以下为预览清单：
                     </Paragraph>
-                    <pre
-                      style={{
-                        background: '#0f1830',
-                        color: '#9fd0ff',
-                        padding: 16,
-                        borderRadius: 8,
-                        fontSize: 12,
-                        overflowX: 'auto',
-                        maxHeight: 360,
-                      }}
-                    >
+                    <pre style={{ background: '#0f1830', color: '#9fd0ff', padding: 16, borderRadius: 8, fontSize: 12, overflowX: 'auto', maxHeight: 360 }}>
                       {JSON.stringify(buildPluginManifest(active), null, 2)}
                     </pre>
-                    <Tooltip title="资产化流水线（AI 反解 HTML→layout.json/theme.json）将在后续版本开放">
-                      <Button icon={<ApiOutlined />} disabled>
-                        注册为模板插件（待开发）
-                      </Button>
+                    <Tooltip title={tf('资产化流水线（AI 反解 HTML→layout.json/theme.json）将在后续版本开放')}>
+                      <Button icon={<ApiOutlined />} disabled>{tf('注册为模板插件（待开发）')}</Button>
                     </Tooltip>
                   </Space>
                 ),
               },
               {
                 key: 'editor',
-                label: (
-                  <span>
-                    <EditOutlined /> 编辑器
-                  </span>
-                ),
+                label: <span><EditOutlined /> {tf('编辑器')}</span>,
                 children: (
                   <Space direction="vertical" size={12} style={{ width: '100%' }}>
                     <Paragraph type="secondary">
-                      已接入可视化编辑器（<Text code>/admin/dashboard-templates/edit/:id</Text>）。
-                      该静态模板已资产化为可编辑版式树（layout/theme），进入后可直接拖拽改造布局、改文字、换肤、预览。
+                      已接入可视化编辑器（<Text code>/admin/dashboard-templates/edit/:id</Text>）。进入后可直接拖拽改造布局、改文字、换肤、预览。
                     </Paragraph>
                     <Button
                       type="primary"
                       icon={<EditOutlined />}
-                      onClick={() => {
-                        // 内部路由跳转，复用后台布局与鉴权，不新开窗口
-                        window.location.href = `/admin/dashboard-templates/edit/${active.id}`;
-                      }}
+                      onClick={() => { window.location.href = `/admin/dashboard-templates/edit/${active.id}`; }}
                     >
                       进入模板编辑器
                     </Button>
@@ -274,6 +196,61 @@ const DashboardTemplatesPage: React.FC = () => {
           />
         )}
       </Drawer>
+    </>
+  );
+}
+
+/** 每类模板的「规范说明」：说清这一类到底怎么用，而不是一句废话 */
+const TAB_DESC: Record<string, string> = {
+  screen: `已接入 ${DASHBOARD_TEMPLATES.length} 套 HTML5 大屏：可跳转查看、进模板编辑器改造；引入 3D 空间时按 iframe（可交互）或纹理（可遮挡）承载。`,
+  poster: '海报 = 版式（竖/横/方）+ 主视觉 + 主副标题 + 行动按钮。版式决定长宽比与落位尺寸，图片可直接外链或站内。',
+  video: '视频 = 点播 / 直播(HLS) / 本地文件 + 播放策略（声音、循环、自动）。直播由 hls.js 解码，跨域走同源代理。',
+  sign: '展签 = 牌面变体（铭牌/讲解/安全）+ 参数行 + 数据槽位。配了槽位即显示实时读数，适用于传感器故障 / 报修 / 事故。',
+  card: '标签卡 = 屏幕空间浮层卡（实体/文本/指标/提醒/警示），带 L 形引线，像素尺寸不随距离缩放。',
+};
+
+const DashboardTemplatesPage: React.FC = () => {
+  const [tab, setTab] = useState<'screen' | 'poster' | 'video' | 'sign' | 'card'>('screen');
+  const [counts, setCounts] = useState<Record<string, number | null>>({
+    screen: DASHBOARD_TEMPLATES.length, poster: null, video: null, sign: null, card: null,
+  });
+  const setCount = (k: string) => (n: number) => setCounts((c) => (c[k] === n ? c : { ...c, [k]: n }));
+  // ★ 首屏就把四类数量取齐：页签徽标不该等用户点进去才出现（Tabs 是懒挂载的）
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      for (const k of ['poster', 'video', 'sign', 'card'] as const) {
+        try {
+          const list = await listPacks(k);
+          if (alive) setCounts((c) => ({ ...c, [k]: list.length }));
+        } catch { /* 后端未起：徽标留空，不阻塞 */ }
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+  const badge = (k: string) => (counts[k] == null ? null : <span className="tpl-tab-count">{counts[k]}</span>);
+
+  return (
+    <div className="tpl-lib-page">
+      {/* ★ 2026-11-10（用户：标题「模板库」与页面/菜单重复，且上方一条标题区很空）：
+          去掉整块标题区；规范说明收进页签行右侧的 ⓘ，首屏直接就是页签 + 内容。 */}
+      <Tabs
+        size="large"
+        activeKey={tab}
+        onChange={(k) => setTab(k as typeof tab)}
+        tabBarExtraContent={
+          <Tooltip title={TAB_DESC[tab]} placement="bottomRight" mouseEnterDelay={0.2}>
+            <span className="tpl-lib-page__info" role="img" aria-label={tf('当前页签说明')}>i</span>
+          </Tooltip>
+        }
+        items={[
+          { key: 'screen', label: <span><AppstoreOutlined /> 大屏模板 {badge('screen')}</span>, children: <ScreenTemplatesPane /> },
+          { key: 'poster', label: <span><PictureOutlined /> 海报 {badge('poster')}</span>, children: <TemplatePacksPanel kind="poster" onCountChange={setCount('poster')} /> },
+          { key: 'video', label: <span><VideoCameraOutlined /> 视频 {badge('video')}</span>, children: <TemplatePacksPanel kind="video" onCountChange={setCount('video')} /> },
+          { key: 'sign', label: <span><TagsOutlined /> 展签 {badge('sign')}</span>, children: <TemplatePacksPanel kind="sign" onCountChange={setCount('sign')} /> },
+          { key: 'card', label: <span><IdcardOutlined /> 标签卡 {badge('card')}</span>, children: <TemplatePacksPanel kind="card" onCountChange={setCount('card')} /> },
+        ]}
+      />
     </div>
   );
 };

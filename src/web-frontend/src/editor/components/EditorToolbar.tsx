@@ -27,6 +27,7 @@ import { useNavigate } from 'react-router-dom';
 import { useEditorStore } from '../store/editorStore';
 import type { ResponsiveBreakpoint } from '../types/page-schema';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 /** 保存状态 */
 type SaveStatus = 'saved' | 'saving' | 'unsaved';
@@ -118,11 +119,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
       });
 
       setSaveStatus('saved');
-      message.success('草稿已保存');
+      message.success(tf('草稿已保存'));
     } catch (error) {
       console.error('保存草稿失败:', error);
       setSaveStatus('unsaved');
-      message.error('保存失败');
+      message.error(tf('保存失败'));
     }
   }, [pageId, pageSchema, nodes]);
 
@@ -139,10 +140,10 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
 
     try {
       await axiosInstance.post(`/pages/${pageId}/publish`);
-      message.success('页面已发布');
+      message.success(tf('页面已发布'));
     } catch (error) {
       console.error('发布失败:', error);
-      message.error('发布失败');
+      message.error(tf('发布失败'));
     }
   }, [pageId]);
 
@@ -151,28 +152,28 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
     switch (saveStatus) {
       case 'saved':
         return (
-          <Tooltip title="已保存">
+          <Tooltip title={tf('已保存')}>
             <Space size={4} style={{ color: '#52c41a', fontSize: 12 }}>
               <CloudOutlined />
-              <span>已保存</span>
+              <span>{tf('已保存')}</span>
             </Space>
           </Tooltip>
         );
       case 'saving':
         return (
-          <Tooltip title="保存中...">
+          <Tooltip title={tf('保存中...')}>
             <Space size={4} style={{ color: '#1890ff', fontSize: 12 }}>
               <CloudUploadOutlined spin />
-              <span>保存中...</span>
+              <span>{tf('保存中...')}</span>
             </Space>
           </Tooltip>
         );
       case 'unsaved':
         return (
-          <Tooltip title="有未保存的变更">
+          <Tooltip title={tf('有未保存的变更')}>
             <Space size={4} style={{ color: '#ff4d4f', fontSize: 12 }}>
               <Badge status="error" />
-              <span>未保存</span>
+              <span>{tf('未保存')}</span>
             </Space>
           </Tooltip>
         );
@@ -194,7 +195,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
     >
       {/* 左侧：返回 + 标题 */}
       <Space size={12}>
-        <Tooltip title="返回页面管理">
+        <Tooltip title={tf('返回页面管理')}>
           <Button
             type="text"
             icon={<ArrowLeftOutlined />}
@@ -225,7 +226,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
               cursor: 'pointer',
               userSelect: 'none',
             }}
-            title="双击编辑标题"
+            title={tf('双击编辑标题')}
           >
             {pageSchema.title}
           </span>
@@ -234,7 +235,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
 
       {/* 中间：设备预览切换 */}
       <Space size={4}>
-        <Tooltip title="桌面端">
+        <Tooltip title={tf('桌面端')}>
           <Button
             type={deviceMode === 'desktop' ? 'primary' : 'text'}
             icon={<DesktopOutlined />}
@@ -242,7 +243,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
             size="small"
           />
         </Tooltip>
-        <Tooltip title="平板端">
+        <Tooltip title={tf('平板端')}>
           <Button
             type={deviceMode === 'tablet' ? 'primary' : 'text'}
             icon={<TabletOutlined />}
@@ -250,7 +251,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
             size="small"
           />
         </Tooltip>
-        <Tooltip title="移动端">
+        <Tooltip title={tf('移动端')}>
           <Button
             type={deviceMode === 'mobile' ? 'primary' : 'text'}
             icon={<MobileOutlined />}
@@ -267,7 +268,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
         <div style={{ width: 1, height: 20, backgroundColor: '#f0f0f0' }} />
 
         <Space size={4}>
-          <Tooltip title="撤销 (Ctrl+Z)">
+          <Tooltip title={tf('撤销 (Ctrl+Z)')}>
             <Button
               type="text"
               icon={<UndoOutlined />}
@@ -276,7 +277,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
               size="small"
             />
           </Tooltip>
-          <Tooltip title="重做 (Ctrl+Shift+Z)">
+          <Tooltip title={tf('重做 (Ctrl+Shift+Z)')}>
             <Button
               type="text"
               icon={<RedoOutlined />}
@@ -289,7 +290,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
 
         <div style={{ width: 1, height: 20, backgroundColor: '#f0f0f0' }} />
 
-        <Tooltip title="保存草稿">
+        <Tooltip title={tf('保存草稿')}>
           <Button
             type="text"
             icon={<SaveOutlined />}
@@ -300,7 +301,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({ pageId }) => {
           </Button>
         </Tooltip>
 
-        <Tooltip title="在新窗口预览">
+        <Tooltip title={tf('在新窗口预览')}>
           <Button
             type="text"
             icon={<EyeOutlined />}

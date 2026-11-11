@@ -67,6 +67,7 @@ import { createCameraModes, type CameraMode } from './cameraModes';
 import { KNOB_DOCS, applyKnobPatch, boundsStrideFor, parseKnobs, type VrKnobs } from './knobs';
 import { classifyDevice, collectSignals, pickTierUrl, probeWebGPU, type DeviceProfile } from './deviceProfile';
 import type { LabPageProps } from '../labs/registry';
+import { tf } from '@/i18n/dict';
 
 /** 需要"默认翻转"兜底的高斯格式（与生产 SparkEngineAdapter 规则一致） */
 const FLIP_FORMATS = new Set(['spz', 'ply', 'splat', 'ksplat', 'rad', 'pcsogs', 'pcsogszip']);
@@ -2155,7 +2156,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
       {/* GPU 路径（实验）：同一份瓦片清单 + 同一套机位，交给 WebGPU 渲染器 */}
       {useGpuPath && (cfg.tiles || isGpuBundle) && (
         <iframe
-          title="WebGPU 渲染路径（实验）"
+          title={tf('WebGPU 渲染路径（实验）')}
           src={gpuSrc}
           style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 'none' }}
           allow="fullscreen"
@@ -2180,7 +2181,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           border: '1px solid rgba(255,170,90,.6)', color: '#ffe6c8',
           font: '12px/1.5 system-ui, sans-serif', maxWidth: '92vw',
         }}>
-          本机无 WebGPU ⇒ <b>已自动回退 WebGL2 路径</b>（画质/性能低于 WebGPU 路径）。
+          本机无 WebGPU ⇒ <b>{tf('已自动回退 WebGL2 路径')}</b>（画质/性能低于 WebGPU 路径）。
           iOS 需 Safari 18+/iOS 18+；Android 需 Chrome 113+ 且开启硬件加速。加 <code>?fallback=0</code> 可关闭回退。
         </div>
       )}
@@ -2199,6 +2200,22 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
       >
         {hudOff ? '显示面板' : '隐藏面板'}
       </button>
+      {/* 真机测试入口：手机扫码/输入即可用同一引擎渲染（免装包） */}
+      <a
+        href={`${import.meta.env.BASE_URL}mobile-test.html`}
+        target="_blank"
+        rel="noreferrer"
+        title="真机测试：手机打开可直接调用官方 LOD 引擎渲染"
+        style={{
+          position: 'absolute', right: 12, bottom: 44, zIndex: 30,
+          padding: '6px 10px', borderRadius: 8, cursor: 'pointer', textDecoration: 'none',
+          background: 'rgba(16,42,30,.72)', color: '#8ef0b4',
+          border: '1px solid rgba(80,200,140,.45)',
+          font: '12px/1 system-ui, sans-serif', backdropFilter: 'blur(4px)',
+        }}
+      >
+        🧪 真机测试
+      </a>
       {/* 左上：配置与开关（?hud=0 时用 display:none 隐藏，便于截图/自动化） */}
       <div style={{ ...panel, top: panelTop, left: 12, display: hudOff ? 'none' : undefined }}>
         <div style={{ fontWeight: 700, marginBottom: 6 }}>
@@ -2206,13 +2223,13 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
         </div>
 
         <div style={rowStyle}>
-          <span>模型<Info tip="当前渲染的资产地址。点「模型库」可换模型；库记录会同时带上【朝向变换】与【镜头坐标】。" /></span>
+          <span>{tf('模型')}<Info tip="当前渲染的资产地址。点「模型库」可换模型；库记录会同时带上【朝向变换】与【镜头坐标】。" /></span>
           <b title={cfg.model} style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {modelLabel || cfg.model.split('/').pop()}
           </b>
         </div>
         <div style={rowStyle}>
-          <span>加载<Info tip="本次加载耗时（毫秒级分段）：下载 / 解码上传 / 朝向变换 / 首帧上屏。加载期帧内探针采不到，必须单独打点；详情见「参数说明」里的逐条明细。" /></span>
+          <span>{tf('加载')}<Info tip="本次加载耗时（毫秒级分段）：下载 / 解码上传 / 朝向变换 / 首帧上屏。加载期帧内探针采不到，必须单独打点；详情见「参数说明」里的逐条明细。" /></span>
           <b
             title={loadSum?.last ? formatLoad(loadSum.last) : '尚未加载'}
             style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -2221,7 +2238,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           </b>
         </div>
         <div style={rowStyle}>
-          <span>预算<Info tip="目标基元数上限 = lodSplatCount × lodSplatScale。★ 只有开了 LoD 树（?lod=1）才真正生效；不开时它只是上限参考，实际参与排序的是全量基元。" /></span>
+          <span>{tf('预算')}<Info tip="目标基元数上限 = lodSplatCount × lodSplatScale。★ 只有开了 LoD 树（?lod=1）才真正生效；不开时它只是上限参考，实际参与排序的是全量基元。" /></span>
           <b style={{ opacity: cfg.enableLod ? 1 : 0.55 }}>
             {fmt(cfg.budget.lodSplatCount)}
             {cfg.budget.lodSplatScale !== 1 ? ` × ${cfg.budget.lodSplatScale}` : ''}
@@ -2229,7 +2246,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           </b>
         </div>
         <div style={rowStyle}>
-          <span>剔除<Info tip="实例级视锥剔除（Stage 2）：视锥外的瓦片/实例直接不进管线。关掉=所有实例都参与排序与混合。" /></span>
+          <span>{tf('剔除')}<Info tip="实例级视锥剔除（Stage 2）：视锥外的瓦片/实例直接不进管线。关掉=所有实例都参与排序与混合。" /></span>
           <b style={{ color: cfg.culling ? '#6ee7a8' : '#8fa3c0' }}>{cfg.culling ? 'on' : 'off'}</b>
         </div>
         <div style={rowStyle}>
@@ -2296,11 +2313,11 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           </b>
         </div>
         <div style={rowStyle}>
-          <span>镜头<Info tip="是否套用模型库里的 camera_params。自动=按包围盒自动构图；模型自带=用作者保存的机位（fov 也一并套用）。" /></span>
+          <span>{tf('镜头')}<Info tip="是否套用模型库里的 camera_params。自动=按包围盒自动构图；模型自带=用作者保存的机位（fov 也一并套用）。" /></span>
           <b>{cfg.pose ? '模型自带' : '自动'} · fov {cfg.fov ?? 50}°</b>
         </div>
         <div style={rowStyle}>
-          <span>朝向<Info tip="模型自带 modelTransform（DB 里的 renderConfig）。不套会出现倒立/翻转；无记录时用生产同款兜底：Z 轴 180°。?flip=0 可关闭兜底。" /></span>
+          <span>{tf('朝向')}<Info tip="模型自带 modelTransform（DB 里的 renderConfig）。不套会出现倒立/翻转；无记录时用生产同款兜底：Z 轴 180°。?flip=0 可关闭兜底。" /></span>
           <b title={transformLabel(cfg, live?.transform)} style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {transformLabel(cfg, live?.transform)}
           </b>
@@ -2369,7 +2386,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
         </div>
         {camMode !== 'orbit' && (
           <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
-            <span style={{ fontSize: 11, color: '#9fb3cc' }}>移动</span>
+            <span style={{ fontSize: 11, color: '#9fb3cc' }}>{tf('移动')}</span>
             <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               {([
                 ['forward', '▲ 前'],
@@ -2428,7 +2445,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           </div>
         )}
         <div style={rowStyle}>
-          <span>取景<Info tip="模型包围盒的屏幕投影覆盖率。过低=缩成一小团，>95%=溢出视口；『内部/贴脸』形态只要求画面有内容。" /></span>
+          <span>{tf('取景')}<Info tip="模型包围盒的屏幕投影覆盖率。过低=缩成一小团，>95%=溢出视口；『内部/贴脸』形态只要求画面有内容。" /></span>
           <b
             title={framing && framing.reasons.length ? framing.reasons.join('；') : undefined}
             style={{ color: framing && !framing.ok ? '#ff9a9a' : undefined }}
@@ -2439,7 +2456,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           </b>
         </div>
         <div style={rowStyle}>
-          <span>自动降档<Info tip="Governor（Stage 3）：按帧时间 p90 反馈自动调渲染分辨率/排序节流。一次只动一级，300ms 冻结窗，3× 目标触发熔断。" /></span>
+          <span>{tf('自动降档')}<Info tip="Governor（Stage 3）：按帧时间 p90 反馈自动调渲染分辨率/排序节流。一次只动一级，300ms 冻结窗，3× 目标触发熔断。" /></span>
           <b
             style={{ color: gov?.auto ? '#b8f5d3' : undefined }}
             title={gov ? `目标 ${gov.target}ms` : undefined}
@@ -2471,7 +2488,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
               <b>{cfg.budget.coneFov0}°</b>
             </div>
             <div style={{ ...rowStyle, opacity: 0.85 }}>
-              <span>格阵<Info tip="同一资产复制 N×N 实例，用于【实例级剔除】压力测试（不是真实瓦片；真瓦片用 ?tiles=）。" /></span>
+              <span>{tf('格阵')}<Info tip="同一资产复制 N×N 实例，用于【实例级剔除】压力测试（不是真实瓦片；真瓦片用 ?tiles=）。" /></span>
               <b>{cfg.grid}×{cfg.grid}</b>
             </div>
             <div style={{ marginTop: 6, marginBottom: 2, opacity: 0.55, fontSize: 11 }}>
@@ -2533,28 +2550,28 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
                 ))}
               </div>
             )}
-            <div style={{ marginTop: 6, marginBottom: 2, opacity: 0.55, fontSize: 11 }}>模型信息（来自模型库记录）</div>
+            <div style={{ marginTop: 6, marginBottom: 2, opacity: 0.55, fontSize: 11 }}>{tf('模型信息（来自模型库记录）')}</div>
             <div style={{ ...rowStyle, opacity: 0.85 }}>
-              <span>格式<Info tip="该模型能加载到这个格式（pcsogs 会被自动回退到 .sog 打包版；lod-meta 不可用）。" /></span>
+              <span>{tf('格式')}<Info tip="该模型能加载到这个格式（pcsogs 会被自动回退到 .sog 打包版；lod-meta 不可用）。" /></span>
               <b>{modelMeta?.format ?? classifyUrl(cfg.model).format}</b>
             </div>
             <div style={{ ...rowStyle, opacity: 0.85 }}>
-              <span>体积<Info tip="缓存里记录的资产大小（仅提示，不代表运行时显存占用）。" /></span>
+              <span>{tf('体积')}<Info tip="缓存里记录的资产大小（仅提示，不代表运行时显存占用）。" /></span>
               <b>{modelMeta?.bytes ? formatBytes(modelMeta.bytes) : '—'}</b>
             </div>
             <div style={{ ...rowStyle, opacity: 0.85 }}>
-              <span>来源<Info tip="内置兜底（仓库内资产）或官网模型库（/api/v1/models/public）。" /></span>
+              <span>{tf('来源')}<Info tip="内置兜底（仓库内资产）或官网模型库（/api/v1/models/public）。" /></span>
               <b>{modelMeta ? (modelMeta.source === 'library' ? '官网模型库' : '内置') : 'URL / 内置'}</b>
             </div>
             <div style={{ ...rowStyle, opacity: 0.85 }}>
-              <span>库记录<Info tip="该模型在库里是否带镜头（camera_params）与朝向（modelTransform）。两者决定点选后是否自动摆正/对焦。" /></span>
+              <span>{tf('库记录')}<Info tip="该模型在库里是否带镜头（camera_params）与朝向（modelTransform）。两者决定点选后是否自动摆正/对焦。" /></span>
               <b>
                 镜头{modelMeta?.cameraParams ? '✓' : '—'} · 朝向{modelMeta?.modelTransform ? '✓' : '—'}
                 {modelMeta?.hasLod ? ' · 有LoD' : ''}
               </b>
             </div>
             <div style={{ ...rowStyle, opacity: 0.7 }}>
-              <span>引擎实测<Info tip="Spark 渲染器实际状态：LoD 是否真的开启 / 分页器是否建立（配置写了不代表引擎接管）。" /></span>
+              <span>{tf('引擎实测')}<Info tip="Spark 渲染器实际状态：LoD 是否真的开启 / 分页器是否建立（配置写了不代表引擎接管）。" /></span>
               <b>lod={live?.enableLod ? 'on' : 'off'} pager={live?.pager ? 'y' : 'n'}</b>
             </div>
           </>
@@ -2567,8 +2584,8 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           <a style={{ ...btnStyle, textDecoration: 'none' }} href={toVrLabUrl({ model: cfg.model, grid: cfg.grid }, !cfg.vr)}>
             切到 {cfg.vr ? 'BASELINE' : '优化档'}
           </a>
-          <button style={btnStyle} onClick={() => setNonce((n) => n + 1)}>重载</button>
-          <button style={btnStyle} onClick={exportReport}>导出报告</button>
+          <button style={btnStyle} onClick={() => setNonce((n) => n + 1)}>{tf('重载')}</button>
+          <button style={btnStyle} onClick={exportReport}>{tf('导出报告')}</button>
           <button style={btnStyle} onClick={() => setShowDetail((v) => !v)}>{showDetail ? '收起参数' : '参数说明'}</button>
         </div>
         <div style={{ marginTop: 8, color: error ? '#ff8f8f' : '#8fa3c0', fontSize: 11 }}>{error ?? status}</div>
@@ -2597,7 +2614,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
             color: '#dfe6f2',
             whiteSpace: 'nowrap',
           }}
-          title="左 A / 右 B 共用同一台相机：两屏差异只可能来自资产档位或运行时参数。SSIM 每秒刷新。"
+          title={tf('左 A / 右 B 共用同一台相机：两屏差异只可能来自资产档位或运行时参数。SSIM 每秒刷新。')}
         >
           <span>A：{cfg.vr ? '优化' : '基线'} · {cfg.model.split('/').pop()}</span>
           <span style={{ opacity: 0.45 }}>|</span>
@@ -2631,26 +2648,26 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
               <b>{summary.frame.fps}</b>
             </div>
             <div style={rowStyle}>
-              <span>帧时间 p50 / p90<Info tip="帧间隔中位与 90 分位（ms）。15s 内 60fps≈16.7ms；p90 明显高于 p50 说明有抖动。" /></span>
+              <span>{tf('帧时间 p50 / p90')}<Info tip="帧间隔中位与 90 分位（ms）。15s 内 60fps≈16.7ms；p90 明显高于 p50 说明有抖动。" /></span>
               <b>{summary.frame.p50} / {summary.frame.p90}</b>
             </div>
             <div style={rowStyle}>
-              <span>排序次数/s<Info tip="每秒深度排序次数：相机在动时≈60；静止应为 0（说明「时间维减法」生效）。排序是 3DGS 移动端第一瓶颈。" /></span>
+              <span>{tf('排序次数/s')}<Info tip="每秒深度排序次数：相机在动时≈60；静止应为 0（说明「时间维减法」生效）。排序是 3DGS 移动端第一瓶颈。" /></span>
               <b>{summary.sortsPerSec}</b>
             </div>
             <div style={rowStyle}>
-              <span>参与高斯<Info tip="本帧实际参与排序/混合的基元数（activeSplats）。预算生效时应 ≤ maxSplats×1.05。" /></span>
+              <span>{tf('参与高斯')}<Info tip="本帧实际参与排序/混合的基元数（activeSplats）。预算生效时应 ≤ maxSplats×1.05。" /></span>
               <b>{fmt(summary.activeSplats.last)}</b>
             </div>
             <div style={rowStyle}>
-              <span>保留实例<Info tip="实例级剔除后保留/总数（keptTiles/totalTiles）。多瓦片场景看这个判断剔除是否真在干活。" /></span>
+              <span>{tf('保留实例')}<Info tip="实例级剔除后保留/总数（keptTiles/totalTiles）。多瓦片场景看这个判断剔除是否真在干活。" /></span>
               <b>{summary.keptTiles}/{summary.totalTiles}</b>
             </div>
 
             {showDetail && (
               <>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
-                  <span>帧时间 p99<Info tip="99 分位（ms）：反映卡顿尖峰。目标 ≤2×p50。" /></span>
+                  <span>{tf('帧时间 p99')}<Info tip="99 分位（ms）：反映卡顿尖峰。目标 ≤2×p50。" /></span>
                   <b>{summary.frame.p99}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
@@ -2666,7 +2683,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
                   <b>{summary.sortAll.p50}/{summary.sortAll.p90}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
-                  <span>回读 / Worker<Info tip="GPU 深度回读（read）与 Worker 排序（sort）各自的 p50。回读大=带宽瓶颈；Worker 大=CPU 排序瓶颈。" /></span>
+                  <span>{tf('回读 / Worker')}<Info tip="GPU 深度回读（read）与 Worker 排序（sort）各自的 p50。回读大=带宽瓶颈；Worker 大=CPU 排序瓶颈。" /></span>
                   <b>{summary.read.p50} / {summary.sort.p50}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
@@ -2674,26 +2691,26 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
                   <b>{summary.lod.p50}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
-                  <span>预算上限<Info tip="当前 maxSplats（排序/混合的硬上限）。" /></span>
+                  <span>{tf('预算上限')}<Info tip="当前 maxSplats（排序/混合的硬上限）。" /></span>
                   <b>{fmt(summary.maxSplats)}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
-                  <span>排序带宽<Info tip="估算 = 参与高斯 × 8B（回读4B+回传4B）× 排序次数/s。百万高斯@30Hz ≈ 240MB/s。" /></span>
+                  <span>{tf('排序带宽')}<Info tip="估算 = 参与高斯 × 8B（回读4B+回传4B）× 排序次数/s。百万高斯@30Hz ≈ 240MB/s。" /></span>
                   <b>{summary.sortBandwidthMBps} MB/s</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.85 }}>
-                  <span>分页 队列/常驻<Info tip="RAD 分页待取队列长度 / 常驻页数。非 0 说明分页流式在跑（需 ?paged）。" /></span>
+                  <span>{tf('分页 队列/常驻')}<Info tip="RAD 分页待取队列长度 / 常驻页数。非 0 说明分页流式在跑（需 ?paged）。" /></span>
                   <b>{summary.chunksQueued}/{summary.pagesResident}</b>
                 </div>
                 <div style={{ ...rowStyle, opacity: 0.6 }}>
-                  <span>样本<Info tip="探针当前窗口的帧数与时间跨度（用于判断读数可信度）。" /></span>
+                  <span>{tf('样本')}<Info tip="探针当前窗口的帧数与时间跨度（用于判断读数可信度）。" /></span>
                   <b>{summary.sampleCount} 帧 / {summary.durationMs}ms</b>
                 </div>
               </>
             )}
           </>
         ) : (
-          <div style={{ opacity: 0.7 }}>等待数据…</div>
+          <div style={{ opacity: 0.7 }}>{tf('等待数据…')}</div>
         )}
       </div>
 

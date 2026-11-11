@@ -17,6 +17,7 @@ import { message } from '@/shared/message';
 import { ApiOutlined, SaveOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons';
 import { settingsApi } from './api';
 import { getApiBase, setApiBase, getShareBase, setShareBase } from '@/utils/apiConfig';
+import { tf } from '@/i18n/dict';
 
 const { Text, Paragraph } = Typography;
 
@@ -98,7 +99,7 @@ const ServiceEndpointPanel: React.FC = () => {
   const handleTest = useCallback(async () => {
     const base = value.trim();
     if (!base) {
-      setTestMsg({ type: 'error', text: '请先填写后端 API 地址' });
+      setTestMsg({ type: 'error', text: tf('请先填写后端 API 地址') });
       return;
     }
     setTesting(true);
@@ -107,8 +108,8 @@ const ServiceEndpointPanel: React.FC = () => {
     setTesting(false);
     setTestMsg(
       ok
-        ? { type: 'success', text: '✅ 后端可访问，保存后即可生效' }
-        : { type: 'error', text: '❌ 无法访问该地址（请确认后端已启动且地址正确）' },
+        ? { type: 'success', text: tf('✅ 后端可访问，保存后即可生效') }
+        : { type: 'error', text: tf('❌ 无法访问该地址（请确认后端已启动且地址正确）') },
     );
   }, [value, probe]);
 
@@ -121,7 +122,8 @@ const ServiceEndpointPanel: React.FC = () => {
     if (base && isLocalDevEnv() && isHardcodedIpHost(base)) {
       setTestMsg({
         type: 'warning',
-        text: '⚠️ 当前为本地开发环境，API 地址不允许保存 IP/局域网地址。生产部署时在服务器上配置域名（如 https://api.your-domain.com）。开发环境请留空，使用 Vite proxy 同域代理。\n\n💡 提示：下方的「分享链接基础地址」可以正常填写 IP 地址（用于手机扫码）。',
+        // ★ 换行必须用真换行符（'\\n' 只写一个字面反斜杠+n 会在界面上原样显示）
+        text: tf('⚠️ 当前为本地开发环境，API 地址不允许保存 IP/局域网地址。生产部署时在服务器上配置域名（如 https://api.your-domain.com）。开发环境请留空，使用 Vite proxy 同域代理。\n\n💡 提示：下方的「分享链接基础地址」可以正常填写 IP 地址（用于手机扫码）。'),
       });
       return;
     }
@@ -133,7 +135,7 @@ const ServiceEndpointPanel: React.FC = () => {
       if (base) {
         const ok = await probe(base);
         if (!ok) {
-          setTestMsg({ type: 'error', text: '⚠️ 当前环境探活不通，但仍已保存到数据库；部署到该地址可达的环境即可生效' });
+          setTestMsg({ type: 'error', text: tf('⚠️ 当前环境探活不通，但仍已保存到数据库；部署到该地址可达的环境即可生效') });
         }
       }
       await settingsApi.saveServiceEndpoints([
@@ -145,7 +147,7 @@ const ServiceEndpointPanel: React.FC = () => {
       setShareBase(shareBase);  // ★ share_base_url 无条件写入（含 IP）
       setCurrent(base || '(同域代理默认)');
       setCurrentShareBase(shareBase || '(当前网页地址)');
-      message.success('已保存并写入数据库，前端将指向该后端地址');
+      message.success(tf('已保存并写入数据库，前端将指向该后端地址'));
     } catch (err: any) {
       message.error(err?.response?.data?.detail || '保存失败');
     } finally {
@@ -191,7 +193,7 @@ const ServiceEndpointPanel: React.FC = () => {
             <span style={{ color: '#faad14', fontSize: 12 }}>
               当前是本地开发环境（localhost），填写的地址包含 IP 或局域网地址。此地址换机器后将失效，
               且会导致 CORS 跨域问题。生产环境请使用域名（如 <strong>https://api.your-domain.com</strong>），
-              开发环境请<strong>留空</strong>使用 Vite proxy 同域代理。
+              开发环境请<strong>{tf('留空')}</strong>使用 Vite proxy 同域代理。
             </span>
           }
         />
@@ -199,7 +201,7 @@ const ServiceEndpointPanel: React.FC = () => {
 
       <Space.Compact style={{ width: '100%', maxWidth: 560 }}>
         <Input
-          placeholder="例如: https://api.your-domain.com（同域部署请留空）"
+          placeholder={tf('例如: https://api.your-domain.com（同域部署请留空）')}
           value={value}
           onChange={(e) => setValue(e.target.value)}
           disabled={loading}
@@ -220,7 +222,7 @@ const ServiceEndpointPanel: React.FC = () => {
         </Paragraph>
         <Space.Compact style={{ width: '100%', maxWidth: 560 }}>
           <Input
-            placeholder="例如: https://www.your-domain.com 或 http://192.168.1.100:80"
+            placeholder={tf('例如: https://www.your-domain.com 或 http://192.168.1.100:80')}
             value={shareBaseValue}
             onChange={(e) => setShareBaseValue(e.target.value)}
             disabled={loading}
@@ -269,7 +271,7 @@ const ServiceEndpointPanel: React.FC = () => {
           style={{ marginTop: 12 }}
           type={testMsg.type}
           showIcon
-          message={testMsg.text}
+          message={<span style={{ whiteSpace: 'pre-line' }}>{testMsg.text}</span>}
         />
       )}
     </div>

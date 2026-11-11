@@ -1,0 +1,19 @@
+{
+ "上传了新模型": {"en-US":"Uploaded a new model","ja-JP":"新しいモデルをアップロード","ko-KR":"새 모델 업로드","fr-FR":"A importé un nouveau modèle","ru-RU":"Загрузил новую модель","es-ES":"Subió un nuevo modelo","de-DE":"Neues Modell hochgeladen","pt-BR":"Enviou um novo modelo","ar-SA":"رفع نموذجًا جديدًا"},
+ "审核通过": {"en-US":"Approved","ja-JP":"承認","ko-KR":"승인","fr-FR":"Approuvé","ru-RU":"Одобрено","es-ES":"Aprobado","de-DE":"Genehmigt","pt-BR":"Aprovado","ar-SA":"تمت الموافقة"},
+ "审核驳回": {"en-US":"Rejected","ja-JP":"却下","ko-KR":"반려","fr-FR":"Rejeté","ru-RU":"Отклонено","es-ES":"Rechazado","de-DE":"Abgelehnt","pt-BR":"Rejeitado","ar-SA":"تم الرفض"},
+ "更新了模型": {"en-US":"Updated a model","ja-JP":"モデルを更新","ko-KR":"모델 업데이트","fr-FR":"A mis à jour un modèle","ru-RU":"Обновил модель","es-ES":"Actualizó un modelo","de-DE":"Modell aktualisiert","pt-BR":"Atualizou um modelo","ar-SA":"حدّث نموذجًا"},
+ "删除了模型": {"en-US":"Deleted a model","ja-JP":"モデルを削除","ko-KR":"모델 삭제","fr-FR":"A supprimé un modèle","ru-RU":"Удалил модель","es-ES":"Eliminó un modelo","de-DE":"Modell gelöscht","pt-BR":"Excluiu um modelo","ar-SA":"حذف نموذجًا"},
+ "审核模型": {"en-US":"Reviewed a model","ja-JP":"モデルを審査","ko-KR":"모델 검토","fr-FR":"A validé un modèle","ru-RU":"Проверил модель","es-ES":"Revisó un modelo","de-DE":"Modell geprüft","pt-BR":"Revisou um modelo","ar-SA":"راجع نموذجًا"},
+ "发布到官网": {"en-US":"Published to the website","ja-JP":"公式サイトに公開","ko-KR":"웹사이트에 게시","fr-FR":"Publié sur le site","ru-RU":"Опубликовал на сайте","es-ES":"Publicado en el sitio","de-DE":"Auf der Website veröffentlicht","pt-BR":"Publicado no site","ar-SA":"نُشر على الموقع"},
+ "手动": {"en-US":"Manual","ja-JP":"手動","ko-KR":"수동","fr-FR":"Manuel","ru-RU":"Вручную","es-ES":"Manual","de-DE":"Manuell","pt-BR":"Manual","ar-SA":"يدوي"},
+ "命令行": {"en-US":"CLI","ja-JP":"コマンドライン","ko-KR":"명령줄","fr-FR":"Ligne de commande","ru-RU":"Командная строка","es-ES":"Línea de comandos","de-DE":"Kommandozeile","pt-BR":"Linha de comando","ar-SA":"سطر الأوامر"},
+ "模型总数": {"en-US":"Total models","ja-JP":"モデル総数","ko-KR":"전체 모델","fr-FR":"Total des modèles","ru-RU":"Всего моделей","es-ES":"Total de modelos","de-DE":"Modelle gesamt","pt-BR":"Total de modelos","ar-SA":"إجمالي النماذج"},
+ "用户总数": {"en-US":"Total users","ja-JP":"ユーザー総数","ko-KR":"전체 사용자","fr-FR":"Total des utilisateurs","ru-RU":"Всего пользователей","es-ES":"Total de usuarios","de-DE":"Benutzer gesamt","pt-BR":"Total de usuários","ar-SA":"إجمالي المستخدمين"},
+ "引擎版本": {"en-US":"Engine version","ja-JP":"エンジンバージョン","ko-KR":"엔진 버전","fr-FR":"Version du moteur","ru-RU":"Версия движка","es-ES":"Versión del motor","de-DE":"Engine-Version","pt-BR":"Versão do motor","ar-SA":"إصدار المحرك"},
+ "待审核模型": {"en-US":"Models pending review","ja-JP":"審査待ちモデル","ko-KR":"검토 대기 모델","fr-FR":"Modèles en attente de validation","ru-RU":"Модели на проверке","es-ES":"Modelos pendientes de revisión","de-DE":"Modelle in Prüfung","pt-BR":"Modelos aguardando revisão","ar-SA":"نماذج بانتظار المراجعة"},
+ "平台健康": {"en-US":"Platform health","ja-JP":"プラットフォーム状態","ko-KR":"플랫폼 상태","fr-FR":"État de la plateforme","ru-RU":"Состояние платформы","es-ES":"Estado de la plataforma","de-DE":"Plattformstatus","pt-BR":"Saúde da plataforma","ar-SA":"سلامة المنصة"},
+ "正常": {"en-US":"Normal","ja-JP":"正常","ko-KR":"정상","fr-FR":"Normal","ru-RU":"Нормально","es-ES":"Normal","de-DE":"Normal","pt-BR":"Normal","ar-SA":"طبيعي"},
+ "高风险": {"en-US":"High risk","ja-JP":"高リスク","ko-KR":"고위험","fr-FR":"Risque élevé","ru-RU":"Высокий риск","es-ES":"Riesgo alto","de-DE":"Hohes Risiko","pt-BR":"Risco alto","ar-SA":"خطورة عالية"},
+ "合计": {"en-US":"Total","ja-JP":"合計","ko-KR":"합계","fr-FR":"Total","ru-RU":"Итого","es-ES":"Total","de-DE":"Gesamt","pt-BR":"Total","ar-SA":"الإجمالي"}
+}

@@ -9,6 +9,7 @@ import ParkOverviewStudioPage from './pages/ParkOverviewStudioPage';
 import { PublishedViewerPage } from './pages/PublishedViewerPage';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
 import { AdminEntry } from './admin';
+import { App as AntdApp } from 'antd';
 import { fetchNavMenus } from './services/templateService';
 import type { NavMenuItem, PageContext } from './types/template';
 import { LegacyPage } from './core/template/LegacyPage';
@@ -16,6 +17,7 @@ import { readMenuEngine } from './core/template/resolveViewer';
 import { TemplateRenderer } from './core/template/TemplateRenderer';
 import { findLabPage } from './labs/registry';
 import './App.css';
+import { tf } from '@/i18n/dict';
 
 // 搭建器编辑器 - 懒加载（代码量大，独立路由入口）
 const LazyEditorApp = lazy(() =>
@@ -46,22 +48,33 @@ const LazySpaceHallsPage = lazy(() =>
   import('./showroom/SpaceHallsPage').then((mod) => ({ default: mod.SpaceHallsPage })),
 );
 
+// ★ 3D 空间编辑（独立路由 /spatial-editor，无后台壳）：后台菜单页用 iframe 内嵌它
+const LazySpatialComposer = lazy(() =>
+  import('./admin/modules/spatial-composer').then((mod) => ({ default: mod.SpatialComposerPage })),
+);
+
 // ★ 官方 SuperSplat 编辑器（带模型库）- 懒加载
 const LazySplatEditorPage = lazy(() =>
   import('./admin/modules/settings/SplatEditorPage').then((mod) => ({ default: mod.default })),
 );
 
-// 语言切换组件
+// 语言切换组件（多语言：zh/en/ja/ko，原生 select 零依赖、可访问）
 function LanguageSwitcher() {
-  const { language, toggleLanguage } = useLanguage();
-  const isZh = language === 'zh-CN';
-  // 显示「目标语言」而非当前语言，作为动作按钮语义更明确；加 aria-label 提升可访问性
-  const label = isZh ? 'EN' : '中文';
-  const ariaLabel = isZh ? '切换到英文' : 'Switch to English';
+  const { language, setLanguage, languages } = useLanguage();
   return (
-    <button className="language-switcher" onClick={toggleLanguage} aria-label={ariaLabel} title={ariaLabel}>
-      <span aria-hidden="true">🌐 </span>{label}
-    </button>
+    <label className="language-switcher" title={tf('切换语言 / Switch language')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <span aria-hidden="true">🌐</span>
+      <select
+        value={language}
+        aria-label={tf('切换语言 / Switch language')}
+        onChange={(e) => setLanguage(e.target.value as keyof typeof languages)}
+        style={{ background: 'transparent', border: 'none', color: 'inherit', font: 'inherit', cursor: 'pointer', outline: 'none' }}
+      >
+        {Object.entries(languages).map(([code, cfg]) => (
+          <option key={code} value={code} style={{ color: '#000' }}>{cfg.nativeName}</option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -542,12 +555,24 @@ export default function App() {
           <Route
             path="/editor/:pageId"
             element={
-              <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>加载编辑器...</div>}>
+              <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>{tf('加载编辑器...')}</div>}>
                 <LazyEditorApp />
               </Suspense>
             }
           />
           
+          {/* ★ 3D 空间编辑本体（后台菜单页 iframe 嵌入；也可直接访问/调试） */}
+          <Route
+            path="/spatial-editor"
+            element={
+              <Suspense fallback={<div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>{tf('编辑器加载中…')}</div>}>
+                <AntdApp>
+                  <LazySpatialComposer />
+                </AntdApp>
+              </Suspense>
+            }
+          />
+
           {/* 前台应用（含实验台：由 labs/registry 与后台 nav_menus 共同决定，不写死路由） */}
           <Route path="/*" element={<AppContent />} />
         </Routes>

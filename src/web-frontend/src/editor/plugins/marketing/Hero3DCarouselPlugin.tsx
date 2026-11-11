@@ -5,6 +5,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -18,7 +19,7 @@ interface Hero3DCarouselRendererProps {
 }
 
 const Hero3DCarouselRenderer: React.FC<Hero3DCarouselRendererProps> = ({
-  title = '3D展示',
+  title = tf('3D展示'),
   subtitle = '描述文字',
   modelIds = [],
   autoPlay = true,
@@ -217,12 +218,12 @@ export const Hero3DCarouselPlugin: IComponentPlugin = {
   category: ComponentCategory.MARKETING,
   version: '1.0.0',
   icon: '🎠',
-  description: '全宽Hero区域，背景渐变 + 3D模型轮播展示',
+  description: tf('全宽Hero区域，背景渐变 + 3D模型轮播展示'),
 
   renderer: Hero3DCarouselRenderer as React.FC<Record<string, unknown>>,
 
   defaultConfig: {
-    title: '3D展示',
+    title: tf('3D展示'),
     subtitle: '描述文字',
     modelIds: [],
     autoPlay: true,

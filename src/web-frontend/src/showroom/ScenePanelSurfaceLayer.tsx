@@ -11,13 +11,15 @@
  *   · 离屏暂停取数（相机背面 / 超距）
  * 交互：点击面板 → 定位关联商品（raycast 命中真 3D 平面）
  *
- * 备注：本层与 `ScenePanelLayer` 暂时并存（可一键回退）；取数逻辑后续抽成公共 hook 去重。
+ * 备注：旧 DOM 投影层 `ScenePanelLayer` 已按审查项 #5 删除（其取数工具早已抽进 panelFrameUtils.ts）；
+ * 离屏检查与逐帧刷新走共享 ticker（src/overlay/ticker.ts，审查项 #2：全页只允许一条 rAF）。
  * @date 2026-09-19
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { cameraPoseKey, subscribe } from '@/overlay/ticker';
 import type { ManifestPanel } from './manifestClient';
 import { panelNormalOfYaw } from '@/admin/modules/scene-composer/types';
 import { PanelSurfaceRenderer, type PanelComponent, type PanelFrameView } from './panelSurfaceRenderer';
@@ -33,7 +35,7 @@ const MAX_FETCH_DISTANCE_M = 30;
 
 
 /** 把帧 + 断连状态折算成渲染层视图（渲染层不碰网络/时间语义） */
-function toView(
+export function toView(
   panel: ManifestPanel,
   frame: PanelFramePayload | null,
   history: number[],
@@ -85,6 +87,7 @@ interface PanelBridgeProps {
 /** 单面板桥接：负责取数 + 把状态推给真 3D 渲染层（不产出 DOM） */
 function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEntityId }: PanelBridgeProps) {
   const [frame, setFrame] = useState<PanelFramePayload | null>(null);
+  const frameRef = useRef<PanelFramePayload | null>(null);
   const [history, setHistory] = useState<number[]>([]);
   const historyRef = useRef<number[]>([]);
   const lastOkAtRef = useRef<number>(Date.now());
@@ -96,9 +99,17 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
   /** 永久失败（403/404）或卸载 → 停止轮询（沿用旧语义） */
   const stoppedRef = useRef(false);
 
-  // 断连走字：每秒刷新本地时钟
+  // 断连走字：每秒刷新本地时钟——但只在「过期计数真的在走字」时推进 state。
+  // 活数据/演示态下返回原值让 React bail-out：否则 12 面板 × 1s 的重渲染风暴会照常
+  // 触发 updateFrame（审查项 #3：渲染器侧 diff 挡重绘，这里挡的是无谓的 React 轮次）。
   useEffect(() => {
-    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    const t = window.setInterval(() => {
+      setNowTick((prev) => {
+        const f = frameRef.current;
+        const running = !!f && !f.fallback;
+        return running && Date.now() - lastOkAtRef.current > PANEL_STALE_AFTER_MS ? Date.now() : prev;
+      });
+    }, 1000);
     return () => window.clearInterval(t);
   }, []);
 
@@ -110,12 +121,15 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
       title: panel.title ?? undefined,
       component: (panel.component ?? 'kpi') as PanelComponent,
       worldW: panel.size?.w,
+      worldH: panel.size?.h,
       orientation: 'surface',
       anchor: new THREE.Vector3(panel.worldAnchor[0], panel.worldAnchor[1], panel.worldAnchor[2]),
       // 朝向：后端 build_panels 归一后透传 rotationY（null/缺省 = +Z）
       normal: new THREE.Vector3(...panelNormalOfYaw(panel.rotationY ?? 0)),
       // 展签正文（component='sign'）：清单透传
       text: panel.text ?? undefined,
+      // ★ 2026-11-10 自定义版式：清单透传（缺省 = 历史鎏金样式）
+      layout: panel.layout ?? undefined,
       // 媒体地址（图片面板）：清单 binding.resource 透传
       mediaUrl: panel.binding?.resource || undefined,
       // ★ 视频声音模式（muted/near/always）：清单透传（缺省 near 近场自动）
@@ -123,7 +137,7 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
       instanceId: panel.instanceId ?? undefined,
     });
     return () => renderer.removePanel(panel.id);
-  }, [renderer, panel.id, panel.component, panel.size?.w, panel.worldAnchor, panel.title, panel.text, panel.instanceId, panel.rotationY, panel.binding?.resource, panel.audioMode]);
+  }, [renderer, panel.id, panel.component, panel.size?.w, panel.size?.h, panel.worldAnchor, panel.title, panel.text, panel.instanceId, panel.rotationY, panel.binding?.resource, panel.audioMode, panel.layout]);
 
   /**
    * 单次取数（轮询与「下钻立即刷新」共用）。
@@ -136,6 +150,7 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
         const f = await fetchPanelFrame(sceneId, panel.id, signal, entityRef.current);
         if (stoppedRef.current || !f) return;
         lastOkAtRef.current = Date.now();
+        frameRef.current = f;
         setFrame(f);
         if (panel.component === 'line') {
           const first = panel.binding.fields[0];
@@ -215,22 +230,22 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
   }, [sceneId, panel.id, panel.component, panel.binding.fields]);
 
   // 离屏判定（相机背面 / 超距 → 暂停取数）
+  // ★ 审查项 #2：不再自起 rAF——挂到全页唯一的共享 ticker（30fps 上限，回调自续订常驻轮询）
   useEffect(() => {
-    let raf = 0;
     const v = new THREE.Vector3();
     const forward = new THREE.Vector3();
     const panelPos = new THREE.Vector3(panel.worldAnchor[0], panel.worldAnchor[1], panel.worldAnchor[2]);
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
+    const h = subscribe((self) => {
       const cam = viewerRef.current?.getCamera();
-      if (!cam) return;
-      const dist = v.copy(panelPos).distanceTo(cam.position);
-      forward.set(0, 0, -1).applyQuaternion(cam.quaternion);
-      const inFront = v.copy(panelPos).sub(cam.position).dot(forward) > 0;
-      offscreenRef.current = !inFront || dist > MAX_FETCH_DISTANCE_M;
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+      if (cam) {
+        const dist = v.copy(panelPos).distanceTo(cam.position);
+        forward.set(0, 0, -1).applyQuaternion(cam.quaternion);
+        const inFront = v.copy(panelPos).sub(cam.position).dot(forward) > 0;
+        offscreenRef.current = !inFront || dist > MAX_FETCH_DISTANCE_M;
+      }
+      self.markDirty();
+    }, { maxFps: 30 });
+    return () => h.stop();
   }, [panel.worldAnchor, viewerRef]);
 
   // 状态 → 渲染层（数据/断连/高亮变化即重绘该面板纹理）
@@ -273,20 +288,26 @@ export function ScenePanelSurfaceLayer({
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   const [ready, setReady] = useState(false);
 
-  // 场景就绪后创建渲染器（Base3DViewer 的 scene 是异步就绪的）
+  // 场景就绪后创建渲染器（Base3DViewer 的 scene 是异步就绪的）——共享 ticker 轮询，就绪即退订
   useEffect(() => {
-    let raf = 0;
-    const boot = () => {
-      raf = requestAnimationFrame(boot);
+    const h = subscribe((self) => {
       const scene = viewerRef.current?.getScene();
-      if (!scene || rendererRef.current) return;
+      if (!scene || rendererRef.current) { self.markDirty(); return; }
       rendererRef.current = new PanelSurfaceRenderer({ scene });
       rendererRef.current.setCullDistance(cullM ?? 30);   // ★ 场景剔除阈值（海报/视频不受剔除）
+      if (import.meta.env.DEV) {
+        // 探针桥（tests/_overlay_perf_probe.mjs）：断言「数据不变时重绘次数=0」（审查项 #3）。
+        // total 含视频 rVFC 出画（合法非零）；frame 只计活数据帧视图触发的重绘——断言用后者。
+        (window as unknown as Record<string, unknown>).__panelPaintCount = () => ({
+          total: rendererRef.current?.paintCount ?? 0,
+          frame: rendererRef.current?.framePaintCount ?? 0,
+        });
+      }
       setReady(true);
-    };
-    raf = requestAnimationFrame(boot);
+      self.stop();
+    }, { maxFps: 30 });
     return () => {
-      cancelAnimationFrame(raf);
+      h.stop();
       rendererRef.current?.dispose();
       rendererRef.current = null;
     };
@@ -303,16 +324,25 @@ export function ScenePanelSurfaceLayer({
   }, [audioMuted, audioVolume, ready]);
 
   // 每帧：billboard 朝向 + LOD 档位 + 离屏剔除
+  // ★ 审查项 #2/#3 的门控：整页共享一条 ticker 循环（30fps 上限），且只有
+  //   「相机键变化」或「确有视频屏在出画」才跑 renderer.update(cam)——静止时机位
+  //   与距离都不变，update 的全部输出（可见性/LOD/朝向）也就都不变。
   useEffect(() => {
     if (!ready) return;
-    let raf = 0;
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
+    let lastCamKey = '';
+    const h = subscribe((self) => {
       const cam = viewerRef.current?.getCamera();
-      if (cam) rendererRef.current?.update(cam);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+      const renderer = rendererRef.current;
+      if (cam && renderer) {
+        const key = cameraPoseKey(cam);
+        if (key !== lastCamKey || renderer.needsVideoPaint()) {
+          lastCamKey = key;
+          renderer.update(cam);
+        }
+      }
+      self.markDirty();
+    }, { maxFps: 30 });
+    return () => h.stop();
   }, [ready, viewerRef]);
 
   // ★ 视频屏拖拽状态由 useVideoScrub 统一维护（2026-10-01 抽离消重）。ref 在组件顶部创建，

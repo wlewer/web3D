@@ -10,6 +10,7 @@
  */
 import { useEffect, useState } from 'react';
 import './SpaceHallsPage.css';
+import { tf } from '@/i18n/dict';
 
 interface PublicSceneCard {
   id: string;
@@ -59,7 +60,7 @@ export function SpaceHallsPage() {
           展厅列表加载失败（{error}），请确认后端服务可用后刷新重试
         </div>
       )}
-      {!error && loading && <div className="sph-status">加载中…</div>}
+      {!error && loading && <div className="sph-status">{tf('加载中…')}</div>}
       {!error && !loading && scenes.length === 0 && (
         <div className="sph-status">
           还没有已发布的展厅

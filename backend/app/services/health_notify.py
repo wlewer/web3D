@@ -176,13 +176,20 @@ def build_message(rep: dict, event: str) -> str:
         f"问题合计 {counts.get('total', 0)}（高 {counts.get('high', 0)} / "
         f"中 {counts.get('medium', 0)} / 低 {counts.get('low', 0)}）",
     ]
+    # 静默/抑制不等于问题消失：状态转绿时必须如实标注，避免"假恢复"
+    _sup = int(counts.get("suppressed") or 0)
+    if _sup > 0:
+        lines.append(f"注意：其中 {_sup} 项已按规则静默/抑制，未计入状态色"
+                     f"（静默 {int(counts.get('silenced') or 0)} / 抑制 {int(counts.get('inhibited') or 0)}）。"
+                     + ("因此本次「已恢复」仅表示没有活跃问题，不代表问题已消失。" if event == "recovery" else ""))
     issues = rep.get("issues") or []
     if issues:
         lines.append("—— 主要问题 ——")
         for it in issues[:8]:
             sev = {"high": "高", "medium": "中", "low": "低"}.get(it.get("severity"), "?")
+            mark = "（已静默）" if it.get("silenced") else (f"（已抑制·根因 {it.get('inhibited_by')}）" if it.get("inhibited_by") else "")
             lines.append(f"[{sev}] {it.get('scope_cn') or it.get('scope')}·{it.get('kind')}"
-                         f"：{(it.get('subject') or '')} {(it.get('detail') or '')[:60]}")
+                         f"：{(it.get('subject') or '')} {(it.get('detail') or '')[:60]}{mark}")
         if len(issues) > 8:
             lines.append(f"…另有 {len(issues) - 8} 条，详见后台「平台健康巡检」")
     return "\n".join(lines)

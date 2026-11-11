@@ -25,6 +25,7 @@ import type { TreeProps, DataNode } from 'antd/es/tree';
 import { useEditorStore } from '../store/editorStore';
 import { ComponentRegistry } from '../core/ComponentRegistry';
 import type { ComponentNode } from '../types/page-schema';
+import { tf } from '@/i18n/dict';
 
 /** 组件类型图标映射 */
 const TYPE_ICON_MAP: Record<string, React.ReactNode> = {
@@ -201,7 +202,7 @@ export const PageTreePanel: React.FC<PageTreePanelProps> = ({ className }) => {
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <Space direction="vertical" size={4} align="center">
-                  <span style={{ color: '#8c8c8c', fontSize: 12 }}>暂无组件</span>
+                  <span style={{ color: '#8c8c8c', fontSize: 12 }}>{tf('暂无组件')}</span>
                   <span style={{ fontSize: 11, color: '#bfbfbf' }}>
                     拖拽左侧组件到画布
                   </span>

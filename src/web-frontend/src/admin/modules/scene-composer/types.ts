@@ -12,7 +12,7 @@
  */
 import type { ModelTransformParams } from '@/types/render-config';
 import { parseCameraConfig } from '@/utils/cameraParams';
-import { anchorWorldOf } from './transformMath';
+import { anchorLocalOfWorld, anchorWorldOf } from './transformMath';
 
 /**
  * ★ 展签形态 / 字号类型真源 = 渲染内核 `@/showroom/noteSignLayout`（归一逻辑也在那边），
@@ -20,6 +20,7 @@ import { anchorWorldOf } from './transformMath';
  *   为什么真源在 showroom：卡片世界尺寸/排布数学与形态判定同源，编辑器与展厅共用同一内核。
  */
 import type { NoteSignStyle, NoteSignFont, LegacyNoteSignStyle } from '@/showroom/noteSignLayout';
+import { sanitizePanelLayout } from '@/showroom/panelLayout';
 export type { NoteSignStyle, NoteSignFont, LegacyNoteSignStyle };
 
 /** 重新导出供 store / 组件引用 */
@@ -93,6 +94,7 @@ export function cameraPoseFromModel(model: Pick<ModelRef, 'cameraParams'>): Came
     position: cfg.position,
     target: cfg.target,
     zoom: cfg.zoom ?? 1,
+    ...(typeof (cfg as { fov?: number }).fov === 'number' ? { fov: (cfg as { fov?: number }).fov } : {}),
   };
 }
 
@@ -144,6 +146,10 @@ export function normalizeSceneDocument<
     cruise: normalizeCruise((doc as { cruise?: CruiseConfig }).cruise),
     // ★ 数据面板归一：旧文档缺 panels → []；脏项剔除（与后端 build_panels 同口径）
     panels: sanitizePanels((doc as { panels?: unknown }).panels),
+    // ★ 场景扩展数据归一（2026-11-07）：卡片清洗 + 剔除阈值顶层/真源单向对齐。
+    //   没有这一行，`doc.data.cards` 在 hydrate 后仍是 unknown，消费端要么各写一份兜底、
+    //   要么在运行时炸——两种都是本仓反复出现过的"编辑了展厅没有"变体。
+    data: normalizeSceneData((doc as { data?: unknown }).data, (doc as { panelCullM?: unknown }).panelCullM),
     instances: doc.instances.map((it) => {
       // ★ 子标注新字段补默认（旧数据无 description/imageUrl；一处兜住全部消费点）
       //   用 Array.isArray 自然收窄 unknown，避免 `as` 硬转（TS 会判定两侧类型不可重叠）
@@ -275,6 +281,8 @@ export interface CameraPose {
   target: Vec3;
   /** 缩放级别（对齐 Base3DViewer 的 CameraConfig，便于直接 loadCameraConfig） */
   zoom?: number;
+  /** 垂直视角（度）。模型库快照里的 fov=75 必须带上，否则默认 50 会像"怼近看"（2026-11-09 实测） */
+  fov?: number;
   /**
    * ★ 机位快照（2026-10-28 编辑器闭环实测新增）：记录机位时同帧截取的缩略图（dataURL，~320px/jpeg0.6）。
    *   仅用于编辑器右栏「这个机位拍的是哪一眼」的可视化回看，前台播放不消费此字段；
@@ -828,10 +836,10 @@ export const MIN_PANEL_REFRESH_MS = 2000;
  * ★ 2026-09-21 +video：视频屏（挂墙视频，静音循环、无边框全出血）
  * ★ 2026-09-21 +sign：展签（空间独立内容牌，标题+正文，鎏金标牌视觉，不取数）
  */
-export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign';
+export type ScenePanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign' | 'web';
 
 /** 组件白名单（sanitize 判定用；与上面的类型同源，勿另写一份字面量） */
-const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status', 'image', 'video', 'sign'];
+const SCENE_PANEL_COMPONENTS: readonly ScenePanelComponent[] = ['kpi', 'line', 'table', 'status', 'image', 'video', 'sign', 'web'];
 
 /** 面板取数绑定（引用型载荷；fields 即「显示槽位 → 数据 JSON 路径」映射） */
 export interface ScenePanelBinding {
@@ -878,8 +886,22 @@ export interface ScenePanel {
    */
   rotationY?: number;
   component: ScenePanelComponent;
+  /**
+   * ★ 逐面板渲染方式覆盖（2026-11-07 M3）：'auto' = 按 kind 规则（缺省）；
+   *   'surface' = 强制 3D 贴片（要遮挡/要进截图）；'overlay' = 强制屏幕浮层（要清晰/要交互）。
+   *   为什么需要它：同一场景里常常"海报要贴墙、看板要浮起来"，
+   *   只有全局开关时作者只能二选一，等于逼他放弃其中一半效果。
+   */
+  renderMode?: 'surface' | 'overlay' | 'auto';
   /** ★ 展签正文（component='sign' 用；标题复用 title。不取数，随快照固化） */
   text?: string;
+  /**
+   * ★ 展签自动讲解（2026-11-09，模板「默认开启解读播放」落位时写入）：
+   *   展厅里**点开展签即朗读**（点击本身就是手势，符合浏览器自动播放策略），
+   *   朗读内容 = 标题 + 正文，优先播发布时合成的文件、无文件用浏览器 TTS。
+   *   仅 component='sign' 消费；缺省不出键（旧场景零变化）。
+   */
+  autoRead?: boolean;
   /**
    * ★ 视频声音模式（2026-09-22 用户定稿「默认声音关闭，靠近小声播放」+ 要有控制项）：
    *   near=近场自动（缺省）：默认静音合规自动播放，观众走近（≤6m）小声出声、走远（>9m）关声；
@@ -887,11 +909,44 @@ export interface ScenePanel {
    *   仅 component='video' 消费，其余组件忽略。
    */
   audioMode?: PanelAudioMode;
+  /** ★ 点击交互（2026-11-08）：'在空间里操控浏览器'——点大屏开监控、点展签飞故障点 */
+  interaction?: PanelInteraction;
+  /**
+   * ★ 2026-11-10 自定义版式（展签/卡片）：配色、圆角、对齐、显示项。
+   *   由模板库 extra.layout 落位时写入；缺省 = 历史样式（旧场景零变化）。
+   *   渲染层（编辑器贴片 + 展厅）与模板预览共用同一份令牌，所见即所得。
+   */
+  layout?: import('@/showroom/panelLayout').PanelLayout;
   binding: ScenePanelBinding;
 }
 
 /** 视频声音模式（随快照固化；非法值 sanitize 归一为 near） */
 export type PanelAudioMode = 'muted' | 'near' | 'always';
+
+/**
+ * ★ 面板点击交互（2026-11-08「在空间里操控浏览器」的最小闭包）
+ *
+ * 为什么需要它：数字孪生真正要的不是"一块贴图"，而是**空间里的可操作对象**——
+ * 点监控大屏打开实时画面、点展签把镜头带到故障点、点看板进业务后台。
+ *
+ * 取值刻意保守（三个），因为每个都要在**前台展厅**同样可执行：
+ *   none        默认：点击只选中，不触发动作；
+ *   openUrl     新窗口打开 http(s) 直链（监控平台 / 报表 / 工单页）；
+ *   focusWaypoint  镜头飞到巡航航点（与巡航时间轴同一份 waypoints，不新建坐标系）。
+ *
+ * ★ 只允许 http(s) url：javascript:/data: 会变成 XSS 入口。
+ */
+export type PanelClickAction = 'none' | 'openUrl' | 'focusWaypoint';
+
+export interface PanelInteraction {
+  onClick?: PanelClickAction;
+  /** openUrl 目标（必须 http(s)://） */
+  url?: string;
+  /** focusWaypoint 目标（doc.cruise.waypoints[].id） */
+  waypointId?: string;
+  /** 悬停提示（可选，前台可显示"点击查看实时画面"这类引导） */
+  hint?: string;
+}
 
 /**
  * 同毫秒内自增序号（36^3 循环）。
@@ -1017,6 +1072,41 @@ const _num3 = (v: unknown, fallback: number): number => {
 };
 
 /**
+ * 绑定引用归一（面板与卡片**共用一把尺子**，2026-11-07 抽取）。
+ * ★ 为什么必须共用：面板与卡片的取数走同一个白名单代理端点，
+ *   两端各写一份归一时，症状是「面板能取数、卡片永远演示帧」，且没有任何一处会报错。
+ *   与后端 `scene_manifest._binding_out` 同口径（fields≤6、refreshMs 下限 2s、
+ *   resource/entityScope 仅非空才落键）。
+ */
+export function sanitizePanelBinding(raw: unknown): ScenePanelBinding {
+  const b = (raw ?? null) as Record<string, unknown> | null;
+  const datasourceId = typeof b?.datasourceId === 'string' ? b.datasourceId.trim() : '';
+  const rawFields = Array.isArray(b?.fields) ? b!.fields : [];
+  const fields = rawFields
+    .slice(0, 6)
+    .map((f) => {
+      const it = (f ?? {}) as Record<string, unknown>;
+      const label = typeof it.label === 'string' && it.label.trim() ? it.label.trim() : '指标';
+      const path = typeof it.path === 'string' ? it.path.trim() : '';
+      if (!path) return null;
+      const unit = typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : undefined;
+      return unit ? { label, path, unit } : { label, path };
+    })
+    .filter((f): f is ScenePanelBinding['fields'][number] => f !== null);
+  const refreshMsRaw = _num3(b?.refreshMs, 5000);
+  // 媒体地址（图片面板/静态资源卡）：trim 后为空 → 不落键（便于消费端判别「未配置」）
+  const resourceRaw = typeof b?.resource === 'string' ? b.resource.trim() : '';
+  return {
+    datasourceId,
+    fields,
+    refreshMs: Math.max(MIN_PANEL_REFRESH_MS, Math.round(refreshMsRaw)),
+    ...(resourceRaw ? { resource: resourceRaw } : {}),
+    // 实体下钻：只认白名单取值 'selected'（脏值不落键）
+    ...(b?.entityScope === 'selected' ? { entityScope: 'selected' as const } : {}),
+  };
+}
+
+/**
  * 面板归一/清洗：hydrate（旧文档无 panels）与保存前都走这里，消费方零判脏。
  * 非法项（缺 id / 组件不支持）直接剔除；**空数据源保留**（S2 草稿态：编辑器刚放置尚未绑定，
  * 若剔除会静默丢面板）——展厅取帧对空/无效数据源一律回退演示帧（永不白屏），发布前由检查器提示补绑。
@@ -1028,26 +1118,10 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
     if (!item || typeof item !== 'object') continue;
     const p = item as Record<string, unknown>;
     const id = typeof p.id === 'string' ? p.id.trim() : '';
-    const binding = (p.binding ?? null) as Record<string, unknown> | null;
-    const datasourceId = typeof binding?.datasourceId === 'string' ? binding.datasourceId.trim() : '';
     if (!id) continue;
-    const rawFields = Array.isArray(binding?.fields) ? binding!.fields : [];
-    const fields = rawFields
-      .slice(0, 6)
-      .map((f) => {
-        const it = (f ?? {}) as Record<string, unknown>;
-        const label = typeof it.label === 'string' && it.label.trim() ? it.label.trim() : '指标';
-        const path = typeof it.path === 'string' ? it.path.trim() : '';
-        if (!path) return null;
-        const unit = typeof it.unit === 'string' && it.unit.trim() ? it.unit.trim() : undefined;
-        return unit ? { label, path, unit } : { label, path };
-      })
-      .filter((f): f is ScenePanelBinding['fields'][number] => f !== null);
+    const binding = sanitizePanelBinding(p.binding);
     const size = (p.size ?? {}) as Record<string, unknown>;
-    const refreshMsRaw = _num3(binding?.refreshMs, 5000);
     const yawRaw = _num3(p.rotationY, Number.NaN);
-    // 媒体地址（图片面板）：trim 后为空 → undefined（不落空串，便于前端判别「未配置」）
-    const resourceRaw = typeof binding?.resource === 'string' ? binding.resource.trim() : '';
     out.push({
       id,
       title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : undefined,
@@ -1073,20 +1147,556 @@ export function sanitizePanels(raw: unknown): ScenePanel[] {
       component: SCENE_PANEL_COMPONENTS.includes(p.component as ScenePanelComponent)
         ? (p.component as ScenePanelComponent)
         : 'kpi',
+      // 渲染方式覆盖：只认白名单三值，脏值不落键（缺省 = auto 语义）
+      ...((['surface', 'overlay', 'auto'] as const).includes(p.renderMode as never)
+        ? { renderMode: p.renderMode as 'surface' | 'overlay' | 'auto' }
+        : {}),
       // 展签正文（component='sign'）：trim 后为空 → undefined（与 title 同口径）
       ...(typeof p.text === 'string' && p.text.trim() ? { text: p.text.trim() } : {}),
-      binding: {
-        datasourceId,
-        fields,
-        refreshMs: Math.max(MIN_PANEL_REFRESH_MS, Math.round(refreshMsRaw)),
-        // 媒体地址（图片面板）：仅非空才落键（后端 build_panels 同口径透传）
-        ...(resourceRaw ? { resource: resourceRaw } : {}),
-        // 实体下钻：只认白名单取值 'selected'（与后端 build_panels 同口径，脏值不落键）
-        ...(binding?.entityScope === 'selected' ? { entityScope: 'selected' as const } : {}),
-      },
+      // 展签自动讲解：只认 true（缺省不落键 ⇒ 旧文档零变化）
+      ...(p.autoRead === true ? { autoRead: true } : {}),
+      // ★ 点击交互：动作白名单 + 只放行 http(s) 链接；none 不落键（文档保持干净）
+      ...(() => {
+        const raw = (p.interaction ?? null) as Record<string, unknown> | null;
+        const act = raw && ['none', 'openUrl', 'focusWaypoint'].includes(String(raw.onClick))
+          ? (raw.onClick as PanelClickAction)
+          : 'none';
+        if (act === 'none') return {};
+        const url = typeof raw?.url === 'string' && /^https?:\/\//i.test(raw.url) ? raw.url.trim() : undefined;
+        const waypointId = typeof raw?.waypointId === 'string' && raw.waypointId ? raw.waypointId : undefined;
+        if (act === 'openUrl' && !url) return {};
+        if (act === 'focusWaypoint' && !waypointId) return {};
+        return {
+          interaction: {
+            onClick: act,
+            ...(url ? { url } : {}),
+            ...(waypointId ? { waypointId } : {}),
+            ...(typeof raw?.hint === 'string' && raw.hint.trim() ? { hint: raw.hint.trim().slice(0, 40) } : {}),
+          },
+        };
+      })(),
+      // 绑定引用：归一逻辑与卡片共用同一个 sanitizePanelBinding（一把尺子）
+      binding,
     });
   }
   return out;
+}
+
+// ==========================================================================
+// 轻量卡片（SceneCard）——数字孪生屏幕空间悬浮层的载荷（2026-11-07 M0）
+// ==========================================================================
+//   ★ 为什么不复用 ScenePanel：面板是「一块屏」——每个面板一张 CanvasTexture + 一个 mesh
+//     + 一个轮询，上限 12 是**纹理预算**护栏（放宽它会连带顶穿取数白名单与 WS 订阅上限）。
+//     卡片只走屏幕空间 DOM（恒定像素、可交互），不吃纹理，所以护栏独立、上限大得多。
+//   ★ 落库位置 `scenes.data.cards`（既有预留 JSON 列，零迁移）；发布走 manifest.cards，
+//     **空则不下发键**（与 orbitAfterPath / audioGuide 同款约定）⇒ 已发布场景零视觉变化。
+//   ★ kind 刻意**不**进 ScenePanelComponent：那会逼 CanvasTexture 侧为每个新 kind 配画师，
+//     并重新打开「编辑器选了表格、展厅出指标卡」这类静默降级面。
+
+/** 同场景卡片上限（与后端 `scene_manifest.MAX_CARDS` 同值） */
+export const MAX_SCENE_CARDS = 240;
+/** 单实例挂卡上限（防"给一台设备配 200 个牌"） */
+export const MAX_CARDS_PER_INSTANCE = 24;
+export const MAX_CARD_ROWS = 200;
+export const MAX_CARD_TABS = 4;
+export const MAX_CARD_STEPS = 12;
+export const MAX_CARD_COLUMNS = 8;
+const CARD_CELL_CHARS = 120;
+
+/**
+ * 卡片类型白名单。★ 三方同源：本文件 / `overlay/cardRegistry.tsx`（.tsx：渲染外壳要 JSX） /
+ *   后端 `scene_manifest._CARD_KINDS`。任一处漏改的症状是"编辑器能选、展厅不显示"。
+ */
+export type SceneCardKind = 'gauge' | 'sop' | 'reminder' | 'alert' | 'text' | 'entity' | 'table' | 'kpi';
+const SCENE_CARD_KINDS: readonly SceneCardKind[] = ['gauge', 'sop', 'reminder', 'alert', 'text', 'entity', 'table', 'kpi'];
+
+/** 定位模式：world=世界朝向；billboard=每帧面向相机；screen-edge=出屏贴边（参考帧的跟随式 KPI 卡） */
+export type OverlayPlacement = 'world' | 'billboard' | 'screen-edge';
+/** 遮挡策略（照 @react-three/drei `<Html occlude>` 三档语义）：被真实网格/盒挡住时怎么处理 */
+export type OverlayOcclusion = 'none' | 'dim' | 'hide';
+/** 行状态四色（异常取值分级思路参照 ISO 14224） */
+export type SceneCardRowState = 'normal' | 'warn' | 'fault' | 'done';
+const CARD_ROW_STATES: readonly SceneCardRowState[] = ['normal', 'warn', 'fault', 'done'];
+
+export interface SceneCardRow {
+  cells: string[];
+  state?: SceneCardRowState;
+}
+/**
+ * 卡片静态内容（页签/列/行/步骤/阈值）。
+ * ★ 列名与状态语义按 **GB/T 37693-2019《基于感知设备的工业设备点检管理系统总体架构》**
+ *   的术语编排（点检部位 / 点检时间戳 / 部位状态序列）。本期不建业务表，但**命名先对齐标准**——
+ *   将来接点检工单是补实现，不是把已发布场景的字段全改一遍。
+ */
+export interface SceneCardContent {
+  columns?: Array<{ key: string; label: string; widthPx?: number }>;
+  rows?: SceneCardRow[];
+  tabs?: Array<{ id: string; label: string }>;
+  steps?: Array<{ title: string; text?: string; imageUrl?: string }>;
+  /** gauge 阈值带 [注意, 异常]：值 ≥ warnAt 变色、≥ faultAt 变红 */
+  thresholds?: [number, number];
+}
+
+export interface SceneCard {
+  id: string;
+  kind: SceneCardKind;
+  title?: string;
+  /** 挂载实例；null = 场景级（anchor 即世界坐标，与面板同口径） */
+  instanceId: string | null;
+  /** 锚点：挂实例时为**实例局部坐标**（随摆放矩阵变换，与 panel/note/hotspot 同口径） */
+  anchor: Vec3;
+  /** ★ 像素尺寸（不随距离缩放）——这是"字永远清晰"的根，别和面板的米制尺寸混用 */
+  sizePx: { w: number; h: number };
+  /** 避让优先级（照 Mapbox `symbol-sort-key` / OpenLayers `priority` 语义，越大越先占位） */
+  priority: number;
+  placement: OverlayPlacement;
+  occlusion: OverlayOcclusion;
+  /** 屏幕空间偏移（引线末端） */
+  offsetPx?: [number, number];
+  /** 距离显隐区间（米），照 Cesium `distanceDisplayCondition` 语义 */
+  distanceDisplay?: [number, number];
+  /** 允许与已占位卡片重叠（照 Mapbox `*-allow-overlap`） */
+  allowOverlap?: boolean;
+  /** 不占位、不挡别人（照 Mapbox `*-ignore-placement`） */
+  ignorePlacement?: boolean;
+  /** 盒外扩间距（照 Mapbox `*-padding`） */
+  paddingPx?: number;
+  /** 单位后缀（gauge 圆牌用） */
+  unit?: string;
+  /** 正文（text / reminder / alert 卡的内容载体；sop 步骤正文在 content.steps） */
+  text?: string;
+  content?: SceneCardContent;
+  /** ★ 2026-11-10 自定义版式（配色/圆角/对齐/显示项）；缺省 = 历史蓝底卡 */
+  layout?: import('@/showroom/panelLayout').PanelLayout;
+  /** 取数绑定（引用型载荷，与面板共用同一归一与语义） */
+  binding: ScenePanelBinding;
+}
+
+let cardIdSeq = 0;
+export function createCardId(): string {
+  // 同 panelId：序号保证会话内确定性唯一，随机尾兜住跨会话同毫秒撞号
+  cardIdSeq = (cardIdSeq + 1) % 46656;
+  const rand = Math.floor(Math.random() * 46656).toString(36).padStart(3, '0');
+  return `crd-${Date.now().toString(36)}-${cardIdSeq.toString(36).padStart(3, '0')}${rand}`;
+}
+
+const clampCardNum = (v: unknown, lo: number, hi: number, dft: number): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : dft;
+
+const cardCellText = (v: unknown): string => String(v ?? '').trim().slice(0, CARD_CELL_CHARS);
+
+function sanitizeCardContent(raw: unknown): SceneCardContent | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: SceneCardContent = {};
+
+  if (Array.isArray(src.columns)) {
+    const columns = src.columns.slice(0, MAX_CARD_COLUMNS).flatMap((c) => {
+      const it = (c ?? {}) as Record<string, unknown>;
+      const key = cardCellText(it.key);
+      if (!key) return [];
+      return [{
+        key,
+        label: cardCellText(it.label) || key,
+        ...(typeof it.widthPx === 'number' ? { widthPx: clampCardNum(it.widthPx, 24, 600, 120) } : {}),
+      }];
+    });
+    if (columns.length) out.columns = columns;
+  }
+
+  if (Array.isArray(src.rows)) {
+    const rows = src.rows.slice(0, MAX_CARD_ROWS).flatMap((r) => {
+      const it = (r ?? {}) as Record<string, unknown>;
+      const cells = Array.isArray(it.cells)
+        ? (it.cells as unknown[]).slice(0, MAX_CARD_COLUMNS).map(cardCellText)
+        : [];
+      if (!cells.some((c) => c)) return [];
+      const state = CARD_ROW_STATES.includes(it.state as SceneCardRowState) ? (it.state as SceneCardRowState) : undefined;
+      return [state ? { cells, state } : { cells }];
+    });
+    if (rows.length) out.rows = rows;
+  }
+
+  if (Array.isArray(src.tabs)) {
+    const tabs = src.tabs.slice(0, MAX_CARD_TABS).flatMap((t) => {
+      const it = (t ?? {}) as Record<string, unknown>;
+      const id = cardCellText(it.id);
+      if (!id) return [];
+      return [{ id, label: cardCellText(it.label) || id }];
+    });
+    if (tabs.length) out.tabs = tabs;
+  }
+
+  if (Array.isArray(src.steps)) {
+    const steps = src.steps.slice(0, MAX_CARD_STEPS).flatMap((s) => {
+      const it = (s ?? {}) as Record<string, unknown>;
+      const title = cardCellText(it.title);
+      if (!title) return [];
+      const text = cardCellText(it.text);
+      const imageUrl = cardCellText(it.imageUrl);
+      return [{ title, ...(text ? { text } : {}), ...(imageUrl ? { imageUrl } : {}) }];
+    });
+    if (steps.length) out.steps = steps;
+  }
+
+  if (Array.isArray(src.thresholds) && src.thresholds.length >= 2) {
+    const a = clampCardNum(src.thresholds[0], -1e6, 1e6, 0);
+    const b = clampCardNum(src.thresholds[1], -1e6, 1e6, 0);
+    out.thresholds = a <= b ? [a, b] : [b, a];
+  }
+
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * 卡片归一/清洗（hydrate 与保存前都走这里，消费方零判脏）。
+ * ★ 与后端 `scene_manifest.build_cards` 同域同上限：两端不一致时的症状是
+ *   "编辑器配了 12 页、清单里只剩 4 页"，且全链路零报错——panelCullM 案的同族病。
+ */
+export function sanitizeCards(raw: unknown): SceneCard[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SceneCard[] = [];
+  const perInstance = new Map<string, number>();
+  for (const item of raw.slice(0, MAX_SCENE_CARDS)) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === 'string' ? c.id.trim() : '';
+    if (!id) continue;
+    if (!SCENE_CARD_KINDS.includes(c.kind as SceneCardKind)) continue;
+    const binding = sanitizePanelBinding(c.binding);
+    const text = cardCellText(c.text);
+    const content = sanitizeCardContent(c.content);
+    /**
+     * ★ 草稿卡必须保留（2026-11-07 实测教训）。
+     *   原来这里是"有源/有资源/有内容/有正文才留"，结果**新建的空卡当场消失** ——
+     *   用户点「添加卡片」后左栏还是 0 条，看着像按钮坏了。
+     *   与面板同口径：编辑器保留空壳（草稿态），**发布侧**（后端 build_cards）才剔除空卡。
+     *   两边各管一段，才不会出现"要么丢了用户的东西、要么脏卡进了快照"。
+     */
+
+    const instanceId = typeof c.instanceId === 'string' && c.instanceId ? c.instanceId : null;
+    if (instanceId) {
+      const n = (perInstance.get(instanceId) ?? 0) + 1;
+      if (n > MAX_CARDS_PER_INSTANCE) continue;
+      perInstance.set(instanceId, n);
+    }
+
+    const sizePx = (c.sizePx ?? {}) as Record<string, unknown>;
+    const off = c.offsetPx;
+    const dd = c.distanceDisplay;
+    const near = Array.isArray(dd) ? clampCardNum(dd[0], 0, 5000, Number.NaN) : Number.NaN;
+    const far = Array.isArray(dd) ? clampCardNum(dd[1], 0, 5000, 30) : Number.NaN;
+    out.push({
+      id,
+      kind: c.kind as SceneCardKind,
+      ...(cardCellText(c.title) ? { title: cardCellText(c.title) } : {}),
+      instanceId,
+      anchor: [
+        _num3((c.anchor as unknown[] | undefined)?.[0], 0),
+        _num3((c.anchor as unknown[] | undefined)?.[1], 1.5),
+        _num3((c.anchor as unknown[] | undefined)?.[2], 0),
+      ],
+      sizePx: {
+        w: Math.round(clampCardNum(sizePx.w, 24, 1200, 220)),
+        h: Math.round(clampCardNum(sizePx.h, 24, 1200, 120)),
+      },
+      priority: Math.round(clampCardNum(c.priority, 0, 100, 50)),
+      placement: (['world', 'billboard', 'screen-edge'] as const).includes(c.placement as OverlayPlacement)
+        ? (c.placement as OverlayPlacement)
+        : 'world',
+      occlusion: (['none', 'dim', 'hide'] as const).includes(c.occlusion as OverlayOcclusion)
+        ? (c.occlusion as OverlayOcclusion)
+        : 'dim',
+      binding,
+      ...(text ? { text } : {}),
+      ...(content ? { content } : {}),
+      ...(cardCellText(c.unit) ? { unit: cardCellText(c.unit).slice(0, 16) } : {}),
+      ...(Array.isArray(off) && off.length >= 2
+        ? { offsetPx: [clampCardNum(off[0], -2000, 2000, 0), clampCardNum(off[1], -2000, 2000, 0)] as [number, number] }
+        : {}),
+      ...(Number.isFinite(near) && Number.isFinite(far)
+        ? { distanceDisplay: [near, far > near ? far : 5000] as [number, number] }
+        : {}),
+      ...(c.allowOverlap === true ? { allowOverlap: true } : {}),
+      ...(c.ignorePlacement === true ? { ignorePlacement: true } : {}),
+      ...(typeof c.paddingPx === 'number' ? { paddingPx: Math.round(clampCardNum(c.paddingPx, 0, 200, 8)) } : {}),
+      ...(sanitizePanelLayout(c.layout) ? { layout: sanitizePanelLayout(c.layout) } : {}),
+    });
+  }
+  return out;
+}
+
+/** 卡片锚点 → 世界坐标：与 `panelWorldAnchor` 同一条链（摆放 ∘ 资产基准 ∘ 枢轴），不另写一份 */
+export function cardWorldAnchor(card: SceneCard, instances: SceneInstance[]): [number, number, number] {
+  const a = card.anchor as [number, number, number];
+  if (!card.instanceId) return [a[0], a[1], a[2]];
+  const inst = instances.find((it) => it.instanceId === card.instanceId);
+  if (!inst) return [a[0], a[1], a[2]];
+  const t = normalizeTransform(inst.transform);
+  return anchorWorldOf(
+    { position: t.position, rotation: t.rotation, scale: t.scale },
+    a,
+    inst.model.modelTransform ?? null,
+    inst.fit.pivot ?? null,
+  );
+}
+
+/**
+ * 世界坐标 → 实例局部锚点（`cardWorldAnchor` 的逆）。卡片「挂到设备 / 改挂 / 解绑」时用，
+ * 保证换口径那一刻**视觉完全不动**（否则点一下卡片就飞走 = 惩罚正确操作）。
+ * 实例不存在时按场景级（世界坐标）原样返回，与 cardWorldAnchor 的缺省口径一致。
+ */
+export function worldToInstanceAnchor(world: [number, number, number], inst: SceneInstance | null | undefined): [number, number, number] {
+  const a: [number, number, number] = [world[0], world[1], world[2]];
+  if (!inst) return a;
+  const t = normalizeTransform(inst.transform);
+  return anchorLocalOfWorld(
+    { position: t.position, rotation: t.rotation, scale: t.scale },
+    a,
+    inst.model?.modelTransform ?? null,
+    inst.fit?.pivot ?? null,
+  );
+}
+
+/**
+ * 展签锚点 → 世界坐标（与 `panelWorldAnchor` / `cardWorldAnchor` 同一条链）。
+ * ★ 为什么现在才补：面板与卡片都有这个助手，唯独展签没有 ——
+ *   `useNoteSigns` 内部自己手写了一份 `anchorWorldOf`，于是"展签在 3D 里对、
+ *   切到屏幕空间 2D 就错位"是必然。缺一个真源助手，就会多一份私有实现。
+ * @param note 子标注（anchor 为**实例局部坐标**）
+ * @param instance 宿主实例（不是实例数组 —— 展签天生只挂在实例上）
+ */
+export function noteWorldAnchor(
+  note: Pick<SceneNote, 'anchor'>,
+  instance: SceneInstance | undefined | null,
+): [number, number, number] {
+  const a = note.anchor as [number, number, number];
+  if (!instance) return [a[0], a[1], a[2]];
+  const t = normalizeTransform(instance.transform);
+  return anchorWorldOf(
+    { position: t.position, rotation: t.rotation, scale: t.scale },
+    a,
+    instance.model?.modelTransform ?? null,
+    instance.fit?.pivot ?? null,
+  );
+}
+
+/** 悬浮层场景级设置（落 `scenes.data.overlay`；渲染模式会改变输出 ⇒ 属场景数据，不属 EditorPrefs） */
+export interface OverlaySettings {
+  /** 重型面板渲染模式：surface=3D 贴片（可遮挡/可截图）；overlay=屏幕空间 DOM；auto=按 kind 自动 */
+  panelMode?: 'surface' | 'overlay' | 'auto';
+  /** 卡片渲染模式：卡片只有 overlay 一条路（不吃纹理） */
+  cardMode?: 'overlay';
+  /** 关闭避让（全部按优先级硬叠） */
+  declutter?: boolean;
+  /** 同屏最多展开几张卡（其余折叠/淡出） */
+  maxExpanded?: number;
+}
+
+/** 作业空间（落 `scenes.data.twin.spaces`）：可见性过滤器 + 机位预设 + 导航模式，不是新场景 */
+export interface TwinSpace {
+  id: string;
+  name: string;
+  icon?: string;
+  note?: string;
+  camera?: CameraPose;
+  /** 有 = 第一人称行走；无 = 轨道观察 */
+  walk?: { speedMps?: number; eyeHeightM?: number };
+  cruiseOverride?: { mode?: CruiseMode; waypointIds?: string[]; loop?: boolean };
+  showInstances?: string[];
+  showPanels?: string[];
+  showCards?: string[];
+  rail?: string[];
+  /** 顶部进度胶囊（本期=又一个绑定字段，真实按人统计需项次表，见计划"推迟"§2） */
+  pill?: { label?: string; binding?: ScenePanelBinding };
+}
+
+/**
+ * 电子围栏（M5）：地面轮廓 + 生效高度区间。
+ * ★ 与 `overlay/fenceVolume.ts` 的 FenceVolume 同形 —— 判定/渲染共用一份数据，
+ *   不各写一套（两套的典型事故：画的和判的是两个圈，人站在"看得见的围栏外"却报警）。
+ */
+export interface SceneFence {
+  id: string;
+  name?: string;
+  /** 地面轮廓（世界坐标 [x,z] 序列，≥3 点） */
+  ring: Array<[number, number]>;
+  /** 生效高度区间（米，世界 Y）；缺省不限高 */
+  yRange?: [number, number];
+  /** 滞回边距（米）：防站在边界线上时告警来回闪 */
+  hysteresisM?: number;
+}
+
+export interface TwinSettings {
+  defaultSpaceId?: string;
+  spaces?: TwinSpace[];
+}
+
+/** `scenes.data` 的形状（既有「预留扩展」JSON 列；新增键一律可选 ⇒ 旧数据零迁移） */
+/**
+ * ★ 环绕范围（2026-11-09）：编辑器里"镜头不许出圈"的唯一真源。
+ * 背景：室内扫描模型一旦环绕到屋外，画面就是散点轮廓（用户："一操控就出现外面那团轮廓"）。
+ * 语义：相机 position 与 orbit target 的 XZ 都被夹在以 center 为心、radius 为半径的圆内；
+ *      相机 Y 夹在 [floorY+0.4, maxY]；缺省不出键（旧场景零变化）。
+ */
+export interface OrbitBound {
+  /** 圆心（世界 XZ，米） */
+  center: [number, number];
+  /** 半径（米；0.5~500）。圆模式下生效；多边形模式下作为兜底/摘要值 */
+  radius: number;
+  /**
+   * ★ 多边形边界（世界 XZ，按描点顺序；≥3 点即启用，**优先于圆**）。
+   *   用途：长条画廊/走廊用圆要么圈到墙外、要么切掉半条走廊 —— 这类场景必须能"划线"。
+   */
+  ring?: Array<[number, number]>;
+  /** 地板高度（相机最低 = floorY + 0.4） */
+  floorY?: number;
+  /** 高度上限（相机最高；缺省不限） */
+  maxY?: number;
+  /** 画不画范围线（缺省画） */
+  show?: boolean;
+}
+
+export interface SceneDataShape {
+  /**
+   * ★ 语音导览总开关（P1，2026-10-17）：语义与后端 `audio_guide.audio_guide_enabled` 严格同口径 ——
+   *   **缺省 / undefined / 非法 = 开启**；作者显式关闭后，前台不渲染任何语音按钮
+   *   （含 P0 实时朗读通道），且发布快照下发 `audioGuide.enabled=false`。
+   */
+  audioGuide?: { enabled?: boolean };
+  /** ★ panelCullM 的真源落点（2026-11-07 修案）：SceneDocument.panelCullM 是它的顶层投影 */
+  panel?: { cullM?: number };
+  cards?: SceneCard[];
+  overlay?: OverlaySettings;
+  twin?: TwinSettings;
+  /** 电子围栏（M5）：空数组/缺省 = 没有围栏，前台零变化 */
+  fences?: SceneFence[];
+  /** ★ 环绕范围：缺省 = 不限制（旧场景零变化） */
+  orbitBound?: OrbitBound;
+}
+
+/** 剔除阈值 → 真源写入（换新引用：JSON 列原地改键不会被脏标记捕获，症状是"保存 200 但库里没变"） */
+export function withPanelCullM(data: SceneDataShape | null | undefined, cullM: number): SceneDataShape {
+  const base = (data ?? {}) as SceneDataShape;
+  return { ...base, panel: { ...(base.panel ?? {}), cullM } };
+}
+
+/**
+ * 围栏归一：轮廓必须 ≥3 个不重复顶点（不足即丢弃 —— 一个 2 点"围栏"永远触发不了，
+ * 留在数据里只会让作者以为配好了）。
+ */
+export function sanitizeFences(raw: unknown): SceneFence[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SceneFence[] = [];
+  for (const item of raw.slice(0, 32)) {
+    if (!item || typeof item !== 'object') continue;
+    const f = item as Record<string, unknown>;
+    const id = typeof f.id === 'string' ? f.id.trim() : '';
+    if (!id) continue;
+    const rawRing = Array.isArray(f.ring) ? f.ring : [];
+    const ring: Array<[number, number]> = [];
+    const seen = new Set<string>();
+    for (const p of rawRing) {
+      if (!Array.isArray(p) || p.length < 2) continue;
+      const x = _num3(p[0], Number.NaN);
+      const z = _num3(p[1], Number.NaN);
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      const key = `${x.toFixed(3)},${z.toFixed(3)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ring.push([x, z]);
+    }
+    if (ring.length < 3) continue;
+    const yr = f.yRange;
+    const fence: SceneFence = {
+      id,
+      ...(typeof f.name === 'string' && f.name.trim() ? { name: f.name.trim().slice(0, 32) } : {}),
+      ring,
+      ...(Array.isArray(yr) && yr.length >= 2
+        ? { yRange: [Math.min(_num3(yr[0], 0), _num3(yr[1], 6)), Math.max(_num3(yr[0], 0), _num3(yr[1], 6))] as [number, number] }
+        : {}),
+      ...(typeof f.hysteresisM === 'number' && Number.isFinite(f.hysteresisM)
+        ? { hysteresisM: Math.max(0, Math.min(10, f.hysteresisM)) }
+        : {}),
+    };
+    out.push(fence);
+  }
+  return out;
+}
+
+/** 围栏读取入口（hydrate/消费方统一走这里） */
+export function fencesOf(data: unknown): SceneFence[] {
+  return sanitizeFences((data as SceneDataShape | null | undefined)?.fences);
+}
+
+/** 卡片读取入口（hydrate/消费方统一走这里，避免各处 `doc.data?.cards ?? []` 各写一份） */
+export function cardsOf(data: unknown): SceneCard[] {
+  return sanitizeCards((data as SceneDataShape | null | undefined)?.cards);
+}
+
+/**
+ * 场景扩展数据归一（hydrate 与保存前共用；消费方零判脏）。
+ * ★ 剔除阈值在这里**单向对齐**：以 `data.panel.cullM` 为准，缺省时才回读顶层
+ *   `panelCullM`（历史离线草稿里只有顶层那份）。归一后两者必然一致，
+ *   于是"顶层有值但落库位为空"这类漂移在入口就被抹掉，而不是等到展厅才发现。
+ */
+export function normalizeSceneData(raw: unknown, legacyCullM?: unknown): SceneDataShape {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as SceneDataShape;
+  const out: SceneDataShape = { ...src, cards: sanitizeCards(src.cards) };
+  if (src.audioGuide && typeof src.audioGuide === 'object') out.audioGuide = { enabled: src.audioGuide.enabled };
+  else delete out.audioGuide;
+  if (src.overlay && typeof src.overlay === 'object') out.overlay = src.overlay;
+  else delete out.overlay;
+  if (src.twin && typeof src.twin === 'object' && Array.isArray(src.twin.spaces)) out.twin = src.twin;
+  else delete out.twin;
+  const fences = sanitizeFences(src.fences);
+  if (fences.length) out.fences = fences;
+  else delete out.fences;
+  out.panel = { ...(src.panel ?? {}), cullM: sanitizePanelCullM(src.panel?.cullM ?? legacyCullM) };
+  const ob = sanitizeOrbitBound(src.orbitBound);
+  if (ob) out.orbitBound = ob; else delete out.orbitBound;
+  return out;
+}
+
+/** 环绕范围归一：非法/缺圆心/半径≤0 ⇒ null（不落键） */
+export function sanitizeOrbitBound(raw: unknown): OrbitBound | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  const c = Array.isArray(o.center) ? o.center : null;
+  if (!c || c.length < 2) return null;
+  const x = _num3(c[0], Number.NaN);
+  const z = _num3(c[1], Number.NaN);
+  const radius = _num3(o.radius, Number.NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !(radius > 0)) return null;
+  const floorY = _num3(o.floorY, Number.NaN);
+  const maxY = _num3(o.maxY, Number.NaN);
+  // ★ 多边形边界：≥3 个有限点才收；去掉相邻重复点，最多 64 点（防脏数据把渲染拖死）
+  const ring: Array<[number, number]> = [];
+  if (Array.isArray(o.ring)) {
+    for (const pt of o.ring.slice(0, 64)) {
+      if (!Array.isArray(pt) || pt.length < 2) continue;
+      const px = _num3(pt[0], Number.NaN);
+      const pz = _num3(pt[1], Number.NaN);
+      if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+      const last = ring[ring.length - 1];
+      if (last && Math.abs(last[0] - px) < 1e-3 && Math.abs(last[1] - pz) < 1e-3) continue;
+      ring.push([px, pz]);
+    }
+  }
+  const hasRing = ring.length >= 3;
+  return {
+    center: [x, z],
+    radius: Math.min(500, Math.max(0.5, radius)),
+    ...(hasRing ? { ring } : {}),
+    ...(Number.isFinite(floorY) ? { floorY } : {}),
+    ...(Number.isFinite(maxY) ? { maxY } : {}),
+    ...(o.show === false ? { show: false as const } : {}),
+  };
+}
+
+/** 从 scene.data 取环绕范围（消费端唯一入口，避免各自读脏 JSON） */
+export function orbitBoundOf(data: unknown): OrbitBound | null {
+  return sanitizeOrbitBound((data as { orbitBound?: unknown } | null | undefined)?.orbitBound);
 }
 
 /**
@@ -1163,15 +1773,17 @@ export interface SceneDocument {
    * ★ 看板距离剔除阈值（米，2026-09-22 用户定稿「可设参数随意改动」）：
    *   相机距看板超过该值隐藏看板（性能护栏）；0 = 不剔除；缺省 30。
    *   只作用于看板族（海报/视频是物理内容永不剔除）。进场景数据 → 编辑器与发布展厅同源。
+   *   ★ 真源在 `data.panel.cullM`（可落库）；本字段是它的顶层投影，两者由
+   *     `normalizeSceneData` 单向对齐。历史案：本字段曾既不在保存载荷里、
+   *     后端又去读一个不存在的列，于是"设了值但前台恒 30m"且零报错。
    */
   panelCullM?: number;
   /**
-   * ★ 语音导览总开关（P1，2026-10-17）：落库在 `scenes.data` —— 既有「预留扩展」JSON 列，
-   *   **零 DB 迁移**。语义与后端 `audio_guide.audio_guide_enabled` 严格同口径：
-   *   **缺省 / undefined / 非法 = 开启**；作者显式关闭后，前台不渲染任何 🔊
-   *   （含 P0 实时朗读通道），且发布快照下发 `audioGuide.enabled=false`。
+   * ★ 场景扩展数据（`scenes.data` JSON 列，零迁移）：
+   *   语音导览开关 / 看板剔除阈值真源 / 轻量卡片 / 悬浮层设置 / 作业空间。
+   *   新增键一律可选 ⇒ 旧场景数据零迁移、清单空则不下发。
    */
-  data?: { audioGuide?: { enabled?: boolean } } | null;
+  data?: SceneDataShape | null;
 }
 
 /** 新建空白场景 */

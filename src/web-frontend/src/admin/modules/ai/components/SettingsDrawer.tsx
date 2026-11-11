@@ -15,6 +15,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Drawer, Empty, Popconfirm, Tag, Tooltip } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, RobotOutlined, ThunderboltFilled } from '@ant-design/icons';
 import type { ModelConfig } from '../types';
+import { tf } from '@/i18n/dict';
 
 const P = '#4F46E5';
 const BORDER = '1px solid #e2e8f0';
@@ -140,7 +141,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       <div
         onMouseDown={onHandleMouseDown}
         onDoubleClick={onHandleDoubleClick}
-        title="拖动改变宽度，双击还原默认"
+        title={tf('拖动改变宽度，双击还原默认')}
         style={{
           position: 'absolute',
           left: 0,
@@ -160,16 +161,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       <div style={{ background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: 10, padding: '12px 16px', marginBottom: 20, display: 'flex', alignItems: 'center', gap: 10 }}>
         <ThunderboltFilled style={{ color: P, fontSize: 18 }} />
         <div>
-          <div style={{ fontSize: 12, color: '#64748b' }}>当前使用</div>
+          <div style={{ fontSize: 12, color: '#64748b' }}>{tf('当前使用')}</div>
           <div style={{ fontWeight: 600, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
             {currentName}
-            {selectedModelId === '' && <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>系统默认</Tag>}
+            {selectedModelId === '' && <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>{tf('系统默认')}</Tag>}
           </div>
         </div>
       </div>
 
       {/* 已配置的模型 */}
-      <div style={{ fontSize: 14, fontWeight: 600, color: '#0f172a', marginBottom: 12 }}>已配置的模型</div>
+      <div style={{ fontSize: 14, fontWeight: 600, color: '#0f172a', marginBottom: 12 }}>{tf('已配置的模型')}</div>
 
       {models.length === 0 ? (
         /* 空状态引导（设计图原文） */
@@ -178,9 +179,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           style={{ background: '#f8fafc', border: `1px dashed ${BORDER}`, borderRadius: 10, padding: '28px 16px' }}
           description={null}
         >
-          <div style={{ fontSize: 15, fontWeight: 600, color: '#0f172a', marginBottom: 6 }}>添加你的第一个 AI 模型</div>
+          <div style={{ fontSize: 15, fontWeight: 600, color: '#0f172a', marginBottom: 6 }}>{tf('添加你的第一个 AI 模型')}</div>
           <div style={{ fontSize: 12, color: '#64748b', lineHeight: 1.8, marginBottom: 14 }}>
-            支持 OpenAI、DeepSeek、Ollama 等<br />任何 OpenAI 兼容服务<br />
+            支持 OpenAI、DeepSeek、Ollama 等<br />{tf('任何 OpenAI 兼容服务')}<br />
             配置后即可在 AI 助手页一键切换
           </div>
           <Button type="primary" icon={<PlusOutlined />} style={{ background: P, borderColor: P }} onClick={onAddModel}>
@@ -205,8 +206,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                   <RobotOutlined style={{ color: active ? P : '#94a3b8' }} />
                   <span style={{ fontWeight: 600, color: '#0f172a', fontSize: 14 }}>{m.name}</span>
-                  {active && <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>使用中</Tag>}
-                  {m.has_key && <Tag color="green" style={{ margin: 0, fontSize: 11 }}>已配 Key</Tag>}
+                  {active && <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>{tf('使用中')}</Tag>}
+                  {m.has_key && <Tag color="green" style={{ margin: 0, fontSize: 11 }}>{tf('已配 Key')}</Tag>}
                 </div>
                 <div style={{ fontSize: 12, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 2 }}>
                   {m.model_id} · {m.base_url}
@@ -215,11 +216,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
                 {/* 编辑/删除（阻止冒泡，避免触发切换） */}
                 <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', gap: 2 }}>
-                  <Tooltip title="编辑">
+                  <Tooltip title={tf('编辑')}>
                     <Button type="text" size="small" icon={<EditOutlined />} onClick={(e) => { e.stopPropagation(); onEditModel(m); }} />
                   </Tooltip>
                   <Popconfirm
-                    title="删除该模型配置？"
+                    title={tf('删除该模型配置？')}
                     okText="删除" okButtonProps={{ danger: true }}
                     onConfirm={(e) => { e?.stopPropagation?.(); onDeleteModel(m); }}
                   >

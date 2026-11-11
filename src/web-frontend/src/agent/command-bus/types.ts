@@ -13,6 +13,8 @@ export interface CommandContext {
   dryRun?: boolean; // 仅校验不执行
   confirmed?: boolean; // destructive 操作需显式确认
   actor?: CommandActor;
+  /** 宿主能力（createAgentSystem/CommandBus.setHost 注入；插件调宿主网关用） */
+  host?: import('../host/types').Host;
 }
 
 export interface CommandResult<T = unknown> {

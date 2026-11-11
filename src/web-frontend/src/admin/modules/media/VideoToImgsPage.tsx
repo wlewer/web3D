@@ -26,6 +26,7 @@ import {
   resolveVideoDurationSec as resolveVideoDurationSecUtil,
   resolveSampleEndSec,
 } from './extractUtils';
+import { tf } from '@/i18n/dict';
 
 /** 视频基本信息类型（阶段 A 拆分后供子组件共享） */
 export type VideoInfoType = {
@@ -251,8 +252,8 @@ const VideoToImgsPage: React.FC = () => {
   //   历史缓存里存的多为 true（旧默认值），若恢复会让新默认永远失效
   const [keepVideoLocal, setKeepVideoLocal] = useState<boolean>(false);
   const [progressSteps, setProgressSteps] = useState<{ label: string; percent: number; status: 'waiting' | 'active' | 'done'; current?: number; total?: number; left?: string }[]>([
-    { label: '提取帧', percent: 0, status: 'waiting', current: 0, total: 0 },
-    { label: '分析清晰度', percent: 0, status: 'waiting', current: 0, total: 0 },
+    { label: tf('提取帧'), percent: 0, status: 'waiting', current: 0, total: 0 },
+    { label: tf('分析清晰度'), percent: 0, status: 'waiting', current: 0, total: 0 },
   ]);
   // ★ 时间轴：按日期分组显示抽帧结果 + 保留天数设置
   const [frameRetentionDays, setFrameRetentionDays] = useState<number>(() => {
@@ -439,7 +440,7 @@ const VideoToImgsPage: React.FC = () => {
     const ext = (file.name.split('.').pop() || '').toLowerCase();
     const isVideo = (file.type && file.type.startsWith('video/')) || VIDEO_EXT.includes(ext);
     if (!isVideo) {
-      message.error('请选择视频文件（MP4/MOV/AVI/MKV/WebM 等）');
+      message.error(tf('请选择视频文件（MP4/MOV/AVI/MKV/WebM 等）'));
       return;
     }
     // 准备新视频抽帧（不清空已有 session 的 frames，避免切换 Tab 后数据丢失）
@@ -504,7 +505,7 @@ const VideoToImgsPage: React.FC = () => {
         fps: 25,
         size: formatFileSize(file.size),
       });
-      message.warning('浏览器无法解码预览该格式（如 AVI/WMV），预览黑屏属正常；后端仍可正常抽帧，直接点「开始转换」即可');
+      message.warning(tf('浏览器无法解码预览该格式（如 AVI/WMV），预览黑屏属正常；后端仍可正常抽帧，直接点「开始转换」即可'));
       video.remove();
     };
     video.src = url;
@@ -710,7 +711,7 @@ const VideoToImgsPage: React.FC = () => {
 
   /** 闭合多边形（点击靠近第一个点时自动触发，或手动调用） */
   const closePolygon = () => {
-    if (polygonPoints.length < 3) { message.warning('至少需要3个顶点才能形成有效区域'); return; }
+    if (polygonPoints.length < 3) { message.warning(tf('至少需要3个顶点才能形成有效区域')); return; }
     setPolygonClosed(true);
   };
 
@@ -772,9 +773,9 @@ const VideoToImgsPage: React.FC = () => {
   const executePolygonMatting = async () => {
     if (polygonSelectIdx === null) return;
     const taskId = getEffectiveTaskId();
-    if (!taskId) { message.error('未找到任务ID，请重新抽帧后重试'); return; }
+    if (!taskId) { message.error(tf('未找到任务ID，请重新抽帧后重试')); return; }
     const normPoly = getNormalizedPolygon();
-    if (!normPoly) { message.error('请先选择有效的抠图区域'); return; }
+    if (!normPoly) { message.error(tf('请先选择有效的抠图区域')); return; }
 
     const r = results[polygonSelectIdx];
     setMattingLoading(polygonSelectIdx);
@@ -878,15 +879,15 @@ const VideoToImgsPage: React.FC = () => {
   // 采用"提交+轮询"模式：POST 提交后立即返回 task_id，前端轮询 /tasks/{id} 获取实时进度
   const handleBatchMatting = async () => {
     const taskId = getEffectiveTaskId();
-    if (!taskId) { message.error('未找到任务ID，请重新抽帧后重试'); return; }
+    if (!taskId) { message.error(tf('未找到任务ID，请重新抽帧后重试')); return; }
     // 筛选出还未抠图的帧
     const pendingFrames = results.filter(r => !r.matted_url);
-    if (pendingFrames.length === 0) { message.info('所有帧已完成抠图'); return; }
+    if (pendingFrames.length === 0) { message.info(tf('所有帧已完成抠图')); return; }
 
     // 获取归一化多边形坐标（用户在首图画的选择区域）
     const normPoly = getNormalizedPolygon();
     if (!normPoly || normPoly.length < 3) {
-      message.warning('请先在首图上画出抠图区域（至少3个顶点），再执行批量抠图');
+      message.warning(tf('请先在首图上画出抠图区域（至少3个顶点），再执行批量抠图'));
       return;
     }
 
@@ -1019,10 +1020,10 @@ const VideoToImgsPage: React.FC = () => {
         setTimeEnd(formatDuration(video.duration));
       };
       video.onerror = () => {
-        message.error('无法加载视频，请检查 URL 是否有效或是否支持 CORS');
+        message.error(tf('无法加载视频，请检查 URL 是否有效或是否支持 CORS'));
       };
     } catch {
-      message.error('请输入有效的 URL 地址');
+      message.error(tf('请输入有效的 URL 地址'));
     }
   };
 

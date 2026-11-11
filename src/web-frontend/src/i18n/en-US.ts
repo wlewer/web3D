@@ -1,13 +1,14 @@
-// English language pack
+/**
+ * en-US 语言包 —— 由 scripts/i18n/i18n-sync.mjs 生成（真源：zh-CN）
+ * 人工修正请改 src/i18n/translation-cache.json 对应条目，或直接改本文件后不要跑 --force。
+ * 未翻译的条目暂时回落中文，改完跑 `npm run i18n:sync` 即可增量补全。
+ */
 export const enUS = {
-  // App
   app: {
     name: 'SmartAI 3D',
     tagline: 'Intelligent 3D Modeling Platform',
-    loadingEditor: 'Loading editor...',
+    loadingEditor: 'Loading editor...'
   },
-
-  // Navigation
   nav: {
     home: 'Home',
     gallery: 'Gallery',
@@ -20,10 +21,8 @@ export const enUS = {
     login: 'Login',
     register: 'Register',
     logout: 'Logout',
-    language: 'Language',
+    language: 'Language'
   },
-
-  // Home page
   home: {
     title: '3D Gaussian Splatting',
     subtitle: 'Revolutionary 3D rendering technology, smooth loading of billion-level point clouds',
@@ -40,7 +39,6 @@ export const enUS = {
     feature3Desc: 'No plugins needed, view 3D works directly in browser',
     getStarted: 'Get Started',
     learnMore: 'Learn More',
-    // Carousel controls
     autoPlayOn: 'Click to pause auto carousel',
     autoPlayOff: 'Click to enable auto carousel',
     autoPlayPause: 'Pause auto carousel',
@@ -48,29 +46,23 @@ export const enUS = {
     autoPlayPausedToast: 'Auto carousel paused, tap play to resume',
     previousModel: 'Previous model',
     nextModel: 'Next model',
-    // Showcase/Gallery complementary entry
     enterShowcase: 'View in 3D Showcase',
     browseMore: 'Browse More',
-    // Camera controls
     saveCamera: 'Save View',
     resetCamera: 'Reset View',
     saveCameraSuccess: '✅ Camera saved!',
     saveCameraFailed: '❌ Save failed',
     resetCameraSuccess: '🔄 Reset to default view',
     resetCameraFailed: '❌ Reset failed',
-    // Error messages
     componentNotReady: '❌ Component not ready',
     streamCameraNotSupported: 'ℹ️ Stream model camera is managed by server',
-    // Empty/loading states
     noHomepageModels: 'No Homepage Models',
     noHomepageModelsDesc: 'Go to Admin > Template Management to configure homepage models',
     goToAdmin: 'Go to Admin →',
     loadingModels: 'Loading models...',
     modelGallery: 'Model Gallery',
-    uploadModel: 'Upload Model',
+    uploadModel: 'Upload Model'
   },
-
-  // SuperSplat Gallery
   supersplatGallery: {
     title: '3D Model Gallery',
     search: 'Search...',
@@ -98,10 +90,8 @@ export const enUS = {
     yearsAgo: '{{years}} years ago',
     snapshotSaved: '✅ Snapshot + camera saved',
     saveFailed: '❌ Save failed',
-    unknownError: 'Unknown error',
+    unknownError: 'Unknown error'
   },
-
-  // Gallery
   gallery: {
     title: '3D Model Gallery',
     subtitle: 'Explore amazing 3D Gaussian Splatting works',
@@ -134,39 +124,29 @@ export const enUS = {
     material: 'Material',
     industry: 'Industry',
     priceRange: 'Price',
-    // Page title
     pageTitle: '3D Gaussian Splatting Models',
-    // Category nav
     all: 'All',
-    // Card actions
     viewDetails: 'Details',
     hoverToLoad3D: 'Hover to load 3D',
-    // Loading states
     loadingFailed: 'Load failed',
     waitForLoad: 'Waiting to load…',
     restoringCamera: 'Restoring camera...',
     loadingModel: 'Loading model {{progress}}%',
-    // Data loading
     loadModelsFailed: 'Failed to load models',
     errorPrefix: 'Error: ',
     retry: 'Retry',
-    // Empty state / filters
     noModelsFound: 'No matching models found',
     resetFilters: 'Reset filters',
-    // Pagination
     previousPage: 'Previous',
     nextPage: 'Next',
     firstPage: 'First',
     lastPage: 'Last',
-    // Modal
     streamLoadFailed: 'Stream model load failed',
     modelLoadFailed: '{{format}} model load failed',
     retryBtn: 'Retry',
     dragHint: 'Drag to rotate · Scroll to zoom',
-    detailPreview: 'Detail Preview',
+    detailPreview: 'Detail Preview'
   },
-
-  // User Auth
   auth: {
     login: 'Login',
     register: 'Register',
@@ -175,7 +155,7 @@ export const enUS = {
     confirmPassword: 'Confirm Password',
     username: 'Username',
     forgotPassword: 'Forgot password?',
-    noAccount: "Don't have an account?",
+    noAccount: 'Don\'t have an account?',
     hasAccount: 'Already have an account?',
     loginButton: 'Login',
     registerButton: 'Register',
@@ -190,10 +170,8 @@ export const enUS = {
     confirmPasswordRequired: 'Please confirm your password',
     wrongCredentials: 'Incorrect email or password',
     emailRegistered: 'This email is already registered',
-    demoAccounts: 'Demo accounts: admin@example.com / admin123, user@example.com / user123',
+    demoAccounts: 'Demo accounts: admin@example.com / admin123, user@example.com / user123'
   },
-
-  // Upload
   upload: {
     title: 'Upload Model',
     subtitle: 'Upload your photos, AI generates high-precision 3D models',
@@ -219,10 +197,8 @@ export const enUS = {
     imageFormatError: 'Unsupported image format. Please use JPG, PNG or WebP',
     imageTooLarge: 'Image size cannot exceed 50MB',
     imageTooSmall: 'Image size cannot be less than 100KB',
-    viewHint: 'Drag to rotate · Scroll to zoom',
+    viewHint: 'Drag to rotate · Scroll to zoom'
   },
-
-  // AI Generation
   generation: {
     title: 'AI 3D Generation',
     subtitle: 'Upload an image, Hunyuan3D-2mini engine automatically generates 3D models',
@@ -242,10 +218,9 @@ export const enUS = {
       'Select a clear image (best with prominent subject, simple background)',
       'Supports JPG/PNG, file size up to 10MB',
       'Auto-starts generation after upload, takes 1-3 minutes',
-      'View and download GLB model in "3D Preview" tab after completion',
+      'View and download GLB model in "3D Preview" tab after completion'
     ],
     tip: 'Currently using Hunyuan3D-2mini engine (CPU mode, slower speed)',
-    // Generation Page specific
     panelImagePrompt: 'Image Prompt',
     panelGeneratedMesh: 'Generated Mesh',
     uploadPlaceholder: 'Click to upload an image',
@@ -273,11 +248,9 @@ export const enUS = {
       loadExampleFailed: 'Failed to load example image',
       taskSubmitted: 'Generation task submitted!',
       modelComplete: '3D model generation complete!',
-      generationFailedWithMsg: 'Generation failed: {{error}}',
-    },
+      generationFailedWithMsg: 'Generation failed: {{error}}'
+    }
   },
-
-  // Contact & Support
   contact: {
     title: 'Contact Us',
     wechat: 'Scan to add WeChat',
@@ -296,20 +269,16 @@ export const enUS = {
     helpStep1: 'Upload 20+ photos',
     helpStep2: 'Fill in work info',
     helpStep3: 'Wait for AI modeling',
-    helpStep4: 'Preview & download 3D model',
+    helpStep4: 'Preview & download 3D model'
   },
-
-  // Profile
   profile: {
     title: 'Profile',
     myModels: 'My Models',
     settings: 'Settings',
     editProfile: 'Edit Profile',
     changeAvatar: 'Change Avatar',
-    changePassword: 'Change Password',
+    changePassword: 'Change Password'
   },
-
-  // Showcase
   showcase: {
     title: 'Official Examples Gallery',
     subtitle: 'Explore Spark.js official examples, experience the infinite possibilities of 3DGS technology',
@@ -320,7 +289,6 @@ export const enUS = {
     tryExample: 'Try Example',
     tip: 'Click on example cards to view details, click "Try Example" to open the official example in a new window',
     credit: 'Based on Spark.js Official Examples | Powered by Spark.js',
-    // 3D Showcase page UI
     topbarStreaming: 'streaming',
     topbarStatic: 'static',
     topbarTotal: '{{count}} total',
@@ -346,14 +314,12 @@ export const enUS = {
     loadError: 'Failed to load',
     retryLoad: 'Retry',
     supports: 'Supports',
-    // Engine descriptions
     engIframe: 'Streaming playback / best compatibility',
     engSpark: 'Streaming LOD + post-processing (recommended)',
     engPlaycanvas: 'SuperSplat high quality',
     engMkkellogg: 'KSPLAT/RAD compressed format',
     engThreepipe: 'Multi-format universal engine',
     engAholo: 'Domestic Aholo engine (experimental)',
-    // Screenshot/save hints
     saveWaiting3D: '⏳ Waiting for 3D...',
     saveCapturing: '📷 Capturing...',
     saveTimeout: '⏱️ Save timeout (retry or switch engine)',
@@ -365,7 +331,6 @@ export const enUS = {
     saveEmpty: '❌ Screenshot empty ({{bytes}}B)',
     saveCaptureFailed: '❌ Capture failed {{hint}}: {{info}}',
     timeoutError: 'Loading took over 60 seconds. Network may be slow or the model file is large. Please wait or switch engine.',
-    // Screenshot failure reason hints
     capErrSecurity: '(cross-origin canvas tainted)',
     capErrNotFound: '(canvas not found)',
     capErrNotSized: '(canvas still at 1x1, model not loaded)',
@@ -379,10 +344,8 @@ export const enUS = {
     streamingModel: 'Streaming',
     saveSnapshot: 'Save camera snapshot',
     closeEsc: 'Close (ESC)',
-    closePreview: 'Close preview (Esc)',
+    closePreview: 'Close preview (Esc)'
   },
-
-  // 3D Viewer (merged: deduplicated two viewer blocks into one to avoid duplicate-key override dropping keys at runtime)
   viewer: {
     loading: 'Loading...',
     loadingFull: 'Loading 3DGS...',
@@ -455,10 +418,8 @@ export const enUS = {
     objNotFound: 'No OBJ file found in the ZIP (supports .obj format)',
     noDeflate: 'This browser does not support Deflate decompression (missing DecompressionStream API)',
     lodMetaFailed: 'lod-meta.json download failed: HTTP {{status}}',
-    lodMetaInvalid: 'lod-meta.json is malformed, missing filenames or tree.lods',
+    lodMetaInvalid: 'lod-meta.json is malformed, missing filenames or tree.lods'
   },
-
-  // Common
   common: {
     loading: 'Loading...',
     error: 'Error occurred',
@@ -477,17 +438,13 @@ export const enUS = {
     noData: 'No data',
     collapse: 'Collapse Menu',
     expand: 'Expand Menu',
-    menuLoadFailed: 'Menu load failed',
+    menuLoadFailed: 'Menu load failed'
   },
-
-  // Stats
   stats: {
     views: 'Views',
     likes: 'Likes',
-    downloads: 'Downloads',
+    downloads: 'Downloads'
   },
-
-  // Editor
   editor: {
     title: 'SmartAI 3D Editor',
     titleShort: 'Editor',
@@ -512,46 +469,33 @@ export const enUS = {
     backgroundColor: 'Background Color',
     transparentBg: 'Transparent BG',
     mode: 'Mode',
-    // Tools
     toolMove: 'Move',
     toolRotate: 'Rotate',
     toolScale: 'Scale',
     toolBoxSelect: 'Box Select',
     toolBrushSelect: 'Brush Select',
     toolMeasure: 'Measure',
-    // Render Presets
     presetDefault: 'Default',
     presetTransparency: 'Transparent BG',
     presetStudio: 'Studio',
     presetPresentation: 'Presentation',
-    // Status
     loading3d: 'Loading 3D Model...',
     selectModelToStart: 'Select a 3D Model to Start',
     browseModelLibrary: 'Browse Model Library',
     clickToLoad: 'Click "Select Model" on the left to load sample models',
-    // Actions
     pauseRotation: 'Pause Rotation',
     startRotation: 'Start Rotation',
     exportModel: 'Export Model',
     officialEditor: 'Official Editor',
-    poweredBy: 'Powered by',
-    // Shortcuts
     shortcutAutoRotate: 'Auto Rotate',
     shortcutResetView: 'Reset View',
     shortcutFocusModel: 'Focus Model',
     shortcutDeselect: 'Deselect',
-    // Tech Info
-    engine: 'Engine',
-    renderer: 'Renderer',
-    format: 'Format',
-    license: 'License',
-    // Category
     category: 'Category',
     animal: 'Animal',
     food: 'Food',
     tech: 'Tech',
     scene: 'Scene',
-    // New Features
     crop: 'Crop',
     history: 'History',
     save: 'Save',
@@ -559,6 +503,16 @@ export const enUS = {
     selected: 'Selected',
     delete: 'Delete',
     cropSettings: 'Crop Settings',
+    boxDelete: 'Box Delete',
+    viewMode: 'View',
+    editMode: 'Edit',
+    cropMode: 'Crop',
+    optimizeMode: 'Optimize',
+    engine: 'Engine',
+    renderer: 'Renderer',
+    format: 'Format',
+    license: 'License',
+    poweredBy: 'Powered by',
     applyCrop: 'Apply Crop',
     reset: 'Reset',
     showCropPreview: 'Show Crop Preview',
@@ -589,20 +543,10 @@ export const enUS = {
     cropApplied: 'Crop applied',
     noHistory: 'No history yet',
     clearHistory: 'Clear History',
-    boxDelete: 'Box Delete',
-    // Mode
-    viewMode: 'View',
-    editMode: 'Edit',
-    cropMode: 'Crop',
-    optimizeMode: 'Optimize',
-    // Export Options
     exportFormat: 'Export Format',
     exportQuality: 'Export Quality',
     exportOptions: 'Export Options',
-    // Operation History
     operationHistory: 'Operation History',
-    // Others
-    currentMode: 'Current Mode',
     modelId: 'ID',
     modelCategory: 'Category',
     webgl: 'WebGL Renderer',
@@ -623,17 +567,14 @@ export const enUS = {
     shared: 'Shared',
     medium: 'Medium',
     exportAction: 'Export',
-    options: 'Options',
+    options: 'Options'
   },
-
-  // Book Gallery
   book: {
     gallery: {
       title: '3D Book Gallery',
       subtitle: 'Explore exquisite 3D flip book works',
       backToHome: 'Back to Home',
       book: 'Book {{n}}',
-      // Book themes
       nature: 'Nature Exploration',
       tech: 'Tech Frontier',
       art: 'Art Appreciation',
@@ -644,42 +585,34 @@ export const enUS = {
       chemistry: 'Chemistry Mysteries',
       biology: 'Biology World',
       math: 'Beauty of Math',
-      // Actions
       autoPlay: 'Auto Play',
       pausePlay: 'Pause',
-      selectBook: 'Select Book',
+      selectBook: 'Select Book'
     },
     viewer: {
       backToHome: 'Back to Home',
       page: 'Page {{n}}',
-      of: 'of',
-      pageCount: '{{total}} pages total',
-    },
+      of: '/',
+      pageCount: '{{total}} pages total'
+    }
   },
-
-  // System / framework fallback strings (component load failure, page not found, stream card status, etc.)
   system: {
-    // TemplateRenderer
     unconfiguredSlot: 'Unconfigured slot',
     componentLoadFailed: 'Component load failed',
     templateLayoutEmpty: 'Template layout is empty, please configure layout_config.sections',
     templateLoading: 'Loading template...',
     templateLoadFailedTitle: 'Template load failed',
     templateNotFound: 'Template not found',
-    // LegacyPage
     loading: 'Loading...',
     pageNotFound: 'Page Not Found',
     componentIdentifier: 'Component ID',
     pageComponentMissing: 'The navigation menu configured page_component="{{pageComponent}}", but the corresponding page component was not found.',
-    // ErrorBoundary
     renderException: 'Page render error',
     unknownError: 'Unknown error',
-    // App.tsx public fallback
     routeNotConfigured: 'No navigation menu entry is configured for the current route',
     loading3dSogLab: 'Loading 3D-SOG Lab...',
     loadingShowcase: 'Loading Showcase...',
     loadingEditor: 'Loading editor...',
-    // StreamModelCard
     streamUrlMissing: 'Stream URL missing',
     waitingToPlay: 'Waiting to play',
     connectingStream: 'Connecting to stream...',
@@ -687,11 +620,8 @@ export const enUS = {
     restoringCamera: 'Restoring camera...',
     loadErrorContinue: 'Load error, click to continue interaction',
     loadFailedRetry: 'Load failed, please retry',
-    // LazyModel3D
-    loadFailed: 'Load failed',
+    loadFailed: 'Load failed'
   },
-
-  // Spark Editor (public-site 3D editor)
   sparkEditor: {
     undo: 'Undo',
     redo: 'Redo',
@@ -725,10 +655,8 @@ export const enUS = {
     sceneSaved: 'Scene saved',
     saveFailed: 'Save failed',
     glbExported: 'GLB exported',
-    exportFailed: 'Export failed',
+    exportFailed: 'Export failed'
   },
-
-  // Annotation Editor
   annotationEditor: {
     title: 'Annotation Editor',
     noModel: 'No model',
@@ -787,10 +715,8 @@ export const enUS = {
     saveFailed: '⚠️ Save failed ({{status}})',
     saveError: '⚠️ Save error: {{message}}',
     annotationCount: '{{count}} annotations',
-    importedBanner: '✅ Imported {{items}}',
+    importedBanner: '✅ Imported {{items}}'
   },
-
-  // Week 2 Components Test (V3 Preview)
   week2: {
     title: 'V3 Preview',
     tabHome: '📺 Home',
@@ -807,7 +733,7 @@ export const enUS = {
     titleOverlay: '📝 Title Overlay',
     stats: '📊 Stats',
     language: '🌐 Language',
-    langZh: '中文',
+    langZh: 'Chinese',
     langEn: 'EN',
     autoRotate: 'Auto Rotate',
     on: 'ON',
@@ -843,9 +769,8 @@ export const enUS = {
     camSaved: '✅ Saved',
     camLoaded: '✅ Loaded (smooth)',
     camReset: '🔄 Reset',
-    noCam: '⚠️ No saved config',
+    noCam: '⚠️ No saved config'
   },
-
   footer: {
     brandDesc: 'Enterprise-grade 3D Gaussian Splatting display platform. Easily create, manage and showcase your 3D content with multiple formats and interactive experiences.',
     product: 'Product',
@@ -864,14 +789,11 @@ export const enUS = {
     linkCareers: 'Careers',
     linkPrivacy: 'Privacy Policy',
     linkTerms: 'Terms of Service',
-    linkCookies: 'Cookie Settings',
+    linkCookies: 'Cookie Settings'
   },
-
   template: {
     imageBlockPlaceholder: 'Please configure the image URL in the backend',
     textBlockPlaceholder: 'Please configure the content in the backend',
-    loadFailed: 'Failed to load template',
-  },
-
-  // viewer block merged into the single block above (avoid duplicate-key override)
+    loadFailed: 'Failed to load template'
+  }
 };

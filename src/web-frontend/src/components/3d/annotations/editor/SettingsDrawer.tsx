@@ -16,11 +16,12 @@ import { BackgroundSettingsPanel } from './BackgroundSettingsPanel';
 import { ToolSettingsPanel } from './ToolSettingsPanel';
 import { pushAnnotations, pullAnnotations, type SyncableAnnotation } from '../api/sync.api';
 import type { EditorTheme } from './editorTypes';
+import { tf } from '@/i18n/dict';
 
 const THEMES: { id: EditorTheme; label: string }[] = [
-  { id: 'dark', label: '深色' },
-  { id: 'light', label: '浅色' },
-  { id: 'pro', label: '专业' },
+  { id: 'dark', label: tf('深色') },
+  { id: 'light', label: tf('浅色') },
+  { id: 'pro', label: tf('专业') },
 ];
 
 export const SettingsDrawer: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {

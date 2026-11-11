@@ -26,6 +26,7 @@ import {
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, useGLTF, useProgress } from '@react-three/drei';
 import * as THREE from 'three';
+import { tf } from '@/i18n/dict';
 
 // ==================== 3D 模型生成持久化 ====================
 const GENERATION_TASK_KEY = 'professional_generation_task';
@@ -129,19 +130,19 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud',
     icon: '🎯',
-    label: 'hy-3d-3.0 标准版',
+    label: tf('hy-3d-3.0 标准版'),
     desc: '平衡质量与速度，推荐日常使用',
     version: 'hy-3d-3.0',
     badges: [
-      { text: '推荐', color: 'green' },
-      { text: '云端', color: 'blue' },
+      { text: tf('推荐'), color: 'green' },
+      { text: tf('云端'), color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 10,
     estimatedTime: '30-60秒',
     tokenCost: '~50,000 Tokens/次',
     details: {
-      title: '🎯 hy-3d-3.0 标准版 (腾讯混元3D)',
+      title: tf('🎯 hy-3d-3.0 标准版 (腾讯混元3D)'),
       mainUse: '日常3D生成与快速迭代',
       scenarios: ['✅ 电商产品展示', '✅ 游戏道具原型', '✅ 室内设计预览', '✅ 教育3D素材'],
       features: ['⚡ 速度：30-60秒', '🎨 质量：高(95分)', '💾 格式：GLB/OBJ', '☁️ 云端API无需GPU'],
@@ -151,19 +152,19 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud-pro',
     icon: '✨',
-    label: 'hy-3d-3.1 专业版',
+    label: tf('hy-3d-3.1 专业版'),
     desc: '最高质量，适合精细模型',
     version: 'hy-3d-3.1',
     badges: [
-      { text: '高质量', color: 'gold' },
-      { text: '云端', color: 'blue' },
+      { text: tf('高质量'), color: 'gold' },
+      { text: tf('云端'), color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 20,
     estimatedTime: '60-120秒',
     tokenCost: '~100,000 Tokens/次',
     details: {
-      title: '✨ hy-3d-3.1 专业版 (腾讯混元3D)',
+      title: tf('✨ hy-3d-3.1 专业版 (腾讯混元3D)'),
       mainUse: '高质量精细化3D模型',
       scenarios: ['✅ 影视级角色', '✅ 工业设计', '✅ 建筑可视化', '✅ 3D打印'],
       features: ['⚡ 速度：60-120秒', '🎨 质量：极高(98分)', '💾 格式：GLB/OBJ/FBX', '✨ 纹理：4K高清'],
@@ -173,12 +174,12 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud-express',
     icon: '⚡',
-    label: 'HY-3D-Express 极速版',
+    label: tf('HY-3D-Express 极速版'),
     desc: '国际站 - 极速生成',
     version: 'HY-3D-Express',
     badges: [
-      { text: '极速', color: 'cyan' },
-      { text: '国际站', color: 'purple' },
+      { text: tf('极速'), color: 'cyan' },
+      { text: tf('国际站'), color: 'purple' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 1,
@@ -187,7 +188,7 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
     disabled: false,
     disableReason: '',
     details: {
-      title: '⚡ HY-3D-Express 极速版 (腾讯混元3D国际站)',
+      title: tf('⚡ HY-3D-Express 极速版 (腾讯混元3D国际站)'),
       mainUse: '快速原型验证与批量生成',
       scenarios: ['✅ 快速验证', '✅ 批量生成', '✅ AR/VR预览', '✅ 社交媒体'],
       features: ['⚡ 速度：10-20秒', '🎨 质量：中(85分)', '💾 格式：GLB', '🌐 国际站'],
@@ -448,16 +449,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
   // ---- 多视角图片状态 ----
   const [imageMode, setImageMode] = useState<'single' | 'multi'>('single');
   const MAIN_VIEWS = [
-    { key: 'front', label: '正面视图', required: true, desc: '主图（正面）' },
-    { key: 'back', label: '背面视图', required: false, desc: '背面' },
-    { key: 'left', label: '左侧视图', required: false, desc: '左侧' },
-    { key: 'right', label: '右侧视图', required: false, desc: '右侧' },
+    { key: 'front', label: tf('正面视图'), required: true, desc: '主图（正面）' },
+    { key: 'back', label: tf('背面视图'), required: false, desc: '背面' },
+    { key: 'left', label: tf('左侧视图'), required: false, desc: '左侧' },
+    { key: 'right', label: tf('右侧视图'), required: false, desc: '右侧' },
   ] as const;
   const EXTRA_VIEWS = [
-    { key: 'top', label: '顶视图', required: false, desc: '顶视图（仅3.1版支持）' },
-    { key: 'bottom', label: '底视图', required: false, desc: '底视图（仅3.1版支持）' },
-    { key: 'left_front', label: '左前45°', required: false, desc: '左前45°视图（仅3.1版支持）' },
-    { key: 'right_front', label: '右前45°', required: false, desc: '右前45°视图（仅3.1版支持）' },
+    { key: 'top', label: tf('顶视图'), required: false, desc: '顶视图（仅3.1版支持）' },
+    { key: 'bottom', label: tf('底视图'), required: false, desc: '底视图（仅3.1版支持）' },
+    { key: 'left_front', label: tf('左前45°'), required: false, desc: '左前45°视图（仅3.1版支持）' },
+    { key: 'right_front', label: tf('右前45°'), required: false, desc: '右前45°视图（仅3.1版支持）' },
   ] as const;
   const [multiViewFiles, setMultiViewFiles] = useState<Record<string, File | null>>({
     front: null, back: null, left: null, right: null,
@@ -657,7 +658,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
       // 处理401未授权错误
       if (response.status === 401) {
         console.warn('Token expired or invalid, user needs to login');
-        message.warning('登录已过期，请重新登录');
+        message.warning(tf('登录已过期，请重新登录'));
         // 清除无效token
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
@@ -691,7 +692,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
     // 检查是否停用的模型
     const selectedModel = PROFESSIONAL_MODELS.find(m => m.id === modelId);
     if (selectedModel?.disabled) {
-      message.warning('该模型版本即将开放，敬请期待！');
+      message.warning(tf('该模型版本即将开放，敬请期待！'));
       return;
     }
     setCurrentModel(modelId);
@@ -715,8 +716,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
         if (w > 5000 || h > 5000) {
           setImageSizeWarning(
             `⚠️ 您上传的图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
-            `系统将自动等比缩放后处理，不影响图片内容。` +
-            `建议使用单边不超过 5000px 的图片以获得最佳生成效果。`
+            tf('系统将自动等比缩放后处理，不影响图片内容。') +
+            tf('建议使用单边不超过 5000px 的图片以获得最佳生成效果。')
           );
         }
       });
@@ -765,7 +766,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           if (w > 5000 || h > 5000) {
             setImageSizeWarning(
               `⚠️ 「${viewKey}」视图图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
-              `系统将自动等比缩放后处理。`
+              tf('系统将自动等比缩放后处理。')
             );
           }
         });
@@ -891,7 +892,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       // 处理401未授权错误
       if (response.status === 401) {
-        message.warning('登录已过期，请重新登录');
+        message.warning(tf('登录已过期，请重新登录'));
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
         setTimeout(() => {
@@ -974,7 +975,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          message.warning('登录已过期，请重新登录');
+          message.warning(tf('登录已过期，请重新登录'));
           localStorage.removeItem('access_token');
           localStorage.removeItem('refresh_token');
           setTimeout(() => {
@@ -1108,7 +1109,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(elapsedTimerRef.current);
             elapsedTimerRef.current = null;
           }
-          message.warning('登录已过期，请重新登录');
+          message.warning(tf('登录已过期，请重新登录'));
           localStorage.removeItem('access_token');
           localStorage.removeItem('refresh_token');
           setTimeout(() => { window.location.href = '/admin/login'; }, 2000);
@@ -1226,11 +1227,11 @@ export const ProfessionalGenerationPage: React.FC = () => {
       <div style={styles.quotaBar}>
         <div style={styles.quotaInfo}>
           <SafetyCertificateOutlined style={{ fontSize: 20, color: '#1677ff', marginRight: 8 }} />
-          <span style={{ fontWeight: 700, fontSize: 15, marginRight: 20, color: '#1a1a1a' }}>腾讯混元3D 官方API</span>
+          <span style={{ fontWeight: 700, fontSize: 15, marginRight: 20, color: '#1a1a1a' }}>{tf('腾讯混元3D 官方API')}</span>
           
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Tag color="blue" icon={<ThunderboltOutlined />} style={{ fontSize: 12 }}>腾讯云官方</Tag>
-            <Tag color="green" icon={<SafetyCertificateOutlined />} style={{ fontSize: 12 }}>真实效果</Tag>
+            <Tag color="blue" icon={<ThunderboltOutlined />} style={{ fontSize: 12 }}>{tf('腾讯云官方')}</Tag>
+            <Tag color="green" icon={<SafetyCertificateOutlined />} style={{ fontSize: 12 }}>{tf('真实效果')}</Tag>
             
             {/* 官方指引链接 */}
             <div style={{ borderLeft: '1px solid #d9d9d9', paddingLeft: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1240,7 +1241,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D产品首页"
+                title={tf('混元3D产品首页')}
               >
                 产品介绍
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -1250,7 +1251,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#fa8c16', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="前往腾讯云控制台获取 SecretId/SecretKey"
+                title={tf('前往腾讯云控制台获取 SecretId/SecretKey')}
               >
                 获取密钥
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#fa8c16"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -1260,7 +1261,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D API开发文档"
+                title={tf('混元3D API开发文档')}
               >
                 API文档
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -1270,7 +1271,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D快速入门指南"
+                title={tf('混元3D快速入门指南')}
               >
                 快速入门
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -1280,7 +1281,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#52c41a', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 600 }}
-                title="在本系统中配置API密钥"
+                title={tf('在本系统中配置API密钥')}
               >
                 配置密钥
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#52c41a"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -1291,11 +1292,11 @@ export const ProfessionalGenerationPage: React.FC = () => {
         
         <div style={styles.quotaStats}>
           <div style={{ ...styles.quotaItem, background: 'rgba(22, 119, 255, 0.06)', padding: '4px 12px', borderRadius: 6 }}>
-            <span style={{ ...styles.quotaLabel, color: '#1677ff' }}>本月已使用：</span>
+            <span style={{ ...styles.quotaLabel, color: '#1677ff' }}>{tf('本月已使用：')}</span>
             <span style={{ ...styles.quotaValue, color: '#1677ff' }}>{usedQuota} 次</span>
           </div>
           <div style={styles.quotaItem}>
-            <Tag color="blue" icon={<SafetyCertificateOutlined />} style={{ fontSize: 11 }}>由腾讯云API直接计费</Tag>
+            <Tag color="blue" icon={<SafetyCertificateOutlined />} style={{ fontSize: 11 }}>{tf('由腾讯云API直接计费')}</Tag>
           </div>
         </div>
       </div>
@@ -1311,7 +1312,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
               <div
                 onClick={() => setHelpExpanded(true)}
                 style={styles.helpIconFloat}
-                title="腾讯混元3D API 配置指引"
+                title={tf('腾讯混元3D API 配置指引')}
               >
                 <QuestionCircleOutlined style={{ fontSize: 20, color: '#fff' }} />
               </div>
@@ -1341,7 +1342,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>1</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>登录</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('登录')}</span>
                         <a href="https://console.cloud.tencent.com/hunyuan3d" target="_blank" rel="noopener noreferrer"
                            style={{ fontSize: 12, color: '#1677ff', fontWeight: 600, textDecoration: 'none' }}>
                           腾讯混元3D控制台 →
@@ -1349,7 +1350,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>2</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>开通混元3D服务，前往</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('开通混元3D服务，前往')}</span>
                         <a href="https://console.cloud.tencent.com/cam/capi" target="_blank" rel="noopener noreferrer"
                            style={{ fontSize: 12, color: '#fa8c16', fontWeight: 600, textDecoration: 'none' }}>
                           密钥管理页面 →
@@ -1357,7 +1358,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>3</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>获取 SecretId + SecretKey</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('获取 SecretId + SecretKey')}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>4</span>
@@ -1592,7 +1593,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
               {imageMode === 'single' ? (
                 <>
-                  <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>上传图片：</div>
+                  <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>{tf('上传图片：')}</div>
                   <Upload
                     ref={uploadRef}
                     listType="picture-card"
@@ -1605,7 +1606,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                   >
                     <div>
                       <CloudUploadOutlined />
-                      <div style={{ marginTop: 8 }}>拖拽图片到此处，或点击上传</div>
+                      <div style={{ marginTop: 8 }}>{tf('拖拽图片到此处，或点击上传')}</div>
                     </div>
                   </Upload>
                 </>
@@ -1757,7 +1758,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                     lineHeight: 1.5,
                   }}>
                     上传多个视角图片可获得更好的3D重建效果。
-                    <span style={{ color: '#ff4d4f' }}>正面视图是必需的</span>。
+                    <span style={{ color: '#ff4d4f' }}>{tf('正面视图是必需的')}</span>。
                     建议同时上传左/右/背面视图以获得最佳效果。
                   </div>
                 </>
@@ -1898,7 +1899,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                               <PictureOutlined style={{ fontSize: 22, color: '#bbb' }} />
                               <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>{v.label}</div>
                               {v.required && <span style={{ color: '#ff4d4f', fontSize: 11 }}>（必填）</span>}
-                              <div style={{ fontSize: 10, color: '#667eea', marginTop: 2 }}>点击上传</div>
+                              <div style={{ fontSize: 10, color: '#667eea', marginTop: 2 }}>{tf('点击上传')}</div>
                             </div>
                           )}
                           <div style={{
@@ -2066,7 +2067,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       {/* 示例图片抽屉 */}
       <Drawer
-        title="🖼️ 示例图片库"
+        title={tf('🖼️ 示例图片库')}
         placement="right"
         width={800}
         onClose={() => setExamplesDrawerVisible(false)}
@@ -2104,7 +2105,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       {/* 更多视角弹框 */}
       <Modal
-        title="📐 更多视角图片上传"
+        title={tf('📐 更多视角图片上传')}
         open={extraViewsModalVisible}
         onCancel={() => setExtraViewsModalVisible(false)}
         footer={[
@@ -2126,7 +2127,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           lineHeight: 1.6,
         }}>
           上传更多视角图片可获得更精准的3D重建效果。
-          <span style={{ color: '#ff4d4f' }}>以下视角仅专业版3.1支持</span>。
+          <span style={{ color: '#ff4d4f' }}>{tf('以下视角仅专业版3.1支持')}</span>。
           选填，上传越多视图，模型细节越精确。
         </div>
         <div style={{
@@ -2212,7 +2213,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                   <div style={{ textAlign: 'center', padding: 4 }}>
                     <PictureOutlined style={{ fontSize: 22, color: '#bbb' }} />
                     <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>{v.label}</div>
-                    <div style={{ fontSize: 10, color: '#999', marginTop: 2 }}>选填</div>
+                    <div style={{ fontSize: 10, color: '#999', marginTop: 2 }}>{tf('选填')}</div>
                   </div>
                 )}
                 <div style={{

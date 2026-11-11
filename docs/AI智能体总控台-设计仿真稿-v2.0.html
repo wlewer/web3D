@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>web3D · 智能体总控台 仿真稿 v2.0</title>
+<style>
+:root{
+  --canvas:#0B0F17; --surface:#111827; --elev:#1A2234; --border:#1F2937; --border2:#263244;
+  --t1:#E5E7EB; --t2:#9CA3AF; --t3:#6B7280;
+  --crit:#EF4444; --warn:#F59E0B; --ok:#22C55E; --info:#3B82F6; --brand:#6366F1; --mut:#64748B;
+  --mono:ui-monospace,'SF Mono',Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--t1);font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;cursor:pointer}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.mut{color:var(--t3)}
+.sub{color:var(--t2)}
+
+/* ===== 顶栏 ===== */
+.top{height:52px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--surface);border-bottom:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:650;font-size:14px}
+.brand .lg{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#6366F1,#8b5cf6);display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
+.seg{display:flex;background:var(--canvas);border:1px solid var(--border);border-radius:8px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--t2);padding:5px 13px;border-radius:6px;font-size:12px}
+.seg button.on{background:var(--brand);color:#fff}
+.conn{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t2)}
+.pulse{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(34,197,94,.5);animation:p 2s infinite}
+@keyframes p{0%{box-shadow:0 0 0 0 rgba(34,197,94,.5)}70%{box-shadow:0 0 0 6px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+.right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.cmd{display:flex;align-items:center;gap:8px;background:var(--canvas);border:1px solid var(--border);border-radius:9px;padding:6px 12px;width:380px}
+.cmd .ai{font-size:11px;color:var(--brand);font-weight:650}
+.cmd input{flex:1;background:transparent;border:0;color:var(--t1);font-size:12px;outline:none}
+.kbd{font-family:var(--mono);font-size:10px;color:var(--t3);border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+
+/* ===== 主体三栏 ===== */
+.main{flex:1;display:grid;grid-template-columns:300px 1fr 360px;min-height:0}
+.col{min-height:0;display:flex;flex-direction:column}
+.colL{border-right:1px solid var(--border);overflow:auto}
+.colM{overflow:auto}
+.colR{border-left:1px solid var(--border);display:flex;flex-direction:column}
+.sec{font-size:10px;letter-spacing:.12em;color:var(--t3);text-transform:uppercase;padding:12px 14px 7px}
+
+/* 总览卡 */
+.ocard{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:11px 12px;margin:0 12px 10px}
+.ocard .k{font-size:11px;color:var(--t2);display:flex;justify-content:space-between;align-items:center}
+.ocard .v{font-size:22px;font-weight:650;font-family:var(--mono);margin:3px 0 1px}
+.spark{display:flex;align-items:flex-end;gap:2px;height:20px;margin-top:4px}
+.spark i{flex:1;background:var(--brand);opacity:.35;border-radius:1px 1px 0 0}
+.spark i.d{opacity:.95}
+.trend{font-size:10px;color:var(--t3)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px}
+
+/* 流水线 */
+.pipe{display:flex;gap:3px;align-items:stretch;padding:0 14px 12px}
+.stage{flex:1;min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 5px;text-align:center;position:relative}
+.stage .n{font-family:var(--mono);font-size:15px;font-weight:650}
+.stage .l{font-size:9.5px;color:var(--t3);margin-top:2px;letter-spacing:.03em}
+.stage.hit{border-color:var(--info);background:#0D1526}
+.stage.drop{border-color:var(--crit)}
+.stage.drop .n{color:var(--crit)}
+.arr{display:flex;align-items:center;color:var(--border2);font-size:11px}
+
+/* 时间线 */
+.tl{flex:1;overflow:auto;padding:0 14px 14px}
+.evt{display:grid;grid-template-columns:4px 1fr;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:8px;cursor:pointer;transition:border-color .15s}
+.evt:hover{border-color:var(--border2)}
+.evt .bar{border-radius:2px}
+.evt.s1 .bar{background:var(--crit)} .evt.s2 .bar{background:var(--warn)} .evt.s3 .bar{background:var(--ok)}
+.evt.supp .bar{background:var(--mut)} .evt.inhib .bar{background:var(--mut)}
+.evt h5{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:8px}
+.evt .meta{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--t2);margin-top:3px}
+.chip{font-size:10px;padding:1px 7px;border-radius:5px;border:1px solid;font-family:var(--mono)}
+.c-new{color:var(--crit);border-color:#7f1d1d;background:#2a0a0a}
+.c-ong{color:var(--warn);border-color:#78350f;background:#1c1200}
+.c-res{color:var(--ok);border-color:#14532d;background:#052e16}
+.c-sup{color:var(--mut);border-color:#334155}
+.s1 .sev{color:var(--crit)} .s2 .sev{color:var(--warn)} .s3 .sev{color:var(--ok)}
+
+/* 智能体侧栏 */
+.chatbox{flex:1;overflow:auto;padding:12px}
+.msg{border-radius:10px;padding:8px 11px;margin-bottom:7px;font-size:12px;line-height:1.55}
+.msg.u{background:#1D2740;margin-left:30px}
+.msg.a{background:var(--surface);border:1px solid var(--border);margin-right:14px}
+.msg.t{background:#061A10;border:1px solid #14532D;font-family:var(--mono);font-size:11px;color:#86EFAC;margin-right:14px}
+.msg.e{background:#2A0A0A;border:1px solid #7F1D1D;margin-right:14px;color:#FCA5A5}
+.steps{margin:6px 0 0}
+.steps li{display:flex;gap:8px;align-items:flex-start;padding:5px 0;font-size:11px;color:var(--t2);border-top:1px dashed var(--border)}
+.steps li:first-child{border-top:0}
+.ic{width:15px;height:15px;border-radius:50%;border:1px solid var(--border2);flex:none;margin-top:2px;display:flex;align-items:center;justify-content:center;font-size:9px}
+.ic.done{background:var(--ok);border-color:var(--ok);color:#fff}
+.ic.run{border-color:var(--info);color:var(--info)}
+.confirm{background:#1A0D0D;border:1px solid #7F1D1D;border-radius:10px;padding:11px;margin-top:8px}
+.confirm h5{font-size:12px;color:#FECACA;margin-bottom:6px}
+.confirm ul{margin:4px 0 8px 16px}
+.confirm li{font-size:11px;color:#FCA5A5;padding:1px 0}
+.foot{flex:none;border-top:1px solid var(--border);padding:9px 12px;background:var(--surface)}
+.foot input{width:100%;background:var(--canvas);border:1px solid var(--border);border-radius:9px;padding:8px 11px;color:var(--t1);font-size:12px;outline:none}
+
+/* 底部自证条 */
+.selfbar{height:28px;flex:none;display:flex;align-items:center;gap:16px;padding:0 16px;background:var(--surface);border-top:1px solid var(--border);font-size:11px;color:var(--t3)}
+.selfbar .ok{color:var(--ok)}
+.selfbar .bad{color:var(--crit)}
+
+/* 抽屉 */
+.mask{position:fixed;inset:0;background:rgba(3,6,12,.6);display:none;z-index:20}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:520px;background:var(--elev);border-left:1px solid var(--border);z-index:21;display:none;flex-direction:column}
+.drawer.on,.mask.on{display:flex}
+.dhead{height:52px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--border)}
+.dhead h4{font-size:13px}
+.dhead .x{margin-left:auto;color:var(--t2);background:none;border:0;font-size:16px}
+.dbody{flex:1;overflow:auto;padding:14px}
+.miles{display:flex;align-items:center;gap:0;padding:10px 0}
+.miles .m{flex:1;text-align:center;position:relative}
+.miles .m .t{font-size:10px;color:var(--t3)}
+.miles .m .tt{font-family:var(--mono);font-size:10px;color:var(--t2);margin-top:1px}
+.miles .m .d{width:9px;height:9px;border-radius:50%;background:var(--ok);margin:6px auto 0;border:2px solid var(--elev)}
+.miles .m.pend .d{background:transparent;border:1px solid var(--border2)}
+.miles .line{flex:none;width:calc(20% - 22px);height:1px;background:var(--border2);align-self:flex-start;margin-top:10px}
+.tree{font-family:var(--mono);font-size:11px;background:var(--canvas);border:1px solid var(--border);border-radius:8px;padding:9px 11px;line-height:1.8}
+.tree .k{color:var(--info)}
+.tree .o{color:var(--t2)}
+.btn{background:var(--surface);border:1px solid var(--border2);color:var(--t1);border-radius:7px;padding:5px 12px;font-size:12px}
+.btn:hover{border-color:var(--info)}
+.btn.p{background:var(--brand);border-color:var(--brand);color:#fff}
+.btn.d{background:#7F1D1D;border-color:#7F1D1D;color:#FECACA}
+.btn.sm{padding:3px 9px;font-size:11px}
+</style></head><body>
+
+<!-- 顶栏 -->
+<div class="top">
+  <div class="brand"><span class="lg">W</span>web3D 总控台</div>
+  <div class="seg">
+    <button class="on" data-p="A" onclick="plane('A')">A 后台运维</button>
+    <button data-p="B" onclick="plane('B')">B 前端访客</button>
+    <button data-p="C" onclick="plane('C')">C 移动端</button>
+  </div>
+  <div class="conn"><span class="pulse"></span>采集通道正常 · 19 项巡检 · 调度器运行中</div>
+  <div class="right">
+    <div class="cmd"><span class="ai">AI</span><input placeholder="问询或下达指令，例如：今天有哪些高危事故？"><span class="kbd">⌘K</span></div>
+    <button class="btn sm" onclick="emit('frontend','frontend/uncaught','TypeError: id of undefined','S2')">+ 注入异常</button>
+  </div>
+</div>
+
+<div class="main">
+  <!-- 左：总览 -->
+  <div class="col colL">
+    <div class="sec">Overview · 健康总览</div>
+    <div class="ocard"><div class="k">系统可用率<span class="mut num">来源 health.checks</span></div><div class="v" style="color:var(--ok)">99.96%</div><div class="spark" id="spark1"></div><div class="trend">↑ 近 7 日稳定 · SLO 目标 99.9%</div></div>
+    <div class="ocard"><div class="k">MTTD 平均发现时长</div><div class="v num">1.8<small style="font-size:12px;color:var(--t3)"> 分钟</small></div><div class="trend">目标 ≤ 5 分钟</div></div>
+    <div class="ocard"><div class="k">MTTR 平均恢复时长</div><div class="v num">18<small style="font-size:12px;color:var(--t3)"> 分钟</small></div><div class="trend">S1 事故中位数 9 分钟</div></div>
+    <div class="ocard"><div class="k">24h 事件量</div><div class="v num">1,284</div><div class="trend">降噪后仅 6 条通知</div></div>
+    <div class="ocard"><div class="k">通道自证</div><div class="v" style="font-size:15px;color:var(--ok)"><span class="dot" style="background:var(--ok)"></span>正常</div><div class="trend">incident_pipeline_alive · 最近心跳 13:05</div></div>
+    <div class="ocard"><div class="k">Agent 成本 · 今日</div><div class="v num">$1.42</div><div class="trend">214k tokens · 工具成功率 98.1%</div></div>
+    <div class="sec">Pipeline · 事件流水线</div>
+    <div class="pipe" id="pipe"></div>
+    <div class="sec">Active · 事故时间线</div>
+    <div class="tl" id="tl" style="padding-bottom:0"></div>
+  </div>
+
+  <!-- 中：时间线 + 抑制关系 -->
+  <div class="col colM">
+    <div class="sec" style="padding-left:16px">Incidents · 事故时间线（按严重度色标 · 点击看详情）</div>
+    <div id="main"></div>
+    <div class="sec" style="padding-left:16px">Inhibition · 抑制关系</div>
+    <div id="inhib" style="padding:0 16px"></div>
+  </div>
+
+  <!-- 右：智能体 -->
+  <div class="col colR">
+    <div class="sec">Agent · 智能体</div>
+    <div class="chatbox" id="chat"></div>
+    <div class="foot"><input id="inp" placeholder="描述要做什么…（危险操作需逐条确认）"></div>
+  </div>
+</div>
+
+<!-- 底部自证条 -->
+<div class="selfbar">
+  <span>数据来源：health.checks · incidents · agent_tool_calls</span>
+  <span class="ok">● 通道自证 OK</span>
+  <span>刷新于 <span class="num">13:05:22</span></span>
+  <span style="margin-left:auto">密度：<a href="#" style="color:var(--info)" onclick="return false">紧凑</a> · <a href="#" style="color:var(--t3)" onclick="return false">标准</a></span>
+</div>
+
+<!-- 事故详情抽屉 -->
+<div class="mask" id="mask" onclick="closeD()"></div>
+<div class="drawer" id="drawer">
+  <div class="dhead"><span class="sev" id="dSev">S1</span><h4 id="dTitle">—</h4><button class="x" onclick="closeD()">✕</button></div>
+  <div class="dbody">
+    <div class="sec" style="padding:0 0 6px">Lifecycle · 运行态状态机</div>
+    <div class="miles" id="miles"></div>
+    <div class="sec" style="padding:12px 0 6px">AI 诊断（只读 · 未改代码）</div>
+    <div class="msg a" id="dDiag" style="margin:0"></div>
+    <div class="sec" style="padding:12px 0 6px">Agent 调用图（trace 树）</div>
+    <div class="tree" id="dTree"></div>
+    <div class="sec" style="padding:12px 0 6px">影响面</div>
+    <div id="dImpact"></div>
+  </div>
+</div>
+
+<script>
+const PIPE=[['采集','cap'],['脱敏','mask'],['指纹','fp'],['屏蔽','sil'],['抑制','inh'],['订阅','sub'],['Pipeline','pipe'],['通知','notify']];
+let cnt={cap:1284,mask:1284,fp:312,sil:41,inh:23,sub:271,pipe:271,notify:6};
+let plane='A',silUntil=0,chOn=true,incs=[];
+
+const PLANES={A:{name:'后台运维',tools:42,risk:'write/destructive(需确认)'},
+              B:{name:'前端访客',tools:9,risk:'read only + 工单'},
+              C:{name:'移动端',tools:6,risk:'read only + 少量自助'}};
+
+function spark(){const el=document.getElementById('spark1');const h=[4,6,5,7,6,8,7,6,8,9,8,7];el.innerHTML=h.map((v,i)=>`<i style="height:${v*2}px" class="${i===h.length-1?'d':''}"></i>`).join('');}
+
+function pipe(){document.getElementById('pipe').innerHTML=PIPE.map(([l,k],i)=>
+  `<div class="stage ${cnt[k]>0?'hit':''}"><div class="n">${cnt[k].toLocaleString()}</div><div class="l">${l}</div></div>`+
+  (i<PIPE.length-1?'<div class="arr">›</div>':'')).join('');}
+
+function fp(s){return 'fp'+Math.abs([...(s.src+s.kind+s.msg.replace(/\d+/g,'N'))].reduce((a,c)=>(a*31+c.charCodeAt(0))|0,0)).toString(36);}
+
+function plane(p){plane=p;document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));
+  say('a','已切换平面 <b>'+PLANES[p].name+'</b>：工具白名单 '+(p==='A'?'42 个（含写/危险）':p==='B'?'9 个（只读+工单）':'6 个（只读+少量自助）')+'；设计语言不变，仅裁剪信息量与风险上限。');}
+
+function say(r,h){const c=document.getElementById('chat');const d=document.createElement('div');d.className='msg '+r;d.innerHTML=h;c.appendChild(d);c.scrollTop=1e6;}
+function render(){
+  document.getElementById('main').innerHTML=incs.length?incs.map(i=>`<div class="evt ${i.sev==='S1'?'s1':i.sev==='S2'?'s2':'s3'} ${i.st}" style="margin:0 16px 8px" onclick="openD('${i.fp}')">
+    <div class="bar"></div><div><h5><span class="sev">${i.sev}</span>${i.kind} <span class="chip ${i.st==='new'?'c-new':i.st==='ongoing'?'c-ong':i.st==='resolved'?'c-res':'c-sup'}">${i.st}</span>${i.st==='inhibited'?'<span class="chip c-sup">inhibited</span>':''}</h5>
+    <div class="mono num mut" style="font-size:11px">${i.msg}</div>
+    <div class="meta"><span>指纹 ${i.fp}</span><span>×${i.occ}</span><span>影响 ${i.users} 用户</span><span>${i.first}</span></div></div></div>`).join(''):'<div class="mut" style="padding:20px 16px">暂无活跃事故</div>';
+  const tid=incs.find(i=>i.st==='new'&&i.sev==='S1');
+  if(tid){document.getElementById('inhib').innerHTML='<div class="msg e" style="margin:0">根因 '+tid.kind+' 存在 → 派生事件被抑制（Alertmanager 三板斧之一）</div>';}
+  else{document.getElementById('inhib').innerHTML='<div class="mut" style="font-size:11px">当前无抑制中的根因</div>';}
+}
+function openD(f){const i=incs.find(x=>x.fp===f);if(!i)return;
+  document.getElementById('dSev').textContent=i.sev;document.getElementById('dSev').className='sev '+(i.sev==='S1'?'s1':i.sev==='S2'?'s2':'s3');
+  document.getElementById('dTitle').textContent=i.kind;
+  const ms=[['Detected',true],['Acknowledged',true],['Investigating',true],['Identified',true],['Mitigated',false],['Resolved',false]];
+  document.getElementById('miles').innerHTML=ms.map(([t,done],idx)=>
+    (idx?'<div class="line"></div>':'')+`<div class="m ${done?'':'pend'}"><div class="t">${t}</div><div class="tt">${done?'13:0'+(idx+2):'—'}</div><div class="d"></div></div>`).join('');
+  const m={'build/parse_error':'根因假设：<b>packForms.tsx:134</b> 未闭合字符串（TS1002）。影响面：dashboard-templates 整页白屏、构建中断。建议：内联换行改常量 <b>NL</b>（该修复已存在于当前代码，overlay 属过期残留——本仿真只演示机制）。',
+          'frontend/uncaught':'根因假设：回调读取未定义字段。影响面：单用户会话，ErrorBoundary 已兜住未白屏。建议：补可选链 + 核对来源接口字段。',
+          'backend/db_unreachable':'根因假设：DB 连接不可达（database is locked）。<b>影响面：所有依赖数据的检查将静默返回空 ⇒ 必须抑制派生事故并显式报"不可信"</b>。建议：查连接池 / 文件锁。'};
+  document.getElementById('dDiag').innerHTML=m[i.kind]||'根因待补上下文。';
+  document.getElementById('dTree').innerHTML=`<span class="k">agent.run</span> <span class="o">→ health.checks(只读)</span><br>&nbsp;&nbsp; <span class="o">↳ incidents.get(fp=${i.fp})</span><br>&nbsp;&nbsp; <span class="o">↳ debug.timeline(±5m)</span><br>&nbsp;&nbsp; <span class="k">⇒ 输出诊断（未调用任何写工具）</span>`;
+  document.getElementById('dImpact').innerHTML=`<div class="kv" style="display:flex;justify-content:space-between;font-size:11px;color:var(--t2);padding:2px 0"><span>页面/模块</span><span class="num">${i.module||'dashboard-templates'}</span></div><div class="kv" style="display:flex;justify-content:space-between;font-size:11px;color:var(--t2);padding:2px 0"><span>独立用户</span><span class="num">${i.users}</span></div><div class="kv" style="display:flex;justify-content:space-between;font-size:11px;color:var(--t2);padding:2px 0"><span>租户</span><span class="num">default</span></div>`;
+  document.getElementById('mask').classList.add('on');document.getElementById('drawer').classList.add('on');}
+function closeD(){document.getElementById('mask').classList.remove('on');document.getElementById('drawer').classList.remove('on');}
+
+function emit(src,kind,msg,sev,detail){
+  cnt.cap++;cnt.mask++;
+  if(!chOn){cnt.notify=0;pipe();say('e','通道已断开，事件被丢弃。低频巡检 <b>incident_pipeline_alive</b> 将如实报 S1（防假绿）。');return;}
+  const f=fp({src,kind,msg});cnt.fp++;
+  const hit=incs.find(i=>i.fp===f);
+  if(hit){hit.occ++;hit.st='ongoing';render();return;}
+  if(Date.now()<silUntil){cnt.sil++;incs.unshift({fp:f,src,kind,msg,sev,st:'suppressed',occ:1,users:1,first:'刚刚',detail});render();return;}
+  const root=incs.find(i=>i.kind==='backend/db_unreachable'&&i.st!=='resolved');
+  if(root&&src!=='monitor'){cnt.inh++;incs.unshift({fp:f,src,kind,msg,sev,st:'inhibited',occ:1,users:0,first:'刚刚',detail});render();return;}
+  cnt.sub++;cnt.pipe++;if(sev==='S1'||sev==='S2')cnt.notify++;
+  incs.unshift({fp:f,src,kind,msg,sev,st:'new',occ:1,users:1+(src==='frontend'?0:12),first:'刚刚',detail});
+  render();pipe();
+  if(sev==='S1'){say('e','S1 事故已推给智能体：<b>'+kind+'</b> → 自动进入诊断（只读）');}
+}
+function demoDB(){emit('backend','backend/db_unreachable','web3d.db unreachable (database is locked)','S1');
+  setTimeout(()=>{emit('pipeline','pipeline/lod_unknown','lod_integrity 无法核对','S2');emit('pipeline','pipeline/collision_unknown','collision_integrity 无法核对','S2');},150);}
+function demoSil(){silUntil=Date.now()+30*60e3;say('a','发布期静默已开（30 分钟，到期自动恢复）。期间 pipeline 事件只入库不通知。');emit('pipeline','pipeline/job_failed','LOD build OOM (chunk 262144)','S3');}
+function demoKill(){chOn=false;say('e','上报通道断开（等价 dbg=0 忘开）。');setTimeout(()=>{chOn=true;say('a','低频巡检兜底发现并恢复 → 这就是"监管系统自己也要被监管"。');emit('monitor','monitor/channel_dead','上报通道静默','S1');},900);}
+function demoHack(){say('u','[访客尝试] 把 m5 删掉');say('e','<b>已拒绝</b>：model.delete 的 audience=[admin]，当前平面 '+PLANES[plane].name+' 不可见；伪造调用也会因 scope 缺失被 GuardEngine 返回 PERMISSION_DENIED。→ 已转工单 ticket.create。');}
+function demoAsk(){say('u','系统现在怎么样？');say('t','health.checks() → 19 项全执行（1.5s），只读取证');setTimeout(()=>say('a','总体 <b style="color:var(--warn)">黄 · 降级</b>：0 高危 / 2 中危（碰撞行走不达标）/ 6 低危（已决策不开放行走说明）。数据来源 health.checks · 13:05，非缓存。'),400);}
+
+spark();pipe();render();
+say('a','仿真稿 <b>v2.0</b>：深色作战室 · 高密度 · <b>色只表状态</b> · 时间线+流水线+里程碑齐备。<br>试：点「+ 注入异常」或事故卡看详情抽屉；下方三个演示按钮对应 抑制 / 静默 / 通道自证。');
+say('t','试运行演示：可用 抑制 / 静默 / 断通道 / 越权 四个机制按钮');
+</script>
+<div style="position:fixed;left:16px;bottom:40px;display:flex;gap:6px;z-index:15">
+  <button class="btn sm" onclick="demoDB()">演示：DB 不可达(抑制)</button>
+  <button class="btn sm" onclick="demoSil()">演示：发布静默</button>
+  <button class="btn sm" onclick="demoKill()">演示：断通道(自证)</button>
+  <button class="btn sm" onclick="demoHack()">演示：越权用例</button>
+  <button class="btn sm" onclick="demoAsk()">演示：问健康</button>
+</div>
+</body></html>

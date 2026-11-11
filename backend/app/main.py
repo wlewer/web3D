@@ -267,6 +267,41 @@ async def _ensure_streaming_format_constraint(session) -> None:
         logger.warning("[Migration] Failed to add 'streaming' via writable_schema; import may fail for streaming format")
 
 
+
+def _install_asyncio_error_capture() -> None:
+    """把 asyncio 里"没人 await"的任务异常也收进总控台。
+
+    运行时对应面：项目已有 `unawaited_coroutine` 静态检查（源码级），
+    这里补上"真的炸了但没人接"的情况（典型：asyncio.create_task 后丢引用）。
+    采集失败绝不影响事件循环：异常处理器里全部 try/except，最后仍交回原处理器。
+    """
+    try:
+        loop = asyncio.get_running_loop()
+        prev = loop.get_exception_handler()
+
+        def _handler(loop_, context):  # noqa: ANN001
+            try:
+                import traceback as _tb
+                from app.services import frontend_errors as _fe
+                exc = context.get("exception")
+                if exc is not None and _fe.is_noise_exception(exc):
+                    return
+                msg = context.get("message") or (f"{type(exc).__name__}: {exc}" if exc else "unknown")
+                stack = "".join(_tb.format_exception(type(exc), exc, exc.__traceback__)) if exc else ""
+                _fe.capture_backend("task", f"asyncio: {msg}", stack=stack, route="asyncio")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                (prev or loop_.default_exception_handler)(loop_, context)
+            except Exception:  # noqa: BLE001
+                pass
+
+        loop.set_exception_handler(_handler)
+        logger.info("[Startup] asyncio 异常采集已启用（无人 await 的任务异常进总控台）")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[Startup] asyncio 异常采集启用失败：{e}")
+
+
 def create_application() -> FastAPI:
     """创建FastAPI应用实例"""
     
@@ -295,11 +330,72 @@ def create_application() -> FastAPI:
             detail = _translate_detail(exc.detail, lang)
         except Exception:  # noqa: BLE001
             detail = exc.detail
+        # ★ 5xx 视为"代码级故障"，进总控台（4xx 是业务语义，不采）
+        try:
+            if int(getattr(exc, "status_code", 0) or 0) >= 500:
+                from app.services import frontend_errors as _fe
+                _fe.capture_backend(
+                    "backend",
+                    f"{request.method} {request.url.path} → HTTP {exc.status_code}: {exc.detail}",
+                    route=request.url.path,
+                )
+        except Exception:  # noqa: BLE001 —— 采集失败不影响响应
+            pass
         return _JSONResponse(
             status_code=exc.status_code,
             content={"detail": detail},
             headers=getattr(exc, "headers", None),
         )
+
+    @application.exception_handler(Exception)
+    async def _unhandled_exception_handler(request, exc):  # noqa: ANN001
+        """未捕获异常兜底：记进总控台（指纹归并），对外仍只回 500，不泄露堆栈。
+
+        ★ 客户端断开类异常（No response returned / ConnectionReset / Cancelled）**不算服务端故障**：
+          用户关掉页面就能制造它们，采了只会把巡检刷黄（实测踩过 5 条假异常）。
+        """
+        try:
+            from app.services import frontend_errors as _fe
+            noisy = _fe.is_noise_exception(exc)
+        except Exception:  # noqa: BLE001
+            noisy = False
+        if noisy:
+            logger.debug("Client disconnected: %s %s (%s)", request.method, request.url.path, type(exc).__name__)
+            return _JSONResponse(status_code=499, content={"detail": "Client Closed Request"})
+        try:
+            import traceback as _tb
+            from app.services import frontend_errors as _fe
+            _fe.capture_backend(
+                "backend",
+                f"{request.method} {request.url.path} → {type(exc).__name__}: {exc}",
+                stack=_tb.format_exc(), route=request.url.path,
+                component=type(exc).__name__,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        logger.exception("Unhandled exception: %s %s", request.method, request.url.path)
+        return _JSONResponse(status_code=500, content={"detail": "Internal Server Error"})
+
+    # ★ 慢请求采集（性能问题也要能被总控台看见）：阈值 SLOW_REQ_MS，默认 3000ms
+    #   只记 /api/ 下的非 OPTIONS 请求；与异常采集共用同一张表（kind=perf），做指纹归并。
+    @application.middleware("http")
+    async def _slow_request_recorder(request, call_next):  # noqa: ANN001
+        import time as _t
+        _t0 = _t.perf_counter()
+        response = await call_next(request)
+        try:
+            _ms = int((_t.perf_counter() - _t0) * 1000)
+            _limit = int(os.getenv("SLOW_REQ_MS", "3000") or 3000)
+            _path = request.url.path
+            # 排除上报接口自身：否则"采集慢 → 再采集"会自激增噪（实测 report 自己被记了 20s+）
+            if (_ms >= _limit and request.method.upper() != "OPTIONS"
+                    and _path.startswith("/api/")
+                    and not _path.startswith("/api/v1/system/errors")):
+                from app.services import frontend_errors as _fe
+                _fe.capture_perf(request.method, _path, _ms, source="backend")
+        except Exception:  # noqa: BLE001 —— 采集失败绝不影响响应
+            pass
+        return response
 
     # 先注册API路由（确保优先级高于静态文件）
     application.include_router(auth.router, prefix="/api/v1/auth", tags=["认证"])
@@ -367,6 +463,30 @@ def create_application() -> FastAPI:
     # LLM 模型配置（AI 助手多模型自建，Key 加密存储）
     from app.api.v1 import llm_models as llm_models_router
     application.include_router(llm_models_router.router, prefix="/api/v1", tags=["LLM 模型配置"])
+
+    # 智能体工具调用审计（审计闭环：谁/在哪/调了什么/风险/耗时/是否降级）
+    from app.api.v1 import agent_audit as agent_audit_router
+    application.include_router(agent_audit_router.router, prefix="/api/v1", tags=["智能体审计"])
+
+    # 领域知识卡（3D/4D 事实底座，供 kb.search 工具检索）
+    from app.api.v1 import agent_kb as agent_kb_router
+    application.include_router(agent_kb_router.router, prefix="/api/v1", tags=["领域知识卡"])
+
+    # AI 会话记忆（会话/消息落库，供后台「AI管理 → 会话记忆」查看）
+    from app.api.v1 import ai_memory as ai_memory_router
+    application.include_router(ai_memory_router.router, prefix="/api/v1", tags=["AI会话记忆"])
+
+    # 开源技术雷达（GitHub 3D/4D 前沿仓库 + 依赖版本追踪）
+    from app.api.v1 import tech_radar as tech_radar_router
+    application.include_router(tech_radar_router.router, prefix="/api/v1", tags=["开源技术雷达"])
+
+    # 智能体自我成长（经验库 / 改进提案 / 知识缺口）
+    from app.api.v1 import agent_growth as agent_growth_router
+    application.include_router(agent_growth_router.router, prefix="/api/v1", tags=["智能体成长"])
+
+    # 前端运行时异常采集（全局感知：白屏/组件炸/未捕获 Promise → 总控台，供 error.recent 工具查询）
+    from app.api.v1 import frontend_errors as frontend_errors_router
+    application.include_router(frontend_errors_router.router, prefix="/api/v1", tags=["前端异常"])
 
     # 资源工具域网关（AI 调 CLI/API/SDK，安全沙箱 + 全量审计）
     from app.api.v1 import resource as resource_router
@@ -667,6 +787,17 @@ def create_application() -> FastAPI:
         logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
         logger.info(f"Environment: {settings.ENVIRONMENT}")
 
+        # ★ 进程自证：记录启动次数/时间，并判断上次是否"非正常退出"
+        try:
+            from app.services import runtime_meta as _rt
+            _rt.mark_startup()
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"[Startup] runtime_meta 失败：{_e}")
+
+        # ★ 运行时异常兜底采集：asyncio 任务里"没人 await"的异常也要进总控台
+        #   （项目里已有 unawaited_coroutine 静态检查，这里是运行时的对应面）
+        _install_asyncio_error_capture()
+
         # 注册租户查询自动过滤器
         install_tenant_filter()
         logger.info("Tenant query filter installed")
@@ -866,6 +997,49 @@ def create_application() -> FastAPI:
         elif seed_path:
             logger.info("[AutoSeed] 跳过：当前目标库为 SQLite，无需自动同步")
 
+    # LLM 模型配置：幂等补列（fallback_model_id），create_all 不会给旧表加列
+    @application.on_event("startup")
+    async def _ensure_llm_schema():
+        try:
+            from app.api.v1 import llm_models as _lm
+            _lm.ensure_schema()
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[llm_models] 补列失败（忽略）: {e}")
+
+    # 开源技术雷达：启动后补一次 + 每 6 小时自动刷新（失败只记日志，不影响启动/服务）
+    _tech_radar_task = {"task": None}
+
+    @application.on_event("startup")
+    async def _boot_tech_radar():
+        import asyncio as _aio
+
+        async def _run():
+            await _aio.sleep(8)   # 让其余启动项先完成，别抢 GitHub 配额
+            try:
+                from app.services import tech_radar as _tr
+                st = _tr.stats()
+                if not st.get("last_refresh_at") or st.get("stale"):
+                    await _aio.to_thread(_tr.refresh, _tr.DEFAULT_MIN_STARS, False)
+                    logger.info("[tech_radar] 启动后台抓取完成")
+                # 每 6 小时自动刷新一次（依赖库有 6h 缓存，不会重复消耗 core 配额）
+                while True:
+                    await _aio.sleep(6 * 3600)
+                    try:
+                        await _aio.to_thread(_tr.refresh, _tr.DEFAULT_MIN_STARS, True)
+                        logger.info("[tech_radar] 定时刷新完成")
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(f"[tech_radar] 定时刷新失败（忽略）: {e}")
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[tech_radar] 启动抓取失败（忽略）: {e}")
+
+        _tech_radar_task["task"] = _aio.create_task(_run())
+
+    @application.on_event("shutdown")
+    async def _stop_tech_radar():
+        t = _tech_radar_task.get("task")
+        if t and not t.done():
+            t.cancel()
+
     # 平台健康巡检：自动调度器（手自一体；默认 enabled=False ⇒ 不自动跑，行为与今天一致）
     @application.on_event("startup")
     async def _start_health_scheduler():
@@ -881,6 +1055,11 @@ def create_application() -> FastAPI:
     @application.on_event("shutdown")
     async def shutdown_event():
         logger.info("Shutting down application")
+        try:
+            from app.services import runtime_meta as _rt
+            _rt.mark_clean_shutdown()   # 优雅关闭标记：下次启动据此判断是否"崩溃"
+        except Exception:  # noqa: BLE001
+            pass
         try:
             from app.services import health_scheduler as _sched
             await _sched.stop()

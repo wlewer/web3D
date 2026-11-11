@@ -30,6 +30,7 @@ import HudDashboard from '../components/3d/hud/HudDashboard';
 import { useBindingData } from '../components/3d/annotations/binding';
 import { buildApiUrl } from '../utils/apiConfig';
 import { ParkCompass } from './ParkCompass';
+import { tf } from '@/i18n/dict';
 
 /** 外景模型：塔3（GLB，包围盒约 [-0.35,-0.5,-0.34]~[0.34,0.5,0.34]，楼层语义适合分层 LOD 演示） */
 const MODEL_URL = '/models/实例模型/塔3.glb';
@@ -65,8 +66,8 @@ const SEED: ModelAnnotation[] = [
   // ── level 1 楼栋级：塔数字标号 1（恒显示，塔顶上方浮出）──
   {
     id: 'P1',
-    title: '塔式建筑',
-    description: 'level 1 楼栋级数字标注（恒显示）· 模型局部坐标 (0, 0.52, 0)',
+    title: tf('塔式建筑'),
+    description: tf('level 1 楼栋级数字标注（恒显示）· 模型局部坐标 (0, 0.52, 0)'),
     position: [0, 0.52, 0],
     type: 'pin',
     color: '#ff4757',
@@ -89,8 +90,8 @@ const SEED: ModelAnnotation[] = [
   // ── level 2 楼层级：一层 1F（maxDist 12，父节点 P1，浮出 +Z 南/前面）──
   {
     id: 'P2',
-    title: '一层 1F',
-    description: 'level 2 楼层级（相机距离 < 12 显示）· 父节点 P1 · 模型 +Z 前面',
+    title: tf('一层 1F'),
+    description: tf('level 2 楼层级（相机距离 < 12 显示）· 父节点 P1 · 模型 +Z 前面'),
     position: [0, 0.1, 0.37],
     type: 'pin',
     color: '#ff4757',
@@ -116,8 +117,8 @@ const SEED: ModelAnnotation[] = [
   // ── level 3 海报级：东立面海报（+X 东向，maxDist 8，parentId P2，z=+0.1 略前）──
   {
     id: 'P3-E',
-    title: '东立面海报 · →E',
-    description: 'level 3 海报级（相机拉近 < 8 显示）· 真实 +X 东向 · 父节点 P2',
+    title: tf('东立面海报 · →E'),
+    description: tf('level 3 海报级（相机拉近 < 8 显示）· 真实 +X 东向 · 父节点 P2'),
     position: [0.37, 0.05, 0.1],
     type: 'pin',
     color: '#22d3ee',
@@ -142,8 +143,8 @@ const SEED: ModelAnnotation[] = [
   // ── level 3 海报级：西立面海报（−X 西向，maxDist 8，parentId P2，z=−0.1 略后）──
   {
     id: 'P3-W',
-    title: '西立面海报 · ←W',
-    description: 'level 3 海报级（相机拉近 < 8 显示）· 真实 −X 西向 · 父节点 P2',
+    title: tf('西立面海报 · ←W'),
+    description: tf('level 3 海报级（相机拉近 < 8 显示）· 真实 −X 西向 · 父节点 P2'),
     position: [-0.37, 0.05, -0.1],
     type: 'pin',
     color: '#f472b6',
@@ -307,7 +308,7 @@ const ParkOverviewStudioPage: React.FC = () => {
         <button
           onClick={handleSaveClick}
           style={{ ...btnStyle(false), background: saved ? '#16a34a' : 'rgba(255,255,255,0.1)' }}
-          title="写入本地缓存 + 后端落库（刷新页面不丢）"
+          title={tf('写入本地缓存 + 后端落库（刷新页面不丢）')}
         >
           {saved ? '✓ 已保存' : '💾 保存'}
         </button>
@@ -341,7 +342,7 @@ const ParkOverviewStudioPage: React.FC = () => {
             textAlign: 'center',
             width: 140,
           }}
-          title="标注存模型局部 xyz；渲染经 localToWorld，旋转时严格跟随模型"
+          title={tf('标注存模型局部 xyz；渲染经 localToWorld，旋转时严格跟随模型')}
         >
           📐 局部 xyz · +X东 · −Z北
         </div>
@@ -384,8 +385,8 @@ const BindingHud: React.FC<{ annotation: ModelAnnotation | null }> = ({ annotati
   const hudRows: HudRow[] = rows.length
     ? rows.map((r) => ({ label: r.label, value: r.value }))
     : annotation?.binding
-      ? [{ label: '数据源', value: '加载中…' }]
-      : [{ label: '提示', value: annotation ? '未绑定数据源' : '请点击模型上的红框标注' }];
+      ? [{ label: tf('数据源'), value: '加载中…' }]
+      : [{ label: tf('提示'), value: annotation ? '未绑定数据源' : '请点击模型上的红框标注' }];
   return <HudPanel title={annotation?.title || '园区看板'} rows={hudRows} />;
 };
 
@@ -473,7 +474,7 @@ const DataSourceDrawer: React.FC<{
                 fontSize: 16,
                 lineHeight: 1,
               }}
-              aria-label="关闭"
+              aria-label={tf('关闭')}
             >×</button>
           </div>
           {/* 用途说明：一眼秒懂 */}

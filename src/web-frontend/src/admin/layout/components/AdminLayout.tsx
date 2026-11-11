@@ -5,6 +5,7 @@ import { AdminSider } from './AdminSider';
 import { AdminHeader } from './AdminHeader';
 import { FullscreenContent } from './FullscreenContent';
 import { useMenuCollapse } from '../hooks/useMenuCollapse';
+import { AiDock } from '../../modules/ai/components/AiDock';
 
 const { Content } = Layout;
 
@@ -21,6 +22,8 @@ const FULLSCREEN_IFRAME_ROUTES: string[] = [
   '/admin/engine-binding',
   '/admin/engine-management',
   '/admin/scene-composer',
+  // ★ 3D 空间编辑**不在此列**（2026-11-09 用户要求）：它走常规 Content + iframe 内嵌，
+  //   保留后台顶栏与侧栏层级；编辑器本体是独立路由 /spatial-editor
 ];
 
 /**
@@ -28,6 +31,15 @@ const FULLSCREEN_IFRAME_ROUTES: string[] = [
  */
 function isFullscreenRoute(pathname: string): boolean {
   return FULLSCREEN_IFRAME_ROUTES.some((route) => pathname.startsWith(route));
+}
+
+/**
+ * 需要「撑满内容区」的普通路由：保留后台 Header/侧栏层级，但去掉 Content 的 24px 内边距，
+ * 让 iframe/编辑器贴边铺满（用户 2026-11-09：编辑器要撑满整个，别太小不好操控）。
+ */
+const FLUSH_ROUTES: string[] = ['/admin/spatial-composer'];
+function isFlushRoute(pathname: string): boolean {
+  return FLUSH_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
 }
 
 /**
@@ -45,6 +57,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const { collapsed, setCollapsed, toggleCollapsed } = useMenuCollapse();
 
   const fullscreen = isFullscreenRoute(location.pathname);
+  const flush = isFlushRoute(location.pathname);
   const siderWidth = collapsed ? 80 : 240;
 
   return (
@@ -61,18 +74,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
         </FullscreenContent>
       ) : (
         <>
-          <AdminHeader
-            collapsed={collapsed}
-            toggleCollapsed={toggleCollapsed}
-            setCollapsed={setCollapsed}
-          />
+          {/* ★ 撑满型页面（3D 空间编辑）：保留侧栏层级、隐藏顶栏，编辑器铺满整块区域 */}
+          {!flush && (
+            <AdminHeader
+              collapsed={collapsed}
+              toggleCollapsed={toggleCollapsed}
+              setCollapsed={setCollapsed}
+            />
+          )}
           <Content
             style={{
               marginLeft: siderWidth,
-              marginTop: 64,
-              padding: 24,
-              minHeight: 'calc(100vh - 64px)',
-              overflow: 'auto',
+              marginTop: flush ? 0 : 64,
+              padding: flush ? 0 : 24,
+              height: flush ? '100vh' : undefined,
+              minHeight: flush ? '100vh' : 'calc(100vh - 64px)',
+              overflow: flush ? 'hidden' : 'auto',
               transition: 'margin-left 0.2s',
             }}
           >
@@ -80,6 +97,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
           </Content>
         </>
       )}
+      {/* ★ 全局浮动 AI 助手：除"AI 助手整页"（本身已有完整聊天）外，后台任意页面（含全屏编辑器）都能就地提问 */}
+      {!location.pathname.startsWith('/admin/ai/assistant') && <AiDock />}
     </Layout>
   );
 };

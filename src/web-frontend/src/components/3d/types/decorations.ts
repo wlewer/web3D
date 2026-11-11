@@ -15,6 +15,7 @@
  */
 
 import type { DecorationConfig, ProductLabel } from '../engines/SceneDecoration';
+import type { Language } from '@/i18n';
 
 // ==================== 统一装饰控制协议 ====================
 
@@ -30,7 +31,7 @@ export interface DecorationControlProps {
   /** 标签数据 */
   products?: ProductLabel[];
   /** 语言 */
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
   /** 粒子大小（默认 0.3，范围 0.05~2.0） */
   particleSize?: number;
 }

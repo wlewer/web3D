@@ -10,6 +10,7 @@ import { Tabs, Badge } from 'antd';
 import type { TabsProps } from 'antd';
 import { ComponentRegistry } from '../core/ComponentRegistry';
 import { ComponentCategory } from '../types/plugin';
+import { tf } from '@/i18n/dict';
 
 /** 分类标签配置 */
 interface CategoryTab {
@@ -23,11 +24,11 @@ interface CategoryTab {
 
 /** 预定义分类标签列表 */
 const CATEGORY_TABS: CategoryTab[] = [
-  { key: 'all', label: '全部' },
-  { key: ComponentCategory.LAYOUT, label: '布局' },
-  { key: ComponentCategory.BASIC_UI, label: '基础UI' },
+  { key: 'all', label: tf('全部') },
+  { key: ComponentCategory.LAYOUT, label: tf('布局') },
+  { key: ComponentCategory.BASIC_UI, label: tf('基础UI') },
   { key: ComponentCategory.THREE_D_ATOMIC, label: '3D' },
-  { key: ComponentCategory.MARKETING, label: '营销' },
+  { key: ComponentCategory.MARKETING, label: tf('营销') },
   { key: ComponentCategory.AI, label: 'AI' },
 ];
 

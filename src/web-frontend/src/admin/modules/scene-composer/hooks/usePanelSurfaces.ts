@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { cameraPoseKey, subscribe } from '@/overlay/ticker';
 import { PanelSurfaceRenderer, type PanelComponent } from '@/showroom/panelSurfaceRenderer';
 import { useVideoScrub } from '@/showroom/useVideoScrub';
 import { panelNormalOfYaw, panelWorldAnchor, type SceneInstance, type ScenePanel } from '../types';
@@ -77,6 +78,12 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
   const [sceneEpoch, setSceneEpoch] = useState(0);
   /** ★ 软影地面是否已按底模包围盒标定（一次；换底模经 sceneEpoch 重置） */
   const floorCalibratedRef = useRef(false);
+  /**
+   * 贴片同步唤醒位（审查项 #9）：循环改为相机键门控后，「相机没动但贴片本身变了」
+   * （新增/删除面板、拖动实例改锚点）不会改相机键——由同步 effect 置位，
+   * 让下一 tick 必跑一次 update()（可见性/LOD/朝向按新锚点重算）。
+   */
+  const wakePaintRef = useRef(false);
 
   // 渲染器生命周期：跟随 scene 就绪创建；随卸载 / 场景重建 dispose
   useEffect(() => {
@@ -123,14 +130,24 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
     const seen = new Set<string>();
     for (const p of panels) {
       seen.add(p.id);
+      // ★ 网页面板（component='web'）：由 DOM 浮层画 iframe，贴片层必须让位 ——
+      //   否则同一块面板会被画两遍（纹理一份 + iframe 一份），点击还会被贴片挡住。
+      if (p.component === 'web') {
+        if (sigRef.current.has(p.id)) {
+          renderer.removePanel(p.id);
+          sigRef.current.delete(p.id);
+        }
+        continue;
+      }
       // 锚点 → 世界坐标：单一真源（与 SceneCanvas 的 Gizmo、展厅预览、发布快照同口径）
       const worldAnchor = panelWorldAnchor(p, instances);
       const worldW = resolveWidthM(p.size);
+      const worldH = typeof p.size?.h === 'number' && p.size.h >= 0.02 && p.size.h <= 600 ? p.size.h : undefined;
       const yaw = p.rotationY ?? 0;
       const mediaUrl = p.binding?.resource ?? '';
       const fieldLabels = (p.binding?.fields ?? []).map((f) => f.label);
       // 结构签名含朝向/媒体地址/展签正文：这些都在 addPanel 时定死 → 任一变化等价于结构变化（重建贴片）
-      const structural = JSON.stringify([p.component, p.title ?? '', worldW, p.instanceId ?? '', yaw, mediaUrl, p.text ?? '', fieldLabels]);
+      const structural = JSON.stringify([p.component, p.title ?? '', worldW, worldH ?? null, p.instanceId ?? '', yaw, mediaUrl, p.text ?? '', fieldLabels, p.layout ?? null]);
       const anchorKey = worldAnchor.join(',');
       const prev = sigRef.current.get(p.id);
 
@@ -141,10 +158,13 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
           title: p.title ?? undefined,
           component: (p.component ?? 'kpi') as PanelComponent,
           worldW,
+          worldH,
           orientation: 'surface',
           normal: new THREE.Vector3(...panelNormalOfYaw(yaw)),
           anchor: new THREE.Vector3(...worldAnchor),
           text: p.text,
+          // ★ 2026-11-10 版式令牌：与模板预览/展厅同一份（配色/圆角/对齐/显示项）
+          layout: p.layout, 
           mediaUrl: mediaUrl || undefined,
           // ★ 视频编辑器也真实播放（2026-10-01 用户反馈「预览巡航时视频怎么停了」）：
           //   原 lazyMedia 定格首帧被用户误读为坏；现与展厅同策略——渲染层的
@@ -172,23 +192,33 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
         sigRef.current.delete(id);
       }
     }
+    wakePaintRef.current = true;   // 贴片集合/锚点可能已变：唤醒门控循环（见 wakePaintRef）
   }, [panels, instances, ready, sceneEpoch]);
 
   // 每帧：LOD 档位 + 离屏剔除；并自愈「场景已重建」——Base3DViewer 切底模会 clear()+null
   //   旧 THREE.Scene，若渲染器仍挂在旧场景上，面板会连旧场景一起从画面消失。
+  // ★ 审查项 #9：不再是无条件 60fps 的独立 rAF —— 挂进全页共享 ticker（30fps 上限），
+  //   且只有「相机键变化 / 视频出画中 / 贴片同步过」才跑 renderer.update(cam)，
+  //   闸门口径与 useHotspotProjection.ts:52-77 同款。
   useEffect(() => {
     if (!ready) return;
-    let raf = 0;
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
+    let lastCamKey = '';
+    const h = subscribe((self) => {
       const viewer = viewerRef.current;
       const cam = viewer?.getCamera();
-      if (cam) rendererRef.current?.update(cam);
+      const renderer = rendererRef.current;
+      if (cam && renderer) {
+        const key = cameraPoseKey(cam);
+        if (key !== lastCamKey || wakePaintRef.current || renderer.needsVideoPaint()) {
+          lastCamKey = key;
+          wakePaintRef.current = false;
+          renderer.update(cam);
+        }
+      }
       // ★ 2026-10-29 按需渲染门修正：视频屏只有「本帧真在出画」时才要每帧重绘整场景。
       //   旧口径是宿主写死 hasAnimatedContent =「文档里存在 video 面板」⇒ 哪怕镜头在房间另一头、
       //   那块屏早被 12m 播放门限暂停，800 万高斯仍然 60fps 全量重绘（白烧）。
       //   现在交给 setContinuousRender 事件键：随 update() 内的播放判定开合（幂等，开启即唤醒主循环）。
-      const renderer = rendererRef.current;
       if (renderer && viewer?.setContinuousRender) {
         viewer.setContinuousRender(VIDEO_CONTINUOUS_KEY, renderer.needsVideoPaint());
       }
@@ -199,10 +229,10 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
         sigRef.current.clear();
         setSceneEpoch((v) => v + 1);   // 触发创建 effect + 面板同步 effect 重挂
       }
-    };
-    raf = requestAnimationFrame(loop);
+      self.markDirty();
+    }, { maxFps: 30 });
     return () => {
-      cancelAnimationFrame(raf);
+      h.stop();
       // 卸载/换底模必须把键还回去，否则主循环被一个已经不存在的视频屏永久按住（永不 idle）
       viewerRef.current?.setContinuousRender?.(VIDEO_CONTINUOUS_KEY, false);
     };

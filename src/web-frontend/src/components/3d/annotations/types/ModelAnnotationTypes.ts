@@ -12,6 +12,7 @@
  */
 
 import type * as THREE from 'three';
+import type { Language } from '@/i18n';
 
 /**
  * 标注类型联合（AnnotationKind）。
@@ -203,7 +204,7 @@ export interface ModelAnnotationEditorProps {
   /** 是否显示Pin编号（默认 true） */
   showNumbers?: boolean;
   /** 语言（默认 zh-CN） */
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
 
   // ========== 数据持久化 ==========
   /** 保存策略（默认 'both'） */

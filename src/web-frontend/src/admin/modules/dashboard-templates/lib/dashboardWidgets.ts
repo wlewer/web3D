@@ -10,8 +10,8 @@
  *
  * @date 2026-08-25（看板插件化 · 组件层）
  */
-import * as echarts from 'echarts';
-import type { EChartsCoreOption } from 'echarts';
+import * as echarts from '@/utils/echartsCore';
+import type { EChartsCoreOption } from '@/utils/echartsCore';
 import type { DashboardBlock, DashboardChartType, DashboardTheme } from '../templateAssets';
 
 /** widget 插件契约 */

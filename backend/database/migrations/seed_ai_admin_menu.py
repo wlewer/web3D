@@ -36,12 +36,14 @@ AI_MENUS = [
     ("/admin/ai/assistant", "AI智能助手", "AI Assistant", "RobotOutlined", "AiAssistantPage", None, 1, False, 0),
     ("/admin/ai/models", "模型管理", "Model Config", "DatabaseOutlined", "ModelConfigPage", None, 1, False, 1),
     ("/admin/ai/logs", "执行日志", "Exec Logs", "BarsOutlined", "ExecLogPage", None, 1, False, 2),
+    ("/admin/ai/memory", "会话记忆", "Conversation Memory", "CommentOutlined", "ConversationMemoryPage", None, 1, False, 3),
 ]
 
 PARENT_MAP = {
     "/admin/ai/assistant": "/admin/ai-group",
     "/admin/ai/models": "/admin/ai-group",
     "/admin/ai/logs": "/admin/ai-group",
+    "/admin/ai/memory": "/admin/ai-group",
 }
 
 

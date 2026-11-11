@@ -18,6 +18,7 @@ import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icon
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 import { modelApi } from '@/admin/modules/model/api';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
+import { tf } from '@/i18n/dict';
 
 // 将后端文件路径转换为浏览器可访问的URL
 const resolveModelUrl = (url?: string): string => {
@@ -144,7 +145,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
       a.href = streamUrl || modelUrl;
       a.download = model.name || 'model';
       a.click();
-      message.success('开始下载');
+      message.success(tf('开始下载'));
     }
   };
 
@@ -154,8 +155,8 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <span>🎨 3D模型预览</span>
       <Tag color="blue">{model.format?.toUpperCase() || '未知'}</Tag>
-      {hasStreaming && <Tag color="purple" icon={<EyeOutlined />}>流式渲染</Tag>}
-      {model.status === 'approved' && <Tag color="green">已审核</Tag>}
+      {hasStreaming && <Tag color="purple" icon={<EyeOutlined />}>{tf('流式渲染')}</Tag>}
+      {model.status === 'approved' && <Tag color="green">{tf('已审核')}</Tag>}
     </div>
   );
 
@@ -183,11 +184,11 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
         gap: '6px 16px', fontSize: 13,
       }}>
         <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          <strong>模型名称：</strong>{model.name}
+          <strong>{tf('模型名称：')}</strong>{model.name}
         </div>
-        <div><strong>文件大小：</strong>{formatFileSize(model.fileSize)}</div>
-        <div><strong>分类：</strong>{model.category === 'other' ? '其他' : model.category}</div>
-        <div><strong>创建时间：</strong>{new Date(model.createdAt).toLocaleString('zh-CN')}</div>
+        <div><strong>{tf('文件大小：')}</strong>{formatFileSize(model.fileSize)}</div>
+        <div><strong>{tf('分类：')}</strong>{model.category === 'other' ? '其他' : model.category}</div>
+        <div><strong>{tf('创建时间：')}</strong>{new Date(model.createdAt).toLocaleString('zh-CN')}</div>
       </div>
 
       {/* ===== 3D 预览区域 ===== */}
@@ -199,7 +200,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
           alignItems: 'center', justifyContent: 'center', color: '#888',
         }}>
           <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
-          <span style={{ fontSize: 13 }}>渲染引擎解析中...</span>
+          <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
         </div>
       ) : showStreaming ? (
         <div style={{
@@ -214,7 +215,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
               background: '#0a0a14', color: '#888',
             }}>
               <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
-              <span style={{ fontSize: 13 }}>流式加载中（渐进式 LOD）...</span>
+              <span style={{ fontSize: 13 }}>{tf('流式加载中（渐进式 LOD）...')}</span>
             </div>
           )}
           <iframe
@@ -259,7 +260,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
           flexDirection: 'column', gap: 16,
         }}>
           <div style={{ fontSize: 64 }}>❌</div>
-          <div style={{ fontSize: 16, color: '#666' }}>模型文件地址无效</div>
+          <div style={{ fontSize: 16, color: '#666' }}>{tf('模型文件地址无效')}</div>
         </div>
       )}
     </Modal>

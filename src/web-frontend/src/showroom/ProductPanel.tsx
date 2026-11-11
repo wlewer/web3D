@@ -20,6 +20,7 @@ import { AudioGuideButton } from './AudioGuideButton';
 import { formatPriceDisplay, formatDimensionDisplay } from '@/admin/modules/scene-composer/types';
 import { ProductViewer } from './ProductViewer';
 import './showroom.css';
+import { tf } from '@/i18n/dict';
 
 interface Props {
   product: ManifestProduct | null;
@@ -93,7 +94,7 @@ export function ProductPanel({
             {/* ★ 语音导览（设计 §3.1）：有空间介绍即自动出现 🔊，零录入 */}
             {audioOn && (
               <div className="sr-right__audio">
-                <AudioGuideButton text={desc} audioUrl={room?.audioUrl ?? null} label="空间讲解" />
+                <AudioGuideButton text={desc} audioUrl={room?.audioUrl ?? null} label={tf('空间讲解')} />
               </div>
             )}
             <p style={{ whiteSpace: 'pre-wrap', lineHeight: 1.8, color: '#555' }}>{desc}</p>
@@ -156,7 +157,7 @@ export function ProductPanel({
         items={[
           {
             key: 'basic',
-            label: '基本信息',
+            label: tf('基本信息'),
             children: (
               <>
                 <dl className="sr-specs">
@@ -167,7 +168,7 @@ export function ProductPanel({
                     </div>
                   ))}
                   {specs.length === 0 && (
-                    <p className="sr-right__hint">该商品尚未录入规格信息（在编排器「运营信息」页签填写）</p>
+                    <p className="sr-right__hint">{tf('该商品尚未录入规格信息（在编排器「运营信息」页签填写）')}</p>
                   )}
                 </dl>
 
@@ -203,7 +204,7 @@ export function ProductPanel({
                             <AudioGuideButton
                               text={[activeNote.title, activeNote.description]}
                               audioUrl={activeNote.audioUrl ?? null}
-                              label="讲解"
+                              label={tf('讲解')}
                             />
                           </div>
                         )}
@@ -236,7 +237,7 @@ export function ProductPanel({
           },
           {
             key: 'intro',
-            label: '商品介绍',
+            label: tf('商品介绍'),
             children: (
               <section className="sr-right__summary">
                 {/* ★ 语音导览（设计 §3.1）：有介绍/tagline 即自动出现 🔊，零录入。
@@ -246,14 +247,14 @@ export function ProductPanel({
                     <AudioGuideButton
                       text={[product.alias, info.tagline, info.summary]}
                       audioUrl={product.audioUrl ?? null}
-                      label="讲解"
+                      label={tf('讲解')}
                     />
                   </div>
                 )}
                 {info.summary ? (
                   <p>{info.summary}</p>
                 ) : (
-                  <p className="sr-right__hint">该商品尚未录入介绍（在编排器「运营信息」页签填写）</p>
+                  <p className="sr-right__hint">{tf('该商品尚未录入介绍（在编排器「运营信息」页签填写）')}</p>
                 )}
                 {info.category && <span className="sr-right__cat">{info.category}</span>}
               </section>

@@ -41,6 +41,7 @@ import {
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls, ContactShadows, Html, useProgress } from '@react-three/drei';
 import * as THREE from 'three';
+import { tf } from '@/i18n/dict';
 
 // ══════════════════════════════════════════════════════════════════
 // ★ 内置演示案例数据（模拟 img2threejs 官方图库）
@@ -1305,11 +1306,11 @@ export default function Img2ThreeJSShowcase() {
                       onChange={setSubjectHint}
                       style={{ width: '100%', fontSize: 11 }}
                       options={[
-                        { value: 'object', label: '📦 Object (物体)' },
-                        { value: 'character', label: '🧍 Character (角色)' },
-                        { value: 'weapon', label: '⚔️ Weapon (武器)' },
-                        { value: 'creature', label: '🐾 Creature (生物)' },
-                        { value: 'hybrid', label: '🏠 Hybrid/Scene (场景)' },
+                        { value: 'object', label: tf('📦 Object (物体)') },
+                        { value: 'character', label: tf('🧍 Character (角色)') },
+                        { value: 'weapon', label: tf('⚔️ Weapon (武器)') },
+                        { value: 'creature', label: tf('🐾 Creature (生物)') },
+                        { value: 'hybrid', label: tf('🏠 Hybrid/Scene (场景)') },
                       ]}
                     />
                     <Button

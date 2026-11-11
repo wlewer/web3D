@@ -12,18 +12,19 @@ import {
 import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { settingsApi } from './api';
 import { DEFAULT_RENDER_CONFIG } from '@/types/render-config';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 
 /** viewer26 支持的全部 tonemapping 枚举（对应 viewer26/index.js settings schema） */
 const TONEMAP_OPTIONS = [
-  { label: 'none（直出 / 最接近上传亮度）', value: 'none' },
-  { label: 'linear（线性）', value: 'linear' },
-  { label: 'filmic（胶片感）', value: 'filmic' },
-  { label: 'hejl（提亮暗部）', value: 'hejl' },
-  { label: 'aces（电影压高光）', value: 'aces' },
-  { label: 'aces2（ACES 变体）', value: 'aces2' },
-  { label: 'neutral（中性）', value: 'neutral' },
+  { label: tf('none（直出 / 最接近上传亮度）'), value: 'none' },
+  { label: tf('linear（线性）'), value: 'linear' },
+  { label: tf('filmic（胶片感）'), value: 'filmic' },
+  { label: tf('hejl（提亮暗部）'), value: 'hejl' },
+  { label: tf('aces（电影压高光）'), value: 'aces' },
+  { label: tf('aces2（ACES 变体）'), value: 'aces2' },
+  { label: tf('neutral（中性）'), value: 'neutral' },
 ];
 
 /** postEffectSettings 各效果的开关 + 参数说明 */
@@ -86,7 +87,7 @@ const RenderDefaultsPanel: React.FC = () => {
       });
     } catch (e: any) {
       console.error('[RenderDefaultsPanel] 读取渲染配置失败', e);
-      message.error('读取渲染配置失败：' + (e?.response?.data?.detail || e?.message || '未知'));
+      message.error(tf('读取渲染配置失败：') + (e?.response?.data?.detail || e?.message || '未知'));
     } finally {
       setLoading(false);
     }
@@ -100,10 +101,10 @@ const RenderDefaultsPanel: React.FC = () => {
     setSaving(true);
     try {
       await settingsApi.saveRenderDefaults(value);
-      message.success('渲染配置已保存，viewer 预览刷新后生效');
+      message.success(tf('渲染配置已保存，viewer 预览刷新后生效'));
     } catch (e: any) {
       console.error('[RenderDefaultsPanel] 保存渲染配置失败', e);
-      message.error('保存渲染配置失败：' + (e?.response?.data?.detail || e?.message || '未知'));
+      message.error(tf('保存渲染配置失败：') + (e?.response?.data?.detail || e?.message || '未知'));
     } finally {
       setSaving(false);
     }
@@ -150,17 +151,17 @@ const RenderDefaultsPanel: React.FC = () => {
         showIcon
         style={{ marginBottom: 12 }}
         message="全局 viewer26 渲染参数（后台唯一数据源）"
-        description="在此调整 tonemapping / bloom / 色彩分级等，保存后所有走 viewer26 流式渲染的模型预览自动生效。模型级可再通过 metadata_json.renderConfig.viewer26 覆盖全局。"
+        description={tf('在此调整 tonemapping / bloom / 色彩分级等，保存后所有走 viewer26 流式渲染的模型预览自动生效。模型级可再通过 metadata_json.renderConfig.viewer26 覆盖全局。')}
       />
 
       <Card
         size="small"
         style={{ marginBottom: 12 }}
-        title="基础渲染"
+        title={tf('基础渲染')}
         extra={
           <Space>
-            <Button size="small" icon={<ReloadOutlined />} onClick={load}>重置读取</Button>
-            <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>保存</Button>
+            <Button size="small" icon={<ReloadOutlined />} onClick={load}>{tf('重置读取')}</Button>
+            <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>{tf('保存')}</Button>
           </Space>
         }
       >
@@ -186,7 +187,7 @@ const RenderDefaultsPanel: React.FC = () => {
             </div>
           </Col>
           <Col span={12}>
-            <div style={{ marginBottom: 6 }}><Text strong>背景色（RGB 0~1）</Text></div>
+            <div style={{ marginBottom: 6 }}><Text strong>{tf('背景色（RGB 0~1）')}</Text></div>
             <Row gutter={8}>
               {(v26.background?.color || [0.05, 0.05, 0.06]).slice(0, 3).map((c: number, i: number) => (
                 <Col span={8} key={i}>
@@ -205,7 +206,7 @@ const RenderDefaultsPanel: React.FC = () => {
             </Row>
           </Col>
           <Col span={12}>
-            <div style={{ marginBottom: 6 }}><Text strong>背景色预览</Text></div>
+            <div style={{ marginBottom: 6 }}><Text strong>{tf('背景色预览')}</Text></div>
             <div
               style={{
                 height: 32, borderRadius: 4,
@@ -217,7 +218,7 @@ const RenderDefaultsPanel: React.FC = () => {
         </Row>
       </Card>
 
-      <Card size="small" title="后处理效果（Post Effects）">
+      <Card size="small" title={tf('后处理效果（Post Effects）')}>
         <Row gutter={[16, 8]}>
           <Col span={24}>
             <Space size={16} wrap>
@@ -254,7 +255,7 @@ const RenderDefaultsPanel: React.FC = () => {
           {/* grading */}
           {pe.grading?.enabled && (
             <Col span={24}>
-              <Divider style={{ margin: '8px 0' }} orientation="left" plain>色彩分级 Grading</Divider>
+              <Divider style={{ margin: '8px 0' }} orientation="left" plain>{tf('色彩分级 Grading')}</Divider>
               <Row gutter={16}>
                 <Col span={6}>
                   <div style={{ marginBottom: 4 }}><Text type="secondary" style={{ fontSize: 12 }}>亮度: {pe.grading?.brightness}</Text></div>
@@ -290,18 +291,18 @@ const RenderDefaultsPanel: React.FC = () => {
         <Space size={16} wrap>
           <Tag>Tonemap: {v26.tonemapping}</Tag>
           <Tag color="processing">HPR: {v26.highPrecisionRendering ? 'on' : 'off'}</Tag>
-          <Tag color="green">清晰度: 由 performanceMode 决定（非此面板，前端自动清理 localStorage）</Tag>
+          <Tag color="green">{tf('清晰度: 由 performanceMode 决定（非此面板，前端自动清理 localStorage）')}</Tag>
         </Space>
       </Card>
 
       {/* ★ 第 6 页签对应：全局 Viewer 引擎参数（清晰度/性能）统一管控 */}
-      <Card size="small" title="Viewer 引擎参数（清晰度/性能 URL）" style={{ marginBottom: 12 }}>
+      <Card size="small" title={tf('Viewer 引擎参数（清晰度/性能 URL）')} style={{ marginBottom: 12 }}>
         <Alert
           type="info"
           showIcon
           style={{ marginBottom: 10 }}
           message="统一清晰度/性能管控（第 6 页签）"
-          description="Budget 决定 splat 预算上限（百万）= 渲染清晰度；单模型可在「模型渲染配置」抽屉里覆盖。菜单/界面层覆盖后续接入。"
+          description={tf('Budget 决定 splat 预算上限（百万）= 渲染清晰度；单模型可在「模型渲染配置」抽屉里覆盖。菜单/界面层覆盖后续接入。')}
         />
         <Row gutter={[16, 16]}>
           <Col span={12}>
@@ -317,7 +318,7 @@ const RenderDefaultsPanel: React.FC = () => {
             </Text>
           </Col>
           <Col span={12}>
-            <div style={{ marginBottom: 6 }}><Text strong>性能模式 PerformanceMode（降分辨率→模糊）</Text></div>
+            <div style={{ marginBottom: 6 }}><Text strong>{tf('性能模式 PerformanceMode（降分辨率→模糊）')}</Text></div>
             <Switch checked={!!value.viewerParams?.performanceMode} onChange={(v) => setVp('performanceMode', v)} />
             <Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
               仅移动端/弱机才建议开；开启后会变模糊
@@ -326,12 +327,12 @@ const RenderDefaultsPanel: React.FC = () => {
         </Row>
         <Divider style={{ margin: '12px 0' }} />
         <Row gutter={[16, 16]}>
-          <Col span={8}><Toggle label="强制 WebGL（避免倒立）" checked={!!value.viewerParams?.forceWebgl} onChange={(v) => setVp('forceWebgl', v)} /></Col>
-          <Col span={8}><Toggle label="抗锯齿 AA" checked={!!value.viewerParams?.antialias} onChange={(v) => setVp('antialias', v)} /></Col>
-          <Col span={8}><Toggle label="锁定最高 LOD（静态更清晰）" checked={!!value.viewerParams?.locklod} onChange={(v) => setVp('locklod', v)} /></Col>
-          <Col span={8}><Toggle label="隐藏 UI（noui）" checked={!!value.viewerParams?.hideUi} onChange={(v) => setVp('hideUi', v)} /></Col>
-          <Col span={8}><Toggle label="关闭相机动画（noanim）" checked={!!value.viewerParams?.disableAnimation} onChange={(v) => setVp('disableAnimation', v)} /></Col>
-          <Col span={8}><Toggle label="首帧全加载（fullload）" checked={!!value.viewerParams?.fullLoad} onChange={(v) => setVp('fullLoad', v)} /></Col>
+          <Col span={8}><Toggle label={tf('强制 WebGL（避免倒立）')} checked={!!value.viewerParams?.forceWebgl} onChange={(v) => setVp('forceWebgl', v)} /></Col>
+          <Col span={8}><Toggle label={tf('抗锯齿 AA')} checked={!!value.viewerParams?.antialias} onChange={(v) => setVp('antialias', v)} /></Col>
+          <Col span={8}><Toggle label={tf('锁定最高 LOD（静态更清晰）')} checked={!!value.viewerParams?.locklod} onChange={(v) => setVp('locklod', v)} /></Col>
+          <Col span={8}><Toggle label={tf('隐藏 UI（noui）')} checked={!!value.viewerParams?.hideUi} onChange={(v) => setVp('hideUi', v)} /></Col>
+          <Col span={8}><Toggle label={tf('关闭相机动画（noanim）')} checked={!!value.viewerParams?.disableAnimation} onChange={(v) => setVp('disableAnimation', v)} /></Col>
+          <Col span={8}><Toggle label={tf('首帧全加载（fullload）')} checked={!!value.viewerParams?.fullLoad} onChange={(v) => setVp('fullLoad', v)} /></Col>
         </Row>
         <Divider style={{ margin: '12px 0' }} />
         <Space size={8} wrap>

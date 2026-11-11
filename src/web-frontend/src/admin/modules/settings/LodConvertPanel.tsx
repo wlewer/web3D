@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { App, Button, Card, ConfigProvider, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
+import { tf } from '@/i18n/dict';
 
 // API 请求统一走 adminFetch（含 401 自动刷新，保持原始 snake_case 不做转换）
 
@@ -57,9 +58,9 @@ const DEFAULTS: LodConvertDefaults = {
 
 /** 设备模式下拉选项（★ 2026-10-11 实录：本机 Iris Xe 核显 GPU(auto) 组装 13m13s 一次通过） */
 const GPU_MODE_OPTIONS = [
-  { value: 'auto', label: '自动（探测硬件 GPU，无则回退 CPU）【推荐 · 本机已实测稳定】', desc: '2026-10-11 生产实录：Iris Xe 核显走 GPU 组装 13m13s 一次通过（10 分块/48.64MB）。前提：注册表 TdrDelay/TdrDdiDelay=20 已固化（见闭环复盘文档）。保持「自动」即可获得 GPU 快转。' },
-  { value: '0', label: '指定 GPU 适配器 0', desc: '显式指定官方 --list-gpus 中的第一块硬件适配器（本机即 Iris Xe 核显）。与「自动」等效，用于探测异常时手动锁定。' },
-  { value: 'cpu', label: '强制 CPU（WARP 软渲染，仅排障用）', desc: '大模型小时级（约 40min/20万点），仅用于排查 GPU 故障时对照，勿作日常通道。' },
+  { value: 'auto', label: tf('自动（探测硬件 GPU，无则回退 CPU）【推荐 · 本机已实测稳定】'), desc: '2026-10-11 生产实录：Iris Xe 核显走 GPU 组装 13m13s 一次通过（10 分块/48.64MB）。前提：注册表 TdrDelay/TdrDdiDelay=20 已固化（见闭环复盘文档）。保持「自动」即可获得 GPU 快转。' },
+  { value: '0', label: tf('指定 GPU 适配器 0'), desc: '显式指定官方 --list-gpus 中的第一块硬件适配器（本机即 Iris Xe 核显）。与「自动」等效，用于探测异常时手动锁定。' },
+  { value: 'cpu', label: tf('强制 CPU（WARP 软渲染，仅排障用）'), desc: '大模型小时级（约 40min/20万点），仅用于排查 GPU 故障时对照，勿作日常通道。' },
 ];
 
 const LodConvertPanel: React.FC = () => {
@@ -121,7 +122,7 @@ const LodConvertPanel: React.FC = () => {
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isFinite(n) && n > 0 && n <= 1);
     if (ratios.length < 2) {
-      message.error('LOD 比例至少需 2 级，每级为 0~1 的小数，例如：0.25,0.6,1');
+      message.error(tf('LOD 比例至少需 2 级，每级为 0~1 的小数，例如：0.25,0.6,1'));
       return;
     }
 
@@ -134,7 +135,7 @@ const LodConvertPanel: React.FC = () => {
       const saved = res.value || value;
       setValue({ ...saved, lod_ratios: ratios });
       setRatiosText((saved.lod_ratios || ratios).join(','));
-      message.success('LOD 转换参数已保存，下次转换任务生效');
+      message.success(tf('LOD 转换参数已保存，下次转换任务生效'));
     } catch (err: any) {
       message.error(err?.message || '保存失败');
     } finally {
@@ -183,7 +184,7 @@ const LodConvertPanel: React.FC = () => {
         items={[
           {
             key: 'safe',
-            label: <span>本机稳定 / 自动降档 <Tag color="green" style={{ marginLeft: 4 }}>推荐</Tag></span>,
+            label: <span>{tf('本机稳定 / 自动降档')} <Tag color="green" style={{ marginLeft: 4 }}>{tf('推荐')}</Tag></span>,
             children: (
               <div style={{ fontSize: 12, lineHeight: 1.7, color: '#595959', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <b>64K/块 · 2m · min 8K</b>
@@ -198,13 +199,13 @@ const LodConvertPanel: React.FC = () => {
           },
           {
             key: 'official',
-            label: '质量优先 / 官方标准',
+            label: tf('质量优先 / 官方标准'),
             children: (
               <div style={{ fontSize: 12, lineHeight: 1.7, color: '#595959', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <b>512K/块 · 16m · min 8K</b>
                 <span>100万≈4块 · 1000万≈36块 · 3000万≈109块</span>
                 <Tooltip
-                  title={<div style={{ lineHeight: 1.7 }}>官方 <code>--help</code> 默认值。块少、体积约为「本机稳定」的 1/7.5；但单块 GPU 栅格化很重，只能在较强 GPU 上跑。本机核显会 TDR（有降半块重试兜底，但会白烧一轮）。</div>}
+                  title={<div style={{ lineHeight: 1.7 }}>{tf('官方')} <code>--help</code> {tf('默认值。块少、体积约为「本机稳定」的 1/7.5；但单块 GPU 栅格化很重，只能在较强 GPU 上跑。本机核显会 TDR（有降半块重试兜底，但会白烧一轮）。')}</div>}
                 >
                   <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
                 </Tooltip>
@@ -232,7 +233,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 1. 启用规模分流（分流开关）*/}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="启用规模分流"
+            title={tf('启用规模分流')}
             desc="只对 <30MB 的源生效：① 未压缩源(.ply/.spz/.compressed.ply) 开+点数≥阈值→分级、否则→单级 .sog；② 已压缩源(.sog/.splat/.ksplat/.lcc) 开→分级（不看阈值）、关→单级；≥30MB 的任意源一律强制分级（不看本开关）。已有 lod-meta.json 的模型照常重建。"
           />
           <Switch
@@ -244,7 +245,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 2. 分级阈值（与开关配套的分流阈值）*/}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="分级阈值（Gaussian 数）"
+            title={tf('分级阈值（Gaussian 数）')}
             desc="仅对「未经压缩的源（.ply/.spz/.compressed.ply）」且文件 <30MB 生效：≥ 阈值走分级，< 阈值走单级 .sog。已压缩源(.sog/.splat/.ksplat/.lcc) <30MB 时只由「规模分流」开关决定，不看此阈值；≥30MB 的任意源一律强制分级。"
           />
           <InputNumber
@@ -259,7 +260,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 3. 分块粒度 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="分块粒度 chunk_count（K/块）"
+            title={tf('分块粒度 chunk_count（K/块）')}
             desc="每块约 N×1024 个 Gaussian。块越大，块数/体积越小，但本机实测单块 GPU 耗时超线性上升（t∝K^2.43），总耗时反而更长且易撞 TDR。官方默认 512；本机「本机稳定」档为 64（见上方页签）。"
           />
           <InputNumber
@@ -274,7 +275,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 4. 分块世界尺寸 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="分块世界尺寸 chunk_extent（米）"
+            title={tf('分块世界尺寸 chunk_extent（米）')}
             desc="单个分块允许的最大空间边长（米）。越大=块越少越粗；越小=切得越细、单块更轻。官方默认 16；本机「本机稳定」档为 2（配合 64K 才不撞 TDR）。"
           />
           <InputNumber
@@ -289,7 +290,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 4b. 最小分块阈值（官方 --lod-chunk-min）*/}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="最小分块阈值 lod_chunk_min（K）"
+            title={tf('最小分块阈值 lod_chunk_min（K）')}
             desc="单块高斯数低于该值(千)即不再按尺寸切分，避免产生过多微小块。官方默认 8。调小→块更细更多，调大→块更粗更少。"
           />
           <InputNumber
@@ -304,7 +305,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 5. LOD 各级比例 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="LOD 各级比例"
+            title={tf('LOD 各级比例')}
             desc="逗号分隔，每项 0~1，按「由粗到细」列出各 LOD 档相对源点数的保留比例。默认 0.05,0.25,0.6,1 = 最粗 5%（远景/首屏用，lod-meta 里编号最大）→ 25% → 60% → 100%（最细层=源全量，编号 0）。等级数 = 项数；改动会改变流式过渡的档数，需重跑验证。"
           />
           <Input
@@ -318,7 +319,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 6. SH 迭代次数 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="SH 迭代次数"
+            title={tf('SH 迭代次数')}
             desc="官方 CLI -i：SH 压缩迭代次数，越大越慢。默认 1（官方 10；实测 1 快一个量级且观感无损）。"
           />
           <InputNumber
@@ -333,7 +334,7 @@ const LodConvertPanel: React.FC = () => {
         {/* 7. 转换超时（单列，右侧留白）*/}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
-            title="转换超时（秒）"
+            title={tf('转换超时（秒）')}
             desc="单次 CLI 步骤的超时（秒），默认 7200。注意：GPU 组装另有硬下限 14400s（4h）——面板填更小的值对组装不生效（防止合法但慢的大场景被误杀）；抽稀等 CPU 步骤按本值。极端场景上限 86400（24h）。"
           />
           <InputNumber
@@ -352,7 +353,7 @@ const LodConvertPanel: React.FC = () => {
           与后端 _resolve_gpu_mode() 策略一致；'auto' 不会原样传给 CLI，而是翻译为自适应探测。 */}
       <div>
         <FieldLabel
-          title="设备模式 gpu_mode（编码加速）"
+          title={tf('设备模式 gpu_mode（编码加速）')}
           desc="转换编码用 GPU 还是 CPU。『自动』有硬件卡走 GPU（快一个量级），无则干净回退 CPU；『强制 CPU』用于无 GPU 服务器或排查 GPU 崩溃；『指定索引』对应官方 --list-gpus 的适配器序号。"
         />
         <Select
@@ -367,7 +368,7 @@ const LodConvertPanel: React.FC = () => {
           ))}
         </Select>
         <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span>当前生效：保存后下次转换按此选择。本机实测核显走「自动」一次通过 —— 保持「自动」，勿选「强制 CPU」。</span>
+          <span>{tf('当前生效：保存后下次转换按此选择。本机实测核显走「自动」一次通过 —— 保持「自动」，勿选「强制 CPU」。')}</span>
           <Tooltip
             title={<div style={{ lineHeight: 1.7 }}>2026-10-11 实录：本机 Intel Iris Xe 核显走「自动」组装 13m13s 一次通过（4 档 LOD / 10 分块 / 48.64MB）。GPU 通道是本机稳定快车道；WARP 软渲染大模型小时级，仅排障用。GPU 稳定前提 = 注册表 TdrDelay/TdrDdiDelay=20 + 重启（已固化，见闭环复盘文档第八章）。</div>}
           >
@@ -380,7 +381,7 @@ const LodConvertPanel: React.FC = () => {
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <FieldLabel
-            title="保留中间 PLY keep_intermediates（下次重建只重跑组装）"
+            title={tf('保留中间 PLY keep_intermediates（下次重建只重跑组装）')}
             desc="建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → GPU 组装。前三步是 CPU 慢步（1449 万点实测约 35 分钟），只有第四步产出 lod-meta.json。开启后组装成功不再清 _lod_tmp，下次重导直接复用中间 PLY、只重组装；不改任何产物画质，代价是磁盘按源规模占用（1449 万点量级约 8GB：PLY 3.2GB + 三档粗 PLY）。"
           />
           <Switch
@@ -400,10 +401,10 @@ const LodConvertPanel: React.FC = () => {
           style={{ marginRight: 8 }}
           loading={loading}
           onClick={() => modal.confirm({
-            title: '重新加载会丢弃未保存的改动',
-            content: '将用服务端已保存的配置覆盖当前表单（包括刚切换的档位页签）。继续？',
-            okText: '丢弃并重载',
-            cancelText: '取消',
+            title: tf('重新加载会丢弃未保存的改动'),
+            content: tf('将用服务端已保存的配置覆盖当前表单（包括刚切换的档位页签）。继续？'),
+            okText: tf('丢弃并重载'),
+            cancelText: tf('取消'),
             onOk: () => load(),
           })}
         >

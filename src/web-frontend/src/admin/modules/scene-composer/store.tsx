@@ -13,8 +13,8 @@
  * @date 2026-09-11
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceMotion, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel } from './types';
-import { attachDefaultHotspot, cameraPoseFromModel, copySceneInstance, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID } from './types';
+import type { SceneDocument, SceneInstance, SceneNote, RoomRef, SceneInfo, InstanceMotion, InstanceTransform, ModelTransformParams, CameraPose, ModelRef, ScenePanel, SceneCard, OverlaySettings, TwinSettings, SceneFence } from './types';
+import { attachDefaultHotspot, cameraPoseFromModel, copySceneInstance, createEmptyScene, normalizeSceneDocument, ROOM_SELECTION_ID, cardsOf, withPanelCullM } from './types';
 import { useAutoSave, type FlushOutcome, type SaveState } from './hooks/useAutoSave';
 import { useSceneSession } from './hooks/useSceneSession';
 import { useCanvasWorkspace, readSceneIdFromUrl } from './hooks/useCanvasWorkspace';
@@ -91,6 +91,23 @@ interface ComposerApi {
   /** 局部更新（binding 需整对象替换）；patch 不允许改 id */
   updatePanel: (id: string, patch: Partial<Omit<ScenePanel, 'id'>>) => void;
   removePanel: (id: string) => void;
+  // ── 轻量卡片 CRUD（2026-11-07 M0）：落 `doc.data.cards`，与面板同为文档级实体 ──
+  addCard: (card: SceneCard) => void;
+  /** 局部更新（binding 需整对象替换）；patch 不允许改 id */
+  updateCard: (id: string, patch: Partial<Omit<SceneCard, 'id'>>) => void;
+  removeCard: (id: string) => void;
+  /** 悬浮层场景级设置（渲染模式会改变输出 ⇒ 属场景数据，不是 EditorPrefs） */
+  setOverlay: (patch: Partial<OverlaySettings>) => void;
+  /** 作业空间编排（整体替换；无 spaces = 前台不渲染导航，旧场景零变化） */
+  setTwin: (twin: TwinSettings | null) => void;
+  /** 电子围栏（整体替换；空数组 = 不下发 fences 键，前台零变化） */
+  setFences: (fences: SceneFence[]) => void;
+  /**
+   * ★ 看板剔除阈值：**一次 commit 同时写顶层投影与 `data.panel.cullM` 真源**。
+   *   分两个入口各写一次，就会留下"只改了一处"的窗口 —— 那正是 panelCullM
+   *   当年"编辑器有值、清单永远 None"的成因结构。
+   */
+  setPanelCullM: (cullM: number) => void;
   setHotspot: (instanceId: string, anchor: [number, number, number] | null) => void;
   addNote: (instanceId: string, title: string, anchor: [number, number, number]) => void;
   removeNote: (instanceId: string, noteId: string) => void;
@@ -217,6 +234,15 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       if (normalized.room && !normalized.room.defaultCamera) {
         const inherited = cameraPoseFromModel(normalized.room.model);
         if (inherited) normalized.room = { ...normalized.room, defaultCamera: inherited };
+      }
+      // ★ 2026-11-09（用户：导入后镜头"萎缩一团"）：老场景的 defaultCamera 是旧代码写的，
+      //   只有 position/target 没有 fov —— 而模型库快照常是 fov=75。这里按模型参数自愈补齐，
+      //   否则按默认 50 取景，看起来像贴脸/裁掉一半。
+      if (normalized.room?.defaultCamera && normalized.room.defaultCamera.fov === undefined) {
+        const meta = cameraPoseFromModel(normalized.room.model);
+        if (typeof meta?.fov === 'number') {
+          normalized.room = { ...normalized.room, defaultCamera: { ...normalized.room.defaultCamera, fov: meta.fov } };
+        }
       }
 
       // 注意用函数式 setState：`libraryModelIds` 是**模型库级**状态（与当前文档无关），
@@ -391,7 +417,8 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
               it.model.url !== asset.url ||
               !!it.model.streaming !== !!asset.streaming ||
               it.model.format !== asset.format ||
-              it.model.modelTransform !== asset.modelTransform;
+              // ★ 2026-11-09：结构比较（引用比较每次 fetch 都"不等" ⇒ 每次进场景都无谓弄脏自动保存）
+              JSON.stringify(it.model.modelTransform ?? null) !== JSON.stringify(asset.modelTransform ?? null);
             if (!needsSync) return it;
             fixed += 1;
             return {
@@ -407,19 +434,43 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
             };
           });
 
-          // ── 底模：补 cameraParams + 补记机位 ──
+          // ── 底模：补 cameraParams + 资产级朝向校正 + 补记/跟随自带机位 ──
           let room = d.room;
           if (room) {
             const asset = room.model.modelId ? byId.get(room.model.modelId) : null;
-            if (asset?.cameraParams && room.model.cameraParams !== asset.cameraParams) {
-              room = { ...room, model: { ...room.model, cameraParams: asset.cameraParams } };
-              fixed += 1;
-            }
-            if (!room.defaultCamera) {
-              const inherited = cameraPoseFromModel(room.model);
-              if (inherited) {
-                room = { ...room, defaultCamera: inherited };
+            if (asset) {
+              /**
+               * ★ 2026-11-09（用户：模型库里的模型都是调好的，编辑器导入却倒立/歪斜）：
+               *   `modelTransform`（后台「变换参数」的旋转/位移/缩放）是**资产级朝向的真源**，
+               *   旧快照没有该字段 ⇒ 编辑器按原始坐标渲染 —— 正是"库里程调好的、进来倒立"。
+               *   这里与实例同一把尺子：资产有值时对齐；资产没值不动（不擅自清掉快照）。
+               */
+              const sameMt = JSON.stringify(room.model.modelTransform ?? null) === JSON.stringify(asset.modelTransform ?? null);
+              const needMt = !!asset.modelTransform && !sameMt;
+              const needCam = !!asset.cameraParams && room.model.cameraParams !== asset.cameraParams;
+              const needThumb = !!asset.thumbnail && room.model.thumbnail !== asset.thumbnail;
+              if (needMt || needCam || needThumb) {
+                room = {
+                  ...room,
+                  model: {
+                    ...room.model,
+                    ...(needMt ? { modelTransform: asset.modelTransform } : {}),
+                    ...(needCam ? { cameraParams: asset.cameraParams } : {}),
+                    ...(needThumb ? { thumbnail: asset.thumbnail } : {}),
+                  },
+                };
                 fixed += 1;
+              }
+              // 机位：只在"没有机位 / 仍是模型自带机位"时跟随资产 —— 用户手动存过的机位绝不覆盖
+              const isModelDefault = !room.defaultCamera || room.defaultCamera.id === 'model-default';
+              if (isModelDefault) {
+                const inherited = room.defaultCamera && !needCam
+                  ? null // 参数没变：保留当前机位（避免重复写入）
+                  : cameraPoseFromModel(room.model);
+                if (inherited) {
+                  room = { ...room, defaultCamera: inherited };
+                  fixed += 1;
+                }
               }
             }
           }
@@ -460,6 +511,35 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       updatePanel: (id, patch) =>
         commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)) })),
       removePanel: (id) => commit((d) => ({ ...d, panels: (d.panels ?? []).filter((p) => p.id !== id) })),
+      // ★ 轻量卡片 CRUD（2026-11-07 M0）：与面板同纪律 —— 数组一律**换新引用**，
+      //   悬浮层靠引用变化跟随重建；原地 push 会让"加了卡但画布不动"。
+      addCard: (card) => commit((d) => ({ ...d, data: { ...d.data, cards: [...cardsOf(d.data), card] } })),
+      updateCard: (id, patch) =>
+        commit((d) => ({
+          ...d,
+          data: { ...d.data, cards: cardsOf(d.data).map((c) => (c.id === id ? { ...c, ...patch } : c)) },
+        })),
+      removeCard: (id) =>
+        commit((d) => ({ ...d, data: { ...d.data, cards: cardsOf(d.data).filter((c) => c.id !== id) } })),
+      setOverlay: (patch) =>
+        commit((d) => ({ ...d, data: { ...d.data, overlay: { ...(d.data?.overlay ?? {}), ...patch } } })),
+      // 传 null = 清空空间编排（清单随即**不下发 twin 键**）⇒ 前台回到无导航的历史形态
+      setTwin: (twin) =>
+        commit((d) => {
+          const next = { ...d.data };
+          if (twin) next.twin = twin;
+          else delete next.twin;
+          return { ...d, data: next };
+        }),
+      setPanelCullM: (cullM) =>
+        commit((d) => ({ ...d, panelCullM: cullM, data: withPanelCullM(d.data, cullM) })),
+      setFences: (fences) =>
+        commit((d) => {
+          const next = { ...d.data };
+          if (fences.length > 0) next.fences = fences;
+          else delete next.fences;
+          return { ...d, data: next };
+        }),
       setHotspot: (instanceId, anchor) =>
         commit((d) =>
           mapInstance(d, instanceId, (it) => ({

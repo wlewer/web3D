@@ -14,6 +14,7 @@ import {
   sortForLab,
   type VrModelItem,
 } from './modelLibrary';
+import { tf } from '@/i18n/dict';
 
 export interface ModelLibraryPanelProps {
   open: boolean;
@@ -88,9 +89,9 @@ export default function ModelLibraryPanel({ open, onClose, currentUrl, onPick }:
   if (!open) return null;
 
   return (
-    <div style={box} role="dialog" aria-label="模型库">
+    <div style={box} role="dialog" aria-label={tf('模型库')}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid rgba(120,160,220,0.18)' }}>
-        <b style={{ flex: 1 }}>模型库</b>
+        <b style={{ flex: 1 }}>{tf('模型库')}</b>
         <span style={{ opacity: 0.6 }}>{loadableCount}/{all.length} 可加载</span>
         <button
           onClick={onClose}
@@ -103,11 +104,11 @@ export default function ModelLibraryPanel({ open, onClose, currentUrl, onPick }:
       <div style={{ padding: '8px 12px' }}>
         <input
           style={inputStyle}
-          placeholder="搜索名称 / 格式（如 sog、spz）"
+          placeholder={tf('搜索名称 / 格式（如 sog、spz）')}
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        {loading && <div style={{ marginTop: 6, opacity: 0.7 }}>加载官网模型库…</div>}
+        {loading && <div style={{ marginTop: 6, opacity: 0.7 }}>{tf('加载官网模型库…')}</div>}
         {err && <div style={{ marginTop: 6, color: '#ff9a9a' }}>模型库接口失败：{err}（内置模型仍可用）</div>}
       </div>
 
@@ -172,17 +173,17 @@ export default function ModelLibraryPanel({ open, onClose, currentUrl, onPick }:
                 <span style={{ display: 'flex', gap: 4, marginTop: 2, alignItems: 'center', flexWrap: 'wrap' }}>
                   <span style={badge(m.format)}>{m.format}</span>
                   <span style={{ opacity: 0.65 }}>{formatBytes(m.bytes)}</span>
-                  {m.cameraParams && <span style={badge('#c9a3ff')}>含镜头</span>}
-                  {m.modelTransform && <span style={badge('#9fe0d8')}>含朝向</span>}
-                  {m.source === 'builtin' && <span style={badge('#8fe0a8')}>内置</span>}
-                  {m.hasLod && <span style={badge('#f0c674')}>有 LoD</span>}
-                  {!m.loadable && <span style={badge('#ff9a9a')}>不可用</span>}
+                  {m.cameraParams && <span style={badge('#c9a3ff')}>{tf('含镜头')}</span>}
+                  {m.modelTransform && <span style={badge('#9fe0d8')}>{tf('含朝向')}</span>}
+                  {m.source === 'builtin' && <span style={badge('#8fe0a8')}>{tf('内置')}</span>}
+                  {m.hasLod && <span style={badge('#f0c674')}>{tf('有 LoD')}</span>}
+                  {!m.loadable && <span style={badge('#ff9a9a')}>{tf('不可用')}</span>}
                 </span>
               </span>
             </button>
           );
         })}
-        {!loading && filtered.length === 0 && <div style={{ opacity: 0.6 }}>没有匹配的模型</div>}
+        {!loading && filtered.length === 0 && <div style={{ opacity: 0.6 }}>{tf('没有匹配的模型')}</div>}
       </div>
 
       <div style={{ padding: '8px 12px', borderTop: '1px solid rgba(120,160,220,0.18)', opacity: 0.65 }}>

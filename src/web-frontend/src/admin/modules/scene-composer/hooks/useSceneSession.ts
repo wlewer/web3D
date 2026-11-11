@@ -261,9 +261,16 @@ export function useSceneSession(deps: SceneSessionDeps): SceneSessionApi {
           depsRef.current.setVersion(fresh.version);
           depsRef.current.skipNext();
           depsRef.current.patchDoc((d) => ({ ...d, status: 'published', version: fresh.version }));
+        } else {
+          // 代价是真实的：基线没校正 → 用户下一次保存必 409，而他会以为是"别人在改同一个场景"
+          console.warn('[scene-composer] 发布后回读场景为空，CAS 基线未校正（下一次保存可能 409）', { sceneId: id });
         }
-      } catch {
+      } catch (e) {
         /* 基线校正失败不阻断发布结果 */
+        console.warn('[scene-composer] 发布后 CAS 基线校正失败（发布已成功，下一次保存可能 409）', {
+          sceneId: id,
+          reason: (e as Error)?.message,
+        });
       }
       depsRef.current.markClean();
       await refreshList();

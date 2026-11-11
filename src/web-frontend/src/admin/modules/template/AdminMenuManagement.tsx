@@ -28,6 +28,7 @@ import axiosInstance from '../../core/providers/axios';
 import { componentKeyToRoute, iconMap } from '../../core/menu/registry';
 import { fetchGalleryLayouts, DEFAULT_LAYOUTS, type LayoutConfig } from '@/pages/Gallery/gallery.api';
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
+import { tf } from '@/i18n/dict';
 
 // ===== 图标选择器（内联弹窗）=====
 const ICON_NAMES = Object.keys(iconMap);
@@ -45,18 +46,19 @@ const IconPicker: React.FC<{ value?: string | null; onChange?: (v: string) => vo
         <Button onClick={() => setOpen(true)} icon={IconComp ? <IconComp /> : <AppstoreOutlined />}>
           {value || '选择图标'}
         </Button>
-        {value && <Button type="link" danger onClick={() => onChange?.('')}>清除</Button>}
+        {value && <Button type="link" danger onClick={() => onChange?.('')}>{tf('清除')}</Button>}
       </Space>
-      <Modal title="选择图标" open={open} onCancel={() => setOpen(false)} footer={null} width={560}>
+      <Modal title={tf('选择图标')} open={open} onCancel={() => setOpen(false)} footer={null} width={640}>
         <Input
-          placeholder="搜索图标，如 Dashboard / Setting"
+          placeholder={tf('搜索图标，如 Dashboard / Setting')}
           prefix={<SearchOutlined />}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           style={{ marginBottom: 12 }}
           allowClear
         />
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8, maxHeight: 320, overflow: 'auto' }}>
+        {/* ★ 库扩到 131 个后：每行 6→8、可视高度 320→420，减少滚动；搜索仍是最快的定位方式 */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: 8, maxHeight: 420, overflow: 'auto' }}>
           {list.map((name) => {
             const C = iconMap[name];
             return (
@@ -82,7 +84,7 @@ const IconPicker: React.FC<{ value?: string | null; onChange?: (v: string) => vo
 };
 
 // ===== 类型 / 状态 渲染 =====
-const MENU_TYPE_TAG = { 0: <Tag color="orange">目录</Tag>, 1: <Tag color="blue">菜单</Tag>, 2: <Tag>按钮</Tag> };
+const MENU_TYPE_TAG = { 0: <Tag color="orange">{tf('目录')}</Tag>, 1: <Tag color="blue">{tf('菜单')}</Tag>, 2: <Tag>{tf('按钮')}</Tag> };
 const TERMINAL_TAG = { web: <Tag color="blue">Web</Tag>, app: <Tag color="green">App</Tag> };
 
 // 组件注册表 key 选项（供表单下拉）
@@ -94,17 +96,17 @@ const COMPONENT_KEY_OPTIONS = Object.keys(componentKeyToRoute).map((k) => ({ lab
 //   命名 Legacy 是指「来自早期路由的页面」，不是「要废弃」。
 //   与「动态注册组件」（componentKey，react.lazy 任意新增组件）相对：硬编码组件只能从下面 5 个选。
 const PAGE_COMPONENT_OPTIONS = [
-  { value: 'home', label: '首页 (HomePage)' },
-  { value: 'gallery', label: '画廊 (GalleryPage)' },
-  { value: 'supersplat-gallery', label: '官网模型 (SuperSplatGalleryPage)' },
-  { value: 'showcase', label: '3D 展厅 (ShowcasePage)' },
-  { value: 'upload', label: '上传 (UploadPage)' },
-  { value: 'spark-editor', label: 'Spark编辑器' },
-  { value: 'splat-editor', label: '官方SuperSplat编辑器（带模型库）' },
-  { value: 'book', label: '图书查看器' },
-  { value: 'week2-components-test', label: '组件测试' },
-  { value: 'streamed-sog-lab', label: '3D-SOG 实验室 (SogLabView)' },
-  { value: 'annotation-editor', label: '3D 标注编辑器 (AnnotationEditorPage)' },
+  { value: 'home', label: tf('首页 (HomePage)') },
+  { value: 'gallery', label: tf('画廊 (GalleryPage)') },
+  { value: 'supersplat-gallery', label: tf('官网模型 (SuperSplatGalleryPage)') },
+  { value: 'showcase', label: tf('3D 展厅 (ShowcasePage)') },
+  { value: 'upload', label: tf('上传 (UploadPage)') },
+  { value: 'spark-editor', label: tf('Spark编辑器') },
+  { value: 'splat-editor', label: tf('官方SuperSplat编辑器（带模型库）') },
+  { value: 'book', label: tf('图书查看器') },
+  { value: 'week2-components-test', label: tf('组件测试') },
+  { value: 'streamed-sog-lab', label: tf('3D-SOG 实验室 (SogLabView)') },
+  { value: 'annotation-editor', label: tf('3D 标注编辑器 (AnnotationEditorPage)') },
 ];
 
 interface MenuRow {
@@ -223,7 +225,7 @@ const AdminMenuManagement: React.FC = () => {
       walk(sortedTree);
       setFlatList(flat);
     } catch (e: any) {
-      message.error('加载菜单失败：' + (e?.message || ''));
+      message.error(tf('加载菜单失败：') + (e?.message || ''));
     } finally {
       setLoading(false);
     }
@@ -498,7 +500,7 @@ const AdminMenuManagement: React.FC = () => {
       let savedId: string | undefined;
       if (editing?.id) {
         await axiosInstance.put(`/nav-menus/${editing.id}`, payload);
-        message.success('更新成功');
+        message.success(tf('更新成功'));
         savedId = editing.id;
         // ★ 2026-08-11 打通：保存后写 localStorage，使生成页预览立即切换引擎（无需等 API 轮询）
         try {
@@ -509,7 +511,7 @@ const AdminMenuManagement: React.FC = () => {
         } catch { /* ignore */ }
       } else {
         const res = await axiosInstance.post('/nav-menus', payload);
-        message.success('创建成功');
+        message.success(tf('创建成功'));
         savedId = res?.data?.data?.id || res?.data?.id;
       }
       invalidateEngineCache();
@@ -529,13 +531,13 @@ const AdminMenuManagement: React.FC = () => {
       //   此时字段已自动标红并显示各自 message，这里给出整体提示避免"点了没反应"
       if (e?.errorFields && Array.isArray(e.errorFields)) {
         const missed = e.errorFields.map((f: any) => f.errors?.[0]).filter(Boolean).join('；');
-        message.warning('请先完善标红的必填项：' + (missed || '存在未填项'));
+        message.warning(tf('请先完善标红的必填项：') + (missed || '存在未填项'));
         return;
       }
       // ★ 友好的错误提示：把后端业务错误转成人话，避免"提交后莫名 500 / 用户不知情"
       const isConnError = !e?.response && (e?.code === 'ERR_NETWORK' || e?.message?.includes('Network Error') || e?.message?.includes('connect'));
       if (isConnError) {
-        message.error('保存失败：无法连接后端服务（请确认后端已启动，端口 8000）');
+        message.error(tf('保存失败：无法连接后端服务（请确认后端已启动，端口 8000）'));
         return;
       }
       const status = e?.response?.status;
@@ -549,14 +551,14 @@ const AdminMenuManagement: React.FC = () => {
       }
       if (status === 409 || status === 400) {
         const text = typeof detail === 'string' ? detail : (detail?.[0]?.msg || '请求被拒绝');
-        message.error('保存被拒绝：' + text);
+        message.error(tf('保存被拒绝：') + text);
         return;
       }
       if (status === 500) {
-        message.error('保存失败：服务器内部错误（请查看后端日志 uvicorn.log 定位）');
+        message.error(tf('保存失败：服务器内部错误（请查看后端日志 uvicorn.log 定位）'));
         return;
       }
-      message.error('保存失败：' + (typeof detail === 'string' ? detail : (e?.message || '')));
+      message.error(tf('保存失败：') + (typeof detail === 'string' ? detail : (e?.message || '')));
     } finally {
       setSaving(false);
     }
@@ -565,10 +567,10 @@ const AdminMenuManagement: React.FC = () => {
   const handleDelete = async (id: string) => {
     try {
       await axiosInstance.delete(`/nav-menus/${id}`);
-      message.success('删除成功');
+      message.success(tf('删除成功'));
       fetchMenus();
     } catch (e: any) {
-      message.error('删除失败：' + (e?.message || ''));
+      message.error(tf('删除失败：') + (e?.message || ''));
     }
   };
 
@@ -577,7 +579,7 @@ const AdminMenuManagement: React.FC = () => {
       await axiosInstance.put(`/nav-menus/${row.id}`, { is_visible: !row.isVisible });
       fetchMenus();
     } catch (e: any) {
-      message.error('操作失败：' + (e?.message || ''));
+      message.error(tf('操作失败：') + (e?.message || ''));
     }
   };
 
@@ -607,7 +609,7 @@ const AdminMenuManagement: React.FC = () => {
   const parentOptions = useMemo(() => {
     // 编辑时：禁用自身及子孙；父级只能是同 scope 的「目录类型(menuType=0)」顶级/目录菜单
     const forbidden = editing ? collectDescendantIds(editing.id as string) : new Set<string>();
-    const opts: any[] = [{ title: '无（顶级）', value: '', key: '' }];
+    const opts: any[] = [{ title: tf('无（顶级）'), value: '', key: '' }];
     flatList.forEach((n) => {
       if (n.scope && n.scope !== scope) return; // 跨 scope 不可互作父级
       // ★ 修复（2026-08-08）：父级只能选「目录类型」(menuType=0)，不能选「菜单」或「按钮」
@@ -625,9 +627,9 @@ const AdminMenuManagement: React.FC = () => {
   }, [flatList, scope, editing, collectDescendantIds]);
 
   const columns = [
-    { title: '序号', width: 60, render: (_: any, __: any, i: number) => i + 1 },
+    { title: tf('序号'), width: 60, render: (_: any, __: any, i: number) => i + 1 },
     {
-      title: '菜单名称', dataIndex: 'label', key: 'label',
+      title: tf('菜单名称'), dataIndex: 'label', key: 'label',
       render: (label: any, row: MenuRow) => {
         const IconComp = row.icon ? iconMap[row.icon] : null;
         const l = typeof label === 'string' ? { zh: label, en: '' } : label || {};
@@ -666,23 +668,23 @@ const AdminMenuManagement: React.FC = () => {
         return <Space style={{ flexWrap: 'nowrap' }}>{expandArrow}{IconComp ? <IconComp /> : null}<span>{txt}</span></Space>;
       },
     },
-    { title: '类型', dataIndex: 'menuType', key: 'menuType', width: 90, render: (t: number) => MENU_TYPE_TAG[t as 0 | 1 | 2] },
-    { title: '菜单标题', dataIndex: 'pageTitle', key: 'pageTitle', render: (v: string, row: MenuRow) => v || (typeof row.label === 'string' ? row.label : row.label?.zh) },
-    { title: '权限标识', dataIndex: 'perms', key: 'perms', render: (v: string) => v || <span style={{ color: '#bbb' }}>-</span> },
-    { title: '终端', dataIndex: 'terminal', key: 'terminal', width: 90, render: (t: string) => TERMINAL_TAG[t as 'web' | 'app'] },
+    { title: tf('类型'), dataIndex: 'menuType', key: 'menuType', width: 90, render: (t: number) => MENU_TYPE_TAG[t as 0 | 1 | 2] },
+    { title: tf('菜单标题'), dataIndex: 'pageTitle', key: 'pageTitle', render: (v: string, row: MenuRow) => v || (typeof row.label === 'string' ? row.label : row.label?.zh) },
+    { title: tf('权限标识'), dataIndex: 'perms', key: 'perms', render: (v: string) => v || <span style={{ color: '#bbb' }}>-</span> },
+    { title: tf('终端'), dataIndex: 'terminal', key: 'terminal', width: 90, render: (t: string) => TERMINAL_TAG[t as 'web' | 'app'] },
     {
-      title: '状态', dataIndex: 'isVisible', key: 'isVisible', width: 90,
-      render: (v: boolean) => v ? <Tag color="green">启用</Tag> : <Tag color="red">禁用</Tag>,
+      title: tf('状态'), dataIndex: 'isVisible', key: 'isVisible', width: 90,
+      render: (v: boolean) => v ? <Tag color="green">{tf('启用')}</Tag> : <Tag color="red">{tf('禁用')}</Tag>,
     },
-    { title: '排序', dataIndex: 'sortOrder', key: 'sortOrder', width: 70 },
-    { title: '路由名称', dataIndex: 'route', key: 'route', render: (v: string) => <code style={{ fontSize: 12 }}>{v}</code> },
+    { title: tf('排序'), dataIndex: 'sortOrder', key: 'sortOrder', width: 70 },
+    { title: tf('路由名称'), dataIndex: 'route', key: 'route', render: (v: string) => <code style={{ fontSize: 12 }}>{v}</code> },
     {
-      title: '操作', key: 'action', width: 180,
+      title: tf('操作'), key: 'action', width: 180,
       render: (_: any, row: MenuRow) => (
         <Space size={4}>
-          <Tooltip title="添加子菜单"><Button type="link" size="small" icon={<NodeIndexOutlined />} onClick={() => openCreate(row.id)} /></Tooltip>
-          <Tooltip title="编辑"><Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} /></Tooltip>
-          <Popconfirm title="确认删除该菜单及其子菜单？" onConfirm={() => handleDelete(row.id!)}>
+          <Tooltip title={tf('添加子菜单')}><Button type="link" size="small" icon={<NodeIndexOutlined />} onClick={() => openCreate(row.id)} /></Tooltip>
+          <Tooltip title={tf('编辑')}><Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} /></Tooltip>
+          <Popconfirm title={tf('确认删除该菜单及其子菜单？')} onConfirm={() => handleDelete(row.id!)}>
             <Button type="link" size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
           <Tooltip title={row.isVisible ? '禁用' : '启用'}>
@@ -700,9 +702,9 @@ const AdminMenuManagement: React.FC = () => {
         activeKey={scope}
         onChange={(k) => setScope(k as 'admin' | 'website' | 'directory')}
         items={[
-          { key: 'website', label: '官网导航' },
-          { key: 'admin', label: '后台菜单' },
-          { key: 'directory', label: <><FolderOutlined /> 项目目录管理</> },
+          { key: 'website', label: tf('官网导航') },
+          { key: 'admin', label: tf('后台菜单') },
+          { key: 'directory', label: <><FolderOutlined /> {tf('项目目录管理')}</> },
         ]}
         style={{ marginBottom: 12 }}
       />
@@ -733,11 +735,11 @@ const AdminMenuManagement: React.FC = () => {
           showExpandColumn: false,
           indentSize: 20,
         }}
-        emptyText={<Empty description="暂无菜单，点击右上角『新增』创建" />}
+        emptyText={<Empty description={tf('暂无菜单，点击右上角『新增』创建')} />}
         toolbar={(
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Input
-              placeholder="搜索菜单名称"
+              placeholder={tf('搜索菜单名称')}
               prefix={<SearchOutlined />}
               value={searchName}
               onChange={(e) => setSearchName(e.target.value)}
@@ -745,20 +747,20 @@ const AdminMenuManagement: React.FC = () => {
               allowClear
             />
             <Select
-              placeholder="状态"
+              placeholder={tf('状态')}
               value={searchStatus}
               onChange={(v) => setSearchStatus(v)}
               style={{ width: 120 }}
               allowClear
-              options={[{ label: '启用', value: 1 }, { label: '禁用', value: 0 }]}
+              options={[{ label: tf('启用'), value: 1 }, { label: tf('禁用'), value: 0 }]}
             />
-            <Button onClick={() => { setSearchName(''); setSearchStatus(undefined); }}>重置</Button>
+            <Button onClick={() => { setSearchName(''); setSearchStatus(undefined); }}>{tf('重置')}</Button>
           </div>
         )}
         actions={(
           <Space>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>新增</Button>
-            <Button icon={<ReloadOutlined />} onClick={fetchMenus}>刷新</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => openCreate(null)}>{tf('新增')}</Button>
+            <Button icon={<ReloadOutlined />} onClick={fetchMenus}>{tf('刷新')}</Button>
             <Button onClick={toggleExpandAll}>{expandedKeys.length ? '收起' : '展开'}</Button>
           </Space>
         )}
@@ -782,34 +784,34 @@ const AdminMenuManagement: React.FC = () => {
             items={[
               {
                 key: 'basic',
-                label: '基础信息',
+                label: tf('基础信息'),
                 children: (
                   <>
                     {/* 菜单类型仅后台菜单有意义（目录/菜单）；官网导航为扁平结构，强制为菜单类型，隐藏此控件避免混淆 */}
                     {scope === 'admin' && (
-                      <Form.Item name="menuType" label="菜单类型" rules={[{ required: true }]}>
+                      <Form.Item name="menuType" label={tf('菜单类型')} rules={[{ required: true }]}>
                         <Radio.Group optionType="button" buttonStyle="solid">
-                          <Radio value={0}>目录</Radio>
-                          <Radio value={1}>菜单</Radio>
+                          <Radio value={0}>{tf('目录')}</Radio>
+                          <Radio value={1}>{tf('菜单')}</Radio>
                         </Radio.Group>
                       </Form.Item>
                     )}
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 16px' }}>
-                      <Form.Item name={['label', 'zh']} label="菜单名称" rules={[{ required: true, message: '请输入菜单名称' }]}>
-                        <Input placeholder="如：模型管理" />
+                      <Form.Item name={['label', 'zh']} label={tf('菜单名称')} rules={[{ required: true, message: tf('请输入菜单名称') }]}>
+                        <Input placeholder={tf('如：模型管理')} />
                       </Form.Item>
-                      <Form.Item name={['label', 'en']} label="菜单标题(EN)">
-                        <Input placeholder="如：Model Management" />
+                      <Form.Item name={['label', 'en']} label={tf('菜单标题(EN)')}>
+                        <Input placeholder={tf('如：Model Management')} />
                       </Form.Item>
 
-                      <Form.Item name="icon" label="图标">
+                      <Form.Item name="icon" label={tf('图标')}>
                         <IconPicker />
                       </Form.Item>
-                      <Form.Item name="parentId" label="父级菜单">
+                      <Form.Item name="parentId" label={tf('父级菜单')}>
                         <TreeSelect
                           treeData={parentOptions}
-                          placeholder="选择父级目录（仅显示目录类型）"
+                          placeholder={tf('选择父级目录（仅显示目录类型）')}
                           allowClear
                           treeDefaultExpandAll
                         />
@@ -824,9 +826,9 @@ const AdminMenuManagement: React.FC = () => {
                           return (
                             <Form.Item
                               name="route"
-                              label="路由路径"
+                              label={tf('路由路径')}
                               hidden={!isMenu}
-                              rules={isMenu ? [{ required: true, message: '请输入路由路径' }] : []}
+                              rules={isMenu ? [{ required: true, message: tf('请输入路由路径') }] : []}
                             >
                               {/* ★ 用 Space.Compact 替代已废弃的 addonBefore（antd v5 警告）
                                   修饰符 "/" 用 antd Input prefix prop（v5 推荐方式，非废弃），
@@ -845,8 +847,8 @@ const AdminMenuManagement: React.FC = () => {
                           );
                         }}
                       </Form.Item>
-                      <Form.Item name="pageTitle" label="页面标题">
-                        <Input placeholder="浏览器标签页标题" />
+                      <Form.Item name="pageTitle" label={tf('页面标题')}>
+                        <Input placeholder={tf('浏览器标签页标题')} />
                       </Form.Item>
 
                       {/* ★ 路由渲染字段按作用域分流（消除「后台菜单 + 官网导航」字段混排的杂乱）：
@@ -855,12 +857,12 @@ const AdminMenuManagement: React.FC = () => {
                       */}
                       {scope === 'admin' ? (
                         <>
-                          <Form.Item name="componentKey" label="组件注册表 Key"
-                            tooltip="可选。先建菜单占位，组件开发完成后再回来绑定。留空则菜单仍可见，页面显示空白占位。">
-                            <Select placeholder="可选：稍后绑定组件" options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
+                          <Form.Item name="componentKey" label={tf('组件注册表 Key')}
+                            tooltip={tf('可选。先建菜单占位，组件开发完成后再回来绑定。留空则菜单仍可见，页面显示空白占位。')}>
+                            <Select placeholder={tf('可选：稍后绑定组件')} options={COMPONENT_KEY_OPTIONS} allowClear showSearch />
                           </Form.Item>
-                          <Form.Item name="perms" label="权限标识" tooltip="留空=所有用户可见">
-                            <Input placeholder="如：model:review" />
+                          <Form.Item name="perms" label={tf('权限标识')} tooltip={tf('留空=所有用户可见')}>
+                            <Input placeholder={tf('如：model:review')} />
                           </Form.Item>
                         </>
                       ) : (
@@ -875,12 +877,12 @@ const AdminMenuManagement: React.FC = () => {
                               return (
                                 <Form.Item
                                   name="templateId"
-                                  label="绑定模板"
+                                  label={tf('绑定模板')}
                                   required={need}
-                                  tooltip="官网导航：绑定后使用模板引擎渲染（结构化页面）。与「页面组件」二选一必填"
-                                  rules={need ? [{ required: true, message: '请至少填写「绑定模板」或「页面组件」之一' }] : []}
+                                  tooltip={tf('官网导航：绑定后使用模板引擎渲染（结构化页面）。与「页面组件」二选一必填')}
+                                  rules={need ? [{ required: true, message: tf('请至少填写「绑定模板」或「页面组件」之一') }] : []}
                                 >
-                                  <Select allowClear placeholder="留空 = 使用遗留页面组件" options={templates.map((t) => ({ value: t.id, label: t.name }))} />
+                                  <Select allowClear placeholder={tf('留空 = 使用遗留页面组件')} options={templates.map((t) => ({ value: t.id, label: t.name }))} />
                                 </Form.Item>
                               );
                             }}
@@ -893,19 +895,19 @@ const AdminMenuManagement: React.FC = () => {
                               return (
                                 <Form.Item
                                   name="pageComponent"
-                                  label="页面组件（硬编码）"
+                                  label={tf('页面组件（硬编码）')}
                                   required={need}
                                   tooltip={
                                     <span>
-                                      选 <strong>官网导航页面</strong>要渲染的 React 组件（Legacy = 来自早期硬编码路由）。
+                                      选 <strong>{tf('官网导航页面')}</strong>要渲染的 React 组件（Legacy = 来自早期硬编码路由）。
                                       <br />• 与「组件注册表 Key」(componentKey) 不同：这里只能选下面 5 个固定页面（HomePage/GalleryPage/SuperSplatGalleryPage/ShowcasePage/UploadPage）
                                       <br />• componentKey 用 react.lazy 任意新增组件（后台/管理界面用）
                                       <br />• 与「绑定模板」二选一必填（留空 = 不指定，走默认路由或外部链接）
                                     </span>
                                   }
-                                  rules={need ? [{ required: true, message: '请至少填写「绑定模板」或「页面组件」之一' }] : []}
+                                  rules={need ? [{ required: true, message: tf('请至少填写「绑定模板」或「页面组件」之一') }] : []}
                                 >
-                                  <Select allowClear placeholder="选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）" options={PAGE_COMPONENT_OPTIONS} showSearch />
+                                  <Select allowClear placeholder={tf('选择硬编码页面（HomePage/GalleryPage/ShowcasePage 等）')} options={PAGE_COMPONENT_OPTIONS} showSearch />
                                 </Form.Item>
                               );
                             }}
@@ -913,13 +915,13 @@ const AdminMenuManagement: React.FC = () => {
                         </>
                       )}
 
-                      <Form.Item name="sortOrder" label="排序">
+                      <Form.Item name="sortOrder" label={tf('排序')}>
                         <InputNumber min={0} style={{ width: '100%' }} />
                       </Form.Item>
-                      <Form.Item name="isVisible" label="状态" rules={[{ required: true }]}>
+                      <Form.Item name="isVisible" label={tf('状态')} rules={[{ required: true }]}>
                         <Radio.Group>
-                          <Radio value={true}>启用</Radio>
-                          <Radio value={false}>禁用</Radio>
+                          <Radio value={true}>{tf('启用')}</Radio>
+                          <Radio value={false}>{tf('禁用')}</Radio>
                         </Radio.Group>
                       </Form.Item>
                     </div>
@@ -928,11 +930,11 @@ const AdminMenuManagement: React.FC = () => {
               },
               {
                 key: 'layout',
-                label: '布局属性',
+                label: tf('布局属性'),
                 children: (
                   <>
                     <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
-                      以下属性存储在菜单的 config 字段中，控制前端页面的布局和交互行为。
+                      {tf('以下属性存储在菜单的 config 字段中，控制前端页面的布局和交互行为。')}
                     </div>
 
                     <Tabs
@@ -942,69 +944,69 @@ const AdminMenuManagement: React.FC = () => {
                       items={[
                         {
                           key: 'basic',
-                          label: '基础布局',
+                          label: tf('基础布局'),
                           children: (
                             <>
                               <Form.Item
                                 name="galleryLayout"
-                                label="Gallery 布局"
-                                tooltip="仅对画廊类页面生效。选中的布局 key 存储在 config.gallery_layout"
+                                label={tf('Gallery 布局')}
+                                tooltip={tf('仅对画廊类页面生效。选中的布局 key 存储在 config.gallery_layout')}
                               >
-                                <Select allowClear placeholder="默认：使用全局画廊布局"
+                                <Select allowClear placeholder={tf('默认：使用全局画廊布局')}
                                   options={galleryLayoutOptions.map((o) => ({ value: o.key, label: `${o.name} (${o.key})` }))} />
                               </Form.Item>
 
                               <Form.Item
                                 name="externalUrl"
-                                label="外部链接 URL"
-                                tooltip="填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url"
+                                label={tf('外部链接 URL')}
+                                tooltip={tf('填了则点击导航直接整页跳转，不经过 React 渲染。优先级高于路由渲染。存储在 config.external_url')}
                               >
-                                <Input placeholder="如 /app/streamed-sog/（留空 = 用内部路由渲染）" />
+                                <Input placeholder={tf('如 /app/streamed-sog/（留空 = 用内部路由渲染）')} />
                               </Form.Item>
                             </>
                           ),
                         },
                         {
                           key: 'sog',
-                          label: '3D-SOG 实验室',
+                          label: tf('3D-SOG 实验室'),
                           children: (
                             <>
                               <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                                控制 SOG 实验室页面的卡片尺寸和加载策略。
+                                {tf('控制 SOG 实验室页面的卡片尺寸和加载策略。')}
                               </div>
 
                               <Row gutter={16}>
                                 <Col span={12}>
-                                  <Form.Item name="cardHeight" label="卡片高度 (px)" tooltip="SOG 实验室每个模型卡片的高度，默认 260。范围 160~600">
+                                  <Form.Item name="cardHeight" label={tf('卡片高度 (px)')} tooltip={tf('SOG 实验室每个模型卡片的高度，默认 260。范围 160~600')}>
                                     <InputNumber min={160} max={600} step={20} placeholder="260" style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={12}>
-                                  <Form.Item name="cardWidth" label="卡片宽度 (px)" tooltip="SOG 实验室每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800">
-                                    <InputNumber min={160} max={800} step={20} placeholder="自适应" style={{ width: '100%' }} />
+                                  <Form.Item name="cardWidth" label={tf('卡片宽度 (px)')} tooltip={tf('SOG 实验室每个模型卡片的宽度，留空 = 自适应（网格列宽）。范围 160~800')}>
+                                    <InputNumber min={160} max={800} step={20} placeholder={tf('自适应')} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                               </Row>
 
                               <Row gutter={16}>
                                 <Col span={8}>
-                                  <Form.Item name="showPoster" label="显示海报占位" valuePropName="checked" tooltip="未加载完成前显示海报图（默认开）">
+                                  <Form.Item name="showPoster" label={tf('显示海报占位')} valuePropName="checked" tooltip={tf('未加载完成前显示海报图（默认开）')}>
                                     <Switch />
                                   </Form.Item>
                                 </Col>
 <Col span={8}>
-                                <Form.Item name="hoverLoad" label="悬浮才加载" valuePropName="checked" tooltip="鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）">
+                                <Form.Item name="hoverLoad" label={tf('悬浮才加载')} valuePropName="checked" tooltip={tf('鼠标移上去才加载 iframe，避免多 WebGL 同开卡死（默认开）')}>
                                   <Switch />
                                 </Form.Item>
                               </Col>
                               <Col span={8}>
-                                <Form.Item name="lazyLoad" label="滚动懒加载" valuePropName="checked"
-                                  tooltip="基于 IntersectionObserver：3+ 列布局默认开启，2- 列默认关闭。开启后页面顶部出现「全部加载」按钮">
+                                <Form.Item name="lazyLoad" label={tf('滚动懒加载')} valuePropName="checked"
+                                  tooltip={tf('基于 IntersectionObserver：3+ 列布局默认开启，2- 列默认关闭。开启后页面顶部出现「全部加载」按钮')}>
                                   <Switch />
                                 </Form.Item>
                               </Col>
                               <Col span={8}>
-                                <Form.Item name="hoverPreview" label="悬浮显示预览按钮" valuePropName="checked" tooltip="鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）">
+                                <Form.Item name="hoverPreview" label={tf('悬浮显示预览按钮')} valuePropName="checked" tooltip={tf('鼠标悬浮在 SOG 模型卡片上时，是否显示「全屏预览」按钮（默认开）')}>
                                   <Switch />
                                 </Form.Item>
                               </Col>
@@ -1014,41 +1016,41 @@ const AdminMenuManagement: React.FC = () => {
                         },
                         {
                           key: 'switcher',
-                          label: '模型切换面板',
+                          label: tf('模型切换面板'),
                           children: (
                             <>
                               <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
-                                控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。
+                                {tf('控制页面右侧/左侧可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。')}
                               </div>
 
                               <Row gutter={16}>
                                 <Col span={12}>
-                                  <Form.Item name="showModelSwitcher" label="显示模型切换面板" valuePropName="checked"
-                                    tooltip="是否显示可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。">
+                                  <Form.Item name="showModelSwitcher" label={tf('显示模型切换面板')} valuePropName="checked"
+                                    tooltip={tf('是否显示可切换模型的侧边栏。Gallery 页面和 3D-SOG 实验室均生效。')}>
                                     <Switch />
                                   </Form.Item>
                                 </Col>
                                 <Col span={12}>
-                                  <Form.Item name="modelSwitcherSide" label="面板位置" tooltip="模型切换面板显示在哪一侧。默认右侧。">
-                                    <Select placeholder="默认：右侧"
-                                      options={[{ value: 'right', label: '右侧 (right)' }, { value: 'left', label: '左侧 (left)' }]} />
+                                  <Form.Item name="modelSwitcherSide" label={tf('面板位置')} tooltip={tf('模型切换面板显示在哪一侧。默认右侧。')}>
+                                    <Select placeholder={tf('默认：右侧')}
+                                      options={[{ value: 'right', label: tf('右侧 (right)') }, { value: 'left', label: tf('左侧 (left)') }]} />
                                   </Form.Item>
                                 </Col>
                               </Row>
 
                               <Row gutter={16}>
                                 <Col span={11}>
-                                  <Form.Item name="modelSwitcherX" label="面板 X 坐标 (px)" tooltip="模型切换面板相对默认位置的横向偏移。正数向右，负数向左。默认 0。">
+                                  <Form.Item name="modelSwitcherX" label={tf('面板 X 坐标 (px)')} tooltip={tf('模型切换面板相对默认位置的横向偏移。正数向右，负数向左。默认 0。')}>
                                     <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={11}>
-                                  <Form.Item name="modelSwitcherY" label="面板 Y 坐标 (px)" tooltip="模型切换面板相对默认位置的纵向偏移。正数向下，负数向上。默认 0。">
+                                  <Form.Item name="modelSwitcherY" label={tf('面板 Y 坐标 (px)')} tooltip={tf('模型切换面板相对默认位置的纵向偏移。正数向下，负数向上。默认 0。')}>
                                     <InputNumber step={10} placeholder="0" style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={2} style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: 8 }}>
-                                  <Tooltip title="新窗口打开对应官网页面，保存本对话框后可立即看到面板坐标效果">
+                                  <Tooltip title={tf('新窗口打开对应官网页面，保存本对话框后可立即看到面板坐标效果')}>
                                     <Button
                                       size="small"
                                       icon={<ExportOutlined />}
@@ -1059,7 +1061,7 @@ const AdminMenuManagement: React.FC = () => {
                                         }
                                       }}
                                     >
-                                      预览
+                                      {tf('预览')}
                                     </Button>
                                   </Tooltip>
                                 </Col>
@@ -1068,24 +1070,24 @@ const AdminMenuManagement: React.FC = () => {
                               {/* 面板宽高 + 折叠控制（2026-08-06 扩展） */}
                               <Row gutter={16}>
                                 <Col span={8}>
-                                  <Form.Item name="modelSwitcherWidth" label="面板宽度 (px)" tooltip="默认 220。范围 120~600">
+                                  <Form.Item name="modelSwitcherWidth" label={tf('面板宽度 (px)')} tooltip={tf('默认 220。范围 120~600')}>
                                     <InputNumber min={120} max={600} step={20} placeholder="220" style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={8}>
-                                  <Form.Item name="modelSwitcherHeight" label="面板高度 (px)" tooltip="默认 0 = 自适应占满父容器。>0 时固定像素">
-                                    <InputNumber min={0} max={2000} step={50} placeholder="0 (自适应)" style={{ width: '100%' }} />
+                                  <Form.Item name="modelSwitcherHeight" label={tf('面板高度 (px)')} tooltip={tf('默认 0 = 自适应占满父容器。>0 时固定像素')}>
+                                    <InputNumber min={0} max={2000} step={50} placeholder={tf('0 (自适应)')} style={{ width: '100%' }} />
                                   </Form.Item>
                                 </Col>
                                 <Col span={4}>
-                                  <Form.Item name="modelSwitcherCollapsed" label="默认折叠" valuePropName="checked"
-                                    tooltip="开启后进入页面时面板自动收起，只显示一条触发条；hover 触发条可展开">
+                                  <Form.Item name="modelSwitcherCollapsed" label={tf('默认折叠')} valuePropName="checked"
+                                    tooltip={tf('开启后进入页面时面板自动收起，只显示一条触发条；hover 触发条可展开')}>
                                     <Switch />
                                   </Form.Item>
                                 </Col>
                                 <Col span={4}>
-                                  <Form.Item name="modelSwitcherAutoCollapse" label="空闲自动收起" valuePropName="checked"
-                                    tooltip="开启后 1.5s 无操作自动折叠回去，需先开启默认折叠才生效">
+                                  <Form.Item name="modelSwitcherAutoCollapse" label={tf('空闲自动收起')} valuePropName="checked"
+                                    tooltip={tf('开启后 1.5s 无操作自动折叠回去，需先开启默认折叠才生效')}>
                                     <Switch />
                                   </Form.Item>
                                 </Col>
@@ -1095,22 +1097,22 @@ const AdminMenuManagement: React.FC = () => {
                         },
                         {
                           key: 'annotation',
-                          label: '3D 标注编辑器',
+                          label: tf('3D 标注编辑器'),
                           children: (
                             <>
                               <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
                                 以下配置仅对 page_component = "annotation-editor" 的 3D 标注编辑器页面生效。
                               </div>
 
-                              <Form.Item name="defaultModelId" label="默认模型ID" tooltip="标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id">
-                                <Input placeholder="如 3d-butterfly（留空 = 第一个可用模型）" />
+                              <Form.Item name="defaultModelId" label={tf('默认模型ID')} tooltip={tf('标注编辑器默认加载的模型ID。留空则使用第一个可用模型。存储在 config.default_model_id')}>
+                                <Input placeholder={tf('如 3d-butterfly（留空 = 第一个可用模型）')} />
                               </Form.Item>
 
-                              <Form.Item name="editable" label="允许编辑标注" valuePropName="checked" tooltip="是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。">
+                              <Form.Item name="editable" label={tf('允许编辑标注')} valuePropName="checked" tooltip={tf('是否允许用户在编辑器里添加/编辑/删除标注。关闭则只读展示标注。默认开启。')}>
                                 <Switch />
                               </Form.Item>
 
-                              <Form.Item name="annotationsJson" label="预置标注 JSON"
+                              <Form.Item name="annotationsJson" label={tf('预置标注 JSON')}
                                 tooltip='可选。JSON 数组，预置标注。每个标注：{title, description, position:[x,y,z], color}。'>
                                 <Input.TextArea rows={4} placeholder='[{"title":"示例标注","description":"描述内容","position":[0,0.3,0],"color":"#22c55e"}]' />
                               </Form.Item>
@@ -1124,21 +1126,21 @@ const AdminMenuManagement: React.FC = () => {
               },
               {
                 key: 'engine',
-                label: '渲染引擎',
+                label: tf('渲染引擎'),
                 children: (
                   <>
                     <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
                       绑定该菜单页面使用的 3D 渲染引擎版本，存储在 <code>config.render_engine</code>。
                       <br />
-                      优先级：URL <code>?engine=</code> &gt; <strong>本菜单绑定</strong> &gt; 后台全局 stable 策略 &gt; 内置兜底。
+                      优先级：URL <code>?engine=</code> &gt; <strong>{tf('本菜单绑定')}</strong> &gt; 后台全局 stable 策略 &gt; 内置兜底。
                       <br />
                       留空 = 不绑定，跟随全局策略（推荐，便于统一升级）。
                     </div>
 
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="engineKey" label="渲染引擎" tooltip="列出后台已注册的所有引擎（stable/beta 可绑定，disabled/archived 不可选）。留空 = 跟随全局策略。">
-                          <Select allowClear placeholder="留空 = 跟随全局 stable 策略"
+                        <Form.Item name="engineKey" label={tf('渲染引擎')} tooltip={tf('列出后台已注册的所有引擎（stable/beta 可绑定，disabled/archived 不可选）。留空 = 跟随全局策略。')}>
+                          <Select allowClear placeholder={tf('留空 = 跟随全局 stable 策略')}
                             onChange={(v?: string) => { setEngineKey(v || ''); form.setFieldsValue({ engineVersion: undefined }); }}
                             options={Array.from(new Set(engines.map((e) => e.engineKey))).map((k) => {
                               const byKey = engines.filter((e) => e.engineKey === k);
@@ -1164,8 +1166,8 @@ const AdminMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <Form.Item name="engineVersion" label="锁定版本"
-                          tooltip="留空 = 自动使用该引擎优先级最高的 stable 版本。锁定后若该版本被下架，前端会自动回退。">
+                        <Form.Item name="engineVersion" label={tf('锁定版本')}
+                          tooltip={tf('留空 = 自动使用该引擎优先级最高的 stable 版本。锁定后若该版本被下架，前端会自动回退。')}>
                           <Select allowClear disabled={!engineKey} placeholder={engineKey ? '留空 = 自动用最新 stable' : '请先选择引擎'}
                             options={engines.filter((e) => e.engineKey === engineKey).sort((a, b) => b.priority - a.priority)
                               .map((e) => ({
@@ -1182,10 +1184,10 @@ const AdminMenuManagement: React.FC = () => {
                       </Col>
                     </Row>
 
-                    <Form.Item name="engineViewerPath" label="自定义 Viewer 路径（高级兜底）"
+                    <Form.Item name="engineViewerPath" label={tf('自定义 Viewer 路径（高级兜底）')}
                       tooltip={
                         <span>
-                          <strong>仅当版本表中没有「渲染引擎」所选 engine_key 时</strong>才会采用此路径。
+                          <strong>{tf('仅当版本表中没有「渲染引擎」所选 engine_key 时')}</strong>才会采用此路径。
                           通常留空即可，让后台按 engine_key + version 自动从版本表解析。
                           必须以 / 开头或为完整 http(s) 地址。
                         </span>
@@ -1196,18 +1198,18 @@ const AdminMenuManagement: React.FC = () => {
                         if (s.startsWith('/') || /^https?:\/\//i.test(s)) return Promise.resolve();
                         return Promise.reject(new Error('必须以 / 开头，或为完整 http(s):// 地址'));
                       } }]}>
-                      <Input placeholder="通常留空，由版本表自动解析（兜底场景：自定义外部引擎）" />
+                      <Input placeholder={tf('通常留空，由版本表自动解析（兜底场景：自定义外部引擎）')} />
                     </Form.Item>
 
                     {engines.length === 0 && (
-                      <Tag color="warning">未获取到 stable 引擎版本，请先在「渲染引擎管理」中发布版本</Tag>
+                      <Tag color="warning">{tf('未获取到 stable 引擎版本，请先在「渲染引擎管理」中发布版本')}</Tag>
                     )}
                   </>
                 ),
               },
               {
                 key: 'advanced',
-                label: '高级设置',
+                label: tf('高级设置'),
                 children: (
                   <>
                     <div style={{ marginBottom: 12, fontSize: 12, color: '#888' }}>
@@ -1215,34 +1217,34 @@ const AdminMenuManagement: React.FC = () => {
                       保留用于将来扩展（如多租户隔离、动态路由参数等），目前仅作数据占位。
                     </div>
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8' }}>侧边栏 / 路由表现</Divider>
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8' }}>{tf('侧边栏 / 路由表现')}</Divider>
 
                     <Row gutter={16}>
                       <Col span={8}>
-                        <Form.Item name="isHidden" label="侧边栏隐藏" tooltip="数据库字段 is_hidden：前端菜单组件暂未按此字段过滤，存值仅为后续扩展准备">
+                        <Form.Item name="isHidden" label={tf('侧边栏隐藏')} tooltip={tf('数据库字段 is_hidden：前端菜单组件暂未按此字段过滤，存值仅为后续扩展准备')}>
                           <Radio.Group>
-                            <Radio value={false}>显示</Radio>
-                            <Radio value={true}>隐藏</Radio>
+                            <Radio value={false}>{tf('显示')}</Radio>
+                            <Radio value={true}>{tf('隐藏')}</Radio>
                           </Radio.Group>
                         </Form.Item>
                       </Col>
                       {/* 以下字段仅后台菜单(admin)有效：官网导航为扁平结构，无目录/子菜单概念，隐藏避免数据混淆 */}
                       {scope === 'admin' && (
                         <Col span={8}>
-                          <Form.Item name="alwaysShow" label="始终显示根节点" tooltip="数据库字段 always_show：有子菜单时是否始终显示自身，暂未消费">
+                          <Form.Item name="alwaysShow" label={tf('始终显示根节点')} tooltip={tf('数据库字段 always_show：有子菜单时是否始终显示自身，暂未消费')}>
                             <Radio.Group>
-                              <Radio value={false}>否</Radio>
-                              <Radio value={true}>是</Radio>
+                              <Radio value={false}>{tf('否')}</Radio>
+                              <Radio value={true}>{tf('是')}</Radio>
                             </Radio.Group>
                           </Form.Item>
                         </Col>
                       )}
                       {scope === 'admin' && (
                         <Col span={8}>
-                          <Form.Item name="keepAlive" label="缓存页面 (keep-alive)" tooltip="数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展准备">
+                          <Form.Item name="keepAlive" label={tf('缓存页面 (keep-alive)')} tooltip={tf('数据库字段 keep_alive：前端路由未启用 keep-alive，存值仅为后续扩展准备')}>
                             <Radio.Group>
-                              <Radio value={false}>关闭</Radio>
-                              <Radio value={true}>开启</Radio>
+                              <Radio value={false}>{tf('关闭')}</Radio>
+                              <Radio value={true}>{tf('开启')}</Radio>
                             </Radio.Group>
                           </Form.Item>
                         </Col>
@@ -1253,29 +1255,29 @@ const AdminMenuManagement: React.FC = () => {
                     {scope === 'admin' && (
                       <Row gutter={16}>
                         <Col span={8}>
-                          <Form.Item name="showBadge" label="红点角标" tooltip="数据库字段 show_badge：前端菜单未渲染红点角标，存值仅为后续扩展准备">
+                          <Form.Item name="showBadge" label={tf('红点角标')} tooltip={tf('数据库字段 show_badge：前端菜单未渲染红点角标，存值仅为后续扩展准备')}>
                             <Radio.Group>
-                              <Radio value={false}>否</Radio>
-                              <Radio value={true}>是</Radio>
+                              <Radio value={false}>{tf('否')}</Radio>
+                              <Radio value={true}>{tf('是')}</Radio>
                             </Radio.Group>
                           </Form.Item>
                         </Col>
                       </Row>
                     )}
 
-                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>终端 / 重定向</Divider>
+                    <Divider orientation="left" style={{ fontSize: 13, color: '#7f92b8', marginTop: 8 }}>{tf('终端 / 重定向')}</Divider>
 
                     <Row gutter={16}>
                       <Col span={12}>
-                        <Form.Item name="terminal" label="终端" tooltip="数据库字段 terminal：web=PC 端，app=移动端。但前端目前未按 terminal 区分渲染目标，存值仅为后续扩展">
-                          <Select options={[{ label: 'Web (PC)', value: 'web' }, { label: 'App (移动)', value: 'app' }]} />
+                        <Form.Item name="terminal" label={tf('终端')} tooltip={tf('数据库字段 terminal：web=PC 端，app=移动端。但前端目前未按 terminal 区分渲染目标，存值仅为后续扩展')}>
+                          <Select options={[{ label: 'Web (PC)', value: 'web' }, { label: tf('App (移动)'), value: 'app' }]} />
                         </Form.Item>
                       </Col>
                       {/* 重定向仅后台菜单(admin)目录类型可用；官网导航扁平结构，隐藏 */}
                       {scope === 'admin' && (
                         <Col span={12}>
-                          <Form.Item name="redirect" label="重定向" tooltip="数据库字段 redirect：目录类型菜单的重定向地址，仅后台菜单目录类型可用，官网导航留空">
-                            <Input placeholder="如 /admin/models（目录类型常用）" />
+                          <Form.Item name="redirect" label={tf('重定向')} tooltip={tf('数据库字段 redirect：目录类型菜单的重定向地址，仅后台菜单目录类型可用，官网导航留空')}>
+                            <Input placeholder={tf('如 /admin/models（目录类型常用）')} />
                           </Form.Item>
                         </Col>
                       )}
@@ -1286,7 +1288,7 @@ const AdminMenuManagement: React.FC = () => {
                     <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>
                       可选。JSON 对象，绑定到路由的动态参数（如 <code>{"{\"id\":\"123\"}"}</code>），目前前端路由层暂未消费。
                     </div>
-                    <Form.Item name="routeParams" tooltip="数据库字段 route_params：JSON 对象，预留给后续动态路由参数">
+                    <Form.Item name="routeParams" tooltip={tf('数据库字段 route_params：JSON 对象，预留给后续动态路由参数')}>
                       <Input.TextArea rows={3} placeholder='如：{"id":"123"}' />
                     </Form.Item>
 
@@ -1300,7 +1302,7 @@ const AdminMenuManagement: React.FC = () => {
                     </div>
                     <Row gutter={12}>
                       <Col span={14}>
-                        <Form.Item name="debugScope" label="功能域 (debug_scope)" tooltip="数据库字段 debug_scope：绑定的 Debug 功能域；列表来自后端 /settings/debug/flags，不硬编码">
+                        <Form.Item name="debugScope" label={tf('功能域 (debug_scope)')} tooltip={tf('数据库字段 debug_scope：绑定的 Debug 功能域；列表来自后端 /settings/debug/flags，不硬编码')}>
                           <Select
                             allowClear
                             showSearch
@@ -1313,7 +1315,7 @@ const AdminMenuManagement: React.FC = () => {
                         </Form.Item>
                       </Col>
                       <Col span={10}>
-                        <Form.Item name="debugEnabled" label="开启日志" valuePropName="checked" tooltip="数据库字段 debug_enabled：保存即同步到该功能域的 Debug 开关">
+                        <Form.Item name="debugEnabled" label={tf('开启日志')} valuePropName="checked" tooltip={tf('数据库字段 debug_enabled：保存即同步到该功能域的 Debug 开关')}>
                           <Switch checkedChildren="开" unCheckedChildren="关" />
                         </Form.Item>
                       </Col>
@@ -1351,98 +1353,98 @@ const DirectoryManagementPanel: React.FC = () => {
   const directoryData: DirMeta[] = [
     {
       name: 'backend/', path: 'backend/', size: '2.2 GB', importance: 'must',
-      description: 'Python 后端服务（FastAPI），含 API、数据库、AI 模型推理',
+      description: tf('Python 后端服务（FastAPI），含 API、数据库、AI 模型推理'),
       tags: ['Python', 'FastAPI', 'API'],
       children: [
-        { name: 'app/', path: 'backend/app/', size: '180 MB', importance: 'must', description: '核心应用代码：API 路由、业务逻辑、数据库模型', tags: ['核心代码'] },
-        { name: 'models/', path: 'backend/models/', size: '857 MB', importance: 'danger', description: '⚠️ AI 模型文件（大体积，不纳入版本控制）', tags: ['模型文件'], containsModels: true },
-        { name: 'tests/', path: 'backend/tests/', size: '5.4 MB', importance: 'should', description: '单元测试和集成测试', tags: ['测试'] },
+        { name: 'app/', path: 'backend/app/', size: '180 MB', importance: 'must', description: tf('核心应用代码：API 路由、业务逻辑、数据库模型'), tags: ['核心代码'] },
+        { name: 'models/', path: 'backend/models/', size: '857 MB', importance: 'danger', description: tf('⚠️ AI 模型文件（大体积，不纳入版本控制）'), tags: ['模型文件'], containsModels: true },
+        { name: 'tests/', path: 'backend/tests/', size: '5.4 MB', importance: 'should', description: tf('单元测试和集成测试'), tags: ['测试'] },
       ],
     },
     {
       name: 'src/web-frontend/', path: 'src/web-frontend/', size: '860 MB', importance: 'must',
-      description: 'React 前端应用（Vite + TypeScript + Ant Design）',
+      description: tf('React 前端应用（Vite + TypeScript + Ant Design）'),
       tags: ['React', 'TypeScript', 'Ant Design'],
       children: [
-        { name: 'src/', path: 'src/web-frontend/src/', size: '50 MB', importance: 'must', description: '前端源码：组件、页面、状态管理', tags: ['核心代码'] },
-        { name: 'node_modules/', path: 'src/web-frontend/node_modules/', size: '810 MB', importance: 'danger', description: '⚠️ npm 依赖包（通过 package.json 可重建）', tags: ['依赖包'] },
+        { name: 'src/', path: 'src/web-frontend/src/', size: '50 MB', importance: 'must', description: tf('前端源码：组件、页面、状态管理'), tags: ['核心代码'] },
+        { name: 'node_modules/', path: 'src/web-frontend/node_modules/', size: '810 MB', importance: 'danger', description: tf('⚠️ npm 依赖包（通过 package.json 可重建）'), tags: ['依赖包'] },
       ],
     },
     {
       name: 'src/supersplat/', path: 'src/supersplat/', size: '389 MB', importance: 'must',
-      description: 'SuperSplat 编辑器源码（3D 高斯溅射编辑器，Fork 自开源项目）',
+      description: tf('SuperSplat 编辑器源码（3D 高斯溅射编辑器，Fork 自开源项目）'),
       tags: ['3D GS', 'SuperSplat', '开源'],
       source: 'https://github.com/antimatter15/supersplat',
     },
     {
       name: 'src/supersplat-viewer/', path: 'src/supersplat-viewer/', size: '247 MB', importance: 'must',
-      description: 'SuperSplat Viewer 查看器（3D 高斯溅射渲染引擎）',
+      description: tf('SuperSplat Viewer 查看器（3D 高斯溅射渲染引擎）'),
       tags: ['3D GS', 'Viewer', '渲染引擎'],
       source: 'https://github.com/antimatter15/supersplat',
     },
     {
       name: 'services/splat-convert-service/', path: 'services/splat-convert-service/', size: '239 MB', importance: 'optional',
-      description: 'Node.js 高斯 Splat 格式转换微服务（PLY→SPZ/SOG/GLB/LOD）',
+      description: tf('Node.js 高斯 Splat 格式转换微服务（PLY→SPZ/SOG/GLB/LOD）'),
       tags: ['Node.js', 'Splat', '格式转换'],
     },
     {
       name: 'configs/', path: 'configs/', size: '1.2 MB', importance: 'must',
-      description: '环境配置文件（.env、docker-compose 等）',
+      description: tf('环境配置文件（.env、docker-compose 等）'),
       tags: ['配置'],
     },
     {
       name: 'node_modules/', path: 'node_modules/', size: '258 MB', importance: 'danger',
-      description: '⚠️ 根目录 npm 依赖（monorepo 工具链等）',
+      description: tf('⚠️ 根目录 npm 依赖（monorepo 工具链等）'),
       tags: ['依赖包'],
     },
     {
       name: '.venv312/', path: '.venv312/', size: '2.2 GB', importance: 'danger',
-      description: '⚠️ Python 虚拟环境（279 个包，可通过 requirements.txt 重建）',
+      description: tf('⚠️ Python 虚拟环境（279 个包，可通过 requirements.txt 重建）'),
       tags: ['虚拟环境', 'Python'],
     },
     {
       name: 'docs/', path: 'docs/', size: '5 MB', importance: 'should',
-      description: '项目文档（需求/设计/技术/开发/部署文档）',
+      description: tf('项目文档（需求/设计/技术/开发/部署文档）'),
       tags: ['文档'],
     },
     {
       name: 'scripts/', path: 'scripts/', size: '2.4 MB', importance: 'should',
-      description: '管理脚本（启动/停止/备份/检查等）',
+      description: tf('管理脚本（启动/停止/备份/检查等）'),
       tags: ['脚本', '自动化'],
     },
     {
       name: 'miniprogram/', path: 'miniprogram/', size: '30 MB', importance: 'should',
-      description: '微信小程序客户端（鸿蒙系统支持）',
+      description: tf('微信小程序客户端（鸿蒙系统支持）'),
       tags: ['小程序', '鸿蒙'],
     },
     {
       name: 'mobile-apps/capacitor-app/', path: 'mobile-apps/capacitor-app/', size: '48 MB', importance: 'should',
-      description: 'Capacitor 移动端应用（iOS/Android）',
+      description: tf('Capacitor 移动端应用（iOS/Android）'),
       tags: ['移动端', 'Capacitor'],
     },
     {
       name: 'vendors/', path: 'vendors/', size: '2.5 GB', importance: 'danger',
-      description: '⚠️ 第三方源码学习库（libtorch.zip 等大文件，纯参考不构建）',
+      description: tf('⚠️ 第三方源码学习库（libtorch.zip 等大文件，纯参考不构建）'),
       tags: ['第三方', '源码学习'],
     },
     {
       name: 'previews/', path: 'previews/', size: '120 MB', importance: 'optional',
-      description: '预览图缓存（可自动重新生成）',
+      description: tf('预览图缓存（可自动重新生成）'),
       tags: ['缓存'],
     },
     {
       name: 'uploads/', path: 'uploads/', size: '500 MB+', importance: 'optional',
-      description: '用户上传文件（视频抽帧结果、临时文件）',
+      description: tf('用户上传文件（视频抽帧结果、临时文件）'),
       tags: ['用户数据', '临时文件'],
     },
     {
       name: 'oldfile/', path: 'oldfile/', size: '10 MB', importance: 'optional',
-      description: '已归档的旧版文档（历史记录）',
+      description: tf('已归档的旧版文档（历史记录）'),
       tags: ['归档'],
     },
     {
       name: 'artifacts/', path: 'artifacts/', size: '80 MB', importance: 'optional',
-      description: '构建产物（PPTX、图片等生成物）',
+      description: tf('构建产物（PPTX、图片等生成物）'),
       tags: ['产物'],
     },
   ];
@@ -1495,25 +1497,25 @@ const DirectoryManagementPanel: React.FC = () => {
         <Col span={6}>
           <Card size="small" bordered style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
             <div style={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}>{stats.total}</div>
-            <div style={{ fontSize: 12, color: '#666' }}>总目录数</div>
+            <div style={{ fontSize: 12, color: '#666' }}>{tf('总目录数')}</div>
           </Card>
         </Col>
         <Col span={6}>
           <Card size="small" bordered style={{ background: '#f0fdf4', borderColor: '#86efac' }}>
             <div style={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}>{stats.must} 项</div>
-            <div style={{ fontSize: 12, color: '#666' }}>必须备份</div>
+            <div style={{ fontSize: 12, color: '#666' }}>{tf('必须备份')}</div>
           </Card>
         </Col>
         <Col span={6}>
           <Card size="small" bordered style={{ background: '#fef2f2', borderColor: '#fca5a5' }}>
             <div style={{ fontSize: 20, fontWeight: 700, color: '#dc2626' }}>{stats.danger} 项</div>
-            <div style={{ fontSize: 12, color: '#666' }}>必须排除</div>
+            <div style={{ fontSize: 12, color: '#666' }}>{tf('必须排除')}</div>
           </Card>
         </Col>
         <Col span={6}>
           <Card size="small" bordered style={{ background: '#fefce8', borderColor: '#fde047' }}>
             <div style={{ fontSize: 20, fontWeight: 700, color: '#ca8a04' }}>{stats.optional} 项</div>
-            <div style={{ fontSize: 12, color: '#666' }}>可重建 / 缓存等</div>
+            <div style={{ fontSize: 12, color: '#666' }}>{tf('可重建 / 缓存等')}</div>
           </Card>
         </Col>
       </Row>
@@ -1523,10 +1525,10 @@ const DirectoryManagementPanel: React.FC = () => {
         <Col span={9}>
           <Card
             size="small"
-            title={<><FolderOpenOutlined /> 目录树</>}
+            title={<><FolderOpenOutlined /> {tf('目录树')}</>}
             extra={
               <Input
-                placeholder="搜索目录、功能..."
+                placeholder={tf('搜索目录、功能...')}
                 prefix={<SearchOutlined />}
                 value={searchDir}
                 onChange={(e) => setSearchDir(e.target.value)}
@@ -1597,39 +1599,39 @@ const DirectoryManagementPanel: React.FC = () => {
             >
               <Row gutter={[16, 12]}>
                 <Col span={12}>
-                  <Statistic title="大小" value={selectedMeta.size} />
+                  <Statistic title={tf('大小')} value={selectedMeta.size} />
                 </Col>
                 <Col span={12}>
                   <Statistic
-                    title="重要性"
+                    title={tf('重要性')}
                     value={`${selectedMeta.importance === 'danger' ? '排除' : selectedMeta.importance === 'must' ? '必须' : selectedMeta.importance === 'should' ? '建议' : '可选'}/100`}
                     suffix={<Progress percent={selectedMeta.importance === 'must' ? 90 : selectedMeta.importance === 'should' ? 70 : selectedMeta.importance === 'optional' ? 40 : 0}
                       strokeColor={impColor[selectedMeta.importance]} showInfo={false} size="small" style={{ width: 80 }} />}
                   />
                 </Col>
                 <Col span={24}>
-                  <Divider orientation="left" plain>作用描述</Divider>
+                  <Divider orientation="left" plain>{tf('作用描述')}</Divider>
                   <p style={{ color: '#334155', lineHeight: 1.8 }}>{selectedMeta.description}</p>
                 </Col>
                 {selectedMeta.source && (
                   <Col span={24}>
-                    <Divider orientation="left" plain><LinkOutlined /> 来源信息</Divider>
+                    <Divider orientation="left" plain><LinkOutlined /> {tf('来源信息')}</Divider>
                     <a href={selectedMeta.source} target="_blank" rel="noopener noreferrer" style={{ wordBreak: 'break-all' }}>
                       {selectedMeta.source}
                     </a>
                   </Col>
                 )}
                 <Col span={24}>
-                  <Divider orientation="left" plain><TagsOutlined /> 标签</Divider>
+                  <Divider orientation="left" plain><TagsOutlined /> {tf('标签')}</Divider>
                   <Space wrap>
                     {selectedMeta.tags.map(t => <Tag key={t}>{t}</Tag>)}
                   </Space>
                 </Col>
                 <Col span={24}>
-                  <Divider orientation="left" plain>操作</Divider>
+                  <Divider orientation="left" plain>{tf('操作')}</Divider>
                   <Space>
-                    <Button icon={<FolderOpenOutlined />} size="small">打开文件夹</Button>
-                    <Button icon={<CopyOutlined />} size="small">复制路径</Button>
+                    <Button icon={<FolderOpenOutlined />} size="small">{tf('打开文件夹')}</Button>
+                    <Button icon={<CopyOutlined />} size="small">{tf('复制路径')}</Button>
                     {selectedMeta.containsModels && (
                       <Alert type="warning" banner message="此目录包含 AI 模型文件，体积较大，不建议纳入 Git 版本控制" style={{ marginLeft: 8 }} />
                     )}
@@ -1644,7 +1646,7 @@ const DirectoryManagementPanel: React.FC = () => {
             <Card size="small">
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="点击左侧目录查看详细信息"
+                description={tf('点击左侧目录查看详细信息')}
               >
                 <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 8 }}>
                   💡 绿色=必须备份 | 蓝色=建议备份 | 黄色=可重建 | 红色=必须排除
@@ -1663,9 +1665,9 @@ const DirectoryManagementPanel: React.FC = () => {
         message="项目目录管理规范"
         description={
           <div style={{ fontSize: 12 }}>
-            <p>基于开源社区项目目录最佳实践整理。打包备份时使用 <code>scripts/backup-project.ps1</code>，
-              自动按上述规则排除 <code>.venv312/ node_modules/ models/ vendors/ uploads/ previews/</code> 等目录。</p>
-            <p style={{ marginTop: 4 }}>完整设计方案见：<code>docs/04-开发文档/组件依赖管理功能设计方案-v1.0.md</code></p>
+            <p>{tf('基于开源社区项目目录最佳实践整理。打包备份时使用')} <code>scripts/backup-project.ps1</code>，
+              自动按上述规则排除 <code>.venv312/ node_modules/ models/ vendors/ uploads/ previews/</code> {tf('等目录。')}</p>
+            <p style={{ marginTop: 4 }}>{tf('完整设计方案见：')}<code>docs/04-开发文档/组件依赖管理功能设计方案-v1.0.md</code></p>
           </div>
         }
       />

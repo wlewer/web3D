@@ -27,6 +27,7 @@ import UnifiedTable from '@/admin/components/UnifiedTable';
 import ViewerParamsForm from '../components/ViewerParamsForm';
 import EngineDetailDrawer from '../components/EngineDetailDrawer';
 import type { ViewerParams } from '@/types/render-config';
+import { tf } from '@/i18n/dict';
 
 const API_BASE = '/api/v1';
 
@@ -279,7 +280,7 @@ export default function EngineVersionManagement() {
 
   const submitForm = async () => {
     if (!form.engine_key || !form.version || !form.viewer_path) {
-      message.warning('engine_key / version / viewer_path 为必填');
+      message.warning(tf('engine_key / version / viewer_path 为必填'));
       return;
     }
     try {
@@ -435,17 +436,17 @@ export default function EngineVersionManagement() {
             type="warning"
             showIcon
             message="当前引擎版本未绑定到任何菜单"
-            description="未绑定的引擎不会被任何页面使用。如需使用，请到「菜单管理 → 渲染引擎」Tab 进行绑定。"
+            description={tf('未绑定的引擎不会被任何页面使用。如需使用，请到「菜单管理 → 渲染引擎」Tab 进行绑定。')}
           />
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
             <thead>
               <tr style={{ background: '#fafafa', textAlign: 'left' }}>
-                <th style={th}>菜单名称</th>
-                <th style={th}>路由</th>
-                <th style={th}>绑定时间</th>
-                <th style={th}>锁定版本</th>
-                <th style={th}>操作</th>
+                <th style={th}>{tf('菜单名称')}</th>
+                <th style={th}>{tf('路由')}</th>
+                <th style={th}>{tf('绑定时间')}</th>
+                <th style={th}>{tf('锁定版本')}</th>
+                <th style={th}>{tf('操作')}</th>
               </tr>
             </thead>
             <tbody>
@@ -454,7 +455,7 @@ export default function EngineVersionManagement() {
                   <td style={td}>{pickLabel(m.label) || m.page_title || '-'}</td>
                   <td style={td}><code>{m.route || '-'}</code></td>
                   <td style={td}>{m.updated_at ? new Date(m.updated_at).toLocaleString() : (m.created_at ? new Date(m.created_at).toLocaleString() : '-')}</td>
-                  <td style={td}>{m.config?.render_engine?.version || <Tag color="default">跟随全局</Tag>}</td>
+                  <td style={td}>{m.config?.render_engine?.version || <Tag color="default">{tf('跟随全局')}</Tag>}</td>
                   <td style={td}>
                     <Button
                       type="link"
@@ -491,7 +492,7 @@ export default function EngineVersionManagement() {
   const cloneSubmit = async () => {
     if (!cloneSrc) return;
     if (!cloneForm.engine_key.trim()) {
-      message.warning('新引擎 key 不能为空');
+      message.warning(tf('新引擎 key 不能为空'));
       return;
     }
     setCloning(true);
@@ -535,12 +536,12 @@ export default function EngineVersionManagement() {
           toolbar={(
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <Select
-                allowClear placeholder="按技术栈(engine_kind)" style={{ width: 180 }}
+                allowClear placeholder={tf('按技术栈(engine_kind)')} style={{ width: 180 }}
                 value={kindFilter} onChange={setKindFilter}
                 options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))}
               />
               <Select
-                allowClear placeholder="按状态" style={{ width: 140 }}
+                allowClear placeholder={tf('按状态')} style={{ width: 140 }}
                 value={statusFilter} onChange={setStatusFilter}
                 options={VALID_STATUS.map((s) => ({ value: s, label: s }))}
               />
@@ -548,9 +549,9 @@ export default function EngineVersionManagement() {
           )}
           actions={(
             <Space>
-              <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
-              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>注册引擎版本</Button>
-              <Button icon={<HistoryOutlined />} onClick={openSnapshots}>配置快照 / 一键回滚</Button>
+              <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>{tf('刷新')}</Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>{tf('注册引擎版本')}</Button>
+              <Button icon={<HistoryOutlined />} onClick={openSnapshots}>{tf('配置快照 / 一键回滚')}</Button>
             </Space>
           )}
           resizableColumns
@@ -563,7 +564,7 @@ export default function EngineVersionManagement() {
         columns={[
           {
             key: 'display_name',
-            title: '可读名称',
+            title: tf('可读名称'),
             dataIndex: 'display_name',
             width: 160,
             fixed: 'left',
@@ -576,7 +577,7 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'version_info',
-            title: '版本',
+            title: tf('版本'),
             width: 130,
             render: (_: any, row: RenderEngineRecord) => (
               <div>
@@ -585,10 +586,10 @@ export default function EngineVersionManagement() {
               </div>
             ),
           },
-          { key: 'engine_kind', title: '类型', dataIndex: 'engine_kind', width: 90, render: (v: string) => <Tag>{v}</Tag> },
+          { key: 'engine_kind', title: tf('类型'), dataIndex: 'engine_kind', width: 90, render: (v: string) => <Tag>{v}</Tag> },
           {
             key: 'alias',
-            title: '别名',
+            title: tf('别名'),
             dataIndex: 'alias',
             width: 100,
             defaultHidden: true, // 别名大多为空，默认隐藏，用户可开启
@@ -598,7 +599,7 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'viewer_path',
-            title: 'viewer路径',
+            title: tf('viewer路径'),
             dataIndex: 'viewer_path',
             width: 240,
             render: (_: any, row: RenderEngineRecord) => {
@@ -623,7 +624,7 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'bound_menus',
-            title: '绑定菜单',
+            title: tf('绑定菜单'),
             width: 100,
             sorter: true,
             render: (_: any, row: RenderEngineRecord) => {
@@ -631,20 +632,20 @@ export default function EngineVersionManagement() {
               return count > 0 ? (
                 <Tag color="blue" icon={<LinkOutlined />}>{count} 个菜单</Tag>
               ) : (
-                <Tag color="default">未绑定</Tag>
+                <Tag color="default">{tf('未绑定')}</Tag>
               );
             },
           },
           {
             key: 'priority',
-            title: '优先级',
+            title: tf('优先级'),
             dataIndex: 'priority',
             sorter: true,
             width: 80,
           },
           {
             key: 'created_at',
-            title: '创建时间',
+            title: tf('创建时间'),
             dataIndex: 'created_at',
             width: 150,
             sorter: true,
@@ -653,11 +654,11 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'doc',
-            title: '文档',
+            title: tf('文档'),
             width: 70,
             fixed: 'right',
             render: (_: any, row: RenderEngineRecord) => (
-              <Tooltip title="查看技术文档与对接指南">
+              <Tooltip title={tf('查看技术文档与对接指南')}>
                 <Button
                   type="text"
                   size="small"
@@ -670,18 +671,18 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'action',
-            title: '操作',
+            title: tf('操作'),
             width: 200,
             fixed: 'right',
             render: (_: any, row: RenderEngineRecord) => (
               <Space size={4} wrap>
-                <Tooltip title="复制为独立引擎（物理隔离 viewer 目录，供某菜单专用）">
+                <Tooltip title={tf('复制为独立引擎（物理隔离 viewer 目录，供某菜单专用）')}>
                   <Button size="small" icon={<CopyOutlined />} onClick={() => openClone(row)} />
                 </Tooltip>
-                <Tooltip title="设为全局稳定版"><Button size="small" icon={<StarOutlined />} onClick={() => promoteStable(row)} disabled={row.status === 'stable'} /></Tooltip>
-                <Tooltip title="回滚至 beta"><Button size="small" icon={<RollbackOutlined />} onClick={() => rollback(row)} disabled={row.status !== 'stable'} /></Tooltip>
+                <Tooltip title={tf('设为全局稳定版')}><Button size="small" icon={<StarOutlined />} onClick={() => promoteStable(row)} disabled={row.status === 'stable'} /></Tooltip>
+                <Tooltip title={tf('回滚至 beta')}><Button size="small" icon={<RollbackOutlined />} onClick={() => rollback(row)} disabled={row.status !== 'stable'} /></Tooltip>
                 <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(row)} />
-                <Popconfirm title="确认下线该引擎版本？" onConfirm={() => remove(row)}>
+                <Popconfirm title={tf('确认下线该引擎版本？')} onConfirm={() => remove(row)}>
                   <Button size="small" danger icon={<DeleteOutlined />} />
                 </Popconfirm>
               </Space>
@@ -700,27 +701,27 @@ export default function EngineVersionManagement() {
         <Tabs activeKey={editTab} onChange={setEditTab} items={[
           {
             key: 'basic',
-            label: '基础',
+            label: tf('基础'),
             children: (
               <Space direction="vertical" style={{ width: '100%' }} size="middle">
-                <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder="如 viewer27" /></div>
-                <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="如 官网稳定版 / SOG实验版" /></div>
-                <div><label>别名（用途标注：渲染/编辑/标注/转换引擎）</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder="如 渲染引擎" /></div>
+                <div><label>引擎产品名(engine_key)</label><Input value={form.engine_key} disabled={!!editing} onChange={(e) => setField('engine_key', e.target.value)} placeholder={tf('如 viewer27')} /></div>
+                <div><label>可读名称(display_name，用于后台/菜单下拉展示)</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder={tf('如 官网稳定版 / SOG实验版')} /></div>
+                <div><label>{tf('别名（用途标注：渲染/编辑/标注/转换引擎）')}</label><Input value={form.alias} onChange={(e) => setField('alias', e.target.value)} placeholder={tf('如 渲染引擎')} /></div>
                 <div>
-                  <label>版本 <Tooltip title="编辑时可修改版本号（如 beta → v1.1.0-beta），用于区分同一引擎的不同迭代"><InfoCircleOutlined style={{ color: '#999' }} /></Tooltip></label>
-                  <Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder="如 1.0.0 / beta / v2.0.0-rc1" />
+                  <label>{tf('版本')} <Tooltip title={tf('编辑时可修改版本号（如 beta → v1.1.0-beta），用于区分同一引擎的不同迭代')}><InfoCircleOutlined style={{ color: '#999' }} /></Tooltip></label>
+                  <Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder={tf('如 1.0.0 / beta / v2.0.0-rc1')} />
                 </div>
                 <div><label>技术栈(engine_kind)</label>
                   <Select style={{ width: '100%' }} value={form.engine_kind} disabled={!!editing}
                     onChange={(v) => setField('engine_kind', v)} options={ENGINE_KINDS.map((k) => ({ value: k, label: k }))} />
                 </div>
                 <div><label>viewer路径</label><Input value={form.viewer_path} onChange={(e) => setField('viewer_path', e.target.value)} placeholder="/viewers/xxx/index.html" /></div>
-                <div><label>状态</label>
+                <div><label>{tf('状态')}</label>
                   <Select style={{ width: '100%' }} value={form.status} onChange={(v) => setField('status', v)}
                     options={VALID_STATUS.map((s) => ({ value: s, label: s }))} />
                 </div>
                 <div style={{ display: 'flex', gap: 16 }}>
-                  <div style={{ flex: 1 }}><label>优先级</label><InputNumber style={{ width: '100%' }} min={0} value={form.priority} onChange={(v) => setField('priority', v)} /></div>
+                  <div style={{ flex: 1 }}><label>{tf('优先级')}</label><InputNumber style={{ width: '100%' }} min={0} value={form.priority} onChange={(v) => setField('priority', v)} /></div>
                   <div style={{ flex: 1 }}><label>GPU档位</label>
                     <Select style={{ width: '100%' }} value={form.gpu_tier} onChange={(v) => setField('gpu_tier', v)}
                       options={['high', 'mid', 'low'].map((t) => ({ value: t, label: t }))} />
@@ -731,7 +732,7 @@ export default function EngineVersionManagement() {
           },
           {
             key: 'props',
-            label: '属性',
+            label: tf('属性'),
             children: (
               <div style={{ paddingTop: 8 }}>
                 <div style={{ color: '#666', fontSize: 13, marginBottom: 12 }}>
@@ -745,7 +746,7 @@ export default function EngineVersionManagement() {
       </Modal>
 
       <Modal
-        title="配置快照 / 一键回滚"
+        title={tf('配置快照 / 一键回滚')}
         open={snapOpen} onCancel={() => setSnapOpen(false)}
         footer={null} width={680} destroyOnHidden
       >
@@ -756,8 +757,8 @@ export default function EngineVersionManagement() {
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr style={{ textAlign: 'left', background: '#fafafa' }}>
-              <th style={th}>快照时间</th><th style={th}>触发原因</th>
-              <th style={th}>引擎/策略</th><th style={th}>操作</th>
+              <th style={th}>{tf('快照时间')}</th><th style={th}>{tf('触发原因')}</th>
+              <th style={th}>{tf('引擎/策略')}</th><th style={th}>{tf('操作')}</th>
             </tr>
           </thead>
           <tbody>
@@ -771,21 +772,21 @@ export default function EngineVersionManagement() {
                   <td style={td}>{eng} 引擎 / {strat} 策略</td>
                   <td style={td}>
                     <Popconfirm
-                      title="确认回滚到该快照？当前渲染配置将被覆盖。"
+                      title={tf('确认回滚到该快照？当前渲染配置将被覆盖。')}
                       onConfirm={() => restoreSnapshot(s.id, s.created_at)}
                     >
-                      <Button size="small" icon={<RollbackOutlined />} loading={restoring === s.id}>回滚</Button>
+                      <Button size="small" icon={<RollbackOutlined />} loading={restoring === s.id}>{tf('回滚')}</Button>
                     </Popconfirm>
                   </td>
                 </tr>
               );
             })}
             {snapshots.length === 0 && !snapLoading && (
-              <tr><td colSpan={4} style={{ ...td, textAlign: 'center', color: '#999' }}>暂无快照记录</td></tr>
+              <tr><td colSpan={4} style={{ ...td, textAlign: 'center', color: '#999' }}>{tf('暂无快照记录')}</td></tr>
             )}
           </tbody>
         </table>
-        {snapLoading && <div style={{ textAlign: 'center', padding: 12, color: '#999' }}>加载中…</div>}
+        {snapLoading && <div style={{ textAlign: 'center', padding: 12, color: '#999' }}>{tf('加载中…')}</div>}
       </Modal>
 
       {/* ★ 复制引擎 Modal：物理隔离副本，供某菜单路由作为独立渲染实例 */}
@@ -813,7 +814,7 @@ export default function EngineVersionManagement() {
         />
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div>
-            <label>新引擎 Key（唯一标识，小写字母/数字/连字符）</label>
+            <label>{tf('新引擎 Key（唯一标识，小写字母/数字/连字符）')}</label>
             <Input
               value={cloneForm.engine_key}
               onChange={(e) => setCloneForm({ ...cloneForm, engine_key: e.target.value.replace(/[^a-zA-Z0-9-]/g, '').toLowerCase() })}
@@ -824,19 +825,19 @@ export default function EngineVersionManagement() {
             </div>
           </div>
           <div>
-            <label>可读名称（后台/菜单下拉展示）</label>
-            <Input value={cloneForm.display_name} onChange={(e) => setCloneForm({ ...cloneForm, display_name: e.target.value })} placeholder="如 官网稳定版副本" />
+            <label>{tf('可读名称（后台/菜单下拉展示）')}</label>
+            <Input value={cloneForm.display_name} onChange={(e) => setCloneForm({ ...cloneForm, display_name: e.target.value })} placeholder={tf('如 官网稳定版副本')} />
           </div>
           <div>
-            <label>别名（用途标注：渲染/编辑/标注/转换引擎）</label>
-            <Input value={cloneForm.alias} onChange={(e) => setCloneForm({ ...cloneForm, alias: e.target.value })} placeholder="如 渲染引擎" />
+            <label>{tf('别名（用途标注：渲染/编辑/标注/转换引擎）')}</label>
+            <Input value={cloneForm.alias} onChange={(e) => setCloneForm({ ...cloneForm, alias: e.target.value })} placeholder={tf('如 渲染引擎')} />
           </div>
           <div>
-            <label>新版本号（可选，默认沿用源版本）</label>
-            <Input value={cloneForm.version} onChange={(e) => setCloneForm({ ...cloneForm, version: e.target.value })} placeholder="如 1.0.0" />
+            <label>{tf('新版本号（可选，默认沿用源版本）')}</label>
+            <Input value={cloneForm.version} onChange={(e) => setCloneForm({ ...cloneForm, version: e.target.value })} placeholder={tf('如 1.0.0')} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <label style={{ margin: 0 }}>复制到 static 根目录（独立顶层 viewer）</label>
+            <label style={{ margin: 0 }}>{tf('复制到 static 根目录（独立顶层 viewer）')}</label>
             <Switch
               checked={cloneForm.direct_root}
               onChange={(checked) => setCloneForm({ ...cloneForm, direct_root: checked })}
@@ -845,7 +846,7 @@ export default function EngineVersionManagement() {
             />
           </div>
           <div style={{ fontSize: 12, color: '#888' }}>
-            复制后的引擎默认 status=stable、priority 设为最低（1），<strong>不抢占全局 stable 策略</strong>，
+            复制后的引擎默认 status=stable、priority 设为最低（1），<strong>{tf('不抢占全局 stable 策略')}</strong>，
             需在「菜单 → 渲染引擎」中显式绑定到具体菜单才会被该菜单使用。
           </div>
         </Space>

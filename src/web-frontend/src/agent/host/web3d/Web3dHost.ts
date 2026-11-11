@@ -13,12 +13,47 @@ export class Web3dHost implements Host {
   id = 'web3d-admin';
   mountPoint = '/admin/ai/assistant';
 
-  async callGateway<T = unknown>(path: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${API_PREFIX}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body ?? {}),
-    });
+  async callGateway<T = unknown>(path: string, body?: unknown, opts?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' }): Promise<T> {
+    // ★ 2026-11-11：补鉴权 + 401 刷新重试。
+    //   旧实现不带 Authorization ⇒ 任何受保护的工具调用（kb.search 等）必然 401。
+    const method = opts?.method || 'POST';
+    const run = (token?: string) =>
+      fetch(`${API_PREFIX}${path}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body ?? {}) }),
+      });
+
+    const at = typeof localStorage !== 'undefined' ? localStorage.getItem('access_token') : null;
+    let res = await run(at || undefined);
+
+    if (res.status === 401) {
+      const rt = typeof localStorage !== 'undefined' ? localStorage.getItem('refresh_token') : null;
+      if (rt) {
+        try {
+          const rr = await fetch(`${API_PREFIX}/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: rt }),
+          });
+          if (rr.ok) {
+            const j = await rr.json().catch(() => ({}));
+            const d = (j && j.data) || j || {};
+            if (d.access_token) {
+              localStorage.setItem('access_token', d.access_token);
+              if (d.refresh_token) localStorage.setItem('refresh_token', d.refresh_token);
+              res = await run(d.access_token);
+            }
+          }
+        } catch {
+          /* 刷新失败则按 401 返回，调用方自行处理 */
+        }
+      }
+    }
+
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`网关错误 ${res.status}: ${text.slice(0, 200)}`);

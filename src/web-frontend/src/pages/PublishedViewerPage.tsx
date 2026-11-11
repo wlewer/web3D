@@ -11,6 +11,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { fetchPublicModelById, type GalleryModelItem, resolveGalleryStreamUrl } from './Gallery/gallery.api';
 import { PublishedModelViewer } from '../components/3d/annotations/PublishedModelViewer';
+import { tf } from '@/i18n/dict';
 
 const center: React.CSSProperties = {
   height: '100vh', width: '100%',
@@ -62,13 +63,13 @@ export const PublishedViewerPage: React.FC = () => {
   }, [model]);
 
   if (!modelId || state === 'missing') {
-    return <div style={center}>模型不存在或未发布</div>;
+    return <div style={center}>{tf('模型不存在或未发布')}</div>;
   }
   if (state === 'error') {
-    return <div style={{ ...center, color: '#ff6b6b' }}>加载失败，请稍后重试</div>;
+    return <div style={{ ...center, color: '#ff6b6b' }}>{tf('加载失败，请稍后重试')}</div>;
   }
   if (state === 'loading' || !model) {
-    return <div style={center}>加载中…</div>;
+    return <div style={center}>{tf('加载中…')}</div>;
   }
 
   const isStreaming = !!(model.has_streaming || model.stream_url);

@@ -30,8 +30,9 @@ import {
 } from '@ant-design/icons';
 import { useComposer } from '../store';
 import { formatBadgeOf } from '../format';
-import { ROOM_SELECTION_ID } from '../types';
+import { ROOM_SELECTION_ID, type SceneCard, type SceneCardKind } from '../types';
 import { SceneObjectList } from './SceneObjectList';
+import { tf } from '@/i18n/dict';
 
 interface Props {
   onOpenRoomPicker: () => void;
@@ -46,6 +47,12 @@ interface Props {
   onToggleRoomLock?: () => void;
   selectedPanelId?: string | null;
   onSelectPanel?: (panelId: string) => void;
+  /** 内容卡片（M2）——与面板并列的一等对象，直通大纲 */
+  cards?: SceneCard[];
+  selectedCardId?: string | null;
+  onSelectCard?: (cardId: string) => void;
+  onAddCard?: (kind: SceneCardKind) => void;
+  onDeleteCard?: (cardId: string) => void;
   onLocatePanel?: (panelId: string) => void;
   onDeletePanel?: (panelId: string) => void;
   selectedWaypointId?: string | null;
@@ -62,6 +69,11 @@ export function InstanceList({
   onSelectPanel,
   onLocatePanel,
   onDeletePanel,
+  cards = [],
+  selectedCardId = null,
+  onSelectCard,
+  onAddCard,
+  onDeleteCard,
   selectedWaypointId = null,
   onSelectWaypoint,
 }: Props) {
@@ -74,6 +86,7 @@ export function InstanceList({
     removeInstance,
     duplicateInstance,
     removePanel,
+    removeCard,
     reorderInstance,
   } = useComposer();
 
@@ -162,20 +175,20 @@ export function InstanceList({
                 );
               })()}
               <Popconfirm
-                title="移除空间底模？"
-                description="移除后中栏不再渲染空间，商品实例与热点数据仍保留。"
+                title={tf('移除空间底模？')}
+                description={tf('移除后中栏不再渲染空间，商品实例与热点数据仍保留。')}
                 okText="移除"
                 cancelText="取消"
                 okButtonProps={{ danger: true }}
                 onConfirm={() => setRoom(null)}
               >
-                <Tooltip title="移除空间底模">
+                <Tooltip title={tf('移除空间底模')}>
                   <Button
                     type="text"
                     size="small"
                     danger
                     icon={<DeleteOutlined />}
-                    aria-label="移除空间底模"
+                    aria-label={tf('移除空间底模')}
                   />
                 </Tooltip>
               </Popconfirm>
@@ -255,7 +268,7 @@ export function InstanceList({
                         {inst.fit.autoScaled && (
                           <>
                             <span className="sc-institem__meta-dot">·</span>
-                            <span>实高已校</span>
+                            <span>{tf('实高已校')}</span>
                           </>
                         )}
                       </span>
@@ -266,11 +279,11 @@ export function InstanceList({
                       trigger={['click']}
                       menu={{
                         items: [
-                          { key: 'up', label: '上移（影响编号顺序）', icon: <ArrowUpOutlined />, disabled: idx === 0 },
-                          { key: 'down', label: '下移（影响编号顺序）', icon: <ArrowDownOutlined />, disabled: idx === doc.instances.length - 1 },
+                          { key: 'up', label: tf('上移（影响编号顺序）'), icon: <ArrowUpOutlined />, disabled: idx === 0 },
+                          { key: 'down', label: tf('下移（影响编号顺序）'), icon: <ArrowDownOutlined />, disabled: idx === doc.instances.length - 1 },
                           { type: 'divider' as const },
-                          { key: 'duplicate', label: '创建副本（Ctrl+D）', icon: <CopyOutlined /> },
-                          { key: 'delete', label: '删除（可撤销）', icon: <DeleteOutlined />, danger: true },
+                          { key: 'duplicate', label: tf('创建副本（Ctrl+D）'), icon: <CopyOutlined /> },
+                          { key: 'delete', label: tf('删除（可撤销）'), icon: <DeleteOutlined />, danger: true },
                         ],
                         onClick: ({ key, domEvent }) => {
                           domEvent.stopPropagation();
@@ -298,6 +311,11 @@ export function InstanceList({
       </div>
 
       <SceneObjectList
+        cards={cards}
+        selectedCardId={selectedCardId}
+        onSelectCard={onSelectCard}
+        onAddCard={onAddCard}
+        onDeleteCard={onDeleteCard ?? removeCard}
         panels={doc.panels ?? []}
         selectedPanelId={selectedPanelId}
         onSelectPanel={onSelectPanel}

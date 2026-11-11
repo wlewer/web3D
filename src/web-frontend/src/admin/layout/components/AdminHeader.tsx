@@ -1,7 +1,6 @@
 import React from 'react';
-import { Layout, Space, Button, theme, Badge, Typography, Avatar, Dropdown, Tooltip } from 'antd';
+import { Layout, Space, Button, theme, Typography, Avatar, Dropdown, Tooltip } from 'antd';
 import {
-  BellOutlined,
   UserOutlined,
   LogoutOutlined,
   SettingOutlined,
@@ -15,6 +14,8 @@ import type { AdminHeaderProps } from '../types/layout.types';
 import type { IUser } from '../../core/types';
 import { useAdminTheme } from '../../core/theme/AdminThemeProvider';
 import { useLanguage } from '../../../i18n';
+import { NotificationCenter } from './NotificationCenter';
+import { tf } from '@/i18n/dict';
 
 const { Header } = Layout;
 const { Text } = Typography;
@@ -32,7 +33,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   const { data: user } = useGetIdentity<IUser>();
   const { mutate: logout } = useLogout();
   const { mode: themeMode, toggleMode } = useAdminTheme();
-  const { language, toggleLanguage, languages } = useLanguage();
+  const { language, setLanguage, languages } = useLanguage();
 
   const displayName = user?.username || '管理员';
 
@@ -60,24 +61,31 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
             type="text"
             icon={themeMode === 'light' ? <MoonOutlined /> : <SunOutlined />}
             onClick={toggleMode}
-            aria-label="切换主题"
+            aria-label={tf('切换主题')}
           />
         </Tooltip>
 
-        <Tooltip title={languages[language].nativeName}>
-          <Button
-            type="text"
-            icon={<GlobalOutlined />}
-            onClick={toggleLanguage}
-            aria-label="切换语言"
+        <Tooltip title={tf('切换语言 / Language')}>
+          <Dropdown
+            trigger={['click']}
+            placement="bottomRight"
+            menu={{
+              selectedKeys: [language],
+              items: (Object.keys(languages) as Array<keyof typeof languages>).map((code) => ({
+                key: code,
+                label: `${languages[code]?.flag ?? ''} ${languages[code]?.nativeName ?? code}`,
+                onClick: () => setLanguage(code),
+              })),
+            }}
           >
-            {language === 'zh-CN' ? '中' : 'En'}
-          </Button>
+            <Button type="text" icon={<GlobalOutlined />} aria-label={tf('切换语言')}>
+              {languages[language]?.nativeName ?? language}
+            </Button>
+          </Dropdown>
         </Tooltip>
 
-        <Badge count={5} size="small">
-          <Button type="text" icon={<BellOutlined />} aria-label="通知" />
-        </Badge>
+        {/* ★ 通知：真实数据源（巡检未处理问题 + 待审核模型），点条目直达处理页 */}
+        <NotificationCenter />
 
         <Dropdown
           menu={{
@@ -85,13 +93,13 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               {
                 key: 'profile',
                 icon: <UserOutlined />,
-                label: '个人中心',
+                label: tf('个人中心'),
                 onClick: () => navigate('/admin/profile'),
               },
               {
                 key: 'settings',
                 icon: <SettingOutlined />,
-                label: '系统设置',
+                label: tf('系统设置'),
                 // ★ 修复：注册表 key 是 /admin/account/settings，不是 /admin/settings
                 onClick: () => navigate('/admin/account/settings'),
               },
@@ -99,7 +107,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
               {
                 key: 'logout',
                 icon: <LogoutOutlined />,
-                label: '退出登录',
+                label: tf('退出登录'),
                 onClick: () => logout(),
               },
             ],

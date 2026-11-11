@@ -17,6 +17,14 @@ export interface ChatTurn {
   /** 流式/失败等中间态标记（用于 UI 区分「思考中」气泡） */
   pending?: boolean;
   error?: boolean;
+  /** 本轮调用的工具名（用于"执行工具 N 次"与右侧轨道提示） */
+  tools?: string[];
+  /** 本轮耗时（ms） */
+  durationMs?: number;
+  /** 回答来源：kb=知识卡直答（0 token）；cache=同问缓存（0 token）。缺省=真实模型调用 */
+  source?: 'kb' | 'cache';
+  /** 缓存回答的原始生成时间（用于显示"缓存于 N 分钟前"） */
+  sourceAt?: number;
 }
 
 /** 会话（左侧历史列表项） */

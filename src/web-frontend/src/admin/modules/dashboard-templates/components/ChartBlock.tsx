@@ -20,11 +20,12 @@
  *   - 广播只填 `entityId`，不再把 entityId 硬塞进 `annotationId`（语义污染会导致误匹配）。
  */
 import React, { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import * as echarts from '@/utils/echartsCore';
 import type { DashboardBlock, DashboardChartType, DashboardTheme } from '../templateAssets';
 import { useDashboardBindingData } from '../lib/dashboardBinding';
 import { buildWidgetOption } from '../lib/dashboardWidgets';
 import { emitMetricAlert, emitPanelFocus } from '../../../../core/events/twinEventBus';
+import { tf } from '@/i18n/dict';
 
 type Mode = 'edit' | 'preview';
 
@@ -361,7 +362,7 @@ const ChartBlock: React.FC<ChartBlockProps> = ({ block, theme, mode }) => {
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       {showFallback && (
-        <span title="数据源取数失败，当前展示的是演示数据" style={badgeStyle('#faad14')}>
+        <span title={tf('数据源取数失败，当前展示的是演示数据')} style={badgeStyle('#faad14')}>
           演示数据
         </span>
       )}

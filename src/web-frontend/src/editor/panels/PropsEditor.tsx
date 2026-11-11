@@ -17,6 +17,7 @@ import {
 } from 'antd';
 import { useEditorStore } from '../store/editorStore';
 import { ComponentRegistry } from '../core/ComponentRegistry';
+import { tf } from '@/i18n/dict';
 
 /** PropsEditor 组件属性 */
 export interface PropsEditorProps {
@@ -87,7 +88,7 @@ export const PropsEditor: React.FC<PropsEditorProps> = ({ nodeId }) => {
   if (!node || !plugin) {
     return (
       <Empty
-        description="无法编辑该组件的属性"
+        description={tf('无法编辑该组件的属性')}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         style={{ marginTop: 32 }}
       />
@@ -97,7 +98,7 @@ export const PropsEditor: React.FC<PropsEditorProps> = ({ nodeId }) => {
   if (editableProps.length === 0) {
     return (
       <Empty
-        description="该组件无可编辑属性"
+        description={tf('该组件无可编辑属性')}
         image={Empty.PRESENTED_IMAGE_SIMPLE}
         style={{ marginTop: 32 }}
       />
@@ -116,7 +117,7 @@ export const PropsEditor: React.FC<PropsEditorProps> = ({ nodeId }) => {
                   {prop.label}
                 </span>
                 {prop.hasOverride && (
-                  <span style={{ fontSize: 10, color: '#1677ff' }}>已修改</span>
+                  <span style={{ fontSize: 10, color: '#1677ff' }}>{tf('已修改')}</span>
                 )}
               </Space>
             }

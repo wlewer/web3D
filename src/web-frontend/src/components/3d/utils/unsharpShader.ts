@@ -37,7 +37,10 @@ export const UnsharpShader = {
       vec4 e = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
       vec4 w = texture2D(tDiffuse, vUv + vec2(-texel.x, 0.0));
       vec4 blur = (n + s + e + w) * 0.25;
-      gl_FragColor = c + (c - blur) * amount;
+      vec4 outc = c + (c - blur) * amount;
+      // ★ 保留输入 alpha：透明画布（编辑器统一背景）经后处理后不能变成不透明黑
+      outc.a = c.a;
+      gl_FragColor = outc;
     }
   `,
 };

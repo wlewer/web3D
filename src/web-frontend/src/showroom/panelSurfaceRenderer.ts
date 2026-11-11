@@ -20,18 +20,22 @@
  * @date 2026-09-19
  */
 import * as THREE from 'three';
+import { resolveLayout, accentPalette, type PanelLayout } from './panelLayout';
 import { ellipsis, roundRect, setLetterSpacing, wrapText } from './canvasTextKit';
 
 export type PanelOrientation = 'surface' | 'billboard';
-export type PanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign';
+export type PanelComponent = 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign' | 'web';
 export type PanelState = 'live' | 'demo' | 'stale';
 
 export interface PanelSurfaceSpec {
   id: string;
   title?: string;
   component: PanelComponent;
-  /** 世界宽度（米）；高度按设计分辨率比例推导。缺省 0.66m（≈24 寸屏） */
+  /** 世界宽度（米）；高度缺省按设计分辨率比例推导。缺省 0.66m（≈24 寸屏） */
   worldW?: number;
+  /** ★ 2026-11-10：显式世界高度（米）。给了就按它做几何，并把画布比例改成同宽高比
+   *  （自由拖宽高不再被"设计比例"弹回；图片/视频按新比例 cover，不拉伸变形）。 */
+  worldH?: number;
   /** surface=法向固定（贴墙）；billboard=每帧面向相机（指标卡可读性优先） */
   orientation?: PanelOrientation;
   /** 世界锚点（墙面上的点） */
@@ -56,6 +60,8 @@ export interface PanelSurfaceSpec {
   audioMode?: 'muted' | 'near' | 'always';
   /** 关联商品实例 key（点击面板 → 定位关联商品） */
   instanceId?: string | null;
+  /** ★ 2026-11-10 自定义版式（展签/卡片共用；缺省 = 历史鎏金样式） */
+  layout?: PanelLayout;
 }
 
 /** 渲染层消费的数据视图（由调用方从后端帧/断连状态折算，渲染层不碰网络） */
@@ -84,6 +90,7 @@ const DESIGN: Record<PanelComponent, { w: number; h: number }> = {
   image: { w: 480, h: 300 },
   video: { w: 512, h: 288 },   // 16:9（视频屏默认比例；高度仍可在检查器改）
   sign: { w: 480, h: 300 },    // 展签（与标注展签卡同比例的鎏金标牌）
+  web: { w: 960, h: 540 },     // 网页面板走 DOM 浮层，这张表只兜底尺寸
 };
 
 /**
@@ -108,6 +115,14 @@ const MAX_VISIBLE_DISTANCE_M = 30;
 const FS = (w: number | string, s: number) => `${w} ${s}px system-ui,"PingFang SC","Microsoft YaHei",sans-serif`;
 const FM = (w: number | string, s: number) => `${w} ${s}px ui-monospace,Consolas,monospace`;
 
+/** 后端 origin（来自构建期环境变量；取不到就用空串，退化为"一律走代理"的旧行为） */
+const BACKEND_ORIGIN: string = (() => {
+  try {
+    const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
+    return raw ? new URL(raw).origin : '';
+  } catch { return ''; }
+})();
+
 /**
  * ★ 外链媒体 → 同源代理（2026-09-22 用户定稿「百度外链播放也应该支持」）：
  *   3D 贴图管线（canvas→WebGL）要求媒体同源/CORS 干净，而绝大多数图床/视频 CDN 不回
@@ -121,11 +136,16 @@ export function proxiedMediaUrl(url: string): string {
     const u = new URL(url, window.location.href);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return url;
     if (u.origin === window.location.origin) return url;
+    // ★ 2026-11-09 修复：**后端自己的地址不能过代理**。
+    //   后端 media-proxy 的 SSRF 守卫禁止 localhost/私网 ⇒ 带端口的本站地址（如
+    //   http://localhost:8000/app/xx.png）经代理必 400 → 图/视频黑屏。
+    //   本站后端资源直接退化成同源相对路径（dev 由 vite 代理、生产由 nginx 同源）。
+    if (BACKEND_ORIGIN && u.origin === BACKEND_ORIGIN) return `${u.pathname}${u.search}`;
     return `/api/v1/scenes/media-proxy?url=${encodeURIComponent(u.href)}`;
   } catch { return url; }
 }
 
-interface PanelEntry {
+export interface PanelEntry {
   spec: Required<Pick<PanelSurfaceSpec, 'id' | 'component' | 'worldW' | 'orientation'>> & PanelSurfaceSpec;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -144,6 +164,8 @@ interface PanelEntry {
   /** 视频组件（component='video'）：muted 循环播放，每帧把当前帧画上画布；near=近场开声滞回态 */
   video?: {
     url: string; el: HTMLVideoElement; ready: boolean; error: boolean; near?: boolean;
+    /** ★ HLS 解码器（.m3u8 且浏览器不支持原生 HLS 时动态挂载；卸载必须 destroy，否则后台继续拉流） */
+    hls?: { destroy: () => void };
     /** ★ requestVideoFrameCallback 句柄：支持时由 rVFC 逐呈现帧重画（与音频锁帧），
      *  消除"声画不同频/卡顿"；不支持则 undefined，update() 退化为每帧重画。 */
     rvfcId?: number;
@@ -154,6 +176,12 @@ interface PanelEntry {
   scrubU?: number;
   /** ★ 拖拽心跳（moveScrub 逐次刷新）：update() 检测超时即强制收尾（指针事件丢失自愈） */
   scrubAt?: number;
+  /**
+   * 最近一次**真正画上**的帧视图签名（审查项 #3）：与传入视图相同 ⇒ 跳过 redraw。
+   * 治「每面板 1s 时钟 + 每 2s 轮询都无条件全量 Canvas2D 重绘 + 纹理上传」——
+   * 数据活着且没变时重绘次数必须是 0（探针断言），只有值/状态/序列/过期走字真变了才画。
+   */
+  paintSig?: string;
 }
 
 /** ★ 融合②：软影地面高度**按房间标定**（setFloorY）——3DGS 房间地板不一定在 y=0（实测茶馆≈-3m） */
@@ -206,6 +234,13 @@ export class PanelSurfaceRenderer {
    * 就全局强制每帧渲染整场景（800 万高斯），哪怕镜头在房间另一头、屏早被门限暂停。
    */
   private videoNeedsPaint = false;
+  /**
+   * ★ Canvas2D 全量重绘累计次数（dev/探针读数）：含视频 rVFC、LOD 重建等全部 redraw 路径。
+   * 「静止时数据不变 → 纹理上传归零」的判据用 framePaintCount（审查项 #3）。
+   */
+  paintCount = 0;
+  /** ★ updateFrame（活数据帧视图）真正触发重绘的累计次数：diff 闸生效后应随「数据没变」恒 0 增量 */
+  framePaintCount = 0;
 
   constructor(opts: { scene: THREE.Scene; renderer?: THREE.WebGLRenderer | null }) {
     this.scene = opts.scene;
@@ -270,7 +305,7 @@ export class PanelSurfaceRenderer {
     const scale = 2;
     canvas.width = design.w * scale;
     canvas.height = design.h * scale;
-    const ctx = canvas.getContext('2d');
+    let ctx = canvas.getContext('2d');
     if (!ctx) return;
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -290,7 +325,14 @@ export class PanelSurfaceRenderer {
     });
     // ★ 尺寸域 [0.05,1000]m（2026-09-22 放开：大外景需要大屏）；茶馆 ±0.5m 微缩仍由缺省尺寸适配
     const worldW = clampNum(spec.worldW ?? 0.66, 0.05, 1000);
-    const baseH = worldW * design.h / design.w;
+    const worldH = spec.worldH != null ? clampNum(spec.worldH, 0.02, 600) : null;
+    const baseH = worldH ?? worldW * design.h / design.w;
+    // ★ 用户显式宽高：画布比例跟随几何比例（否则文字会被拉伸/压扁）
+    const effDesignH = worldH != null ? Math.max(48, Math.round(design.w * (baseH / worldW))) : design.h;
+    if (worldH != null) {
+      canvas.height = Math.round(effDesignH * scale);
+      ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+    }
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(worldW, baseH), mat);
     mesh.renderOrder = 998;
     mesh.position.copy(spec.anchor);
@@ -298,7 +340,7 @@ export class PanelSurfaceRenderer {
     const entry: PanelEntry = {
       spec: { ...spec, worldW, orientation: spec.orientation ?? 'surface' },
       canvas, ctx, texture, mat, mesh, view: null, scale, baseH,
-      designW: design.w, designH: design.h,
+      designW: design.w, designH: effDesignH,
     };
     if (entry.spec.orientation === 'surface') {
       const n = (spec.normal ?? new THREE.Vector3(0, 0, 1)).clone().normalize();
@@ -367,6 +409,8 @@ export class PanelSurfaceRenderer {
    *   只对 image 组件调用（视频仍 cover——片源比例由播放器决定，不跟随）。
    */
   private fitImageAspect(e: PanelEntry, nw: number, nh: number): void {
+    // ★ 用户显式定了宽高：尊重要求的比例（图片用 cover 填充），不再被原图比例强行改回
+    if (e.spec.worldH != null) return;
     if (e.spec.component !== 'image' || !nw || !nh) return;
     const ratio = Math.min(4, Math.max(0.25, nw / nh));
     // 宽度从条目派生（addPanel 里的钳制值），不用 spec.worldW 原始值——它可能缺省/越域
@@ -456,13 +500,38 @@ export class PanelSurfaceRenderer {
       e.video!.error = true;
       this.redraw(e);
     });
-    el.src = url;
+    // ★ 监控/直播流（.m3u8）：Chrome/Firefox 不支持原生 HLS，按需动态挂 hls.js
+    //   （本机依赖树已含 1.6.17，由 @react-three/drei 带入；动态 import 不增加首屏体积）
+    const isHls = /\.m3u8(\?|$)/i.test(url);
+    // ★ 不能用 canPlayType 判原生：Chrome 对 application/vnd.apple.mpegurl 返回 "maybe" 却**播不了**
+    //   （实测：写了 el.src 后清单一个请求都不发）。一律先试 hls.js（MSE），失败/不支持才退回原生。
+    if (isHls) {
+      void import('hls.js')
+        .then(({ default: Hls }) => {
+          if (this.entries.get(e.spec.id) !== e || !e.video) return;   // 已移除/替换
+          if (!Hls.isSupported()) { el.src = url; return; }
+          const hls = new Hls({ lowLatencyMode: true, maxBufferLength: 12 });
+          hls.on(Hls.Events.ERROR, (_evt: unknown, data: { fatal?: boolean }) => {
+            if (data && data.fatal && this.entries.get(e.spec.id) === e && e.video) {
+              e.video.error = true;
+              this.redraw(e);
+            }
+          });
+          hls.loadSource(url);
+          hls.attachMedia(el);
+          if (e.video) e.video.hls = hls;
+        })
+        .catch(() => { el.src = url; });   // 取不到解码器 → 退回原生（Safari 等可播）
+    } else {
+      el.src = url;
+    }
   }
 
   /** 释放视频元素（removePanel / dispose 共用） */
   private detachVideo(e: PanelEntry): void {
     if (!e.video) return;
     this.stopVideoFrameSync(e);   // ★ 先摘 rVFC，避免回调里再碰已释放元素
+    try { e.video.hls?.destroy(); } catch { /* hls 释放失败无害 */ }
     try {
       e.video.el.pause();
       e.video.el.removeAttribute('src');
@@ -526,11 +595,15 @@ export class PanelSurfaceRenderer {
     return this.entries.get(id)?.mesh ?? null;
   }
 
-  /** 更新数据视图并重绘（成功取数 / 断连走字 / 演示态 均走这里） */
+  /** 更新数据视图：与最近一次画上内容相同则**不重绘**（审查项 #3 的 diff 闸） */
   updateFrame(id: string, view: PanelFrameView): void {
     const e = this.entries.get(id);
     if (!e) return;
-    e.view = view;
+    e.view = view;   // 视图照常携带（beatAt 等不入签名的字段留给下一次真重绘）
+    const sig = paintSignature(view);
+    if (sig === e.paintSig) return;
+    e.paintSig = sig;
+    this.framePaintCount += 1;
     this.redraw(e);
   }
 
@@ -562,7 +635,8 @@ export class PanelSurfaceRenderer {
   /**
    * 本帧是否需要「相机不动也得重绘」——仅当确有视频屏在播放/被拖拽时为 true。
    * 宿主（编辑器按需渲染门 / 展厅主循环）据此开合每帧出画，取代「文档里存在 video
-   * 面板就无条件每帧渲染整场景」。必须在 update() 之后读取（值由 update 刷新）。
+   * 面板就无条件每帧渲染整场景」。必须在 update() 之后读取（值由 update 刷新；
+   * beginScrub/moveScrub/endScrub 也会即时置位——拖拽是交互路径，不能等下一次 update 才被看见）。
    */
   needsVideoPaint(): boolean {
     return this.videoNeedsPaint;
@@ -751,6 +825,7 @@ export class PanelSurfaceRenderer {
     e.scrubbing = true;
     e.scrubAt = performance.now();
     try { e.video.el.pause(); } catch { /* ignore */ }
+    this.videoNeedsPaint = true;   // 见 moveScrub 注释：拖拽是「视频出画」唤醒源，必须自报
     this.redraw(e);
   }
 
@@ -766,6 +841,10 @@ export class PanelSurfaceRenderer {
     if (!e?.video?.ready || !e.scrubbing) return;
     e.scrubU = clampNum(u, 0, 1);
     e.scrubAt = performance.now();
+    // ★ 审查项 #9 的门控配套：宿主循环现在只在「相机键变化 || needsVideoPaint()」时才跑
+    //   update()，而 update() 是 videoNeedsPaint 唯一的传统写入点——相机静止时开始拖拽
+    //   将永远无人唤醒出画。拖拽/续播本身就是「视频屏在出画」，这里由交互路径自报。
+    this.videoNeedsPaint = true;
     this.redraw(e);
   }
 
@@ -781,6 +860,7 @@ export class PanelSurfaceRenderer {
     const e = this.entries.get(id);
     if (!e || !e.scrubbing) return;
     e.scrubbing = false;
+    this.videoNeedsPaint = true;   // 见 moveScrub 注释：收尾后由下一次 update 真判播停
     if (e.video) {
       const el = e.video.el;
       e.video.el.loop = true;
@@ -843,6 +923,7 @@ export class PanelSurfaceRenderer {
   }
 
   private redraw(e: PanelEntry): void {
+    this.paintCount += 1;
     const c = e.ctx;
     c.setTransform(e.scale, 0, 0, e.scale, 0, 0);
     c.clearRect(0, 0, e.designW, e.designH);
@@ -857,7 +938,7 @@ export class PanelSurfaceRenderer {
     }
     // ★ 展签（2026-09-21）：空间独立内容牌——鎏金标牌视觉（标题 + 正文，不取数）
     if (e.spec.component === 'sign') {
-      drawSignPanel(c, e);
+      drawSignPanel(c, e, e.view);
       e.texture.needsUpdate = true;
       return;
     }
@@ -882,6 +963,18 @@ export class PanelSurfaceRenderer {
 
 function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
+}
+
+/**
+ * 帧视图的「画面签名」：只含影响像素的内容（state/胶囊文案/高亮/指标行/序列/参考带）。
+ * ★ beatAt 不入签名：心跳脉冲不驱动重绘——否则活数据每 2s 一次成功取数都会强制
+ *   全量重绘 + 纹理上传，正是审查项 #3 要归零的那笔开销。
+ */
+function paintSignature(v: PanelFrameView): string {
+  const vals = v.values.map((x) => `${x.label}\u0000${x.value}`).join(';');
+  const series = v.series ? v.series.join(',') : '';
+  const band = v.band ? `${v.band[0]},${v.band[1]}` : '';
+  return `${v.state}|${v.stateText}|${v.active ? 1 : 0}|${vals}|${series}|${band}`;
 }
 
 /**
@@ -1064,6 +1157,32 @@ function drawBareMedia(c: CanvasRenderingContext2D, e: PanelEntry): void {
   const m = e.media;
   if (m?.img) {
     drawCover(c, m.img, m.img.naturalWidth || 1, m.img.naturalHeight || 1, W, H);
+    // ★ 2026-11-10 海报版式：配了 layout 才叠字（标题条/页脚），缺省零变化
+    const L = resolveLayout(e.spec.layout);
+    if (L && (L.showTitle !== false || L.footer)) {
+      const grd = c.createLinearGradient(0, H * 0.55, 0, H);
+      grd.addColorStop(0, 'rgba(4,8,14,0)');
+      grd.addColorStop(1, 'rgba(4,8,14,.82)');
+      c.fillStyle = grd;
+      c.fillRect(0, H * 0.55, W, H * 0.45);
+      if (L.accent) {
+        c.fillStyle = L.accent;
+        c.fillRect(0, H - 4, W, 4);
+      }
+      const center = L.align === 'center';
+      c.textAlign = center ? 'center' : 'left';
+      if (L.showTitle !== false && e.spec.title) {
+        c.fillStyle = L.fg || '#f4f8ff';
+        c.font = FS(700, Math.round(24 * (L.titleScale ?? 1)));
+        c.fillText(ellipsis(c, e.spec.title, W - 48), center ? W / 2 : 24, H - 30);
+      }
+      if (L.footer) {
+        c.fillStyle = L.accent || '#c9d6ea';
+        c.font = FS(500, 12);
+        c.fillText(ellipsis(c, L.footer, W - 48), center ? W / 2 : 24, H - 10);
+      }
+      c.textAlign = 'left';
+    }
     return;
   }
   drawBarePlaceholder(c, W, H, !m?.url ? '未配置图片地址' : m.error ? '图片加载失败（检查地址或跨域 CORS）' : '图片加载中…');
@@ -1160,10 +1279,22 @@ const SIGN_GOLD = {
  * 展签面板（component='sign'）：空间独立内容牌——鎏金玻璃标牌 + 奖章「签」 + 标题 + 正文。
  * 视觉与子标注展签卡同族（用户定稿 2026-09-21）；不取数：title/text 即全部内容。
  */
-function drawSignPanel(c: CanvasRenderingContext2D, e: PanelEntry): void {
-  const A = SIGN_GOLD;
+/**
+ * 展签绘制（导出仅供测试/排障：验证「字段值 → 画面读数行」这条链路）。
+ * 生产路径只有 PanelSurfaceRenderer.redraw 一处调用，别在别处直接调它。
+ */
+export function drawSignPanel(c: CanvasRenderingContext2D, e: PanelEntry, view: PanelFrameView | null): void {
+  // ★ 2026-11-10 版式令牌：只覆盖"配色/圆角/对齐/显示项"，结构与历史一致（旧数据零变化）
+  const L = resolveLayout(e.spec.layout);
+  const A = L?.accent ? accentPalette(L.accent) : SIGN_GOLD;
   const W = e.designW, H = e.designH;
-  const pad = 8, r = 20;
+  const pad = 8, r = L?.radius ?? 20;
+  const fgTitle = L?.fg || '#f4f8ff';
+  const fgText = L?.fg || '#dde6f6';
+  const center = L?.align === 'center';
+  const titleScale = L?.titleScale ?? 1;
+  const showTitle = L?.showTitle !== false;
+  const footerText = L?.footer !== undefined ? L.footer : '展签 · 空间内容牌';
   c.clearRect(0, 0, W, H);
   // 投影 + 玻璃主体
   c.save();
@@ -1174,10 +1305,14 @@ function drawSignPanel(c: CanvasRenderingContext2D, e: PanelEntry): void {
   roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r);
   c.fill();
   c.restore();
-  const bg = c.createLinearGradient(0, pad, 0, H - pad);
-  bg.addColorStop(0, 'rgba(26,22,14,.96)');
-  bg.addColorStop(1, 'rgba(9,12,22,.95)');
-  c.fillStyle = bg;
+  if (L?.bg && L.bg !== 'glass') {
+    c.fillStyle = L.bg;
+  } else {
+    const bg = c.createLinearGradient(0, pad, 0, H - pad);
+    bg.addColorStop(0, 'rgba(26,22,14,.96)');
+    bg.addColorStop(1, 'rgba(9,12,22,.95)');
+    c.fillStyle = bg;
+  }
   roundRect(c, pad, pad, W - pad * 2, H - pad * 2, r);
   c.fill();
   const sheen = c.createRadialGradient(110, 6, 8, 110, 6, 300);
@@ -1209,8 +1344,9 @@ function drawSignPanel(c: CanvasRenderingContext2D, e: PanelEntry): void {
   c.restore();
 
   const x0 = pad + 28, x1 = W - pad - 20;
-  // 奖章「签」+ 标题
+  // 奖章「签」+ 标题（showTitle=false 时整块省略，正文上移）
   const my = 62, mr = 17;
+  if (showTitle) {
   const med = c.createRadialGradient(x0 + mr - 5, my - 6, 2, x0 + mr, my, mr + 2);
   med.addColorStop(0, A.med1);
   med.addColorStop(1, A.med2);
@@ -1235,35 +1371,80 @@ function drawSignPanel(c: CanvasRenderingContext2D, e: PanelEntry): void {
   c.fillText('签', x0 + mr, my + 1);
   c.textAlign = 'left';
   c.textBaseline = 'alphabetic';
-  c.fillStyle = '#f4f8ff';
-  c.font = FS(700, 26);
+  c.fillStyle = fgTitle;
+  c.font = FS(700, 26 * titleScale);
   setLetterSpacing(c, '1px');
-  c.fillText(ellipsis(c, e.spec.title || '展签', x1 - (x0 + mr * 2 + 12)), x0 + mr * 2 + 12, my + 9);
+  if (center) {
+    c.textAlign = 'center';
+    c.fillText(ellipsis(c, e.spec.title || '展签', x1 - x0), (x0 + x1) / 2, my + 9);
+    c.textAlign = 'left';
+  } else {
+    c.fillText(ellipsis(c, e.spec.title || '展签', x1 - (x0 + mr * 2 + 12)), x0 + mr * 2 + 12, my + 9);
+  }
   setLetterSpacing(c, '0px');
-  const dv = c.createLinearGradient(x0, 0, x1, 0);
-  dv.addColorStop(0, 'rgba(255,255,255,0)');
-  dv.addColorStop(0.5, 'rgba(255,255,255,.15)');
-  dv.addColorStop(1, 'rgba(255,255,255,0)');
-  c.fillStyle = dv;
-  c.fillRect(x0, 92, x1 - x0, 1.2);
+  if (L?.divider !== false) {
+    const dv = c.createLinearGradient(x0, 0, x1, 0);
+    dv.addColorStop(0, 'rgba(255,255,255,0)');
+    dv.addColorStop(0.5, 'rgba(255,255,255,.15)');
+    dv.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = dv;
+    c.fillRect(x0, 92, x1 - x0, 1.2);
+  }
+  } // end showTitle
+
+  // ★ 数据驱动的展签（2026-11-09）：
+  //   有绑定字段就画「实时读数」（label 左 / 值右，金色牌同色系），没有才回退静态正文。
+  //   传感器故障、报修、事故这类现场，要的就是"牌子上的数字跟着设备变"。
+  const rows = L?.showRows === false ? [] : (view?.values ?? []).slice(0, 5);
+  if (rows.length) {
+    let y = showTitle ? 124 : 92;
+    const rowH = 30;
+    const maxRows = Math.max(1, Math.floor((H - 46 - y) / rowH));
+    const stack = L?.rowStyle === 'stack';
+    rows.slice(0, maxRows).forEach((v) => {
+      c.fillStyle = L?.fg ? fgText : '#c8b98f';
+      c.font = FS(500, 13);
+      c.fillText(ellipsis(c, v.label, stack ? x1 - x0 : (x1 - x0) * 0.52), x0, y);
+      c.fillStyle = v.value && v.value !== '—' ? (L?.accent ? A.hi : '#f6e3b6') : '#8b98b8';
+      c.font = FM(700, 15);
+      if (stack) {
+        c.textAlign = 'left';
+        c.fillText(ellipsis(c, v.value || '—', x1 - x0), x0, y + 18);
+        y += rowH + 12;
+      } else {
+        c.textAlign = 'right';
+        c.fillText(ellipsis(c, v.value || '—', (x1 - x0) * 0.44), x1, y);
+        c.textAlign = 'left';
+        y += rowH;
+      }
+    });
+    c.fillStyle = '#77839d';
+    c.font = FS(500, 11);
+    if (footerText) c.fillText(footerText === '展签 · 空间内容牌' ? '展签 · 实时读数' : footerText, center ? W / 2 : x0, H - 22);
+    return;
+  }
 
   // 正文（空 → 引导占位）
-  const desc = (e.spec.text ?? '').trim();
+  const desc = L?.showText === false ? '' : (e.spec.text ?? '').trim();
+  const bodyTop = showTitle ? 124 : 92;
   if (desc) {
-    c.fillStyle = '#dde6f6';
+    c.fillStyle = fgText;
     c.font = FS(400, 15.5);
     setLetterSpacing(c, '.3px');
-    wrapText(c, desc, x0, 124, x1 - x0, 26, Math.floor((H - 124 - 24) / 26));
+    wrapText(c, desc, x0, bodyTop, x1 - x0, 26, Math.floor((H - bodyTop - 24) / 26));
     setLetterSpacing(c, '0px');
-  } else {
+  } else if (L?.showText !== false) {
     c.fillStyle = '#7f8ba3';
     c.font = FS(400, 14);
     wrapText(c, '正文待填写：选中展签后在右侧「内容」区输入讲解文字。', x0, 124, x1 - x0, 22, 3);
   }
-  // 页脚
-  c.fillStyle = '#77839d';
-  c.font = FS(500, 11);
-  c.fillText('展签 · 空间内容牌', x0, H - 22);
+  // 页脚（layout.footer='' 即隐藏；缺省保持历史文案）
+  if (footerText) {
+    c.fillStyle = '#77839d';
+    c.font = FS(500, 11);
+    if (center) { c.textAlign = 'center'; c.fillText(footerText, W / 2, H - 22); c.textAlign = 'left'; }
+    else c.fillText(footerText, x0, H - 22);
+  }
 }
 
 /** status：多字段列表 + 条形指示 */

@@ -42,6 +42,7 @@ import { isScreenInViewport, CULL_MARGIN_DEFAULT } from './perfCulling';
 import { applyOpacity, applyAnim, animClassOf, setGeoScale } from './annotationVisual';
 import { useEditorStore } from './editor/editorStore';
 import { NorthGizmo } from './NorthGizmo';
+import type { Language } from '@/i18n';
 
 export interface AnnotationLayerProps {
   annotations: ModelAnnotation[];
@@ -61,7 +62,7 @@ export interface AnnotationLayerProps {
   pinColor: string;
   /** 是否显示编号 */
   showNumbers: boolean;
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
   /** 选中标注回调 */
   onSelect?: (ann: ModelAnnotation) => void;
   onDelete?: (ann: ModelAnnotation) => void;

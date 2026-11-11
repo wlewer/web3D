@@ -116,7 +116,7 @@ def default_src_root() -> str:
     return os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))  # backend/app
 
 
-@register_check("unawaited_coroutine", scope="pipeline", order=35,
+@register_check("unawaited_coroutine", scope="pipeline", order=35, cache_ttl=300, full_scan=True,
                 title="漏 await 的协程调用（写了等于没写）", default_severity="medium",
                 module="后端 API / 服务", route="/admin/platform-health",
                 description="AST 扫 backend/app 源码：整条语句直接调用本模块的 async def 且没 await "

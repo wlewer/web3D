@@ -17,6 +17,8 @@ export interface CameraConfig {
   position: [number, number, number];  // 相机位置
   target: [number, number, number];    // 观察点
   zoom: number;                        // 缩放级别
+  /** ★ 2026-11-10：库里的机位可能带视场角（parseCameraConfig 会透传），可选 */
+  fov?: number;
 }
 
 export interface CameraOptions {

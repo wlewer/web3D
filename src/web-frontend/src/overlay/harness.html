@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>悬浮层视觉台架（dev-only）</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0e18; }
+      #stage { position: relative; width: 1600px; height: 900px; overflow: hidden; }
+      /* 用一张"工厂实景"底图代替点云：台架只判 HUD 版式与配色，不判渲染质量 */
+      #bg { position: absolute; inset: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="stage" data-twin-surface></div>
+    <script type="module" src="./harness.tsx"></script>
+  </body>
+</html>

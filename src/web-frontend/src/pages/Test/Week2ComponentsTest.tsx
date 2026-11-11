@@ -13,6 +13,7 @@ import type { CameraConfig } from '../../components/3d/engines/CameraManager';
 import type { ProductLabel } from '../../components/3d/engines/SceneDecoration';
 import { useTranslation } from '../../i18n';
 import './Week2ComponentsTest.css';
+import { tf } from '@/i18n/dict';
 
 // ==================== 测试数据 ====================
 
@@ -29,8 +30,8 @@ const TEST_MODELS = [
     // 静态 SPZ 与数据库版本同源，需默认翻转校正
     modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
-      { id: 'p1', name: '生态研究', nameEn: 'Ecology Research', description: '用于昆虫生态研究与教学', descriptionEn: 'For insect ecology research and education', color: '#22c55e', position: [-2, 1, 0] },
-      { id: 'p2', name: '艺术摄影', nameEn: 'Art Photography', description: '高精度3D艺术品展示', descriptionEn: 'High-precision 3D art showcase', color: '#f97316', position: [2, 1, 0] },
+      { id: 'p1', name: '生态研究', nameEn: 'Ecology Research', description: tf('用于昆虫生态研究与教学'), descriptionEn: 'For insect ecology research and education', color: '#22c55e', position: [-2, 1, 0] },
+      { id: 'p2', name: '艺术摄影', nameEn: 'Art Photography', description: tf('高精度3D艺术品展示'), descriptionEn: 'High-precision 3D art showcase', color: '#f97316', position: [2, 1, 0] },
     ]
   },
   {
@@ -44,7 +45,7 @@ const TEST_MODELS = [
     categoryEn: 'Pet',
     modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
-      { id: 'p1', name: '宠物医疗', nameEn: 'Pet Healthcare', description: '宠物健康检测3D参考模型', descriptionEn: 'Pet health check 3D reference model', color: '#ec4899', position: [0, 0.8, 0] },
+      { id: 'p1', name: '宠物医疗', nameEn: 'Pet Healthcare', description: tf('宠物健康检测3D参考模型'), descriptionEn: 'Pet health check 3D reference model', color: '#ec4899', position: [0, 0.8, 0] },
     ]
   },
   {
@@ -99,8 +100,8 @@ const TEST_MODELS = [
 ];
 
 const DEFAULT_PRODUCTS: { id: string; name: string; nameEn: string; description: string; descriptionEn: string; color: string; position: [number, number, number] }[] = [
-  { id: 'p1', name: '基础研究', nameEn: 'Basic Research', description: '3D模型科研数据分析与可视化', descriptionEn: '3D model scientific data analysis', color: '#22c55e', position: [-2, 1, 0] },
-  { id: 'p2', name: '商业展示', nameEn: 'Commercial Display', description: '高精度3D商业产品展示方案', descriptionEn: 'High-precision 3D commercial display', color: '#f97316', position: [2, 1, 0] },
+  { id: 'p1', name: '基础研究', nameEn: 'Basic Research', description: tf('3D模型科研数据分析与可视化'), descriptionEn: '3D model scientific data analysis', color: '#22c55e', position: [-2, 1, 0] },
+  { id: 'p2', name: '商业展示', nameEn: 'Commercial Display', description: tf('高精度3D商业产品展示方案'), descriptionEn: 'High-precision 3D commercial display', color: '#f97316', position: [2, 1, 0] },
 ];
 
 const MODEL_COLORS = ['#0f0f23', '#1a0f2e', '#0a1628', '#1c1c1c', '#2d1b4e', '#0d2137'];

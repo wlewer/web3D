@@ -15,6 +15,7 @@
 import { Alert, Button, Empty, Tag } from 'antd';
 import { AimOutlined, EditOutlined } from '@ant-design/icons';
 import type { HealthIssue } from '../types';
+import { tf } from '@/i18n/dict';
 
 /** 修复去向：真实高度在「实例属性→真实尺寸」，其余内容都在「运营信息」页签 */
 export type FixTarget = 'fit' | 'info';
@@ -101,7 +102,7 @@ export function HealthIssues({ issues, aliasOf, onFix, onLocatePanel }: Props) {
         <div className="sc-health">
           <div className="sc-health__title">
             内容完整度 <Tag>{warns.length} 处待补</Tag>
-            <span className="sc-health__sub">只影响前台呈现是否饱满，不阻断发布</span>
+            <span className="sc-health__sub">{tf('只影响前台呈现是否饱满，不阻断发布')}</span>
           </div>
           {[...groups.entries()].map(([instId, list]) => (
             <div className="sc-health__group" key={instId}>
@@ -129,7 +130,7 @@ export function HealthIssues({ issues, aliasOf, onFix, onLocatePanel }: Props) {
       )}
 
       {errors.length === 0 && warns.length === 0 && (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="全部就绪" />
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tf('全部就绪')} />
       )}
     </>
   );

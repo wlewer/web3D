@@ -22,14 +22,15 @@ import {
 import { SparkViewer } from '@/components/3d/Spark/SparkViewer';
 import type { IModel, ModelStatus, ModelCategory } from '../types';
 import { modelApi } from '../api';
+import { tf } from '@/i18n/dict';
 
 // 状态映射
 const statusMap: Record<ModelStatus, { color: string; text: string }> = {
-  pending: { color: 'gold', text: '待审核' },
-  approved: { color: 'green', text: '已通过' },
-  rejected: { color: 'red', text: '已驳回' },
-  archived: { color: 'default', text: '已归档' },
-  disabled: { color: 'gray', text: '已禁用' },
+  pending: { color: 'gold', text: tf('待审核') },
+  approved: { color: 'green', text: tf('已通过') },
+  rejected: { color: 'red', text: tf('已驳回') },
+  archived: { color: 'default', text: tf('已归档') },
+  disabled: { color: 'gray', text: tf('已禁用') },
 };
 
 // 分类映射
@@ -118,7 +119,7 @@ export const ModelDetail: React.FC = () => {
 
   useEffect(() => {
     if (!id) {
-      message.error('模型 ID 不能为空');
+      message.error(tf('模型 ID 不能为空'));
       navigate('/admin/models');
       return;
     }
@@ -129,7 +130,7 @@ export const ModelDetail: React.FC = () => {
         setModel(response.data);
       })
       .catch(() => {
-        message.error('获取模型信息失败');
+        message.error(tf('获取模型信息失败'));
         navigate('/admin/models');
       })
       .finally(() => {
@@ -143,10 +144,10 @@ export const ModelDetail: React.FC = () => {
     
     try {
       await modelApi.delete(id);
-      message.success('删除成功');
+      message.success(tf('删除成功'));
       navigate('/admin/models');
     } catch {
-      message.error('删除失败');
+      message.error(tf('删除失败'));
     }
   };
 
@@ -158,7 +159,7 @@ export const ModelDetail: React.FC = () => {
     link.href = model.modelUrl;
     link.download = `${model.name}.${model.format}`;
     link.click();
-    message.success('开始下载');
+    message.success(tf('开始下载'));
   };
 
   if (loading) {
@@ -172,8 +173,8 @@ export const ModelDetail: React.FC = () => {
   if (!model) {
     return (
       <Card>
-        <p>模型不存在</p>
-        <Button onClick={() => navigate('/admin/models')}>返回列表</Button>
+        <p>{tf('模型不存在')}</p>
+        <Button onClick={() => navigate('/admin/models')}>{tf('返回列表')}</Button>
       </Card>
     );
   }
@@ -190,8 +191,8 @@ export const ModelDetail: React.FC = () => {
             返回
           </Button>
           {/* ★ 编辑按钮暂指向列表页（暂无独立编辑表单，详情页已含完整信息） */}
-          <Tooltip title="暂无独立的编辑表单；模型的名称/分类/描述/镜头等字段可通过后端 API 修改，并在此页面查看效果。">
-            <Button icon={<EditOutlined />} onClick={() => message.info('暂未实现独立编辑表单，请通过 API 或数据库修改字段')}>
+          <Tooltip title={tf('暂无独立的编辑表单；模型的名称/分类/描述/镜头等字段可通过后端 API 修改，并在此页面查看效果。')}>
+            <Button icon={<EditOutlined />} onClick={() => message.info(tf('暂未实现独立编辑表单，请通过 API 或数据库修改字段'))}>
               编辑
             </Button>
           </Tooltip>
@@ -207,7 +208,7 @@ export const ModelDetail: React.FC = () => {
       <Row gutter={16}>
         {/* 左侧：3D 预览 */}
         <Col span={16}>
-          <Card title="3D 预览" bordered={false}>
+          <Card title={tf('3D 预览')} bordered={false}>
             <div style={{ height: 600, background: '#000', borderRadius: 8, overflow: 'hidden' }}>
               {model.format === 'splat' || model.format === 'ply' ? (
                 <SparkViewer
@@ -227,7 +228,7 @@ export const ModelDetail: React.FC = () => {
                     fontSize: 16,
                   }}
                 >
-                  <p>该格式暂不支持 3D 预览（仅支持 Splat/PLY 格式）</p>
+                  <p>{tf('该格式暂不支持 3D 预览（仅支持 Splat/PLY 格式）')}</p>
                 </div>
               )}
             </div>
@@ -236,31 +237,31 @@ export const ModelDetail: React.FC = () => {
 
         {/* 右侧：详细信息 */}
         <Col span={8}>
-          <Card title="模型信息" bordered={false} style={{ marginBottom: 16 }}>
+          <Card title={tf('模型信息')} bordered={false} style={{ marginBottom: 16 }}>
             <Descriptions column={1} size="small">
-              <Descriptions.Item label="名称">{model.name}</Descriptions.Item>
-              <Descriptions.Item label="分类">
+              <Descriptions.Item label={tf('名称')}>{model.name}</Descriptions.Item>
+              <Descriptions.Item label={tf('分类')}>
                 <Tag>{categoryMap[model.category]}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="状态">
+              <Descriptions.Item label={tf('状态')}>
                 <Tag color={statusInfo.color}>{statusInfo.text}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="格式">
+              <Descriptions.Item label={tf('格式')}>
                 <Tag>{formatMap[model.format] || model.format}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="文件大小">
+              <Descriptions.Item label={tf('文件大小')}>
                 <Space>
                   <DatabaseOutlined />
                   {fileSizeMB} MB
                 </Space>
               </Descriptions.Item>
-              <Descriptions.Item label="面数">
+              <Descriptions.Item label={tf('面数')}>
                 <Space>
                   <BoxPlotOutlined />
                   {model.polygonCount?.toLocaleString() || '-'}
                 </Space>
               </Descriptions.Item>
-              <Descriptions.Item label="贴图数量">
+              <Descriptions.Item label={tf('贴图数量')}>
                 <Space>
                   <FileImageOutlined />
                   {model.textureCount || '-'}
@@ -269,32 +270,32 @@ export const ModelDetail: React.FC = () => {
             </Descriptions>
           </Card>
 
-          <Card title="描述" bordered={false} style={{ marginBottom: 16 }}>
+          <Card title={tf('描述')} bordered={false} style={{ marginBottom: 16 }}>
             <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>
               {model.description || '暂无描述'}
             </p>
           </Card>
 
-          <Card title="标签" bordered={false} style={{ marginBottom: 16 }}>
+          <Card title={tf('标签')} bordered={false} style={{ marginBottom: 16 }}>
             <Space wrap>
               {model.tags && model.tags.length > 0 ? (
                 model.tags.map((tag, index) => (
                   <Tag key={index}>{tag}</Tag>
                 ))
               ) : (
-                <span style={{ color: '#999' }}>暂无标签</span>
+                <span style={{ color: '#999' }}>{tf('暂无标签')}</span>
               )}
             </Space>
           </Card>
 
-          <Card title="元数据" bordered={false}>
+          <Card title={tf('元数据')} bordered={false}>
             <pre style={{ fontSize: 12, maxHeight: 200, overflow: 'auto' }}>
               {JSON.stringify(model.metadata || {}, null, 2)}
             </pre>
           </Card>
 
           {/* ★ 镜头坐标（camera_params）- 来自 Showcase 截图保存 */}
-          <Card title={<><CameraOutlined /> 镜头坐标</>} bordered={false} style={{ marginTop: 16 }}>
+          <Card title={<><CameraOutlined /> {tf('镜头坐标')}</>} bordered={false} style={{ marginTop: 16 }}>
             {(() => {
               const cam = parseCameraParams(model.cameraParams || (model as any).camera_params);
               if (!cam) {
@@ -312,18 +313,18 @@ export const ModelDetail: React.FC = () => {
                   <Descriptions.Item label={<><EyeOutlined /> 注视点 (x,y,z){isSpherical ? '（由球坐标反算）' : ''}</>}>
                     <code style={{ fontSize: 12 }}>{cam.target.map(v => v.toFixed(3)).join(', ')}</code>
                   </Descriptions.Item>
-                  <Descriptions.Item label="距离 / zoom">
+                  <Descriptions.Item label={tf('距离 / zoom')}>
                     <code style={{ fontSize: 12 }}>{cam.zoom.toFixed(2)}</code>
                   </Descriptions.Item>
                   {isSpherical && (
                     <>
-                      <Descriptions.Item label="球坐标角 (α/β/γ)">
+                      <Descriptions.Item label={tf('球坐标角 (α/β/γ)')}>
                         <code style={{ fontSize: 12 }}>{cam.angles!.map(v => v.toFixed(1) + '°').join(', ')}</code>
                       </Descriptions.Item>
-                      <Descriptions.Item label="视角 fov">
+                      <Descriptions.Item label={tf('视角 fov')}>
                         <code style={{ fontSize: 12 }}>{cam.fov!.toFixed(0)}°</code>
                       </Descriptions.Item>
-                      <Descriptions.Item label="相机模式 / 动画">
+                      <Descriptions.Item label={tf('相机模式 / 动画')}>
                         <code style={{ fontSize: 12 }}>{cam.mode || 'orbit'}{typeof cam.animationTime === 'number' ? ` · ${cam.animationTime.toFixed(2)}s` : ''}</code>
                       </Descriptions.Item>
                     </>
@@ -339,21 +340,21 @@ export const ModelDetail: React.FC = () => {
             const mt = (meta as any).renderConfig?.modelTransform;
             if (!mt || !mt.rotation) return null;
             return (
-              <Card title={<><RotateLeftOutlined /> 模型朝向</>} bordered={false} style={{ marginTop: 16 }}>
+              <Card title={<><RotateLeftOutlined /> {tf('模型朝向')}</>} bordered={false} style={{ marginTop: 16 }}>
                 <Descriptions column={1} size="small" colon={false}>
-                  <Descriptions.Item label="旋转 (rx,ry,rz)">
+                  <Descriptions.Item label={tf('旋转 (rx,ry,rz)')}>
                     {Array.isArray(mt.rotation)
                       ? <code style={{ fontSize: 12 }}>{mt.rotation.map((v: number) => (v * 180 / Math.PI).toFixed(1) + '°').join(', ')}</code>
                       : <code style={{ fontSize: 12 }}>{JSON.stringify(mt.rotation)}</code>
                     }
                   </Descriptions.Item>
                   {mt.position && Array.isArray(mt.position) && (
-                    <Descriptions.Item label="位移 (x,y,z)">
+                    <Descriptions.Item label={tf('位移 (x,y,z)')}>
                       <code style={{ fontSize: 12 }}>{mt.position.map((v: number) => v.toFixed(3)).join(', ')}</code>
                     </Descriptions.Item>
                   )}
                   {mt.scale !== undefined && (
-                    <Descriptions.Item label="缩放">
+                    <Descriptions.Item label={tf('缩放')}>
                       <code style={{ fontSize: 12 }}>{Array.isArray(mt.scale) ? mt.scale.map((v: number) => v.toFixed(2)).join(', ') : String(mt.scale)}</code>
                     </Descriptions.Item>
                   )}
@@ -366,16 +367,16 @@ export const ModelDetail: React.FC = () => {
 
       {/* 底部：审核信息 */}
       {(model.reviewedBy || model.rejectionReason) && (
-        <Card title="审核信息" style={{ marginTop: 16 }}>
+        <Card title={tf('审核信息')} style={{ marginTop: 16 }}>
           <Descriptions column={2}>
-            <Descriptions.Item label="审核者">
+            <Descriptions.Item label={tf('审核者')}>
               {model.reviewedBy || '-'}
             </Descriptions.Item>
-            <Descriptions.Item label="审核时间">
+            <Descriptions.Item label={tf('审核时间')}>
               {model.reviewedAt || '-'}
             </Descriptions.Item>
             {model.rejectionReason && (
-              <Descriptions.Item label="驳回原因" span={2}>
+              <Descriptions.Item label={tf('驳回原因')} span={2}>
                 <span style={{ color: '#ff4d4f' }}>{model.rejectionReason}</span>
               </Descriptions.Item>
             )}
@@ -387,17 +388,17 @@ export const ModelDetail: React.FC = () => {
       <Card style={{ marginTop: 16 }}>
         <Row gutter={16}>
           <Col span={8}>
-            <Statistic title="创建者" value={model.createdBy} />
+            <Statistic title={tf('创建者')} value={model.createdBy} />
           </Col>
           <Col span={8}>
             <Statistic
-              title="创建时间"
+              title={tf('创建时间')}
               value={new Date(model.createdAt).toLocaleString('zh-CN')}
             />
           </Col>
           <Col span={8}>
             <Statistic
-              title="更新时间"
+              title={tf('更新时间')}
               value={new Date(model.updatedAt).toLocaleString('zh-CN')}
             />
           </Col>

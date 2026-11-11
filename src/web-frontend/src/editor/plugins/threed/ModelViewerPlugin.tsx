@@ -5,6 +5,7 @@
 import React, { Suspense, lazy, useRef } from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Fallback placeholder for when Base3DViewer fails to load =====
 
@@ -150,7 +151,7 @@ const ModelViewerEditor: React.FC<ModelViewerEditorProps> = ({
           checked={autoRotate}
           onChange={(e) => onConfigChange?.('autoRotate', e.target.checked)}
         />
-        <label style={{ fontSize: 12, color: '#666' }}>自动旋转</label>
+        <label style={{ fontSize: 12, color: '#666' }}>{tf('自动旋转')}</label>
       </div>
     </div>
   );
@@ -164,7 +165,7 @@ export const ModelViewerPlugin: IComponentPlugin = {
   category: ComponentCategory.THREE_D_ATOMIC,
   version: '1.0.0',
   icon: '🎯',
-  description: '单模型3D查看器，支持GLB/GLTF/SPZ格式模型展示',
+  description: tf('单模型3D查看器，支持GLB/GLTF/SPZ格式模型展示'),
 
   renderer: ModelViewerRenderer as React.FC<Record<string, unknown>>,
   editor: ModelViewerEditor as React.FC<Record<string, unknown>>,

@@ -18,6 +18,7 @@ import {
 } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3 } from '../../../components/3d';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 
@@ -58,24 +59,24 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
   /** ★ v2.28 批量删除选中模型（含关联资源：work_dir、log、meta） */
   const handleBatchDelete = async () => {
-    if (selectedRowKeys.length === 0) { message.warning('请先选择要删除的模型'); return; }
+    if (selectedRowKeys.length === 0) { message.warning(tf('请先选择要删除的模型')); return; }
     Modal.confirm({
       title: `批量删除 ${selectedRowKeys.length} 个模型`,
       width: 480,
       content: (
         <div style={{ paddingTop: 8, color: '#4b5563', fontSize: 13 }}>
-          <p>将删除以下模型及其<strong>所有关联资源</strong>：</p>
+          <p>{tf('将删除以下模型及其')}<strong>{tf('所有关联资源')}</strong>：</p>
           <ul style={{ paddingLeft: 18, marginBottom: 8 }}>
             <li>.ply 模型文件 + .meta.json</li>
             <li>_work_opensplat_*/ 工作目录（原图、COLMAP 中间产物）</li>
             <li>*.log 训练日志</li>
             <li>_stop_*.flag 早停标志</li>
           </ul>
-          <p style={{ color: '#dc2626' }}>此操作<strong>不可撤销</strong>，请确认！</p>
+          <p style={{ color: '#dc2626' }}>{tf('此操作')}<strong>{tf('不可撤销')}</strong>，请确认！</p>
         </div>
       ),
       okText: `确认删除 (${selectedRowKeys.length})`,
-      cancelText: '取消',
+      cancelText: tf('取消'),
       okButtonProps: { danger: true },
       onOk: async () => {
         setBatchDeleting(true);
@@ -97,7 +98,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             message.error(d.detail || '批量删除失败');
           }
         } catch (e: any) {
-          message.error('批量删除失败: ' + (e.message || '网络错误'));
+          message.error(tf('批量删除失败:') + (e.message || '网络错误'));
         } finally {
           setBatchDeleting(false);
         }
@@ -115,12 +116,12 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       });
       const d = await resp.json();
       if (d.success) {
-        message.success('已打开目录');
+        message.success(tf('已打开目录'));
       } else {
         message.warning(d.detail || '无法打开目录');
       }
     } catch (e: any) {
-      message.error('打开目录失败: ' + (e.message || '网络错误'));
+      message.error(tf('打开目录失败:') + (e.message || '网络错误'));
     }
   };
 
@@ -139,7 +140,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         message.error(d.detail || d.error || '删除失败');
       }
     } catch (e: any) {
-      message.error('删除失败: ' + (e.message || '网络错误'));
+      message.error(tf('删除失败:') + (e.message || '网络错误'));
     } finally {
       setDeletingUid(null);
     }
@@ -149,7 +150,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   const [importingUid, setImportingUid] = useState<string | null>(null);
   const handleImportToOfficial = async (model: any) => {
     if (!model?.uid || !model?.result_url) {
-      message.warning('该模型缺少必要信息，无法导入');
+      message.warning(tf('该模型缺少必要信息，无法导入'));
       return;
     }
     setImportingUid(model.uid);
@@ -173,17 +174,17 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         });
         // 可选：跳转到 /admin/templates/official
         Modal.confirm({
-          title: '导入成功',
+          title: tf('导入成功'),
           content: `模型「${model.name}」已加入官网展示库。是否前往「模板管理」页面进行审核和配置？`,
-          okText: '前往管理',
-          cancelText: '稍后再说',
+          okText: tf('前往管理'),
+          cancelText: tf('稍后再说'),
           onOk: () => { window.location.href = '/admin/templates/official'; },
         });
       } else {
         message.error(data.detail || data.error || '导入失败');
       }
     } catch (e: any) {
-      message.error('导入失败: ' + (e.message || '网络错误'));
+      message.error(tf('导入失败:') + (e.message || '网络错误'));
     } finally {
       setImportingUid(null);
     }
@@ -192,7 +193,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   /** 批量清理旧检查点 */
   const handleCleanupCheckpoints = async () => {
     const days = cleanupDays;
-    if (days < 1) { message.warning('天数必须 ≥ 1'); return; }
+    if (days < 1) { message.warning(tf('天数必须 ≥ 1')); return; }
     setCleaningUp(true);
     try {
       const url = buildApiUrl('/api/v1/experimental/opensplat/models/cleanup-checkpoints');
@@ -213,7 +214,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         message.error(d.detail || '清理失败');
       }
     } catch (e: any) {
-      message.error('清理失败: ' + (e.message || '网络错误'));
+      message.error(tf('清理失败:') + (e.message || '网络错误'));
     } finally {
       setCleaningUp(false);
     }
@@ -301,7 +302,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       const d = await resp.json();
       setResumeData(Array.isArray(d.tasks) ? d.tasks : []);
     } catch (e: any) {
-      message.error('续训资源加载失败：' + (e?.message || e));
+      message.error(tf('续训资源加载失败：') + (e?.message || e));
     } finally {
       setResumeLoading(false);
     }
@@ -329,11 +330,11 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           const r2 = await fetch(buildApiUrl(`/api/v1/experimental/task/${d.task_id}`));
           const t = await r2.json();
           if (t?.status === 'completed') {
-            message.success('mapper 抢救成功，三件套已补齐');
+            message.success(tf('mapper 抢救成功，三件套已补齐'));
             setRescuingUid(null);
             fetchResumeResources();
           } else if (t?.status === 'failed') {
-            message.error('mapper 抢救失败：' + (t.message || ''));
+            message.error(tf('mapper 抢救失败：') + (t.message || ''));
             setRescuingUid(null);
           } else {
             setTimeout(poll, 3000);
@@ -342,7 +343,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       };
       setTimeout(poll, 3000);
     } catch (e: any) {
-      message.error('抢救启动失败：' + (e?.message || e));
+      message.error(tf('抢救启动失败：') + (e?.message || e));
       setRescuingUid(null);
     }
   };
@@ -356,7 +357,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
   const columns: any[] = [
     {
-      title: '名称', dataIndex: 'uid', key: 'name', width: 160, ellipsis: true,
+      title: tf('名称'), dataIndex: 'uid', key: 'name', width: 160, ellipsis: true,
       render: (uid: string, r: any) => (
         <Tooltip title={`${r.name || uid}${r.task?.display_name ? ` (${r.task.display_name})` : ''}`}>
           <Text strong style={{ fontFamily: 'monospace', fontSize: 12 }}>
@@ -366,11 +367,11 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       ),
     },
     {
-      title: '大小', dataIndex: 'size_mb', key: 'size_mb', width: 80,
+      title: tf('大小'), dataIndex: 'size_mb', key: 'size_mb', width: 80,
       render: (v: number) => <Tag color="blue" style={{ margin: 0 }}>{v} MB</Tag>,
     },
     {
-      title: '类型', key: 'task_type', width: 86,
+      title: tf('类型'), key: 'task_type', width: 86,
       render: (_: any, r: any) => {
         // ★ 统一按后端 task_type 区分：train=初训, refine=精修
         // 优先读后端字段，其次按文件名模式推断（双重保险）
@@ -393,7 +394,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
-      title: '生成时间', key: 'time', width: 165, ellipsis: true,
+      title: tf('生成时间'), key: 'time', width: 165, ellipsis: true,
       render: (_: any, r: any) => {
         const t = r.task || {};
         const start = t.started_at || (r.modified_at ? `完成 ${r.modified_at}` : '—');
@@ -408,7 +409,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     },
     {
       // ★ 累积训练时间（从 started_at / finished_at 或日志估算）
-      title: '训练时长', key: 'duration', width: 90,
+      title: tf('训练时长'), key: 'duration', width: 90,
       render: (_: any, r: any) => {
         const t = r.task || {};
         const start = t.started_at;
@@ -432,25 +433,25 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
-      title: '设备', key: 'device', width: 70,
+      title: tf('设备'), key: 'device', width: 70,
       render: (_: any, r: any) => {
         const dev = r.task?.device;
         return dev ? <Tag style={{ margin: 0 }}>{String(dev).toUpperCase()}</Tag> : <Text type="secondary">—</Text>;
       },
     },
     {
-      title: 'AI 智能层', key: 'ai', width: 110,
+      title: tf('AI 智能层'), key: 'ai', width: 110,
       render: (_: any, r: any) => {
         const ai = r.task?.ai;
         if (!ai) return <Text type="secondary">—</Text>;
         const tags = [];
-        if (ai.actual_steps && ai.actual_steps !== '0') tags.push(<Tag color="green" key="es">早停</Tag>);
-        if (ai.filter_rejected && Number(ai.filter_rejected) > 0) tags.push(<Tag color="orange" key="f">筛选</Tag>);
+        if (ai.actual_steps && ai.actual_steps !== '0') tags.push(<Tag color="green" key="es">{tf('早停')}</Tag>);
+        if (ai.filter_rejected && Number(ai.filter_rejected) > 0) tags.push(<Tag color="orange" key="f">{tf('筛选')}</Tag>);
         return tags.length ? <>{tags}</> : <Text type="secondary">—</Text>;
       },
     },
     {
-      title: '状态', dataIndex: 'status', key: 'status', width: 80,
+      title: tf('状态'), dataIndex: 'status', key: 'status', width: 80,
       render: (_: any, r: any) => {
         const s = r.task?.status;
         if (!s) return <Text type="secondary">—</Text>;
@@ -460,25 +461,25 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     },
     {
       // v1.3：原图/COLMAP 可用性（决定能否精修）
-      title: '原图', key: 'refine', width: 90,
+      title: tf('原图'), key: 'refine', width: 90,
       render: (_: any, r: any) => {
         if (r.is_checkpoint) return <Text type="secondary">—</Text>;
         const can = !!r.can_refine;
         const reason = r.refine_reason || (can ? '可精修' : '原图/COLMAP 不可用');
         return can ? (
           <Tooltip title={reason}>
-            <Tag color="green" style={{ margin: 0 }}><CheckCircleOutlined /> 可精修</Tag>
+            <Tag color="green" style={{ margin: 0 }}><CheckCircleOutlined /> {tf('可精修')}</Tag>
           </Tooltip>
         ) : (
           <Tooltip title={reason}>
-            <Tag color="default" style={{ margin: 0 }}><WarningOutlined /> 原图丢失</Tag>
+            <Tag color="default" style={{ margin: 0 }}><WarningOutlined /> {tf('原图丢失')}</Tag>
           </Tooltip>
         );
       },
     },
     {
       // v1.3：迭代历程（有效总步数 / 初训-精修来源）
-      title: '迭代', key: 'step', width: 80,
+      title: tf('迭代'), key: 'step', width: 80,
       render: (_: any, r: any) => {
         const m = r.task?.metrics;
         const eff = m?.EFFECTIVE_N || r.task?.iters || r.meta?.final_step || r.meta?.train_iters;
@@ -494,7 +495,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     },
     {
       // v1.3：高斯数（精修 before→after）
-      title: '高斯', key: 'gauss', width: 110,
+      title: tf('高斯'), key: 'gauss', width: 110,
       render: (_: any, r: any) => {
         const m = r.task?.metrics;
         const after = m?.OUTPUT_GAUSS;
@@ -533,10 +534,10 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
-      title: '操作', key: 'action', width: 180, fixed: 'right',
+      title: tf('操作'), key: 'action', width: 180, fixed: 'right',
       render: (_: any, r: any) => (
         <Space size={4}>
-          <Tooltip title="预览模型">
+          <Tooltip title={tf('预览模型')}>
             <Button size="small" icon={<EyeOutlined />} onClick={() => openPreview(r)} />
           </Tooltip>
           {onImportRefine ? (
@@ -550,7 +551,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               />
             </Tooltip>
           ) : null}
-          <Tooltip title="导入模库">
+          <Tooltip title={tf('导入模库')}>
             <Button
               size="small"
               icon={<ExperimentOutlined />}
@@ -558,7 +559,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               onClick={() => handleImportToOfficial(r)}
             />
           </Tooltip>
-          <Tooltip title="删除模型">
+          <Tooltip title={tf('删除模型')}>
             <Popconfirm
               title={`确定要删除模型「${r.name}」吗？(${r.size_mb || '?'} MB) 此操作不可撤销。`}
               okText="删除"
@@ -579,13 +580,13 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
 
   return (
     <Card
-      title={<Space><ExperimentOutlined style={{ color: '#764ba2' }} /> 已生成的 OpenSplat 模型</Space>}
+      title={<Space><ExperimentOutlined style={{ color: '#764ba2' }} /> {tf('已生成的 OpenSplat 模型')}</Space>}
       extra={
         <Space>
           {/* ★ v2.28 批量删除选中模型 */}
           <Popconfirm
             title={selectedRowKeys.length > 0 ? `确认批量删除 ${selectedRowKeys.length} 个模型？` : '请先勾选要删除的模型'}
-            description="将同时删除关联资源（work_dir、log、meta），不可撤销"
+            description={tf('将同时删除关联资源（work_dir、log、meta），不可撤销')}
             onConfirm={handleBatchDelete}
             okText="确认删除"
             cancelText="取消"
@@ -600,21 +601,21 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </Button>
           </Popconfirm>
           <Divider type="vertical" style={{ height: 16 }} />
-          <Tooltip title="开启后显示精修训练过程中的中间检查点（默认只显示最终模型）">
+          <Tooltip title={tf('开启后显示精修训练过程中的中间检查点（默认只显示最终模型）')}>
             <Space size={4}>
               <Switch
                 size="small"
                 checked={showCheckpoints}
                 onChange={(v) => setShowCheckpoints(v)}
               />
-              <Text type="secondary" style={{ fontSize: 12 }}>中间检查点</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>{tf('中间检查点')}</Text>
             </Space>
           </Tooltip>
-          <Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>刷新</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>{tf('刷新')}</Button>
           <Button size="small" icon={<DeleteOutlined />} danger loading={cleaningUp}
             onClick={() => {
               Modal.confirm({
-                title: '清理旧检查点',
+                title: tf('清理旧检查点'),
                 width: 420,
                 content: (
                   <div style={{ paddingTop: 8 }}>
@@ -623,7 +624,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
                       只删除中间检查点，不影响最终模型。
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 13, whiteSpace: 'nowrap' }}>保留最近</span>
+                      <span style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{tf('保留最近')}</span>
                       <InputNumber
                         min={1} max={365} value={cleanupDays}
                         onChange={(v) => setCleanupDays(v || 1)}
@@ -638,13 +639,13 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
                     </div>
                   </div>
                 ),
-                okText: '清理',
-                cancelText: '取消',
+                okText: tf('清理'),
+                cancelText: tf('取消'),
                 okButtonProps: { danger: true },
                 onOk: handleCleanupCheckpoints,
               });
             }}
-          >清理旧检查点</Button>
+          >{tf('清理旧检查点')}</Button>
         </Space>
       }
     >
@@ -674,7 +675,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           columns={columns}
           dataSource={models}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个模型` }}
-          locale={{ emptyText: <Empty description="暂无已生成的模型，去「生成」页签创建" /> }}
+          locale={{ emptyText: <Empty description={tf('暂无已生成的模型，去「生成」页签创建')} /> }}
           scroll={{ x: 1080 }}
         />
       </Spin>
@@ -765,7 +766,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </div>
           </>
         ) : (
-          <Empty description="模型 URL 无效，无法预览" />
+          <Empty description={tf('模型 URL 无效，无法预览')} />
         )}
       </Drawer>
     </Card>
@@ -807,13 +808,13 @@ const ResumeResourcesPanel: React.FC<{
   const classify = (r: any) => {
     if (r.resumable && r.resume_mode === 'Checkpoint-Resume') return { color: 'green', label: r.resume_mode_label || '真续训(Checkpoint)' };
     if (r.resumable && r.resume_mode === 'COLMAP-Resume') return { color: 'blue', label: r.resume_mode_label || '复用SfM(非续训)' };
-    if (r.recoverable) return { color: 'gold', label: '可抢救(mapper失败)' };
-    return { color: 'default', label: '素材残缺' };
+    if (r.recoverable) return { color: 'gold', label: tf('可抢救(mapper失败)') };
+    return { color: 'default', label: tf('素材残缺') };
   };
 
   const columns = [
     {
-      title: '任务 UID', dataIndex: 'task_uid', key: 'task_uid', width: 160,
+      title: tf('任务 UID'), dataIndex: 'task_uid', key: 'task_uid', width: 160,
       render: (v: string, r: any) => (
         <Tooltip title={r.uid}>
           <Text copyable={{ text: r.uid }} style={{ fontSize: 12 }}>{v}</Text>
@@ -821,14 +822,14 @@ const ResumeResourcesPanel: React.FC<{
       ),
     },
     {
-      title: '续训状态', key: 'status', width: 170,
+      title: tf('续训状态'), key: 'status', width: 170,
       render: (_: any, r: any) => {
         const c = classify(r);
         return <Tag color={c.color}>{c.label}</Tag>;
       },
     },
     {
-      title: '已保全阶段', key: 'stages', width: 240,
+      title: tf('已保全阶段'), key: 'stages', width: 240,
       render: (_: any, r: any) => {
         const reached: string[] = r.stages_reached || [];
         return (
@@ -844,15 +845,15 @@ const ResumeResourcesPanel: React.FC<{
       },
     },
     {
-      title: '完成度', dataIndex: 'completion_pct', key: 'pct', width: 90,
+      title: tf('完成度'), dataIndex: 'completion_pct', key: 'pct', width: 90,
       render: (v: number) => `${v ?? 0}%`,
     },
     {
-      title: '大小(MB)', dataIndex: 'total_size_mb', key: 'size', width: 90,
+      title: tf('大小(MB)'), dataIndex: 'total_size_mb', key: 'size', width: 90,
       render: (v: number) => v ?? 0,
     },
     {
-      title: '操作', key: 'action', width: 220,
+      title: tf('操作'), key: 'action', width: 220,
       render: (_: any, r: any) => (
         <Space size={4} wrap>
           {r.resumable && (
@@ -871,14 +872,14 @@ const ResumeResourcesPanel: React.FC<{
           )}
           {!r.resumable && !r.recoverable && (
             <Tooltip title={(r.blockers || []).join('；') || '素材残缺，无法续训'}>
-              <Tag color="error">不可续训</Tag>
+              <Tag color="error">{tf('不可续训')}</Tag>
             </Tooltip>
           )}
         </Space>
       ),
     },
     {
-      title: '阻塞原因', key: 'blockers', width: 280,
+      title: tf('阻塞原因'), key: 'blockers', width: 280,
       render: (_: any, r: any) => {
         if (r.resumable) return <Text type="secondary" style={{ fontSize: 12 }}>—</Text>;
         const reasons = r.recoverable ? [r.recover_reason] : (r.blockers || []);
@@ -902,7 +903,7 @@ const ResumeResourcesPanel: React.FC<{
             显示不可续训/可抢救任务（{data.filter((d) => !d.resumable).length} 个）
           </Text>
         </Space>
-        <Button size="small" icon={<ReloadOutlined />} onClick={onRefresh}>刷新</Button>
+        <Button size="small" icon={<ReloadOutlined />} onClick={onRefresh}>{tf('刷新')}</Button>
       </div>
       <Spin spinning={loading}>
         <Table
@@ -910,7 +911,7 @@ const ResumeResourcesPanel: React.FC<{
           columns={columns}
           dataSource={data}
           pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个任务` }}
-          locale={{ emptyText: <Empty description="暂无续训资源" /> }}
+          locale={{ emptyText: <Empty description={tf('暂无续训资源')} /> }}
           scroll={{ x: 1180 }}
         />
       </Spin>
@@ -922,7 +923,7 @@ const ResumeResourcesPanel: React.FC<{
             🟢 <Text strong>真续训(Checkpoint)</Text>：完整 COLMAP 三件套 + 合格 PLY 都在，从 N+1 步接着训（= 精修条件已满足）。<br />
             🔵 <Text strong>复用SfM(非续训)</Text>：仅 COLMAP 三件套，训练从 step=1 重跑（省最耗时两步）。<br />
             🟡 <Text strong>可抢救(mapper失败)</Text>：database.db 已有效但 sparse/0 三件套缺失 → 点「仅重跑 mapper」补齐后即可真续训。<br />
-            ⚪ <Text strong>素材残缺</Text>：db 也无效，需从头训练。
+            ⚪ <Text strong>{tf('素材残缺')}</Text>：db 也无效，需从头训练。
           </div>
         }
       />

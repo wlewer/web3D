@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, Card, Divider, Switch, Typography } from 'antd';
 import { SaveOutlined } from '@ant-design/icons';
 import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
+import { tf } from '@/i18n/dict';
 
 // API 请求统一走 adminFetch（含 401 自动刷新，保持原始 snake_case 不做转换）
 
@@ -44,7 +45,7 @@ const ModelProtectionPanel: React.FC = () => {
         body: JSON.stringify({ value }),
       });
       setValue(res.value);
-      message.success('模型防护设置已保存');
+      message.success(tf('模型防护设置已保存'));
     } catch (err: any) {
       message.error(err?.message || '保存失败');
     } finally {
@@ -63,7 +64,7 @@ const ModelProtectionPanel: React.FC = () => {
       <div style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0' }}>
           <div style={{ flex: 1, paddingRight: 16 }}>
-            <div style={{ fontWeight: 600 }}>允许下载 / 导出官网模型</div>
+            <div style={{ fontWeight: 600 }}>{tf('允许下载 / 导出官网模型')}</div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               关闭后：访客与第三方无法下载官网模型（后端返回 403）。开启后：任何人可下载模型文件（.sog / json+webp / .ply 等）。
             </Typography.Text>
@@ -78,7 +79,7 @@ const ModelProtectionPanel: React.FC = () => {
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0' }}>
           <div style={{ flex: 1, paddingRight: 16 }}>
-            <div style={{ fontWeight: 600 }}>允许跨站引用模型资源</div>
+            <div style={{ fontWeight: 600 }}>{tf('允许跨站引用模型资源')}</div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               配合运维层 nginx 防盗链使用。关闭（推荐）仅允许同源引用，阻止其他网站直接嵌入官网模型 URL。
             </Typography.Text>

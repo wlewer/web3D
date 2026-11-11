@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { UniversalGaussianCardV2, type LayoutMode, type ProductLabel } from '../../components/3d/UniversalGaussianCardV2';
 import './UniversalGaussianCardV2Test.css';
+import { tf } from '@/i18n/dict';
 
 const TEST_MODELS = {
   spz: 'https://sparkjs.dev/assets/splats/butterfly.spz', // SPZ模型（蝴蝶）
@@ -13,7 +14,7 @@ const TEST_PRODUCTS: ProductLabel[] = [
     id: '1',
     name: '产品A',
     nameEn: 'Product A',
-    description: '这是一个示例产品标签',
+    description: tf('这是一个示例产品标签'),
     descriptionEn: 'This is a sample product label',
     position: [0.5, 0.5, 0],
     color: '#667eea',
@@ -22,7 +23,7 @@ const TEST_PRODUCTS: ProductLabel[] = [
     id: '2',
     name: '产品B',
     nameEn: 'Product B',
-    description: '另一个产品标签示例',
+    description: tf('另一个产品标签示例'),
     descriptionEn: 'Another product label example',
     position: [-0.5, -0.5, 0],
     color: '#764ba2',
@@ -44,13 +45,13 @@ export function UniversalGaussianCardV2Test() {
     <div className="v2-test-page">
       <header className="v2-test-header">
         <h1>UniversalGaussianCard V2.0 测试页面</h1>
-        <p>融合SparkViewer鲁棒性 + UniversalGaussianCard智能居中算法</p>
+        <p>{tf('融合SparkViewer鲁棒性 + UniversalGaussianCard智能居中算法')}</p>
       </header>
 
       {/* 控制面板 */}
       <div className="v2-test-controls">
         <div className="control-group">
-          <h3>模型类型</h3>
+          <h3>{tf('模型类型')}</h3>
           <div className="button-group">
             <button
               className={currentModel === 'spz' ? 'active' : ''}
@@ -68,7 +69,7 @@ export function UniversalGaussianCardV2Test() {
         </div>
 
         <div className="control-group">
-          <h3>布局模式</h3>
+          <h3>{tf('布局模式')}</h3>
           <div className="button-group">
             {layouts.map((layout) => (
               <button
@@ -83,7 +84,7 @@ export function UniversalGaussianCardV2Test() {
         </div>
 
         <div className="control-group">
-          <h3>场景装饰</h3>
+          <h3>{tf('场景装饰')}</h3>
           <div className="checkbox-group">
             <label>
               <input
@@ -113,7 +114,7 @@ export function UniversalGaussianCardV2Test() {
         </div>
 
         <div className="control-group">
-          <h3>相机控制</h3>
+          <h3>{tf('相机控制')}</h3>
           <div className="checkbox-group">
             <label>
               <input
@@ -165,24 +166,24 @@ export function UniversalGaussianCardV2Test() {
 
       {/* 说明文档 */}
       <div className="v2-test-docs">
-        <h2>功能说明</h2>
+        <h2>{tf('功能说明')}</h2>
         <ul>
-          <li><strong>智能居中算法</strong>：自动计算最佳相机距离，所有模型都能完美显示</li>
+          <li><strong>{tf('智能居中算法')}</strong>：自动计算最佳相机距离，所有模型都能完美显示</li>
           <li><strong>SplatMesh特殊处理</strong>：使用固定包围盒(-2,-2,-2)到(2,2,2) + margin=2.5</li>
           <li><strong>GLB百分位裁剪</strong>：移除5%极端顶点，聚焦核心几何体</li>
           <li><strong>7种布局模式</strong>：featured/grid/list/carousel/gallery/compact/modal</li>
-          <li><strong>场景装饰模块化</strong>：粒子背景、展示台、产品标签条件渲染</li>
-          <li><strong>鲁棒性机制</strong>：超时保护、降级处理、帧同步锁、心跳进度条</li>
+          <li><strong>{tf('场景装饰模块化')}</strong>：粒子背景、展示台、产品标签条件渲染</li>
+          <li><strong>{tf('鲁棒性机制')}</strong>：超时保护、降级处理、帧同步锁、心跳进度条</li>
         </ul>
 
-        <h2>测试要点</h2>
+        <h2>{tf('测试要点')}</h2>
         <ol>
-          <li>切换SPZ和GLB模型，验证智能居中效果</li>
-          <li>测试7种布局模式，确保样式正确</li>
-          <li>开启/关闭场景装饰，验证条件渲染</li>
-          <li>调整margin值，观察相机距离变化</li>
-          <li>检查FPS统计，验证性能表现</li>
-          <li>拖拽旋转、滚轮缩放，验证交互流畅度</li>
+          <li>{tf('切换SPZ和GLB模型，验证智能居中效果')}</li>
+          <li>{tf('测试7种布局模式，确保样式正确')}</li>
+          <li>{tf('开启/关闭场景装饰，验证条件渲染')}</li>
+          <li>{tf('调整margin值，观察相机距离变化')}</li>
+          <li>{tf('检查FPS统计，验证性能表现')}</li>
+          <li>{tf('拖拽旋转、滚轮缩放，验证交互流畅度')}</li>
         </ol>
       </div>
     </div>

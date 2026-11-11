@@ -19,6 +19,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { tf } from '@/i18n/dict';
 
 export type ViewDir = 'east' | 'south' | 'west' | 'north' | 'top' | 'bottom';
 
@@ -29,12 +30,12 @@ interface ParkCompassProps {
 
 /** 6 个视图按钮：pos = 相机世界坐标，target = 注视点 */
 const VIEWS: { id: ViewDir; label: string; pos: [number, number, number]; color: string; short: string; }[] = [
-  { id: 'top', label: '顶视图', short: '↑', pos: [0, 4, 0.001], color: '#60a5fa' },
-  { id: 'north', label: '北面', short: 'N', pos: [0, 0.8, -3.5], color: '#94a3b8' },
-  { id: 'east', label: '东立面', short: 'E', pos: [3.5, 0.8, 0], color: '#22d3ee' },
-  { id: 'south', label: '南面', short: 'S', pos: [0, 0.8, 3.5], color: '#94a3b8' },
-  { id: 'west', label: '西立面', short: 'W', pos: [-3.5, 0.8, 0], color: '#f472b6' },
-  { id: 'bottom', label: '底视图', short: '↓', pos: [0, -4, 0.001], color: '#60a5fa' },
+  { id: 'top', label: tf('顶视图'), short: '↑', pos: [0, 4, 0.001], color: '#60a5fa' },
+  { id: 'north', label: tf('北面'), short: 'N', pos: [0, 0.8, -3.5], color: '#94a3b8' },
+  { id: 'east', label: tf('东立面'), short: 'E', pos: [3.5, 0.8, 0], color: '#22d3ee' },
+  { id: 'south', label: tf('南面'), short: 'S', pos: [0, 0.8, 3.5], color: '#94a3b8' },
+  { id: 'west', label: tf('西立面'), short: 'W', pos: [-3.5, 0.8, 0], color: '#f472b6' },
+  { id: 'bottom', label: tf('底视图'), short: '↓', pos: [0, -4, 0.001], color: '#60a5fa' },
 ];
 
 const panelStyle: React.CSSProperties = {
@@ -149,7 +150,7 @@ export const ParkCompass: React.FC<ParkCompassProps> = ({ getCamera }) => {
   return (
     <div style={panelStyle}>
       {/* 罗盘：SVG，固定 4 字母，中间三角箭头随相机方位旋转 */}
-      <div style={{ fontSize: 11, color: '#fff', fontWeight: 600, letterSpacing: 1 }}>方位罗盘</div>
+      <div style={{ fontSize: 11, color: '#fff', fontWeight: 600, letterSpacing: 1 }}>{tf('方位罗盘')}</div>
       <svg width="120" height="120" viewBox="0 0 120 120" style={{ display: 'block' }}>
         {/* 外圈 */}
         <circle cx="60" cy="60" r="52" fill="rgba(0,0,0,0.35)" stroke="rgba(255,255,255,0.18)" strokeWidth="1" />
@@ -211,7 +212,7 @@ export const ParkCompass: React.FC<ParkCompassProps> = ({ getCamera }) => {
         <div />
         <button
           style={btnStyle(isTop, '#60a5fa')}
-          title="顶视图"
+          title={tf('顶视图')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'top')!.pos)}
         >
           ↑
@@ -219,21 +220,21 @@ export const ParkCompass: React.FC<ParkCompassProps> = ({ getCamera }) => {
         <div />
         <button
           style={btnStyle(card === 'west', '#f472b6')}
-          title="西立面"
+          title={tf('西立面')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'west')!.pos)}
         >
           W
         </button>
         <button
           style={btnStyle(card === 'south', '#94a3b8')}
-          title="南面"
+          title={tf('南面')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'south')!.pos)}
         >
           S
         </button>
         <button
           style={btnStyle(card === 'east', '#22d3ee')}
-          title="东立面"
+          title={tf('东立面')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'east')!.pos)}
         >
           E
@@ -241,7 +242,7 @@ export const ParkCompass: React.FC<ParkCompassProps> = ({ getCamera }) => {
         <div />
         <button
           style={btnStyle(card === 'north', '#94a3b8')}
-          title="北面"
+          title={tf('北面')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'north')!.pos)}
         >
           N
@@ -250,7 +251,7 @@ export const ParkCompass: React.FC<ParkCompassProps> = ({ getCamera }) => {
         <div />
         <button
           style={btnStyle(isBottom, '#60a5fa')}
-          title="底视图"
+          title={tf('底视图')}
           onClick={() => flyTo(VIEWS.find((v) => v.id === 'bottom')!.pos)}
         >
           ↓

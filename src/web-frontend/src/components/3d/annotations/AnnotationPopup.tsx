@@ -11,10 +11,11 @@
 import React from 'react';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
 import { getT } from '../../../i18n';
+import type { Language } from '@/i18n';
 
 export interface AnnotationPopupProps {
   annotation: ModelAnnotation;
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
   onClose: () => void;
   onEdit?: (ann: ModelAnnotation) => void;
   editable?: boolean;

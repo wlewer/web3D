@@ -1,0 +1,8 @@
+/* 后台菜单入口：常规页面 + iframe 内嵌（保留 Header/侧栏层级） */
+.sp-embed { width: 100%; height: 100%; }
+.sp-embed__frame {
+  display: block; width: 100%; height: 100%;
+  /* ★ 2026-11-09 用户：编辑器要撑满整个（别留白边显小）——Content 已去 padding，这里贴边铺满 */
+  border: 0; border-radius: 0;
+  background: #0b1120;
+}

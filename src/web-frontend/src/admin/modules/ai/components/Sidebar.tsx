@@ -19,6 +19,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import type { ChatSession } from '../types';
+import { tf } from '@/i18n/dict';
 
 const P = '#4F46E5';
 const BORDER = '1px solid #e2e8f0';
@@ -38,6 +39,58 @@ export interface SidebarProps {
   onLogout: () => void;
 }
 
+
+
+/** 会话条目：标题 + 相对时间 + 本轮任务步数（悬停才显示删除） */
+const SessionItem: React.FC<{
+  s: ChatSession; active: boolean; onSelect: () => void; onDelete: () => void;
+}> = ({ s, active, onSelect, onDelete }) => {
+  const [hover, setHover] = React.useState(false);
+  const steps = s.turns.reduce((n, t) => n + (t.tools?.length || 0), 0);
+  const d = new Date(s.updatedAt || s.createdAt || Date.now());
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const time = sameDay
+    ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    : `${d.getMonth() + 1}-${d.getDate()}`;
+  return (
+    <div
+      onClick={onSelect}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{
+        padding: '7px 10px', borderRadius: 8, cursor: 'pointer', marginBottom: 2,
+        background: active ? '#e0e7ff' : hover ? '#eef2f7' : 'transparent', transition: 'background .15s',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <span style={{
+          flex: 1, minWidth: 0, fontSize: 13.5, color: active ? P : '#334155', fontWeight: active ? 600 : 400,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>{s.title}</span>
+        {hover ? (
+          <DeleteOutlined
+            style={{ fontSize: 12, color: '#94a3b8' }}
+            onClick={(e) => { e.stopPropagation(); onDelete(); }}
+          />
+        ) : (
+          <span style={{ fontSize: 11, color: '#94a3b8', flexShrink: 0 }}>{time}</span>
+        )}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, height: 14 }}>
+        <span style={{ fontSize: 11, color: '#94a3b8' }}>
+          {s.turns.filter((t) => t.role === 'user').length} 问
+        </span>
+        {steps > 0 && (
+          <span style={{ fontSize: 11, color: '#8b5cf6', background: '#f5f3ff', borderRadius: 4, padding: '0 4px' }}>
+            {steps} 步工具
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
   collapsed, onToggle, sessions, activeId, onSelect, onNewChat, onDelete, onOpenSettings, onOpenProfile, onLogout,
 }) => {
@@ -48,17 +101,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div style={{ width: 48, borderRight: BORDER, background: '#f8fafc', padding: '12px 8px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
         <RobotOutlined style={{ fontSize: 20, color: P }} />
-        <Tooltip title="展开侧栏" placement="right"><Button type="text" icon={<MenuUnfoldOutlined />} onClick={onToggle} /></Tooltip>
+        <Tooltip title={tf('展开侧栏')} placement="right"><Button type="text" icon={<MenuUnfoldOutlined />} onClick={onToggle} /></Tooltip>
       </div>
     );
   }
 
   const userMenu = {
     items: [
-      { key: 'profile', icon: <UserOutlined />, label: '个人中心' },
-      { key: 'settings', icon: <SettingOutlined />, label: '设置' },
+      { key: 'profile', icon: <UserOutlined />, label: tf('个人中心') },
+      { key: 'settings', icon: <SettingOutlined />, label: tf('设置') },
       { type: 'divider' as const },
-      { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+      { key: 'logout', icon: <LogoutOutlined />, label: tf('退出登录') },
     ],
     onClick: ({ key }: { key: string }) => {
       if (key === 'profile') onOpenProfile();
@@ -81,7 +134,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <Input
         prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-        placeholder="搜索会话历史..."
+        placeholder={tf('搜索会话历史...')}
         allowClear
         value={kw}
         onChange={(e) => setKw(e.target.value)}
@@ -90,34 +143,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div style={{ flex: 1, overflowY: 'auto', marginBottom: 20 }}>
         {filtered.length === 0 && (
-          <div style={{ color: '#94a3b8', fontSize: 13, textAlign: 'center', padding: '24px 0' }}>暂无会话</div>
+          <div style={{ color: '#94a3b8', fontSize: 13, textAlign: 'center', padding: '24px 0' }}>{tf('暂无会话')}</div>
         )}
-        {filtered.map((s) => (
-          <div
-            key={s.id}
-            onClick={() => onSelect(s.id)}
-            style={{
-              padding: '8px 12px', borderRadius: 6, cursor: 'pointer', marginBottom: 4, fontSize: 14,
-              color: s.id === activeId ? P : '#475569', fontWeight: s.id === activeId ? 500 : 400,
-              background: s.id === activeId ? '#e0e7ff' : 'transparent', display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-              transition: 'all .2s',
-            }}
-          >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.title}</span>
-            <DeleteOutlined
-              style={{ opacity: 0.3, color: '#94a3b8' }}
-              onClick={(e) => { e.stopPropagation(); onDelete(s.id); }}
-              onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
-              onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.3')}
-            />
-          </div>
-        ))}
+        {/* 按时间分组（今天/昨天/更早）：会话一多就能分层，不再是一锅平铺 */}
+        {([
+          ['今天', (s: ChatSession) => new Date(s.updatedAt).toDateString() === new Date().toDateString()],
+          ['昨天', (s: ChatSession) => {
+            const d = new Date(s.updatedAt);
+            const y = new Date(); y.setDate(y.getDate() - 1);
+            return d.toDateString() === y.toDateString();
+          }],
+          ['更早', (s: ChatSession) => {
+            const d = new Date(s.updatedAt);
+            const y = new Date(); y.setDate(y.getDate() - 1);
+            return d.toDateString() !== new Date().toDateString() && d.toDateString() !== y.toDateString();
+          }],
+        ] as [string, (s: ChatSession) => boolean][]).map(([label, pred]) => {
+          const group = filtered.filter(pred);
+          if (!group.length) return null;
+          return (
+            <div key={label} style={{ marginBottom: 10 }}>
+              <div style={{ fontSize: 11, color: '#94a3b8', margin: '6px 4px', letterSpacing: 0.5 }}>{tf(label)}</div>
+              {group.map((s) => (
+                <SessionItem
+                  key={s.id}
+                  s={s}
+                  active={s.id === activeId}
+                  onSelect={() => onSelect(s.id)}
+                  onDelete={() => onDelete(s.id)}
+                />
+              ))}
+            </div>
+          );
+        })}
       </div>
 
       <div style={{ borderTop: BORDER, paddingTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
         <Avatar size={36} style={{ background: '#cbd5e1', color: '#fff', fontWeight: 700 }} icon={<UserOutlined />} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 14, fontWeight: 500, color: '#0f172a' }}>超级管理员</div>
+          <div style={{ fontSize: 14, fontWeight: 500, color: '#0f172a' }}>{tf('超级管理员')}</div>
           <div style={{ fontSize: 12, color: '#22c55e', display: 'flex', alignItems: 'center', gap: 4 }}>
             <span style={{ width: 8, height: 8, borderRadius: 4, background: '#22c55e', display: 'inline-block' }} /> 在线
           </div>

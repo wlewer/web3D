@@ -1,11 +1,13 @@
-// Admin backend English language pack
-import type { AdminTranslations } from './admin-translations.types';
-
-export const adminEnUS: AdminTranslations = {
+/**
+ * en-US 语言包 —— 由 scripts/i18n/i18n-sync.mjs 生成（真源：zh-CN）
+ * 人工修正请改 src/i18n/translation-cache.json 对应条目，或直接改本文件后不要跑 --force。
+ * 未翻译的条目暂时回落中文，改完跑 `npm run i18n:sync` 即可增量补全。
+ */
+export const adminEnUS = {
   admin: {
     app: {
       name: 'Web3D8',
-      tagline: 'Intelligent 3D Modeling Platform',
+      tagline: 'Intelligent 3D Modeling Platform'
     },
     common: {
       collapse: 'Collapse Menu',
@@ -30,7 +32,7 @@ export const adminEnUS: AdminTranslations = {
       loading: 'Loading...',
       empty: 'No data',
       error: 'Error',
-      retry: 'Retry',
+      retry: 'Retry'
     },
     nav: {
       dashboard: 'Dashboard',
@@ -45,7 +47,7 @@ export const adminEnUS: AdminTranslations = {
       experimental: 'Experimental',
       professional: 'Professional',
       media: 'Media',
-      account: 'Account',
-    },
-  },
+      account: 'Account'
+    }
+  }
 };

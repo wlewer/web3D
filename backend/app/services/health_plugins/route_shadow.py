@@ -83,7 +83,7 @@ def scan_helper_endpoints(routes) -> list:
     return res
 
 
-@register_check("route_shadow", scope="pipeline", order=33,
+@register_check("route_shadow", scope="pipeline", order=33, cache_ttl=300, full_scan=True,
                 title="路由遮蔽/重复注册/绑错函数（端点不可达）", default_severity="medium",
                 module="后端 API / 路由", route="/admin/platform-health",
                 description="检查 app.routes 三件事：① 同方法下，前序通配路由（如 /users/{user_id}）"

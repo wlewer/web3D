@@ -10,6 +10,7 @@
  */
 import React from 'react';
 import { useEditorStore } from './editor/editorStore';
+import { tf } from '@/i18n/dict';
 
 const Axis: React.FC<{ color: string; label: string; x2: number; y2: number }> = ({ color, label, x2, y2 }) => (
   <>
@@ -29,7 +30,7 @@ export const NorthGizmo: React.FC = () => {
         background: 'rgba(10,16,30,0.55)', border: '1px solid rgba(255,255,255,0.12)',
         borderRadius: 8, padding: 4, zIndex: 16,
       }}
-      title="X=东(红) Y=上(绿) Z=北(蓝)"
+      title={tf('X=东(红) Y=上(绿) Z=北(蓝)')}
     >
       <svg width={56} height={56} viewBox="0 0 40 40">
         <circle cx={20} cy={20} r={18} fill="none" stroke="rgba(255,255,255,0.25)" strokeWidth={1} />

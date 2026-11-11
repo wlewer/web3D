@@ -20,16 +20,17 @@ import {
   BugOutlined, ExclamationCircleOutlined,
 } from '@ant-design/icons';
 import type { RenderEngineRecord } from '../pages/EngineVersionManagement';
+import { tf } from '@/i18n/dict';
 
 const { Text, Paragraph, Title } = Typography;
 
 // ─── 页签定义 ────────────────────────────────────────────────
 const TAB_ITEMS = [
-  { key: 'meta', label: '元数据', icon: <DatabaseOutlined />, anchor: '#drawer-meta' },
-  { key: 'arch', label: '渲染架构', icon: <CodeOutlined />, anchor: '#drawer-arch' },
-  { key: 'diff', label: '三引擎对比', icon: <DiffOutlined />, anchor: '#drawer-diff' },
-  { key: 'entry', label: '代码入口', icon: <FolderOpenOutlined />, anchor: '#drawer-entry' },
-  { key: 'gotcha', label: '踩坑记录', icon: <BugOutlined />, anchor: '#drawer-gotcha' },
+  { key: 'meta', label: tf('元数据'), icon: <DatabaseOutlined />, anchor: '#drawer-meta' },
+  { key: 'arch', label: tf('渲染架构'), icon: <CodeOutlined />, anchor: '#drawer-arch' },
+  { key: 'diff', label: tf('三引擎对比'), icon: <DiffOutlined />, anchor: '#drawer-diff' },
+  { key: 'entry', label: tf('代码入口'), icon: <FolderOpenOutlined />, anchor: '#drawer-entry' },
+  { key: 'gotcha', label: tf('踩坑记录'), icon: <BugOutlined />, anchor: '#drawer-gotcha' },
 ];
 
 // ─── 各 engine_kind 的技术规格（知识库）────────────────────────────
@@ -47,9 +48,9 @@ const ENGINE_KIND_DOCS: Record<string, {
   gotchas: string[];
 }> = {
   iframe: {
-    label: 'iframe 嵌入式',
+    label: tf('iframe 嵌入式'),
     color: '#8b5cf6',
-    description: '通过 <iframe> 嵌入独立 viewer 页面（Viewer26/SuperSplat/Twin 等），viewer 内部自行管理 WebGL 上下文。官网最常用的引擎类型，三种渲染场景（Showcase/SOG/分享页）均使用此类引擎。',
+    description: tf('通过 <iframe> 嵌入独立 viewer 页面（Viewer26/SuperSplat/Twin 等），viewer 内部自行管理 WebGL 上下文。官网最常用的引擎类型，三种渲染场景（Showcase/SOG/分享页）均使用此类引擎。'),
     entryFile: '/app/{engine_key}/index.html 或 /app/_clones/{engine_key}/index.html',
     renderTech: 'WebGL / WebGPU（viewer 内部实现，如 Three.js / SuperSplat-Viewer）',
     supportedFormats: ['sog', 'ply', 'spz', 'ksplat', 'rad', 'glb', 'gltf'],
@@ -80,9 +81,9 @@ const ENGINE_KIND_DOCS: Record<string, {
     ],
   },
   spark: {
-    label: 'Spark 3D（本地引擎）',
+    label: tf('Spark 3D（本地引擎）'),
     color: '#10b981',
-    description: '通过 EngineManager 在当前页面 DOM 中直接挂载 Spark WebGL canvas（非 iframe）。性能最优，无跨域/通信开销。仅 Showcase 静态网格使用，不支持 SOG 和分享页。',
+    description: tf('通过 EngineManager 在当前页面 DOM 中直接挂载 Spark WebGL canvas（非 iframe）。性能最优，无跨域/通信开销。仅 Showcase 静态网格使用，不支持 SOG 和分享页。'),
     entryFile: 'npm 包 (@anthropic-ai/spark 或类似)，无需 viewer_path',
     renderTech: 'WebGL（Spark 自研渲染器，基于 Three.js 定制）',
     supportedFormats: ['glb', 'gltf'],
@@ -101,9 +102,9 @@ const ENGINE_KIND_DOCS: Record<string, {
     ],
   },
   threepipe: {
-    label: 'ThreePipe（本地引擎）',
+    label: tf('ThreePipe（本地引擎）'),
     color: '#3b82f6',
-    description: '通过 EngineManager 挂载 ThreePipe WebGL canvas（非 iframe）。轻量级 Three.js 封装，适合简单 glb 场景。',
+    description: tf('通过 EngineManager 挂载 ThreePipe WebGL canvas（非 iframe）。轻量级 Three.js 封装，适合简单 glb 场景。'),
     entryFile: 'npm 包（three-pipe 或类似），无需 viewer_path',
     renderTech: 'WebGL（基于 Three.js）',
     supportedFormats: ['glb', 'gltf'],
@@ -119,9 +120,9 @@ const ENGINE_KIND_DOCS: Record<string, {
     ],
   },
   aholo: {
-    label: 'AHolo（全息引擎）',
+    label: tf('AHolo（全息引擎）'),
     color: '#f59e0b',
-    description: '实验性全息/体积渲染引擎，用于特殊展示效果。',
+    description: tf('实验性全息/体积渲染引擎，用于特殊展示效果。'),
     entryFile: '待定（实验中）',
     renderTech: 'WebGL/WebGPU（实验性）',
     supportedFormats: ['glb', '自定义格式'],
@@ -132,9 +133,9 @@ const ENGINE_KIND_DOCS: Record<string, {
     gotchas: ['★ 实验阶段：API 和参数可能频繁变动。'],
   },
   mkkellogg: {
-    label: 'mkkellogg（点云引擎）',
+    label: tf('mkkellogg（点云引擎）'),
     color: '#ef4444',
-    description: 'mkkellogg/gaussian-splatting 点云渲染器，用于高斯 splatting 格式。',
+    description: tf('mkkellogg/gaussian-splatting 点云渲染器，用于高斯 splatting 格式。'),
     entryFile: 'npm 包或 viewer_path',
     renderTech: 'WebGL（Gaussian Splatting）',
     supportedFormats: ['ksplat', 'ply', 'splats'],
@@ -147,7 +148,7 @@ const ENGINE_KIND_DOCS: Record<string, {
   playcanvas: {
     label: 'PlayCanvas',
     color: '#06b6d4',
-    description: 'PlayCanvas 引擎，支持官方套件同步和自定义场景。',
+    description: tf('PlayCanvas 引擎，支持官方套件同步和自定义场景。'),
     entryFile: '/app/twin-dashboard/index.html 或 PlayCanvas 官方 CDN',
     renderTech: 'WebGL（PlayCanvas Engine）',
     supportedFormats: ['glb', 'gltf', 'playcanvas 场景'],
@@ -412,7 +413,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
       title={
         <Space wrap>
           <ApiOutlined />
-          <span>引擎技术文档</span>
+          <span>{tf('引擎技术文档')}</span>
           <Tag color={doc.color}>{doc.label}</Tag>
           <Tag>{record.engine_key}@{record.version}</Tag>
           {isIframe && (
@@ -469,22 +470,22 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
 
         {/* ═══════════════ Tab 1：元数据 ═══════════════ */}
         <div id="drawer-meta">
-          <Title level={4}><DatabaseOutlined /> 引擎元数据</Title>
+          <Title level={4}><DatabaseOutlined /> {tf('引擎元数据')}</Title>
           <Descriptions bordered size="small" column={2}>
-            <Descriptions.Item label="引擎标识" span={1}>{record.engine_key}</Descriptions.Item>
-            <Descriptions.Item label="版本">
+            <Descriptions.Item label={tf('引擎标识')} span={1}>{record.engine_key}</Descriptions.Item>
+            <Descriptions.Item label={tf('版本')}>
               <Tag color={record.status === 'stable' ? 'green' : record.status === 'beta' ? 'blue' : 'default'}>
                 {record.version}
               </Tag>
               <Badge status={record.status === 'stable' ? 'success' : record.status === 'beta' ? 'processing' : 'default'} text={record.status} style={{ marginLeft: 8 }} />
             </Descriptions.Item>
-            <Descriptions.Item label="可读名称">{(record as any).display_name || '—'}</Descriptions.Item>
-            <Descriptions.Item label="别名">{(record as any).alias || '—'}</Descriptions.Item>
-            <Descriptions.Item label="技术栈"><Tag color={doc.color}>{record.engine_kind}</Tag></Descriptions.Item>
-            <Descriptions.Item label="优先级">{record.priority}</Descriptions.Item>
-            <Descriptions.Item label="GPU 档位">{record.gpu_tier || '—'}</Descriptions.Item>
-            <Descriptions.Item label="最大文件大小">{record.max_file_size ? `${(record.max_file_size / 1024 / 1024).toFixed(0)} MB` : '—'}</Descriptions.Item>
-            <Descriptions.Item label="Viewer 路径" span={2}>
+            <Descriptions.Item label={tf('可读名称')}>{(record as any).display_name || '—'}</Descriptions.Item>
+            <Descriptions.Item label={tf('别名')}>{(record as any).alias || '—'}</Descriptions.Item>
+            <Descriptions.Item label={tf('技术栈')}><Tag color={doc.color}>{record.engine_kind}</Tag></Descriptions.Item>
+            <Descriptions.Item label={tf('优先级')}>{record.priority}</Descriptions.Item>
+            <Descriptions.Item label={tf('GPU 档位')}>{record.gpu_tier || '—'}</Descriptions.Item>
+            <Descriptions.Item label={tf('最大文件大小')}>{record.max_file_size ? `${(record.max_file_size / 1024 / 1024).toFixed(0)} MB` : '—'}</Descriptions.Item>
+            <Descriptions.Item label={tf('Viewer 路径')} span={2}>
               {record.viewer_path ? (
                 <Paragraph copyable style={{ margin: 0 }}>
                   <Text code style={{ fontSize: 13 }}>{record.viewer_path}</Text>
@@ -493,7 +494,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
                 <Tag color="green">npm 包渲染（无 viewer_path）</Tag>
               )}
             </Descriptions.Item>
-            <Descriptions.Item label="创建时间" span={2}>{record.created_at ? new Date(record.created_at).toLocaleString() : '—'}</Descriptions.Item>
+            <Descriptions.Item label={tf('创建时间')} span={2}>{record.created_at ? new Date(record.created_at).toLocaleString() : '—'}</Descriptions.Item>
           </Descriptions>
         </div>
 
@@ -501,17 +502,17 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
 
         {/* ═══════════════ Tab 2：渲染架构 ═══════════════ */}
         <div id="drawer-arch">
-          <Title level={4}><CodeOutlined /> 渲染架构</Title>
+          <Title level={4}><CodeOutlined /> {tf('渲染架构')}</Title>
           <Alert type="info" showIcon icon={<InfoCircleOutlined />} message={doc.description} style={{ marginBottom: 16 }} />
 
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="渲染技术">{doc.renderTech}</Descriptions.Item>
-            <Descriptions.Item label="入口文件">
+            <Descriptions.Item label={tf('渲染技术')}>{doc.renderTech}</Descriptions.Item>
+            <Descriptions.Item label={tf('入口文件')}>
               <Paragraph copyable={{ text: doc.entryFile }} style={{ margin: 0 }}>
                 <Text code>{doc.entryFile}</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="支持格式">
+            <Descriptions.Item label={tf('支持格式')}>
               <Space wrap>{doc.supportedFormats.map((f) => <Tag key={f}>{f}</Tag>)}</Space>
             </Descriptions.Item>
           </Descriptions>
@@ -523,9 +524,9 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ background: '#fafafa', textAlign: 'left' }}>
-                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8' }}>参数</th>
-                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8' }}>说明</th>
-                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8', width: 70 }}>必填</th>
+                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8' }}>{tf('参数')}</th>
+                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8' }}>{tf('说明')}</th>
+                    <th style={{ padding: '8px 12px', borderBottom: '2px solid #e8e8e8', width: 70 }}>{tf('必填')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -533,7 +534,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
                     <tr key={p.key} style={{ borderBottom: '1px solid #f0f0f0' }}>
                       <td style={{ padding: '8px 12px' }}><Text code copyable>{p.key}</Text></td>
                       <td style={{ padding: '8px 12px', fontSize: 12 }}>{p.desc}</td>
-                      <td style={{ padding: '8px 12px' }}>{p.required ? <Tag color="red">必填</Tag> : <Tag>可选</Tag>}</td>
+                      <td style={{ padding: '8px 12px' }}>{p.required ? <Tag color="red">{tf('必填')}</Tag> : <Tag>{tf('可选')}</Tag>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -546,7 +547,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
 
         {/* ═══════════════ Tab 3：三引擎细腻对比 ═══════════════ */}
         <div id="drawer-diff">
-          <Title level={4}><DiffOutlined /> 三引擎细腻对比（Showcase / SOG / 分享页）</Title>
+          <Title level={4}><DiffOutlined /> {tf('三引擎细腻对比（Showcase / SOG / 分享页）')}</Title>
           <Alert
             type="error"
             showIcon
@@ -561,7 +562,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
               <span>
                 <strong>Showcase</strong> = /showcase 主画廊（ModelPreviewModal :480）&nbsp;|&nbsp;
                 <strong>SOG</strong> = /app/streamed-sog 实验模式（SogLabCard :1697）&nbsp;|&nbsp;
-                <strong>分享页</strong> = /view/:id（PublishedModelViewer → AnnotationLayer）
+                <strong>{tf('分享页')}</strong> = /view/:id（PublishedModelViewer → AnnotationLayer）
               </span>
             }
             style={{ marginBottom: 16 }}
@@ -570,7 +571,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
             <thead>
               <tr style={{ background: '#fafafa', textAlign: 'left' }}>
-                <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8', width: 140 }}>对比维度</th>
+                <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8', width: 140 }}>{tf('对比维度')}</th>
                 <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8', width: '25%' }}>
                   <Tag color="blue">Showcase</Tag>
                 </th>
@@ -578,9 +579,9 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
                   <Tag color="purple">SOG</Tag>
                 </th>
                 <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8', width: '25%' }}>
-                  <Tag color="green">分享页</Tag>
+                  <Tag color="green">{tf('分享页')}</Tag>
                 </th>
-                <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8' }}>备注</th>
+                <th style={{ padding: '8px 10px', borderBottom: '2px solid #e8e8e8' }}>{tf('备注')}</th>
               </tr>
             </thead>
             <tbody>
@@ -626,68 +627,68 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
 
         {/* ═══════════════ Tab 4：代码入口索引 ═══════════════ */}
         <div id="drawer-entry">
-          <Title level={4}><FolderOpenOutlined /> 代码入口索引</Title>
+          <Title level={4}><FolderOpenOutlined /> {tf('代码入口索引')}</Title>
           <Alert type="info" showIcon message="点击路径可复制，方便在 IDE 中快速定位" style={{ marginBottom: 16 }} />
 
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="Showcase 主视图渲染（Modal）">
+            <Descriptions.Item label={tf('Showcase 主视图渲染（Modal）')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code type="success">{doc.showcaseEntry}</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="SOG 实验模式渲染（Card）">
+            <Descriptions.Item label={tf('SOG 实验模式渲染（Card）')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code type="warning">{doc.sogEntry}</Text>
               </Paragraph>
             </Descriptions.Item>
             {isIframe && (
-              <Descriptions.Item label="分享页渲染（PublishedViewer）">
+              <Descriptions.Item label={tf('分享页渲染（PublishedViewer）')}>
                 <Paragraph copyable style={{ margin: 0 }}>
                   <Text code type="warning">{doc.publishEntry}</Text>
                 </Paragraph>
               </Descriptions.Item>
             )}
-            <Descriptions.Item label="引擎版本解析层">
+            <Descriptions.Item label={tf('引擎版本解析层')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/core/template/resolveViewer.ts — resolveViewer()</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="引擎列表管理页">
+            <Descriptions.Item label={tf('引擎列表管理页')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/admin/modules/template/pages/EngineVersionManagement.tsx</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="菜单→引擎绑定面板">
+            <Descriptions.Item label={tf('菜单→引擎绑定面板')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/admin/core/menu/EngineBindingPanel.tsx</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="Viewer 参数表单（18个操控参数）">
+            <Descriptions.Item label={tf('Viewer 参数表单（18个操控参数）')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/admin/modules/template/components/ViewerParamsForm.tsx</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="fallbackCamera 计算（bbox→相机）">
+            <Descriptions.Item label={tf('fallbackCamera 计算（bbox→相机）')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/components/stream/StreamModelCard.ts — computeFrameCamera()</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="camera 格式转换（FrameCamera→Viewer26Camera）">
+            <Descriptions.Item label={tf('camera 格式转换（FrameCamera→Viewer26Camera）')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>ShowcasePage.tsx SogLabCard — adaptedCamera useMemo (:1814-1832)</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="viewerParams → URL 参数映射">
+            <Descriptions.Item label={tf('viewerParams → URL 参数映射')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/utils/viewerParams.ts — viewerParamsToSearchParams()</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="分享页公开模型查询">
+            <Descriptions.Item label={tf('分享页公开模型查询')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/pages/Gallery/gallery.api.ts — fetchPublicModelById()</Text>
               </Paragraph>
             </Descriptions.Item>
-            <Descriptions.Item label="类型定义">
+            <Descriptions.Item label={tf('类型定义')}>
               <Paragraph copyable style={{ margin: 0 }}>
                 <Text code>src/types/template.ts (NavEngineConfig) / src/types/render-config.ts (ViewerParams)</Text>
               </Paragraph>
@@ -699,7 +700,7 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
 
         {/* ═══════════════ Tab 5：踩坑记录 ═══════════════ */}
         <div id="drawer-gotcha">
-          <Title level={4}><BugOutlined /> 对接踩坑记录</Title>
+          <Title level={4}><BugOutlined /> {tf('对接踩坑记录')}</Title>
           <Alert type="error" showIcon message={`共 ${doc.gotchas.length} 条已知问题（★ 高优先级 / ⚠️ 隐患 / ℹ️ 信息）`} style={{ marginBottom: 16 }} />
 
           {doc.gotchas.map((gotcha, i) => (
@@ -718,18 +719,18 @@ export default function EngineDetailDrawer({ open, onClose, record }: EngineDeta
             />
           ))}
 
-          <Divider orientation="left" plain>修复时间线</Divider>
+          <Divider orientation="left" plain>{tf('修复时间线')}</Divider>
           <Descriptions bordered size="small" column={1}>
-            <Descriptions.Item label="第31轮">
+            <Descriptions.Item label={tf('第31轮')}>
               <Text type="success">SOG 对齐 Showcase fallbackCamera + noanim</Text>
             </Descriptions.Item>
-            <Descriptions.Item label="第32轮">
+            <Descriptions.Item label={tf('第32轮')}>
               新增 EngineDetailDrawer 技术文档抽屉
             </Descriptions.Item>
-            <Descriptions.Item label="第33轮">
+            <Descriptions.Item label={tf('第33轮')}>
               <Text type="warning">camera 格式转换 + postMessage 时序 + 动态 settle + modelTransform</Text>
             </Descriptions.Item>
-            <Descriptions.Item label="第34轮">
+            <Descriptions.Item label={tf('第34轮')}>
               <Text type="warning">Tabs 页签 + 独立文档列 + 三引擎细腻对比</Text>
             </Descriptions.Item>
           </Descriptions>

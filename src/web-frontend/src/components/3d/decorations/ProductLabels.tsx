@@ -16,6 +16,7 @@
 
 
 import * as THREE from 'three';
+import type { Language } from '@/i18n';
 
 export interface ProductLabel {
   id: string;
@@ -30,7 +31,7 @@ export interface ProductLabel {
 export interface ProductLabelsProps {
   labels: ProductLabel[];    // 标签数据
   visible?: boolean;         // 是否可见（默认true）
-  language?: 'zh-CN' | 'en-US';  // 语言（默认zh-CN）
+  language?: Language;  // 语言（默认zh-CN）
   className?: string;        // 自定义CSS类名
 }
 

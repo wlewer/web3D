@@ -12,6 +12,7 @@ import {
   CheckCircleOutlined, SafetyCertificateOutlined, ApiOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import type { VideoInfoType } from './VideoToImgsPage';
+import { tf } from '@/i18n/dict';
 
 export interface VideoUploadPanelProps {
   videoFile: File | null;
@@ -82,9 +83,9 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
             checked={keepVideoLocal}
             onChange={onKeepVideoLocalChange}
           />
-          <span style={{ fontSize: 12, color: '#64748b' }}>保存视频本地</span>
+          <span style={{ fontSize: 12, color: '#64748b' }}>{tf('保存视频本地')}</span>
           {!keepVideoLocal && (
-            <Tooltip title="开启后视频文件会保存到项目目录；关闭则仅用于抽帧，抽完即释放">
+            <Tooltip title={tf('开启后视频文件会保存到项目目录；关闭则仅用于抽帧，抽完即释放')}>
               <InfoCircleOutlined style={{ color: '#3b82f6', fontSize: 13 }} />
             </Tooltip>
           )}
@@ -112,20 +113,20 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
                 <div style={{ flex: '1', display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, minWidth: 0 }}>
                   <div className="vti-feature-item-row">
                     <CheckCircleOutlined className="vti-feature-check" />
-                    <span>经过优化的视频帧提取器，可提供清晰结果</span>
+                    <span>{tf('经过优化的视频帧提取器，可提供清晰结果')}</span>
                   </div>
                   <div className="vti-feature-item-row">
                     <CheckCircleOutlined className="vti-feature-check" />
-                    <span>将视频转换为 JPG、PNG、WebP 格式</span>
+                    <span>{tf('将视频转换为 JPG、PNG、WebP 格式')}</span>
                   </div>
                 </div>
 
                 {/* 中间上传区 */}
                 <div style={{ flex: '0 0 240px', textAlign: 'center' }}>
                   <div className="vti-upload-icon"><InboxOutlined /></div>
-                  <div className="vti-upload-title">在这里上传你的视频</div>
-                  <div className="vti-upload-hint">或点击从您的设备浏览</div>
-                  <div className="vti-upload-formats">支持 MP4 / MOV / MKV / AVI / FLV / WebM / M4V / WMV / 3GP / TS / MTS / M2TS / VOB / OGV / DV / GIF / ASF / F4V 等 18 类容器（RM / RMVB 需额外安装 ffmpeg 引擎）。</div>
+                  <div className="vti-upload-title">{tf('在这里上传你的视频')}</div>
+                  <div className="vti-upload-hint">{tf('或点击从您的设备浏览')}</div>
+                  <div className="vti-upload-formats">{tf('支持 MP4 / MOV / MKV / AVI / FLV / WebM / M4V / WMV / 3GP / TS / MTS / M2TS / VOB / OGV / DV / GIF / ASF / F4V 等 18 类容器（RM / RMVB 需额外安装 ffmpeg 引擎）。')}</div>
                   <Button type="primary" icon={<CloudUploadOutlined />} className="vti-upload-btn" size="large">
                     选择视频文件
                   </Button>
@@ -135,11 +136,11 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
                 <div style={{ flex: '1', display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, minWidth: 0 }}>
                   <div className="vti-feature-item-row">
                     <CheckCircleOutlined className="vti-feature-check" />
-                    <span>批量或按帧速率从视频中提取帧</span>
+                    <span>{tf('批量或按帧速率从视频中提取帧')}</span>
                   </div>
                   <div className="vti-feature-item-row">
                     <CheckCircleOutlined className="vti-feature-check" />
-                    <span>浏览器专属处理，视频不上传服务器</span>
+                    <span>{tf('浏览器专属处理，视频不上传服务器')}</span>
                   </div>
                 </div>
               </div>
@@ -153,8 +154,8 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
               {/* 底部安全提示 */}
               <div className="vti-features" style={{ marginTop: 10, marginBottom: -4 }}>
                 <span className="vti-feature-item"><SafetyCertificateOutlined /> 100% 隐私</span>
-                <span className="vti-feature-item"><ApiOutlined /> 浏览器处理</span>
-                <span className="vti-feature-item"><CheckCircleOutlined /> 无需上传</span>
+                <span className="vti-feature-item"><ApiOutlined /> {tf('浏览器处理')}</span>
+                <span className="vti-feature-item"><CheckCircleOutlined /> {tf('无需上传')}</span>
               </div>
             </div>
           ) : (
@@ -176,13 +177,13 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
                   padding: '8px 12px', background: '#f8fafc', borderRadius: 8,
                   border: '1px solid #e2e8f0', marginTop: 10, fontSize: 13,
                 }}>
-                  <span>时长 <strong>{videoInfo.duration}</strong></span>
+                  <span>{tf('时长')} <strong>{videoInfo.duration}</strong></span>
                   <span style={{ color: '#cbd5e1' }}>|</span>
-                  <span>分辨率 <strong>{videoInfo.resolution}</strong></span>
+                  <span>{tf('分辨率')} <strong>{videoInfo.resolution}</strong></span>
                   <span style={{ color: '#cbd5e1' }}>|</span>
-                  <span>大小 <strong>{videoInfo.size}</strong></span>
+                  <span>{tf('大小')} <strong>{videoInfo.size}</strong></span>
                   <span style={{ color: '#cbd5e1' }}>|</span>
-                  <span>预估帧数 <strong>{estimateApprox ? '≈ ' : ''}{calcEstimatedFrames().toLocaleString()}</strong>
+                  <span>{tf('预估帧数')} <strong>{estimateApprox ? '≈ ' : ''}{calcEstimatedFrames().toLocaleString()}</strong>
                     <span style={{ fontSize: 11, fontWeight: 400, color: '#94a3b8', marginLeft: 4 }}>
                       {extractMode === 'angle' ? `(${angleStep}°/帧)` : `(${frameRate} fps)`}
                     </span>
@@ -214,8 +215,8 @@ const VideoUploadPanel: React.FC<VideoUploadPanelProps> = ({
             >
               <LinkOutlined />
             </div>
-            <div style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>从 URL 加载</div>
-            <div style={{ fontSize: 13, color: '#64748b', marginTop: 4 }}>请在下方粘贴视频链接。</div>
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#1e293b' }}>{tf('从 URL 加载')}</div>
+            <div style={{ fontSize: 13, color: '#64748b', marginTop: 4 }}>{tf('请在下方粘贴视频链接。')}</div>
           </div>
 
           {/* 输入框 + 按钮 */}

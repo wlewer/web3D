@@ -15,6 +15,7 @@ import { createAgentBase, DeepSeekProvider } from '../index';
 import type { CommandHandler } from '../command-bus/types';
 import type { AgentHooks } from '../agent/ReActAgent';
 import type { AgentSystem } from '../system';
+import { tf } from '@/i18n/dict';
 
 export interface ChatTurn {
   role: 'user' | 'assistant' | 'tool';
@@ -38,8 +39,8 @@ type RunAgent = { run(text: string, ctx: unknown, maxSteps?: number, hooks?: Age
 export function AgentChatPanel({
   system,
   handlers = [],
-  title = '🤖 AI 智能体',
-  placeholder = '用自然语言告诉它要做什么，例如：列出当前目录',
+  title = tf('🤖 AI 智能体'),
+  placeholder = tf('用自然语言告诉它要做什么，例如：列出当前目录'),
 }: AgentChatPanelProps) {
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState('');

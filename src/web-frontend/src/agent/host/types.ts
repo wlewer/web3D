@@ -13,7 +13,7 @@ export interface Host {
    * 统一后端网关：一切外部调用（CLI/API/SDK）只经此出口。
    * 浏览器不能直连的（密钥/内网）由宿主后端代理，防 Key 泄露。
    */
-  callGateway<T = unknown>(path: string, body?: unknown): Promise<T>;
+  callGateway<T = unknown>(path: string, body?: unknown, opts?: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' }): Promise<T>;
   /** 宿主业务上下文（当前租户/编辑器实例/权限等），随 dispatch 注入 */
   getContext(): Record<string, unknown>;
   /** UI 框架适配（如 AntD 主题/组件），可选 */

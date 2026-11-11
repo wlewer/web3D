@@ -33,7 +33,10 @@ import { fetchModels, uploadNoteImage, warmAudioGuide } from '../api';
 import { compressDataUrl, dataUrlToFile } from '../imageCompress';
 import {
   cameraPoseFromModel,
+  cardWorldAnchor,
+  cardsOf,
   checkSceneHealth,
+  createCardId,
   createInstance,
   panelNormalOfYaw,
   panelWorldAnchor,
@@ -41,7 +44,23 @@ import {
   ROOM_SELECTION_ID,
 } from '../types';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
-import type { InstanceTransform, ModelRef } from '../types';
+import type { InstanceTransform, ModelRef, SceneCard, SceneCardKind } from '../types';
+
+/** 新建卡片的默认像素尺寸与默认标题（按 kind 给一套能直接看的初值） */
+const CARD_DEFAULT_SIZE: Record<SceneCardKind, { w: number; h: number }> = {
+  gauge: { w: 88, h: 88 },
+  kpi: { w: 300, h: 150 },
+  table: { w: 460, h: 240 },
+  entity: { w: 330, h: 150 },
+  sop: { w: 340, h: 200 },
+  reminder: { w: 300, h: 96 },
+  alert: { w: 240, h: 68 },
+  text: { w: 240, h: 46 },
+};
+const CARD_NEW_TITLE: Record<SceneCardKind, string> = {
+  gauge: '温度', kpi: '实时指标', table: '点检项次', entity: '设备属性',
+  sop: '维修步骤', reminder: '知识提醒', alert: '注意安全', text: tf('说明文字'),
+};
 import { sceneApi } from '../api';
 
 /**
@@ -77,6 +96,7 @@ function computePlacement(viewer: Base3DViewerRef | null, index: number): Instan
 /** ★ 选项栏默认展开态已收敛到注册表单源：toolbar/toolRegistry 的 TOOL_DEFAULTS（勿在此再写一份） */
 
 import '../styles.css';
+import { tf } from '@/i18n/dict';
 
 export function SceneComposerPage() {
   return (
@@ -101,8 +121,9 @@ function readPublishedToken(sceneId: string): string {
 function ComposerShell() {
   const {
     doc, addInstance, setRoom, commit, loading, notice, setNotice, sceneId, selectSeq,
-    libraryModelIds, select, clearSelection, removePanel, dirty,
+    libraryModelIds, select, clearSelection, removePanel, dirty, selectedId,
     publish, reload, saveState, saveMessage, saveNow, syncModelRefs,
+    addCard, updateCard, removeCard, setOverlay,
   } = useComposer();
   const viewerRef = useRef<Base3DViewerRef>(null);
   /** ★ 干净截图（隐藏 Gizmo）：SceneCanvas 注册实现，InspectorPanel 拍照时调用 */
@@ -131,6 +152,8 @@ function ComposerShell() {
    *   不进 store：面板选中不是文档状态、无需撤销。
    */
   const [selectedPanelId, setSelectedPanelId] = useState<string | null>(null);
+  /** ★ 内容卡片选中态（M2）：与面板各自独立 —— 同屏既可能选中面板也可能选中卡片 */
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   /** 场景主体宽度：由 ResizeObserver 驱动，作为「窄屏自动折叠」的唯一依据（含 Admin 侧栏宽度变化） */
   const bodyRef = useRef<HTMLDivElement>(null);
   const [bodyWidth, setBodyWidth] = useState<number>(() => (
@@ -214,7 +237,7 @@ function ComposerShell() {
       key: noticeKey,
       placement: 'top',
       duration: 5,
-      message: '版本冲突：该场景已被他人更新',
+      message: tf('版本冲突：该场景已被他人更新'),
       description: saveMessage || '自动保存已暂停。点击“载入服务端版本”丢弃本地改动并恢复最新版本。',
       actions: (
         <Button
@@ -324,6 +347,65 @@ function ComposerShell() {
    * 选中面板：用 clearSelection 清实例/底模（不递增 selectSeq），
    * 因此不会触发 `useEffect([selectSeq])` 把刚设的 panel 选中清空。
    */
+  /**
+   * ★ 新建内容卡片（M2）：落在**当前相机前方 5m**，建完立刻选中。
+   *   为什么不放世界原点：一台设备在 34m 外时，原点处的卡既看不见也点不到，
+   *   用户会以为"点了添加没反应"。跟着相机走才有"刚建的东西就在眼前"的确定感。
+   */
+  const addCardAt = useCallback((kind: SceneCardKind) => {
+    /**
+     * ★ 选中设备时**自动挂到该设备**（2026-11-08）：
+     *   这是「标注数据信息」的主路径 —— 点设备 → 加卡 → 卡从此跟着设备走。
+     *   此前一律 scene 级（instanceId=null），移动设备后卡片留在原地，用户会认为「标注丢了」，
+     *   而且整条链路里没有任何入口能把卡片改挂到设备上（只能靠数值框盲填世界坐标）。
+     */
+    const attached = selectedId && selectedId !== ROOM_SELECTION_ID
+      ? doc.instances.find((it) => it.instanceId === selectedId) ?? null
+      : null;
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    let anchor: [number, number, number] = [0, 1.6, -4];
+    if (attached) {
+      // 局部坐标（内容空间、米）：贴在设备顶部上方 —— 枢轴在底面中心，故 y = 模型高 + 余量
+      const topM = (attached.fit?.modelHeightM ?? 1.5) + 0.35;
+      anchor = [0, Number(topM.toFixed(2)), 0];
+    } else if (cam) {
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+      anchor = [
+        Number((cam.position.x + dir.x * 5).toFixed(2)),
+        Number((cam.position.y + dir.y * 5).toFixed(2)),
+        Number((cam.position.z + dir.z * 5).toFixed(2)),
+      ];
+    }
+    const card: SceneCard = {
+      id: createCardId(),
+      kind,
+      title: CARD_NEW_TITLE[kind],
+      instanceId: attached ? attached.instanceId : null,
+      anchor,
+      sizePx: CARD_DEFAULT_SIZE[kind],
+      priority: 50,
+      placement: 'billboard',
+      occlusion: 'dim',
+      binding: { datasourceId: '', fields: [], refreshMs: 5000 },
+    };
+    addCard(card);
+    setSelectedCardId(card.id);
+    clearSelection();
+  }, [addCard, clearSelection, doc.instances, selectedId]);
+
+  const deleteCard = useCallback((cardId: string) => {
+    removeCard(cardId);
+    setSelectedCardId((cur) => (cur === cardId ? null : cur));
+  }, [removeCard]);
+
+  const locateCard = useCallback((cardId: string) => {
+    const card = cardsOf(doc.data).find((c) => c.id === cardId);
+    if (!card) return;
+    setSelectedCardId(cardId);
+    const [x, y, z] = cardWorldAnchor(card, doc.instances);
+    gotoCameraPoseRef.current?.([x + 2.2, y + 0.8, z + 2.2], [x, y, z]);
+  }, [doc.data, doc.instances]);
+
   const selectPanel = useCallback((panelId: string) => {
     setSelectedPanelId(panelId);
     clearSelection();
@@ -345,7 +427,7 @@ function ComposerShell() {
       [x + (nx / len) * dist, y + 0.2, z + (nz / len) * dist],
       [x, y, z],
     );
-    if (!ok) message.info('面板已选中，可在画布中查看或使用「对准」');
+    if (!ok) message.info(tf('面板已选中，可在画布中查看或使用「对准」'));
   }, [doc.instances, doc.panels, selectPanel]);
 
   const deletePanel = useCallback((panelId: string) => {
@@ -362,9 +444,9 @@ function ComposerShell() {
     updateEditor({ roomAsWorldAnchor: unlocked });
     if (!unlocked) {
       select(ROOM_SELECTION_ID, 'canvas');
-      message.info('底模已解锁：可拖动/旋转/缩放调整；完成后建议重新锁定为世界基准');
+      message.info(tf('底模已解锁：可拖动/旋转/缩放调整；完成后建议重新锁定为世界基准'));
     } else {
-      message.success('底模已锁定为世界基准');
+      message.success(tf('底模已锁定为世界基准'));
     }
   }, [editor.roomAsWorldAnchor, select, updateEditor]);
 
@@ -417,7 +499,7 @@ function ComposerShell() {
    */
   const handlePublish = () => {
     if (!sceneId) {
-      message.info('当前是本地草稿（未连接服务端），无法发布');
+      message.info(tf('当前是本地草稿（未连接服务端），无法发布'));
       return;
     }
     // 判据由 checkSceneHealth 单一真源给出；publishGate 只做「服务端口径 / 前端额外风险」分流
@@ -425,7 +507,7 @@ function ComposerShell() {
     if (gate.blocking.length) {
       select(null);   // 顺手取消选中：右栏回到「场景体检」清单，可逐条「去修复」直达设置
       Modal.error({
-        title: '发布前检查未通过',
+        title: tf('发布前检查未通过'),
         width: 520,
         content: (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -437,7 +519,7 @@ function ComposerShell() {
             </span>
           </div>
         ),
-        okText: '知道了',
+        okText: tf('知道了'),
       });
       return;
     }
@@ -479,16 +561,16 @@ function ComposerShell() {
               (token ? `&pt=${encodeURIComponent(token)}` : '');
             const copyShareUrl = () => {
               if (!navigator.clipboard) {
-                message.warning('当前环境不支持自动复制，请手动选中链接复制');
+                message.warning(tf('当前环境不支持自动复制，请手动选中链接复制'));
                 return;
               }
               void navigator.clipboard.writeText(shareUrl).then(
-                () => message.success('展厅链接已复制'),
-                () => message.warning('复制失败，请手动选中链接复制'),
+                () => message.success(tf('展厅链接已复制')),
+                () => message.warning(tf('复制失败，请手动选中链接复制')),
               );
             };
             Modal.success({
-              title: '发布成功',
+              title: tf('发布成功'),
               width: 520,
               content: (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -512,13 +594,13 @@ function ComposerShell() {
                   )}
                 </div>
               ),
-              okText: '查看前台',
-              cancelText: '留在编辑器',
+              okText: tf('查看前台'),
+              cancelText: tf('留在编辑器'),
               onOk: () => window.open(shareUrl, '_blank'),
             });
           } else {
             Modal.warning({
-              title: '发布未通过体检',
+              title: tf('发布未通过体检'),
               width: 480,
               content: res.problems?.length ? (
                 <ul style={{ paddingInlineStart: 18, margin: 0 }}>
@@ -572,7 +654,7 @@ function ComposerShell() {
         setPendingDrop(null);
         // ★ 落完回到选择（editor 偏好）：false = 留在落点模式，方便连续落多个
         if (editor.returnAfterDrop) setTool('select');
-        message.success(`已落到你点击的位置（已记录落点高度，模型会自动站在该面上）`);
+        message.success(tf('已落到你点击的位置（已记录落点高度，模型会自动站在该面上）'));
         return;
       }
       // 旧行为（未指定落点）：相机感知落位到视野前方地面、错开不重叠
@@ -591,14 +673,14 @@ function ComposerShell() {
   const handleCaptureCover = async () => {
     const raw = captureRef.current?.();
     if (!raw) {
-      message.error('截图失败，请重试');
+      message.error(tf('截图失败，请重试'));
       return;
     }
     try {
       const dataUrl = await compressDataUrl(raw, 1280, 0.85);
       const url = await uploadNoteImage(dataUrlToFile(dataUrl, `scene-cover-${doc.id}`));
       commit((d) => ({ ...d, coverUrl: url }));
-      message.success('封面已截取，将随自动保存落库');
+      message.success(tf('封面已截取，将随自动保存落库'));
     } catch (e: any) {
       message.error(e?.message || '封面上传失败');
     }
@@ -641,6 +723,10 @@ function ComposerShell() {
         onSelectedWaypointIdChange={setSelectedWaypointId}
         editor={editor}
         onEditorChange={updateEditor}
+        overlayPanelMode={doc.data?.overlay?.panelMode ?? 'surface'}
+        onOverlayPanelModeChange={(m) => setOverlay({ panelMode: m })}
+        overlayDeclutter={doc.data?.overlay?.declutter !== false}
+        onOverlayDeclutterChange={(v) => setOverlay({ declutter: v })}
         optionsOpen={optionsOpen}
         onToggleOptions={() => setOptionsOpen((v) => !v)}
         viewPresetRef={viewPresetRef}
@@ -695,6 +781,23 @@ function ComposerShell() {
 
       <Spin spinning={loading} tip="正在载入场景…" wrapperClassName="sc-spinwrap">
         <div className="sc-body" ref={bodyRef}>
+          {/* ★ 载入骨架屏（2026-11-07 M6）：原来只有居中 Spin，看不出"在加载什么" */}
+          {loading && (
+            <div className="sc-skeleton" role="status" aria-label={tf('正在载入场景')}>
+              <div className="sc-skeleton__col sc-skeleton__col--left">
+                <div className="sc-skeleton__bar" style={{ height: 64 }} />
+                <div className="sc-skeleton__bar" style={{ height: 120 }} />
+                <div className="sc-skeleton__bar sc-skeleton__bar--tall" />
+              </div>
+              <div className="sc-skeleton__col sc-skeleton__col--mid">
+                <div className="sc-skeleton__bar sc-skeleton__bar--tall" />
+              </div>
+              <div className="sc-skeleton__col sc-skeleton__col--right">
+                <div className="sc-skeleton__bar" style={{ height: 120 }} />
+                <div className="sc-skeleton__bar sc-skeleton__bar--tall" />
+              </div>
+            </div>
+          )}
           <aside
             className={`sc-col sc-col--left${leftCollapsedEffective ? ' is-collapsed' : ''}`}
             style={leftCollapsedEffective ? undefined : { flexBasis: leftW, width: leftW }}
@@ -706,6 +809,11 @@ function ComposerShell() {
                 hasPendingDrop={pendingDrop !== null}
                 roomLocked={editor.roomAsWorldAnchor}
                 onToggleRoomLock={toggleRoomLock}
+                cards={cardsOf(doc.data)}
+                selectedCardId={selectedCardId}
+                onSelectCard={setSelectedCardId}
+                onAddCard={addCardAt}
+                onDeleteCard={deleteCard}
                 selectedPanelId={selectedPanelId}
                 onSelectPanel={selectPanel}
                 onLocatePanel={locatePanel}
@@ -726,7 +834,7 @@ function ComposerShell() {
             {!leftCollapsedEffective && (
               <div
                 className="sc-col__resizer sc-col__resizer--l"
-                title="拖动调整宽度（双击恢复默认）"
+                title={tf('拖动调整宽度（双击恢复默认）')}
                 onMouseDown={startResize('left')}
                 onDoubleClick={() => updateEditor({ leftWidth: 250 })}
               />
@@ -753,6 +861,7 @@ function ComposerShell() {
               onSelectedWaypointIdChange={setSelectedWaypointId}
               selectedPanelId={selectedPanelId}
               onSelectedPanelIdChange={setSelectedPanelId}
+              onSelectedCardIdChange={setSelectedCardId}
               viewPresetRef={viewPresetRef}
               gotoCameraPoseRef={gotoCameraPoseRef}
               motionPreviewRef={motionPreviewRef}
@@ -775,7 +884,7 @@ function ComposerShell() {
             {!rightCollapsedEffective && (
               <div
                 className="sc-col__resizer sc-col__resizer--r"
-                title="拖动调整宽度（双击恢复默认）"
+                title={tf('拖动调整宽度（双击恢复默认）')}
                 onMouseDown={startResize('right')}
                 onDoubleClick={() => updateEditor({ rightWidth: 280 })}
               />
@@ -792,6 +901,10 @@ function ComposerShell() {
                 onSelectedWaypointIdChange={setSelectedWaypointId}
                 selectedPanelId={selectedPanelId}
                 onLocatePanel={locatePanel}
+                selectedCardId={selectedCardId}
+                onPatchCard={(id, patch) => updateCard(id, patch)}
+                onDeleteCard={deleteCard}
+                onLocateCard={locateCard}
                 sensLevel={editor.sensLevel}
                 onSensLevelChange={(v) => updateEditor({ sensLevel: v })}
                 onPreviewMotion={(instanceId) => motionPreviewRef.current?.(instanceId)}
@@ -813,7 +926,7 @@ function ComposerShell() {
       <CreateCanvasModal open={createCanvasOpen} onClose={() => setCreateCanvasOpen(false)} />
 
       <Modal
-        title="SceneManifest v3（服务端派生 · 前台三栏界面读它渲染）"
+        title={tf('SceneManifest v3（服务端派生 · 前台三栏界面读它渲染）')}
         open={manifestOpen}
         onCancel={() => setManifestOpen(false)}
         footer={[
@@ -822,7 +935,7 @@ function ComposerShell() {
             disabled={!manifestData}
             onClick={() => {
               navigator.clipboard?.writeText(JSON.stringify(manifestData, null, 2));
-              message.success('已复制到剪贴板');
+              message.success(tf('已复制到剪贴板'));
             }}
           >
             复制 JSON
@@ -843,7 +956,7 @@ function ComposerShell() {
             type="info"
             showIcon
             message="当前为本地草稿模式（未连接服务端）"
-            description="SceneManifest 由服务端派生以保持单一真源，本地草稿暂无清单。后端恢复后重新载入即可查看。"
+            description={tf('SceneManifest 由服务端派生以保持单一真源，本地草稿暂无清单。后端恢复后重新载入即可查看。')}
           />
         ) : (
           <Spin spinning={manifestLoading}>

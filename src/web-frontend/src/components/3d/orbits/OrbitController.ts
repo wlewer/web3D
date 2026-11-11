@@ -51,6 +51,14 @@ export class OrbitController {
   // 动画
   private tween: Tween<{ t: number }> | null = null;
 
+  /**
+   * ★ 3D ⇄ 2D：切换底层相机引用（透视 ⇄ 正交）。
+   *   只换引用、不做状态迁移 —— 环绕动画的位姿/目标都还在（正交相机的 position/target 同口径）。
+   */
+  setCamera(camera: THREE.PerspectiveCamera): void {
+    this.camera = camera;
+  }
+
   // 模式系统
   private modes: Map<string, OrbitMode> = new Map();
   private currentMode: OrbitMode;

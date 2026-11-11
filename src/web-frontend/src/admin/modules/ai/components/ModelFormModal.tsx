@@ -11,8 +11,9 @@
 import React, { useEffect, useState } from 'react';
 import { Dropdown, Form, Input, Modal, Slider, Switch } from 'antd';
 import axiosInstance from '../../../core/providers/axios';
-import { MODEL_PRESETS } from '../services/ModelPresets';
+import { MODEL_PRESETS, capsLabel } from '../services/ModelPresets';
 import type { ModelConfig } from '../types';
+import { tf } from '@/i18n/dict';
 
 interface FormValues {
   name: string;
@@ -73,6 +74,7 @@ export const ModelFormModal: React.FC<ModelFormModalProps> = ({ open, editing, o
         <div>
           <div>{p.label}</div>
           <div style={{ fontSize: 12, color: '#94a3b8' }}>{p.baseUrl}</div>
+          {capsLabel(p) && <div style={{ fontSize: 11, color: '#389e0d' }}>{capsLabel(p)}</div>}
         </div>
       ),
     })),
@@ -116,17 +118,17 @@ export const ModelFormModal: React.FC<ModelFormModalProps> = ({ open, editing, o
       destroyOnHidden
     >
       <Form form={form} layout="vertical">
-        <Form.Item name="name" label="配置名称" rules={[{ required: true, max: 50, message: '请输入配置名称（≤50 字）' }]}>
-          <Input placeholder="如：日常对话 / 代码助手" />
+        <Form.Item name="name" label={tf('配置名称')} rules={[{ required: true, max: 50, message: tf('请输入配置名称（≤50 字）') }]}>
+          <Input placeholder={tf('如：日常对话 / 代码助手')} />
         </Form.Item>
 
-        <Form.Item name="base_url" label="Base URL" rules={[{ required: true, message: '请输入 Base URL' }]}>
+        <Form.Item name="base_url" label="Base URL" rules={[{ required: true, message: tf('请输入 Base URL') }]}>
           <Input
             placeholder="https://api.deepseek.com/v1"
             suffix={
               <Dropdown menu={presetMenu} trigger={['click']}>
                 <span style={{ cursor: 'pointer', color: '#4F46E5', whiteSpace: 'nowrap' }}>
-                  {presetKey ? MODEL_PRESETS.find((p) => p.key === presetKey)?.label : '预设'} ▾
+                  {presetKey ? MODEL_PRESETS.find((p) => p.key === presetKey)?.label : tf('预设')} ▾
                 </span>
               </Dropdown>
             }
@@ -137,15 +139,20 @@ export const ModelFormModal: React.FC<ModelFormModalProps> = ({ open, editing, o
           <Input.Password placeholder="sk-..." autoComplete="new-password" />
         </Form.Item>
 
-        <Form.Item name="model_id" label="模型 ID" rules={[{ required: true, message: '请输入模型 ID' }]}>
-          <Input placeholder="如：deepseek-chat / gpt-4o-mini" />
+        <Form.Item name="model_id" label={tf('模型 ID')} rules={[{ required: true, message: tf('请输入模型 ID') }]}>
+          <Input placeholder={tf('如：deepseek-chat / gpt-4o-mini')} />
         </Form.Item>
 
         <Form.Item name="temperature" label="Temperature" initialValue={0.7} extra="越高越有创造性，0 更确定">
           <Slider min={0} max={2} step={0.1} marks={{ 0: '0', 1: '1', 2: '2' }} />
         </Form.Item>
 
-        <Form.Item name="is_active" label="启用" valuePropName="checked" initialValue>
+        <Form.Item name="fallback_model_id" label={tf('备用模型配置 ID（可选）')}
+          extra={tf('主模型遇限流/超时/5xx 时自动降级一次，并在界面标注"已切换"；参数错/鉴权错不降级。')}>
+          <Input placeholder={tf('留空 = 不启用降级')} />
+        </Form.Item>
+
+        <Form.Item name="is_active" label={tf('启用')} valuePropName="checked" initialValue>
           <Switch />
         </Form.Item>
       </Form>

@@ -15,6 +15,7 @@ import {
 import PolygonSelectModal from './PolygonSelectModal';
 import type { VideoSession } from './types';
 import { buildApiUrl } from '../../../utils/apiConfig';
+import { tf } from '@/i18n/dict';
 
 export interface FrameResultGridProps {
   results: any[];
@@ -168,14 +169,14 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <Space>
             <FileImageOutlined />
-            <span>抽帧结果</span>
+            <span>{tf('抽帧结果')}</span>
             <Tag color={results.length > 0 ? 'blue' : 'default'}>{results.length > 0 ? `${results.length} 帧` : '等待中'}</Tag>
-            {processing && <Tag color="processing" icon={<SyncOutlined spin />}>处理中...</Tag>}
+            {processing && <Tag color="processing" icon={<SyncOutlined spin />}>{tf('处理中...')}</Tag>}
           </Space>
           {/* ★ 时间轴：按日期分组 + 保留天数设置 */}
           {results.length > 0 && (
             <Space size={[6, 4]} wrap style={{ marginLeft: 8 }}>
-              <Tooltip title="抽帧素材保留天数（过期自动清理）">
+              <Tooltip title={tf('抽帧素材保留天数（过期自动清理）')}>
                 <InputNumber
                   size="small"
                   min={1}
@@ -190,7 +191,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                   style={{ width: 90 }}
                 />
               </Tooltip>
-              <Tag color="geekblue">天</Tag>
+              <Tag color="geekblue">{tf('天')}</Tag>
               <Tag icon={<CalendarOutlined />} color="cyan">
                 {(() => {
                   if (taskMeta?.created_at) {
@@ -252,21 +253,21 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                   // ★ 抠图模式导入时提示用户：3DGS 训练更推荐原图
                   if (isMattedMode) {
                     Modal.confirm({
-                      title: '导入模式确认',
+                      title: tf('导入模式确认'),
                       content: (
                         <div>
-                          <p>当前选择<strong style={{ color: '#10b981' }}>「抠图」</strong>模式导入到 3DGS 高斯训练。</p>
-                          <p style={{ color: '#f59e0b', marginTop: 8 }}>⚠️ <strong>注意：</strong>3DGS/COLMAP 训练管线使用 <strong>RGB 三通道</strong>图片，抠图输出的 RGBA（透明背景）可能导致：</p>
+                          <p>{tf('当前选择')}<strong style={{ color: '#10b981' }}>「抠图」</strong>{tf('模式导入到 3DGS 高斯训练。')}</p>
+                          <p style={{ color: '#f59e0b', marginTop: 8 }}>⚠️ <strong>{tf('注意：')}</strong>3DGS/COLMAP 训练管线使用 <strong>RGB 三通道</strong>{tf('图片，抠图输出的 RGBA（透明背景）可能导致：')}</p>
                           <ul style={{ fontSize: 12, color: '#666', paddingLeft: 18, marginTop: 4 }}>
-                            <li>透明区域变黑色像素 → 干扰 COLMAP 特征匹配</li>
-                            <li>边缘羽化损失细节 → 重建质量下降</li>
+                            <li>{tf('透明区域变黑色像素 → 干扰 COLMAP 特征匹配')}</li>
+                            <li>{tf('边缘羽化损失细节 → 重建质量下降')}</li>
                             <li>严重时导致 "No good initial image pair" 报错</li>
                           </ul>
-                          <p style={{ marginTop: 10, fontWeight: 500 }}>💡 <strong>建议：</strong>切换到「原图」Tab 后再点「导入高斯[原图]」，可获得最佳训练效果。</p>
+                          <p style={{ marginTop: 10, fontWeight: 500 }}>💡 <strong>{tf('建议：')}</strong>{tf('切换到「原图」Tab 后再点「导入高斯[原图]」，可获得最佳训练效果。')}</p>
                         </div>
                       ),
-                      okText: '仍用抠图导入',
-                      cancelText: '取消，改用原图',
+                      okText: tf('仍用抠图导入'),
+                      cancelText: tf('取消，改用原图'),
                       onOk: () => {
                         const importTid = sessionTaskMeta?.task_id || getEffectiveTaskId() || '';
                         const excludedStr = [...excludedIds].filter(Boolean).join(',');
@@ -321,7 +322,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                       message.success(`重新加载 ${frames.length} 帧成功`);
                     }
                   }
-                } catch (e) { message.error('刷新失败'); }
+                } catch (e) { message.error(tf('刷新失败')); }
               }}
             >⟳ 刷新结果</Button>
           )}
@@ -338,7 +339,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                 const zip = new JSZip();
                 const folder = zip.folder(resultTab === 'matted' ? 'matted_frames' : 'raw_frames');
                 if (!folder) return;
-                message.loading({ content: '正在打包帧图片…', key: 'zip-download', duration: 0 });
+                message.loading({ content: tf('正在打包帧图片…'), key: 'zip-download', duration: 0 });
                 let count = 0;
                 for (const r of results) {
                   const img = (resultTab === 'matted' && r.matted_url) ? r.matted_url : r.url;
@@ -352,7 +353,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                     count++;
                   } catch { /* 单张失败跳过 */ }
                 }
-                if (count === 0) { message.destroy('zip-download'); message.warning('没有可打包的图片'); return; }
+                if (count === 0) { message.destroy('zip-download'); message.warning(tf('没有可打包的图片')); return; }
                 const blob = await zip.generateAsync({ type: 'blob' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
@@ -432,14 +433,14 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
             className={`vti-side-tab${resultTab === 'raw' ? ' active' : ''}`}
             onClick={() => setResultTab('raw')}
           >
-            <span>原图</span>
+            <span>{tf('原图')}</span>
             <span className="vti-side-badge">{results.length}</span>
           </div>
           <div
             className={`vti-side-tab${resultTab === 'matted' ? ' active' : ''}${!hasMatted ? ' disabled' : ''}`}
             onClick={() => { if (hasMatted) setResultTab('matted'); }}
           >
-            <span>抠图</span>
+            <span>{tf('抠图')}</span>
             <span className="vti-side-badge">{mattedResults.length}</span>
           </div>
         </div>
@@ -493,13 +494,13 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                               });
                               message.success(`重新加载 ${newFrames.length} 张图片`);
                             } else {
-                              message.info('API 返回空列表，文件可能尚未生成');
+                              message.info(tf('API 返回空列表，文件可能尚未生成'));
                             }
                           } else {
                             message.error(`加载失败 (HTTP ${res.status})，请稍后重试或检查抽帧任务状态`);
                           }
                         } catch (e) {
-                          message.error('网络请求失败');
+                          message.error(tf('网络请求失败'));
                         }
                       }}>
                         重新加载图片
@@ -591,7 +592,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                         transition: 'background .2s',
                         opacity: isExcluded(r.name, resultTab === 'matted') ? 0.85 : 1,
                       }}
-                      title={isExcluded(r.name, resultTab === 'matted') ? `已排除 - 点击恢复导入` : `点击排除不导入到高斯`}
+                      title={isExcluded(r.name, resultTab === 'matted') ? tf('已排除 - 点击恢复导入') : tf('点击排除不导入到高斯')}
                     >
                       {isExcluded(r.name, resultTab === 'matted') ? '✕' : '✓'}
                     </div>
@@ -600,14 +601,14 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                         position: 'absolute', top: -1, left: -1, zIndex: 6,
                         background: '#6366f1', color: '#fff', fontSize: 10, fontWeight: 'bold',
                         padding: '1px 5px', borderRadius: '0 0 6px 0',
-                      }}>传播</div>
+                      }}>{tf('传播')}</div>
                     )}
                     {r.track_state === 'fallback' && (
                       <div style={{
                         position: 'absolute', top: -1, left: -1, zIndex: 6,
                         background: '#f59e0b', color: '#fff', fontSize: 10, fontWeight: 'bold',
                         padding: '1px 5px', borderRadius: '0 0 6px 0',
-                      }}>兜底</div>
+                      }}>{tf('兜底')}</div>
                     )}
                     {isMattingThis && (
                       <div style={{
@@ -615,7 +616,7 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                         alignItems: 'center', justifyContent: 'center',
                         background: 'rgba(59,130,246,0.15)', borderRadius: 4, zIndex: 7,
                       }}>
-                        <SyncOutlined spin /> <span style={{ marginLeft: 6, fontSize: 12, color: '#3b82f6' }}>抠图中…</span>
+                        <SyncOutlined spin /> <span style={{ marginLeft: 6, fontSize: 12, color: '#3b82f6' }}>{tf('抠图中…')}</span>
                       </div>
                     )}
                     {/* ★ 已排除图片：半透明红遮罩 + 斜线 */}
@@ -638,13 +639,13 @@ const FrameResultGrid: React.FC<FrameResultGridProps> = ({
                           background: 'rgba(59,130,246,0.85)', color: '#fff', fontSize: 10,
                           padding: '1px 5px', borderRadius: 3, cursor: 'pointer', zIndex: 11,
                         }}
-                        title="点击进入放大框选抠图"
-                      >放大修图</div>
+                        title={tf('点击进入放大框选抠图')}
+                      >{tf('放大修图')}</div>
                     )}
                   </div>
                   <div className="vti-result-name">
-                    {r.sharpest && <Tag color="gold" style={{ marginRight: 4, fontSize: 10 }}>最清晰</Tag>}
-                    {r.dropped && <Tag color="red" style={{ marginRight: 4, fontSize: 10 }}>已剔除</Tag>}
+                    {r.sharpest && <Tag color="gold" style={{ marginRight: 4, fontSize: 10 }}>{tf('最清晰')}</Tag>}
+                    {r.dropped && <Tag color="red" style={{ marginRight: 4, fontSize: 10 }}>{tf('已剔除')}</Tag>}
                     {r.angle_deg !== undefined && r.angle_deg >= 0 && (
                       <Tag color="blue" style={{ marginRight: 4, fontSize: 10 }}>{Math.round(r.angle_deg)}°</Tag>
                     )}

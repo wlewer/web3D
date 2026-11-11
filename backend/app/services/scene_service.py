@@ -273,6 +273,14 @@ def to_document(scene: Scene, rows: List[SceneInstance]) -> Dict[str, Any]:
         # ★ 语音导览总开关（P1）：scenes.data 是既有「预留扩展」JSON 列（零迁移），
         #   必须随文档**回读**，否则编辑器里的开关刷新即被重置。缺省 None = 开启。
         "data": scene.data or None,
+        # ★ 看板剔除阈值（2026-11-07）：从 data.panel.cullM 回读为**顶层字段**，
+        #   与前端 SceneDocument.panelCullM 契约对齐；缺省 None → 前端按 30 兜底。
+        #   没有这一行，编辑器里的"剔除距离"输入框刷新即空 —— 与它当年不进清单是同一族病。
+        "panelCullM": (
+            (scene.data.get("panel") or {}).get("cullM")
+            if isinstance(scene.data, dict) and isinstance(scene.data.get("panel"), dict)
+            else None
+        ),
     }
 
 
@@ -387,6 +395,22 @@ async def save_scene(
         scene.panels = payload.panels[:12] if isinstance(payload.panels, list) else None
     if payload.data is not None:
         scene.data = payload.data
+    # ★ 看板剔除阈值落库（2026-11-07 修案）：真源是 `scenes.data.panel.cullM`（零迁移），
+    #   但前端契约保持顶层 `panelCullM`（与 SceneDocument 同名字段）。
+    #   两个入口都写同一格：只 PUT data 的调用方与只 PUT panelCullM 的调用方不会分叉。
+    #   ★ 必须**整体换新引用**：JSON 列原地改 key 不会被 SQLAlchemy 脏标记捕获，
+    #     症状是"保存返回 200 但库里没变"——本仓在 JSON 浅拷贝上已经栽过不止一次。
+    if payload.panelCullM is not None:
+        try:
+            cull = max(0.0, min(500.0, float(payload.panelCullM)))
+        except (TypeError, ValueError):
+            cull = None
+        if cull is not None:
+            data = dict(scene.data) if isinstance(scene.data, dict) else {}
+            panel = dict(data.get("panel")) if isinstance(data.get("panel"), dict) else {}
+            panel["cullM"] = cull
+            data["panel"] = panel
+            scene.data = data
     # room 支持三态：未传=保持原值 / 传对象=设置 / 传 null=移除房间底模
     # （Pydantic 无法用 `is not None` 区分「未传」与「传 null」，故查 model_fields_set）
     if "room" in payload.model_fields_set:

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChatSession, ChatTurn } from '../types';
 
 const STORAGE_KEY = 'ai-chats-v1';
+const ACTIVE_KEY = 'ai-active-chat-v1';
 const MAX_SESSIONS = 50;
 
 function loadAll(): ChatSession[] {
@@ -23,20 +24,63 @@ function loadAll(): ChatSession[] {
 }
 
 function saveAll(list: ChatSession[]) {
+  const all = list.slice(0, MAX_SESSIONS);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list.slice(0, MAX_SESSIONS)));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(all));
+    return;
   } catch {
-    /* 存储失败静默（隐私模式等） */
+    /* 可能是配额超限（长回答累积）：下面逐级缩减再试，宁可少存几条，也不要一条都存不下 */
   }
+  for (let keep = Math.min(all.length, 20); keep >= 1; keep = Math.floor(keep / 2)) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(all.slice(0, keep)));
+      console.warn(`[ai-chats] 本地存储接近上限，本次只保留最近 ${keep} 条会话`);
+      return;
+    } catch {
+      /* 继续缩减 */
+    }
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(all.slice(0, 1)));
+  } catch {
+    /* 隐私模式/写入被禁：只能放弃（下次回来为空是环境限制，不是逻辑问题） */
+  }
+}
+
+function loadActiveId(list: ChatSession[]): string | null {
+  // ★ 用户要求：回来默认落在"上次操作的那条任务"，不要每次都是空白欢迎页
+  const byNewest = (a: ChatSession, b: ChatSession) =>
+    (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(ACTIVE_KEY);
+  } catch {
+    /* 隐私模式等：忽略 */
+  }
+  const savedSession = saved ? list.find((s) => s.id === saved) : undefined;
+  // 上次停在"刚新建还没说话"的空会话 → 优先回退到最近一条有内容的会话（否则回来仍是空白）
+  if (savedSession && savedSession.turns.length > 0) return savedSession.id;
+  const newestWithTurns = [...list].sort(byNewest).find((s) => s.turns.length > 0);
+  if (newestWithTurns) return newestWithTurns.id;
+  return savedSession?.id ?? [...list].sort(byNewest)[0]?.id ?? null;
 }
 
 export function useChats() {
   const [sessions, setSessions] = useState<ChatSession[]>(() => loadAll());
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(() => loadActiveId(loadAll()));
 
   useEffect(() => {
     saveAll(sessions);
   }, [sessions]);
+
+  useEffect(() => {
+    try {
+      if (activeId) localStorage.setItem(ACTIVE_KEY, activeId);
+      else localStorage.removeItem(ACTIVE_KEY);
+    } catch {
+      /* 存储失败静默 */
+    }
+  }, [activeId]);
 
   /** 新建会话（设为当前，返回 id） */
   const createChat = useCallback((title = '新对话'): string => {

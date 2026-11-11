@@ -35,6 +35,7 @@ class LLMModelConfig(Base):
     model_id = Column(String(100), nullable=False, comment="模型 ID，如 deepseek-chat / gpt-4o-mini")
     temperature = Column(Float, nullable=False, default=0.7, comment="采样温度 0-2")
     is_active = Column(Boolean, nullable=False, default=True, comment="启用状态")
+    fallback_model_id = Column(String(36), nullable=True, comment="备用模型配置ID（失败时降级一次）")
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 

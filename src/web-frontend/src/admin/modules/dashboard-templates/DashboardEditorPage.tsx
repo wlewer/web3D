@@ -28,6 +28,7 @@ import { useDashboardBindingData } from './lib/dashboardBinding';
 import { listDatasources } from '../datasources/api';
 import type { DatasourceRecord } from '../datasources/types';
 import { fetchLayout, isVersionConflict, saveLayout } from './lib/layoutApi';
+import { tf } from '@/i18n/dict';
 
 type Mode = 'edit' | 'preview';
 
@@ -195,7 +196,7 @@ const BlockView: React.FC<{
       {isEdit && selected && (
         <div
           onMouseDown={(e) => onStartResize(e, block.id)}
-          title="拖拽缩放"
+          title={tf('拖拽缩放')}
           style={{
             position: 'absolute',
             right: 2,
@@ -448,7 +449,7 @@ const DashboardEditorPage: React.FC = () => {
     return <div style={{ padding: 32, color: '#ff7875' }}>加载失败：{error}</div>;
   }
   if (!asset) {
-    return <div style={{ padding: 32, color: 'rgba(255,255,255,0.5)' }}>加载模板资产中…</div>;
+    return <div style={{ padding: 32, color: 'rgba(255,255,255,0.5)' }}>{tf('加载模板资产中…')}</div>;
   }
 
   const selected = blocks.find((b) => b.id === selectedId) || null;
@@ -464,7 +465,7 @@ const DashboardEditorPage: React.FC = () => {
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 16px', borderBottom: '1px solid rgba(64,158,255,0.25)', background: '#0c2240' }}>
         <button onClick={() => navigate('/admin/dashboard-templates')} style={btnStyle}>← 返回</button>
         <strong style={{ fontSize: 16 }}>{asset.manifest.name}</strong>
-        <span style={{ color: 'rgba(214,236,255,0.5)', fontSize: 12 }}>编辑模式（拖拽移动 · 右下角缩放 · 双击标题改文字）</span>
+        <span style={{ color: 'rgba(214,236,255,0.5)', fontSize: 12 }}>{tf('编辑模式（拖拽移动 · 右下角缩放 · 双击标题改文字）')}</span>
         {saveHint && (
           <span
             style={{
@@ -527,43 +528,43 @@ const DashboardEditorPage: React.FC = () => {
         {/* 右侧属性面板（仅编辑模式） */}
         {mode === 'edit' && (
           <div style={{ width: 300, borderLeft: '1px solid rgba(64,158,255,0.25)', background: '#0c2240', padding: 16, overflow: 'auto' }}>
-            {!selected && <div style={{ color: 'rgba(214,236,255,0.5)', fontSize: 13 }}>选中一个区块以编辑属性</div>}
+            {!selected && <div style={{ color: 'rgba(214,236,255,0.5)', fontSize: 13 }}>{tf('选中一个区块以编辑属性')}</div>}
             {selected && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div style={{ fontWeight: 600, color: asset.theme.titleColor }}>区块属性 · {selected.type}</div>
-                <label style={labelStyle}>标题</label>
+                <label style={labelStyle}>{tf('标题')}</label>
                 <input style={inputStyle} value={selected.title ?? ''} onChange={(e) => updateBlock(selected.id, { title: e.target.value })} />
 
                 {(selected.type === 'chart' || selected.type === 'map') && (
                   <>
-                    <label style={labelStyle}>图表类型</label>
+                    <label style={labelStyle}>{tf('图表类型')}</label>
                     <select
                       style={inputStyle}
                       value={selected.chartType ?? 'bar'}
                       onChange={(e) => updateBlock(selected.id, { chartType: e.target.value as DashboardChartType })}
                     >
-                      <option value="line">折线图</option>
-                      <option value="bar">柱状图</option>
-                      <option value="pie">饼图</option>
-                      <option value="radar">雷达图</option>
-                      <option value="gauge">仪表盘</option>
-                      <option value="map">地图（需 GeoJSON）</option>
+                      <option value="line">{tf('折线图')}</option>
+                      <option value="bar">{tf('柱状图')}</option>
+                      <option value="pie">{tf('饼图')}</option>
+                      <option value="radar">{tf('雷达图')}</option>
+                      <option value="gauge">{tf('仪表盘')}</option>
+                      <option value="map">{tf('地图（需 GeoJSON）')}</option>
                     </select>
                   </>
                 )}
 
                 {selected.type === 'number' && (
                   <>
-                    <label style={labelStyle}>数值（未绑定数据源时显示）</label>
+                    <label style={labelStyle}>{tf('数值（未绑定数据源时显示）')}</label>
                     <input style={inputStyle} value={selected.value ?? ''} onChange={(e) => updateBlock(selected.id, { value: e.target.value })} />
-                    <label style={labelStyle}>单位</label>
+                    <label style={labelStyle}>{tf('单位')}</label>
                     <input style={inputStyle} value={selected.unit ?? ''} onChange={(e) => updateBlock(selected.id, { unit: e.target.value })} />
                   </>
                 )}
 
                 {selected.type === 'list' && (
                   <>
-                    <label style={labelStyle}>列表项（每行一项，未绑定数据源时显示）</label>
+                    <label style={labelStyle}>{tf('列表项（每行一项，未绑定数据源时显示）')}</label>
                     <textarea
                       style={{ ...inputStyle, height: 100 }}
                       value={(selected.lines ?? []).join('\n')}
@@ -582,8 +583,8 @@ const DashboardEditorPage: React.FC = () => {
                     gap: 8,
                   }}
                 >
-                  <div style={{ fontWeight: 600, color: asset.theme.titleColor, fontSize: 13 }}>数据绑定</div>
-                  <label style={labelStyle}>数据来源</label>
+                  <div style={{ fontWeight: 600, color: asset.theme.titleColor, fontSize: 13 }}>{tf('数据绑定')}</div>
+                  <label style={labelStyle}>{tf('数据来源')}</label>
                   <select
                     style={inputStyle}
                     value={bindingSource}
@@ -594,14 +595,14 @@ const DashboardEditorPage: React.FC = () => {
                       });
                     }}
                   >
-                    <option value="mock">演示数据（mock）</option>
+                    <option value="mock">{tf('演示数据（mock）')}</option>
                     <option value="rest">REST 接口（轮询）</option>
-                    <option value="ws">实时推送（WebSocket）</option>
+                    <option value="ws">{tf('实时推送（WebSocket）')}</option>
                   </select>
 
                   {bindingSource !== 'mock' && (
                     <>
-                      <label style={labelStyle}>数据源</label>
+                      <label style={labelStyle}>{tf('数据源')}</label>
                       <select
                         style={inputStyle}
                         value={selected.binding?.endpoint ?? ''}
@@ -660,11 +661,11 @@ const DashboardEditorPage: React.FC = () => {
                       </span>
 
                       {/* ★ S3：实体作用域 + 阈值告警 */}
-                      <label style={labelStyle}>实体 ID（可选）</label>
+                      <label style={labelStyle}>{tf('实体 ID（可选）')}</label>
                       <input
                         style={inputStyle}
                         value={selected.binding?.entityId ?? ''}
-                        placeholder="如 pump-01（与 3D 标注 entityId 相同即联动）"
+                        placeholder={tf('如 pump-01（与 3D 标注 entityId 相同即联动）')}
                         onChange={(e) =>
                           updateBlock(selected.id, {
                             binding: {
@@ -674,12 +675,12 @@ const DashboardEditorPage: React.FC = () => {
                           })
                         }
                       />
-                      <label style={labelStyle}>告警阈值（可选）</label>
+                      <label style={labelStyle}>{tf('告警阈值（可选）')}</label>
                       <input
                         style={inputStyle}
                         type="number"
                         value={selected.binding?.alertAbove ?? ''}
-                        placeholder="数值超过它即显示「告警」"
+                        placeholder={tf('数值超过它即显示「告警」')}
                         onChange={(e) =>
                           updateBlock(selected.id, {
                             binding: {
@@ -693,7 +694,7 @@ const DashboardEditorPage: React.FC = () => {
                   )}
                 </div>
 
-                <label style={labelStyle}>强调色（边框/选中）</label>
+                <label style={labelStyle}>{tf('强调色（边框/选中）')}</label>
                 <input type="color" value={asset.theme.accent} onChange={(e) => updateBlock(selected.id, { border: `1px solid ${e.target.value}` })} />
 
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>

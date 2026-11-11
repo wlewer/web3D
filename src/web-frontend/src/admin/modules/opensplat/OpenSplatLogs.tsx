@@ -20,6 +20,7 @@ import {
   ApartmentOutlined, NodeIndexOutlined, ClusterOutlined, ThunderboltOutlined, CheckOutlined,
 } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 const { Paragraph } = Typography;
@@ -62,7 +63,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
 
   /** ★ v2.28 批量删除选中任务的日志文件 */
   const handleBatchDeleteLogs = async () => {
-    if (logSelectedKeys.length === 0) { message.warning('请先选择要删除的日志'); return; }
+    if (logSelectedKeys.length === 0) { message.warning(tf('请先选择要删除的日志')); return; }
     setBatchDelLogLoading(true);
     try {
       const uids = logSelectedKeys.map((k) => String(k));
@@ -84,7 +85,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         message.error(d.detail || '批量删除失败');
       }
     } catch (e: any) {
-      message.error('批量删除日志失败: ' + (e.message || '网络错误'));
+      message.error(tf('批量删除日志失败:') + (e.message || '网络错误'));
     } finally {
       setBatchDelLogLoading(false);
     }
@@ -93,23 +94,23 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   /** ★ v2.29 停止训练中的任务（早停并保存） */
   const handleStopTraining = async (task: any) => {
     const tid = task.task_id || task.uid;
-    if (!tid) { message.warning('无法获取任务ID'); return; }
+    if (!tid) { message.warning(tf('无法获取任务ID')); return; }
 
     // 确认弹窗
     Modal.confirm({
-      title: '确认停止训练？',
+      title: tf('确认停止训练？'),
       content: (
         <div>
-          <p>任务 <strong>{tid}</strong> 正在训练中，停止后将：</p>
+          <p>{tf('任务')} <strong>{tid}</strong> {tf('正在训练中，停止后将：')}</p>
           <ul style={{ margin: 0, paddingLeft: 20 }}>
-            <li>优雅收尾当前检查点（保存已训练的 PLY）</li>
-            <li>写入 sidecar meta.json（可用于后续精修）</li>
-            <li>标记为「已完成」状态（非取消/失败）</li>
+            <li>{tf('优雅收尾当前检查点（保存已训练的 PLY）')}</li>
+            <li>{tf('写入 sidecar meta.json（可用于后续精修）')}</li>
+            <li>{tf('标记为「已完成」状态（非取消/失败）')}</li>
           </ul>
         </div>
       ),
-      okText: '确认停止',
-      cancelText: '继续训练',
+      okText: tf('确认停止'),
+      cancelText: tf('继续训练'),
       okType: 'danger',
       icon: <StopOutlined />,
       onOk: async () => {
@@ -128,11 +129,11 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
             message.success(`任务 ${tid} 已停止（容器由后端收尾一并清理）`);
           } else {
             const d = await stopResp.json().catch(() => ({}));
-            message.error(d.detail || `停止失败`);
+            message.error(d.detail || tf('停止失败'));
           }
           fetchTasks(pagination.current, pagination.pageSize); // 刷新当前页
         } catch (e: any) {
-          message.error('停止请求异常: ' + (e.message || ''));
+          message.error(tf('停止请求异常:') + (e.message || ''));
         } finally {
           setStoppingTaskId(null);
         }
@@ -218,7 +219,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         console.log('[Logs] fetch aborted, silent ignore:', e?.message);
       } else {
         console.error('[Logs] all retries exhausted:', e);
-        message.error('加载任务列表失败：' + (e?.message || '请检查网络或刷新页面'));
+        message.error(tf('加载任务列表失败：') + (e?.message || '请检查网络或刷新页面'));
       }
     } finally {
       setLoading(false);  // ★ 无论如何都解除 loading（防止页面卡白）
@@ -357,32 +358,32 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         body: JSON.stringify({ path: targetPath }),
       });
       if (resp.ok) {
-        message.success('已打开文件目录');
+        message.success(tf('已打开文件目录'));
       } else {
         const d = await resp.json().catch(() => ({}));
         message.error(d.detail || '打开目录失败');
       }
     } catch (e: any) {
-      message.error('请求异常: ' + (e.message || ''));
+      message.error(tf('请求异常:') + (e.message || ''));
     }
   };
 
   // 指标卡片数据（结构化提炼，供快速复盘）
   const metricCards = logMetrics ? [
-    { label: '参与图片', value: logMetrics.image_count, unit: '张' },
-    { label: '注册图片', value: logMetrics.register_images, unit: '张' },
-    { label: '训练步数', value: logMetrics.train_steps, unit: '步' },
-    { label: '最终 Loss', value: logMetrics.final_loss, unit: '' },
-    { label: '最优 Loss', value: logMetrics.best_loss, unit: '' },
-    { label: '最终高斯数', value: logMetrics.final_gauss_count, unit: '' },
-    { label: '新增高斯', value: logMetrics.gauss_added, unit: '' },
-    { label: '剔除高斯', value: logMetrics.gauss_culled, unit: '' },
-    { label: 'BA 迭代', value: logMetrics.ba_iterations, unit: '次' },
-    { label: 'BA 误差', value: logMetrics.ba_final_cost, unit: 'px' },
+    { label: tf('参与图片'), value: logMetrics.image_count, unit: '张' },
+    { label: tf('注册图片'), value: logMetrics.register_images, unit: '张' },
+    { label: tf('训练步数'), value: logMetrics.train_steps, unit: '步' },
+    { label: tf('最终 Loss'), value: logMetrics.final_loss, unit: '' },
+    { label: tf('最优 Loss'), value: logMetrics.best_loss, unit: '' },
+    { label: tf('最终高斯数'), value: logMetrics.final_gauss_count, unit: '' },
+    { label: tf('新增高斯'), value: logMetrics.gauss_added, unit: '' },
+    { label: tf('剔除高斯'), value: logMetrics.gauss_culled, unit: '' },
+    { label: tf('BA 迭代'), value: logMetrics.ba_iterations, unit: '次' },
+    { label: tf('BA 误差'), value: logMetrics.ba_final_cost, unit: 'px' },
     // v1.3 精修 / SSIM 门禁指标（有精修日志时展示）
-    { label: '源步数', value: logMetrics.refine_source_step, unit: '步' },
-    { label: '有效总步数', value: logMetrics.refine_effective_n, unit: '步' },
-    { label: '高斯 before→after', value: logMetrics.refine_source_gauss && logMetrics.refine_output_gauss
+    { label: tf('源步数'), value: logMetrics.refine_source_step, unit: '步' },
+    { label: tf('有效总步数'), value: logMetrics.refine_effective_n, unit: '步' },
+    { label: tf('高斯 before→after'), value: logMetrics.refine_source_gauss && logMetrics.refine_output_gauss
         ? `${Number(logMetrics.refine_source_gauss).toLocaleString()}→${Number(logMetrics.refine_output_gauss).toLocaleString()}` : undefined, unit: '' },
     { label: 'SSIM before→after', value: logMetrics.ssim_before != null && logMetrics.ssim_after != null
         ? `${Number(logMetrics.ssim_before).toFixed(3)}→${Number(logMetrics.ssim_after).toFixed(3)}${logMetrics.ssim_improved ? ' ▲' : ''}` : undefined, unit: '' },
@@ -403,22 +404,22 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       setLogContent((prev) => prev + '\n' + (data?.log || ''));
       if (data?.total_lines) setLogTotalLines(data.total_lines);
     } catch (e: any) {
-      message.error('加载更多日志失败：' + (e?.message || ''));
+      message.error(tf('加载更多日志失败：') + (e?.message || ''));
     } finally {
       setLogLoadingMore(false);
     }
   };
 
   const statusTag = (s: string) => {
-    if (s === 'completed') return <Tag color="green" icon={<CheckCircleOutlined />}>完成</Tag>;
-    if (s === 'failed') return <Tag color="red" icon={<CloseCircleOutlined />}>失败</Tag>;
-    if (s === 'processing') return <Tag color="blue" icon={<SyncOutlined spin />}>训练中</Tag>;
+    if (s === 'completed') return <Tag color="green" icon={<CheckCircleOutlined />}>{tf('完成')}</Tag>;
+    if (s === 'failed') return <Tag color="red" icon={<CloseCircleOutlined />}>{tf('失败')}</Tag>;
+    if (s === 'processing') return <Tag color="blue" icon={<SyncOutlined spin />}>{tf('训练中')}</Tag>;
     return <Tag>{s || '—'}</Tag>;
   };
 
   const columns: any[] = [
     {
-      title: '任务 ID', key: 'id', width: 170, ellipsis: true,
+      title: tf('任务 ID'), key: 'id', width: 170, ellipsis: true,
       render: (_: any, r: any) => (
         <Tooltip title={r.task_id || r.uid}>
           <Text strong style={{ fontSize: 12 }}>{r.task_id || r.uid}</Text>
@@ -426,7 +427,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       ),
     },
     {
-      title: '状态', key: 'status', width: 160,
+      title: tf('状态'), key: 'status', width: 160,
       render: (_: any, r: any) => {
         const isProcessing = r.status === 'processing';
         // ★ 单一进度真源：用 step_info 重算 floor(step/total*100)，与日志抽屉/面板进度完全对齐
@@ -452,7 +453,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
               />
             )}
             {isProcessing && (!progress || progress <= 0) && (
-              <Text type="secondary" style={{ fontSize: 10 }}>准备中...</Text>
+              <Text type="secondary" style={{ fontSize: 10 }}>{tf('准备中...')}</Text>
             )}
             {/* 显示阶段信息（如果有） */}
             {r.phase && isProcessing && (
@@ -467,30 +468,30 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       },
     },
     {
-      title: '设备', key: 'device', width: 70,
+      title: tf('设备'), key: 'device', width: 70,
       render: (_: any, r: any) => r.device ? <Tag style={{ margin: 0 }}>{String(r.device).toUpperCase()}</Tag> : <Text type="secondary">—</Text>,
     },
     {
-      title: '迭代', key: 'iters', width: 70,
+      title: tf('迭代'), key: 'iters', width: 70,
       render: (_: any, r: any) => r.iters ? <Text style={{ fontSize: 12 }}>{r.iters}</Text> : <Text type="secondary">—</Text>,
     },
     {
-      title: '开始时间', key: 'started_at', width: 155,
+      title: tf('开始时间'), key: 'started_at', width: 155,
       render: (_: any, r: any) => <Text style={{ fontSize: 12 }}>{r.started_at || r.created_at || '—'}</Text>,
     },
     {
-      title: '结束时间', key: 'finished_at', width: 155,
+      title: tf('结束时间'), key: 'finished_at', width: 155,
       render: (_: any, r: any) => <Text style={{ fontSize: 12 }}>{r.finished_at || '—'}</Text>,
     },
     {
-      title: '操作', key: 'action', width: 220, fixed: 'right',
+      title: tf('操作'), key: 'action', width: 220, fixed: 'right',
       render: (_: any, r: any) => {
         const isProcessing = r.status === 'processing';
         const tid = r.task_id || r.uid;
         return (
           <Space size={4}>
             {/* 打开日志目录 */}
-            <Tooltip title="打开日志目录">
+            <Tooltip title={tf('打开日志目录')}>
               <Button
                 size="small"
                 icon={<FolderOpenOutlined />}
@@ -529,7 +530,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
           {/* ★ v2.28 批量删除日志 */}
           <Popconfirm
             title={logSelectedKeys.length > 0 ? `确认批量删除 ${logSelectedKeys.length} 个日志？` : '请先勾选要删除的日志'}
-            description="只删除 .log 文件，不影响 PLY 模型和工作目录"
+            description={tf('只删除 .log 文件，不影响 PLY 模型和工作目录')}
             onConfirm={handleBatchDeleteLogs}
             okText="确认删除"
             cancelText="取消"
@@ -548,7 +549,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
               <SyncOutlined spin /> {fastRefreshing ? '1s 高频刷新中' : '自动刷新中'}
             </Tag>
           )}
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchTasks(pagination.current, pagination.pageSize)}>刷新</Button>
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchTasks(pagination.current, pagination.pageSize)}>{tf('刷新')}</Button>
         </Space>
       }
     >
@@ -574,7 +575,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
             showTotal: (t) => `共 ${t} 个任务`,
           }}
           onChange={(p) => fetchTasks(p.current, p.pageSize)}
-          locale={{ emptyText: <Empty description="暂无训练任务记录" /> }}
+          locale={{ emptyText: <Empty description={tf('暂无训练任务记录')} /> }}
           scroll={{ x: 800 }}
         />
       </Spin>
@@ -639,12 +640,12 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
           }
           // 阶段定义
           const phases = [
-            { key: 'colmap_feature', label: 'COLMAP 特征提取', icon: <ApartmentOutlined />, color: '#f59e0b' },
-            { key: 'colmap_matcher', label: 'COLMAP 匹配', icon: <NodeIndexOutlined />, color: '#f97316' },
-            { key: 'colmap_mapper', label: 'COLMAP 稀疏重建', icon: <ClusterOutlined />, color: '#ef4444' },
-            { key: 'training', label: 'OpenSplat 训练', icon: <ThunderboltOutlined />, color: '#6366f1' },
-            { key: 'done', label: '已完成', icon: <CheckCircleOutlined />, color: '#22c55e' },
-            { key: 'failed', label: '失败/已停止', icon: <CloseCircleOutlined />, color: '#ef4444' },
+            { key: 'colmap_feature', label: tf('COLMAP 特征提取'), icon: <ApartmentOutlined />, color: '#f59e0b' },
+            { key: 'colmap_matcher', label: tf('COLMAP 匹配'), icon: <NodeIndexOutlined />, color: '#f97316' },
+            { key: 'colmap_mapper', label: tf('COLMAP 稀疏重建'), icon: <ClusterOutlined />, color: '#ef4444' },
+            { key: 'training', label: tf('OpenSplat 训练'), icon: <ThunderboltOutlined />, color: '#6366f1' },
+            { key: 'done', label: tf('已完成'), icon: <CheckCircleOutlined />, color: '#22c55e' },
+            { key: 'failed', label: tf('失败/已停止'), icon: <CloseCircleOutlined />, color: '#ef4444' },
           ];
           // 找到当前阶段索引
           const phaseKeys = phases.map(p => p.key);
@@ -658,7 +659,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
                   {currentTask && statusTag(currentTask.status)}
                   {currentTask?.device && <Tag style={{ fontSize: 11, margin: 0 }}>{String(currentTask.device).toUpperCase()}</Tag>}
                   {currentTask?.iters && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters}</Tag>}
-                  {currentTask?.result_url && <Tag color="blue" style={{ fontSize: 11, margin: 0 }}>已出结果</Tag>}
+                  {currentTask?.result_url && <Tag color="blue" style={{ fontSize: 11, margin: 0 }}>{tf('已出结果')}</Tag>}
                 </Space>
                 {stepInfo && (
                   <Tag color={currentPhase === 'training' ? 'blue' : 'default'} style={{ fontSize: 11, margin: 0 }}>

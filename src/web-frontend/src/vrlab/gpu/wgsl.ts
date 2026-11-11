@@ -449,6 +449,14 @@ export interface RenderShaderOptions {
   bins?: number;
   /** 静止画面冻结排序（相机/内容不变时跳过 proj+sort） */
   staticSkip?: boolean;
+  /** ACES 色调映射（对齐产品 viewer26 的 tonemapping=aces） */
+  tonemap?: boolean;
+  /** 色调映射前的曝光倍数 */
+  exposure?: number;
+  /** 暗角强度（对齐产品 0.15） */
+  vignette?: number;
+  /** Bloom 强度（对齐产品 0.2） */
+  bloom?: number;
   /** present pass 输出锐化强度（0 关闭；DRS 放大时建议 0.2~0.5） */
   sharpen?: number;
   /** 离屏渲染目标相对画布的缩放（DRS） */
@@ -514,6 +522,18 @@ export const WGSL_PRESENT_TEMPLATE = /* wgsl */ `
 
   const SHARPEN: f32 = __SHARPEN__;   // 0 = 关闭；建议 0.2~0.5（DRS 放大时改善锐度）
   const ENC_SRGB: bool = __SRGB__;    // 是否做 sRGB 编码（产品基线 Spark 不做，默认 false）
+  const TM_ACES: bool = __TONEMAP__;   // 是否做 ACES 色调映射（产品 viewer26 settings.json: tonemapping=aces）
+  const TM_EXPOSURE: f32 = __EXPOSURE__;
+  const VIG_INTENSITY: f32 = __VIG__;   // 暗角强度（产品 0.15）
+  const VIG_INNER: f32 = __VIGIN__;     // 内半径（产品 0.3）
+  const VIG_OUTER: f32 = __VIGOUT__;    // 外半径（产品 0.75）
+  const BLOOM_INTENSITY: f32 = __BLOOM__; // Bloom 强度（产品 0.2，近似实现）
+
+  /** ACES Filmic 近似（Narkowicz 拟合），与 PlayCanvas 常用实现同族 */
+  fn acesFilm(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+  }
 
   @fragment
   fn fs(in: VOut) -> @location(0) vec4<f32> {
@@ -529,6 +549,26 @@ export const WGSL_PRESENT_TEMPLATE = /* wgsl */ `
       c = c + (c - blur) * SHARPEN;
       c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    // Bloom（近似）：宽邻域 4 抽样求亮部低频（实测 12 抽样无画质收益，故保留低成本版）
+    if (BLOOM_INTENSITY > 0.0) {
+      var acc = vec3<f32>(0.0);
+      let dd = __TEXEL__ * 6.0;
+      acc = acc + textureSample(src, samp, in.uv + vec2<f32>( dd.x, 0.0)).rgb;
+      acc = acc + textureSample(src, samp, in.uv + vec2<f32>(-dd.x, 0.0)).rgb;
+      acc = acc + textureSample(src, samp, in.uv + vec2<f32>(0.0,  dd.y)).rgb;
+      acc = acc + textureSample(src, samp, in.uv + vec2<f32>(0.0, -dd.y)).rgb;
+      var glow = (acc * 0.25);
+      glow = max(glow - vec3<f32>(0.55), vec3<f32>(0.0));
+      c = c + glow * BLOOM_INTENSITY;
+    }
+    // 暗角：按到画面中心的归一化半径做平滑衰减
+    if (VIG_INTENSITY > 0.0) {
+      let d2 = (in.uv - vec2<f32>(0.5)) * 2.0;
+      let r = length(d2);
+      let t = smoothstep(VIG_INNER, VIG_OUTER, r);
+      c = c * (1.0 - VIG_INTENSITY * t);
+    }
+    if (TM_ACES) { c = acesFilm(c * TM_EXPOSURE); }
     if (ENC_SRGB) { c = srgb(c); }
     return vec4<f32>(c, 1.0);
   }
@@ -536,12 +576,18 @@ export const WGSL_PRESENT_TEMPLATE = /* wgsl */ `
 
 
 /** 生成 present 着色器（锐化强度 + 是否 sRGB 编码 + 纹理像素步长） */
-export function buildPresentShader(opts: { sharpen?: number; encodeSrgb?: boolean; texel?: [number, number] }): string {
+export function buildPresentShader(opts: { sharpen?: number; encodeSrgb?: boolean; texel?: [number, number]; tonemap?: boolean; exposure?: number; vignette?: number; bloom?: number }): string {
   const [tw, th] = opts.texel ?? [1 / 1000, 1 / 1000];
   return WGSL_PRESENT_TEMPLATE
     .replace('__SHARPEN__', (opts.sharpen ?? 0).toFixed(3))
     .replace('__SRGB__', opts.encodeSrgb ? 'true' : 'false')
-    .replace('__TEXEL__', `vec2<f32>(${tw.toFixed(6)}, ${th.toFixed(6)})`);
+    .replace('__TONEMAP__', opts.tonemap ? 'true' : 'false')
+    .replace('__EXPOSURE__', (opts.exposure ?? 1).toFixed(3))
+    .replace('__VIG__', (opts.vignette ?? 0).toFixed(3))
+    .replace('__VIGIN__', '0.300')
+    .replace('__VIGOUT__', '0.750')
+    .replace('__BLOOM__', (opts.bloom ?? 0).toFixed(3))
+    .replaceAll('__TEXEL__', `vec2<f32>(${tw.toFixed(6)}, ${th.toFixed(6)})`);
 }
 
 

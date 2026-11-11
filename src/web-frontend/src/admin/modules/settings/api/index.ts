@@ -85,10 +85,21 @@ export interface EndpointsResponse {
   updatedAt: string | null;
 }
 
+/** AI 参数顾问连通测试结果（后端不返回 Key） */
+export interface AiLlmTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  enabled?: boolean;
+  status?: number;
+  latency_ms?: number;
+  error?: string;
+  retryable?: boolean;
+}
+
 export const settingsApi = {
   /**
-   * 获取所有 API 密钥配置
-   */
+   * 获取所有 API 密钥配置   */
   getApiKeys: () => {
     return axiosInstance.get<ApiKeysResponse>('/settings/api-keys');
   },
@@ -110,6 +121,14 @@ export const settingsApi = {
     return axiosInstance.post<{ message: string; added: number; updated: number }>(
       '/settings/api-keys/sync',
     );
+  },
+
+  /**
+   * 测试「AI 大模型参数顾问」配置（按库里已保存的配置真发 1 token）
+   * 注意：只探 /models 会误判（Key 有效但模型未开通），所以后端直接打 chat。
+   */
+  testAiLlmConfig: () => {
+    return axiosInstance.post<AiLlmTestResult>('/settings/api-keys/ai-llm/test', {});
   },
 
   /**
@@ -137,6 +156,14 @@ export const settingsApi = {
   /** 保存全局渲染默认配置 */
   saveRenderDefaults: (value: any) => {
     return axiosInstance.put<{ message: string }>('/settings/render-defaults', { value });
+  },
+
+  /** ★ 编辑器外观：画布背景配色盘（公开读 / 管理员写） */
+  getEditorAppearance: () => {
+    return axiosInstance.get<{ value: { version?: number; defaultId: string; backgrounds: { id: string; label: string; color: string }[] } }>('/settings/editor-appearance');
+  },
+  saveEditorAppearance: (value: { defaultId: string; backgrounds: { id: string; label: string; color: string }[] }) => {
+    return axiosInstance.put<{ message?: string }>('/settings/editor-appearance', { value });
   },
 
 };

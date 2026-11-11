@@ -225,3 +225,33 @@ def test_asset_issue_ok(tmp_path):
     p = tmp_path / "a.webp"
     p.write_bytes(b"data")
     assert _helpers.asset_issue_for("m", "model_url", p, "high") == []
+
+
+# ---------------------------------------------------------------- 扫描分级（默认不全量）
+def test_default_run_excludes_full_scan_checks():
+    """默认巡检不得跑源码全量扫描；必须由 full_scan=True 显式开启。"""
+    import asyncio
+    from app.services import platform_health as ph
+
+    full = {c["name"] for c in ph._CHECKS.values() if c.get("full_scan")}
+    assert {"route_shadow", "api_contract", "unawaited_coroutine"} <= full
+
+    rep = asyncio.run(ph.run_checks(deep=False, persist=False))
+    assert rep["full_scan"] is False
+    assert not (set(rep["checks_run"]) & full), "默认巡检不应包含全量扫描项"
+    assert full <= set(rep["skipped_full"]), "被跳过的全量项必须如实披露"
+
+
+# ---------------------------------------------------------------- LLM 错误分类（E2' G）
+def test_llm_error_retryable_classification():
+    """只有限流/超时/5xx 可重试；参数/鉴权/校验错误不可重试（避免无效降级）。"""
+    from app.services.llm.llm_client import _parse_error
+
+    assert _parse_error(429, "{}")["retryable"] is True
+    assert _parse_error(500, "{}")["retryable"] is True
+    assert _parse_error(503, "{}")["retryable"] is True
+    assert _parse_error(408, "{}")["retryable"] is True
+    assert _parse_error(400, "{}")["retryable"] is False
+    assert _parse_error(401, "{}")["retryable"] is False
+    assert _parse_error(404, "{}")["retryable"] is False
+    assert _parse_error(422, "{}")["retryable"] is False

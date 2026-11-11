@@ -11,7 +11,7 @@
  * 暴露：running / ready / progress / logs / run / clearLogs
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createAgentSystem, DeepSeekProvider, resourcePlugin, web3dHost } from '@/agent';
+import { createAgentSystem, DeepSeekProvider, resourcePlugin, knowledgePlugin, catalogPlugin, healthPlugin, errorPlugin, growthPlugin, web3dHost } from '@/agent';
 import type { AgentSystem } from '@/agent/system';
 import { ModelConfigProvider } from '../services/ModelConfigProvider';
 import { promptForContext } from '../services/contextPrompts';
@@ -22,7 +22,7 @@ export interface UseAgentResult {
   ready: boolean;
   progress: ProgressItem[];
   logs: ExecLogItem[];
-  run: (text: string, opts?: { onToken?: (delta: string) => void }) => Promise<string>;
+  run: (text: string, opts?: { onToken?: (delta: string) => void; onTool?: (call: { name: string }) => void }) => Promise<string>;
   /** 中断当前执行（AbortController，商业级「停止生成」） */
   stop: () => void;
   clearLogs: () => void;
@@ -38,7 +38,11 @@ function guessCategory(name: string): ExecLogItem['category'] {
 
 const LOG_PREVIEW_LEN = 120;
 
-export function useAgent(modelConfigId?: string, context?: string): UseAgentResult {
+export function useAgent(
+  modelConfigId?: string,
+  context?: string,
+  confirmWrite?: (info: { type: string; risk: string; description: string; payload: unknown }) => Promise<boolean>,
+): UseAgentResult {
   const [system, setSystem] = useState<AgentSystem | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressItem[]>([]);
@@ -56,10 +60,17 @@ export function useAgent(modelConfigId?: string, context?: string): UseAgentResu
         const provider = modelConfigId ? new ModelConfigProvider(modelConfigId) : new DeepSeekProvider();
         const s = await createAgentSystem({
           host: web3dHost,
-          plugins: [resourcePlugin],
+          plugins: [resourcePlugin, knowledgePlugin, catalogPlugin, healthPlugin, errorPlugin, growthPlugin],
           provider,
           systemPrompt: promptForContext(context ?? 'system'),
         });
+        // ★ 审计闭环：把该会话的每次工具调用批量上报（失败不阻塞对话）
+        try {
+          const { installAudit, newAuditSession } = await import('@/agent/audit/auditSink');
+          installAudit(s.bus, { sessionId: newAuditSession(), plane: 'admin' });
+          // ★ 写操作人工确认闸（read 不询问；write/destructive 必须用户点确认）
+          if (confirmWrite) s.bus.setConfirmer(confirmWrite);
+        } catch { /* 审计不可用不影响对话 */ }
         if (alive) setSystem(s);
       } catch {
         /* 初始化失败：ready=false，UI 提示 */
@@ -68,10 +79,10 @@ export function useAgent(modelConfigId?: string, context?: string): UseAgentResu
     return () => {
       alive = false;
     };
-  }, [modelConfigId, context]);
+  }, [modelConfigId, context, confirmWrite]);
 
   const run = useCallback(
-    async (text: string, opts?: { onToken?: (delta: string) => void }): Promise<string> => {
+    async (text: string, opts?: { onToken?: (delta: string) => void; onTool?: (call: { name: string }) => void }): Promise<string> => {
       if (!system) return '系统初始化中，请稍候…';
       // 每个 run 一个独立 AbortController（P0：effect 必须 return 清理 abort，防「面板关了还在跑」）
       const controller = new AbortController();
@@ -87,6 +98,7 @@ export function useAgent(modelConfigId?: string, context?: string): UseAgentResu
             onToken: opts?.onToken,
             onTool: (call) => {
               lastCallNameRef.current = call.name;
+              opts?.onTool?.(call);
               const key = `p-${Date.now()}-${call.name}`;
               setProgress((prev) => [
                 ...prev,

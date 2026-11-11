@@ -13,9 +13,9 @@
  *
  * @phase 后台接入 · UI-1/2/3/4 + 设计图对齐（docs/mage-UI/deepseek_html_20260819_ec82d8.html）
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { App as AntApp, Avatar, Button, Modal, Tag } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { App as AntApp, Avatar, Button, Drawer, Modal, Tag } from 'antd';
 import { UserOutlined, LogoutOutlined } from '@ant-design/icons';
 import axiosInstance from '../../core/providers/axios';
 import { Sidebar } from './components/Sidebar';
@@ -26,10 +26,14 @@ import { InputArea } from './components/InputArea';
 import { ExecLogDrawer } from './components/ExecLogDrawer';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { ModelFormModal } from './components/ModelFormModal';
+import { GrowthDrawer } from './components/GrowthDrawer';
 import { useChats } from './hooks/useChats';
+import { useChatRunner } from './hooks/useChatRunner';
+import { deleteMemoryConversation } from './services/memorySync';
 import { useAgent } from './hooks/useAgent';
 import { useConnectionStatus } from './hooks/useConnectionStatus';
 import type { ModelConfig } from './types';
+import { tf } from '@/i18n/dict';
 
 /** ★ v0.2.18 修复：移除原 useRef aliveRef + useEffect(() => () => aliveRef.current=false)，
  *   原写法在 React StrictMode 双 mount 下，cleanup 立即把 aliveRef.current 置 false，
@@ -39,6 +43,16 @@ import type { ModelConfig } from './types';
  *   即使真卸载，setState 也不会引发 UI 崩溃（React 18+ 已支持，在 dev 模式仅给 warning）。 */
 const AiAssistantPage: React.FC = () => {
   const { modal, message } = AntApp.useApp();
+
+  // ★ 降级必须显式告知（ADR-002：不许静默换模型）
+  useEffect(() => {
+    const onFallback = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      message.warning(`主模型不可用（${d.from || '主模型'}），已切换备用模型：${d.to || '备用'}`, 5);
+    };
+    window.addEventListener('agent:model-fallback', onFallback as EventListener);
+    return () => window.removeEventListener('agent:model-fallback', onFallback as EventListener);
+  }, [message]);
   const navigate = useNavigate();
 
   // 会话 + Agent + 连接
@@ -46,16 +60,33 @@ const AiAssistantPage: React.FC = () => {
 
   // 模型列表（UI-3：自建模型切换；配置中心抽屉共用同一份数据）
   const [models, setModels] = useState<ModelConfig[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState(''); // '' = 系统默认
+  // ★ 记住上次选的模型：浮动 Dock 与完整页共用同一选择，避免"页面用 A、Dock 偷偷用系统默认"
+  const [selectedModelId, setSelectedModelId] = useState<string>(() => {
+    try { return localStorage.getItem('ai-model-v1') || ''; } catch { return ''; }
+  }); // '' = 系统默认
+  const modelIdRef = useRef(selectedModelId);   // loadModels 里做校验时读 ref，避免把副作用塞进 setState 回调
+  useEffect(() => {
+    modelIdRef.current = selectedModelId;
+    try {
+      if (selectedModelId) localStorage.setItem('ai-model-v1', selectedModelId);
+      else localStorage.removeItem('ai-model-v1');
+    } catch { /* 忽略 */ }
+  }, [selectedModelId]);
   const loadModels = useCallback(async () => {
     try {
       const resp = await axiosInstance.get<ModelConfig[]>('/llm/models');
-      const data = resp.data;
-      setModels(data || []);
+      const data = resp.data || [];
+      setModels(data);
+      // 上次选的模型被删/不可用 → 显式告知并退回系统默认（不静默切换）
+      const cur = modelIdRef.current;
+      if (cur && !data.some((m) => m.id === cur)) {
+        setSelectedModelId('');
+        message.warning('上次使用的模型已不可用，已切回系统默认');
+      }
     } catch {
       /* 拦截器已提示 */
     }
-  }, []);
+  }, [message]);
   useEffect(() => {
     loadModels();
   }, [loadModels]);
@@ -67,78 +98,103 @@ const AiAssistantPage: React.FC = () => {
   const [logsOpen, setLogsOpen] = useState(false);
   // 设置 → 配置中心抽屉 + 新增/编辑模型弹窗 + 个人中心
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [growthOpen, setGrowthOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingModel, setEditingModel] = useState<ModelConfig | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  const agent = useAgent(selectedModelId || undefined, context);
+  // ★ 巡检台「AI 诊断」跳转过来：?ask=… → 预填输入框（只预填、不自动发送，避免误扣额度/误操作）
+  const [searchParams, setSearchParams] = useSearchParams();
+  const askHandledRef = useRef(false);
+  useEffect(() => {
+    if (askHandledRef.current) return;
+    const ask = searchParams.get('ask');
+    if (!ask) return;
+    askHandledRef.current = true;
+    setInput(ask);
+    const next = new URLSearchParams(searchParams);
+    next.delete('ask');
+    setSearchParams(next, { replace: true }); // 清参数：刷新不会重复预填
+  }, [searchParams, setSearchParams]);
+
+  const agent = useAgent(selectedModelId || undefined, context, useCallback((info) => new Promise<boolean>((resolve) => {
+    modal.confirm({
+      title: `确认执行写操作：${info.type}`,
+      content: (
+        <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+          <div style={{ color: '#595959' }}>{info.description}</div>
+          <pre style={{ marginTop: 8, maxHeight: 160, overflow: 'auto', background: '#fafafa', padding: 8, borderRadius: 4, fontSize: 11 }}>
+            {JSON.stringify(info.payload ?? {}, null, 2)}
+          </pre>
+          <div style={{ color: '#cf1322' }}>风险级别：{info.risk}。确认后立即生效，可在执行日志中追溯。</div>
+        </div>
+      ),
+      okText: '确认执行', cancelText: '取消', okButtonProps: { danger: info.risk === 'destructive' },
+      onOk: () => resolve(true), onCancel: () => resolve(false),
+    });
+  }), [modal]));
   const { connected, checking } = useConnectionStatus();
+
+  // 窄屏（手机/小窗）：侧栏改为抽屉、聊天列满宽、隐藏右侧轨道（Chrome 设备模式口径）
+  const [narrow, setNarrow] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    const apply = () => setNarrow(mq.matches);
+    apply();
+    mq.addEventListener?.('change', apply);
+    return () => mq.removeEventListener?.('change', apply);
+  }, []);
 
   const activeSession = sessions.find((s) => s.id === activeId) ?? null;
   const turns = activeSession?.turns ?? [];
 
-  /** 最近一次用户消息（重试用） */
-  const lastUserTextRef = useRef<string>('');
-
-  /** 执行一条用户消息：占位 assistant 气泡 → 流式写入 → 完成/失败回写 */
-  const doRun = useCallback(
-    async (text: string) => {
-      if (agent.running || !agent.ready) return;
-      let chatId = activeId;
-      if (!chatId) chatId = createChat();
-      lastUserTextRef.current = text;
-      const assistantId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      appendTurn(chatId, { role: 'user', text, createdAt: Date.now() });
-      appendTurn(chatId, { id: assistantId, role: 'assistant', text: '', pending: true, createdAt: Date.now() });
-      let acc = '';
-      try {
-        const final = await agent.run(text, {
-          onToken: (delta) => {
-            acc += delta;
-            updateTurn(chatId, assistantId, { text: acc });
-          },
-        });
-        // 流式内容优先；final 兜底（agent 可能返回「已完成。」空回答占位）
-        updateTurn(chatId, assistantId, { text: acc || final || '已完成。', pending: false });
-      } catch (e: any) {
-        const msg = e?.name === 'AbortError' ? '已停止生成。' : `⚠️ 调用失败：${e?.message || e}`;
-        updateTurn(chatId, assistantId, { text: msg, pending: false, error: e?.name !== 'AbortError' });
-        if (e?.name !== 'AbortError') message.error('执行失败，请查看执行日志');
-      }
-    },
-    [agent, activeId, createChat, appendTurn, updateTurn, message],
+  /** 执行内核（与浮动 Dock 共用，避免两套 doRun 漂移） */
+  const chatsRef = useMemo(
+    () => ({
+      activeId, createChat, appendTurn, updateTurn,
+      // 会话记忆需要标题（首条消息前是"新对话"，写入后再更新）
+      getTitle: (id: string) => sessions.find((x) => x.id === id)?.title,
+    }),
+    [activeId, createChat, appendTurn, updateTurn, sessions],
   );
+  const onRunFailure = useCallback((m: string) => message.error(tf(m)), [message]);
+  const memoryOpts = useMemo(() => ({ agentId: selectedModelId || 'system-default' }), [selectedModelId]);
+  const { run: doRun, retry: handleRetry } = useChatRunner(agent, chatsRef, onRunFailure, memoryOpts);
 
   /** 发送：写入用户消息 → Agent 执行 → 回写结果 */
-  const handleSend = useCallback(() => {
+  const handleSend = useCallback((atts?: { name: string; kind: string; size?: number }[]) => {
     const text = input.trim();
     if (!text || agent.running || !agent.ready) return;
-    setInput('');
-    void doRun(text);
-  }, [input, agent, doRun]);
+    const suffix = atts?.length
+      ? `
 
-  /** 重试：用最近一次用户消息重新执行 */
-  const handleRetry = useCallback(() => {
-    if (agent.running) return;
-    const text = lastUserTextRef.current;
-    if (text) void doRun(text);
-  }, [agent, doRun]);
+【附件】${atts.map((a) => `${a.name}${a.size ? `（${Math.max(1, Math.round(a.size / 1024))}KB）` : ''}`).join('、')}`
+      : '';
+    setInput('');
+    void doRun(text + suffix);
+  }, [input, agent, doRun]);
 
   const handleDeleteChat = useCallback(
     (id: string) => {
       modal.confirm({
-        title: '删除会话',
-        content: '该会话的历史消息将被移除（本地存储），确定删除？',
-        okText: '删除',
+        title: tf('删除会话'),
+        content: tf('该会话的历史消息将被移除（本地存储），确定删除？'),
+        okText: tf('删除'),
         okButtonProps: { danger: true },
-        onOk: () => removeChat(id),
+        onOk: () => {
+          removeChat(id);
+          // 服务端会话记忆同步删除（失败不影响本地删除）
+          deleteMemoryConversation(id);
+        },
       });
     },
     [modal, removeChat],
   );
 
   const handleLogout = useCallback(() => {
-    modal.confirm({ title: '退出登录', content: '确定退出当前账号？', onOk: () => navigate('/admin/login') });
+    modal.confirm({ title: tf('退出登录'), content: tf('确定退出当前账号？'), onOk: () => navigate('/admin/login') });
   }, [modal, navigate]);
 
   /** 删除模型配置（配置中心抽屉）—— 立即从 state 移除 + 后台 GET 兜底刷新 */
@@ -176,7 +232,7 @@ const AiAssistantPage: React.FC = () => {
         setSelectedModelId(created.id);
         message.success(`已新增并使用「${created.name}」`);
       } else {
-        message.success('配置已保存');
+        message.success(tf('配置已保存'));
       }
       // 后台兜底再 GET 一次，确保与服务端最终一致
       loadModels().catch((err) => console.warn('[Models] reload after save failed', err));
@@ -185,26 +241,55 @@ const AiAssistantPage: React.FC = () => {
   );
 
   return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 64px)', background: '#fff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}>
-      {/* 左：可折叠侧栏 */}
-      <Sidebar
-        collapsed={collapsed}
-        onToggle={() => setCollapsed((v) => !v)}
-        sessions={sessions}
-        activeId={activeId}
-        onSelect={selectChat}
-        onNewChat={() => createChat()}
-        onDelete={handleDeleteChat}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenProfile={() => setProfileOpen(true)}
-        onLogout={handleLogout}
-      />
+    // ★ 高度按后台 Content 的真实可视角算：顶栏 64 + Content 上下 padding 24*2，否则底部输入框会被裁掉；
+    //   窄屏再用负 margin 抵消 Content 的 24px 内边距，避免手机上聊天列被两侧留白挤成一条
+    <div style={{
+      display: 'flex',
+      height: narrow ? 'calc(100vh - 64px)' : 'calc(100vh - 112px)',
+      margin: narrow ? -24 : 0,
+      background: '#fff',
+      borderRadius: narrow ? 0 : 16,
+      overflow: 'hidden',
+      boxShadow: narrow ? 'none' : '0 20px 25px -5px rgba(0,0,0,0.1)',
+    }}>
+      {/* 左：桌面=可折叠侧栏；窄屏=抽屉（侧栏常驻会吃掉本就不够的宽度） */}
+      {narrow ? (
+        <Drawer placement="left" width={300} open={navOpen} onClose={() => setNavOpen(false)} closable={false} styles={{ body: { padding: 0 } }}>
+          <Sidebar
+            collapsed={false}
+            onToggle={() => setNavOpen(false)}
+            sessions={sessions}
+            activeId={activeId}
+            onSelect={(id) => { selectChat(id); setNavOpen(false); }}
+            onNewChat={() => { createChat(); setNavOpen(false); }}
+            onDelete={handleDeleteChat}
+            onOpenSettings={() => { setSettingsOpen(true); setNavOpen(false); }}
+            onOpenProfile={() => { setProfileOpen(true); setNavOpen(false); }}
+            onLogout={handleLogout}
+          />
+        </Drawer>
+      ) : (
+        <Sidebar
+          collapsed={collapsed}
+          onToggle={() => setCollapsed((v) => !v)}
+          sessions={sessions}
+          activeId={activeId}
+          onSelect={selectChat}
+          onNewChat={() => createChat()}
+          onDelete={handleDeleteChat}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenProfile={() => setProfileOpen(true)}
+          onLogout={handleLogout}
+        />
+      )}
 
       {/* 右：主交互区 */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <TopNav
-          collapsed={collapsed}
-          onToggle={() => setCollapsed((v) => !v)}
+          narrow={narrow}
+          onOpenNav={() => setNavOpen(true)}
+          onOpenGrowth={() => setGrowthOpen(true)}
+          title={activeSession?.title}
           onOpenLogs={() => setLogsOpen(true)}
           connected={connected}
           checking={checking}
@@ -213,13 +298,18 @@ const AiAssistantPage: React.FC = () => {
           onSelectModel={setSelectedModelId}
         />
         <ChatArea
+          narrow={narrow}
           turns={turns}
           running={agent.running}
           onStop={agent.stop}
           onRetry={handleRetry}
         />
-        <ProgressPanel items={agent.progress} />
+        {/* 与聊天列同宽：外面这层内边距必须和 ChatArea 一致，否则面板会比消息宽出一截 */}
+        <div style={{ padding: narrow ? '0 10px' : '0 32px' }}>
+          <ProgressPanel items={agent.progress} />
+        </div>
         <InputArea
+          narrow={narrow}
           value={input}
           onChange={setInput}
           onSend={handleSend}
@@ -245,6 +335,9 @@ const AiAssistantPage: React.FC = () => {
         onDeleteModel={handleDeleteModel}
       />
 
+      {/* 智能体成长：经验库 / 改进提案 / 研究想法 */}
+      <GrowthDrawer open={growthOpen} onClose={() => setGrowthOpen(false)} />
+
       {/* 新增/编辑模型弹窗（预设下拉 + Temperature + 新增并使用） */}
       <ModelFormModal
         open={formOpen}
@@ -255,16 +348,16 @@ const AiAssistantPage: React.FC = () => {
 
       {/* 个人中心（设计图占位：账号信息 + 退出） */}
       <Modal
-        title="个人中心"
+        title={tf('个人中心')}
         open={profileOpen}
         onCancel={() => setProfileOpen(false)}
         footer={null}
       >
         <div style={{ textAlign: 'center', padding: '12px 0 20px' }}>
           <Avatar size={64} icon={<UserOutlined />} style={{ background: '#cbd5e1', marginBottom: 12 }} />
-          <div style={{ fontSize: 16, fontWeight: 600, color: '#0f172a' }}>超级管理员</div>
-          <div style={{ fontSize: 12, color: '#94a3b8', margin: '4px 0 16px' }}>系统管理员 · 全部权限</div>
-          <Tag color="success">在线</Tag>
+          <div style={{ fontSize: 16, fontWeight: 600, color: '#0f172a' }}>{tf('超级管理员')}</div>
+          <div style={{ fontSize: 12, color: '#94a3b8', margin: '4px 0 16px' }}>{tf('系统管理员 · 全部权限')}</div>
+          <Tag color="success">{tf('在线')}</Tag>
         </div>
         <Button block icon={<LogoutOutlined />} danger onClick={handleLogout}>
           退出登录

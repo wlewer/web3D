@@ -5,6 +5,7 @@
 import React, { useState } from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -118,7 +119,7 @@ export const TextBlockPlugin: IComponentPlugin = {
   category: ComponentCategory.BASIC_UI,
   version: '1.0.0',
   icon: '📝',
-  description: '富文本区块，支持HTML内容渲染',
+  description: tf('富文本区块，支持HTML内容渲染'),
 
   renderer: TextBlockRenderer as React.FC<Record<string, unknown>>,
   editor: TextBlockEditor as React.FC<Record<string, unknown>>,

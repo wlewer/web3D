@@ -24,6 +24,7 @@
  */
 import React, { useState } from 'react';
 import type { ModelAnnotation } from '../3d/annotations/types/ModelAnnotationTypes';
+import type { Language } from '@/i18n';
 
 export interface AnnotationPanelProps {
   /** 是否显示 */
@@ -49,7 +50,7 @@ export interface AnnotationPanelProps {
   /** 点击"定位"按钮回调（聚焦到 3D 视图） */
   onFocus?: (id: string) => void;
   /** 语言 */
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
 }
 
 export const AnnotationPanel: React.FC<AnnotationPanelProps> = ({

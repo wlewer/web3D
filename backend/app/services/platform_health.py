@@ -15,6 +15,7 @@
   · 命令行：scripts/ops_health_check.py（cron 每 15 分钟，先 dry-run）
 """
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -43,6 +44,51 @@ DISK_WARN_GB = 15.0
 
 # ==================== 注册表（插件化入口） ====================
 _CHECKS: dict[str, dict] = {}
+# 检查结果 TTL 缓存：name -> (ts, raw_issues)
+# ★ 仅对**源码静态扫描类**（route_shadow / unawaited_coroutine / api_contract / 依赖探测）
+#   启用：它们与业务数据无关、源码在两次打开页面之间通常没变，每次全量重扫纯属浪费
+#   （实测 route_shadow 1.6s + unawaited 0.89s + api_contract 0.37s ≈ 2.85s，占首屏 95%）。
+#   真实性保障：命中缓存时每条 issue 带 `cached_age_s`，且 rep.cached_checks 列出被复用项；
+#   `fix=True`（自修）永不读缓存，避免"修完还看到旧结论"。
+_CHECK_CACHE: dict[str, tuple] = {}
+
+# 进程探测缓存：PowerShell CIM 查询实测 0.5s/次，而"是否有建造进程"只需秒级新鲜度。
+# 仅非 fix 模式复用（fix 时实时探测，避免繁忙判定过期导致误操作）。
+_PROCS_CACHE = [0.0, []]   # [ts, procs]
+_PROCS_TTL = 20.0
+
+# ---- 源码内容签名（用于全量扫描的"未变更即复用"） ----
+# 实测：901 个源文件、内容哈希 ~91ms；而三个源码扫描合计 ~2.86s、tsc ~12s。
+# 与 ESLint --cache(metadata) / TS --incremental 同思路，但这里用**内容哈希**，避免 mtime 变更导致误失效。
+_SIG_ROOTS = (ROOT / "backend" / "app", ROOT / "src" / "web-frontend" / "src")
+_SIG_EXT = {".py", ".ts", ".tsx", ".js", ".jsx"}
+
+
+def _src_signature() -> str:
+    import hashlib
+    h = hashlib.sha1()
+    for r in _SIG_ROOTS:
+        if not r.is_dir():
+            continue
+        for p in sorted(r.rglob("*")):
+            if not p.is_file() or p.suffix not in _SIG_EXT:
+                continue
+            if "__pycache__" in p.parts or "node_modules" in p.parts:
+                continue
+            try:
+                h.update(p.read_bytes())
+            except Exception:  # noqa: BLE001 —— 读不到就跳过（下次签名变化会自然失效）
+                continue
+    return h.hexdigest()[:16]
+
+
+def _procs_cached() -> list:
+    ts, val = _PROCS_CACHE
+    if (time.time() - ts) <= _PROCS_TTL:
+        return list(val)
+    v = _splat_procs()
+    _PROCS_CACHE[0], _PROCS_CACHE[1] = time.time(), list(v)
+    return v
 
 
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
@@ -72,7 +118,8 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                    fixable: bool = False, title: str = "", only_deep: bool = False,
                    default_severity: str = "medium", description: str = "",
                    boundary: str = "", fixer: Optional[str] = None,
-                   module: str = "", route: str = "", entry: str = ""):
+                   module: str = "", route: str = "", entry: str = "",
+                   cache_ttl: float = 0, full_scan: bool = False):
     """注册一个巡检项（插件化入口）。checker 签名：fn(ctx) -> list[dict]（可为 async）。
 
     返回的 dict 至少含：kind / severity(high|medium|low) / detail；
@@ -113,6 +160,8 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                          "default_severity": default_severity,
                          "description": description, "boundary": boundary,
                          "fixer": fixer, "module": module, "route": route, "entry": entry,
+                         "cache_ttl": cache_ttl,
+                         "full_scan": bool(full_scan),
                          "plugin_module": getattr(fn, "__module__", "") or "",
                          "_contract_errors": errs}
         return fn
@@ -142,6 +191,8 @@ class Ctx:
     procs: list = field(default_factory=list)
     ports: dict = field(default_factory=dict)
     rows: list = field(default_factory=list)
+    # 本轮是否落库（预览/预热=False）：部分"只报一次"的检查只允许在可追溯的运行里消费事件
+    persist: bool = True
 
     @property
     def busy(self) -> bool:
@@ -446,7 +497,7 @@ def check_router_mounts(ctx: Ctx) -> list:
             for m in missing]
 
 
-@register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True,
+@register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True, cache_ttl=120, full_scan=True,
                 title="前端类型检查（深度，慢）", default_severity="high", module="前端工程",
                 route="", entry="web-frontend(tsc)",
                 description="跑 tsc --noEmit 抓 TypeScript 类型错误（约 1~2 分钟，仅深度巡检执行）。",
@@ -741,17 +792,28 @@ def _row_status_now(task_id, row_id) -> Optional[str]:
 # ==================== 运行器 ====================
 async def run_checks(*, deep: bool = False, fix: bool = False,
                      scope: Optional[str] = None, kinds: Optional[list] = None,
-                     trigger: str = "manual", persist: bool = True) -> dict:
-    """执行全部（或指定）检查项。绝不抛异常：单个检查器失败变成 checker_error。
+                     trigger: str = "manual", persist: bool = True,
+                     full_scan: bool = False) -> dict:
+    """执行检查项。绝不抛异常：单个检查器失败变成 checker_error。
+
+    ★ 2026-11-10（扫描分级）：**默认只跑轻量检查，绝不跑全量扫描**。
+      全量扫描（源码全树扫描 route_shadow / api_contract / unawaited_coroutine、tsc 类型检查）
+      必须由显式开关触发：`full_scan=True`（deep=True 等价隐含全量）。
 
     trigger：manual(后台点击) | auto(调度器) | cli(命令行) —— 落库用于历史区分。
     persist：是否写入 health_runs（默认写；批量内部调用可关）。
     """
+    full_scan = bool(full_scan or deep)
     _t0 = time.time()
-    ctx = Ctx(deep=deep, fix=fix,
-              procs=_splat_procs(),
-              ports={name: _port_ok(port) for port, name in PORTS})
-    ctx.rows = _active_rows()
+    # ★ 2026-11-10（可用性关键修复）：巡检内部全是同步 CPU/IO 密集调用（源码扫描 / subprocess /
+    #   DB 查询）。原来直接跑在事件循环里 ⇒ 巡检期间**全站接口被阻塞**（实测 /health 从 5ms 涨到 18.9s，
+    #   用户体感就是"一点巡检全站卡"）。现全部下放线程池，事件循环保持响应。
+    procs = await asyncio.to_thread(_splat_procs if fix else _procs_cached)
+    ports: dict = {}
+    for _port, _name in PORTS:
+        ports[_name] = await asyncio.to_thread(_port_ok, _port)
+    ctx = Ctx(deep=deep, fix=fix, procs=procs, ports=ports, persist=persist)
+    ctx.rows = await asyncio.to_thread(_active_rows)
     # ★ 2026-11-06（#81 分阶段放开自愈）：settings.fix_plugins 为**白名单**（空=不限制）。
     #   自动巡检按"先只开 services"的策略跑时，task_consistency 等仍按 dry-run 出报告。
     _fix_allow = None
@@ -765,9 +827,24 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
     selected = [c for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))
                 if (not scope or c["scope"] == scope)
                 and (not kinds or c["name"] in kinds)
-                and (deep or not c["only_deep"])]
+                and (deep or not c["only_deep"])
+                and (full_scan or not c.get("full_scan"))]
+    # 因未开全量而被跳过的检查项（如实披露；全量模式下为空）
+    skipped_full = [] if full_scan else [
+        c["name"] for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))
+        if c.get("full_scan") and (not scope or c["scope"] == scope)
+        and (not kinds or c["name"] in kinds)]
+
+    # 源码签名惰性计算：只在需要"全量扫描复用/写入"时算一次；未开全量则零成本
+    _sig_holder = {"v": None}
+
+    def _run_sig() -> str:
+        if _sig_holder["v"] is None:
+            _sig_holder["v"] = _src_signature()
+        return _sig_holder["v"]
 
     issues, lines, ran = [], [], []
+    cached_names: list = []
     for c in selected:
         ran.append(c["name"])
         _ctx = ctx
@@ -775,11 +852,42 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
             from dataclasses import replace as _dc_replace
             _ctx = _dc_replace(ctx, fix=False)   # 只对该插件降级为 dry-run，其余共享同一份快照
         try:
-            res = c["fn"](_ctx)
-            if asyncio.iscoroutine(res):
-                res = await res
+            # ★ TTL 缓存 + 源码签名（仅静态扫描类；fix 模式永不读缓存）
+            _ttl = float(c.get("cache_ttl") or 0)
+            _age = None
+            res = None
+            if _ttl > 0 and not fix:
+                _hit = _CHECK_CACHE.get(c["name"])
+                if _hit:
+                    _ts, _csig, _cres = _hit
+                    _fresh = (time.time() - _ts) <= _ttl
+                    _same_src = False
+                    if c.get("full_scan"):
+                        # 源码内容未变 ⇒ 即使超 TTL 也可安全复用（保留 1 小时兜底上限）
+                        _same_src = (_csig is not None and _csig == _run_sig()
+                                     and (time.time() - _ts) <= 3600)
+                    if _fresh or _same_src:
+                        res = copy.deepcopy(_cres)
+                        _age = time.time() - _ts
+                        cached_names.append(c["name"])
+            if res is None:
+                if asyncio.iscoroutinefunction(c["fn"]):
+                    res = await c["fn"](_ctx)
+                else:
+                    # 同步检查器下放线程：避免其 CPU/IO 占用事件循环（见上）
+                    res = await asyncio.to_thread(c["fn"], _ctx)
+                    if asyncio.iscoroutine(res):
+                        res = await res
+                if _ttl > 0 and not fix:
+                    _CHECK_CACHE[c["name"]] = (
+                        time.time(),
+                        (_run_sig() if c.get("full_scan") else None),
+                        copy.deepcopy(list(res or [])),
+                    )
             for it in (res or []):
                 it = dict(it)
+                if _age is not None:
+                    it["cached_age_s"] = int(_age)
                 it.setdefault("severity", c.get("default_severity", "medium"))
                 it["check"] = c["name"]
                 it["scope"] = c["scope"]
@@ -808,11 +916,29 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
     # 级别优先：high → medium → low（同级按 scope/kind 稳定排序）
     issues.sort(key=lambda i: (i.get("severity_rank", 1), i.get("scope") or "", i.get("kind") or ""))
 
+    # ★ v1.2 §3 规则层：静默（带到期）+ 根因抑制。只做标注——问题照常列出，不隐藏、不删除；
+    #   被标注的条目不参与状态色计算（否则"静默"就等于自欺）。规则库坏了按"未静默"继续。
+    rule_stats: dict = {}
+    try:
+        from app.services import health_silence as _hsilence
+        rule_stats = _hsilence.apply_rules(issues)
+    except Exception as _e:  # noqa: BLE001 —— 规则层绝不影响巡检
+        logger.warning(f"[health] 静默/抑制规则应用失败（按未静默处理）: {type(_e).__name__}: {_e}")
+
     audit(lines)
     counts = {"total": len(issues),
               "high": sum(1 for i in issues if i.get("severity") == "high"),
               "medium": sum(1 for i in issues if i.get("severity") == "medium"),
               "low": sum(1 for i in issues if i.get("severity") == "low")}
+    # 计入状态色的只有"未被静默、未被抑制"的问题（suppressed 单独披露，不藏）
+    _eff = [i for i in issues if not (i.get("silenced") or i.get("inhibited_by"))]
+    active_counts = {"total": len(_eff),
+                     "high": sum(1 for i in _eff if i.get("severity") == "high"),
+                     "medium": sum(1 for i in _eff if i.get("severity") == "medium"),
+                     "low": sum(1 for i in _eff if i.get("severity") == "low")}
+    counts["suppressed"] = counts["total"] - active_counts["total"]
+    counts["silenced"] = sum(1 for i in issues if i.get("silenced"))
+    counts["inhibited"] = sum(1 for i in issues if i.get("inhibited_by"))
     # ★ 修复真实性汇总：attempted=尝试修复数，verified=复核确认已生效数，unverified=命令已发但未确认。
     #   "最终完成修复"以 verified 为准，绝不用 attempted 冒充修好（避免假绿/摆设）。
     _att = [i for i in issues if i.get("fix_verified") is not None]
@@ -827,13 +953,31 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "checks_run": ran,
         "issues": issues,
         "counts": counts,
-        "status": status_color(counts),      # green | yellow | red
-        "healthy": counts["high"] == 0,
+        "active_counts": active_counts,      # 计入状态色的口径（排除静默/抑制）
+        "rules": {                           # 规则层自证：本轮静默/抑制了多少、哪条根因
+            "silenced": counts["silenced"],
+            "inhibited": counts["inhibited"],
+            "suppressed": counts["suppressed"],
+            "expired_now": int(rule_stats.get("expired_now") or 0),
+            "inhibit_rules": rule_stats.get("inhibit_rules") or {},
+        },
+        "status": status_color(active_counts),   # 状态色只按未被静默/抑制的问题算
+        "healthy": active_counts["high"] == 0,
         "fixed_count": fix_report["verified"],   # ★ 只算"复核确认生效"，不把意图/未确认当已修
         "fix_report": fix_report,
         "duration_ms": int((time.time() - _t0) * 1000),
         "audit_lines": lines,
+        "cached_checks": cached_names,   # 本轮复用 TTL 缓存的检查项（UI 可据此标注"缓存 Ns"）
+        "full_scan": bool(full_scan),    # 本轮是否含全量扫描
+        "skipped_full": skipped_full,    # 未开全量而被跳过的检查项（如实披露）
     }
+    # 进程自证（只读）：供页面显示"后端已运行多久 / 第几次启动"，避免"偷偷重启还显示绿"
+    try:
+        from app.services import runtime_meta as _rt
+        rep["runtime"] = _rt.info()
+    except Exception:  # noqa: BLE001
+        rep["runtime"] = {}
+
     if persist:
         # ★ 问题生命周期台账：本次出现的 new/ongoing，本次跑了但消失的→resolved
         #   （只对 checks_run 内的项判恢复，避免"局部/定向巡检"把没跑到的项误判为已恢复）。
@@ -864,6 +1008,46 @@ try:  # noqa: SIM105
     from app.services import health_plugins as _health_plugins  # noqa: F401
 except Exception:  # noqa: BLE001
     pass
+
+
+# ==================== 预览结果（stale-while-revalidate） ====================
+# ★ 2026-11-10（可用性）：页面打开时的"预览巡检"不再同步跑全量扫描。
+#   返回最近一次结果（带 stale_age_s 披露新鲜度），超过 TTL 则**后台**刷新，请求立即返回。
+#   目的：巡检再慢也不阻塞页面与其它接口（实测同步扫描会把 /health 从 5ms 拖到 18.9s）。
+_PREVIEW: dict = {"ts": 0.0, "rep": None}
+_PREVIEW_TTL = 30.0
+_PREVIEW_TASK = None
+
+
+async def _refresh_preview() -> None:
+    global _PREVIEW_TASK
+    try:
+        rep = await run_checks(deep=False, persist=False, trigger="manual")
+        _PREVIEW["ts"], _PREVIEW["rep"] = time.time(), rep
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        _PREVIEW_TASK = None
+
+
+async def get_preview(*, trigger: str = "manual", force: bool = False) -> dict:
+    """取预览：有旧结果立即返回（披露 age）；过期则后台刷新；仅首次无结果才同步跑一次。
+
+    force=True：**同步重跑并覆盖缓存**。只给"刚改完规则/配置，需要立刻看到效果"的显式操作使用
+    （否则会出现"规则已解除、列表还挂着已静默标签"的假象）。
+    """
+    global _PREVIEW_TASK
+    rep = _PREVIEW.get("rep")
+    if rep is None or force:
+        rep = await run_checks(deep=False, persist=False, trigger=trigger)
+        _PREVIEW["ts"], _PREVIEW["rep"] = time.time(), rep
+        return rep
+    age = time.time() - float(_PREVIEW.get("ts") or 0)
+    if age > _PREVIEW_TTL and _PREVIEW_TASK is None:
+        _PREVIEW_TASK = asyncio.create_task(_refresh_preview())
+    out = dict(rep)
+    out["stale_age_s"] = int(age)
+    return out
 
 
 def format_report(rep: dict) -> str:

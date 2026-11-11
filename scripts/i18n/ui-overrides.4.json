@@ -1,0 +1,11 @@
+{
+ "巡检中心": {"en-US":"Inspection center","ja-JP":"検査センター","ko-KR":"검사 센터","fr-FR":"Centre d'inspection","ru-RU":"Центр проверок","es-ES":"Centro de inspección","de-DE":"Inspektionszentrum","pt-BR":"Centro de inspeção","ar-SA":"مركز الفحص"},
+ "查看全部": {"en-US":"View all","ja-JP":"すべて表示","ko-KR":"전체 보기","fr-FR":"Tout afficher","ru-RU":"Показать все","es-ES":"Ver todo","de-DE":"Alle anzeigen","pt-BR":"Ver tudo","ar-SA":"عرض الكل"},
+ "全部": {"en-US":"All","ja-JP":"すべて","ko-KR":"전체","fr-FR":"Tout","ru-RU":"Все","es-ES":"Todos","de-DE":"Alle","pt-BR":"Todos","ar-SA":"الكل"},
+ "次": {"en-US":"times","ja-JP":"回","ko-KR":"회","fr-FR":"fois","ru-RU":"раз","es-ES":"veces","de-DE":"Mal","pt-BR":"vezes","ar-SA":"مرات"},
+ "近": {"en-US":"Last","ja-JP":"直近","ko-KR":"최근","fr-FR":"Derniers","ru-RU":"Последние","es-ES":"Últimos","de-DE":"Letzte","pt-BR":"Últimos","ar-SA":"آخر"},
+ "处理": {"en-US":"Process","ja-JP":"処理","ko-KR":"처리","fr-FR":"Traiter","ru-RU":"Обработать","es-ES":"Procesar","de-DE":"Bearbeiten","pt-BR":"Processar","ar-SA":"معالجة"},
+ "立即巡检": {"en-US":"Run inspection now","ja-JP":"今すぐ点検","ko-KR":"즉시 점검","fr-FR":"Lancer l'inspection","ru-RU":"Запустить проверку","es-ES":"Ejecutar inspección","de-DE":"Prüfung jetzt starten","pt-BR":"Executar inspeção","ar-SA":"تشغيل الفحص الآن"},
+ "最近活动": {"en-US":"Recent activity","ja-JP":"最近のアクティビティ","ko-KR":"최근 활동","fr-FR":"Activité récente","ru-RU":"Последние действия","es-ES":"Actividad reciente","de-DE":"Letzte Aktivitäten","pt-BR":"Atividade recente","ar-SA":"النشاط الأخير"},
+ "快捷入口": {"en-US":"Quick access","ja-JP":"クイックアクセス","ko-KR":"빠른 실행","fr-FR":"Accès rapide","ru-RU":"Быстрый доступ","es-ES":"Accesos rápidos","de-DE":"Schnellzugriff","pt-BR":"Acesso rápido","ar-SA":"وصول سريع"}
+}

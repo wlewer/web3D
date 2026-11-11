@@ -112,15 +112,16 @@ function toModelRef(raw: any): ModelRef | null {
     return null;
   }
 
-  // 流式判定：必须与实际选用的 URL / 库标记一致
-  //   （不再用 `!!raw.streamUrl`——stream_url 存在但被 streamUsable 否决时，
-  //     选了源文件却标 streaming 会造成下游误判；ModelLoader 虽有防御，但标记本身就该准）
-  const streaming = ext === 'json' || raw.format === 'streaming';
-
   const rc = raw.metadataJson?.renderConfig ?? raw.metadata_json?.renderConfig;
   const sizeRaw = raw.fileSize ?? raw.file_size;
   // 模型自带镜头（原始 JSON 字符串）：选底模时采纳为场景默认机位，见 types.cameraPoseFromModel
   const camRaw = raw.cameraParams ?? raw.camera_params;
+  // 流式判定：必须与实际选用的 URL / 库标记一致
+  //   （不再用 `!!raw.streamUrl`——stream_url 存在但被 streamUsable 否决时，
+  //     选了源文件却标 streaming 会造成下游误判；ModelLoader 虽有防御，但标记本身就该准）
+  // ★ 2026-11-09：LOD 包（lod-meta.json）**不要回落**成 meta.json —— ModelLoader 已支持
+  //   「按最细层瓦片自解码」；硬替换会中断分级加载（实测 AbortError + 长时间空白）。
+  const streaming = ext === 'json' || raw.format === 'streaming';
   return {
     modelId: String(raw.id),
     name: raw.displayName || raw.name || '未命名模型',
@@ -183,6 +184,52 @@ export async function fetchModels(options?: {
   return refs
     .filter(isSpaceBaseModel)
     .sort((a, b) => Number(isSpaceCategory(b)) - Number(isSpaceCategory(a)) || (b.fileSize ?? 0) - (a.fileSize ?? 0));
+}
+
+/* ==========================================================================
+ * 编辑器外观（画布背景配色盘）—— 后台唯一真源
+ * ========================================================================== */
+
+export interface BgOption {
+  id: string;
+  label: string;
+  color: string;
+  /** ★ 2026-11-10：透明档（画布 alpha=0，由宿主渐变承接） */
+  transparent?: boolean;
+}
+
+export interface EditorAppearance {
+  defaultId: string;
+  backgrounds: BgOption[];
+}
+
+/** 后台没配/接口失败时的兜底色板（黑白 + 3 色，保证编辑器永远有背景可选） */
+export const FALLBACK_BG_PALETTE: EditorAppearance = {
+  defaultId: 'ink',
+  backgrounds: [
+    { id: 'ink', label: '曜石黑', color: '#0b1120' },
+    { id: 'paper', label: '宣纸白', color: '#f5f6f8' },
+    { id: 'navy', label: '深海蓝', color: '#0d2137' },
+    { id: 'slate', label: '雾灰', color: '#e8eaf0' },
+  ],
+};
+
+/**
+ * 读取后台配色盘。**失败绝不抛**：背景色只是观感，拿不到就用兜底色板，
+ * 不能因为一个设置接口把整个编辑器卡在加载态。
+ */
+export async function fetchEditorAppearance(): Promise<EditorAppearance> {
+  try {
+    const resp = await axiosInstance.get<{ value?: EditorAppearance }>('/settings/editor-appearance');
+    const v = resp?.data?.value;
+    if (!v || !Array.isArray(v.backgrounds) || v.backgrounds.length === 0) return FALLBACK_BG_PALETTE;
+    const colors = v.backgrounds.filter((b) => b && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(b.color));
+    // 保留 transparent 标记（后端白名单已校验，仅布尔）
+    if (!colors.length) return FALLBACK_BG_PALETTE;
+    return { defaultId: v.defaultId || colors[0].id, backgrounds: colors };
+  } catch {
+    return FALLBACK_BG_PALETTE;
+  }
 }
 
 /* ==========================================================================
@@ -300,7 +347,21 @@ export function loadLocalDoc(): SceneDocument | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SceneDocument;
     return parsed && Array.isArray(parsed.instances) ? parsed : null;
-  } catch {
+  } catch (e) {
+    // ★ 这里静默返回 null 的代价是**用户的离线草稿无声消失**：断网期间编辑的内容
+    //   只剩这一份，解析失败（配额截断/手工改坏/版本不兼容）后界面看起来就是"没有草稿"，
+    //   用户不会知道是自己没存过还是存了读不出。留痕，且把可恢复线索（长度/前缀）带出来。
+    let size = 0;
+    try {
+      size = (localStorage.getItem(LOCAL_KEY) || '').length;
+    } catch {
+      size = -1;   // 连读都读不到（隐私模式/配额）
+    }
+    console.warn('[scene-composer] 离线草稿不可用（内容未丢失前请勿再次覆盖暂存）', {
+      reason: (e as Error)?.message,
+      bytes: size,
+      key: LOCAL_KEY,
+    });
     return null;
   }
 }
@@ -337,6 +398,11 @@ export const sceneApi = {
       panels: doc.panels ?? [],
       // ★ B2：场景封面随整集保存落库（scenes.cover_url）；null = 未设置/已移除
       coverUrl: doc.coverUrl ?? null,
+      // ★ 看板距离剔除阈值（2026-11-07 修案）：这个键此前**从不在载荷里**，
+      //   后端又去读一个不存在的列（scene.panelCullM），于是编辑器设的值永远进不了清单，
+      //   前台恒回退 30m 且全链路零报错。证据与判据见 tests/verify_scene_settings_roundtrip.py。
+      //   落库位置是 scenes.data.panel.cullM（零迁移），接口契约保持顶层同名。
+      panelCullM: doc.panelCullM ?? null,
       // ★ 语音导览总开关（P1）：随整集保存落库（scenes.data JSON 列，零迁移）
       //   null = 未设置（后端按「开启」处理）；后端 SceneUpdate.data 已支持该字段
       data: doc.data ?? null,

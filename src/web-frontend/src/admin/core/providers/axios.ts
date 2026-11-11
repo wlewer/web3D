@@ -6,6 +6,15 @@
 
 import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { message } from '@/shared/message';
+import { reportError, isCanceledError } from '@/core/errors/errorReporter';
+
+// 扩展 axios 配置：silent=true 的后台同步（会话记忆等）失败不弹 toast、不进异常采集
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    silent?: boolean;
+  }
+}
+import { dictLookup } from '@/i18n/dict';
 
 // ===== snake_case → camelCase 转换 =====
 function snakeToCamel(str: string): string {
@@ -149,7 +158,14 @@ axiosInstance.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     // 从 localStorage 获取 token
     const token = localStorage.getItem('access_token');
-    
+
+    // ★ 后端固定文案 i18n：把当前界面语言带给后端，后端在响应出口翻译 HTTPException.detail
+    //   （后端只读本地 locales/*.json，零 API 依赖；未命中回落中文）
+    if (config.headers) {
+      const lang = localStorage.getItem('language') || 'zh-CN';
+      config.headers['Accept-Language'] = lang;
+    }
+
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
       console.log('[Axios Request]', {
@@ -190,6 +206,28 @@ axiosInstance.interceptors.response.use(
       !(response.data instanceof ArrayBuffer)
     ) {
       response.data = transformKeys(response.data);
+
+      // ★ 后端固定提示文案（成功响应里的 message / detail）跟随界面语言：
+      //   后端有 100+ 处 `{"message": "中文"}`（生成进度、保存结果等），逐个改后端不现实；
+      //   这里按"中文原文"查本地字典（同一份 translation-cache.json），未命中原样返回 —— 零风险。
+      //  只翻译"后端固定提示"：命中本地字典才替换；且**排除业务型接口**（AI 对话/Agent），
+      //  那里 message 可能是用户原文回显，翻译会改变语义（安全边界）。
+      const url = String(response.config?.url || '');
+      const isBusinessText = /\/(llm|agent|chat|ai)\//i.test(url);
+      const lang = localStorage.getItem('language') || 'zh-CN';
+      if (lang !== 'zh-CN' && !isBusinessText) {
+        const d = response.data as Record<string, unknown>;
+        if (typeof d.message === 'string') d.message = dictLookup(d.message, lang);
+        if (typeof d.detail === 'string') d.detail = dictLookup(d.detail as string, lang);
+      }
+    }
+    // ★ 性能事件：慢接口（>=3s）进总控台（kind=perf），让"性能问题"也能被监测到
+    try {
+      if (duration >= 3000 && !String(response.config.url || '').includes('/system/errors')) {
+        reportError('perf', new Error(`SLOW ${response.config.method?.toUpperCase()} ${response.config.url} ${duration}ms`));
+      }
+    } catch {
+      /* 采集失败不影响业务 */
     }
     console.log(`[API Success] ${response.config.method?.toUpperCase()} ${response.config.url} - ${duration}ms`);
     return response;
@@ -244,6 +282,29 @@ axiosInstance.interceptors.response.use(
     }
 
     // ===== 其他错误统一处理 =====
+    // ★ 5xx / 断网 = 用户当场遇到的接口故障，同步进总控台（kind=api）。
+    //   只报这两类：4xx 多为业务校验，报进去只会变成噪声。上报本身用 fetch（见 errorReporter），
+    //   不会再走本拦截器，不会形成循环；失败静默，绝不影响原有提示逻辑。
+    try {
+      const path = originalRequest?.url || '';
+      // 主动取消（切页/卸载/重复请求）不是故障；上报接口自身也不采（防自激增噪）
+      // silent=true 的后台同步（如会话记忆）失败不采集，避免把"记忆写失败"当成用户可见故障
+      const silent = error.config?.silent === true;
+      const skip = isCanceledError(error) || path.includes('/system/errors') || silent;
+      if (!skip && error.response && (error.response.status ?? 0) >= 500) {
+        reportError('api', new Error(`HTTP ${error.response.status} ${error.config?.method?.toUpperCase() || ''} ${path}`));
+      } else if (!skip && !error.response && error.request) {
+        reportError('api', new Error(`网络错误 ${error.config?.method?.toUpperCase() || ''} ${path}`));
+      }
+    } catch {
+      /* 采集失败不影响业务 */
+    }
+
+    // ★ silent 请求（会话记忆同步等后台写）失败不弹全局错误，交给调用方静默处理
+    if (error.config?.silent === true) {
+      return Promise.reject(error);
+    }
+
     if (error.response) {
       const { status, data } = error.response;
 

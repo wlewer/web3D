@@ -1,10 +1,11 @@
 {
   "roomSelected": true,
   "tabs": [
-    "机位已记录",
+    "机位●",
     "介绍",
     "展示",
-    "自动巡航"
+    "巡航",
+    "空间"
   ],
   "publishBeforeTabs": {
     "publishTop": 103,
@@ -14,19 +15,25 @@
   "displayTab": {
     "found": true,
     "inViewport": true,
-    "top": 329,
+    "top": 326,
     "panelBottom": 942
   },
   "introTab": {
     "found": true,
     "inViewport": true,
-    "top": 188,
+    "top": 185,
     "panelBottom": 942
   },
   "coverTab": {
     "found": true,
     "inViewport": true,
-    "top": 351,
+    "top": 348,
+    "panelBottom": 942
+  },
+  "spacesTab": {
+    "found": true,
+    "inViewport": true,
+    "top": 185,
     "panelBottom": 942
   },
   "verdict": "PASS 标签页分组生效，内容全部可见"

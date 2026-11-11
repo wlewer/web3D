@@ -29,21 +29,22 @@ import { axiosInstance } from '@/admin/core/providers';
 import { modelApi } from '@/admin/modules/model/api';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import LodConvertPanel from './LodConvertPanel';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 const { Option } = Select;
 
 /* ========== 仅保留核心目标格式 ========== */
 const FORMAT_OPTIONS = [
-  { value: 'auto',    label: '🔄 自动转流式', desc: 'GSplat → meta.json + .webp（推荐，全部模型都用这个）', color: '#52c41a' },
-  { value: 'sog-lod', label: '分级 LOD（流式）', desc: '官方流式分级：粗25% → 中60% → 完整100%，引擎先载最粗层秒出首帧。≥100万点大模型建议选这个', color: '#fa8c16' },
+  { value: 'auto',    label: tf('🔄 自动转流式'), desc: 'GSplat → meta.json + .webp（推荐，全部模型都用这个）', color: '#52c41a' },
+  { value: 'sog-lod', label: tf('分级 LOD（流式）'), desc: '官方流式分级：粗25% → 中60% → 完整100%，引擎先载最粗层秒出首帧。≥100万点大模型建议选这个', color: '#fa8c16' },
   { value: 'sog',     label: 'SOG',            desc: '超压缩打包格式',                                        color: '#eb2f96' },
   { value: 'ply',     label: 'PLY',            desc: '标准点云',                                              color: '#52c41a' },
   { value: 'compressed.ply', label: 'C-PLY',   desc: '压缩点云',                                              color: '#13c2c2' },
   { value: 'spz',     label: 'SPZ',            desc: 'SuperSplat 压缩格式',                                   color: '#2f54eb' },
   { value: 'glb',     label: 'GLB',            desc: 'glTF 二进制',                                           color: '#1677ff' },
-  { value: 'html',    label: '独立查看器',      desc: '生成独立 HTML 页面',                                    color: '#1677ff' },
-  { value: 'webp',    label: 'WEBP 截图',       desc: 'GPU 离线渲染为图像',                                    color: '#eb2f96' },
+  { value: 'html',    label: tf('独立查看器'),      desc: '生成独立 HTML 页面',                                    color: '#1677ff' },
+  { value: 'webp',    label: tf('WEBP 截图'),       desc: 'GPU 离线渲染为图像',                                    color: '#eb2f96' },
 ];
 
 /* ========== 支持的 GSplat 源格式 ========== */
@@ -368,7 +369,7 @@ const ModelConvertPage: React.FC = () => {
           const parsed = JSON.parse(saved) as ConvertRecord[];
           for (const r of parsed) {
             if (r.status === 'converting' || r.status === 'queued' || r.status === 'paused') {
-              localRecords.push({ ...r, message: '页面刷新，尝试恢复...' });
+              localRecords.push({ ...r, message: tf('页面刷新，尝试恢复...') });
             } else if ((r.status === 'completed' || r.status === 'failed') && r.taskId) {
               localCompletedMap.set(r.taskId, r);
             }
@@ -427,7 +428,7 @@ const ModelConvertPage: React.FC = () => {
           const parsed = JSON.parse(saved) as ConvertRecord[];
           const fixed = parsed.map(r =>
             r.status === 'converting'
-              ? { ...r, status: 'failed' as const, progress: 0, message: '后端不可用，任务状态丢失' }
+              ? { ...r, status: 'failed' as const, progress: 0, message: tf('后端不可用，任务状态丢失') }
               : r
           );
           setRecords(fixed);
@@ -492,7 +493,7 @@ const ModelConvertPage: React.FC = () => {
       );
       setLibraryModels(convertible);
     } catch {
-      message.error('加载模型列表失败');
+      message.error(tf('加载模型列表失败'));
     } finally {
       setLibraryLoading(false);
     }
@@ -521,7 +522,7 @@ const ModelConvertPage: React.FC = () => {
     try {
       const res = await axiosInstance.get(`/settings/model-convert/open-dir/${taskId}`);
       if (res.data?.success) {
-        message.success('已打开文件夹');
+        message.success(tf('已打开文件夹'));
       } else {
         message.error(res.data?.message || '打开文件夹失败');
       }
@@ -572,10 +573,10 @@ const ModelConvertPage: React.FC = () => {
       const fmtGB = (mb: number) => `${(mb / 1024).toFixed(1)}GB`;
       const confirmed = await new Promise<boolean>((resolve) => {
         Modal.confirm({
-          title: '大文件转换确认',
+          title: tf('大文件转换确认'),
           content: `文件 "${file.name}" (${sizeMB.toFixed(1)}MB)，CPU 解码内存峰值约 ${estPeakMB > 1024 ? fmtGB(estPeakMB) : `${estPeakMB}MB`}。本机内存 ${fmtGB(totalMB)}（当前可用 ${fmtGB(availableMB)}）。${memTight ? '峰值可能吃紧，建议关闭其他占用内存的程序后再转。' : '文件较大，转换耗时可能较长（CPU 模式数十分钟级）。'}是否继续？`,
-          okText: '继续提交',
-          cancelText: '取消',
+          okText: tf('继续提交'),
+          cancelText: tf('取消'),
           onOk: () => resolve(true),
           onCancel: () => resolve(false),
         });
@@ -599,7 +600,7 @@ const ModelConvertPage: React.FC = () => {
       sourceFormat: ext, targetFormat,
       fileSize: (file.size / 1024 / 1024).toFixed(1) + 'MB',
       status: 'converting', progress: 0,
-      message: '正在提交任务...',
+      message: tf('正在提交任务...'),
       createdAt: new Date().toLocaleString('zh-CN'),
       elapsed: '0秒',
     };
@@ -620,12 +621,12 @@ const ModelConvertPage: React.FC = () => {
       const taskId = res.data.taskId;
       if (!taskId) {
         setRecords(prev => prev.map(r =>
-          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: `未获取到 task_id` } : r
+          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: tf('未获取到 task_id') } : r
         ));
         return;
       }
       setRecords(prev => prev.map(r =>
-        r.id === recordId ? { ...r, taskId, message: '任务已提交，等待处理...' } : r
+        r.id === recordId ? { ...r, taskId, message: tf('任务已提交，等待处理...') } : r
       ));
       startPolling(recordId, taskId);
     } catch (err: any) {
@@ -637,7 +638,7 @@ const ModelConvertPage: React.FC = () => {
   };
 
   const handleConvert = async () => {
-    if (fileList.length === 0) { message.warning('请先上传文件'); return; }
+    if (fileList.length === 0) { message.warning(tf('请先上传文件')); return; }
     const files = [...fileList];
     // ★ 单文件 → 入库即自动建 LOD(auto_lod=true)；多文件批量 → 跳过自动建 LOD，
     //   走快速单文件 SOG，由「批量转 LOD」按钮统一触发，避免占用通道拖慢批量入库。
@@ -656,7 +657,7 @@ const ModelConvertPage: React.FC = () => {
       sourceFormat: model.format, targetFormat,
       fileSize: model.fileSize ? (model.fileSize / 1024 / 1024).toFixed(1) + 'MB' : '-',
       status: 'converting', progress: 0,
-      message: '正在提交任务...',
+      message: tf('正在提交任务...'),
       createdAt: new Date().toLocaleString('zh-CN'), elapsed: '0秒',
     };
     setRecords(prev => [pending, ...prev]);
@@ -670,12 +671,12 @@ const ModelConvertPage: React.FC = () => {
       const taskId = res.data.taskId;
       if (!taskId) {
         setRecords(prev => prev.map(r =>
-          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: '未获取到 task_id' } : r
+          r.id === recordId ? { ...r, status: 'failed', progress: 0, message: tf('未获取到 task_id') } : r
         ));
         return;
       }
       setRecords(prev => prev.map(r =>
-        r.id === recordId ? { ...r, taskId, message: '任务已提交，等待处理...' } : r
+        r.id === recordId ? { ...r, taskId, message: tf('任务已提交，等待处理...') } : r
       ));
       startPolling(recordId, taskId);
     } catch (err: any) {
@@ -687,7 +688,7 @@ const ModelConvertPage: React.FC = () => {
   };
 
   const handleLibraryConvert = async () => {
-    if (selectedLibraryModels.length === 0) { message.warning('请选择模型'); return; }
+    if (selectedLibraryModels.length === 0) { message.warning(tf('请选择模型')); return; }
     setLibraryModalOpen(false);
     for (const modelId of selectedLibraryModels) {
       const model = libraryModels.find((m: any) => m.id === modelId);
@@ -723,17 +724,17 @@ const ModelConvertPage: React.FC = () => {
         a.download = downloadName;
         a.click();
       } else {
-        message.warning('无法确定文件下载地址');
+        message.warning(tf('无法确定文件下载地址'));
       }
     } else {
-      message.warning('文件目录不可用');
+      message.warning(tf('文件目录不可用'));
     }
   };
 
   // ========== 导入模型库 ==========
   const handleImportToLibrary = async (record: ConvertRecord) => {
     const filePath = record.outputPath || '';
-    if (!filePath) { message.warning('无法获取文件路径'); return; }
+    if (!filePath) { message.warning(tf('无法获取文件路径')); return; }
 
     // ★ 检测流式格式: targetFormat 为 "auto" 或路径指向 meta.json / converted 目录
     const isStreaming = record.targetFormat === 'auto' ||
@@ -788,7 +789,7 @@ const ModelConvertPage: React.FC = () => {
       const res = await axiosInstance.get('/settings/model-convert/scan-local-dirs', { timeout: 10000 });
       setLocalScanResults(res.data || []);
     } catch {
-      message.error('扫描本地目录失败');
+      message.error(tf('扫描本地目录失败'));
       setLocalScanResults([]);
     } finally {
       setLocalScanLoading(false);
@@ -796,7 +797,7 @@ const ModelConvertPage: React.FC = () => {
   }, []);
 
   const handleRegisterSelected = async () => {
-    if (!localSelectedFile) { message.warning('请先选择一个文件'); return; }
+    if (!localSelectedFile) { message.warning(tf('请先选择一个文件')); return; }
     const recordId = Date.now().toString() + Math.random().toString(36).slice(2);
     setRecords(prev => [{
       id: recordId, fileName: localSelectedFile.split(/[\\/]/).pop() || localSelectedFile,
@@ -804,7 +805,7 @@ const ModelConvertPage: React.FC = () => {
       targetFormat: localSelectedFile.split('.').pop()?.toLowerCase() || '',
       fileSize: '-',
       status: 'converting', progress: 50,
-      message: '正在注册本地文件...',
+      message: tf('正在注册本地文件...'),
       createdAt: new Date().toLocaleString('zh-CN'), elapsed: '0秒',
     }, ...prev]);
 
@@ -860,8 +861,8 @@ const ModelConvertPage: React.FC = () => {
     const url = buildViewerUrl(record);
     // ★ 引擎 base 仍在解析中（刚挂载）时，提示稍候而非直接报错打不开
     if (!url) {
-      if (viewerLoading) { message.info('渲染引擎解析中，请稍候再试'); }
-      else { message.warning('无法解析预览路径'); }
+      if (viewerLoading) { message.info(tf('渲染引擎解析中，请稍候再试')); }
+      else { message.warning(tf('无法解析预览路径')); }
       return;
     }
     setPreviewRecord(record);
@@ -885,23 +886,23 @@ const ModelConvertPage: React.FC = () => {
   };
 
   const statusConfig: Record<string, { color: string; icon: React.ReactNode; label: string }> = {
-    pending: { color: 'default', icon: <ClockCircleOutlined />, label: '等待中' },
-    converting: { color: 'processing', icon: <LoadingOutlined />, label: '转换中' },
-    completed: { color: 'success', icon: <CheckCircleOutlined />, label: '已完成' },
-    partial: { color: 'warning', icon: <WarningOutlined />, label: '部分完成' },
-    failed: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
-    error: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
+    pending: { color: 'default', icon: <ClockCircleOutlined />, label: tf('等待中') },
+    converting: { color: 'processing', icon: <LoadingOutlined />, label: tf('转换中') },
+    completed: { color: 'success', icon: <CheckCircleOutlined />, label: tf('已完成') },
+    partial: { color: 'warning', icon: <WarningOutlined />, label: tf('部分完成') },
+    failed: { color: 'error', icon: <CloseCircleOutlined />, label: tf('失败') },
+    error: { color: 'error', icon: <CloseCircleOutlined />, label: tf('失败') },
   };
 
   const columns = [
     {
-      title: '文件名', dataIndex: 'fileName', key: 'fileName', width: 170, ellipsis: true,
+      title: tf('文件名'), dataIndex: 'fileName', key: 'fileName', width: 170, ellipsis: true,
       render: (text: string) => (
         <Space size={4}><FileTextOutlined /><Text ellipsis style={{ maxWidth: 130 }}>{text}</Text></Space>
       ),
     },
     {
-      title: '格式', key: 'format', width: 190,
+      title: tf('格式'), key: 'format', width: 190,
       render: (_: any, r: ConvertRecord) => {
         const steps = formatChain(r);
         return (
@@ -921,12 +922,12 @@ const ModelConvertPage: React.FC = () => {
         );
       },
     },
-    { title: '大小', dataIndex: 'fileSize', key: 'fileSize', width: 75 },
+    { title: tf('大小'), dataIndex: 'fileSize', key: 'fileSize', width: 75 },
     {
       // ★ 2026-11-04（用户诉求）：一列看全「高斯点数 / 点数档位 / 层级与文件碎片数」，
       //   数据全部来自产物 lod-meta.json（counts + filenames 前缀 + asset.chunkGaussians），
       //   可与实际落盘目录逐档对数，判断分块是否切对了。鼠标悬停看逐档明细。
-      title: '高斯点数/分块', key: 'gaussCol', width: 190,
+      title: tf('高斯点数/分块'), key: 'gaussCol', width: 190,
       render: (_: any, r: ConvertRecord) => {
         if (!r.gaussians) {
           // ★ 2026-11-09（用户诉求）：「转换中」也要看得到进度，不再只有一根横杠。
@@ -986,7 +987,7 @@ const ModelConvertPage: React.FC = () => {
       },
     },
     {
-      title: '进度/状态', key: 'progressCol', width: 155,
+      title: tf('进度/状态'), key: 'progressCol', width: 155,
       render: (_: any, r: ConvertRecord) => (
         r.status === 'converting' ? (
           <Space size={6}>
@@ -1027,7 +1028,7 @@ const ModelConvertPage: React.FC = () => {
       ),
     },
     {
-      title: '路径/消息', key: 'outputPath', width: 220, ellipsis: true,
+      title: tf('路径/消息'), key: 'outputPath', width: 220, ellipsis: true,
       render: (_: any, r: ConvertRecord) => {
         // ★ 完成时：可点击路径（点击打开文件夹）
         if (r.outputPath && r.status === 'completed') {
@@ -1134,7 +1135,7 @@ const ModelConvertPage: React.FC = () => {
         return <Text type="secondary" style={{ fontSize: 11 }}>{msg || '-'}</Text>;
       },
     },
-    { title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 140,
+    { title: tf('时间'), dataIndex: 'createdAt', key: 'createdAt', width: 140,
       render: (t: string) => {
         if (!t) return <Text type="secondary">-</Text>;
         const d = parseConvertTs(t);
@@ -1156,14 +1157,14 @@ const ModelConvertPage: React.FC = () => {
       },
     },
     {
-      title: '操作', key: 'actions', width: 150, fixed: 'right' as const,
+      title: tf('操作'), key: 'actions', width: 150, fixed: 'right' as const,
       render: (_: any, record: ConvertRecord) => (
         <Space size="small" wrap>
           {/* 碰撞体诊断日志统一在 /admin/ai/logs 的「Debug 日志」面板（scope=collision）查看 */}
           {/* ====== 排队中（等待串行锁）：取消 + 立即启动 ====== */}
           {record.status === 'queued' && record.taskId && (
             <>
-              <Tooltip title="立即启动（跳过队列直接开始转换，大文件并发可能 OOM）">
+              <Tooltip title={tf('立即启动（跳过队列直接开始转换，大文件并发可能 OOM）')}>
                 <Button type="link" size="small" icon={<PlayCircleOutlined />} style={{ color: '#52c41a', fontWeight: 600 }}
                   onClick={async () => {
                     try {
@@ -1181,15 +1182,15 @@ const ModelConvertPage: React.FC = () => {
                   }}
                 />
               </Tooltip>
-              <Tooltip title="取消排队（从等待队列移除）">
+              <Tooltip title={tf('取消排队（从等待队列移除）')}>
                 <Button type="link" size="small" icon={<CloseCircleOutlined />}
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/cancel/${record.taskId}`);
                       if (r.data?.success) {
-                        message.success('已取消排队');
+                        message.success(tf('已取消排队'));
                         const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); }
-                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: '已取消排队' } : r));
+                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: tf('已取消排队') } : r));
                       }
                     } catch (err: any) { message.error(`取消失败: ${err?.response?.data?.detail || err.message}`); }
                   }}
@@ -1201,28 +1202,28 @@ const ModelConvertPage: React.FC = () => {
           {/* ====== 运行中：暂停 + 停止 ====== */}
           {record.status === 'converting' && record.taskId && (
             <>
-              <Tooltip title="暂停转换（进程挂起，保留内存状态，可随时恢复）">
+              <Tooltip title={tf('暂停转换（进程挂起，保留内存状态，可随时恢复）')}>
                 <Button type="link" size="small" icon={<PauseCircleOutlined />}
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/pause/${record.taskId}`);
                       if (r.data?.success) {
-                        message.success('任务已暂停');
+                        message.success(tf('任务已暂停'));
                         setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'paused' as const } : r));
                       }
                     } catch (err: any) { message.error(`暂停失败: ${err?.response?.data?.detail || err.message}`); }
                   }}
                 />
               </Tooltip>
-              <Tooltip title="停止此转换任务（终止进程，不可恢复）">
+              <Tooltip title={tf('停止此转换任务（终止进程，不可恢复）')}>
                 <Button type="link" size="small" icon={<StopOutlined />} danger
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/cancel/${record.taskId}`);
                       if (r.data?.success) {
-                        message.success('任务已停止');
+                        message.success(tf('任务已停止'));
                         const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); }
-                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: '已由用户手动停止' } : r));
+                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: tf('已由用户手动停止') } : r));
                       }
                     } catch (err: any) { message.error(`停止失败: ${err?.response?.data?.detail || err.message}`); }
                   }}
@@ -1234,27 +1235,27 @@ const ModelConvertPage: React.FC = () => {
           {/* ====== 已暂停：继续 + 停止 ====== */}
           {record.status === 'paused' && record.taskId && (
             <>
-              <Tooltip title="继续运行（恢复挂起的进程）">
+              <Tooltip title={tf('继续运行（恢复挂起的进程）')}>
                 <Button type="link" size="small" icon={<PlayCircleOutlined />} style={{ color: '#52c41a' }}
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/resume/${record.taskId}`);
                       if (r.data?.success) {
-                        message.success('任务已恢复运行');
+                        message.success(tf('任务已恢复运行'));
                         setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'converting' as const } : r));
                       }
                     } catch (err: any) { message.error(`恢复失败: ${err?.response?.data?.detail || err.message}`); }
                   }}
                 />
               </Tooltip>
-              <Tooltip title="停止此转换任务">
+              <Tooltip title={tf('停止此转换任务')}>
                 <Button type="link" size="small" icon={<StopOutlined />} danger
                   onClick={async () => {
                     try {
                       const r = await axiosInstance.post(`/settings/model-convert/cancel/${record.taskId}`);
                       if (r.data?.success) {
-                        message.success('任务已停止');
-                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: '已由用户手动停止' } : r));
+                        message.success(tf('任务已停止'));
+                        setRecords(prev => prev.map(r => r.id === record.id ? { ...r, status: 'failed' as const, message: tf('已由用户手动停止') } : r));
                       }
                     } catch (err: any) { message.error(`停止失败: ${err?.response?.data?.detail || err.message}`); }
                   }}
@@ -1270,10 +1271,10 @@ const ModelConvertPage: React.FC = () => {
             const isCollisionTask = String((record as any).targetFormat || '').toLowerCase() === 'collision';
             return (
               <>
-                <Tooltip title="下载"><Button type="link" size="small" icon={<DownloadOutlined />}
+                <Tooltip title={tf('下载')}><Button type="link" size="small" icon={<DownloadOutlined />}
                   onClick={() => handleDownload(record)} /></Tooltip>
                 {!isCollisionTask && (
-                  <Tooltip title="预览"><Button type="link" size="small" icon={<EyeOutlined />}
+                  <Tooltip title={tf('预览')}><Button type="link" size="small" icon={<EyeOutlined />}
                     onClick={() => handlePreview(record)} /></Tooltip>
                 )}
                 {!isCollisionTask && record.outputPath && (
@@ -1281,8 +1282,8 @@ const ModelConvertPage: React.FC = () => {
                     // ★ 2026-11-03：该记录已关联模型且转换成功即**原地入库**（LOD/流式会改写
                     //   模型的 model_url/stream_format），前台 showcase 自动按新地址加载
                     //   ⇒ 不再提供「导入模型库」，避免误导出重复记录。
-                    <Tooltip title="已自动入库：转换完成后会直接改写该模型的地址与格式，前台自动使用，无需再导入">
-                      <Tag color="success" style={{ fontSize: 10, padding: '0 4px', cursor: 'help' }}>已入库</Tag>
+                    <Tooltip title={tf('已自动入库：转换完成后会直接改写该模型的地址与格式，前台自动使用，无需再导入')}>
+                      <Tag color="success" style={{ fontSize: 10, padding: '0 4px', cursor: 'help' }}>{tf('已入库')}</Tag>
                     </Tooltip>
                   ) : (
                     <Tooltip title={record.targetFormat === 'auto' ? '导入流式格式到模型库' : '导入模型库'}>
@@ -1298,7 +1299,7 @@ const ModelConvertPage: React.FC = () => {
             );
           })()}
           {record.status === 'failed' && record.taskId && (
-            <Tooltip title="重试（断点续做：复用已完成的粗档，只补未完成层级）">
+            <Tooltip title={tf('重试（断点续做：复用已完成的粗档，只补未完成层级）')}>
               <Button type="link" size="small" icon={<ReloadOutlined />}
                 loading={retryLoading === record.taskId}
                 onClick={async () => {
@@ -1313,7 +1314,7 @@ const ModelConvertPage: React.FC = () => {
                 }} />
             </Tooltip>
           )}
-          <Tooltip title="删除"><Button type="link" size="small" icon={<DeleteOutlined />} danger
+          <Tooltip title={tf('删除')}><Button type="link" size="small" icon={<DeleteOutlined />} danger
             onClick={() => {
               // ★ 2026-11-03（用户硬约束）：源文件（上传的 sog/ply…）**永不删除**；
               //   这里只允许额外清理"转换生成且失败"的产物（converted/<名称>/ 含 _lod_tmp）。
@@ -1325,14 +1326,14 @@ const ModelConvertPage: React.FC = () => {
                 width: 520,
                 content: (
                   <div style={{ fontSize: 13, lineHeight: 1.9 }}>
-                    <div>默认只删除记录与状态文件（run.log / status.json）。</div>
+                    <div>{tf('默认只删除记录与状态文件（run.log / status.json）。')}</div>
                     {isFailed ? (
                       <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 8 }}>
                         <input type="checkbox" defaultChecked
                           onChange={(e) => { delArtifacts = e.target.checked; }} />
                         <span>
-                          同时删除<b>转换失败生成的产物</b>（converted/&lt;名称&gt;/，含 _lod_tmp 中间文件）
-                          <div style={{ color: '#999', fontSize: 12 }}>实测残留可达数 GB~数十 GB，建议勾选以释放空间</div>
+                          同时删除<b>{tf('转换失败生成的产物')}</b>（converted/&lt;名称&gt;/，含 _lod_tmp 中间文件）
+                          <div style={{ color: '#999', fontSize: 12 }}>{tf('实测残留可达数 GB~数十 GB，建议勾选以释放空间')}</div>
                         </span>
                       </label>
                     ) : (
@@ -1341,11 +1342,11 @@ const ModelConvertPage: React.FC = () => {
                       </div>
                     )}
                     <div style={{ marginTop: 10, padding: '6px 8px', background: '#fff7e6', border: '1px solid #ffe58f', borderRadius: 4, color: '#ad6800' }}>
-                      ⚠️ 模型<b>源文件永不删除</b>（上传的 .sog/.ply/.spz 等是用户资产，本操作不会触碰）
+                      ⚠️ 模型<b>{tf('源文件永不删除')}</b>（上传的 .sog/.ply/.spz 等是用户资产，本操作不会触碰）
                     </div>
                   </div>
                 ),
-                okText: '删除', okButtonProps: { danger: true }, cancelText: '取消',
+                okText: tf('删除'), okButtonProps: { danger: true }, cancelText: tf('取消'),
                 onOk: async () => {
                   if (record.taskId) { const t = pollTimers.current.get(record.id); if (t) { clearInterval(t); pollTimers.current.delete(record.id); } }
                   setRecords(prev => prev.filter(r => r.id !== record.id));
@@ -1389,7 +1390,7 @@ const ModelConvertPage: React.FC = () => {
         {/* 左侧：标题 + 记录数（替代原 UnifiedTable toolbar 行）*/}
         <Space size={6}>
           <SwapOutlined style={{ color: token.colorPrimary }} />
-          <Text strong style={{ fontSize: 14 }}>转换记录</Text>
+          <Text strong style={{ fontSize: 14 }}>{tf('转换记录')}</Text>
           <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
         </Space>
 
@@ -1397,7 +1398,7 @@ const ModelConvertPage: React.FC = () => {
 
         {/* 上传：单按钮 + 文件名 */}
         <Upload {...uploadProps} showUploadList={false}>
-          <Button size="small" icon={<InboxOutlined />}>选择文件</Button>
+          <Button size="small" icon={<InboxOutlined />}>{tf('选择文件')}</Button>
         </Upload>
         {fileList.length > 0 && (
           <Space size={6} wrap>
@@ -1428,7 +1429,7 @@ const ModelConvertPage: React.FC = () => {
 
         {/* ★ 当前 LOD 转换生效参数（点击标签 → 右侧抽屉显示完整配置表单） */}
         {lodCfg && (
-          <Tooltip title="点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 最小分块 / 设备模式 / 规模分流）">
+          <Tooltip title={tf('点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 最小分块 / 设备模式 / 规模分流）')}>
             <Tag
               icon={<ExperimentOutlined />}
               color="processing"
@@ -1450,9 +1451,9 @@ const ModelConvertPage: React.FC = () => {
 
         {/* 右侧次要动作 */}
         <Button size="small" icon={<DatabaseOutlined />}
-          onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}>模型库</Button>
+          onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}>{tf('模型库')}</Button>
         <Button size="small" icon={<FolderOpenOutlined />}
-          onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }}>本地模型库</Button>
+          onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }}>{tf('本地模型库')}</Button>
 
         <Divider type="vertical" style={{ margin: '0 4px', height: 18 }} />
 
@@ -1593,7 +1594,7 @@ const ModelConvertPage: React.FC = () => {
       </Modal>
 
       {/* ========== 本地路径导入弹窗 ========== */}
-      <Modal title={<Space><FolderOpenOutlined />从本地目录选择模型</Space>}
+      <Modal title={<Space><FolderOpenOutlined />{tf('从本地目录选择模型')}</Space>}
         open={localPathModal}
         onCancel={() => { setLocalPathModal(false); setLocalSelectedFile(null); }}
         onOk={handleRegisterSelected}
@@ -1609,10 +1610,10 @@ const ModelConvertPage: React.FC = () => {
         {localScanLoading ? (
           <div style={{ textAlign: 'center', padding: '30px 0' }}>
             <LoadingOutlined style={{ fontSize: 28, color: token.colorPrimary }} />
-            <div style={{ marginTop: 10, color: token.colorTextTertiary, fontSize: 12 }}>正在扫描模型目录...</div>
+            <div style={{ marginTop: 10, color: token.colorTextTertiary, fontSize: 12 }}>{tf('正在扫描模型目录...')}</div>
           </div>
         ) : localScanResults.length === 0 ? (
-          <Empty description="本地未找到模型文件" />
+          <Empty description={tf('本地未找到模型文件')} />
         ) : (
           <div>
             {(() => {
@@ -1687,8 +1688,8 @@ const ModelConvertPage: React.FC = () => {
           <iframe src={viewerUrl}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             allow="xr-spatial-tracking; fullscreen"
-            onLoad={() => { message.destroy('preview-loading'); message.success({ content: '预览加载完成', key: 'preview-loaded', duration: 2 }); }}
-            onError={() => { message.destroy('preview-loading'); message.error('预览加载失败'); }}
+            onLoad={() => { message.destroy('preview-loading'); message.success({ content: tf('预览加载完成'), key: 'preview-loaded', duration: 2 }); }}
+            onError={() => { message.destroy('preview-loading'); message.error(tf('预览加载失败')); }}
           />
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: token.colorTextTertiary }}>
@@ -1701,7 +1702,7 @@ const ModelConvertPage: React.FC = () => {
 
       {/* ★ LOD 转换参数抽屉（点击 ParamBar 标签触发；列表界面原样保留不被替换） */}
       <Drawer
-        title="LOD 转换参数（同时控制单条转换与批量脚本）"
+        title={tf('LOD 转换参数（同时控制单条转换与批量脚本）')}
         placement="right"
         open={showLodDrawer}
         onClose={() => { setShowLodDrawer(false); loadLodCfg(); }}
@@ -1719,7 +1720,7 @@ const ModelConvertPage: React.FC = () => {
         dataSource={records}
         scroll={{ x: 900 }}
         pagination={{ pageSize: 10, showSizeChanger: true, showQuickJumper: true }}
-        emptyText={<Empty description="暂无记录，上传文件开始转换" />}
+        emptyText={<Empty description={tf('暂无记录，上传文件开始转换')} />}
       />
     </div>
   );

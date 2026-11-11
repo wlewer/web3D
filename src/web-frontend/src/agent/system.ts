@@ -31,6 +31,8 @@ export interface AgentSystemOptions {
 
 export async function createAgentSystem(opts: AgentSystemOptions) {
   const bus = new CommandBus();
+  // ★ host 必须挂在总线上：AI 是 `agent → bus.dispatch`，不经过下面的 system.dispatch 包装
+  bus.setHost(opts.host);
   const providers = new ProviderManager();
   providers.register(opts.provider);
   const registry = new CommandRegistry(bus);

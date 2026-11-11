@@ -15,6 +15,7 @@ import {
   RobotOutlined,
   AppstoreOutlined,
 } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 const { Title, Paragraph } = Typography;
 
@@ -30,7 +31,7 @@ interface AiToolCard {
 const AI_TOOLS: AiToolCard[] = [
   {
     key: '3d-generation',
-    title: 'AI 3D 生成',
+    title: tf('AI 3D 生成'),
     desc: '图像 / 文本生成 3D 模型，支持多厂商生成引擎。',
     icon: <ExperimentOutlined />,
     route: '/admin/experimental/generation',
@@ -38,7 +39,7 @@ const AI_TOOLS: AiToolCard[] = [
   },
   {
     key: 'opensplat',
-    title: 'OpenSplat 训练',
+    title: tf('OpenSplat 训练'),
     desc: '基于 COLMAP 重建结果的 3DGS 训练与续训。',
     icon: <RadarChartOutlined />,
     route: '/admin/opensplat/generation',
@@ -46,7 +47,7 @@ const AI_TOOLS: AiToolCard[] = [
   },
   {
     key: 'llm-agent',
-    title: 'LLM 智能体',
+    title: tf('LLM 智能体'),
     desc: '与 AI 智能体对话，执行命令总线与工具调用。',
     icon: <RobotOutlined />,
     route: '/admin/experimental/generation',

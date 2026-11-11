@@ -17,6 +17,7 @@ import {
 import type { VideoInfoType } from './VideoToImgsPage';
 import type { ProgressStep } from './types';
 import { estimateSampleCount, safeStartSec, resolveSampleEndSec } from './extractUtils';
+import { tf } from '@/i18n/dict';
 
 export interface ExtractSettingsPanelProps {
   videoFile: File | null;
@@ -149,7 +150,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
           <div className="vti-progress-header">
             <Space>
               <SyncOutlined spin style={{ color: '#3b82f6' }} />
-              <Text strong>正在处理视频…</Text>
+              <Text strong>{tf('正在处理视频…')}</Text>
             </Space>
             <Tag color="blue">{etaLeft}</Tag>
           </div>
@@ -195,12 +196,12 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               // ════════════════════════════════════════
               {
                 key: 'freq',
-                label: <span>抽帧频率</span>,
+                label: <span>{tf('抽帧频率')}</span>,
                 children: (
                   <div className="vti-settings-section">
                     {/* 模式切换 */}
                     <div style={{ marginBottom: 14, paddingBottom: 12, borderBottom: '1px solid #f0f0f0' }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: '#1e293b', marginBottom: 8 }}>抽帧模式</div>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: '#1e293b', marginBottom: 8 }}>{tf('抽帧模式')}</div>
                       <Radio.Group
                         value={extractMode}
                         onChange={e => setExtractMode(e.target.value)}
@@ -208,15 +209,15 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                         buttonStyle="solid"
                         size="small"
                       >
-                        <Radio.Button value="time">按时间（每秒 N 帧）</Radio.Button>
-                        <Radio.Button value="angle">按视角角度（均匀环绕）</Radio.Button>
+                        <Radio.Button value="time">{tf('按时间（每秒 N 帧）')}</Radio.Button>
+                        <Radio.Button value="angle">{tf('按视角角度（均匀环绕）')}</Radio.Button>
                       </Radio.Group>
                     </div>
 
                     {extractMode === 'time' ? (
                       <>
                         {/* 时间模式：帧率 + 时间范围 */}
-                        <label className="vti-settings-label">帧率</label>
+                        <label className="vti-settings-label">{tf('帧率')}</label>
                         <Space.Compact style={{ width: '100%' }}>
                           <InputNumber
                             min={0.5} max={30} step={0.5} value={frameRate}
@@ -228,12 +229,12 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                             defaultValue="custom"
                             options={[
                               { label: `使用原版（${videoInfo?.fps || 25} 帧/秒）`, value: 'original' },
-                              { label: '每秒 1 帧（慢速）', value: '1' },
-                              { label: '每秒 5 帧（标准）', value: '5' },
-                              { label: '每秒 10 帧（流畅）', value: '10' },
-                              { label: '每秒 15 帧（高清）', value: '15' },
-                              { label: '每秒 24 帧（电影）', value: '24' },
-                              { label: '每秒 30 帧（超清）', value: '30' },
+                              { label: tf('每秒 1 帧（慢速）'), value: '1' },
+                              { label: tf('每秒 5 帧（标准）'), value: '5' },
+                              { label: tf('每秒 10 帧（流畅）'), value: '10' },
+                              { label: tf('每秒 15 帧（高清）'), value: '15' },
+                              { label: tf('每秒 24 帧（电影）'), value: '24' },
+                              { label: tf('每秒 30 帧（超清）'), value: '30' },
                             ]}
                             onChange={v => {
                               if (v === 'original') {
@@ -248,7 +249,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                         {/* 时间范围：点击按钮打开 Modal */}
                         <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
                           <ClockCircleOutlined style={{ color: '#64748b' }} />
-                          <span style={{ fontSize: 13, color: '#475569', fontWeight: 500 }}>时间范围</span>
+                          <span style={{ fontSize: 13, color: '#475569', fontWeight: 500 }}>{tf('时间范围')}</span>
                           <Button
                             size="small"
                             onClick={() => {
@@ -285,7 +286,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                           <Col span={14}>
                             <label className="vti-settings-label">
                               旋转一圈时长(秒)
-                              <Tooltip title="物体旋转一整圈（360°）所需的时间。用于计算角度抽帧的时间间隔：间隔 = (角度步长÷360) × 旋转周期">
+                              <Tooltip title={tf('物体旋转一整圈（360°）所需的时间。用于计算角度抽帧的时间间隔：间隔 = (角度步长÷360) × 旋转周期')}>
                                 <InfoCircleOutlined style={{ color: '#1890ff', cursor: 'help', marginLeft: 4 }} />
                               </Tooltip>
                             </label>
@@ -327,12 +328,12 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               // ════════════════════════════════════════
               {
                 key: 'name',
-                label: <span>图片名称</span>,
+                label: <span>{tf('图片名称')}</span>,
                 children: (
                   <div className="vti-settings-section">
                     <Row gutter={[16, 8]} align="middle">
                       <Col>
-                        <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>前缀</div>
+                        <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>{tf('前缀')}</div>
                         <Input
                           style={{ width: 160 }}
                           placeholder={
@@ -348,7 +349,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                         <div style={{ fontSize: 13, color: '#999', paddingTop: 18 }}>+</div>
                       </Col>
                       <Col flex={1}>
-                        <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>后缀</div>
+                        <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>{tf('后缀')}</div>
                         <Radio.Group
                           value={nameSuffixMode}
                           onChange={e => {
@@ -395,10 +396,10 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               // ════════════════════════════════════════
               {
                 key: 'format',
-                label: <span>图像格式</span>,
+                label: <span>{tf('图像格式')}</span>,
                 children: (
                   <div className="vti-settings-section">
-                    <label className="vti-settings-label">输出格式</label>
+                    <label className="vti-settings-label">{tf('输出格式')}</label>
                     <div className="vti-format-options" style={{ display: 'flex', gap: 8 }}>
                       {((['jpg', 'png', 'webp'] as const)).map(fmt => (
                         <div
@@ -429,7 +430,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               // ════════════════════════════════════════
               {
                 key: 'quality',
-                label: <span>质量过滤</span>,
+                label: <span>{tf('质量过滤')}</span>,
                 children: (
                   <div className="vti-settings-section">
                     <label className="vti-settings-label">
@@ -483,22 +484,22 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               // ════════════════════════════════════════
               {
                 key: 'auto',
-                label: <span>自动抠图</span>,
+                label: <span>{tf('自动抠图')}</span>,
                 children: (
                   <div className="vti-settings-section">
                     <div style={{ marginBottom: 12 }}>
                       <Switch checked={autoMatting} onChange={setAutoMatting} />
-                      <span style={{ marginLeft: 8 }}>抽帧后自动去背景（只保留核心物体像素）</span>
+                      <span style={{ marginLeft: 8 }}>{tf('抽帧后自动去背景（只保留核心物体像素）')}</span>
                     </div>
-                    <label className="vti-settings-label">抠图引擎</label>
+                    <label className="vti-settings-label">{tf('抠图引擎')}</label>
                     <Select
                       value={mattingModel}
                       style={{ width: 320 }}
                       onChange={setMattingModel}
                       options={[
-                        { label: 'U²-Net（快速通用）', value: 'u2net' },
-                        { label: 'U²-Net-P（轻量快速）', value: 'u2netp' },
-                        { label: 'SAM2 高质量（精准边缘，推荐产品图）', value: 'sam2_hq' },
+                        { label: tf('U²-Net（快速通用）'), value: 'u2net' },
+                        { label: tf('U²-Net-P（轻量快速）'), value: 'u2netp' },
+                        { label: tf('SAM2 高质量（精准边缘，推荐产品图）'), value: 'sam2_hq' },
                       ]}
                     />
                     <Alert type="info" showIcon style={{ marginTop: 12 }}
@@ -526,7 +527,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
               时间范围选择器 Modal（全局唯一，不在 Tab 内重复）
               ═════════════════════════════════════════════ */}
           <Modal
-            title={<span style={{ fontSize: 16, fontWeight: 600 }}>选择时间范围</span>}
+            title={<span style={{ fontSize: 16, fontWeight: 600 }}>{tf('选择时间范围')}</span>}
             open={timeRangeModalOpen}
             onCancel={() => setTimeRangeModalOpen(false)}
             footer={null}
@@ -540,7 +541,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
             {/* 开始/结束时间输入 */}
             <Row gutter={16} style={{ marginBottom: 16 }}>
               <Col span={12}>
-                <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>开始时间</div>
+                <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>{tf('开始时间')}</div>
                 <Input
                   value={timeStart || (videoInfo ? '0:00.00' : '')}
                   onChange={e => {
@@ -553,7 +554,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                 />
               </Col>
               <Col span={12}>
-                <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>结束时间</div>
+                <div style={{ fontSize: 13, marginBottom: 4, color: '#666' }}>{tf('结束时间')}</div>
                 <Input
                   value={timeEnd || (videoInfo ? videoInfo.duration : '')}
                   onChange={e => {
@@ -587,9 +588,9 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
 
             {/* 时间显示 + 时长 */}
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: '#666', marginBottom: 20 }}>
-              <span>开始时间<br/><strong style={{ color: '#333' }}>{formatDuration(tempStart)}</strong></span>
-              <span>到</span>
-              <span style={{ textAlign: 'right' }}>结束时间<br/><strong style={{ color: '#333' }}>{formatDuration(tempEnd)}</strong></span>
+              <span>{tf('开始时间')}<br/><strong style={{ color: '#333' }}>{formatDuration(tempStart)}</strong></span>
+              <span>{tf('到')}</span>
+              <span style={{ textAlign: 'right' }}>{tf('结束时间')}<br/><strong style={{ color: '#333' }}>{formatDuration(tempEnd)}</strong></span>
             </div>
             <div style={{ fontSize: 13, color: '#666', marginBottom: 20 }}>
               时长：<strong style={{ color: '#333' }}>{formatDuration(tempEnd - tempStart)}</strong>
@@ -598,7 +599,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
             {/* 起始/末端帧预览 */}
             <Row gutter={16}>
               <Col span={12}>
-                <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>起始帧</div>
+                <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>{tf('起始帧')}</div>
                 <div
                   style={{
                     width: '100%', aspectRatio: '4/3', borderRadius: 8, overflow: 'hidden',
@@ -607,7 +608,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                   onClick={() => captureFramePreview(parseTimeToSec(formatDuration(tempStart))).then(setStartFramePreview)}
                 >
                   {startFramePreview ? (
-                    <img src={startFramePreview} alt="起始帧" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img src={startFramePreview} alt={tf('起始帧')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#999' }}>
                       <PlayCircleOutlined style={{ fontSize: 32 }} />
@@ -616,7 +617,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                 </div>
               </Col>
               <Col span={12}>
-                <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>末端帧</div>
+                <div style={{ fontSize: 13, marginBottom: 6, fontWeight: 500 }}>{tf('末端帧')}</div>
                 <div
                   style={{
                     width: '100%', aspectRatio: '4/3', borderRadius: 8, overflow: 'hidden',
@@ -625,7 +626,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
                   onClick={() => captureFramePreview(parseTimeToSec(formatDuration(tempEnd))).then(setEndFramePreview)}
                 >
                   {endFramePreview ? (
-                    <img src={endFramePreview} alt="末端帧" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img src={endFramePreview} alt={tf('末端帧')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#999' }}>
                       <PlayCircleOutlined style={{ fontSize: 32 }} />
@@ -637,7 +638,7 @@ const ExtractSettingsPanel: React.FC<ExtractSettingsPanelProps> = ({
 
             {/* 底部按钮 */}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 24 }}>
-              <Button onClick={() => setTimeRangeModalOpen(false)}>取消</Button>
+              <Button onClick={() => setTimeRangeModalOpen(false)}>{tf('取消')}</Button>
               <Button type="primary" onClick={() => {
                 setTimeStart(formatDuration(tempStart));
                 setTimeEnd(formatDuration(tempEnd));

@@ -1083,6 +1083,70 @@ async def sync_api_key_definitions(
         )
 
 
+@router.post("/api-keys/ai-llm/test", summary="测试 AI 参数顾问配置（用已保存配置真发 1 token）")
+async def test_ai_llm_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """验证「AI 大模型参数顾问」这套配置**到底能不能用**。
+
+    为什么必须打 chat 而不是只探 /models：本次实测就遇到过
+    `/models` 返回 200（Key 有效）但目标模型 `403 AccessDenied.Unpurchased`（该业务空间未开通该模型），
+    只看 /models 会给出"配置没问题"的假结论。
+
+    只读：不改库、不返回 Key（错误体统一走 `_readable_error` 脱敏）。
+    """
+    import time as _t
+
+    import aiohttp
+
+    # 与对话链路共用同一套「可读错误 / 可重试」尺子
+    from app.api.v1.llm_models import _is_retryable, _readable_error
+    from app.services.llm.config_loader import load_llm_config
+
+    cfg = await load_llm_config(db)
+    provider = (cfg.provider or "aliyun").strip().lower()
+    if provider == "deepseek":
+        base, key, model = cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.deepseek_model
+    else:
+        provider = "aliyun"
+        base, key, model = cfg.aliyun_base_url, cfg.aliyun_api_key, cfg.aliyun_model
+
+    out = {"provider": provider, "model": model or "", "enabled": bool(cfg.enabled)}
+    base = (base or "").strip().rstrip("/")
+    if not base or not model:
+        return {**out, "ok": False, "retryable": False, "error": "端点或模型未配置"}
+    if not key:
+        return {**out, "ok": False, "retryable": False, "error": "未配置 API Key"}
+
+    t0 = _t.perf_counter()
+    # 30s：推理型模型（如 deepseek-v4.1-flash）单次可能要十几秒，15s 会误报超时
+    timeout = aiohttp.ClientTimeout(total=30)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.post(
+                f"{base}/chat/completions",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
+            ) as r:
+                status = r.status
+                body = await r.text()
+        latency = int((_t.perf_counter() - t0) * 1000)
+        if status == 200:
+            return {**out, "ok": True, "status": status, "latency_ms": latency, "retryable": False}
+        return {**out, "ok": False, "status": status, "latency_ms": latency,
+                "error": _readable_error(body), "retryable": _is_retryable(status)}
+    except Exception as e:  # noqa: BLE001 —— 网络异常也归一成可读结果，绝不 500
+        latency = int((_t.perf_counter() - t0) * 1000)
+        name = type(e).__name__
+        if "Timeout" in name:
+            return {**out, "ok": False, "latency_ms": latency, "retryable": True,
+                    "error": f"{name}：连接超时（30s 无响应）"}
+        return {**out, "ok": False, "latency_ms": latency, "retryable": True,
+                "error": f"{name}：{str(e)[:160]}"}
+
+
+
 # ==================== 画廊布局配置接口 ====================
 
 
@@ -1499,6 +1563,148 @@ async def update_model_protection(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update model protection: {str(e)}"
+        )
+
+
+# ==================== 编辑器外观（背景配色盘）接口 ====================
+# ★ 2026-11-10（用户诉求）：3D 空间编辑器的画布背景色由**后台动态控制**——
+#   内置黑白，可再加 7 色（共 9），用户在前端设置里挑自己喜欢的。
+#   存储复用 HomepageSettings(KV)，零迁移；前端按 id 选色，色值以后台为准。
+EDITOR_APPEARANCE_KEY = "editor_appearance"
+BUILTIN_EDITOR_APPEARANCE = {
+    "version": 1,
+    # ★ 2026-11-10（用户：纯黑底没做透明统一）：默认改为「透明」——
+    #   画布 alpha=0，底下是编辑器内统一渐变，面板玻璃与画布同底色，不再出现一块纯黑。
+    "defaultId": "transparent",
+    "backgrounds": [
+        {"id": "transparent", "label": "透明（统一）", "color": "#0b1120", "transparent": True},
+        {"id": "ink", "label": "曜石黑", "color": "#0b1120"},
+        {"id": "paper", "label": "宣纸白", "color": "#f5f6f8"},
+        {"id": "navy", "label": "深海蓝", "color": "#0d2137"},
+        {"id": "forest", "label": "墨玉绿", "color": "#0f2419"},
+        {"id": "plum", "label": "暮色紫", "color": "#1a1326"},
+        {"id": "slate", "label": "雾灰", "color": "#e8eaf0"},
+        {"id": "sand", "label": "暖砂", "color": "#f3ead9"},
+        {"id": "sky", "label": "天青", "color": "#dceef6"},
+        {"id": "cocoa", "label": "深褐", "color": "#241a14"},
+    ],
+}
+
+_APPEARANCE_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_APPEARANCE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+
+
+def _sanitize_editor_appearance(raw: Any) -> Dict[str, Any]:
+    """收敛配置：非法 id/色值直接丢弃；至少保留内置黑白。
+
+    「宁可丢一项，绝不把坏色值写库」——前端把色值直接塞进 THREE.Color，
+    坏值会造成整个画布异常，代价远大于丢掉一个自定义色。
+    """
+    src = raw if isinstance(raw, dict) else {}
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    for it in (src.get("backgrounds") or [])[:16]:
+        if not isinstance(it, dict):
+            continue
+        bid = str(it.get("id") or "").strip()
+        color = str(it.get("color") or "").strip()
+        if not _APPEARANCE_ID_RE.match(bid) or bid in seen:
+            continue
+        if not _APPEARANCE_COLOR_RE.match(color):
+            continue
+        label = str(it.get("label") or bid).strip()[:16] or bid
+        entry: Dict[str, Any] = {"id": bid, "label": label, "color": color}
+        if it.get("transparent") is True:
+            entry["transparent"] = True
+        seen.add(bid)
+        items.append(entry)
+    if not items:
+        items = [dict(x) for x in BUILTIN_EDITOR_APPEARANCE["backgrounds"]]
+    default_id = str(src.get("defaultId") or "").strip()
+    if default_id not in {x["id"] for x in items}:
+        default_id = items[0]["id"]
+    return {"version": 1, "defaultId": default_id, "backgrounds": items}
+
+
+async def _load_editor_appearance(db: AsyncSession) -> Dict[str, Any]:
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == EDITOR_APPEARANCE_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(
+            key=EDITOR_APPEARANCE_KEY,
+            value=dict(BUILTIN_EDITOR_APPEARANCE),
+        )
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+        return _sanitize_editor_appearance(setting.value)
+    value = _sanitize_editor_appearance(setting.value or {})
+    # ★ 2026-11-10 迁移：老配置没有「透明」项 → 补到首位并把默认改过来（用户点名黑底要统一）
+    if not any(b.get("id") == "transparent" for b in value.get("backgrounds", [])):
+        value["backgrounds"].insert(0, {"id": "transparent", "label": "透明（统一）", "color": "#0b1120", "transparent": True})
+        if value.get("defaultId") == "ink":
+            value["defaultId"] = "transparent"
+    if (setting.value or {}) != value:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    return value
+
+
+@router.get("/editor-appearance")
+async def get_editor_appearance(db: AsyncSession = Depends(get_db)):
+    """读取编辑器背景配色盘（公开只读：编辑器/移动端都要用，无需登录）。"""
+    try:
+        value = await _load_editor_appearance(db)
+        return {"key": EDITOR_APPEARANCE_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get editor appearance: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get editor appearance: {str(e)}",
+        )
+
+
+@router.put("/editor-appearance")
+async def update_editor_appearance(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """更新编辑器背景配色盘（管理员）。Body: {"value": {"defaultId": "ink", "backgrounds": [...]}}"""
+    try:
+        raw = body.get("value")
+        if raw is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body",
+            )
+        value = _sanitize_editor_appearance(raw)
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == EDITOR_APPEARANCE_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=EDITOR_APPEARANCE_KEY, value=value)
+            db.add(setting)
+        else:
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"Editor appearance updated by {current_user.username}: {len(value['backgrounds'])} colors")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update editor appearance: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update editor appearance: {str(e)}",
         )
 
 

@@ -187,6 +187,26 @@ export function anchorWorldOf(
   return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))];
 }
 
+/**
+ * 世界坐标 → 实例局部锚点（`anchorWorldOf` 的**严格逆**）。
+ *
+ * 用途：把卡片/展签从「场景级（世界坐标）」改挂到某台设备上时，必须在**视觉不动**的前提下
+ * 换口径 —— 否则用户点一下「挂到设备」卡片就飞走，等于惩罚正确操作。
+ * 与 anchorWorldOf 共用同一条 摆放∘基准∘枢轴 链（禁止另写一份矩阵公式）。
+ */
+export function anchorLocalOfWorld(
+  t: InstanceTransformValues,
+  world: [number, number, number],
+  basis?: BasisParams | null,
+  pivot?: [number, number, number] | null,
+): [number, number, number] {
+  const m = instanceMatrix({ position: t.position, rotation: t.rotation, scale: t.scale }, null)
+    .multiply(contentMatrix(basis, pivot))
+    .invert();
+  const v = new THREE.Vector3(...world).applyMatrix4(m);
+  return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4)), Number(v.z.toFixed(4))];
+}
+
 export function contentMatrix(basis?: BasisParams | null, pivot?: [number, number, number] | null): THREE.Matrix4 {
   const rot = basis?.rotation ?? [0, 0, 0];
   const pos = basis?.position ?? [0, 0, 0];
@@ -200,4 +220,70 @@ export function contentMatrix(basis?: BasisParams | null, pivot?: [number, numbe
     new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0] ?? 0, rot[1] ?? 0, rot[2] ?? 0)),
     sv,
   );
+}
+
+/* ==========================================================================
+ * 资产级变换（modelTransform）复合 —— 2026-11-09
+ * ========================================================================== */
+
+/** 资产级变换参数（与 render-config.ts 的 ModelTransformParams 同形） */
+export interface ModelTransformParamsLite {
+  rotation?: [number, number, number];
+  position?: [number, number, number];
+  scale?: [number, number, number] | number;
+}
+
+function mtMatrix(mt?: ModelTransformParamsLite | null): THREE.Matrix4 {
+  const rot = mt?.rotation ?? [0, 0, 0];
+  const pos = mt?.position ?? [0, 0, 0];
+  const s = mt?.scale ?? 1;
+  const sv = Array.isArray(s)
+    ? new THREE.Vector3(s[0] ?? 1, s[1] ?? 1, s[2] ?? 1)
+    : new THREE.Vector3(s, s, s);
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(pos[0], pos[1], pos[2]),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rot[0], rot[1], rot[2])),
+    sv,
+  );
+}
+
+/**
+ * 复合两个资产级变换：**world = extra ∘ base**（先 base 再 extra）。
+ *
+ * 为什么需要：底模「倒立校正」是对**已按模型库校正过**的模型再做一次朝向修正。
+ * 旧实现 `overrideTransform ?? model.modelTransform` 是**覆盖**语义 —— 一旦模型库
+ * 带了任意欧拉角（如 X97.3° Y−84.3° Z173.3°），按一下校正当场把库的校正整块丢掉。
+ * 现改为在外层再乘一次（extra 为世界系修正），视觉语义是"在校正好的模型上翻一下"。
+ */
+export function composeModelTransforms(
+  base?: ModelTransformParamsLite | null,
+  extra?: ModelTransformParamsLite | null,
+): ModelTransformParamsLite | undefined {
+  if (!extra) return base ?? undefined;
+  if (!base) return extra;
+  const m = mtMatrix(extra).multiply(mtMatrix(base));
+  const p = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const s = new THREE.Vector3();
+  m.decompose(p, q, s);
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  return { rotation: [e.x, e.y, e.z], position: [p.x, p.y, p.z], scale: [s.x, s.y, s.z] };
+}
+
+/**
+ * ★ 2026-11-10（用户：缩放工具拉扯必须等比例，避免拉长压短）：
+ * 面板缩放统一走"等比系数 k"，并在合法域内**同时收/放两轴**，绝不单轴越界破比例。
+ */
+export function proportionalPanelSize(
+  w: number,
+  h: number,
+  k: number,
+): { w: number; h: number } {
+  const safeW = Math.max(0.05, w);
+  const safeH = Math.max(0.02, h);
+  // 合法 k 区间：两轴都不越域
+  const kMin = Math.max(0.05 / safeW, 0.02 / safeH, 0.02);
+  const kMax = Math.min(1000 / safeW, 600 / safeH, 50);
+  const kk = Math.min(kMax, Math.max(kMin, Number.isFinite(k) ? k : 1));
+  return { w: +(safeW * kk).toFixed(3), h: +(safeH * kk).toFixed(3) };
 }

@@ -16,6 +16,7 @@
 import React from 'react';
 import type { DashboardBlock, DashboardTheme } from '../../../admin/modules/dashboard-templates/templateAssets';
 import ChartBlock from '../../../admin/modules/dashboard-templates/components/ChartBlock';
+import { tf } from '@/i18n/dict';
 
 /** 玻璃质感主题（暗色，匹配 3D 场景；与 templateAssets.DEFAULT_THEME 同源字段） */
 const PARK_THEME: DashboardTheme = {
@@ -48,10 +49,10 @@ const cardBase: React.CSSProperties = {
  * 实现「后台编辑 → 前端总览卡联动」的完整闭环（PH3-E）。
  */
 const PARK_BLOCKS: DashboardBlock[] = [
-  { id: 'hdr', type: 'header', x: 0, y: 0, w: 320, h: 40, title: '园区数字孪生总览' },
-  { id: 'flow', type: 'chart', chartType: 'line', x: 0, y: 48, w: 320, h: 150, title: '人流量趋势' },
-  { id: 'pie', type: 'chart', chartType: 'pie', x: 0, y: 196, w: 320, h: 150, title: '产业占比' },
-  { id: 'pop', type: 'number', x: 0, y: 344, w: 320, h: 64, title: '在园人数', value: '1280', unit: '人' },
+  { id: 'hdr', type: 'header', x: 0, y: 0, w: 320, h: 40, title: tf('园区数字孪生总览') },
+  { id: 'flow', type: 'chart', chartType: 'line', x: 0, y: 48, w: 320, h: 150, title: tf('人流量趋势') },
+  { id: 'pie', type: 'chart', chartType: 'pie', x: 0, y: 196, w: 320, h: 150, title: tf('产业占比') },
+  { id: 'pop', type: 'number', x: 0, y: 344, w: 320, h: 64, title: tf('在园人数'), value: '1280', unit: '人' },
   {
     id: 'alarm',
     type: 'list',
@@ -59,7 +60,7 @@ const PARK_BLOCKS: DashboardBlock[] = [
     y: 416,
     w: 320,
     h: 120,
-    title: '实时告警',
+    title: tf('实时告警'),
     lines: ['G1 厂房 温度偏高 32.5℃', 'G2 仓库 库存预警 75件', 'F1 入口 人流超限'],
   },
 ];

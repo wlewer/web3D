@@ -17,6 +17,7 @@ import { COMPONENT_DND_TYPE } from './DropZone';
 import { DropZone } from './DropZone';
 import { SelectionOverlay } from './SelectionOverlay';
 import { HoverHighlight } from './HoverHighlight';
+import { tf } from '@/i18n/dict';
 
 /** CanvasRenderer属性 */
 export interface CanvasRendererProps {
@@ -273,7 +274,7 @@ const EmptyCanvasHint: React.FC = () => (
     }}
   >
     <div style={{ fontSize: 48, opacity: 0.3 }}>📦</div>
-    <div>从左侧组件面板拖拽组件到此处</div>
+    <div>{tf('从左侧组件面板拖拽组件到此处')}</div>
     <div style={{ fontSize: 12, color: '#cbd5e1' }}>
       或双击组件面板项快速添加
     </div>

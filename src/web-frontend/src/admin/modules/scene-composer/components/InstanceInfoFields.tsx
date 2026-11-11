@@ -16,6 +16,7 @@ import { MinusCircleOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-
 import { isSafeEntityId } from '../types';
 import type { SceneDimension, SceneInfo, ScenePrice } from '../types';
 import { DraftText } from './DraftText';
+import { tf } from '@/i18n/dict';
 
 /** 规格行数上限（防前台网格失控） */
 const MAX_SPECS = 12;
@@ -112,7 +113,7 @@ export function InstanceInfoFields({
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           分类
-          <Tooltip title="用于顶栏筛选 + 卡片胶囊；可直接输入自定义分类">
+          <Tooltip title={tf('用于顶栏筛选 + 卡片胶囊；可直接输入自定义分类')}>
             <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -126,7 +127,7 @@ export function InstanceInfoFields({
           onBlur={() => {
             if (!value.category.trim()) onChange({ category: '未分类' });
           }}
-          placeholder="如：家具 / 灯具 / 艺术品"
+          placeholder={tf('如：家具 / 灯具 / 艺术品')}
           filterOption={(input, option) =>
             String(option?.value ?? '').toLowerCase().includes(input.toLowerCase())
           }
@@ -149,14 +150,14 @@ export function InstanceInfoFields({
           value={value.entityId ?? ''}
           status={value.entityId && !isSafeEntityId(value.entityId) ? 'error' : undefined}
           onCommit={(v) => onChange({ entityId: v || undefined })}
-          placeholder="选填，如 dev-42 / sensor:01"
+          placeholder={tf('选填，如 dev-42 / sensor:01')}
         />
       </div>
 
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           副标题
-          <Tooltip title="卡片第二行：简称 · 位置 · 材质">
+          <Tooltip title={tf('卡片第二行：简称 · 位置 · 材质')}>
             <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -164,7 +165,7 @@ export function InstanceInfoFields({
           size="small"
           value={value.tagline}
           onCommit={(v) => onChange({ tagline: v })}
-          placeholder="沙发 · 客厅 · 布艺软包"
+          placeholder={tf('沙发 · 客厅 · 布艺软包')}
         />
       </div>
 
@@ -173,7 +174,7 @@ export function InstanceInfoFields({
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           价格
-          <Tooltip title="金额可排序/筛价；区间或「面议」请只填备注">
+          <Tooltip title={tf('金额可排序/筛价；区间或「面议」请只填备注')}>
             <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -191,7 +192,7 @@ export function InstanceInfoFields({
             min={0}
             value={value.price?.amount}
             onChange={(n) => patchPrice({ amount: typeof n === 'number' ? n : undefined })}
-            placeholder="金额"
+            placeholder={tf('金额')}
           />
         </Space.Compact>
         <DraftText
@@ -199,7 +200,7 @@ export function InstanceInfoFields({
           style={{ marginTop: 4 }}
           value={value.price?.note ?? ''}
           onCommit={(v) => patchPrice({ note: v.trim() || undefined })}
-          placeholder="备注（如：含安装 / 面议）"
+          placeholder={tf('备注（如：含安装 / 面议）')}
         />
       </div>
 
@@ -208,14 +209,14 @@ export function InstanceInfoFields({
       <div className="sc-field sc-field--stack">
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           尺寸
-          <Tooltip title="长 × 宽 × 高 + 单位；填任意一项即生效，前台规格网格由它派生">
+          <Tooltip title={tf('长 × 宽 × 高 + 单位；填任意一项即生效，前台规格网格由它派生')}>
             <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
         <Space.Compact style={{ width: '100%' }}>
-          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.w} onChange={(n) => patchDimension({ w: typeof n === 'number' ? n : undefined })} placeholder="长" />
-          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.d} onChange={(n) => patchDimension({ d: typeof n === 'number' ? n : undefined })} placeholder="宽" />
-          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.h} onChange={(n) => patchDimension({ h: typeof n === 'number' ? n : undefined })} placeholder="高" />
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.w} onChange={(n) => patchDimension({ w: typeof n === 'number' ? n : undefined })} placeholder={tf('长')} />
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.d} onChange={(n) => patchDimension({ d: typeof n === 'number' ? n : undefined })} placeholder={tf('宽')} />
+          <InputNumber size="small" style={{ width: '30%' }} min={0} value={value.dimension?.h} onChange={(n) => patchDimension({ h: typeof n === 'number' ? n : undefined })} placeholder={tf('高')} />
           <Select
             size="small"
             style={{ width: 64 }}
@@ -230,7 +231,7 @@ export function InstanceInfoFields({
         <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           规格
           <Tag color="blue" style={{ marginInlineEnd: 0 }}>{value.specs.length}</Tag>
-          <Tooltip title="标题与内容完全自定义：每件模型的特性不同，按需增删。前台右栏以 2 列网格展示（最多 12 项）">
+          <Tooltip title={tf('标题与内容完全自定义：每件模型的特性不同，按需增删。前台右栏以 2 列网格展示（最多 12 项）')}>
             <QuestionCircleOutlined style={{ color: 'var(--sc-text-sub)', fontSize: 12 }} />
           </Tooltip>
         </label>
@@ -247,16 +248,16 @@ export function InstanceInfoFields({
               size="small"
               value={v}
               onCommit={(draft) => setSpec(i, k, draft)}
-              placeholder="内容"
+              placeholder={tf('内容')}
             />
-            <Tooltip title="删除这一项">
+            <Tooltip title={tf('删除这一项')}>
               <Button
                 size="small"
                 type="text"
                 danger
                 icon={<MinusCircleOutlined />}
                 onClick={() => removeSpec(i)}
-                aria-label="删除规格项"
+                aria-label={tf('删除规格项')}
               />
             </Tooltip>
           </Space.Compact>
@@ -289,7 +290,7 @@ export function InstanceInfoFields({
           rows={5}
           value={value.summary}
           onCommit={(v) => onChange({ summary: v })}
-          placeholder="整厅视觉重心。3D 高斯扫描完整还原织物经纬纹理与软包塌陷感……"
+          placeholder={tf('整厅视觉重心。3D 高斯扫描完整还原织物经纬纹理与软包塌陷感……')}
         />
       </div>
     </>

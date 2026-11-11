@@ -7,22 +7,23 @@
  * ★ 3D世界坐标：在标注「高级」页签开启（跟随鼠标定位+点击锁定）。
  */
 import React, { useRef, useState } from 'react';
-import * as echarts from 'echarts';
+import * as echarts from '@/utils/echartsCore';
 import { useEditorStore } from './editorStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getHudPanel, listHudPanels, type HudPanelDef } from './dashboardPanels';
 import { useBindingData } from '../binding';
 import { getDataset, listDatasets, datasetToBinding } from '../dataset/datasetRegistry';
 import { DASHBOARD_TEMPLATES, templatePosterUrl } from '../../../../admin/modules/dashboard-templates/dashboardTemplates';
+import { tf } from '@/i18n/dict';
 
 /** 6 块单块看板模板（title + 图表类型 + 数据源） */
 const SINGLE_BOARDS: { title: string; type: string; datasetId?: string }[] = [
-  { title: '维保工单新增趋势', type: 'line', datasetId: 'maintenance' },
-  { title: '监控设备概况', type: 'donut', datasetId: 'device-monitor' },
-  { title: '维保情况分析', type: 'bar', datasetId: 'maintenance' },
-  { title: '实时监控', type: 'gauge', datasetId: 'device-monitor' },
-  { title: '访客趋势', type: 'bar', datasetId: 'visitor-flow' },
-  { title: '设备告警趋势', type: 'donut', datasetId: 'device-monitor' },
+  { title: tf('维保工单新增趋势'), type: 'line', datasetId: 'maintenance' },
+  { title: tf('监控设备概况'), type: 'donut', datasetId: 'device-monitor' },
+  { title: tf('维保情况分析'), type: 'bar', datasetId: 'maintenance' },
+  { title: tf('实时监控'), type: 'gauge', datasetId: 'device-monitor' },
+  { title: tf('访客趋势'), type: 'bar', datasetId: 'visitor-flow' },
+  { title: tf('设备告警趋势'), type: 'donut', datasetId: 'device-monitor' },
 ];
 
 /** 单块小图（自含 hook，保证循环安全） */

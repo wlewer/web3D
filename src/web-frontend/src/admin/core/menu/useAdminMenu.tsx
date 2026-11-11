@@ -8,6 +8,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useGetIdentity } from '@refinedev/core';
 import axiosInstance from '../providers/axios';
 import { resolveIcon } from './registry';
+import { dictLookup } from '../../../i18n/dict';
 import type { IUser } from '../types';
 
 export interface AdminMenuNode {
@@ -40,9 +41,21 @@ export interface AntdMenuItem {
   children?: AntdMenuItem[];
 }
 
-function getLabelText(label: any, lang: 'zh' | 'en' = 'zh'): string {
-  if (typeof label === 'string') return label;
-  if (label && typeof label === 'object') return label[lang] || label.zh || label.en || '';
+/**
+ * 菜单名取译文：
+ *  1) 菜单数据里已有该语言字段 → 直接用；
+ *  2) 没有 → 用「中文原文」查本地字典（src/i18n/translation-cache.json 构建的 dict），
+ *     菜单属于"数据驱动的固定文案"，这样新增日/韩时无需改后端数据也能立刻跟着切换。
+ */
+function getLabelText(label: any, lang: string = 'zh', locale: string = 'zh-CN'): string {
+  if (typeof label === 'string') return dictLookup(label, locale);
+  if (label && typeof label === 'object') {
+    const direct = label[lang];
+    // 关键：菜单数据通常只有 {zh,en} 两个字段。非中文界面下若拿到的仍是中文值（例如 lang 回落到 'zh'），
+    // 必须改走本地字典，否则会短路成中文（曾导致"切法语后侧边栏仍是中文"）。
+    if (direct && !(locale !== 'zh-CN' && direct === label.zh)) return direct;
+    return dictLookup(label.zh || label.en || '', locale);
+  }
   return '';
 }
 
@@ -63,6 +76,15 @@ function hasPermission(user: IUser | undefined, perms: string | null): boolean {
   return false;
 }
 
+/**
+ * 最近一次拉到的菜单树（模块级缓存，供全局 AI Dock 等"只要标签不要请求"的消费方复用，
+ * 避免为拿一个页面中文名再打一次 /nav-menus）。
+ */
+let cachedMenuTree: AdminMenuNode[] = [];
+export function getCachedMenuTree(): AdminMenuNode[] {
+  return cachedMenuTree;
+}
+
 export function useAdminMenu() {
   const [menuTree, setMenuTree] = useState<AdminMenuNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -71,8 +93,14 @@ export function useAdminMenu() {
 
   // 与公网前台共享同一语言偏好键（localStorage.language: 'zh-CN' | 'en-US'），
   // 避免前后台语言切换不互通。映射为 antd 菜单用的 'zh' | 'en'。
-  const langRaw = localStorage.getItem('language') || 'zh-CN';
-  const lang: 'zh' | 'en' = langRaw === 'en-US' ? 'en' : 'zh';
+  // 4 语言：zh-CN / en-US / ja-JP / ko-KR（菜单 label 里通常只有 zh/en 字段，其余走本地字典）
+  const locale = localStorage.getItem('language') || 'zh-CN';
+  // 语言前缀映射：菜单数据若有该语言字段就直接用，否则由 getLabelText 走本地字典
+  const langMap: Record<string, string> = {
+    'zh-CN': 'zh', 'en-US': 'en', 'ja-JP': 'ja', 'ko-KR': 'ko',
+    'fr-FR': 'fr', 'ru-RU': 'ru', 'es-ES': 'es', 'ar-SA': 'ar', 'de-DE': 'de', 'pt-BR': 'pt',
+  };
+  const lang = langMap[locale] || 'zh';
 
   const fetchMenus = useCallback(async () => {
     setLoading(true);
@@ -120,6 +148,7 @@ export function useAdminMenu() {
       (window as any).__adminMenuRawRoutes = (data as any[]).map((n: any) => n.route);
       (window as any).__adminMenuNormalized = normalized.length;
       (window as any).__adminMenuNormalizedRoutes = normalized.map((n: any) => n.route);
+      cachedMenuTree = normalized as AdminMenuNode[];
       setMenuTree(normalized as AdminMenuNode[]);
       setError(null);
     } catch (e: any) {
@@ -162,7 +191,7 @@ export function useAdminMenu() {
 
         const IconComp = resolveIcon(node.icon);
         const iconNode = IconComp ? <IconComp /> : undefined;
-        const labelText = getLabelText(node.label, lang);
+        const labelText = getLabelText(node.label, lang, locale);
 
         const children = node.children && node.children.length > 0
           ? buildMenuItems(node.children)
@@ -178,7 +207,7 @@ export function useAdminMenu() {
       }
       return items;
     },
-    [user, lang],
+    [user, lang, locale],
   );
 
   const menuItems = buildMenuItems(menuTree);

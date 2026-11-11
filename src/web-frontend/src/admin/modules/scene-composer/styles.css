@@ -1830,7 +1830,37 @@ body.is-resizing-panel * { cursor: col-resize !important; }
 
 /* 中窄屏优先保证工具/发布入口；保存态仍在 title 与 tab 点中可读 */
 @media (max-width: 1200px) {
-  .sc-save-state { display: none; }
+  /* ★ 原来是 display:none —— 用户会以为"保存坏了/没保存"，是典型的"藏起来解决不了的
+     认知问题"。压缩成只留状态点（颜色仍表达 已保存/保存中/失败），文字交给 aria-label。 */
+  .sc-save-state { display: inline-flex; }
+  .sc-save-state__label { display: none; }
+}
+
+/* ── 载入骨架屏（2026-11-07 M6）─────────────────────────────────────────
+   原来只有一个居中 Spin + 一行字，画布/左栏/右栏全是空的，看不出"在加载什么"。
+   改成三栏骨架块 + 微光，让等待有形状。 */
+.sc-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  background: var(--sc-bg, #f5f6fa);
+}
+.sc-skeleton__col { display: flex; flex-direction: column; gap: 8px; }
+.sc-skeleton__col--left { flex: 0 0 250px; }
+.sc-skeleton__col--mid { flex: 1 1 auto; }
+.sc-skeleton__col--right { flex: 0 0 280px; }
+.sc-skeleton__bar {
+  border-radius: 6px;
+  background: linear-gradient(90deg, #e9ebf2 25%, #f3f4f8 37%, #e9ebf2 63%);
+  background-size: 400% 100%;
+  animation: sc-skeleton-shine 1.4s ease-in-out infinite;
+}
+.sc-skeleton__bar--tall { flex: 1 1 auto; }
+@media (prefers-reduced-motion: reduce) {
+  .sc-skeleton__bar { animation: none; background: #e9ebf2; }
 }
 
 /* 窄桌面/平板：工具栏允许换行，禁止按钮被压出可视区 */
@@ -1855,4 +1885,52 @@ body.is-resizing-panel * { cursor: col-resize !important; }
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+
+/* ── 右栏页签宽度（2026-11-07 M4）─────────────────────────────────────────
+   新增第 5 个页签（空间）后，默认 padding+margin 把第一个页签「机位」挤进
+   antd 的「…」溢出菜单 —— 机位是主入口，被藏起来等于功能消失（实测截图确认）。
+   这里只收紧右栏页签的内外边距与字号，不改 antd 其它地方。 */
+.sc-col--right .ant-tabs-tab {
+  padding: 6px 5px !important;
+  font-size: 12px !important;
+  margin: 0 !important;
+}
+.sc-col--right .ant-tabs-tab + .ant-tabs-tab { margin-left: 4px !important; }
+.sc-col--right .ant-tabs-nav-list { flex-wrap: nowrap; }
+
+
+/* ── UI 收口（2026-11-07 M6）─────────────────────────────────────────────
+   ① 焦点环：原来只有 6 个选择器有，键盘用户基本看不到自己在哪。
+      用 :focus-visible 统一（不干扰鼠标点击的视觉）。
+   ② 减动效分级：全局一刀切 !important 会连"颜色/位移"一起干掉（用户会觉得界面坏了）；
+      这里只关脉冲/入场/渐晕这类装饰性动效，保留状态切换的颜色与位移。 */
+.sc-root :is(button, [role='tab'], input, textarea, .sc-objitem__main, .ant-segmented-item):focus-visible {
+  outline: 2px solid var(--sc-primary, #667eea);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.sc-root .ant-btn:focus-visible,
+.sc-root .ant-switch:focus-visible { outline-offset: 3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-root *,
+  .sc-root *::before,
+  .sc-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  /* ★ 特意保留：颜色/背景/边框的过渡仍走 0.12s —— 状态变化没有反馈反而更难用 */
+  .sc-root .sc-objitem__main,
+  .sc-root .ant-switch,
+  .sc-root .ant-tabs-tab {
+    transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease !important;
+  }
+}
+
+@keyframes sc-skeleton-shine {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
 }

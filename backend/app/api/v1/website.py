@@ -79,15 +79,17 @@ async def list_nav_menus(
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
     try:
-        root_stmt = select(NavMenu).where(NavMenu.parent_id.is_(None))
+        # ★ 2026-11-11：原实现每个节点一次查询（N+1），9 根菜单要 2.4s。改为**一次取全量**再内存建树。
+        #   行为保持：根节点按 is_visible 过滤；子节点不过滤可见性（与旧实现一致）；排序按 sort_order。
+        all_stmt = select(NavMenu).order_by(NavMenu.sort_order)
         if scope:
-            root_stmt = root_stmt.where(NavMenu.scope == scope)
-        if not include_hidden:
-            root_stmt = root_stmt.where(NavMenu.is_visible == True)
-        root_stmt = root_stmt.order_by(NavMenu.sort_order)
-        root_result = await db.execute(root_stmt)
-        root_menus = root_result.scalars().all()
-        logger.info(f"[nav-menus] scope={scope} include_hidden={include_hidden} root_menus={len(root_menus)}")
+            all_stmt = all_stmt.where(NavMenu.scope == scope)
+        all_menus = (await db.execute(all_stmt)).scalars().all()
+        by_parent: dict = {}
+        for m in all_menus:
+            by_parent.setdefault(m.parent_id, []).append(m)
+        root_menus = [m for m in by_parent.get(None, []) if include_hidden or m.is_visible]
+        logger.info(f"[nav-menus] scope={scope} include_hidden={include_hidden} root_menus={len(root_menus)} all={len(all_menus)}")
 
         def _orm_to_dict(menu: NavMenu) -> dict:
             """将 NavMenu ORM 对象转为普通 dict（仅列字段，不含关系）。
@@ -101,19 +103,14 @@ async def list_nav_menus(
                 d[c.key] = val
             return d
 
-        async def build_tree(menu: NavMenu) -> dict:
+        def build_tree(menu: NavMenu) -> dict:
             data = _orm_to_dict(menu)
-            child_result = await db.execute(
-                select(NavMenu).where(NavMenu.parent_id == menu.id).order_by(NavMenu.sort_order)
-            )
-            children = child_result.scalars().all()
+            children = by_parent.get(menu.id, [])
             if children:
-                data['children'] = [await build_tree(c) for c in children]
+                data['children'] = [build_tree(c) for c in children]
             return data
 
-        result = []
-        for m in root_menus:
-            result.append(await build_tree(m))
+        result = [build_tree(m) for m in root_menus]
 
         total_result = await db.execute(select(func.count()).select_from(NavMenu))
         total = total_result.scalar()

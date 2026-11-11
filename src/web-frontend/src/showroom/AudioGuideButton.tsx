@@ -20,7 +20,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveAudioUrl } from '@/admin/modules/scene-composer/api';
 import { buildSpeechText, hasSpeakableText } from './audioGuide';
+import { claimNarration, releaseNarration, isActiveNarration, type NarrationPlayer } from './narrationBus';
 import './showroom.css';
+import { tf } from '@/i18n/dict';
 
 interface Props {
   /** 朗读文本片段（按「标题。正文」顺序组装；null/空串自动跳过） */
@@ -33,26 +35,22 @@ interface Props {
   className?: string;
 }
 
-/** 播放器句柄（用于全局互斥） */
-interface PlayerHandle {
-  stop: () => void;
-}
+/** 播放器句柄（用于全局互斥；实现与类型都在 narrationBus） */
+export type PlayerHandle = NarrationPlayer;
 
-// —— 全局单播：同一时刻只播一条 ——
-let activePlayer: PlayerHandle | null = null;
+// —— 全局单播：同一时刻只播一条（与「点击展签朗读」共用，见 narrationBus.ts） ——
 function claim(p: PlayerHandle): void {
-  if (activePlayer && activePlayer !== p) activePlayer.stop();
-  activePlayer = p;
+  claimNarration(p);
 }
 function release(p: PlayerHandle): void {
-  if (activePlayer === p) activePlayer = null;
+  releaseNarration(p);
 }
 
 function speechSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
 }
 
-export function AudioGuideButton({ text, audioUrl, label = '语音讲解', className }: Props) {
+export function AudioGuideButton({ text, audioUrl, label = tf('语音讲解'), className }: Props) {
   const parts = useMemo(() => (Array.isArray(text) ? text : [text]), [text]);
   const speakable = useMemo(() => hasSpeakableText(parts), [parts]);
   const speechText = useMemo(() => (speakable ? buildSpeechText(parts) : ''), [speakable, parts]);
@@ -85,8 +83,8 @@ export function AudioGuideButton({ text, audioUrl, label = '语音讲解', class
     const handle: PlayerHandle = { stop };
     playerRef.current = handle;
     return () => {
-      if (activePlayer === handle) {
-        activePlayer = null;
+      if (isActiveNarration(handle)) {
+        releaseNarration(handle);
         stop();
       } else {
         audioRef.current?.pause();
@@ -209,7 +207,7 @@ export function AudioGuideButton({ text, audioUrl, label = '语音讲解', class
           <div className={`sr-audio__track${useFile ? '' : ' is-indeterminate'}`}>
             <div className="sr-audio__fill" style={useFile ? { width: `${Math.round(progress * 100)}%` } : undefined} />
           </div>
-          <button type="button" className="sr-audio__close" onClick={handleClose} aria-label="停止语音讲解" title="停止">
+          <button type="button" className="sr-audio__close" onClick={handleClose} aria-label={tf('停止语音讲解')} title={tf('停止')}>
             ✕
           </button>
         </div>

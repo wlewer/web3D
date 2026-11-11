@@ -21,6 +21,7 @@ import {
 } from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { useTranslation, getLanguage } from '../../i18n';
+import { tf } from '@/i18n/dict';
 
 // ====== 路径解析 ======
 const resolvePlyUrl = (plyPath?: string | null): string => {
@@ -360,7 +361,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
             alignItems: 'center', justifyContent: 'center', color: '#888',
           }}>
             <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
-            <span style={{ fontSize: 13 }}>渲染引擎解析中...</span>
+            <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
           </div>
         ) : loadFailed ? (
           /* ★ 加载失败兜底：入口文件不可达/不完整/格式不支持（.spz 等）——明确告知 + 重试，不黑屏 */

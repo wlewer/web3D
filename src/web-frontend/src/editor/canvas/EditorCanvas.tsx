@@ -18,6 +18,7 @@ import { GridSystem } from './GridSystem';
 import { DragPreview } from './DragPreview';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
 import { getCanvasWidthForDevice } from './GridSystem';
+import { tf } from '@/i18n/dict';
 
 /** 网格类型 */
 export type GridType = 'dots' | 'lines' | 'none';
@@ -329,7 +330,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               color: gridType === 'dots' ? '#1d4ed8' : '#64748b',
             }}
             onClick={() => setGridType('dots')}
-            title="点阵网格"
+            title={tf('点阵网格')}
           >
             ⊙
           </button>
@@ -340,7 +341,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               color: gridType === 'lines' ? '#1d4ed8' : '#64748b',
             }}
             onClick={() => setGridType('lines')}
-            title="线条网格"
+            title={tf('线条网格')}
           >
             ⊞
           </button>
@@ -351,7 +352,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               color: gridType === 'none' ? '#1d4ed8' : '#64748b',
             }}
             onClick={() => setGridType('none')}
-            title="关闭网格"
+            title={tf('关闭网格')}
           >
             ○
           </button>
@@ -363,7 +364,7 @@ export const EditorCanvas: React.FC<EditorCanvasProps> = ({
               color: showGridColumns ? '#1d4ed8' : '#64748b',
             }}
             onClick={() => setShowGridColumns(!showGridColumns)}
-            title="12列栅格"
+            title={tf('12列栅格')}
           >
             ▤
           </button>

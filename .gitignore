@@ -273,3 +273,26 @@ backend/_ui_token*.json
 
 # 本地模型/翻译缓存（NLLB/M2M100 等，数 GB，勿入库）
 .cache/
+
+
+# ── 大体积/非代码产物（2026-11-12 提交规范：>30MB 或本地运行产物不入库）──
+# 本地数据库备份 / 运行输出 / 测试数据 / 大体积素材（合计数 GB）
+backups/
+outputs/
+tests/data/
+yuexin-assets/
+src/web-frontend/.work/
+src/web-frontend/public/vrlab-sog/
+src/web-frontend/public/vrlab-tiles/
+src/web-frontend/public/vrlab-assets/
+backend/static/_lod_lab/
+backend/static/_sog_test/
+backend/static/_lod_fast/
+backend/static/_viewer_demo/
+backend/static/_viewer_drs/
+backend/static/_viewer_mobile/
+src/web-frontend/scripts/.logs/
+scripts/.logs/
+*.pptx
+*.bmp
+.tmp_*

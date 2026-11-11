@@ -44,10 +44,20 @@ def _build_tool_name_map(tools: list) -> dict:
     return mapping
 
 
+def _is_retryable(status: int) -> bool:
+    """可重试错误分类（E2' G 项）。
+
+    只把"重试有意义"的算可重试：限流/超时/网关类 5xx。
+    参数错(400)/鉴权(401,403)/不存在(404)/校验(422) 重试只会浪费配额，必须直接透传。
+    """
+    return status in (408, 425, 429) or 500 <= status <= 599
+
+
 def _parse_error(status: int, body: str) -> dict:
     """从非 200 响应体里提取可读错误（HTTP 状态 + 厂商错误码/类型）。
 
     兼容 OpenAI/Aliyun/DeepSeek 的 { error: { message, type, code } } 结构。
+    额外给出 `retryable`：供上层决定"是否值得换备用模型/重试一次"（不做自动多级路由）。
     """
     code = None
     message = body[:200]
@@ -58,7 +68,8 @@ def _parse_error(status: int, body: str) -> dict:
             message = err.get("message")
     except Exception:
         pass
-    return {"status": status, "code": code, "message": message}
+    return {"status": status, "code": code, "message": message,
+            "retryable": _is_retryable(int(status or 0))}
 
 
 class LLMClient:
@@ -124,6 +135,7 @@ class LLMClient:
                 if resp.status != 200:
                     body = await resp.text()
                     logger.warning(f"[LLM:{self.provider}] 流式 HTTP {resp.status}: {body[:300]}")
+                    self.last_error = _parse_error(resp.status, body)   # ★ 供上层判断是否可降级
                     return
                 async for raw in resp.content:
                     line = raw.decode("utf-8", errors="ignore").strip()

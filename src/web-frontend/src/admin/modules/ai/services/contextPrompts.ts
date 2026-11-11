@@ -6,7 +6,9 @@
  * 选择后注入 ReActAgent system prompt，引导 LLM 在该上下文下的工具偏好与回答风格。
  */
 export const CONTEXT_OPTIONS = [
-  { key: 'system', label: '系统默认' },
+  // 注意：这里叫「默认上下文」而不是「系统默认」，否则会和顶栏的「模型：系统默认」撞名，
+  // 用户会以为模型没切过去（实测踩过：顶栏已选自定义模型，底部仍显示「系统默认」）。
+  { key: 'system', label: '默认上下文' },
   { key: 'data', label: '数据分析库' },
   { key: 'code', label: '代码生成库' },
   { key: 'doc', label: '文档问答库' },

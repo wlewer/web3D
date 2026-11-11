@@ -18,6 +18,7 @@ import { ExclamationCircleOutlined } from '@ant-design/icons';
 import { fetchModels } from '../api';
 import { formatBadgeOf, isSpaceBaseModel, isSpaceCategory } from '../format';
 import type { ModelRef } from '../types';
+import { tf } from '@/i18n/dict';
 
 interface Props {
   open: boolean;
@@ -130,8 +131,8 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
     Modal.confirm({
       title: `「${m.name}」未标记为空间类模型`,
       content: `分类 ${m.category || '未分类'} · ${humanSize(m.fileSize) || '体积未知'}。空间底模建议用「场景/建筑/自然」分类或 ≥100MB 的大场景——用它当底模可能导致取景/比例不合适。仍要用作空间底模吗？`,
-      okText: '仍要用作底模',
-      cancelText: '取消',
+      okText: tf('仍要用作底模'),
+      cancelText: tf('取消'),
       onOk: () => {
         onPick(m);
         onClose();
@@ -180,7 +181,7 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
   return (
     <Drawer title={title} open={open} onClose={onClose} width={560} destroyOnClose>
       <Input.Search
-        placeholder="搜索模型名 / 格式"
+        placeholder={tf('搜索模型名 / 格式')}
         allowClear
         value={keyword}
         onChange={(e) => setKeyword(e.target.value)}
@@ -217,11 +218,11 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
             icon={<ExclamationCircleOutlined />}
             style={{ marginBottom: 12 }}
             message={`有 ${restFiltered.length} 个模型匹配「${kw}」，但不满足空间底模条件`}
-            description="条件：分类为 场景/建筑/自然，或文件 ≥100MB。如确需使用，请点击下方卡片确认（建议先在模型库把分类改对）。"
+            description={tf('条件：分类为 场景/建筑/自然，或文件 ≥100MB。如确需使用，请点击下方卡片确认（建议先在模型库把分类改对）。')}
           />
         )}
         {filtered.length === 0 && restFiltered.length === 0 && !loading ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的模型" />
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tf('没有匹配的模型')} />
         ) : (
           <>
             {/* 合格候选（空间类）：直接选用 */}

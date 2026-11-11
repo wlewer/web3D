@@ -11,6 +11,7 @@ import { Button, Input, Select, Modal, Popconfirm, Space, Tag } from 'antd';
 import { message } from '@/shared/message';
 import { ReloadOutlined, PlusOutlined, SafetyOutlined, SyncOutlined } from '@ant-design/icons';
 import UnifiedTable from '@/admin/components/UnifiedTable';
+import { tf } from '@/i18n/dict';
 
 // 与 EngineVersionManagement.tsx 同源的 apiFetch（原生 fetch 保持 snake_case）
 const API_BASE = '/api/v1';
@@ -88,16 +89,16 @@ export default function OfficialReposManagement() {
   };
   const submit = async () => {
     if (!form.repo_key || !form.display_name) {
-      message.warning('repo_key 和 display_name 必填');
+      message.warning(tf('repo_key 和 display_name 必填'));
       return;
     }
     try {
       if (editing) {
         await apiFetch(`/official-repos/${editing.id}`, { method: 'PUT', body: JSON.stringify(form) });
-        message.success('已更新');
+        message.success(tf('已更新'));
       } else {
         await apiFetch('/official-repos', { method: 'POST', body: JSON.stringify(form) });
-        message.success('已新增');
+        message.success(tf('已新增'));
       }
       setEditOpen(false);
       loadRepos();
@@ -108,7 +109,7 @@ export default function OfficialReposManagement() {
   const removeRepo = async (r: OfficialRepo) => {
     try {
       await apiFetch(`/official-repos/${r.id}`, { method: 'DELETE' });
-      message.success('已删除');
+      message.success(tf('已删除'));
       loadRepos();
     } catch (e: any) {
       message.error(`删除失败: ${e.message || e}`);
@@ -151,7 +152,7 @@ export default function OfficialReposManagement() {
   const columns = [
     {
       key: 'display_name',
-      title: '套件',
+      title: tf('套件'),
       render: (_: unknown, r: OfficialRepo) => (
         <div>
           <div style={{ fontWeight: 600 }}>{r.display_name}</div>
@@ -160,14 +161,14 @@ export default function OfficialReposManagement() {
       ),
     },
     { key: 'repo_key', title: 'repo_key', width: 130, render: (_: unknown, r: OfficialRepo) => <Tag>{r.repo_key}</Tag> },
-    { key: 'repo_type', title: '类型', width: 100, render: (_: unknown, r: OfficialRepo) => <Tag color="blue">{r.repo_type || '-'}</Tag> },
-    { key: 'local_path', title: '本地路径', width: 180, render: (_: unknown, r: OfficialRepo) => <code style={{ fontSize: 11 }}>{r.local_path || '-'}</code> },
-    { key: 'version', title: '版本', width: 100, render: (_: unknown, r: OfficialRepo) => <b>{r.version || '-'}</b> },
+    { key: 'repo_type', title: tf('类型'), width: 100, render: (_: unknown, r: OfficialRepo) => <Tag color="blue">{r.repo_type || '-'}</Tag> },
+    { key: 'local_path', title: tf('本地路径'), width: 180, render: (_: unknown, r: OfficialRepo) => <code style={{ fontSize: 11 }}>{r.local_path || '-'}</code> },
+    { key: 'version', title: tf('版本'), width: 100, render: (_: unknown, r: OfficialRepo) => <b>{r.version || '-'}</b> },
     { key: 'commit', title: 'commit', width: 110, render: (_: unknown, r: OfficialRepo) => <code style={{ fontSize: 11 }}>{r.commit ? r.commit.slice(0, 8) : '-'}</code> },
-    { key: 'synced_at', title: '同步日期', width: 120, render: (_: unknown, r: OfficialRepo) => r.synced_at ? r.synced_at.slice(0, 10) : '-' },
+    { key: 'synced_at', title: tf('同步日期'), width: 120, render: (_: unknown, r: OfficialRepo) => r.synced_at ? r.synced_at.slice(0, 10) : '-' },
     {
       key: 'status',
-      title: '状态',
+      title: tf('状态'),
       width: 100,
       render: (_: unknown, r: OfficialRepo) => (
         <Tag color={REPO_STATUS_COLOR[r.status || ''] || 'default'}>{r.status || 'untracked'}</Tag>
@@ -175,7 +176,7 @@ export default function OfficialReposManagement() {
     },
     {
       key: 'note',
-      title: '备注',
+      title: tf('备注'),
       width: 220,
       render: (_: unknown, r: OfficialRepo) => (
         <div style={{ fontSize: 12, color: '#666', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.note}>
@@ -185,13 +186,13 @@ export default function OfficialReposManagement() {
     },
     {
       key: 'actions',
-      title: '操作',
+      title: tf('操作'),
       width: 140,
       render: (_: unknown, r: OfficialRepo) => (
         <Space size={4}>
-          <Button size="small" onClick={() => openEdit(r)}>编辑</Button>
-          <Popconfirm title="确定删除该同步记录？" onConfirm={() => removeRepo(r)}>
-            <Button size="small" danger>删除</Button>
+          <Button size="small" onClick={() => openEdit(r)}>{tf('编辑')}</Button>
+          <Popconfirm title={tf('确定删除该同步记录？')} onConfirm={() => removeRepo(r)}>
+            <Button size="small" danger>{tf('删除')}</Button>
           </Popconfirm>
         </Space>
       ),
@@ -214,10 +215,10 @@ export default function OfficialReposManagement() {
         )}
         actions={(
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>刷新</Button>
-            <Button icon={<SafetyOutlined />} onClick={verifyRepos}>校验版本</Button>
-            <Button icon={<SyncOutlined />} onClick={syncRepos}>同步版本</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增</Button>
+            <Button icon={<ReloadOutlined />} onClick={loadRepos} loading={loading}>{tf('刷新')}</Button>
+            <Button icon={<SafetyOutlined />} onClick={verifyRepos}>{tf('校验版本')}</Button>
+            <Button icon={<SyncOutlined />} onClick={syncRepos}>{tf('同步版本')}</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>{tf('新增')}</Button>
           </Space>
         )}
         emptyText="暂无官方套件记录"
@@ -231,27 +232,27 @@ export default function OfficialReposManagement() {
         <Space direction="vertical" style={{ width: '100%' }} size="small">
           <div style={{ display: 'flex', gap: 12 }}>
             <div style={{ flex: 1 }}><label>repo_key（唯一）</label><Input value={form.repo_key} disabled={!!editing} onChange={(e) => setField('repo_key', e.target.value)} placeholder="supersplat" /></div>
-            <div style={{ flex: 1 }}><label>展示名</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder="SuperSplat 编辑器" /></div>
+            <div style={{ flex: 1 }}><label>{tf('展示名')}</label><Input value={form.display_name} onChange={(e) => setField('display_name', e.target.value)} placeholder={tf('SuperSplat 编辑器')} /></div>
           </div>
-          <div><label>上游仓库</label><Input value={form.upstream} onChange={(e) => setField('upstream', e.target.value)} placeholder="https://github.com/playcanvas/..." /></div>
+          <div><label>{tf('上游仓库')}</label><Input value={form.upstream} onChange={(e) => setField('upstream', e.target.value)} placeholder="https://github.com/playcanvas/..." /></div>
           <div style={{ display: 'flex', gap: 12 }}>
-            <div style={{ flex: 1 }}><label>类型</label>
+            <div style={{ flex: 1 }}><label>{tf('类型')}</label>
               <Select style={{ width: '100%' }} value={form.repo_type} onChange={(v) => setField('repo_type', v)}
                 options={['editor', 'viewer', 'toolkit', 'engine'].map((t) => ({ value: t, label: t }))} />
             </div>
-            <div style={{ flex: 1 }}><label>本地路径</label><Input value={form.local_path} onChange={(e) => setField('local_path', e.target.value)} placeholder="vendors/supersplat" /></div>
+            <div style={{ flex: 1 }}><label>{tf('本地路径')}</label><Input value={form.local_path} onChange={(e) => setField('local_path', e.target.value)} placeholder="vendors/supersplat" /></div>
           </div>
           <div style={{ display: 'flex', gap: 12 }}>
-            <div style={{ flex: 1 }}><label>版本</label><Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder="留空自动探测" /></div>
-            <div style={{ flex: 1 }}><label>commit</label><Input value={form.commit} onChange={(e) => setField('commit', e.target.value)} placeholder="留空自动探测" /></div>
-            <div style={{ flex: 1 }}><label>同步日期</label><Input value={form.synced_at} onChange={(e) => setField('synced_at', e.target.value)} placeholder="2026-08-05" /></div>
+            <div style={{ flex: 1 }}><label>{tf('版本')}</label><Input value={form.version} onChange={(e) => setField('version', e.target.value)} placeholder={tf('留空自动探测')} /></div>
+            <div style={{ flex: 1 }}><label>commit</label><Input value={form.commit} onChange={(e) => setField('commit', e.target.value)} placeholder={tf('留空自动探测')} /></div>
+            <div style={{ flex: 1 }}><label>{tf('同步日期')}</label><Input value={form.synced_at} onChange={(e) => setField('synced_at', e.target.value)} placeholder="2026-08-05" /></div>
           </div>
           <div style={{ display: 'flex', gap: 12 }}>
-            <div style={{ flex: 1 }}><label>状态</label>
+            <div style={{ flex: 1 }}><label>{tf('状态')}</label>
               <Select style={{ width: '100%' }} value={form.status} onChange={(v) => setField('status', v)}
                 options={['synced', 'outdated', 'untracked'].map((t) => ({ value: t, label: t }))} />
             </div>
-            <div style={{ flex: 2 }}><label>备注</label><Input value={form.note} onChange={(e) => setField('note', e.target.value)} placeholder="备份说明" /></div>
+            <div style={{ flex: 2 }}><label>{tf('备注')}</label><Input value={form.note} onChange={(e) => setField('note', e.target.value)} placeholder={tf('备份说明')} /></div>
           </div>
         </Space>
       </Modal>

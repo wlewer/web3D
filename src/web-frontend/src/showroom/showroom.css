@@ -1121,3 +1121,114 @@
   cursor: pointer;
 }
 .sr-audio__close:hover { color: #4a55b0; }
+
+
+/* ── 作业空间顶部导航（M4，2026-11-07）────────────────────────────────────
+   参考帧 img_37/110 顶部那条深蓝渐变 + 青蓝高亮的四段导航。
+   只在 manifest.twin 存在时由组件渲染 ⇒ 旧展厅零视觉变化。 */
+.sr-space-nav {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: linear-gradient(180deg, rgba(11, 19, 35, 0.96), rgba(8, 13, 24, 0.88));
+  border-bottom: 1px solid var(--twin-line, rgba(56, 208, 255, 0.55));
+  backdrop-filter: blur(10px);
+}
+.sr-space-nav__tabs { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.sr-space-nav__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--twin-ink-sub, #8b98b8);
+  font-size: 13px;
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.sr-space-nav__tab:hover { color: var(--twin-ink, #e8eefc); background: rgba(56, 208, 255, 0.08); }
+.sr-space-nav__tab.is-active {
+  color: var(--twin-ink, #e8eefc);
+  background: rgba(56, 208, 255, 0.14);
+  border-color: var(--twin-line, rgba(56, 208, 255, 0.55));
+  box-shadow: 0 0 0 1px rgba(56, 208, 255, 0.25) inset;
+}
+.sr-space-nav__tab:focus-visible { outline: 2px solid var(--twin-accent, #38d0ff); outline-offset: 2px; }
+.sr-space-nav__badge {
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 15px;
+  border-radius: 999px;
+  color: var(--twin-live, #3ddc97);
+  border: 1px solid rgba(61, 220, 151, 0.4);
+}
+.sr-space-nav__pill {
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--twin-ink, #e8eefc);
+  background: rgba(56, 208, 255, 0.12);
+  border: 1px solid var(--twin-line, rgba(56, 208, 255, 0.55));
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sr-space-nav__tab { transition: none; }
+}
+
+
+/* ── 电子围栏告警（M5，2026-11-07）────────────────────────────────────────
+   红色径向渐晕 + 顶部警示条。纯 CSS 实现：不进画布录制（与"DOM 卡片不进截图"同一条边界），
+   牺牲的是"录屏里看不到告警"，换来零 WebGL 开销与零遮挡。 */
+.sr-fence-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  background: radial-gradient(ellipse at center, rgba(226, 59, 59, 0) 45%, rgba(226, 59, 59, 0.28) 100%);
+  animation: sr-fence-breathe 2.4s ease-in-out infinite;
+}
+@keyframes sr-fence-breathe {
+  0%, 100% { opacity: 0.75; }
+  50% { opacity: 1; }
+}
+.sr-fence-alert {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 31;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: #ffe9e9;
+  background: rgba(60, 12, 12, 0.9);
+  border: 1px solid rgba(226, 59, 59, 0.75);
+  box-shadow: 0 6px 24px rgba(226, 59, 59, 0.25);
+  backdrop-filter: blur(8px);
+}
+.sr-fence-alert__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 12px;
+  color: #3c0c0c;
+  background: #ffb648;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sr-fence-vignette { animation: none; }
+}

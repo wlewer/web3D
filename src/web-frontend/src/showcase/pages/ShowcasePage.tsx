@@ -53,6 +53,7 @@ import { viewerParamsToSearchParams, type ViewerParams } from '../../core/templa
 import './ShowcasePage.css';
 import { useTranslation, formatMessage } from '../../i18n';
 import { debugPush } from '../../admin/core/utils/debugLog';
+import { tf } from '@/i18n/dict';
 
 // ─── 引擎选项配置 ───
 type EngineOptionUI = {
@@ -2965,7 +2966,7 @@ function ModelPreviewModal({
                   <input
                     type="range" min={0.25} max={4} step={0.25} value={camSpeed}
                     onChange={(e) => setCamSpeed(Number(e.target.value))}
-                    aria-label="移动速度"
+                    aria-label={tf('移动速度')}
                     title={`移动速度 ${camSpeed}×`}
                     style={{
                       writingMode: 'vertical-lr', direction: 'rtl',

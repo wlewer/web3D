@@ -8,6 +8,7 @@ import { Modal, Button, List, Breadcrumb, Spin, Empty, Alert } from 'antd';
 import { FolderOutlined, FileOutlined, ReloadOutlined, HomeOutlined, HddOutlined } from '@ant-design/icons';
 import { message } from '@/shared/message';
 import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
+import { tf } from '@/i18n/dict';
 
 // API 请求统一走 adminFetch（含 401 自动刷新）
 
@@ -98,11 +99,11 @@ export const ViewerPathPicker: React.FC<ViewerPathPickerProps> = ({ open, initia
           loadPath(target);
         },
       }))
-    : [{ title: '根目录', onClick: () => loadPath('') }];
+    : [{ title: tf('根目录'), onClick: () => loadPath('') }];
 
   return (
     <Modal
-      title="选择服务器上的 Viewer HTML 入口"
+      title={tf('选择服务器上的 Viewer HTML 入口')}
       open={open}
       width={720}
       onCancel={onCancel}
@@ -133,7 +134,7 @@ export const ViewerPathPicker: React.FC<ViewerPathPickerProps> = ({ open, initia
         {drives.length > 0 && (
           <List
             size="small"
-            header={<div style={{ fontWeight: 600 }}>系统盘符</div>}
+            header={<div style={{ fontWeight: 600 }}>{tf('系统盘符')}</div>}
             bordered
             dataSource={drives}
             renderItem={(drive) => (
@@ -153,13 +154,13 @@ export const ViewerPathPicker: React.FC<ViewerPathPickerProps> = ({ open, initia
         )}
 
         {directories.length === 0 && files.length === 0 && drives.length === 0 && !loading && (
-          <Empty description="该目录为空或不可访问" />
+          <Empty description={tf('该目录为空或不可访问')} />
         )}
 
         {directories.length > 0 && (
           <List
             size="small"
-            header={<div style={{ fontWeight: 600 }}>目录</div>}
+            header={<div style={{ fontWeight: 600 }}>{tf('目录')}</div>}
             bordered
             dataSource={directories}
             renderItem={(dir) => (

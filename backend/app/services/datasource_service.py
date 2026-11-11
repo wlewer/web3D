@@ -295,7 +295,10 @@ async def _test_rest(config: dict) -> DatasourceTestResult:
 
     start = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        # ★ 2026-11-09（与 /scenes/media-proxy 同源问题）：本机 NO_PROXY 含 `[::1]`，
+        #   httpx 0.26 在构造期解析环境代理会抛 InvalidURL(`Invalid port: ':1]'`) ⇒ 取数恒失败。
+        #   数据连接只走直连（信任环境代理还会被当成跳板），故 trust_env=False。
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             async with client.stream(method, endpoint, headers=headers, params=params) as resp:
                 status_code = resp.status_code
                 length = resp.headers.get("content-length")

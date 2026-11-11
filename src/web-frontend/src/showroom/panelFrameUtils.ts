@@ -50,7 +50,11 @@ export class PanelFrameHTTPError extends Error {
 /** 点路径取值（与后端 resolve_json_path 同语义） */
 export function readPath(obj: unknown, path: string): unknown {
   let cur: unknown = obj;
-  for (const seg of path.split('.')) {
+  // ★ 2026-11-09：兼容 JSONPath 写法 `$.temp`。
+  //   旧实现按 '.' 切分会得到 ['$','temp']，第一个段在数据里找不到 → 直接 undefined，
+  //   表现就是「填了 $.temp 却永远显示 —」。作者/模板包普遍写 `$.x`，这里统一剥掉根标记。
+  const clean = path.trim().replace(/^\$\.?/, '');
+  for (const seg of clean.split('.')) {
     if (!seg) continue;
     if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
       cur = (cur as Record<string, unknown>)[seg];

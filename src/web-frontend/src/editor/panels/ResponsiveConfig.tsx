@@ -11,6 +11,7 @@ import { Tabs, Badge, Space, Tooltip } from 'antd';
 import { DesktopOutlined, TabletOutlined, MobileOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import { useEditorStore } from '../store/editorStore';
 import type { ResponsiveBreakpoint } from '../types/page-schema';
+import { tf } from '@/i18n/dict';
 
 /** 设备标签配置 */
 interface DeviceTab {
@@ -21,9 +22,9 @@ interface DeviceTab {
 }
 
 const DEVICE_TABS: DeviceTab[] = [
-  { key: 'desktop', label: '桌面端', icon: <DesktopOutlined />, width: 1440 },
-  { key: 'tablet', label: '平板端', icon: <TabletOutlined />, width: 768 },
-  { key: 'mobile', label: '移动端', icon: <MobileOutlined />, width: 375 },
+  { key: 'desktop', label: tf('桌面端'), icon: <DesktopOutlined />, width: 1440 },
+  { key: 'tablet', label: tf('平板端'), icon: <TabletOutlined />, width: 768 },
+  { key: 'mobile', label: tf('移动端'), icon: <MobileOutlined />, width: 375 },
 ];
 
 /** ResponsiveConfig 组件属性 */
@@ -151,7 +152,7 @@ export const ResponsiveConfig: React.FC<ResponsiveConfigProps> = ({
                     }}
                   />
                 ) : (
-                  <span style={{ fontSize: 11, color: '#bfbfbf' }}>继承</span>
+                  <span style={{ fontSize: 11, color: '#bfbfbf' }}>{tf('继承')}</span>
                 )}
               </div>
             );

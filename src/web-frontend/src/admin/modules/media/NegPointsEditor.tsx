@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Tag, Popconfirm, Empty, Typography } from 'antd';
 import { DeleteOutlined, ClearOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 export interface NegPoint {
   x: number;
@@ -48,8 +49,8 @@ const NegPointsEditor: React.FC<NegPointsEditorProps> = ({
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <Typography.Text type="secondary">负点（点选误扣区域，{points.length} 个）</Typography.Text>
-        <Popconfirm title="清空所有负点？" onConfirm={() => onChange([])} disabled={disabled || !points.length}>
-          <Button size="small" icon={<ClearOutlined />} disabled={disabled || !points.length}>清空</Button>
+        <Popconfirm title={tf('清空所有负点？')} onConfirm={() => onChange([])} disabled={disabled || !points.length}>
+          <Button size="small" icon={<ClearOutlined />} disabled={disabled || !points.length}>{tf('清空')}</Button>
         </Popconfirm>
       </div>
       <div
@@ -68,7 +69,7 @@ const NegPointsEditor: React.FC<NegPointsEditorProps> = ({
       >
         {points.length === 0 && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="点击添加负点" />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tf('点击添加负点')} />
           </div>
         )}
         {points.map((p, idx) => (

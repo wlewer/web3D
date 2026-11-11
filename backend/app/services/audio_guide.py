@@ -311,6 +311,18 @@ def _iter_speech_targets(manifest: Dict[str, Any]):
             if str(note.get("description") or "").strip():
                 yield note, [note.get("title"), note.get("description")]
 
+    # ★ 展签面板（2026-11-09「默认开启解读播放」）：只有**显式勾了 autoRead** 的展签才合成。
+    #   触发口径与展厅点击朗读严格一致（showroom/narration.ts）：
+    #     component='sign' 且 autoRead===True 且（title 或 text 非空）。
+    #   缺省不合成 = 旧场景零变化；文本与前端同一套清洗规则（compose_speech + clean_for_tts）。
+    for panel in manifest.get("panels") or []:
+        if not isinstance(panel, dict) or panel.get("component") != "sign":
+            continue
+        if panel.get("autoRead") is not True:
+            continue
+        if str(panel.get("text") or "").strip() or str(panel.get("title") or "").strip():
+            yield panel, [panel.get("title"), panel.get("text")]
+
 
 def attach_audio(manifest: Dict[str, Any]) -> None:
     """给已装配好的 manifest 补 `audioUrl`（**只做命中检查**）。

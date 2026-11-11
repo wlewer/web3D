@@ -42,10 +42,15 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/ai/assistant': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.AiAssistantPage }))),
   '/admin/ai/models': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ModelConfigPage }))),
   '/admin/ai/logs': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ExecLogPage }))),
+  '/admin/ai/memory': React.lazy(() => import('../../modules/ai').then(m => ({ default: m.ConversationMemoryPage }))),
   // ★ 标注编辑器后台入口（复用腾空的 twin-dashboard 位置；复用前台组件，前后台同体验）
   '/admin/annotation-editor': React.lazy(() => import('../../../components/3d/annotations/editor/AnnotationEditorApp').then(m => ({ default: m.AnnotationEditorApp }))),
   // ★ 展厅场景编排器（规格 D1：独立编排器页；产出 SceneManifest v3，前台三栏展厅即其消费端）
   '/admin/scene-composer': React.lazy(() => import('../../modules/scene-composer').then(m => ({ default: m.SceneComposerPage }))),
+  // ★ 3D 空间编辑（2026-11-08）：轻量化空间装配台，与上面的全功能编排器**并存**
+  //   设计依据 docs/02-设计文档/OK编辑器核心设计.md；壳重写、内核（SceneCanvas/Provider/坐标链）复用不复制
+  // ★ 菜单入口 = 常规后台页 + iframe（保留 Header/侧栏层级）；编辑器本体在 /spatial-editor
+  '/admin/spatial-composer': React.lazy(() => import('../../modules/spatial-composer').then(m => ({ default: m.SpatialComposerEmbed }))),
 };
 
 // component_key → route 反查（用于菜单项 component_key 解析到 route）
@@ -75,8 +80,11 @@ export const componentKeyToRoute: Record<string, string> = {
   AiAssistantPage: '/admin/ai/assistant',
   ModelConfigPage: '/admin/ai/models',
   ExecLogPage: '/admin/ai/logs',
+  ConversationMemoryPage: '/admin/ai/memory',
   AnnotationEditor: '/admin/annotation-editor',
   SceneComposer: '/admin/scene-composer',
+  /** 轻量化空间装配台（3D 空间编辑）—— 与 SceneComposer 并存，互不影响 */
+  SpatialComposer: '/admin/spatial-composer',
   DatasourceManager: '/admin/datasources',
 };
 
@@ -91,31 +99,193 @@ export function resolveComponent(componentKey?: string | null): React.LazyExotic
 // ===== 图标映射（@ant-design/icons 名字 → 组件）=====
 import type { ComponentType } from 'react';
 import {
-  DashboardOutlined,
-  BoxPlotOutlined,
-  AppstoreOutlined,
-  ExperimentOutlined,
-  SettingOutlined,
-  SwapOutlined,
-  DatabaseOutlined,
-  AppstoreAddOutlined,
-  BarsOutlined,
-  RobotOutlined,
+  // 通用 / 导航
+  DashboardOutlined, MenuOutlined, UnorderedListOutlined, BarsOutlined, FilterOutlined, SortAscendingOutlined,
+  ColumnWidthOutlined, DragOutlined, ExpandOutlined, CompressOutlined, FullscreenOutlined, LinkOutlined,
+  ShareAltOutlined, PushpinOutlined, FlagOutlined, StarOutlined, TrophyOutlined, BulbOutlined,
+  // 3D / 空间
+  BoxPlotOutlined, BlockOutlined, BuildOutlined, ApartmentOutlined, ClusterOutlined, DeploymentUnitOutlined,
+  LayoutOutlined, PartitionOutlined, NodeIndexOutlined, BranchesOutlined, GatewayOutlined, GoldOutlined,
+  AimOutlined, CompassOutlined, ScanOutlined, BorderOutlined, EnvironmentOutlined, GlobalOutlined,
+  HomeOutlined, BankOutlined,
+  // 媒体 / 素材
+  CameraOutlined, VideoCameraOutlined, PictureOutlined, PlayCircleOutlined, SoundOutlined, CustomerServiceOutlined,
+  FileImageOutlined,
+  // 数据 / 图表
+  DatabaseOutlined, ApiOutlined, TableOutlined, HddOutlined, CloudServerOutlined, CloudOutlined,
+  CloudUploadOutlined, LineChartOutlined, BarChartOutlined, PieChartOutlined, AreaChartOutlined, FundOutlined,
+  DotChartOutlined, RadarChartOutlined, HeatMapOutlined, StockOutlined, PercentageOutlined, NumberOutlined,
+  // 内容 / 文档
+  FileTextOutlined, FileSearchOutlined, FolderOpenOutlined, BookOutlined, ReadOutlined, ProfileOutlined,
+  TagOutlined, TagsOutlined, SolutionOutlined, AuditOutlined, FileProtectOutlined,
+  // 用户 / 消息
+  TeamOutlined, UserOutlined, IdcardOutlined, ContactsOutlined, NotificationOutlined, BellOutlined,
+  MessageOutlined, CommentOutlined,
+  // 商业 / 运营
+  ShopOutlined, ShoppingOutlined, ShoppingCartOutlined, GiftOutlined, CrownOutlined, MoneyCollectOutlined,
+  WalletOutlined, AlipayOutlined, WechatOutlined,
+  // 系统 / 运维
+  SettingOutlined, ToolOutlined, CodeOutlined, BugOutlined, SyncOutlined, ReloadOutlined,
+  HistoryOutlined, ClockCircleOutlined, CalendarOutlined, ScheduleOutlined, ImportOutlined, ExportOutlined,
+  UploadOutlined, DownloadOutlined, LockOutlined, KeyOutlined, SafetyCertificateOutlined, SecurityScanOutlined,
+  AlertOutlined, InfoCircleOutlined, QuestionCircleOutlined, ControlOutlined, SlidersOutlined, WifiOutlined,
+  MobileOutlined, DesktopOutlined, TabletOutlined, MonitorOutlined, ThunderboltOutlined, RocketOutlined,
+  FireOutlined, EyeOutlined, BgColorsOutlined, HighlightOutlined, FontSizeOutlined, ExperimentOutlined,
+  RobotOutlined, SwapOutlined, AppstoreOutlined, AppstoreAddOutlined,
 } from '@ant-design/icons';
 
+/**
+ * 菜单图标库（2026-11-08 扩容：10 → 131 个，按用途分组）
+ *
+ * 单一真源：后台「选择图标」弹层把本表直接铺成网格（Object.keys(iconMap)），
+ * 新增图标 = 在此加一条 + 确认 antd 图标包里有同名文件（node_modules/@ant-design/icons/<Name>.js）。
+ * ★ 顺序即网格顺序：通用/常用放最前，避免用户每次都要滚动寻找。
+ * ★ 只写用到的具名导入（不要 `import * as`）——命名空间导入会破坏 tree-shaking，
+ *   把整包 800+ 图标打进后台首屏。
+ */
 export const iconMap: Record<string, ComponentType> = {
+  // 通用 / 导航
   DashboardOutlined,
-  BoxPlotOutlined,
-  AppstoreOutlined,
-  ExperimentOutlined,
-  SettingOutlined,
-  SwapOutlined,
-  DatabaseOutlined,
-  AppstoreAddOutlined,
+  MenuOutlined,
+  UnorderedListOutlined,
   BarsOutlined,
+  FilterOutlined,
+  SortAscendingOutlined,
+  ColumnWidthOutlined,
+  DragOutlined,
+  ExpandOutlined,
+  CompressOutlined,
+  FullscreenOutlined,
+  LinkOutlined,
+  ShareAltOutlined,
+  PushpinOutlined,
+  FlagOutlined,
+  StarOutlined,
+  TrophyOutlined,
+  BulbOutlined,
+  // 3D / 空间
+  BoxPlotOutlined,
+  BlockOutlined,
+  BuildOutlined,
+  ApartmentOutlined,
+  ClusterOutlined,
+  DeploymentUnitOutlined,
+  LayoutOutlined,
+  PartitionOutlined,
+  NodeIndexOutlined,
+  BranchesOutlined,
+  GatewayOutlined,
+  GoldOutlined,
+  AimOutlined,
+  CompassOutlined,
+  ScanOutlined,
+  BorderOutlined,
+  EnvironmentOutlined,
+  GlobalOutlined,
+  HomeOutlined,
+  BankOutlined,
+  // 媒体 / 素材
+  CameraOutlined,
+  VideoCameraOutlined,
+  PictureOutlined,
+  PlayCircleOutlined,
+  SoundOutlined,
+  CustomerServiceOutlined,
+  FileImageOutlined,
+  // 数据 / 图表
+  DatabaseOutlined,
+  ApiOutlined,
+  TableOutlined,
+  HddOutlined,
+  CloudServerOutlined,
+  CloudOutlined,
+  CloudUploadOutlined,
+  LineChartOutlined,
+  BarChartOutlined,
+  PieChartOutlined,
+  AreaChartOutlined,
+  FundOutlined,
+  DotChartOutlined,
+  RadarChartOutlined,
+  HeatMapOutlined,
+  StockOutlined,
+  PercentageOutlined,
+  NumberOutlined,
+  // 内容 / 文档
+  FileTextOutlined,
+  FileSearchOutlined,
+  FolderOpenOutlined,
+  BookOutlined,
+  ReadOutlined,
+  ProfileOutlined,
+  TagOutlined,
+  TagsOutlined,
+  SolutionOutlined,
+  AuditOutlined,
+  FileProtectOutlined,
+  // 用户 / 消息
+  TeamOutlined,
+  UserOutlined,
+  IdcardOutlined,
+  ContactsOutlined,
+  NotificationOutlined,
+  BellOutlined,
+  MessageOutlined,
+  CommentOutlined,
+  // 商业 / 运营
+  ShopOutlined,
+  ShoppingOutlined,
+  ShoppingCartOutlined,
+  GiftOutlined,
+  CrownOutlined,
+  MoneyCollectOutlined,
+  WalletOutlined,
+  AlipayOutlined,
+  WechatOutlined,
+  // 系统 / 运维
+  SettingOutlined,
+  ToolOutlined,
+  CodeOutlined,
+  BugOutlined,
+  SyncOutlined,
+  ReloadOutlined,
+  HistoryOutlined,
+  ClockCircleOutlined,
+  CalendarOutlined,
+  ScheduleOutlined,
+  ImportOutlined,
+  ExportOutlined,
+  UploadOutlined,
+  DownloadOutlined,
+  LockOutlined,
+  KeyOutlined,
+  SafetyCertificateOutlined,
+  SecurityScanOutlined,
+  AlertOutlined,
+  InfoCircleOutlined,
+  QuestionCircleOutlined,
+  ControlOutlined,
+  SlidersOutlined,
+  WifiOutlined,
+  MobileOutlined,
+  DesktopOutlined,
+  TabletOutlined,
+  MonitorOutlined,
+  ThunderboltOutlined,
+  RocketOutlined,
+  FireOutlined,
+  EyeOutlined,
+  BgColorsOutlined,
+  HighlightOutlined,
+  FontSizeOutlined,
+  ExperimentOutlined,
   RobotOutlined,
+  SwapOutlined,
+  AppstoreOutlined,
+  AppstoreAddOutlined,
 };
 
+/** 菜单图标名 → 组件（未知/缺省返回 null，由调用方决定兜底图标） */
 export function resolveIcon(iconName?: string | null): ComponentType | null {
   if (!iconName) return null;
   return iconMap[iconName] ?? null;

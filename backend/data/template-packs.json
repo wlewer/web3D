@@ -1,0 +1,676 @@
+[
+  {
+    "id": "pack-seed01",
+    "kind": "poster",
+    "name": "产品主视觉",
+    "desc": "竖版主视觉 + 标题条",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 2.0,
+      "h": 2.8
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 10,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "portrait",
+    "extra": {
+      "cta": "查看详情"
+    }
+  },
+  {
+    "id": "pack-seed02",
+    "kind": "poster",
+    "name": "工艺流程图",
+    "desc": "横版流程 5 步",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 3.8,
+      "h": 2.4
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 20,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "portrait",
+    "extra": {
+      "cta": "查看详情"
+    }
+  },
+  {
+    "id": "pack-seed03",
+    "kind": "poster",
+    "name": "拍照海报位",
+    "desc": "复用实例 posterImage",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 2.0,
+      "h": 2.8
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 30,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "portrait",
+    "extra": {
+      "cta": "查看详情"
+    }
+  },
+  {
+    "id": "pack-seed04",
+    "kind": "video",
+    "name": "商品介绍视频",
+    "desc": "近场自动出声",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 3.2,
+      "h": 1.8
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 10,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "vod",
+    "extra": {
+      "loop": true,
+      "autoplay": true
+    }
+  },
+  {
+    "kind": "video",
+    "name": "循环宣传片",
+    "desc": "静音合规循环",
+    "assetUrl": "/app/scene-notes/1a9b07fa786f4616ba6595cefa8f173a.mp4",
+    "thumbUrl": "",
+    "size": {
+      "w": 3.2,
+      "h": 1.8
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 20,
+    "variant": "vod",
+    "extra": {
+      "loop": true,
+      "autoplay": true,
+      "sources": [
+        {
+          "type": "local",
+          "url": "/app/scene-notes/1a9b07fa786f4616ba6595cefa8f173a.mp4",
+          "name": "20261001_103408.mp4"
+        }
+      ]
+    },
+    "id": "pack-seed05",
+    "updatedAt": "2026-11-09T19:45:00+08:00"
+  },
+  {
+    "id": "pack-seed06",
+    "kind": "sign",
+    "name": "设备参数铭牌",
+    "desc": "标题 + 6 行参数",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.6,
+      "h": 0.36
+    },
+    "text": "设备型号：\n额定功率：\n投运日期：",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 10,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "plate",
+    "extra": {
+      "rows": [
+        {
+          "k": "型号",
+          "v": "YRS-2500"
+        },
+        {
+          "k": "额定功率",
+          "v": "450 kW"
+        },
+        {
+          "k": "投运日期",
+          "v": "2019-06"
+        },
+        {
+          "k": "下次定检",
+          "v": "2026-11-30"
+        }
+      ],
+      "accent": "gold",
+      "slots": []
+    }
+  },
+  {
+    "kind": "sign",
+    "name": "商品讲解卡",
+    "desc": "卖点 3 条 + 价格位",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.55,
+      "h": 0.34
+    },
+    "text": "卖点一：一样一样\n卖点二：融入3柔肤乳 热热热a't\n售价：阿天嗄他阿塔他阿天3他阿",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 20,
+    "variant": "safety",
+    "extra": {
+      "rows": [
+        {
+          "k": "材质2",
+          "v": "高铬铸铁3"
+        },
+        {
+          "k": "适用产线",
+          "v": "R2 精轧"
+        },
+        {
+          "k": "售价",
+          "v": "面议"
+        }
+      ],
+      "accent": "gold",
+      "slots": [
+        {
+          "label": "3333",
+          "path": "22222",
+          "unit": "米"
+        }
+      ],
+      "layout": {
+        "preset": "standard",
+        "accent": "#a21561",
+        "bg": "#111827",
+        "fg": "#e5eaf2",
+        "radius": 22,
+        "titleScale": 1.3,
+        "footer": ""
+      }
+    },
+    "id": "pack-seed07",
+    "updatedAt": "2026-11-10T13:33:44+08:00"
+  },
+  {
+    "id": "pack-seed08",
+    "kind": "sign",
+    "name": "安全告知牌",
+    "desc": "警示条 + 告知正文",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.55,
+      "h": 0.32
+    },
+    "text": "注意安全\n请勿靠近运行设备",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 30,
+    "updatedAt": "2026-11-08T23:11:25+08:00",
+    "variant": "plate",
+    "extra": {
+      "rows": [
+        {
+          "k": "风险等级",
+          "v": "高"
+        },
+        {
+          "k": "防护要求",
+          "v": "停机挂牌"
+        }
+      ],
+      "accent": "red",
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed09",
+    "kind": "sign",
+    "name": "地块标签卡（球场）",
+    "desc": "编号 + 规格 + 状态，L 引线卡片",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.9,
+      "h": 0.52
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 40,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "card",
+    "extra": {
+      "accent": "cyan",
+      "rows": [
+        {
+          "k": "编号",
+          "v": "9-2 号场"
+        },
+        {
+          "k": "规格",
+          "v": "8v8 / 9v9"
+        },
+        {
+          "k": "状态",
+          "v": "开放"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed10",
+    "kind": "sign",
+    "name": "场地区域卡（天然场）",
+    "desc": "名称 + 用途 + 时段",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.9,
+      "h": 0.52
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 41,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "card",
+    "extra": {
+      "accent": "cyan",
+      "rows": [
+        {
+          "k": "名称",
+          "v": "3 号天然场"
+        },
+        {
+          "k": "用途",
+          "v": "训练 / 比赛"
+        },
+        {
+          "k": "时段",
+          "v": "06:00–22:00"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed11",
+    "kind": "sign",
+    "name": "设备状态卡",
+    "desc": "设备 + 状态 + 负责人（可接实时）",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.8,
+      "h": 0.46
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 42,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "card",
+    "extra": {
+      "accent": "gold",
+      "rows": [
+        {
+          "k": "设备",
+          "v": "3# 泵"
+        },
+        {
+          "k": "状态",
+          "v": "运行中"
+        },
+        {
+          "k": "负责人",
+          "v": "李明"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed12",
+    "kind": "sign",
+    "name": "巡检点位卡",
+    "desc": "点位 + 频次 + 上次巡检",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.8,
+      "h": 0.46
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 43,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "card",
+    "extra": {
+      "accent": "gold",
+      "rows": [
+        {
+          "k": "点位",
+          "v": "A2 配电柜"
+        },
+        {
+          "k": "频次",
+          "v": "每班 1 次"
+        },
+        {
+          "k": "上次",
+          "v": "2026-11-09 08:20"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed13",
+    "kind": "sign",
+    "name": "停车区标签卡",
+    "desc": "区域 + 车位数 + 开放时段",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.82,
+      "h": 0.48
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 44,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "card",
+    "extra": {
+      "accent": "cyan",
+      "rows": [
+        {
+          "k": "区域",
+          "v": "B 区"
+        },
+        {
+          "k": "车位",
+          "v": "120"
+        },
+        {
+          "k": "时段",
+          "v": "全天"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-seed14",
+    "kind": "sign",
+    "name": "展品说明卡",
+    "desc": "年代 + 材质 + 说明（文物讲解）",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.7,
+      "h": 0.42
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 45,
+    "updatedAt": "2026-11-09T09:00:00+08:00",
+    "variant": "plate",
+    "extra": {
+      "accent": "gold",
+      "rows": [
+        {
+          "k": "年代",
+          "v": "清 乾隆"
+        },
+        {
+          "k": "材质",
+          "v": "青花瓷"
+        },
+        {
+          "k": "说明",
+          "v": "官窑陈设器"
+        }
+      ],
+      "slots": []
+    }
+  },
+  {
+    "id": "pack-card01",
+    "kind": "card",
+    "name": "地块标签卡",
+    "desc": "编号 · 规格 · 状态",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.24,
+      "h": 0.104
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 10,
+    "variant": "entity",
+    "extra": {
+      "cardKind": "entity",
+      "sizePx": {
+        "w": 240,
+        "h": 104
+      },
+      "rows": [
+        {
+          "k": "编号",
+          "v": "9-2 号场"
+        },
+        {
+          "k": "规格",
+          "v": "8v8 / 9v9"
+        },
+        {
+          "k": "状态",
+          "v": "开放"
+        }
+      ]
+    },
+    "updatedAt": "2026-11-10T02:49:40+08:00"
+  },
+  {
+    "kind": "card",
+    "name": "场地区域卡",
+    "desc": "名称 · 用途 · 时段",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.24,
+      "h": 0.104
+    },
+    "text": "当前有重点隐患必须对机械好好修复检查",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 20,
+    "variant": "alert",
+    "extra": {
+      "cardKind": "alert",
+      "sizePx": {
+        "w": 240,
+        "h": 104
+      },
+      "rows": [
+        {
+          "k": "名称",
+          "v": "3 号天然场"
+        },
+        {
+          "k": "用途",
+          "v": "训练 / 比赛"
+        },
+        {
+          "k": "时段",
+          "v": "06:00–22:00"
+        }
+      ]
+    },
+    "id": "pack-card02",
+    "updatedAt": "2026-11-10T13:35:22+08:00"
+  },
+  {
+    "id": "pack-card03",
+    "kind": "card",
+    "name": "设备状态卡",
+    "desc": "设备 · 状态 · 负责人",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.22,
+      "h": 0.096
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 30,
+    "variant": "entity",
+    "extra": {
+      "cardKind": "entity",
+      "sizePx": {
+        "w": 220,
+        "h": 96
+      },
+      "rows": [
+        {
+          "k": "设备",
+          "v": "3# 泵"
+        },
+        {
+          "k": "状态",
+          "v": "运行中"
+        },
+        {
+          "k": "负责人",
+          "v": "李明"
+        }
+      ]
+    },
+    "updatedAt": "2026-11-10T02:49:40+08:00"
+  },
+  {
+    "id": "pack-card04",
+    "kind": "card",
+    "name": "巡检点位卡",
+    "desc": "点位 · 频次 · 上次",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.22,
+      "h": 0.096
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 40,
+    "variant": "entity",
+    "extra": {
+      "cardKind": "entity",
+      "sizePx": {
+        "w": 220,
+        "h": 96
+      },
+      "rows": [
+        {
+          "k": "点位",
+          "v": "A2 配电柜"
+        },
+        {
+          "k": "频次",
+          "v": "每班 1 次"
+        },
+        {
+          "k": "上次",
+          "v": "08:20"
+        }
+      ]
+    },
+    "updatedAt": "2026-11-10T02:49:40+08:00"
+  },
+  {
+    "id": "pack-card05",
+    "kind": "card",
+    "name": "展品说明卡",
+    "desc": "展品 · 年代 · 材质",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.24,
+      "h": 0.104
+    },
+    "text": "",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 50,
+    "variant": "entity",
+    "extra": {
+      "cardKind": "entity",
+      "sizePx": {
+        "w": 240,
+        "h": 104
+      },
+      "rows": [
+        {
+          "k": "展品",
+          "v": "青瓷梅瓶"
+        },
+        {
+          "k": "年代",
+          "v": "南宋"
+        },
+        {
+          "k": "材质",
+          "v": "龙泉窑青瓷"
+        }
+      ]
+    },
+    "updatedAt": "2026-11-10T02:49:40+08:00"
+  },
+  {
+    "id": "pack-card06",
+    "kind": "card",
+    "name": "安全提示卡",
+    "desc": "警示 · 正文可改",
+    "assetUrl": "",
+    "thumbUrl": "",
+    "size": {
+      "w": 0.24,
+      "h": 0.096
+    },
+    "text": "请勿靠近运转设备",
+    "audioMode": "near",
+    "enabled": true,
+    "sort": 60,
+    "variant": "alert",
+    "extra": {
+      "cardKind": "alert",
+      "sizePx": {
+        "w": 240,
+        "h": 96
+      },
+      "rows": []
+    },
+    "updatedAt": "2026-11-10T02:49:40+08:00"
+  }
+]

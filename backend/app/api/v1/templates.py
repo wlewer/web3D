@@ -4,6 +4,8 @@ Scene Template API endpoints with full CRUD operations
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 import math
 from datetime import datetime
@@ -29,7 +31,7 @@ router = APIRouter()
 
 @router.get("/", response_model=TemplateListResponse)
 async def list_templates(
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
@@ -42,37 +44,44 @@ async def list_templates(
     """
     获取模板列表（分页+筛选）
     Get template list with pagination and filters
+
+    ★ 2026-11-10：改为异步查询。原实现用 db.query(...)（同步 Session API），
+      而 get_db 提供的是 AsyncSession ⇒ /templates/ 必 500（'AsyncSession' object has no attribute 'query'）。
     """
     try:
         # 构建查询
-        query = db.query(SceneTemplate)
-        
+        stmt = select(SceneTemplate)
+
         # 应用筛选条件
         if name:
-            query = query.filter(SceneTemplate.name.ilike(f"%{name}%"))
+            stmt = stmt.where(SceneTemplate.name.ilike(f"%{name}%"))
         if category:
-            query = query.filter(SceneTemplate.category == category)
+            stmt = stmt.where(SceneTemplate.category == category)
         if status_filter:
-            query = query.filter(SceneTemplate.status == status_filter)
+            stmt = stmt.where(SceneTemplate.status == status_filter)
         if is_featured is not None:
-            query = query.filter(SceneTemplate.is_featured == is_featured)
+            stmt = stmt.where(SceneTemplate.is_featured == is_featured)
         if created_by:
-            query = query.filter(SceneTemplate.created_by == created_by)
-        
+            stmt = stmt.where(SceneTemplate.created_by == created_by)
+
         # 非管理员只能看到已发布的模板
         if current_user.role not in ["admin", "editor"]:
-            query = query.filter(SceneTemplate.status == "published")
-        
+            stmt = stmt.where(SceneTemplate.status == "published")
+
         # 获取总数
-        total = query.count()
-        
+        total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
+
         # 分页
         offset = (page - 1) * page_size
-        templates = query.order_by(SceneTemplate.created_at.desc()).offset(offset).limit(page_size).all()
-        
+        templates = (
+            await db.execute(
+                stmt.order_by(SceneTemplate.created_at.desc()).offset(offset).limit(page_size)
+            )
+        ).scalars().all()
+
         # 计算总页数
         total_pages = math.ceil(total / page_size) if total > 0 else 0
-        
+
         return TemplateListResponse(
             data=[TemplateResponse.model_validate(t) for t in templates],
             total=total,

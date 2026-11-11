@@ -2,11 +2,27 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import type { Language } from '../../../i18n';
 import { adminZhCN } from './admin-zh-CN';
 import { adminEnUS } from './admin-en-US';
+import { adminJaJP } from './admin-ja-JP';
+import { adminKoKR } from './admin-ko-KR';
+import { adminFrFR } from './admin-fr-FR';
+import { adminRuRU } from './admin-ru-RU';
+import { adminEsES } from './admin-es-ES';
+import { adminArSA } from './admin-ar-SA';
+import { adminDeDE } from './admin-de-DE';
+import { adminPtBR } from './admin-pt-BR';
 import type { AdminTranslations } from './admin-translations.types';
 
 const adminTranslationsMap: Record<Language, AdminTranslations> = {
   'zh-CN': adminZhCN,
   'en-US': adminEnUS,
+  'ja-JP': adminJaJP,
+  'ko-KR': adminKoKR,
+  'fr-FR': adminFrFR,
+  'ru-RU': adminRuRU,
+  'es-ES': adminEsES,
+  'ar-SA': adminArSA,
+  'de-DE': adminDeDE,
+  'pt-BR': adminPtBR,
 };
 
 interface AdminI18nContextType {

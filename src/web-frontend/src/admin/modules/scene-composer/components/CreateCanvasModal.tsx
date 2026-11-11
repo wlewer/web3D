@@ -17,6 +17,7 @@ import { Input, Modal, Radio, message } from 'antd';
 import { useComposer } from '../store';
 import { ModelPickerDrawer } from './ModelPickerDrawer';
 import type { ModelRef } from '../types';
+import { tf } from '@/i18n/dict';
 
 export function CreateCanvasModal({
   open,
@@ -44,11 +45,11 @@ export function CreateCanvasModal({
     try {
       const id = await createCanvas(name.trim() || '未命名画板');
       if (!id) {
-        message.warning('创建失败：工作区已满（最多 3 个）或服务端不可用');
+        message.warning(tf('创建失败：工作区已满（最多 3 个）或服务端不可用'));
         return;
       }
       onClose();
-      message.success('画板已创建');
+      message.success(tf('画板已创建'));
       if (mode === 'pick') setPickerOpen(true); // 立即选底模 → 挑完即可摆放标注
     } finally {
       setCreating(false);
@@ -70,7 +71,7 @@ export function CreateCanvasModal({
     <>
       <Modal
         open={open}
-        title="新建画板"
+        title={tf('新建画板')}
         okText="创建画板"
         cancelText="取消"
         confirmLoading={creating}
@@ -80,25 +81,25 @@ export function CreateCanvasModal({
         destroyOnHidden
       >
         <div style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 12, color: '#6b7590', marginBottom: 6 }}>画板名称</div>
+          <div style={{ fontSize: 12, color: '#6b7590', marginBottom: 6 }}>{tf('画板名称')}</div>
           <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
             maxLength={24}
-            placeholder="如：大佛寺前殿"
+            placeholder={tf('如：大佛寺前殿')}
           />
         </div>
 
-        <div style={{ fontSize: 12, color: '#6b7590', marginBottom: 6 }}>空间底模</div>
+        <div style={{ fontSize: 12, color: '#6b7590', marginBottom: 6 }}>{tf('空间底模')}</div>
         <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)} style={{ width: '100%' }}>
           <Radio value="pick" style={{ display: 'block', marginBottom: 10, whiteSpace: 'normal' }}>
-            <b>立即选择底模</b>
+            <b>{tf('立即选择底模')}</b>
             <span style={{ color: 'var(--sc-text-sub)', marginLeft: 6 }}>
               — 打开模型库挑 3DGS 底模，创建后直接进入摆放标注
             </span>
           </Radio>
           <Radio value="later" style={{ display: 'block', whiteSpace: 'normal' }}>
-            <b>稍后添加底模</b>
+            <b>{tf('稍后添加底模')}</b>
             <span style={{ color: 'var(--sc-text-sub)', marginLeft: 6 }}>— 先建空画板，进画板后从左栏「添加底模」再选</span>
           </Radio>
         </Radio.Group>
@@ -110,7 +111,7 @@ export function CreateCanvasModal({
 
       <ModelPickerDrawer
         open={pickerOpen}
-        title="为画板选择空间底模"
+        title={tf('为画板选择空间底模')}
         onlySplat
         onClose={() => setPickerOpen(false)}
         onPick={handlePickModel}

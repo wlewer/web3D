@@ -1,6 +1,7 @@
 import React from 'react';
 import { Segmented, Tooltip } from 'antd';
 import { AimOutlined, ExpandOutlined, ShrinkOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 export interface CandidateSwitcherProps {
   /** 当前选中的候选：1=紧 2=中 3=松 */
@@ -10,9 +11,9 @@ export interface CandidateSwitcherProps {
 }
 
 const OPTIONS = [
-  { value: 1, label: '紧', icon: <AimOutlined /> },
-  { value: 2, label: '中', icon: <ExpandOutlined /> },
-  { value: 3, label: '松', icon: <ShrinkOutlined /> },
+  { value: 1, label: tf('紧'), icon: <AimOutlined /> },
+  { value: 2, label: tf('中'), icon: <ExpandOutlined /> },
+  { value: 3, label: tf('松'), icon: <ShrinkOutlined /> },
 ];
 
 /**
@@ -21,7 +22,7 @@ const OPTIONS = [
  */
 const CandidateSwitcher: React.FC<CandidateSwitcherProps> = ({ value, onChange, disabled }) => {
   return (
-    <Tooltip title="SAM2 一次性返回 3 档抠图候选，紧=更贴合主体，松=多带环境">
+    <Tooltip title={tf('SAM2 一次性返回 3 档抠图候选，紧=更贴合主体，松=多带环境')}>
       <Segmented
         size="small"
         disabled={disabled}

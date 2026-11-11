@@ -46,6 +46,8 @@ import { OrbitController, findPresetById } from './orbits';
 import { setSkeletonDotTuning } from './utils/skeleton/dotTuning';
 import { useTranslation } from '../../i18n';
 import type { PickResult } from './annotations/types/ModelAnnotationTypes';
+// ★ 2026-11-10 修复：环绕范围钳制调用的工具函数此前漏了 import（运行时会 ReferenceError）
+import { clampXZToBound } from '../../utils/orbitBound';
 
 // ★ 重试工具：模型加载失败时自动重试（指数退避）
 async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
@@ -73,20 +75,17 @@ function is3DGSFormat(format?: string): boolean {
 }
 
 /**
- * 默认方向（无硬编码翻转）。
+ * 默认方向 = **生产同款兜底：Z 轴 180°**。
  *
- * ★ 方向校正完全由数据库驱动：每个模型的 modelTransform 存在 metadata_json.renderConfig
- * 中，由后台「模型变换」开关设置，可动态调整联动，前端不再硬编码任何默认旋转。
- *
- * 此处的 DEFAULT 仅作为「数据库里没有 modelTransform 时的兜底」——即模型原始朝向，
- * 不做任何翻转。所有需要正立的 3DGS（spz/splat，走 Spark 路径）其 [π,0,0] 朝向已由
- * 数据库批量/手动写入，不存在前端硬编码默认值。
- *
- * 历史教训：曾在此硬编码 rotation=[π,0,0] 作为 Spark 默认翻转，导致后台无法真正关掉
- * 校正、且不同文件坐标系差异被一刀切掩盖。现已移除硬编码，统一以数据库为准。
+ * ★ 2026-11-09 修正（用户："模型库里是正的，编辑器里倒立"）：
+ *   原始 3DGS 数据是 Y-down；viewer26 / showcase / vrlab 在**库里没有 modelTransform**时
+ *   都会硬套 Z 轴 180° 转正（见 `showcase/engine/SparkEngineAdapter.ts` 的
+ *   `DEFAULT_GAUSSIAN_FLIP`、`admin/modules/model/api/modelTransform.ts` 的"引擎兜底基线"）。
+ *   编辑器此前用 identity 兜底 ⇒ 同一个模型"海报正、进来倒立"。这里对齐生产兜底。
+ *   库里有 modelTransform 时仍以数据库为准（含用户用 X+180 扶正的记录）。
  */
 const DEFAULT_3DGS_TRANSFORM: ModelTransformParams = {
-  rotation: [0, 0, 0],
+  rotation: [0, 0, Math.PI],
   position: [0, 0, 0],
   scale: 1,
 };
@@ -117,6 +116,11 @@ export interface Base3DViewerProps {
    *   ⇒ 静止期纯属浪费，停渲染是最安全也最直接的收益。
    */
   perfProfile?: 'quality' | 'editor';
+  /**
+   * ★ 3D 画质细节（2026-11-10）：默认跟随 perfProfile；编辑器可单独设 full，
+   *   在"按需渲染"的同时用**与展厅一致的高斯参数**（不降画质）。
+   */
+  detailQuality?: 'full' | 'fast';
   /**
    * ★ 场景含「持续变化内容」（视频面板 / 动图等）——仅 perfProfile='editor' 时消费。
    *   这类内容即使相机不动画面也在变，按需渲染会把它们冻住（视频停在某一帧）。
@@ -239,6 +243,21 @@ export interface Base3DViewerProps {
    * 加载完成随 isFadingOut 淡出，露出真实 3D。不传 = 维持原行为。
    */
   posterUrl?: string;
+  /**
+   * ★ 环绕范围（2026-11-09）：镜头被限制在以 center 为心、radius 为半径的圆内（XZ），
+   *   且相机 Y ∈ [floorY+0.4, maxY]。编辑器「环绕范围」面板写入；缺省 = 不限制（旧场景零变化）。
+   */
+  orbitBounds?: {
+    center: [number, number];
+    radius: number;
+    /** 多边形边界（≥3 点优先于圆；长走廊用） */
+    ring?: Array<[number, number]>;
+    floorY?: number;
+    maxY?: number;
+  } | null;
+  /** ★ 2026-11-10：透明画布（编辑器统一背景用）——scene.background=null + clearAlpha=0，
+   *  底下由宿主 CSS 渐变承接；缺省 false，其它宿主行为零变化。 */
+  transparentBackground?: boolean;
 }
 
 export interface Base3DViewerRef {
@@ -277,6 +296,12 @@ export interface Base3DViewerRef {
     loading: boolean;
     progress: number;
     fps: number;
+    /**
+     * ★ 2026-11-09（仅观测）：WebGL 真实绘制帧号（renderer.info.render.frame）。
+     *   `fps` 在"按需渲染"档下空闲会掉到 0~1，用它量手势帧率会把"没在画"误读成"画得慢"。
+     *   量法：记录 Δframe / Δt；只在 DEV 有值，生产不暴露内部对象。
+     */
+    frame?: number;
   };
   reload: () => void;
   toggleAutoRotate: () => void;
@@ -311,6 +336,13 @@ export interface Base3DViewerRef {
    *   true=按下手柄起「每帧只画不排」；false=松手，立刻补一次排序+重画纠正终态。
    */
   setSortFrozen?: (frozen: boolean) => void;
+  /**
+   * ★ 3D ⇄ 2D（2026-11-09）：切换相机投影，**不重建场景**。
+   *   'ortho' = 正交平面视图（禁用旋转、滚轮缩放），'persp' = 恢复透视与轨道旋转。
+   *   只有「3D 空间编辑」的 2D 开关会调；前台展厅不传 ⇒ 行为零变化。
+   */
+  setProjection?: (mode: 'persp' | 'ortho', opts?: { front?: boolean }) => void;
+  getProjection?: () => 'persp' | 'ortho';
 }
 
 /**
@@ -326,6 +358,7 @@ export interface Base3DViewerRef {
  */
 export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   perfProfile = 'quality',  // ★ 默认与改动前完全一致，只有编辑器显式传 'editor' 才启用降载
+  detailQuality,
   hasAnimatedContent = false,
   modelUrl,
   modelFormat,
@@ -355,6 +388,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   zoomSpeed = 1.0,
   enableKeyboard = true,
   backgroundColor = '#0a0a0f',
+  /** ★ 2026-11-10：透明画布（编辑器统一背景用）——scene.background=null + clearAlpha=0，
+   *  底下由宿主 CSS 渐变承接；缺省 false，其它宿主行为零变化。 */
+  transparentBackground = false,
   width = '100%',
   height = '100%',
   showTitle = true,
@@ -385,6 +421,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   onCameraModeChange,
   /** ★ 加载期海报（2026-09-25）：渐进骨架阶段用封面图垫底、加载完成淡出，替代黑屏稀疏点云观感 */
   posterUrl,
+  orbitBounds,
 }, ref) => {
   const { t } = useTranslation();
   // 统一装饰控制：有效装饰配置（decorationControls 转为 DecorationConfig）
@@ -414,6 +451,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  /** ★ 正交相机（2D 平面视图用）：懒创建；透视相机始终保留，作为"位姿真源" */
+  const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const perspCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const projectionRef = useRef<'persp' | 'ortho'>('persp');
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   /** 点击重焦开关镜像（上面的 click 监听 effect 依赖为空，用 ref 传递最新值避免闭包过期） */
@@ -445,6 +486,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   /** ★ 按需渲染状态（仅 perfProfile='editor' 生效，默认档恒为「每帧渲染」，行为零变化） */
   const perfProfileRef = useRef(perfProfile);
   perfProfileRef.current = perfProfile;
+  /** 是否用"与展厅一致"的高斯参数（full）——与 perfProfile 解耦 */
+  const fullDetailRef = useRef(true);
+  fullDetailRef.current = perfProfile !== 'editor' || (detailQuality ?? 'fast') === 'full';
   const hasAnimatedContentRef = useRef(hasAnimatedContent);
   hasAnimatedContentRef.current = hasAnimatedContent;
   const loadingRef = useRef(false);
@@ -1002,7 +1046,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     // 创建场景
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(backgroundColor);  // ✅ 修复1：设置背景色
+    scene.background = transparentBackground ? null : new THREE.Color(backgroundColor);  // ✅ 透明档 = 交给宿主底层
     sceneRef.current = scene;
 
     // ✅ 修复：添加完整的灯光系统（参考UniversalGaussianCardV2）
@@ -1033,6 +1077,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     camera.position.set(0, 0.6, 4);  // 合理的初始位置，减少加载跳动
     camera.up.set(0, 1, 0);
     cameraRef.current = camera;
+    perspCameraRef.current = camera;
 
     // 创建渲染器
     // ★ 移动端降配：触屏/小屏设备（coarse pointer）关闭抗锯齿、限制 DPR=1.5，
@@ -1044,7 +1089,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       renderer = new THREE.WebGLRenderer({
         canvas: canvasRef.current,
         antialias: !isCoarse,
-        alpha: false,
+        // ★ 透明画布需要 alpha 通道；不透明背景时 scene.background 会盖满，视觉零变化
+        alpha: true,
         powerPreference: isCoarse ? 'low-power' : 'high-performance'
       });
     } catch (err) {
@@ -1058,6 +1104,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       );
     }
     renderer.setSize(width, height);
+    // ★ 透明档：清屏 alpha=0（渲染器创建后才能设置，原写法在 scene 创建处提前引用了 renderer）
+    if (transparentBackground) renderer.setClearColor(0x000000, 0);
     // 手机端 DPR 封顶 1.5（Retina 手机 DPR=3，full DPR 渲染分辨率 ×9 极吃 GPU）
     // 桌面封顶 2.5（原 2 在 4K/Retina 屏低于原生像素密度导致模糊；2.5 平衡清晰度与性能）
     const maxDpr = isCoarse ? 1.5 : 2.5;
@@ -1161,10 +1209,10 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       //   钳到 32px 后梯度清晰度 远 +9.6% / 全貌 +11.2% / 近景 +6.8%，亮度单调下降
       //   （138.4→131.5 = 奶白雾膜消失）；√8→√3 再收高斯核长尾，叠加后 远 +24.9%。
       //   16px 更锐但近景地面出现颗粒化「钳孔」，故取 32。
-      maxStdDev: perfProfileRef.current === 'editor' ? Math.sqrt(3) : Math.sqrt(5),
-      minAlpha: perfProfileRef.current === 'editor' ? 0.5 / 255 : 0.008,
-      blurAmount: perfProfileRef.current === 'editor' ? 0 : 0.12,
-      ...(perfProfileRef.current === 'editor' ? { maxPixelRadius: 32 } : {}),
+      maxStdDev: fullDetailRef.current ? Math.sqrt(5) : Math.sqrt(3),
+      minAlpha: fullDetailRef.current ? 0.008 : 0.5 / 255,
+      blurAmount: fullDetailRef.current ? 0.12 : 0,
+      ...(fullDetailRef.current ? {} : { maxPixelRadius: 32 }),
       premultipliedAlpha: true,
       // ★★ 2026-10-25 回退：depthWrite 必须保持 false（Spark 官方默认）。
       //   官方 SparkRendererOptions.depthWrite 注释明确警告：开启会「undesirable results because
@@ -1185,6 +1233,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       Object.assign(window, {
         __editorSpark: spark,
         __editorCam: camera,
+        // ★ 2026-11-10：画布背景真源（探针核对"后台配色盘 → 用户选择 → scene.background 实际生效"）
+        __editorScene: scene,
         __editorControls: controlsRef.current,
         __editorFlyControls: flyControlsRef.current,
         __editorMode: () => cameraModeRef.current,
@@ -1240,7 +1290,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     // 官方 viewer26 默认 sharpness=0.3；编辑器用同一强度，展示端保留原有 0.6 增强。
     {
       const unsharp = new ShaderPass(UnsharpShader);
-      unsharp.uniforms.amount.value = perfProfileRef.current === 'editor' ? 0.3 : 0.6;
+      unsharp.uniforms.amount.value = fullDetailRef.current ? 0.6 : 0.3;
       unsharp.uniforms.resolution.value.set(renderer.domElement.width, renderer.domElement.height);
       composer.addPass(unsharp);
       unsharpPassRef.current = unsharp;
@@ -1448,6 +1498,9 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           const canvas = canvasRef.current;
           const cam = cameraRef.current;
           const ctl = controlsRef.current;
+          // ★ 2026-11-09（用户：模型库调好的机位在编辑器里被自动取景覆盖）：
+          //   骨架早取景此前只看 customCameraConfig；编辑器把文档机位当"自定义机位"传进来后
+          //   这里自然跳过（不要再单独引 autoCenter：该 prop 一变会重启加载）。
           if (!canvas || !cam || !ctl || customCameraConfig) return;
           sk.points.updateMatrixWorld(true);
           const box = sk.getDenseBBox().clone().applyMatrix4(sk.points.matrixWorld);
@@ -2133,6 +2186,30 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         controls.update();
       }
 
+      // ★ 环绕范围约束（2026-11-09）：每帧兜底 —— 轨道 / 自动环绕 / 飞行 / 补间，任何驱动
+      //   都不许把镜头带出圈。旧编辑器只有 min/maxDistance（只约束"离目标多远"），
+      //   平移/环绕仍可穿出房间 ⇒ 室外那团点云轮廓就露出来了（用户实测痛点）。
+      {
+        const ob = orbitBoundsRef.current;
+        const camNow = cameraRef.current;
+        const ctlNow = controlsRef.current;
+        if (ob && (ob.radius > 0 || (ob.ring && ob.ring.length >= 3)) && camNow && ctlNow) {
+          let moved = false;
+          const clampXZ = (v: THREE.Vector3) => {
+            const c = clampXZToBound(v.x, v.z, ob);
+            if (c.moved) { v.x = c.x; v.z = c.z; moved = true; }
+          };
+          clampXZ(ctlNow.target);
+          clampXZ(camNow.position);
+          // ★ 高度限制（地板~天花）：只钳相机，不钳注视点 Y（允许抬头看天花/展陈）
+          const minY = (ob.floorY ?? -Infinity) + 0.4;
+          const maxY = ob.maxY ?? Infinity;
+          if (camNow.position.y < minY) { camNow.position.y = minY; moved = true; }
+          if (camNow.position.y > maxY) { camNow.position.y = maxY; moved = true; }
+          if (moved) camNow.lookAt(ctlNow.target);
+        }
+      }
+
       // ★ 渲染锁看门狗（2026-10-29 全模式化）：spark.update() 的 promise 有不回来的路径
       //   （排序 worker 竞态 / 上下文丢失）。锁一旦不回，本循环每帧都判「要画但被锁挡」，
       //   画面从此彻底冻结——运行时取证：一次 Gizmo 拖拽解冻后的那次补排序挂住，
@@ -2279,6 +2356,11 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         directSubmit = stalePaint
           || (!!spark && !sparkFailedRef.current && !!modelRef.current && renderingLockRef.current);
         if (needRender) {
+          // ★ 模型首帧（编辑器海报撤场条件）：空场景的兜底帧不算
+          if (modelRef.current && !hasModelFrameRef.current) {
+            hasModelFrameRef.current = true;
+            setHasModelFrame(true);
+          }
           forceRenderRef.current = false;
           // ★ 「欠一次、补一次」：stale 出画挂上欠账，非 stale 出画即销账。
           pendingPrecisePaintRef.current = stalePaint && !!spark && !sparkFailedRef.current;
@@ -2448,8 +2530,20 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     const width = canvasRef.current.clientWidth;
     const height = canvasRef.current.clientHeight;
 
-    cameraRef.current.aspect = width / height;
-    cameraRef.current.updateProjectionMatrix();
+    {
+      const cam = cameraRef.current as unknown as THREE.Camera & { isOrthographicCamera?: boolean; aspect?: number; top?: number; bottom?: number; left?: number; right?: number };
+      if (cam.isOrthographicCamera) {
+        // ★ 正交：改 aspect 无效，必须重算 left/right（保持上下可视高度不变）
+        const aspect = width / Math.max(1, height);
+        const h = (cam.top ?? 1) - (cam.bottom ?? -1);
+        const w = h * aspect;
+        cam.left = -w / 2;
+        cam.right = w / 2;
+      } else {
+        cam.aspect = width / height;
+      }
+      cameraRef.current.updateProjectionMatrix();
+    }
     rendererRef.current.setSize(width, height);
     const composer = composerRef.current;
     if (composer) {
@@ -2532,9 +2626,12 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
   // ✅ 新增：单独监听背景色变化，直接更新 scene.background（避免重建场景）
   useEffect(() => {
     if (sceneRef.current) {
-      sceneRef.current.background = new THREE.Color(backgroundColor);
+      sceneRef.current.background = transparentBackground ? null : new THREE.Color(backgroundColor);
     }
-  }, [backgroundColor]);
+    const r = rendererRef.current;
+    if (r) { if (transparentBackground) r.setClearColor(0x000000, 0); else r.setClearAlpha(1); }
+    forceRenderRef.current = true;
+  }, [backgroundColor, transparentBackground]);
 
   // ✅ 新增：单独监听自动旋转速度变化
   useEffect(() => {
@@ -2955,9 +3052,14 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
     
     // ★ 关键修复：将 tween 注册到全局 TWEEN 组，使每帧的 TWEEN.update() 能推进动画
     TWEEN.add(tween);
+
+    // ★ 2026-11-09（用户：调机位"点了不动"）：按需渲染下主循环空闲即自停，
+    //   只把 tween 放进 TWEEN 组**不会**把它推起来 —— 必须显式唤醒主循环来 tick。
+    //   （此前靠"画布上先点一下"被动唤醒，从工具栏/外部调用时就会静默失效。）
+    wakeAnimationLoop();
     
     // ★ 关键修复：TWEEN.update() 已整合到主 animate() 循环中，不再创建独立循环
-  }, []);
+  }, [wakeAnimationLoop]);
 
   // ✅ 对齐V2：customCameraConfig监听useEffect（第1727-1761行）
   useEffect(() => {
@@ -3318,7 +3420,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
   // 暴露方法给父组件
   useImperativeHandle(ref, () => {
-    const requestRender = () => { forceRenderRef.current = true; };
+    // ★ 2026-11-09：置脏之外还要唤醒（主循环空闲自停时，只置脏没人消费 = 画面永不更新）
+    const requestRender = () => { forceRenderRef.current = true; wakeAnimationLoop(); };
     const dispose = () => {
       // ★ 卸载先中止在途加载（2026-10-01）：StrictMode 双挂载下，旧管线若无 abort 通道
       //   会与新一轮管线并发解码百万点级模型（主线程双倍占用 = 「卡」的直接来源）
@@ -3401,6 +3504,65 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     return {
       requestRender,
+      /**
+       * ★ 3D ⇄ 2D 投影切换（2026-11-09）
+       *   只换"渲染用相机 + 控制器 object"，场景/模型/面板/选中态一律不动。
+       *   正交视口的可视高度按当前透视相机在 target 距离处的张角换算 ⇒ 切换瞬间画面尺度连续，
+       *   不会"一跳变到很远/很近"。
+       */
+      setProjection: (mode: 'persp' | 'ortho', opts?: { front?: boolean }) => {
+        const persp = perspCameraRef.current;
+        if (!persp) return;
+        const controls = controlsRef.current;
+        if (mode === 'ortho') {
+          if (projectionRef.current === 'ortho') return;
+          // ★ front=true：把相机摆到「正对 target」的位置（只改距离方向，不动 target）
+          //   2D 平面视图必须是正视，否则正交出来仍是斜视，看着不像"平面大屏"。
+          if (opts?.front) {
+            const tgt = controls ? controls.target.clone() : new THREE.Vector3(0, 0, 0);
+            const d = Math.max(0.5, persp.position.distanceTo(tgt));
+            persp.position.set(tgt.x, tgt.y, tgt.z + d);
+            persp.up.set(0, 1, 0);
+            persp.lookAt(tgt);
+            persp.updateMatrixWorld(true);
+          }
+          const dist = controls ? controls.target.distanceTo(persp.position) : 10;
+          const h = 2 * Math.tan((persp.fov * Math.PI) / 360) * Math.max(dist, 1e-3);
+          const w = h * (persp.aspect || 1);
+          const o = orthoCameraRef.current ?? new THREE.OrthographicCamera(-w / 2, w / 2, h / 2, -h / 2, 0.01, persp.far);
+          o.left = -w / 2; o.right = w / 2; o.top = h / 2; o.bottom = -h / 2;
+          o.near = Math.max(0.01, persp.near); o.far = persp.far; o.zoom = 1;
+          o.position.copy(persp.position); o.quaternion.copy(persp.quaternion);
+          o.updateProjectionMatrix();
+          orthoCameraRef.current = o;
+          cameraRef.current = o as unknown as THREE.PerspectiveCamera;
+          if (controls) {
+            // ★ 正交下必须换 object，否则控制器算射线/极角用错相机 ⇒ 一转镜头就跳
+            controls.object = cameraRef.current;
+            controls.enableRotate = false;   // 2D 语义：只平移/缩放
+            controls.update();
+          }
+          orbitControllerRef.current?.setCamera?.(cameraRef.current);
+          projectionRef.current = 'ortho';
+        } else {
+          if (projectionRef.current === 'persp') return;
+          const cur = cameraRef.current as unknown as THREE.OrthographicCamera;
+          persp.position.copy(cur.position);
+          persp.quaternion.copy(cur.quaternion);
+          persp.aspect = (cur.right - cur.left) / Math.max(1e-6, cur.top - cur.bottom);
+          persp.updateProjectionMatrix();
+          cameraRef.current = persp;
+          if (controls) {
+            controls.object = persp;
+            controls.enableRotate = true;
+            controls.update();
+          }
+          orbitControllerRef.current?.setCamera?.(persp);
+          projectionRef.current = 'persp';
+        }
+        requestRender();
+      },
+      getProjection: () => projectionRef.current,
       getModel: () => modelRef.current,
 
       // ★ 获取场景根 / 高斯挂载点（供多模型组合：网格族挂 Scene，高斯族挂 SparkRenderer）
@@ -3620,6 +3782,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       },
 
       getStats: () => ({
+        frame: import.meta.env.DEV ? (rendererRef.current?.info.render.frame ?? -1) : undefined,
         pointCount: 0,
         loaded: modelLoaded,
         loading,
@@ -3774,6 +3937,83 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
    *   现编辑器只留顶部一条不拦交互的细进度 + 阶段小胶囊；观赏档保持原样。
    */
   const blockingLoader = perfProfile !== 'editor';
+  /**
+   * ★ 2026-11-09 二修（用户：海报要第一时间出来、加载模型无缝衔接别黑屏）：
+   *  `hasRenderedOnce` 是"画过任意一帧"（空场景 1s 兜底帧也算），模型未出画时海报就被撤掉 ⇒ 黑屏。
+   *  编辑器档改为看 **模型首帧**：modelRef 已挂上且真的画了一帧，才允许海报淡出。
+   */
+  const hasModelFrameRef = useRef(false);
+  /** ★ 环绕范围（每帧读取，避免闭包过期；不参与渲染依赖） */
+  const orbitBoundsRef = useRef(orbitBounds);
+  orbitBoundsRef.current = orbitBounds;
+
+  /**
+   * ★ 环绕范围：**事件级**兜底（2026-11-09 v2）。
+   *   主循环里的钳制负责"任何驱动"，但按需渲染档下静止期循环会停；OrbitControls 的
+   *   `change` 事件在每次 update 后必发 —— 挂在这里，拖拽/滚轮/平移每一帧都被夹住。
+   */
+  /** 画质细节切换：直接改 Spark 参数 + 锐化强度，并补一帧 */
+  useEffect(() => {
+    const s2 = sparkRef.current as unknown as { maxStdDev?: number; minAlpha?: number; blurAmount?: number; maxPixelRadius?: number } | null;
+    const full = fullDetailRef.current;
+    if (s2) {
+      try {
+        s2.maxStdDev = full ? Math.sqrt(5) : Math.sqrt(3);
+        s2.minAlpha = full ? 0.008 : 0.5 / 255;
+        s2.blurAmount = full ? 0.12 : 0;
+        s2.maxPixelRadius = full ? 512 : 32;
+      } catch { /* Spark 字段只读版本：忽略，重进场景生效 */ }
+    }
+    const u = unsharpPassRef.current;
+    if (u?.uniforms?.amount) u.uniforms.amount.value = full ? 0.6 : 0.3;
+    forceRenderRef.current = true;
+    wakeAnimationLoop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailQuality, perfProfile]);
+
+  useEffect(() => {
+    const ctl = controlsRef.current;
+    if (!ctl) return;
+    const apply = () => {
+      const ob = orbitBoundsRef.current;
+      const cam = cameraRef.current;
+      if (!ob || !cam) return;
+      if (!(ob.radius > 0 || (ob.ring && ob.ring.length >= 3))) return;
+      let moved = false;
+      const clampXZ = (v: THREE.Vector3) => {
+        const c = clampXZToBound(v.x, v.z, ob);
+        if (c.moved) { v.x = c.x; v.z = c.z; moved = true; }
+      };
+      clampXZ(ctl.target);
+      clampXZ(cam.position);
+      const minY = (ob.floorY ?? -Infinity) + 0.4;
+      const maxY = ob.maxY ?? Infinity;
+      if (cam.position.y < minY) { cam.position.y = minY; moved = true; }
+      if (cam.position.y > maxY) { cam.position.y = maxY; moved = true; }
+      if (moved) cam.lookAt(ctl.target);
+    };
+    ctl.addEventListener('change', apply);
+    return () => ctl.removeEventListener('change', apply);
+  }, [modelUrl]);
+  const [hasModelFrame, setHasModelFrame] = useState(false);
+  /**
+   * 淡出结束后才卸载海报（否则条件一变就消失，看不到过渡）。
+   * ★ 撤场条件 = **模型出过画 + 进度到 100**：LOD 流式底模的"首帧"往往是稀疏点云
+   *   （画面上只有几颗点 = 仍然一片黑），只看首帧会把海报过早撤掉（实测 W2 黑屏回归）。
+   */
+  const [posterGone, setPosterGone] = useState(false);
+  useEffect(() => {
+    // 换模型/重载：海报重新上岗
+    hasModelFrameRef.current = false;
+    setHasModelFrame(false);
+    setPosterGone(false);
+  }, [modelUrl]);
+  const posterReadyToRetire = hasModelFrame && (progress >= 100 || !!error);
+  useEffect(() => {
+    if (!posterReadyToRetire) return;
+    const t = window.setTimeout(() => setPosterGone(true), 500);
+    return () => window.clearTimeout(t);
+  }, [posterReadyToRetire]);
 
   const overlayStyle: React.CSSProperties = {
     position: 'absolute',
@@ -3825,15 +4065,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
           （用户反馈「底模加载精度条100%怎么出现海报？海报出来就加载模型这里出现进度条」）。
           修正后海报与进度条同生共退：loading 全程铺封面，isFadingOut 时淡出露真 3D。
           海报层 zIndex 10 < 进度条 15，不挡交互（pointerEvents none）。 */}
-      {blockingLoader && loading && posterUrl && (
+      {(blockingLoader ? loading : !posterGone) && posterUrl && (
         <div style={{
           position: 'absolute', inset: 0, zIndex: 10, pointerEvents: 'none',
-          opacity: isFadingOut ? 0 : 1, transition: 'opacity 0.5s ease-out',
+          opacity: blockingLoader ? (isFadingOut ? 0 : 1) : (posterReadyToRetire ? 0 : 1),
+          transition: 'opacity 0.4s ease-out',
           backgroundColor: '#111425',
         }}>
           <img
             src={posterUrl}
             alt=""
+            {...({ fetchpriority: 'high' } as Record<string, string>)}
             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
           />

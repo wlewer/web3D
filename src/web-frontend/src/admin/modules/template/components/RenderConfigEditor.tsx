@@ -12,6 +12,7 @@ import { Tabs, Slider, Switch, Select, Row, Col, InputNumber, Input, Tooltip, Co
 import { message } from '@/shared/message';
 import { PlusOutlined, DeleteOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { RenderConfig } from '@/types/render-config';
+import { tf } from '@/i18n/dict';
 
 // ==================== 内置色板 ====================
 
@@ -20,15 +21,15 @@ const MODEL_COLORS = ['#0a0a0f', '#0f0f23', '#1a0f2e', '#0a1628', '#1c1c1c', '#2
 // ==================== 环绕预设选项 ====================
 
 const ORBIT_PRESET_OPTIONS = [
-  { value: 'full-showcase', label: '全景展示', desc: '水平360° + 前后180° 全方位无死角观赏', detail: '半球形轨迹 · 12s周期 · 正面降速停留' },
-  { value: 'quick-spin', label: '快速浏览', desc: '快速水平旋转，快速掌握作品全貌', detail: '纯水平旋转 · 6s周期 · 无脉动无倾斜' },
-  { value: 'product-tour', label: '产品环视', desc: '平稳水平环绕，带轻微上下脉动，突出产品细节', detail: '水平+脉动 · 15s周期 · 视线上仰5°' },
-  { value: 'product-spiral', label: '产品螺旋', desc: '从下到上螺旋展示，突出产品立体感', detail: '螺旋上升2圈 · 16s周期' },
-  { value: 'art-vertical', label: '艺术垂直弧', desc: '沿垂直弧线正面→头顶→背面缓慢移动', detail: '垂直弧线 · 18s周期 · 适合作品细节观赏' },
-  { value: 'art-figure8', label: '艺术8字', desc: '8字形轨迹环绕，展示作品的全方位美感', detail: '8字轨迹+垂直波浪 · 16s周期' },
-  { value: 'architecture-spiral', label: '建筑螺旋', desc: '多圈螺旋上升，展示建筑全貌和高度', detail: '螺旋上升3圈 · 24s周期 · 高空俯瞰' },
-  { value: 'architecture-horizontal', label: '建筑平转', desc: '低速水平环绕，展示建筑外立面', detail: '纯水平旋转 · 20s周期 · 平视角度' },
-  { value: 'mobile-horizontal', label: '手机水平', desc: '轻量水平环绕，适合移动端性能优化', detail: '纯水平旋转 · 10s周期 · 无脉动无倾斜' },
+  { value: 'full-showcase', label: tf('全景展示'), desc: '水平360° + 前后180° 全方位无死角观赏', detail: '半球形轨迹 · 12s周期 · 正面降速停留' },
+  { value: 'quick-spin', label: tf('快速浏览'), desc: '快速水平旋转，快速掌握作品全貌', detail: '纯水平旋转 · 6s周期 · 无脉动无倾斜' },
+  { value: 'product-tour', label: tf('产品环视'), desc: '平稳水平环绕，带轻微上下脉动，突出产品细节', detail: '水平+脉动 · 15s周期 · 视线上仰5°' },
+  { value: 'product-spiral', label: tf('产品螺旋'), desc: '从下到上螺旋展示，突出产品立体感', detail: '螺旋上升2圈 · 16s周期' },
+  { value: 'art-vertical', label: tf('艺术垂直弧'), desc: '沿垂直弧线正面→头顶→背面缓慢移动', detail: '垂直弧线 · 18s周期 · 适合作品细节观赏' },
+  { value: 'art-figure8', label: tf('艺术8字'), desc: '8字形轨迹环绕，展示作品的全方位美感', detail: '8字轨迹+垂直波浪 · 16s周期' },
+  { value: 'architecture-spiral', label: tf('建筑螺旋'), desc: '多圈螺旋上升，展示建筑全貌和高度', detail: '螺旋上升3圈 · 24s周期 · 高空俯瞰' },
+  { value: 'architecture-horizontal', label: tf('建筑平转'), desc: '低速水平环绕，展示建筑外立面', detail: '纯水平旋转 · 20s周期 · 平视角度' },
+  { value: 'mobile-horizontal', label: tf('手机水平'), desc: '轻量水平环绕，适合移动端性能优化', detail: '纯水平旋转 · 10s周期 · 无脉动无倾斜' },
 ];
 
 // ==================== Props ====================
@@ -48,50 +49,50 @@ interface TagItem {
 
 const CATEGORY_TAG_TEMPLATES: Record<string, Array<{ name: string; nameEn: string; description: string; descriptionEn: string; color: string }>> = {
   '自然生物': [
-    { name: '🦋 生态研究', nameEn: 'Ecology Research', description: '用于自然生态研究', descriptionEn: 'For ecology research', color: '#22c55e' },
-    { name: '📸 艺术摄影', nameEn: 'Art Photography', description: '生物艺术创作参考', descriptionEn: 'Bio-art creation reference', color: '#f97316' },
-    { name: '🎓 教学标本', nameEn: 'Teaching Specimen', description: '生物学教学辅助', descriptionEn: 'Biology teaching aid', color: '#3b82f6' },
+    { name: '🦋 生态研究', nameEn: 'Ecology Research', description: tf('用于自然生态研究'), descriptionEn: 'For ecology research', color: '#22c55e' },
+    { name: '📸 艺术摄影', nameEn: 'Art Photography', description: tf('生物艺术创作参考'), descriptionEn: 'Bio-art creation reference', color: '#f97316' },
+    { name: '🎓 教学标本', nameEn: 'Teaching Specimen', description: tf('生物学教学辅助'), descriptionEn: 'Biology teaching aid', color: '#3b82f6' },
   ],
   '可爱动物': [
-    { name: '🐱 宠物医疗', nameEn: 'Pet Healthcare', description: '宠物健康检测参考', descriptionEn: 'Pet health check reference', color: '#ec4899' },
-    { name: '🎮 游戏开发', nameEn: 'Game Development', description: '游戏角色建模参考', descriptionEn: 'Game character modeling', color: '#8b5cf6' },
+    { name: '🐱 宠物医疗', nameEn: 'Pet Healthcare', description: tf('宠物健康检测参考'), descriptionEn: 'Pet health check reference', color: '#ec4899' },
+    { name: '🎮 游戏开发', nameEn: 'Game Development', description: tf('游戏角色建模参考'), descriptionEn: 'Game character modeling', color: '#8b5cf6' },
   ],
   '美食料理': [
-    { name: '🍔 餐饮展示', nameEn: 'Food Display', description: '餐厅菜品3D展示', descriptionEn: 'Restaurant 3D food display', color: '#eab308' },
-    { name: '📱 菜单设计', nameEn: 'Menu Design', description: '数字菜单应用', descriptionEn: 'Digital menu application', color: '#f97316' },
-    { name: '🎬 广告制作', nameEn: 'Commercial Production', description: '美食广告3D特效', descriptionEn: 'Food commercial 3D effects', color: '#ef4444' },
+    { name: '🍔 餐饮展示', nameEn: 'Food Display', description: tf('餐厅菜品3D展示'), descriptionEn: 'Restaurant 3D food display', color: '#eab308' },
+    { name: '📱 菜单设计', nameEn: 'Menu Design', description: tf('数字菜单应用'), descriptionEn: 'Digital menu application', color: '#f97316' },
+    { name: '🎬 广告制作', nameEn: 'Commercial Production', description: tf('美食广告3D特效'), descriptionEn: 'Food commercial 3D effects', color: '#ef4444' },
   ],
   '科技产品': [
-    { name: '🤖 机械工程', nameEn: 'Mechanical Engineering', description: '机器人设计参考', descriptionEn: 'Robot design reference', color: '#06b6d4' },
-    { name: '🎮 游戏角色', nameEn: 'Game Character', description: '科幻游戏角色建模', descriptionEn: 'Sci-fi game character modeling', color: '#8b5cf6' },
-    { name: '🎬 影视特效', nameEn: 'Film VFX', description: '科幻电影特效制作', descriptionEn: 'Sci-fi movie VFX production', color: '#3b82f6' },
+    { name: '🤖 机械工程', nameEn: 'Mechanical Engineering', description: tf('机器人设计参考'), descriptionEn: 'Robot design reference', color: '#06b6d4' },
+    { name: '🎮 游戏角色', nameEn: 'Game Character', description: tf('科幻游戏角色建模'), descriptionEn: 'Sci-fi game character modeling', color: '#8b5cf6' },
+    { name: '🎬 影视特效', nameEn: 'Film VFX', description: tf('科幻电影特效制作'), descriptionEn: 'Sci-fi movie VFX production', color: '#3b82f6' },
   ],
   '极地动物': [
-    { name: '🐧 极地研究', nameEn: 'Polar Research', description: '企鹅生态研究辅助', descriptionEn: 'Penguin ecology research', color: '#06b6d4' },
-    { name: '🏛️ 博物馆展品', nameEn: 'Museum Exhibit', description: '数字化展览展示', descriptionEn: 'Digital exhibition display', color: '#22c55e' },
+    { name: '🐧 极地研究', nameEn: 'Polar Research', description: tf('企鹅生态研究辅助'), descriptionEn: 'Penguin ecology research', color: '#06b6d4' },
+    { name: '🏛️ 博物馆展品', nameEn: 'Museum Exhibit', description: tf('数字化展览展示'), descriptionEn: 'Digital exhibition display', color: '#22c55e' },
   ],
   '甜品糕点': [
-    { name: '🍰 烘焙教学', nameEn: 'Baking Tutorial', description: '甜点制作教学参考', descriptionEn: 'Dessert making tutorial', color: '#ec4899' },
-    { name: '🎂 定制设计', nameEn: 'Custom Design', description: '蛋糕定制设计服务', descriptionEn: 'Custom cake design service', color: '#f472b6' },
-    { name: '📸 产品拍摄', nameEn: 'Product Photography', description: '电商产品摄影参考', descriptionEn: 'E-commerce product reference', color: '#fb923c' },
+    { name: '🍰 烘焙教学', nameEn: 'Baking Tutorial', description: tf('甜点制作教学参考'), descriptionEn: 'Dessert making tutorial', color: '#ec4899' },
+    { name: '🎂 定制设计', nameEn: 'Custom Design', description: tf('蛋糕定制设计服务'), descriptionEn: 'Custom cake design service', color: '#f472b6' },
+    { name: '📸 产品拍摄', nameEn: 'Product Photography', description: tf('电商产品摄影参考'), descriptionEn: 'E-commerce product reference', color: '#fb923c' },
   ],
   'AI生成': [
-    { name: '🤖 AI生成', nameEn: 'AI Generated', description: '混元3D云端API生成', descriptionEn: 'Generated by Tencent Hunyuan3D Cloud API', color: '#10b981' },
-    { name: '⚡ 专业版', nameEn: 'Pro Version', description: '使用专业版API生成', descriptionEn: 'Generated using Pro API', color: '#8b5cf6' },
-    { name: '✅ 已验证', nameEn: 'Verified', description: '真实生成并验证成功', descriptionEn: 'Real generated and verified', color: '#22c55e' },
+    { name: '🤖 AI生成', nameEn: 'AI Generated', description: tf('混元3D云端API生成'), descriptionEn: 'Generated by Tencent Hunyuan3D Cloud API', color: '#10b981' },
+    { name: '⚡ 专业版', nameEn: 'Pro Version', description: tf('使用专业版API生成'), descriptionEn: 'Generated using Pro API', color: '#8b5cf6' },
+    { name: '✅ 已验证', nameEn: 'Verified', description: tf('真实生成并验证成功'), descriptionEn: 'Real generated and verified', color: '#22c55e' },
   ],
   '经典模型': [
-    { name: '🐉 3D建模', nameEn: '3D Modeling', description: '高质量3D模型参考', descriptionEn: 'High-quality 3D model reference', color: '#dc2626' },
-    { name: '🎮 游戏资产', nameEn: 'Game Assets', description: '游戏角色模型资源', descriptionEn: 'Game character model assets', color: '#8b5cf6' },
+    { name: '🐉 3D建模', nameEn: '3D Modeling', description: tf('高质量3D模型参考'), descriptionEn: 'High-quality 3D model reference', color: '#dc2626' },
+    { name: '🎮 游戏资产', nameEn: 'Game Assets', description: tf('游戏角色模型资源'), descriptionEn: 'Game character model assets', color: '#8b5cf6' },
   ],
   '环境场景': [
-    { name: '🏛️ 建筑可视化', nameEn: 'Arch Visualization', description: '建筑场景数字化展示', descriptionEn: 'Architectural scene digitization', color: '#059669' },
-    { name: '🎬 影视场景', nameEn: 'Film Scene', description: '影视场景3D重建', descriptionEn: 'Film scene 3D reconstruction', color: '#f59e0b' },
-    { name: '🗺️ 虚拟漫游', nameEn: 'Virtual Tour', description: '沉浸式场景体验', descriptionEn: 'Immersive scene experience', color: '#3b82f6' },
+    { name: '🏛️ 建筑可视化', nameEn: 'Arch Visualization', description: tf('建筑场景数字化展示'), descriptionEn: 'Architectural scene digitization', color: '#059669' },
+    { name: '🎬 影视场景', nameEn: 'Film Scene', description: tf('影视场景3D重建'), descriptionEn: 'Film scene 3D reconstruction', color: '#f59e0b' },
+    { name: '🗺️ 虚拟漫游', nameEn: 'Virtual Tour', description: tf('沉浸式场景体验'), descriptionEn: 'Immersive scene experience', color: '#3b82f6' },
   ],
   '通用': [
-    { name: '📷 产品展示', nameEn: 'Product Display', description: '高质量3D模型展示', descriptionEn: 'High-quality 3D display', color: '#667eea' },
-    { name: '🎨 艺术创作', nameEn: 'Art Creation', description: '3D艺术创作参考', descriptionEn: '3D art creation reference', color: '#8b5cf6' },
+    { name: '📷 产品展示', nameEn: 'Product Display', description: tf('高质量3D模型展示'), descriptionEn: 'High-quality 3D display', color: '#667eea' },
+    { name: '🎨 艺术创作', nameEn: 'Art Creation', description: tf('3D艺术创作参考'), descriptionEn: '3D art creation reference', color: '#8b5cf6' },
   ],
 };
 
@@ -301,23 +302,23 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     const c = value.camera || {};
     return (
       <div>
-        <ParamRow label="视野角度 (FOV)" inherited={isInheritedFromGlobal('camera', 'fov')} onReset={() => resetToGlobal('camera', 'fov')}>
+        <ParamRow label={tf('视野角度 (FOV)')} inherited={isInheritedFromGlobal('camera', 'fov')} onReset={() => resetToGlobal('camera', 'fov')}>
           <Slider min={10} max={90} step={1} value={c.fov ?? 50} onChange={v => updatePath('camera', { fov: v })} style={{ width: 180 }} />
           <InputNumber min={10} max={90} value={c.fov ?? 50} onChange={v => updatePath('camera', { fov: v ?? 50 })} size="small" style={{ width: 60, marginLeft: 8 }} />
           <PresetButtons values={[30, 50, 70, 90]} current={c.fov ?? 50} onChange={v => updatePath('camera', { fov: v })} />
         </ParamRow>
-        <ParamRow label="自动旋转" inherited={isInheritedFromGlobal('camera', 'autoRotate')} onReset={() => resetToGlobal('camera', 'autoRotate')}>
+        <ParamRow label={tf('自动旋转')} inherited={isInheritedFromGlobal('camera', 'autoRotate')} onReset={() => resetToGlobal('camera', 'autoRotate')}>
           <Switch checked={c.autoRotate ?? true} onChange={v => updatePath('camera', { autoRotate: v })} />
         </ParamRow>
-        <ParamRow label="旋转速度" inherited={isInheritedFromGlobal('camera', 'autoRotateSpeed')} onReset={() => resetToGlobal('camera', 'autoRotateSpeed')}>
+        <ParamRow label={tf('旋转速度')} inherited={isInheritedFromGlobal('camera', 'autoRotateSpeed')} onReset={() => resetToGlobal('camera', 'autoRotateSpeed')}>
           <Slider min={0.2} max={5.0} step={0.1} value={c.autoRotateSpeed ?? 1.0} onChange={v => updatePath('camera', { autoRotateSpeed: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{(c.autoRotateSpeed ?? 1.0).toFixed(1)}x</span>
         </ParamRow>
-        <ParamRow label="相机距离" inherited={isInheritedFromGlobal('camera', 'margin')} onReset={() => resetToGlobal('camera', 'margin')}>
+        <ParamRow label={tf('相机距离')} inherited={isInheritedFromGlobal('camera', 'margin')} onReset={() => resetToGlobal('camera', 'margin')}>
           <Slider min={1.0} max={6.0} step={0.1} value={c.margin ?? 2.5} onChange={v => updatePath('camera', { margin: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{(c.margin ?? 2.5).toFixed(1)}x</span>
         </ParamRow>
-        <ParamRow label="智能居中" inherited={isInheritedFromGlobal('camera', 'autoCenter')} onReset={() => resetToGlobal('camera', 'autoCenter')}>
+        <ParamRow label={tf('智能居中')} inherited={isInheritedFromGlobal('camera', 'autoCenter')} onReset={() => resetToGlobal('camera', 'autoCenter')}>
           <Switch checked={c.autoCenter ?? true} onChange={v => updatePath('camera', { autoCenter: v })} />
         </ParamRow>
 
@@ -357,11 +358,11 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     const selectedPreset = ORBIT_PRESET_OPTIONS.find(p => p.value === o.presetId);
     return (
       <div>
-        <ParamRow label="启用环绕" inherited={isInheritedFromGlobal('orbit', 'enabled')} onReset={() => resetToGlobal('orbit', 'enabled')}>
+        <ParamRow label={tf('启用环绕')} inherited={isInheritedFromGlobal('orbit', 'enabled')} onReset={() => resetToGlobal('orbit', 'enabled')}>
           <Switch checked={o.enabled ?? false} onChange={v => updatePath('orbit', { enabled: v })} />
-          <span style={{ marginLeft: 8, fontSize: 11, color: '#666' }}>启用后将替代 autoRotate</span>
+          <span style={{ marginLeft: 8, fontSize: 11, color: '#666' }}>{tf('启用后将替代 autoRotate')}</span>
         </ParamRow>
-        <ParamRow label="环绕预设" inherited={isInheritedFromGlobal('orbit', 'presetId')} onReset={() => resetToGlobal('orbit', 'presetId')}>
+        <ParamRow label={tf('环绕预设')} inherited={isInheritedFromGlobal('orbit', 'presetId')} onReset={() => resetToGlobal('orbit', 'presetId')}>
           <Select
             value={o.presetId ?? 'full-showcase'}
             onChange={v => updatePath('orbit', { presetId: v })}
@@ -386,15 +387,15 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
             </div>
           </div>
         )}
-        <ParamRow label="速度倍率" inherited={isInheritedFromGlobal('orbit', 'speed')} onReset={() => resetToGlobal('orbit', 'speed')}>
+        <ParamRow label={tf('速度倍率')} inherited={isInheritedFromGlobal('orbit', 'speed')} onReset={() => resetToGlobal('orbit', 'speed')}>
           <Slider min={0.5} max={3.0} step={0.1} value={o.speed ?? 1.0} onChange={v => updatePath('orbit', { speed: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{(o.speed ?? 1.0).toFixed(1)}x</span>
         </ParamRow>
-        <ParamRow label="环绕周期" inherited={isInheritedFromGlobal('orbit', 'duration')} onReset={() => resetToGlobal('orbit', 'duration')}>
+        <ParamRow label={tf('环绕周期')} inherited={isInheritedFromGlobal('orbit', 'duration')} onReset={() => resetToGlobal('orbit', 'duration')}>
           <Slider min={4000} max={30000} step={1000} value={o.duration ?? 12000} onChange={v => updatePath('orbit', { duration: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{((o.duration ?? 12000) / 1000).toFixed(0)}s</span>
         </ParamRow>
-        <ParamRow label="中心偏移 Y" inherited={isInheritedFromGlobal('orbit', 'centerYOffset')} onReset={() => resetToGlobal('orbit', 'centerYOffset')}>
+        <ParamRow label={tf('中心偏移 Y')} inherited={isInheritedFromGlobal('orbit', 'centerYOffset')} onReset={() => resetToGlobal('orbit', 'centerYOffset')}>
           <Slider min={-2.0} max={2.0} step={0.1} value={o.centerYOffset ?? 0} onChange={v => updatePath('orbit', { centerYOffset: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{(o.centerYOffset ?? 0).toFixed(1)}</span>
         </ParamRow>
@@ -407,21 +408,21 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     const d = value.decorations || {};
     return (
       <div>
-        <ParamRow label="粒子背景" inherited={isInheritedFromGlobal('decorations', 'showParticles')} onReset={() => resetToGlobal('decorations', 'showParticles')}>
+        <ParamRow label={tf('粒子背景')} inherited={isInheritedFromGlobal('decorations', 'showParticles')} onReset={() => resetToGlobal('decorations', 'showParticles')}>
           <Switch checked={d.showParticles ?? true} onChange={v => updatePath('decorations', { showParticles: v })} />
         </ParamRow>
-        <ParamRow label="粒子大小" inherited={isInheritedFromGlobal('decorations', 'particleSize')} onReset={() => resetToGlobal('decorations', 'particleSize')}>
+        <ParamRow label={tf('粒子大小')} inherited={isInheritedFromGlobal('decorations', 'particleSize')} onReset={() => resetToGlobal('decorations', 'particleSize')}>
           <Slider min={0.05} max={2.0} step={0.05} value={d.particleSize ?? 0.3} onChange={v => updatePath('decorations', { particleSize: v })} style={{ width: 200 }} />
           <span style={{ marginLeft: 8, fontSize: 12, color: '#888' }}>{(d.particleSize ?? 0.3).toFixed(2)}</span>
         </ParamRow>
-        <ParamRow label="展示台" inherited={isInheritedFromGlobal('decorations', 'showPlatform')} onReset={() => resetToGlobal('decorations', 'showPlatform')}>
+        <ParamRow label={tf('展示台')} inherited={isInheritedFromGlobal('decorations', 'showPlatform')} onReset={() => resetToGlobal('decorations', 'showPlatform')}>
           <Switch checked={d.showPlatform ?? true} onChange={v => updatePath('decorations', { showPlatform: v })} />
         </ParamRow>
-        <ParamRow label="产品标签" inherited={isInheritedFromGlobal('decorations', 'showLabels')} onReset={() => resetToGlobal('decorations', 'showLabels')}>
+        <ParamRow label={tf('产品标签')} inherited={isInheritedFromGlobal('decorations', 'showLabels')} onReset={() => resetToGlobal('decorations', 'showLabels')}>
           <Switch checked={d.showLabels ?? false} onChange={v => updatePath('decorations', { showLabels: v })} />
         </ParamRow>
         {(d.showLabels ?? false) && (
-          <ParamRow label="标签数量" inherited={isInheritedFromGlobal('decorations', 'labelCount')} onReset={() => resetToGlobal('decorations', 'labelCount')}>
+          <ParamRow label={tf('标签数量')} inherited={isInheritedFromGlobal('decorations', 'labelCount')} onReset={() => resetToGlobal('decorations', 'labelCount')}>
             <Radio.Group
               value={d.labelCount ?? 3}
               onChange={e => updatePath('decorations', { labelCount: e.target.value })}
@@ -429,11 +430,11 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
               optionType="button"
               buttonStyle="solid"
               options={[
-                { value: 2, label: '2 个标签' },
-                { value: 3, label: '3 个标签' },
+                { value: 2, label: tf('2 个标签') },
+                { value: 3, label: tf('3 个标签') },
               ]}
             />
-            <span style={{ marginLeft: 8, fontSize: 11, color: '#888' }}>自动环绕均布</span>
+            <span style={{ marginLeft: 8, fontSize: 11, color: '#888' }}>{tf('自动环绕均布')}</span>
           </ParamRow>
         )}
         {(d.showLabels ?? false) && products !== undefined && onProductsChange && (
@@ -444,7 +445,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                 <Button size="small" icon={<ReloadOutlined />} onClick={() => {
                   const suggested = generateSuggestedTags(modelName || '', modelCategory || '');
                   if (suggested.length === 0) {
-                    message.info('未找到匹配的标签模板，请手动添加');
+                    message.info(tf('未找到匹配的标签模板，请手动添加'));
                     return;
                   }
                   onProductsChange(suggested);
@@ -485,7 +486,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                     <span style={{ fontSize: 11, color: '#888' }}>标签 #{index + 1}</span>
-                    <Popconfirm title="删除此标签？" onConfirm={() => {
+                    <Popconfirm title={tf('删除此标签？')} onConfirm={() => {
                       const next = products.filter((_, i) => i !== index);
                       onProductsChange(next);
                     }}>
@@ -502,7 +503,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         next[index] = { ...next[index], name: e.target.value };
                         onProductsChange(next);
                       }}
-                      placeholder="中文名称"
+                      placeholder={tf('中文名称')}
                     />
                     <Input
                       size="small"
@@ -526,7 +527,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
                         next[index] = { ...next[index], description: e.target.value };
                         onProductsChange(next);
                       }}
-                      placeholder="中文描述"
+                      placeholder={tf('中文描述')}
                     />
                     <Input
                       size="small"
@@ -580,12 +581,12 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
             </div>
           </div>
         )}
-        <ParamRow label="语言">
+        <ParamRow label={tf('语言')}>
           <Select
             value={d.language ?? 'zh-CN'}
             onChange={v => updatePath('decorations', { language: v as 'zh-CN' | 'en-US' })}
             options={[
-              { value: 'zh-CN', label: '中文' },
+              { value: 'zh-CN', label: tf('中文') },
               { value: 'en-US', label: 'English' },
             ]}
             size="small"
@@ -601,7 +602,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     const v = value.visual || {};
     return (
       <div>
-        <ParamRow label="背景色" inherited={isInheritedFromGlobal('visual', 'backgroundColor')} onReset={() => resetToGlobal('visual', 'backgroundColor')}>
+        <ParamRow label={tf('背景色')} inherited={isInheritedFromGlobal('visual', 'backgroundColor')} onReset={() => resetToGlobal('visual', 'backgroundColor')}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {MODEL_COLORS.map(c => (
               <div
@@ -626,10 +627,10 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
             />
           </div>
         </ParamRow>
-        <ParamRow label="标题叠加" inherited={isInheritedFromGlobal('visual', 'showTitle')} onReset={() => resetToGlobal('visual', 'showTitle')}>
+        <ParamRow label={tf('标题叠加')} inherited={isInheritedFromGlobal('visual', 'showTitle')} onReset={() => resetToGlobal('visual', 'showTitle')}>
           <Switch checked={v.showTitle ?? true} onChange={val => updatePath('visual', { showTitle: val })} />
         </ParamRow>
-        <ParamRow label="统计信息" inherited={isInheritedFromGlobal('visual', 'showStats')} onReset={() => resetToGlobal('visual', 'showStats')}>
+        <ParamRow label={tf('统计信息')} inherited={isInheritedFromGlobal('visual', 'showStats')} onReset={() => resetToGlobal('visual', 'showStats')}>
           <Switch checked={v.showStats ?? true} onChange={val => updatePath('visual', { showStats: val })} />
         </ParamRow>
       </div>
@@ -669,8 +670,8 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
     return (
       <div>
         {/* 旋转：以角度显示，存储为弧度 */}
-        <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>旋转（输入角度值，自动转为弧度存储）</div>
-        <ParamRow label="旋转 X (度)" inherited={isInheritedFromGlobal('modelTransform', 'rotation')} onReset={() => resetToGlobal('modelTransform', 'rotation')}>
+        <div style={{ marginBottom: 8, fontSize: 12, color: '#888' }}>{tf('旋转（输入角度值，自动转为弧度存储）')}</div>
+        <ParamRow label={tf('旋转 X (度)')} inherited={isInheritedFromGlobal('modelTransform', 'rotation')} onReset={() => resetToGlobal('modelTransform', 'rotation')}>
           <InputNumber min={-180} max={180} value={toDeg(t.rotation?.[0])} onChange={v => updateRot(0, v)} size="small" style={{ width: 80 }} />
           <span style={{ margin: '0 4px', color: '#666' }}>Y</span>
           <InputNumber min={-180} max={180} value={toDeg(t.rotation?.[1])} onChange={v => updateRot(1, v)} size="small" style={{ width: 80 }} />
@@ -682,7 +683,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
         </ParamRow>
 
         {/* 位置 */}
-        <ParamRow label="位置 X" inherited={isInheritedFromGlobal('modelTransform', 'position')} onReset={() => resetToGlobal('modelTransform', 'position')}>
+        <ParamRow label={tf('位置 X')} inherited={isInheritedFromGlobal('modelTransform', 'position')} onReset={() => resetToGlobal('modelTransform', 'position')}>
           <InputNumber value={t.position?.[0] ?? 0} onChange={v => updatePos(0, v)} step={0.1} size="small" style={{ width: 80 }} />
           <span style={{ margin: '0 4px', color: '#666' }}>Y</span>
           <InputNumber value={t.position?.[1] ?? 0} onChange={v => updatePos(1, v)} step={0.1} size="small" style={{ width: 80 }} />
@@ -691,7 +692,7 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
         </ParamRow>
 
         {/* 缩放 */}
-        <ParamRow label="缩放" inherited={isInheritedFromGlobal('modelTransform', 'scale')} onReset={() => resetToGlobal('modelTransform', 'scale')}>
+        <ParamRow label={tf('缩放')} inherited={isInheritedFromGlobal('modelTransform', 'scale')} onReset={() => resetToGlobal('modelTransform', 'scale')}>
           <Switch
             checked={isUniform}
             onChange={v => updatePath('modelTransform', { scale: v ? 1 : [1, 1, 1] as [number, number, number] })}
@@ -727,11 +728,11 @@ export const RenderConfigEditor: React.FC<RenderConfigEditorProps> = ({
 
   // ===== 组装 Tab 项 =====
   const tabItems = useMemo(() => [
-    { key: 'camera', label: '📷 相机', children: renderCameraPanel() },
-    { key: 'orbit', label: '🔄 环绕', children: renderOrbitPanel() },
-    { key: 'decoration', label: '🎨 装饰', children: renderDecorationPanel() },
-    { key: 'visual', label: '👁️ 视觉', children: renderVisualPanel() },
-    { key: 'transform', label: '🔧 变换', children: renderTransformPanel() },
+    { key: 'camera', label: tf('📷 相机'), children: renderCameraPanel() },
+    { key: 'orbit', label: tf('🔄 环绕'), children: renderOrbitPanel() },
+    { key: 'decoration', label: tf('🎨 装饰'), children: renderDecorationPanel() },
+    { key: 'visual', label: tf('👁️ 视觉'), children: renderVisualPanel() },
+    { key: 'transform', label: tf('🔧 变换'), children: renderTransformPanel() },
   ], [value, globalDefaults, mode, modelName, modelCategory, products, onProductsChange]);
 
   return (

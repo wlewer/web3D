@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -61,7 +62,7 @@ export const ColumnPlugin: IComponentPlugin = {
   category: ComponentCategory.LAYOUT,
   version: '1.0.0',
   icon: '↕️',
-  description: 'Flex列子项，用于Row内部纵向排列内容',
+  description: tf('Flex列子项，用于Row内部纵向排列内容'),
 
   renderer: ColumnRenderer as React.FC<Record<string, unknown>>,
 

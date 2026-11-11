@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Tooltip } from 'antd';
+import { tf } from '@/i18n/dict';
 
 // ─── 类型 ─────────────────────────────────────────────
 interface TrainingPhaseBarProps {
@@ -21,11 +22,11 @@ type PhaseKey = 'colmap_feature' | 'colmap_matcher' | 'colmap_mapper' | 'trainin
 
 // ─── 阶段定义 ─────────────────────────────────────────
 const PHASES = [
-  { key: 'colmap_feature' as PhaseKey, label: '特征', full: 'COLMAP 特征点提取', desc: '对输入图像提取 SIFT 特征点并生成描述子。' },
-  { key: 'colmap_matcher' as PhaseKey, label: '匹配', full: 'COLMAP 特征匹配', desc: '基于特征描述子，对多帧图像进行全局匹配。' },
-  { key: 'colmap_mapper' as PhaseKey, label: '稀疏', full: 'COLMAP 稀疏重建', desc: '计算相机位姿，生成初步的三维稀疏点云。' },
-  { key: 'training' as PhaseKey, label: '训练', full: 'OpenSplat 模型训练', desc: '基于 3D Gaussian Splatting 算法进行神经网络训练。' },
-  { key: 'done' as PhaseKey, label: '完成', full: '训练已完成', desc: '所有阶段执行完毕，模型成果已就绪。' },
+  { key: 'colmap_feature' as PhaseKey, label: tf('特征'), full: 'COLMAP 特征点提取', desc: '对输入图像提取 SIFT 特征点并生成描述子。' },
+  { key: 'colmap_matcher' as PhaseKey, label: tf('匹配'), full: 'COLMAP 特征匹配', desc: '基于特征描述子，对多帧图像进行全局匹配。' },
+  { key: 'colmap_mapper' as PhaseKey, label: tf('稀疏'), full: 'COLMAP 稀疏重建', desc: '计算相机位姿，生成初步的三维稀疏点云。' },
+  { key: 'training' as PhaseKey, label: tf('训练'), full: 'OpenSplat 模型训练', desc: '基于 3D Gaussian Splatting 算法进行神经网络训练。' },
+  { key: 'done' as PhaseKey, label: tf('完成'), full: '训练已完成', desc: '所有阶段执行完毕，模型成果已就绪。' },
 ] as const;
 
 // ─── 阶段解析 ─────────────────────────────────────────
@@ -154,7 +155,7 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
         <div className="os-overall-percent">
           {currentKey === 'training' ? (
             <>
-              <span className="os-percent-label">训练进度</span>
+              <span className="os-percent-label">{tf('训练进度')}</span>
               <span className="os-percent-value">{Math.round(displayPct)}%</span>
             </>
           ) : colmapStageLabel ? (
@@ -164,7 +165,7 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
             </>
           ) : isDone ? (
             <>
-              <span className="os-percent-label">已完成</span>
+              <span className="os-percent-label">{tf('已完成')}</span>
               <span className="os-percent-value">100%</span>
             </>
           ) : (

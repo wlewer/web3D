@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>体验层：场景预取 + 网络感知档位（不改引擎）</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #05070b; overflow: hidden; font: 13px/1.5 system-ui, sans-serif; color: #e6edf3; }
+  #stage { position: absolute; inset: 0; }
+  #frame { width: 100%; height: 100%; border: 0; display: block; }
+  #bar {
+    position: absolute; left: 10px; top: 10px; right: 10px; z-index: 5;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: #0d121bcc; border: 1px solid #2a3346; border-radius: 10px; padding: 8px 10px;
+  }
+  #bar .grp { display: flex; gap: 6px; align-items: center; }
+  #bar .sep { width: 1px; height: 18px; background: #2a3346; }
+  select, button { background: #1a2130; color: #e6edf3; border: 1px solid #2a3346; border-radius: 6px; padding: 4px 8px; font: inherit; }
+  button { cursor: pointer; }
+  #hud {
+    position: absolute; left: 10px; bottom: 10px; z-index: 5;
+    background: #0d121bcc; border: 1px solid #2a3346; border-radius: 10px; padding: 8px 10px;
+    font-variant-numeric: tabular-nums; line-height: 1.7; max-width: 62ch;
+  }
+  #hud b { color: #7ee787; }
+  #hud .warn { color: #f0b849; }
+  #hud .dim { color: #7c8899; }
+  code { background: #161d29; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="stage"><iframe id="frame" allow="fullscreen"></iframe></div>
+
+<div id="bar">
+  <div class="grp"><strong>场景</strong>
+    <select id="scene"></select>
+    <button id="next">下一个 ▶</button>
+  </div>
+  <div class="sep"></div>
+  <div class="grp"><label><input type="checkbox" id="prefetch" checked /> 预取下一场景</label></div>
+  <div class="grp"><label><input type="checkbox" id="netTier" checked /> 网络感知档位</label></div>
+  <div class="grp"><label>高斯预算
+    <select id="budget">
+      <option value="auto">自动</option>
+      <option value="2">200 万（省流）</option>
+      <option value="4">400 万</option>
+      <option value="8">800 万（高清）</option>
+      <option value="0">引擎默认</option>
+    </select></label></div>
+  <div class="grp"><label>模拟网络
+    <select id="simNet">
+      <option value="auto">真实</option>
+      <option value="wifi">Wi-Fi/宽带</option>
+      <option value="4g">4G</option>
+      <option value="3g">3G（弱网）</option>
+    </select></label></div>
+  <div class="sep"></div>
+  <div class="grp"><button id="clear">清空缓存</button></div>
+</div>
+
+<div id="hud">
+  <div>档位：<b id="hTier">–</b> <span class="dim" id="hTierWhy"></span></div>
+  <div>预算：<b id="hBudget">–</b> <span class="dim" id="hBudgetWhy"></span></div>
+  <div>预取：<span id="hPf">–</span></div>
+  <div>切换耗时：<b id="hSwitch">–</b> · 首帧：<span id="hFirst">–</span></div>
+  <div class="dim" id="hLog"></div>
+</div>
+
+<script>
+/* ===========================================================================
+ * 体验层原型（纯包装层，官方 viewer / 引擎零改动）
+ *   ① 场景预取：空闲时把「下一个场景」的最粗 LOD 分块抓进 HTTP 缓存
+ *   ② 网络感知档位：按 navigator.connection / 手动模拟网络，选轻量或完整资产
+ *   ③ 切换测时：从点击到画面出现（iframe 截图覆盖率由外部探针量，这里记时间戳）
+ * ======================================================================== */
+const SCENES = [
+  { id: 'bingheqi-lod', name: '★ 冰河期哺乳动物展厅（5700万高斯 · LOD）', full: '/static-models/converted/%E5%86%B0%E6%B2%B3%E6%9C%9F%E5%93%BA%E4%B9%B3%E5%8A%A8%E7%89%A9%E5%B1%95%E5%8E%85/lod-meta.json', cam: '/viewer-settings/冰河期哺乳动物展厅-model.json' },
+  { id: 'ali-lod', name: '★ 杭州阿里总部（1900万高斯 · LOD）', full: '/static-models/converted/%E6%9D%AD%E5%B7%9E%E9%98%BF%E9%87%8C%E6%80%BB%E9%83%A8/lod-meta.json', cam: '/viewer-settings/杭州阿里总部-model.json' },
+  { id: 'hetao-lod', name: '★ 核桃（914万高斯 · LOD）', full: '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json', cam: '/viewer-settings/核桃-model.json' },
+  { id: 'liucitang-lod', name: '刘祠堂背（3250万高斯 · 机位待校正）', full: '/static-models/converted/%E4%B8%BD%E6%B0%B4%E8%8E%B2%E9%83%BD%E5%88%98%E7%A5%A0%E5%A0%82%E8%83%8C%E5%8E%86%E5%8F%B2%E6%96%87%E5%8C%96%E8%A1%97%E5%8C%BA/lod-meta.json' },
+  { id: 'baoxiang-full', name: 'baoxiang 全分辨率', full: '/vrlab-sog/baoxiang-full/lod-meta.json' },
+  { id: 'euro-d50', name: 'euro-d50（50% 采样）', full: '/vrlab-sog/euro-d50/lod-meta.json', light: '/vrlab-sog/euro-d25-sh3/lod-meta.json' },
+  { id: 'euro-d25', name: 'euro-d25（25% 采样）', full: '/vrlab-sog/euro-d25-sh3/lod-meta.json' },
+  { id: 'hetao', name: '核桃（产品 LOD）', full: '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json' },
+];
+
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+let current = Math.max(0, SCENES.findIndex((s) => s.id === (q.get('scene') || SCENES[0].id)));
+const VIEWER = q.get('viewer') || '/app/supersplat-viewer-next/index.html';
+let prefetchOn = q.get('prefetch') !== '0';
+let netTierOn = q.get('tier') !== '0';
+let simNet = q.get('net') || 'auto';
+let forcedTier = q.get('forceTier') || '';   // 探针用：light | full
+let budgetSel = q.get('budget') || 'auto';   // auto | 0 | 2 | 4 | 8
+$('budget').value = budgetSel;
+
+$('prefetch').checked = prefetchOn;
+$('netTier').checked = netTierOn;
+$('simNet').value = simNet;
+
+/* ---------- 网络判定 ---------- */
+function netProfile() {
+  if (simNet !== 'auto') {
+    return { wifi: { et: '4g', down: 10, save: false }, '4g': { et: '4g', down: 2.5, save: false }, '3g': { et: '3g', down: 0.7, save: true } }[simNet] || null;
+  }
+  const c = navigator.connection || {};
+  return { et: c.effectiveType || 'unknown', down: c.downlink || 0, save: !!c.saveData };
+}
+
+/** 档位决策：弱网/省流 ⇒ light（如有），否则 full */
+function decideTier(scene) {
+  if (forcedTier === 'light' || forcedTier === 'full') return { tier: forcedTier, why: '探针强制' };
+  if (!netTierOn) return { tier: 'full', why: '档位开关关闭' };
+  const p = netProfile();
+  const slow = p.save || ['slow-2g', '2g', '3g'].includes(p.et) || (p.down > 0 && p.down < 1.5);
+  if (slow && scene.light) return { tier: 'light', why: `网络较弱（${p.et} / ${p.down} Mbps / 省流=${p.save}）` };
+  if (slow && !scene.light) return { tier: 'full', why: `网络较弱但无轻量变体` };
+  return { tier: 'full', why: `网络良好（${p.et} / ${p.down} Mbps）` };
+}
+
+/** 预算决策（百万高斯）：弱网/低内存 ⇒ 2，常规 ⇒ 4，宽带+强设备 ⇒ 8 */
+function decideBudget() {
+  if (budgetSel !== 'auto') return { m: Number(budgetSel), why: budgetSel === '0' ? '手动：引擎默认' : '手动：' + budgetSel + 'M' };
+  const p = netProfile();
+  const mem = navigator.deviceMemory || 4;
+  const slow = p.save || ['slow-2g', '2g', '3g'].includes(p.et) || (p.down > 0 && p.down < 1.5);
+  const fast = (p.down >= 5 || p.et === '4g' || p.et === 'unknown') && mem >= 8;
+  const m = slow ? 2 : (fast ? 8 : 4);
+  return { m, why: `自动：网络 ${p.et}/${p.down}Mbps · 内存 ${mem}GB ⇒ ${m}M` };
+}
+
+function assetOf(scene, tier) {
+  return tier === 'light' && scene.light ? scene.light : scene.full;
+}
+
+/* ---------- 预取（只抓"最粗层"所需文件：lod-meta + 粗节点 meta + 其 webp） ---------- */
+const pfState = { running: false, done: new Set(), bytes: 0 };
+
+function collectFiles(node) {
+  const out = [];
+  const walk = (o) => {
+    if (!o || typeof o !== 'object') return;
+    for (const [k, v] of Object.entries(o)) {
+      if (k === 'files' && Array.isArray(v)) out.push(...v.filter((x) => typeof x === 'string'));
+      else walk(v);
+    }
+  };
+  walk(node);
+  return out;
+}
+
+async function prefetchScene(scene) {
+  if (pfState.done.has(scene.id)) return { ok: true, cached: true };
+  const url = assetOf(scene, decideTier(scene).tier);
+  const base = new URL(url, location.href);
+  const dir = base.href.replace(/[^/]+$/, '');
+  pfState.running = true;
+  let bytes = 0;
+  try {
+    const meta = await (await fetch(base.href, { cache: 'force-cache' })).json();
+    bytes += JSON.stringify(meta).length;
+    // 取"最粗"的 lod 节点：counts 里最小的一级 → filenames[?]
+    const counts = meta.counts || [];
+    const coarsestIdx = counts.length ? counts.indexOf(Math.min(...counts)) : 0;
+    const files = meta.filenames || [];
+    // 粗层节点通常在各 filenames 里以 "<lod>_" 开头
+    const cand = files.filter((f) => f.startsWith(coarsestIdx + '_'));
+    const targets = (cand.length ? cand : files.slice(0, 1));
+    for (const f of targets) {
+      const nodeUrl = new URL(f, dir).href;
+      const nodeMeta = await (await fetch(nodeUrl, { cache: 'force-cache' })).json();
+      const nodeDir = nodeUrl.replace(/[^/]+$/, '');
+      for (const nf of collectFiles(nodeMeta)) {
+        const r = await fetch(new URL(nf, nodeDir).href, { cache: 'force-cache' }).catch(() => null);
+        if (r) bytes += Number(r.headers.get('content-length') || 0);
+      }
+    }
+    pfState.bytes += bytes;
+    pfState.done.add(scene.id);
+    return { ok: true, bytes };
+  } catch (e) {
+    return { ok: false, err: String(e).slice(0, 80) };
+  } finally {
+    pfState.running = false;
+  }
+}
+
+/* ---------- 加载与测时 ---------- */
+let switchStart = 0, firstPaintAt = 0, lastLoad = null;
+
+function loadScene(idx) {
+  current = idx;
+  const scene = SCENES[idx];
+  const { tier, why } = decideTier(scene);
+  const asset = assetOf(scene, tier);
+
+  $('scene').value = String(idx);
+  $('hTier').textContent = tier === 'light' ? 'light（轻量）' : 'full（完整）';
+  $('hTierWhy').textContent = '· ' + why;
+  $('hSwitch').textContent = '–';
+  $('hFirst').textContent = '–';
+  switchStart = performance.now();
+  firstPaintAt = 0;
+
+  const u = new URL(VIEWER, location.href);
+  u.searchParams.set('content', asset);
+  u.searchParams.set('noui', '1');
+  u.searchParams.set('noanim', '1');
+  u.searchParams.set('brand', 'VR-XP');
+  const b = decideBudget();
+  if (b.m > 0) u.searchParams.set('budget', String(b.m));
+  if (scene.cam) u.searchParams.set('settings', scene.cam);
+  $('hBudget').textContent = b.m > 0 ? (b.m + 'M') : '默认';
+  $('hBudgetWhy').textContent = '· ' + b.why;
+  u.searchParams.set('_t', Date.now());
+  $('frame').src = u.toString();
+  lastLoad = { scene: scene.id, asset, tier };
+
+  // 预取下一个
+  if (prefetchOn) {
+    const nextIdx = (idx + 1) % SCENES.length;
+    $('hPf').textContent = '预取中… → ' + SCENES[nextIdx].name;
+    // 等当前场景出画后再预取，避免抢带宽
+    setTimeout(async () => {
+      const r = await prefetchScene(SCENES[nextIdx]);
+      $('hPf').textContent = r.ok
+        ? `已预取 → ${SCENES[nextIdx].name}（${(r.bytes / 1024).toFixed(0)} KB）${r.cached ? ' [缓存命中]' : ''}`
+        : `预取失败：${r.err}`;
+    }, 2500);
+  } else {
+    $('hPf').textContent = '关闭';
+  }
+}
+
+/* 用 rAF 粗测"首帧视觉出现"（外部探针用截图判定更准，这里只做页内提示） */
+(function watch() {
+  requestAnimationFrame(watch);
+  if (!switchStart) return;
+  const t = performance.now() - switchStart;
+  if (t > 300 && firstPaintAt === 0) { firstPaintAt = t; $('hFirst').textContent = Math.round(t) + ' ms'; }
+  if (lastLoad) $('hSwitch').textContent = Math.round(t) + ' ms';
+})();
+
+/* ---------- UI ---------- */
+const sel = $('scene');
+SCENES.forEach((s, i) => {
+  const o = document.createElement('option');
+  o.value = String(i); o.textContent = s.name;
+  sel.appendChild(o);
+});
+sel.addEventListener('change', () => loadScene(Number(sel.value)));
+$('next').addEventListener('click', () => loadScene((current + 1) % SCENES.length));
+$('prefetch').addEventListener('change', (e) => { prefetchOn = e.target.checked; });
+$('netTier').addEventListener('change', (e) => { netTierOn = e.target.checked; });
+$('simNet').addEventListener('change', (e) => { simNet = e.target.value; loadScene(current); });
+$('budget').addEventListener('change', (e) => { budgetSel = e.target.value; loadScene(current); });
+$('clear').addEventListener('click', async () => {
+  pfState.done.clear(); pfState.bytes = 0;
+  $('hLog').textContent = '缓存已标记清空（浏览器层面清缓存需 DevTools）';
+  loadScene(current);
+});
+
+window.__xp = {
+  state: () => ({ current: SCENES[current]?.id, tier: $('hTier').textContent, asset: lastLoad?.asset, pf: $('hPf').textContent, done: [...pfState.done], bytes: pfState.bytes }),
+  loadScene,
+  loadSceneById: (id) => { const i = SCENES.findIndex((s) => s.id === id); if (i >= 0) { loadScene(i); return true; } return false; },
+  scenes: SCENES.map((s) => s.id),
+  switchStart: () => switchStart,
+};
+
+loadScene(current);
+</script>
+</body>
+</html>

@@ -10,6 +10,7 @@ LLM 模型配置模块测试（表 / 加密 / CRUD / 用户隔离）
 """
 import sys
 import os
+import json
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -122,3 +123,65 @@ async def test_delete(ac, db):
     assert resp.status_code == 204
     resp = await ac.get("/api/v1/llm/models")
     assert resp.json() == []
+
+
+# ===== 连通性测试（/test）的「可读错误 + 可重试分类」纯函数断言 =====
+# 验证要点：厂商 JSON 错误体要被压成一句人话；Key 回显必须脱敏；
+#          「可重试」必须与对话链路共用同一把尺子（_is_retryable）。
+def test_readable_error_from_openai_style_body():
+    from app.api.v1.llm_models import _readable_error
+
+    body = '{"error":{"message":"You didn\'t provide an API key: sk-abc123","type":"invalid_request_error"}}'
+    msg = _readable_error(body)
+    assert msg.startswith("You didn't provide an API key")
+    assert "sk-abc123" not in msg  # 厂商回显的 Key 必须被抹掉
+
+
+def test_readable_error_from_fastapi_detail_list():
+    from app.api.v1.llm_models import _readable_error
+
+    assert _readable_error('{"detail":[{"msg":"bad field"}]}') == "bad field"
+    assert _readable_error('{"message":"boom"}') == "boom"
+
+
+def test_readable_error_falls_back_to_raw_text():
+    from app.api.v1.llm_models import _readable_error
+
+    assert _readable_error("  plain \n text  ") == "plain text"
+    assert _readable_error("") == ""
+
+
+def test_test_endpoint_retryable_ruler_matches_chat_path():
+    from app.api.v1.llm_models import _is_retryable
+    from app.services.llm.llm_client import _is_retryable as chat_ruler
+
+    for status in (400, 401, 403, 404, 422, 408, 425, 429, 500, 502, 503, 504):
+        assert _is_retryable(status) == chat_ruler(status)
+    assert _is_retryable(429) is True
+    assert _is_retryable(401) is False
+
+
+# ===== 流式 tool_calls 合并（网关不回 index 的兼容） =====
+def test_merge_tool_call_delta_without_index_continuation():
+    """续传分片只带 arguments、不带 index/id 时必须续写同一槽，否则参数被截断成非法 JSON。"""
+    from app.api.v1.llm_models import merge_tool_call_delta
+
+    slots: dict = {}
+    merge_tool_call_delta(slots, {"id": "c1", "function": {"name": "health.saveDiagnosis", "arguments": ""}})
+    merge_tool_call_delta(slots, {"function": {"arguments": '{"fingerprint":"a|b|c",'}})
+    merge_tool_call_delta(slots, {"function": {"arguments": '"summary":"s"}'}})
+    assert len(slots) == 1
+    fn = list(slots.values())[0]["function"]
+    assert fn["name"] == "health.saveDiagnosis"
+    assert json.loads(fn["arguments"]) == {"fingerprint": "a|b|c", "summary": "s"}
+
+
+def test_merge_tool_call_delta_two_calls_no_index():
+    """同一响应里两条调用都不带 index：必须按 id 分开，不能串参数。"""
+    from app.api.v1.llm_models import merge_tool_call_delta
+
+    slots: dict = {}
+    merge_tool_call_delta(slots, {"id": "a", "function": {"name": "x", "arguments": '{"k":'}})
+    merge_tool_call_delta(slots, {"id": "b", "function": {"name": "y", "arguments": "1}"}})
+    assert len(slots) == 2
+    assert list(slots.values())[0]["function"]["arguments"] == '{"k":'

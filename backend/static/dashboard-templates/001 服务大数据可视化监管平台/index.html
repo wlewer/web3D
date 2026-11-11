@@ -275,6 +275,66 @@
         </div>
     </div>
 </div>
+
+<!-- ===== 2026-11-10 演示交互：数字画框 + 提交到后台（用于验证 3D 空间内 iframe 可点击） ===== -->
+<style>
+  #x-demo{position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;align-items:flex-end;gap:10px;font-family:inherit}
+  #x-demo-num{position:relative;padding:10px 16px 8px;border:2px solid #38d9ff;border-radius:10px;
+    background:linear-gradient(180deg,rgba(6,22,42,.94),rgba(4,12,24,.94));box-shadow:0 0 18px rgba(56,217,255,.45),inset 0 0 12px rgba(56,217,255,.18);color:#e8fbff;text-align:right}
+  #x-demo-num em{display:block;font-style:normal;font-size:11px;color:#7fd6ef;letter-spacing:1px}
+  #x-demo-val{font-size:26px;font-weight:800;letter-spacing:2px;color:#ffffff;text-shadow:0 0 10px rgba(56,217,255,.8)}
+  #x-demo-submit{cursor:pointer;padding:10px 16px;border-radius:8px;border:1px solid #38d9ff;background:rgba(12,40,66,.92);color:#d9f7ff;font-size:13px}
+  #x-demo-submit:hover{background:#0e6f9c}
+  #x-demo-mask{position:fixed;inset:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(2,8,16,.55)}
+  #x-demo-mask.on{display:flex}
+  .x-demo-dialog{width:320px;padding:18px;border-radius:12px;border:1px solid #38d9ff;background:#081726;color:#e8fbff;box-shadow:0 18px 44px rgba(0,0,0,.55)}
+  .x-demo-dialog h4{margin:0 0 8px;font-size:16px}
+  .x-demo-dialog p{margin:0 0 12px;font-size:13px;color:#a9c7d8;line-height:1.6}
+  .x-demo-actions{display:flex;gap:8px;justify-content:flex-end}
+  .x-demo-actions button{cursor:pointer;padding:7px 14px;border-radius:7px;border:1px solid #2f5470;background:transparent;color:#cfeaf7;font-size:13px}
+  .x-demo-actions #x-demo-ok{background:#38d9ff;border-color:#38d9ff;color:#03202e;font-weight:700}
+  #x-demo-done{color:#4ade80 !important}
+</style>
+<div id="x-demo">
+  <div id="x-demo-num"><span id="x-demo-val">128,640</span><em>今日处理量</em></div>
+  <button id="x-demo-submit" type="button">提交到后台</button>
+</div>
+<div id="x-demo-mask" aria-hidden="true">
+  <div class="x-demo-dialog" role="dialog" aria-label="提交确认">
+    <h4>提交确认</h4>
+    <p>本次巡检数据将提交到后台工单系统（演示）。</p>
+    <div class="x-demo-actions">
+      <button id="x-demo-cancel" type="button">取消</button>
+      <button id="x-demo-ok" type="button">确认提交</button>
+    </div>
+    <p id="x-demo-done" hidden>✅ 已提交到后台（演示）<span id="x-demo-at"></span></p>
+  </div>
+</div>
+<script>
+  (function () {
+    var mask = document.getElementById('x-demo-mask');
+    var done = document.getElementById('x-demo-done');
+    var at = document.getElementById('x-demo-at');
+    var n = 0;
+    document.getElementById('x-demo-submit').addEventListener('click', function (e) {
+      e.stopPropagation(); mask.classList.add('on');
+    });
+    document.getElementById('x-demo-cancel').addEventListener('click', function (e) {
+      e.stopPropagation(); mask.classList.remove('on');
+    });
+    document.getElementById('x-demo-ok').addEventListener('click', function (e) {
+      e.stopPropagation();
+      n += 1;
+      var t = new Date().toLocaleString();
+      at.textContent = ' · ' + t;
+      done.hidden = false;
+      window.__xDemoSubmitted = { at: t, count: n };
+      // 标识"交互到后台"：本应 POST 工单接口；演示只留可观测标记（父页面可读）
+      try { if (window.parent) window.parent.postMessage({ type: 'x-demo-submit', at: t, count: n }, '*'); } catch (_) {}
+    });
+  })();
+</script>
+
 </body>
 
 </html>

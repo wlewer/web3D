@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>拍摄指引 · web3D</title>
+  <!-- ★ 抑制 favicon.ico 404 -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./gallery.css" />
+  <link rel="stylesheet" href="./index.css" />
+  <script src="./app-config.js"></script>
+  <script src="./coverage-engine.js"></script>
+  <script src="./upload-client.js"></script>
+  <!-- M2 覆盖球可视化依赖 Three.js（ESM）。模块被 CORS 拦截（如 file://）时 window.THREE 为 undefined，
+       覆盖球自动降级为无操作，页面其余功能不受影响 -->
+  <script type="module">
+    import * as THREE from './vendor/three.module.js';
+    window.THREE = THREE;
+  </script>
+</head>
+<body data-page="video-guide">
+
+  <!-- ═══ 通用页头 ═══ -->
+  <header class="app-bar vg-head">
+    <a class="back-fab" href="create.html">‹ 返回</a>
+    <div class="brand" style="margin:0 auto">
+      <div class="brand-text"><h1>📸 拍摄指引</h1></div>
+    </div>
+  </header>
+
+  <!-- ═══ 屏 1：开始（极简入口，操作说明另行提供）═══ -->
+  <section class="vg-screen vg-teach" data-screen="teach">
+    <div class="vg-start-inner">
+      <div class="vg-start-ico">📸</div>
+      <h2 class="vg-teach-title">视频拍摄指引</h2>
+      <p class="vg-teach-sub">点击下方按钮开始，按屏幕实时提示绕物体匀速拍摄。</p>
+      <button class="vg-btn-primary" id="btnStart">开始拍摄</button>
+      <p class="vg-teach-hint" id="teachHint">点击后将请求相机与方向权限</p>
+    </div>
+  </section>
+
+  <!-- ═══ 屏 2：实时引导 ═══ -->
+  <section class="vg-screen vg-guide hidden" data-screen="guide">
+    <video id="preview" class="vg-preview" autoplay playsinline muted></video>
+    <div class="vg-hud">
+      <div class="vg-top">
+        <div class="vg-ring">
+          <svg viewBox="0 0 64 64">
+            <circle class="vg-ring-bg" cx="32" cy="32" r="28"></circle>
+            <circle class="vg-ring-fg" id="ringFg" cx="32" cy="32" r="28"></circle>
+          </svg>
+          <div class="vg-ring-txt"><span id="covPct">0</span>%</div>
+        </div>
+        <div class="vg-top-info">
+          <div class="vg-target">目标 <b id="covTarget">绕满圈</b></div>
+          <div class="vg-rec" id="recDot">●</div><span id="recTime">00:00</span>
+        </div>
+        <button class="vg-close" id="btnAbort">✕</button>
+      </div>
+
+      <div class="vg-fillbar hidden" id="fillBar">🔁 补拍模式：只转向高亮角度</div>
+
+      <div class="vg-frame">
+        <div class="vg-frame-box"></div>
+        <div class="vg-ghost-ring"></div>
+        <div class="vg-arrow" id="vgArrow">↑</div>
+        <div class="vg-center-tip" id="centerTip">绕物体转一圈</div>
+        <canvas id="covSphere" class="vg-sphere"></canvas>
+      </div>
+
+      <div class="vg-bottom">
+        <div class="vg-hints" id="vgHints"></div>
+        <div class="vg-actions">
+          <button class="vg-act" id="btnRec">● 录制</button>
+          <button class="vg-act primary" id="btnDone" disabled>完成</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 屏 3：完成 / 复盘 ═══ -->
+  <section class="vg-screen vg-done hidden" data-screen="done">
+    <div class="vg-done-inner">
+      <div class="vg-done-ring">
+        <svg viewBox="0 0 120 120">
+          <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="10"/>
+          <circle id="doneRing" cx="60" cy="60" r="52" fill="none" stroke="#22c55e" stroke-width="10" stroke-linecap="round"/>
+        </svg>
+        <div class="vg-done-pct"><span id="donePct">0</span>%</div>
+      </div>
+      <h2 id="doneTitle">覆盖度达标 🎉</h2>
+      <p id="doneDesc" class="vg-done-desc"></p>
+
+      <!-- ★ 问题清单（2026-10-23）：把"尚未达标"翻译成可执行动作。
+           此前「完成」按钮未达标即禁用 ⇒ 用户永远看不到复盘卡，只能盲目重拍。 -->
+      <ul id="issueList" class="vg-issues"></ul>
+
+      <div class="vg-review">
+        <div id="azGrid" class="vg-azgrid"></div>
+        <ul class="vg-revlist">
+          <li>合格角度 <b id="revAz">0/12</b></li>
+          <li>走过角度 <b id="revSeenAz">0/12</b></li>
+          <li>上下带 <b id="revEl">0/3</b></li>
+          <li>清晰度 <b id="revSharp">-</b></li>
+          <li>位移 SSIM <b id="revMove">-</b></li>
+          <li>视频大小 <b id="revSize">-</b></li>
+          <li id="revBackendRow" class="hidden">后端合格帧 <b id="revBackend">-</b></li>
+        </ul>
+      </div>
+
+      <div class="vg-done-btns">
+        <button class="vg-btn-ghost" id="btnRetake">重新拍摄</button>
+        <button class="vg-btn-primary" id="btnUpload">去上传</button>
+      </div>
+      <div class="vg-done-btns">
+        <button class="vg-btn-ghost hidden" id="btnFill">只补这片</button>
+        <button class="vg-btn-ghost hidden" id="btnFull">退出补拍</button>
+      </div>
+      <p class="vg-done-note" id="doneNote"></p>
+      <div class="vg-progress hidden" id="upProg"><div class="vg-progress-bar" id="upBar"></div></div>
+    </div>
+  </section>
+
+  <style>
+    :root { --vg-accent:#3b82f6; --vg-ok:#22c55e; --vg-warn:#f59e0b; }
+    * { box-sizing: border-box; }
+    body[data-page="video-guide"] { background:#060614; color:#e8eefc; overflow:hidden; height:100vh; }
+    .vg-screen { position:fixed; inset:0; }
+    .hidden { display:none !important; }
+    .app-bar.vg-head { position:fixed; top:0; left:0; right:0; z-index:20; }
+
+    .vg-teach { display:flex; align-items:center; justify-content:center; padding:24px; }
+    .vg-start-inner { text-align:center; max-width:360px; }
+    .vg-start-ico { font-size:48px; margin-bottom:14px; }
+    .vg-teach-title { font-size:22px; font-weight:800; margin:0 0 8px; }
+    .vg-teach-sub { font-size:13.5px; color:#9fb0d0; margin:0 0 28px; line-height:1.6; }
+    .vg-btn-primary { width:100%; max-width:360px; display:block; margin:0 auto; padding:15px 24px; border:none; border-radius:14px;
+      font-size:16px; font-weight:700; color:#fff; background:linear-gradient(135deg,#3b82f6,#22d3ee);
+      box-shadow:0 4px 20px rgba(59,130,246,.35); cursor:pointer; touch-action:manipulation; }
+    .vg-teach-hint { text-align:center; font-size:12px; color:#7e8db0; margin-top:12px; }
+
+    .vg-preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#000; transform:scaleX(-1); }
+    .vg-hud { position:absolute; inset:0; display:flex; flex-direction:column; pointer-events:none; }
+    .vg-hud button, .vg-hud .vg-actions { pointer-events:auto; }
+    .vg-top { display:flex; align-items:center; gap:12px; padding:max(12px,env(safe-area-inset-top)) 14px 0; }
+    .vg-ring { position:relative; width:64px; height:64px; flex-shrink:0; }
+    .vg-ring svg { transform:rotate(-90deg); }
+    .vg-ring-bg { fill:none; stroke:rgba(255,255,255,.18); stroke-width:6; }
+    .vg-ring-fg { fill:none; stroke:var(--vg-accent); stroke-width:6; stroke-linecap:round;
+      stroke-dasharray:175.9; stroke-dashoffset:175.9; transition:stroke-dashoffset .3s, stroke .3s; }
+    .vg-ring-txt { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:800; }
+    .vg-top-info { flex:1; font-size:12.5px; color:#dfe7fb; display:flex; align-items:center; gap:8px; }
+    .vg-top-info b { color:#fff; }
+    .vg-rec { color:#ff5a5a; font-size:14px; }
+    .vg-rec.off { opacity:.3; }
+    .vg-close { width:36px; height:36px; border-radius:50%; border:none; background:rgba(0,0,0,.45); color:#fff; font-size:16px; }
+    .vg-fillbar { margin:6px 14px 0; padding:7px 12px; border-radius:10px; font-size:12.5px; text-align:center;
+      background:rgba(245,158,11,.18); color:#fcd34d; border:1px solid rgba(245,158,11,.4); }
+    .vg-frame { position:relative; flex:1; display:flex; align-items:center; justify-content:center; }
+    .vg-sphere { position:absolute; right:12px; bottom:12px; width:96px; height:96px; pointer-events:none; opacity:.95;
+      filter:drop-shadow(0 2px 8px rgba(0,0,0,.5)); }
+    .vg-frame-box { width:62%; height:62%; max-width:340px; max-height:340px; border:2px dashed rgba(255,255,255,.55); border-radius:14px; }
+    .vg-ghost-ring { position:absolute; width:78%; height:78%; max-width:420px; max-height:420px; border:1px dashed rgba(120,160,255,.4); border-radius:50%; }
+    .vg-arrow { position:absolute; font-size:40px; color:#22d3ee; text-shadow:0 0 10px rgba(34,211,238,.8); transition:transform .25s; }
+    .vg-center-tip { position:absolute; bottom:4px; font-size:13px; color:#dfe7fb; background:rgba(0,0,0,.4); padding:5px 12px; border-radius:999px; }
+    .vg-bottom { padding:0 14px calc(18px + env(safe-area-inset-bottom)); }
+    .vg-hints { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; min-height:30px; }
+    .vg-hint { font-size:12px; padding:6px 12px; border-radius:999px; background:rgba(245,158,11,.18); color:#fcd34d; border:1px solid rgba(245,158,11,.4); }
+    .vg-hint.ok { background:rgba(34,197,94,.16); color:#86efac; border-color:rgba(34,197,94,.4); }
+    .vg-actions { display:flex; gap:12px; }
+    .vg-act { flex:1; padding:14px; border-radius:14px; border:none; font-size:15px; font-weight:700; color:#fff; background:rgba(255,255,255,.14); cursor:pointer; touch-action:manipulation; }
+    .vg-act.primary { background:linear-gradient(135deg,#3b82f6,#22d3ee); }
+    .vg-act:disabled { opacity:.4; }
+
+    .vg-done { display:flex; align-items:center; justify-content:center; padding:24px; overflow:auto; }
+    .vg-done-inner { text-align:center; max-width:380px; width:100%; }
+    .vg-done-ring { position:relative; width:120px; height:120px; margin:0 auto 16px; }
+    .vg-done-ring svg { transform:rotate(-90deg); }
+    #doneRing { stroke-dasharray:326.7; stroke-dashoffset:326.7; transition:stroke-dashoffset .6s; }
+    .vg-done-pct { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:26px; font-weight:800; }
+    .vg-done h2 { font-size:19px; margin:6px 0; }
+    .vg-done-desc { font-size:13.5px; color:#9fb0d0; margin:0 0 18px; }
+    /* ★ 问题清单（qualityVerdict 输出）：bad=缺角度/缺合格帧；warn=质量复盘项（过快/光线/中心纹理） */
+    .vg-issues { list-style:none; margin:0 0 16px; padding:0; text-align:left; }
+    .vg-issue { font-size:13px; line-height:1.5; padding:9px 12px; border-radius:10px; margin-bottom:8px;
+      background:rgba(239,68,68,.12); color:#fca5a5; border:1px solid rgba(239,68,68,.3); }
+    .vg-issue.warn { background:rgba(245,158,11,.12); color:#fcd34d; border-color:rgba(245,158,11,.3); }
+    .vg-issue.ok { background:rgba(34,197,94,.12); color:#86efac; border-color:rgba(34,197,94,.3); }
+
+    .vg-review { display:flex; gap:16px; align-items:center; justify-content:center; margin-bottom:18px; }
+    .vg-azgrid { position:relative; width:160px; height:160px; flex-shrink:0; border-radius:50%;
+      background:radial-gradient(circle, rgba(59,130,246,.08), transparent 70%); }
+    .vg-azcell { position:absolute; width:34px; height:34px; margin:-17px 0 0 -17px; border-radius:8px;
+      display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700;
+      background:rgba(255,255,255,.08); color:#7e8db0; border:1px solid rgba(255,255,255,.15); }
+    .vg-azcell.covered { background:rgba(34,197,94,.2); color:#86efac; border-color:rgba(34,197,94,.5); }
+    .vg-azcell.miss { background:rgba(245,158,11,.18); color:#fcd34d; border-color:rgba(245,158,11,.5); }
+    /* 走过但画面不合格（模糊/纯旋转）→ 后端会剔除，需重拍该角度 */
+    .vg-azcell.weak { background:rgba(245,158,11,.08); color:#fcd34d; border-color:rgba(245,158,11,.35); border-style:dashed; }
+    .vg-revlist { list-style:none; padding:0; margin:0; text-align:left; font-size:13px; color:#9fb0d0; line-height:2; }
+    .vg-revlist b { color:#fff; }
+    .vg-done-btns { display:flex; gap:12px; margin-top:6px; }
+    .vg-btn-ghost { flex:1; padding:14px; border-radius:14px; border:1px solid rgba(255,255,255,.2); background:transparent; color:#dfe7fb; font-size:15px; font-weight:700; cursor:pointer; }
+    .vg-done-note { font-size:12px; color:#7e8db0; margin-top:14px; min-height:16px; }
+    .vg-progress { height:8px; background:rgba(255,255,255,.12); border-radius:999px; overflow:hidden; margin-top:8px; }
+    .vg-progress-bar { height:100%; width:0%; background:linear-gradient(135deg,#3b82f6,#22d3ee); transition:width .2s; }
+
+    /* ★ 2026-10-26（用户反馈"返回按钮太不美观"）：原 <a class="back-fab"> 无样式定义，
+       裸链接默认蓝紫下划线很丑 → 统一为深色胶囊按钮（与顶栏/查看器返回键一致）。 */
+    .back-fab { position: fixed; top: calc(14px + var(--safe-t, 0px)); left: calc(14px + var(--safe-l, 0px)); z-index: 50;
+      display: inline-flex; align-items: center; gap: 5px; padding: 9px 18px; border-radius: 999px;
+      background: rgba(10, 14, 26, .72); border: 1px solid rgba(255,255,255,.16); color: #e8eefc;
+      font-size: 13px; font-weight: 500; text-decoration: none; backdrop-filter: blur(8px); }
+    .back-fab:active { background: rgba(59,130,246,.28); border-color: rgba(59,130,246,.5); }
+  </style>
+
+  <script>
+  (function () {
+    'use strict';
+    var RING_LEN = 175.9, DONE_LEN = 326.7;
+    // 完成门控（对齐规范 §5.2.4：达标 = 绕满 360° 且 有效帧数 ≥ 8）
+    var TARGET_AZ = 11;            // 绕满一圈 ≈ 11/12 方位
+    var TARGET_VALID = 8;          // 合格（清晰且有位移）角度数 ≥ 后端 min_frames=8
+    var engine = new CoverageEngine();
+
+    // ── 文案库（面向零基础，图形+文字+颜色多模态）──
+    var HINTS = {
+      dark:    { t: '光线太暗，去亮处拍', k: 'warn' },
+      over:    { t: '光线过曝，避开强光', k: 'warn' },
+      lightOk: { t: '光线 OK', k: 'ok' },
+      blur:    { t: '画面模糊，手要稳', k: 'warn' },
+      sharpOk: { t: '清晰 OK', k: 'ok' },
+      moving:  { t: '在移动 ✓', k: 'ok' },
+      still:   { t: '画面几乎没动', k: 'warn' },
+      pureRot: { t: '原地转圈拍不到立体 → 绕着物体走动拍', k: 'warn' },
+      turntable: { t: '镜头没绕行：请手持手机绕物体缓慢移动', k: 'warn' },
+      stall:   { t: '别来回转，匀速绕一圈', k: 'warn' },
+      pause:   { t: '继续移动，别停下', k: 'warn' },
+      noSensor:{ t: '未检测到方向传感器，请手动绕拍', k: 'warn' },
+      lowTex:  { t: '画面变化小，匀速绕拍即可', k: 'ok' },
+      // ★ 3DGS 质量三闸（2026-10-23）：过快(重叠<60%/糊) / 曝光突变(特征匹配失败) / 中心缺纹理
+      tooFast:   { t: '转太快，放慢——重叠不足会重建失败', k: 'warn' },
+      expJump:   { t: '光线突变，尽量保持光照稳定', k: 'warn' },
+      lowCenter: { t: '让物体占满画面中央（中心缺纹理）', k: 'warn' },
+      // 走到了但画面不合格（模糊/纯旋转）→ 后端会剔除，必须明确告知，否则用户以为在推进
+      needQuality: { t: '走到了但画面不合格：走慢一点、手要稳', k: 'warn' }
+    };
+
+    var els = {
+      teach: document.querySelector('[data-screen="teach"]'),
+      guide: document.querySelector('[data-screen="guide"]'),
+      done:  document.querySelector('[data-screen="done"]'),
+      btnStart: document.getElementById('btnStart'),
+      teachHint: document.getElementById('teachHint'),
+      preview: document.getElementById('preview'),
+      ringFg: document.getElementById('ringFg'),
+      covPct: document.getElementById('covPct'),
+      covTarget: document.getElementById('covTarget'),
+      recDot: document.getElementById('recDot'),
+      recTime: document.getElementById('recTime'),
+      btnAbort: document.getElementById('btnAbort'),
+      fillBar: document.getElementById('fillBar'),
+      vgArrow: document.getElementById('vgArrow'),
+      centerTip: document.getElementById('centerTip'),
+      vgHints: document.getElementById('vgHints'),
+      covSphere: document.getElementById('covSphere'),
+      btnRec: document.getElementById('btnRec'),
+      btnDone: document.getElementById('btnDone'),
+      doneRing: document.getElementById('doneRing'),
+      donePct: document.getElementById('donePct'),
+      doneTitle: document.getElementById('doneTitle'),
+      doneDesc: document.getElementById('doneDesc'),
+      azGrid: document.getElementById('azGrid'),
+      revAz: document.getElementById('revAz'),
+      revSeenAz: document.getElementById('revSeenAz'),
+      revEl: document.getElementById('revEl'),
+      revSharp: document.getElementById('revSharp'),
+      revMove: document.getElementById('revMove'),
+      revSize: document.getElementById('revSize'),
+      revBackendRow: document.getElementById('revBackendRow'),
+      revBackend: document.getElementById('revBackend'),
+      issueList: document.getElementById('issueList'),
+      btnRetake: document.getElementById('btnRetake'),
+      btnUpload: document.getElementById('btnUpload'),
+      btnFill: document.getElementById('btnFill'),
+      btnFull: document.getElementById('btnFull'),
+      doneNote: document.getElementById('doneNote'),
+      upProg: document.getElementById('upProg'),
+      upBar: document.getElementById('upBar')
+    };
+    els.covTarget.textContent = '绕满圈';
+
+    var stream = null, recorder = null, recChunks = [], recTimer = null, recStart = 0;
+    var running = false, recording = false, oriBound = false, suspended = false, uploading = false;
+    var covSphereObj = null;
+    var orientFrames = 0, curAz = -1, prevCovCount = 0;
+    var lastTickAlpha = null, pureRotStreak = 0, lastAzDist = 0, lastProgressAt = Date.now();
+
+    function circDelta(a, b) { return ((a - b + 540) % 360) - 180; }
+    function show(s) { [els.teach, els.guide, els.done].forEach(function (x) { x.classList.add('hidden'); }); s.classList.remove('hidden'); }
+    // 优化⑤：震动反馈（关键节点轻震，解放视线不必盯提示）。静默降级：不支持/用户禁震时不抛错
+    function vibrate(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) {} }
+
+    // ═══ M2 覆盖球可视化（Three.js Icosphere，对齐方案 §5/§13）═══
+    // 把 12方位×3俯仰覆盖格实时映射到球面；当前注视方向高亮。数据全部来自 CoverageEngine，无需相机。
+    // 降级：无 WebGL 或 THREE 未加载（如 file:// 模块被 CORS 拦截）→ 返回 null，页面其余功能不受影响。
+    function createCovSphere(canvas) {
+      if (typeof window.THREE === 'undefined') return null;
+      var THREE = window.THREE, renderer;
+      try { renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true }); }
+      catch (e) { return null; }
+      var w = canvas.clientWidth || 96, h = canvas.clientHeight || 96;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(w, h, false);
+      var scene = new THREE.Scene();
+      var cam = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
+      cam.position.set(0, 0, 3);
+      var group = new THREE.Group(); scene.add(group);
+      group.add(new THREE.Mesh(
+        new THREE.IcosahedronGeometry(1, 3),
+        new THREE.MeshBasicMaterial({ color: 0x3b82f6, wireframe: true, transparent: true, opacity: 0.16 })
+      ));
+      var N = engine.std.azBins, EL = engine.std.elBins;
+      var okMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+      var eyeMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+      var trajMat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.75 });
+      var markGeo = new THREE.SphereGeometry(0.13, 12, 12);
+      var marks = [], trajLine = null;
+      function cellPos(i, j) {
+        var az = (i / N) * Math.PI * 2;
+        var el = (-30 + j * 30) * Math.PI / 180;
+        var ce = Math.cos(el), se = Math.sin(el);
+        return new THREE.Vector3(se, ce * Math.sin(az), ce * Math.cos(az));
+      }
+      var lastSig = '', lastAz = -1, lastPathLen = -1;
+      function rebuild() {
+        var sig = '';
+        for (var i = 0; i < N; i++) for (var j = 0; j < EL; j++) sig += engine.cells[i * EL + j];
+        // 仅覆盖格 / 当前方位 / 轨迹序列 变化时才重建，避免每帧分配
+        if (sig === lastSig && engine.curAz === lastAz && engine.path.length === lastPathLen) return;
+        lastSig = sig; lastAz = engine.curAz; lastPathLen = engine.path.length;
+        for (var k = 0; k < marks.length; k++) group.remove(marks[k]);
+        marks.length = 0;
+        for (var i2 = 0; i2 < N; i2++) for (var j2 = 0; j2 < EL; j2++) {
+          if (engine.cells[i2 * EL + j2]) {
+            var m = new THREE.Mesh(markGeo, okMat);
+            m.position.copy(cellPos(i2, j2)).multiplyScalar(1.06);
+            group.add(m); marks.push(m);
+          }
+        }
+        if (engine.curAz != null) {
+          var jj = engine.curEl == null ? 1 : engine.curEl;
+          var eye = new THREE.Mesh(markGeo, eyeMat);
+          eye.position.copy(cellPos(engine.curAz, jj)).multiplyScalar(1.14);
+          group.add(eye); marks.push(eye);
+        }
+        // 优化③：轨迹线连接走过的格子（按访问顺序），直观显示"漏了哪一段"
+        if (trajLine) { group.remove(trajLine); trajLine.geometry.dispose(); trajLine = null; }
+        if (engine.path.length > 1) {
+          var pts = [];
+          for (var p = 0; p < engine.path.length; p++) {
+            var ci = engine.path[p], ai = Math.floor(ci / EL), aj = ci % EL;
+            pts.push(cellPos(ai, aj).multiplyScalar(1.1));
+          }
+          trajLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), trajMat);
+          group.add(trajLine);
+        }
+      }
+      rebuild();
+      (function loop() {
+        // 引导中：把当前注视方位转到正对相机；空闲/未测向：缓慢自转
+        if (running && engine.curAz != null) group.rotation.y = -(engine.curAz / N) * Math.PI * 2;
+        else group.rotation.y += 0.004;
+        renderer.render(scene, cam);
+        requestAnimationFrame(loop);
+      })();
+      return { update: rebuild };
+    }
+
+    // ═══ 权限申请（iOS 13+ 需用户手势内调用）═══
+    // opts.cameraOnly：恢复取流时跳过方向授权（iOS requestPermission 必须在用户手势内调用）
+    function requestPermissions(opts) {
+      opts = opts || {};
+      var proms = [];
+      if (!opts.cameraOnly) {
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          proms.push(DeviceOrientationEvent.requestPermission().then(function (s) {
+            if (s === 'granted' && !oriBound) { window.addEventListener('deviceorientation', onOri); oriBound = true; }
+          }));
+        } else if (!oriBound) { window.addEventListener('deviceorientation', onOri); oriBound = true; }
+      }
+      return Promise.allSettled(proms).then(function () {
+        return navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      }).then(function (s) {
+        stream = s; els.preview.srcObject = stream; return els.preview.play();
+      });
+    }
+
+    function onOri(e) {
+      if (e.alpha == null) return;
+      orientFrames++;
+      engine.onOrientation(e);
+      curAz = Math.round(((e.alpha % 360) + 360) % 360 / (360 / engine.std.azBins)) % engine.std.azBins;
+    }
+
+    // ═══ 统一分析循环（5fps）：融合 防纯旋转 / 防停顿反向 / 质量 ═══
+    function analyzeTick() {
+      if (!running) return;
+      // P0：无流/视频未就绪时 drawImage(video) 会抛 InvalidStateError，
+      //     取流失败场景会每 200ms 抛一次 → 控台刷屏且全部分析停滞（表现为假死）
+      if (!stream || els.preview.readyState < 2) return;
+      var r = engine.processFrame(els.preview);
+
+      // 防停顿：角度累计是否在推进
+      var azDist = engine.azimuthDistance();
+      if (azDist - lastAzDist > 3) lastProgressAt = Date.now();
+      lastAzDist = azDist;
+      if (recording && !engine.fillMode && Date.now() - lastProgressAt > 3000) flashHint(HINTS.pause.t, HINTS.pause.k);
+
+      // 防纯旋转（2026-10-23 第三轮：引擎块匹配视差逐帧判定，替代旧 dAz>12 视觉近似）：
+      //   pureRot   = 陀螺仪在转 但 全画面等速扫过（中心/边缘块位移一致→无平移视差）
+      //               纯旋转无平移基线，SfM 无法三角化深度——引擎已拦截不计分，这里把原因讲给用户
+      //   turntable = 相机没转 但 画面在变（物体转/镜头未绕行）→ 方位分箱失义，引擎已拦截
+      if (r.pureRot) {
+        pureRotStreak++;
+        if (pureRotStreak >= 2) flashHint(HINTS.pureRot.t, HINTS.pureRot.k);
+      } else pureRotStreak = Math.max(0, pureRotStreak - 1);
+      if (r.turntable) flashHint(HINTS.turntable.t, HINTS.turntable.k);
+      else if (r.moved && r.weakMoved) flashHint(HINTS.lowTex.t, HINTS.lowTex.k);  // 低纹理：陀螺仪兜底确认，安抚
+
+      // 质量提示（复用后端阈值）
+      if (r.lum != null) {
+        if (r.lum < 42) flashHint(HINTS.dark.t, HINTS.dark.k);
+        else if (r.lum > 225) flashHint(HINTS.over.t, HINTS.over.k);
+        else setHint(HINTS.lightOk.t, HINTS.lightOk.k);
+      }
+      if (!r.sharp) flashHint(HINTS.blur.t, HINTS.blur.k); else setHint(HINTS.sharpOk.t, HINTS.sharpOk.k);
+      // ★ 过快时用「转太快」替代「在移动✓」——过快帧不计覆盖分，必须让用户知道为什么没进度
+      if (r.tooFast) flashHint(HINTS.tooFast.t, HINTS.tooFast.k);
+      else if (r.moved) setHint(HINTS.moving.t, HINTS.moving.k);
+      else flashHint(HINTS.still.t, HINTS.still.k);
+      // ★ 曝光突变 / 中心缺纹理：瞬态质量事件，持续出现则反复点亮（flashHint 1.6s 自动消散）
+      if (r.expJump) flashHint(HINTS.expJump.t, HINTS.expJump.k);
+      if (r.lowCenterTex) flashHint(HINTS.lowCenter.t, HINTS.lowCenter.k);
+      if (engine.stalling) flashHint(HINTS.stall.t, HINTS.stall.k);
+      if (orientFrames === 0) flashHint(HINTS.noSensor.t, HINTS.noSensor.k);
+      // 走到了却始终不合格 → 后端会剔除这些帧，必须点破
+      if (engine.azimuthSeenCount() >= 3 && engine.azimuthCount() === 0) flashHint(HINTS.needQuality.t, HINTS.needQuality.k);
+
+      updateCoverage();
+      pointArrow();
+      if (covSphereObj) covSphereObj.update();
+      // 优化⑤：新覆盖一个角度 → 轻震一下，用户无需盯进度环即知"这里拍好了"
+      var covNow = engine.azimuthCount();
+      if (covNow > prevCovCount) { vibrate(15); prevCovCount = covNow; }
+    }
+    setInterval(analyzeTick, 200);   // 5fps：与 §5.1 采样节流一致，单帧 ~7ms（含高斯 SSIM），CPU<5%
+
+    function targetSet() { return engine.fillMode ? engine.fillTargets : null; }
+    function pointArrow() {
+      var cov = engine.azCovered, tgt = targetSet();
+      for (var step = 1; step <= engine.std.azBins; step++) {
+        var a = (curAz + step) % engine.std.azBins;
+        if (!cov[a] && (!tgt || tgt[a])) {
+          var deg = (a - curAz) * (360 / engine.std.azBins);
+          els.vgArrow.style.transform = 'rotate(' + deg + 'deg)';
+          return;
+        }
+      }
+      els.vgArrow.style.transform = 'rotate(0deg)';
+    }
+
+    function fillAllCovered() {
+      if (!engine.fillTargets) return false;
+      for (var i = 0; i < engine.std.azBins; i++) if (engine.fillTargets[i] && !engine.azCovered[i]) return false;
+      return true;
+    }
+    // 进度环反映"走过的位置"，完成门控则要求"绕满一圈 且 合格角度 ≥ 8"
+    // （对齐规范 §5.2.4：达标 = 绕满 360° 且 有效帧数 ≥ 8，与后端 min_frames 一致）
+    function updateCoverage() {
+      var seenPct = engine.azimuthSeenPct();
+      var seen = engine.azimuthSeenCount(), valid = engine.azimuthCount();
+      els.covPct.textContent = seenPct;
+      els.ringFg.style.strokeDashoffset = RING_LEN * (1 - seenPct / 100);
+      var done;
+      if (engine.fillMode) {
+        done = fillAllCovered();
+        els.centerTip.textContent = done ? '补拍完成，点完成' : '转向高亮角度补拍';
+        els.ringFg.style.stroke = done ? 'var(--vg-ok)' : 'var(--vg-accent)';
+      } else {
+        done = seen >= TARGET_AZ && valid >= TARGET_VALID;
+        els.ringFg.style.stroke = done ? 'var(--vg-ok)' : 'var(--vg-accent)';
+        els.centerTip.textContent = done
+          ? '已绕满一圈且画面合格，点完成'
+          : (seen < TARGET_AZ
+              ? ('还差 ' + (TARGET_AZ - seen) + ' 个角度')
+              : ('合格角度 ' + valid + '/' + TARGET_VALID + '：走慢一点让画面清晰'));
+      }
+      // ★ 不再用 disabled 卡死：未达标也要让用户知道"差什么"，
+      //   按钮文案随达标状态切换，点击后进入复盘卡。
+      els.btnDone.disabled = false;
+      els.btnDone.textContent = done ? '完成取材' : '查看问题';
+    }
+
+    // ═══ 取材是否"拍好"的判定（2026-10-23）═══
+    // 三道门槛全部满足才算拍好，任一不满足给出**具体可执行**的整改项：
+    //   ① 覆盖：12 个方位至少走到 11 个（≥TARGET_AZ）
+    //   ② 合格：其中清晰且有位移的角度 ≥ 8（≥TARGET_VALID，与后端 min_frames 一致）
+    //   ③ 视角：上下三带至少覆盖 2 带（避免只拍到一个高度 ⇒ 重建易塌）
+    function qualityVerdict() {
+      var valid = engine.azimuthCount(), seen = engine.azimuthSeenCount();
+      var el = engine.elevationSpanned();
+      var items = [];
+      if (seen < TARGET_AZ) {
+        items.push({
+          k: 'bad', t: '还差 ' + (TARGET_AZ - seen) + ' 个角度：' +
+            azNames(engine.missingAzimuths()).join('、') + ' 方向还没拍到'
+        });
+      }
+      if (valid < TARGET_VALID) {
+        items.push({
+          k: 'bad', t: '合格角度仅 ' + valid + '/' + TARGET_VALID +
+            '：走慢一点、手要稳，避免模糊和原地转圈'
+        });
+      }
+      if (el < 2) {
+        items.push({
+          k: 'bad', t: '只覆盖了一个高度：再补一圈'
+            + (el === 0 ? '高机位（俯拍）' : '低机位（仰拍）')
+        });
+      }
+      // ★ 3DGS 质量复盘（2026-10-23）：过快 / 曝光突变 / 中心缺纹理 —— 从引擎计数器读取真实发生次数
+      var tooFastN = engine.tooFastCount(), expN = engine.expJumpCount(), lowC = engine.lowCenterCount();
+      if (tooFastN >= 6) {
+        items.push({ k: 'warn', t: '检测到 ' + tooFastN + ' 次转动过快：相邻帧重叠不足易重建失败，绕拍请放慢（约 90°/秒以内）' });
+      }
+      if (expN >= 3) {
+        items.push({ k: 'warn', t: '光线突变 ' + expN + ' 次：曝光抖动会让特征匹配失败，尽量保持光照稳定、避免跨明暗区拍摄' });
+      }
+      if (lowC >= 5) {
+        items.push({ k: 'warn', t: '有 ' + lowC + ' 帧中心缺纹理：让物体占满画面中央、对准有细节的面，别只拍纯色墙面' });
+      }
+      // ★ 原地转圈 / 物体转（2026-10-23 第三轮）：块匹配视差检测出的「无平移基线」帧
+      var prN = engine.pureRotCount(), ttN = engine.turntableCount();
+      if (prN >= 8) {
+        items.push({ k: 'warn', t: '检测到 ' + prN + ' 帧原地转圈：纯旋转拍不到立体结构，请绕着物体走动拍摄（每 30° 换一个站位）' });
+      }
+      if (ttN >= 8) {
+        items.push({ k: 'warn', t: '有 ' + ttN + ' 帧镜头未绕行：转动物体无法计算方位覆盖，请手持手机绕物体缓慢移动' });
+      }
+      return {
+        ok: !items.length, valid: valid, seen: seen, el: el,
+        items: items.length ? items : [{ k: 'ok', t: '覆盖 / 清晰度 / 视角 全部达标，可以训练了' }]
+      };
+    }
+
+    // 方位 → 中文方位名（用于问题清单，用户不用换算角度）
+    function azNames(idxs) {
+      var NAMES = ['正前', '右前', '右侧', '右后', '正后', '左后', '左侧', '左前',
+                 '正前', '右前', '右侧', '右后', '正后'];
+      return (idxs || []).map(function (i) { return NAMES[i] || (i * 30 + '°'); });
+    }
+
+    // ═══ 提示条 ═══
+    var hintState = {};
+    function flashHint(text, kind) { setHint(text, kind); clearTimeout(hintState[text]); hintState[text] = setTimeout(function () { removeHint(text); }, 1600); }
+    function setHint(text, kind) {
+      var el = document.getElementById('h_' + text);
+      if (!el) { el = document.createElement('span'); el.id = 'h_' + text; el.className = 'vg-hint'; el.textContent = text; els.vgHints.appendChild(el); }
+      el.className = 'vg-hint' + (kind === 'ok' ? ' ok' : '');
+    }
+    function removeHint(text) { var el = document.getElementById('h_' + text); if (el) el.remove(); }
+
+    // ═══ 录制（MediaRecorder）═══
+    // P1：录制被中断（切后台/返回）时统一复位 UI，避免按钮文案停在"■ 停止"
+    function resetRecUI() {
+      recording = false;
+      clearInterval(recTimer);
+      els.recDot.classList.add('off');
+      els.btnRec.textContent = '● 录制';
+      els.recTime.textContent = '00:00';
+    }
+
+    function toggleRec() {
+      if (recorder && recorder.state === 'recording') {
+        recorder.stop(); resetRecUI();
+        return;
+      }
+      if (!stream) { flashHint('相机未就绪', 'warn'); return; }
+      try {
+        recorder = new MediaRecorder(stream);
+        recChunks = [];
+        recorder.ondataavailable = function (e) { if (e.data.size) recChunks.push(e.data); };
+        recorder.onstop = function () { recording = false; };
+        recorder.start();
+        recording = true;
+        els.recDot.classList.remove('off'); els.btnRec.textContent = '■ 停止'; recStart = Date.now();
+        recTimer = setInterval(function () {
+          var s = Math.floor((Date.now() - recStart) / 1000);
+          els.recTime.textContent = ('0' + Math.floor(s / 60)).slice(-2) + ':' + ('0' + s % 60).slice(-2);
+        }, 500);
+      } catch (e) { flashHint('录制不支持', 'warn'); }
+    }
+
+    // ═══ 流程 ═══
+    // 进入引导屏（不重置引擎状态：由调用方显式 reset+配置，避免隐式契约）
+    function enterGuide(needPerm) {
+      var go = function () {
+        running = true; orientFrames = 0; curAz = -1; prevCovCount = 0;
+        lastTickAlpha = null; pureRotStreak = 0;
+        lastAzDist = engine.azimuthDistance(); lastProgressAt = Date.now();
+        els.fillBar.classList.toggle('hidden', !engine.fillMode);
+        if (!covSphereObj) covSphereObj = createCovSphere(els.covSphere);
+        if (covSphereObj) covSphereObj.update();
+        updateCoverage(); show(els.guide);
+        // 优化①：进入引导即自动录制（原需手动点"录制"易漏拍），结束/退出时自动停止
+        if (!recording) toggleRec();
+        vibrate(40);
+      };
+      if (needPerm) {
+        els.teachHint.textContent = '正在请求权限…';
+        // P0：取流失败必须停留在教学页报错，不得进入引导页（否则黑屏 + 每帧异常）
+        requestPermissions().then(go).catch(function (e) {
+          els.teachHint.textContent = '⚠️ 无法访问相机：' + (e && e.name ? e.name : e) + '（需 https/localhost 安全上下文）';
+        });
+      } else go();
+    }
+
+    function finishGuide() {
+      running = false;
+      // 复盘（不依赖录制分片大小，先同步渲染）
+      var valid = engine.azimuthCount(), seen = engine.azimuthSeenCount();
+      var el = engine.elevationSpanned();
+      var pct = engine.azimuthPct();          // 合格角度占比 = 真实质量
+      els.donePct.textContent = pct;
+      els.doneRing.style.strokeDashoffset = DONE_LEN * (1 - pct / 100);
+      // ★ 明确回答用户"拍好没有"：达标 / 未达标 + 逐条可执行的整改项
+      var v = qualityVerdict();
+      if (v.ok) {
+        els.doneTitle.textContent = '取材达标 🎉';
+        els.doneDesc.textContent = '覆盖 ' + v.seen + '/12 方位，合格角度 ' + v.valid + '/' +
+          TARGET_VALID + '，可进入抽帧与训练。';
+      } else {
+        els.doneTitle.textContent = '还没拍好';
+        els.doneDesc.textContent = '覆盖 ' + v.seen + '/12 方位、合格角度 ' + v.valid + '/' +
+          TARGET_VALID + '，按下面的清单补一下就行：';
+      }
+      els.issueList.innerHTML = '';
+      v.items.forEach(function (it) {
+        var li = document.createElement('li');
+        li.className = 'vg-issue ' + (it.k || '');
+        li.textContent = (it.k === 'ok' ? '✅ ' : '• ') + it.t;
+        els.issueList.appendChild(li);
+      });
+      buildAzGrid();
+      els.revAz.textContent = valid + '/12';
+      els.revSeenAz.textContent = seen + '/12';
+      els.revEl.textContent = el + '/3';
+      // 防御：无有效帧时 engine.last 可能未初始化，避免抛错中断复盘卡渲染
+      var last = engine.last || {};
+      els.revSharp.textContent = (typeof last.laplacian === 'number') ? Math.round(last.laplacian) : '-';
+      els.revMove.textContent = (typeof last.ssim === 'number') ? last.ssim.toFixed(3) : '-';
+      els.revBackendRow.classList.add('hidden');
+      els.upProg.classList.add('hidden');
+      els.btnFill.classList.toggle('hidden', engine.fillMode || engine.missingAzimuths().length === 0);
+      els.btnFull.classList.toggle('hidden', !engine.fillMode);
+
+      // P2-1 修复：体积计算必须等 recorder 真正 stop——MediaRecorder 最后一个 ondataavailable 分片
+      // 在 onstop 事件后才落盘(push 进 recChunks)。若 stop 后同步 reduce 会少算最后一块 → 体积偏小。
+      // 改为把体积/文案/展示延迟到 onstop 回调内执行（onstop 通常 <100ms，用户无感）。
+      function renderSizeAndShow() {
+        var size = recChunks.reduce(function (a, c) { return a + c.size; }, 0);
+        els.revSize.textContent = recChunks.length ? ((size / 1048576).toFixed(1) + ' MB') : '未录制';
+        els.doneNote.textContent = recChunks.length ? '点击「去上传」提交后端抽帧' : '未录制视频（仅角度引导）';
+        vibrate(seen >= TARGET_AZ && valid >= TARGET_VALID ? [60, 40, 60] : 30);   // 优化⑤：达标长震，未达标短震
+        show(els.done);
+      }
+
+      resetRecUI();                                                                               // 复位录制按钮文案（HUD 即将隐藏）
+      if (recorder && recorder.state === 'recording') {
+        var prevOnStop = recorder.onstop;
+        recorder.onstop = function () {
+          recording = false;
+          if (typeof prevOnStop === 'function') prevOnStop();
+          renderSizeAndShow();
+        };
+        try { recorder.stop(); } catch (e) { renderSizeAndShow(); }   // 自动录制收尾，确保 blob 完整
+      } else {
+        renderSizeAndShow();
+      }
+    }
+
+    function buildAzGrid() {
+      els.azGrid.innerHTML = '';
+      // P2：尺寸取自容器而非硬编码，避免改 CSS 后网格错位
+      var N = engine.std.azBins;
+      var box = els.azGrid.clientWidth || 160, cx = box / 2, cy = box / 2, R = box / 2 - 18;
+      for (var i = 0; i < N; i++) {
+        var ang = (i * 360 / N - 90) * Math.PI / 180;
+        var x = cx + R * Math.cos(ang), y = cy + R * Math.sin(ang);
+        var cell = document.createElement('div');
+        // 三态：covered=合格 / miss=补拍目标 / weak=走过但画面不合格（后端会剔除）
+        var st = engine.azCovered[i] ? 'covered'
+          : ((engine.fillMode && engine.fillTargets && engine.fillTargets[i]) ? 'miss'
+            : (engine.azSeen[i] ? 'weak' : ''));
+        cell.className = 'vg-azcell ' + st;
+        cell.style.left = x + 'px'; cell.style.top = y + 'px';
+        cell.textContent = i * 30 + '°';
+        els.azGrid.appendChild(cell);
+      }
+    }
+
+    function doUpload() {
+      if (uploading) return;                              // P1：防重复提交
+      if (!recChunks.length) { flashHint('请先录制视频', 'warn'); return; }
+      var blob = new Blob(recChunks, { type: recChunks[0].type || 'video/webm' });
+      uploading = true; els.btnUpload.disabled = true;
+      els.upProg.classList.remove('hidden'); els.upBar.style.width = '0%';
+      els.doneNote.textContent = '上传中…';
+      if (!window.VideoUpload) { endUpload(); els.doneNote.textContent = '上传模块未加载'; return; }
+      window.VideoUpload.upload(blob, {
+        coverage: engine.summary(),
+        onUploadProgress: function (p) { els.upBar.style.width = Math.round(p * 100) + '%'; },
+        onPoll: function (t) { els.doneNote.textContent = '后端抽帧中… 暂保留 ' + (t.total_filtered || 0) + ' 帧'; }
+      }).then(function (t) {
+        var tf = t.total_filtered || 0;
+        els.revBackendRow.classList.remove('hidden');
+        els.revBackend.textContent = tf + ' 帧';
+        if (tf >= 8) {
+          els.doneNote.textContent = '✅ 后端保留 ' + tf + ' 合格帧，可重建 3D';
+        } else {
+          var miss = engine.missingAzimuths().length;
+          els.doneNote.textContent = miss
+            ? ('⚠️ 后端仅 ' + tf + ' 合格帧（<8）：可「只补这片」补 ' + miss + ' 个角度')
+            : '⚠️ 后端仅 ' + tf + ' 合格帧（<8）：角度已走满，多为模糊/光照问题，建议重拍';
+          if (miss) els.btnFill.classList.remove('hidden');
+        }
+        endUpload();
+      }).catch(function (err) {
+        els.doneNote.textContent = '上传失败：' + err.message;
+        endUpload();
+      });
+    }
+
+    function endUpload() {
+      uploading = false; els.btnUpload.disabled = false;
+      els.upProg.classList.add('hidden');
+    }
+
+    // 释放相机（离开页面时彻底清理）
+    function cleanup() {
+      suspendCamera();
+      suspended = false; running = false;             // 主动离开：回前台不再自动恢复
+      if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+      recorder = null; recChunks = [];
+    }
+
+    // P0：切后台只"挂起"（停录制+停轨道），保留覆盖度状态，不销毁会话
+    function suspendCamera() {
+      if (!running) return;                           // 不在引导中，无需挂起
+      running = false; suspended = true;              // 标记"被挂起的引导会话"
+      if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch (e) {} }
+      resetRecUI();
+      if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    }
+
+    // P0：回到前台自动重取流恢复（否则用户看到黑屏死页面，只能杀应用）
+    function resumeCamera() {
+      if (!suspended) return;
+      requestPermissions({ cameraOnly: true }).then(function () {
+        suspended = false; running = true;
+        lastTickAlpha = null; lastAzDist = engine.azimuthDistance(); lastProgressAt = Date.now();
+      }).catch(function () {
+        suspended = false;
+        els.doneNote.textContent = '相机恢复失败，请返回重新拍摄';
+      });
+    }
+
+    // ═══ 事件 ═══
+    els.btnStart.addEventListener('click', function () { engine.reset(); enterGuide(true); });
+    els.btnRec.addEventListener('click', toggleRec);
+    els.btnDone.addEventListener('click', finishGuide);
+    els.btnAbort.addEventListener('click', function () { cleanup(); location.href = 'create.html'; });
+    els.btnRetake.addEventListener('click', function () { engine.reset(); enterGuide(false); });
+    els.btnUpload.addEventListener('click', doUpload);
+    els.btnFill.addEventListener('click', function () {
+      var miss = engine.missingAzimuths();
+      if (!miss.length) { els.doneNote.textContent = '当前已覆盖全部角度，无需补拍'; return; }
+      engine.reset(); engine.setFillTargets(miss);
+      els.btnFill.classList.add('hidden'); els.btnFull.classList.remove('hidden');
+      enterGuide(false);
+    });
+    els.btnFull.addEventListener('click', function () {
+      engine.clearFill(); els.btnFull.classList.add('hidden');
+      updateCoverage();
+    });
+    // P0：切后台挂起相机、回前台自动恢复（真机最常见的中断场景）
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) suspendCamera(); else resumeCamera();
+    });
+    window.addEventListener('pagehide', cleanup);
+
+    // ═══ 启动即宣告：后端是否配好 ═══
+    //   ★ 为什么不在上一个页面用 toast 提示：toast 一闪就被本页跳转冲掉，用户根本看不见。
+    //     拍摄是重投入行为（要绕物体走一圈），"拍完才发现传不出去"是最坏的结果，
+    //     所以这条警告必须**常驻在教学页**，而不是闪一下。
+    //   ★ 地址/Token 读写全走 AppConfig（唯一真源），本页不自建第二套键。
+    (function announceBackend() {
+      var hint = els.teachHint;
+      if (!hint) return;
+      function apply() {
+        var has = !!(window.AppConfig && AppConfig.getApiBase && AppConfig.getApiBase());
+        hint.textContent = has
+          ? '点击后将请求相机与方向权限'
+          : '⚠️ 后端未配置：拍摄本身可用，但拍完无法上传抽帧。请先到「制作 → 后端连接」填写地址。';
+        hint.style.color = has ? '' : '#fca5a5';
+      }
+      apply();
+      if (window.AppConfig && AppConfig.ready) AppConfig.ready.then(apply);  // app-config.json 异步
+    })();
+
+    console.log('[VideoGuide] v3 指引页已加载 · 判定接后端同标准(blur=100/ssim=0.92，skimage高斯窗对齐)');
+  })();
+  </script>
+</body>
+</html>

@@ -31,15 +31,16 @@ import { EDITOR_CSS } from './editorCss';
 import { useActionLogger } from '../../../../utils/actionLogger';
 import { ModelSwitcherSidebar } from '../../../../components/ModelSwitcherSidebar';
 import { ContextBar } from './ContextBar';
+import { tf } from '@/i18n/dict';
 
 // ---- 面板注册（LayoutShell 插槽 ← PanelRegistry 渲染） ----
 registerPanel({ id: 'editor-topbar', slot: 'topbar', title: 'TopBar', component: TopBar, order: 0 });
-registerPanel({ id: 'editor-left', slot: 'left', title: '工具栏', component: LeftToolbar, order: 0 });
+registerPanel({ id: 'editor-left', slot: 'left', title: tf('工具栏'), component: LeftToolbar, order: 0 });
 // ★ 右侧面板系统：Tabs（标注列表 / 属性 / 数据）——新增面板=新增一行 registerPanel
 //   「高级」已并入 属性面板(PropertiesPanel) 的「样式/数据/高级」子页签，消除冗余
-registerPanel({ id: 'editor-list', slot: 'right', title: '标注列表', component: AnnotationList, order: 0, icon: '📋' });
-registerPanel({ id: 'editor-properties', slot: 'right', title: '属性', component: PropertiesPanel, order: 1, icon: '⚙️' });
-registerPanel({ id: 'editor-data', slot: 'right', title: '数据看板', component: DataPanel, order: 2, icon: '📊' });
+registerPanel({ id: 'editor-list', slot: 'right', title: tf('标注列表'), component: AnnotationList, order: 0, icon: '📋' });
+registerPanel({ id: 'editor-properties', slot: 'right', title: tf('属性'), component: PropertiesPanel, order: 1, icon: '⚙️' });
+registerPanel({ id: 'editor-data', slot: 'right', title: tf('数据看板'), component: DataPanel, order: 2, icon: '📊' });
 
 /** 状态栏包装：从 context 取数传给纯展示 StatusBar */
 const StatusBarShell: React.FC = () => {

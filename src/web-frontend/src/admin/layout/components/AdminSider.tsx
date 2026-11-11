@@ -10,8 +10,10 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAdminMenu } from '../../core/menu/useAdminMenu';
 import { resolveIcon } from '../../core/menu/registry';
+import { recordRouteClick } from '../../core/hooks/quickEntryStore';
 import { useAdminTheme } from '../../core/theme/AdminThemeProvider';
 import type { AdminSiderProps } from '../types/layout.types';
+import { tf } from '@/i18n/dict';
 
 const { Sider } = Layout;
 
@@ -177,8 +179,8 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
           size="small"
           icon={<ReloadOutlined />}
           onClick={() => refetch()}
-          aria-label="刷新菜单"
-          title="刷新菜单"
+          aria-label={tf('刷新菜单')}
+          title={tf('刷新菜单')}
           style={{ color: token.colorTextSecondary, marginRight: 4 }}
         />
         <Button
@@ -192,8 +194,8 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
             try { localStorage.clear(); } catch { /* ignore */ }
             window.location.reload();
           }}
-          aria-label="清缓存重载"
-          title="清缓存重载（解决 8根/10根 不一致）"
+          aria-label={tf('清缓存重载')}
+          title={tf('清缓存重载（解决 8根/10根 不一致）')}
           style={{ color: token.colorTextSecondary, marginRight: 4 }}
         />
         <Button
@@ -230,6 +232,8 @@ export const AdminSider: React.FC<AdminSiderProps> = ({
             selectedKeys={selectedKeys}
             items={menuItems as ItemType<MenuItemType>[]}
             onClick={({ key }) => {
+              // ★ 记录真实点击量，供仪表盘「常用入口」按使用频次排序
+              recordRouteClick(String(key));
               if (key) navigate(String(key));
             }}
           />

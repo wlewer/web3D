@@ -17,6 +17,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Drawer, Button, Tag, Tooltip, Spin, Empty, Input } from 'antd';
 import { AppstoreOutlined, ReloadOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 /** 官方 supersplat 编辑器入口（Vite proxy /app → 后端静态，相对路径稳定） */
 const EDITOR_URL = '/app/supersplat/index.html';
@@ -303,7 +304,7 @@ const SplatEditorPage: React.FC = () => {
             </Tag>
           )}
         </Button>
-        <Tooltip title="强制重新加载编辑器">
+        <Tooltip title={tf('强制重新加载编辑器')}>
           <Button
             icon={<ReloadOutlined />}
             onClick={handleReload}
@@ -317,7 +318,7 @@ const SplatEditorPage: React.FC = () => {
         title={
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <AppstoreOutlined style={{ color: '#667eea', fontSize: 18 }} />
-            <span style={{ fontSize: 16, fontWeight: 600 }}>模型库</span>
+            <span style={{ fontSize: 16, fontWeight: 600 }}>{tf('模型库')}</span>
             <Tag color="blue">{loadableModels.length} 个可加载</Tag>
           </span>
         }
@@ -334,7 +335,7 @@ const SplatEditorPage: React.FC = () => {
       >
         <div style={{ padding: '12px 20px 0' }}>
           <Input.Search
-            placeholder="搜索模型 id / 名称 / 格式"
+            placeholder={tf('搜索模型 id / 名称 / 格式')}
             allowClear
             size="middle"
             onChange={(e) => setSearchText(e.target.value)}
@@ -345,12 +346,12 @@ const SplatEditorPage: React.FC = () => {
           {loadingModels ? (
             <div style={{ textAlign: 'center', padding: 64 }}>
               <Spin size="large" />
-              <div style={{ marginTop: 12, color: '#888' }}>模型库加载中…</div>
+              <div style={{ marginTop: 12, color: '#888' }}>{tf('模型库加载中…')}</div>
             </div>
           ) : filteredModels.length === 0 ? (
             <Empty description={models.length === 0 ? '模型库为空' : '无匹配结果'} />
           ) : loadableModels.length === 0 ? (
-            <Empty description="暂无可加载的模型（无 SOG meta.json）" />
+            <Empty description={tf('暂无可加载的模型（无 SOG meta.json）')} />
           ) : (
             // ★ 两列网格
             <div

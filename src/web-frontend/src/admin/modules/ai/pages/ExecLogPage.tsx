@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Input, Select, Space, Switch, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import { ApartmentOutlined, BugOutlined, ClearOutlined, ReloadOutlined } from '@ant-design/icons';
 import axiosInstance from '../../../core/providers/axios';
+import { tf } from '@/i18n/dict';
 
 const { Title, Text } = Typography;
 
@@ -126,22 +127,22 @@ export const ExecLogPage: React.FC = () => {
   }, [load]);
 
   const columns = [
-    { title: '时间', dataIndex: 'createdAt', key: 'createdAt', width: 170, render: (v?: string) => (v ? new Date(v).toLocaleString() : '—') },
-    { title: '用户', dataIndex: 'username', key: 'username', width: 110, render: (v?: string) => v || '—' },
-    { title: '动作', dataIndex: 'action', key: 'action', width: 140 },
-    { title: '类型', dataIndex: 'targetType', key: 'targetType', width: 100 },
-    { title: '目标', dataIndex: 'targetName', key: 'targetName', ellipsis: true, render: (v?: string) => v || '—' },
+    { title: tf('时间'), dataIndex: 'createdAt', key: 'createdAt', width: 170, render: (v?: string) => (v ? new Date(v).toLocaleString() : '—') },
+    { title: tf('用户'), dataIndex: 'username', key: 'username', width: 110, render: (v?: string) => v || '—' },
+    { title: tf('动作'), dataIndex: 'action', key: 'action', width: 140 },
+    { title: tf('类型'), dataIndex: 'targetType', key: 'targetType', width: 100 },
+    { title: tf('目标'), dataIndex: 'targetName', key: 'targetName', ellipsis: true, render: (v?: string) => v || '—' },
     {
-      title: '状态', dataIndex: 'status', key: 'status', width: 90,
+      title: tf('状态'), dataIndex: 'status', key: 'status', width: 90,
       render: (v?: string) => (v ? <Tag color={STATUS_COLOR[v] || 'default'}>{v}</Tag> : '—'),
     },
-    { title: '详情', dataIndex: 'detail', key: 'detail', ellipsis: true, render: (v?: string) => v || '—' },
+    { title: tf('详情'), dataIndex: 'detail', key: 'detail', ellipsis: true, render: (v?: string) => v || '—' },
   ];
 
   return (
     <div style={{ padding: 24, maxWidth: 1200, margin: '0 auto' }}>
       <div style={{ marginBottom: 12 }}>
-        <Title level={4} style={{ margin: 0 }}>日志中心</Title>
+        <Title level={4} style={{ margin: 0 }}>{tf('日志中心')}</Title>
         <Text type="secondary">
           执行日志（服务端全量行为审计）＋ Debug 日志（按功能域统一收集调试输出，可开关/查询；默认不产出噪音）
         </Text>
@@ -158,14 +159,14 @@ export const ExecLogPage: React.FC = () => {
           items={[
             {
               key: 'exec',
-              label: (<span><ApartmentOutlined /> 执行日志</span>),
+              label: (<span><ApartmentOutlined /> {tf('执行日志')}</span>),
               children: (
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <Text type="secondary">
                       资源网关每次执行自动落库（含 denied/blocked 拦截记录），可追溯、可复核
                     </Text>
-                    <Button size="small" icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
+                    <Button size="small" icon={<ReloadOutlined />} onClick={load} loading={loading}>{tf('刷新')}</Button>
                   </div>
 
                   <Alert
@@ -200,17 +201,17 @@ export const ExecLogPage: React.FC = () => {
                       按功能域收集调试输出（如「碰撞调试」＝碰撞体生成全过程）。默认关闭，开启后只输出被触发的功能，没测到就没有日志。
                     </Text>
                     <Space wrap>
-                      <Tooltip title="总闸：关闭后所有功能域的调试日志都停止输出">
+                      <Tooltip title={tf('总闸：关闭后所有功能域的调试日志都停止输出')}>
                         <Space size={6}>
                           <Switch
                             size="small"
                             checked={cfg.global}
                             onChange={(v) => void toggleFlag('', v)}
                           />
-                          <Text style={{ fontSize: 12 }}>全局开关</Text>
+                          <Text style={{ fontSize: 12 }}>{tf('全局开关')}</Text>
                         </Space>
                       </Tooltip>
-                      <Button size="small" icon={<ReloadOutlined />} loading={logLoading} onClick={() => void loadLogs()}>刷新</Button>
+                      <Button size="small" icon={<ReloadOutlined />} loading={logLoading} onClick={() => void loadLogs()}>{tf('刷新')}</Button>
                       <Button
                         size="small" danger icon={<ClearOutlined />}
                         onClick={async () => {
@@ -225,16 +226,16 @@ export const ExecLogPage: React.FC = () => {
                       </Button>
                       <Space size={6}>
                         <Switch size="small" checked={autoRefresh} onChange={setAutoRefresh} />
-                        <Text style={{ fontSize: 12 }}>自动刷新</Text>
+                        <Text style={{ fontSize: 12 }}>{tf('自动刷新')}</Text>
                       </Space>
                     </Space>
                   </div>
 
                   <Space wrap style={{ marginBottom: 10 }}>
-                    <span style={{ fontSize: 12, color: '#666' }}>功能域</span>
+                    <span style={{ fontSize: 12, color: '#666' }}>{tf('功能域')}</span>
                     <Select
                       size="small" style={{ width: 220 }} value={scope} onChange={setScope}
-                      options={[{ value: '', label: '全部功能域' }, ...scopeOptions]}
+                      options={[{ value: '', label: tf('全部功能域') }, ...scopeOptions]}
                     />
                     <Switch
                       size="small"
@@ -246,7 +247,7 @@ export const ExecLogPage: React.FC = () => {
                       {scope ? `启用「${scopeNames[scope] || scope}」日志` : '（选择具体功能域后可单独开关）'}
                     </span>
                     <Input.Search
-                      size="small" allowClear placeholder="关键字（如 auto-col- / 失败 / 密度）"
+                      size="small" allowClear placeholder={tf('关键字（如 auto-col- / 失败 / 密度）')}
                       style={{ width: 260 }} value={keyword}
                       onChange={(e) => setKeyword(e.target.value)}
                       onSearch={() => void loadLogs()}
@@ -258,9 +259,9 @@ export const ExecLogPage: React.FC = () => {
                     <Select
                       size="small" style={{ width: 130 }} value={logLevel} onChange={setLogLevel}
                       options={[
-                        { value: '', label: '全部级别' },
-                        { value: 'warn', label: '仅告警+' },
-                        { value: 'error', label: '仅错误' },
+                        { value: '', label: tf('全部级别') },
+                        { value: 'warn', label: tf('仅告警+') },
+                        { value: 'error', label: tf('仅错误') },
                       ]}
                     />
                     {(counts.warn || counts.error) ? (
@@ -284,9 +285,9 @@ export const ExecLogPage: React.FC = () => {
                       onClick={async () => {
                         try {
                           await navigator.clipboard.writeText(logs.join('\n'));
-                          message.success('已复制当前日志');
+                          message.success(tf('已复制当前日志'));
                         } catch {
-                          message.warning('复制失败，可手动选中复制');
+                          message.warning(tf('复制失败，可手动选中复制'));
                         }
                       }}
                     >

@@ -7,6 +7,7 @@ import type { NegPoint } from './NegPointsEditor';
 import PropagateRunner from './PropagateRunner';
 import type { PropagateFirstPrompt, MattingFrameResult } from './PropagateRunner';
 import MaskRefinePanel from './MaskRefinePanel';
+import { tf } from '@/i18n/dict';
 
 export interface MattingPanelProps {
   visible: boolean;
@@ -99,7 +100,7 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
       children: (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div>
-            <Typography.Text strong>候选紧密度</Typography.Text>
+            <Typography.Text strong>{tf('候选紧密度')}</Typography.Text>
             <div style={{ marginTop: 6 }}>
               <CandidateSwitcher value={candidate} onChange={setCandidate} />
             </div>
@@ -125,7 +126,7 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
       children: (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div>
-            <Typography.Text strong>首帧种子提示</Typography.Text>
+            <Typography.Text strong>{tf('首帧种子提示')}</Typography.Text>
             <div style={{ marginTop: 6 }}>
               <Segmented
                 size="small"
@@ -138,16 +139,16 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
                   )
                 }
                 options={[
-                  { value: 'point', label: '点选主体' },
-                  { value: 'box', label: '框选主体' },
-                  { value: 'none', label: '不指定' },
+                  { value: 'point', label: tf('点选主体') },
+                  { value: 'box', label: tf('框选主体') },
+                  { value: 'none', label: tf('不指定') },
                 ]}
               />
             </div>
           </div>
           <Divider style={{ margin: 0 }} />
           <div>
-            <Typography.Text strong>候选紧密度</Typography.Text>
+            <Typography.Text strong>{tf('候选紧密度')}</Typography.Text>
             <div style={{ marginTop: 6 }}>
               <CandidateSwitcher value={candidate} onChange={setCandidate} />
             </div>
@@ -166,7 +167,7 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
           />
           <Divider style={{ margin: 0 }} />
           <div>
-            <Typography.Text strong>迭代精修（可选）</Typography.Text>
+            <Typography.Text strong>{tf('迭代精修（可选）')}</Typography.Text>
             <div style={{ marginTop: 6 }}>
               <MaskRefinePanel
                 getApiBase={getApiBase}
@@ -192,7 +193,7 @@ const MattingPanel: React.FC<MattingPanelProps> = ({
       title={
         <Space>
           <Tag color="blue">SAM2 增强</Tag>
-          <span>抠图能力面板</span>
+          <span>{tf('抠图能力面板')}</span>
         </Space>
       }
       style={{ marginBottom: 16 }}

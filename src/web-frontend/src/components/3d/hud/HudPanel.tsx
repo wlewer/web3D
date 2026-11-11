@@ -10,6 +10,7 @@
  * @date 2026-08-23
  */
 import React from 'react';
+import { tf } from '@/i18n/dict';
 
 export interface HudRow {
   label: string;
@@ -59,7 +60,7 @@ const HudPanel: React.FC<HudPanelProps> = ({ title, rows, accent = '#667eea' }) 
           </div>
         ))}
         {rows.length === 0 && (
-          <div style={{ opacity: 0.5, fontSize: 12 }}>暂无数据</div>
+          <div style={{ opacity: 0.5, fontSize: 12 }}>{tf('暂无数据')}</div>
         )}
       </div>
     </div>

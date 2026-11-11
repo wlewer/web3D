@@ -32,6 +32,25 @@ export function useMenuCollapse() {
     setCollapsed(next);
   }, [collapsed, setCollapsed]);
 
+  // ★ 窄屏（手机/小屏）自动收起侧栏：不写 localStorage（避免把桌面端也记住折叠）。
+  //   实测 iPhone 390px：展开态 240px 侧栏会把内容挤到 150px，基本不可用。
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 992px)');
+    const apply = () => {
+      if (mq.matches) setCollapsedState(true);
+      else setCollapsedState(readInitialState());
+    };
+    apply();
+    const onChange = () => apply();
+    if (mq.addEventListener) mq.addEventListener('change', onChange);
+    else mq.addListener(onChange);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', onChange);
+      else mq.removeListener(onChange);
+    };
+  }, []);
+
   // 监听键盘快捷键 Cmd/Ctrl + B 快速折叠/展开
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {

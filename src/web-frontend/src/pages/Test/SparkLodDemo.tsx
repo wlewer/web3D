@@ -31,6 +31,7 @@ import {
   getSkeletonDotTuning, setSkeletonDotTuning, DEFAULT_SKELETON_DOT_TUNING,
   getProgressiveSpeed, setProgressiveSpeed, DEFAULT_PROGRESSIVE_SPEED, fillBatchSize,
 } from '../../components/3d/utils/pointCloudSkeleton';
+import { tf } from '@/i18n/dict';
 import { loadProgressiveGaussian, ProgressiveFitPlanner } from '../../components/3d/utils/progressiveSplat';   // ★ 稳定插件内核：统一加载分发 + 取景决策状态机
 import TWEEN, { Tween, Easing } from '@tweenjs/tween.js';   // ★ 双击镜头重焦的平滑过渡（与 Base3DViewer 同库）
 
@@ -125,12 +126,12 @@ function DotSlider(props: {
  *  ★ flip180：预设文件没有库记录，此标记 = 套用 viewer26 无配置兜底（Z 轴 180°，
  *  见 DEFAULT_GAUSSIAN_FLIP）——与「模型库坐标镜头」同一空间，不再手点翻转按钮。 */
 const PRESETS: Array<{ label: string; url: string; size: string; flip180?: boolean }> = [
-  { label: '小猫 47M', url: '/models/cat-new.ply', size: '47M', flip180: true },   // 09-25 实测倒立
-  { label: '场景 76M', url: '/models/scene.ply', size: '76M' },
-  { label: '大场景 435M', url: '/models/4aa7e495_output.ply', size: '435M' },
+  { label: tf('小猫 47M'), url: '/models/cat-new.ply', size: '47M', flip180: true },   // 09-25 实测倒立
+  { label: tf('场景 76M'), url: '/models/scene.ply', size: '76M' },
+  { label: tf('大场景 435M'), url: '/models/4aa7e495_output.ply', size: '435M' },
   // ★ SOG ZIP 包直测（用户指定：西红柿首富.sog，597 万点，SogsSplat 自解码全链路）
   //   同数据的库模型 DB 配置即转正项（metadata backfilled）→ 预设同标
-  { label: 'SOG包 西红柿首富', url: '/static-models/ztx/%E8%A5%BF%E7%BA%A2%E6%9F%BF%E9%A6%96%E5%AF%8C.sog', size: '86M', flip180: true },
+  { label: tf('SOG包 西红柿首富'), url: '/static-models/ztx/%E8%A5%BF%E7%BA%A2%E6%9F%BF%E9%A6%96%E5%AF%8C.sog', size: '86M', flip180: true },
 ];
 
 type LogLine = { t: string; msg: string };
@@ -1056,7 +1057,7 @@ export default function SparkLodDemo() {
           <h2 style={{ fontSize: 16, margin: 0 }}>Spark 2.x 渐进加载验证 Demo</h2>
           <button
             onClick={() => setLeftOpen(false)}
-            title="收起控制面板（整体查看渲染效果）"
+            title={tf('收起控制面板（整体查看渲染效果）')}
             style={{ flex: '0 0 auto', width: 22, height: 22, borderRadius: 5, border: '1px solid #2a2f42', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, lineHeight: 1 }}
           >‹</button>
         </div>
@@ -1073,7 +1074,7 @@ export default function SparkLodDemo() {
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               onClick={() => setOutlineFirst(true)}
-              title="先出全模型稀疏剪影（PLY=Range 采样；SOG=抽样解码），剪影完整呈现后再开始写实充实"
+              title={tf('先出全模型稀疏剪影（PLY=Range 采样；SOG=抽样解码），剪影完整呈现后再开始写实充实')}
               style={{
                 flex: 1, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', fontSize: 12,
                 border: outlineFirst ? '1px solid #5b7cfa' : '1px solid #2a2f42',
@@ -1084,7 +1085,7 @@ export default function SparkLodDemo() {
             </button>
             <button
               onClick={() => setOutlineFirst(false)}
-              title="跳过剪影阶段：点云一点点逐渐显现（部分点云逐渐渲染，PLY 从文件头长到尾 / SOG 按序加密）"
+              title={tf('跳过剪影阶段：点云一点点逐渐显现（部分点云逐渐渲染，PLY 从文件头长到尾 / SOG 按序加密）')}
               style={{
                 flex: 1, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', fontSize: 12,
                 border: !outlineFirst ? '1px solid #5b7cfa' : '1px solid #2a2f42',
@@ -1152,7 +1153,7 @@ export default function SparkLodDemo() {
           <input
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="或输入任意 /models/xxx.ply"
+            placeholder={tf('或输入任意 /models/xxx.ply')}
             style={{ width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '6px 8px', borderRadius: 6, border: '1px solid #2a2f42', background: '#161927', color: '#dfe3ee', fontSize: 12 }}
           />
         </div>
@@ -1161,7 +1162,7 @@ export default function SparkLodDemo() {
             默认全部按「模型密集盒对角线」现算（尺度不变），滑块只做人工微调，即时生效 */}
         <div style={{ fontSize: 12, marginBottom: 12, padding: 10, background: '#161927', borderRadius: 8, border: '1px solid #2a2f42' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <span style={{ color: '#dfe3ee', fontWeight: 600 }}>骨架点径（自适应 + 微调）</span>
+            <span style={{ color: '#dfe3ee', fontWeight: 600 }}>{tf('骨架点径（自适应 + 微调）')}</span>
             <HintIcon tip="这些滑块只作用于骨架剪影层（加载前段）；写实泼溅层由模型数据驱动、不随滑块变化。加载完成后骨架已退场，此时拖滑块画面不会再变——属正常而非失控" />
             <button
               onClick={() => {
@@ -1189,28 +1190,28 @@ export default function SparkLodDemo() {
             ⇒ 保留为内建常量（DEFAULT_SKELETON_DOT_TUNING），面板只留「整体增益」。
           */}
           <DotSlider
-            label="剪影期倍率（薄膜层）" value={dot.holdScale}
+            label={tf('剪影期倍率（薄膜层）')} value={dot.holdScale}
             min={DOT_SAFE_DOMAIN.holdScale[0]} max={DOT_SAFE_DOMAIN.holdScale[1]} step={0.1}
             text={`×${dot.holdScale.toFixed(1)}`}
             hint="仅作用于第一层「白色薄膜」（hold 期）：值越大薄膜越连续（像一层膜），越小颗粒越分明。1.1 = 基准图标定值（2.0 会把颗粒糊成亮面，实测 grain 从 0.22 掉到 0.11）"
             onChange={(holdScale) => applyDot({ holdScale })}
           />
           <DotSlider
-            label="整体增益" value={dot.gain}
+            label={tf('整体增益')} value={dot.gain}
             min={DOT_SAFE_DOMAIN.gain[0]} max={DOT_SAFE_DOMAIN.gain[1]} step={0.05}
             text={`×${dot.gain.toFixed(2)}`}
             hint="在自适应结果上整体放大/缩小（微调首选，不重定标即刻生效）。低于 0.75 剪影不可见"
             onChange={(gain) => applyDot({ gain })}
           />
           <DotSlider
-            label="屏幕最大像素（颗粒粗细主控）" value={dot.maxPx}
+            label={tf('屏幕最大像素（颗粒粗细主控）')} value={dot.maxPx}
             min={DOT_SAFE_DOMAIN.maxPx[0]} max={DOT_SAFE_DOMAIN.maxPx[1]} step={0.5}
             text={`${dot.maxPx} px`}
             hint="★ 颗粒感主控：近景点径被这个值钳死。2.5 = 基准图标定（细颗粒，grain 0.22）；调到 8 以上会糊成「马赛克亮面」（grain 掉到 0.1 以下），只应在远景看不见点时上调"
             onChange={(maxPx) => applyDot({ maxPx })}
           />
           <DotSlider
-            label="屏幕最小像素" value={dot.minPx}
+            label={tf('屏幕最小像素')} value={dot.minPx}
             min={DOT_SAFE_DOMAIN.minPx[0]} max={DOT_SAFE_DOMAIN.minPx[1]} step={0.05}
             text={`${dot.minPx} px`}
             hint="拉远兜底：点小于此值时强制可见（小模型/远景防点云消失）。1.0 = 单像素可见下限，再低点云消失"
@@ -1222,7 +1223,7 @@ export default function SparkLodDemo() {
           </div>
           <div style={{ fontSize: 10, color: '#6b7183', lineHeight: 1.6, marginTop: 6 }}>
             {dotRead
-              ? <>本模型：密集盒对角线 <span style={{ color: '#a7adc0' }}>{dotRead.diag.toFixed(3)}</span>
+              ? <>{tf('本模型：密集盒对角线')} <span style={{ color: '#a7adc0' }}>{dotRead.diag.toFixed(3)}</span>
                   → 世界点径 <span style={{ color: '#a7adc0' }}>{dotRead.world.toExponential(2)}</span>
                   （当前机位投影 ≈ <span style={{ color: dotRead.px > dot.maxPx ? '#f87171' : '#4ade80' }}>{dotRead.px.toFixed(1)} px</span>
                   ，钳制 {dot.minPx}~{dot.maxPx} px）</>
@@ -1253,7 +1254,7 @@ export default function SparkLodDemo() {
           </button>
           <button
             onClick={flipModel}
-            title="测试态翻转（仅调试）：只影响当前画布显示，不写数据库、不改模型库；加载新模型自动复位"
+            title={tf('测试态翻转（仅调试）：只影响当前画布显示，不写数据库、不改模型库；加载新模型自动复位')}
             style={{ padding: '6px 14px', borderRadius: 6, border: '1px solid #f59e0b', background: 'rgba(245,158,11,.12)', color: '#f59e0b', cursor: 'pointer' }}
           >
             ↻ 翻转180°(仅调试)
@@ -1275,7 +1276,7 @@ export default function SparkLodDemo() {
 
         {/* 阶段日志 */}
         <div style={{ background: '#0f1119', borderRadius: 8, padding: 8, fontSize: 11, lineHeight: 1.7, maxHeight: 320, overflowY: 'auto', fontFamily: 'ui-monospace, monospace' }}>
-          {lines.length === 0 && <span style={{ color: '#8a90a3' }}>日志将在这里出现…</span>}
+          {lines.length === 0 && <span style={{ color: '#8a90a3' }}>{tf('日志将在这里出现…')}</span>}
           {lines.map((l, i) => (
             <div key={i}><span style={{ color: '#5b7cfa' }}>[{l.t}]</span> {l.msg}</div>
           ))}
@@ -1284,9 +1285,9 @@ export default function SparkLodDemo() {
       ) : (
         <button
           onClick={() => setLeftOpen(true)}
-          title="展开控制面板"
+          title={tf('展开控制面板')}
           style={{ width: 24, flex: '0 0 24px', padding: 0, border: 'none', borderRight: '1px solid #232738', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, writingMode: 'vertical-rl', letterSpacing: 2 }}
-        >控制面板 ›</button>
+        >{tf('控制面板 ›')}</button>
       )}
 
       {/* 画布 */}
@@ -1326,12 +1327,12 @@ export default function SparkLodDemo() {
           </div>
           <button
             onClick={() => setRightOpen(false)}
-            title="收起模型库面板（整体查看渲染效果）"
+            title={tf('收起模型库面板（整体查看渲染效果）')}
             style={{ flex: '0 0 auto', width: 22, height: 22, borderRadius: 5, border: '1px solid #2a2f42', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, lineHeight: 1 }}
           >›</button>
         </div>
         {libModels.length === 0 && (
-          <div style={{ fontSize: 11, color: '#8a90a3' }}>库为空或接口不可达（可左侧手输 URL）</div>
+          <div style={{ fontSize: 11, color: '#8a90a3' }}>{tf('库为空或接口不可达（可左侧手输 URL）')}</div>
         )}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           {libModels.map((m) => {
@@ -1397,7 +1398,7 @@ export default function SparkLodDemo() {
       ) : (
         <button
           onClick={() => setRightOpen(true)}
-          title="展开模型库面板"
+          title={tf('展开模型库面板')}
           style={{ width: 24, flex: '0 0 24px', padding: 0, border: 'none', borderLeft: '1px solid #232738', background: '#161927', color: '#8a90a3', cursor: 'pointer', fontSize: 12, writingMode: 'vertical-rl', letterSpacing: 2 }}
         >‹ 模型库</button>
       )}

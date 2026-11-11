@@ -95,6 +95,22 @@ export interface EditorPrefs {
   leftCollapsed: boolean;
   /** ★ 右栏折叠态记忆 */
   rightCollapsed: boolean;
+  /**
+   * ★ 渲染档位（2026-11-10）：performance=按需渲染（静止不重画）/ quality=每帧出图。
+   *   纯本机偏好，**不进场景文档、不影响保存与发布**。
+   */
+  renderQuality: 'performance' | 'quality';
+  /**
+   * ★ 3D 画质细节（2026-11-10）：full=与展厅同一套高斯参数（不降画质，默认）/
+   *   fast=编辑器省电档（仅超大模型掉帧时手切）。同样只影响本机预览。
+   */
+  detailQuality: 'full' | 'fast';
+  /**
+   * ★ 画布背景色（2026-11-10 用户诉求）：存的是**后台配色盘的 id**，不是色值本身。
+   *   色值以后台 `/settings/editor-appearance` 为准（后台改色，所有端立即跟着变）；
+   *   空串 = 用后台默认色。纯本机喜好，不进场景文档、不影响发布。
+   */
+  viewportBgId: string;
 }
 
 /** 面板宽度拖拽范围（px）：下限保证控件不换行崩坏，上限防止把画布挤没 */
@@ -120,6 +136,8 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   showNotes: true,
   showTrack: false,
   roomOccluder: true,
+  renderQuality: 'performance',
+  detailQuality: 'full',
   roomAsWorldAnchor: true,
   /**
    * ★ 2026-10-25 默认值 true → false（用户实测「拖 XYZ 镜头跟着跑 / 一拽就托很远」）：
@@ -136,6 +154,7 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   rightWidth: 280,
   leftCollapsed: false,
   rightCollapsed: false,
+  viewportBgId: '',
 };
 
 // ── 持久化（2026-10-25）：编辑器偏好落 localStorage，刷新不再全丢（含「底模锁定 / 跟随商品」等开关）──
@@ -164,6 +183,13 @@ export function loadEditorPrefs(): EditorPrefs {
       rightWidth: clampW(merged.rightWidth, PANEL_W_MIN.right, PANEL_W_MAX.right, DEFAULT_EDITOR_PREFS.rightWidth),
       leftCollapsed: !!merged.leftCollapsed,
       rightCollapsed: !!merged.rightCollapsed,
+      // 白名单收敛：脏值一律回默认（detailQuality 默认 full = 与展厅一致）
+      renderQuality: merged.renderQuality === 'quality' ? 'quality' : 'performance',
+      detailQuality: merged.detailQuality === 'fast' ? 'fast' : 'full',
+      // 背景色 id：只接受短 slug（脏值回空 = 用后台默认），避免把任意串写进 CSS/接口
+      viewportBgId: typeof merged.viewportBgId === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(merged.viewportBgId)
+        ? merged.viewportBgId
+        : '',
     };
   } catch {
     return DEFAULT_EDITOR_PREFS;

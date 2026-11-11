@@ -20,6 +20,15 @@ export type { Host } from './host/types';
 export { Web3dHost, web3dHost } from './host/web3d/Web3dHost';
 export { resourcePlugin } from './plugins/resource';
 export { annotationEditorPlugin } from './plugins/annotation-editor';
+export { knowledgePlugin } from './plugins/knowledge';
+export { catalogPlugin } from './plugins/catalog';
+export { healthPlugin } from './plugins/health';
+export { errorPlugin } from './plugins/errors';
+export { growthPlugin } from './plugins/growth';
+
+// ===== 审计闭环（工具调用轨迹上报） =====
+export { installAudit, newAuditSession, flushAudit, configureAudit, recordCommandEvent, recordModelFallback } from './audit/auditSink';
+export type { AuditItem, AuditTransport } from './audit/auditSink';
 
 import { CommandBus } from './command-bus/CommandBus';
 import { ProviderManager } from './llm/ProviderManager';

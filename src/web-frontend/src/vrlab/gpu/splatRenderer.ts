@@ -119,6 +119,10 @@ export class SplatGpuRenderer {
   private renderScale = 1;
   private presentSharpen = 0;
   private presentSrgb = false;
+  private presentTonemap = false;
+  private presentExposure = 1;
+  private presentVignette = 0;
+  private presentBloom = 0;
   private bindPresent!: GPUBindGroup;
   private sampler!: GPUSampler;
   private pProject: GPUComputePipeline;
@@ -154,6 +158,10 @@ export class SplatGpuRenderer {
     this.presentSharpen = opts.sharpen ?? 0;
     this.staticSkip = opts.staticSkip !== false;
     this.presentSrgb = opts.encodeSrgb ?? false;
+    this.presentTonemap = opts.tonemap ?? false;
+    this.presentExposure = opts.exposure ?? 1;
+    this.presentVignette = opts.vignette ?? 0;
+    this.presentBloom = opts.bloom ?? 0;
     this.renderW = Math.max(2, Math.round(canvas.width * this.renderScale));
     this.renderH = Math.max(2, Math.round(canvas.height * this.renderScale));
     this.device = device;
@@ -472,7 +480,7 @@ export class SplatGpuRenderer {
 
     // 输出色彩管线（sRGB 编码/锐化）——仅在使用时创建，避免 DRS 调尺寸时反复重编译
     if (usePresent) {
-      const presMod = device.createShaderModule({ code: buildPresentShader({ sharpen: opts.sharpen ?? 0, encodeSrgb: opts.encodeSrgb ?? false, texel: [1 / Math.max(2, this.renderW), 1 / Math.max(2, this.renderH)] }) });
+      const presMod = device.createShaderModule({ code: buildPresentShader({ sharpen: opts.sharpen ?? 0, encodeSrgb: opts.encodeSrgb ?? false, tonemap: opts.tonemap ?? false, exposure: opts.exposure ?? 1, vignette: opts.vignette ?? 0, bloom: opts.bloom ?? 0, texel: [1 / Math.max(2, this.renderW), 1 / Math.max(2, this.renderH)] }) });
       this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
       const bglPres = device.createBindGroupLayout({
         entries: [
@@ -603,6 +611,10 @@ export class SplatGpuRenderer {
     const code = buildPresentShader({
       sharpen: this.presentSharpen,
       encodeSrgb: this.presentSrgb,
+    tonemap: this.presentTonemap,
+    exposure: this.presentExposure,
+    vignette: this.presentVignette,
+    bloom: this.presentBloom,
       texel: [1 / Math.max(2, this.renderW), 1 / Math.max(2, this.renderH)],
     });
     const mod = this.device.createShaderModule({ code });
@@ -650,6 +662,11 @@ export class SplatGpuRenderer {
       order: await hashOf(this.orderBuf, n * 4),
       n,
     };
+  }
+
+  /** present（后期）是否启用：测量脚本据此决定读 postTex 还是 offTex */
+  isPresentEnabled(): boolean {
+    return !!this.pPresent && this.usePresent;
   }
 
   /** 等待 GPU 完成已提交的工作（用于同步式测量，避免回读与渲染竞争） */

@@ -5,8 +5,8 @@
  *   → BigScreenHud 自动渲染。新增图表类型=加一个注册，可自由扩展。
  * ★ buildOption(data, isZh) 只负责"一份数据 → ECharts option"。
  */
-import * as echarts from 'echarts';
-import type { EChartsCoreOption } from 'echarts';
+import * as echarts from '@/utils/echartsCore';
+import type { EChartsCoreOption } from '@/utils/echartsCore';
 
 export interface HudPanelDef {
   type: string;

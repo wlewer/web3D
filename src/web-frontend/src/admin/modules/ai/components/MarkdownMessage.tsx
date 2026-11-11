@@ -65,6 +65,24 @@ export const MarkdownMessage: React.FC<MarkdownMessageProps> = ({ content }) => 
         rehypePlugins={[rehypeHighlight as any]}
         components={{
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+          // ★ 表格必须有样式：默认 table 会把表头挤成竖排、列互相压字（实测截图）
+          table: ({ children }) => (
+            <div style={{ overflowX: 'auto', margin: '10px 0', whiteSpace: 'normal' }}>
+              <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>{children}</table>
+            </div>
+          ),
+          th: ({ children }) => (
+            <th style={{
+              border: '1px solid #e2e8f0', background: '#f8fafc', padding: '6px 10px',
+              textAlign: 'left', whiteSpace: 'nowrap', fontWeight: 600, color: '#334155',
+            }}>{children}</th>
+          ),
+          td: ({ children }) => (
+            <td style={{
+              border: '1px solid #e2e8f0', padding: '6px 10px', verticalAlign: 'top',
+              minWidth: 72, whiteSpace: 'normal', wordBreak: 'break-word',
+            }}>{children}</td>
+          ),
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noreferrer" style={{ color: P }}>
               {children}

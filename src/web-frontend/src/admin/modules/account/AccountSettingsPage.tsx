@@ -23,6 +23,7 @@ import {
 import type { UploadChangeParam } from 'antd/es/upload';
 import type { RcFile, UploadFile, UploadProps } from 'antd/es/upload/interface';
 import axiosInstance from '@/admin/core/providers/axios';
+import { tf } from '@/i18n/dict';
 
 const { Title, Text } = Typography;
 const { useToken } = theme;
@@ -166,7 +167,7 @@ const AccountSettingsPage: React.FC = () => {
       }}
     >
       {uploading ? <LoadingOutlined /> : <PlusOutlined />}
-      <div style={{ marginTop: 8 }}>上传 Logo</div>
+      <div style={{ marginTop: 8 }}>{tf('上传 Logo')}</div>
     </button>
   );
 
@@ -200,16 +201,16 @@ const AccountSettingsPage: React.FC = () => {
             <Row gutter={[24, 24]}>
               <Col xs={24} md={12}>
                 <Form.Item
-                  label="站点标题"
+                  label={tf('站点标题')}
                   name="siteTitle"
-                  rules={[{ required: true, message: '请输入站点标题' }]}
-                  tooltip="将同时显示在前端顶部与后端顶部"
+                  rules={[{ required: true, message: tf('请输入站点标题') }]}
+                  tooltip={tf('将同时显示在前端顶部与后端顶部')}
                 >
-                  <Input placeholder="例如：Web 3D" maxLength={50} showCount />
+                  <Input placeholder={tf('例如：Web 3D')} maxLength={50} showCount />
                 </Form.Item>
               </Col>
               <Col xs={24} md={12}>
-                <Form.Item label="当前 Logo">
+                <Form.Item label={tf('当前 Logo')}>
                   <Upload
                     name="file"
                     accept="image/*"

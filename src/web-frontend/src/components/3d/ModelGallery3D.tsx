@@ -3,6 +3,7 @@ import { useRef, useEffect, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { getT } from '../../i18n';
+import { tf } from '@/i18n/dict';
 
 interface ModelItem {
   id: string;
@@ -15,14 +16,14 @@ interface ModelItem {
 }
 
 const GALLERY_MODELS: ModelItem[] = [
-  { id: 'm1', name: '3D蝴蝶', nameEn: '3D Butterfly', category: '自然生物', color: '#667eea', emoji: '🦋', description: '3D Gaussian实时渲染' },
-  { id: 'm2', name: '室内空间', nameEn: 'Interior Space', category: '场景建模', color: '#f093fb', emoji: '🏠', description: '三维空间重建技术' },
-  { id: 'm3', name: '汽车模型', nameEn: 'Vehicle Model', category: '工业制造', color: '#4facfe', emoji: '🚗', description: '工业级精准建模' },
-  { id: 'm4', name: '人像扫描', nameEn: 'Portrait Scan', category: '人物建模', color: '#00f2fe', emoji: '👤', description: '数字人像采集技术' },
-  { id: 'm5', name: '手机盒', nameEn: 'Phone Box', category: '包装设计', color: '#ffd700', emoji: '📱', description: '产品包装可视化' },
-  { id: 'm6', name: '酒盒', nameEn: 'Wine Box', category: '包装设计', color: '#dc143c', emoji: '🍷', description: '高档包装3D展示' },
-  { id: 'm7', name: '化妆盒', nameEn: 'Cosmetic Box', category: '包装设计', color: '#ff6b9d', emoji: '💄', description: '美妆产品数字营销' },
-  { id: 'm8', name: '礼盒', nameEn: 'Gift Box', category: '包装设计', color: '#ffb347', emoji: '🎁', description: '礼品定制设计' },
+  { id: 'm1', name: '3D蝴蝶', nameEn: '3D Butterfly', category: '自然生物', color: '#667eea', emoji: '🦋', description: tf('3D Gaussian实时渲染') },
+  { id: 'm2', name: '室内空间', nameEn: 'Interior Space', category: '场景建模', color: '#f093fb', emoji: '🏠', description: tf('三维空间重建技术') },
+  { id: 'm3', name: '汽车模型', nameEn: 'Vehicle Model', category: '工业制造', color: '#4facfe', emoji: '🚗', description: tf('工业级精准建模') },
+  { id: 'm4', name: '人像扫描', nameEn: 'Portrait Scan', category: '人物建模', color: '#00f2fe', emoji: '👤', description: tf('数字人像采集技术') },
+  { id: 'm5', name: '手机盒', nameEn: 'Phone Box', category: '包装设计', color: '#ffd700', emoji: '📱', description: tf('产品包装可视化') },
+  { id: 'm6', name: '酒盒', nameEn: 'Wine Box', category: '包装设计', color: '#dc143c', emoji: '🍷', description: tf('高档包装3D展示') },
+  { id: 'm7', name: '化妆盒', nameEn: 'Cosmetic Box', category: '包装设计', color: '#ff6b9d', emoji: '💄', description: tf('美妆产品数字营销') },
+  { id: 'm8', name: '礼盒', nameEn: 'Gift Box', category: '包装设计', color: '#ffb347', emoji: '🎁', description: tf('礼品定制设计') },
 ];
 
 interface ModelGallery3DProps {

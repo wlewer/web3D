@@ -14,6 +14,7 @@ import {
   AimOutlined, ExpandOutlined, VideoCameraOutlined, PictureOutlined,
 } from '@ant-design/icons';
 import CropPreview from './CropPreview';
+import { tf } from '@/i18n/dict';
 
 /** 预处理提质参数（与后端 /matting/batch 表单字段一一对应） */
 export type MattingCropParams = {
@@ -111,45 +112,45 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
 
   return (
     <Drawer
-      title="抠图高级设置"
+      title={tf('抠图高级设置')}
       placement="right"
       width={380}
       open={open}
       onClose={onClose}
       footer={
         <Space style={{ float: 'right' }}>
-          <Button icon={<ReloadOutlined />} onClick={handleReset}>重置</Button>
-          <Button onClick={onClose}>取消</Button>
-          <Button type="primary" onClick={handleOk}>确定</Button>
+          <Button icon={<ReloadOutlined />} onClick={handleReset}>{tf('重置')}</Button>
+          <Button onClick={onClose}>{tf('取消')}</Button>
+          <Button type="primary" onClick={handleOk}>{tf('确定')}</Button>
         </Space>
       }
     >
       {/* 裁剪模式 — 单行 */}
       <div style={{ marginBottom: 12 }}>
-        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>裁剪</span>
+        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>{tf('裁剪')}</span>
         <Radio.Group
           size="small"
           value={local.crop_mode}
           onChange={(e) => update({ crop_mode: e.target.value })}
         >
           <Radio.Button value="mask_bbox">
-            <Tooltip title="按 SAM2 mask bbox 精确裁剪，去除透明边距"><AimOutlined /> 感知</Tooltip>
+            <Tooltip title={tf('按 SAM2 mask bbox 精确裁剪，去除透明边距')}><AimOutlined /> {tf('感知')}</Tooltip>
           </Radio.Button>
           <Radio.Button value="none">
-            <Tooltip title="保持原图尺寸，不裁剪"><PictureOutlined /> 原图</Tooltip>
+            <Tooltip title={tf('保持原图尺寸，不裁剪')}><PictureOutlined /> {tf('原图')}</Tooltip>
           </Radio.Button>
         </Radio.Group>
       </div>
 
       {/* 输出尺寸 — 单行 */}
       <div style={{ marginBottom: 12 }}>
-        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>尺寸</span>
+        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>{tf('尺寸')}</span>
         <Radio.Group
           size="small"
           value={local.output_size ?? 'origin'}
           onChange={(e) => update({ output_size: e.target.value === 'origin' ? null : Number(e.target.value) })}
         >
-          <Radio.Button value="origin">原始</Radio.Button>
+          <Radio.Button value="origin">{tf('原始')}</Radio.Button>
           <Radio.Button value={512}>512</Radio.Button>
           <Radio.Button value={768}>768</Radio.Button>
           <Radio.Button value={1024}>1024</Radio.Button>
@@ -173,29 +174,29 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
 
       {/* 批量策略 — 单行 */}
       <div style={{ marginBottom: 12 }}>
-        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>批量</span>
+        <span style={{ fontSize: 12, color: '#888', marginRight: 8 }}>{tf('批量')}</span>
         <Radio.Group
           size="small"
           value={local.use_propagate ? 'propagate' : 'single'}
           onChange={(e) => update({ use_propagate: e.target.value === 'propagate' })}
         >
           <Radio.Button value="propagate">
-            <Tooltip title="SAM2 时序传播，每帧独立对齐（推荐）"><VideoCameraOutlined /> 传播</Tooltip>
+            <Tooltip title={tf('SAM2 时序传播，每帧独立对齐（推荐）')}><VideoCameraOutlined /> {tf('传播')}</Tooltip>
           </Radio.Button>
           <Radio.Button value="single">
-            <Tooltip title="逐帧单独处理"><PictureOutlined /> 单帧</Tooltip>
+            <Tooltip title={tf('逐帧单独处理')}><PictureOutlined /> {tf('单帧')}</Tooltip>
           </Radio.Button>
         </Radio.Group>
       </div>
 
       {/* ── 边缘羽化参数（动态控制，避免误操作）── */}
-      <Divider orientation="left" plain>边缘羽化</Divider>
+      <Divider orientation="left" plain>{tf('边缘羽化')}</Divider>
 
       {/* 边缘收缩 */}
       <div style={{ marginBottom: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
           <span style={{ fontSize: 12, color:'#666' }}>
-            <Tooltip title="收缩前景 mask 边缘，值越大抠图区域越小，可去除边缘杂色">
+            <Tooltip title={tf('收缩前景 mask 边缘，值越大抠图区域越小，可去除边缘杂色')}>
               收缩强度
             </Tooltip>
           </span>
@@ -219,7 +220,7 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
       <div style={{ marginBottom: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
           <span style={{ fontSize: 12, color:'#666' }}>
-            <Tooltip title="扩张 mask 生成渐变过渡带，值越大羽化范围越宽">
+            <Tooltip title={tf('扩张 mask 生成渐变过渡带，值越大羽化范围越宽')}>
               羽化宽度
             </Tooltip>
           </span>
@@ -243,7 +244,7 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
       <div style={{ marginBottom: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
           <span style={{ fontSize: 12, color:'#666' }}>
-            <Tooltip title="高斯模糊 sigma 值，控制边缘渐变的平滑程度">
+            <Tooltip title={tf('高斯模糊 sigma 值，控制边缘渐变的平滑程度')}>
               模糊强度
             </Tooltip>
           </span>
@@ -263,11 +264,11 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
         </div>
       </div>
 
-      <Divider orientation="left" plain>预览</Divider>
+      <Divider orientation="left" plain>{tf('预览')}</Divider>
 
       {/* 预览按钮 + 缩略图紧凑排列 */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 8 }}>
-        <Tooltip title="对当前帧跑 SAM2，显示真实裁剪框与效果">
+        <Tooltip title={tf('对当前帧跑 SAM2，显示真实裁剪框与效果')}>
           <Button
             size="small"
             icon={<EyeOutlined />}
@@ -281,7 +282,7 @@ const MattingAdvancedDrawer: React.FC<Props> = ({
         {previewCropped && (
           <img
             src={previewCropped}
-            alt="裁剪效果"
+            alt={tf('裁剪效果')}
             style={{ width: 80, height: 80, objectFit: 'cover', borderRadius: 4, border: '1px solid #d9d9d9' }}
           />
         )}

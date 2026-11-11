@@ -2,7 +2,15 @@ import React, { createContext, useContext, useMemo, useState, useCallback, type 
 import { ConfigProvider, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
-import type { Language } from '../../../i18n';
+import jaJP from 'antd/locale/ja_JP';
+import koKR from 'antd/locale/ko_KR';
+import frFR from 'antd/locale/fr_FR';
+import ruRU from 'antd/locale/ru_RU';
+import esES from 'antd/locale/es_ES';
+import arEG from 'antd/locale/ar_EG';
+import deDE from 'antd/locale/de_DE';
+import ptBR from 'antd/locale/pt_BR';
+import { languageDir, type Language } from '../../../i18n';
 import { lightTheme, darkTheme } from '../config/theme';
 
 export type AdminThemeMode = 'light' | 'dark';
@@ -54,7 +62,14 @@ export const AdminThemeProvider: React.FC<AdminThemeProviderProps> = ({
   }, [mode, setMode]);
 
   const algorithm = mode === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm;
-  const locale = language === 'en-US' ? enUS : zhCN;
+  // antd 内置文案（分页/空态/日期等）跟随界面语言
+  const antdLocales = {
+    'zh-CN': zhCN, 'en-US': enUS, 'ja-JP': jaJP, 'ko-KR': koKR,
+    'fr-FR': frFR, 'ru-RU': ruRU, 'es-ES': esES, 'ar-SA': arEG, 'de-DE': deDE, 'pt-BR': ptBR,
+  } as const;
+  const locale = antdLocales[language as keyof typeof antdLocales] || zhCN;
+  // RTL 语言（阿拉伯语）→ antd 组件整体镜像
+  const direction = languageDir(language);
   const baseTheme = mode === 'dark' ? darkTheme : lightTheme;
 
   const value = useMemo(
@@ -66,6 +81,7 @@ export const AdminThemeProvider: React.FC<AdminThemeProviderProps> = ({
     <AdminThemeContext.Provider value={value}>
       <ConfigProvider
         locale={locale}
+        direction={direction}
         theme={{
           ...baseTheme,
           algorithm,

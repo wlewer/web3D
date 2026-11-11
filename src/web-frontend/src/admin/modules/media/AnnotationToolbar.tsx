@@ -13,6 +13,7 @@ import {
   PlusCircleOutlined,
   MinusCircleOutlined,
 } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 export type ToolMode = 'box' | 'polygon' | 'lasso' | 'pos_point' | 'neg_point';
 
@@ -31,31 +32,31 @@ const TOOLS: { key: ToolMode; icon: React.ReactNode; label: string; hint: string
   {
     key: 'box',
     icon: <BorderOutlined style={{ fontSize: 18 }} />,
-    label: '框选',
+    label: tf('框选'),
     hint: '拖拽画矩形框',
   },
   {
     key: 'polygon',
     icon: <EditOutlined style={{ fontSize: 18 }} />,
-    label: '多边形',
+    label: tf('多边形'),
     hint: '点击添加顶点',
   },
   {
     key: 'lasso',
     icon: <LassoIcon />,
-    label: '套索',
+    label: tf('套索'),
     hint: '按住拖动圈选',
   },
   {
     key: 'pos_point',
     icon: <PlusCircleOutlined style={{ fontSize: 18, color: '#16a34a' }} />,
-    label: '前景点',
+    label: tf('前景点'),
     hint: '标记前景(+)',
   },
   {
     key: 'neg_point',
     icon: <MinusCircleOutlined style={{ fontSize: 18, color: '#dc2626' }} />,
-    label: '背景点',
+    label: tf('背景点'),
     hint: '标记背景(-)',
   },
 ];

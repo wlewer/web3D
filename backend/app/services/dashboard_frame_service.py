@@ -161,7 +161,8 @@ async def fetch_raw(
 
         try:
             async with httpx.AsyncClient(
-                timeout=timeout, follow_redirects=False
+                timeout=timeout, follow_redirects=False,
+                trust_env=False,   # 同 media-proxy：NO_PROXY=[::1] 会让 httpx 构造期抛 InvalidURL
             ) as client:
                 async with client.stream(
                     method,

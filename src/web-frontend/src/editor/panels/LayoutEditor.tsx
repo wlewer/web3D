@@ -34,6 +34,7 @@ import {
   DragOutlined,
 } from '@ant-design/icons';
 import { useEditorStore } from '../store/editorStore';
+import { tf } from '@/i18n/dict';
 
 /** LayoutEditor 组件属性 */
 export interface LayoutEditorProps {
@@ -133,7 +134,7 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
       <Row gutter={[8, 8]}>
         <Col span={12}>
           <Space size={4} direction="vertical" style={{ width: '100%' }}>
-            <span style={{ fontSize: 11, color: '#8c8c8c' }}>宽度</span>
+            <span style={{ fontSize: 11, color: '#8c8c8c' }}>{tf('宽度')}</span>
             <SizeInput
               value={width}
               onChange={(val) => updateStyle({ width: val })}
@@ -142,7 +143,7 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
         </Col>
         <Col span={12}>
           <Space size={4} direction="vertical" style={{ width: '100%' }}>
-            <span style={{ fontSize: 11, color: '#8c8c8c' }}>高度</span>
+            <span style={{ fontSize: 11, color: '#8c8c8c' }}>{tf('高度')}</span>
             <SizeInput
               value={height}
               onChange={(val) => updateStyle({ height: val })}
@@ -162,22 +163,22 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
         size="small"
       >
         <Radio.Button value="block">
-          <Tooltip title="块级布局">
+          <Tooltip title={tf('块级布局')}>
             <BlockOutlined /> 块级
           </Tooltip>
         </Radio.Button>
         <Radio.Button value="flex">
-          <Tooltip title="Flex 弹性布局">
+          <Tooltip title={tf('Flex 弹性布局')}>
             <AppstoreOutlined /> Flex
           </Tooltip>
         </Radio.Button>
         <Radio.Button value="grid">
-          <Tooltip title="Grid 网格布局">
+          <Tooltip title={tf('Grid 网格布局')}>
             <TableOutlined /> Grid
           </Tooltip>
         </Radio.Button>
         <Radio.Button value="inline-block">
-          <Tooltip title="行内块">
+          <Tooltip title={tf('行内块')}>
             <DragOutlined /> 行内块
           </Tooltip>
         </Radio.Button>
@@ -192,7 +193,7 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
 
           {/* 方向 */}
           <Space direction="vertical" size={8} style={{ width: '100%', marginBottom: 12 }}>
-            <span style={{ fontSize: 12, color: '#595959' }}>方向</span>
+            <span style={{ fontSize: 12, color: '#595959' }}>{tf('方向')}</span>
             <Radio.Group
               value={flexDirection}
               onChange={(e) => updateStyle({ flexDirection: e.target.value })}
@@ -200,22 +201,22 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
               size="small"
             >
               <Radio.Button value="row">
-                <Tooltip title="水平排列">
+                <Tooltip title={tf('水平排列')}>
                   <ArrowRightOutlined /> 水平
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="column">
-                <Tooltip title="垂直排列">
+                <Tooltip title={tf('垂直排列')}>
                   <ArrowDownOutlined /> 垂直
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="row-reverse">
-                <Tooltip title="水平反向">
+                <Tooltip title={tf('水平反向')}>
                   <ArrowLeftOutlined /> 水平反向
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="column-reverse">
-                <Tooltip title="垂直反向">
+                <Tooltip title={tf('垂直反向')}>
                   <ArrowUpOutlined /> 垂直反向
                 </Tooltip>
               </Radio.Button>
@@ -232,28 +233,28 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
               size="small"
             >
               <Radio.Button value="flex-start">
-                <Tooltip title="起点对齐">
+                <Tooltip title={tf('起点对齐')}>
                   <AlignLeftOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="center">
-                <Tooltip title="居中对齐">
+                <Tooltip title={tf('居中对齐')}>
                   <AlignCenterOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="flex-end">
-                <Tooltip title="终点对齐">
+                <Tooltip title={tf('终点对齐')}>
                   <AlignRightOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="space-between">
-                <Tooltip title="两端对齐">
+                <Tooltip title={tf('两端对齐')}>
                   <SwapOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="space-around">
-                <Tooltip title="均匀分布">
-                  <span>环绕</span>
+                <Tooltip title={tf('均匀分布')}>
+                  <span>{tf('环绕')}</span>
                 </Tooltip>
               </Radio.Button>
             </Radio.Group>
@@ -269,23 +270,23 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
               size="small"
             >
               <Radio.Button value="flex-start">
-                <Tooltip title="顶部对齐">
+                <Tooltip title={tf('顶部对齐')}>
                   <VerticalAlignTopOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="center">
-                <Tooltip title="居中对齐">
+                <Tooltip title={tf('居中对齐')}>
                   <VerticalAlignMiddleOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="flex-end">
-                <Tooltip title="底部对齐">
+                <Tooltip title={tf('底部对齐')}>
                   <VerticalAlignBottomOutlined />
                 </Tooltip>
               </Radio.Button>
               <Radio.Button value="stretch">
-                <Tooltip title="拉伸填满">
-                  <span>拉伸</span>
+                <Tooltip title={tf('拉伸填满')}>
+                  <span>{tf('拉伸')}</span>
                 </Tooltip>
               </Radio.Button>
             </Radio.Group>
@@ -293,16 +294,16 @@ export const LayoutEditor: React.FC<LayoutEditorProps> = ({ nodeId }) => {
 
           {/* 换行 */}
           <Space direction="vertical" size={8} style={{ width: '100%' }}>
-            <span style={{ fontSize: 12, color: '#595959' }}>换行</span>
+            <span style={{ fontSize: 12, color: '#595959' }}>{tf('换行')}</span>
             <Radio.Group
               value={flexWrap}
               onChange={(e) => updateStyle({ flexWrap: e.target.value })}
               buttonStyle="solid"
               size="small"
             >
-              <Radio.Button value="nowrap">不换行</Radio.Button>
-              <Radio.Button value="wrap">换行</Radio.Button>
-              <Radio.Button value="wrap-reverse">反向换行</Radio.Button>
+              <Radio.Button value="nowrap">{tf('不换行')}</Radio.Button>
+              <Radio.Button value="wrap">{tf('换行')}</Radio.Button>
+              <Radio.Button value="wrap-reverse">{tf('反向换行')}</Radio.Button>
             </Radio.Group>
           </Space>
         </>

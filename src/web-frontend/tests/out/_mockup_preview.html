@@ -1,0 +1,223 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{height:100%;margin:0;background:#0b0d12}</style></head><body><div class="uv2-root">
+<style>
+  :root{--bg:#0b0d12;--panel:#141821;--panel2:#1b2029;--line:#2a3040;--txt:#e7ecf3;--sub:#8b95a7;--brand:#2f6bff;--ok:#18b26b;--warn:#f5a524;--danger:#f04438;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1320px;margin:0 auto;padding:18px}
+  .hdr{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+  .hdr h1{font-size:16px;margin:0;font-weight:650}
+  .chip{font-size:11px;color:var(--sub);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+  .steps{display:flex;gap:8px;margin:10px 0 16px}
+  .step{flex:1;display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);cursor:pointer}
+  .step .n{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;background:#232a36;color:var(--sub)}
+  .step.on{border-color:var(--brand);box-shadow:0 0 0 1px var(--brand) inset}
+  .step.on .n{background:var(--brand);color:#fff}
+  .step.done .n{background:var(--ok);color:#fff}
+  .step b{font-weight:600}
+  .step small{color:var(--sub);font-size:11px}
+  .grid{display:grid;grid-template-columns:260px 1fr 320px;gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .card h3{margin:0;padding:10px 12px;font-size:12px;color:var(--sub);font-weight:600;border-bottom:1px solid var(--line)}
+  /* 左：队列 */
+  .q{padding:8px}
+  .qi{display:flex;align-items:center;gap:8px;padding:8px;border-radius:9px;cursor:pointer;border:1px solid transparent}
+  .qi:hover{background:var(--panel2)}
+  .qi.on{background:rgba(47,107,255,.12);border-color:rgba(47,107,255,.5)}
+  .dot{width:8px;height:8px;border-radius:50%;background:#3a4354;flex:none}
+  .dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.run{background:var(--brand)}
+  .qi .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qi .st{font-size:10px;color:var(--sub)}
+  .qi input{width:100%;background:transparent;border:1px solid transparent;color:var(--txt);font:inherit;padding:1px 3px;border-radius:5px}
+  .qi input:focus{outline:none;border-color:var(--brand);background:#0f131b}
+  /* 中：预览 */
+  .stage{position:relative;height:430px;background:radial-gradient(80% 70% at 50% 40%,#161b26,#0a0c11 70%);display:grid;place-items:center}
+  .fake3d{width:210px;height:260px;border-radius:14px;background:
+      radial-gradient(circle at 50% 32%,rgba(120,170,255,.55),transparent 46%),
+      radial-gradient(circle at 50% 68%,rgba(80,120,220,.35),transparent 52%),
+      linear-gradient(180deg,#1d2740,#0d1018);
+      box-shadow:0 0 60px rgba(70,120,255,.25) inset;position:relative}
+  .ring{position:absolute;left:50%;top:46%;width:120px;height:120px;transform:translate(-50%,-50%);border-radius:50%;border:6px solid rgba(255,255,255,.55);box-shadow:0 0 0 1px rgba(0,0,0,.25) inset}
+  .ring:before,.ring:after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:rgba(255,90,90,.8);transform:translateX(-50%)}
+  .ring:after{transform:translateX(-50%) rotate(90deg)}
+  .tl{position:absolute;left:10px;top:10px;display:flex;gap:6px}
+  .pill{background:rgba(0,0,0,.55);border:1px solid var(--line);color:var(--sub);border-radius:999px;padding:3px 9px;font-size:11px}
+  .toolbar{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;gap:6px;background:rgba(16,20,28,.92);border:1px solid var(--line);border-radius:12px;padding:6px}
+  .tb{white-space:nowrap;padding:6px 10px;border-radius:8px;border:1px solid transparent;color:var(--sub);font-size:12px;cursor:pointer}
+  .tb.on{background:#0f1524;color:#fff;border-color:var(--brand)}
+  .device{position:absolute;right:10px;top:10px;display:flex;gap:4px;background:rgba(16,20,28,.9);border:1px solid var(--line);border-radius:9px;padding:3px}
+  .device span{padding:3px 8px;font-size:11px;color:var(--sub);border-radius:7px;cursor:pointer}
+  .device span.on{background:var(--brand);color:#fff}
+  /* 右：参数 */
+  .p{padding:10px 12px}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0}
+  .lbl{color:var(--sub);font-size:12px}
+  .sw{width:36px;height:20px;border-radius:999px;background:#2b3342;position:relative;cursor:pointer;flex:none}
+  .sw i{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}
+  .sw.on{background:var(--brand)} .sw.on i{left:18px}
+  .slider{height:4px;border-radius:2px;background:#2b3342;position:relative;margin:8px 0 2px}
+  .slider i{position:absolute;top:-5px;left:62%;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--brand)}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg span{flex:1;text-align:center;padding:5px 0;font-size:12px;color:var(--sub);cursor:pointer}
+  .seg span.on{background:var(--brand);color:#fff}
+  .poster{height:86px;border-radius:9px;border:1px dashed var(--line);display:grid;place-items:center;color:var(--sub);font-size:11px;background:#10141c}
+  .btns{display:flex;gap:8px;margin-top:12px}
+  .btn{flex:1;padding:9px 0;text-align:center;border-radius:9px;border:1px solid var(--line);cursor:pointer;font-size:13px}
+  .btn.pri{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
+  .btn.ghost{color:var(--sub)}
+  /* 步骤面板 */
+  .pane{display:none}
+  .pane.on{display:block}
+  .drop{border:1.5px dashed #33405a;border-radius:12px;padding:34px;text-align:center;background:#0f131b}
+  .drop b{display:block;font-size:14px;margin-bottom:6px}
+  .drop small{color:var(--sub)}
+  .files{margin-top:10px;display:grid;gap:6px}
+  .f{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--panel2);border-radius:9px}
+  .f .sz{margin-left:auto;color:var(--sub);font-size:11px}
+  .f input{flex:1;background:#0f131b;border:1px solid var(--line);border-radius:7px;color:var(--txt);padding:5px 8px;font:inherit}
+  .hint{color:var(--sub);font-size:11px;margin-top:8px}
+  .chk{display:grid;gap:6px;margin-top:8px}
+  .chk div{display:flex;align-items:center;gap:8px;font-size:12px}
+  .bad{color:var(--danger)} .good{color:var(--ok)} .warnx{color:var(--warn)}
+  .bar{height:6px;border-radius:3px;background:#242b37;overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;width:38%;background:linear-gradient(90deg,#2f6bff,#6aa1ff)}
+  .kbd{border:1px solid var(--line);border-radius:5px;padding:0 5px;font-size:11px;color:var(--sub)}
+
+.uv2-root{background:#0b0d12;color:#e7ecf3;border-radius:12px;padding:4px}
+</style>
+
+<div class="wrap">
+  <div class="hdr">
+    <h1>上传向导 v2</h1><span class="chip">批量队列 3 / 8</span>
+    <span class="chip">每一步只填“必须由人决定”的东西</span>
+    <span style="margin-left:auto" class="chip">设计样稿 · 非实现</span>
+  </div>
+
+  <div class="steps">
+    <div class="step done" data-p="1"><span class="n">1</span><div><b>选文件</b><br><small>拖入 + 改名字（其余全默认）</small></div></div>
+    <div class="step on" data-p="2"><span class="n">2</span><div><b>摆正与开场画面</b><br><small>朝向 · 海报 = 坐标系</small></div></div>
+    <div class="step" data-p="3"><span class="n">3</span><div><b>碰撞（可选）</b><br><small>开关 + 档位，可套用到全部</small></div></div>
+    <div class="step" data-p="4"><span class="n">4</span><div><b>发布</b><br><small>缺项阻断，逐项确认</small></div></div>
+  </div>
+
+  <!-- ① 选文件 -->
+  <div class="pane" id="p1">
+    <div class="card">
+      <h3>第 1 步 · 只做两件事：收文件、确认名字</h3>
+      <div class="p" style="padding:16px">
+        <div class="drop">
+          <b>点击或拖拽 .sog / .ply / .spz / .splat 到这里</b>
+          <small>支持多选 · 大文件走后台转换 · 每个模型独立目录（不再问分类/标签/主题色）</small>
+        </div>
+        <div class="files">
+          <div class="f"><span class="dot ok"></span><input value="杭州阿里总部" /><span class="sz">139.0 MB · SOG</span></div>
+          <div class="f"><span class="dot ok"></span><input value="金台寺" /><span class="sz">65.4 MB · SOG</span></div>
+          <div class="f"><span class="dot warn"></span><input value="赛博蛇女" /><span class="sz">28.1 MB · SOG · 待摆正</span></div>
+        </div>
+        <div class="hint">名字默认取文件名，想改就地点一下改；分类/显示名/主题色/首页开关都<b>不在这里问</b>（发布后仍可在模型编辑里改，或批量默认）。</div>
+        <div class="btns"><div class="btn ghost">取消</div><div class="btn pri">下一步 · 逐个摆正（3 个）</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 摆正与海报 -->
+  <div class="pane on" id="p2">
+    <div class="grid">
+      <!-- 队列 -->
+      <div class="card">
+        <h3>队列（3/8）· 点击切换</h3>
+        <div class="q">
+          <div class="qi"><span class="dot ok"></span><div class="nm">杭州阿里总部</div><span class="st">已完成</span></div>
+          <div class="qi on"><span class="dot run"></span><div class="nm">金台寺</div><span class="st">进行中</span></div>
+          <div class="qi"><span class="dot warn"></span><div class="nm">赛博蛇女</div><span class="st">缺：朝向/海报</span></div>
+          <div class="qi"><span class="dot"></span><div class="nm">办公楼</div><span class="st">未开始</span></div>
+          <div class="qi"><span class="dot"></span><div class="nm">宁夏腾格里沙漠酒店</div><span class="st">未开始</span></div>
+        </div>
+        <div class="p" style="border-top:1px solid var(--line)">
+          <div class="hint">切换模型会<b>各自保留草稿</b>（朝向/海报/碰撞/名称），
+            不用来回重调。<span class="kbd">↑</span><span class="kbd">↓</span> 或 <span class="kbd">Ctrl+→</span></div>
+        </div>
+      </div>
+
+      <!-- 预览 -->
+      <div class="card">
+        <h3>预览 · 金台寺</h3>
+        <div class="stage">
+          <div class="tl"><span class="pill">拖拽旋转</span><span class="pill">滚轮缩放</span></div>
+          <div class="device"><span class="on">电脑</span><span>手机竖屏</span><span>手机横屏</span></div>
+          <div class="fake3d"><div class="ring"></div></div>
+          <div class="toolbar">
+            <div class="tb">① 摆正</div><div class="tb">竖线摆正</div><div class="tb">平面摆正</div>
+            <div class="tb on">旋转</div><div class="tb">回到开场画面</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 参数 -->
+      <div class="card">
+        <h3>这一步只有 3 个决定</h3>
+        <div class="p">
+          <div class="row"><span class="lbl">开场画面（=海报+坐标系）</span><span class="good">已设置</span></div>
+          <div class="poster">用当前视角作开场画面（自动存为海报）</div>
+          <div class="row"><span class="lbl">视场角 FOV</span><b>60°</b></div>
+          <div class="slider"><i></i></div>
+          <div class="row"><span class="lbl">自动旋转展示</span><div class="sw on"><i></i></div></div>
+          <div class="row"><span class="lbl">方向 / 转速</span><div class="seg" style="width:150px"><span>逆时针</span><span class="on">顺时针</span></div></div>
+          <div class="hint">朝向没设 → 发布时<b>阻断</b>（避免前端看到倒立）；海报必与开场画面一致（同一份 camera_params）。</div>
+          <div class="btns"><div class="btn ghost">上一个</div><div class="btn pri">保存并下一个</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 碰撞 -->
+  <div class="pane" id="p3">
+    <div class="card">
+      <h3>第 3 步 · 碰撞（可选，但会算清代价）</h3>
+      <div class="p" style="padding:16px">
+        <div class="row"><span class="lbl">为这批模型生成碰撞体（行走模式需要）</span><div class="sw"><i></i></div></div>
+        <div class="row"><span class="lbl">档位</span><div class="seg" style="width:230px"><span>快</span><span class="on">标准</span><span>精细</span></div></div>
+        <div class="hint">按场景体积估算：金台寺 ≈ 6 分钟 · 办公楼 ≈ 22 分钟（GPU 独占，串行）。生成完会回写
+          <code>collision.walk_ok / horizontal</code>，日志逐条可查。</div>
+        <div class="bar"><i></i></div>
+        <div class="hint">已生成 1 / 3 · 当前：办公楼（体素化 38%）</div>
+        <div class="btns"><div class="btn ghost">跳过碰撞</div><div class="btn pri">套用到全部并开始</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 发布 -->
+  <div class="pane" id="p4">
+    <div class="card">
+      <h3>第 4 步 · 发布前逐项核对（缺项会红）</h3>
+      <div class="p" style="padding:16px">
+        <div class="chk">
+          <div><span class="good">●</span> 杭州阿里总部 <span class="good">名称✓ 朝向✓ 海报✓ 分类=建筑</span></div>
+          <div><span class="good">●</span> 金台寺 <span class="good">名称✓ 朝向✓ 海报✓ 分类=建筑风光</span></div>
+          <div><span class="bad">●</span> 赛博蛇女 <span class="bad">缺朝向（未设开场画面）</span> <span class="warnx">→ 去设置</span></div>
+          <div><span class="good">●</span> 办公楼 <span class="good">名称✓ 朝向✓ 海报✓ 分类=建筑</span> <span class="warnx">碰撞：未生成</span></div>
+        </div>
+        <div class="hint">批量发布 = 只发“全绿”的；有红项的模型留在队列里继续处理，不会半成品上线。</div>
+        <div class="btns"><div class="btn ghost">返回修改</div><div class="btn pri">发布 3 个（跳过 1 个缺项）</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  var cur=2;
+  function show(p){
+    cur=p;
+    document.querySelectorAll('.pane').forEach(function(el){el.classList.toggle('on', el.id==='p'+p)});
+    document.querySelectorAll('.step').forEach(function(el){el.classList.toggle('on', +el.dataset.p===p)});
+  }
+  document.querySelectorAll('.step').forEach(function(el){el.addEventListener('click',function(){show(+el.dataset.p)})});
+  document.querySelectorAll('.btn.pri').forEach(function(b){b.addEventListener('click',function(){ if(cur<4) show(cur+1); })});
+  document.querySelectorAll('.btn.ghost').forEach(function(b){b.addEventListener('click',function(){ if(cur>1) show(cur-1); })});
+  document.querySelectorAll('.sw').forEach(function(s){s.addEventListener('click',function(){s.classList.toggle('on')})});
+  document.querySelectorAll('.seg span, .device span, .tb').forEach(function(s){s.addEventListener('click',function(){
+    var p=s.parentElement; p.querySelectorAll('span,div').forEach(function(x){if(x.classList.contains('on'))x.classList.remove('on')});
+    s.classList.add('on');
+  })});
+</script>
+
+</div>
+</body></html>

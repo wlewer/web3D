@@ -20,6 +20,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from '../i18n';
 import { fetchPublicModels } from '../pages/Gallery/gallery.api';
 import type { GalleryModelItem } from '../pages/Gallery/gallery.api';
+import { tf } from '@/i18n/dict';
 
 // ==================== 类型定义 ====================
 
@@ -222,7 +223,7 @@ export function ModelSwitcherSidebar({
         {/* 折叠按钮（点击收起面板） */}
         <button
           onClick={() => setCollapsed(true)}
-          title="收起面板（hover 面板或点击箭头展开）"
+          title={tf('收起面板（hover 面板或点击箭头展开）')}
           style={{
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             width: 28, height: 28, borderRadius: '50%',

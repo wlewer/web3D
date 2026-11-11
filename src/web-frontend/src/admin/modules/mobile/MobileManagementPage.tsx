@@ -58,6 +58,7 @@ import {
 } from '@ant-design/icons';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 // axiosInstance baseURL 已包含 /api/v1，此处只需拼相对路径
 const API_BASE = '';
@@ -124,11 +125,11 @@ function formatFileSize(bytes?: number): string {
 }
 
 const statusMap: Record<string, { color: string; text: string }> = {
-  approved: { color: 'green', text: '已通过' },
-  pending: { color: 'gold', text: '待审核' },
-  rejected: { color: 'red', text: '已驳回' },
-  archived: { color: 'default', text: '已归档' },
-  disabled: { color: '#999', text: '已禁用' },
+  approved: { color: 'green', text: tf('已通过') },
+  pending: { color: 'gold', text: tf('待审核') },
+  rejected: { color: 'red', text: tf('已驳回') },
+  archived: { color: 'default', text: tf('已归档') },
+  disabled: { color: '#999', text: tf('已禁用') },
 };
 
 const categoryMap: Record<string, string> = {
@@ -197,7 +198,7 @@ export const MobileManagementPage: React.FC = () => {
       })));
       setModelTotal(resp.data?.total || 0);
     } catch (err: any) {
-      message.error('获取手机端模型失败: ' + (err?.message || ''));
+      message.error(tf('获取手机端模型失败:') + (err?.message || ''));
     } finally {
       setModelsLoading(false);
     }
@@ -212,7 +213,7 @@ export const MobileManagementPage: React.FC = () => {
       message.success(checked ? '已显示在手机端' : '已隐藏于手机端');
       window.dispatchEvent(new Event('mobile:updated'));
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
       setModels(prev);
     }
   }, [models, fetchMobileModels]);
@@ -224,7 +225,7 @@ export const MobileManagementPage: React.FC = () => {
       const resp = await axiosInstance.get(`${API_BASE}/nav-menus/flat`, { params: { scope: 'mobile' } });
       setMenus(resp.data?.data || []);
     } catch (err: any) {
-      message.error('获取手机端菜单失败: ' + (err?.message || ''));
+      message.error(tf('获取手机端菜单失败:') + (err?.message || ''));
     } finally {
       setMenusLoading(false);
     }
@@ -241,7 +242,7 @@ export const MobileManagementPage: React.FC = () => {
       const resp = await axiosInstance.get(`${API_BASE}/components`, { params: { category: 'debug' } });
       setMobileComponents(resp.data?.data || []);
     } catch (err: any) {
-      message.error('获取手机端组件失败: ' + (err?.message || ''));
+      message.error(tf('获取手机端组件失败:') + (err?.message || ''));
     } finally {
       setComponentsLoading(false);
     }
@@ -253,7 +254,7 @@ export const MobileManagementPage: React.FC = () => {
       message.success(`组件「${record.display_name}」已${checked ? '激活' : '停用'}，手机端 30 秒内跟随生效`);
       fetchMobileComponents();
     } catch (err: any) {
-      message.error('更新组件状态失败: ' + (err?.response?.data?.detail || err?.message || ''));
+      message.error(tf('更新组件状态失败:') + (err?.response?.data?.detail || err?.message || ''));
     }
   }, [fetchMobileComponents]);
 
@@ -302,14 +303,14 @@ export const MobileManagementPage: React.FC = () => {
         show_in_mobile: editForm.show_in_mobile,
         mobile_visible: editForm.mobile_visible,
       });
-      message.success('手机端设置已保存');
+      message.success(tf('手机端设置已保存'));
       setEditTarget(null);
       await fetchMobileModels(modelPage, modelPageSize);
       fetchStats();
       // 与模型列表页(/admin/models)双向联动
       window.dispatchEvent(new Event('mobile:updated'));
     } catch (err: any) {
-      message.error('保存失败: ' + (err?.response?.data?.detail || err?.message || ''));
+      message.error(tf('保存失败:') + (err?.response?.data?.detail || err?.message || ''));
     } finally {
       setSavingModel(false);
     }
@@ -400,21 +401,21 @@ export const MobileManagementPage: React.FC = () => {
     try {
       const v = await form.validateFields();
       const payload: Record<string, any> = { label: { zh: v.zh || v.en, en: v.en || v.zh }, icon: v.icon || null, route: v.route, scope: 'mobile', terminal: 'app', menu_type: v.menu_type, is_visible: v.is_visible, component_key: v.component_key || null };
-      if (editingMenu) { await axiosInstance.put(`${API_BASE}/nav-menus/${editingMenu.id}`, payload); message.success('手机端菜单已更新'); }
-      else { await axiosInstance.post(`${API_BASE}/nav-menus`, payload); message.success('手机端菜单已创建'); }
+      if (editingMenu) { await axiosInstance.put(`${API_BASE}/nav-menus/${editingMenu.id}`, payload); message.success(tf('手机端菜单已更新')); }
+      else { await axiosInstance.post(`${API_BASE}/nav-menus`, payload); message.success(tf('手机端菜单已创建')); }
       setMenuModalOpen(false); await fetchMobileMenus(); await fetchStats();
       window.dispatchEvent(new Event('navmenu:updated')); window.dispatchEvent(new Event('mobile:updated'));
-    } catch (err: any) { message.error('保存失败: ' + (err?.message || '')); } finally { setSavingMenu(false); }
+    } catch (err: any) { message.error(tf('保存失败:') + (err?.message || '')); } finally { setSavingMenu(false); }
   };
   const deleteMenu = async (id: string) => {
-    try { await axiosInstance.delete(`${API_BASE}/nav-menus/${id}`); message.success('已删除'); await fetchMobileMenus(); await fetchStats(); window.dispatchEvent(new Event('navmenu:updated')); }
-    catch (err: any) { message.error('删除失败: ' + (err?.message || '')); }
+    try { await axiosInstance.delete(`${API_BASE}/nav-menus/${id}`); message.success(tf('已删除')); await fetchMobileMenus(); await fetchStats(); window.dispatchEvent(new Event('navmenu:updated')); }
+    catch (err: any) { message.error(tf('删除失败:') + (err?.message || '')); }
   };
 
   // ===== 模型表列定义（UnifiedTable 格式） =====
   const modelColumns = [
     {
-      title: '模型信息',
+      title: tf('模型信息'),
       key: 'info',
       width: 220,
       render: (_: any, r: MobileModelItem) => (
@@ -428,7 +429,7 @@ export const MobileManagementPage: React.FC = () => {
       ),
     },
     {
-      title: '显示',
+      title: tf('显示'),
       key: 'mobileVisible',
       width: 72,
       render: (_: any, r: MobileModelItem) => (
@@ -436,30 +437,30 @@ export const MobileManagementPage: React.FC = () => {
       ),
     },
     {
-      title: '首页',
+      title: tf('首页'),
       key: 'showOnHomepage',
       width: 70,
       render: (_: any, r: MobileModelItem) => (
         <Tag color={r.show_on_homepage ? 'blue' : 'default'}>{r.show_on_homepage ? '是' : '否'}</Tag>
       ),
     },
-    { title: '分类', dataIndex: 'category', key: 'category', width: 90, render: (c: string) => categoryMap[c] || c },
+    { title: tf('分类'), dataIndex: 'category', key: 'category', width: 90, render: (c: string) => categoryMap[c] || c },
     {
-      title: '状态', dataIndex: 'status', key: 'status', width: 90,
+      title: tf('状态'), dataIndex: 'status', key: 'status', width: 90,
       render: (s: string) => { const m = statusMap[s]; return m ? <Tag color={m.color}>{m.text}</Tag> : s; },
     },
-    { title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 170, render: (t: string) => (t ? new Date(t).toLocaleString('zh-CN') : '-') },
+    { title: tf('创建时间'), dataIndex: 'created_at', key: 'created_at', width: 170, render: (t: string) => (t ? new Date(t).toLocaleString('zh-CN') : '-') },
     {
-      title: '操作', key: 'action', width: 120, fixed: 'right' as const,
+      title: tf('操作'), key: 'action', width: 120, fixed: 'right' as const,
       render: (_: any, r: MobileModelItem) => (
         <Space size={4}>
-          <Tooltip title="编辑手机端属性（同步到 App / App 内可见）">
+          <Tooltip title={tf('编辑手机端属性（同步到 App / App 内可见）')}>
             <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEditModel(r)}>
-              编辑
+              {tf('编辑')}
             </Button>
           </Tooltip>
-          <Tooltip title="以手机尺寸预览（同款 viewer26 引擎）">
-            <Button type="link" size="small" onClick={() => openPreviewModel(r)}>预览</Button>
+          <Tooltip title={tf('以手机尺寸预览（同款 viewer26 引擎）')}>
+            <Button type="link" size="small" onClick={() => openPreviewModel(r)}>{tf('预览')}</Button>
           </Tooltip>
         </Space>
       ),
@@ -468,11 +469,11 @@ export const MobileManagementPage: React.FC = () => {
 
   // ===== 菜单表列（保持不变） =====
   const menuColumns = [
-    { title: '名称', key: 'name', render: (_: any, row: MobileNavMenu) => { const lb = labelText(row.label); return (<Space><span>{row.icon || '•'}</span><span>{lb.zh}{lb.en && lb.en !== lb.zh ? <span style={{ color: '#999' }}> / {lb.en}</span> : null}</span></Space>); } },
-    { title: '路由', dataIndex: 'route', key: 'route', ellipsis: true },
-    { title: '类型', dataIndex: 'menu_type', key: 'menu_type', width: 100, render: (t: number) => (<Tag color={t === 0 ? 'default' : t === 2 ? 'orange' : 'blue'}>{t === 0 ? '目录' : t === 2 ? '按钮' : '菜单'}</Tag>) },
-    { title: '可见', dataIndex: 'is_visible', key: 'is_visible', width: 80, render: (v: boolean) => (v ? <Tag color="green">是</Tag> : <Tag>否</Tag>) },
-    { title: '操作', key: 'action', width: 140, render: (_: any, row: MobileNavMenu) => (<Space><Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEditMenu(row)}>编辑</Button><Popconfirm title="确认删除？" onConfirm={() => deleteMenu(row.id)}><Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button></Popconfirm></Space>) },
+    { title: tf('名称'), key: 'name', render: (_: any, row: MobileNavMenu) => { const lb = labelText(row.label); return (<Space><span>{row.icon || '•'}</span><span>{lb.zh}{lb.en && lb.en !== lb.zh ? <span style={{ color: '#999' }}> / {lb.en}</span> : null}</span></Space>); } },
+    { title: tf('路由'), dataIndex: 'route', key: 'route', ellipsis: true },
+    { title: tf('类型'), dataIndex: 'menu_type', key: 'menu_type', width: 100, render: (t: number) => (<Tag color={t === 0 ? 'default' : t === 2 ? 'orange' : 'blue'}>{t === 0 ? '目录' : t === 2 ? '按钮' : '菜单'}</Tag>) },
+    { title: tf('可见'), dataIndex: 'is_visible', key: 'is_visible', width: 80, render: (v: boolean) => (v ? <Tag color="green">{tf('是')}</Tag> : <Tag>{tf('否')}</Tag>) },
+    { title: tf('操作'), key: 'action', width: 140, render: (_: any, row: MobileNavMenu) => (<Space><Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEditMenu(row)}>{tf('编辑')}</Button><Popconfirm title={tf('确认删除？')} onConfirm={() => deleteMenu(row.id)}><Button type="link" size="small" danger icon={<DeleteOutlined />}>{tf('删除')}</Button></Popconfirm></Space>) },
   ];
 
   // ===== Tab 定义 =====
@@ -495,7 +496,7 @@ export const MobileManagementPage: React.FC = () => {
     try {
       const { data } = await axiosInstance.put(`${API_BASE}/settings/mobile-build-config`, { value: buildCfg });
       setBuildCfg(data.value);
-      message.success('打包配置已保存（打包脚本打 APK 时自动拉取）');
+      message.success(tf('打包配置已保存（打包脚本打 APK 时自动拉取）'));
     } catch (e: any) {
       message.error(e?.response?.data?.detail || '保存失败');
     } finally {
@@ -506,14 +507,14 @@ export const MobileManagementPage: React.FC = () => {
   const tabItems: TabsProps['items'] = [
     {
       key: 'models',
-      label: (<span><MobileOutlined /> 手机端模型 <Tag color="purple" style={{ marginLeft: 4 }}>{stats.mobileEnabled}</Tag></span>),
+      label: (<span><MobileOutlined /> {tf('手机端模型')} <Tag color="purple" style={{ marginLeft: 4 }}>{stats.mobileEnabled}</Tag></span>),
       children: (
         <Card styles={{ body: { padding: 8 } }}>
           <Alert
             type="info"
             showIcon
             style={{ marginBottom: 8, fontSize: 12, padding: '4px 8px' }}
-            message={<span style={{ fontSize: 12 }}>列表展示已同步到手机端的模型（L1 准入）；「显示」开关（L2）仅控制手机端 App 是否渲染，关闭后模型仍在此列表中。</span>}
+            message={<span style={{ fontSize: 12 }}>{tf('列表展示已同步到手机端的模型（L1 准入）；「显示」开关（L2）仅控制手机端 App 是否渲染，关闭后模型仍在此列表中。')}</span>}
           />
           <UnifiedTable
             storageKey="admin_mobile_models"
@@ -539,16 +540,16 @@ export const MobileManagementPage: React.FC = () => {
             }}
             toolbar={(
               <Space size={8}>
-                <span style={{ fontSize: 13 }}>已同步 <Tag color="purple">{stats.mobileEnabled}</Tag> 条</span>
-                <span style={{ fontSize: 13 }}>· 手机端可见 <Tag color="green">{stats.mobileVisible ?? 0}</Tag> 条</span>
-                <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchMobileModels(modelPage, modelPageSize)}>刷新</Button>
+                <span style={{ fontSize: 13 }}>{tf('已同步')} <Tag color="purple">{stats.mobileEnabled}</Tag> {tf('条')}</span>
+                <span style={{ fontSize: 13 }}>· 手机端可见 <Tag color="green">{stats.mobileVisible ?? 0}</Tag> {tf('条')}</span>
+                <Button size="small" icon={<ReloadOutlined />} onClick={() => fetchMobileModels(modelPage, modelPageSize)}>{tf('刷新')}</Button>
               </Space>
             )}
             actions={(
               <Space>
-                <Tooltip title="前往模型列表管理更多模型的手机端开关">
+                <Tooltip title={tf('前往模型列表管理更多模型的手机端开关')}>
                   <Button icon={<CheckCircleOutlined />} onClick={() => window.location.href = '/admin#/admin/models'}>
-                    模型列表
+                    {tf('模型列表')}
                   </Button>
                 </Tooltip>
               </Space>
@@ -561,12 +562,12 @@ export const MobileManagementPage: React.FC = () => {
     },
     {
       key: 'menus',
-      label: (<span><MobileOutlined /> 手机端菜单 <Tag style={{ marginLeft: 4 }}>{stats.mobileMenus}</Tag></span>),
+      label: (<span><MobileOutlined /> {tf('手机端菜单')} <Tag style={{ marginLeft: 4 }}>{stats.mobileMenus}</Tag></span>),
       children: (
         <Card>
           <Space style={{ marginBottom: 16 }} wrap>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateMenu}>新增手机端菜单</Button>
-            <Button icon={<ReloadOutlined />} onClick={fetchMobileMenus}>刷新</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreateMenu}>{tf('新增手机端菜单')}</Button>
+            <Button icon={<ReloadOutlined />} onClick={fetchMobileMenus}>{tf('刷新')}</Button>
             <Alert type="success" showIcon style={{ marginLeft: 8 }} message="维护 scope=mobile 的导航菜单，手机端 App 启动后从 /api/v1/nav-menus?scope=mobile 拉取并渲染" />
           </Space>
           <UnifiedTable
@@ -586,11 +587,11 @@ export const MobileManagementPage: React.FC = () => {
       // ★ 2026-10-25：手机端插件组件总开关（category=debug 的 registered_components）
       //   激活/停用 → 手机端 debug-panel.js 每 30s 轮询 /api/v1/components 自动跟随
       key: 'components',
-      label: (<span><BugOutlined /> 手机端组件 <Tag color="geekblue" style={{ marginLeft: 4 }}>{mobileComponents.filter((c) => c.is_active).length}</Tag></span>),
+      label: (<span><BugOutlined /> {tf('手机端组件')} <Tag color="geekblue" style={{ marginLeft: 4 }}>{mobileComponents.filter((c) => c.is_active).length}</Tag></span>),
       children: (
         <Card>
           <Space style={{ marginBottom: 16 }} wrap>
-            <Button icon={<ReloadOutlined />} onClick={fetchMobileComponents}>刷新</Button>
+            <Button icon={<ReloadOutlined />} onClick={fetchMobileComponents}>{tf('刷新')}</Button>
             <Alert
               type="info"
               showIcon
@@ -602,16 +603,16 @@ export const MobileManagementPage: React.FC = () => {
             rowKey="id"
             columns={[
               {
-                title: '组件', dataIndex: 'component_type', key: 'component_type',
+                title: tf('组件'), dataIndex: 'component_type', key: 'component_type',
                 render: (t: string, r: MobileComponentItem) => (
                   <Space><span style={{ fontSize: 16 }}>{r.icon || '🧩'}</span><code>{t}</code></Space>
                 ),
               },
-              { title: '显示名', dataIndex: 'display_name', key: 'display_name', width: 150 },
-              { title: '说明', dataIndex: 'description', key: 'description', ellipsis: true },
-              { title: '分类', dataIndex: 'category', key: 'category', width: 90, render: (c: string) => <Tag color="geekblue">{c}</Tag> },
+              { title: tf('显示名'), dataIndex: 'display_name', key: 'display_name', width: 150 },
+              { title: tf('说明'), dataIndex: 'description', key: 'description', ellipsis: true },
+              { title: tf('分类'), dataIndex: 'category', key: 'category', width: 90, render: (c: string) => <Tag color="geekblue">{c}</Tag> },
               {
-                title: '激活', dataIndex: 'is_active', key: 'is_active', width: 100,
+                title: tf('激活'), dataIndex: 'is_active', key: 'is_active', width: 100,
                 render: (v: boolean, r: MobileComponentItem) => (
                   <Switch
                     checked={v}
@@ -632,21 +633,21 @@ export const MobileManagementPage: React.FC = () => {
     },
     {
       key: 'sync',
-      label: (<span><CloudSyncOutlined /> 同步概览</span>),
+      label: (<span><CloudSyncOutlined /> {tf('同步概览')}</span>),
       children: (
         <div>
           <Row gutter={16} style={{ marginBottom: 16 }}>
             <Col span={6}>
-              <Card><Statistic title="模型库总量" value={stats.total} valueStyle={{ color: '#1677ff' }} /></Card>
+              <Card><Statistic title={tf('模型库总量')} value={stats.total} valueStyle={{ color: '#1677ff' }} /></Card>
             </Col>
             <Col span={6}>
-              <Card><Statistic title="已同步手机端" value={stats.mobileEnabled} valueStyle={{ color: '#722ed1' }} /></Card>
+              <Card><Statistic title={tf('已同步手机端')} value={stats.mobileEnabled} valueStyle={{ color: '#722ed1' }} /></Card>
             </Col>
             <Col span={6}>
-              <Card><Statistic title="手机端菜单数" value={stats.mobileMenus} valueStyle={{ color: '#52c41a' }} /></Card>
+              <Card><Statistic title={tf('手机端菜单数')} value={stats.mobileMenus} valueStyle={{ color: '#52c41a' }} /></Card>
             </Col>
             <Col span={6}>
-              <Card><Statistic title="同步率" value={stats.total ? Math.round(stats.mobileEnabled / stats.total * 100) : 0} suffix="%" valueStyle={{ color: stats.total && stats.mobileEnabled === stats.total ? '#52c41a' : '#faad14' }} /></Card>
+              <Card><Statistic title={tf('同步率')} value={stats.total ? Math.round(stats.mobileEnabled / stats.total * 100) : 0} suffix="%" valueStyle={{ color: stats.total && stats.mobileEnabled === stats.total ? '#52c41a' : '#faad14' }} /></Card>
             </Col>
           </Row>
           <Alert
@@ -655,10 +656,10 @@ export const MobileManagementPage: React.FC = () => {
             message="离线优先 + 联网同步架构"
             description={
               <div style={{ lineHeight: 1.8 }}>
-                <p><strong>数据流：</strong>模型列表「手机端」Switch → PUT /models/id &#123; show_in_mobile: true &#125; → 手机端 App GET /api/v1/models/public?show_in_mobile=true</p>
-                <p><strong>四源合并：</strong>硬编码 fallback → SQLite 缓存 → models.json → 后端 API（联网时全量拉取并写回 SQLite）</p>
-                <p><strong>海报/镜头：</strong>手机端拍照保存到本地 SQLite posters 表，联网后 POST 回后端 /models/id/thumbnail</p>
-                <p><strong>双向联动：</strong>本页与模型列表(/admin/models)通过 mobile:updated 事件实时同步</p>
+                <p><strong>{tf('数据流：')}</strong>模型列表「手机端」Switch → PUT /models/id &#123; show_in_mobile: true &#125; → 手机端 App GET /api/v1/models/public?show_in_mobile=true</p>
+                <p><strong>{tf('四源合并：')}</strong>{tf('硬编码 fallback → SQLite 缓存 → models.json → 后端 API（联网时全量拉取并写回 SQLite）')}</p>
+                <p><strong>{tf('海报/镜头：')}</strong>{tf('手机端拍照保存到本地 SQLite posters 表，联网后 POST 回后端 /models/id/thumbnail')}</p>
+                <p><strong>{tf('双向联动：')}</strong>本页与模型列表(/admin/models)通过 mobile:updated 事件实时同步</p>
               </div>
             }
           />
@@ -678,14 +679,14 @@ export const MobileManagementPage: React.FC = () => {
           />
           <div style={{ maxWidth: 560 }}>
             <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>运行环境（env）</div>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('运行环境（env）')}</div>
               <Select
                 style={{ width: 260 }}
                 value={buildCfg.env}
                 onChange={(v) => setBuildCfg({ ...buildCfg, env: v })}
                 options={[
-                  { value: 'dev', label: 'dev — 开发（本地后端）' },
-                  { value: 'prod', label: 'prod — 生产（客户服务器域名）' },
+                  { value: 'dev', label: tf('dev — 开发（本地后端）') },
+                  { value: 'prod', label: tf('prod — 生产（客户服务器域名）') },
                 ]}
               />
             </div>
@@ -694,18 +695,18 @@ export const MobileManagementPage: React.FC = () => {
               <Input value={buildCfg.apiBase} onChange={(e) => setBuildCfg({ ...buildCfg, apiBase: e.target.value })} placeholder="https://api.example.com" />
             </div>
             <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>网页端根地址 webBase（可选）</div>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('网页端根地址 webBase（可选）')}</div>
               <Input value={buildCfg.webBase} onChange={(e) => setBuildCfg({ ...buildCfg, webBase: e.target.value })} placeholder="https://www.example.com" />
             </div>
             <div style={{ marginBottom: 12 }}>
               <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>SW 版本串 BUILD_VERSION（留空则打包自动用日期）</div>
-              <Input value={buildCfg.buildVersion} onChange={(e) => setBuildCfg({ ...buildCfg, buildVersion: e.target.value })} placeholder="如 20261026a" />
+              <Input value={buildCfg.buildVersion} onChange={(e) => setBuildCfg({ ...buildCfg, buildVersion: e.target.value })} placeholder={tf('如 20261026a')} />
             </div>
             <div style={{ marginBottom: 14 }}>
-              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>备注</div>
+              <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('备注')}</div>
               <Input.TextArea rows={2} value={buildCfg.note} onChange={(e) => setBuildCfg({ ...buildCfg, note: e.target.value })} />
             </div>
-            <Button type="primary" loading={buildSaving} onClick={saveBuildCfg}>保存打包配置</Button>
+            <Button type="primary" loading={buildSaving} onClick={saveBuildCfg}>{tf('保存打包配置')}</Button>
           </div>
         </Card>
       ),
@@ -715,8 +716,8 @@ export const MobileManagementPage: React.FC = () => {
   return (
     <div style={{ paddingTop: 4 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-        <h2 style={{ margin: 0, fontSize: 16 }}><MobileOutlined /> 手机端管理</h2>
-        <span style={{ color: '#999', fontSize: 12 }}>动态管控手机端 App 的模型数据源、导航菜单和同步状态</span>
+        <h2 style={{ margin: 0, fontSize: 16 }}><MobileOutlined /> {tf('手机端管理')}</h2>
+        <span style={{ color: '#999', fontSize: 12 }}>{tf('动态管控手机端 App 的模型数据源、导航菜单和同步状态')}</span>
       </div>
       <Tabs items={tabItems} size="small" />
       <Modal
@@ -728,25 +729,25 @@ export const MobileManagementPage: React.FC = () => {
         destroyOnHidden
       >
         <Form form={form} layout="vertical" preserve={false}>
-          <Form.Item name="zh" label="中文名称" rules={[{ required: true, message: '请输入中文名称' }]}>
-            <Input placeholder="如：首页" />
+          <Form.Item name="zh" label={tf('中文名称')} rules={[{ required: true, message: tf('请输入中文名称') }]}>
+            <Input placeholder={tf('如：首页')} />
           </Form.Item>
-          <Form.Item name="en" label="英文名称">
-            <Input placeholder="如：Home" />
+          <Form.Item name="en" label={tf('英文名称')}>
+            <Input placeholder={tf('如：Home')} />
           </Form.Item>
-          <Form.Item name="icon" label="图标（emoji 或图标名）">
-            <Input placeholder="如：🏠 或 MobileOutlined" />
+          <Form.Item name="icon" label={tf('图标（emoji 或图标名）')}>
+            <Input placeholder={tf('如：🏠 或 MobileOutlined')} />
           </Form.Item>
-          <Form.Item name="route" label="路由" rules={[{ required: true, message: '请输入路由' }]}>
-            <Input placeholder="如：/mobile/home" />
+          <Form.Item name="route" label={tf('路由')} rules={[{ required: true, message: tf('请输入路由') }]}>
+            <Input placeholder={tf('如：/mobile/home')} />
           </Form.Item>
-          <Form.Item name="component_key" label="组件 Key">
-            <Input placeholder="如：HomePage（可空）" />
+          <Form.Item name="component_key" label={tf('组件 Key')}>
+            <Input placeholder={tf('如：HomePage（可空）')} />
           </Form.Item>
-          <Form.Item name="menu_type" label="菜单类型" rules={[{ required: true }]}>
-            <Select options={[{ value: 0, label: '目录（仅分组）' }, { value: 1, label: '菜单（可点击）' }, { value: 2, label: '按钮（操作）' }]} />
+          <Form.Item name="menu_type" label={tf('菜单类型')} rules={[{ required: true }]}>
+            <Select options={[{ value: 0, label: tf('目录（仅分组）') }, { value: 1, label: tf('菜单（可点击）') }, { value: 2, label: tf('按钮（操作）') }]} />
           </Form.Item>
-          <Form.Item name="is_visible" label="侧边栏可见" valuePropName="checked">
+          <Form.Item name="is_visible" label={tf('侧边栏可见')} valuePropName="checked">
             <Switch />
           </Form.Item>
         </Form>
@@ -767,15 +768,15 @@ export const MobileManagementPage: React.FC = () => {
         <Space direction="vertical" size={14} style={{ width: '100%' }}>
           {/* 只读信息 */}
           <div style={{ background: '#fafafa', padding: 12, borderRadius: 6, fontSize: 12, lineHeight: 1.8 }}>
-            <div><b>格式</b>：{(editTarget?.format || '-').toUpperCase()} · {formatFileSize(editTarget?.file_size)}</div>
+            <div><b>{tf('格式')}</b>：{(editTarget?.format || '-').toUpperCase()} · {formatFileSize(editTarget?.file_size)}</div>
             <div style={{ wordBreak: 'break-all' }}>
-              <b>模型地址</b>：{editTarget?.stream_url || editTarget?.model_url || '-'}
+              <b>{tf('模型地址')}</b>：{editTarget?.stream_url || editTarget?.model_url || '-'}
             </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
             <div>
-              <div style={{ fontWeight: 600 }}>同步到手机端 App</div>
+              <div style={{ fontWeight: 600 }}>{tf('同步到手机端 App')}</div>
               <div style={{ fontSize: 12, color: '#888' }}>
                 L1 管控开关：开启后该模型进入 App 的数据源（关闭则 App 拉不到）。
               </div>
@@ -808,7 +809,7 @@ export const MobileManagementPage: React.FC = () => {
         title={
           <Space>
             <span>手机端预览 · {previewTarget?.display_name || previewTarget?.name || ''}</span>
-            <Tooltip title="使用与手机端 App 同款的 viewer26 渲染引擎，强制 WebGL 兼容桌面浏览器。视口尺寸与真机一致，渲染效果等同 App 内展示。">
+            <Tooltip title={tf('使用与手机端 App 同款的 viewer26 渲染引擎，强制 WebGL 兼容桌面浏览器。视口尺寸与真机一致，渲染效果等同 App 内展示。')}>
               <InfoCircleOutlined style={{ color: '#999', cursor: 'help' }} />
             </Tooltip>
           </Space>
@@ -833,23 +834,23 @@ export const MobileManagementPage: React.FC = () => {
               ]}
             />
             <Space size={4}>
-              <Tooltip title="缩小">
+              <Tooltip title={tf('缩小')}>
                 <Button size="small" icon={<MinusOutlined />} disabled={previewZoom <= 0.4} onClick={() => setPreviewZoom((z) => Math.max(0.4, z - 0.1))} />
               </Tooltip>
               <span style={{ fontSize: 12, minWidth: 42, textAlign: 'center', color: '#666', fontFamily: 'monospace' }}>
                 {Math.round(previewZoom * 100)}%
               </span>
-              <Tooltip title="放大">
+              <Tooltip title={tf('放大')}>
                 <Button size="small" icon={<PlusOutlined />} disabled={previewZoom >= 1.5} onClick={() => setPreviewZoom((z) => Math.min(1.5, z + 0.1))} />
               </Tooltip>
-              <Tooltip title="自动适应窗口高度">
+              <Tooltip title={tf('自动适应窗口高度')}>
                 <Button size="small" onClick={() => {
                   const avail = window.innerHeight - 220;
                   const phoneH = previewDevice === 'ios' ? 812 : 800;
                   setPreviewZoom(Math.min(1.5, Math.max(0.4, avail / phoneH)));
-                }}>适应</Button>
+                }}>{tf('适应')}</Button>
               </Tooltip>
-              <Tooltip title="打开调试面板">
+              <Tooltip title={tf('打开调试面板')}>
                 <Button size="small" icon={<BugOutlined />} onClick={() => setDebugDrawerOpen(true)} />
               </Tooltip>
             </Space>
@@ -885,7 +886,7 @@ export const MobileManagementPage: React.FC = () => {
                   ref={previewIframeRef}
                   key={previewTarget?.id}
                   src={previewSrc}
-                  title="手机端预览"
+                  title={tf('手机端预览')}
                   style={{
                     width: '100%',
                     height: (previewDevice === 'ios' ? 812 : 800) - 24,
@@ -897,11 +898,11 @@ export const MobileManagementPage: React.FC = () => {
                 />
               ) : viewerLoading ? (
                 <div style={{ color: '#888', fontSize: 12, padding: 24, textAlign: 'center', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  渲染引擎解析中…
+                  {tf('渲染引擎解析中…')}
                 </div>
               ) : (
                 <div style={{ color: '#888', fontSize: 12, padding: 24, textAlign: 'center', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  该模型暂无可预览地址
+                  {tf('该模型暂无可预览地址')}
                 </div>
               )}
             </div>
@@ -916,7 +917,7 @@ export const MobileManagementPage: React.FC = () => {
 
       {/* ===== 调试抽屉（侧边滑出） ===== */}
       <Drawer
-        title="🔧 预览调试信息"
+        title={tf('🔧 预览调试信息')}
         placement="right"
         width={480}
         open={debugDrawerOpen && !!previewTarget}
@@ -936,9 +937,9 @@ export const MobileManagementPage: React.FC = () => {
             }
           />
 
-          <div><b>模型名称：</b>{previewTarget?.display_name || previewTarget?.name || '-'}</div>
-          <div><b>文件大小：</b>{formatFileSize(previewTarget?.file_size)}</div>
-          <div><b>视口：</b>{previewDevice === 'ios' ? 'iPhone 375×812' : 'Android 360×800'}</div>
+          <div><b>{tf('模型名称：')}</b>{previewTarget?.display_name || previewTarget?.name || '-'}</div>
+          <div><b>{tf('文件大小：')}</b>{formatFileSize(previewTarget?.file_size)}</div>
+          <div><b>{tf('视口：')}</b>{previewDevice === 'ios' ? 'iPhone 375×812' : 'Android 360×800'}</div>
 
           <Divider style={{ margin: '4px 0' }} />
 
@@ -968,8 +969,8 @@ export const MobileManagementPage: React.FC = () => {
                 borderRadius: 4, wordBreak: 'break-all', fontSize: 11, lineHeight: 1.7,
                 cursor: 'copy', userSelect: 'all',
               }}
-              onClick={() => { navigator.clipboard?.writeText(previewSrc || ''); message.success('已复制 iframe src'); }}
-              title="点击复制"
+              onClick={() => { navigator.clipboard?.writeText(previewSrc || ''); message.success(tf('已复制 iframe src')); }}
+              title={tf('点击复制')}
             >
               <span style={{ color: '#c41d4f' }}>{previewSrc || '(无)'}</span>
             </div>
@@ -983,7 +984,7 @@ export const MobileManagementPage: React.FC = () => {
             <>
               <Divider style={{ margin: '4px 0' }} />
               <div>
-                <b>缩略图 URL：</b>
+                <b>{tf('缩略图 URL：')}</b>
                 <div style={{ marginTop: 2, wordBreak: 'break-all' }}>
                   <code style={{ fontSize: 11 }}>{previewTarget.thumbnail_url}</code>
                 </div>

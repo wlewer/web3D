@@ -19,6 +19,7 @@ import { UniversalGaussianCardV3, PlaycanvasViewer } from '../../../components/3
 import { readMenuEngine, resolveViewer, type ViewerResolution } from '../../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../../types/template';
 import TrainingPhaseBar from './TrainingPhaseBar';
+import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 
@@ -662,7 +663,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           // source_step 未知：按 6000 兜底（> 1.5×多数场景 3000~4000）
           if (refineIters < 6000) {
             setRefineIters(6000);
-            message.info(`导入精修：已把本轮步数抬到 6000（导入模型源步数未知，兜底保证 densify 窗口非空）`);
+            message.info(tf('导入精修：已把本轮步数抬到 6000（导入模型源步数未知，兜底保证 densify 窗口非空）'));
           }
         }
         message.success(`已导入模型「${importedModel.name}」进入精修模式`);
@@ -672,7 +673,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         message.warning(`已导入模型「${importedModel.name}」，但原图/COLMAP 不可用：${reason}`);
       }
     } else {
-      message.warning('该模型无可用预览 URL，无法导入精修');
+      message.warning(tf('该模型无可用预览 URL，无法导入精修'));
     }
     onImportConsumed?.();
   }, [importedModel]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -693,7 +694,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       message.success(`已添加示例图：${imageName}`);
       setGalleryVisible(false);
     } catch (err: any) {
-      message.error('加载示例图片失败：' + (err?.message || '未知错误'));
+      message.error(tf('加载示例图片失败：') + (err?.message || '未知错误'));
     }
   };
 
@@ -735,7 +736,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         if (fr.length === 0) {
           const resp = await fetch(buildApiUrl(`/api/v1/media/tasks/${tid}`));
           if (!resp.ok) {
-            message.error('抽帧任务不存在或已过期（后端已重启），请从视频抽帧页重新送入');
+            message.error(tf('抽帧任务不存在或已过期（后端已重启），请从视频抽帧页重新送入'));
             return;
           }
           const task = await resp.json();
@@ -758,7 +759,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           })
           .filter(Boolean) as { url: string; name: string }[];
         if (urls.length === 0) {
-          message.error('该抽帧任务没有可用图片');
+          message.error(tf('该抽帧任务没有可用图片'));
           return;
         }
         // 将 URL 转为 File 对象，复用现有上传链路
@@ -782,7 +783,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           }
         }
       } catch (e: any) {
-        message.error('导入抽帧结果失败：' + (e?.message || '未知错误'));
+        message.error(tf('导入抽帧结果失败：') + (e?.message || '未知错误'));
       }
     })();
   }, []);
@@ -810,7 +811,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     //   让后端磁盘/Docker 兜底探测判定真实进程是否还在跑（修复"重启后端后早停失效"）。
     const activeUid = runningTaskUidRef.current || lastKnownUidRef.current;
     if (!activeUid) {
-      message.warning('当前没有训练中的任务');
+      message.warning(tf('当前没有训练中的任务'));
       return;
     }
     setEarlyStopping(true);
@@ -858,7 +859,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       setErrorMsg('');
       setProgress(0);
       setTaskLost(false);
-      message.info('当前没有正在运行的训练任务', 3);
+      message.info(tf('当前没有正在运行的训练任务'), 3);
       return;
     }
     try {
@@ -878,7 +879,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           ? '训练已终止，子进程已清理'
           : '已标记取消（后端无活动进程，可能已结束）');
       } else {
-        message.error('取消未成功（接口返回 cancelled=false）');
+        message.error(tf('取消未成功（接口返回 cancelled=false）'));
       }
       // 停止前端轮询
       if (typeof stopPolling === 'function') stopPolling();
@@ -894,7 +895,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
   const startGeneration = async () => {
     if (files.length === 0) {
-      message.warning('请先上传图片或视频');
+      message.warning(tf('请先上传图片或视频'));
       return;
     }
     // 单图无法做 3D 高斯泼溅：需要同物体不同角度的多张图才能重建
@@ -985,7 +986,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             runningTaskUidRef.current = null; // ★ v2.53 轮询结束
             setTaskLost(true);
             setStatus('lost');
-            message.error('训练任务已失效（可能后端服务重启）。可点击「断点续训」从最近检查点继续。');
+            message.error(tf('训练任务已失效（可能后端服务重启）。可点击「断点续训」从最近检查点继续。'));
           }
           return;
         }
@@ -1134,7 +1135,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             } else if (refineMetrics && (refineMetrics.OUTPUT_GAUSS || 0) > (refineMetrics.SOURCE_GAUSS || 0)) {
               message.success(`精修完成！高斯 ${(refineMetrics.SOURCE_GAUSS || 0).toLocaleString()} → ${(refineMetrics.OUTPUT_GAUSS || 0).toLocaleString()}`);
             } else {
-              message.success('精修完成！模型已更新（本轮未新增高斯，仅微调）');
+              message.success(tf('精修完成！模型已更新（本轮未新增高斯，仅微调）'));
             }
           } else {
             setStatus('completed'); setProgress(100);
@@ -1197,7 +1198,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     // ★ v2.63 修复 Bug#J：续训基于「源训练 work_dir」，精修产物(refine_xxx)无可续训 COLMAP。
     //   传入 refine_ 前缀 uid 时必须去前缀，否则后端 store_uid=opensplat_refine_xxx 磁盘找不到 → 续训失败。
     const tid = (uidOverride || taskId || '').replace(/^refine_/, '') || undefined;
-    if (!tid) { message.warning('没有可续训的任务ID（精修产物不可续训，请重新训练源场景）'); return; }
+    if (!tid) { message.warning(tf('没有可续训的任务ID（精修产物不可续训，请重新训练源场景）')); return; }
     setResuming(true);
     try {
       const resp = await fetch(buildApiUrl(`/api/v1/experimental/task/${tid}/resume`), { method: 'POST' });
@@ -1207,7 +1208,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         return;
       }
       if (data?.status === 'no_checkpoint') {
-        message.warning('磁盘无训练检查点，无法断点续训，请重新提交生成任务');
+        message.warning(tf('磁盘无训练检查点，无法断点续训，请重新提交生成任务'));
         setTaskLost(true); // 保持丢失提示，引导用户重置
         return;
       }
@@ -1226,7 +1227,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       if (data?.resumed_from) {
         message.success(`已从检查点 ${data.resumed_from} 断点续训（step ${data.resumed_step ?? '?'})`);
       } else {
-        message.success('已在续训中');
+        message.success(tf('已在续训中'));
       }
       startPolling(resolvedTaskId); // ★ 用带前缀的 uid 轮询，与 store key 一致
     } catch (err: any) {
@@ -1246,7 +1247,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       const data = await resp.json().catch(() => ({ tasks: [] }));
       const items = data?.tasks ?? [];
       if (items.length === 0) {
-        message.info('暂无可续训的历史任务（需要之前训练过且有检查点/COLMAP 资源的任务）');
+        message.info(tf('暂无可续训的历史任务（需要之前训练过且有检查点/COLMAP 资源的任务）'));
         return;
       }
       // ★ v2.32：区分"可续训"和"仅可抢救"，给用户明确引导
@@ -1255,15 +1256,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       if (resumableItems.length === 0 && recoverableItems.length > 0) {
         // 没有真可续训的，但有可抢救的 → 引导去「🔄 续训资源」页签
         Modal.info({
-          title: '暂无直接可续训任务',
+          title: tf('暂无直接可续训任务'),
           width: 480,
           content: (
             <div style={{ paddingTop: 8, fontSize: 13, lineHeight: 1.8 }}>
-              <p>有 <strong style={{ color: '#b8860b' }}>{recoverableItems.length} 个可抢救任务</strong>（mapper 失败但 database.db 有效），</p>
-              <p>请前往 <strong>「模型列表 → 🔄 续训资源」页签</strong> 点「仅重跑 mapper」补齐后即可续训。</p>
+              <p>{tf('有')} <strong style={{ color: '#b8860b' }}>{recoverableItems.length} 个可抢救任务</strong>（mapper 失败但 database.db 有效），</p>
+              <p>{tf('请前往')} <strong>「模型列表 → 🔄 续训资源」页签</strong> {tf('点「仅重跑 mapper」补齐后即可续训。')}</p>
             </div>
           ),
-          okText: '知道了',
+          okText: tf('知道了'),
         });
         return;
       }
@@ -1300,7 +1301,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // ★ 迭代精修：基于当前已完成的 PLY 模型续训练（--resume）
   // 后端 /api/v1/generation/refine 接收 ply_url + 精修参数，返回新 task_uid
   const startRefine = async () => {
-    if (!resultUrl) { message.warning('没有可精修的模型产物'); return; }
+    if (!resultUrl) { message.warning(tf('没有可精修的模型产物')); return; }
     // ★ v2.12 上限检查：排除末尾连续的失败轮次（可复用，不占名额）
     const effectiveCount = getEffectiveRefineCount(refineHistory);
     if (effectiveCount >= REFINE_MAX_ROUNDS) { message.warning(`已达上限 ${REFINE_MAX_ROUNDS} 轮`); return; }
@@ -1461,17 +1462,17 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               {/* 精修参数快速预览（只读） */}
               <div className="os-refine-params">
                 <div>
-                  <div className="os-refine-plabel">本轮迭代</div>
+                  <div className="os-refine-plabel">{tf('本轮迭代')}</div>
                   <div className="os-refine-pval">{refineIters.toLocaleString()} 步</div>
                 </div>
                 <div className="os-refine-divider" />
                 <div>
-                  <div className="os-refine-plabel">精修强度</div>
+                  <div className="os-refine-plabel">{tf('精修强度')}</div>
                   <div style={{ fontWeight: 600, fontSize: 13, color: '#6d28d9' }}>⚡ 标准</div>
                 </div>
                 <div className="os-refine-divider" />
                 <div>
-                  <div className="os-refine-plabel">设备</div>
+                  <div className="os-refine-plabel">{tf('设备')}</div>
                   <div style={{ fontWeight: 600, fontSize: 13 }}><CloudServerOutlined /> {device.toUpperCase()}</div>
                 </div>
               </div>
@@ -1546,15 +1547,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     <div className="os-rp-body">
                       <div className="os-rp-fields-row">
                         <div className="os-rp-field-inline">
-                          <span className="os-rp-flabel">已用时间</span>
+                          <span className="os-rp-flabel">{tf('已用时间')}</span>
                           <span className="os-rp-fval">{elapsedStr || '--'}</span>
                         </div>
                         <div className="os-rp-field-inline">
-                          <span className="os-rp-flabel">预估剩余</span>
+                          <span className="os-rp-flabel">{tf('预估剩余')}</span>
                           <span className="os-rp-fval warn">{etaStr || '计算中…'}</span>
                         </div>
                         <div className="os-rp-field-inline">
-                          <span className="os-rp-flabel">当前步数</span>
+                          <span className="os-rp-flabel">{tf('当前步数')}</span>
                           <span className="os-rp-fval acc">{(h as any).stepInfo || '--'}</span>
                         </div>
                       </div>
@@ -1585,8 +1586,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 {refineHistory.length === 0 && (
                   <div className="os-tl-node-wrap">
                     <div className="os-tl-node pending">1</div>
-                    <div className="os-tl-label">精修I</div>
-                    <div className="os-tl-stats">待执行</div>
+                    <div className="os-tl-label">{tf('精修I')}</div>
+                    <div className="os-tl-stats">{tf('待执行')}</div>
                   </div>
                 )}
 
@@ -1672,16 +1673,16 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                         }),
                       });
                       if (resp.ok) {
-                        message.success('已导入模型库，可在「模型列表」页签查看');
+                        message.success(tf('已导入模型库，可在「模型列表」页签查看'));
                       } else {
                         const err = await resp.json().catch(() => ({}));
                         message.warning(err.detail || '导入失败，但模型已可用');
                       }
                     } catch {
-                      message.error('网络错误，模型仍可继续使用');
+                      message.error(tf('网络错误，模型仍可继续使用'));
                     }
                   }}
-                  title="将当前精修结果一键导入到模型库，方便官网随时绑定展示"
+                  title={tf('将当前精修结果一键导入到模型库，方便官网随时绑定展示')}
                   style={{ borderColor: '#6366f1', color: '#4338ca' }}
                 >
                   📦 导入模型库
@@ -1693,11 +1694,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           /* ========== 正常模式：左侧显示上传输入与配置（紧凑布局）========== */
           <Card
             className="os-card"
-            title="输入与配置"
+            title={tf('输入与配置')}
             extra={
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {/* ★ v2.28 设备切换迁移到标题栏右侧，释放下方按钮空间 */}
-                <Text style={{ whiteSpace: 'nowrap', fontSize: 12, color: '#666' }}>运行设备:</Text>
+                <Text style={{ whiteSpace: 'nowrap', fontSize: 12, color: '#666' }}>{tf('运行设备:')}</Text>
                 <Segmented
                   options={DEVICE_OPTIONS}
                   value={device}
@@ -1706,7 +1707,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   className="os-devseg"
                 />
                 {device === 'gpu' && gpuSupported === false && (
-                  <Tag color="orange" style={{ marginLeft: 0, fontSize: 11 }}>无NVIDIA，降级CPU</Tag>
+                  <Tag color="orange" style={{ marginLeft: 0, fontSize: 11 }}>{tf('无NVIDIA，降级CPU')}</Tag>
                 )}
                 <Divider type="vertical" style={{ height: 16 }} />
                 <Button
@@ -1786,7 +1787,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                             <div className="os-file-more-num">+{files.length - 11}</div>
                             <div className="os-file-more-sub">共 {files.length} 张</div>
                           </div>
-                          <div className="os-file-name">更多…</div>
+                          <div className="os-file-name">{tf('更多…')}</div>
                         </div>
                       )}
                     </div>
@@ -1807,7 +1808,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 onClick={startGeneration}
                 style={{ fontWeight: 600 }}
               >
-                {status === 'processing' ? `训练中…` : '开始生成'}
+                {status === 'processing' ? tf('训练中…') : '开始生成'}
               </Button>
               {/* ★「断点续训」按钮始终显示：idle 状态用于续训历史任务，非 idle 状态续训当前任务 */}
               <Button
@@ -1830,7 +1831,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 断点续训
               </Button>
               {(status !== 'idle') && (
-                <Button onClick={resetAll}>重置</Button>
+                <Button onClick={resetAll}>{tf('重置')}</Button>
               )}
             </div>
           </Card>
@@ -1839,7 +1840,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         {/* 右：预览（始终显示） */}
         <Card
           className="os-card"
-          title="📦 高斯模型预览"
+          title={tf('📦 高斯模型预览')}
           extra={
             <Space size={8} wrap>
               {/* ★ 四个按钮统一一栏：缓存 / 图片库 / 早停保存 / 取消（无图标，名称精简） */}
@@ -1871,7 +1872,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 loading={earlyStopping}
                 disabled={!(status === 'processing' || status === 'refining')}
                 onClick={earlyStopTraining}
-                title="立即停止训练，保存当前进度为 PLY 模型并生成 meta.json（可用于后续精修）"
+                title={tf('立即停止训练，保存当前进度为 PLY 模型并生成 meta.json（可用于后续精修）')}
               >
                 早停保存
               </Button>
@@ -1881,7 +1882,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 danger
                 disabled={!(status === 'processing' || status === 'refining')}
                 onClick={cancelCurrentTraining}
-                title="终止训练并释放资源（仅复制检查点，不生成 meta.json）"
+                title={tf('终止训练并释放资源（仅复制检查点，不生成 meta.json）')}
               >
                 取消
               </Button>
@@ -1904,7 +1905,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             <div style={{ marginBottom: 14, padding: '12px 14px', borderRadius: 8, background: '#fff7e6', border: '1px solid #ffd591' }}>
               <Space>
                 <StopOutlined style={{ color: '#fa8c16', fontSize: 16 }} />
-                <Text strong style={{ color: '#d46b08' }}>训练已取消</Text>
+                <Text strong style={{ color: '#d46b08' }}>{tf('训练已取消')}</Text>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   任务ID: {taskId?.slice(0, 14) || '—'}
                 </Text>
@@ -1921,11 +1922,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   type="primary"
                   loading={resuming}
                   onClick={() => resumeTraining(taskId || undefined)}
-                  title="使用同一 work 目录重新提交训练，已完成的 COLMAP 阶段会自动跳过"
+                  title={tf('使用同一 work 目录重新提交训练，已完成的 COLMAP 阶段会自动跳过')}
                 >
                   重新续训
                 </Button>
-                <Button size="small" onClick={resetAll}>重置</Button>
+                <Button size="small" onClick={resetAll}>{tf('重置')}</Button>
               </div>
             </div>
           )}
@@ -1936,7 +1937,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             <div style={{ marginBottom: 14, padding: '12px 14px', borderRadius: 8, background: '#fff2f0', border: '1px solid #ffccc7' }}>
               <Space>
                 <ExclamationCircleOutlined style={{ color: '#cf1322', fontSize: 16 }} />
-                <Text strong style={{ color: '#cf1322' }}>训练失败</Text>
+                <Text strong style={{ color: '#cf1322' }}>{tf('训练失败')}</Text>
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   任务ID: {taskId?.slice(0, 14) || '—'}
                 </Text>
@@ -1952,11 +1953,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   type="primary"
                   loading={resuming}
                   onClick={() => resumeTraining(taskId || undefined)}
-                  title="使用同一 work 目录重新提交训练，已完成的 COLMAP 阶段会自动跳过"
+                  title={tf('使用同一 work 目录重新提交训练，已完成的 COLMAP 阶段会自动跳过')}
                 >
                   重新续训
                 </Button>
-                <Button size="small" onClick={resetAll}>重置</Button>
+                <Button size="small" onClick={resetAll}>{tf('重置')}</Button>
               </div>
             </div>
           )}
@@ -1982,7 +1983,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     >
                       断点续训
                     </Button>
-                    <Button onClick={resetAll}>放弃并重置</Button>
+                    <Button onClick={resetAll}>{tf('放弃并重置')}</Button>
                   </Space>
                 </div>
               }
@@ -2053,18 +2054,18 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   autoRotate
                   showStats
                   backgroundColor="#ffffff"
-                  title="OpenSplat 生成结果"
+                  title={tf('OpenSplat 生成结果')}
                 />
               )}
             </div>
               ) : (
                 <div className="os-preview-wrap" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, textAlign: 'center' }}>
                   {status === 'completed' ? (
-                    <Text type="warning">生成完成，但暂无可用占位产物（mock 模式）。接入真实 openSplat 后将显示实际高斯模型。</Text>
+                    <Text type="warning">{tf('生成完成，但暂无可用占位产物（mock 模式）。接入真实 openSplat 后将显示实际高斯模型。')}</Text>
                   ) : status === 'processing' ? (
-                    <Text type="secondary">训练中，完成后自动加载…</Text>
+                    <Text type="secondary">{tf('训练中，完成后自动加载…')}</Text>
                   ) : (
-                    <Text type="secondary">上传图片并点击「开始生成」后，此处加载 3D 高斯泼溅模型。</Text>
+                    <Text type="secondary">{tf('上传图片并点击「开始生成」后，此处加载 3D 高斯泼溅模型。')}</Text>
                   )}
                 </div>
               )}
@@ -2102,7 +2103,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
         {/* 示例图片库抽屉 */}
         <Drawer
-          title="🖼️ 示例图片库"
+          title={tf('🖼️ 示例图片库')}
           placement="right"
           width={800}
           open={galleryVisible}
@@ -2135,7 +2136,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
         {/* 训练设置抽屉：顶部 Tabs 切换「训练设置 / 精修参数」，避免拉到底部遮挡 */}
         <Drawer
-          title="⚙️ 训练设置与精修参数"
+          title={tf('⚙️ 训练设置与精修参数')}
           placement="right"
           width={520}
           open={settingsVisible}
@@ -2153,13 +2154,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               items={[
                 {
                   key: 'train',
-                  label: '🛠️ 训练设置',
+                  label: tf('🛠️ 训练设置'),
                 children: <div className="os-settings">
             {/* ★ v2.11 用黄色帮助图标(Tooltip)替代大段说明文字，参数改为左右紧凑布局 */}
             <div className="os-set-card">
               <div className="os-set-card-title">
                 🖥️ 训练设备与速度
-                <Tooltip title="以下参数影响训练速度与质量，可动态调整以匹配你的电脑性能。修改后点击「开始生成」即生效。">
+                <Tooltip title={tf('以下参数影响训练速度与质量，可动态调整以匹配你的电脑性能。修改后点击「开始生成」即生效。')}>
                   <QuestionCircleOutlined className="os-set-helper" />
                 </Tooltip>
               </div>
@@ -2167,7 +2168,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   运行设备
-                  <Tooltip title="GPU 模式使用 CUDA 加速（远快于 CPU）；本机无独立 NVIDIA 显卡时自动降级为 CPU。">
+                  <Tooltip title={tf('GPU 模式使用 CUDA 加速（远快于 CPU）；本机无独立 NVIDIA 显卡时自动降级为 CPU。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2181,7 +2182,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 </div>
               </div>
               {gpuSupported === false && (
-                <div className="os-set-tip warn">未检测到 NVIDIA CUDA GPU，GPU 模式将自动降级为 CPU。</div>
+                <div className="os-set-tip warn">{tf('未检测到 NVIDIA CUDA GPU，GPU 模式将自动降级为 CPU。')}</div>
               )}
               {gpuSupported === true && (
                 <div className="os-set-tip ok">已检测到 NVIDIA GPU：{gpuInfo || 'CUDA 可用'}，训练速度远高于 CPU。</div>
@@ -2193,7 +2194,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row" style={{ marginTop: 8 }}>
                 <div className="os-set-lbl">
                   CPU 线程数
-                  <Tooltip title="线程越多越快，但过大可能爆内存。建议设为物理核心数的 1~2 倍，并留出余量给其他进程。">
+                  <Tooltip title={tf('线程越多越快，但过大可能爆内存。建议设为物理核心数的 1~2 倍，并留出余量给其他进程。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2207,7 +2208,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             <div className="os-set-card">
               <div className="os-set-card-title">
                 📐 重建质量
-                <Tooltip title="训练迭代次数与图像尺寸决定重建精度：步数/尺寸越大细节越多，但耗时与显存占用越高。">
+                <Tooltip title={tf('训练迭代次数与图像尺寸决定重建精度：步数/尺寸越大细节越多，但耗时与显存占用越高。')}>
                   <QuestionCircleOutlined className="os-set-helper" />
                 </Tooltip>
               </div>
@@ -2215,7 +2216,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   图像最大边长(px)
-                  <Tooltip title="越小越省内存/越快（对大图自动降采样），但会降低重建细节。高分辨率照片建议 2000。">
+                  <Tooltip title={tf('越小越省内存/越快（对大图自动降采样），但会降低重建细节。高分辨率照片建议 2000。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2228,7 +2229,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   训练迭代次数
-                  <Tooltip title="初训默认 7000。精修每轮步数 ≥ 1.5×源步数（如 3000→4500→6750…）逐步加细节。">
+                  <Tooltip title={tf('初训默认 7000。精修每轮步数 ≥ 1.5×源步数（如 3000→4500→6750…）逐步加细节。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2241,7 +2242,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   SH 色彩间隔
-                  <Tooltip title="每隔多少步重建一次 SH 球谐色彩（控制色彩细节与显存）。调小=更细腻但更慢/占显存。注意：等于 1000 时等价于 openSplat 原生默认值，训练脚本不会把它传给 openSplat（即无效果），需调小才会生效。">
+                  <Tooltip title={tf('每隔多少步重建一次 SH 球谐色彩（控制色彩细节与显存）。调小=更细腻但更慢/占显存。注意：等于 1000 时等价于 openSplat 原生默认值，训练脚本不会把它传给 openSplat（即无效果），需调小才会生效。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2255,7 +2256,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-row">
                 <div className="os-set-lbl">
                   CPU 草稿倍数
-                  <Tooltip title="输入图整体缩小 → COLMAP+训练显著加速（CPU 草稿）。越大越快但细节越少；正式出高清请用 1 并配合精修。注意：等于 1 时等价于原图，训练脚本不会把它传给 openSplat（即无效果），需 >1 才会生效。">
+                  <Tooltip title={tf('输入图整体缩小 → COLMAP+训练显著加速（CPU 草稿）。越大越快但细节越少；正式出高清请用 1 并配合精修。注意：等于 1 时等价于原图，训练脚本不会把它传给 openSplat（即无效果），需 >1 才会生效。')}>
                     <QuestionCircleOutlined className="os-set-helper" />
                   </Tooltip>
                 </div>
@@ -2271,7 +2272,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-set-card-title">
                 🤖 AI 智能层
                 <Switch size="small" checked={aiEnabled} onChange={setAiEnabled} style={{ marginLeft: 4 }} />
-                <Tooltip title="引擎无关的辅助层（非大模型自动调参）：①收敛早停=loss 平台期自动停（规则，省时）；②图片智能筛选=解析训练日志剔除异常图（防失败）；③参数顾问=规则实时建议，仅在已接入 LLM API 时升级为智能分析。">
+                <Tooltip title={tf('引擎无关的辅助层（非大模型自动调参）：①收敛早停=loss 平台期自动停（规则，省时）；②图片智能筛选=解析训练日志剔除异常图（防失败）；③参数顾问=规则实时建议，仅在已接入 LLM API 时升级为智能分析。')}>
                   <QuestionCircleOutlined className="os-set-helper" />
                 </Tooltip>
                 <Tooltip title={llmDetail || (llmStatus === 'ok' ? '已检测到可用 LLM 供应商，参数顾问将启用智能分析' : '点击抽屉可重新检测')}>
@@ -2321,13 +2322,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
             <Divider />
             <div className="os-set-actions">
-              <Button type="primary" onClick={() => setSettingsVisible(false)}>完成</Button>
+              <Button type="primary" onClick={() => setSettingsVisible(false)}>{tf('完成')}</Button>
             </div>
             </div>
               },
               {
                 key: 'refine',
-                label: '⚡ 精修参数',
+                label: tf('⚡ 精修参数'),
                 // 精修 Tab 直接复用组件内的 refineIters/refineSsim 等 state
                 children: <div className="os-settings">
                   {/* ★ v2.11 黄色帮助图标替代说明文字 */}
@@ -2335,7 +2336,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     <div className="os-set-card">
                       <div className="os-set-card-title">
                         ⚡ 迭代精修参数
-                        <Tooltip title="基于初训产物（或已导入模型）继续训练优化。以下参数仅在「迭代精修」时生效，修改后点击「开始精修」下发到后端 /refine 接口。">
+                        <Tooltip title={tf('基于初训产物（或已导入模型）继续训练优化。以下参数仅在「迭代精修」时生效，修改后点击「开始精修」下发到后端 /refine 接口。')}>
                           <QuestionCircleOutlined className="os-set-helper" />
                         </Tooltip>
                       </div>
@@ -2343,7 +2344,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           本轮迭代步数
-                          <Tooltip title="自由设置（上限 500000）。建议 ≥ 1.5×源步数以获得真实细节增益。">
+                          <Tooltip title={tf('自由设置（上限 500000）。建议 ≥ 1.5×源步数以获得真实细节增益。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2363,7 +2364,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           SSIM 结构权重
-                          <Tooltip title="越高越保几何结构，建议 0.2~0.4。">
+                          <Tooltip title={tf('越高越保几何结构，建议 0.2~0.4。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2376,7 +2377,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           分裂/剪枝频率
-                          <Tooltip title="越密高斯增长越多但更慢，标准推荐 50。">
+                          <Tooltip title={tf('越密高斯增长越多但更慢，标准推荐 50。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2389,7 +2390,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           检查点保留数量
-                          <Tooltip title="精修过程中保留的中间模型数量。设为 0 则不保留中间检查点（仅最终产物）。">
+                          <Tooltip title={tf('精修过程中保留的中间模型数量。设为 0 则不保留中间检查点（仅最终产物）。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2403,7 +2404,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           opacity 重置频率
-                          <Tooltip title="每隔 N 次 refine 重置过自信 opacity，清除漂浮糊斑。推荐 30。">
+                          <Tooltip title={tf('每隔 N 次 refine 重置过自信 opacity，清除漂浮糊斑。推荐 30。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2417,7 +2418,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           大块分裂阈值
-                          <Tooltip title="把占据屏幕超此比例的大块高斯分裂成小块 → 破开糊成一团。推荐 0.05。">
+                          <Tooltip title={tf('把占据屏幕超此比例的大块高斯分裂成小块 → 破开糊成一团。推荐 0.05。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2431,7 +2432,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       <div className="os-set-row">
                         <div className="os-set-lbl">
                           停止分裂步数
-                          <Tooltip title="超过该步数后不再按屏幕占比分裂大块高斯（避免后期过度分裂）。推荐 4000。">
+                          <Tooltip title={tf('超过该步数后不再按屏幕占比分裂大块高斯（避免后期过度分裂）。推荐 4000。')}>
                             <QuestionCircleOutlined className="os-set-helper" />
                           </Tooltip>
                         </div>
@@ -2447,13 +2448,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                       type="info"
                       showIcon
                       message="尚未进入精修模式"
-                      description="完成初训（或导入已有模型）后，此 Tab 将显示精修参数配置。"
+                      description={tf('完成初训（或导入已有模型）后，此 Tab 将显示精修参数配置。')}
                       style={{ marginTop: 12 }}
                     />
                   )}
                   <Divider />
                   <div className="os-set-actions">
-                    <Button type="primary" onClick={() => setSettingsVisible(false)}>完成</Button>
+                    <Button type="primary" onClick={() => setSettingsVisible(false)}>{tf('完成')}</Button>
                   </div>
                 </div>,
               },
@@ -2467,7 +2468,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           title={
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <RedoOutlined />
-              <span>断点续训 — 选择可续训任务</span>
+              <span>{tf('断点续训 — 选择可续训任务')}</span>
               <Tag color="blue" style={{ marginLeft: 4 }}>{historyTasks.length} 个可续训</Tag>
             </div>
           }
@@ -2573,7 +2574,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             })}
           </div>
           {historyTasks.length === 0 && (
-            <div style={{ textAlign: 'center', padding: 24, opacity: .4, fontSize: 13 }}>暂无可续训的历史任务</div>
+            <div style={{ textAlign: 'center', padding: 24, opacity: .4, fontSize: 13 }}>{tf('暂无可续训的历史任务')}</div>
           )}
         </Modal>
       </div>

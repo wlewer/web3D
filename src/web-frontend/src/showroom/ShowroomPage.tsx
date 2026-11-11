@@ -28,17 +28,24 @@ import { isStreamInstance } from '@/admin/modules/scene-composer/format';
 import { normalizeBadgeSize, normalizeNoteSignFont, normalizeNoteSignStyle } from './noteSignLayout';   // 展签形态/大小归一（含历史值）
 import { resolveModelUrl } from '@/admin/modules/scene-composer/api';
 import type { SceneInstance } from '@/admin/modules/scene-composer/types';
-import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, type CruiseConfig } from '@/admin/modules/scene-composer/types';
+import { normalizeTransform, resolveOrbitDistance, sanitizePrice, sanitizeDimension, cardsOf, type CruiseConfig } from '@/admin/modules/scene-composer/types';
 import type { SceneDocument } from '@/admin/modules/scene-composer/types';
 import { buildCruiseSampler, effectiveCruiseSpeed, validCruiseWaypoints } from '@/utils/cruisePath';
 import { anchorWorldOf, compensatePivot, applyInstanceTransform } from '@/admin/modules/scene-composer/transformMath';
-import { fetchPublicManifest, sceneIdFromUrl, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
-import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';   // S1：真 3D 贴片层（DOM 投影层 ScenePanelLayer 保留可回退）
+import { fetchPublicManifest, sceneIdFromUrl, type ManifestCard, type ManifestNote, type ManifestPanel, type ManifestProduct, type SceneManifest } from './manifestClient';
+import { ScenePanelSurfaceLayer } from './ScenePanelSurfaceLayer';
+import { SceneOverlayLayer, splitPanelsByMode } from './SceneOverlayLayer';
+import { ShowroomSpaceNav } from './ShowroomSpaceNav';
+import { panelNarratable, playNarration } from './narration';   // 展签「点击即朗读」
+import { createGroundChevrons } from './sceneEffects/groundChevrons';
+import { createVirtualFences } from './sceneEffects/virtualFence';
+import { useFenceAlert } from './useFenceAlert';   // S1：真 3D 贴片层（旧 DOM 投影层 ScenePanelLayer 已按审查项 #5 删除）
 import { NoteSignLayer } from './NoteSignLayer';                       // 标注展签层（A+B 混合，真 3D）
 import { createRoomOccluder, removeRoomOccluder } from './roomOccluder';   // 空间遮挡壳（3DGS 不写深度的补偿）
 import { ProductPanel } from './ProductPanel';
 import { startCanvasRecorder, createBrandOverlay, disposeBrandOverlay } from './videoExport';   // 短视频导出（引流素材）
 import './showroom.css';
+import { tf } from '@/i18n/dict';
 
 /** 是否编排器预览模式（?preview=1） */
 function isPreviewMode(): boolean {
@@ -172,6 +179,9 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
         ? anchorWorldOf(t, anchor, inst?.model.modelTransform ?? null, inst?.fit.pivot ?? null)
         : ([...anchor] as [number, number, number]),
       size: p.size,
+      ...(p.renderMode ? { renderMode: p.renderMode } : {}),
+      // ★ 展签自动讲解（2026-11-09）：与后端 build_panels 同口径（只 true 落键）
+      ...(p.autoRead ? { autoRead: true } : {}),
       binding: {
         datasourceId: p.binding.datasourceId,
         fields: p.binding.fields,
@@ -188,6 +198,52 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
     manifest.panels = panels;
     manifest.stats.panelCount = panels.length;
   }
+
+  // ★ 轻量卡片（2026-11-07 悬浮层 M0）：预览派生与后端 build_cards **同口径** ——
+  //   锚点走同一条 worldOf 链（摆放 ∘ 资产基准 ∘ 枢轴），仅配置了卡片才出键。
+  //   ★ 规则：任何新的场景级字段必须**同批**加进本函数。这里每漏一次，症状都是
+  //     "编辑器配了、预览里没有"（上面 binding.resource / entityScope 两处注释即历史案）。
+  const cards: ManifestCard[] = cardsOf(doc.data).map((c) => {
+    const inst = c.instanceId ? doc.instances.find((it) => it.instanceId === c.instanceId) : undefined;
+    const t = inst ? normalizeTransform(inst.transform) : null;
+    const anchor = c.anchor as [number, number, number];
+    return {
+      id: c.id,
+      kind: c.kind,
+      title: c.title ?? null,
+      instanceId: c.instanceId ?? null,
+      anchor,
+      worldAnchor: t
+        ? anchorWorldOf(t, anchor, inst?.model.modelTransform ?? null, inst?.fit.pivot ?? null)
+        : ([...anchor] as [number, number, number]),
+      sizePx: c.sizePx,
+      priority: c.priority,
+      placement: c.placement,
+      occlusion: c.occlusion,
+      ...(c.offsetPx ? { offsetPx: c.offsetPx } : {}),
+      ...(c.distanceDisplay ? { distanceDisplay: c.distanceDisplay } : {}),
+      ...(c.allowOverlap ? { allowOverlap: true } : {}),
+      ...(c.ignorePlacement ? { ignorePlacement: true } : {}),
+      ...(typeof c.paddingPx === 'number' ? { paddingPx: c.paddingPx } : {}),
+      ...(c.unit ? { unit: c.unit } : {}),
+      ...(c.text ? { text: c.text } : {}),
+      ...(c.content ? { content: c.content } : {}),
+      binding: c.binding,
+    } satisfies ManifestCard;
+  });
+  if (cards.length > 0) {
+    manifest.cards = cards;
+    manifest.stats.cardCount = cards.length;
+  }
+  // 悬浮层设置与作业空间：与后端一致，**空则不出键** ⇒ 旧场景预览形态零变化
+  if (doc.data?.overlay && Object.keys(doc.data.overlay).length > 0) manifest.overlay = doc.data.overlay;
+  if (doc.data?.twin?.spaces && doc.data.twin.spaces.length > 0) {
+    manifest.twin = { ...doc.data.twin, spaces: doc.data.twin.spaces };
+  }
+  if (typeof doc.panelCullM === 'number') manifest.panelCullM = doc.panelCullM;
+  // 电子围栏（M5）：与后端 build_fences 同口径，空则不出键
+  if (doc.data?.fences?.length) manifest.fences = doc.data.fences;
+
   return manifest;
 }
 
@@ -285,6 +341,8 @@ export function ShowroomPage() {
   const [ready, setReady] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [cruising, setCruising] = useState(false);
+  /** ★ 当前作业空间（M4）：缺省取 manifest.twin.defaultSpaceId，再退第一个 */
+  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
   /** 巡航运行时速度倍率（0.5x ~ 3x，编辑器 speed 为基准 1x） */
   const [cruiseSpeedRate, setCruiseSpeedRate] = useState(1);
   /** 巡航运行时循环覆盖（null = 跟随编辑器配置） */
@@ -325,6 +383,15 @@ export function ShowroomPage() {
   const hostReady = useViewerHostReady(viewerRef);
   const camRef = useRef<THREE.Camera | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  /**
+   * 面板按渲染模式一分为二（surface → 3D 贴片 / overlay → 屏幕空间）。
+   * ★ 放在渲染前算一次，而不是在 JSX 里各调一遍：两处各算一次，
+   *   迟早出现"3D 层拿了全量、悬浮层也拿了全量"的双画。
+   */
+  const panelSplit = useMemo(
+    () => (manifest ? splitPanelsByMode(manifest) : { surface: [], overlay: [] }),
+    [manifest],
+  );
 
   // ── 清单来源：预览模式优先用编排器交接的草稿（含未保存编辑），否则读公开发布清单 ──
   useEffect(() => {
@@ -383,7 +450,63 @@ export function ShowroomPage() {
     return list;
   }, [products, manifest?.cruise?.order]);
   // ★ 分类筛选随顶栏下线，列表直接展示全部已发布商品
-  const visibleProducts = products;
+  // ★ 一个"空间"= 机位预设 + 可见性过滤 + 导航模式，**不是**一份新场景：
+  //   底模/实例/面板/航点都是既有实体，这里只描述"进入这个空间时谁可见、怎么走"。
+  const twinSpaces = manifest?.twin?.spaces ?? [];
+  const activeSpace = twinSpaces.find((sp) => sp.id === activeSpaceId) ?? null;
+
+  /**
+   * ★ 地面导航箭头（M5）：**由巡航航点自动推导**，所以不需要任何新编排入口 ——
+   *   作者本来就在排航点，箭头只是把同一条路径"画在地上"。
+   *   只在 `cruise.mode === 'path'` 时生成（orbit 模式没有"路径"这回事）。
+   */
+  useEffect(() => {
+    const scene = viewerRef.current?.getScene?.();
+    if (!ready || !scene) return;
+    const handle = createGroundChevrons((manifest?.cruise ?? null) as never);
+    // ★ 计数器无条件写：0 表示"算过了、不该有"，-1/undefined 表示"根本没跑到"。
+    //   两者混在一起时，探针分不清"负向用例通过"和"功能没执行"（本轮实测踩过）。
+    const reg = (window as unknown as Record<string, unknown>).__sceneEffects as Record<string, unknown> | undefined;
+    (window as unknown as Record<string, unknown>).__sceneEffects = { ...(reg ?? {}), chevrons: handle?.count ?? 0 };
+    if (!handle) return;
+    scene.add(handle.object);
+    return () => {
+      scene.remove(handle.object);
+      handle.dispose();
+      const r2 = (window as unknown as Record<string, unknown>).__sceneEffects as Record<string, unknown> | undefined;
+      (window as unknown as Record<string, unknown>).__sceneEffects = { ...(r2 ?? {}), chevrons: 0 };
+    };
+  }, [ready, manifest?.cruise]);
+
+  /**
+   * ★ 电子围栏 3D 表现（M5）：立柱 / 绳 / 旗，全部实例化（3 个 draw call）。
+   *   判定不在这里 —— 它由 useFenceAlert + overlay/fenceVolume 负责，
+   *   两边共用同一份 ring 数据（画的和判的必须是一个圈）。
+   */
+  useEffect(() => {
+    const scene = viewerRef.current?.getScene?.();
+    if (!ready || !scene) return;
+    const handle = createVirtualFences(manifest?.fences ?? null);
+    const reg = (window as unknown as Record<string, unknown>).__sceneEffects as Record<string, unknown> | undefined;
+    (window as unknown as Record<string, unknown>).__sceneEffects = { ...(reg ?? {}), fences: handle?.count ?? 0 };
+    if (!handle) return;
+    scene.add(handle.object);
+    return () => {
+      scene.remove(handle.object);
+      handle.dispose();
+      const r2 = (window as unknown as Record<string, unknown>).__sceneEffects as Record<string, unknown> | undefined;
+      (window as unknown as Record<string, unknown>).__sceneEffects = { ...(r2 ?? {}), fences: 0 };
+    };
+  }, [ready, manifest?.fences]);
+
+  // 进入围栏 → 告警（边沿触发；滞回在 FenceTracker 里，站在边界不会闪）
+  const fenceAlert = useFenceAlert(viewerRef, manifest?.fences ?? null);
+
+  // ★ 空间可见性：只显示该空间声明的实例（未声明 = 全显示，旧场景零变化）
+  const spaceInstanceIds = activeSpace?.showInstances;
+  const visibleProducts = spaceInstanceIds && spaceInstanceIds.length > 0
+    ? products.filter((p) => spaceInstanceIds.includes(p.productKey) || spaceInstanceIds.includes((p as unknown as { instanceId?: string }).instanceId ?? ''))
+    : products;
 
   // manifest 商品 → 编排器 SceneInstance 形状（挂载/投影 hook 的输入契约）
   const instances: SceneInstance[] = useMemo(
@@ -936,6 +1059,31 @@ export function ShowroomPage() {
     setCruisePhase('idle');
   }, []);
 
+  // ── 作业空间（M4）──────────────────────────────────────────────────────
+  useEffect(() => {
+    if (twinSpaces.length === 0) { setActiveSpaceId(null); return; }
+    setActiveSpaceId((cur) => (cur && twinSpaces.some((sp) => sp.id === cur) ? cur : (manifest?.twin?.defaultSpaceId ?? twinSpaces[0].id)));
+  }, [manifest?.twin, twinSpaces.length]);   // 只在清单变更时对齐，别让点击被覆盖
+
+  /**
+   * 切换空间：先停巡航 → 换机位 → 切导航模式。
+   * ★ 顺序不能反：巡航补间与 loadCameraConfig 同时跑会互相抢相机，
+   *   表现为"点了一下空间，镜头抖两下回到原位"（同隐患在巡航开播处有注释）。
+   */
+  const applySpace = useCallback((spaceId: string) => {
+    const sp = twinSpaces.find((x) => x.id === spaceId);
+    if (!sp) return;
+    if (cruising || cruisePhase !== 'idle') stopCruise();
+    const cam = sp.camera as { position?: [number, number, number]; target?: [number, number, number]; zoom?: number } | undefined;
+    if (cam?.position && cam?.target) {
+      viewerRef.current?.loadCameraConfig({ position: cam.position, target: cam.target, zoom: cam.zoom ?? 1 });
+    }
+    // ★ 'walk' 在 Base3DViewer 里早已实现（FlyControls 支撑），只是展厅此前从不传 ——
+    //   所以"自由交互空间能自己走"不需要新相机代码，只差这一次调用。
+    viewerRef.current?.setCameraMode(sp.walk ? 'walk' : 'orbit');
+    setActiveSpaceId(spaceId);
+  }, [twinSpaces, cruising, cruisePhase, stopCruise]);
+
   /**
    * 暂停巡航（保留进度，可恢复）。
    * ★ 只是切 phase —— 进度按帧累加，暂停的帧不增长，恢复即无缝续播，**不会跳变**。
@@ -1238,6 +1386,9 @@ export function ShowroomPage() {
           zoom: 1,
         });
       } catch { /* 相机未就绪静默 */ }
+      // ★ 展签「默认开启解读播放」（2026-11-09）：点展签 = 手势 → 立即朗读（标题 + 正文），
+      //   不用再点喇叭。与后端合成触发口径一致（autoRead && 有可读文本）；写错场景不外放。
+      if (panelNarratable(p)) playNarration({ text: [p.title, p.text], audioUrl: p.audioUrl ?? null });
     },
     [viewerRef],
   );
@@ -1263,12 +1414,12 @@ export function ShowroomPage() {
     const sampler = cruiseCfg.mode === 'path' ? buildCruiseSampler(cruiseCfg as CruiseConfig) : null;
     const orbitTarget = sampler ? null : (cruiseSeq[0] ?? null);
     if (!sampler && !orbitTarget) {
-      message.warning('暂无可录内容：需要 ≥2 个巡航航点，或至少一件商品');
+      message.warning(tf('暂无可录内容：需要 ≥2 个巡航航点，或至少一件商品'));
       return;
     }
     const recorder = startCanvasRecorder(canvas);
     if (!recorder) {
-      message.error('当前浏览器不支持视频录制（需 Chrome/Edge 现代版本）');
+      message.error(tf('当前浏览器不支持视频录制（需 Chrome/Edge 现代版本）'));
       return;
     }
     // 停掉在跑的巡航：避免两套相机驱动打架（本导出器独占相机）
@@ -1446,14 +1597,14 @@ export function ShowroomPage() {
     return (
       <div className="sr-empty">
         <Spin size="large" />
-        <p>正在加载展厅…</p>
+        <p>{tf('正在加载展厅…')}</p>
       </div>
     );
   }
   if (loadError || !manifest) {
     return (
       <div className="sr-empty">
-        <h2>展厅不可用</h2>
+        <h2>{tf('展厅不可用')}</h2>
         <p>{loadError || '未知错误'}</p>
       </div>
     );
@@ -1463,11 +1614,36 @@ export function ShowroomPage() {
     <div className="sr-page">
       {/* ★ 顶栏已移除：场景标识冗余（画布即全部），巡航/全屏走画布右下角 FAB，
           分类筛选随顶栏一并下线（当前按发布内容全量展示） */}
+      {/* ★ 作业空间导航（2026-11-07 M4）：这是**模式切换器**，不是被删掉的那个标识栏。
+          manifest.twin 缺失时组件自身返回 null ⇒ 旧已发布场景零视觉变化。 */}
+      {/* ★ 进入电子围栏（M5）：警示条 + 红色渐晕。
+          渐晕是**纯 CSS**（零 WebGL）：不增加渲染负担，也明确不会出现在画布录屏里。 */}
+      {fenceAlert.fence && (
+        <>
+          <div className="sr-fence-vignette" aria-hidden="true" />
+          <div className="sr-fence-alert" role="alert">
+            <span className="sr-fence-alert__icon" aria-hidden="true">!</span>
+            <span>
+              {fenceAlert.fence.name
+                ? `您已进入「${fenceAlert.fence.name}」作业区域，请注意安全`
+                : '您已进入受限作业区域，请注意安全'}
+            </span>
+          </div>
+        </>
+      )}
+
+      {manifest?.twin && twinSpaces.length > 0 && (
+        <ShowroomSpaceNav
+          twin={manifest.twin}
+          activeId={activeSpaceId ?? twinSpaces[0].id}
+          onChange={applySpace}
+        />
+      )}
 
       <div className="sr-body">
         {/* 左栏：标注（商品）列表（可收缩） */}
         <aside className={`sr-left${leftOpen ? '' : ' is-collapsed'}`}>
-          {visibleProducts.length === 0 && <p className="sr-left__empty">该分类下暂无商品</p>}
+          {visibleProducts.length === 0 && <p className="sr-left__empty">{tf('该分类下暂无商品')}</p>}
           {visibleProducts.map((p) => {
             // ★ 海报优先：有拍照图用拍照图，否则回退到模型缩略图
             const cardImg = p.posterImage || p.model.thumbnail || '';
@@ -1561,7 +1737,7 @@ export function ShowroomPage() {
               {/* ★ 真 3D 世界坐标面板层（2026-09-19 S1）：CanvasTexture→PlaneGeometry 贴片，
                   可被几何遮挡 / 真透视 / 背面剔除 / 进画布截图；取数走匿名白名单代理 */}
               <ScenePanelSurfaceLayer
-                panels={manifest.panels ?? []}
+                panels={panelSplit.surface}
                 sceneId={manifest.sceneId}
                 viewerRef={viewerRef}
                 containerRef={stageRef}
@@ -1573,6 +1749,31 @@ export function ShowroomPage() {
                 audioVolume={audioVol}
                 audioMuted={audioMuted}
               />
+
+              {/* ★ 屏幕空间 2D 悬浮层（2026-11-07 M3）：恒定像素、字永远清晰、可点页签/翻页。
+                  与上面的 3D 贴片**互斥**：`panelSplit` 按渲染模式把面板一分为二，
+                  同一块内容只会画一遍（否则一个平面、一个浮层，叠在一起最难解释）。
+                  卡片（manifest.cards）只有这一条渲染路。 */}
+              {(panelSplit.overlay.length > 0 || (manifest.cards?.length ?? 0) > 0) && (
+                <SceneOverlayLayer
+                  manifest={manifest}
+                  viewerRef={viewerRef}
+                  containerRef={stageRef}
+                  onPanelActivate={(id) => {
+                    // ★ 浮层模式的展签同样「点一下即朗读」（3D 贴片路径见 focusPanel）
+                    const p = (manifest.panels ?? []).find((x) => x.id === id);
+                    if (p && panelNarratable(p)) playNarration({ text: [p.title, p.text], audioUrl: p.audioUrl ?? null });
+                  }}
+                  modeFilter={
+                    // 空间的可见性过滤：声明了才过滤（未声明 = 全显示，旧场景零变化）
+                    activeSpace && ((activeSpace.showCards?.length ?? 0) > 0 || (activeSpace.showPanels?.length ?? 0) > 0)
+                      ? (spec) => (spec.tier === 'card'
+                        ? (activeSpace.showCards?.length ?? 0) === 0 || activeSpace.showCards!.includes(spec.id)
+                        : (activeSpace.showPanels?.length ?? 0) === 0 || activeSpace.showPanels!.includes(spec.id))
+                      : undefined
+                  }
+                />
+              )}
 
               {/* ★ 标注展签层（2026-09-21 A+B 混合）：徽章常显 → 点击展开立柱/引线真 3D 卡片。
                   与右栏「场景标注」共用 activeNoteId；点展签选中商品但**不飞相机**（飞走会把人推离展签） */}
@@ -1609,7 +1810,7 @@ export function ShowroomPage() {
                     type="button"
                     className="sr-notepill__nav"
                     onClick={() => gotoNote(((noteIdx >= 0 ? noteIdx : 0) - 1 + noteEntries.length) % noteEntries.length)}
-                    aria-label="上一个标注"
+                    aria-label={tf('上一个标注')}
                   >
                     ‹
                   </button>
@@ -1621,7 +1822,7 @@ export function ShowroomPage() {
                     type="button"
                     className="sr-notepill__nav"
                     onClick={() => gotoNote((noteIdx + 1) % noteEntries.length)}
-                    aria-label="下一个标注"
+                    aria-label={tf('下一个标注')}
                   >
                     ›
                   </button>
@@ -1653,7 +1854,7 @@ export function ShowroomPage() {
 
               {/* 右下角功能钮列：重置 / 巡航 / 停止 / 速度(竖向弹出) / 全屏 */}
               <div className="sr-stage__fab">
-                <button type="button" title="重置视角" onClick={resetView}>
+                <button type="button" title={tf('重置视角')} onClick={resetView}>
                   ⟲
                 </button>
 
@@ -1675,7 +1876,7 @@ export function ShowroomPage() {
                       {cruising && cruisePhase === 'playing' ? '⏸' : '▶'}
                     </button>
                     {cruising && (
-                      <button type="button" title="停止巡航" onClick={() => setCruising(false)}>
+                      <button type="button" title={tf('停止巡航')} onClick={() => setCruising(false)}>
                         ⏹
                       </button>
                     )}
@@ -1695,7 +1896,7 @@ export function ShowroomPage() {
                               onChange={(e) => setCruiseSpeedRate(Number(e.target.value))}
                             />
                           </div>
-                          <label className="sr-cruise-loop" title="循环播放">
+                          <label className="sr-cruise-loop" title={tf('循环播放')}>
                             <input
                               type="checkbox"
                               checked={cruiseLoopOverride ?? (manifest?.cruise?.loop !== false)}
@@ -1707,7 +1908,7 @@ export function ShowroomPage() {
                       )}
                       <button
                         type="button"
-                        title="巡航速度"
+                        title={tf('巡航速度')}
                         className={speedOpen ? 'is-active' : ''}
                         onClick={() => setSpeedOpen((v) => !v)}
                       >
@@ -1750,7 +1951,7 @@ export function ShowroomPage() {
                             }}
                           />
                         </div>
-                        <label className="sr-cruise-loop" title="静音">
+                        <label className="sr-cruise-loop" title={tf('静音')}>
                           <input
                             type="checkbox"
                             checked={audioMuted}
@@ -1762,7 +1963,7 @@ export function ShowroomPage() {
                     )}
                     <button
                       type="button"
-                      title="音量（视频屏声音；走近才会出声）"
+                      title={tf('音量（视频屏声音；走近才会出声）')}
                       className={volOpen ? 'is-active' : ''}
                       onClick={() => setVolOpen((v) => !v)}
                     >
@@ -1782,7 +1983,7 @@ export function ShowroomPage() {
               </div>
             </>
           ) : (
-            <div className="sr-stage__placeholder">该场景未配置空间底模</div>
+            <div className="sr-stage__placeholder">{tf('该场景未配置空间底模')}</div>
           )}
         </main>
 

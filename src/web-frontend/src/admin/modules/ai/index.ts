@@ -9,3 +9,4 @@
 export { default as AiAssistantPage } from './AiAssistantPage';
 export { default as ModelConfigPage } from './pages/ModelConfigPage';
 export { default as ExecLogPage } from './pages/ExecLogPage';
+export { default as ConversationMemoryPage } from './pages/ConversationMemoryPage';

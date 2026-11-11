@@ -235,7 +235,16 @@ async def media_proxy(
     if rng:
         upstream_headers["Range"] = rng
 
-    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30.0, read=60.0))
+    # ★ 2026-11-09 修复「外链媒体恒 500」：
+    #   本机 NO_PROXY 含 `[::1]`（IPv6 方括号写法），httpx 0.26 的 URLPattern 解析该串会抛
+    #   `InvalidURL: Invalid port ':1]'` —— 而它在 AsyncClient **构造期**就解析环境代理，
+    #   于是**每一次**代理请求都 500（表现：外链图片/视频全黑，日志里却只有 "Internal Server Error"）。
+    #   trust_env=False：媒体代理只走直连，既绕开这条环境坑，也顺手去掉"环境代理被当成跳板"的 SSRF 面。
+    client = httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=httpx.Timeout(30.0, read=60.0),
+        trust_env=False,
+    )
     try:
         upstream = client.build_request("GET", target, headers=upstream_headers)   # 同步：只构建请求对象
         resp = await client.send(upstream, stream=True)
@@ -253,8 +262,11 @@ async def media_proxy(
         logger.warning(f"[ScenesAPI] 媒体代理重定向到受限地址，已中止: {resp.url}")
         raise e
 
+    # ★ 只透传「续传/缓存」相关头：
+    #   content-type 交给 media_type（避免与 StreamingResponse 自己算的重复）；
+    #   content-length 必须丢掉 —— 上游若 gzip，httpx 已解压，长度会大于原始值，客户端会截断/挂起。
     passthrough = {}
-    for h in ("content-type", "content-length", "content-range", "accept-ranges", "last-modified", "etag"):
+    for h in ("content-range", "accept-ranges", "last-modified", "etag"):
         v = resp.headers.get(h)
         if v:
             passthrough[h] = v

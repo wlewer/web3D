@@ -177,18 +177,101 @@ export interface ManifestPanel {
   id: string;
   title?: string | null;
   /** ★ 与 types.ts ScenePanelComponent / 渲染器 PanelComponent / 后端白名单四方同步 */
-  component: 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign';
+  component: 'kpi' | 'line' | 'table' | 'status' | 'image' | 'video' | 'sign' | 'web';
   /** ★ 展签正文（component='sign' 用；标题复用 title） */
   text?: string | null;
+  /** ★ 展签自动讲解（2026-11-09）：true ⇒ 展厅点展签即朗读（标题+正文） */
+  autoRead?: boolean | null;
+  /** ★ 展签讲解音频（发布时合成命中才有；无则前端用浏览器 TTS 兜底） */
+  audioUrl?: string | null;
   /** 正面朝向（度，绕 Y；0=+Z）；null/缺省 = +Z（后端 build_panels 归一后透传） */
   rotationY?: number | null;
+  /** ★ 逐面板渲染方式覆盖（缺省 = 跟随 manifest.overlay.panelMode） */
+  renderMode?: 'surface' | 'overlay' | 'auto' | null;
   instanceId: string | null;
   anchor: [number, number, number];
   worldAnchor: [number, number, number];
   size: { w: number; h: number };
   /** ★ 视频声音模式（muted/near/always；缺省 near 近场自动）——消费端归一 */
   audioMode?: string | null;
+  /** ★ 2026-11-10 自定义版式（后端白名单归一后透传；缺省 = 历史样式） */
+  layout?: import('./panelLayout').PanelLayout | null;
   binding: ManifestPanelBinding;
+}
+
+/**
+ * 轻量卡片（2026-11-07 数字孪生悬浮层）：屏幕空间 DOM 渲染，**不吃 CanvasTexture**，
+ * 所以与面板各自有独立护栏（面板 12 = 纹理预算；卡片 240 = DOM 预算）。
+ * ★ kind 白名单三方同源：scene-composer/types.ts · overlay/cardRegistry.tsx · 后端 _CARD_KINDS
+ */
+export interface ManifestCard {
+  id: string;
+  kind: 'gauge' | 'sop' | 'reminder' | 'alert' | 'text' | 'entity' | 'table' | 'kpi';
+  title?: string | null;
+  instanceId: string | null;
+  /** 锚点（挂实例=实例局部坐标）；★ 真源，worldAnchor 只是便捷值 */
+  anchor: [number, number, number];
+  worldAnchor: [number, number, number];
+  /** 像素尺寸（不随距离缩放）——"字永远清晰"的根 */
+  sizePx: { w: number; h: number };
+  /** ★ 2026-11-10 自定义版式（白名单归一后透传；缺省 = 历史样式） */
+  layout?: import('./panelLayout').PanelLayout | null;
+  priority: number;
+  placement: 'world' | 'billboard' | 'screen-edge';
+  occlusion: 'none' | 'dim' | 'hide';
+  offsetPx?: [number, number];
+  /** 距离显隐区间（米），照 Cesium distanceDisplayCondition 语义 */
+  distanceDisplay?: [number, number];
+  allowOverlap?: boolean;
+  ignorePlacement?: boolean;
+  paddingPx?: number;
+  unit?: string | null;
+  text?: string | null;
+  content?: {
+    columns?: Array<{ key: string; label: string; widthPx?: number }>;
+    rows?: Array<{ cells: string[]; state?: 'normal' | 'warn' | 'fault' | 'done' }>;
+    tabs?: Array<{ id: string; label: string }>;
+    steps?: Array<{ title: string; text?: string; imageUrl?: string }>;
+    thresholds?: [number, number];
+  } | null;
+  binding: ManifestPanelBinding;
+}
+
+/** 悬浮层场景级设置（scenes.data.overlay 透传；空则不下发） */
+export interface ManifestOverlay {
+  panelMode?: 'surface' | 'overlay' | 'auto';
+  cardMode?: 'overlay';
+  declutter?: boolean;
+  maxExpanded?: number;
+}
+
+/** 作业空间（scenes.data.twin 透传；无 spaces 则不下发 ⇒ 前台不渲染导航，旧场景零变化） */
+export interface ManifestTwin {
+  defaultSpaceId?: string;
+  spaces: Array<{
+    id: string;
+    name: string;
+    icon?: string;
+    note?: string;
+    /** CameraPose 原样透传（清单不重塑机位字段；前台按 CameraPose 消费） */
+    camera?: unknown;
+    walk?: { speedMps?: number; eyeHeightM?: number };
+    cruiseOverride?: { mode?: 'orbit' | 'path'; waypointIds?: string[]; loop?: boolean };
+    showInstances?: string[];
+    showPanels?: string[];
+    showCards?: string[];
+    rail?: string[];
+    pill?: { label?: string; binding?: ManifestPanelBinding };
+  }>;
+}
+
+/** 电子围栏（M5）：地面轮廓 [x,z] + 高度区间；空则不下发 */
+export interface ManifestFence {
+  id: string;
+  name?: string;
+  ring: Array<[number, number]>;
+  yRange?: [number, number];
+  hysteresisM?: number;
 }
 
 /** SceneManifest v3 顶层结构 */
@@ -206,13 +289,21 @@ export interface SceneManifest {
   panels?: ManifestPanel[];
   /** ★ 看板距离剔除阈值（米；0=不剔除；缺省 30）——场景数据透传，消费端钳制 */
   panelCullM?: number | null;
+  /** ★ 轻量卡片（2026-11-07）：仅当场景配了卡片才存在（空则不下发 ⇒ 旧清单零破坏） */
+  cards?: ManifestCard[];
+  /** ★ 悬浮层设置（渲染模式等；缺省 = 历史行为） */
+  overlay?: ManifestOverlay | null;
+  /** ★ 作业空间编排（缺省 = 前台不渲染顶部导航） */
+  twin?: ManifestTwin | null;
+  /** ★ 电子围栏（缺省 = 没有围栏，前台零变化） */
+  fences?: ManifestFence[] | null;
   /**
    * ★ 语音导览总开关（P1）：后端**仅当作者在场景设置里显式关闭**时才下发 `{enabled:false}`
    *   （scenes.data.audioGuide.enabled，零迁移落点）。**缺省不下发 = 开启**，
    *   保证旧清单零破坏（与 cruise.orbitAfterPath 同款「缺省不下发」约定）。
    */
   audioGuide?: { enabled?: boolean } | null;
-  stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number };
+  stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number; cardCount?: number };
   /**
    * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为
    * 新扩展字段，旧清单可能没有 —— 消费端缺省按 products 顺序 + 循环。

@@ -17,6 +17,7 @@ import EngineVersionManagement from './EngineVersionManagement';
 import TemplateListManagement from './TemplateListManagement';
 import ComponentRegistryManagement from './ComponentRegistryManagement';
 import OfficialReposManagement from './OfficialReposManagement';
+import { tf } from '@/i18n/dict';
 
 type TabKey = 'engines' | 'templates' | 'components' | 'official';
 
@@ -26,22 +27,22 @@ export default function AssetCenter() {
   const items = [
     {
       key: 'engines',
-      label: '引擎版本',
+      label: tf('引擎版本'),
       children: <EngineVersionManagement />,
     },
     {
       key: 'templates',
-      label: '模板',
+      label: tf('模板'),
       children: <TemplateListManagement />,
     },
     {
       key: 'components',
-      label: '组件',
+      label: tf('组件'),
       children: <ComponentRegistryManagement />,
     },
     {
       key: 'official',
-      label: '官方套件',
+      label: tf('官方套件'),
       children: <OfficialReposManagement />,
     },
   ];

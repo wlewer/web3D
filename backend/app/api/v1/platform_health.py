@@ -72,9 +72,11 @@ async def health_plugins(current_user: User = Depends(require_role("admin"))):
 @router.get("/health/checks", summary="执行平台健康巡检（只读）")
 async def health_checks(
     deep: bool = False,
+    full: bool = False,
     scope: Optional[str] = None,
     kinds: Optional[str] = None,
     persist: bool = True,
+    refresh: bool = False,
     current_user: User = Depends(require_role("admin")),
 ):
     """只读巡检：不会修改任何东西。deep=true 才跑 tsc 等慢检查（约 1~2 分钟）。
@@ -85,8 +87,12 @@ async def health_checks(
              （避免"每开一次页面就多一条历史"的噪声，只有显式运行/自动/CLI 才记录）。
     """
     kind_list = [k.strip() for k in (kinds or "").split(",") if k.strip()] or None
+    # ★ persist=false（页面打开预览）走 stale-while-revalidate：立即返回最近结果并后台刷新，
+    #   避免把全量扫描塞进请求链路拖慢全站。显式运行（persist=true）仍为实时全量。
+    if not persist:
+        return await ph.get_preview(trigger="manual", force=bool(refresh))
     rep = await ph.run_checks(deep=deep, fix=False, scope=scope, kinds=kind_list,
-                              trigger="manual", persist=persist)
+                              trigger="manual", persist=persist, full_scan=full)
     return rep
 
 
@@ -211,3 +217,96 @@ async def health_issue_states(
     status 可选过滤；默认按 新→持续→已恢复、再按最近活跃排序。
     """
     return {"states": hstate.list_states(status=status, limit=limit), "counts": hstate.counts()}
+
+
+# ==================== 静默规则（带到期，自动恢复） ====================
+class SilenceBody(BaseModel):
+    target_type: str          # kind | scope | fingerprint
+    target: str
+    hours: int = 24
+    reason: str = ""
+
+
+@router.get("/health/silences", summary="静默规则：生效中的 + 历史（含到期/解除留痕）")
+async def list_silences(limit: int = 100, current_user: User = Depends(require_role("admin"))):
+    from app.services import health_silence as hsil
+    return {"active": hsil.active(), "history": hsil.history(limit=limit),
+            "max_hours": hsil.MAX_HOURS, "target_types": list(hsil.TARGET_TYPES)}
+
+
+@router.post("/health/silences", summary="新建静默规则（必须带到期时间，最长 30 天）")
+async def create_silence(body: SilenceBody, current_user: User = Depends(require_role("admin"))):
+    from fastapi import HTTPException
+    from app.services import health_silence as hsil
+    try:
+        rule = hsil.add(body.target_type, body.target, hours=body.hours,
+                        reason=body.reason, created_by=current_user.username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"ok": True, "rule": rule}
+
+
+@router.post("/health/silences/{sid}/revoke", summary="解除静默（保留历史，不删除）")
+async def revoke_silence(sid: int, current_user: User = Depends(require_role("admin"))):
+    from fastapi import HTTPException
+    from app.services import health_silence as hsil
+    if not hsil.revoke(sid, by=current_user.username):
+        raise HTTPException(status_code=404, detail="规则不存在或已结束")
+    return {"ok": True, "id": sid}
+
+
+# ==================== 诊断卡（AI 结论留存） ====================
+class DiagnosisBody(BaseModel):
+    fingerprint: str
+    summary: str
+    check_name: str = ""
+    kind: str = ""
+    subject: Optional[str] = None
+    title: str = ""
+    root_cause: str = ""
+    actions: Optional[list] = None
+    confidence: str = "medium"
+    source: str = "ai"
+    model: str = ""
+
+
+@router.post("/health/diagnoses", summary="写入诊断卡（按问题指纹留存 AI 结论）")
+async def create_diagnosis(body: DiagnosisBody, current_user: User = Depends(require_role("admin"))):
+    from fastapi import HTTPException
+    from app.services import health_diagnosis as hdiag
+    try:
+        card = hdiag.add(
+            fingerprint=body.fingerprint, summary=body.summary, check_name=body.check_name,
+            kind=body.kind, subject=body.subject, title=body.title, root_cause=body.root_cause,
+            actions=body.actions or [], confidence=body.confidence, source=body.source,
+            model=body.model, created_by=current_user.username,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"ok": True, "card": card}
+
+
+@router.get("/health/diagnoses", summary="诊断卡：按指纹查历史 / 不传指纹则返回最近")
+async def list_diagnoses(fingerprint: Optional[str] = None, limit: int = 30,
+                         current_user: User = Depends(require_role("admin"))):
+    from app.services import health_diagnosis as hdiag
+    if fingerprint:
+        return {"items": hdiag.list_for(fingerprint, limit=limit)}
+    return {"items": hdiag.recent(limit=limit)}
+
+
+@router.get("/health/diagnoses/counts", summary="诊断卡计数（按指纹批量）")
+async def diagnosis_counts(fingerprints: str = "", current_user: User = Depends(require_role("admin"))):
+    from app.services import health_diagnosis as hdiag
+    fps = [f for f in (fingerprints or "").split(",") if f]
+    return {"counts": hdiag.counts_by_fingerprint(fps)}
+
+
+@router.get("/health/runtime", summary="后端进程自证（启动时间/次数/uptime/上次是否正常退出）")
+async def health_runtime(current_user: User = Depends(require_role("admin"))):
+    from app.services import runtime_meta as rt
+    return rt.info()

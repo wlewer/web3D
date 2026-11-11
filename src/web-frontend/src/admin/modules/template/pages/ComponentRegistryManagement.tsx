@@ -21,6 +21,7 @@ import {
 import { invalidateEngineCache } from '@/core/template/resolveViewer';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 const API_BASE = '/api/v1';
 
@@ -51,13 +52,13 @@ const CATEGORIES = ['layout', 'content', 'media', 'navigation', 'data', 'debug']
 interface UsageEntry { label: string; route: string; scope?: string }
 
 const USAGE_MAP: Record<string, UsageEntry[]> = {
-  'hero-3d-carousel': [{ label: '官网首页 Hero 轮播', route: '/admin/templates/official', scope: 'hero' }],
-  'model-card-grid': [{ label: '官网 Gallery 画廊', route: '/admin/templates/official', scope: 'gallery' }],
-  'model-detail-view': [{ label: '模型详情页', route: '/admin/models' }],
-  'three-viewer': [{ label: '独立模型查看页', route: '/admin/models' }],
-  'image-block': [{ label: '官网内容页', route: '/admin/templates' }],
-  'text-block': [{ label: '官网内容页', route: '/admin/templates' }],
-  'workshop-3d': [{ label: '数字孪生 / 工业场景页', route: '/admin/templates' }],
+  'hero-3d-carousel': [{ label: tf('官网首页 Hero 轮播'), route: '/admin/templates/official', scope: 'hero' }],
+  'model-card-grid': [{ label: tf('官网 Gallery 画廊'), route: '/admin/templates/official', scope: 'gallery' }],
+  'model-detail-view': [{ label: tf('模型详情页'), route: '/admin/models' }],
+  'three-viewer': [{ label: tf('独立模型查看页'), route: '/admin/models' }],
+  'image-block': [{ label: tf('官网内容页'), route: '/admin/templates' }],
+  'text-block': [{ label: tf('官网内容页'), route: '/admin/templates' }],
+  'workshop-3d': [{ label: tf('数字孪生 / 工业场景页'), route: '/admin/templates' }],
 };
 
 function getUsages(type: string): UsageEntry[] {
@@ -106,7 +107,7 @@ export default function ComponentRegistryManagement() {
   const refreshEngine = async () => {
     invalidateEngineCache();
     await load();
-    message.success('已刷新组件绑定引擎参考');
+    message.success(tf('已刷新组件绑定引擎参考'));
   };
 
   const shown = catFilter ? comp.filter((c) => c.category === catFilter) : comp;
@@ -161,10 +162,10 @@ export default function ComponentRegistryManagement() {
     try {
       if (editingRecord) {
         await axiosInstance.put(`/components/${editingRecord.id}`, values);
-        message.success('组件信息已更新');
+        message.success(tf('组件信息已更新'));
       } else {
         await axiosInstance.post('/components', values);
-        message.success('组件已创建');
+        message.success(tf('组件已创建'));
       }
       setFormVisible(false);
       load();
@@ -222,7 +223,7 @@ export default function ComponentRegistryManagement() {
         toolbar={(
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <Select
-              allowClear placeholder="按分类" style={{ width: 160 }}
+              allowClear placeholder={tf('按分类')} style={{ width: 160 }}
               value={catFilter} onChange={setCatFilter}
               options={CATEGORIES.map((c) => ({ value: c, label: c }))}
             />
@@ -233,22 +234,22 @@ export default function ComponentRegistryManagement() {
         )}
         actions={(
           <Space size={8}>
-            <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
-            <Button icon={<AppstoreOutlined />} onClick={refreshEngine}>刷新绑定引擎</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新增组件</Button>
+            <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>{tf('刷新')}</Button>
+            <Button icon={<AppstoreOutlined />} onClick={refreshEngine}>{tf('刷新绑定引擎')}</Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>{tf('新增组件')}</Button>
           </Space>
         )}
         columns={[
-          { key: 'component_type', title: '组件类型', width: 180, render: (_, c) => <code>{c.component_type}</code> },
-          { key: 'display_name', title: '显示名', width: 160, dataIndex: 'display_name' },
-          { key: 'category', title: '分类', width: 110, render: (_, c) => <Tag color="geekblue">{c.category}</Tag> },
-          { key: 'description', title: '说明', width: 220, render: (_, c) => c.description || '—' },
+          { key: 'component_type', title: tf('组件类型'), width: 180, render: (_, c) => <code>{c.component_type}</code> },
+          { key: 'display_name', title: tf('显示名'), width: 160, dataIndex: 'display_name' },
+          { key: 'category', title: tf('分类'), width: 110, render: (_, c) => <Tag color="geekblue">{c.category}</Tag> },
+          { key: 'description', title: tf('说明'), width: 220, render: (_, c) => c.description || '—' },
           {
-            key: 'is_builtin', title: '内置', width: 90,
-            render: (_, c) => c.is_builtin ? <Tag color="purple">内置</Tag> : <Tag>自定义</Tag>,
+            key: 'is_builtin', title: tf('内置'), width: 90,
+            render: (_, c) => c.is_builtin ? <Tag color="purple">{tf('内置')}</Tag> : <Tag>{tf('自定义')}</Tag>,
           },
           {
-            key: 'is_active', title: '激活', width: 90, align: 'center' as const,
+            key: 'is_active', title: tf('激活'), width: 90, align: 'center' as const,
             render: (_, c) => (
               <Switch
                 size="small"
@@ -258,7 +259,7 @@ export default function ComponentRegistryManagement() {
             ),
           },
           {
-            key: 'actions', title: '操作', width: 140, fixed: 'right' as const,
+            key: 'actions', title: tf('操作'), width: 140, fixed: 'right' as const,
             render: (_, c) => (
               <Space size={4}>
                 <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(c)}>
@@ -267,10 +268,10 @@ export default function ComponentRegistryManagement() {
                 {!c.is_builtin && (
                   <Popconfirm
                     title={`删除组件 ${c.display_name}？`}
-                    description="删除后使用该组件的模板可能无法渲染，且不可恢复。"
+                    description={tf('删除后使用该组件的模板可能无法渲染，且不可恢复。')}
                     onConfirm={() => handleDelete(c)}
                   >
-                    <Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button>
+                    <Button type="link" size="small" danger icon={<DeleteOutlined />}>{tf('删除')}</Button>
                   </Popconfirm>
                 )}
               </Space>
@@ -293,30 +294,30 @@ export default function ComponentRegistryManagement() {
           {!editingRecord && (
             <Form.Item
               name="component_type"
-              label="组件类型"
-              rules={[{ required: true, message: '请输入组件类型' }, { pattern: /^[a-z0-9-]+$/, message: '仅允许小写字母、数字、连字符' }]}
-              tooltip="唯一标识，创建后不可修改，如 hero-3d-carousel"
+              label={tf('组件类型')}
+              rules={[{ required: true, message: tf('请输入组件类型') }, { pattern: /^[a-z0-9-]+$/, message: tf('仅允许小写字母、数字、连字符') }]}
+              tooltip={tf('唯一标识，创建后不可修改，如 hero-3d-carousel')}
             >
-              <Input placeholder="如 hero-3d-carousel" />
+              <Input placeholder={tf('如 hero-3d-carousel')} />
             </Form.Item>
           )}
           <Form.Item
             name="display_name"
-            label="显示名称"
-            rules={[{ required: true, message: '请输入显示名称' }]}
+            label={tf('显示名称')}
+            rules={[{ required: true, message: tf('请输入显示名称') }]}
           >
-            <Input placeholder="如 Hero 3D 轮播" />
+            <Input placeholder={tf('如 Hero 3D 轮播')} />
           </Form.Item>
-          <Form.Item name="category" label="分类" rules={[{ required: true }]}>
+          <Form.Item name="category" label={tf('分类')} rules={[{ required: true }]}>
             <Select options={CATEGORIES.map((c) => ({ value: c, label: c }))} />
           </Form.Item>
-          <Form.Item name="description" label="说明">
-            <Input.TextArea rows={3} placeholder="组件用途说明" />
+          <Form.Item name="description" label={tf('说明')}>
+            <Input.TextArea rows={3} placeholder={tf('组件用途说明')} />
           </Form.Item>
-          <Form.Item name="icon" label="图标">
-            <Input placeholder="如 🧊 或 emoji" />
+          <Form.Item name="icon" label={tf('图标')}>
+            <Input placeholder={tf('如 🧊 或 emoji')} />
           </Form.Item>
-          <Form.Item name="is_active" label="激活状态" valuePropName="checked">
+          <Form.Item name="is_active" label={tf('激活状态')} valuePropName="checked">
             <Switch checkedChildren="激活" unCheckedChildren="停用" />
           </Form.Item>
         </Form>

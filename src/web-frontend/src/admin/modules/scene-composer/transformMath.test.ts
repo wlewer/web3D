@@ -9,6 +9,8 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
+  anchorLocalOfWorld,
+  anchorWorldOf,
   applyInstanceTransform,
   compensatePivot,
   contentMatrix,
@@ -256,5 +258,30 @@ describe('transformMath · pivotFromMeansBox（S2-6 Gizmo 与模型分离修复�
     expect(pivotFromMeansBox([NaN, 0, 0], [1, 1, 1])).toBeNull();
     expect(pivotFromMeansBox([0, 0, 0], [0, 0, 0])).toBeNull();   // 零尺寸盒
     expect(pivotFromMeansBox([1, 1, 1], [0, 0, 0])).toBeNull();   // min>max
+  });
+});
+
+describe('transformMath · anchorLocalOfWorld（卡片「挂到设备」口径换算）', () => {
+  const cases: { name: string; t: InstanceTransformValues; basis: BasisParams | null; pivot: [number, number, number] | null }[] = [
+    { name: '纯平移+缩放', t: { position: [3.2, 1.1, -4.5], rotation: [0, 0, 0], scale: 1.7 }, basis: null, pivot: null },
+    { name: '带旋转（含资产基准翻转）', t: { position: [-2, 0.4, 5], rotation: [0, 37.5, 0], scale: 0.8 }, basis: { rotation: [Math.PI, 0, 0] }, pivot: [0.12, -0.35, -0.02] },
+    { name: '枢轴归一生效', t: { position: [0, 0, 0], rotation: [0, 180, 0], scale: 2.4 }, basis: { position: [0.5, 0, 0] }, pivot: [-0.2663, -1.2874, 0.1] },
+  ];
+
+  for (const c of cases) {
+    it(`${c.name}：world→local→world 往返误差 < 1e-3`, () => {
+      const world: [number, number, number] = [1.234, 2.345, -3.456];
+      const local = anchorLocalOfWorld(c.t, world, c.basis, c.pivot);
+      const back = anchorWorldOf(c.t, local, c.basis, c.pivot);
+      for (let i = 0; i < 3; i += 1) expect(back[i]).toBeCloseTo(world[i], 3);
+    });
+  }
+
+  it('挂载换口径时世界坐标不变（挂到设备那一刻卡片不飞走）', () => {
+    const t: InstanceTransformValues = { position: [5, 0, 0], rotation: [0, 90, 0], scale: 1.5 };
+    const beforeWorld = anchorWorldOf(t, [0, 1.2, 0]);           // 原本是场景级：anchor 即世界坐标
+    const local = anchorLocalOfWorld(t, beforeWorld);            // 挂到设备后重算局部锚点
+    const afterWorld = anchorWorldOf(t, local);                  // 之后由设备变换推出世界坐标
+    for (let i = 0; i < 3; i += 1) expect(afterWorld[i]).toBeCloseTo(beforeWorld[i], 3);
   });
 });

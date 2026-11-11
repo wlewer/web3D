@@ -3,7 +3,7 @@
 from app.services.platform_health import register_check, Ctx
 
 
-@register_check("dependency_opencv", scope="media", order=80, title="依赖：opencv（视频抽帧）",
+@register_check("dependency_opencv", scope="media", order=80, cache_ttl=600, title="依赖：opencv（视频抽帧）",
                 default_severity="high", module="视频抽帧",
                 route="/admin/media/video-imgs", entry="VideoToImgsPage",
                 description="抽帧真正依赖 cv2.VideoCapture（media.py）；import 失败则视频抽帧不可用。",

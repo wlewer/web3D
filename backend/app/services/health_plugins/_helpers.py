@@ -105,9 +105,34 @@ def collision_issue_for(name: str, url: str, col: dict) -> list:
         #   未标 decision 的仍按 medium 报（防新回归被静默）。
         wd = col.get("walk_disabled")
         if isinstance(wd, dict) and wd.get("reason"):
+            # ★ 2026-11-10（布局/详情改进 L3）：详情禁止模板复读。
+            #   同类记录原来 6 条详情完全一样（都只拼 wd.reason[:80]），且截断把关键数字切掉。
+            #   这里补该对象**真实可核对**的差异化字段：决策日期 + 产物实际大小
+            #   （+ 有 walk_metrics 时的网格跨度/体素），截断 80→200。
+            reason = str(wd.get("reason") or "").strip()
+            at = wd.get("at") or "未记日期"
+            bits = []
+            wm = col.get("walk_metrics") if isinstance(col.get("walk_metrics"), dict) else {}
+            try:
+                span = wm.get("grid_span")
+                if isinstance(span, (list, tuple)) and len(span) >= 2:
+                    sp = [float(x) for x in span[:3]] + [0.0] * (3 - len(span[:3]))
+                    bits.append("网格跨度 %.1f×%.1f×%.1f m" % (sp[0], sp[1], sp[2]))
+                vs = wm.get("voxel_size")
+                if vs:
+                    bits.append("体素 %.2f m" % float(vs))
+            except Exception:  # noqa: BLE001 —— 指标缺失不影响主判定
+                pass
+            try:
+                binp = d / "scene.voxel.bin"
+                if binp.is_file():
+                    bits.append("产物 %.2f MB" % (binp.stat().st_size / (1024 * 1024)))
+            except Exception:  # noqa: BLE001
+                pass
+            extra = ("；" + "、".join(bits)) if bits else ""
             out.append({"kind": "collision_walk_disabled", "severity": "low", "subject": name,
-                        "detail": f"已决策不开放行走：{str(wd.get('reason'))[:80]}"
-                                  f"（{wd.get('at') or '未记日期'}）；碰撞体仍可用于飞行碰撞"})
+                        "detail": f"已决策不开放行走：{reason[:200]}（决策于 {at}）{extra}"
+                                  f"；碰撞体仍可用于飞行碰撞，建议保留飞行入口"})
         else:
             out.append({"kind": "collision_walk_bad", "severity": "medium", "subject": name,
                         "detail": "碰撞体已生成但行走自检不达标"

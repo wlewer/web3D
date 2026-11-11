@@ -17,6 +17,7 @@ import {
 import { OpenSplatGeneration } from './OpenSplatPage';
 import { OpenSplatModels } from './OpenSplatModels';
 import { OpenSplatLogs } from './OpenSplatLogs';
+import { tf } from '@/i18n/dict';
 
 /** 从模型列表导入精修的模型数据（轻量，只传必要字段） */
 export interface ImportedRefineModel {
@@ -88,12 +89,12 @@ export const OpenSplatTabs: React.FC = () => {
     },
     {
       key: 'models',
-      label: <span><AppstoreOutlined /> 模型列表</span>,
+      label: <span><AppstoreOutlined /> {tf('模型列表')}</span>,
       children: <OpenSplatModels onImportRefine={handleImportRefine} />,
     },
     {
       key: 'logs',
-      label: <span><FileTextOutlined /> 模型日志</span>,
+      label: <span><FileTextOutlined /> {tf('模型日志')}</span>,
       children: <OpenSplatLogs trainingStartedTick={trainingStartedTick} logTabActivatedTick={logTabActivatedTick} />,
     },
   ];

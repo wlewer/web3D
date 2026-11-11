@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Button, Tag, Typography, Alert, Space } from 'antd';
 import { PlusOutlined, MinusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
+import { tf } from '@/i18n/dict';
 
 export interface RefinePoint {
   x: number;
@@ -97,9 +98,9 @@ const MaskRefinePanel: React.FC<MaskRefinePanelProps> = ({
         在掩码上点选：绿色=应保留，红色=应去除，迭代收敛更贴合边缘。
       </Typography.Text>
       <div style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
-        <Button size="small" icon={<PlusOutlined />} onClick={addPoint(1)} disabled={disabled || running}>加正点</Button>
-        <Button size="small" danger icon={<MinusOutlined />} onClick={addPoint(0)} disabled={disabled || running}>加负点</Button>
-        <Button size="small" onClick={() => setPoints([])} disabled={disabled || running}>清空</Button>
+        <Button size="small" icon={<PlusOutlined />} onClick={addPoint(1)} disabled={disabled || running}>{tf('加正点')}</Button>
+        <Button size="small" danger icon={<MinusOutlined />} onClick={addPoint(0)} disabled={disabled || running}>{tf('加负点')}</Button>
+        <Button size="small" onClick={() => setPoints([])} disabled={disabled || running}>{tf('清空')}</Button>
       </div>
       <div style={{ minHeight: 24 }}>
         {points.map((p, i) => (

@@ -68,8 +68,7 @@ export class ModelConfigProvider implements LLMProvider {
 
     if (isStream) {
       const { content, tool_calls } = await this._readStream(res, options.onToken);
-      return {
-        message: {
+      return {        message: {
           role: 'assistant',
           content,
           tool_calls: tool_calls.map((tc) => ({
@@ -91,6 +90,9 @@ export class ModelConfigProvider implements LLMProvider {
       }),
     );
 
+    if (json.fallback_from && json.fallback_to) {
+      notifyFallback({ from: json.fallback_from, to: json.fallback_to });
+    }
     return {
       message: { role: 'assistant', content: json.content || '', tool_calls },
       raw: json,
@@ -118,6 +120,10 @@ export class ModelConfigProvider implements LLMProvider {
         if (payload === '[DONE]') continue;
         try {
           const json = JSON.parse(payload);
+          if (json.fallback) {
+            notifyFallback(json.fallback);
+            continue;
+          }
           if (Array.isArray(json.tool_calls)) {
             toolCalls.push(...(json.tool_calls as RawToolCall[]));
             continue;
@@ -172,4 +178,18 @@ function toOpenAIMessage(m: LLMMessage): Record<string, unknown> {
     };
   }
   return { role: m.role, content: m.content };
+}
+
+
+/** 降级事件：交给页面提示 + 记审计（显式、可追溯；绝不静默换模型） */
+function notifyFallback(detail: { from: string; to: string }): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('agent:model-fallback', { detail }));
+    }
+  } catch { /* ignore */ }
+  try {
+    // 动态引入避免循环依赖
+    import('@/agent/audit/auditSink').then((m) => m.recordModelFallback?.(detail.from, detail.to)).catch(() => {});
+  } catch { /* ignore */ }
 }

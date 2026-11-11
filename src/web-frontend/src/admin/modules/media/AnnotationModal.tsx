@@ -16,6 +16,7 @@ import { Modal, Button, Tag, Space, Tooltip } from 'antd';
 import { ThunderboltOutlined, UndoOutlined, ClearOutlined } from '@ant-design/icons';
 import type { ToolMode } from './AnnotationToolbar';
 import AnnotationToolbar from './AnnotationToolbar';
+import { tf } from '@/i18n/dict';
 
 export interface AnnotationResult {
   type: 'box' | 'polygon' | 'points';
@@ -165,7 +166,7 @@ export default function AnnotationModal({
             >
               <img
                 src={img}
-                alt="标注"
+                alt={tf('标注')}
                 draggable={false}
                 style={{
                   width: '100%',
@@ -266,7 +267,7 @@ export default function AnnotationModal({
                 </Button>
                 {hasSelection && (
                   <>
-                    <Tooltip title="用当前标注仅抠选中的这一张图">
+                    <Tooltip title={tf('用当前标注仅抠选中的这一张图')}>
                       <Button
                         size="small"
                         type="primary"

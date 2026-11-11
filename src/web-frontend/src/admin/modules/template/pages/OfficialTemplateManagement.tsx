@@ -30,6 +30,7 @@ import { RenderConfigEditor } from '../components/RenderConfigEditor';
 import ViewerParamsForm from '../components/ViewerParamsForm';
 import { ModelPreviewModal } from '@/admin/modules/model/components/ModelPreviewModal';
 import { DEFAULT_RENDER_CONFIG, deepMerge, type RenderConfig, type ViewerParams } from '@/types/render-config';
+import { tf } from '@/i18n/dict';
 
 // ==================== 类型定义 ====================
 
@@ -192,7 +193,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       })
       .catch(err => {
         console.error('加载首页模型失败:', err);
-        message.error('加载首页模型失败');
+        message.error(tf('加载首页模型失败'));
       })
       .finally(() => setLoading(false));
   }, [refreshKey]);
@@ -228,7 +229,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       const res = await axiosInstance.post('/models/homepage/publish');
       message.success(`已发布到官网 (版本: ${res.data.version})`);
     } catch {
-      message.error('发布失败');
+      message.error(tf('发布失败'));
     } finally {
       setPublishing(false);
     }
@@ -253,12 +254,12 @@ export const OfficialTemplateManagement: React.FC = () => {
         color_hex: editColorHex || null,
         sort_order: editSortOrder,
       });
-      message.success('保存成功');
+      message.success(tf('保存成功'));
       setEditModalVisible(false);
       setEditingModel(null);
       triggerRefresh();
     } catch {
-      message.error('保存失败');
+      message.error(tf('保存失败'));
     }
   };
 
@@ -270,10 +271,10 @@ export const OfficialTemplateManagement: React.FC = () => {
         show_on_homepage: false,
         sort_order: 0,
       });
-      message.success(`已从官网套件移除，模型已恢复至模型库`);
+      message.success(tf('已从官网套件移除，模型已恢复至模型库'));
       triggerRefresh();
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
     }
   };
 
@@ -308,7 +309,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       message.success(`"${record.display_name || record.name}" 已置顶`);
       triggerRefresh();
     } catch {
-      message.error('置顶失败');
+      message.error(tf('置顶失败'));
     }
   };
 
@@ -321,7 +322,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       message.success(checked ? '已在画廊展示' : '已从画廊移除');
       triggerRefresh();
     } catch {
-      message.error('操作失败');
+      message.error(tf('操作失败'));
     }
   };
 
@@ -337,7 +338,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       const heroIds = new Set(heroModels.map(m => m.id));
       setAvailableModels(allModels.filter(m => m.status === 'approved' && !heroIds.has(m.id)));
     } catch {
-      message.error('获取模型列表失败');
+      message.error(tf('获取模型列表失败'));
     } finally {
       setAddLoading(false);
     }
@@ -346,7 +347,7 @@ export const OfficialTemplateManagement: React.FC = () => {
   // 批量添加到首页
   const handleAddToHomepage = async () => {
     if (selectedAddIds.length === 0) {
-      message.warning('请选择要添加的模型');
+      message.warning(tf('请选择要添加的模型'));
       return;
     }
     setAddLoading(true);
@@ -370,7 +371,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       setAddModalVisible(false);
       triggerRefresh();
     } else {
-      message.error('所有操作均失败');
+      message.error(tf('所有操作均失败'));
     }
   };
 
@@ -448,7 +449,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       setRenderDrawerModel(null);
       triggerRefresh();
     } catch {
-      message.error('保存渲染配置失败');
+      message.error(tf('保存渲染配置失败'));
     } finally {
       setRenderDrawerSaving(false);
     }
@@ -518,7 +519,7 @@ export const OfficialTemplateManagement: React.FC = () => {
     // 过滤掉空名称的标签
     const validTags = productTagList.filter(t => t.name.trim().length > 0);
     if (validTags.length === 0 && productTagList.length > 0) {
-      message.warning('请至少填写一个标签的名称');
+      message.warning(tf('请至少填写一个标签的名称'));
       return;
     }
     setProductTagSaving(true);
@@ -542,7 +543,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       setProductTagEditingModel(null);
       triggerRefresh();
     } catch {
-      message.error('保存产品标签失败');
+      message.error(tf('保存产品标签失败'));
     } finally {
       setProductTagSaving(false);
     }
@@ -605,14 +606,14 @@ export const OfficialTemplateManagement: React.FC = () => {
   // Hero 模型表格列
   const heroColumns: TableColumnsType<HeroModel> = [
     {
-      title: '图标',
+      title: tf('图标'),
       dataIndex: 'icon',
       key: 'icon',
       width: 60,
       render: (icon?: string) => <span style={{ fontSize: 24 }}>{icon || '📦'}</span>,
     },
     {
-      title: '展示名称',
+      title: tf('展示名称'),
       key: 'display',
       width: 200,
       render: (_: any, record: HeroModel) => (
@@ -623,7 +624,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '主题色',
+      title: tf('主题色'),
       dataIndex: 'color_hex',
       key: 'color_hex',
       width: 100,
@@ -638,14 +639,14 @@ export const OfficialTemplateManagement: React.FC = () => {
       },
     },
     {
-      title: '分类',
+      title: tf('分类'),
       dataIndex: 'category',
       key: 'category',
       width: 100,
       render: (cat: string) => categoryMap[cat] || cat,
     },
     {
-      title: '格式',
+      title: tf('格式'),
       dataIndex: 'format',
       key: 'format',
       width: 80,
@@ -654,7 +655,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '状态',
+      title: tf('状态'),
       dataIndex: 'status',
       key: 'status',
       width: 80,
@@ -667,7 +668,7 @@ export const OfficialTemplateManagement: React.FC = () => {
     },
     {
       // ★ 首页展示开关：快速控制模型是否在官网首页显示
-      title: '首页展示',
+      title: tf('首页展示'),
       dataIndex: 'show_on_homepage',
       key: 'show_on_homepage',
       width: 90,
@@ -683,22 +684,22 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '渲染',
+      title: tf('渲染'),
       key: 'render',
       width: 100,
       render: (_: any, record: HeroModel) => (
         hasCustomRenderConfig(record)
-          ? <Tag color="blue">已自定义</Tag>
-          : <Tag>继承默认</Tag>
+          ? <Tag color="blue">{tf('已自定义')}</Tag>
+          : <Tag>{tf('继承默认')}</Tag>
       ),
     },
     {
-      title: '操作',
+      title: tf('操作'),
       key: 'action',
       width: 380,
       render: (_: any, record: HeroModel) => (
         <Space size="small" wrap>
-          <Tooltip title="编辑展示信息">
+          <Tooltip title={tf('编辑展示信息')}>
             <Button
               type="link"
               size="small"
@@ -708,7 +709,7 @@ export const OfficialTemplateManagement: React.FC = () => {
               编辑
             </Button>
           </Tooltip>
-          <Tooltip title="编辑产品标签（3D场景中漂浮的文字卡片）">
+          <Tooltip title={tf('编辑产品标签（3D场景中漂浮的文字卡片）')}>
             <Button
               type="link"
               size="small"
@@ -719,7 +720,7 @@ export const OfficialTemplateManagement: React.FC = () => {
             </Button>
           </Tooltip>
           {/* ★ 直接从 Hero 列表进入渲染配置（复用单模型渲染 Drawer） */}
-          <Tooltip title="编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）">
+          <Tooltip title={tf('编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）')}>
             <Button
               type="link"
               size="small"
@@ -729,7 +730,7 @@ export const OfficialTemplateManagement: React.FC = () => {
               编辑渲染
             </Button>
           </Tooltip>
-          <Tooltip title="一键置顶">
+          <Tooltip title={tf('一键置顶')}>
             <Button
               type="link"
               size="small"
@@ -755,7 +756,7 @@ export const OfficialTemplateManagement: React.FC = () => {
   // Gallery 模型表格列
   const galleryColumns: TableColumnsType<GalleryModelItem> = [
     {
-      title: '模型信息',
+      title: tf('模型信息'),
       key: 'info',
       render: (_: any, record: GalleryModelItem) => (
         <Space style={{ cursor: 'pointer' }} onClick={() => handleView(record)}>
@@ -770,7 +771,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '展示在画廊',
+      title: tf('展示在画廊'),
       key: 'show_in_gallery',
       width: 120,
       render: (_: any, record: GalleryModelItem) => (
@@ -784,22 +785,22 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '渲染',
+      title: tf('渲染'),
       key: 'render',
       width: 100,
       render: (_: any, record: GalleryModelItem) => (
         hasCustomRenderConfig(record)
-          ? <Tag color="blue">已自定义</Tag>
-          : <Tag>继承默认</Tag>
+          ? <Tag color="blue">{tf('已自定义')}</Tag>
+          : <Tag>{tf('继承默认')}</Tag>
       ),
     },
     {
-      title: '操作',
+      title: tf('操作'),
       key: 'action',
       width: 220,
       render: (_: any, record: GalleryModelItem) => (
         <Space size="small" wrap>
-          <Tooltip title="编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）">
+          <Tooltip title={tf('编辑此模型的渲染参数（相机/环绕/装饰/视觉/变换）')}>
             <Button
               type="link"
               size="small"
@@ -817,7 +818,7 @@ export const OfficialTemplateManagement: React.FC = () => {
   // 可选模型表格列
   const availableColumns: TableColumnsType<ApiModelData> = [
     {
-      title: '选中',
+      title: tf('选中'),
       key: 'checkbox',
       width: 50,
       render: (_: any, record: ApiModelData) => (
@@ -834,7 +835,7 @@ export const OfficialTemplateManagement: React.FC = () => {
       ),
     },
     {
-      title: '模型',
+      title: tf('模型'),
       key: 'info',
       render: (_: any, record: ApiModelData) => (
         <Space>
@@ -858,8 +859,8 @@ export const OfficialTemplateManagement: React.FC = () => {
       {heroModels.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '80px 20px', color: '#999' }}>
           🖼️
-          <h3>暂无 Hero 轮播模型</h3>
-          <p style={{ marginBottom: 16 }}>点击右上角「添加」选择要展示的模型</p>
+          <h3>{tf('暂无 Hero 轮播模型')}</h3>
+          <p style={{ marginBottom: 16 }}>{tf('点击右上角「添加」选择要展示的模型')}</p>
           <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAdd}>
             从模型列表添加
           </Button>
@@ -897,8 +898,8 @@ export const OfficialTemplateManagement: React.FC = () => {
                   >
                     发布
                   </Button>
-                  <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
-                  <Button size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>添加</Button>
+                  <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>{tf('刷新')}</Button>
+                  <Button size="small" icon={<PlusOutlined />} onClick={handleOpenAdd}>{tf('添加')}</Button>
                 </Space>
               )}
             />
@@ -914,8 +915,8 @@ export const OfficialTemplateManagement: React.FC = () => {
       {galleryModels.length === 0 ? (
         <div style={{ textAlign: 'center', padding: '80px 20px', color: '#999' }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>🏛️</div>
-          <h3>暂无 Gallery 网格模型</h3>
-          <p>在「模型管理」中编辑模型的「展示在画廊」开关</p>
+          <h3>{tf('暂无 Gallery 网格模型')}</h3>
+          <p>{tf('在「模型管理」中编辑模型的「展示在画廊」开关')}</p>
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0 }}>
@@ -939,7 +940,7 @@ export const OfficialTemplateManagement: React.FC = () => {
                 </span>
               )}
               actions={(
-                <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>刷新</Button>
+                <Button size="small" icon={<ReloadOutlined />} onClick={triggerRefresh}>{tf('刷新')}</Button>
               )}
             />
           </Card>
@@ -1015,21 +1016,21 @@ export const OfficialTemplateManagement: React.FC = () => {
         )}
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <div>
-            <div style={{ marginBottom: 6, fontWeight: 500 }}>展示名称</div>
+            <div style={{ marginBottom: 6, fontWeight: 500 }}>{tf('展示名称')}</div>
             <Input
               value={editDisplayName}
               onChange={(e) => setEditDisplayName(e.target.value)}
-              placeholder="首页展示的名称"
+              placeholder={tf('首页展示的名称')}
               maxLength={50}
               showCount
             />
           </div>
           <div>
-            <div style={{ marginBottom: 6, fontWeight: 500 }}>图标/Emoji</div>
+            <div style={{ marginBottom: 6, fontWeight: 500 }}>{tf('图标/Emoji')}</div>
             <Input
               value={editIcon}
               onChange={(e) => setEditIcon(e.target.value)}
-              placeholder="如: 🦋"
+              placeholder={tf('如: 🦋')}
               maxLength={10}
             />
           </div>
@@ -1038,7 +1039,7 @@ export const OfficialTemplateManagement: React.FC = () => {
             <Input
               value={editColorHex}
               onChange={(e) => setEditColorHex(e.target.value)}
-              placeholder="如: #667eea"
+              placeholder={tf('如: #667eea')}
               maxLength={7}
               prefix={<span style={{
                 display: 'inline-block',
@@ -1072,7 +1073,7 @@ export const OfficialTemplateManagement: React.FC = () => {
             </div>
           </div>
           <div>
-            <div style={{ marginBottom: 6, fontWeight: 500 }}>排序权重 <span style={{ fontWeight: 400, color: '#999', fontSize: 12 }}>（越大越靠前）</span></div>
+            <div style={{ marginBottom: 6, fontWeight: 500 }}>{tf('排序权重')} <span style={{ fontWeight: 400, color: '#999', fontSize: 12 }}>（越大越靠前）</span></div>
             <InputNumber
               value={editSortOrder}
               onChange={(v) => setEditSortOrder(v || 0)}
@@ -1087,7 +1088,7 @@ export const OfficialTemplateManagement: React.FC = () => {
 
       {/* 添加模型弹窗 */}
       <Modal
-        title="从模型列表添加到首页"
+        title={tf('从模型列表添加到首页')}
         open={addModalVisible}
         onCancel={() => setAddModalVisible(false)}
         width={640}
@@ -1109,8 +1110,8 @@ export const OfficialTemplateManagement: React.FC = () => {
         {availableModels.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
             <div style={{ fontSize: 48, marginBottom: 16 }}>📭</div>
-            <p>没有可添加的模型</p>
-            <p style={{ fontSize: 12 }}>所有已审核通过的模型已在首页展示</p>
+            <p>{tf('没有可添加的模型')}</p>
+            <p style={{ fontSize: 12 }}>{tf('所有已审核通过的模型已在首页展示')}</p>
           </div>
         ) : (
           <>
@@ -1162,7 +1163,7 @@ export const OfficialTemplateManagement: React.FC = () => {
             items={[
               {
                 key: 'render',
-                label: '渲染',
+                label: tf('渲染'),
                 children: (
                   <RenderConfigEditor
                     value={renderDrawerConfig}
@@ -1178,7 +1179,7 @@ export const OfficialTemplateManagement: React.FC = () => {
               },
               {
                 key: 'engine',
-                label: '引擎',
+                label: tf('引擎'),
                 children: (
                   <div style={{ paddingTop: 8 }}>
                     <div style={{ color: '#666', fontSize: 13, marginBottom: 12 }}>
@@ -1218,8 +1219,8 @@ export const OfficialTemplateManagement: React.FC = () => {
           {productTagList.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
               <div style={{ fontSize: 48, marginBottom: 16 }}>🏷️</div>
-              <p>暂无产品标签</p>
-              <p style={{ fontSize: 12 }}>点击下方按钮添加</p>
+              <p>{tf('暂无产品标签')}</p>
+              <p style={{ fontSize: 12 }}>{tf('点击下方按钮添加')}</p>
             </div>
           ) : (
             productTagList.map((tag, index) => {
@@ -1282,7 +1283,7 @@ export const OfficialTemplateManagement: React.FC = () => {
                         <span style={{ fontWeight: 600, fontSize: 14, color: '#333' }}>标签 #{index + 1}</span>
                       )}
                     </div>
-                    <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDeleteProductTag(index)} style={{ flexShrink: 0, marginLeft: 8 }}>删除</Button>
+                    <Button size="small" danger icon={<DeleteOutlined />} onClick={() => handleDeleteProductTag(index)} style={{ flexShrink: 0, marginLeft: 8 }}>{tf('删除')}</Button>
                   </div>
 
                   {/* ★ 展开时才渲染完整表单 */}
@@ -1290,26 +1291,26 @@ export const OfficialTemplateManagement: React.FC = () => {
                     <>
                       <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
                         <div style={{ flex: 1 }}>
-                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文名称（可含Emoji）</div>
-                          <Input size="small" value={tag.name} onChange={e => handleUpdateProductTag(index, 'name', e.target.value)} placeholder="如: 🦋 生态研究" />
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>{tf('中文名称（可含Emoji）')}</div>
+                          <Input size="small" value={tag.name} onChange={e => handleUpdateProductTag(index, 'name', e.target.value)} placeholder={tf('如: 🦋 生态研究')} />
                         </div>
                         <div style={{ flex: 1 }}>
                           <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Name</div>
-                          <Input size="small" value={tag.nameEn || ''} onChange={e => handleUpdateProductTag(index, 'nameEn', e.target.value)} placeholder="如: Ecology Research" />
+                          <Input size="small" value={tag.nameEn || ''} onChange={e => handleUpdateProductTag(index, 'nameEn', e.target.value)} placeholder={tf('如: Ecology Research')} />
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 12, marginBottom: 8 }}>
                         <div style={{ flex: 1 }}>
-                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>中文描述</div>
-                          <Input size="small" value={tag.description} onChange={e => handleUpdateProductTag(index, 'description', e.target.value)} placeholder="如: 用于昆虫生态研究" />
+                          <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>{tf('中文描述')}</div>
+                          <Input size="small" value={tag.description} onChange={e => handleUpdateProductTag(index, 'description', e.target.value)} placeholder={tf('如: 用于昆虫生态研究')} />
                         </div>
                         <div style={{ flex: 1 }}>
                           <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>English Description</div>
-                          <Input size="small" value={tag.descriptionEn || ''} onChange={e => handleUpdateProductTag(index, 'descriptionEn', e.target.value)} placeholder="如: For insect ecology research" />
+                          <Input size="small" value={tag.descriptionEn || ''} onChange={e => handleUpdateProductTag(index, 'descriptionEn', e.target.value)} placeholder={tf('如: For insect ecology research')} />
                         </div>
                       </div>
                       <div>
-                        <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>主题色</div>
+                        <div style={{ marginBottom: 4, fontSize: 12, color: '#888' }}>{tf('主题色')}</div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <input type="color" value={tag.color || '#667eea'} onChange={e => handleUpdateProductTag(index, 'color', e.target.value)} style={{ width: 32, height: 28, border: 'none', padding: 0, cursor: 'pointer' }} />
                           <span style={{ fontSize: 12, fontFamily: 'monospace', color: '#666' }}>{tag.color || '#667eea'}</span>

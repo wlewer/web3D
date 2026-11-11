@@ -16,6 +16,7 @@ import {
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
+import { tf } from '@/i18n/dict';
 
 // 官方示例图片列表 - 65张图片
 const ALL_EXAMPLE_IMAGES = [
@@ -49,7 +50,7 @@ const MODES: GenerationMode[] = [
     desc: '图片转3D浮雕，真实可用',
     github: 'https://gitcode.com/gh_mirrors/im/ImageToSTL',
     badges: [
-      { text: '真实可用', class: 'badge-free' },
+      { text: tf('真实可用'), class: 'badge-free' },
       { text: 'CPU', class: 'badge-free' },
     ],
     verified: true, // ✅ 已按官方开源实现：图片亮度→高度图→3D浮雕网格
@@ -63,7 +64,7 @@ const MODES: GenerationMode[] = [
     desc: '腾讯高质量3D生成，支持纹理',
     github: 'https://github.com/Tencent-Hunyuan/Hunyuan3D-2',
     badges: [
-      { text: '高质量', class: 'badge-gpu' },
+      { text: tf('高质量'), class: 'badge-gpu' },
       { text: 'GPU', class: 'badge-gpu' },
     ],
     endpoint: '/api/v1/generation/upload',
@@ -76,7 +77,7 @@ const MODES: GenerationMode[] = [
     desc: 'Stability AI极速生成(~0.5秒)',
     github: 'https://github.com/Stability-AI/generative-models',
     badges: [
-      { text: '极速', class: 'badge-fast' },
+      { text: tf('极速'), class: 'badge-fast' },
       { text: '9GB', class: 'badge-gpu' },
     ],
     endpoint: '/api/v1/generation/sf3d/upload',
@@ -102,7 +103,7 @@ const MODES: GenerationMode[] = [
     desc: '腾讯ARC精细网格生成',
     github: 'https://github.com/TencentARC/InstantMesh',
     badges: [
-      { text: '高质量', class: 'badge-gpu' },
+      { text: tf('高质量'), class: 'badge-gpu' },
       { text: '8-12GB', class: 'badge-gpu' },
     ],
     endpoint: '/api/v1/generation/instantmesh/upload',
@@ -115,7 +116,7 @@ const MODES: GenerationMode[] = [
     desc: '本地CPU版本，无需GPU',
     github: 'https://github.com/VAST-AI-Research/TripoSR',
     badges: [
-      { text: '免费', class: 'badge-free' },
+      { text: tf('免费'), class: 'badge-free' },
       { text: 'CPU', class: 'badge-free' },
     ],
     verified: true, // ✅ 已按官方开源实现：图像编码器→三平面NeRF→Marching Cubes→网格
@@ -129,8 +130,8 @@ const MODES: GenerationMode[] = [
     desc: '云端API，免费额度',
     github: 'https://huggingface.co/spaces',
     badges: [
-      { text: '快速', class: 'badge-cloud' },
-      { text: '云端', class: 'badge-cloud' },
+      { text: tf('快速'), class: 'badge-cloud' },
+      { text: tf('云端'), class: 'badge-cloud' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     mockTime: 10000,
@@ -466,7 +467,7 @@ export const ExperimentalGeneration: React.FC = () => {
                   <div style={styles.modeChipLabel}>{mode.icon} {mode.label}</div>
                   {/* 已验证标记 */}
                   {mode.verified && (
-                    <span style={styles.verifiedBadge} title="已按官方开源技术实现">✅</span>
+                    <span style={styles.verifiedBadge} title={tf('已按官方开源技术实现')}>✅</span>
                   )}
                 </div>
                 <div style={styles.modeChipDesc}>{mode.desc}</div>
@@ -511,7 +512,7 @@ export const ExperimentalGeneration: React.FC = () => {
 
           {/* 上传区域 */}
           <div style={styles.uploadSection}>
-            <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>上传图片：</div>
+            <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>{tf('上传图片：')}</div>
             <Upload
               ref={uploadRef}
               listType="picture-card"
@@ -524,7 +525,7 @@ export const ExperimentalGeneration: React.FC = () => {
             >
               <div>
                 <CloudUploadOutlined />
-                <div style={{ marginTop: 8 }}>拖拽图片到此处，或点击上传</div>
+                <div style={{ marginTop: 8 }}>{tf('拖拽图片到此处，或点击上传')}</div>
               </div>
             </Upload>
           </div>
@@ -532,7 +533,7 @@ export const ExperimentalGeneration: React.FC = () => {
           {/* HuggingFace模式：模型版本选择 */}
           {currentMode === 'huggingface' && (
             <div style={{ marginBottom: 16 }}>
-              <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>选择模型版本：</div>
+              <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>{tf('选择模型版本：')}</div>
               <Select
                 value={hunyuanModel}
                 onChange={setHunyuanModel}
@@ -542,19 +543,19 @@ export const ExperimentalGeneration: React.FC = () => {
                 <Option value="hy-3d-3.0">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span>🎯 hy-3d-3.0 标准版（推荐）</span>
-                    <span style={{ fontSize: 12, color: '#999' }}>平衡质量与速度</span>
+                    <span style={{ fontSize: 12, color: '#999' }}>{tf('平衡质量与速度')}</span>
                   </div>
                 </Option>
                 <Option value="hy-3d-3.1">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span>✨ hy-3d-3.1 专业版</span>
-                    <span style={{ fontSize: 12, color: '#999' }}>最高质量</span>
+                    <span style={{ fontSize: 12, color: '#999' }}>{tf('最高质量')}</span>
                   </div>
                 </Option>
                 <Option value="HY-3D-Express">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span>⚡ HY-3D-Express 极速版</span>
-                    <span style={{ fontSize: 12, color: '#999' }}>最快生成</span>
+                    <span style={{ fontSize: 12, color: '#999' }}>{tf('最快生成')}</span>
                   </div>
                 </Option>
               </Select>
@@ -644,7 +645,7 @@ export const ExperimentalGeneration: React.FC = () => {
 
       {/* 示例图片抽屉 */}
       <Drawer
-        title="🖼️ 示例图片库 (65 images)"
+        title={tf('🖼️ 示例图片库 (65 images)')}
         placement="right"
         width={800}
         onClose={() => setExamplesDrawerVisible(false)}

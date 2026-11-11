@@ -3,6 +3,7 @@ import { Form, Select, Input, Tag, Space, Alert } from 'antd';
 import type { FormInstance } from 'antd/es/form';
 import { ExperimentOutlined, CodeOutlined } from '@ant-design/icons';
 import { engineIdentity, parseEngineIdentity, type RenderEngineRecord } from '../../../core/template/resolveViewer';
+import { tf } from '@/i18n/dict';
 
 export interface EngineBindingPanelProps {
   /** 引擎列表 */
@@ -95,14 +96,14 @@ export const EngineBindingPanel: React.FC<EngineBindingPanelProps> = ({
       <Form.Item
         label={
           <Space>
-            <span>渲染引擎版本</span>
+            <span>{tf('渲染引擎版本')}</span>
             <Tag color="blue">{bindingValue || '跟随全局策略'}</Tag>
           </Space>
         }
-        tooltip="选择本菜单页面使用的 3D 渲染引擎版本。留空则跟随全局策略，推荐用于统一升级。"
+        tooltip={tf('选择本菜单页面使用的 3D 渲染引擎版本。留空则跟随全局策略，推荐用于统一升级。')}
       >
         <Select
-          placeholder="选择渲染引擎版本（留空则跟随全局策略）"
+          placeholder={tf('选择渲染引擎版本（留空则跟随全局策略）')}
           allowClear
           loading={loading}
           value={bindingValue || undefined}
@@ -118,7 +119,7 @@ export const EngineBindingPanel: React.FC<EngineBindingPanelProps> = ({
           showIcon
           icon={<ExperimentOutlined />}
           message="当前选择为 beta / 开发源版本"
-          description="该版本仅影响本菜单页面，适合小范围测试；生产环境建议切换回 stable。"
+          description={tf('该版本仅影响本菜单页面，适合小范围测试；生产环境建议切换回 stable。')}
         />
       )}
 
@@ -127,12 +128,12 @@ export const EngineBindingPanel: React.FC<EngineBindingPanelProps> = ({
         label={
           <Space>
             <CodeOutlined />
-            <span>自定义 Viewer 路径（高级兜底）</span>
+            <span>{tf('自定义 Viewer 路径（高级兜底）')}</span>
           </Space>
         }
         tooltip={
           <span>
-            <strong>仅当版本表中没有所选 engine_key 时</strong>才会采用此路径。
+            <strong>{tf('仅当版本表中没有所选 engine_key 时')}</strong>才会采用此路径。
             通常留空即可，让后台按 engine_key + version 自动从版本表解析。
             必须以 / 开头或为完整 http(s) 地址。
           </span>
@@ -147,7 +148,7 @@ export const EngineBindingPanel: React.FC<EngineBindingPanelProps> = ({
           },
         ]}
       >
-        <Input placeholder="通常留空，由版本表自动解析" addonAfter={viewerPathAddonAfter} />
+        <Input placeholder={tf('通常留空，由版本表自动解析')} addonAfter={viewerPathAddonAfter} />
       </Form.Item>
     </Space>
   );

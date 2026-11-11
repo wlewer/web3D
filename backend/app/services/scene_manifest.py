@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import Any, Dict, List, Optional
 
 # ★ 实体 ID 字符白名单**单一真源**：商品 entityId / 面板实体作用域 / 取数占位替换
@@ -43,7 +44,74 @@ MAX_PANELS = 12
 # 面板组件白名单（未识别组件一律降级 kpi——清单不背垃圾，前台不用判脏）
 # ★ 2026-09-21 +video：视频屏（binding.resource = mp4/webm 地址，静音循环、无边框全出血）
 # ★ 2026-09-21 +sign：展签（空间独立内容牌：标题 + text 正文，鎏金标牌视觉，不取数）
-_PANEL_COMPONENTS = ("kpi", "line", "table", "status", "image", "video", "sign")
+_PANEL_COMPONENTS = ("kpi", "line", "table", "status", "image", "video", "sign", "web")
+
+# ── 轻量卡片（2026-11-07 数字孪生悬浮层 M0）────────────────────────────────
+#   ★ 为什么不复用面板上限 12：12 是**纹理预算**护栏（一个面板 = 一张 CanvasTexture
+#     + 一个 mesh + 一个轮询）。卡片只走屏幕空间 DOM，不吃纹理，所以另立一套更大的护栏；
+#     放宽 12 反而会把已发布场景的取数白名单与 WS 订阅上限一起顶穿。
+MAX_CARDS = 240
+MAX_CARDS_PER_INSTANCE = 24
+# 卡片 kind 白名单。★ 与前端 overlay/types.ts + overlay/cardRegistry.ts **三方同源**
+#   （由 tests/verify_scene_settings_roundtrip.py 与 overlay/cardKindContract.test.ts 对账）。
+#   ★ 刻意**不**加进 _PANEL_COMPONENTS：那会逼 CanvasTexture 侧为每个新 kind 配画师，
+#     并把「编辑器选了表格、展厅出指标卡」这类静默降级面重新打开。
+_CARD_KINDS = ("gauge", "sop", "reminder", "alert", "text", "entity", "table", "kpi")
+
+# ★ 2026-11-10 自定义版式白名单（与前端 showroom/panelLayout.ts 同口径）：
+#   只放行颜色 / 枚举 / 数值区间，绝不让任意 CSS/HTML 进快照（XSS 面为零）。
+_LAYOUT_HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _layout_out(raw):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    if raw.get("preset") in ("standard", "compact", "bold", "minimal"):
+        out["preset"] = raw["preset"]
+    for key in ("accent", "fg"):
+        v = raw.get(key)
+        if isinstance(v, str) and _LAYOUT_HEX.match(v.strip()):
+            out[key] = v.strip()
+    bg = raw.get("bg")
+    if isinstance(bg, str) and (bg == "glass" or _LAYOUT_HEX.match(bg.strip())):
+        out["bg"] = bg.strip()
+    r = raw.get("radius")
+    if isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r):
+        out["radius"] = max(0, min(40, round(float(r))))
+    if raw.get("align") in ("left", "center"):
+        out["align"] = raw["align"]
+    ts = raw.get("titleScale")
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts):
+        out["titleScale"] = max(0.8, min(1.4, float(ts)))
+    for key in ("showTitle", "showRows", "showText"):
+        if isinstance(raw.get(key), bool):
+            out[key] = raw[key]
+    if isinstance(raw.get("footer"), str):
+        out["footer"] = raw["footer"][:40]
+    if raw.get("rowStyle") in ("kv", "stack"):
+        out["rowStyle"] = raw["rowStyle"]
+    if isinstance(raw.get("divider"), bool):
+        out["divider"] = raw["divider"]
+    return out or None
+# 静态内容规模上限（前端 sanitizeCards 同口径；两端不一致时表现为"编辑器配了、清单里少了"）
+MAX_CARD_ROWS = 200
+MAX_CARD_TABS = 4
+MAX_CARD_STEPS = 12
+MAX_CARD_COLUMNS = 8
+MAX_CELL_CHARS = 120
+
+
+def _scene_data(scene: Any) -> Dict[str, Any]:
+    """scenes.data（既有「预留扩展」JSON 列）→ dict；非 dict 一律归空。
+
+    ★ 为什么所有新的场景级设置都走这里而不是加列：`panelCullM` 案是现成的教训——
+      当年按「Scene 上的属性」写读取（`getattr(scene, "panelCullM", None)`），
+      而该列从未存在，于是编辑器设的值在清单里永远是 None，且**没有任何一处会报错**。
+      data 列是零迁移、已验证可存可读（save_scene 覆盖写、to_document 回读）的真源。
+    """
+    raw = getattr(scene, "data", None)
+    return raw if isinstance(raw, dict) else {}
 
 
 def _vec3(value: Any, fallback: Optional[List[float]] = None) -> List[float]:
@@ -264,6 +332,39 @@ def build_product(instance: Dict[str, Any], seq: int) -> Dict[str, Any]:
     return product
 
 
+def _binding_out(binding: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """绑定引用 → 清单载荷（面板与卡片**共用一把尺子**）。
+
+    ★ 铁律不变：只透传引用（datasourceId / resource / fields / refreshMs / entityScope），
+      绝不把帧数据写进快照。抽成单函数的原因不是好看——面板与卡片若各写一份，
+      「面板能下钻、卡片不能」这类差异只能靠读码发现，而它会静默地留在生产里。
+    """
+    b = binding if isinstance(binding, dict) else {}
+    ds_id = str(b.get("datasourceId") or "").strip()
+    resource = str(b.get("resource") or "").strip()
+    fields: List[Dict[str, Any]] = []
+    for f in (b.get("fields") if isinstance(b.get("fields"), list) else [])[:6]:
+        if not isinstance(f, dict) or not str(f.get("path") or "").strip():
+            continue
+        entry: Dict[str, Any] = {"label": str(f.get("label") or "指标"), "path": str(f.get("path")).strip()}
+        if f.get("unit"):
+            entry["unit"] = str(f["unit"])
+        fields.append(entry)
+    refresh_ms = b.get("refreshMs")
+    out: Dict[str, Any] = {
+        "datasourceId": ds_id,
+        "fields": fields,
+        "refreshMs": max(2000, min(3600000, int(refresh_ms) if isinstance(refresh_ms, (int, float)) else 5000)),
+    }
+    if resource:
+        out["resource"] = resource
+    # ★ 实体作用域：只有**显式声明** 'selected' 才出键 → 服务端才接受调用方传 entity_id，
+    #   且必须命中快照 entityId 白名单（scene_service 校验）。匿名者拿不到探测面。
+    if str(b.get("entityScope") or "").strip() == "selected":
+        out["entityScope"] = "selected"
+    return out
+
+
 def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """场景数据面板（ScenePanel[]）→ 清单条目。
 
@@ -290,23 +391,17 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
         resource = str((binding or {}).get("resource") or "").strip()
         # ★ 放行规则（2026-09-19 S3.3）：有数据源**或**有媒体资源即保留 ——
         #   图片面板本就没有数据源，旧规则会把它连同快照一起丢掉（编辑器配了、展厅里没有）。
-        if not pid or (not ds_id and not resource):
+        # ★ 2026-11-09：**展签是纯文本牌**（component='sign'，无数据源、无资源），
+        #   旧规则同样会把它剔掉 —— 编辑器里肉眼可见、发布后展厅永远没有。
+        #   展签的"内容"就是 title + text，正文或标题非空即视为有效内容。
+        text_val = str(p.get("text") or "").strip()
+        is_sign_text = p.get("component") == "sign" and bool(
+            text_val or str(p.get("title") or "").strip()
+        )
+        if not pid or (not ds_id and not resource and not is_sign_text):
             continue
 
         component = p.get("component")
-        fields: List[Dict[str, Any]] = []
-        for f in (binding.get("fields") if isinstance(binding.get("fields"), list) else [])[:6]:
-            if not isinstance(f, dict) or not str(f.get("path") or "").strip():
-                continue
-            entry: Dict[str, Any] = {
-                "label": str(f.get("label") or "指标"),
-                "path": str(f.get("path")).strip(),
-            }
-            if f.get("unit"):
-                entry["unit"] = str(f["unit"])
-            fields.append(entry)
-
-        refresh_ms = binding.get("refreshMs")
         # 朝向（度，绕 Y 轴；0=正面朝 +Z）：归一 [0,360)；非法/缺省 → None（前台按 +Z 渲染）
         # ★ 与前端 types.ts 的 normalizePanelYaw 同语义；前台 side=FrontSide，朝向错了面板会被整块剔除
         rotation_y_raw = p.get("rotationY")
@@ -330,24 +425,23 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
                 p.get("audioMode") if p.get("audioMode") in ("muted", "near", "always") else "near"
             ),
             # —— 绑定引用（白名单键；快照里没有连接明文，只有 id）——
-            "binding": {
-                "datasourceId": ds_id,
-                "fields": fields,
-                "refreshMs": max(2000, min(3600000, int(refresh_ms) if isinstance(refresh_ms, (int, float)) else 5000)),
-            },
+            "binding": _binding_out(binding),
         }
-        if resource:
-            item["binding"]["resource"] = resource
+        # ★ 逐面板渲染方式（2026-11-07）：只认白名单三值，脏值不出键（缺省=跟随全局）
+        rm = p.get("renderMode")
+        if rm in ("surface", "overlay", "auto"):
+            item["renderMode"] = rm
         # ★ 展签正文（component='sign'）：trim 后非空才落键（与前端 sanitize 同口径）
-        text_val = str(p.get("text") or "").strip()
         if text_val:
             item["text"] = text_val
-        # ★ 实体作用域（2026-09-19 S3.5）：'selected' = 取数时跟随前台所选商品的 entityId 下钻。
-        #   只有面板**显式声明**该模式，服务端才接受调用方传 entity_id，且必须命中快照白名单
-        #   （scene_service 校验）—— 匿名者无法拿任意实体探测数据源。
-        scope = str((binding or {}).get("entityScope") or "").strip()
-        if scope == "selected":
-            item["binding"]["entityScope"] = "selected"
+        # ★ 展签自动讲解（2026-11-09）：模板「默认开启解读播放」落位时写进面板；
+        #   只有 true 才落键（旧场景零变化），展厅点击展签即朗读。
+        if item["component"] == "sign" and p.get("autoRead") is True:
+            item["autoRead"] = True
+        # ★ 2026-11-10 自定义版式（展签/卡片）：白名单归一后透传，缺省不出键（旧场景零变化）
+        layout = _layout_out(p.get("layout"))
+        if layout:
+            item["layout"] = layout
 
         # —— 世界锚点（前台投影直接用；真源仍是 anchor + 实例变换）——
         inst = by_id.get(str(p.get("instanceId") or ""))
@@ -364,6 +458,338 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
             item["worldAnchor"] = _round3(_vec3(p.get("anchor")))
         out.append(item)
     return out
+
+
+_CARD_PLACEMENTS = ("world", "billboard", "screen-edge")
+_CARD_OCCLUSION = ("none", "dim", "hide")
+_CARD_STATES = ("normal", "warn", "fault", "done")
+
+
+def _clamp_num(value: Any, lo: float, hi: float, default: float) -> float:
+    """数值收敛到 [lo,hi]；非数（含 bool）回 default。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return max(lo, min(hi, float(value)))
+
+
+def _cell_text(value: Any) -> str:
+    """单元格文本：非字符串先 str，再裁剪长度与首尾空白（清单不背垃圾，前台免判脏）。"""
+    return str("" if value is None else value).strip()[:MAX_CELL_CHARS]
+
+
+def _card_content(raw: Any) -> Dict[str, Any]:
+    """卡片静态内容收敛（页签/列/行/步骤）。
+
+    ★ 为什么上限与前端 sanitizeCards 同口径：两端不一致时的症状是「编辑器配了 12 页、
+      清单里只剩 4 页」，且不会报错——正是本文件顶部 panelCullM 案的那类静默断链。
+    """
+    src = raw if isinstance(raw, dict) else {}
+    out: Dict[str, Any] = {}
+
+    columns = src.get("columns")
+    if isinstance(columns, list):
+        cols: List[Dict[str, Any]] = []
+        for c in columns[:MAX_CARD_COLUMNS]:
+            if not isinstance(c, dict):
+                continue
+            key = _cell_text(c.get("key"))
+            if not key:
+                continue
+            col: Dict[str, Any] = {"key": key, "label": _cell_text(c.get("label")) or key}
+            w = c.get("widthPx")
+            if isinstance(w, (int, float)) and not isinstance(w, bool):
+                col["widthPx"] = int(_clamp_num(w, 24, 600, 120))
+            cols.append(col)
+        if cols:
+            out["columns"] = cols
+
+    rows = src.get("rows")
+    if isinstance(rows, list):
+        out_rows: List[Dict[str, Any]] = []
+        for r in rows[:MAX_CARD_ROWS]:
+            if isinstance(r, dict):
+                cells = [_cell_text(x) for x in (r.get("cells") or [])][:MAX_CARD_COLUMNS]
+                state = r.get("state") if r.get("state") in _CARD_STATES else None
+            else:
+                cells, state = [_cell_text(r)], None
+            if not any(cells):
+                continue
+            item: Dict[str, Any] = {"cells": cells}
+            if state:
+                item["state"] = state
+            out_rows.append(item)
+        if out_rows:
+            out["rows"] = out_rows
+
+    tabs = src.get("tabs")
+    if isinstance(tabs, list):
+        out_tabs: List[Dict[str, Any]] = []
+        for t in tabs[:MAX_CARD_TABS]:
+            if not isinstance(t, dict):
+                continue
+            tid = _cell_text(t.get("id"))
+            if not tid:
+                continue
+            out_tabs.append({"id": tid, "label": _cell_text(t.get("label")) or tid})
+        if out_tabs:
+            out["tabs"] = out_tabs
+
+    steps = src.get("steps")
+    if isinstance(steps, list):
+        out_steps: List[Dict[str, Any]] = []
+        for s in steps[:MAX_CARD_STEPS]:
+            if not isinstance(s, dict):
+                continue
+            title = _cell_text(s.get("title"))
+            if not title:
+                continue
+            step: Dict[str, Any] = {"title": title}
+            body = _cell_text(s.get("text"))
+            if body:
+                step["text"] = body
+            img = _cell_text(s.get("imageUrl"))
+            if img:
+                step["imageUrl"] = img
+            out_steps.append(step)
+        if out_steps:
+            out["steps"] = out_steps
+
+    thr = src.get("thresholds")
+    if isinstance(thr, (list, tuple)) and len(thr) >= 2:
+        a = _clamp_num(thr[0], -1e6, 1e6, 0.0)
+        b = _clamp_num(thr[1], -1e6, 1e6, 0.0)
+        out["thresholds"] = [a, b] if a <= b else [b, a]
+    return out
+
+
+def build_cards(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """轻量卡片（scenes.data.cards）→ 清单条目。与 build_panels 同三条铁律。
+
+    ★ 与面板的差别只有一处：**卡片不吃纹理，只走屏幕空间 DOM**，所以护栏独立
+      （MAX_CARDS=240 / 每实例 24），而不是把面板上限顶穿。
+    ★ 放行规则与面板同：有数据源**或**有资源**或**有静态内容即可保留——
+      文字/提醒/警示/SOP 这类卡本来就不取数，照旧规则会被整批静默丢掉。
+    """
+    by_id: Dict[str, Dict[str, Any]] = {
+        str(i.get("instanceId") or ""): i for i in instances or [] if isinstance(i, dict)
+    }
+    raw_cards = _scene_data(scene).get("cards")
+    if not isinstance(raw_cards, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    per_instance: Dict[str, int] = {}
+    for c in raw_cards[:MAX_CARDS]:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        kind = c.get("kind") if c.get("kind") in _CARD_KINDS else None
+        if kind is None:
+            continue
+        binding = c.get("binding") if isinstance(c.get("binding"), dict) else None
+        ds_id = str((binding or {}).get("datasourceId") or "").strip()
+        resource = str((binding or {}).get("resource") or "").strip()
+        content = _card_content(c.get("content"))
+        text_val = _cell_text(c.get("text"))
+        if not (ds_id or resource or content or text_val):
+            continue
+
+        inst_id = str(c.get("instanceId") or "") or None
+        if inst_id:
+            n = per_instance.get(inst_id, 0) + 1
+            if n > MAX_CARDS_PER_INSTANCE:
+                continue
+            per_instance[inst_id] = n
+
+        anchor = _vec3(c.get("anchor"))
+        item: Dict[str, Any] = {
+            "id": cid,
+            "kind": kind,
+            "title": _cell_text(c.get("title")) or None,
+            "instanceId": inst_id,
+            "anchor": _round3(anchor),
+            "sizePx": {
+                "w": int(_clamp_num((c.get("sizePx") or {}).get("w"), 24, 1200, 220)),
+                "h": int(_clamp_num((c.get("sizePx") or {}).get("h"), 24, 1200, 120)),
+            },
+            "priority": int(_clamp_num(c.get("priority"), 0, 100, 50)),
+            "placement": c.get("placement") if c.get("placement") in _CARD_PLACEMENTS else "world",
+            "occlusion": c.get("occlusion") if c.get("occlusion") in _CARD_OCCLUSION else "dim",
+            "binding": _binding_out(binding),
+        }
+        if text_val:
+            item["text"] = text_val
+        if content:
+            item["content"] = content
+        _card_layout = _layout_out(c.get("layout"))
+        if _card_layout:
+            item["layout"] = _card_layout
+        if c.get("unit"):
+            item["unit"] = _cell_text(c.get("unit"))[:16]
+        off = c.get("offsetPx")
+        if isinstance(off, (list, tuple)) and len(off) >= 2:
+            item["offsetPx"] = [_clamp_num(off[0], -2000, 2000, 0.0), _clamp_num(off[1], -2000, 2000, 0.0)]
+        dd = c.get("distanceDisplay")
+        if isinstance(dd, (list, tuple)) and len(dd) >= 2:
+            near = _clamp_num(dd[0], 0, 5000, 0.0)
+            far = _clamp_num(dd[1], 0, 5000, 30.0)
+            item["distanceDisplay"] = [near, far if far > near else 5000.0]
+        # ★ 避让语义（照 Mapbox/OL 标准词，见 overlay/declutter.ts）
+        if c.get("allowOverlap") is True:
+            item["allowOverlap"] = True
+        if c.get("ignorePlacement") is True:
+            item["ignorePlacement"] = True
+        pad = c.get("paddingPx")
+        if isinstance(pad, (int, float)) and not isinstance(pad, bool):
+            item["paddingPx"] = int(_clamp_num(pad, 0, 200, 8))
+
+        # —— 世界锚点：与面板/hotspot/note 完全同一条链（local_to_world），不另写一份 ——
+        inst = by_id.get(str(c.get("instanceId") or ""))
+        if inst is not None:
+            item["worldAnchor"] = _round3(
+                local_to_world(
+                    anchor,
+                    inst.get("transform") or {},
+                    basis=(inst.get("model") or {}).get("modelTransform"),
+                    pivot=(inst.get("fit") or {}).get("pivot"),
+                )
+            )
+        else:
+            item["worldAnchor"] = _round3(anchor)
+        out.append(item)
+    return out
+
+
+def build_overlay(scene: Any) -> Optional[Dict[str, Any]]:
+    """悬浮层场景级设置（scenes.data.overlay）→ 清单键；**空则不下发**（旧清单零破坏）。"""
+    raw = _scene_data(scene).get("overlay")
+    if not isinstance(raw, dict):
+        return None
+    out: Dict[str, Any] = {}
+    mode = raw.get("panelMode") if raw.get("panelMode") in ("surface", "overlay", "auto") else None
+    if mode:
+        out["panelMode"] = mode
+    if raw.get("cardMode") in ("overlay",):
+        out["cardMode"] = "overlay"
+    if isinstance(raw.get("declutter"), bool):
+        out["declutter"] = raw["declutter"]
+    if isinstance(raw.get("maxExpanded"), (int, float)) and not isinstance(raw.get("maxExpanded"), bool):
+        out["maxExpanded"] = int(_clamp_num(raw["maxExpanded"], 1, 24, 6))
+    return out or None
+
+
+def build_twin(scene: Any) -> Optional[Dict[str, Any]]:
+    """作业空间编排（scenes.data.twin）→ 清单键；无 spaces 则不下发。
+
+    ★ 一个"空间"= 可见性过滤器 + 机位预设 + 导航模式，**不是**一份新场景：
+      底模/实例/面板/航点都是既有实体，这里只描述"进入这个机位时谁可见、怎么走"。
+      这样既不需要新表，也不会出现"四个空间四份点云"。
+    """
+    raw = _scene_data(scene).get("twin")
+    if not isinstance(raw, dict):
+        return None
+    spaces = raw.get("spaces")
+    if not isinstance(spaces, list):
+        return None
+    out_spaces: List[Dict[str, Any]] = []
+    for s in spaces[:8]:
+        if not isinstance(s, dict):
+            continue
+        sid = _cell_text(s.get("id"))
+        if not sid:
+            continue
+        item: Dict[str, Any] = {"id": sid, "name": _cell_text(s.get("name")) or sid}
+        for key in ("icon", "note"):
+            if s.get(key):
+                item[key] = _cell_text(s.get(key))[:64]
+        if isinstance(s.get("camera"), dict):
+            item["camera"] = s["camera"]
+        if isinstance(s.get("walk"), dict):
+            item["walk"] = {
+                "speedMps": _clamp_num(s["walk"].get("speedMps"), 0.2, 20, 1.6),
+                "eyeHeightM": _clamp_num(s["walk"].get("eyeHeightM"), 0.4, 3.0, 1.65),
+            }
+        for key in ("showInstances", "showPanels", "showCards", "rail"):
+            v = s.get(key)
+            if isinstance(v, list) and v:
+                item[key] = [str(x) for x in v[:512]]
+        ov = s.get("cruiseOverride")
+        if isinstance(ov, dict):
+            coco: Dict[str, Any] = {}
+            if ov.get("mode") in ("orbit", "path"):
+                coco["mode"] = ov["mode"]
+            if isinstance(ov.get("waypointIds"), list) and ov["waypointIds"]:
+                coco["waypointIds"] = [str(x) for x in ov["waypointIds"][:512]]
+            if isinstance(ov.get("loop"), bool):
+                coco["loop"] = ov["loop"]
+            if coco:
+                item["cruiseOverride"] = coco
+        pill = s.get("pill")
+        if isinstance(pill, dict) and (pill.get("binding") or pill.get("label")):
+            item["pill"] = {"label": _cell_text(pill.get("label"))[:32], "binding": _binding_out(pill.get("binding"))}
+        out_spaces.append(item)
+    if not out_spaces:
+        return None
+    result: Dict[str, Any] = {"spaces": out_spaces}
+    default_id = _cell_text(raw.get("defaultSpaceId"))
+    if default_id and any(sp["id"] == default_id for sp in out_spaces):
+        result["defaultSpaceId"] = default_id
+    return result
+
+
+def build_fences(scene: Any) -> Optional[List[Dict[str, Any]]]:
+    """电子围栏（scenes.data.fences）→ 清单键；空则不下发。
+
+    ★ 与前端 `sanitizeFences` 同域：轮廓 ≥3 个不重复顶点才收；不足即丢。
+      一个 2 点"围栏"永远触发不了，留在快照里只会让作者**以为配好了**却毫无反应。
+    """
+    raw = _scene_data(scene).get("fences")
+    if not isinstance(raw, list):
+        return None
+    out: List[Dict[str, Any]] = []
+    for f in raw[:32]:
+        if not isinstance(f, dict):
+            continue
+        fid = str(f.get("id") or "").strip()
+        if not fid:
+            continue
+        ring_in = f.get("ring")
+        ring: List[List[float]] = []
+        seen: set = set()
+        if isinstance(ring_in, list):
+            for p in ring_in:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    continue
+                try:
+                    x = round(float(p[0]), 3)
+                    z = round(float(p[1]), 3)
+                except (TypeError, ValueError):
+                    continue
+                key = (x, z)
+                if key in seen:
+                    continue
+                seen.add(key)
+                ring.append([x, z])
+        if len(ring) < 3:
+            continue
+        item: Dict[str, Any] = {"id": fid, "ring": ring}
+        name = str(f.get("name") or "").strip()
+        if name:
+            item["name"] = name[:32]
+        yr = f.get("yRange")
+        if isinstance(yr, (list, tuple)) and len(yr) >= 2:
+            try:
+                a, b = float(yr[0]), float(yr[1])
+                item["yRange"] = [min(a, b), max(a, b)]
+            except (TypeError, ValueError):
+                pass
+        hys = f.get("hysteresisM")
+        if isinstance(hys, (int, float)) and not isinstance(hys, bool):
+            item["hysteresisM"] = max(0.0, min(10.0, float(hys)))
+        out.append(item)
+    return out or None
 
 
 def build_manifest(
@@ -489,15 +915,40 @@ def build_manifest(
     if panels_out:
         manifest["panels"] = panels_out
         manifest["stats"]["panelCount"] = len(panels_out)
-        # ★ 看板距离剔除阈值（米；0=不剔除；缺省 30，2026-09-22 用户定稿可设参数）——
-        #   随面板一起出键（没面板就没剔除的概念），前台 ScenePanelSurfaceLayer 据此配置渲染器。
-        #   只透传不判脏：非法值由前台消费端钳制（sanitizePanelCullM 同口径）。
-        raw_cull = getattr(scene, "panelCullM", None)
-        if raw_cull is not None:
-            try:
-                manifest["panelCullM"] = max(0.0, min(500.0, float(raw_cull)))
-            except (TypeError, ValueError):
-                pass   # 非法值不出键 → 前台回退缺省 30
+
+    # ★ 看板距离剔除阈值（米；0=不剔除；缺省 30，2026-09-22 用户定稿可设参数）——
+    #   真源是 scenes.data.panel.cullM（编辑器 RoomPanel 写这里）。
+    #   ★ 2026-11-07 修案：原实现读 `getattr(scene, "panelCullM")`，而 Scene 表**没有这一列**，
+    #     前端 saveScene 载荷也从不发这个键 —— 于是编辑器设了值、清单永远 None、
+    #     前台恒回退 30m，且全链路零报错。证据见 tests/verify_scene_settings_roundtrip.py
+    #     的「改动前必须 FAIL」判据。
+    #   ★ 同时把出键条件从「有面板」放宽为「设了值」：卡片层同样要吃这个剔除距离，
+    #     只有卡片没有面板的场景不该拿不到配置。值域与前端 sanitizePanelCullM 同口径。
+    scene_data = _scene_data(scene)
+    panel_cfg = scene_data.get("panel")
+    raw_cull = panel_cfg.get("cullM") if isinstance(panel_cfg, dict) else None
+    if raw_cull is not None:
+        try:
+            manifest["panelCullM"] = max(0.0, min(500.0, float(raw_cull)))
+        except (TypeError, ValueError):
+            pass   # 非法值不出键 → 前台回退缺省 30
+
+    # ── 数字孪生悬浮层（M0）：卡片 / 图层设置 / 作业空间 ──────────────────
+    #   三条一律**空则不下发**（与 orbitAfterPath、audioGuide 同款约定）：
+    #   已发布场景的清单键集不变 ⇒ 前台零视觉变化，这是兼容性的硬前提。
+    cards_out = build_cards(scene, instances)
+    if cards_out:
+        manifest["cards"] = cards_out
+        manifest["stats"]["cardCount"] = len(cards_out)
+    overlay_out = build_overlay(scene)
+    if overlay_out:
+        manifest["overlay"] = overlay_out
+    twin_out = build_twin(scene)
+    if twin_out:
+        manifest["twin"] = twin_out
+    fences_out = build_fences(scene)
+    if fences_out:
+        manifest["fences"] = fences_out
 
     # ── 语音导览（P1）───────────────────────────────────────────────────
     # 总开关**缺省开启**：开启时不下发 audioGuide 键（旧清单零破坏，前端按 true 处理），

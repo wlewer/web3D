@@ -12,6 +12,7 @@ import {
 } from './gpu/bundle';
 import { TileStreamer, twoPhaseRequests } from './gpu/tileStreaming';
 import { createSplatRenderer, makeCameraFrame, type SplatGpuRenderer } from './gpu/splatRenderer';
+import { tf } from '@/i18n/dict';
 
 
 /**
@@ -110,6 +111,10 @@ export default function GpuLabPage() {
       sharpen: Number(q.get('sharp') || 0),      // ?sharp=N：present 锐化强度
       encodeSrgb: q.get('present') === '1',      // ?present=1：present 做 sRGB 编码
       staticSkip: q.get('staticskip') !== '0',   // 静止画面冻结排序（默认开）
+      tonemap: q.get('tm') === 'aces',           // ?tm=aces：ACES 色调映射（对齐产品）
+      exposure: Number(q.get('exposure') || 1),  // 色调映射前曝光
+      vignette: Number(q.get('vig') || 0),       // ?vig=0.15：暗角（对齐产品）
+      bloom: Number(q.get('bloom') || 0),        // ?bloom=0.2：Bloom（近似，对齐产品）
     };
 
     const canvas = document.createElement('canvas');
@@ -261,7 +266,7 @@ export default function GpuLabPage() {
       // 实测：产品基线（Spark）并不做 sRGB 编码，开了反而偏亮（PSNR 15.4→10.8dB）⇒ 默认关闭，?present=1 可选
       // 需要 present pass 的条件：开了 sRGB 编码，或需要锐化（DRS 放大场景）
       // present（sRGB/锐化）默认关闭：实测全屏 pass 反而更慢且锐化无可测收益；?present=1 / ?sharp>0 可开启
-      const needPresent = q.get('present') === '1' || Number(q.get('sharp') ?? 0) > 0;
+      const needPresent = q.get('present') === '1' || q.get('tm') === 'aces' || Number(q.get('sharp') ?? 0) > 0 || Number(q.get('vig') || 0) > 0 || Number(q.get('bloom') || 0) > 0;
       renderer = await createSplatRenderer(canvas, opts, capacity, false, needPresent);
       if (!renderer) {
         const why = (caps.reason as string) || 'requestAdapter() 失败';
@@ -287,7 +292,15 @@ export default function GpuLabPage() {
       let wgApply: ((cam: { eye: number[]; fwd: number[]; focal: number }) => Promise<unknown>) | null = null;
       let data0: SplatData | null = null;
       if (bundleUrl) {
-        const data = parseBundle(await (await fetch(bundleUrl)).arrayBuffer());
+        // 同一 bundle 只下载一次（StrictMode 双挂载 / 重复 init 会重复拉整个文件）
+        const w = window as unknown as { __bundleInflight?: Map<string, Promise<ArrayBuffer>> };
+        w.__bundleInflight = w.__bundleInflight ?? new Map();
+        let pr = w.__bundleInflight.get(bundleUrl);
+        if (!pr) {
+          pr = fetch(bundleUrl).then((r) => r.arrayBuffer());
+          w.__bundleInflight.set(bundleUrl, pr);
+        }
+        const data = parseBundle(await pr);
         data0 = data;
         renderer.setSplats(data);
         {
@@ -575,7 +588,7 @@ export default function GpuLabPage() {
       w.__drs = () => ({ on: drsOn, scale: drsScale, fps: +drsFps.toFixed(1), target: targetFps, min: drsMin, canvas: [canvas.width, canvas.height] });
       /** 读取**呈现后**（含锐化/sRGB）的画面统计：亮度与平均梯度 */
       w.__canvasStats = async () => {
-        const r = await renderer!.readback(true);
+        const r = await renderer!.readback(renderer!.isPresentEnabled());
         let sum = 0, grad = 0, n = 0;
         for (let y = 0; y < r.h; y += 2) {
           for (let x = 0; x + 2 < r.w; x += 2) {
@@ -715,7 +728,7 @@ export default function GpuLabPage() {
             <button
               type="button"
               onClick={() => setHudHidden(true)}
-              title="隐藏指标面板（?hud=0 可永久隐藏）"
+              title={tf('隐藏指标面板（?hud=0 可永久隐藏）')}
               style={{
                 cursor: 'pointer', background: 'transparent', color: '#8fa3bd',
                 border: '1px solid rgba(120,160,220,.28)', borderRadius: 4,

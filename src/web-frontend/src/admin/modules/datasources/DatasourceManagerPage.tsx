@@ -50,6 +50,7 @@ import type {
   DatasourceTestResult,
   DatasourceType,
 } from './types';
+import { tf } from '@/i18n/dict';
 
 const TYPE_LABEL: Record<DatasourceType, string> = {
   rest: 'REST',
@@ -64,8 +65,8 @@ const TYPE_COLOR: Record<DatasourceType, string> = {
   excel: 'green',
 };
 const TYPE_OPTIONS = [
-  { label: 'REST（HTTP 接口）', value: 'rest' },
-  { label: 'WebSocket（实时推送）', value: 'ws' },
+  { label: tf('REST（HTTP 接口）'), value: 'rest' },
+  { label: tf('WebSocket（实时推送）'), value: 'ws' },
 ];
 
 /** 从配置里取端点展示 */
@@ -142,7 +143,7 @@ export const DatasourceManagerPage: React.FC = () => {
     try {
       config = buildConfig(values);
     } catch {
-      message.error('请求头必须是合法 JSON');
+      message.error(tf('请求头必须是合法 JSON'));
       return;
     }
     setSubmitting(true);
@@ -153,7 +154,7 @@ export const DatasourceManagerPage: React.FC = () => {
           config,
           refresh_interval: values.refreshInterval,
         });
-        message.success('已更新');
+        message.success(tf('已更新'));
       } else {
         await createDatasource({
           name: values.name,
@@ -161,7 +162,7 @@ export const DatasourceManagerPage: React.FC = () => {
           config,
           refresh_interval: values.refreshInterval,
         });
-        message.success('已创建');
+        message.success(tf('已创建'));
       }
       setModalOpen(false);
       await load();
@@ -175,7 +176,7 @@ export const DatasourceManagerPage: React.FC = () => {
   const handleDelete = async (record: DatasourceRecord) => {
     try {
       await deleteDatasource(record.id);
-      message.success('已删除');
+      message.success(tf('已删除'));
       await load();
     } catch (e) {
       message.error(`删除失败：${e instanceof Error ? e.message : String(e)}`);
@@ -199,7 +200,7 @@ export const DatasourceManagerPage: React.FC = () => {
 
   const columns: ColumnsType<DatasourceRecord> = [
     {
-      title: '名称',
+      title: tf('名称'),
       dataIndex: 'name',
       key: 'name',
       render: (name: string, r) => (
@@ -212,14 +213,14 @@ export const DatasourceManagerPage: React.FC = () => {
       ),
     },
     {
-      title: '类型',
+      title: tf('类型'),
       dataIndex: 'type',
       key: 'type',
       width: 110,
       render: (t: DatasourceType) => <Tag color={TYPE_COLOR[t] ?? 'default'}>{TYPE_LABEL[t] ?? t}</Tag>,
     },
     {
-      title: '端点',
+      title: tf('端点'),
       key: 'endpoint',
       ellipsis: true,
       render: (_: unknown, r) => {
@@ -232,30 +233,30 @@ export const DatasourceManagerPage: React.FC = () => {
       },
     },
     {
-      title: '密钥',
+      title: tf('密钥'),
       dataIndex: 'hasSecret',
       key: 'hasSecret',
       width: 80,
       render: (has: boolean) =>
-        has ? <Tag color="orange">已配置</Tag> : <Typography.Text type="secondary">—</Typography.Text>,
+        has ? <Tag color="orange">{tf('已配置')}</Tag> : <Typography.Text type="secondary">—</Typography.Text>,
     },
     {
-      title: '轮询',
+      title: tf('轮询'),
       dataIndex: 'refreshInterval',
       key: 'refreshInterval',
       width: 90,
       render: (v?: number | null) =>
-        v ? <Typography.Text style={{ fontSize: 12 }}>{v}s</Typography.Text> : <Typography.Text type="secondary">推送</Typography.Text>,
+        v ? <Typography.Text style={{ fontSize: 12 }}>{v}s</Typography.Text> : <Typography.Text type="secondary">{tf('推送')}</Typography.Text>,
     },
     {
-      title: '状态',
+      title: tf('状态'),
       dataIndex: 'isActive',
       key: 'isActive',
       width: 80,
       render: (on: boolean) => <Tag color={on ? 'success' : 'default'}>{on ? '启用' : '停用'}</Tag>,
     },
     {
-      title: '操作',
+      title: tf('操作'),
       key: 'action',
       width: 200,
       render: (_: unknown, r) => (
@@ -266,10 +267,10 @@ export const DatasourceManagerPage: React.FC = () => {
             loading={testingId === r.id}
             onClick={() => void handleTest(r)}
           >
-            测试
+            {tf('测试')}
           </Button>
           <Button size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
-          <Popconfirm title="确认删除该数据源？" onConfirm={() => void handleDelete(r)}>
+          <Popconfirm title={tf('确认删除该数据源？')} onConfirm={() => void handleDelete(r)}>
             <Button size="small" danger icon={<DeleteOutlined />} />
           </Popconfirm>
         </Space>
@@ -294,19 +295,19 @@ export const DatasourceManagerPage: React.FC = () => {
         }}
       >
         <Typography.Title level={5} style={{ margin: 0 }}>
-          数据源
+          {tf('数据源')}
         </Typography.Title>
-        <Tooltip title="配置后可在看板区块中绑定；密钥加密存储、列表脱敏显示。编辑时留空密钥 = 保留原值。">
+        <Tooltip title={tf('配置后可在看板区块中绑定；密钥加密存储、列表脱敏显示。编辑时留空密钥 = 保留原值。')}>
           <Typography.Text type="secondary" style={{ fontSize: 12, cursor: 'help' }}>
             ⓘ 说明
           </Typography.Text>
         </Tooltip>
         <div style={{ flex: 1 }} />
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>
-          刷新
+          {tf('刷新')}
         </Button>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          新建数据源
+          {tf('新建数据源')}
         </Button>
       </div>
 
@@ -333,16 +334,16 @@ export const DatasourceManagerPage: React.FC = () => {
         width={560}
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="例如：园区能耗接口" maxLength={100} />
+          <Form.Item name="name" label={tf('名称')} rules={[{ required: true, message: tf('请输入名称') }]}>
+            <Input placeholder={tf('例如：园区能耗接口')} maxLength={100} />
           </Form.Item>
-          <Form.Item name="type" label="类型" rules={[{ required: true }]}>
+          <Form.Item name="type" label={tf('类型')} rules={[{ required: true }]}>
             <Select options={TYPE_OPTIONS} disabled={!!editing} />
           </Form.Item>
           <Form.Item
             name="endpoint"
-            label="端点地址"
-            rules={[{ required: true, message: '请输入端点地址' }]}
+            label={tf('端点地址')}
+            rules={[{ required: true, message: tf('请输入端点地址') }]}
             extra="REST 填 http(s)://…；WebSocket 填 ws(s)://… 或 /api/v1/dashboard/ws?datasource_id=…"
           >
             <Input placeholder="https://api.example.com/metrics" />
@@ -350,7 +351,7 @@ export const DatasourceManagerPage: React.FC = () => {
           <Form.Item noStyle shouldUpdate={(p, c) => p.type !== c.type}>
             {({ getFieldValue }) =>
               getFieldValue('type') === 'rest' ? (
-                <Form.Item name="method" label="请求方法">
+                <Form.Item name="method" label={tf('请求方法')}>
                   <Select
                     options={[
                       { label: 'GET', value: 'GET' },
@@ -363,19 +364,19 @@ export const DatasourceManagerPage: React.FC = () => {
           </Form.Item>
           <Form.Item
             name="headersText"
-            label="请求头（JSON，可选）"
+            label={tf('请求头（JSON，可选）')}
             extra='例如 {"Authorization": "Bearer xxx"}；含密钥的键会在列表中脱敏'
           >
             <Input.TextArea rows={3} placeholder='{"Accept": "application/json"}' />
           </Form.Item>
           <Form.Item
             name="token"
-            label="鉴权令牌（可选）"
+            label={tf('鉴权令牌（可选）')}
             extra={editing ? '留空 = 保留原密钥（不会清空）' : '明文仅在提交时上行，服务端加密存储'}
           >
             <Input.Password placeholder={editing ? '留空保留原值' : 'sk-…'} autoComplete="new-password" />
           </Form.Item>
-          <Form.Item name="refreshInterval" label="轮询间隔（秒）" extra="WebSocket 类型忽略此项（由推送驱动）">
+          <Form.Item name="refreshInterval" label={tf('轮询间隔（秒）')} extra="WebSocket 类型忽略此项（由推送驱动）">
             <InputNumber min={1} max={86400} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
@@ -386,7 +387,7 @@ export const DatasourceManagerPage: React.FC = () => {
         open={!!testResult}
         title={`连接测试 · ${testResult?.name ?? ''}`}
         onCancel={() => setTestResult(null)}
-        footer={<Button onClick={() => setTestResult(null)}>关闭</Button>}
+        footer={<Button onClick={() => setTestResult(null)}>{tf('关闭')}</Button>}
         width={560}
       >
         {testResult && (
@@ -411,7 +412,7 @@ export const DatasourceManagerPage: React.FC = () => {
             {testResult.result.sample && (
               <div>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  响应样本
+                  {tf('响应样本')}
                 </Typography.Text>
                 <pre
                   style={{

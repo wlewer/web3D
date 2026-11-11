@@ -12,11 +12,12 @@
  */
 import React, { useState } from 'react';
 import type { ModelAnnotation } from './types/ModelAnnotationTypes';
+import type { Language } from '@/i18n';
 
 export interface AnnotationPanelProps {
   annotations: ModelAnnotation[];
   selectedId: string | null;
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
   onSelect: (id: string) => void;
   onUpdate: (id: string, patch: Partial<ModelAnnotation>) => void;
   onDelete: (id: string) => void;

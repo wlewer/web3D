@@ -24,6 +24,7 @@ import { ToastProvider } from '../../components/3d/annotations/editor/ToastProvi
 import type { ModelTransformParams } from '../../types/render-config';
 import { AgentChatPanel } from '../../agent/AgentChatPanel';
 import type { CommandHandler } from '../../agent/command-bus/types';
+import { tf } from '@/i18n/dict';
 
 /**
  * Phase 1 底座验证用 demo 命令（Mock）。
@@ -34,13 +35,13 @@ const DEMO_HANDLERS: CommandHandler[] = [
   {
     type: 'addAnnotation',
     risk: 'write',
-    description: '向当前 3D 模型添加一个标注点（标题/描述/位置）',
+    description: tf('向当前 3D 模型添加一个标注点（标题/描述/位置）'),
     inputSchema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: '标注标题' },
-        description: { type: 'string', description: '标注说明' },
-        position: { type: 'array', items: { type: 'number' }, description: '[x,y,z] 三维坐标' },
+        title: { type: 'string', description: tf('标注标题') },
+        description: { type: 'string', description: tf('标注说明') },
+        position: { type: 'array', items: { type: 'number' }, description: tf('[x,y,z] 三维坐标') },
       },
       required: ['title'],
     },
@@ -49,7 +50,7 @@ const DEMO_HANDLERS: CommandHandler[] = [
   {
     type: 'clearAnnotations',
     risk: 'destructive',
-    description: '清空当前模型的所有标注（危险操作，需二次确认）',
+    description: tf('清空当前模型的所有标注（危险操作，需二次确认）'),
     inputSchema: { type: 'object', properties: {} },
     execute: async (_p, ctx) => {
       if (!ctx.confirmed) return { ok: false, error: '危险操作需二次确认', risk: 'destructive' };
@@ -59,7 +60,7 @@ const DEMO_HANDLERS: CommandHandler[] = [
   {
     type: 'echo',
     risk: 'read',
-    description: '回显一段文本，用于验证 NL→命令链路',
+    description: tf('回显一段文本，用于验证 NL→命令链路'),
     inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     execute: async (p) => ({ ok: true, data: { text: p.text } }),
   },
@@ -69,29 +70,29 @@ const DEMO_HANDLERS: CommandHandler[] = [
 const PRESET_ANNOTATIONS: ModelAnnotation[] = [
   {
     id: 'preset-1',
-    title: '前翅鳞片',
-    description: '蝴蝶前翅覆盖着细密的彩色鳞片，是蝴蝶识别物种的关键特征。这些鳞片由特殊的色素和结构色组成。',
+    title: tf('前翅鳞片'),
+    description: tf('蝴蝶前翅覆盖着细密的彩色鳞片，是蝴蝶识别物种的关键特征。这些鳞片由特殊的色素和结构色组成。'),
     position: [-0.55, 0.35, 0.1],
     color: '#22c55e',
   },
   {
     id: 'preset-2',
-    title: '复眼与触角',
-    description: '蝴蝶头部有一对复眼和两根触角。复眼由数千个小眼组成，提供近乎360度的视野。',
+    title: tf('复眼与触角'),
+    description: tf('蝴蝶头部有一对复眼和两根触角。复眼由数千个小眼组成，提供近乎360度的视野。'),
     position: [0, 0.55, 0.05],
     color: '#ff4757',
   },
   {
     id: 'preset-3',
-    title: '后翅纹路',
-    description: '后翅边缘的波浪形花纹起到伪装作用，与环境融为一体，躲避捕食者。',
+    title: tf('后翅纹路'),
+    description: tf('后翅边缘的波浪形花纹起到伪装作用，与环境融为一体，躲避捕食者。'),
     position: [0.6, -0.05, 0.1],
     color: '#3b82f6',
   },
   {
     id: 'preset-4',
-    title: '腹部',
-    description: '腹部是蝴蝶的消化和呼吸中心，由多个体节组成。',
+    title: tf('腹部'),
+    description: tf('腹部是蝴蝶的消化和呼吸中心，由多个体节组成。'),
     position: [0, -0.5, 0],
     color: '#f59e0b',
   },
@@ -222,7 +223,7 @@ export function AnnotationEditorDemo() {
         fontSize: '12px',
         color: 'rgba(255,255,255,0.7)',
       }}>
-        <span>视角控制（验证标注跟随）：</span>
+        <span>{tf('视角控制（验证标注跟随）：')}</span>
         <button onClick={rotateLeft} style={ctrlBtnStyle}>↻ -15°</button>
         <span style={{ minWidth: '70px', textAlign: 'center', fontFamily: 'monospace' }}>
           {rotationY}°
@@ -302,8 +303,8 @@ export function AnnotationEditorDemo() {
         }}>
           <AgentChatPanel
             handlers={DEMO_HANDLERS}
-            title="🤖 AI 智能体（底座验证）"
-            placeholder="例如：给模型加一个标注，标题为「左翼斑纹」"
+            title={tf('🤖 AI 智能体（底座验证）')}
+            placeholder={tf('例如：给模型加一个标注，标题为「左翼斑纹」')}
           />
         </div>
       )}
