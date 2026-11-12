@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Collapse, Input, Radio, Select, Space, Spin, Switch, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
+import { App, Button, Input, Modal, Radio, Select, Space, Spin, Switch, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
 import type { TabsProps } from 'antd';
 import {
   ApiOutlined,
@@ -12,7 +12,6 @@ import {
   InfoCircleOutlined,
   KeyOutlined,
   ReloadOutlined,
-  SaveOutlined,
   SafetyOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
@@ -90,27 +89,6 @@ const copyText = (text: string, msg: ReturnType<typeof App.useApp>['message']) =
     msg.warning('当前环境不支持自动复制');
   }
 };
-
-// 步骤徽标
-const StepBadge: React.FC<{ step: string; accent: string }> = ({ step, accent }) => (
-  <span
-    style={{
-      display: 'inline-flex',
-      width: 20,
-      height: 20,
-      borderRadius: '50%',
-      background: accent,
-      color: '#fff',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontSize: 11,
-      fontWeight: 700,
-      flexShrink: 0,
-    }}
-  >
-    {step}
-  </span>
-);
 
 // 分类元信息（图标 / 主题色 / 描述）；未知分类在渲染处走兜底
 const categoryMeta: Record<string, { accent: string; icon: React.ReactNode; desc: string }> = {
@@ -219,124 +197,6 @@ const GenericCategoryBody: React.FC<{
   );
 };
 
-/** 分区卡片：标题带图标 + 帮助提示（+ 可选步骤徽标），内容紧凑对齐 */
-const SectionCard: React.FC<{
-  title: React.ReactNode;
-  icon?: React.ReactNode;
-  step?: string;
-  accent?: string;
-  help?: React.ReactNode;
-  extra?: React.ReactNode;
-  children: React.ReactNode;
-}> = ({ title, icon, step, accent, help, extra, children }) => {
-  const { token } = useToken();
-  const c = accent || token.colorPrimary;
-  return (
-    <div
-      style={{
-        border: `1px solid ${token.colorBorderSecondary}`,
-        borderRadius: token.borderRadius,
-        background: token.colorBgContainer,
-        marginBottom: token.marginSM,
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: `${token.paddingXS}px ${token.paddingSM}px`,
-          borderBottom: `1px solid ${token.colorBorderSecondary}`,
-        }}
-      >
-        {step && <StepBadge step={step} accent={c} />}
-        {icon && (
-          <span
-            style={{
-              width: 26, height: 26, borderRadius: 6, flexShrink: 0,
-              background: c, color: '#fff',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14,
-            }}
-          >
-            {icon}
-          </span>
-        )}
-        <Text strong style={{ fontSize: token.fontSize }}>
-          {title}
-        </Text>
-        {help && (
-          <Tooltip title={help}>
-            <InfoCircleOutlined style={{ color: token.colorTextTertiary, fontSize: 13, cursor: 'help' }} />
-          </Tooltip>
-        )}
-        {extra && <div style={{ marginLeft: 'auto' }}>{extra}</div>}
-      </div>
-      <div style={{ padding: token.paddingSM }}>{children}</div>
-    </div>
-  );
-};
-
-// 凭证字段（SecretId / SecretKey）
-const SecretField: React.FC<{
-  label: string;
-  configKey: string;
-  value: string;
-  isSecret: boolean;
-  reveal: boolean;
-  onRevealToggle: () => void;
-  onChange: (v: string) => void;
-  source: string;
-  sourceHasValue: boolean;
-  messageApi: ReturnType<typeof App.useApp>['message'];
-}> = ({ label, configKey, value, isSecret, reveal, onRevealToggle, onChange, source, sourceHasValue, messageApi }) => {
-  const { token } = useToken();
-  return (
-    <div style={{ minWidth: 0 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 6,
-        }}
-      >
-        <span style={{ fontSize: 12, color: token.colorTextSecondary, fontWeight: 500 }}>{label}</span>
-        <SourceTag source={source} hasValue={sourceHasValue} />
-      </div>
-      <Input
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={`请输入 ${label}`}
-        type={isSecret && !reveal ? 'password' : 'text'}
-        suffix={
-          <Space size={2}>
-            {isSecret && (
-              <Button
-                type="text"
-                size="small"
-                icon={reveal ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                onClick={onRevealToggle}
-              />
-            )}
-            <Button
-              type="text"
-              size="small"
-              icon={<CopyOutlined />}
-              onClick={() => copyText(value, messageApi)}
-            />
-          </Space>
-        }
-        style={{ width: '100%', fontFamily: 'monospace' }}
-      />
-      <div style={{ marginTop: 4 }}>
-        <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace' }}>
-          {configKey}
-        </Text>
-      </div>
-    </div>
-  );
-};
-
 // =============== 自定义 Hook ===============
 
 const useApiKeyConfigs = () => {
@@ -414,63 +274,149 @@ const AiLlmTestBar: React.FC = () => {
   );
 };
 
-// =============== API 密钥配置 Tab ===============
+// =============== API 密钥配置 Tab（网格卡片 + 编辑弹框） ===============
+
+/** 卡片展示值：未配置=null；开关→是/否；枚举→选项文案；secret→脱敏 */
+function displayValue(item: ApiKeyCategory['items'][number]): string | null {
+  const v = String(item.value ?? '');
+  if (!v || item.source === 'none') return null;
+  const type = item.inputType ?? inferInputType(item.configKey);
+  if (type === 'bool') return parseBoolValue(v) ? '是' : '否';
+  if (type === 'enum') {
+    if (item.configKey.includes('ENDPOINT')) {
+      if (v === 'domestic') return tf('国内站');
+      if (v === 'intl') return tf('国际站');
+    }
+    const hit = (item.options ?? []).find((o) => String(o.value) === v);
+    return hit ? String(hit.label) : v;
+  }
+  if (type === 'secret' || item.isSecret) {
+    return v.length > 12 ? `${v.slice(0, 4)}${'*'.repeat(8)}${v.slice(-4)}` : '••••••';
+  }
+  return v;
+}
+
+/** provider 卡片：状态点 + 名称 + x/y 已配置 + code；参数两列；底部环境变量名 + 操作行 */
+const ProviderCard: React.FC<{
+  catKey: string;
+  group: ApiKeyCategory;
+  onEdit: () => void;
+  onSync: () => void;
+  onTest?: () => void;
+  testing?: boolean;
+}> = ({ catKey, group, onEdit, onSync, onTest, testing }) => {
+  const { token } = useToken();
+  const meta = categoryMeta[catKey] || { accent: token.colorPrimary, icon: <KeyOutlined />, desc: '' };
+  const total = group.items.length;
+  const configured = group.items.filter((it) => it.value && it.source !== 'none').length;
+  const allSet = total > 0 && configured === total;
+  const none = configured === 0;
+  const dotColor = none ? token.colorTextQuaternary : allSet ? token.colorSuccess : token.colorWarning;
+  const shown = group.items.slice(0, 6);
+
+  return (
+    <div
+      data-provider-card={catKey}
+      style={{
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: 10,
+        boxShadow: '0 1px 2px rgba(0,0,0,.04)',
+        padding: '14px 16px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        minWidth: 0,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <span style={{ width: 8, height: 8, borderRadius: '50%', background: dotColor, flex: 'none' }} />
+        <span style={{ width: 24, height: 24, borderRadius: 6, background: meta.accent, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, flex: 'none' }}>
+          {meta.icon}
+        </span>
+        <span style={{ fontWeight: 600, fontSize: 15, whiteSpace: 'nowrap' }}>{group.label || catKey}</span>
+        <Tag color={allSet ? 'success' : none ? 'default' : 'warning'} style={{ margin: 0, fontSize: 11 }}>
+          {configured}/{total} {tf('已配置')}
+        </Tag>
+        <span style={{ marginLeft: 'auto', fontSize: 12, color: token.colorTextQuaternary, fontFamily: 'monospace' }}>{catKey}</span>
+      </div>
+
+      <div style={{
+        display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px 22px',
+        borderTop: `1px dashed ${token.colorSplit}`, paddingTop: 10,
+      }}>
+        {shown.map((it) => {
+          const masked = displayValue(it);
+          return (
+            <div key={it.id} style={{ display: 'flex', gap: 8, alignItems: 'baseline', minWidth: 0, fontSize: 13 }}>
+              <span
+                title={it.label}
+                style={{ color: token.colorTextTertiary, flex: 'none', minWidth: 72, maxWidth: 104, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                {String(it.label).split(/[（(]/)[0]}
+              </span>
+              <span
+                title={masked || undefined}
+                style={{
+                  color: masked ? token.colorText : token.colorWarning,
+                  fontFamily: (it.isSecret || inferInputType(it.configKey) !== 'text' && inferInputType(it.configKey) !== 'bool' && inferInputType(it.configKey) !== 'enum') ? 'monospace' : undefined,
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                }}
+              >
+                {masked ?? tf('未配置')}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ fontSize: 11, color: token.colorTextQuaternary, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {tf('环境变量')}：{group.items.map((it) => it.configKey).join(' · ')}
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, borderTop: `1px solid ${token.colorSplit}`, paddingTop: 8, fontSize: 13 }}>
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={onEdit}>{tf('编辑')}</Button>
+        {onTest && (
+          <Button type="link" size="small" style={{ padding: 0 }} loading={testing} onClick={onTest}>{tf('测试连通')}</Button>
+        )}
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={onSync}>{tf('从环境同步')}</Button>
+      </div>
+    </div>
+  );
+};
+
 const ApiKeyTab = () => {
   const { categories, loading, refresh } = useApiKeyConfigs();
+  const [editCat, setEditCat] = useState<string | null>(null);
   const [edited, setEdited] = useState<Record<string, string | boolean>>({});
-  const [showGuide, setShowGuide] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
   const { message: messageApi } = App.useApp();
-  const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const { token } = useToken();
 
-  // 自动高亮未配置项（按分类动态判断：存在非开关类字段且未填值/仅环境变量）
-  useEffect(() => {
-    if (!categories) return;
-    const unconfigured = Object.entries(categories).some(([_cat, group]) => {
-      return group.items.some(
-        (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
-      );
-    });
-    if (unconfigured) setShowGuide(true);
-  }, [categories]);
-
-  const handleSave = async () => {
-    if (!categories) return;
+  const saveCategory = async () => {
+    if (!categories || !editCat) return;
+    const group = categories[editCat];
     const itemsToUpdate: { id: string; value: string | null; isActive: boolean | null }[] = [];
-
-    Object.entries(categories).forEach(([_cat, group]) => {
-      group.items.forEach((item) => {
-        const key = `${item.category}.${item.configKey}`;
-        if (edited[key] !== undefined) {
-          let val: string | null;
-          if (typeof edited[key] === 'boolean') {
-            val = edited[key] ? '1' : '0';
-          } else {
-            val = edited[key] || null;
-          }
-          itemsToUpdate.push({
-            id: item.id,
-            value: val,
-            isActive: item.isActive,
-          });
-        }
-      });
+    group.items.forEach((item) => {
+      const key = `${item.category}.${item.configKey}`;
+      if (edited[key] === undefined) return;
+      const val = typeof edited[key] === 'boolean' ? ((edited[key] as boolean) ? '1' : '0') : ((edited[key] as string) || null);
+      itemsToUpdate.push({ id: item.id, value: val, isActive: item.isActive });
     });
-
-    if (itemsToUpdate.length === 0) {
-      messageApi.info('没有需要保存的修改');
+    if (!itemsToUpdate.length) {
+      messageApi.info(tf('没有需要保存的修改'));
       return;
     }
-
     setSaving(true);
     try {
       const res = await settingsApi.batchUpdateApiKeys(itemsToUpdate);
-      messageApi.success(`保存成功，已更新 ${res.data.updatedCount} 项配置`);
+      messageApi.success(tf(`保存成功，已更新 ${res.data.updatedCount} 项配置`));
       setEdited({});
+      setEditCat(null);
       refresh();
     } catch (err: any) {
-      messageApi.error(err?.response?.data?.detail || '保存失败');
+      messageApi.error(err?.response?.data?.detail || tf('保存失败'));
     } finally {
       setSaving(false);
     }
@@ -479,10 +425,23 @@ const ApiKeyTab = () => {
   const handleSync = async () => {
     try {
       const res = await settingsApi.syncApiKeyDefinitions();
-      messageApi.success(`同步完成：新增 ${res.data.added} 项，更新 ${res.data.updated} 项`);
+      messageApi.success(tf(`同步完成：新增 ${res.data.added} 项，更新 ${res.data.updated} 项`));
       refresh();
     } catch (err: any) {
-      messageApi.error(err?.response?.data?.detail || '同步失败');
+      messageApi.error(err?.response?.data?.detail || tf('同步失败'));
+    }
+  };
+
+  const handleTestAi = async () => {
+    setTesting(true);
+    try {
+      const { data } = await settingsApi.testAiLlmConfig();
+      if (data.ok) messageApi.success(tf(`连通：${data.provider}/${data.model} · ${data.latency_ms}ms`));
+      else messageApi.error(`${data.provider ? `${data.provider}/${data.model}：` : ''}${data.error || tf('连通失败')}`);
+    } catch (e: any) {
+      messageApi.error(e?.response?.data?.detail || e?.message || tf('测试请求失败'));
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -499,170 +458,31 @@ const ApiKeyTab = () => {
     });
   }, [categories]);
 
-  const renderCategoryBody = (categoryKey: string, group: ApiKeyCategory) => {
-    // 非混元3D 分类（如 ai_llm）走通用动态渲染，按后端 inputType / options 出控件
-    if (categoryKey !== 'hunyuan3d') {
-      return (
-        <div>
-          {categoryKey === 'ai_llm' && <AiLlmTestBar />}
-          <GenericCategoryBody categoryKey={categoryKey} group={group} edited={edited} setEdited={setEdited} />
-        </div>
-      );
-    }
-    const secretIdItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_ID');
-    const secretKeyItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_SECRET_KEY');
-    const endpointItem = group.items.find((i) => i.configKey === 'HUNYUAN3D_ENDPOINT');
-
-    const endpointKey = endpointItem ? `${categoryKey}.${endpointItem.configKey}` : '';
-    const endpointVal = endpointItem
-      ? edited[endpointKey] ?? endpointItem.value ?? 'domestic'
-      : 'domestic';
-
-    return (
-      <div>
-        {/* ① 选择 API 站点 */}
-        {endpointItem && (
-          <SectionCard title={tf('选择 API 站点')} step="1" accent="#1677ff">
-            <Radio.Group
-              optionType="button"
-              buttonStyle="solid"
-              value={endpointVal}
-              onChange={(e) => setEdited((prev) => ({ ...prev, [endpointKey]: e.target.value }))}
-            >
-              <Radio.Button value="domestic">{tf('国内站')}</Radio.Button>
-              <Radio.Button value="intl">{tf('国际站（免费资源包）')}</Radio.Button>
-            </Radio.Group>
-          </SectionCard>
-        )}
-
-        {/* ② 腾讯云密钥 */}
-        {secretIdItem && secretKeyItem && (
-          <SectionCard title={tf('腾讯云密钥')} step="2" accent="#722ed1">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-              <SecretField
-                label="SecretId"
-                configKey={secretIdItem.configKey}
-                value={String(edited[`${categoryKey}.${secretIdItem.configKey}`] ?? secretIdItem.value ?? '')}
-                isSecret={!!secretIdItem.isSecret}
-                reveal={!!showPassword[secretIdItem.configKey]}
-                onRevealToggle={() =>
-                  setShowPassword((prev) => ({
-                    ...prev,
-                    [secretIdItem.configKey]: !prev[secretIdItem.configKey],
-                  }))
-                }
-                onChange={(v) =>
-                  setEdited((prev) => ({ ...prev, [`${categoryKey}.${secretIdItem.configKey}`]: v }))
-                }
-                source={secretIdItem.source}
-                sourceHasValue={!!(edited[`${categoryKey}.${secretIdItem.configKey}`] ?? secretIdItem.value)}
-                messageApi={messageApi}
-              />
-              <SecretField
-                label="SecretKey"
-                configKey={secretKeyItem.configKey}
-                value={String(edited[`${categoryKey}.${secretKeyItem.configKey}`] ?? secretKeyItem.value ?? '')}
-                isSecret={!!secretKeyItem.isSecret}
-                reveal={!!showPassword[secretKeyItem.configKey]}
-                onRevealToggle={() =>
-                  setShowPassword((prev) => ({
-                    ...prev,
-                    [secretKeyItem.configKey]: !prev[secretKeyItem.configKey],
-                  }))
-                }
-                onChange={(v) =>
-                  setEdited((prev) => ({ ...prev, [`${categoryKey}.${secretKeyItem.configKey}`]: v }))
-                }
-                source={secretKeyItem.source}
-                sourceHasValue={!!(edited[`${categoryKey}.${secretKeyItem.configKey}`] ?? secretKeyItem.value)}
-                messageApi={messageApi}
-              />
-            </div>
-          </SectionCard>
-        )}
-      </div>
-    );
-  };
-
-  // 手风琴面板：默认只展开第一个（hunyuan3D），其余按需展开
-  const collapseItems = useMemo(() => {
-    if (!categories) return [];
-    return categoryOrder.map((key) => {
-      const group = categories[key];
-      const meta = categoryMeta[key] || { accent: token.colorPrimary, icon: <KeyOutlined />, desc: '' };
-      const configured = group.items.filter((it) => it.value && it.source !== 'none').length;
-      const total = group.items.length;
-      const allSet = configured === total;
-      return {
-        key,
-        label: (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0' }}>
-            <span
-              style={{
-                width: 28, height: 28, borderRadius: 7, background: meta.accent, color: '#fff',
-                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, flexShrink: 0,
-              }}
-            >
-              {meta.icon}
-            </span>
-            <span style={{ fontWeight: 600, fontSize: 14 }}>{group.label}</span>
-            <Tag color={allSet ? 'success' : 'warning'} style={{ flexShrink: 0, margin: 0 }}>
-              {allSet ? `${total}/${total}` : `${configured}/${total}`}
-            </Tag>
-          </div>
-        ),
-        children: <div style={{ padding: '4px 0 12px' }}>{renderCategoryBody(key, group)}</div>,
-      };
-    });
-  }, [categories, categoryOrder, token]);
-
-  const defaultActiveKey = categoryOrder.length > 0 ? [categoryOrder[0]] : [];
-
-  // Tabs 页签项
   const tabItems: TabsProps['items'] = useMemo(() => [
     {
       key: 'keys',
       label: tf('密钥配置'),
       icon: <KeyOutlined />,
       children: (
-        <>
-          {/* 待配置指引 */}
-          {showGuide && categories && (
-            <Alert
-              type="warning" showIcon closable onClose={() => setShowGuide(false)}
-              style={{ marginBottom: 16 }}
-              message="检测到部分密钥 / 参数尚未配置"
-              description={
-                <div>
-                  <p style={{ margin: '0 0 4px' }}>{tf('以下分类的密钥 / 参数尚未配置完整：')}</p>
-                  <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
-                    {Object.entries(categories)
-                      .filter(([_cat, group]) =>
-                        group.items.some(
-                          (it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'),
-                        ),
-                      )
-                      .map(([cat, group]) => (
-                        <li key={cat}>
-                          <strong>{group.label || cat}</strong>：{categoryMeta[cat]?.desc || '请在对应分类填写密钥'}
-                        </li>
-                      ))}
-                  </ul>
-                </div>
-              }
-            />
-          )}
-
-          {/* 手风琴分类 */}
-          <Spin spinning={loading}>
-            <Collapse
-              items={collapseItems}
-              defaultActiveKey={defaultActiveKey}
-              size="large"
-              style={{ background: token.colorBgContainer }}
-            />
-          </Spin>
-        </>
+        <Spin spinning={loading}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 560px), 1fr))', gap: 14 }}>
+            {categoryOrder.map((key) => {
+              const group = categories?.[key];
+              if (!group) return null;
+              return (
+                <ProviderCard
+                  key={key}
+                  catKey={key}
+                  group={group}
+                  onEdit={() => { setEdited({}); setEditCat(key); }}
+                  onSync={handleSync}
+                  onTest={key === 'ai_llm' ? handleTestAi : undefined}
+                  testing={testing}
+                />
+              );
+            })}
+          </div>
+        </Spin>
       ),
     },
     {
@@ -697,10 +517,9 @@ const ApiKeyTab = () => {
       icon: <BgColorsOutlined />,
       children: <EditorAppearancePanel />,
     },
-  ], [categories, showGuide, loading, collapseItems, defaultActiveKey, token]);
+  ], [categories, categoryOrder, loading, testing, token]);
 
   const [activeTab, setActiveTab] = useState(() => {
-    // 支持 ?tab=lod-convert 等深链接（便于从模型转换页一键跳到对应配置）
     try {
       return new URLSearchParams(window.location.search).get('tab') || 'keys';
     } catch {
@@ -708,9 +527,10 @@ const ApiKeyTab = () => {
     }
   });
 
+  const editGroup = editCat && categories ? categories[editCat] : null;
+
   return (
     <div style={{ padding: token.paddingLG, background: token.colorBgLayout, minHeight: '100%' }}>
-      {/* ===== 顶部页签栏 + 操作按钮 ===== */}
       <Tabs
         activeKey={activeTab}
         onChange={(key) => setActiveTab(key as string)}
@@ -722,20 +542,45 @@ const ApiKeyTab = () => {
               <>
                 <Button size="small" icon={<SyncOutlined />} onClick={handleSync}>{tf('同步')}</Button>
                 <Button size="small" icon={<ReloadOutlined />} onClick={refresh} loading={loading}>{tf('刷新')}</Button>
-                <Button
-                  size="small" type="primary" icon={<SaveOutlined />} loading={saving}
-                  onClick={handleSave} disabled={Object.keys(edited).length === 0}
-                >
-                  保存修改
-                </Button>
-                {Object.keys(edited).length > 0 && (
-                  <Tag color="gold">{Object.keys(edited).length} 项待保存</Tag>
-                )}
               </>
             )}
           </Space>
         }
       />
+
+      <Modal
+        title={(
+          <Space size={8}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: editGroup && editGroup.items.every((it) => it.value && it.source !== 'none') ? token.colorSuccess : token.colorWarning }} />
+            {tf('编辑')}{editGroup ? `「${editGroup.label}」` : ''}
+          </Space>
+        )}
+        open={!!editCat && !!editGroup}
+        onCancel={() => { setEditCat(null); setEdited({}); }}
+        width={720}
+        destroyOnHidden
+        footer={(
+          <Space>
+            <Button onClick={() => { setEditCat(null); setEdited({}); }}>{tf('取消')}</Button>
+            <Button type="primary" loading={saving} onClick={() => void saveCategory()}>{tf('保存')}</Button>
+          </Space>
+        )}
+      >
+        {editGroup && editCat && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 4 }}>
+            {(() => {
+              const missing = editGroup.items.filter((it) => it.inputType !== 'bool' && (!it.value || it.source === 'none' || it.source === 'env'));
+              return missing.length > 0 ? (
+                <div style={{ background: '#fff7e6', border: '1px solid #ffe7ba', color: '#d46b08', borderRadius: 6, padding: '8px 10px', fontSize: 12 }}>
+                  {tf(`该 provider 还有 ${missing.length} 项未配置：`)}{missing.map((it) => it.label).join('、')}
+                </div>
+              ) : null;
+            })()}
+            {editCat === 'ai_llm' && <AiLlmTestBar />}
+            <GenericCategoryBody categoryKey={editCat} group={editGroup} edited={edited} setEdited={setEdited} />
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
