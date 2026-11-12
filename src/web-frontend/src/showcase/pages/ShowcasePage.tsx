@@ -119,9 +119,23 @@ function badgeFormatColor(f: string): string {
 //   而非 getEngineBase() 拼接的绝对路径 http://localhost:8000/app/...。
 //   原因：绝对路径在 Docker/WSL2 环境下 localhost 可能解析到虚拟网卡 IP（如 172.18.144.1）导致超时；
 //         相对路径继承父页面 origin（localhost:5173），由 Vite proxy 转发，稳定可靠。
-const VIEWER_HTML = `/app/supersplat-viewer26/index.html`;
+
+/**
+ * ★ 灰度开关（2026-11-12）：?viewer=next 时改用「官方 supersplat 1.29」渲染，
+ *   不改任何默认行为（默认仍是 viewer26），去掉参数即回滚，零配置零数据库改动。
+ *   用途：先在官网用 URL 灰度验证新内核（WebGL2 可用、LOD 体验更好）。
+ */
+const VIEWER_OVERRIDE: string | null = (() => {
+  try {
+    const v = new URL(window.location.href).searchParams.get('viewer');
+    // 指向标准化「内核适配层」：机位/modelTransform/poster 由桥接翻译（内核可换，业务不改）
+    if (v === 'next') return '/app/viewer-bridge/supersplat-next/index.html';
+  } catch { /* ignore */ }
+  return null;
+})();
+const VIEWER_HTML = VIEWER_OVERRIDE ?? `/app/supersplat-viewer26/index.html`;
 // ★ iframe 文档版本戳：每次 bump viewer26 任意 mod 的 _cb 时务必同步此值（见下方 iframeSrc 的 _wbv）。
-const VIEWER_VERSION = '20261106o';
+const VIEWER_VERSION = '20261112a';
 
 // ★ 分类名双语映射（数据库存英文 key，UI 根据语言动态选择）
 //   来源：models_3d.category 字段（后端无 i18n，前端做展示层翻译）
@@ -633,6 +647,14 @@ function ModelPreviewModal({
   const [shareOpen, setShareOpen] = useState(false);
   // ★ 海报/加载层拆分：first-frame 先藏 spinner，ready/settle 后再淡出海报纸，避免 first-frame 与真正可见帧之间的黑屏
   const [posterVisible, setPosterVisible] = useState(true);
+
+  // ★ 灰度 next 模式：官方 1.29 不会向父页发 first-frame/ready 消息，
+  //   旧逻辑下外层海报永远不撤（盖住 iframe ⇒ 用户觉得"没有反应"）。这里兜底 3s 后撤。
+  useEffect(() => {
+    if (!VIEWER_OVERRIDE) return;
+    const t = window.setTimeout(() => { setPosterVisible(false); }, 3000);
+    return () => window.clearTimeout(t);
+  }, []);
   const [posterFading, setPosterFading] = useState(false);
   /**
    * 引擎侧的 LOD 渲染后端判定（index.html 写 window.__wbLodRoute.notice）。
@@ -907,7 +929,8 @@ function ModelPreviewModal({
     }).then((res) => {
       if (cancelled) return;
       setResolvedVersion(res.version || '');
-      let resolved = res.viewerPath || VIEWER_HTML;
+      // 灰度强制优先：?viewer=next 时解析结果不再覆盖（其它情况保持原逻辑不动）
+      let resolved = VIEWER_OVERRIDE ?? (res.viewerPath || VIEWER_HTML);
       // ★ 2026-09-23 修复倒立（用户实测：/showcase 倒立、/gallery 正常同一模型）：
       //   菜单引擎可能解析到**未实现 modelTransform 参数**的旧查看器（如 supersplat-sog /
       //   supersplat-viewer 均无该参数处理）；参数被忽略后 viewer26 的 else 分支还会硬翻
@@ -915,7 +938,7 @@ function ModelPreviewModal({
       // ★ 2026-11-09：viewer30（官方 1.42 + 自研桥）也已实测支持 modelTransform
       //   （scripts/_probe-viewer30.mjs 探针：splat 实体 rotDeg/pos/scale 均按参数生效），
       //   故放行 viewer30；其它引擎仍钉回 viewer26。
-      if (item.modelTransform && !/viewer(26|30)/.test(resolved)) {
+      if (!VIEWER_OVERRIDE && item.modelTransform && !/viewer(26|30)/.test(resolved)) {
         console.warn('[ShowcaseModal] 模型带方向校正，但解析到的查看器不支持 modelTransform，回退 viewer26:', resolved);
         resolved = VIEWER_HTML;
       }
@@ -1268,7 +1291,13 @@ function ModelPreviewModal({
         const dist = Math.hypot(dx, dy, dz) || 1;
         const yaw = Math.atan2(dx, dz) * 180 / Math.PI;
         const pitch = Math.asin(-dy / dist) * 180 / Math.PI;
-        cam = JSON.stringify({ position: pos, angles: [pitch, yaw, 0], distance: dist, fov: camRaw.fov || 60 });
+        // ★ 2026-11-12：老格式 {position,target,zoom} 没有 fov ⇒ 取引擎默认 75（与当年方形海报
+        //   的纵向 FOV 同口径）；此前回退 60 ⇒ 还原后比海报"贴近"一圈（保存镜头不一致的另一来源）。
+        cam = JSON.stringify({
+          position: pos, angles: [pitch, yaw, 0], distance: dist, fov: camRaw.fov || 75,
+          // 历史库归一脚本写入的纵向 FOV（按海报裁切反推），有就一定带上
+          ...(Number.isFinite((camRaw as { vfov?: number }).vfov) ? { vfov: (camRaw as { vfov?: number }).vfov } : {}),
+        });
       }
     }
     // ★★ 2026-10-17 修复「萎缩成一团」：若上面没产出相机（脏/缺 angles+target 或保存镜头未过自洽校验），
@@ -1403,6 +1432,8 @@ function ModelPreviewModal({
   //   不再依赖 overlay（overlay 路径在 isGaussianPreview 为真时才走，本 effect 反之）。
   useEffect(() => {
     if (isGaussianPreview) return;                 // overlay 路径会自行建立代理
+    // ★ 灰度 next 模式：官方 1.29 自带交互（轨道/缩放），父页不再接管鼠标，否则事件被私有协议吞掉 ⇒「没反应」
+    if (VIEWER_OVERRIDE) return;
     if (effEngine !== 'iframe' || !isGaussianModel) return;
     const host = camProxyHostRef.current;
     if (!host) return;
@@ -2809,7 +2840,7 @@ function ModelPreviewModal({
               我们这里再叠一层外层海报 + 加载遮罩，双重保险。
           */}
           {posterVisible && !engineError && (
-            <div className={`sg-modal-poster ${posterDimmed ? 'sg-modal-poster--dimmed' : ''} ${posterFading ? 'sg-modal-poster--fading' : ''}`}>
+            <div className={`sg-modal-poster ${posterDimmed ? 'sg-modal-poster--dimmed' : ''} ${posterFading ? 'sg-modal-poster--fading' : ''}`} style={{ pointerEvents: 'none' }}>{/* next 模式：海报不拦截鼠标 */}
               {item.thumbnailUrl ? (
                 <img src={item.thumbnailUrl} alt={item.name} className="sg-modal-poster-img" />
               ) : (
@@ -2867,7 +2898,8 @@ function ModelPreviewModal({
               ★ 2026-10-02 改为**图标按钮**（用户要求）：图标表达「可切换」的语义，文案仅保留
               英文技术标识 L1→L4 / L4 —— 零中文（与引擎页特效面板同一约定）。
               图标含义：L1→L4 = 三层堆叠（四层渐进）；L4 = 单个实心方块（直接写实）。 */}
-          {(effEngine === 'iframe' && isGaussianModel) && (
+          {/* VIEWER_OVERRIDE 时不显示 L1→L4：官方 1.29 不认 wb 参数，按钮无意义 */}
+          {(effEngine === 'iframe' && isGaussianModel && !VIEWER_OVERRIDE) && (
             <button
               type="button"
               onClick={toggleWbMode}
