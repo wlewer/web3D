@@ -57,7 +57,7 @@ const StripMetric: React.FC<{
     onClick={onClick}
     title={title}
     style={{
-      flex: '0 0 auto', width: 74, minWidth: 0, padding: '4px 5px',
+      flex: '0 0 auto', width: '100%', minWidth: 0, padding: '4px 5px',
       background: '#fff', border: '1px solid #eef0f3', borderRadius: 8,
       display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
       cursor: onClick ? 'pointer' : 'default',
@@ -259,7 +259,7 @@ const Dashboard: React.FC = () => {
         {/* 前中后：前=5 个等宽入口方块(3+2)｜中=两行指标方框｜后=平台健康 + 巡检入口(上下) */}
         <div style={{ display: 'flex', alignItems: 'stretch', gap: 12, flexWrap: 'wrap', rowGap: 10 }}>
           {/* 前：五个入口方块，等宽 3 列 × 2 行（无标题） */}
-          <div style={{ flex: '1 1 420px', maxWidth: 780, minWidth: 0, display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, alignContent: 'center' }}>
+          <div style={{ flex: '4 1 0', minWidth: 0, display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, alignContent: 'center' }}>
             {quickEntries.map((entry) => (
               <div
                   key={entry.route}
@@ -283,8 +283,9 @@ const Dashboard: React.FC = () => {
           </div>
 
           {/* 中：9 个指标方框，两行（5 + 4） */}
-          <div style={{ flex: '0 0 auto', display: 'grid', gap: 8, alignContent: 'center' }}>
-            <div style={{ display: 'flex', gap: 8, minWidth: 0 }}>
+          <div style={{ flex: '4 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+            <div style={{ width: '100%', maxWidth: 402, margin: '0 auto', display: 'grid', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, minWidth: 0 }}>
               <StripMetric label={tf('未处理')} value={openIssues.length} onClick={() => navigate(HEALTH_ROUTE)} title={tf('未处理问题台账')} />
               <StripMetric label={tf('高危')} value={openSeverity.high} color="#cf1322" />
               <StripMetric label={tf('降级')} value={openSeverity.medium} color="#d46b08" />
@@ -296,7 +297,7 @@ const Dashboard: React.FC = () => {
                 onClick={() => navigate(`${HEALTH_ROUTE}?tab=frontend`)}
               />
             </div>
-            <div style={{ display: 'flex', gap: 8, minWidth: 0 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, minWidth: 0 }}>
               <StripMetric icon={<BoxPlotOutlined style={{ color: '#52c41a' }} />} label={tf('模型')} value={modelStats?.total ?? null}
                 onClick={() => navigate('/admin/models')} title={modelStats ? `${tf('已通过')} ${modelStats.approved ?? 0} · ${tf('转换中')} ${modelStats.converting ?? 0}` : ''} />
               <StripMetric icon={<AuditOutlined style={{ color: '#faad14' }} />} label={tf('待审')} value={modelStats?.pending ?? null}
@@ -306,12 +307,13 @@ const Dashboard: React.FC = () => {
               <StripMetric icon={<UserOutlined style={{ color: '#722ed1' }} />} label={tf('用户')} value={userStats?.total ?? null}
                 onClick={() => navigate('/admin/users')} title={userStats ? `${tf('管理员')} ${userStats.byRole?.admin ?? 0} · ${tf('启用')} ${userStats.active ?? 0}` : ''} />
             </div>
+            </div>
           </div>
 
           {/* 后：平台健康（上）+ 时间/趋势/巡检入口（下），整体靠最右 */}
           <div
             data-group="status"
-            style={{ marginLeft: 'auto', flex: 'none', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-end', gap: 6, paddingLeft: 12, borderLeft: '1px solid #f0f0f0' }}
+            style={{ flex: '2 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-end', gap: 6, paddingLeft: 12, borderLeft: '1px solid #f0f0f0' }}
           >
             <Space size={6}>
               <Badge status={statusUi.badge} />

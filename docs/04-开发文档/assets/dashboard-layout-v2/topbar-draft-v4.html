@@ -7,13 +7,13 @@ body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",s
 .card{background:#fff;border-radius:10px;border-left:3px solid #faad14;box-shadow:0 1px 3px rgba(0,0,0,.06);padding:10px 14px}
 .fmb{display:flex;align-items:stretch;gap:12px}
 /* 前：5 个入口并排一行，每个 84px 高（=指标两行高） */
-.front{flex:1 1 420px;max-width:780px;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;align-content:center}
+.front{flex:4 1 0;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;align-content:center}
 .tile{height:84px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px solid #eef0f3;border-radius:8px;background:#fafbfc;font-size:12.5px;overflow:hidden}
 .tile .ic{font-size:18px}
 .tile .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
 /* 中：9 个指标，两行（5 + 4），固定窄宽 */
-.mid{flex:0 0 auto;display:grid;gap:8px;align-content:center}
-.mrow{display:flex;gap:8px}
+.mid{flex:4 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px}
+.mrow{display:flex;gap:8px;width:402px}
 .metric{width:74px;padding:4px 5px;background:#fff;border:1px solid #eef0f3;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
 .metric.with-ic{flex-direction:row;gap:5px}
 .metric b{font-size:17px;line-height:1.15;font-variant-numeric:tabular-nums}
@@ -21,7 +21,7 @@ body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",s
 .metric .ic{font-size:13px;flex:none}
 .metric.hot b{color:#cf1322}.metric.warn b{color:#d46b08}.metric.dim b{color:#8c8c8c}
 /* 后：平台健康 + 最近巡检 + 巡检中心（上下，最右） */
-.back{margin-left:auto;flex:none;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;gap:6px;padding-left:12px;border-left:1px solid #f0f0f0}
+.back{flex:2 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;gap:6px;padding-left:12px;border-left:1px solid #f0f0f0}
 .status-title{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:700}
 .dot{width:8px;height:8px;border-radius:50%;background:#faad14;box-shadow:0 0 0 3px #fff3e6}
 .tag{background:#fff7e6;border:1px solid #ffe7ba;color:#d46b08;border-radius:3px;font-size:11px;line-height:18px;padding:0 6px;font-weight:600}
@@ -73,10 +73,10 @@ body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",s
 
   <div class="legend">
     <h4>设计稿 v4 · 定稿（与当前实现一致）</h4>
-    <b>前</b>：5 个入口<b>并排一行</b>，每个 <b>84px 高</b>（正好等于中间指标两行高度）、约 150px 宽；<b>无 Tooltip、无任何标题</b>。<br/>
-    <b>中</b>：9 个指标方框两行（第一行 5 个健康指标、第二行 4 个资源指标），每个固定 <b>74px 宽</b>，不拉伸、不留空槽。<br/>
+    <b>前</b>：5 个入口<b>并排一行</b>，每个 <b>84px 高</b>（=中间指标两行高度），宽约 118px（1366 下 ~73px）；<b>无 Tooltip、无标题</b>。<br/>
+    <b>中</b>：9 个指标方框两行（第一行 5 个健康指标、第二行 4 个资源指标），第一行 5 等分、第二行 4 等分铺满（74 / 94px），<b>不留空槽</b>。<br/>
     <b>后</b>：平台健康 / 黄·降级 → 最近巡检 + 近 12 次趋势 → <b>巡检中心 →</b>，上下排列，贴最右；<b>已去掉「立即巡检」按钮</b>。<br/>
-    1366 下同样三段同一行（入口收窄到 84px 宽），不换行、入口下方无空白。
+    三段按 <b>4 : 4 : 2</b> 均衡分宽（实测 1900：620/620/323，段间距仅 12px），无死空档；1366 同样一行，入口收窄到 ~73px。
   </div>
 </div>
 </body></html>

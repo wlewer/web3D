@@ -61,12 +61,28 @@ const fmb = await p.evaluate(() => {
     metricRows: new Set(metrics.map((m) => Math.round(m.getBoundingClientRect().y))).size,
     styled: metrics.every((e) => getComputedStyle(e).borderRadius !== '0px'),
     noExtraTitles: !text.includes('常用入口') && !text.includes('黄·降级相关信息') && !text.includes('模型、待审、引擎、用户'),
+    sections: (() => {
+      const f = entries ? entries.parentElement.getBoundingClientRect() : null;
+      const midEl = metrics[0] ? metrics[0].parentElement.parentElement.parentElement : null;
+      const m = midEl ? midEl.getBoundingClientRect() : null;
+      const sr = status ? status.getBoundingClientRect() : null;
+      if (!f || !m || !sr) return null;
+      return {
+        f: Math.round(f.width), m: Math.round(m.width), s: Math.round(sr.width),
+        gapFM: Math.round(m.left - f.right), gapMS: Math.round(sr.left - m.right),
+      };
+    })(),
   };
 });
 check.push(['前中后顺序（入口方块 → 指标 → 右侧健康/操作）', fmb.orderOk]);
 check.push(['平台健康在最右列（指标右侧）', fmb.statusRight]);
 check.push(['健康信息与巡检按钮上下排列', fmb.stacked]);
 check.push(['没有任何多余标题提示', fmb.noExtraTitles]);
+check.push([`三段宽度均衡 4:4:2（${fmb.sections ? `${fmb.sections.f}/${fmb.sections.m}/${fmb.sections.s}` : '-'}）`,
+  !!fmb.sections && Math.abs(fmb.sections.f - fmb.sections.m) <= 6
+  && fmb.sections.s > 0 && fmb.sections.s <= fmb.sections.f * 0.65]);
+check.push([`段间无死空档（间距 ${fmb.sections ? `${fmb.sections.gapFM}/${fmb.sections.gapMS}` : '-'}px）`,
+  !!fmb.sections && fmb.sections.gapFM <= 20 && fmb.sections.gapMS <= 20]);
 check.push([`顶部指标方框化（${fmb.boxes} 个 / ${fmb.metricRows} 行，全部圆角边框）`, fmb.boxes === 9 && fmb.metricRows === 2 && fmb.styled]);
 
 /* 用户要求：去掉「立即巡检」按钮，只保留「巡检中心」入口 */
