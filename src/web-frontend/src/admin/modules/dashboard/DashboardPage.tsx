@@ -12,7 +12,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Badge, Button, Card, Col, Row, Space, Tag, Tooltip, Typography } from 'antd';
+import { Badge, Button, Card, Col, Divider, Row, Space, Tag, Tooltip, Typography } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';
 import { ActivityTimeline } from './components/ActivityTimeline';
 import { TechRadarCard } from './components/TechRadarCard';
@@ -24,8 +24,6 @@ import {
   type HealthRun,
 } from '@/admin/core/hooks/useHealthOverview';
 import { useQuickEntries } from '@/admin/core/hooks/useQuickEntries';
-import { useLanguage } from '@/i18n';
-import { formatNumber } from '@/i18n/datetime';
 import { recordRouteClick } from '@/admin/core/hooks/quickEntryStore';
 import {
   ArrowRightOutlined,
@@ -47,12 +45,19 @@ const TRIGGER_CN: Record<string, string> = { manual: '手动', auto: '自动', c
 // ==================== 小组件 ====================
 
 /** 状态条里的小指标：数值在上、标签在下，横向排布不占额外行 */
-const StripMetric: React.FC<{ label: string; value: React.ReactNode; color?: string; onClick?: () => void }> = ({
-  label, value, color, onClick,
-}) => (
-  <div onClick={onClick} style={{ textAlign: 'center', minWidth: 52, cursor: onClick ? 'pointer' : 'default' }}>
-    <div style={{ fontSize: 18, fontWeight: 600, lineHeight: 1.2, color: color || 'inherit' }}>{value}</div>
-    <div style={{ fontSize: 11, color: '#8c8c8c', lineHeight: 1.4 }}>{label}</div>
+const StripMetric: React.FC<{
+  label: string; value: React.ReactNode; color?: string; onClick?: () => void; icon?: React.ReactNode; title?: string;
+}> = ({ label, value, color, onClick, icon, title }) => (
+  <div
+    onClick={onClick}
+    title={title}
+    style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: onClick ? 'pointer' : 'default' }}
+  >
+    {icon && <span style={{ display: 'inline-flex', fontSize: 15, lineHeight: 1 }}>{icon}</span>}
+    <div>
+      <div style={{ fontSize: 16, fontWeight: 600, lineHeight: 1.15, color: color || 'inherit', whiteSpace: 'nowrap' }}>{value}</div>
+      <div style={{ fontSize: 11, color: '#8c8c8c', lineHeight: 1.3, whiteSpace: 'nowrap' }}>{label}</div>
+    </div>
   </div>
 );
 
@@ -152,37 +157,6 @@ const IssueTimelineCard: React.FC<{
   </Card>
 );
 
-/** 统计卡（紧凑版：图标 + 标题 + 数值 + 一行副文案） */
-const StatCard: React.FC<{
-  label: string; value?: number | null; icon: React.ReactNode; color: string; hint?: string; onClick?: () => void; lang?: string;
-}> = ({ label, value, icon, color, hint, onClick, lang = 'zh-CN' }) => (
-  <Card
-    hoverable={!!onClick}
-    onClick={onClick}
-    styles={{ body: { padding: '12px 16px' } }}
-    style={{ cursor: onClick ? 'pointer' : 'default' }}
-  >
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-      <span style={{ color, fontSize: 20, lineHeight: 1 }}>{icon}</span>
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 12, color: '#8c8c8c' }}>{label}</div>
-        <div style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.25 }}>
-          {value === null || value === undefined
-            ? <Text type="secondary" style={{ fontSize: 16 }}>—</Text>
-            : formatNumber(value, lang)}
-        </div>
-      </div>
-    </div>
-    {hint && (
-      <div style={{ fontSize: 11, color: '#bfbfbf', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {hint}
-      </div>
-    )}
-  </Card>
-);
-
-// ==================== 页面 ====================
-
 const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const {
@@ -190,7 +164,6 @@ const Dashboard: React.FC = () => {
   } = useHealthOverview({ pollMs: 60000 });
   // 快捷入口按真实点击量排序（侧边栏菜单点击 + 本卡点击都计数），不足 5 个用默认入口补齐
   const { entries: quickEntries } = useQuickEntries(5);
-  const { language } = useLanguage();
 
   const [modelStats, setModelStats] = useState<any>(null);
   const [userStats, setUserStats] = useState<any>(null);
@@ -234,57 +207,84 @@ const Dashboard: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* ① 平台巡检状态条：取代原来的「仪表盘」大标题，标题不再白占一行 */}
+      {/* ① 平台状态 + 资源计数 + 常用入口：合并成一张紧凑卡（两行），把纵向空间还给下方内容 */}
       <Card
         size="small"
-        styles={{ body: { padding: '10px 16px' } }}
+        styles={{ body: { padding: '8px 14px' } }}
         style={{ borderLeft: `3px solid ${statusUi.color}` }}
       >
-        {/* ★ 窄屏（≤992px 自动收侧栏后仍可能挤）允许换行：手机端不裁切指标 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', rowGap: 10 }}>
-          <Space size={8} style={{ flex: 'none' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', rowGap: 8 }}>
+          <Space size={6} style={{ flex: 'none' }}>
             <Badge status={statusUi.badge} />
-            <Text strong style={{ fontSize: 15 }}>{tf('平台健康')}</Text>
+            <Text strong style={{ fontSize: 14 }}>{tf('平台健康')}</Text>
             <Tag color={statusUi.color} style={{ marginInlineEnd: 0 }}>{tf(statusUi.text)}</Tag>
           </Space>
 
-          {/* 中间信息可收缩（窄屏时只截断说明文字，不把按钮挤到第二行） */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flex: '1 1 auto', minWidth: 0, flexWrap: 'wrap', rowGap: 8 }}>
-            <Space size={20} align="center" style={{ maxWidth: '100%' }} wrap>
-              <StripMetric label={tf('未处理')} value={openIssues.length} onClick={() => navigate(HEALTH_ROUTE)} />
-              <StripMetric label={tf('高危')} value={openSeverity.high} color="#cf1322" />
-              <StripMetric label={tf('降级')} value={openSeverity.medium} color="#d46b08" />
-              <StripMetric label={tf('提示')} value={openSeverity.low} color="#8c8c8c" />
-              <StripMetric
-                label={tf('运行时异常')}
-                value={errStats?.open_errors ?? errStats?.open ?? 0}
-                color={errStats?.open ? '#cf1322' : '#8c8c8c'}
-                onClick={() => navigate(`${HEALTH_ROUTE}?tab=frontend`)}
-              />
-            </Space>
+          <Divider type="vertical" style={{ margin: 0, height: 26 }} />
 
-            {/* 注意：antd Typography 的 ellipsis 依赖 JS 测量，在 flex + RTL 下会把长文本撑成重复行；
-                改用纯 CSS 单行省略，RTL 下同样生效 */}
-            <Text
-              type="secondary"
-              style={{
-                fontSize: 12, flex: '1 1 auto', minWidth: 0, display: 'block',
-                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-              }}
-            >
-              {loading
-                ? '巡检数据读取中…'
-                : latest
-                ? `${tf('最近巡检')} ${latest.ts} · ${tf(TRIGGER_CN[latest.trigger_by] || latest.trigger_by)} · ${tf('耗时')} ${latest.duration_ms}ms`
-                : tf('尚无巡检记录，点「立即巡检」开始')}
+          <Space size={16} align="center" wrap>
+            <StripMetric label={tf('未处理')} value={openIssues.length} onClick={() => navigate(HEALTH_ROUTE)} title={tf('未处理问题台账')} />
+            <StripMetric label={tf('高危')} value={openSeverity.high} color="#cf1322" />
+            <StripMetric label={tf('降级')} value={openSeverity.medium} color="#d46b08" />
+            <StripMetric label={tf('提示')} value={openSeverity.low} color="#8c8c8c" />
+            <StripMetric
+              label={tf('运行时异常')}
+              value={errStats?.open_errors ?? errStats?.open ?? 0}
+              color={errStats?.open ? '#cf1322' : '#8c8c8c'}
+              onClick={() => navigate(`${HEALTH_ROUTE}?tab=frontend`)}
+            />
+          </Space>
+
+          <Divider type="vertical" style={{ margin: 0, height: 26 }} />
+
+          <Space size={16} align="center" wrap>
+            <StripMetric icon={<BoxPlotOutlined style={{ color: '#52c41a' }} />} label={tf('模型')} value={modelStats?.total ?? null}
+              onClick={() => navigate('/admin/models')} title={modelStats ? `${tf('已通过')} ${modelStats.approved ?? 0} · ${tf('转换中')} ${modelStats.converting ?? 0}` : ''} />
+            <StripMetric icon={<AuditOutlined style={{ color: '#faad14' }} />} label={tf('待审')} value={modelStats?.pending ?? null}
+              onClick={() => navigate('/admin/models?status=pending')} title={tf('审核通过后才在官网展示')} />
+            <StripMetric icon={<AppstoreOutlined style={{ color: '#1677ff' }} />} label={tf('引擎')} value={engineTotal}
+              onClick={() => navigate('/admin/templates')} title={tf('渲染引擎（stable / beta / archived）')} />
+            <StripMetric icon={<UserOutlined style={{ color: '#722ed1' }} />} label={tf('用户')} value={userStats?.total ?? null}
+              onClick={() => navigate('/admin/users')} title={userStats ? `${tf('管理员')} ${userStats.byRole?.admin ?? 0} · ${tf('启用')} ${userStats.active ?? 0}` : ''} />
+          </Space>
+
+          <div style={{ flex: 1, minWidth: 8 }} />
+
+          <Tooltip
+            title={latest
+              ? `${tf('最近巡检')} ${latest.ts} · ${tf(TRIGGER_CN[latest.trigger_by] || latest.trigger_by)} · ${tf('耗时')} ${latest.duration_ms}ms`
+              : tf('尚无巡检记录，点「立即巡检」开始')}
+          >
+            <Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap', cursor: 'help' }}>
+              {loading ? tf('读取中…') : latest ? `${latest.ts.slice(5, 16)} · ${tf(TRIGGER_CN[latest.trigger_by] || latest.trigger_by)}` : tf('暂无巡检')}
             </Text>
+          </Tooltip>
+          <TrendDots runs={runs} />
+        </div>
 
-            <span style={{ flex: 'none' }}><TrendDots runs={runs} /></span>
+        {error && <Text type="danger" style={{ fontSize: 12 }}>{error}</Text>}
+
+        <Divider style={{ margin: '6px 0' }} />
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Tooltip title={tf('按你的真实点击量排序：点得最多的 5 个排在最前')}>
+            <Text type="secondary" style={{ fontSize: 12, flex: 'none', cursor: 'help' }}>{tf('常用入口')}</Text>
+          </Tooltip>
+          <div style={{ display: 'flex', gap: 6, flex: 1, flexWrap: 'wrap' }}>
+            {quickEntries.map((entry) => (
+              <Tooltip key={entry.route} title={entry.count > 0 ? `${entry.route} · 已点击 ${entry.count} 次` : entry.route}>
+                <Button
+                  size="small"
+                  onClick={() => { recordRouteClick(entry.route); navigate(entry.route); }}
+                  style={{ height: 26, minWidth: 92, flex: '0 1 auto', justifyContent: 'center', gap: 4, fontSize: 12 }}
+                >
+                  <span style={{ color: entry.color, display: 'inline-flex' }}>{entry.icon}</span>
+                  {entry.label}
+                </Button>
+              </Tooltip>
+            ))}
           </div>
-
-          {error && <Text type="danger" style={{ fontSize: 12, flex: 'none' }}>{error}</Text>}
-
-          <Space size={8} style={{ flex: 'none' }} wrap>
+          <Space size={6} style={{ flex: 'none', marginLeft: 'auto' }}>
             <Tooltip title={tf('执行一次只读巡检并记录结果（不会自动修改任何东西）')}>
               <Button size="small" icon={<PlayCircleOutlined />} loading={running} onClick={() => runChecks()}>
                 {tf('立即巡检')}
@@ -294,76 +294,6 @@ const Dashboard: React.FC = () => {
               {tf('巡检中心')} <ArrowRightOutlined />
             </Button>
           </Space>
-        </div>
-      </Card>
-
-      {/* ② 统计卡：4 张紧凑卡，全部真实数据 */}
-      <Row gutter={[12, 12]}>
-        <Col xs={12} xl={6}>
-          <StatCard
-            label={tf('模型总数')}
-            value={modelStats?.total ?? null}
-            icon={<BoxPlotOutlined />}
-            color="#52c41a"
-            hint={modelStats ? `${tf('已通过')} ${modelStats.approved ?? 0} · ${tf('转换中')} ${modelStats.converting ?? 0}` : '读取中…'}
-            onClick={() => navigate('/admin/models')}
-            lang={language}
-          />
-        </Col>
-        <Col xs={12} xl={6}>
-          <StatCard
-            label={tf('待审核模型')}
-            value={modelStats?.pending ?? null}
-            icon={<AuditOutlined />}
-            color="#faad14"
-            hint={modelStats?.pending ? tf('审核通过后才会在官网展示') : tf('暂无待审模型')}
-            onClick={() => navigate('/admin/models?status=pending')}
-            lang={language}
-          />
-        </Col>
-        <Col xs={12} xl={6}>
-          <StatCard
-            label={tf('引擎版本')}
-            value={engineTotal}
-            icon={<AppstoreOutlined />}
-            color="#1677ff"
-            hint={tf('渲染引擎（stable / beta / archived）')}
-            onClick={() => navigate('/admin/templates')}
-            lang={language}
-          />
-        </Col>
-        <Col xs={12} xl={6}>
-          <StatCard
-            label={tf('用户总数')}
-            value={userStats?.total ?? null}
-            icon={<UserOutlined />}
-            color="#722ed1"
-            hint={userStats ? `${tf('管理员')} ${userStats.byRole?.admin ?? 0} · ${tf('启用')} ${userStats.active ?? 0}` : tf('读取中…')}
-            lang={language}
-          />
-        </Col>
-      </Row>
-
-      {/* ③ 快捷入口：按点击量取前 5（不足 5 个用默认入口补齐），不再单开带标题的卡片头 */}
-      <Card size="small" styles={{ body: { padding: '8px 12px' } }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Tooltip title={tf('按你的真实点击量排序：点得最多的 5 个排在最前')}>
-            <Text type="secondary" style={{ fontSize: 12, flex: 'none', cursor: 'help' }}>{tf('常用入口')}</Text>
-          </Tooltip>
-          <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap' }}>
-            {quickEntries.map((entry) => (
-              <Tooltip key={entry.route} title={entry.count > 0 ? `${entry.route} · 已点击 ${entry.count} 次` : entry.route}>
-                <Button
-                  size="small"
-                  onClick={() => { recordRouteClick(entry.route); navigate(entry.route); }}
-                  style={{ flex: 1, minWidth: 118, height: 34, justifyContent: 'center', gap: 6 }}
-                >
-                  <span style={{ color: entry.color, display: 'inline-flex' }}>{entry.icon}</span>
-                  {entry.label}
-                </Button>
-              </Tooltip>
-            ))}
-          </div>
         </div>
       </Card>
 
