@@ -124,7 +124,8 @@ const IssueTimelineCard: React.FC<{
 }> = ({ issues, latestCount, latestTs, onGo }) => (
   <Card
     size="small"
-    styles={{ body: { padding: '10px 12px' } }}
+    style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #ff4d4f' }}
+    styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } }}
   >
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
       <ExclamationCircleOutlined style={{ color: issues.length ? '#faad14' : '#52c41a' }} />
@@ -137,7 +138,7 @@ const IssueTimelineCard: React.FC<{
         {tf('全部')} <ArrowRightOutlined />
       </Button>
     </div>
-    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', maxHeight: 480, paddingRight: 4 }}>
+    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', flex: '1 1 auto', minHeight: 0, paddingRight: 4 }}>
       {issues.length === 0 ? (
         <div style={{ padding: '28px 0', textAlign: 'center', color: '#8c8c8c', fontSize: 12 }}>
           {tf('当前没有未处理问题')}
@@ -301,18 +302,11 @@ const Dashboard: React.FC = () => {
         </div>
       </Card>
 
-      {/* ④⑤ 左右两栏：左=开源技术雷达(6格) + 最近活动；右=巡检异常(时间轴，独立滚动)
-          不再让左卡被拉齐到右卡高度 —— 那样左卡底部会留一大片空白，把「最近活动」顶出首屏 */}
-      <Row gutter={[12, 12]} align="top">
+      {/* ④ 雷达（左）+ 巡检异常（右） */}
+      <Row gutter={[12, 12]} align="stretch">
         <Col xs={24} xl={14}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <TechRadarCard />
-            <Card size="small" styles={{ body: { padding: '8px 12px 10px' } }}>
-              <ActivityTimeline />
-            </Card>
-          </div>
+          <TechRadarCard />
         </Col>
-
         <Col xs={24} xl={10}>
           <IssueTimelineCard
             issues={openIssues}
@@ -323,12 +317,27 @@ const Dashboard: React.FC = () => {
         </Col>
       </Row>
 
-      {/* ⑦ 日常工作四块：日程日历 / 待办事项 / 最近新增模型 / 最新功能（细线滚动条） */}
+      {/* ⑤ 日历（左）｜最近活动（右）：左右分块，等高 */}
       <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} sm={12} xl={6}><WorkCalendarCard /></Col>
-        <Col xs={24} sm={12} xl={6}><TodoCard /></Col>
-        <Col xs={24} sm={12} xl={6}><RecentModelsCard /></Col>
-        <Col xs={24} sm={12} xl={6}><FeatureLogCard /></Col>
+        <Col xs={24} xl={11}>
+          <WorkCalendarCard />
+        </Col>
+        <Col xs={24} xl={13}>
+          <Card
+            size="small"
+            style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #13c2c2' }}
+            styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0 } }}
+          >
+            <ActivityTimeline />
+          </Card>
+        </Col>
+      </Row>
+
+      {/* ⑥ 日常工作三块：待办 / 最近新增模型 / 最新功能（各自色条区分） */}
+      <Row gutter={[12, 12]} align="stretch">
+        <Col xs={24} sm={12} xl={8}><TodoCard /></Col>
+        <Col xs={24} sm={12} xl={8}><RecentModelsCard /></Col>
+        <Col xs={24} sm={12} xl={8}><FeatureLogCard /></Col>
       </Row>
     </div>
   );

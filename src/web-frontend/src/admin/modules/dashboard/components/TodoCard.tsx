@@ -52,12 +52,12 @@ const TodoCard: React.FC = () => {
   return (
     <Card
       size="small"
-      style={{ height: '100%' }}
-      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', height: '100%' } }}
+      style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #faad14' }}
+      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
       title={(
         <Space size={6}>
-          <CheckSquareOutlined style={{ color: '#faad14' }} />
-          <span>{tf('待办事项')}</span>
+          <span style={{ width: 20, height: 20, borderRadius: 6, background: '#faad141a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#faad14', fontSize: 12 }}><CheckSquareOutlined /></span>
+          <b style={{ fontSize: 13 }}>{tf('待办事项')}</b>
           <Tag color={undone ? 'orange' : 'green'} style={{ marginInlineEnd: 0 }}>{undone}</Tag>
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>{tf('按紧急度排序')}</Text>
         </Space>

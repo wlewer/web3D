@@ -114,12 +114,12 @@ const WorkCalendarCard: React.FC = () => {
   return (
     <Card
       size="small"
-      style={{ height: '100%' }}
-      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', height: '100%' } }}
+      style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #1677ff' }}
+      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
       title={(
         <Space size={6}>
-          <CalendarOutlined style={{ color: '#1677ff' }} />
-          <span>{tf('日程日历')}</span>
+          <span style={{ width: 20, height: 20, borderRadius: 6, background: '#1677ff1a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#1677ff', fontSize: 12 }}><CalendarOutlined /></span>
+          <b style={{ fontSize: 13 }}>{tf('日程日历')}</b>
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>{tf('点日期添加 / 点事件编辑')}</Text>
         </Space>
       )}
@@ -138,7 +138,7 @@ const WorkCalendarCard: React.FC = () => {
         ))}
       </div>
 
-      <div className="slim-scroll" style={{ overflow: 'auto', maxHeight: 292, paddingRight: 2 }}>
+      <div className="slim-scroll" style={{ overflow: 'auto', flex: '1 1 auto', minHeight: 160, paddingRight: 2 }}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 2 }}>
           {grid.map(({ d, key, inMonth, dayEvents }) => (
             <div
@@ -194,19 +194,19 @@ const WorkCalendarCard: React.FC = () => {
         width={460}
         footer={(
           <Space>
-            {editing && <Button danger onClick={remove}>{tf('删除')}</Button>}
-            <Button onClick={() => setOpen(false)}>{tf('取消')}</Button>
-            <Button type="primary" onClick={save}>{editing ? tf('更新') : tf('添加')}</Button>
+            {editing
+              ? <><Button danger onClick={remove}>{tf('删除')}</Button><Button type="primary" onClick={save}>{tf('更新')}</Button></>
+              : <Button type="primary" onClick={save}>{tf('添加')}</Button>}
           </Space>
         )}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 4 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ width: 64, textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}><span style={{ color: '#ff4d4f' }}>*</span> {tf('活动标题')}</span>
+            <span style={{ width: 76, whiteSpace: 'nowrap', textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}><span style={{ color: '#ff4d4f' }}>*</span> {tf('活动标题')}</span>
             <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={tf('请输入活动标题')} maxLength={40} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ width: 64, textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}>{tf('事件颜色')}</span>
+            <span style={{ width: 76, whiteSpace: 'nowrap', textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}>{tf('事件颜色')}</span>
             <Radio.Group value={color} onChange={(e) => setColor(e.target.value)}>
               {(Object.keys(COLOR_UI) as EventColor[]).map((c) => (
                 <Radio key={c} value={c}>{tf(COLOR_UI[c].text)}</Radio>
@@ -214,11 +214,11 @@ const WorkCalendarCard: React.FC = () => {
             </Radio.Group>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ width: 64, textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}><span style={{ color: '#ff4d4f' }}>*</span> {tf('开始日期')}</span>
+            <span style={{ width: 76, whiteSpace: 'nowrap', textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}><span style={{ color: '#ff4d4f' }}>*</span> {tf('开始日期')}</span>
             <DatePicker value={start} onChange={(v) => setStart(v)} style={{ flex: 1 }} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ width: 64, textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}>{tf('结束日期')}</span>
+            <span style={{ width: 76, whiteSpace: 'nowrap', textAlign: 'right', color: '#8c8c8c', fontSize: 13 }}>{tf('结束日期')}</span>
             <DatePicker value={end} onChange={(v) => setEnd(v)} style={{ flex: 1 }} placeholder={tf('选择结束日期（可选）')} />
           </div>
           <div style={{ paddingLeft: 74 }}>

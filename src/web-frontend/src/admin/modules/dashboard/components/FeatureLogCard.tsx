@@ -25,12 +25,12 @@ const FEATURES: Feature[] = [
 const FeatureLogCard: React.FC = () => (
   <Card
     size="small"
-    style={{ height: '100%' }}
-    styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', height: '100%' } }}
+    style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #722ed1' }}
+    styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
     title={(
       <Space size={6}>
-        <RocketOutlined style={{ color: '#722ed1' }} />
-        <span>{tf('最新功能')}</span>
+        <span style={{ width: 20, height: 20, borderRadius: 6, background: '#722ed11a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#722ed1', fontSize: 12 }}><RocketOutlined /></span>
+        <b style={{ fontSize: 13 }}>{tf('最新功能')}</b>
         <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>{tf('已上线')}</Text>
       </Space>
     )}

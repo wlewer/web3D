@@ -49,12 +49,12 @@ const RecentModelsCard: React.FC = () => {
   return (
     <Card
       size="small"
-      style={{ height: '100%' }}
-      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', height: '100%' } }}
+      style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #52c41a' }}
+      styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
       title={(
         <Space size={6}>
-          <AppstoreOutlined style={{ color: '#52c41a' }} />
-          <span>{tf('最近新增模型')}</span>
+          <span style={{ width: 20, height: 20, borderRadius: 6, background: '#52c41a1a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#52c41a', fontSize: 12 }}><AppstoreOutlined /></span>
+          <b style={{ fontSize: 13 }}>{tf('最近新增模型')}</b>
           <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>{tf('按创建时间倒序')}</Text>
         </Space>
       )}

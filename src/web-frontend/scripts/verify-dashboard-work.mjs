@@ -29,6 +29,25 @@ for (const t of ['日程日历', '待办事项', '最近新增模型', '最新�
 }
 check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
 
+/* 日历与最近活动必须左右并排（同一行、日历在左） */
+const calCard0 = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
+const actCard0 = p.locator('.ant-card').filter({ hasText: '最近活动' }).first();
+const cb = await calCard0.boundingBox(); const ab = await actCard0.boundingBox();
+check.push(['日历与最近活动左右同排（日历在左）', !!cb && !!ab
+  && cb.x < ab.x && Math.abs(cb.y - ab.y) < 24
+  && cb.y < ab.y + ab.height && ab.y < cb.y + cb.height]);
+
+/* 四块用顶部色条区分（颜色互不相同） */
+const accent = async (t) => {
+  const el = p.locator('.ant-card').filter({ hasText: t }).first();
+  return el.evaluate((n) => {
+    let c = n.querySelector(':scope > .ant-card-head, :scope > .ant-card-body')?.parentElement || n;
+    return getComputedStyle(n).borderTopColor;
+  }).catch(() => '');
+};
+const colors = [await accent('日程日历'), await accent('待办事项'), await accent('最近新增模型'), await accent('最新功能')];
+check.push(['四块顶部色条互不相同（可区分）', new Set(colors.filter(Boolean)).size === 4]);
+
 /* ---------- 日历：新增 ---------- */
 const cal = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
 await cal.getByRole('button', { name: /新\s*增/ }).click();
