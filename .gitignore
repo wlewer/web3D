@@ -303,3 +303,7 @@ src/web-frontend/tests/out/
 tests/_probe_*.png
 tests/_out_*.png
 backend/static/_lod_test/
+
+# SQLite WAL/SHM（运行期文件）
+*.db-wal
+*.db-shm

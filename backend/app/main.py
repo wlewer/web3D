@@ -476,9 +476,12 @@ def create_application() -> FastAPI:
     from app.api.v1 import ai_memory as ai_memory_router
     application.include_router(ai_memory_router.router, prefix="/api/v1", tags=["AI会话记忆"])
 
-    # 临时产物清理（outputs/ 扫描 / 手动清理 / 按保留期自动清理）
+    # 临时产物清理（多目录白名单：扫描 / 手动清理 / 按保留期自动清理）
+    from app.api.v1 import temp_cleanup as temp_cleanup_router
+    application.include_router(temp_cleanup_router.router, prefix="/api/v1", tags=["临时产物清理"])
+    # 兼容旧接口（outputs-only），新页面统一走 /system/temp/*
     from app.api.v1 import outputs as outputs_router
-    application.include_router(outputs_router.router, prefix="/api/v1", tags=["临时产物清理"])
+    application.include_router(outputs_router.router, prefix="/api/v1", tags=["临时产物清理(旧)"])
 
     # 开源技术雷达（GitHub 3D/4D 前沿仓库 + 依赖版本追踪）
     from app.api.v1 import tech_radar as tech_radar_router
@@ -1055,8 +1058,8 @@ def create_application() -> FastAPI:
             await _aio.sleep(120)   # 启动稳定后再跑，别和首屏请求抢磁盘
             while True:
                 try:
-                    from app.services import outputs_cleanup as _oc
-                    res = await _aio.to_thread(_oc.run_auto)
+                    from app.services import temp_cleanup as _tc
+                    res = await _aio.to_thread(_tc.run_auto)
                     if res:
                         logger.info("[outputs] 自动清理完成：%s 个文件 / %.2fGB",
                                     res.get("deleted_files"), res.get("freed_bytes", 0) / 1024 ** 3)

@@ -26,6 +26,33 @@
 
 ---
 
+## 2026-11-12 · 临时产物清理（多目录白名单 + 红线保护 + 实清 1.06GB）
+
+**用户指示**：>7 天的临时文件自动清理，范围含 outputs/.work/tests-data/VR Lab 缓存/LOD 测试产物/日志/截图；
+**红线：绝不误删模型与重要代码**。
+
+### 落地
+- `services/temp_cleanup.py`：多目录白名单（auto / manual / protected 三档）+ 扫描 + 按保留期清理。
+  - **红线（后端强制）**：代码扩展名、pptx/pdf/docx/zip/.db、任何 `models/` 路径、符号链接 → 一律跳过；
+  - auto：outputs/.work/前端 .work/探针日志/测试截图/LOD 与 viewer 测试产物；每日自动，仅总量 ≥10GB 触发；
+  - manual：tests/data（**仅图片**）、vrlab-sog、vrlab-tiles、backups（**仅 `web3d.db.bak-*`，保留最新 1 份，15 天**）；
+  - protected：`models/`、`backend/static/models`、covers、scene-notes、`public/vrlab-assets`（GpuLabPage 引用）→ 只展示。
+- API `/system/temp/{summary,cleanup,settings}`；页面改为目标表（模式/大小/可清理/单目录清理）+ 受保护目录 + 策略；
+- 巡检 `outputs_storage` 改为多目录统计；自动任务切到 `temp_cleanup.run_auto`。
+- 修 keep-newest 逻辑：保留"最新 N 份（按全部备份排序）"，不再因最新一份未过期而误留旧备份。
+
+### 实清结果（真实执行，0 失败）
+`auto + tests_data + vrlab_tiles + backups_db` → **2,480 个文件 / 1,063MB**；
+outputs 345→7.6MB、tests/data 149→19MB、vrlab-tiles 582→0、_lod_lab 5.7→0、backups 仅删 1 个旧 bak；
+`.work` 641MB 因文件均 <7 天未到期；模型目录 95GB、代码、Markdown 文档与 `_lod_lab` 测试资产零删除（审计中发现 17 个 outputs/*.md 被误删，已从 git 恢复并加入文档红线）。
+
+### 验证
+`pytest tests/test_temp_cleanup.py` **8 passed** + `test_outputs_cleanup.py` 8 passed（合计 16）；
+红线用例覆盖"代码/文档/zip/db/models 全部保留"；E2E `verify-outputs-cleanup.mjs` 通过（目标表/受保护/预览确认）；
+`tsc` 0。文档：`临时产物清理-设计与运维口径-v1.1.md`（取代 v1.0）。
+
+---
+
 ## 2026-11-12 · 临时产物清理（outputs 77GB 排查/清理 + 后台可管 + 自动保留期）
 
 **用户反馈**：`D:\HBuilderProjects\web3D\outputs` 为什么 77GB？重要还是临时？要求后台能监控/手动删，并按日期保留（一周/半个月）自动清理。

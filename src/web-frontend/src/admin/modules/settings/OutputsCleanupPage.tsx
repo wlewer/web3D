@@ -1,13 +1,11 @@
 /**
  * OutputsCleanupPage —— 临时产物清理（系统管理 → 临时产物清理）
  * ------------------------------------------------------------------
- * 背景：`outputs/` 曾累积到 77GB（探针每次 headed 运行生成一个 Chrome profile，异常退出没人清）。
- * 本页提供：
- *   · 实时统计（总体积/文件数/可清理量/最旧时间/按龄分布/一级目录）；
- *   · 手动清理：先 dry-run 预览，确认后按保留期删除（默认 7 天，可设 7/15/30）；
- *   · 自动清理设置：开关 + 保留期 + 告警阈值（>warn_gb 才自动清，每天一次）；
- *   · 巡检联动：超阈值会在「平台健康」亮问题（outputs_storage）。
- * 安全：只删 outputs/ 内、超过保留期的文件；不跟符号链接；删除前必须人确认。
+ * 背景：outputs/ 曾 77GB（探针每轮一个 Chrome profile）；另有 .work、tests/data、
+ * VR Lab 缓存、探针日志/截图等临时产物。用户要求：>7 天自动清理，且绝不误删模型/代码（红线）。
+ *
+ * 本页：多目录白名单统计（auto=每日自动；manual=只能手动；受保护目录只展示绝不删）；
+ * 一键清理 auto / 单目录清理都先 dry-run 预览再确认；保留期 7/15/30；巡检联动 outputs_storage。
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -15,7 +13,7 @@ import {
   Switch, Table, Tag, Typography,
 } from 'antd';
 import {
-  DeleteOutlined, FolderOpenOutlined, ReloadOutlined, SaveOutlined,
+  DeleteOutlined, FolderOpenOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import axiosInstance from '../../core/providers/axios';
@@ -23,16 +21,19 @@ import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
 
-interface Bucket { label: string; bytes: number; files: number }
-interface TopDir { name: string; bytes: number; files: number; oldest: string; newest: string }
-interface Scan {
-  root: string; exists: boolean; total_bytes: number; total_files: number; total_dirs: number;
-  oldest?: string; newest?: string; buckets: Bucket[]; top: TopDir[];
-  reclaimable_bytes: number; reclaimable_files: number; retention_days: number; scanned_at: string;
+interface Target {
+  key: string; label: string; mode: 'auto' | 'manual'; rel: string; path: string;
+  retention_days: number; exists: boolean; bytes: number; files: number;
+  oldest?: string; newest?: string; reclaimable_bytes: number; reclaimable_files: number;
 }
+interface Protected { key: string; label: string; path: string; exists: boolean; bytes: number; files: number }
 interface Settings {
   enabled: boolean; retention_days: number; warn_gb: number; critical_gb: number;
-  last_run_at?: string | null; last_result?: { deleted_files?: number; freed_bytes?: number; finished_at?: string } | null;
+  last_run_at?: string | null; last_result?: { deleted_files?: number; freed_bytes?: number } | null;
+}
+interface Summary {
+  total_bytes: number; total_files: number; reclaimable_bytes: number;
+  targets: Target[]; protected: Protected[]; scanned_at: string; settings: Settings;
 }
 
 const fmtBytes = (n = 0): string => {
@@ -42,21 +43,26 @@ const fmtBytes = (n = 0): string => {
   return `${n} B`;
 };
 
+const MODE_UI: Record<string, { color: string; text: string }> = {
+  auto: { color: 'green', text: '自动清理' },
+  manual: { color: 'gold', text: '仅手动' },
+};
+
 export const OutputsCleanupPage: React.FC = () => {
   const { modal, message } = AntApp.useApp();
   const navigate = useNavigate();
-  const [scan, setScan] = useState<Scan | null>(null);
+  const [data, setData] = useState<Summary | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
+  const [busyKey, setBusyKey] = useState('');
 
   const load = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const { data } = await axiosInstance.get('/system/outputs/summary', { params: force ? { force: true } : {} });
-      setScan(data?.scan || null);
-      setSettings(data?.settings || null);
+      const { data: s } = await axiosInstance.get('/system/temp/summary', { params: force ? { force: true } : {} });
+      setData(s);
+      setSettings(s?.settings || null);
     } catch { /* 拦截器已提示 */ } finally { setLoading(false); }
   }, []);
 
@@ -66,132 +72,177 @@ export const OutputsCleanupPage: React.FC = () => {
     if (!settings) return;
     setSaving(true);
     try {
-      const { data } = await axiosInstance.put('/system/outputs/settings', {
+      const { data: s } = await axiosInstance.put('/system/temp/settings', {
         enabled: settings.enabled,
         retention_days: settings.retention_days,
         warn_gb: settings.warn_gb,
         critical_gb: settings.critical_gb,
       });
-      setSettings(data);
+      setSettings(s);
       message.success(tf('设置已保存'));
     } catch { /* 拦截器已提示 */ } finally { setSaving(false); }
   };
 
-  const startClean = async () => {
-    if (!settings) return;
-    setCleaning(true);
+  const startClean = async (target: string, label: string) => {
+    setBusyKey(target);
     try {
-      // ① 先预览
-      const { data: dry } = await axiosInstance.post('/system/outputs/cleanup', null, {
-        params: { dry_run: true, retention_days: settings.retention_days },
+      const { data: dry } = await axiosInstance.post('/system/temp/cleanup', null, {
+        params: { target, dry_run: true },
       });
       if (!dry?.deleted_files) {
-        message.info(tf('没有超过保留期的文件，无需清理'));
+        message.info(`${label}：${tf('没有超过保留期的可清理文件')}`);
         return;
       }
       modal.confirm({
-        title: tf('确认清理临时产物？'),
+        title: `${tf('确认清理')}：${label}`,
         content: (
           <div style={{ fontSize: 13, lineHeight: 1.8 }}>
-            <div>将删除 <b>{dry.deleted_files}</b> 个文件、约 <b>{fmtBytes(dry.freed_bytes)}</b>，</div>
-            <div>只删除 <code>{settings.retention_days}</code> 天以前的文件，<b>此操作不可恢复</b>。</div>
-            {!!dry.errors?.length && <div style={{ color: '#d46b08' }}>预览发现 {dry.errors.length} 个被占用/无权限的文件将被跳过。</div>}
+            <div>将删除 <b>{dry.deleted_files}</b> 个文件、约 <b>{fmtBytes(dry.freed_bytes)}</b>。</div>
+            <div style={{ color: '#8c8c8c' }}>
+              只删除白名单目录内、超过保留期的文件；<b>模型 / 代码 / 文档 / 压缩包一律跳过</b>。此操作不可恢复。
+            </div>
+            {!!dry.errors?.length && <div style={{ color: '#d46b08' }}>有 {dry.errors.length} 个文件被占用/无权限，将跳过。</div>}
           </div>
         ),
         okText: tf('确认删除'), okButtonProps: { danger: true }, cancelText: tf('取消'),
         onOk: async () => {
-          const { data: real } = await axiosInstance.post('/system/outputs/cleanup', null, {
-            params: { dry_run: false, retention_days: settings.retention_days },
+          const { data: real } = await axiosInstance.post('/system/temp/cleanup', null, {
+            params: { target, dry_run: false },
           });
           message.success(`${tf('已删除')} ${real?.deleted_files ?? 0} ${tf('个文件，释放')} ${fmtBytes(real?.freed_bytes)}`);
           await load(true);
         },
       });
-    } catch { /* 拦截器已提示 */ } finally { setCleaning(false); }
+    } catch { /* 拦截器已提示 */ } finally { setBusyKey(''); }
   };
 
-  const totalGb = (scan?.total_bytes || 0) / 1024 ** 3;
-  const reclaimGb = (scan?.reclaimable_bytes || 0) / 1024 ** 3;
+  const totalGb = (data?.total_bytes || 0) / 1024 ** 3;
+  const reclaimGb = (data?.reclaimable_bytes || 0) / 1024 ** 3;
+  const protectedBytes = (data?.protected || []).reduce((n, p) => n + (p.bytes || 0), 0);
   const overWarn = settings ? totalGb >= settings.warn_gb : false;
+
+  const columns = [
+    { title: tf('名称'), dataIndex: 'label', key: 'label', ellipsis: true },
+    {
+      title: tf('模式'), dataIndex: 'mode', key: 'mode', width: 100,
+      render: (m: string) => <Tag color={MODE_UI[m]?.color}>{tf(MODE_UI[m]?.text || m)}</Tag>,
+    },
+    {
+      title: tf('大小'), dataIndex: 'bytes', key: 'bytes', width: 100,
+      sorter: (a: Target, b: Target) => a.bytes - b.bytes, render: (v: number) => fmtBytes(v),
+    },
+    { title: tf('文件数'), dataIndex: 'files', key: 'files', width: 90 },
+    { title: tf('最旧'), dataIndex: 'oldest', key: 'oldest', width: 150, render: (v: string) => v || '—' },
+    {
+      title: `${tf('可清理')}（${settings?.retention_days ?? 7}${tf('天')}）`, key: 'reclaim', width: 140,
+      render: (_: unknown, r: Target) => (
+        <Text type={r.reclaimable_bytes > 0 ? 'danger' : undefined}>{fmtBytes(r.reclaimable_bytes)}</Text>
+      ),
+    },
+    {
+      title: tf('操作'), key: 'op', width: 100,
+      render: (_: unknown, r: Target) => (
+        <Button size="small" danger icon={<DeleteOutlined />} loading={busyKey === r.key}
+          onClick={() => void startClean(r.key, r.label)}>{tf('清理')}</Button>
+      ),
+    },
+  ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
         <Typography.Title level={4} style={{ margin: 0 }}>{tf('临时产物清理')}</Typography.Title>
-        <Text type="secondary" style={{ fontSize: 12 }}>outputs/ · {tf('探针/测试产物，可清理，非业务数据')}</Text>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {tf('多目录白名单 · 超过保留期自动清理 · 模型/代码红线保护')}
+        </Text>
       </div>
+
       <Alert
         type="info"
         showIcon
-        message={tf('outputs/ 是探针与测试产物目录（Chrome profile、截图、日志），不属于业务数据，可安全清理')}
+        message={tf('红线：模型（models/）、后端静态模型、封面、场景标注图、VR Lab 页面引用素材、代码与业务文档，永不删除')}
         description={(
           <span style={{ fontSize: 12 }}>
-            {tf('刚刚实测：该目录曾累积 77GB，其中 320 个 Chrome profile 每个约 230MB。现已默认「保留 7 天、每天自动清理（超过告警阈值时）」；也可在这里手动清理。')}
+            {tf('只清理临时产物：outputs / .work / tests-data 图片 / VR Lab 缓存 / LOD 测试产物 / 探针日志与截图。删除前一律先预览，可单目录清理。')}
           </span>
         )}
         action={<Button size="small" onClick={() => navigate('/admin/settings/platform-health')}>{tf('查看巡检')}</Button>}
       />
 
       <Row gutter={[12, 12]}>
-        <Col xs={24} xl={16}>
+        <Col xs={24} xl={17}>
           <Card
             size="small"
-            title={<Space><FolderOpenOutlined /><Text strong>{tf('目录统计')}</Text><Tag color={overWarn ? 'red' : 'green'}>{overWarn ? tf('超阈值') : tf('正常')}</Tag></Space>}
+            title={(
+              <Space>
+                <FolderOpenOutlined />
+                <Text strong>{tf('清理目标')}</Text>
+                <Tag color={overWarn ? 'red' : 'green'}>{overWarn ? tf('超阈值') : tf('正常')}</Tag>
+              </Space>
+            )}
             extra={<Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load(true)}>{tf('重新扫描')}</Button>}
           >
-            <Descriptions size="small" column={3} bordered styles={{ label: { width: 92, fontSize: 12 }, content: { fontSize: 12 } }}>
-              <Descriptions.Item label={tf('总体积')}><b>{fmtBytes(scan?.total_bytes)}</b></Descriptions.Item>
-              <Descriptions.Item label={tf('文件数')}>{scan?.total_files ?? 0}</Descriptions.Item>
-              <Descriptions.Item label={tf('目录数')}>{scan?.total_dirs ?? 0}</Descriptions.Item>
+            <Descriptions size="small" column={4} bordered styles={{ label: { width: 84, fontSize: 12 }, content: { fontSize: 12 } }}>
+              <Descriptions.Item label={tf('临时总量')}><b>{fmtBytes(data?.total_bytes)}</b></Descriptions.Item>
+              <Descriptions.Item label={tf('文件数')}>{data?.total_files ?? 0}</Descriptions.Item>
               <Descriptions.Item label={tf('可清理')}>
-                <Text type={reclaimGb > 1 ? 'danger' : undefined}>{fmtBytes(scan?.reclaimable_bytes)}</Text>
-                <span style={{ color: '#8c8c8c' }}>（{scan?.reclaimable_files ?? 0} 个文件）</span>
+                <Text type={reclaimGb > 1 ? 'danger' : undefined}>{fmtBytes(data?.reclaimable_bytes)}</Text>
               </Descriptions.Item>
-              <Descriptions.Item label={tf('最旧文件')}>{scan?.oldest || '—'}</Descriptions.Item>
-              <Descriptions.Item label={tf('扫描时间')}>{scan?.scanned_at || '—'}</Descriptions.Item>
+              <Descriptions.Item label={`${tf('受保护')}（${tf('不删')}）`}>{fmtBytes(protectedBytes)}</Descriptions.Item>
             </Descriptions>
 
-            <div style={{ marginTop: 10, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {(scan?.buckets || []).map((b) => (
-                <Tag key={b.label} style={{ marginInlineEnd: 0 }}>
-                  {b.label}：{fmtBytes(b.bytes)} / {b.files}
-                </Tag>
-              ))}
+            <div style={{ margin: '10px 0' }}>
+              <Button type="primary" danger icon={<DeleteOutlined />} loading={busyKey === 'auto'}
+                onClick={() => void startClean('auto', tf('全部自动目标'))}>
+                {tf('清理全部自动目标（先预览）')}
+              </Button>
+              <Text type="secondary" style={{ fontSize: 11, marginInlineStart: 8 }}>
+                {tf('上次清理')}：{settings?.last_run_at || '—'}
+                {settings?.last_result?.deleted_files != null && (
+                  <> · {tf('删除')} {settings.last_result.deleted_files} {tf('个 / 释放')} {fmtBytes(settings.last_result.freed_bytes || 0)}</>
+                )}
+              </Text>
             </div>
 
             <Table
-              style={{ marginTop: 10 }}
               size="small"
-              rowKey="name"
+              rowKey="key"
               pagination={false}
-              scroll={{ y: 260 }}
-              dataSource={scan?.top || []}
-              columns={[
-                { title: tf('一级目录'), dataIndex: 'name', ellipsis: true },
-                { title: tf('大小'), dataIndex: 'bytes', width: 110, render: (v: number) => fmtBytes(v) },
-                { title: tf('文件数'), dataIndex: 'files', width: 90 },
-                { title: tf('最旧'), dataIndex: 'oldest', width: 160 },
-                { title: tf('最新'), dataIndex: 'newest', width: 160 },
-              ]}
+              dataSource={data?.targets || []}
+              columns={columns as any}
+              scroll={{ x: 760 }}
             />
+
+            <div style={{ marginTop: 12, fontSize: 12 }}>
+              <Space size={6} style={{ marginBottom: 6 }}>
+                <SafetyCertificateOutlined style={{ color: '#52c41a' }} />
+                <Text strong>{tf('受红线保护（只展示，永不删除）')}</Text>
+              </Space>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {(data?.protected || []).map((p) => (
+                  <Tag key={p.key} color="green" style={{ marginInlineEnd: 0 }}>
+                    {p.label}：{fmtBytes(p.bytes)}
+                  </Tag>
+                ))}
+              </div>
+            </div>
             <div style={{ marginTop: 6, fontSize: 11, color: '#8c8c8c' }}>
-              {tf('根目录')}：<Text code style={{ fontSize: 11 }}>{scan?.root || '—'}</Text>
-              {scan && !scan.exists && <span style={{ color: '#d46b08' }}>（目录不存在）</span>}
+              {tf('扫描时间')}：{data?.scanned_at || '—'}
             </div>
           </Card>
         </Col>
 
-        <Col xs={24} xl={8}>
+        <Col xs={24} xl={7}>
           <Card size="small" title={<Text strong>{tf('清理策略')}</Text>} style={{ height: '100%' }}>
             <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span>{tf('每日自动清理')}</span>
+                <span>{tf('每日自动清理（auto 目标）')}</span>
                 <Switch checked={!!settings?.enabled} onChange={(v) => setSettings((s) => (s ? { ...s, enabled: v } : s))} />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span>{tf('保留期')}</span>
                 <Select
-                  style={{ width: 120 }}
+                  style={{ width: 150 }}
                   value={settings?.retention_days ?? 7}
                   onChange={(v) => setSettings((s) => (s ? { ...s, retention_days: v } : s))}
                   options={[
@@ -216,16 +267,10 @@ export const OutputsCleanupPage: React.FC = () => {
               <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void saveSettings()}>
                 {tf('保存设置')}
               </Button>
-              <Button danger icon={<DeleteOutlined />} loading={cleaning} onClick={() => void startClean()}>
-                {tf('按保留期清理（先预览）')}
-              </Button>
               <div style={{ fontSize: 11, color: '#8c8c8c', lineHeight: 1.7 }}>
-                {tf('自动清理仅在总体积 ≥ 告警阈值时执行；删除后留痕（时间/数量/释放空间）。')}
+                {tf('自动清理仅在临时总量 ≥ 告警阈值时执行；只处理 auto 目标。')}
                 <br />
-                {tf('上次清理')}：{settings?.last_run_at || '—'}
-                {settings?.last_result?.deleted_files != null && (
-                  <> · {tf('删除')} {settings.last_result.deleted_files} {tf('个 / 释放')} {fmtBytes(settings.last_result.freed_bytes || 0)}</>
-                )}
+                {tf('数据库备份（backups/）仅手动、只删 web3d.db.bak-* 且保留最新 1 份；代码压缩包与业务文档永不删。')}
               </div>
             </Space>
           </Card>

@@ -105,7 +105,7 @@
 | 6.11 | 默认恢复上次会话 | 重进 `/admin/ai/assistant` 直接显示上次对话；上次停在空会话时回落到最近有内容的会话；`ai-active-chat-v1` 持久化 | `ai-restore-session.png`、`verify-ai-dock.mjs` |
 | 6.12 | 全局浮动 AI Dock | 除 AI 助手整页外（含全屏编辑器）后台任意页右下角悬浮球；420px 抽屉（手机全宽）；顶部"当前页"上下文随提问带给模型（气泡不显示）；与完整页共用会话与模型，可"在完整页面打开"接力；destructive 仍需人确认 | `ai-dock.png`、`ai-dock-answer.png`、`ai-dock-mobile.png`、`verify-ai-dock.mjs` |
 | 6.14 | 开源技术雷达 | GitHub 真实抓取（启动补抓 + 每 6 小时自动；星标≥1万：图片转3D/高斯/神经渲染；视频/4D 早期方向全量并标注）；依赖库本地版本 vs 上游 release（有更新）；分类页签+数量；复制地址；限流如实提示 | `dashboard-radar.png`、`dashboard-radar-video.png`、`dashboard-radar-deps.png`、`verify-dashboard-radar.mjs` |
-| 6.17 | 临时产物清理 | outputs/ 扫描（体积/文件数/按龄分桶/一级目录/可清理）、手动清理（先预览+确认）、保留期 7/15/30、每日自动（≥10GB 才触发）、巡检 `outputs_storage` 告警 | `outputs-cleanup.png`、`verify-outputs-cleanup.mjs`、`test_outputs_cleanup.py` |
+| 6.17 | 临时产物清理 | 多目录白名单（auto/manual/protected）；**红线**（代码/模型/文档/zip/db 永不删）；保留期 7/15/30；每日自动（≥10GB）；巡检 `outputs_storage`；实清 2,480 文件/1.06GB | `outputs-cleanup.png`、`verify-outputs-cleanup.mjs`、`test_temp_cleanup.py`（8）+`test_outputs_cleanup.py`（8） |
 | 6.16 | AI 会话记忆 | 列表（标题筛选/分页/会话ID复制）、详情（字段栅格+消息时间线，助手 Markdown 渲染）、批量删除、本地历史导入（幂等）；对话实时落库、删除双清 | `ai-memory-list.png`、`ai-memory-detail.png`、`verify-ai-memory.mjs`、`verify-ai-memory-quality.mjs`、`test_agent_memory.py`；质量审计：`AI会话记忆-代码质量审计-2026-11-12.md` |
 | 6.15 | 最近活动时间线 | 按天页签（今天/昨天/MM-DD）各带当天数量；彩色节点时间线；细滚动条；时区按本地日切分 | `dashboard-radar.png`、`ActivityTimeline.tsx` |
 | 6.13 | 知识库与 0-token 通道 | 14 张知识卡（含 9 张系统地图）；知识卡直答与同问缓存均 0 次模型调用并带来源标签；动作/实时类不被截胡；重试强制走模型 | `ai-kb-direct.png`、`ai-answer-cache.png`、`verify-ai-token-savings.mjs`、`ai-token-savings.test.ts` |

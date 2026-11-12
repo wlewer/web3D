@@ -97,11 +97,14 @@ def test_run_auto_runs_above_warn(temp_env):
 
 def test_health_plugin_reports_above_warn(temp_env, monkeypatch):
     from app.services.health_plugins import outputs_storage as plugin
+    from app.services import temp_cleanup as tc
 
-    fake = {"exists": True, "total_bytes": 12 * 1024 ** 3, "total_files": 10,
-            "reclaimable_bytes": 6 * 1024 ** 3, "oldest": "2026-10-01 00:00:00"}
-    monkeypatch.setattr(oc, "scan", lambda *a, **k: fake)
-    monkeypatch.setattr(oc, "get_settings", lambda: {"enabled": True, "retention_days": 7,
+    fake = {"total_bytes": 12 * 1024 ** 3, "total_files": 10, "reclaimable_bytes": 6 * 1024 ** 3,
+            "targets": [{"label": "运行产物 outputs", "bytes": 8 * 1024 ** 3},
+                        {"label": "本地工作区 .work", "bytes": 4 * 1024 ** 3}],
+            "protected": []}
+    monkeypatch.setattr(tc, "scan", lambda *a, **k: fake)
+    monkeypatch.setattr(tc, "get_settings", lambda: {"enabled": True, "retention_days": 7,
                                                      "warn_gb": 10, "critical_gb": 30})
     issues = plugin.check_outputs_storage(type("Ctx", (), {})())
     assert len(issues) == 1 and issues[0]["kind"] == "outputs_too_large"
