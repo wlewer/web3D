@@ -51,6 +51,28 @@ check.push([`巡检异常高度 = 雷达高度（差 ${rb && ib ? Math.abs(Math.
   !!ib && !!rb && Math.abs(ib.height - rb.height) <= 8]);
 check.push(['保留：最近活动在雷达下方', !!ab0 && !!rb && ab0.y > rb.y]);
 
+/* 最近活动：时间与标题同一行（不再单独占一行） */
+const actLine = await p.evaluate(() => {
+  const row = document.querySelector('[data-activity-row]');
+  if (!row) return null;
+  const t = row.querySelector('[data-activity-time]');
+  const b = row.querySelector('b');
+  if (!t || !b) return null;
+  const tr = t.getBoundingClientRect();
+  const br = b.getBoundingClientRect();
+  return { dy: Math.abs(Math.round(tr.top - br.top)), time: t.textContent.trim() };
+});
+check.push([`最近活动：时间与标题同一行（Δy=${actLine ? actLine.dy : '-'}px，时间 ${actLine ? actLine.time : '-'}）`,
+  !!actLine && actLine.dy <= 4 && /^\d{2}:\d{2}$/.test(actLine.time)]);
+
+/* 雷达：fork 数量统计 */
+const forkInfo = await p.evaluate(() => {
+  const els = [...document.querySelectorAll('[data-fork-count]')];
+  return { n: els.length, sample: els[0] ? els[0].textContent.trim() : '' };
+});
+check.push([`雷达卡片显示 fork 数量（${forkInfo.n} 张卡，示例「${forkInfo.sample}」）`,
+  forkInfo.n > 0 && /\d/.test(forkInfo.sample)]);
+
 check.push(['最近活动与最新功能左右各半（同一行）',
   !!ab0 && !!fb && Math.abs(ab0.y - fb.y) <= 6 && fb.x > ab0.x
   && Math.abs((ab0.width - fb.width)) <= 8]);

@@ -111,8 +111,8 @@ export const ActivityTimeline: React.FC = () => {
   );
 
   return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flex: 'none' }}>
         <Text strong>{tf('最近活动')}</Text>
         <Button
           size="small" type="text" icon={<ReloadOutlined />} loading={loading}
@@ -142,22 +142,24 @@ export const ActivityTimeline: React.FC = () => {
           {tf('这一天没有系统操作记录')}
         </div>
       ) : (
-        <div className="slim-scroll" style={{ maxHeight: 300, overflowY: 'auto', paddingRight: 4 }}>
+        <div className="slim-scroll" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', paddingRight: 4 }}>
           <div style={{ position: 'relative', paddingLeft: 18 }}>
             {/* 时间线竖线 */}
             <span style={{ position: 'absolute', left: 4, top: 6, bottom: 6, width: 2, background: '#f0f0f0', borderRadius: 1 }} />
             {list.map((it) => {
               const st = STATUS_TAG[it.status || ''];
               return (
-                <div key={it.id} style={{ position: 'relative', paddingBottom: 10 }}>
+                <div key={it.id} data-activity-row style={{ position: 'relative', paddingBottom: 8 }}>
                   <span style={{
-                    position: 'absolute', left: -18, top: 4, width: 8, height: 8,
+                    position: 'absolute', left: -18, top: 5, width: 8, height: 8,
                     borderRadius: '50%', background: dotColor(it.action),
                   }} />
-                  <div style={{ fontSize: 11, color: '#bfbfbf', lineHeight: 1.4 }}>
-                    {toLocal(it.created_at)?.format('HH:mm') || ''}
-                  </div>
-                  <div style={{ fontSize: 12.5, color: '#262626', lineHeight: 1.5 }}>
+                  {/* 时间与标题同一栏（不再单占一行） */}
+                  <div style={{ fontSize: 12.5, color: '#262626', lineHeight: '20px', display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
+                    <span data-activity-time style={{ fontSize: 11, color: '#bfbfbf', flex: 'none', fontVariantNumeric: 'tabular-nums' }}>
+                      {toLocal(it.created_at)?.format('HH:mm') || ''}
+                    </span>
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <b>{it.username || tf('系统')}</b>{' '}
                     {tf(ACTION_TEXT[it.action] || it.action)}{' '}
                     {it.target_name && (
@@ -167,7 +169,8 @@ export const ActivityTimeline: React.FC = () => {
                         <span>{it.target_name}</span>
                       )
                     )}
-                    {st && <Tag color={st.color} style={{ marginInlineStart: 6, marginInlineEnd: 0, fontSize: 10 }}>{tf(st.text)}</Tag>}
+                    </span>
+                    {st && <Tag color={st.color} style={{ marginInlineStart: 6, marginInlineEnd: 0, fontSize: 10, flex: 'none' }}>{tf(st.text)}</Tag>}
                   </div>
                 </div>
               );

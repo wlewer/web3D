@@ -9,7 +9,7 @@
  */
 import React from 'react';
 import { App as AntApp, Button, Card, Empty, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
-import { GithubOutlined, ReloadOutlined, StarFilled, SyncOutlined } from '@ant-design/icons';
+import { ForkOutlined, GithubOutlined, ReloadOutlined, StarFilled, SyncOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import dayjs from 'dayjs';
 import { tf } from '@/i18n/dict';
@@ -59,6 +59,7 @@ interface Stats {
 }
 
 const fmtStars = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+const formatNum = (n: number) => Number(n || 0).toLocaleString('en-US');
 
 export const TechRadarCard: React.FC = () => {
   const { message } = AntApp.useApp();
@@ -144,6 +145,11 @@ export const TechRadarCard: React.FC = () => {
         <Text strong style={{ fontSize: 12.5, flex: 1, minWidth: 0 }} ellipsis={{ tooltip: it.repo_full_name }}>
           {it.repo_full_name}
         </Text>
+        <Tooltip title={`fork ${formatNum(it.forks)}`}>
+          <span data-fork-count style={{ flex: 'none', fontSize: 11, color: '#8c8c8c', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            <ForkOutlined /> {fmtStars(it.forks || 0)}
+          </span>
+        </Tooltip>
         <Tag color="gold" style={{ marginInlineEnd: 0, fontSize: 11 }}>
           <StarFilled /> {fmtStars(it.stars)}
         </Tag>

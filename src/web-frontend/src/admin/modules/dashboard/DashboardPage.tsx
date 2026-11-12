@@ -340,11 +340,11 @@ const Dashboard: React.FC = () => {
             <div ref={radarRef} style={{ flex: 'none' }}>
               <TechRadarCard />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 12, flex: '1 1 auto', minHeight: 0 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gridTemplateRows: '380px', gap: 12, flex: 'none' }}>
               <Card
                 data-block="activity"
                 size="small"
-                style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #13c2c2' }}
+                style={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', borderTop: '2px solid #13c2c2' }}
                 styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } }}
               >
                 <ActivityTimeline />

@@ -28,7 +28,7 @@ const FeatureLogCard: React.FC = () => (
   <Card
     data-block="features"
     size="small"
-    style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #722ed1' }}
+    style={{ height: '100%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', borderTop: '2px solid #722ed1' }}
     styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
     title={(
       <Space size={6}>
