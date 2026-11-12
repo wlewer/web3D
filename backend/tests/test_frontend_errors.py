@@ -258,7 +258,11 @@ def test_severity_mapping_is_single_source():
     assert fe.severity_of("perf") == "low"
     # list 返回里必须带 severity（通知中心/巡检共用一套判定）
     fe.report([{"kind": "backend", "message": "boom", "route": "/api/x", "source": "backend"}])
-    assert fe.list_errors(hours=24)[0]["severity"] == "high"
+    row = fe.list_errors(hours=24)[0]
+    assert row["severity"] == "high"
+    # ★ stats 只统计 status='open'：这条指纹可能之前被人工/巡检静默过（真实库里就是这样），
+    #   这里显式置回 open，保证本用例不依赖历史状态（否则会随数据漂移假失败）。
+    fe.set_status(row["fingerprint"], "open")
     assert fe.stats(hours=24)["max_severity"] == "high"
 
 

@@ -27,6 +27,7 @@ from app.api.v1 import settings as settings_router
 from app.api.v1 import system as system_router
 from app.api.v1 import platform_health as platform_health_router
 from app.api.v1 import db_migrate as db_migrate_router
+from app.api.v1 import ops as ops_router
 from app.api.v1 import preview as preview_router
 from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
@@ -442,6 +443,9 @@ def create_application() -> FastAPI:
 
     # 数据库迁移（SQLite -> PostgreSQL，仅管理员）
     application.include_router(db_migrate_router.router, prefix="/api/v1", tags=["数据库迁移"])
+
+    # 运维中心（任务管理 / 运维管理：定时任务 + 一键打包 + 迁移/数据库状态）
+    application.include_router(ops_router.router, prefix="/api/v1", tags=["运维中心"])
 
     # 审计日志路由（仪表盘最近活动）
     application.include_router(audit_logs_router.router, prefix="/api/v1/audit-logs", tags=["审计日志"])
@@ -1052,6 +1056,24 @@ def create_application() -> FastAPI:
         t = _tech_radar_task.get("task")
         if t and not t.done():
             t.cancel()
+
+    # 运维中心：定时任务调度器（线程 + 20s tick，状态落库；重启后按 next_run 续跑）
+    @application.on_event("startup")
+    async def _boot_ops_scheduler():
+        try:
+            from app.services import ops_center as _ops
+            ok = _ops.start_scheduler()
+            logger.info("[ops] 调度器启动：%s", ok)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[ops] 调度器启动失败（忽略）: {e}")
+
+    @application.on_event("shutdown")
+    async def _stop_ops_scheduler():
+        try:
+            from app.services import ops_center as _ops
+            _ops.stop_scheduler()
+        except Exception:  # noqa: BLE001
+            pass
 
     # 临时产物自动清理：每天一次；仅当 outputs/ 超过 warn_gb 才按保留期清理（不无事找事）
     _outputs_task = {"task": None}

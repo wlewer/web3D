@@ -6,6 +6,37 @@
 
 ---
 
+## 2026-11-12 · 任务管理 + 运维管理（定时任务 / 一键打包 / 数据库迁移入口 / 巡检监督）
+
+**用户诉求**：schema-dict 页要能「迁移 → PostgreSQL」「一键打包」；新增「任务管理」「运维管理」两个菜单；
+定时任务列表 + 执行记录抽屉 + 新增任务弹窗（参考 6 张图）；并判断必要性、对自动化检测有无监管作用。
+
+**先查现状（避免重复造）**：SQLite→PG 迁移后端**早已有真实实现**（`app/database/migrate.py`，按 ORM 建表 +
+类型感知全量同步 + upsert/overwrite + 预览），schema-dict 页也已有迁移抽屉；打包脚本在仓库根（`build-backend-only.bat` /
+`build-offline.bat`）。**缺的是：把打包变成可观测作业、把周期任务从 main.py 的 while True 收拢成可管理列表、以及监督执行结果。**
+
+**新增**
+- 后端 `app/services/ops_center.py`：`ops_jobs/ops_tasks/ops_task_runs` 三表（自动建 + 幂等种子 4 个真实任务：
+  日志清理 03:00、临时产物清理 04:00、健康巡检 每 30 分钟、雷达抓取按自身 3 天节奏）；线程 + 20s tick 调度器，
+  next_run 落库（重启续跑）；处理器**只能选内置白名单**（自定义代码只存档不执行，需 `OPS_ALLOW_CUSTOM_CODE=1`）；
+  打包作业真实调用 bat，日志落 `outputs/ops/<job>.log`。
+- API `app/api/v1/ops.py`（admin）：summary/db/tasks CRUD/run/runs/jobs/pack/log/scheduler start-stop。
+- 巡检项 **`ops_jobs`**：24h 任务失败（medium）、调度器卡住（next_run 过期 >10min，high）、7 天打包失败（low）。
+- 前端：`/admin/tasks`（调度器状态条 + 任务卡 + 执行记录抽屉 + 新增任务弹窗）、`/admin/ops`（数据库卡片 +
+  一键打包 + 作业历史 + 日志抽屉）；schema-dict 数据库卡片改为**动态引擎**并加「一键打包」入口；
+  菜单种子 `seed_ops_menus.py`（两个一级分组）。
+
+**真实性实测**
+- `log_cleanup` 手动执行 → `success 310ms`，结果 `删除 61 个旧日志 / 释放 56.44MB`；
+- `pack_backend` → 真实跑 `build-backend-only.bat`，本机 Docker 未启动 → `failed`，日志尾巴 `[ERROR] Docker required`，exit 1（不假装成功）；
+- 调度器 start/stop 生效（停后 `running=false`）；`ops_jobs` 巡检注册并执行、无误报。
+
+**验收**：`pytest tests/test_ops_center.py` **11 passed**；`node scripts/verify-ops-center.mjs` **11/11 PASS**；
+`tsc -b` 0 错误；截图 `ops-task-center.png`、`ops-center.png`。
+设计/必要性/安全边界/迁移口径见 `docs/02-设计文档/任务与运维中心-设计与必要性-v1.0.md`。
+
+---
+
 ## 2026-11-12 · 崩溃根因定量定性：场景编排后台常驻 1.24GB → 后台 60s 自动释放
 
 **用户反馈**：仍在 /admin/settings/schema-dict 崩溃（截图带任务管理器：内存 73%），问"这里的进程自动杀了？"

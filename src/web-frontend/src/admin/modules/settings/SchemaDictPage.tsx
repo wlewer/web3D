@@ -12,6 +12,7 @@ import {
   KeyOutlined, OrderedListOutlined, SearchOutlined,
   SwapOutlined, CloudUploadOutlined, CheckCircleOutlined, CloseCircleOutlined,
 } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { axiosInstance } from '@/admin/core/providers';
 import { message } from '@/shared/message';
 import { dbMigrateApi } from './api';
@@ -90,12 +91,15 @@ const val = <T,>(obj: any, snakeKey: string, camelKey: string): T =>
   obj?.[camelKey] ?? obj?.[snakeKey] ?? undefined;
 
 const SchemaDictPage: React.FC = () => {
+  const navigate = useNavigate();
   const [schema, setSchema] = useState<SchemaData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
   // ===== 数据迁移（SQLite -> PostgreSQL）抽屉状态 =====
+  /** 当前数据库真源（引擎/体积）——不再写死 SQLite，部署切到 PG 后这里跟着变 */
+  const [dbInfo, setDbInfo] = useState<{ engine: string; size_mb?: number | null } | null>(null);
   const [migrateOpen, setMigrateOpen] = useState(false);
   const [srcPath, setSrcPath] = useState('');
   const [pgUrl, setPgUrl] = useState(
@@ -125,6 +129,11 @@ const SchemaDictPage: React.FC = () => {
       setRunning(false);
     }
   };
+
+  useEffect(() => {
+    // 数据库引擎/体积：失败不影响表字典
+    axiosInstance.get('/system/ops/db').then((r) => setDbInfo(r.data)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     axiosInstance.get('/system/schema')
@@ -343,20 +352,26 @@ const SchemaDictPage: React.FC = () => {
             </div>
           </div>
         ))}
-        <div style={{ flex: 1.2, textAlign: 'center', borderLeft: '1px solid #e8e8e8', paddingLeft: 12 }}>
+        <div style={{ flex: 1.6, textAlign: 'center', borderLeft: '1px solid #e8e8e8', paddingLeft: 12 }}>
           <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 1 }}>{tf('数据库')}</div>
-          <div style={{ fontSize: 14, fontWeight: 600, color: '#fa8c16' }}>
-            <DatabaseOutlined /> SQLite
+          <div style={{ fontSize: 14, fontWeight: 600, color: dbInfo?.engine === 'postgresql' ? '#1677ff' : '#fa8c16' }}>
+            <DatabaseOutlined /> {dbInfo?.engine === 'postgresql' ? 'PostgreSQL' : 'SQLite'}
+            {dbInfo?.size_mb != null && <span style={{ fontSize: 11, color: '#8c8c8c', fontWeight: 400 }}> · {dbInfo.size_mb}MB</span>}
           </div>
-          <Button
-            type="primary"
-            size="small"
-            icon={<SwapOutlined />}
-            onClick={() => setMigrateOpen(true)}
-            style={{ marginTop: 2, fontSize: 12, height: 24, lineHeight: '22px' }}
-          >
-            迁移 → PostgreSQL
-          </Button>
+          <Space size={4} style={{ marginTop: 2 }}>
+            <Button
+              type="primary" size="small" icon={<SwapOutlined />} onClick={() => setMigrateOpen(true)}
+              style={{ fontSize: 12, height: 24, lineHeight: '22px' }}
+            >
+              迁移 → PostgreSQL
+            </Button>
+            <Button
+              size="small" icon={<CloudUploadOutlined />} onClick={() => navigate('/admin/ops')}
+              style={{ fontSize: 12, height: 24, lineHeight: '22px' }}
+            >
+              一键打包
+            </Button>
+          </Space>
         </div>
       </div>
 

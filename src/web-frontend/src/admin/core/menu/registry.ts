@@ -35,6 +35,9 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
+  // 运维中心（任务管理 / 运维管理）
+  '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
+  '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // 看板模板可视化编辑器（MVP 闭环）：/admin/dashboard-templates/edit/:id
   '/admin/dashboard-templates/edit/:id': React.lazy(() => import('../../modules/dashboard-templates/DashboardEditorPage').then(m => ({ default: m.default }))),
@@ -74,6 +77,8 @@ export const componentKeyToRoute: Record<string, string> = {
   ModelConvertPage: '/admin/settings/model-convert',
   PlatformHealthPage: '/admin/settings/platform-health',
   OutputsCleanupPage: '/admin/settings/outputs',
+  TaskCenterPage: '/admin/tasks',
+  OpsCenterPage: '/admin/ops',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
   VideoToImgsPage: '/admin/media/video-imgs',
