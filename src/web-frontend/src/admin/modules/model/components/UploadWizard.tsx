@@ -23,7 +23,7 @@ import {
 } from 'antd';
 import {
   CompressOutlined, DeleteOutlined, DesktopOutlined, ExpandOutlined, MobileOutlined,
-  ReloadOutlined, RotateRightOutlined, SaveOutlined,
+  ReloadOutlined, RotateRightOutlined, SaveOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
@@ -463,6 +463,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     setStep(next);
   };
 
+  const goPrevModel = (): void => {
+    if (blockIfDirty()) return;
+    setRotateMode(false);
+    if (cursor > 0) setCursor(cursor - 1); else setStep(0);
+  };
+
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
     setRotateMode(false);
@@ -471,7 +477,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     else setStep(2);
   };
 
-  const footer = (
+  const footer = step === 1 ? null : (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {step === 0 && tf('支持多选；大文件在后台转换，可随时关闭稍后续传')}
@@ -635,37 +641,47 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       {step === 1 && (
         items.length === 0 ? <Empty description={tf('没有待处理的模型')} /> : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
-            {/* 画布上方工具条：设备三图标 + 重载 + 旋转 + 放大（不压画布、不占高度） */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
-              <Segmented
-                size="small"
-                value={device}
-                onChange={(v) => { if (!rotateMode) setDevice(v as DeviceMode); }}
-                disabled={rotateMode}
-                options={[
-                  { value: 'pc', icon: <span title={tf('电脑')}><DesktopOutlined /></span> },
-                  { value: 'portrait', icon: <span title={tf('手机竖屏')}><MobileOutlined /></span> },
-                  { value: 'landscape', icon: <span title={tf('手机横屏')}><span style={{ display: 'inline-flex', transform: 'rotate(90deg)' }}><MobileOutlined /></span></span> },
-                ]}
-              />
-              <Tooltip title={tf('重新加载预览')}><Button size="small" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{viewportText}</Typography.Text>
-              <div style={{ flex: 1 }} />
-              <Tooltip title={tf('旋转模型：锁定相机并显示世界网格，拖彩环调 XYZ，点「保存坐标」才落库')}>
-                <Button size="small" type={rotateMode ? 'primary' : 'default'} icon={<RotateRightOutlined />} onClick={toggleRotateMode} disabled={!cur?.id}>
-                  {rotateMode ? tf('退出旋转') : tf('旋转')}
-                </Button>
-              </Tooltip>
-              <Tooltip title={previewMax ? tf('还原布局（显示参数与队列）') : tf('放大画布')}>
-                <Button size="small" icon={previewMax ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setPreviewMax((v) => !v)} disabled={!cur?.id}>
-                  {previewMax ? tf('还原布局') : tf('放大画布')}
-                </Button>
-              </Tooltip>
-            </div>
-
             <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 0 }}>
               {/* 画布 */}
               <div style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
+                {/* 画布左上角浮层：设备切换 + 重载 + 视口（不占画布外高度） */}
+                <div style={{ position: 'absolute', left: 10, top: 10, zIndex: 5, display: 'flex', alignItems: 'center', gap: 6, padding: '3px 6px', borderRadius: 8, background: 'rgba(255,255,255,.95)', border: '1px solid #eef0f3', boxShadow: '0 1px 3px rgba(0,0,0,.08)' }}>
+                  <Segmented
+                    size="small"
+                    value={device}
+                    onChange={(v) => { if (!rotateMode) setDevice(v as DeviceMode); }}
+                    disabled={rotateMode}
+                    options={[
+                      { value: 'pc', icon: <span title={tf('电脑')}><DesktopOutlined /></span> },
+                      { value: 'portrait', icon: <span title={tf('手机竖屏')}><MobileOutlined /></span> },
+                      { value: 'landscape', icon: <span title={tf('手机横屏')}><span style={{ display: 'inline-flex', transform: 'rotate(90deg)' }}><MobileOutlined /></span></span> },
+                    ]}
+                  />
+                  <Tooltip title={tf('重新加载预览')}><Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => setFrameKey((k) => k + 1)} /></Tooltip>
+                  <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{viewportText}</Typography.Text>
+                </div>
+
+                {/* 画布右上角浮层：旋转 / 放大画布 */}
+                <div style={{ position: 'absolute', right: 10, top: 10, zIndex: 5, display: 'flex', alignItems: 'center', gap: 6, padding: '3px 6px', borderRadius: 8, background: 'rgba(255,255,255,.95)', border: '1px solid #eef0f3', boxShadow: '0 1px 3px rgba(0,0,0,.08)' }}>
+                  <Tooltip title={tf('旋转模型：锁定相机并显示世界网格，拖彩环调 XYZ，点「保存坐标」才落库')}>
+                    <Button size="small" type={rotateMode ? 'primary' : 'default'} icon={<RotateRightOutlined />} onClick={toggleRotateMode} disabled={!cur?.id}>
+                      {rotateMode ? tf('退出旋转') : tf('旋转')}
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title={previewMax ? tf('还原布局（显示参数与队列）') : tf('放大画布')}>
+                    <Button size="small" icon={previewMax ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setPreviewMax((v) => !v)} disabled={!cur?.id}>
+                      {previewMax ? tf('还原布局') : tf('放大画布')}
+                    </Button>
+                  </Tooltip>
+                </div>
+
+                {/* 放大画布时：动作按钮浮在画布右下（参数栏隐藏时仍可继续） */}
+                {previewMax && (
+                  <div style={{ position: 'absolute', right: 12, bottom: 12, zIndex: 5, display: 'flex', gap: 8, padding: '4px 8px', borderRadius: 8, background: 'rgba(255,255,255,.95)', border: '1px solid #eef0f3' }}>
+                    <Button size="small" onClick={goPrevModel}>{cursor > 0 ? tf('上一个模型') : tf('上一步')}</Button>
+                    <Button size="small" type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
+                  </div>
+                )}
                 {previewSrc ? (
                   <iframe
                     key={`${cur?.key}-${frameKey}`}
@@ -732,15 +748,22 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       {tf('复位')}
                     </Button>
                   </Space>
-                  <div style={{ fontSize: 12, color: '#999', marginTop: 4, lineHeight: '18px' }}>
-                    {rotateMode
-                      ? tf('旋转模式（官方工具）：直接拖模型上的彩环——红=绕X、绿=绕Y、蓝=绕Z；拖动时环变粗并显示角度参考线；空白处仍可环绕观察、滚轮缩放。点「保存坐标」才落库。')
-                      : tf('点上方「旋转」进入旋转模式：挂载官方 PlayCanvas 旋转工具 + 世界网格，直接在模型上纠正东倒西歪。')}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#999', marginTop: 4 }}>
+                    <Tooltip title={rotateMode
+                      ? tf('拖红环=绕X、绿环=绕Y、蓝环=绕Z；空白处可环绕观察、滚轮缩放；点「保存坐标」才落库。')
+                      : tf('点画布右上「旋转」挂载官方旋转工具与世界网格，拖动彩环校正东倒西歪。')}
+                    >
+                      <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+                    </Tooltip>
+                    <span>{rotateMode ? tf('拖彩环转模型 · 「保存坐标」生效') : tf('点右上「旋转」开始校正')}</span>
                   </div>
 
                   <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <b style={{ fontSize: 13 }}>{tf('开场画面')}</b>
+                    <Tooltip title={tf('开场画面 = 海报 = 下次打开的机位；与朝向一起立即保存；缺海报最后一步不能发布。')}>
+                      <InfoCircleOutlined style={{ color: '#bfbfbf', cursor: 'help' }} />
+                    </Tooltip>
                     {cur?.posterSaved ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{tf('已设')}</Tag> : <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未设')}</Tag>}
                     <Button size="small" type="primary" ghost icon={<SaveOutlined />} onClick={capturePoster} loading={!!busy} disabled={!cur?.id} style={{ marginLeft: 'auto' }}>
                       {tf('用当前视角抓拍')}
@@ -748,14 +771,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                   </div>
                   <div
                     onClick={() => { if (cur?.posterDataUrl || cur?.posterUrl) setPosterOpen(true); }}
-                    style={{ marginTop: 6, width: '100%', flex: 1, minHeight: 150, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'grid', placeItems: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
+                    style={{ marginTop: 6, width: '100%', flex: 1, minHeight: 240, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'grid', placeItems: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
                   >
                     {(cur?.posterDataUrl || cur?.posterUrl)
                       ? <img src={cur.posterDataUrl || cur.posterUrl} alt="poster" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                       : <span style={{ fontSize: 12, color: '#bfbfbf' }}>{cur?.posterSaved ? tf('已保存') : tf('未抓拍（点上方按钮）')}</span>}
                   </div>
-                  <div style={{ fontSize: 12, color: '#999', lineHeight: '18px', marginTop: 4, flex: 'none' }}>
-                    {tf('开场画面 = 海报 = 下次打开的机位；与朝向一起立即保存。缺海报最后一步不能发布。')}
+                  {/* 保存 / 下一步：放在海报正下方（不再放弹框 footer） */}
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flex: 'none', paddingTop: 4 }}>
+                    <Button size="small" onClick={goPrevModel}>{cursor > 0 ? tf('上一个模型') : tf('上一步')}</Button>
+                    <Button size="small" type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
                   </div>
                 </div>
               )}

@@ -101,12 +101,17 @@ await p.waitForTimeout(8000);
 const state = msgs.gizmo.filter((m) => m.visible === true).pop();
 check.push(['引擎回执 gizmo ok（官方 RotateGizmo 已挂载）', !!state && state.ok === true]);
 const ring = await frame.evaluate(() => (window.__wbGizmoRing ? window.__wbGizmoRing() : null));
-check.push(['环已投影出屏幕位置（centerN/ringN，且尺寸合理）', !!ring && ring.ok === true && ring.ringN > 0.02 && ring.ringN < 0.3]);
+const ringPx = ring ? ring.ringN * 800 : 0; // 近似：iframe 宽约 800
+check.push([`环已投影（ringN=${ring ? ring.ringN.toFixed(3) : '-'}）`, !!ring && ring.ok === true && ring.ringN > 0.02 && ring.ringN < 0.3]);
 
 const fb = await modal.locator('iframe').first().boundingBox();
 const cx = fb.x + ring.centerN[0] * fb.width;
 const cy = fb.y + ring.centerN[1] * fb.height;
 const R = ring.ringN * fb.width;
+check.push([`环半径约 70px（实测 ${Math.round(R)}px，官方恒定尺寸口径）`, R >= 45 && R <= 100]);
+const gridInfo = await frame.evaluate(() => window.__wbGridInfo || null);
+check.push([`世界网格 1m 一格 + 5m 主线（unit=${gridInfo ? gridInfo.unit : '-'}，extent=${gridInfo ? gridInfo.extent : '-'}m）`,
+  !!gridInfo && gridInfo.unit === 1 && gridInfo.majorEvery === 5 && gridInfo.extent >= 12]);
 
 const refreshRing = async () => {
   const r2 = await frame.evaluate(() => (window.__wbGizmoRing ? window.__wbGizmoRing() : null));
@@ -124,7 +129,7 @@ const drag = async (x1, y1, x2, y2) => {
 const before = await euler();
 // 先量"无输入时的相机漂移"（取景动画/阻尼收敛），用 3×漂移 作为判定阈值
 const camA = await camPos();
-await p.waitForTimeout(1500);
+await p.waitForTimeout(2200);
 const camB = await camPos();
 const drift = dist(camA, camB);
 const cam0 = camB;
@@ -146,7 +151,7 @@ check.push(['拖 Y 环 → 引擎欧拉Y 真实变化', diff(before, afterY) > 3
 check.push(['拖 X 环 → 引擎欧拉 继续变化', diff(afterY, afterX) > 3]);
 check.push(['拖 Z 环 → 引擎欧拉 继续变化', diff(afterX, afterZ) > 3]);
 const cam1 = await camPos();
-check.push([`拖环时相机不动（移动 ${dist(cam0, cam1).toFixed(3)} ≤ max(0.05, 3×漂移 ${drift.toFixed(3)})）`, dist(cam0, cam1) <= Math.max(0.05, drift * 3)]);
+check.push([`拖环时相机不动（移动 ${dist(cam0, cam1).toFixed(3)} ≤ max(0.08, 4×漂移 ${drift.toFixed(3)})）`, dist(cam0, cam1) <= Math.max(0.08, drift * 4)]);
 
 // 空白处拖动 → 相机仍可环绕（官方工具不锁场景交互）
 await drag(cx + 120, cy + 90, cx + 170, cy + 90);

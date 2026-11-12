@@ -179,29 +179,38 @@ const createApp = async (canvas, config) => {
             if (_wbGridEntity) { _wbGridEntity.destroy(); _wbGridEntity = null; }
             if (!on) { window.__wbGridOn = false; return false; }
             const sb = window.__wbSceneBound;
-            const cx = sb && sb.center ? sb.center.x : 0;
-            const cz = sb && sb.center ? sb.center.z : 0;
-            const y0 = sb && sb.min ? sb.min.y + (sb.halfExtents ? sb.halfExtents.y * 0.002 : 0.002) : 0;
-            const half = sb && sb.halfExtents ? Math.max(sb.halfExtents.x, sb.halfExtents.z) * 1.15 : 5;
-            const step = _wbNiceStep((half * 2) / 16);
+            const cx0 = sb && sb.center ? sb.center.x : 0;
+            const cz0 = sb && sb.center ? sb.center.z : 0;
+            const y0 = sb && sb.min ? sb.min.y + 0.002 : 0;
+            // 范围随相机距离（官方编辑器口径：1m 一格、每 5m 主线、贴地）
+            let camDist = 12;
+            try {
+                const camEnt = app.root.findByName('camera');
+                if (camEnt) camDist = camEnt.getPosition().distance(new Vec3(cx0, y0, cz0));
+            } catch (_e) { /* ignore */ }
+            const unit = 1;
+            const half = Math.max(12, Math.min(60, Math.round(camDist * 3)));
+            const cx = Math.round(cx0 / unit) * unit;
+            const cz = Math.round(cz0 / unit) * unit;
+            const n = Math.floor(half / unit);
 
-            const gridPos = []; const gridIdx = [];
-            let gi = 0;
-            const addLine = (arr, idx, x1, z1, x2, z2, y) => {
-                arr.push(x1, y, z1, x2, y, z2);
-                idx.push(gi, gi + 1); gi += 2;
+            const minorPos = []; const minorIdx = [];
+            const majorPos = []; const majorIdx = [];
+            const push = (pos, idx, x1, z1, x2, z2, y) => {
+                pos.push(x1, y, z1, x2, y, z2);
+                idx.push(idx.length, idx.length + 1);
             };
-            const nLines = Math.ceil(half / step);
-            for (let i = -nLines; i <= nLines; i++) {
-                const off = i * step;
-                addLine(gridPos, gridIdx, cx - half, cz + off, cx + half, cz + off, y0);
-                addLine(gridPos, gridIdx, cx + off, cz - half, cx + off, cz + half, y0);
+            for (let i = -n; i <= n; i++) {
+                if (i === 0) continue; // 主轴单独用彩色线画
+                const off = i * unit;
+                const isMajor = i % 5 === 0;
+                const P = isMajor ? majorPos : minorPos;
+                const I = isMajor ? majorIdx : minorIdx;
+                push(P, I, cx - half, cz + off, cx + half, cz + off, y0);
+                push(P, I, cx + off, cz - half, cx + off, cz + half, y0);
             }
-            const axisLen = half * 1.35;
-            const xPos = []; const xIdx = [];
-            xPos.push(cx - axisLen, y0 + 0.006, cz, cx + axisLen, y0 + 0.006, cz); xIdx.push(0, 1);
-            const zPos = []; const zIdx = [];
-            zPos.push(cx, y0 + 0.006, cz - axisLen, cx, y0 + 0.006, cz + axisLen); zIdx.push(0, 1);
+            const xPos = [cx - half, y0 + 0.004, cz, cx + half, y0 + 0.004, cz];
+            const zPos = [cx, y0 + 0.004, cz - half, cx, y0 + 0.004, cz + half];
 
             const mkMat = (r, g, b, a) => {
                 const m = new StandardMaterial();
@@ -214,18 +223,26 @@ const createApp = async (canvas, config) => {
                 m.update();
                 return m;
             };
-            const gridMI = new MeshInstance(_wbMakeLineMesh(gridPos, gridIdx), mkMat(0.55, 0.55, 0.55, 0.55));
-            gridMI.cull = false;
-            const xMI = new MeshInstance(_wbMakeLineMesh(xPos, xIdx), mkMat(1.0, 0.12, 0.12, 1.0));
-            xMI.cull = false;
-            const zMI = new MeshInstance(_wbMakeLineMesh(zPos, zIdx), mkMat(0.12, 0.38, 1.0, 1.0));
-            zMI.cull = false;
+            const mis = [];
+            if (minorIdx.length) {
+                const mi = new MeshInstance(_wbMakeLineMesh(minorPos, minorIdx), mkMat(0.70, 0.74, 0.80, 0.42));
+                mi.cull = false; mis.push(mi);
+            }
+            if (majorIdx.length) {
+                const mi = new MeshInstance(_wbMakeLineMesh(majorPos, majorIdx), mkMat(0.82, 0.86, 0.92, 0.7));
+                mi.cull = false; mis.push(mi);
+            }
+            const xMI = new MeshInstance(_wbMakeLineMesh(xPos, [0, 1]), mkMat(0.95, 0.25, 0.25, 0.95));
+            xMI.cull = false; mis.push(xMI);
+            const zMI = new MeshInstance(_wbMakeLineMesh(zPos, [0, 1]), mkMat(0.28, 0.5, 1, 0.95));
+            zMI.cull = false; mis.push(zMI);
+
             const ent = new Entity('wb-world-grid');
-            ent.addComponent('render', { meshInstances: [gridMI, xMI, zMI], castShadows: false, receiveShadows: false });
+            ent.addComponent('render', { meshInstances: mis, castShadows: false, receiveShadows: false });
             app.root.addChild(ent);
             _wbGridEntity = ent;
             window.__wbGridOn = true;
-            window.__wbGridInfo = { half, step, y: y0 };
+            window.__wbGridInfo = { unit, majorEvery: 5, extent: half, y: y0 };
             return true;
         } catch (err) {
             console.log('[wb-grid] failed', err);
@@ -251,8 +268,11 @@ const createApp = async (canvas, config) => {
     let _wbGizmoBridge = null;
     const _wbGizmoCanvas = () => app.graphicsDevice.canvas;
     const _wbGizmoSize = () => {
+        // ★ 2026-11-12：官方 gizmo 是“屏幕恒定尺寸”。此前用 CSS clientHeight 计算，
+        //   在 DPR=2 屏上 screen px = 0.075*size*canvas.height(设备像素) ⇒ 环半径翻倍（实测 ~160px）。
+        //   改用设备像素高：950/H_device ⇒ DPR1/DPR2 都约 70px 半径。
         const c = _wbGizmoCanvas();
-        return 1200 / Math.max(1, c.clientWidth || 0, c.clientHeight || 0);
+        return 640 / Math.max(1, c.height || (c.clientHeight || 1) * (window.devicePixelRatio || 1));
     };
     const _wbGizmoDropBridge = () => {
         if (!_wbGizmoBridge) return;

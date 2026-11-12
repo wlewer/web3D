@@ -17,7 +17,9 @@
         ██     AABB 射线打偏 ⇒ doPick 的【最终 null 处】必须保留 pickSurface 兜底   ██
         ██     （Promise.race 1.2s）——删掉它 = 展厅单击双击全部无声失效             ██
         ██  ③ 改完 m08/m12/m27 任意 mod，必须:                                     ██
-        ██     a. bump index.html 里对应 <script> 的 ?_cb= 版本号                  ██
+        ██     a. bump index.html 里对应 <script src="./telemetry.js?v=5"></script>
+<script src="./poster-guard.js?v=1"></script>
+<script> 的 ?_cb= 版本号                  ██
         ██     b. 同步 bump ShowcasePage.tsx 的 VIEWER_VERSION（iframe 文档缓存戳） ██
         ██     ——漏 b ⇒ 展厅 modal 的 iframe 用旧文档，刷新也「不生效」             ██
         ██████████████████████████████████████████████████████████████████████████
@@ -808,7 +810,7 @@
         <!-- ★ 官方 PlayCanvas 旋转 gizmo（原样搬运，生成器 backend/scripts/build_official_gizmo.mjs）
              仅定义类，不依赖运行时；必须排在 vendor-engine 之后、m12 之前。 -->
         <script src="./mods/m32-wb-official-gizmo.js?_cb=20261112a"></script>
-        <script src="./mods/m12-entry.js?_cb=20261112a"></script>
+        <script src="./mods/m12-entry.js?_cb=20261112i"></script>
         <!-- ★ 行走 A* 路径规划：碰撞体素栅格 + A* + 拉直（m06 navigateTo 调用） -->
         <script src="./mods/m28-walk-nav.js?_cb=20261105a3"></script>
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，

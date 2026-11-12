@@ -66,7 +66,15 @@ await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 10000 
 await p.waitForTimeout(4000);
 bx = await box();
 await p.screenshot({ path: `${OUT}/G2-step2-100.png` });
-check.push(['G 第2步高度≤920且 footer 可见', bx.height <= 920 && await inViewport('.ant-modal-footer button')]);
+check.push(['G 第2步高度≤920', bx.height <= 920]);
+const step2Frame = await modal.locator('iframe').first().boundingBox();
+const segBox = await modal.locator('.ant-segmented').first().boundingBox();
+const rotBtnBox = await modal.getByRole('button', { name: /放大画布|还原布局/ }).first().boundingBox();
+check.push(['G 设备切换浮在画布内左上角', !!segBox && !!step2Frame && segBox.y <= step2Frame.y + 44 && segBox.x <= step2Frame.x + 40]);
+check.push(['G 旋转/放大按钮浮在画布内右上角', !!rotBtnBox && !!step2Frame && rotBtnBox.y <= step2Frame.y + 44 && rotBtnBox.x + rotBtnBox.width >= step2Frame.x + step2Frame.width - 40]);
+check.push(['G 第2步 footer 已隐藏（按钮移到海报下）', (await modal.locator('.ant-modal-footer').count()) === 0]);
+const nextBtn2 = await modal.getByRole('button', { name: /保存并下一个/ }).first().boundingBox();
+check.push(['G 保存/上一步 在海报区（画布右侧）下方', !!nextBtn2 && !!step2Frame && nextBtn2.x > step2Frame.x + step2Frame.width]);
 check.push(['G 旋转工具/开场画面可见', await modal.getByText('旋转工具', { exact: true }).isVisible().catch(() => false) && await modal.getByText('开场画面').first().isVisible().catch(() => false)]);
 check.push(['G 设备切换=三个图标（画布上方、无中文）', (await modal.getByText('手机竖屏').count()) === 0 && (await modal.locator('.ant-segmented').first().locator('.ant-segmented-item').count()) === 3]);
 check.push(['G 队列在画布下方（横排）', await (async () => {
