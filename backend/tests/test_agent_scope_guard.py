@@ -2,7 +2,7 @@
 """ADR-001 方向守卫（静态断言，零运行时开销）
 
 把"不跑偏"变成可执行检查：
-  1. 不得为 AI 新增独立页面/菜单（仅允许既有的 assistant/logs/models/tools 四个）
+  1. 不得为 AI 新增独立页面/菜单（仅允许 assistant/logs/models/tools + 用户指定的 memory）
   2. 巡检页不得换皮肤（出现深色画布色值 / 自定义主题覆盖即失败）
   3. 巡检数据只允许一个前端入口（禁止出现第二套 health 查询实现）
   4. 全量扫描默认必须关闭（run_checks 默认不含 full_scan 项）
@@ -17,12 +17,15 @@ FE = ROOT / "src" / "web-frontend" / "src"
 REGISTRY = FE / "admin" / "core" / "menu" / "registry.ts"
 HEALTH_PAGE = FE / "admin" / "modules" / "settings" / "PlatformHealthPage.tsx"
 
-# 允许存在的 AI 相关路由（既有的助手/日志/模型/工具）
+# 允许存在的 AI 相关路由（助手/日志/模型/工具 + 用户明确要求的会话记忆页）
 ALLOWED_AI_ROUTES = {
     "/admin/ai/assistant",
     "/admin/ai/logs",
     "/admin/ai/models",
     "/admin/ai/tools",
+    # 2026-11-12 用户点名要求：按截图实现「AI 会话记忆」列表 + 详情页，
+    # 数据来自 ai_conversations/ai_messages（真实对话落库），不是又一个"AI 玩法"页面。
+    "/admin/ai/memory",
 }
 
 
@@ -31,7 +34,7 @@ def _read(p: Path) -> str:
 
 
 def test_no_new_ai_page_routes():
-    """M1：不得为 AI 新增独立页面/菜单（只允许既有四个）。"""
+    """M1：不得为 AI 新增独立页面/菜单（只允许白名单内的页面）。"""
     assert REGISTRY.is_file(), f"未找到 {REGISTRY}"
     routes = set(re.findall(r"'(/admin/ai/[a-zA-Z0-9/:_-]+)'", _read(REGISTRY)))
     extra = routes - ALLOWED_AI_ROUTES

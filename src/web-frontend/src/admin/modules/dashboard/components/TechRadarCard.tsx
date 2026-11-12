@@ -8,7 +8,7 @@
  * 点击任意条目直达 GitHub（target=_blank）。抓不到/限流时**如实显示原因**，不拿假数据凑数。
  */
 import React from 'react';
-import { Button, Card, Empty, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { App as AntApp, Button, Card, Empty, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { GithubOutlined, ReloadOutlined, StarFilled, SyncOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import dayjs from 'dayjs';
@@ -46,6 +46,12 @@ interface Stats {
   last_refresh_at?: string | null;
   last_error?: string;
   rate_limited?: boolean;
+  last_rate_limited?: boolean;
+  rate_limited_until?: string;
+  next_refresh_at?: string;
+  cooldown_until?: string;
+  refresh_days?: number;
+  manual_cooldown_min?: number;
   min_stars?: number;
   has_token?: boolean;
 }
@@ -53,6 +59,7 @@ interface Stats {
 const fmtStars = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 
 export const TechRadarCard: React.FC = () => {
+  const { message } = AntApp.useApp();
   const [items, setItems] = React.useState<RadarItem[]>([]);
   const [stats, setStats] = React.useState<Stats | null>(null);
   const [tab, setTab] = React.useState('');
@@ -77,7 +84,15 @@ export const TechRadarCard: React.FC = () => {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await axiosInstance.post('/system/tech-radar/refresh', null, { params: { force: true }, timeout: 120000 });
+      const { data } = await axiosInstance.post('/system/tech-radar/refresh', null, { params: { force: true }, timeout: 120000 });
+      // 后端会因「限流退避 / 手动冷却 / 3 天缓存」跳过抓取，这里如实告知，不假装已刷新
+      if (data?.skipped) {
+        message.info(data.hint || tf('暂不刷新（冷却中）'));
+      } else if (data?.ok) {
+        message.success(`${tf('已刷新')}${data?.counts?.total != null ? ` · ${tf('共')} ${data.counts.total} ${tf('个仓库')}` : ''}`);
+      } else {
+        message.warning(data?.errors?.[0] || tf('抓取失败'));
+      }
       await load(tab);
     } finally { setRefreshing(false); }
   };
@@ -87,6 +102,18 @@ export const TechRadarCard: React.FC = () => {
   // 仪表盘只放 6 个（2 列 × 3 行），其余请进分类页签/巡检中心查看
   const shown = items.slice(0, 6);
   const lastAt = stats?.last_refresh_at ? dayjs(stats.last_refresh_at).fromNow() : '尚未抓取';
+  const now = dayjs();
+  // 限流退避 / 手动冷却：两者任一未过期就不该再打 GitHub（后端也会拦）
+  const backoffUntil = stats?.rate_limited_until && dayjs(stats.rate_limited_until).isAfter(now)
+    ? stats.rate_limited_until : '';
+  const cooldownUntil = stats?.cooldown_until && dayjs(stats.cooldown_until).isAfter(now)
+    ? stats.cooldown_until : '';
+  const blocked = !!backoffUntil || !!cooldownUntil;
+  const refreshTip = backoffUntil
+    ? `${tf('GitHub 限流，暂停抓取至')} ${dayjs(backoffUntil).format('MM-DD HH:mm')}`
+    : cooldownUntil
+      ? `${tf('手动刷新')} ${stats?.manual_cooldown_min ?? 30} ${tf('分钟内仅一次，下次可刷')} ${dayjs(cooldownUntil).format('MM-DD HH:mm')}`
+      : `${tf('从 GitHub 重新抓取；默认每')} ${stats?.refresh_days ?? 3} ${tf('天自动刷新一次，手动刷新有冷却')}`;
 
   const emptyHint = () => {
     if (detail?.skipped) return 'GitHub 限流，本次未抓取；稍后点「刷新」重试';
@@ -156,27 +183,42 @@ export const TechRadarCard: React.FC = () => {
   return (
     <Card
       size="small"
+      style={{ height: '100%', borderTop: '2px solid #6366f1' }}
       styles={{ body: { padding: '6px 12px 12px' } }}
       title={(
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <GithubOutlined style={{ fontSize: 16 }} />
           <span>{tf('开源技术雷达')}</span>
           <Tag color="purple" style={{ marginInlineEnd: 0 }}>3D / 4D</Tag>
-          <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>
-            {stats ? `上次抓取 ${lastAt} · 共 ${stats.total} 个仓库` : ''}
-            {stats?.has_token === false ? ' · 未配置 GITHUB_TOKEN（限流较低）' : ''}
-          </Text>
-          {stats?.rate_limited && <Tag color="red" style={{ marginInlineEnd: 0 }}>本次被 GitHub 限流</Tag>}
         </div>
       )}
       extra={(
-        <Tooltip title={tf('从 GitHub 重新抓取（默认 30 分钟内复用缓存，这里强制刷新）')}>
-          <Button size="small" icon={refreshing ? <SyncOutlined spin /> : <ReloadOutlined />} loading={refreshing} onClick={refresh}>
+        <Tooltip title={refreshTip}>
+          <Button size="small" disabled={blocked} icon={refreshing ? <SyncOutlined spin /> : <ReloadOutlined />} loading={refreshing} onClick={refresh}>
             {tf('刷新')}
           </Button>
         </Tooltip>
       )}
     >
+      {/* 抓取节奏单独一行，避免标题栏被挤爆（窄屏卡片里文字会被裁掉） */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11, color: '#8c8c8c', marginBottom: 2 }}>
+        <span>
+          {stats
+            ? `${tf('每')} ${stats.refresh_days ?? 3} ${tf('天刷新')} · ${tf('上次')} ${lastAt} · ${tf('共')} ${stats.total} ${tf('个仓库')}`
+            : tf('加载中…')}
+        </span>
+        {backoffUntil && (
+          <Tag color="red" style={{ marginInlineEnd: 0 }}>{tf('限流退避至')} {dayjs(backoffUntil).format('MM-DD HH:mm')}</Tag>
+        )}
+        {!backoffUntil && stats?.last_rate_limited && (
+          <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('上次抓取被 GitHub 限流')}</Tag>
+        )}
+        {!backoffUntil && stats?.next_refresh_at && dayjs(stats.next_refresh_at).isAfter(now) && (
+          <Tooltip title={tf('到点后打开仪表盘会自动抓取一次，无需手动刷新')}>
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>{tf('下次自动抓取')} {dayjs(stats.next_refresh_at).format('MM-DD HH:mm')}</Tag>
+          </Tooltip>
+        )}
+      </div>
       <Tabs
         size="small"
         activeKey={tab}
@@ -223,10 +265,11 @@ export const TechRadarCard: React.FC = () => {
         </>
       )}
       <div
-        title={tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。未配置 GITHUB_TOKEN 时配额较低。')}
+        title={tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。为避免被 GitHub 限流，默认 3 天刷新一次，手动刷新 30 分钟冷却。')}
         style={{ fontSize: 11, color: '#bfbfbf', marginTop: 6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
       >
         {tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。')}
+        <span> {tf('为避免被 GitHub 限流：默认 3 天刷新一次，手动刷新 30 分钟冷却。')}</span>
         {!stats?.has_token && <span> {tf('配置 GITHUB_TOKEN 提高配额。')}</span>}
       </div>
     </Card>

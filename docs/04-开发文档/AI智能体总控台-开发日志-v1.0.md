@@ -6,6 +6,38 @@
 
 ---
 
+## 2026-11-12 · 技术雷达抓取节奏（3 天一次 + 手动冷却 + 限流退避）
+
+**用户反馈**：「本次被 GitHub 限流 我们不能时刻抓取的吧？还是三天或者 5 天一次。避免被限流？避免频繁抓取？」
+
+**问题定位（代码级）**
+- `backend/app/services/tech_radar.py`：`CACHE_MINUTES=30`，且 `force=True` 完全绕过缓存；
+- `backend/app/main.py` 定时任务：**每 6 小时 `force=True`** 全量抓（7 条搜索 + 最多 18 次 core API）⇒ 一天 4 轮；
+- 未认证配额只有 搜索 10 次/分钟、core 60 次/小时 ⇒ 实机第二轮就 403，UI 出现"本次被 GitHub 限流"。
+
+**改法（三道闸，按序短路，全部在服务端，UI 无法绕过）**
+1. `rate_limited_until > now` → 直接 `skipped,reason=rate_limited`（不发任何请求）；403 时写 `now+60min`，成功则清空；
+2. `force=true` 且距 `last_attempt_at` < 30 分钟 → `skipped,reason=cooldown`（防连点）；
+3. `force=false` 且距 `last_refresh_at` < 3 天 → 复用缓存；
+- 默认值可用 env 覆盖：`TECH_RADAR_REFRESH_DAYS=3`、`TECH_RADAR_MANUAL_COOLDOWN_MIN=30`、`TECH_RADAR_RATE_BACKOFF_MIN=60`；
+- 定时任务改为**每小时 `force=False` 检查一次**（真正抓取最多每 3 天一次），不再用 force 绕过节奏。
+
+**前端（`TechRadarCard.tsx`）**
+- 节奏信息从标题栏挪到独立一行（原挤在标题里被按钮裁切）：`每 3 天刷新 · 上次 18 分钟前 · 共 58 个仓库` + 限流/下次自动抓取标签；
+- 退避期或冷却期内**刷新按钮禁用**并给 tooltip 原因；点刷新按后端 `skipped/ok/errors` 如实提示。
+
+**验证**
+- `pytest tests/test_tech_radar.py` → **9 passed**（新增 5 条：3 天缓存不发网络 / 手动冷却 / 403 写退避且下轮 0 请求 / 退避过期恢复 / stats 节奏字段）；
+- `pytest tests` → **420 passed**（`test_agent_scope_guard` 白名单增补 `/admin/ai/memory`，该页为用户点名要求，非跑偏）；
+- `tsc -b` 0；`vitest` 102 files / **1075 passed**；
+- `node scripts/verify-tech-radar-cadence.mjs`（新增）：stats 显示 `refresh_days=3 / next_refresh_at=11-15 09:11 / cooldown_until=11-12 09:41`，两次手动刷新均 `reason=cooldown`，`force=false` 返回"3 天内有效"；
+- `node scripts/verify-dashboard-radar.mjs`：`{每3天刷新:true, 下次自动抓取:true, 刷新按钮禁用:true}`，页面无报错；截图 `docs/04-开发文档/assets/model-test-ui/dashboard-radar.png`。
+
+**文档**：`docs/02-设计文档/开源技术雷达-设计与抓取口径-v1.0.md` §10；验收清单 6.14/6.19。
+
+---
+
+
 ---
 
 ---

@@ -106,7 +106,13 @@ DEPENDENCIES = [
 ]
 
 DEFAULT_MIN_STARS = 10000
-CACHE_MINUTES = 30
+# ★ 2026-11-12 用户反馈：不能时刻抓（会被 GitHub 限流）。默认 **3 天**刷新一次，可用 env 调。
+REFRESH_DAYS = max(1, int(os.getenv("TECH_RADAR_REFRESH_DAYS", "3") or 3))
+CACHE_MINUTES = REFRESH_DAYS * 24 * 60
+# 手动刷新冷却（避免连点/反复刷新把 10 次/分钟配额打光）
+MANUAL_COOLDOWN_MIN = max(5, int(os.getenv("TECH_RADAR_MANUAL_COOLDOWN_MIN", "30") or 30))
+# 命中 403 后暂停抓取多久
+RATE_LIMIT_BACKOFF_MIN = max(10, int(os.getenv("TECH_RADAR_RATE_BACKOFF_MIN", "60") or 60))
 API = "https://api.github.com"
 UA = "web3d-admin-tech-radar/1.0"
 
@@ -239,8 +245,15 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
         c.execute("INSERT OR IGNORE INTO tech_radar_tags(repo_full_name,category) VALUES(?,?)", (repo, category))
 
 
+def _parse(ts: Optional[str]) -> Optional[datetime]:
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") if ts else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
-    """抓取/刷新。未 force 时 30 分钟内复用缓存（省 GitHub 配额）。
+    """抓取/刷新。默认 **每 3 天** 一次；手动刷新有 30 分钟冷却；被 GitHub 限流后暂停 60 分钟。
 
     返回里带 per-category 明细：ok=查到条数、skipped=因限流未查、error=错误原因。
     **没查过的分类绝不能显示成 0 条**（那是撒谎），UI 会显示"限流未抓取"。
@@ -249,13 +262,34 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
         return {"ok": False, "error": "技术雷达库不可用"}
     if min_stars < 0:
         min_stars = 0
+    now = datetime.now()
+
+    # ① 限流退避期：任何刷新都直接跳过（不发请求）
+    until = _parse(_get_meta("rate_limited_until"))
+    if until and until > now:
+        return {"ok": True, "skipped": True, "reason": "rate_limited",
+                "rate_limited_until": until.strftime("%Y-%m-%d %H:%M:%S"),
+                "hint": f"GitHub 限流，暂停抓取至 {until.strftime('%m-%d %H:%M')}（{RATE_LIMIT_BACKOFF_MIN} 分钟退避）"}
+
+    # ② 手动刷新冷却：避免连点
+    if force:
+        last_attempt = _parse(_get_meta("last_attempt_at"))
+        if last_attempt and now - last_attempt < timedelta(minutes=MANUAL_COOLDOWN_MIN):
+            nxt = last_attempt + timedelta(minutes=MANUAL_COOLDOWN_MIN)
+            return {"ok": True, "skipped": True, "reason": "cooldown",
+                    "cooldown_until": nxt.strftime("%Y-%m-%d %H:%M:%S"),
+                    "hint": f"手动刷新 {MANUAL_COOLDOWN_MIN} 分钟内仅一次（下次可刷 {nxt.strftime('%m-%d %H:%M')}），避免被 GitHub 限流"}
+
+    # ③ 自动刷新：未过期直接复用
     last = _get_meta("last_refresh_at")
     if not force and last:
         try:
-            age = datetime.now() - datetime.strptime(last, "%Y-%m-%d %H:%M:%S")
+            age = now - datetime.strptime(last, "%Y-%m-%d %H:%M:%S")
             if age < timedelta(minutes=CACHE_MINUTES):
+                hours = int(age.total_seconds() // 3600)
+                age_txt = f"{hours} 小时前" if hours < 24 else f"{hours // 24} 天前"
                 return {"ok": True, "skipped": True, "last_refresh_at": last,
-                        "hint": f"{CACHE_MINUTES} 分钟内复用缓存（点刷新可强制）"}
+                        "hint": f"数据 {REFRESH_DAYS} 天内有效（{age_txt}抓取）"}
         except Exception:  # noqa: BLE001
             pass
 
@@ -338,6 +372,11 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
         _set_meta(c, "last_error", " | ".join(errors)[:1000])
         _set_meta(c, "min_stars", str(min_stars))
         _set_meta(c, "rate_limited", "1" if rate_limited else "0")
+        if rate_limited:
+            backoff = (datetime.now() + timedelta(minutes=RATE_LIMIT_BACKOFF_MIN)).strftime("%Y-%m-%d %H:%M:%S")
+            _set_meta(c, "rate_limited_until", backoff)
+        else:
+            _set_meta(c, "rate_limited_until", "")
         if remaining is not None:
             _set_meta(c, "rate_remaining", str(remaining))
         c.commit()
@@ -425,6 +464,13 @@ def stats() -> dict:
         details = json.loads(_get_meta("last_detail") or "{}")
     except Exception:  # noqa: BLE001
         details = {}
+    now = datetime.now()
+    last_dt = _parse(last)
+    next_at = (last_dt + timedelta(minutes=CACHE_MINUTES)).strftime("%Y-%m-%d %H:%M:%S") if last_dt else ""
+    attempt_dt = _parse(_get_meta("last_attempt_at"))
+    cooldown_until = (attempt_dt + timedelta(minutes=MANUAL_COOLDOWN_MIN)).strftime("%Y-%m-%d %H:%M:%S") if attempt_dt else ""
+    rl_until = _get_meta("rate_limited_until") or ""
+    rl_active = bool(_parse(rl_until) and _parse(rl_until) > now)
     return {
         "total": counts.get("total", 0),
         "counts": counts,
@@ -433,7 +479,15 @@ def stats() -> dict:
         "last_refresh_at": last,
         "last_attempt_at": _get_meta("last_attempt_at") or "",
         "last_error": _get_meta("last_error") or "",
-        "rate_limited": _get_meta("rate_limited") == "1",
+        # rate_limited = 当前是否处于退避期（此时任何刷新都会被跳过）；
+        # last_rate_limited = 上一次抓取是否吃到 403（历史事实，UI 用来说明"为什么缺数据"）
+        "rate_limited": rl_active,
+        "last_rate_limited": _get_meta("rate_limited") == "1",
+        "rate_limited_until": rl_until,
+        "next_refresh_at": next_at,
+        "cooldown_until": cooldown_until,
+        "refresh_days": REFRESH_DAYS,
+        "manual_cooldown_min": MANUAL_COOLDOWN_MIN,
         "rate_remaining": _get_meta("rate_remaining"),
         "min_stars": int(_get_meta("min_stars") or DEFAULT_MIN_STARS),
         "cache_minutes": CACHE_MINUTES,

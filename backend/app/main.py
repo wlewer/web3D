@@ -1032,12 +1032,14 @@ def create_application() -> FastAPI:
                 if not st.get("last_refresh_at") or st.get("stale"):
                     await _aio.to_thread(_tr.refresh, _tr.DEFAULT_MIN_STARS, False)
                     logger.info("[tech_radar] 启动后台抓取完成")
-                # 每 6 小时自动刷新一次（依赖库有 6h 缓存，不会重复消耗 core 配额）
+                # 每小时巡检一次「是否到点」，真正抓取受 3 天缓存约束（force=False → 未过期直接复用，
+                # 不会每小时打 GitHub）；★ 不能沿用 force=True，否则 3 天节奏会被绕过又被限流。
                 while True:
-                    await _aio.sleep(6 * 3600)
+                    await _aio.sleep(3600)
                     try:
-                        await _aio.to_thread(_tr.refresh, _tr.DEFAULT_MIN_STARS, True)
-                        logger.info("[tech_radar] 定时刷新完成")
+                        r = await _aio.to_thread(_tr.refresh, _tr.DEFAULT_MIN_STARS, False)
+                        if not r.get("skipped"):
+                            logger.info("[tech_radar] 定时刷新完成")
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"[tech_radar] 定时刷新失败（忽略）: {e}")
             except Exception as e:  # noqa: BLE001

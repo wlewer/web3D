@@ -3,7 +3,8 @@
 
   GET  /system/tech-radar           列表（category / min_stars / limit）
   GET  /system/tech-radar/stats     统计（分类数量、上次抓取、错误、剩余配额）
-  POST /system/tech-radar/refresh   抓取/刷新（admin；默认 30 分钟内复用缓存，force=true 强制）
+  POST /system/tech-radar/refresh   抓取/刷新（admin；默认每 3 天一次，手动刷新 30 分钟冷却，
+                                    被 GitHub 限流后自动退避 60 分钟）
 """
 import asyncio
 
@@ -36,7 +37,7 @@ async def radar_stats(current_user: User = Depends(get_current_user)):
 
 @router.post("/system/tech-radar/refresh", summary="技术雷达：从 GitHub 抓取/刷新（admin）")
 async def refresh_radar(
-    force: bool = Query(True, description="false 时 30 分钟内复用缓存"),
+    force: bool = Query(True, description="false 时复用 3 天内的抓取结果；true 也受 30 分钟冷却与限流退避约束"),
     min_stars: int = Query(10000, ge=0, le=1000000),
     current_user: User = Depends(require_role("admin")),
 ):

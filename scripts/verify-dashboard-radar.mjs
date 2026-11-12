@@ -22,6 +22,15 @@ console.log('依赖库版本信息:',t3.includes('本地')&&t3.includes('上游'
 const t4=await p.evaluate(()=>document.body.innerText);
 const days=(t4.match(/(今天|昨天|\d{2}-\d{2})\s*\d+/g)||[]).slice(0,5);
 console.log('活动按天页签:',days.length>0, days, '| 无宽表格列:',!t4.includes('对象')||!t4.includes('操作\t'));
+// 抓取节奏（3 天刷新 / 手动冷却 / 限流退避）：卡片头要如实显示，冷却期内刷新按钮应禁用
+const card=p.locator('.ant-card',{hasText:'开源技术雷达'}).first();
+const cardText=await card.innerText();
+const cadence=/每 3 天刷新/.test(cardText);
+const nextAt=/下次自动抓取/.test(cardText);
+const refreshBtn=card.getByRole('button',{name:/刷新/}).first();
+const disabled=await refreshBtn.isDisabled().catch(()=>null);
+console.log('节奏显示:',{每3天刷新:cadence,下次自动抓取:nextAt,刷新按钮禁用:disabled},
+  '| 限流标记:',/限流/.test(cardText));
 await p.screenshot({path:'docs/04-开发文档/assets/model-test-ui/dashboard-radar.png',fullPage:false});
 console.log('页面错误:',errs.length?errs:'无');
 await b.close();

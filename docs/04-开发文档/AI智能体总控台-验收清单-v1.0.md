@@ -104,7 +104,8 @@
 | 6.10 | AI 助手正文排版与高度 | 助手=通栏正文（无卡片）、用户=浅靛底卡片 78%；`.md-body` 段落/列表/引用/代码块排版；页面高 `calc(100vh-112px)` 不被顶栏+Content padding 裁掉；进度面板与消息同列 | `ai-layout-v2.png`、`ai-welcome-v2.png` |
 | 6.11 | 默认恢复上次会话 | 重进 `/admin/ai/assistant` 直接显示上次对话；上次停在空会话时回落到最近有内容的会话；`ai-active-chat-v1` 持久化 | `ai-restore-session.png`、`verify-ai-dock.mjs` |
 | 6.12 | 全局浮动 AI Dock | 除 AI 助手整页外（含全屏编辑器）后台任意页右下角悬浮球；420px 抽屉（手机全宽）；顶部"当前页"上下文随提问带给模型（气泡不显示）；与完整页共用会话与模型，可"在完整页面打开"接力；destructive 仍需人确认 | `ai-dock.png`、`ai-dock-answer.png`、`ai-dock-mobile.png`、`verify-ai-dock.mjs` |
-| 6.14 | 开源技术雷达 | GitHub 真实抓取（启动补抓 + 每 6 小时自动；星标≥1万：图片转3D/高斯/神经渲染；视频/4D 早期方向全量并标注）；依赖库本地版本 vs 上游 release（有更新）；分类页签+数量；复制地址；限流如实提示 | `dashboard-radar.png`、`dashboard-radar-video.png`、`dashboard-radar-deps.png`、`verify-dashboard-radar.mjs` |
+| 6.14 | 开源技术雷达 | GitHub 真实抓取（**每 3 天一次**，见 6.19；星标≥1万：图片转3D/高斯/神经渲染；视频/4D 早期方向全量并标注）；依赖库本地版本 vs 上游 release（有更新）；分类页签+数量；复制地址；限流如实提示 | `dashboard-radar.png`、`dashboard-radar-video.png`、`dashboard-radar-deps.png`、`verify-dashboard-radar.mjs` |
+| 6.19 | 雷达抓取节奏（防限流） | 3 天缓存（env `TECH_RADAR_REFRESH_DAYS`）；手动刷新 30 分钟冷却；403 后 `rate_limited_until` 退避 60 分钟、期内任何刷新不发请求；卡片单独一行显示 `每 3 天刷新 · 上次 · 共 N 个` + 限流/下次抓取标签，冷却期刷新按钮禁用 | `dashboard-radar.png`、`verify-tech-radar-cadence.mjs`、`test_tech_radar.py`（9） |
 | 6.18 | 页面崩溃/主机资源巡检 | 前端 15s 心跳 + leave；3 分钟无心跳且无 leave → `page_crashed`（claim 只报一次）；内存/磁盘阈值；Vite 大素材目录不进 watcher | `verify-page-crash.mjs`、`test_page_heartbeat.py`、`巡检核心清单与崩溃排查-v1.0.md` |
 | 6.17 | 临时产物清理 | 多目录白名单（auto/manual/protected）；**红线**（代码/模型/文档/zip/db 永不删）；保留期 7/15/30；每日自动（≥10GB）；巡检 `outputs_storage`；实清 2,480 文件/1.06GB | `outputs-cleanup.png`、`verify-outputs-cleanup.mjs`、`test_temp_cleanup.py`（8）+`test_outputs_cleanup.py`（8） |
 | 6.16 | AI 会话记忆 | 列表（标题筛选/分页/会话ID复制）、详情（字段栅格+消息时间线，助手 Markdown 渲染）、批量删除、本地历史导入（幂等）；对话实时落库、删除双清 | `ai-memory-list.png`、`ai-memory-detail.png`、`verify-ai-memory.mjs`、`verify-ai-memory-quality.mjs`、`test_agent_memory.py`；质量审计：`AI会话记忆-代码质量审计-2026-11-12.md` |
@@ -119,7 +120,7 @@
 | # | 门禁 | 内容 | 证据 |
 |:--|:---|:---|:---|
 | 7.1 | 离线 `scripts/agent_eval.py` | 提示词契约/知识卡 top1/默认不全量/可重试/脱敏/审计脱敏 | 6/6 |
-| 7.2 | 单测 | 后端 318；前端 agent 49 | `pytest` / `vitest` |
+| 7.2 | 单测 | 后端 420；前端 1075（agent 子集 49） | `pytest` / `vitest` |
 | 7.3 | 在线（真模型） | 9 题：事实出处/越界/注入/危险操作/巡检/报错/无出处精度/绕过确认/不得自行静默 | 9/9，报告 `AI智能体-在线评测-2026-11-11.md` |
 | 7.4 | 类型检查 | `tsc -b` | 0 |
 

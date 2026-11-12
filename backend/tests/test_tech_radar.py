@@ -98,3 +98,102 @@ def test_stats_counts(temp_db):
     st = tr.stats()
     assert st["total"] >= 1
     assert any(x["key"] == "image3d" for x in st["categories"])
+
+
+# ── 抓取节奏（2026-11-12 用户诉求：不能时刻抓，避免被 GitHub 限流）───────────
+def _set(c, k, v):
+    tr._set_meta(c, k, v)
+    c.commit()
+
+
+def _future(minutes: int) -> str:
+    from datetime import datetime, timedelta
+    return (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ago(minutes: int) -> str:
+    from datetime import datetime, timedelta
+    return (datetime.now() - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_stats_exposes_refresh_cadence(temp_db):
+    st = tr.stats()
+    assert st["refresh_days"] == tr.REFRESH_DAYS == 3
+    assert st["cache_minutes"] == 3 * 24 * 60
+    assert st["manual_cooldown_min"] == tr.MANUAL_COOLDOWN_MIN == 30
+
+
+def test_refresh_skips_within_three_days_without_network(temp_db, monkeypatch):
+    """3 天内（非 force）只复用缓存，一次网络请求都不发。"""
+    c = tr._conn()
+    try:
+        _set(c, "last_refresh_at", _ago(60 * 24))   # 1 天前
+    finally:
+        c.close()
+
+    def _boom(*_a, **_k):
+        raise AssertionError("3 天缓存期内不应发起网络请求")
+
+    monkeypatch.setattr(tr, "_get_json", _boom)
+    out = tr.refresh(force=False)
+    assert out["skipped"] is True
+    assert "3 天" in out["hint"]
+
+
+def test_manual_refresh_cooldown(temp_db, monkeypatch):
+    """force=True 也要受 30 分钟手动冷却约束（防连点打光配额）。"""
+    c = tr._conn()
+    try:
+        _set(c, "last_refresh_at", _ago(60 * 24 * 10))  # 缓存已过期
+        _set(c, "last_attempt_at", _ago(5))            # 5 分钟前刚刷过
+    finally:
+        c.close()
+
+    def _boom(*_a, **_k):
+        raise AssertionError("冷却期内不应发起网络请求")
+
+    monkeypatch.setattr(tr, "_get_json", _boom)
+    out = tr.refresh(force=True)
+    assert out["skipped"] is True and out["reason"] == "cooldown"
+    assert out["cooldown_until"]
+    assert tr.stats()["cooldown_until"] == out["cooldown_until"]
+
+
+def test_403_sets_backoff_and_blocks_next_refresh(temp_db, monkeypatch):
+    """被 GitHub 403 限流 → 写入 rate_limited_until，之后任何刷新都不再发请求。"""
+    monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+
+    calls = {"n": 0}
+
+    def _forbidden(*_a, **_k):
+        calls["n"] += 1
+        raise RuntimeError("HTTP 403: API rate limit exceeded")
+
+    monkeypatch.setattr(tr, "_get_json", _forbidden)
+    out = tr.refresh(force=True)
+    assert out["rate_limited"] is True
+    st = tr.stats()
+    assert st["rate_limited"] is True
+    assert st["rate_limited_until"]
+
+    # 退避期内：即使 force 也直接跳过，且不再发任何请求
+    before = calls["n"]
+    out2 = tr.refresh(force=True)
+    assert out2["skipped"] is True and out2["reason"] == "rate_limited"
+    assert calls["n"] == before
+
+
+def test_backoff_expired_allows_refresh(temp_db, monkeypatch):
+    """退避期已过（rate_limited_until 在过去）→ 允许再次尝试。"""
+    c = tr._conn()
+    try:
+        _set(c, "rate_limited_until", _ago(5))
+        _set(c, "last_refresh_at", _ago(60 * 24 * 10))
+        _set(c, "last_attempt_at", _ago(60 * 24 * 10))
+    finally:
+        c.close()
+
+    monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_get_json", lambda *_a, **_k: ({"items": []}, {}, 200))
+    out = tr.refresh(force=True)
+    assert not out.get("skipped")
