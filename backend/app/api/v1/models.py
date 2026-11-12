@@ -951,19 +951,17 @@ async def list_model_drafts(
 ):
     """待完善/待发布模型（上传向导中断后的恢复源）
 
-    判定：status='pending' 且（无海报 OR 无详细介绍 OR metadata_json.wizard_draft=true）。
-    —— 与浏览器 localStorage 无关，换设备/清缓存也能接着填。
+    判定：**所有 status='pending' 的模型**（= 还没发布的一律算"待提交任务"）。
+    ★ 2026-11-12 修复：旧实现只取「无海报」的 pending ⇒ 用户在第 2 步**存完海报**再关掉，
+      这个模型就从恢复源里消失（前端 syncServerDrafts 还会用服务端列表覆盖本地草稿），
+      表现为"第 2 步退出就没有了"。海报/介绍是否齐只是"还能不能发布"的门槛，不是"是否待提交"。
+    —— 与浏览器 localStorage 无关，换设备/清缓存/掉线都能接着填。
     注意：本路由必须注册在 /{model_id} 之前，否则会被动态段吞掉。
     """
-    from sqlalchemy import or_
 
     stmt = (
         select(Model3D)
         .where(Model3D.status == "pending")
-        .where(or_(
-            Model3D.thumbnail_url.is_(None),
-            Model3D.thumbnail_url == "",
-        ))
         .order_by(Model3D.created_at.desc())
         .limit(200)
     )

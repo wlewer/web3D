@@ -32,7 +32,7 @@ await modal.getByRole('button', { name: /上传 1 个并继续/ }).click();
 await modal.getByText('模型姿态', { exact: true }).waitFor({ timeout: 120000 });
 await p.waitForTimeout(1500);
 await modal.locator('button:has-text("保存并下一个")').click();
-await modal.getByText('为这批模型生成碰撞体').waitFor({ timeout: 40000 });
+await modal.getByText('碰撞参数').waitFor({ timeout: 40000 });
 await modal.getByRole('button', { name: /跳\s*过/ }).click();
 await modal.locator('.ant-table-row').first().waitFor({ timeout: 40000 });
 

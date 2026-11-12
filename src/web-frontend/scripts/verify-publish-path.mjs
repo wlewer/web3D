@@ -45,8 +45,8 @@ await p.waitForTimeout(6000);
 await modal.getByRole('button', { name: /用当前视角抓拍/ }).click();
 await modal.locator('.ant-tag').filter({ hasText: '已设' }).first().waitFor({ timeout: 30000 }).catch(() => {});
 await p.waitForTimeout(1000);
-for (let i = 0; i < 10; i++) { if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(()=>false)) break; const n = modal.getByRole('button', { name: /保存并下一个/ }); if (!(await n.count())) break; await n.click(); await p.waitForTimeout(700); }
-if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(()=>false)) { await modal.getByRole('button', { name: /跳\s*过/ }).click(); await p.waitForTimeout(1200); }
+for (let i = 0; i < 10; i++) { if (await modal.getByText('碰撞参数').isVisible().catch(()=>false)) break; const n = modal.getByRole('button', { name: /保存并下一个/ }); if (!(await n.count())) break; await n.click(); await p.waitForTimeout(700); }
+if (await modal.getByText('碰撞参数').isVisible().catch(()=>false)) { await modal.getByRole('button', { name: /跳\s*过/ }).click(); await p.waitForTimeout(1200); }
 const at4 = await modal.locator('.ant-table-row').first().waitFor({ timeout: 10000 }).then(()=>true).catch(()=>false);
 if (at4) {
   await modal.getByRole('button', { name: /发布\s*\d+\s*个并完成/ }).click();

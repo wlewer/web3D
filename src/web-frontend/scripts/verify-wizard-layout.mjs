@@ -85,13 +85,13 @@ check.push(['G 队列在画布下方（横排）', await (async () => {
 
 // 走到 step3（逐条保存并下一个，直到出现碰撞）
 for (let i = 0; i < 15; i += 1) {
-  if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(() => false)) break;
+  if (await modal.getByText('碰撞参数').isVisible().catch(() => false)) break;
   const next = modal.getByRole('button', { name: /保存并下一个/ });
   if (!(await next.count())) break;
   await next.click();
   await p.waitForTimeout(900);
 }
-const atStep3 = await modal.getByText('为这批模型生成碰撞体').isVisible().catch(() => false);
+const atStep3 = await modal.getByText('碰撞参数').isVisible().catch(() => false);
 bx = await box();
 await p.screenshot({ path: `${OUT}/G3-step3-100.png` });
 check.push(['G 第3步紧凑（高度≤620）', atStep3 && bx.height <= 620]);
@@ -106,13 +106,13 @@ check.push(['G 第3步可返回第2步', await modal.getByText('模型姿态', {
 
 // 走到第4步：再次保存并下一个到 step3，然后"跳过"
 for (let i = 0; i < 15; i += 1) {
-  if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(() => false)) break;
+  if (await modal.getByText('碰撞参数').isVisible().catch(() => false)) break;
   const next = modal.getByRole('button', { name: /保存并下一个/ });
   if (!(await next.count())) break;
   await next.click();
   await p.waitForTimeout(700);
 }
-if (await modal.getByText('为这批模型生成碰撞体').isVisible().catch(() => false)) {
+if (await modal.getByText('碰撞参数').isVisible().catch(() => false)) {
   await modal.getByRole('button', { name: /跳\s*过/ }).click();
   await p.waitForTimeout(1500);
 }

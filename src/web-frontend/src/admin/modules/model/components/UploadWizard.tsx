@@ -18,7 +18,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Button, Empty, Input, Modal, Segmented, Select, Space, Steps,
+  Button, Empty, Input, InputNumber, Modal, Segmented, Select, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
 import {
@@ -29,7 +29,7 @@ import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
 import { modelApi } from '../api';
 import { poseToStored, ENGINE_BASELINE, type PoseDeg } from '../api/modelTransform';
 import { getCategoryOptions, categoryLabel, createCategory, refreshCategories, subscribeCategories, getCategoriesVersion } from '../categoryOptions';
-import { loadDrafts, saveDrafts, removeDrafts, type WizardDraft } from './wizardDrafts';
+import { loadDrafts, saveDrafts, removeDrafts, addIgnored, removeIgnored, type WizardDraft } from './wizardDrafts';
 import { tf } from '@/i18n/dict';
 
 type DeviceMode = 'pc' | 'portrait' | 'landscape';
@@ -53,6 +53,12 @@ interface WizardItem {
   posterUrl?: string;
   posterSaved?: boolean;
   collision?: boolean;
+  /** 本模型是否需要碰撞体（批量里常有"这个不用"；缺省=true） */
+  wantCollision?: boolean;
+  /** 第 2 步预览里测到的"模型贴地高度"（世界系，米）；每个模型各自不同 */
+  groundY?: number | null;
+  /** 人工覆盖的碰撞地面高度（留空=交给服务端自动判断） */
+  groundManual?: number | null;
   status: ItemStatus;
   error?: string;
 }
@@ -70,6 +76,7 @@ const draftToItem = (d: WizardDraft): WizardItem => ({
   transform: d.transform,
   posterSaved: d.posterSaved,
   posterUrl: d.posterUrl,
+  wantCollision: d.wantCollision !== false,
   status: 'ready',
 });
 
@@ -82,9 +89,11 @@ export interface UploadWizardProps {
 }
 
 const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) => {
-  const [step, setStep] = useState(0);
   // ★ 恢复未传完/未发布的草稿（关弹框、刷新、断电后仍可继续）
   const [items, setItems] = useState<WizardItem[]>(() => loadDrafts().map(draftToItem));
+  // 默认仍从"选模型"起步（否则有待提交模型时没法再拖新文件进来）；
+  // 第 1 步顶部给一个「继续处理 N 个待提交模型」直达按钮 —— 续做一屏一点。
+  const [step, setStep] = useState(0);
   const catVersion = useSyncExternalStore(subscribeCategories, getCategoriesVersion, () => 0);
   const categoryOptions = useMemo(
     () => getCategoryOptions(items.map((i) => i.category)),
@@ -110,6 +119,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         posterUrl: it.posterUrl,
         streamUrl: it.streamUrl,
         modelUrl: it.modelUrl,
+        wantCollision: it.wantCollision !== false,
         savedAt: Date.now(),
       }));
     saveDrafts(drafts);
@@ -118,7 +128,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [device, setDevice] = useState<DeviceMode>('pc');
   const [busy, setBusy] = useState('');
   const [collisionTier, setCollisionTier] = useState<'fast' | 'standard' | 'fine'>('standard');
-  const [collisionOn, setCollisionOn] = useState(false);
+  /** 填充模式：auto=按场景自动（默认）/room=只做室内地面/outdoor=室外/none=不做地面填充 */
+  const [collisionFill, setCollisionFill] = useState<'auto' | 'room' | 'outdoor' | 'none'>('auto');
+  /** 光标 ref（消息回调里读最新光标，避免闭包旧值） */
+  const cursorRef = useRef(0);
   // 第 4 步发布选项（默认：审核通过=是，其余渠道=否，避免误上首页）
   const [approveOnPublish, setApproveOnPublish] = useState(true);
   const [showInGallery, setShowInGallery] = useState(false);
@@ -180,6 +193,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         });
         return;
       }
+      if (d.type === 'wb:ground-done' && typeof (d as { y?: number }).y === 'number') {
+        const gy = (d as { y: number }).y;
+        const i = cursorRef.current;
+        setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, groundY: gy } : it)));
+        return;
+      }
       if (d.type === 'wb:grid-done' && d.ok === false && !warned) {
         warned = true;
         message.warning(tf('世界网格未生成：预览引擎尚未就绪，稍候重试或点「重新加载预览」'));
@@ -205,7 +224,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   // ★ 不在 effect 里重置状态（react-hooks/set-state-in-effect）：关闭时由 handleClose/handleDone 统一复位
   const resetAll = useCallback((): void => {
     setStep(0); setItems([]); setCursor(0); setDevice('pc'); setBusy('');
-    setCollisionOn(false); setCollisionTier('standard');
+    setCollisionTier('standard'); setCollisionFill('auto');
     setApproveOnPublish(true); setShowInGallery(false); setShowInMobile(false); setShowOnHomepage(false);
     setEditTool('none'); setPendingPose(null);
   }, []);
@@ -360,22 +379,34 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     try { w.postMessage('capture-thumbnail', '*'); } catch { cleanup(); setBusy(''); message.error(tf('无法与预览通信')); }
   };
 
-  /** 第 3 步：碰撞 */
+  /** 第 3 步：碰撞（逐模型勾选；参数默认自动，可纠正地面高度） */
+  const collisionTargets = items.filter((it) => it.id && it.wantCollision !== false);
   const runCollision = async (): Promise<void> => {
-    const targets = collisionOn ? items.filter((it) => it.id) : [];
-    if (!targets.length) { message.info(tf('未开启碰撞，跳过')); return; }
+    const targets = collisionTargets;
+    if (!targets.length) { message.info(tf('没有勾选需要碰撞的模型，跳过')); return; }
     setBusy(`提交碰撞 ${targets.length} 个…`);
     try {
       // ★ 档位 → 真实参数：后端没有 tier 字段，体素精度就是档位
       //   （快=0.20m / 标准=0.13m / 精细=0.09m；越小越准、越慢、产物体积越大）
       const voxelSize = collisionTier === 'fast' ? 0.2 : collisionTier === 'fine' ? 0.09 : 0.13;
-      const res = await modelApi.buildCollision(targets.map((t) => t.id as string), {
-        force: false,
-        opts: { voxel_size: voxelSize, fill_mode: 'auto' },
-      });
-      const skipped = (res?.data as { skipped?: unknown[] })?.skipped?.length ?? 0;
+      // 地面高度是**逐模型**的（每个模型贴地高度不同）⇒ 按覆盖值分组提交，留空=服务端自动判断
+      const groups = new Map<string, { g: number | null; ids: string[] }>();
+      for (const it of targets) {
+        const g = it.groundManual != null && Number.isFinite(it.groundManual) ? it.groundManual : null;
+        const key = g == null ? '__auto__' : String(g);
+        if (!groups.has(key)) groups.set(key, { g, ids: [] });
+        (groups.get(key) as { g: number | null; ids: string[] }).ids.push(it.id as string);
+      }
+      let skipped = 0;
+      for (const grp of groups.values()) {
+        const opts: Record<string, unknown> = { voxel_size: voxelSize, fill_mode: collisionFill };
+        if (grp.g != null) opts.ground_y = grp.g;
+        const res = await modelApi.buildCollision(grp.ids, { force: false, opts });
+        skipped += (res?.data as { skipped?: unknown[] })?.skipped?.length ?? 0;
+      }
       message.success(`已提交碰撞（${targets.length - skipped} 个入队，${skipped} 个跳过）`);
-      setItems((prev) => prev.map((it) => (it.id ? { ...it, collision: true } : it)));
+      const hit = new Set(targets.map((t) => t.key));
+      setItems((prev) => prev.map((it) => (hit.has(it.key) ? { ...it, collision: true } : it)));
     } catch (e) {
       message.error(`提交碰撞失败：${(e as Error).message}`);
     } finally {
@@ -423,7 +454,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       }
       // 已处理完的项立即从"待传草稿"里摘除（组件随即卸载，依赖 effect 会来不及跑）
       const skippedIds = new Set(skipped.map((x) => x.id));
-      removeDrafts(ready.filter((it) => !skippedIds.has(it.id as string)).map((it) => it.id as string));
+      const doneIds = ready.filter((it) => !skippedIds.has(it.id as string)).map((it) => it.id as string);
+      removeDrafts(doneIds);
+      removeIgnored(doneIds);   // 发布完成后解除"暂不处理"标记，避免同名重建/再次编辑时被误藏
       if (skipped.length) {
         message.warning(`${skipped.length} 个模型未填写完整，未发布：` + skipped.map((x) => `${x.name}（${x.reason}）`).join('；'));
       }
@@ -464,6 +497,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
   // 用 effect 同步最新姿态（res/refs 规则不允许渲染期写 ref）
   useEffect(() => { poseRef.current = poseNow; }, [poseNow]);
+  useEffect(() => { cursorRef.current = cursor; }, [cursor]);
 
   /**
    * 工具开关（官方编辑器口径：图标按钮就是"选中/不选中"，再点一次即关闭）。
@@ -490,12 +524,32 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     if (cursor > 0) setCursor(cursor - 1); else setStep(0);
   };
 
+  /** 离开第 2 步前确保拿到"模型贴地高度"（iframe 还在，迟了就只能回第 2 步） */
+  const ensureGround = async (): Promise<void> => {
+    if (cur?.groundY != null) return;
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const y = await new Promise<number | null>((resolve) => {
+      const on = (e: MessageEvent): void => {
+        const d = e.data as { type?: string; y?: number } | null;
+        if (d?.type !== 'wb:ground-done') return;
+        window.removeEventListener('message', on);
+        resolve(typeof d.y === 'number' ? d.y : null);
+      };
+      window.addEventListener('message', on);
+      try { win.postMessage({ type: 'wb:ground' }, '*'); } catch { /* ignore */ }
+      window.setTimeout(() => { window.removeEventListener('message', on); resolve(null); }, 1500);
+    });
+    if (y != null) patch(cur?.key ?? '', { groundY: y });
+  };
+
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
     setEditTool('none');
     if (cur) await saveBasics(cur);
-    if (cursor < items.length - 1) setCursor(cursor + 1);
-    else setStep(2);
+    if (cursor < items.length - 1) { setCursor(cursor + 1); return; }
+    await ensureGround();
+    setStep(2);
   };
 
   const footer = step === 1 ? null : (
@@ -529,8 +583,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         {step === 2 && (
           <>
             <Button onClick={() => setStep(1)}>{tf('上一步')}</Button>
-            <Button onClick={() => { if (blockIfDirty()) return; void (async () => { if (cur) await saveBasics(cur); setStep(3); })(); }}>{tf('跳过')}</Button>
-            <Button type="primary" onClick={() => void runCollision()} disabled={!collisionOn} loading={!!busy}>{tf('提交碰撞')}</Button>
+            <Button onClick={() => { if (blockIfDirty()) return; void (async () => { if (cur) await saveBasics(cur); await ensureGround(); setStep(3); })(); }}>{tf('跳过')}</Button>
+            <Button type="primary" onClick={() => void runCollision()} disabled={!collisionTargets.length} loading={!!busy}>{tf('提交碰撞')}</Button>
           </>
         )}
         {step === 3 && (
@@ -602,6 +656,17 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
             <div style={{ color: '#999', fontSize: 12 }}>.sog / .ply / .spz / .splat · 大文件在后台转换</div>
           </Upload.Dragger>
 
+          {items.some((i) => !!i.id) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, padding: '6px 10px', borderRadius: 8, background: '#f6ffed', border: '1px solid #d9f7be' }}>
+              <span style={{ fontSize: 12, color: '#389e0d' }}>
+                {tf('检测到')} {items.filter((i) => !!i.id).length} {tf('个待提交的模型（上次没发布完，已恢复）')}
+              </span>
+              <Button size="small" type="primary" style={{ marginLeft: 'auto' }} onClick={() => setStep(1)}>
+                {tf('继续处理这些模型')} →
+              </Button>
+            </div>
+          )}
+
           {items.length > 0 && (
             <div style={{ marginTop: 8, maxHeight: 380, overflow: 'auto' }}>
               <div style={{ fontSize: 12, color: '#999', marginBottom: 4 }}>
@@ -633,7 +698,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       {openDesc[it.key] ? tf('收起介绍') : (it.description.trim() ? tf('介绍 ✓') : tf('＋ 介绍'))}
                     </Button>
                     <Tooltip title={it.id ? tf('从队列移除（不会删除已入库模型）') : tf('移除')}>
-                      <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={() => setItems((prev) => prev.filter((x) => x.key !== it.key))} />
+                      <Button
+                        type="text"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                        onClick={() => {
+                          if (it.id) addIgnored([it.id]);   // 服务端草稿=所有 pending：移除要留痕，否则会被灌回队列
+                          setItems((prev) => prev.filter((x) => x.key !== it.key));
+                        }}
+                      />
                     </Tooltip>
                   </div>
                   {openDesc[it.key] && (
@@ -729,6 +803,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     style={{ border: 0, borderRadius: 6, background: '#000', flex: 'none', ...frameBox }}
                     allow="xr-spatial-tracking; fullscreen"
                     onLoad={() => {
+                      // 无论是否进编辑态，都把「模型贴地高度」测出来存好（第 3 步碰撞地面一键引用）
+                      try {
+                        const w0 = iframeRef.current?.contentWindow;
+                        w0?.postMessage({ type: 'wb:ground' }, '*');
+                        window.setTimeout(() => iframeRef.current?.contentWindow?.postMessage({ type: 'wb:ground' }, '*'), 2500);
+                        window.setTimeout(() => iframeRef.current?.contentWindow?.postMessage({ type: 'wb:ground' }, '*'), 6000);
+                      } catch { /* ignore */ }
                       if (!rotateMode) return;
                       const mode = editTool === 'move' ? 'translate' : 'rotate';
                       const send = (): void => {
@@ -884,20 +965,130 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
             {tf('已上传')} {readyCount} · {tf('已设海报')} {posterCount}
             {posterCount < readyCount && <Typography.Text type="danger" style={{ fontSize: 12 }}> · {tf('缺')} {readyCount - posterCount} {tf('个海报')}</Typography.Text>}
           </div>
-          <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: '12px 14px', maxWidth: 620 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-              <span>{tf('为这批模型生成碰撞体')}</span>
-              <Switch size="small" checked={collisionOn} onChange={setCollisionOn} />
+          <div style={{ display: 'flex', gap: 12, alignItems: 'stretch', minHeight: 0 }}>
+            <Table
+              size="small"
+              rowKey="key"
+              pagination={false}
+              scroll={{ y: 'max(120px, calc(100vh - 470px))' }}
+              dataSource={items}
+              style={{ flex: 1, minWidth: 0 }}
+              columns={[
+                { title: tf('模型'), dataIndex: 'name', ellipsis: true },
+                { title: tf('朝向'), width: 60, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
+                { title: tf('海报'), width: 60, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
+                {
+                  title: (
+                    <Space size={4}>
+                      <span>{tf('需要碰撞')}</span>
+                      <Tooltip title={tf('逐模型选择：室内可走/需要真人行走的才勾；纯展示模型可以不要，省一次体素化。')}>
+                        <InfoCircleOutlined style={{ color: '#bfbfbf' }} />
+                      </Tooltip>
+                    </Space>
+                  ),
+                  width: 108,
+                  render: (_: unknown, r: WizardItem) => (
+                    r.id ? (
+                      <Switch
+                        size="small"
+                        checked={r.wantCollision !== false}
+                        onChange={(v) => patch(r.key, { wantCollision: v })}
+                        data-want-collision={r.key}
+                        disabled={!!r.collision}
+                      />
+                    ) : <Tag color="red">{r.error || '上传失败'}</Tag>
+                  ),
+                },
+                {
+                  title: (
+                    <Space size={4}>
+                      <span>{tf('地面 (m)')}</span>
+                      <Tooltip title={tf('留空=服务端自动判断；下面是第 2 步预览测到的模型贴地高度，室内/悬浮展品建议直接用它。')}>
+                        <InfoCircleOutlined style={{ color: '#bfbfbf' }} />
+                      </Tooltip>
+                    </Space>
+                  ),
+                  width: 168,
+                  render: (_: unknown, r: WizardItem) => (
+                    <Space size={4}>
+                      <InputNumber
+                        size="small"
+                        style={{ width: 86 }}
+                        step={0.05}
+                        value={r.groundManual ?? null}
+                        placeholder={tf('自动')}
+                        onChange={(v: number | null) => patch(r.key, { groundManual: typeof v === 'number' ? v : null })}
+                        disabled={r.wantCollision === false}
+                      />
+                      {r.groundY != null && (
+                        <Button
+                          size="small"
+                          type="link"
+                          style={{ paddingInline: 0, fontSize: 12 }}
+                          disabled={r.wantCollision === false}
+                          onClick={() => patch(r.key, { groundManual: Math.round((r.groundY as number) * 1000) / 1000 })}
+                        >
+                          {tf('用实测')} {r.groundY.toFixed(2)}
+                        </Button>
+                      )}
+                    </Space>
+                  ),
+                },
+                { title: tf('状态'), width: 76, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : (r.wantCollision === false ? <Tag>{tf('跳过')}</Tag> : <Tag>{tf('待生成')}</Tag>)) },
+              ]}
+            />
+            <div style={{ width: 300, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <b style={{ fontSize: 13 }}>{tf('碰撞参数')}</b>
+                <Tag color={collisionTargets.length ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>{tf('已选')} {collisionTargets.length}</Tag>
+                <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>{tf('默认自动')}</Typography.Text>
+              </div>
+              <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 4 }}>{tf('体素精度')}</div>
               <Segmented
                 size="small"
+                block
                 value={collisionTier}
                 onChange={(v) => setCollisionTier(v as 'fast' | 'standard' | 'fine')}
-                options={[{ label: tf('快'), value: 'fast' }, { label: tf('标准'), value: 'standard' }, { label: tf('精细'), value: 'fine' }]}
-                disabled={!collisionOn}
+                options={[{ label: tf('快 0.20m'), value: 'fast' }, { label: tf('标准 0.13m'), value: 'standard' }, { label: tf('精细 0.09m'), value: 'fine' }]}
               />
-            </div>
-            <div style={{ fontSize: 12, color: '#999' }}>
-              {tf('体素化独占 GPU，多个模型串行执行；日志在「转换记录」可查。')}
+              <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>{tf('地面填充')}</div>
+              <Select
+                size="small"
+                style={{ width: '100%' }}
+                value={collisionFill}
+                onChange={(v) => setCollisionFill(v)}
+                options={[
+                  { value: 'auto', label: tf('自动判断（推荐）') },
+                  { value: 'room', label: tf('只做室内/房间') },
+                  { value: 'outdoor', label: tf('室外地形') },
+                  { value: 'none', label: tf('不填充（只用真实几何）') },
+                ]}
+              />
+              <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>
+                {tf('地面高度（逐个模型，留空=自动判断）')}
+              </div>
+              <Space size={6} wrap>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    let n = 0;
+                    setItems((prev) => prev.map((it) => {
+                      if (it.groundY == null) return it;
+                      n += 1;
+                      return { ...it, groundManual: Math.round(it.groundY * 1000) / 1000 };
+                    }));
+                    message.success(n ? `已为 ${n} 个模型填入第 2 步实测地面` : tf('还没有实测值：先在每个模型第 2 步等预览加载'));
+                  }}
+                >
+                  {tf('全部用第 2 步实测')}
+                </Button>
+                <Button size="small" type="text" onClick={() => setItems((prev) => prev.map((it) => ({ ...it, groundManual: null })))}>
+                  {tf('全部改回自动')}
+                </Button>
+              </Space>
+              <div style={{ fontSize: 12, color: '#999', marginTop: 8, lineHeight: 1.6 }}>
+                {tf('第 2 步的姿态（旋转/位移/缩放）会烘焙进碰撞体；地面高度留空时服务端按模型最密实层自动判断（室内/悬浮展品可手动覆盖）。')}
+              </div>
             </div>
           </div>
         </div>

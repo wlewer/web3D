@@ -96,7 +96,7 @@ await modal.locator('button:has-text("保存并下一个")').click();
 await page.waitForTimeout(3000);
 await page.screenshot({ path: `${OUT}/A3c-after-next.png` });
 log('A: step texts=', JSON.stringify(await modal.locator('.ant-steps-item-title').evaluateAll((els) => els.map((e) => e.textContent))));
-await modal.getByText('为这批模型生成碰撞体').waitFor({ timeout: 40000 });
+await modal.getByText('碰撞参数').waitFor({ timeout: 40000 });
 await modal.getByRole('button', { name: /跳\s*过/ }).click();
 await modal.locator('.ant-table-row').first().waitFor({ timeout: 40000 });
 await shot('A4-step3-collision');

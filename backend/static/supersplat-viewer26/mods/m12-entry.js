@@ -1612,6 +1612,16 @@ const main = async (canvas, settingsJson, config) => {
             return;
         }
         // ===== ★ 2026-11-11：世界网格开关（旋转模式）=====
+        // ===== 2026-11-12: report model lowest world Y (upload wizard -> collision ground_y) =====
+        if (msgType === 'wb:ground') {
+            let gy = null;
+            try {
+                const sb = window.__wbSceneBound || viewer.sceneBound;
+                if (sb && sb.center && sb.halfExtents) gy = sb.center.y - sb.halfExtents.y;
+            } catch (_e) { /* ignore */ }
+            window.parent.postMessage({ type: 'wb:ground-done', y: gy }, '*');
+            return;
+        }
         if (msgType === 'wb:grid') {
             const visible = !!(msgContent && msgContent.visible);
             const ok = window.__wbSetGridVisible ? window.__wbSetGridVisible(visible) : false;

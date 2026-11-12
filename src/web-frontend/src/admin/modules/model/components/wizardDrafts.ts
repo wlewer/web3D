@@ -18,11 +18,42 @@ export interface WizardDraft {
   posterUrl?: string;
   streamUrl?: string;
   modelUrl?: string;
+  /** 本模型是否需要生成碰撞体（默认 true；批量里常有"这个不用碰撞"） */
+  wantCollision?: boolean;
   savedAt: number;
 }
 
 const STORAGE_KEY = 'web3d:upload-wizard-drafts:v1';
+/** 用户主动从队列移除（"暂不处理"）的模型 id —— 服务端草稿是"所有 pending"，没有这份忽略表就会被重新灌回来 */
+const IGNORE_KEY = 'web3d:upload-wizard-ignored:v1';
 const EVT = 'wizard-drafts:changed';
+
+export function loadIgnored(): string[] {
+  try {
+    const raw = localStorage.getItem(IGNORE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+}
+
+export function addIgnored(ids: string[]): void {
+  if (!ids.length) return;
+  try {
+    const set = new Set(loadIgnored());
+    ids.forEach((id) => set.add(id));
+    localStorage.setItem(IGNORE_KEY, JSON.stringify([...set]));
+    window.dispatchEvent(new Event(EVT));
+  } catch { /* ignore */ }
+}
+
+export function removeIgnored(ids: string[]): void {
+  if (!ids.length) return;
+  try {
+    const drop = new Set(ids);
+    localStorage.setItem(IGNORE_KEY, JSON.stringify(loadIgnored().filter((id) => !drop.has(id))));
+    window.dispatchEvent(new Event(EVT));
+  } catch { /* ignore */ }
+}
 
 export function loadDrafts(): WizardDraft[] {
   try {
@@ -78,7 +109,8 @@ export async function syncServerDrafts(): Promise<WizardDraft[]> {
     const deg = Math.round((rad * 180) / Math.PI * 10000) / 10000;
     return deg;
   };
-  const mapped: WizardDraft[] = rows.map((r) => {
+  const ignored = new Set(loadIgnored());
+  const mapped: WizardDraft[] = rows.filter((r) => !ignored.has(String(r.id))).map((r) => {
     const id = String(r.id);
     const meta = (r.metadataJson || {}) as { renderConfig?: { modelTransform?: { rotation?: number[]; position?: number[]; scale?: unknown } } };
     const mt = meta.renderConfig?.modelTransform;
@@ -111,6 +143,11 @@ export async function syncServerDrafts(): Promise<WizardDraft[]> {
     };
   });
 
-  saveDrafts(mapped);
-  return mapped;
+  // ★ 2026-11-12：不能只用服务端覆盖本地 —— 服务端可能落后/漏项时会把刚上传的草稿冲掉。
+  //   合并策略：服务端为准，但**保留本地独有的条目**（已发布/已删除的会在发布成功后 removeDrafts 清掉）。
+  const serverIds = new Set(mapped.map((d) => d.id));
+  const keepLocal = local.filter((d) => !serverIds.has(d.id));
+  const merged = [...mapped, ...keepLocal];
+  saveDrafts(merged);
+  return merged;
 }
