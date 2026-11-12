@@ -51,6 +51,7 @@ const TodoCard: React.FC = () => {
 
   return (
     <Card
+      data-block="todo"
       size="small"
       style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #faad14' }}
       styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
@@ -81,9 +82,11 @@ const TodoCard: React.FC = () => {
         <Button size="small" type="primary" icon={<PlusOutlined />} onClick={add} />
       </Space.Compact>
 
-      <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', maxHeight: 262, paddingRight: 2 }}>
+      <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', flex: '1 1 auto', minHeight: 0, paddingRight: 2, display: 'flex', flexDirection: 'column' }}>
         {sorted.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>{tf('暂无待办')}</span>} style={{ margin: '18px 0' }} />
+          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>{tf('暂无待办')}</span>} style={{ margin: 0 }} />
+          </div>
         ) : sorted.map((it) => (
           <div
             key={it.id}

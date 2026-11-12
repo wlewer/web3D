@@ -153,7 +153,7 @@ const WorkCalendarCard: React.FC = () => {
                   onClick={() => openAdd(d)}
                   title={tf('点击添加事件')}
                   style={{
-                    position: 'relative', minHeight: 64, padding: '4px 5px 3px',
+                    position: 'relative', minHeight: 58, padding: '3px 5px 2px',
                     cursor: 'pointer', background: isToday ? '#f5f0ff' : inMonth ? '#fff' : '#fcfcfd',
                     borderRight: i % 7 !== 6 ? '1px solid #f0f2f5' : 'none',
                     borderBottom: i < 35 ? '1px solid #f0f2f5' : 'none',

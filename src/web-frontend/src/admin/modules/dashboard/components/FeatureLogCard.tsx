@@ -20,10 +20,13 @@ const FEATURES: Feature[] = [
   { d: '11-11', t: '上传向导：步骤置顶、队列下移、设备三图标、世界网格', scope: '上传/预览' },
   { d: '11-10', t: '中断续传上服务端 + 缺海报阻断发布（前后端同口径）', scope: '上传/发布' },
   { d: '11-10', t: '模型类型字典可维护（新增/改名/排序/停用）', scope: '模型管理' },
+  { d: '11-09', t: 'Viewer30 引擎接入后台引擎管理（可绑定）', scope: '引擎管理' },
+  { d: '11-08', t: '碰撞复审回写 + 只读审计脚本', scope: '碰撞/巡检' },
 ];
 
 const FeatureLogCard: React.FC = () => (
   <Card
+    data-block="features"
     size="small"
     style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #722ed1' }}
     styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}

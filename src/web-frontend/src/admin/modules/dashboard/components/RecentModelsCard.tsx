@@ -40,7 +40,7 @@ const RecentModelsCard: React.FC = () => {
         if (!alive) return;
         const list: Row[] = res.data?.data || res.data?.items || [];
         const sorted = [...list].sort((a, b) => String(b.createdAt || b.created_at || '').localeCompare(String(a.createdAt || a.created_at || '')));
-        setRows(sorted.slice(0, 8));
+        setRows(sorted.slice(0, 6));
       })
       .catch((e) => { if (alive) { setRows([]); setErr(e?.message || '读取失败'); } });
     return () => { alive = false; };
@@ -48,6 +48,7 @@ const RecentModelsCard: React.FC = () => {
 
   return (
     <Card
+      data-block="models"
       size="small"
       style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #52c41a' }}
       styles={{ body: { padding: '10px 12px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
