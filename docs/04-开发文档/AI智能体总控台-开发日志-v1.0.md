@@ -6,6 +6,41 @@
 
 ---
 
+## 2026-11-12 · 崩溃取证定案（RESULT_CODE_KILLED）：谁杀了渲染进程 + 修掉探针误报
+
+**用户问**：「这个崩溃问题到底是咱们电脑还是浏览器哪里污染了呢？修复好。哪个进程导致？」
+
+**取证（本机真实读数，全部脚本化）**
+- WER / Application Error（chrome/node/python，近 3 天）：**0 条** → 不是"程序崩溃"；
+- Chrome Crashpad dumps：最新 11-9，今天**无 dump** → 被 `TerminateProcess` 结束不产生转储；
+- Windows 资源耗尽（2004/2005）：**无**；物理 15.7GB/空闲 5.5GB，提交 23GB 空闲；
+- **Display 4101 `igfxn 已停止响应`：11-5 23:22 / 11-5 22:57 / 11-8 12:54 / 11-9 19:27（7 天 4 次）**；
+- **腾讯电脑管家 18.0.29898.211 接管了杀毒**（Defender AV 全关）：`QQPCRTP` 实时防护 + `QQPCTray` 加速球常驻，目录里有历史 `KillProcesses` 记录；
+- 浏览器"污染"排查：IFEO 无劫持、AppInit_DLLs 空、无 Chrome/Edge 策略与强制扩展、`chrome.exe` 签名正常 → **没被污染**；
+- 页面自身：`/admin` JS 堆 ~190MB，来回切 3 次 193→210→197MB **无增长**、无 WebGL 泄漏 → **不是我们的页面把标签搞崩**；
+- `page_sessions`：10 条"疑似崩溃"里 **9 条是 HeadlessChrome/Playwright 探针**（关闭浏览器不发 pagehide）→ **巡检误报**。
+
+**结论（按可能性）**：① 后台标签被"加速/回收"结束（管家加速球 或 Chrome 内存回收）→ 切回即 KILLED；
+② Intel 核显驱动 TDR 重置（7 天 4 次）；③ 15.7GB 上多开（Qoder×5/微信/Vite/3D 标签）逼近上限。
+**不是**服务端故障、不是浏览器中毒。
+
+**代码修复**
+- `page_heartbeat`：`probe` 参数 + `is_probe`/`heap_mb`/`visibility`/`gl_ctx` 四列（自动迁移）；
+  `suspects()` 过滤 `is_probe=1` 与 UA `HeadlessChrome`；前端 `isProbe()`（UA + `navigator.webdriver` + `?probe=1`）+
+  `visibilitychange` 立即心跳（记录"何时被切后台"，便于和管家/回收对账）；
+- 新巡检项 **`gpu_tdr`**（`health_plugins/gpu_tdr.py`）：读 System 日志 Display 4101/4102/4104，24h ≥1 次 medium、≥3 次或 7 天 ≥5 次 high；
+- `page_crash` 详情升级：写明最后 JS 堆、是否后台标签 → "更像被系统/安全软件回收（非页面崩溃）"。
+
+**验证**：`pytest tests` **428 passed**（`test_page_heartbeat.py` 10 passed，新增 5 条）；`tsc -b` 0；
+定向巡检 `kinds=gpu_tdr,page_crash`：`gpu_tdr` 已注册并执行（本机 24h 无 TDR → 不报）；`page_crash` 不再报探针。
+
+**机器侧（需管理员操作，已写进文档）**：管家白名单（项目目录/chrome.exe/node.exe/localhost:5173）+ 关"加速球自动清理后台"；
+更新 Intel 核显驱动；减少并发 3D 标签。
+
+**文档**：`docs/02-设计文档/巡检核心清单与崩溃排查-v1.0.md` §7（证据表 + 处置）；验收清单 6.20。
+
+---
+
 ## 2026-11-12 · 技术雷达抓取节奏（3 天一次 + 手动冷却 + 限流退避）
 
 **用户反馈**：「本次被 GitHub 限流 我们不能时刻抓取的吧？还是三天或者 5 天一次。避免被限流？避免频繁抓取？」

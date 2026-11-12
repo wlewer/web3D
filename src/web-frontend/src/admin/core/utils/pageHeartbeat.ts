@@ -11,6 +11,27 @@
 
 const BEAT_MS = 15000;
 
+/** 自动化探针（Playwright）会话：UA 带 Headless 或 URL 带 ?probe=1 时不上报为"真实用户" */
+function isProbe(): boolean {
+  try {
+    return /HeadlessChrome|Playwright/.test(navigator.userAgent)
+      || (navigator as any).webdriver === true
+      || new URLSearchParams(window.location.search).has('probe');
+  } catch {
+    return false;
+  }
+}
+
+/** 崩溃取证：JS 堆大小 + 标签可见性 + canvas 数（≈WebGL 上下文数；只数不新建，避免额外占显存） */
+function snapshot() {
+  const mem = (performance as any).memory;
+  return {
+    heap_mb: mem?.usedJSHeapSize ? +(mem.usedJSHeapSize / 1048576).toFixed(1) : undefined,
+    visibility: document.visibilityState,
+    gl_ctx: document.getElementsByTagName('canvas').length,
+  };
+}
+
 function sessionId(): string {
   try {
     const key = 'page-session-id';
@@ -27,25 +48,36 @@ function sessionId(): string {
 export function startPageHeartbeat(): () => void {
   if (typeof window === 'undefined') return () => {};
   const sid = sessionId();
+  const probe = isProbe();
   const post = (path: string) => {
     try {
       const token = localStorage.getItem('access_token');
       if (!token) return;
+      const snap = path === 'heartbeat' ? snapshot() : {};
       void fetch(`/api/v1/system/page/${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ session_id: sid, route: `${window.location.pathname}${window.location.search}` }),
+        body: JSON.stringify({
+          session_id: sid,
+          route: `${window.location.pathname}${window.location.search}`,
+          probe,
+          ...snap,
+        }),
         keepalive: true,
       }).catch(() => { /* 心跳失败不影响页面 */ });
     } catch { /* 忽略 */ }
   };
   post('heartbeat');
+  // 标签被隐藏/切回时立刻打一次（隐藏标签最容易被 Chrome 内存回收或被"加速"结束，留个时间点好对账）
+  const onVis = () => post('heartbeat');
+  document.addEventListener('visibilitychange', onVis);
   const timer = window.setInterval(() => post('heartbeat'), BEAT_MS);
   const onLeave = () => post('leave');
   window.addEventListener('pagehide', onLeave);
   window.addEventListener('beforeunload', onLeave);
   return () => {
     window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVis);
     window.removeEventListener('pagehide', onLeave);
     window.removeEventListener('beforeunload', onLeave);
   };

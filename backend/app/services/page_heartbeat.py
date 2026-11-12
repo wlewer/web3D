@@ -28,7 +28,11 @@ CREATE TABLE IF NOT EXISTS page_sessions (
   ua         TEXT,
   started_at TEXT NOT NULL,
   last_seen  TEXT NOT NULL,
-  clean_exit INTEGER DEFAULT 0
+  clean_exit INTEGER DEFAULT 0,
+  is_probe   INTEGER DEFAULT 0,   -- 1=自动化探针（Playwright）会话，崩溃巡检要排除，否则每条探针结束都误报
+  heap_mb    REAL,                -- 最近一次心跳的 JS 堆（MB）：判断是"页面自己吃爆内存"还是"被外部杀掉"
+  visibility TEXT,                -- visible/hidden：隐藏标签最容易被 Chrome 内存回收/管家加速结束
+  gl_ctx     INTEGER DEFAULT 0    -- WebGL 上下文数（3D 页泄漏线索）
 );
 CREATE INDEX IF NOT EXISTS ix_page_seen ON page_sessions(last_seen DESC);
 """
@@ -59,6 +63,14 @@ def init() -> bool:
         c = _conn()
         try:
             c.executescript(_SCHEMA)
+            # 迁移：老库补列（崩溃取证需要 heap/visibility/probe 三列）
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(page_sessions)").fetchall()}
+            for name, ddl in (("is_probe", "INTEGER DEFAULT 0"),
+                              ("heap_mb", "REAL"),
+                              ("visibility", "TEXT"),
+                              ("gl_ctx", "INTEGER DEFAULT 0")):
+                if name not in cols:
+                    c.execute(f"ALTER TABLE page_sessions ADD COLUMN {name} {ddl}")
             # 只保留 7 天
             cut = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
             c.execute("DELETE FROM page_sessions WHERE last_seen < ?", (cut,))
@@ -72,7 +84,9 @@ def init() -> bool:
         return False
 
 
-def beat(session_id: str, route: str, user_id: str = "", ua: str = "") -> bool:
+def beat(session_id: str, route: str, user_id: str = "", ua: str = "",
+         heap_mb: Optional[float] = None, visibility: str = "", gl_ctx: Optional[int] = None,
+         probe: bool = False) -> bool:
     sid = (session_id or "").strip()
     if not sid:
         return False
@@ -83,10 +97,14 @@ def beat(session_id: str, route: str, user_id: str = "", ua: str = "") -> bool:
         c = _conn()
         try:
             c.execute(
-                "INSERT INTO page_sessions(session_id,route,user_id,ua,started_at,last_seen,clean_exit)"
-                " VALUES(?,?,?,?,?,?,0)"
-                " ON CONFLICT(session_id) DO UPDATE SET route=excluded.route, last_seen=excluded.last_seen, clean_exit=0",
-                (sid[:64], (route or "")[:200], (user_id or "")[:64], (ua or "")[:300], now, now),
+                "INSERT INTO page_sessions(session_id,route,user_id,ua,started_at,last_seen,clean_exit,"
+                "is_probe,heap_mb,visibility,gl_ctx)"
+                " VALUES(?,?,?,?,?,?,0,?,?,?,?)"
+                " ON CONFLICT(session_id) DO UPDATE SET route=excluded.route, last_seen=excluded.last_seen,"
+                " clean_exit=0, is_probe=excluded.is_probe, heap_mb=excluded.heap_mb,"
+                " visibility=excluded.visibility, gl_ctx=excluded.gl_ctx",
+                (sid[:64], (route or "")[:200], (user_id or "")[:64], (ua or "")[:300], now, now,
+                 1 if probe else 0, heap_mb, (visibility or "")[:16], int(gl_ctx or 0)),
             )
             c.commit()
             return True
@@ -128,8 +146,10 @@ def suspects(min_age_seconds: int = 180, within_hours: int = 24, limit: int = 20
     try:
         c = _conn(ro=True)
         try:
+            # 排除自动化探针（Playwright 关闭浏览器不会稳定触发 pagehide，若算进来会天天误报）
             rows = c.execute(
                 "SELECT * FROM page_sessions WHERE clean_exit=0 AND last_seen < ? AND last_seen >= ?"
+                " AND COALESCE(is_probe,0)=0 AND COALESCE(ua,'') NOT LIKE '%HeadlessChrome%'"
                 " ORDER BY last_seen DESC LIMIT ?", (older, newer, max(1, min(limit, 100)))
             ).fetchall()
             out = [dict(r) for r in rows]

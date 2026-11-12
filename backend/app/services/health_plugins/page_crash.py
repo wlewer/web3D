@@ -26,10 +26,19 @@ def check_page_crash(ctx: Ctx) -> list:
     out = []
     for r in rows[:5]:
         ua = (r.get("ua") or "")[:80]
+        heap = r.get("heap_mb")
+        vis = r.get("visibility") or "?"
+        # 取证线索：后台标签 + 堆不大 → 更像"被外部结束"（管家加速/OOM killer）；堆很大 → 页面自己吃爆
+        if heap and float(heap) >= 1024:
+            clue = f"最后 JS 堆 {float(heap):.0f}MB（偏大，存在 OOM 风险）"
+        elif vis == "hidden":
+            clue = f"最后处于后台标签、JS 堆 {(f'{float(heap):.0f}MB' if heap else '未知')} → 更像被系统/安全软件回收（非页面崩溃）"
+        else:
+            clue = f"最后 JS 堆 {(f'{float(heap):.0f}MB' if heap else '未知')} · 可见性 {vis}"
         out.append({
             "kind": "page_crashed", "severity": "medium", "subject": r.get("route") or "unknown",
             "detail": (f"页面 {r.get('route') or '?'} 最后心跳 {r.get('last_seen')}（用户 {r.get('user_id') or '?'}），"
-                       f"之后 3 分钟无心跳且**没有正常离开标记** → 疑似渲染进程崩溃（RESULT_CODE_KILLED/OOM/GPU）。"
-                       f" UA: {ua}"),
+                       f"之后 3 分钟无心跳且**没有正常离开标记** → 疑似渲染进程被结束（RESULT_CODE_KILLED/OOM/GPU）。"
+                       f"{clue}。 UA: {ua}"),
         })
     return out
