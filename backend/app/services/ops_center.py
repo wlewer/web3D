@@ -611,6 +611,13 @@ def start_migrate(pg_url: str, mode: str = "upsert", created_by: str = "") -> di
 # ───────────────────── 数据转换（SQLite → PostgreSQL 交付数据）─────────────────────
 CONVERT_DIR = OUT_DIR / "convert"
 
+# ★ 交付红线：这些列的**值**不随包带出去（保留行与结构，值置空；客户在后台自己填）
+#   —— 开发机的真 key / 密码绝不能打进给客户的 SQL（用户明确"不要把整个源码/配置发客户"）。
+MASK_COLUMNS = {
+    "api_key_configs": {"value"},
+    "llm_model_configs": {"api_key", "api_key_encrypted"},
+}
+
 
 def _sql_literal(v) -> str:
     """把 Python 值转成 PostgreSQL 字面量（用于导出的 .sql）。"""
@@ -659,7 +666,7 @@ def convert_preview() -> dict:
 
 def _export_pg_sql(out_path: Path, log, tables: Optional[list] = None) -> dict:
     """把 SQLite 全量导出成 PostgreSQL 可执行脚本（建表 + INSERT ... ON CONFLICT DO NOTHING）。"""
-    from sqlalchemy.schema import CreateTable
+    from sqlalchemy.schema import CreateTable, AddConstraint
     from sqlalchemy.dialects import postgresql
     from app.database import Base
     import app.models  # noqa: F401
@@ -680,17 +687,42 @@ def _export_pg_sql(out_path: Path, log, tables: Optional[list] = None) -> dict:
             f.write("-- Web3D 数据转换（SQLite → PostgreSQL 交付数据）\n")
             f.write(f"-- 生成时间：{_now()}；源：{src}\n")
             f.write("-- 用法：psql -h <主机> -U <用户> -d <库名> -f 本文件\n")
-            f.write("SET client_encoding = 'UTF8';\nBEGIN;\n\n")
+            f.write("SET client_encoding = 'UTF8';\n")
+            f.write("-- 说明：敏感列（api_key_configs.value / llm_model_configs.api_key*）已置空，客户在后台自行填写。\n")
+            f.write("BEGIN;\n\n")
+
+            # ① 原生 ENUM 类型先建（PG 没有 CREATE TYPE IF NOT EXISTS，用 DO 块幂等）
+            from sqlalchemy import Enum as SAEnum
+            seen_enums = {}
+            for t in Base.metadata.sorted_tables:
+                for col in t.columns:
+                    et = col.type
+                    if isinstance(et, SAEnum) and getattr(et, "name", None) and getattr(et, "native_enum", False):
+                        seen_enums[et.name] = list(et.enums)
+            for name, values in seen_enums.items():
+                vals = ", ".join(_sql_literal(v) for v in values)
+                f.write(f"DO $$ BEGIN CREATE TYPE \"{name}\" AS ENUM ({vals}); "
+                        f"EXCEPTION WHEN duplicate_object THEN NULL; END $$;\n")
+            if seen_enums:
+                f.write("\n")
+
             wanted = set(tables) if tables else None
+            made = []
             for t in Base.metadata.sorted_tables:
                 if t.name not in names:
                     continue
                 if wanted is not None and t.name not in wanted:
                     continue
-                ddl = str(CreateTable(t).compile(dialect=pg_dialect)).strip()
+                # 建表先不带外键：tenants/users 这类互相引用（环）按任意顺序建都会失败，
+                # 统一放到所有表建完之后 ALTER TABLE 补（见下方 ③）。
+                try:
+                    ddl = str(CreateTable(t, include_foreign_key_constraints=[]).compile(dialect=pg_dialect)).strip()
+                except TypeError:  # 老版本 SQLAlchemy 兜底
+                    ddl = str(CreateTable(t).compile(dialect=pg_dialect)).strip()
                 if ddl.upper().startswith("CREATE TABLE "):
                     ddl = "CREATE TABLE IF NOT EXISTS " + ddl[len("CREATE TABLE "):]
                 f.write(f"-- {t.name} ----------\n{ddl};\n")
+                made.append(t)
                 cols = [col for col in t.columns]
                 col_names = [col.name for col in cols]
                 # 源表实际列（老库可能缺列，缺的列按 NULL 补齐）
@@ -704,10 +736,15 @@ def _export_pg_sql(out_path: Path, log, tables: Optional[list] = None) -> dict:
                     log(f"[WARN] {t.name}: 读取失败 {e}")
                     continue
                 quoted_cols = ", ".join(f'"{col.name}"' for col in use_cols)
+                mask = MASK_COLUMNS.get(t.name, set())
+                masked_hit = 0
                 for row in rows:
                     vals = []
                     for col in use_cols:
                         raw = row[col.name] if col.name in row.keys() else None
+                        if col.name in mask and raw:
+                            raw = ""
+                            masked_hit += 1
                         try:
                             conv = _convert_value(col.type, raw)
                         except Exception:  # noqa: BLE001
@@ -717,7 +754,27 @@ def _export_pg_sql(out_path: Path, log, tables: Optional[list] = None) -> dict:
                 f.write("\n")
                 tables_done += 1
                 rows_done += len(rows)
-                log(f"[OK]   {t.name}: {len(rows)} 行")
+                log(f"[OK]   {t.name}: {len(rows)} 行" + (f"（掩码敏感值 {masked_hit} 处）" if masked_hit else ""))
+            # ③ 补外键（表都建好了，环依赖也不挡）
+            fk_n = 0
+            for t in made:
+                for fk in t.foreign_key_constraints:
+                    try:
+                        ddl = str(AddConstraint(fk).compile(dialect=pg_dialect)).strip()
+                        f.write(ddl + ";\n")
+                        fk_n += 1
+                    except Exception:  # noqa: BLE001
+                        continue
+            if fk_n:
+                f.write("\n")
+                log(f"[OK]   外键约束 {fk_n} 条（建表后补，兼容环依赖）")
+            # ④ 自增序列对齐（显式写入 id 后，后续新插入不会撞主键）
+            for t in made:
+                pk = list(t.primary_key.columns)
+                if len(pk) == 1 and pk[0].autoincrement is not False:
+                    col = pk[0].name
+                    f.write(f"SELECT setval(pg_get_serial_sequence('{t.name}', '{col}'), "
+                            f"COALESCE((SELECT MAX(\"{col}\") FROM \"{t.name}\"), 1), true);\n")
             f.write("COMMIT;\n")
     finally:
         c.close()

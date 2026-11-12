@@ -20,6 +20,9 @@
   `INSERT … ON CONFLICT DO NOTHING` + `BEGIN/COMMIT`，放 `outputs/ops/convert/`；>20MB 自动压 `.sql.gz`；
 - 可选**同时写入目标 PG**（upsert/overwrite）；
 - 实测：36 表 / 2394 行 → `SQL 87.39MB（gz 63.92MB）`；客户 `psql -f` 导入。
+- 可导入性加固：ENUM 用 DO 块幂等建类型；建表不带外键、末尾 `ALTER TABLE` 补齐（tenants↔users 环依赖）；
+  自增表 `setval` 对齐；**敏感值掩码**（api_key_configs.value / llm_model_configs.api_key* 置空），
+  单测断言"真实 key 不在 SQL 里"。
 
 **打包三档**（页面按钮 + 作业类型 + 产物展示）
 - `pack_frontend`：`npm run build` → dist（实测 998.5MB / 7.78s，exit 0）；

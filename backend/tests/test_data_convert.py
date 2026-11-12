@@ -58,3 +58,22 @@ def test_pack_kinds_include_frontend():
     assert ops.PACK_KINDS["pack_frontend"][1] == "npm:build"
     # 未知类型一律拒绝（安全）
     assert ops.start_pack("npm:run rm")["ok"] is False
+
+
+def test_export_masks_secrets_and_emits_enum_fk_sequence(tmp_path):
+    """交付红线：真实 API key 不能进 SQL；enum/外键/序列必须齐（否则客户导入会失败）。"""
+    out = tmp_path / "a.sql"
+    logs = []
+    res = ops._export_pg_sql(out, logs.append, tables=["api_key_configs", "users"])
+    text = out.read_text(encoding="utf-8")
+    assert res["tables"] == 2
+    # ① 枚举类型（users.role/status 用 native enum）
+    assert "CREATE TYPE" in text and '"user_role"' in text
+    # ② 外键放到建表之后补
+    assert "ALTER TABLE" in text
+    # ③ 自增序列对齐，避免客户后续插入撞主键
+    assert "setval(" in text
+    # ④ 敏感值被置空（开发机真 key 不许出包）
+    assert "HUNYUAN3D_SECRET_ID" in text          # 键名还在（客户可填）
+    assert "AKIDBKQwNnPPGuT2UlbJrCKFICuS4scM5hBW" not in text
+    assert any("掩码" in line for line in logs)
