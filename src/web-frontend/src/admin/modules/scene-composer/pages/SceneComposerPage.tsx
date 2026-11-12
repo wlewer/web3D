@@ -19,7 +19,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Alert, Button, Input, Modal, Spin, Tag, Typography, message, notification } from 'antd';
-import { CopyOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { CloudDownloadOutlined, CopyOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { globalModelCache } from '@/components/3d/engines/GlobalModelCache';
 import { SceneComposerProvider, useComposer } from '../store';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
@@ -144,6 +145,36 @@ function ComposerShell() {
   const exitFlyRef = useRef<(() => void) | null>(null);
   /** ★ 动效试播（2026-09-24）：SceneCanvas 注册，右栏「动效 → 试播」调用（click 触发预览） */
   const motionPreviewRef = useRef<((instanceId: string) => void) | null>(null);
+  /**
+   * ★ 2026-11-12 内存自保（治「老崩溃」的真因）：本页底模是整场高斯，实测 JS 堆 ~1.25GB。
+   *   实测证据：打开 /admin/scene-composer 12s 时堆 397MB → 后续一次性涨到 ~1240MB 并常驻；
+   *   标签切到后台也不会释放 ⇒ 连同设备上其它应用一起把 15.7GB 内存顶到 73%+，
+   *   渲染进程被 Chrome/系统按内存压力回收时整页变成「喔唷，崩溃啦（RESULT_CODE_KILLED）」。
+   *   处置：页面在后台超过 60s 就卸载 3D 画布（Base3DViewer.dispose 会释放 WebGL/贴图/高斯缓冲），
+   *   留一个占位；切回前台自动重挂并重载场景（文档状态在 store/autoSave，不受影响）。
+   */
+  const [canvasSuspended, setCanvasSuspended] = useState(false);
+  useEffect(() => {
+    let timer: number | undefined;
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') {
+        timer = window.setTimeout(() => {
+          setCanvasSuspended(true);
+          // ★ 只卸载画布不够：GlobalModelCache 会跨挂载保留 SplatMesh（设计如此，避免重复下载）。
+          //   实测仅卸载后堆仍占 1240MB；必须把缓存里的高斯本体也淘汰，才能真正把内存还回去。
+          try { globalModelCache.clear(); } catch { /* 清理失败不影响页面 */ }
+        }, 60_000);
+      } else {
+        window.clearTimeout(timer);
+        setCanvasSuspended(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
   /** ★ 选中航点 id（受控提升）：轨道选项栏「删除选中航点」可用性由它决定 */
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
   /**
@@ -842,6 +873,19 @@ function ComposerShell() {
           </aside>
 
           <main className="sc-col sc-col--center">
+            {canvasSuspended ? (
+              <div className="sc-canvas-suspended">
+                <CloudDownloadOutlined style={{ fontSize: 30, color: '#8c8c8c' }} />
+                <div className="sc-canvas-suspended__title">已释放 3D 内存（页面在后台）</div>
+                <div className="sc-canvas-suspended__hint">
+                  整场高斯底模约占 1.2GB 内存，后台挂着会拖垮整台机器并触发「页面崩溃」。
+                  切回本页会自动重新加载场景，也可以点下面按钮立即恢复。
+                </div>
+                <button type="button" className="sc-canvas-suspended__btn" onClick={() => setCanvasSuspended(false)}>
+                  立即恢复
+                </button>
+              </div>
+            ) : (
             <SceneCanvas
               tool={tool}
               onToolChange={setTool}
@@ -866,6 +910,7 @@ function ComposerShell() {
               gotoCameraPoseRef={gotoCameraPoseRef}
               motionPreviewRef={motionPreviewRef}
             />
+            )}
           </main>
 
           <aside

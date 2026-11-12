@@ -6,6 +6,32 @@
 
 ---
 
+## 2026-11-12 · 崩溃根因定量定性：场景编排后台常驻 1.24GB → 后台 60s 自动释放
+
+**用户反馈**：仍在 /admin/settings/schema-dict 崩溃（截图带任务管理器：内存 73%），问"这里的进程自动杀了？"
+
+**实测（强制 GC 后，三次独立）**
+- `/admin/scene-composer` 打开 12~20s 后堆从 ~390MB 一次性涨到 **1,239~1,256MB** 并常驻，**切后台也不降**；
+- 其余页面 165~283MB；用户崩溃的 schema-dict 只有 ~170MB；
+- 根因：`GlobalModelCache` 为了"跨挂载复用、不重复下载"会**跨卸载持有 SplatMesh**；
+  整场高斯底模常驻 + 本机开发栈（Qoder×5/微信/Vite/后端）把 15.7GB 顶到 73% →
+  Chrome 按内存压力回收时优先杀"后台+占得少"的渲染进程（schema-dict）→ `RESULT_CODE_KILLED`
+  （Chromium 自己 `TerminateProcess` 的码，所以无 WER、无 dump）。
+
+**修复（不降画质）**
+- `SceneComposerPage`：`visibilitychange` 隐藏满 60s → 卸载 `SceneCanvas` + **`globalModelCache.clear()`**；
+  切回前台自动重挂重载；中途可「立即恢复」；占位样式 `.sc-canvas-suspended` 沿用编辑器浅色语言。
+- 只卸载不清缓存实测无效（仍 1240MB），必须清缓存——这条已写进代码注释，避免以后改回去。
+
+**验证**
+- `node scripts/verify-hidden-release.mjs`（新增回归）：加载 1236MB → 后台 60s **183MB（释放 1053MB）** →
+  切回 canvas 回来、1239MB（自动重载）；三次 PASS；
+- `node scripts/probe-page-memory.mjs`（新增）：各页堆表格，>500MB 页面 = 无（场景编排在后台态）；
+- `tsc -b` 0 错误。
+- 截图：`docs/04-开发文档/assets/model-test-ui/scene-composer-suspended.png`。
+
+---
+
 ## 2026-11-12 · 后台菜单界面预览（29 个菜单逐页截图 + 10 字说明，随代码提交）
 
 **用户诉求**：「每个菜单界面截图发布到 md 文档，再提交到 Gitee，这样体现界面效果；每个菜单界面简短 10 个字介绍作用功能，方便开发者预览。」
