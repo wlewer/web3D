@@ -62,6 +62,14 @@ function keyOf(p: ErrPayload): string {
  */
 const DEV_HMR_NOISE = /Rendered more hooks than during the previous render|Should have a queue/i;
 
+/**
+ * 第三方库的"弃用提示"不是故障：antd 5 在 React StrictMode 下会打
+ * `findDOMNode is deprecated…`、`[antd: Modal] destroyOnClose is deprecated…` 等 warning。
+ * 它们不代表页面出错、也不可行动（等 antd 升级），**不能进运行时异常台账**，
+ * 否则告警面板被噪声淹没（用户实测：控制台全是这些，反而看不到真正错误）。
+ */
+const LIB_DEPRECATION_NOISE = /is deprecated(\.|\s|$)|\[antd: [^\]]+\]/i;
+
 
 /**
  * 请求被"主动取消"不是故障：路由切换/组件卸载/重复请求会 abort 掉在途请求，
@@ -88,7 +96,9 @@ export function reportError(kind: ErrKind, err: unknown, extra?: { component?: s
         ? err
         : (err as any)?.message || (err as any)?.reason?.message || String(err ?? '未知错误');
     const stack = (err as any)?.stack || (err as any)?.reason?.stack || '';
-    if (import.meta.env?.DEV && DEV_HMR_NOISE.test(msg)) return; // 开发热更噪声，不占异常台账
+    if (import.meta.env?.DEV && (DEV_HMR_NOISE.test(msg) || LIB_DEPRECATION_NOISE.test(msg))) {
+      return; // 开发热更 / 三方弃用提示：不占异常台账（控制台仍可见）
+    }
     enqueue({
       kind,
       message: clip(msg, MAX_MESSAGE),

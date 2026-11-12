@@ -179,7 +179,7 @@ export function ModelPickerDrawer({ open, title, onlySplat = false, spaceOnly = 
   };
 
   return (
-    <Drawer title={title} open={open} onClose={onClose} width={560} destroyOnClose>
+    <Drawer title={title} open={open} onClose={onClose} width={560} destroyOnHidden>
       <Input.Search
         placeholder={tf('搜索模型名 / 格式')}
         allowClear

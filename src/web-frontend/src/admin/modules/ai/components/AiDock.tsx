@@ -163,10 +163,10 @@ export const AiDock: React.FC = () => {
         open={open}
         onClose={() => setOpen(false)}
         closable={false}
-        destroyOnClose
+        destroyOnHidden
         styles={{ body: { padding: 0 } }}
       >
-        {/* destroyOnClose + 条件渲染：抽屉没打开就不初始化 Agent（不给每个后台页加额外开销） */}
+        {/* destroyOnHidden + 条件渲染：抽屉没打开就不初始化 Agent（不给每个后台页加额外开销） */}
         {open && <DockChat onClose={() => setOpen(false)} />}
       </Drawer>
     </>

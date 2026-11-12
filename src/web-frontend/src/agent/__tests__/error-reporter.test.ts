@@ -126,6 +126,21 @@ describe('开发期 HMR 噪声过滤', () => {
   });
 });
 
+describe('第三方弃用提示过滤（antd/React 噪声）', () => {
+  it('DEV 下 antd/findDOMNode 弃用 warning 不进台账，但真实错误照常上报', async () => {
+    mockFetch();
+    __resetErrorReporterForTest();
+    reportError('error', new Error('Warning: findDOMNode is deprecated and will be removed in the next major release.'));
+    reportError('error', new Error("[antd: Modal] `destroyOnClose` is deprecated. Please use `destroyOnHidden` instead."));
+    reportError('error', new Error('真实崩溃前错误'));
+    await flush();
+    const msgs = (calls[0]?.body?.items || []).map((i: any) => i.message);
+    expect(msgs.some((m: string) => m.includes('真实崩溃前错误'))).toBe(true);
+    expect(msgs.some((m: string) => m.includes('findDOMNode'))).toBe(false);
+    expect(msgs.some((m: string) => m.includes('destroyOnClose'))).toBe(false);
+  });
+});
+
 describe('取消请求识别', () => {
   it('axios 取消 / AbortError 不算故障', async () => {
     const { isCanceledError } = await import('../../core/errors/errorReporter');

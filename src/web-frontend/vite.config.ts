@@ -7,6 +7,11 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 
 // https://vite.dev/config/
+// ★ 2026-11-12 稳定性开关：多人同时改代码时，HMR 会把"半成品模块"推给浏览器，
+//   Fast Refresh 反复重试 + 内存上涨 → 渲染进程被回收（RESULT_CODE_KILLED）。
+//   用 `VITE_NO_HMR=1 npm run dev` 启动 = 关闭 HMR，改文件整页刷新（慢一点，但不会崩）。
+const NO_HMR = process.env.VITE_NO_HMR === '1'
+
 export default defineConfig({
   // GitHub Pages 部署需要设置 base 路径
   base: process.env.NODE_ENV === 'production' ? '/web3D/' : '/',
@@ -82,6 +87,8 @@ export default defineConfig({
     //   手机端预览固定 8099（start-preview.bat + adb reverse），Capacitor 壳走设备自身
     //   localhost，与 PC 的 5173/8000 互不相干，无任何冲突。
     strictPort: true,
+    // 见上：VITE_NO_HMR=1 时关闭 HMR（仅 dev；生产构建无关）
+    hmr: NO_HMR ? false : undefined,
     // ★ host: true 允许同一局域网手机访问开发服务器（如 http://192.168.1.4:5173）
     host: true,
     // ★ 2026-11-12：大体积素材目录不进 watcher。

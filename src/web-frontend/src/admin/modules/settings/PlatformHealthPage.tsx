@@ -830,7 +830,7 @@ const PlatformHealthPage: React.FC = () => {
       {/* ===== 配置抽屉：自动巡检（替代原折叠行） ===== */}
       <Drawer
         title={<Space><ThunderboltOutlined />{tf('自动巡检配置')}</Space>}
-        width={520} open={cfgDrawer === 'auto'} onClose={() => setCfgDrawer('')} destroyOnClose
+        width={520} open={cfgDrawer === 'auto'} onClose={() => setCfgDrawer('')} destroyOnHidden
       >
         <Row gutter={[16, 16]} align="middle">
           <Col span={24}>
@@ -870,7 +870,7 @@ const PlatformHealthPage: React.FC = () => {
       {/* ===== 配置抽屉：告警通知（替代原折叠行） ===== */}
       <Drawer
         title={<Space><BellOutlined />{tf('告警通知配置')}</Space>}
-        width={560} open={cfgDrawer === 'notify'} onClose={() => setCfgDrawer('')} destroyOnClose
+        width={560} open={cfgDrawer === 'notify'} onClose={() => setCfgDrawer('')} destroyOnHidden
       >
         <Row gutter={[16, 16]} align="middle">
           <Col span={24}>
@@ -927,7 +927,7 @@ const PlatformHealthPage: React.FC = () => {
       <Drawer
         title={detailRun ? `巡检详情 · run#${detailRun.id}` : '巡检详情'}
         width={760} open={detailOpen} onClose={() => setDetailOpen(false)}
-        destroyOnClose
+        destroyOnHidden
       >
         {!detailRun ? <Empty description={detailLoading ? '加载中…' : '无数据'} /> : (
           <>
@@ -966,7 +966,7 @@ const PlatformHealthPage: React.FC = () => {
       <Drawer
         title={<Space><FilterOutlined />{tf('静默规则')}</Space>}
         width={560} open={cfgDrawer === 'silence'}
-        onClose={() => setCfgDrawer('')} destroyOnClose
+        onClose={() => setCfgDrawer('')} destroyOnHidden
       >
         <Alert
           type="info" showIcon style={{ marginBottom: 12 }}
@@ -1010,7 +1010,7 @@ const PlatformHealthPage: React.FC = () => {
         onOk={submitSilence}
         okText={tf('静默')}
         confirmLoading={silenceBusy}
-        destroyOnClose
+        destroyOnHidden
       >
         {silenceTarget && (
           <div style={{ fontSize: 13, lineHeight: 1.8 }}>
@@ -1044,7 +1044,7 @@ const PlatformHealthPage: React.FC = () => {
       {/* ===== 诊断卡（AI 结论留存） ===== */}
       <Drawer
         title={<Space><HistoryOutlined />{tf('诊断卡')} · {diagTitle}</Space>}
-        width={620} open={diagOpen} onClose={() => setDiagOpen(false)} destroyOnClose
+        width={620} open={diagOpen} onClose={() => setDiagOpen(false)} destroyOnHidden
       >
         <div style={{ fontSize: 11, fontFamily: 'ui-monospace,Consolas,monospace', color: '#8c8c8c', marginBottom: 8, wordBreak: 'break-all' }}>
           {diagFp}

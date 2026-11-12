@@ -309,7 +309,7 @@ export const GrowthDrawer: React.FC<GrowthDrawerProps> = ({ open, onClose }) => 
       width={typeof window !== 'undefined' && window.innerWidth < 900 ? '100%' : 760}
       open={open}
       onClose={onClose}
-      destroyOnClose
+      destroyOnHidden
     >
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, fontSize: 12, color: '#64748b', background: '#f8fafc', padding: '8px 10px', borderRadius: 8 }}>
         <WarningOutlined style={{ color: '#f59e0b', marginTop: 2 }} />

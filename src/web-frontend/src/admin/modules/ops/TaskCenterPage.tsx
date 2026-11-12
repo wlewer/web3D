@@ -273,7 +273,7 @@ export const TaskCenterPage: React.FC = () => {
       <Modal
         open={formOpen} title={editing ? tf('编辑任务') : tf('新增任务')} width={720}
         onCancel={() => setFormOpen(false)} onOk={() => void submitForm()} confirmLoading={saving}
-        okText={tf('保存')} cancelText={tf('取消')} destroyOnClose
+        okText={tf('保存')} cancelText={tf('取消')} destroyOnHidden
       >
         <Form form={form} layout="vertical" size="small">
           <Row gutter={12}>
