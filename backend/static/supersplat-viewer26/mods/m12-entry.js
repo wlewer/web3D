@@ -986,10 +986,23 @@ const main = async (canvas, settingsJson, config) => {
         if (_ic)
             _ic.enabled = false;
         // 1. 在禁用输入的同一同步块内读取相机状态——保证是用户点击保存那一瞬间的相机
-        const snapshot = JSON.stringify(captureCameraState(viewer.cameraManager, global.state));
+        const cam = viewer.cameraManager.camera;
+        const _snapObj = captureCameraState(viewer.cameraManager, global.state);
+        // ★ 2026-11-12：快照额外记录**纵向 FOV**（构图单一真源）。消费端一律按 vfov 还原，
+        //   宽屏/方形/竖屏构图一致；旧库没有 vfov ⇒ 消费端把 fov 当纵向（= 当时方形海报的口径）。
+        try {
+            const _cv = _app && _app.graphicsDevice && _app.graphicsDevice.canvas;
+            const _aspect = Math.max(1e-6, ((_cv && _cv.width) || 1) / ((_cv && _cv.height) || 1));
+            const _camEnt = (global && global.camera) || (_app && _app.root.findByName('camera'));
+            const _hfov = !!(_camEnt && _camEnt.camera && _camEnt.camera.horizontalFov);
+            _snapObj.hfov = _hfov;
+            _snapObj.vfov = _hfov
+                ? (2 * Math.atan(Math.tan((cam.fov * Math.PI) / 360)) / _aspect) * (180 / Math.PI)
+                : cam.fov;
+        } catch (_e) { /* 取不到画布/相机就只存 fov（旧口径） */ }
+        const snapshot = JSON.stringify(_snapObj);
         let dataUrl = '';
         // 2. 防御性保存相机完整位姿 + FOV
-        const cam = viewer.cameraManager.camera;
         const _camSnapshot = {
             fov: cam.fov,
             focalLength: cam.focalLength,

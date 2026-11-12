@@ -600,11 +600,27 @@ class Capture {
             renderTarget: camera.renderTarget,
             aspectRatioMode: camera.aspectRatioMode,
             aspectRatio: camera.aspectRatio,
-            horizontalFov: camera.horizontalFov
+            horizontalFov: camera.horizontalFov,
+            fov: camera.fov
         };
         try {
+            // ★ 2026-11-12「海报比预览大一圈/前后端不一致」：
+            //   抓拍目标是 1:1 方形 ⇒ horizontalFov=false，此时 fov 被当**纵向**角度用。
+            //   但宽屏预览里的 75° 是**横向**角度，直接沿用会让海报比取景框大一截。
+            //   这里先把当前画面的纵向 FOV 算出来，方形抓拍就用它 ⇒ 海报纵向构图 == 用户看到的预览。
+            let _liveVfov = saved.fov;
+            if (camera.horizontalFov) {
+                const _aspect = Math.max(1e-6, (device.width || 1) / (device.height || 1));
+                _liveVfov = (2 * Math.atan(Math.tan((saved.fov * Math.PI) / 360)) / _aspect) * (180 / Math.PI);
+            }
             camera.aspectRatioMode = ASPECT_AUTO; // aspect follows the target dims
-            camera.horizontalFov = srcW >= srcH;
+            // ★ 一律按**纵向** FOV 抓拍：垂直取景 == 用户预览看到的取景（水平方向随目标宽高自适应）。
+            //   旧写法用 srcW>=srcH 判定 ⇒ 1:1 方形（768²）会落到"横向 75°"⇒ 海报比预览小一圈。
+            camera.horizontalFov = false;
+            camera.fov = _liveVfov;
+            // ★ m10 的 applyCamera 每帧都会用相机管理器的 fov 覆盖组件 ⇒ 抓拍期间必须上锁
+            window.__wbCaptureFov = { fov: _liveVfov, vertical: true };
+            console.log('[wb:fov] 抓拍纵向 FOV=', _liveVfov.toFixed(2));
             this.setCameraTarget(srcRT);
             if (time !== undefined && scrub) {
                 scrub(time);
@@ -621,6 +637,7 @@ class Capture {
                 camera.aspectRatioMode = saved.aspectRatioMode;
                 camera.aspectRatio = saved.aspectRatio;
                 camera.horizontalFov = saved.horizontalFov;
+                camera.fov = saved.fov;
                 this.setCameraTarget(saved.renderTarget);
                 this.app.render();      // 同步出帧 ⇒ 合成器拿到的仍是完整场景
             } catch (_repaintErr) {
@@ -645,9 +662,11 @@ class Capture {
             return { width: outW, height: outH, data: btoa(chunks.join('')) };
         }
         finally {
+            window.__wbCaptureFov = null;
             camera.aspectRatioMode = saved.aspectRatioMode;
             camera.aspectRatio = saved.aspectRatio;
             camera.horizontalFov = saved.horizontalFov;
+            camera.fov = saved.fov;
             this.setCameraTarget(saved.renderTarget);
             this.app.renderNextFrame = true;
         }
@@ -661,11 +680,22 @@ const captureCameraState = (cm, state) => ({
     fov: cm.camera.fov,
     mode: state.cameraMode
 });
+// ★ 2026-11-12：保存镜头的 FOV 语义（纵向）。挂在模块级 + window 句柄，
+//   不写进 global.state（该对象运行时被包装，自定义键写入不生效，实测直接读回 undefined）。
+let _wbVerticalFov = false;
+try {
+    window.__wbVerticalFov = () => _wbVerticalFov;
+} catch (_e) { /* 非浏览器环境忽略 */ }
 const restoreCameraState = (cm, state, snapshot) => {
     cm.camera.position.set(snapshot.position[0], snapshot.position[1], snapshot.position[2]);
     cm.camera.angles.set(snapshot.angles[0], snapshot.angles[1], snapshot.angles[2]);
     cm.camera.distance = snapshot.distance;
-    cm.camera.fov = snapshot.fov;
+    // ★ 2026-11-12：镜头 FOV 一律按**纵向**消费（vfov 优先；旧库没有 vfov ⇒ fov 就是海报的纵向值），
+    //   并置位 state.wbVerticalFov 让 m10 的 applyCamera 不再按宽高切横向 FOV。
+    const _vfov = Number.isFinite(snapshot.vfov) ? snapshot.vfov : snapshot.fov;
+    cm.camera.fov = _vfov;
+    _wbVerticalFov = true;
+    console.log('[wb:fov] 保存镜头按纵向 FOV 还原：vfov=', _vfov);
     // Mode change (if any) fires cameraMode:changed which runs the new
     // controller's onEnter against our just-set pose; snap() then cancels
     // the resulting transition lerp. Same-mode case: snap() re-seeds the

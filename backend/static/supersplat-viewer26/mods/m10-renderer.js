@@ -273,7 +273,27 @@ class Viewer {
             cameraEntity.setPosition(camera.position);
             cameraEntity.setEulerAngles(camera.angles);
             cameraEntity.camera.fov = camera.fov;
-            cameraEntity.camera.horizontalFov = graphicsDevice.width > graphicsDevice.height;
+            // ★ 2026-11-12「保存镜头前后端不一致」根因修复：
+            //   海报是**方形**抓拍（fov 当纵向用），而宽屏预览把同一个 75° 当**横向**用
+            //   ⇒ 纵向可视范围从 75° 缩到 ~40°，模型被放大近 2 倍（用户实证：后台全身、前台只剩半身）。
+            //   ⇒ 只要本页带着保存镜头（URL ?camera= 或 restoreCameraState 已应用），一律按**纵向**
+            //     FOV 渲染：优先用快照 vfov（新库），旧库没有 vfov 就把 fov 当纵向（= 当时方形海报口径）。
+            //   自动取景（无任何保存镜头）仍保持引擎原行为，不影响其它页面。
+            const _capLock = window.__wbCaptureFov || null;
+            const _cfgCam = config && config.camera;
+            const _pinVert = (typeof window.__wbVerticalFov === 'function' && window.__wbVerticalFov() === true) || !!_cfgCam;
+            const _vfovCfg = _cfgCam
+                ? (Number.isFinite(_cfgCam.vfov) ? _cfgCam.vfov : (Number.isFinite(_cfgCam.fov) ? _cfgCam.fov : null))
+                : null;
+            if (_capLock) {
+                // 抓拍帧：按锁定的纵向 FOV 渲染（海报/缩略图），不受相机管理器逐帧覆盖
+                cameraEntity.camera.fov = _capLock.fov;
+                cameraEntity.camera.horizontalFov = false;
+            }
+            else {
+                if (_pinVert && _vfovCfg != null) cameraEntity.camera.fov = _vfovCfg;
+                cameraEntity.camera.horizontalFov = _pinVert ? false : (graphicsDevice.width > graphicsDevice.height);
+            }
             // fit clipping planes to bounding box
             const boundRadius = sceneBound.halfExtents.length();
             // calculate the forward distance between the camera to the bound center
