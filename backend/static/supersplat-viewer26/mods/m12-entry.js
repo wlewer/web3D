@@ -72,6 +72,24 @@ const loadGsplat = async (app, config, progressCallback) => {
                     return [e.x || 0, e.y || 0, e.z || 0];
                 } catch (e) { return [0, 0, 180]; }
             };
+            // ★ 2026-11-12：姿态整体写入（旋转度 + 位移米）——「移动」工具的功劳与「撤销」都走这里
+            window.__wbSetModelPose = (rotDeg, pos) => {
+                try {
+                    if (Array.isArray(rotDeg) && rotDeg.length === 3) {
+                        entity.setLocalEulerAngles(rotDeg[0], rotDeg[1], rotDeg[2]);
+                    }
+                    if (Array.isArray(pos) && pos.length === 3) {
+                        entity.setLocalPosition(pos[0], pos[1], pos[2]);
+                    }
+                    return true;
+                } catch (e) { return false; }
+            };
+            window.__wbGetModelPosition = () => {
+                try {
+                    const p = entity.getLocalPosition();
+                    return [p.x, p.y, p.z];
+                } catch (e) { return [0, 0, 0]; }
+            };
             resolve(entity);
         });
         let watermark = 0;
@@ -157,92 +175,112 @@ const createApp = async (canvas, config) => {
     // texture asset starts loading, otherwise the <img> is fetched without the
     // crossorigin attribute and WebGL rejects it with SecurityError)
     app.loader.getHandler('texture').imgParser.crossOrigin = 'anonymous';
-    // ===== ★ 2026-11-11：世界坐标网格（对齐官方编辑器：灰格 + 红X / 蓝Z 轴）=====
-    //   旋转模式下由父页 postMessage('wb:grid') 开/关；按场景包围盒自适应尺寸与地面高度。
+    // ===== ★ 2026-11-12：世界坐标网格（对齐官方编辑器：十年尺度分层 + 径向淡出）=====
+    //   旋转/移动模式下由父页 postMessage('wb:grid') 开/关；贴模型包围盒最低点。
+    //   ★ 为什么不再用「单一固定范围线框」（2026-11-12 用户截图实证）：
+    //     低机位看地面时，固定半宽的网格外沿会切出一条直线，线外全黑（"被切断黑屏一片"）；
+    //     远处的 1m 线在透视下还会挤成一条白带（摩尔纹）。
+    //   官方 infinite-grid 的口径是「按像素尺度分十年层、逐层淡出」。这里用等价的线框实现：
+    //     · 三档十年层：1m（近场 44m）/ 5m（中景 160m）/ 25m（远景 420m）；
+    //     · 每档在半径 70% 处开始逐顶点 alpha 淡出到 0 ⇒ 看不到边界，也没有白带；
+    //     · 顶点色同时承载颜色与 alpha（emissiveVertexColor='rgb' + opacityVertexColor='a'）。
     let _wbGridEntity = null;
-    const _wbMakeLineMesh = (positions, indices) => {
-        const mesh = new Mesh(app.graphicsDevice);
-        mesh.clear(true, false);
-        mesh.setPositions(positions);
-        mesh.setIndices(indices);
-        mesh.update(PRIMITIVE_LINES);
-        return mesh;
-    };
-    const _wbNiceStep = (raw) => {
-        const pow = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1e-6))));
-        const n = raw / pow;
-        const m = n >= 5 ? 5 : n >= 2 ? 2 : 1;
-        return m * pow;
-    };
     window.__wbSetGridVisible = (on) => {
         try {
             if (_wbGridEntity) { _wbGridEntity.destroy(); _wbGridEntity = null; }
+            // 编辑模式标志：m10 的 applyCamera 据此放宽远平面（网格不会被 farClip 裁出硬边）
+            window.__wbEditGridOn = !!on;
             if (!on) { window.__wbGridOn = false; return false; }
             const sb = window.__wbSceneBound;
-            const cx0 = sb && sb.center ? sb.center.x : 0;
-            const cz0 = sb && sb.center ? sb.center.z : 0;
-            const y0 = sb && sb.min ? sb.min.y + 0.002 : 0;
-            // 范围随相机距离（官方编辑器口径：1m 一格、每 5m 主线、贴地）
-            let camDist = 12;
-            try {
-                const camEnt = app.root.findByName('camera');
-                if (camEnt) camDist = camEnt.getPosition().distance(new Vec3(cx0, y0, cz0));
-            } catch (_e) { /* ignore */ }
-            const unit = 1;
-            const half = Math.max(12, Math.min(60, Math.round(camDist * 3)));
-            const cx = Math.round(cx0 / unit) * unit;
-            const cz = Math.round(cz0 / unit) * unit;
-            const n = Math.floor(half / unit);
-
-            const minorPos = []; const minorIdx = [];
-            const majorPos = []; const majorIdx = [];
-            const push = (pos, idx, x1, z1, x2, z2, y) => {
-                pos.push(x1, y, z1, x2, y, z2);
-                idx.push(idx.length, idx.length + 1);
+            // sceneBound 是 AABB（没有 .min）⇒ 最低点 = center.y - halfExtents.y
+            const y0 = (sb && sb.center && sb.halfExtents)
+                ? (sb.center.y - sb.halfExtents.y + 0.002)
+                : 0;
+            const cx = Math.round(sb && sb.center ? sb.center.x : 0);
+            const cz = Math.round(sb && sb.center ? sb.center.z : 0);
+            const pos = [];
+            const col = [];
+            const idx = [];
+            // 一条线按 sub 米分段，逐顶点算径向淡出（超过 70% 半径后线性淡到 0）
+            // 颜色在顶点上直接给出"实际亮度"（不透明度用抖动实现，见材质处）；alpha 只承载径向淡出
+            const emit = (x1, z1, x2, z2, rgb, k, R, sub) => {
+                const len = Math.hypot(x2 - x1, z2 - z1);
+                const n = Math.max(1, Math.ceil(len / sub));
+                const fade0 = R * 0.55;
+                let prev = -1;
+                for (let i = 0; i <= n; i++) {
+                    const t = i / n;
+                    const x = x1 + (x2 - x1) * t;
+                    const z = z1 + (z2 - z1) * t;
+                    const d = Math.hypot(x - cx, z - cz);
+                    const f = d <= fade0 ? 1 : Math.max(0, (R - d) / (R - fade0));
+                    if (f <= 0.002) { prev = -1; continue; }
+                    pos.push(x, y0, z);
+                    // ★ 淡出用"亮度→0"而不是 alpha：本引擎 splat 不写深度，网格只能用不透明 pass 才
+                    //   画在模型之下；若再用 alpha 抖动淡出，远处密排线会变成一片雪花噪点。
+                    //   预览底色是黑 ⇒ 亮度渐隐与透明度渐隐视觉等价，且线条始终干净。
+                    col.push(rgb[0] * k * f * 255, rgb[1] * k * f * 255, rgb[2] * k * f * 255, 255);
+                    const cur = pos.length / 3 - 1;
+                    if (prev >= 0) idx.push(prev, cur);
+                    prev = cur;
+                }
             };
-            for (let i = -n; i <= n; i++) {
-                if (i === 0) continue; // 主轴单独用彩色线画
-                const off = i * unit;
-                const isMajor = i % 5 === 0;
-                const P = isMajor ? majorPos : minorPos;
-                const I = isMajor ? majorIdx : minorIdx;
-                push(P, I, cx - half, cz + off, cx + half, cz + off, y0);
-                push(P, I, cx + off, cz - half, cx + off, cz + half, y0);
+            const bands = [
+                { step: 1, R: 44, rgb: [0.68, 0.73, 0.80], k: 0.52, sub: 2 },
+                { step: 5, R: 100, rgb: [0.74, 0.79, 0.86], k: 0.56, sub: 10 },
+                { step: 25, R: 180, rgb: [0.80, 0.85, 0.92], k: 0.60, sub: 25 }
+            ];
+            for (let k = 0; k < bands.length; k++) {
+                const bd = bands[k];
+                const n = Math.floor(bd.R / bd.step);
+                for (let i = -n; i <= n; i++) {
+                    if (i === 0) continue; // 主轴单独用彩色线画
+                    const off = i * bd.step;
+                    emit(cx - bd.R, cz + off, cx + bd.R, cz + off, bd.rgb, bd.k, bd.R, bd.sub);
+                    emit(cx + off, cz - bd.R, cx + off, cz + bd.R, bd.rgb, bd.k, bd.R, bd.sub);
+                }
             }
-            const xPos = [cx - half, y0 + 0.004, cz, cx + half, y0 + 0.004, cz];
-            const zPos = [cx, y0 + 0.004, cz - half, cx, y0 + 0.004, cz + half];
+            // 红 X / 蓝 Z 轴：穿过模型中心，端点同样淡出，不会在画面里突然断头
+            emit(cx - 200, cz, cx + 200, cz, [0.96, 0.30, 0.30], 1.0, 200, 20);
+            emit(cx, cz - 200, cx, cz + 200, [0.32, 0.54, 1.0], 1.0, 200, 20);
 
-            const mkMat = (r, g, b, a) => {
-                const m = new StandardMaterial();
-                m.useLighting = false;
-                m.diffuse = new Color(0, 0, 0, 0);
-                m.emissive = new Color(r, g, b);
-                m.opacity = a;
-                m.blendType = BLEND_NORMAL;
-                m.depthWrite = false;
-                m.update();
-                return m;
-            };
-            const mis = [];
-            if (minorIdx.length) {
-                const mi = new MeshInstance(_wbMakeLineMesh(minorPos, minorIdx), mkMat(0.70, 0.74, 0.80, 0.42));
-                mi.cull = false; mis.push(mi);
-            }
-            if (majorIdx.length) {
-                const mi = new MeshInstance(_wbMakeLineMesh(majorPos, majorIdx), mkMat(0.82, 0.86, 0.92, 0.7));
-                mi.cull = false; mis.push(mi);
-            }
-            const xMI = new MeshInstance(_wbMakeLineMesh(xPos, [0, 1]), mkMat(0.95, 0.25, 0.25, 0.95));
-            xMI.cull = false; mis.push(xMI);
-            const zMI = new MeshInstance(_wbMakeLineMesh(zPos, [0, 1]), mkMat(0.28, 0.5, 1, 0.95));
-            zMI.cull = false; mis.push(zMI);
-
+            const mesh = new Mesh(app.graphicsDevice);
+            mesh.clear(true, false);
+            mesh.setPositions(pos);
+            mesh.setColors32(col, pos.length / 3);
+            mesh.setIndices(idx);
+            mesh.update(PRIMITIVE_LINES);
+            const mat = new StandardMaterial();
+            mat.useLighting = false;
+            mat.useSkybox = false;
+            mat.useFog = false;
+            mat.useTonemap = false;
+            mat.ambient = new Color(0, 0, 0);
+            mat.diffuse = new Color(0, 0, 0);
+            mat.specular = new Color(0, 0, 0);
+            mat.emissive = new Color(1, 1, 1);
+            mat.emissiveVertexColor = true;
+            mat.emissiveVertexColorChannel = 'rgb';
+            mat.opacityVertexColor = true;
+            mat.opacityVertexColorChannel = 'a';
+            mat.opacity = 1;
+            // ★ 2026-11-12 遮挡顺序：splat 渲染不写深度且排在透明 pass，若网格也用混合
+            //   就会被画在模型之上（实测"网格线穿透模型"）。改为不透明 pass + 抖动透明
+            //   （bayer8，与官方 dither 思路一致）⇒ 先画地面、再由模型覆盖，远近遮挡正确。
+            mat.blendType = BLEND_NONE;
+            mat.depthWrite = true;
+            mat.update();
+            const mi = new MeshInstance(mesh, mat);
+            mi.cull = false;
             const ent = new Entity('wb-world-grid');
-            ent.addComponent('render', { meshInstances: mis, castShadows: false, receiveShadows: false });
+            ent.addComponent('render', { meshInstances: [mi], castShadows: false, receiveShadows: false });
             app.root.addChild(ent);
             _wbGridEntity = ent;
             window.__wbGridOn = true;
-            window.__wbGridInfo = { unit, majorEvery: 5, extent: half, y: y0 };
+            window.__wbGridInfo = {
+                unit: 1, majorEvery: 5, extent: 180, y: y0,
+                bands: bands.map(b => ({ step: b.step, extent: b.R }))
+            };
             return true;
         } catch (err) {
             console.log('[wb-grid] failed', err);
@@ -251,29 +289,46 @@ const createApp = async (canvas, config) => {
         }
     };
 
-    // ===== ★ 2026-11-12：官方 PlayCanvas RotateGizmo（上传向导「旋转」工具）=====
-    //   需求：后台上传向导要"直接在模型上的旋转工具"= 官方 SuperSplat 编辑器同款。
+    // ===== ★ 2026-11-12：官方 PlayCanvas 变换 gizmo（上传向导「移动 / 旋转」工具）=====
+    //   需求：后台上传向导要"直接在模型上的变换工具"= 官方 SuperSplat 编辑器同款
+    //        （官方 TransformTool：移动(1) / 旋转(2) 两个档位，各自一个 gizmo）。
     //   实现：m32-wb-official-gizmo.js 原样搬入 playcanvas/extras/gizmo 源码（见生成器
     //         backend/scripts/build_official_gizmo.mjs），这里只做装配：
     //     - 独立 Layer（clearDepthBuffer）⇒ 始终盖在模型上；
-    //     - rotationMode='orbit'（官方 RotateTool 同款）；
-    //     - 直接 attach 到模型实体（不引入官方 pivot/handler 体系）⇒ 转的就是模型自身；
+    //     - 旋转档 rotationMode='orbit' + local（官方 RotateTool 同款）；
+    //       移动档 coordSpace='world'（X/Z 水平、Y 竖直，与地面网格一致）；
+    //     - 直接 attach 到模型实体（不引入官方 pivot/handler 体系）⇒ 转/移的就是模型自身；
     //     - 官方把监听挂 canvas 上，会和 viewer26 相机输入抢同一事件 ⇒ 这里摘掉，
-    //       改用 document 捕获层驱动：命中环才截断（stopImmediatePropagation），
+    //       改用 document 捕获层驱动：命中拖柄才截断（stopImmediatePropagation），
     //       空白处照常环绕、滚轮照常缩放；
     //     - 按需渲染（autoRender 关闭）⇒ 拖拽/hover 时主动 renderNextFrame。
-    let _wbGizmo = null;
+    let _wbGizmo = null;              // 当前挂载的 gizmo（document 捕获层驱动它）
+    let _wbGizmoMode = 'rotate';
+    const _wbGizmos = { rotate: null, translate: null };
     let _wbGizmoLayer = null;
     let _wbGizmoDragging = false;
     let _wbGizmoBridge = null;
     const _wbGizmoCanvas = () => app.graphicsDevice.canvas;
     const _wbGizmoSize = () => {
-        // ★ 2026-11-12：官方 gizmo 是“屏幕恒定尺寸”。此前用 CSS clientHeight 计算，
-        //   在 DPR=2 屏上 screen px = 0.075*size*canvas.height(设备像素) ⇒ 环半径翻倍（实测 ~160px）。
-        //   改用设备像素高：950/H_device ⇒ DPR1/DPR2 都约 70px 半径。
+        // 屏幕恒定尺寸。官方 TransformTool 口径 size = 1200 / max(clientW, clientH)（CSS 像素、
+        // 假设 DPR=1）；本引擎按设备像素算屏幕尺寸 ⇒ 统一换算成设备像素 max(W,H)，
+        // 系数 320：实拍环直径约占画布高 10%，与官方编辑器观感一致。
         const c = _wbGizmoCanvas();
-        return 640 / Math.max(1, c.height || (c.clientHeight || 1) * (window.devicePixelRatio || 1));
+        const w = c.width || (c.clientWidth || 1) * (window.devicePixelRatio || 1);
+        const h = c.height || (c.clientHeight || 1) * (window.devicePixelRatio || 1);
+        return 840 / Math.max(1, Math.max(w, h));
     };
+    const _wbGizmoPose = () => {
+        // 模型实体的当前姿态（度 + 米），随拖拽实时回报父页
+        const ent = window.__wbEntity;
+        if (!ent) return null;
+        try {
+            const e = ent.getLocalEulerAngles();
+            const p = ent.getLocalPosition();
+            return { rotation: [e.x || 0, e.y || 0, e.z || 0], position: [p.x, p.y, p.z] };
+        } catch (_e) { return null; }
+    };
+    window.__wbGizmoPose = _wbGizmoPose;
     const _wbGizmoDropBridge = () => {
         if (!_wbGizmoBridge) return;
         document.removeEventListener('pointerdown', _wbGizmoBridge.down, true);
@@ -282,10 +337,60 @@ const createApp = async (canvas, config) => {
         document.removeEventListener('pointercancel', _wbGizmoBridge.up, true);
         _wbGizmoBridge = null;
     };
-    window.__wbSetGizmoVisible = (on) => {
+    const _wbGizmoCreate = (mode, camEnt) => {
+        const lib = window.__wbOfficialGizmo;
+        if (!_wbGizmoLayer) {
+            const exist = app.scene.layers.layerList.find(l => l && l.name === 'WbEditGizmo');
+            _wbGizmoLayer = exist || lib.Gizmo.createLayer(app, 'WbEditGizmo');
+        }
+        const g = mode === 'translate'
+            ? new lib.TranslateGizmo(camEnt.camera, _wbGizmoLayer)
+            : new lib.RotateGizmo(camEnt.camera, _wbGizmoLayer);
+        if (mode === 'translate') {
+            g.coordSpace = 'world';
+        } else {
+            g.rotationMode = 'orbit';
+            g.coordSpace = 'local';
+        }
+        g.snap = false;
+        g.size = _wbGizmoSize();
+        // 官方自带 canvas 监听会与相机输入冲突（同一元素上的监听无法靠 stopPropagation 拦截）
+        const cv = _wbGizmoCanvas();
+        cv.removeEventListener('pointerdown', g._onPointerDown);
+        cv.removeEventListener('pointermove', g._onPointerMove);
+        cv.removeEventListener('pointerup', g._onPointerUp);
+        g.on('render:update', () => { app.renderNextFrame = true; });
+        g.on('transform:start', () => { _wbGizmoDragging = true; });
+        g.on('transform:move', () => {
+            app.renderNextFrame = true;
+            const pose = _wbGizmoPose();
+            if (pose) {
+                try {
+                    window.parent.postMessage({
+                        type: 'wb:gizmo-move', mode, rotation: pose.rotation, position: pose.position
+                    }, '*');
+                } catch (_e) { /* ignore */ }
+            }
+        });
+        g.on('transform:end', () => {
+            _wbGizmoDragging = false;
+            app.renderNextFrame = true;
+            const pose = _wbGizmoPose();
+            if (pose) {
+                try {
+                    window.parent.postMessage({
+                        type: 'wb:gizmo-done', mode, rotation: pose.rotation, position: pose.position
+                    }, '*');
+                } catch (_e) { /* ignore */ }
+            }
+        });
+        return g;
+    };
+    /** on=false 关闭；on=true 时 mode 决定档位（rotate | translate），同一时刻只挂一个 */
+    window.__wbSetGizmoVisible = (on, mode) => {
         try {
             const lib = window.__wbOfficialGizmo;
-            if (!lib || !lib.RotateGizmo) {
+            if (!lib || !lib.RotateGizmo || !lib.TranslateGizmo) {
                 return { ok: false, reason: 'gizmo-lib-missing' };
             }
             if (!on) {
@@ -297,7 +402,7 @@ const createApp = async (canvas, config) => {
                 _wbGizmoDragging = false;
                 window.__wbGizmoOn = false;
                 app.renderNextFrame = true;
-                return { ok: true };
+                return { ok: true, visible: false };
             }
             const ent = window.__wbEntity;
             if (!ent) {
@@ -307,42 +412,20 @@ const createApp = async (canvas, config) => {
             if (!camEnt || !camEnt.camera) {
                 return { ok: false, reason: 'camera-not-ready' };
             }
-            if (!_wbGizmoLayer) {
-                _wbGizmoLayer = lib.Gizmo.createLayer(app, 'WbRotateGizmo');
+            const want = mode === 'translate' ? 'translate' : 'rotate';
+            // 换档：先摘掉旧档（detach + 停用），两条 gizmo 共用同一个 Layer
+            if (_wbGizmo && _wbGizmoMode !== want) {
+                _wbGizmo.detach();
+                _wbGizmo.root.enabled = false;
+                _wbGizmo = null;
             }
-            if (!_wbGizmo) {
-                _wbGizmo = new lib.RotateGizmo(camEnt.camera, _wbGizmoLayer);
-                _wbGizmo.rotationMode = 'orbit';
-                _wbGizmo.coordSpace = 'local';
-                _wbGizmo.snap = false;
-                _wbGizmo.size = _wbGizmoSize();
-                // 官方自带 canvas 监听会与相机输入冲突（同一元素上的监听无法靠 stopPropagation 拦截）
-                const cv = _wbGizmoCanvas();
-                cv.removeEventListener('pointerdown', _wbGizmo._onPointerDown);
-                cv.removeEventListener('pointermove', _wbGizmo._onPointerMove);
-                cv.removeEventListener('pointerup', _wbGizmo._onPointerUp);
-                _wbGizmo.on('render:update', () => { app.renderNextFrame = true; });
-                _wbGizmo.on('transform:start', () => { _wbGizmoDragging = true; });
-                _wbGizmo.on('transform:move', () => {
-                    app.renderNextFrame = true;
-                    try {
-                        const e = ent.getLocalEulerAngles();
-                        window.parent.postMessage({ type: 'wb:gizmo-move', rotation: [e.x, e.y, e.z] }, '*');
-                    } catch (_e) { /* ignore */ }
-                });
-                _wbGizmo.on('transform:end', () => {
-                    _wbGizmoDragging = false;
-                    app.renderNextFrame = true;
-                    try {
-                        const e = ent.getLocalEulerAngles();
-                        window.parent.postMessage({ type: 'wb:gizmo-done', rotation: [e.x, e.y, e.z] }, '*');
-                    } catch (_e) { /* ignore */ }
-                });
-            }
+            if (!_wbGizmos[want]) _wbGizmos[want] = _wbGizmoCreate(want, camEnt);
+            _wbGizmo = _wbGizmos[want];
+            _wbGizmoMode = want;
             _wbGizmo.camera = camEnt.camera;
             _wbGizmo.size = _wbGizmoSize();
             _wbGizmo.attach([ent]);
-            // document 捕获层（早于 canvas 上的相机输入监听）：命中环才拦截
+            // document 捕获层（早于 canvas 上的相机输入监听）：命中拖柄才拦截
             if (!_wbGizmoBridge) {
                 const down = (e) => {
                     if (!_wbGizmo || !_wbGizmo.enabled) return;
@@ -388,7 +471,7 @@ const createApp = async (canvas, config) => {
                 centerN = [sp0.x / Math.max(1, cv.width), sp0.y / Math.max(1, cv.height)];
             } catch (_e) { /* 投影失败不影响功能 */ }
             return {
-                ok: true, size: _wbGizmo.size, ringN, centerN,
+                ok: true, mode: want, size: _wbGizmo.size, ringN, centerN,
                 scale: _wbGizmo._scale, enabled: _wbGizmo.enabled
             };
         } catch (err) {
@@ -397,6 +480,56 @@ const createApp = async (canvas, config) => {
             return { ok: false, reason: (err && err.message) || String(err) };
         }
     };
+    // 调试/标定钩子（只读+尺寸覆盖，不参与业务）：离线量环的屏幕像素尺寸用
+    window.__wbGizmoDebug = () => ({
+        on: !!window.__wbGizmoOn,
+        mode: _wbGizmoMode,
+        size: _wbGizmo ? _wbGizmo.size : null,
+        scale: _wbGizmo ? _wbGizmo._scale : null,
+        layerIndex: _wbGizmoLayer ? app.scene.layers.layerList.indexOf(_wbGizmoLayer) : null,
+        layers: app.scene.layers.layerList.map(l => l.name)
+    });
+    // 三条轴的屏幕方向（归一化到画布宽/高）：验收/自动化拖拽用，避免猜屏幕方向
+    window.__wbGizmoAxes = () => {
+        try {
+            if (!_wbGizmo) return null;
+            const camEnt = app.root.findByName('camera');
+            if (!camEnt || !camEnt.camera) return null;
+            const cv = _wbGizmoCanvas();
+            const pos = _wbGizmo.root.getLocalPosition();
+            const sp0 = new Vec2();
+            camEnt.camera.worldToScreen(pos, sp0);
+            const dirs = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+            const out = {};
+            for (const k in dirs) {
+                const d = dirs[k];
+                const sp1 = new Vec2();
+                camEnt.camera.worldToScreen(
+                    new Vec3(pos.x + d[0] * 2, pos.y + d[1] * 2, pos.z + d[2] * 2), sp1);
+                out[k] = [(sp1.x - sp0.x) / Math.max(1, cv.width), (sp1.y - sp0.y) / Math.max(1, cv.height)];
+            }
+            return out;
+        } catch (e) { return null; }
+    };
+    window.__wbGizmoSetSize = (sz) => {
+        if (_wbGizmo && typeof sz === 'number' && sz > 0) { _wbGizmo.size = sz; app.renderNextFrame = true; return true; }
+        return false;
+    };
+
+    // ★ 2026-11-12：海报/截屏专用——临时隐藏「编辑辅助」（世界网格 + gizmo 层）
+    //   用户诉求：不管当时是否开着旋转/移动工具，拍出来的海报都必须干净不露工具。
+    //   这里不销毁任何东西（仅切 enabled），返回同步的"恢复"闭包供 captureFrame 的 finally 调用。
+    window.__wbHideEditOverlays = () => {
+        const gridWas = !!(_wbGridEntity && _wbGridEntity.enabled);
+        const layerWas = !!(_wbGizmoLayer && _wbGizmoLayer.enabled);
+        if (_wbGridEntity) _wbGridEntity.enabled = false;
+        if (_wbGizmoLayer) _wbGizmoLayer.enabled = false;
+        return () => {
+            if (_wbGridEntity) _wbGridEntity.enabled = gridWas;
+            if (_wbGizmoLayer) _wbGizmoLayer.enabled = layerWas;
+        };
+    };
+
     // 实时读取环的屏幕度量（相机/模型异步就绪后位置会变，父页与验收脚本按需查询）
     window.__wbGizmoRing = () => {
         try {
@@ -866,6 +999,10 @@ const main = async (canvas, settingsJson, config) => {
             nearClip: cam.nearClip,
             farClip: cam.farClip
         };
+        // ★ 2026-11-12：拍之前先摘掉编辑辅助（世界网格 / 移动旋转 gizmo），拍完立刻恢复
+        const _restoreOverlays = (typeof window.__wbHideEditOverlays === 'function')
+            ? window.__wbHideEditOverlays()
+            : function () {};
         try {
             const cap = await window.captureFrame({ width: 768, height: 768, supersample: 2 });
             if (cap?.data) {
@@ -908,6 +1045,8 @@ const main = async (canvas, settingsJson, config) => {
             console.error('[engine] 截图失败:', e);
         }
         finally {
+            // 0. 恢复编辑辅助（网格/gizmo）——必须在任何后续渲染前
+            try { _restoreOverlays(); } catch (_e) { /* ignore */ }
             // 3. 强制恢复相机位姿 + FOV
             try {
                 cam.fov = _camSnapshot.fov;
@@ -1427,18 +1566,36 @@ const main = async (canvas, settingsJson, config) => {
         //   content: { visible, rotation?: [x,y,z] } —— rotation 为度，用于开启前对齐当前姿态
         if (msgType === 'wb:gizmo') {
             const visible = !!(msgContent && msgContent.visible);
-            if (visible && msgContent && Array.isArray(msgContent.rotation) && window.__wbSetModelRotation) {
-                const r = msgContent.rotation;
-                window.__wbSetModelRotation(r[0], r[1], r[2]);
+            const mode = (msgContent && msgContent.mode) === 'translate' ? 'translate' : 'rotate';
+            // 挂载前先对齐姿态（未保存的暂存值）：rotation 度 / position 米
+            if (visible && msgContent && window.__wbSetModelPose) {
+                const r = Array.isArray(msgContent.rotation) ? msgContent.rotation : null;
+                const p = Array.isArray(msgContent.position) ? msgContent.position : null;
+                window.__wbSetModelPose(r, p);
             }
             const res = window.__wbSetGizmoVisible
-                ? window.__wbSetGizmoVisible(visible)
+                ? window.__wbSetGizmoVisible(visible, mode)
                 : { ok: false, reason: 'gizmo-not-implemented' };
             window.__wbGizmoInfo = res;
             window.parent.postMessage({
-                type: 'wb:gizmo-state', visible, ok: !!res.ok, reason: res.reason || null,
+                type: 'wb:gizmo-state', visible, mode, ok: !!res.ok, reason: res.reason || null,
                 ringN: res.ringN || 0, centerN: res.centerN || null
             }, '*');
+            return;
+        }
+        // ===== ★ 2026-11-12：姿态整体应用（旋转 + 位移，向导「保存坐标 / 撤销」用）=====
+        if (msgType === 'wb:model-transform') {
+            try {
+                const c = msgContent || {};
+                window.__wbSetModelPose && window.__wbSetModelPose(
+                    Array.isArray(c.rotation) ? c.rotation : null,
+                    Array.isArray(c.position) ? c.position : null
+                );
+                const pose = window.__wbGizmoPose ? window.__wbGizmoPose() : null;
+                window.parent.postMessage({ type: 'wb:model-transform-done', pose }, '*');
+            } catch (err) {
+                window.parent.postMessage({ type: 'wb:model-transform-done', pose: null }, '*');
+            }
             return;
         }
         // ===== ★ 2026-11-11：世界网格开关（旋转模式）=====

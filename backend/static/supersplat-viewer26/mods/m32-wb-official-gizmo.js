@@ -503,6 +503,172 @@ return {
 };
 })();
 
+/* ---------- playcanvas/src/extras/gizmo/shape/plane-shape.js ---------- */
+__wbGizmoMods['plane-shape'] = (function () {
+const { TriData } = __wbGizmoMods['tri-data'];
+const { Shape } = __wbGizmoMods['shape'];
+const UPDATE_EPSILON = 1e-6;
+class PlaneShape extends Shape {
+	_cull = CULLFACE_NONE;
+	_size = 0.16;
+	_gap = 0;
+	_flipped = new Vec3();
+	constructor(device, args = {}) {
+		super(device, "plane", args);
+		this._size = args.size ?? this._size;
+		this._gap = args.gap ?? this._gap;
+		this.triData = [
+			new TriData(new PlaneGeometry())
+		];
+		this._createRenderComponent(this.entity, [
+			Mesh.fromGeometry(this.device, new PlaneGeometry())
+		]);
+		this._update();
+	}
+	set size(value) {
+		this._size = value ?? this._size;
+		this._update();
+	}
+	get size() {
+		return this._size;
+	}
+	set gap(value) {
+		this._gap = value ?? this._gap;
+		this._update();
+	}
+	get gap() {
+		return this._gap;
+	}
+	set flipped(value) {
+		if (this._flipped.distance(value) < UPDATE_EPSILON) {
+			return;
+		}
+		this._flipped.copy(value);
+		this._update();
+	}
+	get flipped() {
+		return this._flipped;
+	}
+	_update() {
+		const offset = this._size / 2 + this._gap;
+		this._position.set(
+			this._flipped.x ? -offset : offset,
+			this._flipped.y ? -offset : offset,
+			this._flipped.z ? -offset : offset
+		);
+		this._position[this.axis] = 0;
+		this.entity.setLocalPosition(this._position);
+		this.entity.setLocalEulerAngles(this._rotation);
+		this.entity.setLocalScale(this._size, this._size, this._size);
+	}
+}
+return {
+	PlaneShape
+};
+})();
+
+/* ---------- playcanvas/src/extras/gizmo/shape/arrow-shape.js ---------- */
+__wbGizmoMods['arrow-shape'] = (function () {
+const { TriData } = __wbGizmoMods['tri-data'];
+const { Shape } = __wbGizmoMods['shape'];
+const tmpV1 = new Vec3();
+const tmpV2 = new Vec3();
+const tmpQ1 = new Quat();
+class ArrowShape extends Shape {
+	_gap = 0;
+	_lineThickness = 0.02;
+	_lineLength = 0.5;
+	_arrowThickness = 0.12;
+	_arrowLength = 0.18;
+	_tolerance = 0.1;
+	_head;
+	_line;
+	constructor(device, args = {}) {
+		super(device, "arrow", args);
+		this._gap = args.gap ?? this._gap;
+		this._lineThickness = args.lineThickness ?? this._lineThickness;
+		this._lineLength = args.lineLength ?? this._lineLength;
+		this._arrowThickness = args.arrowThickness ?? this._arrowThickness;
+		this._arrowLength = args.arrowLength ?? this._arrowLength;
+		this._tolerance = args.tolerance ?? this._tolerance;
+		this.triData = [
+			new TriData(new ConeGeometry()),
+			new TriData(new CylinderGeometry(), 1)
+		];
+		this._head = new Entity(`head:${this.axis}`);
+		this.entity.addChild(this._head);
+		this._createRenderComponent(this._head, [
+			Mesh.fromGeometry(this.device, new ConeGeometry())
+		]);
+		this._line = new Entity(`line:${this.axis}`);
+		this.entity.addChild(this._line);
+		this._createRenderComponent(this._line, [
+			Mesh.fromGeometry(this.device, new CylinderGeometry())
+		]);
+		this._update();
+	}
+	set gap(value) {
+		this._gap = value ?? this._gap;
+		this._update();
+	}
+	get gap() {
+		return this._gap;
+	}
+	set lineThickness(value) {
+		this._lineThickness = value ?? this._lineThickness;
+		this._update();
+	}
+	get lineThickness() {
+		return this._lineThickness;
+	}
+	set lineLength(value) {
+		this._lineLength = value ?? this._lineLength;
+		this._update();
+	}
+	get lineLength() {
+		return this._lineLength;
+	}
+	set arrowThickness(value) {
+		this._arrowThickness = value ?? this._arrowThickness;
+		this._update();
+	}
+	get arrowThickness() {
+		return this._arrowThickness;
+	}
+	set arrowLength(value) {
+		this._arrowLength = value ?? this._arrowLength;
+		this._update();
+	}
+	get arrowLength() {
+		return this._arrowLength;
+	}
+	set tolerance(value) {
+		this._tolerance = value;
+		this._update();
+	}
+	get tolerance() {
+		return this._tolerance;
+	}
+	_update() {
+		tmpV1.set(0, this._gap + this._arrowLength * 0.5 + this._lineLength, 0);
+		tmpQ1.set(0, 0, 0, 1);
+		tmpV2.set(this._arrowThickness, this._arrowLength, this._arrowThickness);
+		this.triData[0].setTransform(tmpV1, tmpQ1, tmpV2);
+		tmpV1.set(0, this._gap + this._lineLength * 0.5, 0);
+		tmpQ1.set(0, 0, 0, 1);
+		tmpV2.set(this._lineThickness + this._tolerance, this._lineLength, this._lineThickness + this._tolerance);
+		this.triData[1].setTransform(tmpV1, tmpQ1, tmpV2);
+		this._head.setLocalPosition(0, this._gap + this._arrowLength * 0.5 + this._lineLength, 0);
+		this._head.setLocalScale(this._arrowThickness, this._arrowLength, this._arrowThickness);
+		this._line.setLocalPosition(0, this._gap + this._lineLength * 0.5, 0);
+		this._line.setLocalScale(this._lineThickness, this._lineLength, this._lineThickness);
+	}
+}
+return {
+	ArrowShape
+};
+})();
+
 /* ---------- playcanvas/src/extras/gizmo/gizmo.js ---------- */
 __wbGizmoMods['gizmo'] = (function () {
 const v = new Vec3();
@@ -1684,8 +1850,345 @@ return {
 };
 })();
 
+/* ---------- playcanvas/src/extras/gizmo/translate-gizmo.js ---------- */
+__wbGizmoMods['translate-gizmo'] = (function () {
+const { TransformGizmo } = __wbGizmoMods['transform-gizmo'];
+const { PlaneShape } = __wbGizmoMods['plane-shape'];
+const { ArrowShape } = __wbGizmoMods['arrow-shape'];
+const { SphereShape } = __wbGizmoMods['sphere-shape'];
+const v1 = new Vec3();
+const v2 = new Vec3();
+const point = new Vec3();
+const delta = new Vec3();
+const q = new Quat();
+const GLANCE_EPSILON = 0.01;
+const AXES = ["x", "y", "z"];
+class TranslateGizmo extends TransformGizmo {
+	_shapes = {
+		xyz: new SphereShape(this._device, {
+			axis: "xyz",
+			layers: [this._layer.id],
+			defaultColor: this._theme.shapeBase.xyz,
+			hoverColor: this._theme.shapeHover.xyz,
+			disabledColor: this._theme.disabled
+		}),
+		yz: new PlaneShape(this._device, {
+			axis: "x",
+			layers: [this._layer.id],
+			rotation: new Vec3(0, 0, -90),
+			defaultColor: this._theme.shapeBase.x,
+			hoverColor: this._theme.shapeHover.x,
+			disabledColor: this._theme.disabled,
+			depth: 1
+		}),
+		xz: new PlaneShape(this._device, {
+			axis: "y",
+			layers: [this._layer.id],
+			rotation: new Vec3(0, 0, 0),
+			defaultColor: this._theme.shapeBase.y,
+			hoverColor: this._theme.shapeHover.y,
+			disabledColor: this._theme.disabled,
+			depth: 1
+		}),
+		xy: new PlaneShape(this._device, {
+			axis: "z",
+			layers: [this._layer.id],
+			rotation: new Vec3(90, 0, 0),
+			defaultColor: this._theme.shapeBase.z,
+			hoverColor: this._theme.shapeHover.z,
+			disabledColor: this._theme.disabled,
+			depth: 1
+		}),
+		x: new ArrowShape(this._device, {
+			axis: "x",
+			layers: [this._layer.id],
+			rotation: new Vec3(0, 0, -90),
+			defaultColor: this._theme.shapeBase.x,
+			hoverColor: this._theme.shapeHover.x,
+			disabledColor: this._theme.disabled
+		}),
+		y: new ArrowShape(this._device, {
+			axis: "y",
+			layers: [this._layer.id],
+			rotation: new Vec3(0, 0, 0),
+			defaultColor: this._theme.shapeBase.y,
+			hoverColor: this._theme.shapeHover.y,
+			disabledColor: this._theme.disabled
+		}),
+		z: new ArrowShape(this._device, {
+			axis: "z",
+			layers: [this._layer.id],
+			rotation: new Vec3(90, 0, 0),
+			defaultColor: this._theme.shapeBase.z,
+			hoverColor: this._theme.shapeHover.z,
+			disabledColor: this._theme.disabled
+		})
+	};
+	_nodeLocalPositions = /* @__PURE__ */ new Map();
+	_nodePositions = /* @__PURE__ */ new Map();
+	snapIncrement = 1;
+	flipPlanes = true;
+	constructor(camera, layer) {
+		super(camera, layer, "gizmo:translate");
+		this._createTransform();
+		this.on(TransformGizmo.EVENT_TRANSFORMSTART, () => {
+			this._storeNodePositions();
+			this._drag(true);
+		});
+		this.on(TransformGizmo.EVENT_TRANSFORMMOVE, (point2) => {
+			const translateDelta = delta.copy(point2).sub(this._selectionStartPoint);
+			if (this.snap) {
+				translateDelta.mulScalar(1 / this.snapIncrement);
+				translateDelta.round();
+				translateDelta.mulScalar(this.snapIncrement);
+			}
+			this._setNodePositions(translateDelta);
+		});
+		this.on(TransformGizmo.EVENT_TRANSFORMEND, () => {
+			this._drag(false);
+		});
+		this.on(TransformGizmo.EVENT_NODESDETACH, () => {
+			this._nodeLocalPositions.clear();
+			this._nodePositions.clear();
+		});
+	}
+	set axisGap(value) {
+		this._setArrowProp("gap", value);
+	}
+	get axisGap() {
+		return this._shapes.x.gap;
+	}
+	set axisLineThickness(value) {
+		this._setArrowProp("lineThickness", value);
+	}
+	get axisLineThickness() {
+		return this._shapes.x.lineThickness;
+	}
+	set axisLineLength(value) {
+		this._setArrowProp("lineLength", value);
+	}
+	get axisLineLength() {
+		return this._shapes.x.lineLength;
+	}
+	set axisLineTolerance(value) {
+		this._setArrowProp("tolerance", value);
+	}
+	get axisLineTolerance() {
+		return this._shapes.x.tolerance;
+	}
+	set axisArrowThickness(value) {
+		this._setArrowProp("arrowThickness", value);
+	}
+	get axisArrowThickness() {
+		return this._shapes.x.arrowThickness;
+	}
+	set axisArrowLength(value) {
+		this._setArrowProp("arrowLength", value);
+	}
+	get axisArrowLength() {
+		return this._shapes.x.arrowLength;
+	}
+	set axisPlaneSize(value) {
+		this._setPlaneProp("size", value);
+	}
+	get axisPlaneSize() {
+		return this._shapes.yz.size;
+	}
+	set axisPlaneGap(value) {
+		this._setPlaneProp("gap", value);
+	}
+	get axisPlaneGap() {
+		return this._shapes.yz.gap;
+	}
+	set axisCenterSize(value) {
+		this._shapes.xyz.radius = value;
+	}
+	get axisCenterSize() {
+		return this._shapes.xyz.radius;
+	}
+	set flipShapes(value) {
+		this.flipPlanes = value;
+	}
+	get flipShapes() {
+		return this.flipPlanes;
+	}
+	_setArrowProp(prop, value) {
+		this._shapes.x[prop] = value;
+		this._shapes.y[prop] = value;
+		this._shapes.z[prop] = value;
+	}
+	_setPlaneProp(prop, value) {
+		this._shapes.yz[prop] = value;
+		this._shapes.xz[prop] = value;
+		this._shapes.xy[prop] = value;
+	}
+	_shapesLookAtCamera() {
+		const cameraDir = this.cameraDir;
+		let changed = false;
+		let dot, enabled;
+		dot = cameraDir.dot(this.root.right);
+		enabled = 1 - Math.abs(dot) > GLANCE_EPSILON;
+		if (this._shapes.x.entity.enabled !== enabled) {
+			this._shapes.x.entity.enabled = enabled;
+			changed = true;
+		}
+		dot = cameraDir.dot(this.root.up);
+		enabled = 1 - Math.abs(dot) > GLANCE_EPSILON;
+		if (this._shapes.y.entity.enabled !== enabled) {
+			this._shapes.y.entity.enabled = enabled;
+			changed = true;
+		}
+		dot = cameraDir.dot(this.root.forward);
+		enabled = 1 - Math.abs(dot) > GLANCE_EPSILON;
+		if (this._shapes.z.entity.enabled !== enabled) {
+			this._shapes.z.entity.enabled = enabled;
+			changed = true;
+		}
+		let flipped;
+		v1.cross(cameraDir, this.root.right);
+		enabled = 1 - v1.length() > GLANCE_EPSILON;
+		if (this._shapes.yz.entity.enabled !== enabled) {
+			this._shapes.yz.entity.enabled = enabled;
+			changed = true;
+		}
+		flipped = this.flipPlanes ? v2.set(0, +(v1.dot(this.root.forward) < 0), +(v1.dot(this.root.up) < 0)) : Vec3.ZERO;
+		if (!this._shapes.yz.flipped.equals(flipped)) {
+			this._shapes.yz.flipped = flipped;
+			changed = true;
+		}
+		v1.cross(cameraDir, this.root.forward);
+		enabled = 1 - v1.length() > GLANCE_EPSILON;
+		if (this._shapes.xy.entity.enabled !== enabled) {
+			this._shapes.xy.entity.enabled = enabled;
+			changed = true;
+		}
+		flipped = this.flipPlanes ? v2.set(+(v1.dot(this.root.up) < 0), +(v1.dot(this.root.right) > 0), 0) : Vec3.ZERO;
+		if (!this._shapes.xy.flipped.equals(flipped)) {
+			this._shapes.xy.flipped = flipped;
+			changed = true;
+		}
+		v1.cross(cameraDir, this.root.up);
+		enabled = 1 - v1.length() > GLANCE_EPSILON;
+		if (this._shapes.xz.entity.enabled !== enabled) {
+			this._shapes.xz.entity.enabled = enabled;
+			changed = true;
+		}
+		flipped = this.flipPlanes ? v2.set(+(v1.dot(this.root.forward) > 0), 0, +(v1.dot(this.root.right) > 0)) : Vec3.ZERO;
+		if (!this._shapes.xz.flipped.equals(flipped)) {
+			this._shapes.xz.flipped = flipped;
+			changed = true;
+		}
+		if (changed) {
+			this._renderUpdate = true;
+		}
+	}
+	_drag(state) {
+		for (const axis in this._shapes) {
+			const shape = this._shapes[axis];
+			switch (this.dragMode) {
+				case "show": {
+					continue;
+				}
+				case "hide": {
+					shape.visible = !state;
+					continue;
+				}
+				case "selected": {
+					if (this._selectedAxis === "xyz") {
+						shape.visible = state ? axis.length === 1 : true;
+						continue;
+					}
+					if (this._selectedIsPlane) {
+						shape.visible = state ? axis.length === 1 && !axis.includes(this._selectedAxis) : true;
+						continue;
+					}
+					shape.visible = state ? axis === this._selectedAxis : true;
+				}
+			}
+		}
+		this._renderUpdate = true;
+	}
+	_storeNodePositions() {
+		for (let i = 0; i < this.nodes.length; i++) {
+			const node = this.nodes[i];
+			this._nodeLocalPositions.set(node, node.getLocalPosition().clone());
+			this._nodePositions.set(node, node.getPosition().clone());
+		}
+	}
+	_setNodePositions(translateDelta) {
+		for (let i = 0; i < this.nodes.length; i++) {
+			const node = this.nodes[i];
+			if (this._coordSpace === "local") {
+				const pos = this._nodeLocalPositions.get(node);
+				if (!pos) {
+					continue;
+				}
+				v1.copy(translateDelta);
+				node.parent?.getWorldTransform().getScale(v2);
+				v2.x = 1 / v2.x;
+				v2.y = 1 / v2.y;
+				v2.z = 1 / v2.z;
+				q.copy(node.getLocalRotation()).transformVector(v1, v1);
+				v1.mul(v2);
+				node.setLocalPosition(v1.add(pos));
+			} else {
+				const pos = this._nodePositions.get(node);
+				if (!pos) {
+					continue;
+				}
+				node.setPosition(v1.copy(translateDelta).add(pos));
+			}
+		}
+		this._updatePosition();
+	}
+	_screenToPoint(x, y) {
+		const mouseWPos = this._camera.screenToWorld(x, y, 1);
+		const axis = this._selectedAxis;
+		const isPlane = this._selectedIsPlane;
+		const ray = this._createRay(mouseWPos);
+		const plane = this._createPlane(axis, axis === "xyz", !isPlane);
+		if (!plane.intersectsRay(ray, point)) {
+			return point;
+		}
+		q.copy(this._rootStartRot).invert().transformVector(point, point);
+		if (!isPlane && axis !== "xyz") {
+			this._projectToAxis(point, axis);
+		}
+		return point;
+	}
+	_drawGuideLines(pos, rot, activeAxis, activeIsPlane) {
+		for (const axis of AXES) {
+			if (this._dragging || activeAxis === "xyz") {
+				this._drawSpanLine(pos, rot, axis);
+				continue;
+			}
+			if (activeIsPlane) {
+				if (axis !== activeAxis) {
+					this._drawSpanLine(pos, rot, axis);
+				}
+			} else {
+				if (axis === activeAxis) {
+					this._drawSpanLine(pos, rot, axis);
+				}
+			}
+		}
+	}
+	prerender() {
+		super.prerender();
+		if (!this.enabled) {
+			return;
+		}
+		this._shapesLookAtCamera();
+	}
+}
+return {
+	TranslateGizmo
+};
+})();
+
 window.__wbOfficialGizmo = {
   Gizmo: __wbGizmoMods['gizmo'].Gizmo,
-  RotateGizmo: __wbGizmoMods['rotate-gizmo'].RotateGizmo
+  RotateGizmo: __wbGizmoMods['rotate-gizmo'].RotateGizmo,
+  TranslateGizmo: __wbGizmoMods['translate-gizmo'].TranslateGizmo
 };
-console.log("[wb-gizmo] official PlayCanvas RotateGizmo ready");
+console.log("[wb-gizmo] official PlayCanvas RotateGizmo + TranslateGizmo ready");

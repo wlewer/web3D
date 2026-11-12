@@ -22,7 +22,7 @@ import {
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
 import {
-  CompressOutlined, DeleteOutlined, DesktopOutlined, ExpandOutlined, MobileOutlined,
+  CompressOutlined, DeleteOutlined, DesktopOutlined, DragOutlined, ExpandOutlined, MobileOutlined,
   ReloadOutlined, RotateRightOutlined, SaveOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
@@ -126,35 +126,41 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [showOnHomepage, setShowOnHomepage] = useState(false);
   const [frameKey, setFrameKey] = useState(0);
   const [posterOpen, setPosterOpen] = useState(false);
-  /** 旋转器暂存姿态（未保存）；点「保存坐标」才落库 */
+  /** 工具拖拽出的暂存姿态（旋转/位移，未保存）；点「保存坐标」才落库 */
   const [pendingPose, setPendingPose] = useState<PoseDeg | null>(null);
-  /** 旋转模式：点击「旋转」才在画布上挂官方 RotateGizmo（并显示世界网格） */
-  const [rotateMode, setRotateMode] = useState(false);
+  /** 编辑档位：none=只预览；rotate=官方旋转工具；move=官方移动工具（同一时刻只挂一个） */
+  const [editTool, setEditTool] = useState<'none' | 'rotate' | 'move'>('none');
+  /** 是否处于编辑态（移动/旋转任一）——沿用旧名，避免大批量改动 */
+  const rotateMode = editTool !== 'none';
   /** 当前姿态 ref（effect 里读最新值，避免把角度塞进依赖导致反复重发） */
   const poseRef = useRef<PoseDeg>(ENGINE_BASELINE);
-  // 旋转模式 ↔ 引擎：世界网格 + 官方 RotateGizmo（同一开关，官方编辑器的旋转工具）
+  // 编辑态 ↔ 引擎：世界网格 + 官方 gizmo（移动/旋转两档，官方 TransformTool 同款）
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return undefined;
-    const rot = poseRef.current.rotation;
+    const pose = poseRef.current;
+    const mode = editTool === 'move' ? 'translate' : 'rotate';
     const send = (): void => {
       win.postMessage({ type: 'wb:grid', content: { visible: rotateMode } }, '*');
-      win.postMessage({ type: 'wb:gizmo', content: { visible: rotateMode, rotation: rot } }, '*');
+      win.postMessage({
+        type: 'wb:gizmo',
+        content: { visible: rotateMode, mode, rotation: pose.rotation, position: pose.position },
+      }, '*');
     };
     send();
     if (!rotateMode) return undefined;
-    // 模型异步加载/引擎异步就绪：补发两次，避免"点开时模型还没到 ⇒ 环没出来"
+    // 模型异步加载/引擎异步就绪：补发两次，避免"点开时模型还没到 ⇒ 手柄没出来"
     const t1 = window.setTimeout(send, 800);
     const t2 = window.setTimeout(send, 2500);
     return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
-  }, [rotateMode, frameKey]);
+  }, [editTool, rotateMode, frameKey]);
 
   // 引擎回执：官方 gizmo 拖拽的实时角度 + 失败显式告知（静默失败会被误判为「没实现」）
   useEffect(() => {
     if (!open) return undefined;
     let warned = false;
     const onMsg = (e: MessageEvent): void => {
-      const d = e.data as { type?: string; ok?: boolean; reason?: string; rotation?: number[] } | null;
+      const d = e.data as { type?: string; ok?: boolean; reason?: string; rotation?: number[]; position?: number[] } | null;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'wb:gizmo-state') {
         if (!d.ok && !warned) {
@@ -164,7 +170,14 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         return;
       }
       if ((d.type === 'wb:gizmo-move' || d.type === 'wb:gizmo-done') && Array.isArray(d.rotation) && d.rotation.length === 3) {
-        setPendingPose({ ...poseRef.current, rotation: [d.rotation[0], d.rotation[1], d.rotation[2]] });
+        const pos = Array.isArray(d.position) && d.position.length === 3
+          ? [d.position[0], d.position[1], d.position[2]] as [number, number, number]
+          : poseRef.current.position;
+        setPendingPose({
+          ...poseRef.current,
+          rotation: [d.rotation[0], d.rotation[1], d.rotation[2]],
+          position: pos,
+        });
         return;
       }
       if (d.type === 'wb:grid-done' && d.ok === false && !warned) {
@@ -179,7 +192,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   /** 有未保存旋转时禁止切换/离开，避免把 A 的角度带到 B，或静默丢弃 */
   const blockIfDirty = (): boolean => {
     if (!pendingPose) return false;
-    message.warning('有未保存的旋转：请先「保存坐标」或「撤销」');
+    message.warning('有未保存的姿态：请先「保存坐标」或「撤销」');
     return true;
   };
   const [openDesc, setOpenDesc] = useState<Record<string, boolean>>({});
@@ -194,7 +207,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     setStep(0); setItems([]); setCursor(0); setDevice('pc'); setBusy('');
     setCollisionOn(false); setCollisionTier('standard');
     setApproveOnPublish(true); setShowInGallery(false); setShowInMobile(false); setShowOnHomepage(false);
-    setRotateMode(false); setPendingPose(null);
+    setEditTool('none'); setPendingPose(null);
   }, []);
   const handleClose = useCallback((): void => { resetAll(); onClose(); }, [resetAll, onClose]);
   const handleDone = useCallback((): void => { resetAll(); onDone?.(); onClose(); }, [resetAll, onDone, onClose]);
@@ -290,10 +303,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       );
       // ★ 官方编辑器同款体验：调整即时生效，不再重载 iframe（避免每次调整黑屏/重新加载）
       const r = next ? next.rotation : ENGINE_BASELINE.rotation;
+      const p = next ? next.position : ENGINE_BASELINE.position;
       const win = iframeRef.current?.contentWindow;
-      win?.postMessage({ type: 'wb:model-rotate', content: { x: r[0], y: r[1], z: r[2] } }, '*');
-      // gizmo 已挂在实体上：同步一次让三环跟到最终姿态（否则环停在拖拽结束前的朝向）
-      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...r] } }, '*');
+      win?.postMessage({ type: 'wb:model-transform', content: { rotation: r, position: p } }, '*');
+      // gizmo 已挂在实体上：同步一次让手柄跟到最终姿态（否则停在拖拽结束前的朝向/位置）
+      if (rotateMode) {
+        win?.postMessage({
+          type: 'wb:gizmo',
+          content: { visible: true, mode: editTool === 'move' ? 'translate' : 'rotate', rotation: [...r], position: [...p] },
+        }, '*');
+      }
     } catch (e) {
       message.error(`保存朝向失败：${(e as Error).message}`);
     }
@@ -301,7 +320,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
   /** 设为开场画面：抓引擎当前机位 + 缩略图，一次双写（保证海报与镜头一致） */
   const capturePoster = (): void => {
-    // 有未保存的旋转：先落库再抓拍，保证"海报机位/朝向"一致
+    // 有未保存的姿态：先落库再抓拍，保证"海报机位/朝向"一致
     if (pendingPose) { void applyTransform(pendingPose); setPendingPose(null); }
     const w = iframeRef.current?.contentWindow;
     if (!w) { message.warning(tf('预览尚未就绪')); return; }
@@ -446,12 +465,14 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   // 用 effect 同步最新姿态（res/refs 规则不允许渲染期写 ref）
   useEffect(() => { poseRef.current = poseNow; }, [poseNow]);
 
-  /** 进入/退出旋转模式：进入时回 PC 视口（保证环与模型同心），并挂/摘官方 gizmo */
-  const toggleRotateMode = (): void => {
-    setRotateMode((v) => {
-      if (!v) { setPreviewMax(false); setDevice('pc'); }
-      return !v;
-    });
+  /**
+   * 工具开关（官方编辑器口径：图标按钮就是"选中/不选中"，再点一次即关闭）。
+   * 进入编辑态时回 PC 视口（保证手柄与模型同心）。
+   */
+  const toggleTool = (tool: 'rotate' | 'move'): void => {
+    const next = editTool === tool ? 'none' : tool;
+    if (next !== 'none') { setPreviewMax(false); setDevice('pc'); }
+    setEditTool(next);
   };
 
   const readyCount = items.filter((it) => it.id).length;
@@ -465,13 +486,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
   const goPrevModel = (): void => {
     if (blockIfDirty()) return;
-    setRotateMode(false);
+    setEditTool('none');
     if (cursor > 0) setCursor(cursor - 1); else setStep(0);
   };
 
   const nextItem = async (): Promise<void> => {
     if (blockIfDirty()) return;
-    setRotateMode(false);
+    setEditTool('none');
     if (cur) await saveBasics(cur);
     if (cursor < items.length - 1) setCursor(cursor + 1);
     else setStep(2);
@@ -499,7 +520,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         )}
         {step === 1 && (
           <>
-            <Button onClick={() => { if (blockIfDirty()) return; setRotateMode(false); if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
+            <Button onClick={() => { if (blockIfDirty()) return; setEditTool('none'); if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
               {cursor > 0 ? tf('上一个模型') : tf('上一步')}
             </Button>
             <Button type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
@@ -661,12 +682,29 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                   <Typography.Text type="secondary" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{viewportText}</Typography.Text>
                 </div>
 
-                {/* 画布右上角浮层：旋转 / 放大画布 */}
+                {/* 画布右上角浮层：移动 / 旋转（官方同款图标开关） + 放大画布 */}
                 <div style={{ position: 'absolute', right: 10, top: 10, zIndex: 5, display: 'flex', alignItems: 'center', gap: 6, padding: '3px 6px', borderRadius: 8, background: 'rgba(255,255,255,.95)', border: '1px solid #eef0f3', boxShadow: '0 1px 3px rgba(0,0,0,.08)' }}>
-                  <Tooltip title={tf('旋转模型：锁定相机并显示世界网格，拖彩环调 XYZ，点「保存坐标」才落库')}>
-                    <Button size="small" type={rotateMode ? 'primary' : 'default'} icon={<RotateRightOutlined />} onClick={toggleRotateMode} disabled={!cur?.id}>
-                      {rotateMode ? tf('退出旋转') : tf('旋转')}
-                    </Button>
+                  <Tooltip title={tf('移动工具：拖动三色箭头沿 X/Y/Z 平移，拖方块沿平面拖动（再点一次关闭）')}>
+                    <Button
+                      size="small"
+                      type={editTool === 'move' ? 'primary' : 'default'}
+                      icon={<DragOutlined />}
+                      onClick={() => toggleTool('move')}
+                      disabled={!cur?.id}
+                      data-tool="move"
+                      data-active={editTool === 'move'}
+                    />
+                  </Tooltip>
+                  <Tooltip title={tf('旋转工具：拖彩环绕 X/Y/Z 转，空白处可环绕观察（再点一次关闭）')}>
+                    <Button
+                      size="small"
+                      type={editTool === 'rotate' ? 'primary' : 'default'}
+                      icon={<RotateRightOutlined />}
+                      onClick={() => toggleTool('rotate')}
+                      disabled={!cur?.id}
+                      data-tool="rotate"
+                      data-active={editTool === 'rotate'}
+                    />
                   </Tooltip>
                   <Tooltip title={previewMax ? tf('还原布局（显示参数与队列）') : tf('放大画布')}>
                     <Button size="small" icon={previewMax ? <CompressOutlined /> : <ExpandOutlined />} onClick={() => setPreviewMax((v) => !v)} disabled={!cur?.id}>
@@ -692,11 +730,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     allow="xr-spatial-tracking; fullscreen"
                     onLoad={() => {
                       if (!rotateMode) return;
+                      const mode = editTool === 'move' ? 'translate' : 'rotate';
                       const send = (): void => {
                         const win = iframeRef.current?.contentWindow;
                         if (!win) return;
+                        const pose = poseRef.current;
                         win.postMessage({ type: 'wb:grid', content: { visible: true } }, '*');
-                        win.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: poseRef.current.rotation } }, '*');
+                        win.postMessage({
+                          type: 'wb:gizmo',
+                          content: { visible: true, mode, rotation: pose.rotation, position: pose.position },
+                        }, '*');
                       };
                       send();
                       window.setTimeout(send, 1200);
@@ -710,7 +753,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               {!previewMax && (
                 <div style={{ width: 280, flex: 'none', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'auto', paddingRight: 2 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <b style={{ fontSize: 13 }}>{tf('旋转工具')}</b>
+                    <b style={{ fontSize: 13 }}>{tf('模型姿态')}</b>
                     {pendingPose && <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未保存')}</Tag>}
                     <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>{categoryLabel(cur?.category)}</Typography.Text>
                   </div>
@@ -723,6 +766,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       </div>
                     ))}
                   </div>
+                  {(poseNow.position[0] !== 0 || poseNow.position[1] !== 0 || poseNow.position[2] !== 0) && (
+                    <div data-pos style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
+                      <span>{tf('位移')}</span>
+                      <span>{poseNow.position.map((v) => (Math.round(v * 100) / 100).toFixed(2)).join(' / ')} m</span>
+                    </div>
+                  )}
                   <Space size={6} style={{ marginTop: 8 }}>
                     <Button size="small" type="primary" disabled={!pendingPose} onClick={() => {
                       if (pendingPose) { void applyTransform(pendingPose); setPendingPose(null); }
@@ -732,30 +781,33 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     <Button size="small" disabled={!pendingPose} onClick={() => {
                       setPendingPose(null);
                       const base = cur?.transform ?? ENGINE_BASELINE;
-                      const win = iframeRef.current?.contentWindow;
-                      win?.postMessage({ type: 'wb:model-rotate', content: { x: base.rotation[0], y: base.rotation[1], z: base.rotation[2] } }, '*');
-                      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...base.rotation] } }, '*');
+                      iframeRef.current?.contentWindow?.postMessage(
+                        { type: 'wb:model-transform', content: { rotation: base.rotation, position: base.position } }, '*');
                     }}>
                       {tf('撤销')}
                     </Button>
                     <Button size="small" disabled={!cur?.id} onClick={() => {
-                      setPendingPose({ ...(cur?.transform ?? ENGINE_BASELINE), rotation: [...ENGINE_BASELINE.rotation] as [number, number, number] });
-                      const win = iframeRef.current?.contentWindow;
-                      const b = ENGINE_BASELINE.rotation;
-                      win?.postMessage({ type: 'wb:model-rotate', content: { x: b[0], y: b[1], z: b[2] } }, '*');
-                      if (rotateMode) win?.postMessage({ type: 'wb:gizmo', content: { visible: true, rotation: [...b] } }, '*');
+                      setPendingPose({ ...(cur?.transform ?? ENGINE_BASELINE), rotation: [...ENGINE_BASELINE.rotation] as [number, number, number], position: [0, 0, 0] });
+                      iframeRef.current?.contentWindow?.postMessage(
+                        { type: 'wb:model-transform', content: { rotation: [...ENGINE_BASELINE.rotation], position: [0, 0, 0] } }, '*');
                     }}>
                       {tf('复位')}
                     </Button>
                   </Space>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#999', marginTop: 4 }}>
-                    <Tooltip title={rotateMode
+                    <Tooltip title={editTool === 'rotate'
                       ? tf('拖红环=绕X、绿环=绕Y、蓝环=绕Z；空白处可环绕观察、滚轮缩放；点「保存坐标」才落库。')
-                      : tf('点画布右上「旋转」挂载官方旋转工具与世界网格，拖动彩环校正东倒西歪。')}
+                      : editTool === 'move'
+                        ? tf('拖三色箭头=X/Y/Z 平移，拖彩色方块=在该平面内移动；空白处可环绕观察、滚轮缩放。')
+                        : tf('点画布右上「移动 / 旋转」挂载官方工具与世界网格，校正位置与朝向。')}
                     >
                       <InfoCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
                     </Tooltip>
-                    <span>{rotateMode ? tf('拖彩环转模型 · 「保存坐标」生效') : tf('点右上「旋转」开始校正')}</span>
+                    <span>{editTool === 'rotate'
+                      ? tf('拖彩环转模型 · 「保存坐标」生效')
+                      : editTool === 'move'
+                        ? tf('拖箭头平移模型 · 「保存坐标」生效')
+                        : tf('点右上「移动 / 旋转」开始校正')}</span>
                   </div>
 
                   <div style={{ borderTop: '1px solid #f5f5f5', margin: '8px 0 6px' }} />
@@ -798,7 +850,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     onClick={() => {
                       if (cur && cur.key !== it.key) {
                         if (blockIfDirty()) return;
-                        setRotateMode(false);
+                        setEditTool('none');
                         void saveBasics(cur).then(() => setCursor(i));
                       }
                     }}

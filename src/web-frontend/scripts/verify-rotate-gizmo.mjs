@@ -79,7 +79,7 @@ for (let i = 0; i < 20; i += 1) {
   await p.waitForTimeout(150);
 }
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
-await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 20000 });
+await modal.getByText('模型姿态', { exact: true }).waitFor({ timeout: 20000 });
 await p.waitForTimeout(6000); // 等引擎/模型就绪
 
 const frame = p.frames().find((f) => f.url().includes('supersplat-viewer26'));
@@ -95,7 +95,7 @@ const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2
 
 check.push(['默认不显示旋转器（引擎侧未挂载）', (await frame.evaluate(() => !!window.__wbGizmoOn)) === false]);
 
-await modal.getByRole('button', { name: /旋\s*转/ }).click();
+await modal.locator('button[data-tool="rotate"]').click();
 await p.waitForTimeout(8000);
 
 const state = msgs.gizmo.filter((m) => m.visible === true).pop();
@@ -201,12 +201,12 @@ check.push(['保存后 modelTransform 落库（弧度契约）', !!rot]);
 check.push(['落库角度与引擎当前一致（±1°）', !!rotDeg && !!afterY2 && diff(rotDeg, afterY2) < 1.2]);
 await p.screenshot({ path: `${OUT}/J3-gizmo-saved.png` });
 
-// 退出旋转 → gizmo 关闭 + 网格关闭
-await modal.getByRole('button', { name: /退出旋转/ }).click();
+// 再点一次（纯 toggle）→ gizmo 关闭 + 网格关闭
+await modal.locator('button[data-tool="rotate"]').click(); // 纯 toggle：再点一次即关闭
 await p.waitForTimeout(1800);
 const off = msgs.gizmo.filter((m) => m.visible === false).pop();
-check.push(['退出旋转 → 引擎回执 visible=false', !!off && off.ok === true]);
-check.push(['退出旋转 → 网格关闭', msgs.grid.some((m) => m && m.visible === false)]);
+check.push(['再点一次（toggle）→ 引擎回执 visible=false', !!off && off.ok === true]);
+check.push(['再点一次 → 网格关闭', msgs.grid.some((m) => m && m.visible === false)]);
 
 console.log('\n===== J2(official gizmo) CHECKLIST =====');
 for (const [k, v] of check) console.log(v ? 'PASS' : 'FAIL', '-', k);

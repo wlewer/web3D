@@ -73,7 +73,7 @@ log('A: upload (autoLod=true) …');
 await modal.getByRole('button', { name: /上传 1 个并继续/ }).click();
 const t0 = Date.now();
 const okStep2 = await Promise.race([
-  modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 240000 }).then(() => true),
+  modal.getByText('模型姿态', { exact: true }).waitFor({ timeout: 240000 }).then(() => true),
   modal.locator('.ant-message-error, .ant-message-warning').first().waitFor({ timeout: 240000 }).then(async (el) => { log('toast:', await el.textContent()); return false; }),
 ]).catch((e) => { log('upload wait error:', String(e).slice(0, 160)); return false; });
 check.push(['A 上传并进入第 2 步', okStep2]);
@@ -136,7 +136,7 @@ await shot('B1-batch-filled');
 
 log('B: upload batch …');
 await modal2.getByRole('button', { name: /上传 2 个并继续/ }).click();
-const okBatch = await modal2.getByText('旋转工具', { exact: true }).waitFor({ timeout: 300000 }).then(() => true).catch(() => false);
+const okBatch = await modal2.getByText('模型姿态', { exact: true }).waitFor({ timeout: 300000 }).then(() => true).catch(() => false);
 check.push(['B 批量上传后进入第 2 步', okBatch]);
 await shot('B2-batch-step2');
 await modal2.getByRole('button', { name: /取\s*消/ }).click().catch(() => {});

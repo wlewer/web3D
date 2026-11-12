@@ -281,7 +281,9 @@ class Viewer {
             const dist = vec.dot(cameraEntity.forward);
             const far = Math.max(dist + boundRadius, 1e-2);
             const near = Math.max(dist - boundRadius, far / (1024 * 16));
-            cameraEntity.camera.farClip = far;
+            // ★ 2026-11-12：上传向导的编辑模式（移动/旋转+世界网格）把远平面推到能容纳远景网格，
+            //   否则 farClip≈dist+boundRadius（实测 19m）会把地面网格裁出一条硬边（用户"切断黑屏一片"）。
+            cameraEntity.camera.farClip = window.__wbEditGridOn ? Math.max(far, 500) : far;
             cameraEntity.camera.nearClip = Math.min(1.0, near);
         };
         // handle application update

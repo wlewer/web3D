@@ -14,7 +14,7 @@ await p.getByRole('button', { name: /上传模型|继续上传/ }).first().click
 const modal = p.locator('.ant-modal').filter({ hasText: '选模型' });
 await modal.waitFor({ state: 'visible' });
 await modal.locator('.ant-modal-footer button.ant-btn-primary').click();
-await modal.getByText('旋转工具', { exact: true }).waitFor({ timeout: 20000 });
+await modal.getByText('模型姿态', { exact: true }).waitFor({ timeout: 20000 });
 await p.waitForTimeout(5000);
 // 用快捷按钮提交（等价于旋转盘 commit 路径），不拖拽不重载
 await modal.getByRole('button', { name: 'Z 0°' }).click();

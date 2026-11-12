@@ -33,9 +33,13 @@ const MODULES = [
   ['shape', 'playcanvas/src/extras/gizmo/shape/shape.js'],
   ['arc-shape', 'playcanvas/src/extras/gizmo/shape/arc-shape.js'],
   ['sphere-shape', 'playcanvas/src/extras/gizmo/shape/sphere-shape.js'],
+  // ★ 移动工具（官方 TransformTool 的移动档）：平面拖柄 + 箭头拖柄
+  ['plane-shape', 'playcanvas/src/extras/gizmo/shape/plane-shape.js'],
+  ['arrow-shape', 'playcanvas/src/extras/gizmo/shape/arrow-shape.js'],
   ['gizmo', 'playcanvas/src/extras/gizmo/gizmo.js'],
   ['transform-gizmo', 'playcanvas/src/extras/gizmo/transform-gizmo.js'],
   ['rotate-gizmo', 'playcanvas/src/extras/gizmo/rotate-gizmo.js'],
+  ['translate-gizmo', 'playcanvas/src/extras/gizmo/translate-gizmo.js'],
 ];
 
 const KEYS = new Set(MODULES.map(([k]) => k));
@@ -92,9 +96,10 @@ for (const [key, suffix] of MODULES) {
 parts.push('');
 parts.push('window.__wbOfficialGizmo = {');
 parts.push(`  Gizmo: __wbGizmoMods['gizmo'].Gizmo,`);
-parts.push(`  RotateGizmo: __wbGizmoMods['rotate-gizmo'].RotateGizmo`);
+parts.push(`  RotateGizmo: __wbGizmoMods['rotate-gizmo'].RotateGizmo,`);
+parts.push(`  TranslateGizmo: __wbGizmoMods['translate-gizmo'].TranslateGizmo`);
 parts.push('};');
-parts.push('console.log("[wb-gizmo] official PlayCanvas RotateGizmo ready");');
+parts.push('console.log("[wb-gizmo] official PlayCanvas RotateGizmo + TranslateGizmo ready");');
 parts.push('');
 
 fs.writeFileSync(OUT, parts.join('\n'), 'utf8');
