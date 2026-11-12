@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"/><title>顶部指标区 · 三种方案</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2329;padding:16px}
+.wrap{width:1580px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+.v{background:#fff;border-radius:10px;padding:12px 14px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.v h4{font-size:13px;color:#111;margin-bottom:10px;display:flex;gap:8px;align-items:center}
+.v h4 b{background:#111;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px}
+.v h4 span{font-weight:400;color:#8c8c8c;font-size:12px}
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.status{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
+.dot{width:8px;height:8px;border-radius:50%;background:#faad14}
+.tag{background:#fff7e6;border:1px solid #ffe7ba;color:#d46b08;border-radius:2px;font-size:12px;padding:0 6px}
+.m{display:flex;flex-direction:column;align-items:center;min-width:52px}
+.m b{font-size:17px;line-height:1.15}
+.m span{font-size:11px;color:#8c8c8c;margin-top:2px}
+.group{display:flex;align-items:center;gap:14px;padding:6px 10px;border-radius:8px}
+.g1{background:#fffaf2;border:1px dashed #ffd8a8}
+.g2{background:#f6f8ff;border:1px dashed #c7d2fe}
+.gtitle{font-size:11px;color:#8c8c8c;writing-mode:horizontal-tb;padding-right:8px;border-right:1px solid #eadfd2}
+.g2 .gtitle{border-right-color:#dbe2f8}
+.cell{border:1px solid #e8ebf0;border-radius:8px;padding:4px 10px;min-width:62px;background:#fff;display:flex;flex-direction:column;align-items:center}
+.cell.hot b{color:#cf1322}.cell.warn b{color:#d46b08}.cell.dim b{color:#8c8c8c}
+.right{margin-left:auto;display:flex;align-items:center;gap:10px;color:#8c8c8c;font-size:12px}
+.btn{border:1px solid #d9d9d9;border-radius:6px;background:#fff;font-size:12px;padding:3px 10px}
+.entries{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}
+.tile{grid-column:span 2;height:42px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px solid #eef0f3;border-radius:8px;background:#fafbfc;font-size:13px}
+.tile.big{grid-column:span 3}
+.note{font-size:12px;color:#8c8c8c;margin-top:8px;line-height:1.7}
+</style></head><body>
+<div class="wrap">
+
+  <!-- 方案 A -->
+  <div class="v">
+    <h4><b>A</b>每个指标做成描边小卡 <span>（你给的小红框逐个套住每个数字 → 全部方框化，状态也方框）</span></h4>
+    <div class="bar">
+      <div class="cell" style="border-color:#ffd591"><div class="status" style="font-size:13px"><span class="dot"></span>平台健康</div><span class="tag">黄·降级</span></div>
+      <div class="cell"><b>15</b><span>未处理</span></div>
+      <div class="cell hot"><b>1</b><span>高危</span></div>
+      <div class="cell warn"><b>6</b><span>降级</span></div>
+      <div class="cell dim"><b>8</b><span>提示</span></div>
+      <div class="cell"><b>4</b><span>运行时异常</span></div>
+      <div class="cell"><b>323</b><span>模型</span></div>
+      <div class="cell"><b>3</b><span>待审</span></div>
+      <div class="cell"><b>17</b><span>引擎</span></div>
+      <div class="cell"><b>4</b><span>用户</span></div>
+      <div class="right">11-12 13:35 · 自动 · 近12次 ●●●●●●●●●●●● <span class="btn">立即巡检</span> 巡检中心 →</div>
+    </div>
+    <div class="entries">
+      <div class="tile">模型列表</div><div class="tile">平台健康</div><div class="tile">3D 空间编辑</div>
+      <div class="tile big">API 密钥配置</div><div class="tile big">引擎中心</div>
+    </div>
+  </div>
+
+  <!-- 方案 B -->
+  <div class="v">
+    <h4><b>B</b>两组加标题 + 浅底分组 <span>（按你写的「黄降级相关信息」「模型、待审、引擎、用户」分组）</span></h4>
+    <div class="bar">
+      <div class="status"><span class="dot"></span>平台健康 <span class="tag">黄·降级</span></div>
+      <div class="group g1"><span class="gtitle">降级相关信息</span>
+        <div class="m"><b>15</b><span>未处理</span></div>
+        <div class="m"><b style="color:#cf1322">1</b><span>高危</span></div>
+        <div class="m"><b style="color:#d46b08">6</b><span>降级</span></div>
+        <div class="m"><b style="color:#8c8c8c">8</b><span>提示</span></div>
+        <div class="m"><b>4</b><span>运行时异常</span></div>
+      </div>
+      <div class="group g2"><span class="gtitle">模型 / 待审 / 引擎 / 用户</span>
+        <div class="m"><b>323</b><span>模型</span></div>
+        <div class="m"><b>3</b><span>待审</span></div>
+        <div class="m"><b>17</b><span>引擎</span></div>
+        <div class="m"><b>4</b><span>用户</span></div>
+      </div>
+      <div class="right">11-12 13:35 · 自动 · 近12次 ●●●●●●●●●●●● <span class="btn">立即巡检</span> 巡检中心 →</div>
+    </div>
+    <div class="entries">
+      <div class="tile">模型列表</div><div class="tile">平台健康</div><div class="tile">3D 空间编辑</div>
+      <div class="tile big">API 密钥配置</div><div class="tile big">引擎中心</div>
+    </div>
+  </div>
+
+  <!-- 方案 C -->
+  <div class="v">
+    <h4><b>C</b>两组标题 + 每个指标仍是方框 <span>（A + B 合并，最贴近你这张标注图）</span></h4>
+    <div class="bar">
+      <div class="cell" style="border-color:#ffd591"><div class="status" style="font-size:13px"><span class="dot"></span>平台健康</div><span class="tag">黄·降级</span></div>
+      <div class="group g1"><span class="gtitle">降级相关信息</span>
+        <div class="cell"><b>15</b><span>未处理</span></div>
+        <div class="cell hot"><b>1</b><span>高危</span></div>
+        <div class="cell warn"><b>6</b><span>降级</span></div>
+        <div class="cell dim"><b>8</b><span>提示</span></div>
+        <div class="cell"><b>4</b><span>运行时异常</span></div>
+      </div>
+      <div class="group g2"><span class="gtitle">模型 / 待审 / 引擎 / 用户</span>
+        <div class="cell"><b>323</b><span>模型</span></div>
+        <div class="cell"><b>3</b><span>待审</span></div>
+        <div class="cell"><b>17</b><span>引擎</span></div>
+        <div class="cell"><b>4</b><span>用户</span></div>
+      </div>
+      <div class="right">11-12 13:35 · 自动 · 近12次 ●●●●●●●●●●●● <span class="btn">立即巡检</span> 巡检中心 →</div>
+    </div>
+    <div class="entries">
+      <div class="tile">模型列表</div><div class="tile">平台健康</div><div class="tile">3D 空间编辑</div>
+      <div class="tile big">API 密钥配置</div><div class="tile big">引擎中心</div>
+    </div>
+  </div>
+
+  <div class="note">三张图里，常用入口都已是「5 个 div、3+2 两行」。差别只在顶部指标：A=全部方框；B=两组带标题（无边框）；C=两组标题+方框。</div>
+</div>
+</body></html>
