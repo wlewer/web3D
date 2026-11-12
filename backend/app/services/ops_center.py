@@ -493,9 +493,11 @@ def list_runs(task_id: str = "", status: str = "", limit: int = 50) -> list:
 
 
 # ───────────────────────────── 运维作业（一键打包）─────────────────────────────
+# 交付打包：前端 / 后端 / 全量（前端产物是 dist，后端镜像 tar，全量=整套离线包）
 PACK_KINDS = {
-    "pack_backend": ("重新打包后端镜像（build-backend-only.bat）", "build-backend-only.bat"),
-    "pack_offline": ("全量离线包（build-offline.bat）", "build-offline.bat"),
+    "pack_frontend": ("只构建前端 dist（npm run build，无需 Docker）", "npm:build"),
+    "pack_backend": ("只重新打包后端镜像（build-backend-only.bat）", "build-backend-only.bat"),
+    "pack_offline": ("全量离线交付包（build-offline.bat：前端 dist + 后端/nginx/convert 镜像 + 基础镜像）", "build-offline.bat"),
 }
 
 
@@ -509,19 +511,27 @@ def _job_update(job_id: str, **kw) -> None:
         c.close()
 
 
-def _run_pack_job(job_id: str, bat: str) -> None:
+def _run_pack_job(job_id: str, target: str) -> None:
+    """target: build-*.bat（后端/全量）或 npm:build（只构建前端 dist）。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     log_path = OUT_DIR / f"{job_id}.log"
     _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as f:
-            f.write(f"=== {bat} @ {_now()} ===\n")
+            f.write(f"=== {target} @ {_now()} ===\n")
             f.flush()
-            if os.name != "nt":
-                f.write("[ERROR] 打包脚本是 Windows bat，当前系统不是 Windows\n")
-                _job_update(job_id, status="failed", message="仅支持 Windows", finished_at=_now())
-                return
-            proc = subprocess.Popen(["cmd", "/c", bat], cwd=str(ROOT),
+            if target.startswith("npm:"):
+                app_dir = ROOT / "src" / "web-frontend"
+                cmd = ["cmd", "/c", "npm", "run", target.split(":", 1)[1]]
+                cwd = str(app_dir)
+            else:
+                if os.name != "nt":
+                    f.write("[ERROR] 打包脚本是 Windows bat，当前系统不是 Windows\n")
+                    _job_update(job_id, status="failed", message="仅支持 Windows", finished_at=_now())
+                    return
+                cmd = ["cmd", "/c", target]
+                cwd = str(ROOT)
+            proc = subprocess.Popen(cmd, cwd=cwd,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                     encoding="utf-8", errors="replace")
             assert proc.stdout is not None
@@ -598,25 +608,250 @@ def start_migrate(pg_url: str, mode: str = "upsert", created_by: str = "") -> di
     return {"ok": True, "job_id": job_id}
 
 
+# ───────────────────── 数据转换（SQLite → PostgreSQL 交付数据）─────────────────────
+CONVERT_DIR = OUT_DIR / "convert"
+
+
+def _sql_literal(v) -> str:
+    """把 Python 值转成 PostgreSQL 字面量（用于导出的 .sql）。"""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, (dict, list)):
+        return "'" + json.dumps(v, ensure_ascii=False).replace("'", "''") + "'::jsonb"
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return "'\\x" + bytes(v).hex() + "'"
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def convert_preview() -> dict:
+    """转换前预览：哪些 ORM 表在源 SQLite 里、各多少行（不连 PG、不改任何数据）。"""
+    try:
+        from app.database import Base
+        import app.models  # noqa: F401
+        from app.database.migrate import DEFAULT_SQLITE_PATH
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200], "tables": []}
+    src = Path(DEFAULT_SQLITE_PATH)
+    if not src.is_file():
+        return {"ok": False, "error": f"源 SQLite 不存在：{src}", "tables": []}
+    out = []
+    c = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    try:
+        names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for t in Base.metadata.sorted_tables:
+            if t.name not in names:
+                out.append({"table": t.name, "rows": 0, "in_source": False})
+                continue
+            try:
+                n = c.execute(f'SELECT COUNT(*) FROM "{t.name}"').fetchone()[0]
+            except Exception:  # noqa: BLE001
+                n = -1
+            out.append({"table": t.name, "rows": n, "in_source": True})
+    finally:
+        c.close()
+    return {"ok": True, "source": str(src), "tables": out,
+            "total_rows": sum(max(0, t["rows"]) for t in out)}
+
+
+def _export_pg_sql(out_path: Path, log, tables: Optional[list] = None) -> dict:
+    """把 SQLite 全量导出成 PostgreSQL 可执行脚本（建表 + INSERT ... ON CONFLICT DO NOTHING）。"""
+    from sqlalchemy.schema import CreateTable
+    from sqlalchemy.dialects import postgresql
+    from app.database import Base
+    import app.models  # noqa: F401
+    from app.database.migrate import DEFAULT_SQLITE_PATH, _convert_value
+
+    src = Path(DEFAULT_SQLITE_PATH)
+    if not src.is_file():
+        raise FileNotFoundError(f"源 SQLite 不存在：{src}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    pg_dialect = postgresql.dialect()
+
+    tables_done, rows_done = 0, 0
+    c = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    c.row_factory = sqlite3.Row
+    try:
+        names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write("-- Web3D 数据转换（SQLite → PostgreSQL 交付数据）\n")
+            f.write(f"-- 生成时间：{_now()}；源：{src}\n")
+            f.write("-- 用法：psql -h <主机> -U <用户> -d <库名> -f 本文件\n")
+            f.write("SET client_encoding = 'UTF8';\nBEGIN;\n\n")
+            wanted = set(tables) if tables else None
+            for t in Base.metadata.sorted_tables:
+                if t.name not in names:
+                    continue
+                if wanted is not None and t.name not in wanted:
+                    continue
+                ddl = str(CreateTable(t).compile(dialect=pg_dialect)).strip()
+                if ddl.upper().startswith("CREATE TABLE "):
+                    ddl = "CREATE TABLE IF NOT EXISTS " + ddl[len("CREATE TABLE "):]
+                f.write(f"-- {t.name} ----------\n{ddl};\n")
+                cols = [col for col in t.columns]
+                col_names = [col.name for col in cols]
+                # 源表实际列（老库可能缺列，缺的列按 NULL 补齐）
+                src_cols = {r[1] for r in c.execute(f'PRAGMA table_info("{t.name}")')}
+                use_cols = [col for col in cols if col.name in src_cols] or cols
+                sel = ", ".join(f'"{col.name}"' for col in use_cols)
+                try:
+                    rows = c.execute(f'SELECT {sel} FROM "{t.name}"').fetchall()
+                except Exception as e:  # noqa: BLE001
+                    f.write(f"-- [SKIP] 读取失败：{e}\n\n")
+                    log(f"[WARN] {t.name}: 读取失败 {e}")
+                    continue
+                quoted_cols = ", ".join(f'"{col.name}"' for col in use_cols)
+                for row in rows:
+                    vals = []
+                    for col in use_cols:
+                        raw = row[col.name] if col.name in row.keys() else None
+                        try:
+                            conv = _convert_value(col.type, raw)
+                        except Exception:  # noqa: BLE001
+                            conv = raw
+                        vals.append(_sql_literal(conv))
+                    f.write(f'INSERT INTO "{t.name}" ({quoted_cols}) VALUES ({", ".join(vals)}) ON CONFLICT DO NOTHING;\n')
+                f.write("\n")
+                tables_done += 1
+                rows_done += len(rows)
+                log(f"[OK]   {t.name}: {len(rows)} 行")
+            f.write("COMMIT;\n")
+    finally:
+        c.close()
+    size_mb = round(out_path.stat().st_size / 1048576, 2)
+    # 场景/实例里有 base64 海报，SQL 会偏大（实测 ~87MB）→ 超过 20MB 额外压一份 .sql.gz 随交付包走
+    gz_path = None
+    if size_mb > 20:
+        import gzip
+        import shutil
+        gz_path = out_path.with_suffix(out_path.suffix + ".gz")
+        with open(out_path, "rb") as fin, gzip.open(gz_path, "wb", compresslevel=6) as fout:
+            shutil.copyfileobj(fin, fout)
+        log(f"[OK]   压缩副本：{gz_path.name}（{round(gz_path.stat().st_size / 1048576, 2)}MB）")
+    return {"tables": tables_done, "rows": rows_done, "path": str(out_path), "size_mb": size_mb,
+            "gz_path": str(gz_path) if gz_path else "",
+            "gz_mb": round(gz_path.stat().st_size / 1048576, 2) if gz_path else 0}
+
+
+def _run_convert_job(job_id: str, pg_url: str, mode: str, emit_sql: bool) -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = OUT_DIR / f"{job_id}.log"
+
+    def log(line: str) -> None:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
+    log(f"=== 数据转换（SQLite → PostgreSQL）@ {_now()} ===")
+    parts = []
+    try:
+        if emit_sql:
+            sql_path = CONVERT_DIR / f"web3d-pg-{_now().replace(':', '').replace(' ', '-')}.sql"
+            res = _export_pg_sql(sql_path, log)
+            parts.append(f"SQL {res['size_mb']}MB" + (f"（gz {res['gz_mb']}MB）" if res.get("gz_mb") else "")
+                         + f" / {res['tables']} 表 / {res['rows']} 行")
+            log(f"=== SQL 已生成：{res['path']} ===")
+        if pg_url:
+            log(f"--- 写入 PostgreSQL：{_mask(pg_url)}（{mode}）---")
+            from app.database.migrate import migrate_sqlite_to_pg
+            r = asyncio.run(migrate_sqlite_to_pg(pg_url=pg_url, mode=mode))
+            if not r.get("ok", True):
+                log(f"[ERROR] {r.get('error')}")
+                _job_update(job_id, status="failed", message=str(r.get("error"))[:300], finished_at=_now())
+                return
+            ok = sum(1 for t in r.get("tables", []) if not t.get("error"))
+            parts.append(f"PG {ok} 表 / {r.get('total_rows', 0)} 行")
+            log(f"=== PG 写入完成：{ok} 表 / {r.get('total_rows', 0)} 行 ===")
+        _job_update(job_id, status="success", progress=100,
+                    message="；".join(parts) or "未做任何事", finished_at=_now())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ops] 数据转换失败：%s", e)
+        log(f"[ERROR] {type(e).__name__}: {e}")
+        _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
+
+
+def start_convert(pg_url: str = "", mode: str = "upsert", emit_sql: bool = True,
+                  created_by: str = "") -> dict:
+    """启动"数据转换"作业。
+
+    · 默认只**导出 PG 可执行 SQL**（不需要本机有 PostgreSQL），产物给交付包；
+    · 若给了 pg_url，则额外把数据**直接写入**该 PostgreSQL；
+    · 至少选一种，否则拒绝（避免"点了没做事"）。
+    """
+    if not init():
+        return {"ok": False, "error": "作业库不可用"}
+    if not emit_sql and not pg_url:
+        return {"ok": False, "error": "请至少选择一种输出：导出 SQL / 写入 PostgreSQL"}
+    if pg_url and not str(pg_url).startswith(("postgresql", "postgres")):
+        return {"ok": False, "error": "写入目标必须是 PostgreSQL（postgresql+asyncpg://用户:密码@主机:5432/库名）"}
+    if mode not in ("upsert", "overwrite"):
+        return {"ok": False, "error": "mode 只能是 upsert / overwrite"}
+    job_id = f"j-{int(time.time() * 1000)}"
+    title = "数据转换 SQLite → PostgreSQL" + ("（导出 SQL）" if emit_sql and not pg_url else "")
+    c = _conn()
+    try:
+        c.execute("INSERT INTO ops_jobs(id,kind,title,status,payload,created_by,created_at)"
+                  " VALUES(?,?,?,'queued',?,?,?)",
+                  (job_id, "pg_convert", title,
+                   json.dumps({"pg_url": _mask(pg_url) if pg_url else "", "mode": mode, "emit_sql": emit_sql},
+                              ensure_ascii=False), created_by, _now()))
+        c.commit()
+    finally:
+        c.close()
+    threading.Thread(target=_run_convert_job, args=(job_id, pg_url, mode, emit_sql), daemon=True).start()
+    return {"ok": True, "job_id": job_id, "title": title}
+
+
+# ───────────────────── 交付产物（给「运维管理」展示）─────────────────────
+def pack_artifacts() -> dict:
+    """列一遍交付产物：release-offline（镜像 tar/前端 dist/种子库）与前端 dist 的体积。"""
+    out = {"release": None, "dist": None, "convert_sql": []}
+    rel = ROOT / "release-offline"
+    if rel.is_dir():
+        tar = list((rel / "backend" / "images").glob("*.tar")) if (rel / "backend" / "images").is_dir() else []
+        size = sum(f.stat().st_size for f in rel.rglob("*") if f.is_file())
+        dist = rel / "src" / "web-frontend" / "dist"
+        out["release"] = {
+            "path": str(rel), "size_gb": round(size / 1024 ** 3, 2),
+            "images": len(tar), "has_dist": dist.is_dir(),
+            "dist_mb": round(sum(f.stat().st_size for f in dist.rglob("*") if f.is_file()) / 1048576, 1) if dist.is_dir() else 0,
+        }
+    dist2 = ROOT / "src" / "web-frontend" / "dist"
+    if dist2.is_dir():
+        out["dist"] = {"path": str(dist2),
+                       "size_mb": round(sum(f.stat().st_size for f in dist2.rglob("*") if f.is_file()) / 1048576, 1),
+                       "mtime": datetime.fromtimestamp(dist2.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+    if CONVERT_DIR.is_dir():
+        files = sorted(list(CONVERT_DIR.glob("*.sql")) + list(CONVERT_DIR.glob("*.sql.gz")),
+                       key=lambda x: x.stat().st_mtime, reverse=True)[:6]
+        out["convert_sql"] = [{"name": f.name, "size_mb": round(f.stat().st_size / 1048576, 2),
+                               "at": datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+                              for f in files]
+    return out
+
+
 def start_pack(kind: str, created_by: str = "") -> dict:
     """启动打包作业（真实执行仓库里的 bat）。返回 job 记录。"""
     if not init():
         return {"ok": False, "error": "作业库不可用"}
     if kind not in PACK_KINDS:
         return {"ok": False, "error": f"不支持的打包类型：{kind}（可选 {list(PACK_KINDS)}）"}
-    title, bat = PACK_KINDS[kind]
-    if not (ROOT / bat).is_file():
-        return {"ok": False, "error": f"脚本不存在：{bat}"}
+    title, target = PACK_KINDS[kind]
+    if not target.startswith("npm:") and not (ROOT / target).is_file():
+        return {"ok": False, "error": f"脚本不存在：{target}"}
     job_id = f"j-{int(time.time() * 1000)}"
     c = _conn()
     try:
         c.execute("INSERT INTO ops_jobs(id,kind,title,status,payload,created_by,created_at)"
                   " VALUES(?,?,?,'queued',?,?,?)",
-                  (job_id, kind, title, json.dumps({"bat": bat}, ensure_ascii=False), created_by, _now()))
+                  (job_id, kind, title, json.dumps({"target": target}, ensure_ascii=False), created_by, _now()))
         c.commit()
     finally:
         c.close()
-    threading.Thread(target=_run_pack_job, args=(job_id, bat), daemon=True).start()
+    threading.Thread(target=_run_pack_job, args=(job_id, target), daemon=True).start()
     return {"ok": True, "job_id": job_id, "title": title}
 
 

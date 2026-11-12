@@ -97,7 +97,7 @@ const SchemaDictPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
-  // ===== 数据迁移（SQLite -> PostgreSQL）抽屉状态 =====
+  // ===== 数据转换（SQLite -> PostgreSQL）抽屉状态 =====
   /** 当前数据库真源（引擎/体积）——不再写死 SQLite，部署切到 PG 后这里跟着变 */
   const [dbInfo, setDbInfo] = useState<{ engine: string; size_mb?: number | null } | null>(null);
   const [migrateOpen, setMigrateOpen] = useState(false);
@@ -122,9 +122,9 @@ const SchemaDictPage: React.FC = () => {
       setResult(data);
       const ok = (data.tables || []).filter((t: any) => t.status === 'ok').length;
       const total = data.totalRows ?? data.total_rows ?? 0;
-      message.success(`迁移完成：${ok} 张表成功，共 ${total} 行`);
+      message.success(`转换完成：${ok} 张表成功，共 ${total} 行`);
     } catch (e: any) {
-      message.error(tf('迁移失败：') + (e?.response?.data?.detail || e?.message || '未知错误'));
+      message.error(tf('转换失败：') + (e?.response?.data?.detail || e?.message || '未知错误'));
     } finally {
       setRunning(false);
     }
@@ -363,7 +363,7 @@ const SchemaDictPage: React.FC = () => {
               type="primary" size="small" icon={<SwapOutlined />} onClick={() => setMigrateOpen(true)}
               style={{ fontSize: 12, height: 24, lineHeight: '22px' }}
             >
-              迁移 → PostgreSQL
+              数据转换 → PostgreSQL
             </Button>
             <Button
               size="small" icon={<CloudUploadOutlined />} onClick={() => navigate('/admin/ops')}
@@ -442,9 +442,9 @@ const SchemaDictPage: React.FC = () => {
         </Card>
       )}
 
-      {/* 数据迁移抽屉 */}
+      {/* 数据转换抽屉 */}
       <Drawer
-        title={tf('数据迁移：SQLite → PostgreSQL')}
+        title={tf('数据转换：SQLite → PostgreSQL')}
         width={580}
         open={migrateOpen}
         onClose={() => setMigrateOpen(false)}
@@ -452,7 +452,7 @@ const SchemaDictPage: React.FC = () => {
           <Space>
             <Button onClick={() => setMigrateOpen(false)}>{tf('关闭')}</Button>
             <Button type="primary" loading={running} icon={<CloudUploadOutlined />} onClick={runMigrate}>
-              开始迁移
+              开始转换
             </Button>
           </Space>
         }
@@ -461,7 +461,7 @@ const SchemaDictPage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message="把开发机 SQLite（web3d.db）全量数据同步到目标 PostgreSQL"
+          message="把开发库整份转换成 PostgreSQL 数据（建表 + 灌数据），用于交付客户；开发库本身不动"
           description={tf('目标表以后端 ORM 为权威自动建表；类型自动转换（JSON / 布尔 / 时间 / UUID 等）。默认目标为本地 PG（docker-compose.dev-pg.yml）。')}
         />
 
@@ -493,7 +493,7 @@ const SchemaDictPage: React.FC = () => {
 
         {result && (
           <>
-            <Divider orientation="left">{tf('迁移结果')}</Divider>
+            <Divider orientation="left">{tf('转换结果')}</Divider>
             <Alert
               type={(result.tables || []).some((t: any) => t.status === 'write_error' || t.status === 'read_error')
                 ? 'warning' : 'success'}

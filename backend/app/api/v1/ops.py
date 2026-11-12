@@ -37,6 +37,13 @@ class TaskBody(BaseModel):
     max_instances: int = Field(1, ge=1, le=20)
 
 
+class ConvertBody(BaseModel):
+    emit_sql: bool = Field(True, description="导出 PG 可执行 .sql（默认，无需本机 PostgreSQL）")
+    pg_url: str = Field("", max_length=500, description="可选：直接写入该 PostgreSQL（postgresql+asyncpg://…）")
+    mode: str = Field("upsert", description="写入 PG 时的 upsert | overwrite")
+    confirm: bool = Field(False, description="写操作，必须显式 true")
+
+
 class MigrateBody(BaseModel):
     pg_url: str = Field(..., min_length=12, max_length=500, description="postgresql+asyncpg://用户:密码@主机:5432/库名")
     mode: str = Field("upsert", description="upsert | overwrite")
@@ -117,11 +124,30 @@ async def pack(body: PackBody, current_user: User = Depends(require_role("admin"
     return ops_center.start_pack(body.kind, created_by=str(getattr(current_user, "username", "")))
 
 
-@router.post("/migrate", summary="迁移 SQLite → PostgreSQL（作业化，可看日志）")
+@router.post("/db-convert", summary="数据转换 SQLite → PostgreSQL（导出 SQL / 写入 PG，作业化）")
+async def db_convert(body: ConvertBody, current_user: User = Depends(require_role("admin"))):
+    if not body.confirm:
+        return {"ok": False, "error": "数据转换会生成 SQL/写入目标库，请带 confirm=true"}
+    return ops_center.start_convert(body.pg_url.strip(), body.mode, body.emit_sql,
+                                    created_by=str(getattr(current_user, "username", "")))
+
+
+@router.get("/db-convert/preview", summary="数据转换预检（ORM 表 + 源表行数）")
+async def db_convert_preview(current_user: User = Depends(require_role("admin"))):
+    return ops_center.convert_preview()
+
+
+@router.get("/artifacts", summary="交付产物（release-offline / 前端 dist / 转换 SQL）")
+async def artifacts(current_user: User = Depends(require_role("admin"))):
+    return ops_center.pack_artifacts()
+
+
+@router.post("/migrate", summary="（兼容旧名）迁移 SQLite → PostgreSQL")
 async def migrate(body: MigrateBody, current_user: User = Depends(require_role("admin"))):
     if not body.confirm:
-        return {"ok": False, "error": "迁移是写操作（会在目标 PG 建表/灌数据），请带 confirm=true"}
-    return ops_center.start_migrate(body.pg_url, body.mode, created_by=str(getattr(current_user, "username", "")))
+        return {"ok": False, "error": "迁移是写操作，请带 confirm=true"}
+    return ops_center.start_convert(body.pg_url, body.mode, emit_sql=False,
+                                    created_by=str(getattr(current_user, "username", "")))
 
 
 @router.get("/jobs/{job_id}/log", summary="作业日志（尾巴）")

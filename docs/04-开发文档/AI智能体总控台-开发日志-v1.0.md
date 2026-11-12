@@ -6,6 +6,31 @@
 
 ---
 
+## 2026-11-12 · 运维管理改名「数据转换」+ 导出 PG SQL + 打包分前端/后端/全量
+
+**用户纠正**：不是"数据迁移"（像搬走线上库），是**数据转换**——把开发 SQLite 整份转成 PostgreSQL 数据，
+随打包好的前后端交付客户；开发库不动、线上不切库。
+
+**命名统一**：页面/按钮/抽屉（运维管理 + 数据字典）全部改为「数据转换」；作业类型 `pg_migrate` → `pg_convert`
+（旧记录可读并标"旧名"）；新接口 `POST /system/ops/db-convert`、`GET /system/ops/db-convert/preview`，
+旧 `/migrate` 保留兼容。
+
+**转换产出（真文件）**
+- 默认**导出 PG 可执行 SQL**：`CREATE TABLE IF NOT EXISTS`（ORM 权威结构）+ 逐行
+  `INSERT … ON CONFLICT DO NOTHING` + `BEGIN/COMMIT`，放 `outputs/ops/convert/`；>20MB 自动压 `.sql.gz`；
+- 可选**同时写入目标 PG**（upsert/overwrite）；
+- 实测：36 表 / 2394 行 → `SQL 87.39MB（gz 63.92MB）`；客户 `psql -f` 导入。
+
+**打包三档**（页面按钮 + 作业类型 + 产物展示）
+- `pack_frontend`：`npm run build` → dist（实测 998.5MB / 7.78s，exit 0）；
+- `pack_backend`：`build-backend-only.bat` → 后端镜像 tar；
+- `pack_offline`：`build-offline.bat` → `release-offline/` 整套（3.91GB / 10 镜像 / 含 dist）；
+- 页面右侧显示产物清单（体积/镜像数/dist 时间），转换 SQL 列表也一并展示。
+
+**验证**：`pytest tests/test_data_convert.py` **5 passed**；tsc 0；截图 `ops-center.png`。
+
+---
+
 ## 2026-11-12 · 澄清"定时任务/控制台日志"与崩溃无关 + 弃用提示过滤 + 无 HMR 稳定模式
 
 **用户问**：这些启动的定时器是不是崩溃原因？日志一堆错误是不是没修好？

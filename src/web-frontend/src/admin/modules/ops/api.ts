@@ -77,11 +77,18 @@ export const opsApi = {
     axiosInstance.get<{ items: OpsJob[] }>('/system/ops/jobs', { params }).then((r) => r.data.items),
   schedulerStart: () => axiosInstance.post('/system/ops/scheduler/start').then((r) => r.data),
   schedulerStop: () => axiosInstance.post('/system/ops/scheduler/stop').then((r) => r.data),
+  /** 数据转换预检（ORM 表 + 源表行数） */
+  convertPreview: () => axiosInstance.get('/system/ops/db-convert/preview').then((r) => r.data),
+  /** 数据转换（默认导出 SQL；可选同时写入 PG） */
+  convert: (body: { emit_sql: boolean; pg_url?: string; mode?: 'upsert' | 'overwrite' }) =>
+    axiosInstance.post('/system/ops/db-convert', { ...body, confirm: true }).then((r) => r.data),
+  /** 交付产物（release-offline / 前端 dist / 转换 SQL） */
+  artifacts: () => axiosInstance.get('/system/ops/artifacts').then((r) => r.data),
   migratePreview: (pg_url: string) =>
     axiosInstance.post('/system/db/migrate/preview', { pg_url }).then((r) => r.data),
   migrate: (pg_url: string, mode: 'upsert' | 'overwrite') =>
     axiosInstance.post('/system/ops/migrate', { pg_url, mode, confirm: true }).then((r) => r.data),
-  pack: (kind: 'pack_backend' | 'pack_offline') =>
+  pack: (kind: 'pack_frontend' | 'pack_backend' | 'pack_offline') =>
     axiosInstance.post('/system/ops/pack', { kind, confirm: true }).then((r) => r.data),
   jobLog: (id: string, tail = 300) =>
     axiosInstance.get(`/system/ops/jobs/${encodeURIComponent(id)}/log`, { params: { tail } }).then((r) => r.data),
