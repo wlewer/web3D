@@ -141,3 +141,51 @@ def test_every_run_writes_a_log_file(temp_db, monkeypatch):
     assert r2["status"] == "skipped"      # 未绑定白名单 → 跳过但仍留日志
     run2 = ops.list_runs(limit=1)[0]
     assert run2["log_path"]
+
+
+def test_reveal_path_security_boundary(temp_db, tmp_path, monkeypatch):
+    """「点开定位」只能打开仓库内产物：仓库外/穿越/不存在一律拒绝。"""
+    assert ops.reveal_path("")["ok"] is False
+    assert ops.reveal_path(str(tmp_path))["ok"] is False          # 仓库外（pytest tmp）
+    assert ops.reveal_path("backend/../../..")["ok"] is False      # 路径穿越
+    assert ops.reveal_path("outputs/ops/no-such.zip")["ok"] is False
+
+    calls = []
+    monkeypatch.setattr(ops.subprocess, "Popen", lambda cmd, *a, **k: calls.append(cmd))
+    target = ops.ROOT / "backend" / "requirements.txt"
+    r = ops.reveal_path(str(target))
+    assert r["ok"] is True and r["path"] == str(target.resolve())
+    assert calls and "requirements.txt" in calls[0][-1]
+
+
+def test_job_artifacts_backfill_and_cleanup_flag(temp_db, tmp_path, monkeypatch):
+    """历史作业按时间窗/日志补录产物；产物被清理后置灰（exists=false）且不重复补。"""
+    src_dir = tmp_path / "release-source"
+    src_dir.mkdir()
+    monkeypatch.setattr(ops, "SRC_BACKUP_DIR", src_dir)
+    zipf = src_dir / "web3d-source-20261112-1652.zip"
+    zipf.write_bytes(b"x" * 10)
+    import os as _os
+    _os.utime(zipf, (1600000000, 1600000000))   # mtime 落在作业时间窗外 → 走日志兜底
+
+    log = tmp_path / "j-9.log"
+    log.write_text(f"=== 源码备份 ===\n[OK] 完成：{zipf.name}\n", encoding="utf-8")
+    now = ops._now()
+    c = sqlite3.connect(temp_db)
+    c.execute("INSERT INTO ops_jobs(id,kind,title,status,message,log_path,created_at,finished_at)"
+              " VALUES(?,?,?,?,?,?,?,?)",
+              ("j-9", "pack_source", "源码备份包", "success",
+               f"源码包 0.0MB / 1 文件：{zipf.name}", str(log), now, now))
+    c.commit()
+    c.close()
+
+    assert ops.backfill_job_artifacts() == 1
+    job = ops.list_jobs(limit=1)[0]
+    assert job["files"] and job["files"][0]["exists"] is True
+    assert job["files"][0]["path"] == str(zipf)
+
+    assert ops.backfill_job_artifacts() == 0      # 幂等：已有 artifacts 不再动
+
+    zipf.unlink()                                  # 产物被清理 → 置灰但路径仍在
+    job = ops.list_jobs(limit=1)[0]
+    assert job["files"][0]["exists"] is False

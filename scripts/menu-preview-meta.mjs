@@ -36,6 +36,8 @@ export const DESC = {
   '/admin/spatial-composer': '三维空间标注编辑',
   '/admin/settings/outputs': '临时产物清理策略',
   '/admin/dsh/echarts': '数据看板图表模板',
+  '/admin/ops': '数据转换与一键打包交付',
+  '/admin/tasks': '定时任务与执行记录',
 };
 
 // 需要上下文参数的页面（空开会失败/白屏，抓图必须带真实参数）

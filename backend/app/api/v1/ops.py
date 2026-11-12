@@ -60,6 +60,10 @@ class PackBody(BaseModel):
     confirm: bool = Field(False, description="必须显式 true：会在本机真实执行构建脚本")
 
 
+class RevealBody(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1000, description="仓库内的产物路径（文件/目录）")
+
+
 @router.get("/summary", summary="运维总览")
 async def summary(current_user: User = Depends(require_role("admin"))):
     return ops_center.summary()
@@ -177,3 +181,8 @@ async def migrate(body: MigrateBody, current_user: User = Depends(require_role("
 async def job_log(job_id: str, tail: int = Query(200, ge=1, le=2000),
                   current_user: User = Depends(require_role("admin"))):
     return ops_center.job_log(job_id, tail)
+
+
+@router.post("/reveal", summary="在本机文件管理器定位产物（打开所在文件夹 / 选中文件）")
+async def reveal(body: RevealBody, current_user: User = Depends(require_role("admin"))):
+    return await asyncio.to_thread(ops_center.reveal_path, body.path)

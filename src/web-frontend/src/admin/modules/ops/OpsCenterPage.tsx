@@ -5,24 +5,24 @@
  * 而是**数据转换**——把咱们开发用的 SQLite 整份转成一份 PostgreSQL 数据，
  * 跟打包好的前后端一起交给客户部署使用；开发库本身不动、线上也不会被"切库"。
  *
- * 三块：
- *   ① 当前数据库：引擎/体积/表数/行数（切到 PG 后自动显示 PostgreSQL）
- *   ② 数据转换：导出 PG 可执行 .sql（推荐，无需本机装 PG）+ 可选同时写入目标 PG；
- *      转换是作业，逐表日志、结果进「作业历史」，失败会进「平台健康」
- *   ③ 一键打包：前端 dist / 后端镜像 / 全量离线包（客户只需解压跑 deploy.bat，不发源码）
+ * 版面（2026-11-12 按仪表盘的结构重排，用户要求"清晰明确"）：
+ *   ① 顶部总览条：数据库 / 交付产物 / 作业 三组指标方框（产物可点 → 本机文件管理器定位）
+ *   ② 两列操作区：左「数据转换」右「一键打包」，每个动作一行（说明 + 按钮）
+ *   ③ 作业历史：全宽表格，「产物」列是可直接点开的文件/文件夹路径
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, App as AntApp, Badge, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty,
-  Input, Row, Select, Space, Switch, Table, Tag, Typography,
+  App as AntApp, Badge, Button, Card, Checkbox, Col, Drawer, Empty,
+  Input, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import {
-  CheckCircleFilled, CloudDownloadOutlined, CodeOutlined, DatabaseOutlined, FileTextOutlined,
-  FolderOpenOutlined, ReloadOutlined, SaveOutlined, SyncOutlined,
+  CheckCircleFilled, CloudDownloadOutlined, CodeOutlined, DatabaseOutlined, ExperimentOutlined,
+  FileTextOutlined, FolderOpenOutlined, HistoryOutlined, InboxOutlined, ReloadOutlined,
+  SaveOutlined, SyncOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { tf } from '@/i18n/dict';
-import { opsApi, type OpsJob, type OpsSummary } from './api';
+import { opsApi, type JobFile, type OpsJob, type OpsSummary } from './api';
 
 const { Text, Title } = Typography;
 
@@ -45,14 +45,56 @@ const KIND_CN: Record<string, string> = {
 };
 
 interface Preview { ok?: boolean; error?: string; total_rows?: number; tables?: { table: string; rows: number; in_source: boolean }[] }
+interface ArtifactFile { name: string; path?: string; size_mb: number; at: string }
 interface Artifacts {
   release?: { path: string; size_gb: number; images: number; has_dist: boolean; dist_mb: number } | null;
   dist?: { path: string; size_mb: number; mtime: string } | null;
-  convert_sql?: { name: string; size_mb: number; at: string }[];
-  source_zip?: { name: string; size_mb: number; at: string }[];
+  convert_sql?: ArtifactFile[];
+  source_zip?: ArtifactFile[];
 }
 
 const fmtMB = (n = 0) => (n >= 1024 ? `${(n / 1024).toFixed(2)} GB` : `${n.toFixed(1)} MB`);
+
+/** 指标方框（对齐仪表盘的 StripMetric 观感）：标签在上、数值在下，可点时悬停高亮 */
+const Metric: React.FC<{
+  label: string; value: React.ReactNode; color?: string; hint?: string; onClick?: () => void;
+}> = ({ label, value, color, hint, onClick }) => (
+  <div
+    role={onClick ? 'button' : undefined}
+    tabIndex={onClick ? 0 : undefined}
+    onClick={onClick}
+    onKeyDown={(e) => { if (onClick && (e.key === 'Enter' || e.key === ' ')) onClick(); }}
+    title={hint}
+    style={{
+      border: '1px solid #eef0f3', borderRadius: 8, background: '#fafbfc', padding: '7px 10px',
+      minWidth: 0, cursor: onClick ? 'pointer' : 'default', transition: 'all .15s',
+    }}
+    onMouseEnter={(e) => { if (onClick) { e.currentTarget.style.borderColor = '#c7d2fe'; e.currentTarget.style.background = '#f5f7ff'; } }}
+    onMouseLeave={(e) => { if (onClick) { e.currentTarget.style.borderColor = '#eef0f3'; e.currentTarget.style.background = '#fafbfc'; } }}
+  >
+    <div style={{ fontSize: 11, color: '#8c8c8c', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</div>
+    <div style={{ fontSize: 15, fontWeight: 600, color: color || '#262626', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      {value}
+    </div>
+  </div>
+);
+
+/** 产物路径标签：点击 = 在本机文件管理器打开所在目录（文件会被选中） */
+const FileChip: React.FC<{ f: JobFile; onReveal: (p: string) => void }> = ({ f, onReveal }) => (
+  <Tooltip title={f.exists ? f.path : `${tf('已不存在：')}${f.path}`}>
+    <Tag
+      color={f.exists ? (f.is_dir ? 'geekblue' : 'green') : 'default'}
+      icon={<FolderOpenOutlined />}
+      style={{
+        marginInlineEnd: 4, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis',
+        cursor: f.exists ? 'pointer' : 'not-allowed',
+      }}
+      onClick={() => { if (f.exists) onReveal(f.path); }}
+    >
+      {f.name}{f.size_mb != null ? ` · ${fmtMB(f.size_mb)}` : f.is_dir ? ` · ${tf('文件夹')}` : ''}
+    </Tag>
+  </Tooltip>
+);
 
 export const OpsCenterPage: React.FC = () => {
   const { modal, message } = AntApp.useApp();
@@ -77,6 +119,7 @@ export const OpsCenterPage: React.FC = () => {
   const [logOpen, setLogOpen] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logJob, setLogJob] = useState('');
+  const [logPath, setLogPath] = useState('');
   const [logBusy, setLogBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -95,9 +138,24 @@ export const OpsCenterPage: React.FC = () => {
     return () => clearInterval(t);
   }, [anyRunning, load]);
 
-  const openLog = async (jobId: string) => {
-    setLogJob(jobId); setLogOpen(true); setLogBusy(true);
-    try { const r = await opsApi.jobLog(jobId, 400); setLogLines(r?.lines || []); }
+  const jobStats = useMemo(() => ({
+    ok: jobs.filter((j) => j.status === 'success').length,
+    fail: jobs.filter((j) => j.status === 'failed').length,
+    run: jobs.filter((j) => j.status === 'running' || j.status === 'queued').length,
+  }), [jobs]);
+
+  /** 点开产物所在文件夹（后端在本机执行 explorer /select） */
+  const reveal = async (path?: string | null) => {
+    if (!path) return;
+    try {
+      const r = await opsApi.reveal(path);
+      if (!r?.ok) message.warning(r?.error || tf('无法打开文件夹'));
+    } catch { /* 拦截器已提示 */ }
+  };
+
+  const openLog = async (job: OpsJob) => {
+    setLogJob(job.id); setLogPath(job.log_path || ''); setLogOpen(true); setLogBusy(true);
+    try { const r = await opsApi.jobLog(job.id, 400); setLogLines(r?.lines || []); }
     catch { setLogLines([]); } finally { setLogBusy(false); }
   };
 
@@ -131,7 +189,7 @@ export const OpsCenterPage: React.FC = () => {
         try {
           const r = await opsApi.convert({ emit_sql: emitSql, pg_url: alsoPg ? pgUrl.trim() : '', mode: pgMode });
           if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
-          message.success(tf('转换作业已开始，可在「作业历史」看逐表日志'));
+          message.success(tf('转换作业已开始，可在「作业历史」看逐表日志与产物路径'));
           await load();
         } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
       },
@@ -172,7 +230,7 @@ export const OpsCenterPage: React.FC = () => {
         try {
           const r = await opsApi.pack(kind);
           if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
-          message.success(tf('已开始构建，可在下方看日志'));
+          message.success(tf('已开始构建，可在下方作业历史看日志与产物'));
           await load();
         } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
       },
@@ -195,7 +253,7 @@ export const OpsCenterPage: React.FC = () => {
         try {
           const r = await opsApi.sourceBackup(withDb);
           if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
-          message.success(tf('源码打包已开始（约 1~2 分钟），完成后在作业历史看体积与日志'));
+          message.success(tf('源码打包已开始（约 1~2 分钟），完成后在作业历史看体积与产物路径'));
           await load();
         } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
       },
@@ -213,179 +271,214 @@ export const OpsCenterPage: React.FC = () => {
   };
 
   const db = summary?.db;
+  const srcZip = artifacts.source_zip?.[0];
+  const convSql = artifacts.convert_sql?.[0];
+
+  const PACK_ACTIONS: {
+    key: string; icon: React.ReactNode; title: string; desc: string; btn: string;
+    type?: 'primary' | 'default' | 'dashed'; danger?: boolean; run: () => void; extra?: React.ReactNode;
+  }[] = [
+    {
+      key: 'pack_frontend', icon: <CodeOutlined />, title: tf('前端 dist'),
+      desc: 'npm run build → src/web-frontend/dist（最快，无需 Docker）',
+      btn: tf('构建前端'), run: () => startPack('pack_frontend'),
+    },
+    {
+      key: 'pack_backend', icon: <CloudDownloadOutlined />, title: tf('后端镜像'),
+      desc: 'build-backend-only.bat → release-offline/backend/images/*.tar',
+      btn: tf('构建镜像'), type: 'primary', run: () => startPack('pack_backend'),
+    },
+    {
+      key: 'pack_offline', icon: <InboxOutlined />, title: tf('全量离线交付包'),
+      desc: 'build-offline.bat → release-offline/（镜像 + dist + compose + deploy.bat）',
+      btn: tf('构建全量包'), danger: true, run: () => startPack('pack_offline'),
+    },
+    {
+      key: 'pack_source', icon: <SaveOutlined />, title: tf('源码备份包'),
+      desc: '前后端 + 手机端源码（排除模型/开源库/产物）→ release-source/*.zip',
+      btn: tf('打包源码'), run: startSourceBackup,
+      extra: (
+        <Space size={6}>
+          <Switch size="small" checked={withDb} onChange={setWithDb} />
+          <Text type="secondary" style={{ fontSize: 11 }}>{tf('含开发数据库')}</Text>
+        </Space>
+      ),
+    },
+  ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {/* 页头 */}
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
         <Title level={4} style={{ margin: 0 }}>{tf('运维管理')}</Title>
         <Text type="secondary" style={{ fontSize: 12 }}>
           {tf('交付准备：把开发数据转换成 PostgreSQL、把前端后端打包成客户可部署的交付包')}
         </Text>
+        <div style={{ flex: 1 }} />
+        <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>
       </div>
 
-      <Row gutter={[12, 12]}>
-        {/* ① 当前数据库 */}
-        <Col xs={24} xl={9}>
-          <Card
-            size="small"
-            title={<Space><DatabaseOutlined /><Text strong>{tf('① 当前开发数据库')}</Text></Space>}
-            extra={<Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>}
-            style={{ height: '100%' }}
-          >
-            <Descriptions size="small" column={2} bordered
-              styles={{ label: { width: 76, fontSize: 12 }, content: { fontSize: 12 } }}>
-              <Descriptions.Item label={tf('引擎')}>
-                <Tag color={db?.engine === 'postgresql' ? 'blue' : 'gold'} style={{ marginInlineEnd: 0 }}>
-                  {db?.engine === 'postgresql' ? 'PostgreSQL' : 'SQLite'}
-                </Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label={tf('体积')}>{db?.size_mb != null ? `${db.size_mb} MB` : '—'}</Descriptions.Item>
-              <Descriptions.Item label={tf('表数')}>{db?.tables ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label={tf('数据行')}>{db?.rows ?? '—'}</Descriptions.Item>
-              <Descriptions.Item label={tf('连接')} span={2}>
-                <Text code style={{ fontSize: 11 }} ellipsis={{ tooltip: db?.url_masked }}>
-                  {db?.url_masked || '—'}
-                </Text>
-              </Descriptions.Item>
-            </Descriptions>
-            <Button size="small" icon={<FileTextOutlined />} style={{ marginTop: 10 }}
-              onClick={() => navigate('/admin/settings/schema-dict')}>
-              {tf('查看表结构（数据字典）')}
-            </Button>
-            <Alert
-              style={{ marginTop: 10 }} type="info" showIcon
-              message={tf('开发库只用于本地开发；客户/服务器统一用 PostgreSQL（并发、索引、备份更可靠）')}
-            />
-          </Card>
-        </Col>
+      {/* ① 总览条：数据库 / 交付产物 / 作业 三组指标（产物可点 → 本机文件管理器定位） */}
+      <Card size="small" styles={{ body: { padding: '10px 14px' } }} style={{ borderLeft: '3px solid #1677ff' }}>
+        <div style={{ display: 'flex', alignItems: 'stretch', gap: 14, flexWrap: 'wrap', rowGap: 10 }}>
+          <div style={{ flex: '3 1 0', minWidth: 240 }}>
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              <DatabaseOutlined /> {tf('当前开发数据库')}
+              <Button size="small" type="link" style={{ padding: 0, marginLeft: 8, fontSize: 11 }}
+                onClick={() => navigate('/admin/settings/schema-dict')}>
+                {tf('查看表结构')}
+              </Button>
+            </Text>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 8, marginTop: 6 }}>
+              <Metric label={tf('引擎')} value={db?.engine === 'postgresql' ? 'PostgreSQL' : 'SQLite'}
+                color={db?.engine === 'postgresql' ? '#1677ff' : '#d48806'} hint={db?.url_masked || undefined} />
+              <Metric label={tf('体积')} value={db?.size_mb != null ? `${db.size_mb} MB` : '—'} />
+              <Metric label={tf('表数')} value={db?.tables ?? '—'} />
+              <Metric label={tf('数据行')} value={db?.rows ?? '—'} />
+            </div>
+          </div>
 
-        {/* ② 数据转换 */}
-        <Col xs={24} xl={15}>
+          <div style={{ flex: '3 1 0', minWidth: 240, paddingLeft: 14, borderLeft: '1px solid #f0f0f0' }}>
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              <FolderOpenOutlined /> {tf('交付产物（点击定位到文件）')}
+            </Text>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 8, marginTop: 6 }}>
+              <Metric label={tf('全量包')} value={artifacts.release ? `${artifacts.release.size_gb} GB` : tf('未构建')}
+                color={artifacts.release ? '#52c41a' : '#bfbfbf'}
+                hint={artifacts.release ? `${artifacts.release.path} · ${artifacts.release.images} ${tf('个镜像')}` : undefined}
+                onClick={artifacts.release ? () => void reveal(artifacts.release?.path) : undefined} />
+              <Metric label={tf('前端 dist')} value={artifacts.dist ? fmtMB(artifacts.dist.size_mb) : tf('未构建')}
+                color={artifacts.dist ? '#1677ff' : '#bfbfbf'} hint={artifacts.dist?.path}
+                onClick={artifacts.dist ? () => void reveal(artifacts.dist?.path) : undefined} />
+              <Metric label={tf('源码包')} value={srcZip ? fmtMB(srcZip.size_mb) : tf('未打包')}
+                color={srcZip ? '#722ed1' : '#bfbfbf'} hint={srcZip?.path}
+                onClick={srcZip?.path ? () => void reveal(srcZip.path) : undefined} />
+              <Metric label={tf('转换 SQL')} value={convSql ? fmtMB(convSql.size_mb) : tf('未转换')}
+                color={convSql ? '#13c2c2' : '#bfbfbf'} hint={convSql?.path}
+                onClick={convSql?.path ? () => void reveal(convSql.path) : undefined} />
+            </div>
+          </div>
+
+          <div style={{ flex: '1.4 1 0', minWidth: 150, paddingLeft: 14, borderLeft: '1px solid #f0f0f0', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 6 }}>
+            <Space size={6}>
+              <HistoryOutlined style={{ color: '#8c8c8c' }} />
+              <Text type="secondary" style={{ fontSize: 11 }}>{tf('作业（近 20 次）')}</Text>
+            </Space>
+            <Space size={10} wrap>
+              <Text strong style={{ color: '#52c41a' }}>{tf('成功')} {jobStats.ok}</Text>
+              <Text strong style={{ color: jobStats.fail ? '#cf1322' : '#8c8c8c' }}>{tf('失败')} {jobStats.fail}</Text>
+            </Space>
+            {anyRunning
+              ? <Badge status="processing" text={<span style={{ fontSize: 11 }}>{tf('进行中，3 秒自动刷新')}</span>} />
+              : <Text type="secondary" style={{ fontSize: 11 }}>{tf('无进行中的作业')}</Text>}
+          </div>
+        </div>
+      </Card>
+
+      {/* ② 两列操作区 */}
+      <Row gutter={[12, 12]} align="stretch">
+        <Col xs={24} xl={13}>
           <Card
-            size="small"
-            title={<Space><SyncOutlined /><Text strong>{tf('② 数据转换（SQLite → PostgreSQL）')}</Text></Space>}
-            style={{ height: '100%' }}
+            size="small" style={{ height: '100%', borderTop: '2px solid #1677ff' }}
+            title={<Space><SyncOutlined /><Text strong>{tf('数据转换（SQLite → PostgreSQL）')}</Text></Space>}
           >
-            <div style={{ fontSize: 12, color: '#595959', lineHeight: 1.9 }}>
+            <div style={{ fontSize: 12, color: '#595959', lineHeight: 1.8 }}>
               {tf('把开发库整份转成 PostgreSQL 数据，跟打包好的前后端一起交给客户部署；开发库不动、线上也不会被"切库"。')}
             </div>
 
-            <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 8 }}>
-              <Checkbox checked={emitSql} onChange={(e) => setEmitSql(e.target.checked)}>
-                {tf('导出 PG 可执行 SQL 文件（推荐，本机无需安装 PostgreSQL）')}
-              </Checkbox>
-              <Checkbox checked={alsoPg} onChange={(e) => setAlsoPg(e.target.checked)}>
-                {tf('同时写入一个已存在的 PostgreSQL（建表 + 灌数据）')}
-              </Checkbox>
-              {alsoPg && (
-                <Space.Compact style={{ width: '100%' }}>
-                  <Input size="small" value={pgUrl} onChange={(e) => setPgUrl(e.target.value)}
-                    placeholder="postgresql+asyncpg://用户:密码@主机:5432/库名" style={{ fontSize: 11 }} />
-                  <Select size="small" value={pgMode} onChange={(v) => setPgMode(v)} style={{ width: 150 }}
-                    options={[
-                      { value: 'upsert', label: tf('upsert（保留目标数据）') },
-                      { value: 'overwrite', label: tf('overwrite（全量覆盖）') },
-                    ]} />
-                </Space.Compact>
-              )}
-            </Space>
-
-            <Space size={8} style={{ marginTop: 10 }} wrap>
-              <Button size="small" loading={previewBusy} onClick={() => void runPreview()}>{tf('预检（表与行数）')}</Button>
-              <Button size="small" type="primary" disabled={!canConvert} loading={busy === 'convert'} onClick={startConvert}>
-                {tf('开始转换')}
-              </Button>
-            </Space>
-
-            {preview && (
-              <div style={{ marginTop: 8, fontSize: 11, color: preview.error ? '#cf1322' : '#595959' }}>
-                {preview.error
-                  ? preview.error
-                  : `${tf('将转换')} ${(preview.tables || []).length} ${tf('张表 /')} ${preview.total_rows ?? 0} ${tf('行')}`
-                    + ` · ${tf('场景/实例含 base64 海报，SQL 较大属正常（会自动压一份 .sql.gz）')}`}
+            <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: '8px 10px' }}>
+                <Text type="secondary" style={{ fontSize: 11 }}>{tf('① 选择输出方式')}</Text>
+                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Checkbox checked={emitSql} onChange={(e) => setEmitSql(e.target.checked)}>
+                    {tf('导出 PG 可执行 SQL 文件（推荐，本机无需安装 PostgreSQL）')}
+                  </Checkbox>
+                  <Checkbox checked={alsoPg} onChange={(e) => setAlsoPg(e.target.checked)}>
+                    {tf('同时写入一个已存在的 PostgreSQL（建表 + 灌数据）')}
+                  </Checkbox>
+                </div>
               </div>
-            )}
+
+              {alsoPg && (
+                <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: '8px 10px' }}>
+                  <Text type="secondary" style={{ fontSize: 11 }}>{tf('② 目标 PostgreSQL 连接')}</Text>
+                  <Space.Compact style={{ width: '100%', marginTop: 4 }}>
+                    <Input size="small" value={pgUrl} onChange={(e) => setPgUrl(e.target.value)}
+                      placeholder="postgresql+asyncpg://用户:密码@主机:5432/库名" style={{ fontSize: 11 }} />
+                    <Select size="small" value={pgMode} onChange={(v) => setPgMode(v)} style={{ width: 150 }}
+                      options={[
+                        { value: 'upsert', label: tf('upsert（保留目标数据）') },
+                        { value: 'overwrite', label: tf('overwrite（全量覆盖）') },
+                      ]} />
+                  </Space.Compact>
+                </div>
+              )}
+
+              <div style={{ border: '1px solid #f0f0f0', borderRadius: 8, padding: '8px 10px' }}>
+                <Text type="secondary" style={{ fontSize: 11 }}>{alsoPg ? tf('③ 预检并开始') : tf('② 预检并开始')}</Text>
+                <Space size={8} style={{ marginTop: 6 }} wrap>
+                  <Button size="small" loading={previewBusy} onClick={() => void runPreview()}>{tf('预检（表与行数）')}</Button>
+                  <Button size="small" type="primary" disabled={!canConvert} loading={busy === 'convert'} onClick={startConvert}>
+                    {tf('开始转换')}
+                  </Button>
+                </Space>
+                {preview && (
+                  <div style={{ marginTop: 6, fontSize: 11, color: preview.error ? '#cf1322' : '#595959' }}>
+                    {preview.error
+                      ? preview.error
+                      : `${tf('将转换')} ${(preview.tables || []).length} ${tf('张表 /')} ${preview.total_rows ?? 0} ${tf('行')}`
+                        + ` · ${tf('场景/实例含 base64 海报，SQL 较大属正常（会自动压一份 .sql.gz）')}`}
+                  </div>
+                )}
+              </div>
+            </div>
 
             {!!artifacts.convert_sql?.length && (
               <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed #f0f0f0' }}>
-                <Text type="secondary" style={{ fontSize: 11 }}>{tf('已生成的转换文件（交付时随包给客户 psql -f 导入）')}</Text>
-                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Text type="secondary" style={{ fontSize: 11 }}>{tf('已生成的转换文件（点击定位；交付时随包给客户 psql -f 导入）')}</Text>
+                <div style={{ marginTop: 6 }}>
                   {artifacts.convert_sql.map((f) => (
-                    <Text key={f.name} style={{ fontSize: 11 }}>
-                      <FolderOpenOutlined /> {f.name} · {fmtMB(f.size_mb)} · {f.at}
-                    </Text>
+                    <FileChip key={f.name} f={{ path: f.path || '', name: f.name, is_dir: false, exists: !!f.path, size_mb: f.size_mb }}
+                      onReveal={(p) => void reveal(p)} />
                   ))}
                 </div>
               </div>
             )}
           </Card>
         </Col>
-      </Row>
 
-      {/* ③ 打包 */}
-      <Card
-        size="small"
-        title={<Space><CloudDownloadOutlined /><Text strong>{tf('③ 一键打包（前端 + 后端）')}</Text></Space>}
-      >
-        <Row gutter={[12, 12]}>
-          <Col xs={24} xl={14}>
-            <div style={{ fontSize: 12, color: '#595959', lineHeight: 1.9 }}>
-              {tf('三种粒度：只发前端 → 只发后端 → 整套离线包。全量包在')} <Text code>release-offline/</Text>
+        <Col xs={24} xl={11}>
+          <Card
+            size="small" style={{ height: '100%', borderTop: '2px solid #52c41a' }}
+            title={<Space><CloudDownloadOutlined /><Text strong>{tf('一键打包（前端 + 后端）')}</Text></Space>}
+            extra={<Button size="small" icon={<ExperimentOutlined />} loading={busy === 'selfcheck'} onClick={() => void runSelfcheck()}>{tf('闭环自检')}</Button>}
+          >
+            <div style={{ fontSize: 12, color: '#595959', lineHeight: 1.8 }}>
+              {tf('三种粒度：只发前端 → 只发后端 → 整套离线包；全量包在')} <Text code>release-offline/</Text>
               {tf('，客户解压后跑')} <Text code>deploy.bat</Text> {tf('即可，不需要源码。')}
             </div>
-            <Space size={8} style={{ marginTop: 10 }} wrap>
-              <Button icon={<CodeOutlined />} loading={busy === 'pack_frontend'} onClick={() => startPack('pack_frontend')}>
-                {tf('只打包前端（快）')}
-              </Button>
-              <Button type="primary" loading={busy === 'pack_backend'} onClick={() => startPack('pack_backend')}>
-                {tf('只打包后端镜像')}
-              </Button>
-              <Button danger loading={busy === 'pack_offline'} onClick={() => startPack('pack_offline')}>
-                {tf('全量离线交付包')}
-              </Button>
-              <Button type="dashed" loading={busy === 'selfcheck'} onClick={() => void runSelfcheck()}>
-                {tf('闭环自检')}
-              </Button>
-            </Space>
-            <Space size={8} style={{ marginTop: 8 }} wrap>
-              <Switch size="small" checked={withDb} onChange={setWithDb} />
-              <Text style={{ fontSize: 12 }}>{tf('源码包含开发数据库（98MB）')}</Text>
-              <Button icon={<SaveOutlined />} loading={busy === 'pack_source'} onClick={startSourceBackup}>
-                {tf('源码备份包（拷到其他电脑用）')}
-              </Button>
-            </Space>
-          </Col>
-          <Col xs={24} xl={10}>
-            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
-              <div>
-                <Text strong>{tf('全量包')}</Text>：
-                {artifacts.release
-                  ? <Tag color="green" style={{ marginInlineEnd: 0 }}>{artifacts.release.size_gb} GB · {artifacts.release.images} {tf('个镜像')} · {tf('含前端 dist')} {fmtMB(artifacts.release.dist_mb)}</Tag>
-                  : <Text type="secondary">{tf('尚未构建')}</Text>}
-              </div>
-              <div style={{ marginTop: 4 }}>
-                <Text strong>{tf('前端 dist')}</Text>：
-                {artifacts.dist
-                  ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{fmtMB(artifacts.dist.size_mb)} · {artifacts.dist.mtime}</Tag>
-                  : <Text type="secondary">{tf('尚未构建')}</Text>}
-              </div>
-              <div style={{ marginTop: 4 }}>
-                <Text strong>{tf('源码包')}</Text>：
-                {artifacts.source_zip?.length
-                  ? <Tag color="purple" style={{ marginInlineEnd: 0 }}>{artifacts.source_zip[0].name} · {fmtMB(artifacts.source_zip[0].size_mb)}</Tag>
-                  : <Text type="secondary">{tf('尚未打包')}</Text>}
-              </div>
-              {anyRunning && <Badge status="processing" text={tf('构建进行中，每 3 秒自动刷新')} style={{ marginTop: 6 }} />}
+            <div style={{ marginTop: 6 }}>
+              {PACK_ACTIONS.map((a) => (
+                <div key={a.key} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: '1px dashed #f0f0f0' }}>
+                  <span style={{ fontSize: 16, color: '#8c8c8c', flex: 'none' }}>{a.icon}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {a.title}{a.extra}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#8c8c8c', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.desc}</div>
+                  </div>
+                  <Button size="small" type={a.type} danger={a.danger} loading={busy === a.key} onClick={a.run}>{a.btn}</Button>
+                </div>
+              ))}
             </div>
-          </Col>
-        </Row>
-      </Card>
+          </Card>
+        </Col>
+      </Row>
 
-      {/* ④ 作业历史 */}
+      {/* ③ 作业历史：产物路径可直接点开定位 */}
       <Card
         size="small"
-        title={<Space><Text strong>{tf('作业历史')}</Text><Text type="secondary" style={{ fontSize: 11 }}>{tf('最近 20 次转换/打包')}</Text></Space>}
-        extra={<Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>}
+        title={<Space><HistoryOutlined /><Text strong>{tf('作业历史')}</Text><Text type="secondary" style={{ fontSize: 11 }}>{tf('最近 20 次转换/打包；点产物标签 = 打开所在文件夹')}</Text></Space>}
       >
         {jobs.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>{tf('还没有记录：先做一次数据转换或打包')}</span>} />
@@ -393,24 +486,36 @@ export const OpsCenterPage: React.FC = () => {
           <Table
             size="small" rowKey="id" dataSource={jobs} pagination={{ pageSize: 10 }}
             columns={[
+              { title: tf('创建时间'), dataIndex: 'created_at', width: 150 },
               {
-                title: tf('类型'), dataIndex: 'kind', width: 130,
-                render: (v: string) => <Tag color="purple" style={{ marginInlineEnd: 0 }}>{tf(KIND_CN[v] || v)}</Tag>,
+                title: tf('作业'), dataIndex: 'kind', width: 210,
+                render: (v: string, r: OpsJob) => (
+                  <div style={{ minWidth: 0 }}>
+                    <Tag color="purple" style={{ marginInlineEnd: 4 }}>{tf(KIND_CN[v] || v)}</Tag>
+                    <Text type="secondary" style={{ fontSize: 11 }}>{r.title}</Text>
+                  </div>
+                ),
               },
-              { title: tf('说明'), dataIndex: 'title', ellipsis: true },
               {
-                title: tf('状态'), dataIndex: 'status', width: 100,
+                title: tf('状态'), dataIndex: 'status', width: 90,
                 render: (v: string) => (
                   <Tag color={JOB_UI[v]?.color || 'default'} icon={v === 'success' ? <CheckCircleFilled /> : undefined}>
                     {tf(JOB_UI[v]?.text || v)}
                   </Tag>
                 ),
               },
-              { title: tf('创建时间'), dataIndex: 'created_at', width: 160 },
               { title: tf('结果'), dataIndex: 'message', ellipsis: true, render: (v: string | null) => v || '—' },
               {
-                title: tf('操作'), width: 80,
-                render: (_: unknown, r: OpsJob) => <Button size="small" type="link" onClick={() => void openLog(r.id)}>{tf('日志')}</Button>,
+                title: tf('产物（点击定位）'), dataIndex: 'files',
+                render: (files: JobFile[] | undefined) => (files?.length
+                  ? <div style={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>{files.map((f) => <FileChip key={f.path} f={f} onReveal={(p) => void reveal(p)} />)}</div>
+                  : <Text type="secondary" style={{ fontSize: 11 }}>—</Text>),
+              },
+              {
+                title: tf('操作'), width: 70,
+                render: (_: unknown, r: OpsJob) => (
+                  <Button size="small" type="link" icon={<FileTextOutlined />} onClick={() => void openLog(r)}>{tf('日志')}</Button>
+                ),
               },
             ]}
           />
@@ -418,7 +523,17 @@ export const OpsCenterPage: React.FC = () => {
       </Card>
 
       <Drawer open={logOpen} onClose={() => setLogOpen(false)} width={900} title={`${tf('作业日志')} · ${logJob}`}
-        extra={<Button size="small" icon={<ReloadOutlined />} loading={logBusy} onClick={() => void openLog(logJob)}>{tf('刷新')}</Button>}
+        extra={(
+          <Space size={8}>
+            {logPath && (
+              <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void reveal(logPath)}>{tf('打开日志目录')}</Button>
+            )}
+            <Button size="small" icon={<ReloadOutlined />} loading={logBusy}
+              onClick={() => { const j = jobs.find((x) => x.id === logJob); if (j) void openLog(j); }}>
+              {tf('刷新')}
+            </Button>
+          </Space>
+        )}
       >
         <pre style={{
           background: '#0f172a', color: '#e2e8f0', padding: 12, borderRadius: 8, fontSize: 12,

@@ -23,8 +23,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -46,6 +48,7 @@ CREATE TABLE IF NOT EXISTS ops_jobs (
   progress    INTEGER DEFAULT 0,      -- 0..100（拿不到确切进度时为 0）
   message     TEXT,
   log_path    TEXT,
+  artifacts   TEXT,                   -- JSON：本次产出的文件/目录路径（点开文件夹定位）
   payload     TEXT,                   -- JSON：请求参数
   created_by  TEXT,
   created_at  TEXT NOT NULL,
@@ -232,6 +235,10 @@ def init() -> bool:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(ops_task_runs)").fetchall()}
             if "log_path" not in cols:
                 c.execute("ALTER TABLE ops_task_runs ADD COLUMN log_path TEXT")
+            # 迁移：老库补 artifacts（作业产出的文件路径，供"点开文件夹"定位）
+            jcols = {r["name"] for r in c.execute("PRAGMA table_info(ops_jobs)").fetchall()}
+            if "artifacts" not in jcols:
+                c.execute("ALTER TABLE ops_jobs ADD COLUMN artifacts TEXT")
             for code, name, cron, handler, params, enabled in _SEED_TASKS:
                 row = c.execute("SELECT id FROM ops_tasks WHERE code=?", (code,)).fetchone()
                 if row:
@@ -247,6 +254,10 @@ def init() -> bool:
         finally:
             c.close()
         _inited = True
+        try:
+            backfill_job_artifacts()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[ops] 历史作业产物补录失败：%s", e)
         return True
     except Exception as e:  # noqa: BLE001
         logger.warning("[ops] init 失败：%s", e)
@@ -564,11 +575,176 @@ def _job_update(job_id: str, **kw) -> None:
         c.close()
 
 
-def _run_pack_job(job_id: str, target: str) -> None:
+def _job_artifacts(job_id: str, *paths, allow_missing: bool = False) -> list:
+    """记录本次作业的产出路径，供「作业历史 / 产物」点开文件夹定位。
+
+    allow_missing=True 时连"已被清理"的路径也记下来（前端置灰显示，不可点）。
+    """
+    items: list[str] = []
+    for p in paths:
+        if not p:
+            continue
+        pp = Path(p)
+        try:
+            if allow_missing or pp.exists():
+                items.append(str(pp))
+        except OSError:
+            continue
+    if items:
+        _job_update(job_id, artifacts=json.dumps(items, ensure_ascii=False))
+    return items
+
+
+def _newest_dir_file(folder: Path, pattern: str, newest: bool = True) -> Optional[Path]:
+    try:
+        files = [f for f in folder.glob(pattern) if f.is_file()]
+    except OSError:
+        return None
+    if not files:
+        return None
+    return (max if newest else min)(files, key=lambda f: f.stat().st_mtime)
+
+
+def _artifact_detail(paths: list) -> list:
+    """给前端用：路径 + 是否还存在 + 文件体积（目录不算体积，避免递归 4GB 卡页面）。"""
+    out = []
+    for p in paths or []:
+        pp = Path(str(p))
+        exists = pp.exists()
+        size_mb = None
+        if exists and pp.is_file():
+            try:
+                size_mb = round(pp.stat().st_size / 1048576, 2)
+            except OSError:
+                pass
+        out.append({
+            "path": str(pp),
+            "name": pp.name or str(pp),
+            "is_dir": pp.is_dir() if exists else False,
+            "exists": exists,
+            "size_mb": size_mb,
+        })
+    return out
+
+
+def reveal_path(path: str) -> dict:
+    """在本机文件管理器里定位产物（Windows 用 explorer /select 选中文件）。
+
+    只允许打开仓库目录内的路径——这是"打开本机文件夹"的能力，不能变成任意路径探测口。
+    """
+    if not str(path or "").strip():
+        return {"ok": False, "error": "缺少路径"}
+    try:
+        p = Path(str(path).strip())
+        if not p.is_absolute():
+            p = ROOT / p
+        p = p.resolve()
+        root = ROOT.resolve()
+        if p != root and root not in p.parents:
+            return {"ok": False, "error": "只允许定位仓库目录内的产物"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"路径不合法：{e}"[:200]}
+    if not p.exists():
+        return {"ok": False, "error": f"产物不存在（可能已被清理）：{p}"}
+    try:
+        if os.name == "nt":
+            if p.is_dir():
+                subprocess.Popen(["explorer", str(p)])
+            else:
+                subprocess.Popen(["explorer", f"/select,{p}"])
+            return {"ok": True, "path": str(p), "is_dir": p.is_dir()}
+        cmd = ["open", str(p)] if sys.platform == "darwin" else ["xdg-open", str(p.parent if p.is_file() else p)]
+        subprocess.Popen(cmd)
+        return {"ok": True, "path": str(p), "is_dir": p.is_dir()}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"打开文件夹失败：{e}"[:200]}
+
+
+def _parse_ts(ts) -> Optional[datetime]:
+    try:
+        return datetime.strptime(str(ts), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+
+
+def backfill_job_artifacts() -> int:
+    """给历史成功作业补产物路径（按"文件修改时间落在作业时间窗内"匹配），老记录也能点开定位。
+
+    幂等：只处理 artifacts 为空的作业；匹配不到就保持空（不瞎猜）。
+    """
+    if not _inited:
+        return 0
+    c = _conn(ro=True)
+    try:
+        rows = [dict(r) for r in c.execute(
+            "SELECT id,kind,message,log_path,created_at,finished_at FROM ops_jobs"
+            " WHERE (artifacts IS NULL OR artifacts='') AND status='success'")]
+    finally:
+        c.close()
+    n = 0
+    for r in rows:
+        t0 = _parse_ts(r.get("created_at"))
+        if t0 is None:
+            continue
+        t1 = (_parse_ts(r.get("finished_at")) or t0) + timedelta(minutes=5)
+        kind = r.get("kind")
+        hits: list = []
+        if kind == "pack_source" and SRC_BACKUP_DIR.is_dir():
+            hits = [f for f in SRC_BACKUP_DIR.glob("*.zip")
+                    if t0 <= datetime.fromtimestamp(f.stat().st_mtime) <= t1]
+        elif kind in ("pg_convert", "pg_migrate") and CONVERT_DIR.is_dir():
+            hits = [f for f in list(CONVERT_DIR.glob("*.sql")) + list(CONVERT_DIR.glob("*.sql.gz"))
+                    if t0 <= datetime.fromtimestamp(f.stat().st_mtime) <= t1]
+        elif kind == "pack_frontend":
+            d = ROOT / "src" / "web-frontend" / "dist"
+            if d.is_dir() and t0 <= datetime.fromtimestamp(d.stat().st_mtime) <= t1:
+                hits = [d]
+        elif kind == "pack_backend":
+            f = _newest_dir_file(ROOT / "release-offline" / "backend" / "images", "*.tar")
+            if f and t0 <= datetime.fromtimestamp(f.stat().st_mtime) <= t1:
+                hits = [f]
+        elif kind == "pack_offline":
+            d = ROOT / "release-offline"
+            if d.is_dir() and t0 <= datetime.fromtimestamp(d.stat().st_mtime) <= t1:
+                hits = [d]
+        if not hits:
+            # 产物可能已被清理：从作业日志/结果里把当时真实写出的路径捞回来（置灰展示）
+            blob = str(r.get("message") or "")
+            lp = r.get("log_path")
+            if lp and Path(lp).is_file():
+                try:
+                    blob += "\n" + Path(lp).read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+            if kind == "pack_source":
+                m = re.search(r"(web3d-source-[\d-]+\.zip)", blob)
+                if m:
+                    hits = [SRC_BACKUP_DIR / m.group(1)]
+            elif kind in ("pg_convert", "pg_migrate"):
+                m = re.search(r"SQL 已生成：(\S+\.sql)", blob)
+                if m:
+                    hits = [Path(m.group(1)), Path(m.group(1) + ".gz")]
+        if hits:
+            _job_artifacts(r["id"], *hits, allow_missing=True)
+            n += 1
+    return n
+
+
+def _run_pack_job(job_id: str, kind: str, target: str) -> None:
     """target: build-*.bat（后端/全量）或 npm:build（只构建前端 dist）。"""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     log_path = OUT_DIR / f"{job_id}.log"
     _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
+
+    def _collect() -> None:
+        """记账产物路径（前端 dist / 最新后端镜像 tar / 全量包目录），失败也记已有的。"""
+        if target.startswith("npm:"):
+            _job_artifacts(job_id, ROOT / "src" / "web-frontend" / "dist")
+        elif kind == "pack_backend":
+            _job_artifacts(job_id, _newest_dir_file(ROOT / "release-offline" / "backend" / "images", "*.tar"))
+        else:
+            _job_artifacts(job_id, ROOT / "release-offline")
+
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as f:
             f.write(f"=== {target} @ {_now()} ===\n")
@@ -594,10 +770,12 @@ def _run_pack_job(job_id: str, target: str) -> None:
             code = proc.wait()
             f.write(f"\n=== exit {code} @ {_now()} ===\n")
         ok = code == 0
+        _collect()
         _job_update(job_id, status="success" if ok else "failed", progress=100 if ok else 0,
                     message="完成" if ok else f"退出码 {code}（详见日志）", finished_at=_now())
     except Exception as e:  # noqa: BLE001
         logger.warning("[ops] 打包失败：%s", e)
+        _collect()
         _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
 
 
@@ -857,6 +1035,7 @@ def _run_convert_job(job_id: str, pg_url: str, mode: str, emit_sql: bool) -> Non
     _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
     log(f"=== 数据转换（SQLite → PostgreSQL）@ {_now()} ===")
     parts = []
+    sql_path: Optional[Path] = None
     try:
         if emit_sql:
             sql_path = CONVERT_DIR / f"web3d-pg-{_now().replace(':', '').replace(' ', '-')}.sql"
@@ -864,6 +1043,7 @@ def _run_convert_job(job_id: str, pg_url: str, mode: str, emit_sql: bool) -> Non
             parts.append(f"SQL {res['size_mb']}MB" + (f"（gz {res['gz_mb']}MB）" if res.get("gz_mb") else "")
                          + f" / {res['tables']} 表 / {res['rows']} 行")
             log(f"=== SQL 已生成：{res['path']} ===")
+            _job_artifacts(job_id, sql_path, Path(str(sql_path) + ".gz"))
         if pg_url:
             log(f"--- 写入 PostgreSQL：{_mask(pg_url)}（{mode}）---")
             from app.database.migrate import migrate_sqlite_to_pg
@@ -880,6 +1060,8 @@ def _run_convert_job(job_id: str, pg_url: str, mode: str, emit_sql: bool) -> Non
     except Exception as e:  # noqa: BLE001
         logger.warning("[ops] 数据转换失败：%s", e)
         log(f"[ERROR] {type(e).__name__}: {e}")
+        if sql_path:
+            _job_artifacts(job_id, sql_path, Path(str(sql_path) + ".gz"))
         _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
 
 
@@ -1252,9 +1434,11 @@ def _run_source_backup(job_id: str, include_db: bool) -> None:
         _job_update(job_id, status="success", progress=100,
                     message=f"源码包 {size_mb}MB / {n} 文件（解压 {total / 1048576:.0f}MB）：{zip_path.name}",
                     finished_at=_now())
+        _job_artifacts(job_id, zip_path)
     except Exception as e:  # noqa: BLE001
         logger.warning("[ops] 源码备份失败：%s", e)
         log(f"[ERROR] {type(e).__name__}: {e}")
+        _job_artifacts(job_id, zip_path)
         _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
 
 
@@ -1297,13 +1481,13 @@ def pack_artifacts() -> dict:
     src_dir = ROOT / "release-source"
     if src_dir.is_dir():
         zips = sorted(src_dir.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)
-        out["source_zip"] = [{"name": z.name, "size_mb": round(z.stat().st_size / 1048576, 1),
+        out["source_zip"] = [{"name": z.name, "path": str(z), "size_mb": round(z.stat().st_size / 1048576, 1),
                               "at": datetime.fromtimestamp(z.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
                              for z in zips[:3]]
     if CONVERT_DIR.is_dir():
         files = sorted(list(CONVERT_DIR.glob("*.sql")) + list(CONVERT_DIR.glob("*.sql.gz")),
                        key=lambda x: x.stat().st_mtime, reverse=True)[:6]
-        out["convert_sql"] = [{"name": f.name, "size_mb": round(f.stat().st_size / 1048576, 2),
+        out["convert_sql"] = [{"name": f.name, "path": str(f), "size_mb": round(f.stat().st_size / 1048576, 2),
                                "at": datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
                               for f in files]
     return out
@@ -1327,7 +1511,7 @@ def start_pack(kind: str, created_by: str = "") -> dict:
         c.commit()
     finally:
         c.close()
-    threading.Thread(target=_run_pack_job, args=(job_id, target), daemon=True).start()
+    threading.Thread(target=_run_pack_job, args=(job_id, kind, target), daemon=True).start()
     return {"ok": True, "job_id": job_id, "title": title}
 
 
@@ -1343,9 +1527,19 @@ def list_jobs(kind: str = "", limit: int = 20) -> list:
     args.append(max(1, min(int(limit), 100)))
     c = _conn(ro=True)
     try:
-        return [dict(r) for r in c.execute(sql, args)]
+        rows = [dict(r) for r in c.execute(sql, args)]
     finally:
         c.close()
+    for d in rows:
+        try:
+            arts = json.loads(d.get("artifacts") or "[]")
+        except (TypeError, ValueError):
+            arts = []
+        d["artifacts"] = arts
+        d["files"] = _artifact_detail(arts)
+        if d.get("log_path"):
+            d["log_exists"] = Path(d["log_path"]).is_file()
+    return rows
 
 
 def job_log(job_id: str, tail: int = 200) -> dict:
@@ -1387,7 +1581,6 @@ def db_status() -> dict:
 
 
 def _mask(url: str) -> str:
-    import re
     return re.sub(r"(://[^:/@]+:)[^@]+(@)", r"\1****\2", url)
 
 

@@ -38,6 +38,14 @@ export interface TaskRun {
   error?: string | null;
 }
 
+export interface JobFile {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  exists: boolean;
+  size_mb?: number | null;
+}
+
 export interface OpsJob {
   id: string;
   kind: string;
@@ -46,6 +54,9 @@ export interface OpsJob {
   progress?: number;
   message?: string | null;
   log_path?: string | null;
+  log_exists?: boolean;
+  artifacts?: string[];
+  files?: JobFile[];
   created_by?: string;
   created_at: string;
   started_at?: string | null;
@@ -97,4 +108,6 @@ export const opsApi = {
     axiosInstance.post('/system/ops/pack', { kind, confirm: true }).then((r) => r.data),
   jobLog: (id: string, tail = 300) =>
     axiosInstance.get(`/system/ops/jobs/${encodeURIComponent(id)}/log`, { params: { tail } }).then((r) => r.data),
+  /** 在本机文件管理器定位产物（打开所在文件夹；文件会被选中） */
+  reveal: (path: string) => axiosInstance.post('/system/ops/reveal', { path }).then((r) => r.data),
 };
