@@ -34,7 +34,15 @@ function _resolveSharedCli() {
   }
 }
 const CLI_PATH = _resolveSharedCli();
-console.log(`[splat-service] 使用官方 CLI(根目录公共依赖): ${CLI_PATH}`);
+// ★ 健康检查必须说真话：CLI 不存在就直接暴露，不能 hardcode true 让"转换必失败"看起来还健康
+export const SPLAT_CLI_PATH = CLI_PATH;
+export const SPLAT_CLI_OK = existsSync(CLI_PATH);
+if (SPLAT_CLI_OK) {
+  console.log(`[splat-service] 使用官方 CLI(根目录公共依赖): ${CLI_PATH}`);
+} else {
+  console.warn(`[splat-service] ✗ 找不到 @playcanvas/splat-transform CLI: ${CLI_PATH}`);
+  console.warn('[splat-service]   请在项目根目录执行 npm install（该依赖装在根 node_modules）');
+}
 
 // ★ 设备策略：能用硬件 GPU 就走 GPU，不支持（无加速器 / 只有软件渲染器）就干净地走 CPU——两条路都必须能用。
 //   官方 -g 只接受「适配器索引 | 'cpu'」；且本机实测省略 -g 让官方自动选卡会失败，故自行探测。

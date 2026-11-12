@@ -85,3 +85,57 @@ def test_source_backup_rules():
     # 规模合理（代码包不该超过 400MB 解压）
     total = sum(p.stat().st_size for p, _ in ops._iter_source_files(include_db=True) if p.is_file())
     assert total < 400 * 1024 ** 2, f"源码包过大：{total / 1048576:.0f}MB"
+
+
+GENERATED_IN_ZIP = {"README-源码备份-解压运行.md", "SOURCE-MANIFEST.txt"}
+
+
+def test_contract_entries_exist_and_are_included():
+    """契约（记录在册的必需项）必须：①仓库里真实存在 ②打包过滤规则真的会带上它。
+
+    这条测试是"漏项"的守门员：新增启动依赖时若忘了加白名单，这里会红。
+    """
+    items = ops.REQUIRED_PKG_ENTRIES
+    assert len(items) >= 40, f"必需项太少，疑似被误删：{len(items)}"
+    rels = {rel for _, rel in ops._iter_source_files(include_db=True)}
+    missing_local, missing_pack = [], []
+    for kind, path, _label in items:
+        if path in GENERATED_IN_ZIP:
+            continue
+        p = ops.ROOT / path
+        if not (p.is_dir() if kind == "dir" else p.is_file()):
+            missing_local.append(path)
+            continue
+        if kind == "file" and path not in rels:
+            missing_pack.append(path)
+        elif kind == "dir" and not any(r.startswith(path + "/") for r in rels):
+            missing_pack.append(path)
+    assert not missing_local, f"契约里登记了仓库中不存在的路径（打包必然失败）：{missing_local}"
+    assert not missing_pack, f"契约登记了但打包规则没带（会缺项）：{missing_pack}"
+
+
+def test_verify_pack_zip_detects_missing(tmp_path):
+    """缺项必须被事后开包核对抓出来（不允许'看起来成功'）。"""
+    import zipfile
+    good = tmp_path / "good.zip"
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("package.json", "{}")
+        z.writestr("backend/app/main.py", "")
+    r = ops.verify_pack_zip(good)
+    assert r["ok"] is False
+    assert r["passed"] < r["total"]
+    assert any(m["path"] == "backend/app/main.py" and m["ok"] for m in r["items"])
+    assert any(m["path"] == "启动本地开发.bat" for m in r["missing"])
+    # 全部项都在 → 通过
+    full = tmp_path / "full.zip"
+    with zipfile.ZipFile(full, "w") as z:
+        for kind, path, _ in ops.REQUIRED_PKG_ENTRIES:
+            z.writestr(path if kind == "file" else f"{path}/x.txt", "")
+    r2 = ops.verify_pack_zip(full)
+    assert r2["ok"] is True and r2["passed"] == r2["total"]
+
+
+def test_pack_contract_api_shape():
+    c = ops.pack_contract()
+    assert c["count"] == len(ops.REQUIRED_PKG_ENTRIES)
+    assert all({"kind", "path", "label"} <= set(i) for i in c["items"])

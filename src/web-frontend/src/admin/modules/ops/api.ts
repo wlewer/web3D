@@ -111,7 +111,35 @@ export const opsApi = {
   /** 在本机文件管理器定位产物（打开所在文件夹；文件会被选中；已清理的退到所在目录） */
   reveal: (path: string): Promise<RevealResult> =>
     axiosInstance.post('/system/ops/reveal', { path }).then((r) => r.data),
+  /** 打包必需项清单（每次打包都按它核对） */
+  packContract: (): Promise<{ count: number; items: PackContractItem[] }> =>
+    axiosInstance.get('/system/ops/pack-contract').then((r) => r.data),
+  /** 核对源码包完整性（留空 = 最新包） */
+  packVerify: (path = ''): Promise<PackVerifyResult> =>
+    axiosInstance.post('/system/ops/pack-verify', { path }).then((r) => r.data),
 };
+
+export interface PackContractItem {
+  kind: 'file' | 'dir';
+  path: string;
+  label: string;
+  ok?: boolean;
+  detail?: string;
+}
+
+export interface PackVerifyResult {
+  ok: boolean;
+  zip?: string;
+  path?: string;
+  size_mb?: number;
+  files?: number;
+  passed?: number;
+  total?: number;
+  missing?: PackContractItem[];
+  items?: PackContractItem[];
+  sidecar?: string | null;
+  error?: string;
+}
 
 export interface RevealResult {
   ok: boolean;

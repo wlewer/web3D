@@ -1310,6 +1310,138 @@ SRC_ALLOW_DB = {"backend/seed/web3d.db"}
 SRC_EXCLUDE_SUFFIX = {".pyc", ".pyo", ".log", ".map", ".apk", ".zip", ".7z", ".tar", ".gz", ".db-wal", ".db-shm"}
 SRC_MAX_FILE_MB = 30   # 单文件上限（数据库 98MB 例外，见 include_db）
 
+# ── 打包必需项契约（记录在册）──────────────────────────────────────────────
+# 每次打包都必须完整带上的目录/文件：缺任何一项 → 抓包后立即判失败并列出缺项，
+# 不允许"看起来成功、拿到别处却跑不起来"。新增启动依赖时，务必同时登记到这里。
+REQUIRED_PKG_ENTRIES: list[tuple[str, str, str]] = [
+    # (kind: file|dir, 相对路径, 说明)
+    ("file", "README-源码备份-解压运行.md", "解压运行说明（打包时生成）"),
+    ("file", "SOURCE-MANIFEST.txt", "打包清单（打包时生成）"),
+    ("file", "package.json", "根依赖与 workspaces"),
+    ("file", "package-lock.json", "根锁文件"),
+    ("file", ".env.example", "环境变量样例"),
+    ("file", "启动本地开发.bat", "一键启动（后端/转换/手机/前端）"),
+    ("file", "停止系统.bat", "停止全部服务"),
+    ("file", "重启系统.bat", "重启（调用启动脚本）"),
+    ("file", "tests/clean-port.ps1", "启动脚本调用的端口清理/体检"),
+    ("file", "tests/kill_uvicorn.ps1", "启动脚本调用的后端进程清理"),
+    ("file", "deploy.sh", "服务器部署脚本"),
+    # 后端
+    ("file", "backend/requirements.txt", "后端依赖清单"),
+    ("file", "backend/.env.example", "后端环境样例（真实 .env 不带）"),
+    ("file", "backend/Dockerfile", "后端镜像构建"),
+    ("file", "backend/app/main.py", "后端入口"),
+    ("file", "backend/app/config.py", "后端配置"),
+    ("dir", "backend/app/api", "后端 API 路由"),
+    ("file", "backend/restart_backend.bat", "后端重启脚本"),
+    ("dir", "backend/database/migrations", "非 ORM 建表迁移"),
+    ("file", "backend/seed/web3d.db", "种子库（34 个精选模型）"),
+    # 前端
+    ("file", "src/web-frontend/package.json", "前端依赖"),
+    ("file", "src/web-frontend/vite.config.ts", "前端构建/代理配置"),
+    ("file", "src/web-frontend/index.html", "前端入口 HTML"),
+    ("file", "src/web-frontend/tsconfig.app.json", "前端 TS 配置"),
+    ("file", "src/web-frontend/src/main.tsx", "前端入口"),
+    ("file", "src/web-frontend/src/admin/index.tsx", "后台入口"),
+    ("file", "src/web-frontend/public/favicon.svg", "入口 HTML 引用（缺则 404）"),
+    # 手机端（www = 手写 App 源码，不是 dist 产物）
+    ("file", "mobile-apps/capacitor-app/package.json", "手机端依赖"),
+    ("file", "mobile-apps/capacitor-app/capacitor.config.json", "Capacitor 配置"),
+    ("file", "mobile-apps/capacitor-app/build-apk.mjs", "APK 打包脚本"),
+    ("file", "mobile-apps/capacitor-app/scripts/serve.mjs", "手机端本地预览（8090）"),
+    ("file", "mobile-apps/capacitor-app/www/index.html", "App 首页"),
+    ("file", "mobile-apps/capacitor-app/www/engine-core.js", "引擎探测/格式路由"),
+    ("file", "mobile-apps/capacitor-app/www/vendor/three.module.js", "离线 three.js"),
+    ("dir", "mobile-apps/capacitor-app/www/vendor/jsm", "离线 three.js 加载器"),
+    ("file", "mobile-apps/capacitor-app/android/app/build.gradle", "Android 构建"),
+    ("file", "mobile-apps/capacitor-app/android/app/src/main/AndroidManifest.xml", "Android 清单"),
+    ("dir", "mobile-apps/capacitor-app/android/app/src/main/java", "Android 源"),
+    ("file", "mobile-apps/harmonyos/entry/src/main/module.json5", "鸿蒙模块配置"),
+    ("dir", "mobile-apps/harmonyos/entry/src/main/ets", "鸿蒙 ArkTS 源码"),
+    # 格式转换服务（3001）
+    ("file", "services/splat-convert-service/package.json", "转换服务依赖"),
+    ("file", "services/splat-convert-service/package-lock.json", "转换服务锁文件"),
+    ("file", "services/splat-convert-service/src/index.js", "转换服务入口"),
+    ("dir", "services/splat-convert-service/src/routes", "转换服务路由（convert/health）"),
+    ("file", "services/splat-convert-service/src/services/splat-service.js", "转换核心（调 splat-transform CLI）"),
+    ("file", "services/splat-convert-service/start.bat", "转换服务启动"),
+]
+
+
+def pack_contract() -> dict:
+    """给 UI/脚本用：本次打包必须包含的目录/文件清单。"""
+    return {
+        "count": len(REQUIRED_PKG_ENTRIES),
+        "items": [{"kind": k, "path": p, "label": l} for k, p, l in REQUIRED_PKG_ENTRIES],
+    }
+
+
+def _check_entries(rows: list[tuple[str, str, str]], files_only: set[str]) -> dict:
+    """按契约核对（rows=契约项，files_only=包内文件相对路径集合）。"""
+    dirs: set[str] = set()
+    for n in files_only:
+        parts = n.split("/")
+        for i in range(1, len(parts)):
+            dirs.add("/".join(parts[:i]))
+    items = []
+    for kind, path, label in rows:
+        if kind == "file":
+            ok = path in files_only
+            detail = "存在" if ok else "缺失"
+        else:
+            cnt = sum(1 for n in files_only if n.startswith(path + "/"))
+            ok = cnt > 0
+            detail = f"{cnt} 个文件" if ok else "目录为空/缺失"
+        items.append({"kind": kind, "path": path, "label": label, "ok": ok, "detail": detail})
+    missing = [i for i in items if not i["ok"]]
+    return {"ok": not missing, "total": len(items), "passed": len(items) - len(missing),
+            "items": items, "missing": missing}
+
+
+def verify_pack_zip(zip_path: Path) -> dict:
+    """打开已生成的 zip 逐项核对必需契约（事后验证，不信"应该写进去了"）。"""
+    import zipfile
+    with zipfile.ZipFile(zip_path) as z:
+        files_only = {n for n in z.namelist() if not n.endswith("/")}
+    return _check_entries(REQUIRED_PKG_ENTRIES, files_only)
+
+
+def verify_source_package(path: str = "") -> dict:
+    """核对某个源码包（留空=release-source 下最新）是否包含全部必需项。"""
+    try:
+        if str(path or "").strip():
+            p = Path(str(path).strip())
+            if not p.is_absolute():
+                p = ROOT / p
+            p = p.resolve()
+            root = ROOT.resolve()
+            if p != root and root not in p.parents:
+                return {"ok": False, "error": "只允许核对仓库目录内的源码包"}
+        else:
+            zips = sorted(SRC_BACKUP_DIR.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True) \
+                if SRC_BACKUP_DIR.is_dir() else []
+            if not zips:
+                return {"ok": False, "error": "release-source 下还没有源码包"}
+            p = zips[0]
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"路径不合法：{e}"[:200]}
+    if not p.is_file():
+        return {"ok": False, "error": f"源码包不存在：{p}"}
+    try:
+        res = verify_pack_zip(p)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"读取源码包失败：{e}"[:200]}
+    sidecar = p.with_suffix(".manifest.json")
+    import zipfile
+    with zipfile.ZipFile(p) as z:
+        count = len([n for n in z.namelist() if not n.endswith("/")])
+    return {
+        "ok": res["ok"], "zip": p.name, "path": str(p), "size_mb": round(p.stat().st_size / 1048576, 1),
+        "files": count, "passed": res["passed"], "total": res["total"],
+        "missing": res["missing"], "items": res["items"],
+        "sidecar": str(sidecar) if sidecar.is_file() else None,
+    }
+
 
 def _iter_source_files(include_db: bool):
     """产出 (绝对路径, 压缩内相对路径)。只含"跑了就能用"的代码与少量关键配置。"""
@@ -1478,13 +1610,46 @@ def _run_source_backup(job_id: str, include_db: bool) -> None:
             manifest_lines.append("")
             manifest_lines.append("## 未包含")
             manifest_lines.extend(f"- {a}：{b}" for a, b in _EXCLUDED_TOP)
+            # 必需项核对（记录在册）：写进包内清单，事后还会再开包复核一次
+            plan_rels = {rel for _, rel in files} | {"README-源码备份-解压运行.md", "SOURCE-MANIFEST.txt"}
+            pre = _check_entries(REQUIRED_PKG_ENTRIES, plan_rels)
+            manifest_lines.append("")
+            manifest_lines.append(f"## 必需项核对（{pre['passed']}/{pre['total']}）")
+            for it in pre["items"]:
+                manifest_lines.append(f"- [{'OK' if it['ok'] else 'MISS'}] {it['path']}（{it['label']}）{it['detail']}")
             z.writestr("SOURCE-MANIFEST.txt", "\n".join(manifest_lines))
         size_mb = round(zip_path.stat().st_size / 1048576, 1)
         log(f"[OK]   {n} 个文件 / {total / 1048576:.1f}MB（压缩后 {size_mb}MB）")
         for top, (cnt, size) in sorted(by_top.items(), key=lambda x: -x[1][1]):
             log(f"       {top}: {cnt} 文件 / {size / 1048576:.1f}MB")
+
+        # ── 事后再开包复核必需项（不信"应该写进去了"）────────────────
+        vr = verify_pack_zip(zip_path)
+        log(f"=== 必需项核对：{vr['passed']}/{vr['total']} 通过 ===")
+        for it in vr["items"]:
+            log(f"  [{'OK' if it['ok'] else 'MISS'}] {it['path']}（{it['label']}）{it['detail']}")
+        # 侧车清单（记录在册，与 zip 同目录，便于追溯每次打包）
+        sidecar = zip_path.with_suffix(".manifest.json")
+        try:
+            sidecar.write_text(json.dumps({
+                "zip": zip_path.name, "generated_at": _now(), "include_db": include_db,
+                "files": n, "unpacked_mb": round(total / 1048576, 1), "zip_mb": size_mb,
+                "by_top": {k: {"files": v[0], "mb": round(v[1] / 1048576, 1)} for k, v in by_top.items()},
+                "contract": {"ok": vr["ok"], "passed": vr["passed"], "total": vr["total"],
+                             "items": vr["items"]},
+            }, ensure_ascii=False, indent=1), encoding="utf-8")
+            log(f"[OK]   清单已落盘：{sidecar.name}")
+        except Exception as e:  # noqa: BLE001
+            log(f"[WARN] 清单写盘失败：{e}")
+        if not vr["ok"]:
+            miss = "、".join(f"{m['path']}（{m['detail']}）" for m in vr["missing"])
+            _job_update(job_id, status="failed", message=f"必需项缺失 {len(vr['missing'])} 项：{miss}"[:300],
+                        finished_at=_now())
+            log(f"[ERROR] 必需项缺失 {len(vr['missing'])} 项：{miss}")
+            _job_artifacts(job_id, zip_path)
+            return
         _job_update(job_id, status="success", progress=100,
-                    message=f"源码包 {size_mb}MB / {n} 文件（解压 {total / 1048576:.0f}MB）：{zip_path.name}",
+                    message=f"源码包 {size_mb}MB / {n} 文件（解压 {total / 1048576:.0f}MB）· 必需项 {vr['passed']}/{vr['total']} 全通过：{zip_path.name}",
                     finished_at=_now())
         _job_artifacts(job_id, zip_path)
     except Exception as e:  # noqa: BLE001

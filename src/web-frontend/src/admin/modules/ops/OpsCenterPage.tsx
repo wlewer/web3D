@@ -12,7 +12,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  App as AntApp, Badge, Button, Card, Checkbox, Col, Drawer, Empty,
+  App as AntApp, Alert, Badge, Button, Card, Checkbox, Col, Drawer, Empty,
   Input, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import {
@@ -22,7 +22,9 @@ import {
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { tf } from '@/i18n/dict';
-import { opsApi, type JobFile, type OpsJob, type OpsSummary } from './api';
+import {
+  opsApi, type JobFile, type OpsJob, type OpsSummary, type PackContractItem, type PackVerifyResult,
+} from './api';
 
 const { Text } = Typography;
 
@@ -125,6 +127,12 @@ export const OpsCenterPage: React.FC = () => {
   const [logJob, setLogJob] = useState('');
   const [logPath, setLogPath] = useState('');
   const [logBusy, setLogBusy] = useState(false);
+
+  // 打包必需项清单（记录在册）+ 最近一包核对
+  const [pkgOpen, setPkgOpen] = useState(false);
+  const [pkgBusy, setPkgBusy] = useState(false);
+  const [pkgItems, setPkgItems] = useState<PackContractItem[]>([]);
+  const [pkgVerify, setPkgVerify] = useState<PackVerifyResult | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -266,8 +274,21 @@ export const OpsCenterPage: React.FC = () => {
     });
   };
 
-  const runSelfcheck = async () => {
-    setBusy('selfcheck');
+  /** 打包必需项清单：先取契约，再对最新包核对（缺项会标红） */
+  const loadPackList = async () => {
+    setPkgBusy(true);
+    try {
+      const [c, v] = await Promise.all([
+        opsApi.packContract().catch(() => null),
+        opsApi.packVerify().catch(() => null),
+      ]);
+      setPkgVerify(v);
+      setPkgItems((v?.items?.length ? v.items : c?.items) || []);
+    } finally { setPkgBusy(false); }
+  };
+  const openPackList = () => { setPkgOpen(true); void loadPackList(); };
+
+  const runSelfcheck = async () => {    setBusy('selfcheck');
     try {
       const r = await opsApi.selfcheck();
       if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
@@ -451,7 +472,12 @@ export const OpsCenterPage: React.FC = () => {
           <Card
             size="small" style={{ height: '100%', borderTop: '2px solid #52c41a' }}
             title={<Space><CloudDownloadOutlined /><Text strong>{tf('一键打包（前端 + 后端）')}</Text></Space>}
-            extra={<Button size="small" icon={<ExperimentOutlined />} loading={busy === 'selfcheck'} onClick={() => void runSelfcheck()}>{tf('闭环自检')}</Button>}
+            extra={(
+              <Space size={8}>
+                <Button size="small" icon={<InboxOutlined />} onClick={openPackList}>{tf('必需清单')}</Button>
+                <Button size="small" icon={<ExperimentOutlined />} loading={busy === 'selfcheck'} onClick={() => void runSelfcheck()}>{tf('闭环自检')}</Button>
+              </Space>
+            )}
           >
             <div style={{ fontSize: 12, color: '#595959', lineHeight: 1.8 }}>
               {tf('三种粒度：只发前端 → 只发后端 → 整套离线包；全量包在')} <Text code>release-offline/</Text>
@@ -521,6 +547,42 @@ export const OpsCenterPage: React.FC = () => {
           />
         )}
       </Card>
+
+      {/* 打包必需项清单（记录在册）：每次打包都按它核对，缺一项即判失败 */}
+      <Drawer
+        open={pkgOpen} onClose={() => setPkgOpen(false)} width={780}
+        title={(
+          <Space>
+            <InboxOutlined />
+            <span>{tf('打包必需项清单')}</span>
+            <Text type="secondary" style={{ fontSize: 11 }}>{tf('每次打包都按此清单核对，缺一项即判失败')}</Text>
+          </Space>
+        )}
+        extra={<Button size="small" icon={<ReloadOutlined />} loading={pkgBusy} onClick={() => void loadPackList()}>{tf('核对最新包')}</Button>}
+      >
+        {pkgVerify && (pkgVerify.ok
+          ? <Alert type="success" showIcon style={{ marginBottom: 10 }}
+              message={`${tf('最新包')}：${pkgVerify.zip} · ${pkgVerify.files ?? '—'} ${tf('个文件')} / ${pkgVerify.size_mb ?? '—'} MB · ${tf('必需项')} ${pkgVerify.passed}/${pkgVerify.total} ${tf('全通过')}`} />
+          : <Alert type="error" showIcon style={{ marginBottom: 10 }}
+              message={`${tf('最新包核对未通过')}：${pkgVerify.error || (pkgVerify.missing || []).map((m) => m.path).join('、')}`} />)}
+        <Alert type="info" showIcon style={{ marginBottom: 10, fontSize: 12 }}
+          message={tf('这些目录/文件是"解压即可跑"的底线：缺后端入口、前端配置、手机端 www 源码、启动脚本依赖、转换服务等任一，打包作业会直接判失败并在日志里列出缺项。')} />
+        {pkgItems.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>{pkgBusy ? tf('读取中…') : tf('暂无清单')}</span>} />
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {pkgItems.map((it) => (
+              <div key={`${it.kind}:${it.path}`} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', borderBottom: '1px dashed #f5f5f5' }}>
+                <Tag color={it.ok === false ? 'red' : it.ok ? 'green' : 'default'} style={{ marginInlineEnd: 0, minWidth: 46, textAlign: 'center' }}>
+                  {it.ok === false ? tf('缺失') : it.ok ? 'OK' : '·'}
+                </Tag>
+                <Text code style={{ fontSize: 12 }}>{it.path}</Text>
+                <Text type="secondary" style={{ fontSize: 11 }}>{it.label}{it.detail ? ` · ${it.detail}` : ''}</Text>
+              </div>
+            ))}
+          </div>
+        )}
+      </Drawer>
 
       <Drawer open={logOpen} onClose={() => setLogOpen(false)} width={900} title={`${tf('作业日志')} · ${logJob}`}
         extra={(

@@ -64,6 +64,10 @@ class RevealBody(BaseModel):
     path: str = Field(..., min_length=1, max_length=1000, description="仓库内的产物路径（文件/目录）")
 
 
+class PackVerifyBody(BaseModel):
+    path: str = Field("", max_length=1000, description="留空=核对 release-source 下最新源码包")
+
+
 @router.get("/summary", summary="运维总览")
 async def summary(current_user: User = Depends(require_role("admin"))):
     return ops_center.summary()
@@ -186,3 +190,13 @@ async def job_log(job_id: str, tail: int = Query(200, ge=1, le=2000),
 @router.post("/reveal", summary="在本机文件管理器定位产物（打开所在文件夹 / 选中文件）")
 async def reveal(body: RevealBody, current_user: User = Depends(require_role("admin"))):
     return await asyncio.to_thread(ops_center.reveal_path, body.path)
+
+
+@router.get("/pack-contract", summary="打包必需项清单（每次打包都按它核对完整性）")
+async def pack_contract(current_user: User = Depends(require_role("admin"))):
+    return ops_center.pack_contract()
+
+
+@router.post("/pack-verify", summary="核对源码包完整性（缺项即失败）")
+async def pack_verify(body: PackVerifyBody, current_user: User = Depends(require_role("admin"))):
+    return await asyncio.to_thread(ops_center.verify_source_package, body.path)
