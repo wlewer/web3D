@@ -6,6 +6,30 @@
 
 ---
 
+## 2026-11-12 · 源码备份包（前后端+手机端+数据库，排除模型/开源库/产物）+ 修复"换机起不来"的真 bug
+
+**用户要求**：Gitee 之外再做一份**本地手动触发**的源码备份，把开发的前后端 + 手机端 + 数据库打进去，
+排除模型文件、第三方开源工程源码与非代码产物，避免过大；拷到另一台电脑解压即可跑，不能漏运行关键文件。
+
+**实现**（运维管理 → ③ → 「源码备份包（拷到其他电脑用）」，可勾选含数据库；作业 `pack_source`）
+- 白名单：backend/{app,database,seed,tests} + requirements/Dockerfile/.env.example、前端 src/tests/scripts/必要配置、
+  手机端 Android(java/res/gradle) 与 Harmony(ets/resources/base)、scripts、根启动脚本、docs 的 Markdown；
+  数据库 `backend/web3d.db` 默认带（备份/副本/wal 不带）；
+- 排除：models/uploads/static、src 下开源工程、node_modules/dist/www/build/rawfile/apk/map、outputs/logs/backups/.git、真实 .env；
+- 包内附 `README-源码备份-解压运行.md`（新机步骤）与 `SOURCE-MANIFEST.txt`（文件数/体积/未包含清单）。
+
+**实测**：114.2MB zip / 2636 文件 / 解压 161MB（backend 104.7MB 含 98MB 库、src 47.6MB、docs 4.7MB、scripts 1.4MB、mobile 1.1MB）；
+关键文件缺失 0、误带 0、zip 完整性 OK；
+**解压实跑**：临时目录 `uvicorn app.main:app --port 8011` → `Application startup complete`，`/openapi.json` 200、鉴权接口 401。
+
+**顺带修掉"换机必崩"的真 bug**：`main.py` 在 `if os.path.exists(static_dir)` 内 `from fastapi.staticfiles import StaticFiles`，
+把 StaticFiles 变成整个函数的局部名；源码包不带 backend/static 时该分支跳过 → 后续 mount 直接 `UnboundLocalError`，后端起不来。
+已改用模块顶部 import，并给只在 static 分支定义的 `FixedMimeStaticFiles` 加 `locals()` 兜底（models 挂载处）。
+
+**验证**：pytest 新增 `test_source_backup.py`（关键文件必带/真实 .env 不带/噪声 0/数据库开关/体积上限）；tsc 0。
+
+---
+
 ## 2026-11-12 · 运维链路日志闭环（每次触发都有日志 / 一键自检 12/12）+ GPU 崩溃定性与 glRecovery
 
 **用户要求**：①审查运维数据链路是否真能"一键打包 / 转 PG"，**每次触发都要有日志**能定位异常，闭环验证后再谈崩溃；

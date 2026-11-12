@@ -1024,6 +1024,258 @@ def start_selfcheck(created_by: str = "") -> dict:
     return {"ok": True, "job_id": job_id}
 
 
+# ───────────────────── 源码备份包（本机拷贝到另一台电脑用）─────────────────────
+# 口径（2026-11-12 用户要求）：
+#   · 打包"开发源代码"= 后端 + 前端 + 手机端源码 + 开发数据库；
+#   · 排除：模型/素材文件、第三方开源工程源码（src/superset 等）、构建产物（dist/www/build）、
+#     node_modules / venv / __pycache__ / 日志 / 测试产物 / release-offline / outputs / .git。
+#   · 目的：拷到另一台电脑解压后 `pip install -r backend/requirements.txt` + `npm install` 即可跑。
+SRC_BACKUP_DIR = ROOT / "release-source"
+
+# 必须整目录带走的"代码"（内部仍会再过滤噪声文件）
+SRC_INCLUDE_DIRS = [
+    "backend/app",
+    "backend/database",
+    "backend/seed",
+    "backend/tests",
+    "src/web-frontend/src",
+    "src/web-frontend/tests",
+    "src/web-frontend/scripts",
+    "src/web-frontend/public/admin",
+    "src/web-frontend/public/viewer-settings",
+    "mobile-apps/capacitor-app/android/app/src/main/java",
+    "mobile-apps/capacitor-app/android/app/src/main/res",
+    "mobile-apps/capacitor-app/android/gradle",
+    "mobile-apps/capacitor-app/scripts",
+    "mobile-apps/harmonyos/entry/src/main/ets",
+    "mobile-apps/harmonyos/entry/src/main/resources/base",
+    "mobile-apps/harmonyos/AppScope",
+    "scripts",
+]
+
+# 关键单文件（缺一个就跑不起来 / 不知道从哪启动）
+SRC_INCLUDE_FILES = [
+    "README.md", "README.en.md", "LICENSE", "package.json", "package-lock.json",
+    "vitest.config.ts", "tsconfig.json", ".env.example",
+    "启动本地开发.bat", "停止系统.bat", "重启系统.bat", "deploy.sh", "restart-backend.sh",
+    "backend/requirements.txt", "backend/requirements-cpu.txt", "backend/requirements-gpu.txt",
+    "backend/Dockerfile", "backend/Dockerfile.train", "backend/README.md",
+    "backend/.env.example", "backend/restart_backend.bat",
+    "src/web-frontend/package.json", "src/web-frontend/package-lock.json",
+    "src/web-frontend/tsconfig.json", "src/web-frontend/tsconfig.app.json", "src/web-frontend/tsconfig.node.json",
+    "src/web-frontend/vite.config.ts", "src/web-frontend/index.html",
+    "src/web-frontend/public/showcase.html", "src/web-frontend/public/logo.png",
+    "src/web-frontend/public/favicon-logo.png",
+    "src/web-frontend/.env", "src/web-frontend/.env.development",
+    "src/web-frontend/.env.production", "src/web-frontend/.env.staging",
+    "mobile-apps/capacitor-app/package.json", "mobile-apps/capacitor-app/package-lock.json",
+    "mobile-apps/capacitor-app/capacitor.config.json", "mobile-apps/capacitor-app/index.html",
+    "mobile-apps/capacitor-app/build-apk.mjs", "mobile-apps/capacitor-app/start-preview.bat",
+    "mobile-apps/capacitor-app/README.md",
+    "mobile-apps/capacitor-app/android/build.gradle", "mobile-apps/capacitor-app/android/settings.gradle",
+    "mobile-apps/capacitor-app/android/gradle.properties", "mobile-apps/capacitor-app/android/variables.gradle",
+    "mobile-apps/capacitor-app/android/gradlew", "mobile-apps/capacitor-app/android/gradlew.bat",
+    "mobile-apps/capacitor-app/android/app/build.gradle",
+    "mobile-apps/capacitor-app/android/app/capacitor.build.gradle",
+    "mobile-apps/capacitor-app/android/app/proguard-rules.pro",
+    "mobile-apps/capacitor-app/android/app/src/main/AndroidManifest.xml",
+    "mobile-apps/capacitor-app/android/app/src/main/assets/capacitor.config.json",
+    "mobile-apps/capacitor-app/android/app/src/main/assets/capacitor.plugins.json",
+    "mobile-apps/harmonyos/entry/src/main/module.json5",
+    "mobile-apps/harmonyos/entry/build-profile.json5", "mobile-apps/harmonyos/entry/hvigorfile.ts",
+    "mobile-apps/harmonyos/entry/oh-package.json5",
+    "mobile-apps/harmonyos/sync-www.bat", "mobile-apps/harmonyos/gen-assets.bat",
+    "mobile-apps/harmonyos/README.md",
+]
+
+# 目录内一律排除的噪声（代码目录里混进来的运行时产物）
+SRC_EXCLUDE_DIRS = {"__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "test-artifacts",
+                    ".vite-cache", ".devlog", ".git", "build", "dist", "www", "rawfile"}
+SRC_EXCLUDE_SUFFIX = {".pyc", ".pyo", ".log", ".map", ".apk", ".zip", ".7z", ".tar", ".gz", ".db-wal", ".db-shm"}
+SRC_MAX_FILE_MB = 30   # 单文件上限（数据库 98MB 例外，见 include_db）
+
+
+def _iter_source_files(include_db: bool):
+    """产出 (绝对路径, 压缩内相对路径)。只含"跑了就能用"的代码与少量关键配置。"""
+    seen: set[str] = set()
+    out: list[tuple[Path, str]] = []
+    for rel_dir in SRC_INCLUDE_DIRS:
+        base = ROOT / rel_dir
+        if not base.is_dir():
+            continue
+        for f in base.rglob("*"):
+            if not f.is_file():
+                continue
+            parts = set(f.relative_to(ROOT).parts[:-1])
+            if parts & SRC_EXCLUDE_DIRS:
+                continue
+            if f.suffix.lower() in SRC_EXCLUDE_SUFFIX:
+                continue
+            try:
+                if f.stat().st_size > SRC_MAX_FILE_MB * 1048576:
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            if rel not in seen:
+                seen.add(rel)
+                out.append((f, rel))
+
+    for rel in SRC_INCLUDE_FILES:
+        f = ROOT / rel
+        if f.is_file() and rel not in seen:
+            seen.add(rel)
+            out.append((f, rel))
+
+    # 文档只带 Markdown（不带 357MB 截图/素材）
+    docs = ROOT / "docs"
+    if docs.is_dir():
+        for f in docs.rglob("*.md"):
+            rel = f.relative_to(ROOT).as_posix()
+            if rel not in seen:
+                seen.add(rel)
+                out.append((f, rel))
+
+    # 开发数据库（默认带一份；备份/副本/wal 一律不带）
+    if include_db:
+        db = ROOT / "backend" / "web3d.db"
+        if db.is_file():
+            out.append((db, "backend/web3d.db"))
+    return out
+
+
+_EXCLUDED_TOP = [
+    ("models/", "模型文件（用户已另行备份）"),
+    ("backend/models/", "模型文件"),
+    ("backend/uploads/", "上传/生成产物（含大模型、图片）"),
+    ("backend/static/", "第三方引擎构建产物（supersplat viewer 等开源包）"),
+    ("src/supersplat/、src/supersplat-viewer/、src/opensource/、src/editor/、src/splat-transform/", "第三方开源工程源码"),
+    ("src/web-frontend/public/{vrlab-assets,vrlab-sog,vrlab-tiles,models,panoramas,supersplat,...}", "大体积素材/模型"),
+    ("src/web-frontend/dist/、test-artifacts/、tmp/", "构建与测试产物"),
+    ("mobile-apps/*.apk、capacitor-app/{node_modules,www,android/app/build,android/.gradle,screenshots}", "安装包与构建产物"),
+    ("node_modules/、release-offline/、release-source/、outputs/、logs/、backups/、.git/", "依赖/交付包/运行产物"),
+]
+
+
+def _run_source_backup(job_id: str, include_db: bool) -> None:
+    import zipfile
+    from collections import defaultdict
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = OUT_DIR / f"{job_id}.log"
+
+    def log(line: str) -> None:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
+    SRC_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    zip_path = SRC_BACKUP_DIR / f"web3d-source-{stamp}.zip"
+    log(f"=== 源码备份 @ {_now()}（include_db={include_db}）===")
+
+    # 说明文件（放进包内，换电脑打开先看这个）
+    readme = f"""# Web3D 源码备份包（{stamp}）
+
+## 包含
+- 后端：`backend/app`（业务代码）、`backend/database`（建表/种子脚本）、`backend/tests`、`backend/seed/web3d.db`（34 个精选种子模型）
+- 前端：`src/web-frontend`（src / tests / scripts / 必要配置与 public 小文件）
+- 手机端：`mobile-apps/capacitor-app`（Android 源码与配置）、`mobile-apps/harmonyos`（ArkTS 源码与配置）
+- 数据库：{'`backend/web3d.db`（开发库，含当前数据）' if include_db else '未包含（可在原机单独拷贝）'}
+- 文档：`docs/**/*.md`（纯文本，不含图片素材）
+
+## 未包含（按口径排除，避免包过大）
+{chr(10).join(f"- {a}：{b}" for a, b in _EXCLUDED_TOP)}
+
+> 需要这些时：模型/素材从原机拷贝；第三方引擎（/app/supersplat 等）重新执行 `build-offline.bat` 或在原机拷 `backend/static/`；
+> 前端 `dist` 用 `npm run build` 重建；APK 用 `mobile-apps/capacitor-app/build-apk.mjs` 重新打包。
+
+## 在新电脑跑起来（Windows）
+1. 安装 Python 3.12+、Node.js 20+；
+2. 后端：
+   ```
+   cd backend
+   py -m venv .venv && .venv/Scripts/activate
+   pip install -r requirements.txt
+   copy .env.example .env   （按需改 DATABASE_URL / 密钥）
+   py -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+   ```
+   默认用 SQLite：`sqlite+aiosqlite:///backend/web3d.db`（包内已带）。
+3. 前端：
+   ```
+   npm install
+   npm run dev      # 开发（5173，代理 /api → 8000）
+   # 或 npm run build 后用 dev 服务器/nginx 托管 dist
+   ```
+4. 首次启动后端会自动建表（非 ORM 表由 `database/migrations/*.py` 幂等创建）；
+   要换 PostgreSQL：后台「运维管理 → 数据转换」导出/写入即可。
+5. 模型/素材按需从原机拷到 `backend/uploads`、`backend/models`、`src/web-frontend/public` 对应目录。
+
+## 校验
+包内 `SOURCE-MANIFEST.txt` 列出本次实际打包的文件数与体积；缺文件时对照"未包含"清单。
+"""
+    manifest_lines = ["# 源码备份清单", f"生成时间：{_now()}", f"含开发数据库：{include_db}", ""]
+
+    files = _iter_source_files(include_db)
+    total = 0
+    by_top: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    n = 0
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            z.writestr("README-源码备份-解压运行.md", readme)
+            for f, rel in files:
+                try:
+                    z.write(f, arcname=rel)
+                except Exception as e:  # noqa: BLE001
+                    log(f"[WARN] 跳过 {rel}: {e}")
+                    continue
+                sz = f.stat().st_size
+                total += sz
+                n += 1
+                top = rel.split("/")[0] if "/" in rel else "(root)"
+                by_top[top][0] += 1
+                by_top[top][1] += sz
+            manifest_lines.append(f"文件数：{n}")
+            manifest_lines.append(f"解压前总体积：{total / 1048576:.1f} MB")
+            manifest_lines.append("")
+            manifest_lines.append("## 按顶层目录")
+            for top, (cnt, size) in sorted(by_top.items(), key=lambda x: -x[1][1]):
+                manifest_lines.append(f"- {top}: {cnt} 个文件 / {size / 1048576:.1f} MB")
+            manifest_lines.append("")
+            manifest_lines.append("## 未包含")
+            manifest_lines.extend(f"- {a}：{b}" for a, b in _EXCLUDED_TOP)
+            z.writestr("SOURCE-MANIFEST.txt", "\n".join(manifest_lines))
+        size_mb = round(zip_path.stat().st_size / 1048576, 1)
+        log(f"[OK]   {n} 个文件 / {total / 1048576:.1f}MB（压缩后 {size_mb}MB）")
+        for top, (cnt, size) in sorted(by_top.items(), key=lambda x: -x[1][1]):
+            log(f"       {top}: {cnt} 文件 / {size / 1048576:.1f}MB")
+        _job_update(job_id, status="success", progress=100,
+                    message=f"源码包 {size_mb}MB / {n} 文件（解压 {total / 1048576:.0f}MB）：{zip_path.name}",
+                    finished_at=_now())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ops] 源码备份失败：%s", e)
+        log(f"[ERROR] {type(e).__name__}: {e}")
+        _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
+
+
+def start_source_backup(include_db: bool = True, created_by: str = "") -> dict:
+    """手动触发：把前后端+手机端源码与开发数据库打成 zip（排除模型/开源库/构建产物）。"""
+    if not init():
+        return {"ok": False, "error": "作业库不可用"}
+    job_id = f"j-{int(time.time() * 1000)}"
+    c = _conn()
+    try:
+        c.execute("INSERT INTO ops_jobs(id,kind,title,status,payload,created_by,created_at)"
+                  " VALUES(?,?,?,'queued',?,?,?)",
+                  (job_id, "pack_source", f"源码备份包（{'含数据库' if include_db else '不含数据库'}）",
+                   json.dumps({"include_db": include_db}, ensure_ascii=False), created_by, _now()))
+        c.commit()
+    finally:
+        c.close()
+    threading.Thread(target=_run_source_backup, args=(job_id, include_db), daemon=True).start()
+    return {"ok": True, "job_id": job_id}
+
+
 def pack_artifacts() -> dict:
     """列一遍交付产物：release-offline（镜像 tar/前端 dist/种子库）与前端 dist 的体积。"""
     out = {"release": None, "dist": None, "convert_sql": []}
@@ -1042,6 +1294,12 @@ def pack_artifacts() -> dict:
         out["dist"] = {"path": str(dist2),
                        "size_mb": round(sum(f.stat().st_size for f in dist2.rglob("*") if f.is_file()) / 1048576, 1),
                        "mtime": datetime.fromtimestamp(dist2.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+    src_dir = ROOT / "release-source"
+    if src_dir.is_dir():
+        zips = sorted(src_dir.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True)
+        out["source_zip"] = [{"name": z.name, "size_mb": round(z.stat().st_size / 1048576, 1),
+                              "at": datetime.fromtimestamp(z.stat().st_mtime).strftime("%Y-%m-%d %H:%M")}
+                             for z in zips[:3]]
     if CONVERT_DIR.is_dir():
         files = sorted(list(CONVERT_DIR.glob("*.sql")) + list(CONVERT_DIR.glob("*.sql.gz")),
                        key=lambda x: x.stat().st_mtime, reverse=True)[:6]

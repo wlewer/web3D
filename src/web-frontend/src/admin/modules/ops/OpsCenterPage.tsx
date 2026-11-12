@@ -14,11 +14,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert, App as AntApp, Badge, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty,
-  Input, Row, Select, Space, Table, Tag, Typography,
+  Input, Row, Select, Space, Switch, Table, Tag, Typography,
 } from 'antd';
 import {
   CheckCircleFilled, CloudDownloadOutlined, CodeOutlined, DatabaseOutlined, FileTextOutlined,
-  FolderOpenOutlined, ReloadOutlined, SyncOutlined,
+  FolderOpenOutlined, ReloadOutlined, SaveOutlined, SyncOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { tf } from '@/i18n/dict';
@@ -41,6 +41,7 @@ const KIND_CN: Record<string, string> = {
   pg_convert: '数据转换',
   pg_migrate: '数据转换（旧名）',
   selfcheck: '闭环自检',
+  pack_source: '源码备份包',
 };
 
 interface Preview { ok?: boolean; error?: string; total_rows?: number; tables?: { table: string; rows: number; in_source: boolean }[] }
@@ -48,6 +49,7 @@ interface Artifacts {
   release?: { path: string; size_gb: number; images: number; has_dist: boolean; dist_mb: number } | null;
   dist?: { path: string; size_mb: number; mtime: string } | null;
   convert_sql?: { name: string; size_mb: number; at: string }[];
+  source_zip?: { name: string; size_mb: number; at: string }[];
 }
 
 const fmtMB = (n = 0) => (n >= 1024 ? `${(n / 1024).toFixed(2)} GB` : `${n.toFixed(1)} MB`);
@@ -60,6 +62,8 @@ export const OpsCenterPage: React.FC = () => {
   const [artifacts, setArtifacts] = useState<Artifacts>({});
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
+  /** 源码备份：是否把开发库（~98MB）一起打进包 */
+  const [withDb, setWithDb] = useState(true);
 
   // 数据转换
   const [emitSql, setEmitSql] = useState(true);
@@ -169,6 +173,29 @@ export const OpsCenterPage: React.FC = () => {
           const r = await opsApi.pack(kind);
           if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
           message.success(tf('已开始构建，可在下方看日志'));
+          await load();
+        } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
+      },
+    });
+  };
+
+  const startSourceBackup = () => {
+    modal.confirm({
+      title: tf('生成源码备份包？'),
+      content: (
+        <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+          <div>{tf('内容：后端 + 前端 + 手机端源码 + 必要配置 + 文档(Markdown)')}{withDb ? tf(' + 开发数据库(98MB)') : ''}</div>
+          <div style={{ color: '#8c8c8c' }}>{tf('排除：模型/素材、第三方开源工程源码、node_modules、dist/www/build、日志与测试产物。')}</div>
+          <div>{tf('产物：release-source/web3d-source-<时间>.zip，拷到另一台电脑解压即可按 README 跑起来。')}</div>
+        </div>
+      ),
+      okText: tf('开始打包'), cancelText: tf('取消'),
+      onOk: async () => {
+        setBusy('pack_source');
+        try {
+          const r = await opsApi.sourceBackup(withDb);
+          if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
+          message.success(tf('源码打包已开始（约 1~2 分钟），完成后在作业历史看体积与日志'));
           await load();
         } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
       },
@@ -320,6 +347,13 @@ export const OpsCenterPage: React.FC = () => {
                 {tf('闭环自检')}
               </Button>
             </Space>
+            <Space size={8} style={{ marginTop: 8 }} wrap>
+              <Switch size="small" checked={withDb} onChange={setWithDb} />
+              <Text style={{ fontSize: 12 }}>{tf('源码包含开发数据库（98MB）')}</Text>
+              <Button icon={<SaveOutlined />} loading={busy === 'pack_source'} onClick={startSourceBackup}>
+                {tf('源码备份包（拷到其他电脑用）')}
+              </Button>
+            </Space>
           </Col>
           <Col xs={24} xl={10}>
             <div style={{ fontSize: 12, lineHeight: 1.9 }}>
@@ -334,6 +368,12 @@ export const OpsCenterPage: React.FC = () => {
                 {artifacts.dist
                   ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{fmtMB(artifacts.dist.size_mb)} · {artifacts.dist.mtime}</Tag>
                   : <Text type="secondary">{tf('尚未构建')}</Text>}
+              </div>
+              <div style={{ marginTop: 4 }}>
+                <Text strong>{tf('源码包')}</Text>：
+                {artifacts.source_zip?.length
+                  ? <Tag color="purple" style={{ marginInlineEnd: 0 }}>{artifacts.source_zip[0].name} · {fmtMB(artifacts.source_zip[0].size_mb)}</Tag>
+                  : <Text type="secondary">{tf('尚未打包')}</Text>}
               </div>
               {anyRunning && <Badge status="processing" text={tf('构建进行中，每 3 秒自动刷新')} style={{ marginTop: 6 }} />}
             </div>

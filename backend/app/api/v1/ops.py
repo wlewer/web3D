@@ -50,6 +50,11 @@ class MigrateBody(BaseModel):
     confirm: bool = Field(False, description="写操作，必须显式 true")
 
 
+class SourceBackupBody(BaseModel):
+    include_db: bool = Field(True, description="是否把开发库 backend/web3d.db（约 98MB）打进源码包")
+    confirm: bool = Field(False, description="写操作，必须显式 true")
+
+
 class PackBody(BaseModel):
     kind: str = Field("pack_backend", description="pack_backend | pack_offline")
     confirm: bool = Field(False, description="必须显式 true：会在本机真实执行构建脚本")
@@ -109,6 +114,13 @@ async def run_task(tid: str, current_user: User = Depends(require_role("admin"))
 async def run_log(run_id: str, tail: int = Query(300, ge=1, le=2000),
                   current_user: User = Depends(require_role("admin"))):
     return ops_center.run_log(run_id, tail)
+
+
+@router.post("/source-backup", summary="源码备份包（前后端+手机端+数据库，排除模型/开源库/构建产物）")
+async def source_backup(body: SourceBackupBody, current_user: User = Depends(require_role("admin"))):
+    if not body.confirm:
+        return {"ok": False, "error": "源码备份会写 release-source/*.zip，请带 confirm=true"}
+    return ops_center.start_source_backup(body.include_db, created_by=str(getattr(current_user, "username", "")))
 
 
 @router.post("/selfcheck", summary="闭环自检（数据转换 + 打包前置/产物）")

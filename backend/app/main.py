@@ -612,7 +612,9 @@ def create_application() -> FastAPI:
     static_dir = os.path.join(os.path.dirname(__file__), "..", "static")
     if os.path.exists(static_dir):
         # ★ v6: 自定义 StaticFiles 修正 3D 格式的 MIME（GLB/GLTF/SPZ/PLY/SPLAT）
-        from fastapi.staticfiles import StaticFiles
+        # ★ 2026-11-12：这里**不能用局部 import** —— 它会把 StaticFiles 变成整个函数的局部变量，
+        #   而 static 目录不存在（如源码备份包未带 backend/static）时该分支被跳过，
+        #   后续 `StaticFiles(...)` 直接 UnboundLocalError，后端起不来。模块顶部已 import。
         from starlette.responses import Response
         from starlette.exceptions import HTTPException as StarletteHTTPException
         import mimetypes
@@ -771,7 +773,10 @@ def create_application() -> FastAPI:
     models_dir_abs = str(get_project_root() / "models")
     if os.path.exists(models_dir_abs):
         # ★ v6: 复用 FixedMimeStaticFiles 修正 GLB/PLY/SPZ 等 3D 格式的 MIME
-        application.mount("/static-models", FixedMimeStaticFiles(directory=models_dir_abs), name="static-models")
+        # ★ 2026-11-12：FixedMimeStaticFiles 仅在上方 static 目录存在时才定义；源码备份包不带
+        #   backend/static 时这里会 NameError → 用 locals() 判断并回退标准 StaticFiles。
+        _ModelStatic = FixedMimeStaticFiles if "FixedMimeStaticFiles" in locals() else StaticFiles
+        application.mount("/static-models", _ModelStatic(directory=models_dir_abs), name="static-models")
         logger.info(f"Static models mounted from: {models_dir_abs} (with fixed MIME)")
     else:
         logger.warning(f"Models directory not found: {models_dir_abs}")

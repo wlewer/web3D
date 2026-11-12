@@ -76,6 +76,8 @@ export const opsApi = {
   runLog: (runId: string, tail = 300) =>
     axiosInstance.get(`/system/ops/runs/${encodeURIComponent(runId)}/log`, { params: { tail } }).then((r) => r.data),
   selfcheck: () => axiosInstance.post('/system/ops/selfcheck').then((r) => r.data),
+  sourceBackup: (includeDb: boolean) =>
+    axiosInstance.post('/system/ops/source-backup', { include_db: includeDb, confirm: true }).then((r) => r.data),
   jobs: (params: { kind?: string; limit?: number }) =>
     axiosInstance.get<{ items: OpsJob[] }>('/system/ops/jobs', { params }).then((r) => r.data.items),
   schedulerStart: () => axiosInstance.post('/system/ops/scheduler/start').then((r) => r.data),
