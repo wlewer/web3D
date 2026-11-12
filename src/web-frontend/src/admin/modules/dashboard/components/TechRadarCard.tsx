@@ -183,7 +183,7 @@ export const TechRadarCard: React.FC = () => {
   return (
     <Card
       size="small"
-      style={{ height: '100%', borderTop: '2px solid #6366f1' }}
+      style={{ borderTop: '2px solid #6366f1' }}
       styles={{ body: { padding: '6px 12px 12px' } }}
       title={(
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>

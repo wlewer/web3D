@@ -138,7 +138,7 @@ const IssueTimelineCard: React.FC<{
         {tf('全部')} <ArrowRightOutlined />
       </Button>
     </div>
-    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', flex: '1 1 auto', minHeight: 0, paddingRight: 4 }}>
+    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', maxHeight: 420, paddingRight: 4 }}>
       {issues.length === 0 ? (
         <div style={{ padding: '28px 0', textAlign: 'center', color: '#8c8c8c', fontSize: 12 }}>
           {tf('当前没有未处理问题')}
@@ -271,11 +271,11 @@ const Dashboard: React.FC = () => {
 
         <Divider style={{ margin: '6px 0' }} />
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', rowGap: 6 }}>
           <Tooltip title={tf('按你的真实点击量排序：点得最多的 5 个排在最前')}>
             <Text type="secondary" style={{ fontSize: 12, flex: 'none', cursor: 'help' }}>{tf('常用入口')}</Text>
           </Tooltip>
-          <div style={{ display: 'flex', gap: 6, flex: 1, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: 6, flex: '1 1 220px', flexWrap: 'wrap' }}>
             {quickEntries.map((entry) => (
               <Tooltip key={entry.route} title={entry.count > 0 ? `${entry.route} · 已点击 ${entry.count} 次` : entry.route}>
                 <Button
@@ -302,22 +302,7 @@ const Dashboard: React.FC = () => {
         </div>
       </Card>
 
-      {/* ④ 雷达（左）+ 巡检异常（右） */}
-      <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} xl={14}>
-          <TechRadarCard />
-        </Col>
-        <Col xs={24} xl={10}>
-          <IssueTimelineCard
-            issues={openIssues}
-            latestCount={latestIssues.length}
-            latestTs={latest?.ts}
-            onGo={() => navigate(HEALTH_ROUTE)}
-          />
-        </Col>
-      </Row>
-
-      {/* ⑤ 日历（左）｜最近活动（右）：左右分块，等高 */}
+      {/* ④ 日历（左）｜最近活动（右）：左右分块，等高 */}
       <Row gutter={[12, 12]} align="stretch">
         <Col xs={24} xl={11}>
           <WorkCalendarCard />
@@ -333,11 +318,26 @@ const Dashboard: React.FC = () => {
         </Col>
       </Row>
 
-      {/* ⑥ 日常工作三块：待办 / 最近新增模型 / 最新功能（各自色条区分） */}
+      {/* ⑤ 日常工作三块：待办 / 最近新增模型 / 最新功能（各色条区分） */}
       <Row gutter={[12, 12]} align="stretch">
         <Col xs={24} sm={12} xl={8}><TodoCard /></Col>
         <Col xs={24} sm={12} xl={8}><RecentModelsCard /></Col>
         <Col xs={24} sm={12} xl={8}><FeatureLogCard /></Col>
+      </Row>
+
+      {/* ⑥ 开源技术雷达（左）+ 巡检异常（右） */}
+      <Row gutter={[12, 12]} align="top">
+        <Col xs={24} xl={14}>
+          <TechRadarCard />
+        </Col>
+        <Col xs={24} xl={10}>
+          <IssueTimelineCard
+            issues={openIssues}
+            latestCount={latestIssues.length}
+            latestTs={latest?.ts}
+            onGo={() => navigate(HEALTH_ROUTE)}
+          />
+        </Col>
       </Row>
     </div>
   );
