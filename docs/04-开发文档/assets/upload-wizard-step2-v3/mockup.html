@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"/><title>上传向导 第2步「预览」· 设计稿 v1</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#eef0f3;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2329;padding:18px}
+.page{width:1460px;margin:0 auto}
+.modal{background:#fff;border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.12);overflow:hidden}
+/* 顶部步骤（标题区） */
+.steps{display:flex;align-items:center;gap:18px;padding:14px 20px;border-bottom:1px solid #f0f0f0;font-size:13px;color:#8c8c8c}
+.steps .s{display:flex;align-items:center;gap:6px}
+.steps .s .n{width:20px;height:20px;border-radius:50%;background:#e6f4ff;color:#1677ff;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.steps .s.done .n{background:#1677ff;color:#fff}
+.steps .line{flex:1;height:1px;background:#f0f0f0}
+/* 内容 */
+.body{padding:12px 16px 14px;display:flex;gap:12px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+/* 画布 */
+.canvas{position:relative;height:600px;background:#111318;border-radius:8px;overflow:hidden}
+.canvas .tl,.canvas .tr{position:absolute;top:10px;z-index:3;display:flex;gap:6px;align-items:center;background:rgba(255,255,255,.94);border:1px solid #e8eaed;border-radius:8px;padding:3px 6px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.canvas .tl{left:10px}
+.canvas .tr{right:10px}
+.icobtn{width:26px;height:24px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:#595959}
+.icobtn.on{background:#1677ff;color:#fff}
+.icobtn.sepL{border-left:1px solid #eee;margin-left:2px;padding-left:6px;width:auto;font-size:12px;gap:4px}
+.btn{font-size:12px;padding:3px 10px;border-radius:6px;border:1px solid #d9d9d9;background:#fff;display:inline-flex;gap:4px;align-items:center}
+.btn.primary{background:#1677ff;border-color:#1677ff;color:#fff}
+/* 画布内 SVG 场景 */
+.scene{position:absolute;inset:0}
+/* 队列 */
+.queue{border:1px solid #eef0f3;border-radius:8px;padding:8px 10px;display:flex;gap:8px;align-items:center;background:#fff}
+.queue .lab{font-size:12px;color:#8c8c8c;flex:none}
+.qcard{flex:none;width:150px;border:1px solid #eef0f3;border-radius:6px;padding:4px 8px;font-size:12px}
+.qcard.on{border-color:#91caff;background:#e6f4ff}
+.qcard .sub{font-size:11px;color:#999}
+/* 右侧参数栏 */
+.side{width:300px;flex:none;display:flex;flex-direction:column;gap:8px;border-left:1px solid #f0f0f0;padding-left:12px}
+.side h3{font-size:13px;display:flex;align-items:center;gap:6px}
+.chip{font-size:12px;border:1px solid #eef0f3;border-radius:6px;background:#fafafa;padding:1px 8px;display:inline-flex;gap:4px;align-items:center}
+.hintrow{display:flex;align-items:center;gap:6px;font-size:12px;color:#8c8c8c}
+.hintrow .i{width:18px;height:18px;border-radius:50%;background:#f0f5ff;color:#1677ff;display:inline-flex;align-items:center;justify-content:center;font-size:11px}
+.poster{flex:1;min-height:230px;border:1px solid #f0f0f0;border-radius:8px;background:#fafafa;display:flex;align-items:center;justify-content:center;color:#bfbfbf;font-size:12px}
+.side .actions{display:flex;gap:8px;justify-content:flex-end;padding-top:2px}
+.legend{margin-top:14px;background:#fff;border-radius:10px;padding:12px 16px;font-size:12.5px;color:#434343;line-height:1.9;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.legend b{color:#111}
+.legend .bad{color:#cf1322}
+.legend .good{color:#389e0d}
+</style></head><body>
+<div class="page">
+  <div class="modal">
+    <div class="steps">
+      <span class="s done"><span class="n">✓</span>选模型</span><span class="line"></span>
+      <span class="s"><span class="n">2</span><b>预览</b></span><span class="line"></span>
+      <span class="s"><span class="n">3</span>碰撞</span><span class="line"></span>
+      <span class="s"><span class="n">4</span>提交</span>
+    </div>
+
+    <div class="body">
+      <div class="main">
+        <div class="canvas">
+          <!-- 左上角：设备切换 + 重载 + 自适应（浮在画布内） -->
+          <div class="tl">
+            <span class="icobtn on">🖥</span>
+            <span class="icobtn">📱</span>
+            <span class="icobtn">📲</span>
+            <span class="icobtn sepL">⟳ 自适应</span>
+          </div>
+          <!-- 右上角：旋转 / 放大画布 -->
+          <div class="tr">
+            <span class="btn primary">↺ 退出旋转</span>
+            <span class="btn">⤢ 放大画布</span>
+          </div>
+
+          <!-- 场景：模型 + 官方同款三环 + 世界网格 -->
+          <svg class="scene" viewBox="0 0 1100 600" preserveAspectRatio="none">
+            <!-- 地面网格：1m 一格，透视收敛；主轴红X/蓝Z -->
+            <g transform="translate(550,420)">
+              <!-- 远景水平线 -->
+              <line x1="-520" y1="-90" x2="520" y2="-90" stroke="#3a3f47" stroke-width="1"/>
+              <!-- 纵向收敛线 -->
+              <g stroke="#3a3f47" stroke-width="1" opacity="0.9">
+                <line x1="-520" y1="-90" x2="-520" y2="150"/><line x1="-390" y1="-90" x2="-420" y2="150"/>
+                <line x1="-260" y1="-90" x2="-320" y2="150"/><line x1="-130" y1="-90" x2="-220" y2="150"/>
+                <line x1="0" y1="-90" x2="-120" y2="150"/><line x1="130" y1="-90" x2="-20" y2="150"/>
+                <line x1="260" y1="-90" x2="80" y2="150"/><line x1="390" y1="-90" x2="180" y2="150"/>
+                <line x1="520" y1="-90" x2="280" y2="150"/>
+              </g>
+              <!-- 横向线 -->
+              <g stroke="#3a3f47" stroke-width="1">
+                <line x1="-520" y1="-60" x2="520" y2="-60"/><line x1="-500" y1="-30" x2="500" y2="-30"/>
+                <line x1="-480" y1="0" x2="480" y2="0"/><line x1="-450" y1="35" x2="450" y2="35"/>
+                <line x1="-410" y1="75" x2="410" y2="75"/><line x1="-360" y1="115" x2="360" y2="115"/>
+              </g>
+              <!-- 主轴：X 红 / Z 蓝（贴地，不斜出画面） -->
+              <line x1="-470" y1="-20" x2="470" y2="-20" stroke="#e5484d" stroke-width="1.4"/>
+              <line x1="0" y1="-120" x2="0" y2="150" stroke="#3b82f6" stroke-width="1.4"/>
+            </g>
+            <!-- 模型占位 -->
+            <g transform="translate(550,330)">
+              <ellipse cx="-22" cy="30" rx="18" ry="34" fill="#9aa3ad" opacity=".55"/>
+              <ellipse cx="18" cy="28" rx="20" ry="36" fill="#b6bdc6" opacity=".55"/>
+              <circle cx="-22" cy="-8" r="12" fill="#9aa3ad" opacity=".6"/>
+              <circle cx="18" cy="-10" r="13" fill="#b6bdc6" opacity=".6"/>
+            </g>
+            <!-- 官方同款旋转三环（屏幕恒定尺寸：半径约 64px） -->
+            <g transform="translate(550,330)" fill="none" stroke-width="2">
+              <circle r="64" stroke="#d9d9d9" opacity=".55"/>
+              <ellipse rx="24" ry="64" stroke="#e5484d"/>
+              <ellipse rx="64" ry="24" stroke="#22c55e"/>
+              <ellipse rx="64" ry="24" stroke="#3b82f6" transform="rotate(90)"/>
+              <circle r="4" fill="#fff" stroke="none"/>
+            </g>
+          </svg>
+        </div>
+
+        <!-- 画布底部：模型列表 -->
+        <div class="queue">
+          <span class="lab">队列 2</span>
+          <div class="qcard on"><div>1. 兄妹俩</div><div class="sub">朝向已设 · 缺海报</div></div>
+          <div class="qcard"><div>2. 秀肌健身男</div><div class="sub">朝向=默认 · 缺海报</div></div>
+        </div>
+      </div>
+
+      <!-- 右侧栏 -->
+      <div class="side">
+        <h3>旋转工具 <span style="font-size:11px;color:#fa8c16;border:1px solid #ffe7ba;background:#fff7e6;border-radius:9px;padding:0 6px">未保存</span>
+          <span style="margin-left:auto;font-size:11px;color:#8c8c8c">其他</span></h3>
+        <div style="display:flex;gap:8px">
+          <span class="chip">X 11.9°</span><span class="chip">Y 11.1°</span><span class="chip">Z -174°</span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <span class="btn primary">保存坐标</span><span class="btn">撤销</span><span class="btn">复位</span>
+        </div>
+        <!-- 长段文字改成：图标 + 一句短提示 -->
+        <div class="hintrow"><span class="i">i</span>拖彩环转模型 · 点「保存坐标」生效</div>
+
+        <div style="display:flex;align-items:center;gap:8px;border-top:1px solid #f5f5f5;padding-top:8px">
+          <b style="font-size:13px">开场画面</b>
+          <span style="font-size:11px;color:#fa8c16;border:1px solid #ffe7ba;background:#fff7e6;border-radius:9px;padding:0 6px">未设</span>
+          <span class="btn" style="margin-left:auto">📷 抓拍</span>
+        </div>
+        <div class="poster">海报（当前视角截图）</div>
+        <!-- 保存/下一步 放到海报下方 -->
+        <div class="actions">
+          <span class="btn">上一步</span>
+          <span class="btn primary">保存并下一个</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <b>设计稿 v1（按你画框）</b><br/>
+    · 左上角设备切换/重载/自适应 <b>移入画布左上角浮层</b>；右上角「退出旋转/放大画布」<b>浮在画布右上角</b>，画布上方不再单独占一行；<br/>
+    · 右侧长段说明改为 <b>「ⓘ + 一句短提示」</b>（完整说明进 tooltip）；<br/>
+    · 海报区加大，<b>「上一步 / 保存并下一个」移到海报正下方</b>（弹框 footer 不再放这两个按钮）；<br/>
+    · 画布底部 = 模型队列（保持）。<br/>
+    <b>环绕工具/世界网格（官方口径）</b>：<span class="bad">现状：环半径 ~160px、网格 0.25m 一格密密麻麻、红轴斜穿到画面角</span> →
+    <span class="good">建议：环半径 ~64px 恒定（随相机距离缩放）、网格 1m 一格 + 5m 主线、X/Z 主轴贴地不斜出、范围取场景 3 倍</span>。
+  </div>
+</div>
+</body></html>
