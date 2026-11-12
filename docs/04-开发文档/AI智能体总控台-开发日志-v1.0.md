@@ -51,7 +51,7 @@
 
 ### 验证
 - 清理后扫描：0.34GB / 1,444 文件 / 可清理 338MB（7 天）；dry-run 命中 1,438 文件 / 338MB（未真删）；
-- `pytest tests/test_outputs_cleanup.py` **5 passed**；`tsc` 0；前端 vitest 见提交记录；
+- `pytest tests/test_outputs_cleanup.py` **8 passed**（含自动清理阈值与巡检上报）；`tsc` 0；前端 vitest 见提交记录；
 - E2E `verify-outputs-cleanup.mjs`：页面/统计/目录表/侧栏入口/预览确认框均通过，无页面错误；
 - 证据图 `outputs-cleanup.png`；设计文档 `临时产物清理-设计与运维口径-v1.0.md`。
 

@@ -80,6 +80,34 @@ def test_settings_roundtrip(temp_env):
     assert oc.get_settings()["retention_days"] == 15
 
 
+def test_run_auto_skips_below_warn(temp_env):
+    _mk(temp_env / "a" / "old.bin", 10, 10)
+    oc.update_settings(enabled=True, warn_gb=100, critical_gb=200)
+    assert oc.run_auto() is None          # 未超告警阈值：不清理、不打扰
+
+
+def test_run_auto_runs_above_warn(temp_env):
+    old = temp_env / "a" / "old.bin"
+    _mk(old, 10, 10)
+    oc.update_settings(enabled=True, warn_gb=0, critical_gb=0, retention_days=7)
+    res = oc.run_auto()
+    assert res and res["deleted_files"] == 1
+    assert not old.exists()
+
+
+def test_health_plugin_reports_above_warn(temp_env, monkeypatch):
+    from app.services.health_plugins import outputs_storage as plugin
+
+    fake = {"exists": True, "total_bytes": 12 * 1024 ** 3, "total_files": 10,
+            "reclaimable_bytes": 6 * 1024 ** 3, "oldest": "2026-10-01 00:00:00"}
+    monkeypatch.setattr(oc, "scan", lambda *a, **k: fake)
+    monkeypatch.setattr(oc, "get_settings", lambda: {"enabled": True, "retention_days": 7,
+                                                     "warn_gb": 10, "critical_gb": 30})
+    issues = plugin.check_outputs_storage(type("Ctx", (), {})())
+    assert len(issues) == 1 and issues[0]["kind"] == "outputs_too_large"
+    assert issues[0]["severity"] == "medium"
+
+
 def test_missing_root_is_safe(temp_env, monkeypatch):
     monkeypatch.setattr(oc, "OUTPUTS_ROOT", temp_env / "nope")
     oc._cache.update(ts=0, data=None)

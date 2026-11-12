@@ -305,10 +305,12 @@ def run_auto() -> Optional[dict]:
     s = scan()
     if not s.get("exists"):
         return None
-    warn = float(st.get("warn_gb") or 10) * 1024 ** 3
+    warn_val = st.get("warn_gb")
+    warn = float(10 if warn_val is None else warn_val) * 1024 ** 3
     if s["total_bytes"] < warn:
         return None
-    res = cleanup(dry_run=False, retention_days=int(st.get("retention_days") or 7))
+    ret_val = st.get("retention_days")
+    res = cleanup(dry_run=False, retention_days=int(7 if ret_val is None else ret_val))
     logger.info("[outputs_cleanup] 自动清理：删除 %s 个文件/释放 %.2fGB（保留 %s 天）",
                 res.get("deleted_files"), res.get("freed_bytes", 0) / 1024 ** 3, res.get("retention_days"))
     return res

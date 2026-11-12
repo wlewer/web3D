@@ -29,9 +29,10 @@ def check_outputs_storage(ctx: Ctx) -> list:
         return []
     total_gb = s.get("total_bytes", 0) / 1024 ** 3
     reclaim_gb = s.get("reclaimable_bytes", 0) / 1024 ** 3
-    crit = float(st.get("critical_gb") or 30)
-    warn = float(st.get("warn_gb") or 10)
-    retention = int(st.get("retention_days") or 7)
+    crit_raw, warn_raw, ret_raw = st.get("critical_gb"), st.get("warn_gb"), st.get("retention_days")
+    crit = float(30 if crit_raw is None else crit_raw)
+    warn = float(10 if warn_raw is None else warn_raw)
+    retention = int(7 if ret_raw is None else ret_raw)
     detail = (f"outputs/ 共 {total_gb:.1f}GB / {s.get('total_files', 0)} 个文件；"
               f"按保留 {retention} 天可清理 {reclaim_gb:.1f}GB；最旧 {s.get('oldest') or '—'}。"
               f"阈值：告警 {warn:.0f}GB / 严重 {crit:.0f}GB。")
