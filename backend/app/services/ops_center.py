@@ -1241,9 +1241,15 @@ SRC_INCLUDE_DIRS = [
     "mobile-apps/capacitor-app/android/app/src/main/res",
     "mobile-apps/capacitor-app/android/gradle",
     "mobile-apps/capacitor-app/scripts",
+    # 手机端 App 本体是**手写源码**（index/create/viewer.html、engine-core.js、convert-*.js、
+    # offline three.js vendor…），不是前端 dist 的产物；排除 www 会让手机端只剩空壳。
+    # 体积大的样例模型/ viewer 副本按路径单独排除（见 SRC_EXCLUDE_PATHS）。
+    "mobile-apps/capacitor-app/www",
     "mobile-apps/harmonyos/entry/src/main/ets",
     "mobile-apps/harmonyos/entry/src/main/resources/base",
     "mobile-apps/harmonyos/AppScope",
+    # 格式转换 Node 服务（启动脚本会拉起 3001；源码仅 ~20KB）
+    "services/splat-convert-service/src",
     "scripts",
 ]
 
@@ -1259,7 +1265,7 @@ SRC_INCLUDE_FILES = [
     "src/web-frontend/tsconfig.json", "src/web-frontend/tsconfig.app.json", "src/web-frontend/tsconfig.node.json",
     "src/web-frontend/vite.config.ts", "src/web-frontend/index.html",
     "src/web-frontend/public/showcase.html", "src/web-frontend/public/logo.png",
-    "src/web-frontend/public/favicon-logo.png",
+    "src/web-frontend/public/favicon-logo.png", "src/web-frontend/public/favicon.svg",
     "src/web-frontend/.env", "src/web-frontend/.env.development",
     "src/web-frontend/.env.production", "src/web-frontend/.env.staging",
     "mobile-apps/capacitor-app/package.json", "mobile-apps/capacitor-app/package-lock.json",
@@ -1280,11 +1286,27 @@ SRC_INCLUDE_FILES = [
     "mobile-apps/harmonyos/entry/oh-package.json5",
     "mobile-apps/harmonyos/sync-www.bat", "mobile-apps/harmonyos/gen-assets.bat",
     "mobile-apps/harmonyos/README.md",
+    # 启动脚本会直接调用：缺了会让「端口清理/端口体检」失败并误判"端口被占用"直接退出
+    "tests/clean-port.ps1", "tests/kill_uvicorn.ps1", "tests/_kill_pw_chrome.ps1",
+    # 格式转换服务（3001）启动必需
+    "services/splat-convert-service/package.json", "services/splat-convert-service/package-lock.json",
+    "services/splat-convert-service/start.bat",
 ]
 
 # 目录内一律排除的噪声（代码目录里混进来的运行时产物）
 SRC_EXCLUDE_DIRS = {"__pycache__", "node_modules", ".pytest_cache", ".mypy_cache", "test-artifacts",
-                    ".vite-cache", ".devlog", ".git", "build", "dist", "www", "rawfile"}
+                    ".vite-cache", ".devlog", ".git", "build", "dist", "rawfile"}
+# 路径级排除（相对仓库根的路径前缀）：只排"大体积素材/测试输出/产物副本"，不误伤源码
+SRC_EXCLUDE_PATHS = {
+    "src/web-frontend/tests/out",             # 181 个截图测试产物
+    "mobile-apps/capacitor-app/www/models",   # 245MB 样例模型（用户已有模型备份）
+    "mobile-apps/capacitor-app/www/test-artifacts",
+    "mobile-apps/capacitor-app/www/viewer26",       # = backend/static/supersplat-viewer26 副本
+    "mobile-apps/capacitor-app/www/viewer-next",    # 同上
+    "mobile-apps/capacitor-app/www/thumbs",
+}
+# 只允许这两份数据库进包（其余 .db 是测试库/历史副本，属噪声）
+SRC_ALLOW_DB = {"backend/seed/web3d.db"}
 SRC_EXCLUDE_SUFFIX = {".pyc", ".pyo", ".log", ".map", ".apk", ".zip", ".7z", ".tar", ".gz", ".db-wal", ".db-shm"}
 SRC_MAX_FILE_MB = 30   # 单文件上限（数据库 98MB 例外，见 include_db）
 
@@ -1300,17 +1322,22 @@ def _iter_source_files(include_db: bool):
         for f in base.rglob("*"):
             if not f.is_file():
                 continue
+            rel = f.relative_to(ROOT).as_posix()
+            if any(rel == p or rel.startswith(p + "/") for p in SRC_EXCLUDE_PATHS):
+                continue
             parts = set(f.relative_to(ROOT).parts[:-1])
             if parts & SRC_EXCLUDE_DIRS:
                 continue
             if f.suffix.lower() in SRC_EXCLUDE_SUFFIX:
+                continue
+            # .db 只认白名单（测试库/历史副本不进包）
+            if f.suffix.lower() == ".db" and rel not in SRC_ALLOW_DB:
                 continue
             try:
                 if f.stat().st_size > SRC_MAX_FILE_MB * 1048576:
                     continue
             except Exception:  # noqa: BLE001
                 continue
-            rel = f.relative_to(ROOT).as_posix()
             if rel not in seen:
                 seen.add(rel)
                 out.append((f, rel))
@@ -1346,7 +1373,8 @@ _EXCLUDED_TOP = [
     ("src/supersplat/、src/supersplat-viewer/、src/opensource/、src/editor/、src/splat-transform/", "第三方开源工程源码"),
     ("src/web-frontend/public/{vrlab-assets,vrlab-sog,vrlab-tiles,models,panoramas,supersplat,...}", "大体积素材/模型"),
     ("src/web-frontend/dist/、test-artifacts/、tmp/", "构建与测试产物"),
-    ("mobile-apps/*.apk、capacitor-app/{node_modules,www,android/app/build,android/.gradle,screenshots}", "安装包与构建产物"),
+    ("mobile-apps/*.apk、capacitor-app/{node_modules,www/models,www/thumbs,www/viewer26,www/viewer-next,www/test-artifacts,android/app/build,android/.gradle,screenshots}",
+     "安装包与构建产物、样例模型/查看器副本（www 的 App 源码已带）"),
     ("node_modules/、release-offline/、release-source/、outputs/、logs/、backups/、.git/", "依赖/交付包/运行产物"),
 ]
 
@@ -1374,7 +1402,9 @@ def _run_source_backup(job_id: str, include_db: bool) -> None:
 ## 包含
 - 后端：`backend/app`（业务代码）、`backend/database`（建表/种子脚本）、`backend/tests`、`backend/seed/web3d.db`（34 个精选种子模型）
 - 前端：`src/web-frontend`（src / tests / scripts / 必要配置与 public 小文件）
-- 手机端：`mobile-apps/capacitor-app`（Android 源码与配置）、`mobile-apps/harmonyos`（ArkTS 源码与配置）
+- 手机端：`mobile-apps/capacitor-app`（www 里的 App 源码 + Android 工程 + 打包脚本）、`mobile-apps/harmonyos`（ArkTS 源码与配置）
+- 转换服务：`services/splat-convert-service`（Node 格式转换，端口 3001）
+- 启动脚本：根目录 `启动本地开发.bat`（自动建 .venv312、装依赖、清端口、拉起 8000/3001/8090/5173）、`停止系统.bat`、`重启系统.bat`，以及它们调用的 `tests/*.ps1`
 - 数据库：{'`backend/web3d.db`（开发库，含当前数据）' if include_db else '未包含（可在原机单独拷贝）'}
 - 文档：`docs/**/*.md`（纯文本，不含图片素材）
 
@@ -1385,6 +1415,10 @@ def _run_source_backup(job_id: str, include_db: bool) -> None:
 > 前端 `dist` 用 `npm run build` 重建；APK 用 `mobile-apps/capacitor-app/build-apk.mjs` 重新打包。
 
 ## 在新电脑跑起来（Windows）
+0. 最快路径：双击根目录 **`启动本地开发.bat`** —— 它会自动探测 Python、创建 `.venv312`、
+   安装 `backend/requirements.txt`、清理 8000/3001/5173/8090 端口，然后依次拉起
+   后端 API(8000) → 转换服务(3001) → 手机端预览(8090) → 前端(5173)。
+   （首次需要 Python 3.12+ 与 Node.js 20+；前端依赖会在根目录自动 `npm install`）
 1. 安装 Python 3.12+、Node.js 20+；
 2. 后端：
    ```
@@ -1403,7 +1437,13 @@ def _run_source_backup(job_id: str, include_db: bool) -> None:
    ```
 4. 首次启动后端会自动建表（非 ORM 表由 `database/migrations/*.py` 幂等创建）；
    要换 PostgreSQL：后台「运维管理 → 数据转换」导出/写入即可。
-5. 模型/素材按需从原机拷到 `backend/uploads`、`backend/models`、`src/web-frontend/public` 对应目录。
+5. 手机端：
+   - 网页预览（零依赖）：`cd mobile-apps/capacitor-app && node scripts/serve.mjs 8090` → http://localhost:8090
+     （App 源码在 `www/`，已随包带上；样例模型 `www/models` 未带，画廊条目会少，放入模型即可）
+   - 打 APK：需 Android SDK + JDK17，执行 `node build-apk.mjs`（或 `build-apk.bat`）
+   - 鸿蒙：需 DevEco Studio，见 `mobile-apps/harmonyos/README.md`
+6. 模型/素材按需从原机拷到 `backend/uploads`、`backend/models`、`src/web-frontend/public` 对应目录；
+   3DGS 内嵌查看器（`backend/static/supersplat-viewer*`）按需从原机拷贝或重新执行 `build-offline.bat`。
 
 ## 校验
 包内 `SOURCE-MANIFEST.txt` 列出本次实际打包的文件数与体积；缺文件时对照"未包含"清单。

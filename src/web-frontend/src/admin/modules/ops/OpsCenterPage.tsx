@@ -24,7 +24,7 @@ import { useNavigate } from 'react-router-dom';
 import { tf } from '@/i18n/dict';
 import { opsApi, type JobFile, type OpsJob, type OpsSummary } from './api';
 
-const { Text, Title } = Typography;
+const { Text } = Typography;
 
 const JOB_UI: Record<string, { color: string; text: string }> = {
   queued: { color: 'default', text: '排队中' },
@@ -314,16 +314,6 @@ export const OpsCenterPage: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* 页头 */}
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-        <Title level={4} style={{ margin: 0 }}>{tf('运维管理')}</Title>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {tf('交付准备：把开发数据转换成 PostgreSQL、把前端后端打包成客户可部署的交付包')}
-        </Text>
-        <div style={{ flex: 1 }} />
-        <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>
-      </div>
-
       {/* ① 总览条：数据库 / 交付产物 / 作业 三组指标（产物可点 → 本机文件管理器定位） */}
       <Card size="small" styles={{ body: { padding: '10px 14px' } }} style={{ borderLeft: '3px solid #1677ff' }}>
         <div style={{ display: 'flex', alignItems: 'stretch', gap: 14, flexWrap: 'wrap', rowGap: 10 }}>
@@ -369,6 +359,10 @@ export const OpsCenterPage: React.FC = () => {
             <Space size={6}>
               <HistoryOutlined style={{ color: '#8c8c8c' }} />
               <Text type="secondary" style={{ fontSize: 11 }}>{tf('作业（近 20 次）')}</Text>
+              <Tooltip title={tf('刷新')}>
+                <Button size="small" type="text" icon={<ReloadOutlined />} loading={loading}
+                  onClick={() => void load()} style={{ width: 22, height: 22, minWidth: 22 }} />
+              </Tooltip>
             </Space>
             <Space size={10} wrap>
               <Text strong style={{ color: '#52c41a' }}>{tf('成功')} {jobStats.ok}</Text>
