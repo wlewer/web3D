@@ -20,7 +20,7 @@ import {
   useHealthOverview,
   STATUS_UI,
   SEVERITY_UI,
-  type HealthIssue,
+  type HealthLedgerRow,
   type HealthRun,
 } from '@/admin/core/hooks/useHealthOverview';
 import { useQuickEntries } from '@/admin/core/hooks/useQuickEntries';
@@ -78,39 +78,79 @@ const TrendDots: React.FC<{ runs: HealthRun[] }> = ({ runs }) => {
   );
 };
 
-/** 巡检异常的一行（窄栏版：第一行=级别/域/类型/处理，第二行=详情，超长省略） */
-const IssueLine: React.FC<{ issue: HealthIssue & { count: number }; onGo: (route: string) => void }> = ({
-  issue, onGo,
-}) => {
-  const sev = SEVERITY_UI[issue.severity] || SEVERITY_UI.low;
-  const detail = issue.detail || issue.subject || issue.check;
-  return (
-    <div style={{ padding: '6px 0', borderTop: '1px solid #f5f5f5' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Badge status={sev.badge} />
-        <Tag style={{ marginInlineEnd: 0 }}>{issue.scope_cn || issue.scope}</Tag>
-        <Text strong style={{ fontSize: 12, flex: 1, minWidth: 0 }} ellipsis={{ tooltip: issue.kind }}>
-          {issue.kind}
-        </Text>
-        {issue.count > 1 && <Tag color="default" style={{ marginInlineEnd: 0 }}>×{issue.count}</Tag>}
-        {issue.route && (
-          <Button size="small" type="link" style={{ padding: 0, height: 18 }} onClick={() => onGo(issue.route!)}>
-            {tf('处理')}
-          </Button>
+/** 巡检异常时间轴的一行：时间在前、标题在后（不单开时间列），圆点+竖线走时间轴 */
+const IssueTimelineRow: React.FC<{
+  time: string; color: string; title: string; detail?: string; count?: number; last?: boolean; onClick?: () => void;
+}> = ({ time, color, title, detail, count, last, onClick }) => (
+  <div onClick={onClick} style={{ position: 'relative', display: 'flex', gap: 8, cursor: onClick ? 'pointer' : 'default', paddingBottom: last ? 0 : 12 }}>
+    {/* 时间轴竖线：贯穿本条（含下方间距），到最后一个点截止 */}
+    {!last && <span style={{ position: 'absolute', left: 4, top: 13, bottom: 0, width: 1, background: '#dcdcdc' }} />}
+    <span style={{ position: 'relative', width: 9, height: 9, borderRadius: '50%', background: color, marginTop: 4, flex: 'none' }} />
+    <div style={{ minWidth: 0, flex: 1 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
+        <span style={{ fontSize: 11, color: '#8c8c8c', fontVariantNumeric: 'tabular-nums', flex: 'none' }}>{time}</span>
+        <Text strong style={{ fontSize: 12.5, flex: 1, minWidth: 0 }} ellipsis={{ tooltip: title }}>{title}</Text>
+        {!!count && count > 1 && (
+          <Tag style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px' }}>×{count}</Tag>
         )}
       </div>
-      <div
-        style={{
-          fontSize: 11, color: '#8c8c8c', marginTop: 2, marginLeft: 8,
-          display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
-        }}
-        title={detail}
-      >
-        {detail}
-      </div>
+      {detail && (
+        <div
+          style={{
+            fontSize: 11, color: '#8c8c8c', marginTop: 2,
+            display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+          }}
+          title={detail}
+        >
+          {detail}
+        </div>
+      )}
     </div>
-  );
-};
+  </div>
+);
+
+/** 巡检异常卡（右侧）：时间轴，与「最近活动」同一视觉语言 */
+const IssueTimelineCard: React.FC<{
+  issues: HealthLedgerRow[]; latestCount: number; latestTs?: string; onGo: () => void;
+}> = ({ issues, latestCount, latestTs, onGo }) => (
+  <Card
+    size="small"
+    styles={{ body: { padding: '10px 12px' } }}
+  >
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+      <ExclamationCircleOutlined style={{ color: issues.length ? '#faad14' : '#52c41a' }} />
+      <Text strong>{tf('巡检异常')}</Text>
+      <Tag color={issues.length ? 'red' : 'green'} style={{ marginInlineEnd: 0 }}>{issues.length}</Tag>
+      <Text type="secondary" style={{ fontSize: 11 }} ellipsis>
+        {latestTs ? `${tf('本次巡检')} ${latestCount} ${tf('条')} · ${latestTs.slice(5, 16)}` : ''}
+      </Text>
+      <Button size="small" type="link" style={{ marginLeft: 'auto', padding: 0 }} onClick={onGo}>
+        {tf('全部')} <ArrowRightOutlined />
+      </Button>
+    </div>
+    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', maxHeight: 480, paddingRight: 4 }}>
+      {issues.length === 0 ? (
+        <div style={{ padding: '28px 0', textAlign: 'center', color: '#8c8c8c', fontSize: 12 }}>
+          {tf('当前没有未处理问题')}
+        </div>
+      ) : issues.map((it, i) => {
+        const sev = SEVERITY_UI[it.severity] || SEVERITY_UI.low;
+        return (
+          <IssueTimelineRow
+            key={it.fingerprint}
+            time={(it.last_seen || '').slice(5, 16)}
+            color={sev.color}
+            title={it.kind}
+            detail={it.detail || it.subject || it.check_name}
+            count={it.occurrences}
+            last={i === issues.length - 1}
+            onClick={onGo}
+          />
+        );
+      })}
+    </div>
+  </Card>
+);
 
 /** 统计卡（紧凑版：图标 + 标题 + 数值 + 一行副文案） */
 const StatCard: React.FC<{
@@ -189,18 +229,6 @@ const Dashboard: React.FC = () => {
   }, []);
 
   const statusUi = STATUS_UI[latest?.status ?? 'unknown'];
-
-  // 同一条问题常会命中多个对象，明细文字完全一致 —— 合并成一行 ×N，避免刷屏
-  const groupedIssues = useMemo(() => {
-    const map = new Map<string, HealthIssue & { count: number }>();
-    latestIssues.forEach((i) => {
-      const key = `${i.scope}|${i.kind}|${i.detail || i.subject || i.check}`;
-      const hit = map.get(key);
-      if (hit) hit.count += 1;
-      else map.set(key, { ...i, count: 1 });
-    });
-    return Array.from(map.values());
-  }, [latestIssues]);
 
   // 快捷入口候选来自后台菜单树（见 useQuickEntries），这里不再维护静态清单
 
@@ -339,54 +367,25 @@ const Dashboard: React.FC = () => {
         </div>
       </Card>
 
-      {/* ④ 开源技术雷达：GitHub 3D/4D 前沿 + 咱们依赖库版本（真实抓取） */}
-      <TechRadarCard />
-
-      {/* ⑤⑥ 巡检异常与最近活动并排：活动改成"按天页签 + 时间线"，不再用宽表格 */}
-      {/* ④⑤ 巡检异常与最近活动并排：告警不占整行，10 条活动记录一屏可见 */}
+      {/* ④⑤ 左右两栏：左=开源技术雷达(6格) + 最近活动；右=巡检异常(时间轴，独立滚动)
+          不再让左卡被拉齐到右卡高度 —— 那样左卡底部会留一大片空白，把「最近活动」顶出首屏 */}
       <Row gutter={[12, 12]} align="top">
-        <Col xs={24} xl={16}>
-          <Card size="small" styles={{ body: { padding: '8px 12px 10px' } }} style={{ height: '100%' }}>
-            <ActivityTimeline />
-          </Card>
+        <Col xs={24} xl={14}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <TechRadarCard />
+            <Card size="small" styles={{ body: { padding: '8px 12px 10px' } }}>
+              <ActivityTimeline />
+            </Card>
+          </div>
         </Col>
 
-        <Col xs={24} xl={8}>
-          <Card
-            size="small"
-            styles={{ body: { padding: '8px 12px 10px' } }}
-            style={{ height: '100%' }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <ExclamationCircleOutlined style={{ color: groupedIssues.length ? '#faad14' : '#52c41a' }} />
-              <Text strong>{tf('巡检异常')}</Text>
-              <Tag color={groupedIssues.length ? 'red' : 'green'} style={{ marginInlineEnd: 0 }}>
-                {latestIssues.length}
-              </Tag>
-              <Text type="secondary" style={{ fontSize: 11 }} ellipsis>{latest?.ts || ''}</Text>
-              <Button
-                size="small"
-                type="link"
-                style={{ marginLeft: 'auto', padding: 0 }}
-                onClick={() => navigate(HEALTH_ROUTE)}
-              >
-                {tf('全部')} <ArrowRightOutlined />
-              </Button>
-            </div>
-            <div className="slim-scroll" style={{ marginTop: 4, maxHeight: 372, overflow: 'auto', paddingRight: 4 }}>
-              {groupedIssues.length === 0 ? (
-                <div style={{ padding: '28px 0', textAlign: 'center', color: '#8c8c8c', fontSize: 12 }}>
-                  最近一次巡检未发现问题
-                </div>
-              ) : groupedIssues.map((issue) => (
-                <IssueLine
-                  key={`${issue.scope}-${issue.kind}-${issue.subject || ''}-${issue.check}`}
-                  issue={issue}
-                  onGo={(route) => navigate(route)}
-                />
-              ))}
-            </div>
-          </Card>
+        <Col xs={24} xl={10}>
+          <IssueTimelineCard
+            issues={openIssues}
+            latestCount={latestIssues.length}
+            latestTs={latest?.ts}
+            onGo={() => navigate(HEALTH_ROUTE)}
+          />
         </Col>
       </Row>
     </div>

@@ -32,6 +32,7 @@ interface RadarItem {
   latest_release?: string;
   release_url?: string;
   is_dependency: boolean;
+  is_fork?: boolean;
   local_version?: string;
   has_update?: boolean;
 }
@@ -57,7 +58,6 @@ export const TechRadarCard: React.FC = () => {
   const [tab, setTab] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [expanded, setExpanded] = React.useState(false);
 
   const load = React.useCallback(async (category = tab) => {
     setLoading(true);
@@ -84,7 +84,8 @@ export const TechRadarCard: React.FC = () => {
 
   const cat = stats?.categories || [];
   const detail = tab ? stats?.details?.[tab] : undefined;
-  const shown = expanded ? items : items.slice(0, 6);
+  // 仪表盘只放 6 个（2 列 × 3 行），其余请进分类页签/巡检中心查看
+  const shown = items.slice(0, 6);
   const lastAt = stats?.last_refresh_at ? dayjs(stats.last_refresh_at).fromNow() : '尚未抓取';
 
   const emptyHint = () => {
@@ -101,7 +102,7 @@ export const TechRadarCard: React.FC = () => {
       target="_blank"
       rel="noreferrer"
       style={{
-        display: 'block', border: '1px solid #f0f0f0', borderRadius: 8, padding: '8px 10px',
+        display: 'block', border: '1px solid #f0f0f0', borderRadius: 8, padding: '6px 8px',
         color: 'inherit', background: '#fff', transition: 'border-color .15s',
       }}
       onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#c7d2fe'; }}
@@ -119,8 +120,8 @@ export const TechRadarCard: React.FC = () => {
         </Tag>
       </div>
       <div style={{
-        fontSize: 11.5, color: '#8c8c8c', marginTop: 3, display: '-webkit-box',
-        WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: 32,
+        fontSize: 11.5, color: '#8c8c8c', marginTop: 2, display: '-webkit-box',
+        WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: 18,
       }}>
         {it.description || '（无描述）'}
       </div>
@@ -134,6 +135,7 @@ export const TechRadarCard: React.FC = () => {
           </Tag>
         )}
         {it.has_update && <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 10 }}>{tf('有更新')}</Tag>}
+        {it.is_fork && <Tag style={{ marginInlineEnd: 0, fontSize: 10 }}>fork</Tag>}
         {/* "把地址赋予上"：直接可复制仓库地址，不打断跳转 */}
         <span
           role="button"
@@ -178,7 +180,7 @@ export const TechRadarCard: React.FC = () => {
       <Tabs
         size="small"
         activeKey={tab}
-        onChange={(k) => { setTab(k); setExpanded(false); }}
+        onChange={(k) => setTab(k)}
         items={[{
           key: '',
           label: <span>{tf('全部')} <Text type="secondary" style={{ fontSize: 11 }}>{stats?.total ?? 0}</Text></span>,
@@ -212,24 +214,20 @@ export const TechRadarCard: React.FC = () => {
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span style={{ fontSize: 12 }}>{emptyHint()}</span>} />
       ) : (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: 6 }}>
             {shown.map(itemNode)}
           </div>
-          {items.length > 6 && (
-            <div style={{ textAlign: 'center', marginTop: 8 }}>
-              <Button type="link" size="small" onClick={() => setExpanded((v) => !v)}>
-                {expanded ? tf('收起') : `${tf('展开全部')} ${items.length}`}
-              </Button>
-            </div>
-          )}
           {stats?.last_error && items.length === 0 && (
             <div style={{ fontSize: 11, color: '#bfbfbf' }}>{tf('最近错误')}：{stats.last_error}</div>
           )}
         </>
       )}
-      <div style={{ fontSize: 11, color: '#bfbfbf', marginTop: 8 }}>
+      <div
+        title={tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。未配置 GITHUB_TOKEN 时配额较低。')}
+        style={{ fontSize: 11, color: '#bfbfbf', marginTop: 6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+      >
         {tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。')}
-        {!stats?.has_token && <span> {tf('配置环境变量 GITHUB_TOKEN 可获得更高配额。')}</span>}
+        {!stats?.has_token && <span> {tf('配置 GITHUB_TOKEN 提高配额。')}</span>}
       </div>
     </Card>
   );

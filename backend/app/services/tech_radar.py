@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS tech_radar (
   latest_release TEXT,
   release_url    TEXT,
   is_dependency  INTEGER DEFAULT 0,
+  is_fork        INTEGER DEFAULT 0,
   local_version  TEXT,
   fetched_at     TEXT
 );
@@ -135,6 +136,10 @@ def init() -> bool:
         c = _conn()
         try:
             c.executescript(_SCHEMA)
+            # 迁移：老库补 is_fork（fork 仓库也要进雷达，前端需要区分）
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(tech_radar)").fetchall()}
+            if "is_fork" not in cols:
+                c.execute("ALTER TABLE tech_radar ADD COLUMN is_fork INTEGER DEFAULT 0")
             c.commit()
         finally:
             c.close()
@@ -197,8 +202,8 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
     license_info = (item.get("license") or {}) or {}
     c.execute(
         "INSERT INTO tech_radar(repo_full_name,owner,owner_avatar,description,stars,forks,language,topics,"
-        "html_url,homepage,license,pushed_at,latest_release,release_url,is_dependency,local_version,fetched_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        "html_url,homepage,license,pushed_at,latest_release,release_url,is_dependency,is_fork,local_version,fetched_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         " ON CONFLICT(repo_full_name) DO UPDATE SET"
         " owner=excluded.owner, owner_avatar=excluded.owner_avatar, description=excluded.description,"
         " stars=excluded.stars, forks=excluded.forks, language=excluded.language, topics=excluded.topics,"
@@ -207,6 +212,7 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
         " latest_release=COALESCE(NULLIF(excluded.latest_release,''), tech_radar.latest_release),"
         " release_url=COALESCE(NULLIF(excluded.release_url,''), tech_radar.release_url),"
         " is_dependency=MAX(tech_radar.is_dependency, excluded.is_dependency),"
+        " is_fork=excluded.is_fork,"
         " local_version=COALESCE(NULLIF(excluded.local_version,''), tech_radar.local_version)",
         (
             repo,
@@ -224,6 +230,7 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
             latest_release,
             release_url,
             1 if is_dependency else 0,
+            1 if item.get("fork") else 0,
             local_version,
             fetched_at or _now(),
         ),
@@ -267,7 +274,8 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
                 continue
             threshold = int(min_stars if q_min >= min_stars else q_min)
             url = "/search/repositories?" + urllib.parse.urlencode({
-                "q": f"{q} stars:>={threshold}",
+                # fork:true —— 高星 fork（镜像/衍生）也要进雷达，不再被默认过滤掉
+                "q": f"{q} fork:true stars:>={threshold}",
                 "sort": "stars", "order": "desc", "per_page": 15,
             })
             try:
@@ -383,6 +391,7 @@ def list_repos(category: str = "", min_stars: int = 0, limit: int = 60) -> list:
                 except Exception:  # noqa: BLE001
                     d["topics"] = []
                 d["is_dependency"] = bool(d.get("is_dependency"))
+                d["is_fork"] = bool(d.get("is_fork"))
                 d["has_update"] = bool(d.get("is_dependency") and d.get("latest_release")
                                        and d.get("local_version")
                                        and d["latest_release"].lstrip("v") != str(d["local_version"]).lstrip("v"))
