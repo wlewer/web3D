@@ -37,7 +37,7 @@ const main = async () => {
   const allFiles = withFiles.flatMap((x) => x.files);
   ok(allFiles.every((f) => !!f.path), '产物都带完整路径');
   const cleaned = allFiles.filter((f) => !f.exists);
-  console.log(`     其中已清理（置灰不可点）：${cleaned.length} 个，存在可点：${allFiles.length - cleaned.length} 个`);
+  console.log(`     其中已清理（点击退到所在目录）：${cleaned.length} 个，存在可点：${allFiles.length - cleaned.length} 个`);
   const sample = withFiles.flatMap((x) => x.files).find((f) => !f.is_dir);
   console.log('     样例产物：', sample ? `${sample.path} (${sample.size_mb}MB)` : '(无文件类产物)');
 
@@ -55,10 +55,16 @@ const main = async () => {
   // 安全边界
   const outside = await call('/api/v1/system/ops/reveal', { method: 'POST', body: JSON.stringify({ path: 'C:\\Windows' }) });
   ok(outside.body?.ok === false, '仓库外路径被拒绝', String(outside.body?.error).slice(0, 40));
-  const missing = await call('/api/v1/system/ops/reveal', { method: 'POST', body: JSON.stringify({ path: 'outputs/ops/no-such-file.zip' }) });
-  ok(missing.body?.ok === false, '不存在路径被拒绝', String(missing.body?.error).slice(0, 40));
+  const missing = await call('/api/v1/system/ops/reveal', { method: 'POST', body: JSON.stringify({ path: 'outputs/ops/no-such-dir/x.zip' }) });
+  ok(missing.body?.ok === false, '产物与目录都不存在被拒绝', String(missing.body?.error).slice(0, 40));
   const trav = await call('/api/v1/system/ops/reveal', { method: 'POST', body: JSON.stringify({ path: 'backend/..\\..\\..\\Windows' }) });
   ok(trav.body?.ok === false, '路径穿越被拒绝', String(trav.body?.error).slice(0, 40));
+
+  // 已清理产物：退一步打开所在目录（不能静默无反应）
+  if (cleaned.length) {
+    const r = await call('/api/v1/system/ops/reveal', { method: 'POST', body: JSON.stringify({ path: cleaned[0].path }) });
+    ok(r.body?.ok === true && r.body?.fallback === 'parent', '已清理产物 → 打开所在目录', r.body?.path || '');
+  }
 
   // 产物清单带 path（顶部指标可点）
   const a = await call('/api/v1/system/ops/artifacts');

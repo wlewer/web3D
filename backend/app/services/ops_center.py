@@ -630,6 +630,7 @@ def _artifact_detail(paths: list) -> list:
 def reveal_path(path: str) -> dict:
     """在本机文件管理器里定位产物（Windows 用 explorer /select 选中文件）。
 
+    产物已被清理时退一步打开"所在目录"（目录还在就能定位到位置），两者都不存在才报错。
     只允许打开仓库目录内的路径——这是"打开本机文件夹"的能力，不能变成任意路径探测口。
     """
     if not str(path or "").strip():
@@ -644,18 +645,29 @@ def reveal_path(path: str) -> dict:
             return {"ok": False, "error": "只允许定位仓库目录内的产物"}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"路径不合法：{e}"[:200]}
-    if not p.exists():
-        return {"ok": False, "error": f"产物不存在（可能已被清理）：{p}"}
+
+    target = p
+    fallback = None
+    if not target.exists():
+        parent = p.parent
+        if parent == p or not parent.is_dir():
+            return {"ok": False, "error": f"产物不存在，所在目录也没有：{p}"}
+        target = parent
+        fallback = "parent"
     try:
         if os.name == "nt":
-            if p.is_dir():
-                subprocess.Popen(["explorer", str(p)])
+            if target.is_dir():
+                subprocess.Popen(["explorer", str(target)])
             else:
-                subprocess.Popen(["explorer", f"/select,{p}"])
-            return {"ok": True, "path": str(p), "is_dir": p.is_dir()}
-        cmd = ["open", str(p)] if sys.platform == "darwin" else ["xdg-open", str(p.parent if p.is_file() else p)]
-        subprocess.Popen(cmd)
-        return {"ok": True, "path": str(p), "is_dir": p.is_dir()}
+                subprocess.Popen(["explorer", f"/select,{target}"])
+        else:
+            cmd = ["open", str(target)] if sys.platform == "darwin" else ["xdg-open", str(target.parent if target.is_file() else target)]
+            subprocess.Popen(cmd)
+        out = {"ok": True, "path": str(target), "is_dir": target.is_dir(), "requested": str(p)}
+        if fallback:
+            out["fallback"] = fallback
+            out["message"] = "产物已清理，已打开所在目录"
+        return out
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"打开文件夹失败：{e}"[:200]}
 

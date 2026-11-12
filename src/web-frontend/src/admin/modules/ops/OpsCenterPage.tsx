@@ -79,19 +79,23 @@ const Metric: React.FC<{
   </div>
 );
 
-/** 产物路径标签：点击 = 在本机文件管理器打开所在目录（文件会被选中） */
+/** 产物路径标签：点击 = 在本机资源管理器定位（文件选中；已清理的退一步打开所在目录） */
 const FileChip: React.FC<{ f: JobFile; onReveal: (p: string) => void }> = ({ f, onReveal }) => (
-  <Tooltip title={f.exists ? f.path : `${tf('已不存在：')}${f.path}`}>
+  <Tooltip
+    title={f.exists
+      ? <>{tf('点击打开所在文件夹（资源管理器选中该文件）')}<br />{f.path}</>
+      : <>{tf('产物已清理，点击打开所在目录')}<br />{f.path}</>}
+  >
     <Tag
       color={f.exists ? (f.is_dir ? 'geekblue' : 'green') : 'default'}
       icon={<FolderOpenOutlined />}
       style={{
-        marginInlineEnd: 4, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis',
-        cursor: f.exists ? 'pointer' : 'not-allowed',
+        marginInlineEnd: 4, maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', cursor: 'pointer',
       }}
-      onClick={() => { if (f.exists) onReveal(f.path); }}
+      onClick={() => onReveal(f.path)}
     >
       {f.name}{f.size_mb != null ? ` · ${fmtMB(f.size_mb)}` : f.is_dir ? ` · ${tf('文件夹')}` : ''}
+      {!f.exists && <span style={{ color: '#bfbfbf' }}> · {tf('已清理')}</span>}
     </Tag>
   </Tooltip>
 );
@@ -144,12 +148,14 @@ export const OpsCenterPage: React.FC = () => {
     run: jobs.filter((j) => j.status === 'running' || j.status === 'queued').length,
   }), [jobs]);
 
-  /** 点开产物所在文件夹（后端在本机执行 explorer /select） */
+  /** 点开产物所在文件夹（后端在本机执行 explorer /select；已清理的自动退到所在目录） */
   const reveal = async (path?: string | null) => {
     if (!path) return;
     try {
       const r = await opsApi.reveal(path);
-      if (!r?.ok) message.warning(r?.error || tf('无法打开文件夹'));
+      if (!r?.ok) { message.warning(r?.error || tf('无法打开文件夹')); return; }
+      if (r?.fallback === 'parent') message.warning(r?.message || tf('产物已清理，已打开所在目录'));
+      else message.success(tf('已在资源管理器打开（文件已选中）'));
     } catch { /* 拦截器已提示 */ }
   };
 

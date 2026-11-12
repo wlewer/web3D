@@ -108,6 +108,18 @@ export const opsApi = {
     axiosInstance.post('/system/ops/pack', { kind, confirm: true }).then((r) => r.data),
   jobLog: (id: string, tail = 300) =>
     axiosInstance.get(`/system/ops/jobs/${encodeURIComponent(id)}/log`, { params: { tail } }).then((r) => r.data),
-  /** 在本机文件管理器定位产物（打开所在文件夹；文件会被选中） */
-  reveal: (path: string) => axiosInstance.post('/system/ops/reveal', { path }).then((r) => r.data),
+  /** 在本机文件管理器定位产物（打开所在文件夹；文件会被选中；已清理的退到所在目录） */
+  reveal: (path: string): Promise<RevealResult> =>
+    axiosInstance.post('/system/ops/reveal', { path }).then((r) => r.data),
 };
+
+export interface RevealResult {
+  ok: boolean;
+  path?: string;
+  is_dir?: boolean;
+  requested?: string;
+  /** parent = 产物已被清理，打开的是所在目录 */
+  fallback?: string;
+  message?: string;
+  error?: string;
+}

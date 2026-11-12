@@ -144,11 +144,11 @@ def test_every_run_writes_a_log_file(temp_db, monkeypatch):
 
 
 def test_reveal_path_security_boundary(temp_db, tmp_path, monkeypatch):
-    """「点开定位」只能打开仓库内产物：仓库外/穿越/不存在一律拒绝。"""
+    """「点开定位」只能打开仓库内产物：仓库外/穿越/连目录都没有 → 一律拒绝。"""
     assert ops.reveal_path("")["ok"] is False
-    assert ops.reveal_path(str(tmp_path))["ok"] is False          # 仓库外（pytest tmp）
-    assert ops.reveal_path("backend/../../..")["ok"] is False      # 路径穿越
-    assert ops.reveal_path("outputs/ops/no-such.zip")["ok"] is False
+    assert ops.reveal_path(str(tmp_path))["ok"] is False           # 仓库外（pytest tmp）
+    assert ops.reveal_path("backend/../../..")["ok"] is False       # 路径穿越
+    assert ops.reveal_path("outputs/ops/no-such-dir/x.zip")["ok"] is False   # 产物与目录都不存在
 
     calls = []
     monkeypatch.setattr(ops.subprocess, "Popen", lambda cmd, *a, **k: calls.append(cmd))
@@ -156,6 +156,16 @@ def test_reveal_path_security_boundary(temp_db, tmp_path, monkeypatch):
     r = ops.reveal_path(str(target))
     assert r["ok"] is True and r["path"] == str(target.resolve())
     assert calls and "requirements.txt" in calls[0][-1]
+
+    # 产物已被清理 → 退一步打开所在目录（fallback=parent），不是静默失败
+    fake_root = tmp_path / "repo2"
+    (fake_root / "release-source").mkdir(parents=True)
+    monkeypatch.setattr(ops, "ROOT", fake_root)
+    r2 = ops.reveal_path("release-source/web3d-source-20200101-0000.zip")
+    assert r2["ok"] is True and r2.get("fallback") == "parent"
+    assert r2["path"] == str((fake_root / "release-source").resolve())
+    r3 = ops.reveal_path("release-source/no-such-dir/x.zip")
+    assert r3["ok"] is False
 
 
 def test_job_artifacts_backfill_and_cleanup_flag(temp_db, tmp_path, monkeypatch):
