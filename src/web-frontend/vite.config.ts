@@ -78,6 +78,24 @@ export default defineConfig({
     strictPort: true,
     // ★ host: true 允许同一局域网手机访问开发服务器（如 http://192.168.1.4:5173）
     host: true,
+    // ★ 2026-11-12：大体积素材目录不进 watcher。
+    //   实测 Vite 进程曾涨到 869MB（public/vrlab-* 近 800MB 被 watch），
+    //   内存压力叠加浏览器多标签会把 DevTools/渲染进程顶崩（RESULT_CODE_KILLED）。
+    //   这些是素材/产物，改它们只需手动刷新，不需要 HMR。
+    watch: {
+      ignored: [
+        '**/public/vrlab-sog/**',
+        '**/public/vrlab-tiles/**',
+        '**/public/vrlab-assets/**',
+        '**/public/models/**',
+        '**/public/panoramas/**',
+        '**/public/supersplat/**',
+        '**/public/vendor/**',
+        '**/tests/out/**',
+        '**/scripts/.logs/**',
+        '**/*.log',
+      ],
+    },
     proxy: {
       // 代理API请求到后端
       // ★ ws: true 必需——实时数据源/看板走 /api/v1/dashboard/ws（WebSocket），

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Layout, theme } from 'antd';
 import { useLocation } from 'react-router-dom';
 import { AdminSider } from './AdminSider';
@@ -6,6 +6,7 @@ import { AdminHeader } from './AdminHeader';
 import { FullscreenContent } from './FullscreenContent';
 import { useMenuCollapse } from '../hooks/useMenuCollapse';
 import { AiDock } from '../../modules/ai/components/AiDock';
+import { startPageHeartbeat } from '../../core/utils/pageHeartbeat';
 
 const { Content } = Layout;
 
@@ -55,6 +56,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const { token } = theme.useToken();
   const location = useLocation();
   const { collapsed, setCollapsed, toggleCollapsed } = useMenuCollapse();
+
+  // 页面心跳：渲染进程崩溃时页内 JS 无法上报，用"心跳 + 正常离开"补这条通道
+  useEffect(() => startPageHeartbeat(), []);
 
   const fullscreen = isFullscreenRoute(location.pathname);
   const flush = isFlushRoute(location.pathname);

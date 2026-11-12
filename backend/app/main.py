@@ -476,6 +476,10 @@ def create_application() -> FastAPI:
     from app.api.v1 import ai_memory as ai_memory_router
     application.include_router(ai_memory_router.router, prefix="/api/v1", tags=["AI会话记忆"])
 
+    # 前端页面心跳（渲染进程崩溃检测；RESULT_CODE_KILLED 页内 JS 无法上报）
+    from app.api.v1 import page_heartbeat as page_heartbeat_router
+    application.include_router(page_heartbeat_router.router, prefix="/api/v1", tags=["页面心跳"])
+
     # 临时产物清理（多目录白名单：扫描 / 手动清理 / 按保留期自动清理）
     from app.api.v1 import temp_cleanup as temp_cleanup_router
     application.include_router(temp_cleanup_router.router, prefix="/api/v1", tags=["临时产物清理"])

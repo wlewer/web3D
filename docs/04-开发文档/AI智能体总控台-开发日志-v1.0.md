@@ -26,6 +26,31 @@
 
 ---
 
+## 2026-11-12 · 崩溃排查（RESULT_CODE_KILLED）+ 页面心跳/主机资源巡检 + Vite watcher 减负
+
+**现象**：启动后页面频繁「喔唷，崩溃啦」（RESULT_CODE_KILLED）；运行时异常 16 条，其中 nav-menus 500 / 502 / useMemo/useChatRunner 等。
+**结论**：RESULT_CODE_KILLED 是**渲染进程被杀**（OOM/GPU），不是 JS 异常；列表里没有它的原因——
+nav-menus 500 是真实 bug（auth_required 空值，已修并验证 200）、502 是后端重启窗口、HMR 两条是编辑瞬时错误、RotateGizmo 已修复。
+实测 `/admin/templates` 连续 5 次 headless + 3 次 headed 加载全部成功（heap ~215MB），近 6h 无 TDR/显示驱动事件、无新 crash dump。
+
+**根因线索 & 处理**
+- 本机可用内存 4.4/15.7GB(28%)；Vite 进程 **869MB**——它在 watch `public/vrlab-*` 近 800MB 素材。
+  → `vite.config.ts` 增加 `server.watch.ignored`（vrlab-sog/tiles/assets、public/models、panoramas、supersplat、tests/out、*.log）。
+
+**新增巡检**
+- `page_crash`：前端 **15s 心跳 + 正常离开 leave**；后台 3 分钟无心跳且无 leave → 疑似崩溃（medium），同一会话只报一次（claim=2）。
+- `host_resources`：可用内存 <8%/<1.5GB high、<15% medium；项目盘 <3GB high、<10GB medium。
+- 巡检自耗时：轻量 17 项 **0.97s**；定向 3 项 **1.56s**。
+
+**噪声治理（有证据地清）**
+把已核实修复/重启窗口的 15 条历史异常标记 resolved（nav-menus×3、502×4、HMR×2、RotateGizmo×1、自检 boom×1、网络错误重启×4）；
+未处理数 **16 → 1**，保留 `/vr-lab` 的 `unhandledrejection: No target`（原因未知，不擅自关闭）。
+
+**验证**：`pytest test_page_heartbeat.py` 5 passed；页面心跳真实写入 `page_sessions`；E2E `verify-page-crash.mjs`；
+`tsc` 0；vitest 见提交记录。文档：`巡检核心清单与崩溃排查-v1.0.md`（9 类核心 + 缺口）。
+
+---
+
 ## 2026-11-12 · 临时产物清理（多目录白名单 + 红线保护 + 实清 1.06GB）
 
 **用户指示**：>7 天的临时文件自动清理，范围含 outputs/.work/tests-data/VR Lab 缓存/LOD 测试产物/日志/截图；
