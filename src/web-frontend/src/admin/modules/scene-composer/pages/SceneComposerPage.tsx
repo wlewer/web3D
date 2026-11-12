@@ -170,6 +170,7 @@ function ComposerShell() {
       }
     };
     document.addEventListener('visibilitychange', onVis);
+    onVis();   // 后台标签直接打开本页（初始就是 hidden）也要按同样规则计时
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVis);
