@@ -49,6 +49,22 @@ const accent = async (blk) => p.locator(`[data-block="${blk}"]`).first()
 const colors = [await accent('calendar'), await accent('todo'), await accent('models'), await accent('features')];
 check.push(['四块顶部色条互不相同（可区分）', new Set(colors.filter(Boolean)).size === 4]);
 
+/* 滚动与空档：内容区必须是滚动容器，且左右两列底边对齐 */
+const layout = await p.evaluate(() => {
+  const c = document.querySelector('.ant-layout-content');
+  const row = document.querySelector('.ant-row');
+  const left = row.querySelector(':scope > div > div');
+  const right = row.children[1];
+  const lb = left.getBoundingClientRect();
+  const rb = right.getBoundingClientRect();
+  return {
+    cch: c.clientHeight, csh: c.scrollHeight, max: c.scrollHeight - c.clientHeight,
+    gap: Math.round(rb.bottom - lb.bottom),
+  };
+});
+check.push([`内容区可滚动（可滚 ${layout.max}px，不再卡死）`, layout.max > 50]);
+check.push([`左右两列底边对齐（空档 ${layout.gap}px）`, Math.abs(layout.gap) <= 4]);
+
 /* ---------- 日历：新增 ---------- */
 const cal = p.locator('[data-block="calendar"]').first();
 // 设计稿里没有「新增」按钮：点日期格即新增

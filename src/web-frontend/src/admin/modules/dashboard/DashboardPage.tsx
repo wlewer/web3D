@@ -10,7 +10,7 @@
  * 5. 最近活动表格用 UnifiedTable 自带工具条承载标题，10 条一屏可见、可横向滚动。
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button, Card, Col, Divider, Row, Space, Tag, Tooltip, Typography } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';
@@ -120,11 +120,15 @@ const IssueTimelineRow: React.FC<{
 
 /** 巡检异常卡（右侧）：时间轴，与「最近活动」同一视觉语言 */
 const IssueTimelineCard: React.FC<{
-  issues: HealthLedgerRow[]; latestCount: number; latestTs?: string; onGo: () => void;
-}> = ({ issues, latestCount, latestTs, onGo }) => (
+  issues: HealthLedgerRow[]; latestCount: number; latestTs?: string; onGo: () => void; cardHeight?: number;
+}> = ({ issues, latestCount, latestTs, onGo, cardHeight }) => (
   <Card
     size="small"
-    style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #ff4d4f' }}
+    style={{
+      // 与左列（雷达 + 最近活动）等高的唯一可靠方式：直接给定高度（内容区 flex 滚动）
+      height: cardHeight ? `${cardHeight}px` : '100%',
+      display: 'flex', flexDirection: 'column', borderTop: '2px solid #ff4d4f',
+    }}
     styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } }}
   >
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
@@ -138,7 +142,7 @@ const IssueTimelineCard: React.FC<{
         {tf('全部')} <ArrowRightOutlined />
       </Button>
     </div>
-    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', maxHeight: 420, paddingRight: 4 }}>
+    <div className="slim-scroll" style={{ marginTop: 8, overflow: 'auto', flex: '1 1 auto', minHeight: 120, paddingRight: 4 }}>
       {issues.length === 0 ? (
         <div style={{ padding: '28px 0', textAlign: 'center', color: '#8c8c8c', fontSize: 12 }}>
           {tf('当前没有未处理问题')}
@@ -207,6 +211,21 @@ const Dashboard: React.FC = () => {
   }, []);
 
   const statusUi = STATUS_UI[latest?.status ?? 'unknown'];
+
+  // 左列（雷达 + 最近活动）是这一行的"内容基准"：量它的高度，把巡检异常列表卡到同高，
+  // 否则右列下方会空出一大块（用户反馈的"空档"）。ResizeObserver 跟随窗口/内容变化。
+  const leftColRef = useRef<HTMLDivElement>(null);
+  const [issuesMaxH, setIssuesMaxH] = useState(420);
+  useEffect(() => {
+    const el = leftColRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      const h = el.offsetHeight;
+      if (h > 0) setIssuesMaxH(Math.max(240, Math.round(h)));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // 快捷入口候选来自后台菜单树（见 useQuickEntries），这里不再维护静态清单
 
@@ -305,7 +324,7 @@ const Dashboard: React.FC = () => {
       {/* ④ 原有三块保持不变：左=技术雷达 + 最近活动；右=巡检异常 */}
       <Row gutter={[12, 12]} align="top">
         <Col xs={24} xl={14}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div ref={leftColRef} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <TechRadarCard />
             <Card
               size="small"
@@ -322,6 +341,7 @@ const Dashboard: React.FC = () => {
             latestCount={latestIssues.length}
             latestTs={latest?.ts}
             onGo={() => navigate(HEALTH_ROUTE)}
+            cardHeight={issuesMaxH}
           />
         </Col>
       </Row>

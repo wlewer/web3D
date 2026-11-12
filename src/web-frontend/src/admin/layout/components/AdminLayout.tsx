@@ -65,7 +65,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
   const siderWidth = collapsed ? 80 : 240;
 
   return (
-    <Layout style={{ minHeight: '100vh', background: token.colorBgLayout }}>
+    <Layout style={{ height: '100vh', minHeight: 0, overflow: 'hidden', background: token.colorBgLayout }}>
       <AdminSider
         collapsed={collapsed}
         setCollapsed={setCollapsed}
@@ -87,13 +87,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
             />
           )}
           <Content
+            className={flush ? undefined : 'admin-content-scroll'}
             style={{
+              // ★ html/body 都是 overflow:hidden，页面唯一滚动容器必须是这里：
+              //   固定高度 + overflow:auto，否则内容把自身撑高（高度=内容高）→ 永远不出现滚动条、下半页被裁掉。
               marginLeft: siderWidth,
               marginTop: flush ? 0 : 64,
               padding: flush ? 0 : 24,
-              height: flush ? '100vh' : undefined,
-              minHeight: flush ? '100vh' : 'calc(100vh - 64px)',
+              height: flush ? '100vh' : 'calc(100vh - 64px)',
+              minHeight: 0,
+              minWidth: 0,
               overflow: flush ? 'hidden' : 'auto',
+              overscrollBehavior: 'contain',
               transition: 'margin-left 0.2s',
             }}
           >
