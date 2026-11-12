@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Button, Input, Modal, Radio, Select, Space, Spin, Switch, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
+import { App, Button, Input, Modal, Select, Space, Spin, Switch, Tag, Tabs, Tooltip, Typography, theme } from 'antd';
 import type { TabsProps } from 'antd';
 import {
   ApiOutlined,
@@ -7,8 +7,6 @@ import {
   BgColorsOutlined,
   CloudOutlined,
   CopyOutlined,
-  EyeInvisibleOutlined,
-  EyeOutlined,
   InfoCircleOutlined,
   KeyOutlined,
   ReloadOutlined,
@@ -78,18 +76,6 @@ const SourceTag: React.FC<{ source: string; hasValue: boolean }> = ({ source, ha
 };
 
 /** 复制文本到剪贴板 */
-const copyText = (text: string, msg: ReturnType<typeof App.useApp>['message']) => {
-  if (!text) return;
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard
-      .writeText(text)
-      .then(() => msg.success('已复制到剪贴板'))
-      .catch(() => msg.error('复制失败，请手动复制'));
-  } else {
-    msg.warning('当前环境不支持自动复制');
-  }
-};
-
 // 分类元信息（图标 / 主题色 / 描述）；未知分类在渲染处走兜底
 const categoryMeta: Record<string, { accent: string; icon: React.ReactNode; desc: string }> = {
   hunyuan3d: {

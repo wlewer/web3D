@@ -12,7 +12,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Badge, Button, Card, Col, Divider, Row, Space, Tag, Tooltip, Typography } from 'antd';
+import { Badge, Button, Card, Col, Row, Space, Tag, Tooltip, Typography } from 'antd';
 import { axiosInstance } from '@/admin/core/providers';
 import { ActivityTimeline } from './components/ActivityTimeline';
 import { TechRadarCard } from './components/TechRadarCard';
