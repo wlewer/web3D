@@ -41,6 +41,20 @@ const row2 = qe.length - row1;
 check.push([`入口 3+2 两行布局（第一行 ${row1} 个 / 第二行 ${row2} 个，高度 ${qe[0] ? qe[0].h : '-'}px）`,
   row1 === 3 && row2 === 2 && !!qe[0] && qe[0].h >= 40]);
 
+/* 顶部指标：两组标题 + 9 个方框指标 */
+const metricInfo = await p.evaluate(() => {
+  const h = document.querySelector('[data-group="health"]');
+  const r = document.querySelector('[data-group="res"]');
+  return {
+    healthLabel: h ? (h.textContent || '').includes('黄·降级相关信息') : false,
+    resLabel: r ? (r.textContent || '').includes('模型、待审、引擎、用户') : false,
+    boxes: document.querySelectorAll('[data-metric]').length,
+    styled: [...document.querySelectorAll('[data-metric]')].every((e) => getComputedStyle(e).borderRadius !== '0px'),
+  };
+});
+check.push(['顶部两组标题存在（黄·降级相关信息 / 模型、待审、引擎、用户）', metricInfo.healthLabel && metricInfo.resLabel]);
+check.push([`顶部指标方框化（${metricInfo.boxes} 个，全部有圆角边框）`, metricInfo.boxes === 9 && metricInfo.styled]);
+
 /* ===== 新版版面断言（对齐设计稿） ===== */
 const radar = p.locator('[data-block="radar"]').first();
 const issues = p.locator('[data-block="issues"]').first();
