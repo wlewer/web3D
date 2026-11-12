@@ -1125,6 +1125,22 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
     rendererRef.current = renderer;
 
+    // ★ 2026-11-12 显卡驱动重置（TDR）自愈：本机 Intel igfxn 近 14 天重置 12 次。
+    //   驱动被系统重置时 WebGL 上下文会丢，编辑器画面直接黑掉（用户会当成"崩溃"）。
+    //   preventDefault 让浏览器尝试原地恢复；恢复不了由全局 glRecovery 整页重载一次（有 autoSave）。
+    try {
+      const glCanvas = renderer.domElement;
+      glCanvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        console.warn('[viewer] WebGL 上下文丢失（多为显卡驱动重置），等待恢复…');
+        window.dispatchEvent(new CustomEvent('web3d:gl-lost'));
+      });
+      glCanvas.addEventListener('webglcontextrestored', () => {
+        console.warn('[viewer] WebGL 上下文已恢复');
+        window.dispatchEvent(new CustomEvent('web3d:gl-restored'));
+      });
+    } catch { /* 忽略：不影响渲染主流程 */ }
+
     // ✅ 修复3：完善OrbitControls配置（完全对齐V2）
     if (enableControlsRef.current) {
       const controls = new OrbitControls(camera, renderer.domElement);

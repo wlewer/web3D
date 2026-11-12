@@ -118,3 +118,26 @@ def test_plugin_clean_when_all_healthy(temp_db, monkeypatch):
     monkeypatch.setattr(ops, "list_runs", lambda limit=200: [])
     monkeypatch.setattr(ops, "list_jobs", lambda limit=50: [])
     assert plugin.check_ops_jobs(type("Ctx", (), {})()) == []
+
+
+def test_every_run_writes_a_log_file(temp_db, monkeypatch):
+    """用户要求：每次一键触发都要留日志，出问题能定位。"""
+    monkeypatch.setattr(ops, "TASK_LOG_DIR", temp_db.parent / "tasklogs")
+    r = ops.run_task("log_cleanup", mode="manual")
+    assert r["status"] == "success"
+    run = ops.list_runs(limit=1)[0]
+    assert run["log_path"], "执行记录必须带 log_path"
+    from pathlib import Path as _P
+    txt = _P(run["log_path"]).read_text(encoding="utf-8")
+    assert "触发=manual" in txt
+    assert "开始执行处理器" in txt
+    assert "处理器返回" in txt
+    assert "=== 结束：success" in txt
+    lg = ops.run_log(run["id"])
+    assert lg["ok"] is True and lg["lines"]
+    # 失败也要留日志
+    ops.save_task({"code": "boom", "name": "会失败", "cron": "", "handler": "not_a_handler"})
+    r2 = ops.run_task("boom")
+    assert r2["status"] == "skipped"      # 未绑定白名单 → 跳过但仍留日志
+    run2 = ops.list_runs(limit=1)[0]
+    assert run2["log_path"]

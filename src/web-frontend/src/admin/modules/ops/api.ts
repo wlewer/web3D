@@ -73,6 +73,9 @@ export const opsApi = {
   runTask: (id: string) => axiosInstance.post(`/system/ops/tasks/${encodeURIComponent(id)}/run`).then((r) => r.data),
   runs: (params: { task_id?: string; status?: string; limit?: number }) =>
     axiosInstance.get<{ items: TaskRun[] }>('/system/ops/runs', { params }).then((r) => r.data.items),
+  runLog: (runId: string, tail = 300) =>
+    axiosInstance.get(`/system/ops/runs/${encodeURIComponent(runId)}/log`, { params: { tail } }).then((r) => r.data),
+  selfcheck: () => axiosInstance.post('/system/ops/selfcheck').then((r) => r.data),
   jobs: (params: { kind?: string; limit?: number }) =>
     axiosInstance.get<{ items: OpsJob[] }>('/system/ops/jobs', { params }).then((r) => r.data.items),
   schedulerStart: () => axiosInstance.post('/system/ops/scheduler/start').then((r) => r.data),

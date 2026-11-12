@@ -40,6 +40,7 @@ const KIND_CN: Record<string, string> = {
   pack_offline: '全量交付包',
   pg_convert: '数据转换',
   pg_migrate: '数据转换（旧名）',
+  selfcheck: '闭环自检',
 };
 
 interface Preview { ok?: boolean; error?: string; total_rows?: number; tables?: { table: string; rows: number; in_source: boolean }[] }
@@ -174,6 +175,16 @@ export const OpsCenterPage: React.FC = () => {
     });
   };
 
+  const runSelfcheck = async () => {
+    setBusy('selfcheck');
+    try {
+      const r = await opsApi.selfcheck();
+      if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
+      message.success(tf('自检已开始，结果在「作业历史 → 日志」（约 10 秒）'));
+      await load();
+    } catch { /* 拦截器已提示 */ } finally { setBusy(''); }
+  };
+
   const db = summary?.db;
 
   return (
@@ -304,6 +315,9 @@ export const OpsCenterPage: React.FC = () => {
               </Button>
               <Button danger loading={busy === 'pack_offline'} onClick={() => startPack('pack_offline')}>
                 {tf('全量离线交付包')}
+              </Button>
+              <Button type="dashed" loading={busy === 'selfcheck'} onClick={() => void runSelfcheck()}>
+                {tf('闭环自检')}
               </Button>
             </Space>
           </Col>

@@ -105,6 +105,17 @@ async def run_task(tid: str, current_user: User = Depends(require_role("admin"))
     return await asyncio.to_thread(ops_center.run_task, tid, "manual")
 
 
+@router.get("/runs/{run_id}/log", summary="单次任务执行日志")
+async def run_log(run_id: str, tail: int = Query(300, ge=1, le=2000),
+                  current_user: User = Depends(require_role("admin"))):
+    return ops_center.run_log(run_id, tail)
+
+
+@router.post("/selfcheck", summary="闭环自检（数据转换 + 打包前置/产物）")
+async def selfcheck(current_user: User = Depends(require_role("admin"))):
+    return ops_center.start_selfcheck(created_by=str(getattr(current_user, "username", "")))
+
+
 @router.get("/runs", summary="执行记录")
 async def runs(task_id: str = Query(""), status: str = Query(""),
                limit: int = Query(50, ge=1, le=200), current_user: User = Depends(require_role("admin"))):

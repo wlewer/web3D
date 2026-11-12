@@ -57,6 +57,11 @@ export const TaskCenterPage: React.FC = () => {
   const [runsTaskId, setRunsTaskId] = useState('');
   const [runStatus, setRunStatus] = useState('');
   const [runningId, setRunningId] = useState('');
+  // 单次执行日志（每次触发都有日志文件）
+  const [runLogOpen, setRunLogOpen] = useState(false);
+  const [runLogLines, setRunLogLines] = useState<string[]>([]);
+  const [runLogBusy, setRunLogBusy] = useState(false);
+  const [runLogId, setRunLogId] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -80,6 +85,12 @@ export const TaskCenterPage: React.FC = () => {
   const reloadRuns = async (taskId = runsTaskId, status = runStatus) => {
     setRunsLoading(true);
     try { setRuns(await opsApi.runs({ task_id: taskId, status, limit: 100 })); } finally { setRunsLoading(false); }
+  };
+
+  const openRunLog = async (runId: string) => {
+    setRunLogId(runId); setRunLogOpen(true); setRunLogBusy(true);
+    try { const r = await opsApi.runLog(runId, 400); setRunLogLines(r?.lines || []); }
+    catch { setRunLogLines([]); } finally { setRunLogBusy(false); }
   };
 
   const openForm = (t?: OpsTask) => {
@@ -332,11 +343,29 @@ export const TaskCenterPage: React.FC = () => {
               render: (v: unknown) => <Text type="secondary" style={{ fontSize: 11 }}>{v ? JSON.stringify(v).slice(0, 120) : '—'}</Text>,
             },
             {
-              title: tf('错误'), dataIndex: 'error', width: 220, ellipsis: true,
+              title: tf('错误'), dataIndex: 'error', width: 200, ellipsis: true,
               render: (v: string | null) => (v ? <Tooltip title={v}><Text type="danger" style={{ fontSize: 11 }}>{v}</Text></Tooltip> : '—'),
+            },
+            {
+              title: tf('日志'), width: 70,
+              render: (_: unknown, r: TaskRun) => (
+                <Button size="small" type="link" style={{ padding: 0 }} onClick={() => void openRunLog(r.id)}>{tf('查看')}</Button>
+              ),
             },
           ]}
         />
+      </Drawer>
+
+      {/* 单次执行日志 */}
+      <Drawer open={runLogOpen} onClose={() => setRunLogOpen(false)} width={860} title={`${tf('执行日志')} · ${runLogId}`}
+        extra={<Button size="small" icon={<ReloadOutlined />} loading={runLogBusy} onClick={() => void openRunLog(runLogId)}>{tf('刷新')}</Button>}
+      >
+        <pre style={{
+          background: '#0f172a', color: '#e2e8f0', padding: 12, borderRadius: 8, fontSize: 12,
+          lineHeight: 1.6, maxHeight: 'calc(100vh - 220px)', overflow: 'auto', whiteSpace: 'pre-wrap',
+        }}>
+          {runLogLines.length ? runLogLines.join('\n') : (runLogBusy ? tf('读取中…') : tf('暂无日志（旧记录可能没有）'))}
+        </pre>
       </Drawer>
     </div>
   );

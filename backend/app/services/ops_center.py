@@ -83,11 +83,14 @@ CREATE TABLE IF NOT EXISTS ops_task_runs (
   finished_at TEXT,
   duration_ms INTEGER,
   result      TEXT,                   -- JSON
-  error       TEXT
+  error       TEXT,
+  log_path    TEXT                    -- 每次执行的日志文件（任务/调度/manual 都有）
 );
 CREATE INDEX IF NOT EXISTS ix_ops_runs_started ON ops_task_runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS ix_ops_runs_code ON ops_task_runs(code, started_at DESC);
 """
+
+TASK_LOG_DIR = OUT_DIR / "tasks"
 
 _inited = False
 _lock = threading.Lock()
@@ -225,6 +228,10 @@ def init() -> bool:
         c = _conn()
         try:
             c.executescript(_SCHEMA)
+            # 迁移：老库补 log_path（每次触发都要有日志，用户明确要求）
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(ops_task_runs)").fetchall()}
+            if "log_path" not in cols:
+                c.execute("ALTER TABLE ops_task_runs ADD COLUMN log_path TEXT")
             for code, name, cron, handler, params, enabled in _SEED_TASKS:
                 row = c.execute("SELECT id FROM ops_tasks WHERE code=?", (code,)).fetchone()
                 if row:
@@ -277,11 +284,29 @@ def run_task(task_id_or_code: str, mode: str = "manual") -> dict:
 
         rid = f"r-{int(time.time() * 1000)}"
         started = _now()
-        c.execute("INSERT INTO ops_task_runs(id,task_id,code,name,mode,status,started_at) VALUES(?,?,?,?,?,'running',?)",
-                  (rid, task["id"], code, task["name"], mode, started))
+        TASK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        log_path = TASK_LOG_DIR / f"{rid}.log"
+        try:
+            log_path.write_text(
+                f"=== 任务执行 {task['name']}（{code}） @ {started} · 触发={mode} ===\n"
+                f"handler={handler_key or '(未绑定)'}\n", encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            log_path = None
+        c.execute("INSERT INTO ops_task_runs(id,task_id,code,name,mode,status,started_at,log_path)"
+                  " VALUES(?,?,?,?,?,'running',?,?)",
+                  (rid, task["id"], code, task["name"], mode, started, str(log_path) if log_path else None))
         c.commit()
     finally:
         c.close()
+
+    def _log(line: str) -> None:
+        if not log_path:
+            return
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
     _running_codes.add(code)
     t0 = time.time()
@@ -289,7 +314,9 @@ def run_task(task_id_or_code: str, mode: str = "manual") -> dict:
     try:
         if handler_key in HANDLERS:
             params = json.loads(task.get("params") or "{}")
+            _log(f"开始执行处理器 {handler_key}，参数 {json.dumps(params, ensure_ascii=False)}")
             result = HANDLERS[handler_key][1](params) or {}
+            _log("处理器返回：" + json.dumps(result, ensure_ascii=False)[:2000])
         elif handler_key:
             # 自定义 python 代码：默认只存档不执行（后台不能变成远程执行入口）
             if os.getenv("OPS_ALLOW_CUSTOM_CODE", "").strip() == "1":
@@ -297,15 +324,19 @@ def run_task(task_id_or_code: str, mode: str = "manual") -> dict:
             else:
                 status = "skipped"
                 result = {"note": "自定义处理器未启用（OPS_ALLOW_CUSTOM_CODE=1 才执行），本次仅记录"}
+                _log("跳过：自定义处理器未启用")
         else:
             status = "skipped"
             result = {"note": "未绑定处理器"}
+            _log("跳过：未绑定处理器")
     except Exception as e:  # noqa: BLE001
         status, err = "failed", f"{type(e).__name__}: {e}"[:500]
+        _log(f"[ERROR] {type(e).__name__}: {e}")
         logger.warning("[ops] 任务 %s 失败：%s", code, err)
     finally:
         duration = int((time.time() - t0) * 1000)
         _running_codes.discard(code)
+        _log(f"=== 结束：{status} · {duration}ms @ {_now()} ===")
         c = _conn()
         try:
             c.execute("UPDATE ops_task_runs SET status=?, finished_at=?, duration_ms=?, result=?, error=? WHERE id=?",
@@ -461,6 +492,28 @@ def set_enabled(task_id_or_code: str, enabled: bool) -> dict:
         return {"ok": True, "enabled": bool(enabled), "next_run_at": nxt}
     finally:
         c.close()
+
+
+def run_log(run_id: str, tail: int = 300) -> dict:
+    """读取某次任务执行的日志（每次触发都有留痕）。"""
+    if not init():
+        return {"ok": False, "error": "任务库不可用"}
+    c = _conn(ro=True)
+    try:
+        row = c.execute("SELECT log_path FROM ops_task_runs WHERE id=?", (run_id,)).fetchone()
+    finally:
+        c.close()
+    if not row:
+        return {"ok": False, "error": "执行记录不存在"}
+    p = Path(row["log_path"] or "")
+    if not p.is_file():
+        return {"ok": True, "lines": [], "note": "没有日志文件（可能是旧记录）"}
+    try:
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        return {"ok": True, "lines": lines[-max(1, min(int(tail), 2000)):],
+                "size_kb": round(p.stat().st_size / 1024, 1)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
 
 
 def list_runs(task_id: str = "", status: str = "", limit: int = 50) -> list:
@@ -863,6 +916,114 @@ def start_convert(pg_url: str = "", mode: str = "upsert", emit_sql: bool = True,
 
 
 # ───────────────────── 交付产物（给「运维管理」展示）─────────────────────
+# ───────────────────── 闭环自检（一键验证"转换 + 打包"链路是否真的能用）─────────────────────
+def _run_selfcheck(job_id: str) -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = OUT_DIR / f"{job_id}.log"
+
+    def log(line: str) -> None:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
+    log(f"=== 闭环自检 @ {_now()} ===")
+    checks: list[tuple[str, bool, str]] = []
+
+    def chk(name: str, ok: bool, detail: str = "") -> None:
+        checks.append((name, ok, detail))
+        log(("[PASS] " if ok else "[FAIL] ") + name + (f" · {detail}" if detail else ""))
+
+    try:
+        # ① 开发库
+        db = db_status()
+        chk("开发库可读", bool(db.get("tables")), f"{db.get('engine')} · {db.get('tables')} 表 · {db.get('rows')} 行 · {db.get('size_mb')}MB")
+
+        # ② 转换预检
+        pv = convert_preview()
+        chk("转换预检", bool(pv.get("ok")) and (pv.get("total_rows") or 0) > 0,
+            f"{len(pv.get('tables') or [])} 表 / {pv.get('total_rows')} 行")
+
+        # ③ 真实导出（临时文件，校验完即删）
+        tmp_dir = OUT_DIR / "_selfcheck"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_sql = tmp_dir / "check.sql"
+        res = _export_pg_sql(tmp_sql, log)
+        text = tmp_sql.read_text(encoding="utf-8", errors="replace")
+        chk("导出 PG SQL", res["tables"] > 0 and res["rows"] > 0, f"{res['tables']} 表 / {res['rows']} 行 / {res['size_mb']}MB")
+        chk("SQL 含 ENUM 建类型", "CREATE TYPE" in text)
+        chk("SQL 外键后面补", "ALTER TABLE" in text)
+        chk("SQL 序列对齐", "setval(" in text)
+        # 敏感值：把库里被掩码列的原值拿出来，确认一个都没出现在 SQL 里
+        leaked = []
+        try:
+            import sqlite3 as _sq
+            from app.database.migrate import DEFAULT_SQLITE_PATH
+            cc = _sq.connect(f"file:{DEFAULT_SQLITE_PATH}?mode=ro", uri=True)
+            try:
+                for tbl, cols in MASK_COLUMNS.items():
+                    for col in cols:
+                        try:
+                            for (v,) in cc.execute(f'SELECT "{col}" FROM "{tbl}" WHERE "{col}" IS NOT NULL AND "{col}"<>'''):
+                                sval = str(v)
+                                if len(sval) >= 8 and sval in text:
+                                    leaked.append(f"{tbl}.{col}")
+                                    break
+                        except Exception:  # noqa: BLE001
+                            continue
+            finally:
+                cc.close()
+        except Exception as e:  # noqa: BLE001
+            log(f"[WARN] 敏感值扫描失败：{e}")
+        chk("敏感值不出包", not leaked, "、" .join(leaked) if leaked else "0 命中")
+
+        # ④ 打包前置
+        for bat in ("build-offline.bat", "build-backend-only.bat"):
+            chk(f"脚本存在 {bat}", (ROOT / bat).is_file())
+        pkg = ROOT / "src" / "web-frontend" / "package.json"
+        chk("前端 build 脚本可用", pkg.is_file() and '"build"' in pkg.read_text(encoding="utf-8", errors="replace"))
+
+        # ⑤ 现有产物
+        art = pack_artifacts()
+        chk("全量包存在", bool(art.get("release")), (f"{art['release']['size_gb']}GB / {art['release']['images']} 镜像" if art.get("release") else "未构建（可点全量打包）"))
+        chk("前端 dist 存在", bool(art.get("dist")), (f"{art['dist']['size_mb']}MB · {art['dist']['mtime']}" if art.get("dist") else "未构建"))
+
+        # 清理临时 SQL 与压缩副本（自检产物不留在交付目录里）
+        for f in (tmp_sql, tmp_sql.with_suffix(tmp_sql.suffix + ".gz")):
+            try:
+                f.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+        failed = [c for c in checks if not c[1]]
+        log(f"\n=== 自检结束：{len(checks) - len(failed)}/{len(checks)} 通过 ===")
+        if failed:
+            log("失败项：" + "；".join(c[0] for c in failed))
+        _job_update(job_id, status="failed" if failed else "success", progress=100,
+                    message=("全部通过" if not failed else f"{len(failed)} 项未通过：" + "、".join(c[0] for c in failed))[:300],
+                    finished_at=_now())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ops] 自检失败：%s", e)
+        log(f"[ERROR] {type(e).__name__}: {e}")
+        _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
+
+
+def start_selfcheck(created_by: str = "") -> dict:
+    """一键闭环自检：开发库 → 转换预检 → 真实导出并校验（ENUM/外键/序列/敏感值）→ 打包前置与产物。"""
+    if not init():
+        return {"ok": False, "error": "作业库不可用"}
+    job_id = f"j-{int(time.time() * 1000)}"
+    c = _conn()
+    try:
+        c.execute("INSERT INTO ops_jobs(id,kind,title,status,payload,created_by,created_at)"
+                  " VALUES(?,?,?,'queued','{}',?,?)",
+                  (job_id, "selfcheck", "闭环自检（数据转换 + 打包前置）", created_by, _now()))
+        c.commit()
+    finally:
+        c.close()
+    threading.Thread(target=_run_selfcheck, args=(job_id,), daemon=True).start()
+    return {"ok": True, "job_id": job_id}
+
+
 def pack_artifacts() -> dict:
     """列一遍交付产物：release-offline（镜像 tar/前端 dist/种子库）与前端 dist 的体积。"""
     out = {"release": None, "dist": None, "convert_sql": []}

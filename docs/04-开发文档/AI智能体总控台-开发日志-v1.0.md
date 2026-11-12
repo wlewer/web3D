@@ -6,6 +6,36 @@
 
 ---
 
+## 2026-11-12 · 运维链路日志闭环（每次触发都有日志 / 一键自检 12/12）+ GPU 崩溃定性与 glRecovery
+
+**用户要求**：①审查运维数据链路是否真能"一键打包 / 转 PG"，**每次触发都要有日志**能定位异常，闭环验证后再谈崩溃；
+②崩溃到底什么问题、哪里技术不到位；③禁用 GPU 编辑器还能不能用。
+
+**① 日志闭环（本次补齐）**
+- 定时任务每次执行新增 `ops_task_runs.log_path`：`outputs/ops/tasks/<run_id>.log`，内容含
+  触发方式/参数/处理器返回/结束状态与耗时；失败写 `[ERROR]` 并进 `ops_task_runs.error`。
+  界面「执行记录」每行新增「日志」抽屉（打包/转换原本就有 `outputs/ops/<job>.log`）。
+- 新增**闭环自检**（`POST /system/ops/selfcheck`，运维管理按钮）：开发库 → 转换预检 → **真实导出 87MB**
+  并校验 ENUM/外键/序列/敏感值 → 打包脚本与产物 → 汇总。实测 **12/12 通过**。
+
+**② GPU 与崩溃定性（本机证据）**
+- `Display 4101 igfxn 已停止响应`：近 **14 天 12 次**；WER `AppHangB1`(14:55) + `RADAR_PRE_LEAK_64`(13:39)；
+- 崩溃页是 `/admin/settings/outputs`（轻页 <200MB）⇒ **进程级内存回收**，不是该页代码问题；
+- 3D 编辑页堆 1654MB/1295MB 才是内存主因（§9 已做后台释放）。
+- **技术缺口**：编辑器本体 `Base3DViewer` 没监听 `webglcontextlost`（只有零星卡片有）→ 驱动重置后画面黑掉不恢复。
+  已补监听 + 新增 `core/glRecovery.ts`：提示"正在恢复"，3s 未恢复整页重载一次（60s 一次；autoSave 兜底）。
+  实测：`loseContext()` → 弹提示；`restoreContext()` → 弹"已恢复"。
+
+**③ 禁用 GPU 的实测三组**
+- 默认：WebGL ✅ 正常；`--disable-gpu`（允许软件光栅）：✅ 能用但慢；
+  `--disable-gpu --disable-software-rasterizer`：❌ WebGL 不可用，编辑器直接报错。
+⇒ 不能靠禁用 GPU 规避崩溃；策略=内存治理 + 驱动自愈 + 更新驱动。
+
+**验证**：pytest 全量通过（新增 task 日志用例，test_ops_center 12）；tsc 0（SettingsPage/DashboardPage 未用导入属另一在途任务）；
+自检 12/12；glRecovery 实测通过。
+
+---
+
 ## 2026-11-12 · 运维管理改名「数据转换」+ 导出 PG SQL + 打包分前端/后端/全量
 
 **用户纠正**：不是"数据迁移"（像搬走线上库），是**数据转换**——把开发 SQLite 整份转成 PostgreSQL 数据，
