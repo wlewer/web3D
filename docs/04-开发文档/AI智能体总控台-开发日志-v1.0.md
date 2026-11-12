@@ -31,7 +31,15 @@
 - `pack_backend` → 真实跑 `build-backend-only.bat`，本机 Docker 未启动 → `failed`，日志尾巴 `[ERROR] Docker required`，exit 1（不假装成功）；
 - 调度器 start/stop 生效（停后 `running=false`）；`ops_jobs` 巡检注册并执行、无误报。
 
-**验收**：`pytest tests/test_ops_center.py` **11 passed**；`node scripts/verify-ops-center.mjs` **11/11 PASS**；
+**顺带修掉迁移的两个真 bug（实测发现）**
+- `app/database/migrate.py` 的 `DEFAULT_SQLITE_PATH` 少上溯一级 → 指向 `backend/app/web3d.db`（不存在）
+  ⇒ 迁移预览永远 0 表、开始迁移直接 FileNotFound。已修正并加单测钉死；
+- 目标为 SQLite 时没有拦截（会自己迁自己）→ preview/迁移都显式拒绝，提示要填 PG 连接串；
+- 迁移改为**作业**（`POST /system/ops/migrate`）：逐表 [OK]/[FAIL] 写 `outputs/ops/<job>.log`，
+  失败原因进 `ops_jobs.message`，在「运维管理 → 作业历史 → 日志」可见（DSN 掩码）。
+- 实测：预览 36 张 ORM 表 / 28 张有数据（audit_logs 1163 行）；迁移作业在无 PG 环境下如实 failed（ConnectionRefused）。
+
+**验收**：`pytest tests/test_ops_center.py` **11 passed** + `tests/test_migration_preview.py` **5 passed**；`node scripts/verify-ops-center.mjs` **11/11 PASS**；
 `tsc -b` 0 错误；截图 `ops-task-center.png`、`ops-center.png`。
 设计/必要性/安全边界/迁移口径见 `docs/02-设计文档/任务与运维中心-设计与必要性-v1.0.md`。
 

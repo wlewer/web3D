@@ -36,6 +36,12 @@ class TaskBody(BaseModel):
     max_instances: int = Field(1, ge=1, le=20)
 
 
+class MigrateBody(BaseModel):
+    pg_url: str = Field(..., min_length=12, max_length=500, description="postgresql+asyncpg://用户:密码@主机:5432/库名")
+    mode: str = Field("upsert", description="upsert | overwrite")
+    confirm: bool = Field(False, description="写操作，必须显式 true")
+
+
 class PackBody(BaseModel):
     kind: str = Field("pack_backend", description="pack_backend | pack_offline")
     confirm: bool = Field(False, description="必须显式 true：会在本机真实执行构建脚本")
@@ -106,6 +112,13 @@ async def pack(body: PackBody, current_user: User = Depends(require_role("admin"
     if not body.confirm:
         return {"ok": False, "error": "这是会真实构建镜像的写操作，请带 confirm=true 再调用"}
     return ops_center.start_pack(body.kind, created_by=str(getattr(current_user, "username", "")))
+
+
+@router.post("/migrate", summary="迁移 SQLite → PostgreSQL（作业化，可看日志）")
+async def migrate(body: MigrateBody, current_user: User = Depends(require_role("admin"))):
+    if not body.confirm:
+        return {"ok": False, "error": "迁移是写操作（会在目标 PG 建表/灌数据），请带 confirm=true"}
+    return ops_center.start_migrate(body.pg_url, body.mode, created_by=str(getattr(current_user, "username", "")))
 
 
 @router.get("/jobs/{job_id}/log", summary="作业日志（尾巴）")

@@ -39,8 +39,10 @@ from app.database import Base
 import app.models  # noqa: F401  side-effect import，确保 Base.metadata 已登记全部表
 
 # 默认源 SQLite（开发机 web3d.db）
+# ★ 2026-11-12 修：本文件在 backend/app/database/migrate.py，需要上溯三级才是 backend/；
+#   原来少了一级 → 指向 backend/app/web3d.db（不存在）⇒ 预览永远 0 表、迁移直接 FileNotFound。
 DEFAULT_SQLITE_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web3d.db"
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "web3d.db"
 )
 
 
@@ -197,6 +199,11 @@ async def migrate_sqlite_to_pg(
     src = sqlite_path or DEFAULT_SQLITE_PATH
     if not os.path.exists(src):
         raise FileNotFoundError(f"Source SQLite not found: {src}")
+    target_url = pg_url or os.getenv("MIGRATION_PG_URL") or settings.DATABASE_URL
+    if not str(target_url).startswith(("postgresql", "postgres")):
+        return {"ok": False, "source": src, "target": target_url,
+                "error": "目标必须是 PostgreSQL：当前 DATABASE_URL 仍是 SQLite。"
+                         "请传 pg_url，或把后端 DATABASE_URL 切到 PG 后再迁移。"}
 
     target = pg_url or os.getenv("MIGRATION_PG_URL") or settings.DATABASE_URL
     if target.startswith("sqlite"):
@@ -367,8 +374,13 @@ async def preview_migration(
     target = pg_url or os.getenv("MIGRATION_PG_URL") or settings.DATABASE_URL
 
     preview = {"source_exists": os.path.exists(src), "source": src, "target": target, "tables": []}
+    if not str(target).startswith(("postgresql", "postgres")):
+        # 目标不是 PG：仍然扫一遍源表给前端参考，同时明确告诉调用方"不能迁"
+        preview["error"] = (f"目标必须是 PostgreSQL，当前目标是 {target}；"
+                            "请填写客户/服务器 PG 连接串（postgresql+asyncpg://用户:密码@主机:5432/库名）")
 
     if not os.path.exists(src):
+        preview["error"] = f"源 SQLite 不存在：{src}"
         return preview
 
     async with aiosqlite.connect(src) as sconn:

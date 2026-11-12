@@ -538,6 +538,66 @@ def _run_pack_job(job_id: str, bat: str) -> None:
         _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
 
 
+def _run_migrate_job(job_id: str, pg_url: str, mode: str) -> None:
+    """把「SQLite → PostgreSQL 全量迁移」也做成可观测作业：逐表进度写日志，结果落 ops_jobs。"""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = OUT_DIR / f"{job_id}.log"
+
+    def log(line: str) -> None:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    _job_update(job_id, status="running", started_at=_now(), log_path=str(log_path))
+    log(f"=== 迁移 SQLite → PostgreSQL @ {_now()} ===")
+    log(f"目标：{_mask(pg_url)}  模式：{mode}")
+    try:
+        from app.database.migrate import migrate_sqlite_to_pg
+        res = asyncio.run(migrate_sqlite_to_pg(pg_url=pg_url, mode=mode))
+        if not res.get("ok", True):
+            log(f"[ERROR] {res.get('error')}")
+            _job_update(job_id, status="failed", message=str(res.get("error"))[:300], finished_at=_now())
+            return
+        ok_tables = 0
+        for t in res.get("tables", []):
+            err = t.get("error")
+            if err:
+                log(f"[FAIL] {t.get('table')}: {err}")
+            else:
+                ok_tables += 1
+                log(f"[OK]   {t.get('table')}: {t.get('rows', t.get('source_rows', 0))} 行")
+        total = res.get("total_rows", 0)
+        log(f"=== 完成：{ok_tables} 张表 / {total} 行 @ {_now()} ===")
+        _job_update(job_id, status="success", progress=100,
+                    message=f"{ok_tables} 张表 · {total} 行", finished_at=_now())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ops] 迁移失败：%s", e)
+        log(f"[ERROR] {type(e).__name__}: {e}")
+        _job_update(job_id, status="failed", message=f"{type(e).__name__}: {e}"[:300], finished_at=_now())
+
+
+def start_migrate(pg_url: str, mode: str = "upsert", created_by: str = "") -> dict:
+    """启动迁移作业（真实执行 app/database/migrate.py）。目标必须是 PostgreSQL。"""
+    if not init():
+        return {"ok": False, "error": "作业库不可用"}
+    if not str(pg_url or "").startswith(("postgresql", "postgres")):
+        return {"ok": False, "error": "目标必须是 PostgreSQL（postgresql+asyncpg://用户:密码@主机:5432/库名）"}
+    if mode not in ("upsert", "overwrite"):
+        return {"ok": False, "error": "mode 只能是 upsert / overwrite"}
+    job_id = f"j-{int(time.time() * 1000)}"
+    c = _conn()
+    try:
+        c.execute("INSERT INTO ops_jobs(id,kind,title,status,payload,created_by,created_at)"
+                  " VALUES(?,?,?,'queued',?,?,?)",
+                  (job_id, "pg_migrate", f"迁移 SQLite → PostgreSQL（{mode}）",
+                   json.dumps({"pg_url": _mask(pg_url), "mode": mode}, ensure_ascii=False),
+                   created_by, _now()))
+        c.commit()
+    finally:
+        c.close()
+    threading.Thread(target=_run_migrate_job, args=(job_id, pg_url, mode), daemon=True).start()
+    return {"ok": True, "job_id": job_id}
+
+
 def start_pack(kind: str, created_by: str = "") -> dict:
     """启动打包作业（真实执行仓库里的 bat）。返回 job 记录。"""
     if not init():

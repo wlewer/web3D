@@ -77,6 +77,10 @@ export const opsApi = {
     axiosInstance.get<{ items: OpsJob[] }>('/system/ops/jobs', { params }).then((r) => r.data.items),
   schedulerStart: () => axiosInstance.post('/system/ops/scheduler/start').then((r) => r.data),
   schedulerStop: () => axiosInstance.post('/system/ops/scheduler/stop').then((r) => r.data),
+  migratePreview: (pg_url: string) =>
+    axiosInstance.post('/system/db/migrate/preview', { pg_url }).then((r) => r.data),
+  migrate: (pg_url: string, mode: 'upsert' | 'overwrite') =>
+    axiosInstance.post('/system/ops/migrate', { pg_url, mode, confirm: true }).then((r) => r.data),
   pack: (kind: 'pack_backend' | 'pack_offline') =>
     axiosInstance.post('/system/ops/pack', { kind, confirm: true }).then((r) => r.data),
   jobLog: (id: string, tail = 300) =>

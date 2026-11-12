@@ -11,7 +11,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, Col, Descriptions, Drawer, Empty, Row, Space, Table, Tag, Typography,
+  Alert, App as AntApp, Button, Card, Col, Descriptions, Drawer, Empty, Input, Row, Select, Space, Table, Tag, Typography,
 } from 'antd';
 import {
   CloudUploadOutlined, DatabaseOutlined, FileTextOutlined, ReloadOutlined, SwapOutlined,
@@ -41,6 +41,12 @@ export const OpsCenterPage: React.FC = () => {
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logJob, setLogJob] = useState('');
   const [logBusy, setLogBusy] = useState(false);
+  // 迁移（SQLite → PostgreSQL）
+  const [pgUrl, setPgUrl] = useState('postgresql+asyncpg://web3d_user:密码@127.0.0.1:5432/web3d');
+  const [pgMode, setPgMode] = useState<'upsert' | 'overwrite'>('upsert');
+  const [preview, setPreview] = useState<any>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [migrating, setMigrating] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -95,6 +101,39 @@ export const OpsCenterPage: React.FC = () => {
     });
   };
 
+  const runPreview = async () => {
+    setPreviewBusy(true);
+    try {
+      const r = await opsApi.migratePreview(pgUrl);
+      setPreview(r);
+      if (r?.error) message.warning(r.error);
+      else message.success(`${tf('预览完成')}：${(r?.tables || []).length} 张 ORM 表`);
+    } catch { /* 拦截器已提示 */ } finally { setPreviewBusy(false); }
+  };
+
+  const startMigrate = () => {
+    modal.confirm({
+      title: tf('确认迁移到该 PostgreSQL？'),
+      content: (
+        <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+          <div>模式：<b>{pgMode === 'overwrite' ? tf('overwrite（先清空目标表再灌）') : tf('upsert（按主键更新）')}</b></div>
+          <div>目标：<code>{pgUrl.replace(/(:\/\/[^:/@]+:)[^@]+@/, '$1****@')}</code></div>
+          <div style={{ color: '#d46b08' }}>{tf('会在目标库建表并写入数据；请确认连的是客户/测试库，不要连生产库试手。')}</div>
+        </div>
+      ),
+      okText: tf('开始迁移'), cancelText: tf('取消'),
+      onOk: async () => {
+        setMigrating(true);
+        try {
+          const r = await opsApi.migrate(pgUrl, pgMode);
+          if (!r?.ok) { message.error(r?.error || tf('启动失败')); return; }
+          message.success(tf('迁移作业已开始，下方「作业历史」可看逐表日志'));
+          await load();
+        } catch { /* 拦截器已提示 */ } finally { setMigrating(false); }
+      },
+    });
+  };
+
   const db = summary?.db;
 
   return (
@@ -145,6 +184,28 @@ export const OpsCenterPage: React.FC = () => {
                 </span>
               )}
             />
+
+            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px dashed #f0f0f0' }}>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>{tf('迁移到 PostgreSQL')}</div>
+              <Input size="small" value={pgUrl} onChange={(e) => setPgUrl(e.target.value)}
+                placeholder="postgresql+asyncpg://用户:密码@主机:5432/库名" style={{ fontSize: 11 }} />
+              <Space size={6} style={{ marginTop: 6 }} wrap>
+                <Select size="small" value={pgMode} onChange={(v) => setPgMode(v)} style={{ width: 150 }}
+                  options={[
+                    { value: 'upsert', label: tf('upsert（保留目标数据）') },
+                    { value: 'overwrite', label: tf('overwrite（全量覆盖）') },
+                  ]} />
+                <Button size="small" loading={previewBusy} onClick={() => void runPreview()}>{tf('预检')}</Button>
+                <Button size="small" type="primary" loading={migrating} onClick={startMigrate}>{tf('开始迁移')}</Button>
+              </Space>
+              {preview && (
+                <div style={{ marginTop: 8, fontSize: 11, color: preview.error ? '#cf1322' : '#595959' }}>
+                  {preview.error
+                    ? preview.error
+                    : `${tf('ORM 表')} ${(preview.tables || []).length} · ${tf('源中有数据')} ${(preview.tables || []).filter((t: any) => (t.source_rows || 0) > 0).length} · ${tf('合计行')} ${(preview.tables || []).reduce((a: number, t: any) => a + Math.max(0, t.source_rows || 0), 0)}`}
+                </div>
+              )}
+            </div>
           </Card>
         </Col>
 
