@@ -13,6 +13,7 @@
   GET    /system/ops/jobs/{id}/log           作业日志尾巴
   GET    /system/ops/db                      当前数据库状态（引擎/体积/表数/行数）
 """
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
@@ -92,7 +93,9 @@ async def enable_task(tid: str, enabled: bool = Query(True), current_user: User 
 
 @router.post("/tasks/{tid}/run", summary="立即执行一次")
 async def run_task(tid: str, current_user: User = Depends(require_role("admin"))):
-    return ops_center.run_task(tid, mode="manual")
+    # ★ 必须放线程池：任务可能跑几秒（如健康巡检 ~5s），在 async 端点里同步调用会**阻塞整个事件循环**
+    #   （表现为"点执行后全站卡住"）。与 pack/migrate 一致走 to_thread。
+    return await asyncio.to_thread(ops_center.run_task, tid, "manual")
 
 
 @router.get("/runs", summary="执行记录")

@@ -31,7 +31,9 @@
 **任务/运维界面逻辑审查修正**
 - 迁移 DSN 预填中文「密码」→ 改空 + 校验（非法则禁用「预检/开始迁移」）；
 - 新增任务弹窗 form 提前灌值 → 改为打开后生效（消除 antd "not connected" 警告/丢值）；
-- `stop_scheduler()` 立即置 `running=false` 并 join。
+- `stop_scheduler()` 立即置 `running=false` 并 join；
+- 「立即执行」原来在 async 端点里同步跑（健康巡检 ~5s 会把事件循环堵住）→ 改 `asyncio.to_thread`，
+  实测任务运行 2.4s 期间 `/summary` 延迟 32ms。
 
 文档：崩溃排查 §9；截图 `ops-center.png`（DSN 校验态）、`ops-task-new.png`（新增任务弹窗）。
 
