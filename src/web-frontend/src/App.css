@@ -403,3 +403,8 @@ body {
 .slim-scroll::-webkit-scrollbar-track { background: transparent; }
 .slim-scroll::-webkit-scrollbar-thumb { background: rgba(99, 102, 241, .32); border-radius: 3px; }
 .slim-scroll::-webkit-scrollbar-thumb:hover { background: rgba(79, 70, 229, .6); }
+
+/* 卡片标题副文案：手机上隐藏（否则被右侧操作按钮挤成半个字，如"点日期添加"→"点E"） */
+@media (max-width: 576px) {
+  .card-hint-xs { display: none !important; }
+}

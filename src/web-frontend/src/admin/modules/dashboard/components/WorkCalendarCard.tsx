@@ -120,7 +120,7 @@ const WorkCalendarCard: React.FC = () => {
         <Space size={6}>
           <span style={{ width: 20, height: 20, borderRadius: 6, background: '#1677ff1a', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#1677ff', fontSize: 12 }}><CalendarOutlined /></span>
           <b style={{ fontSize: 13 }}>{tf('日程日历')}</b>
-          <Text type="secondary" style={{ fontSize: 11, fontWeight: 400 }}>{tf('点日期添加 / 点事件编辑')}</Text>
+          <Text type="secondary" className="card-hint-xs" style={{ fontSize: 11, fontWeight: 400 }}>{tf('点日期添加 / 点事件编辑')}</Text>
         </Space>
       )}
       extra={(
