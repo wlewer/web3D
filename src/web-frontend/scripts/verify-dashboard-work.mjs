@@ -29,19 +29,37 @@ for (const [blk, t] of [['calendar', '日程日历'], ['todo', '待办事项'], 
 }
 check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
 
-/* 原有三块必须保留（github 雷达 / 巡检异常 / 最近活动） */
-const radar = p.locator('.ant-card').filter({ hasText: '开源技术雷达' }).first();
-const issues = p.locator('.ant-card').filter({ hasText: '巡检异常' }).first();
-const actCard = p.locator('.ant-card').filter({ hasText: '最近活动' }).first();
-const rb = await radar.boundingBox(); const ib = await issues.boundingBox(); const ab0 = await actCard.boundingBox();
-check.push(['保留：技术雷达可见', !!rb]);
-check.push(['保留：巡检异常可见且在右', !!ib && !!rb && ib.x > rb.x]);
-check.push(['保留：最近活动可见（雷达下方）', !!ab0 && !!rb && ab0.y > rb.y]);
-
-/* 新增四块必须在底部（在最近活动与巡检异常下方） */
+/* ===== 新版版面断言（对齐设计稿） ===== */
+const radar = p.locator('[data-block="radar"]').first();
+const issues = p.locator('[data-block="issues"]').first();
+const actCard = p.locator('[data-block="activity"]').first();
+const featureCard = p.locator('[data-block="features"]').first();
 const calCard1 = p.locator('[data-block="calendar"]').first();
+const todoCard = p.locator('[data-block="todo"]').first();
+const modelCard = p.locator('[data-block="models"]').first();
+const rb = await radar.boundingBox();
+const ib = await issues.boundingBox();
+const ab0 = await actCard.boundingBox();
+const fb = await featureCard.boundingBox();
 const calB = await calCard1.boundingBox();
-check.push(['新增块位于底部（日历在最近活动下方）', !!calB && !!ab0 && calB.y >= ab0.y + ab0.height - 4]);
+const tb = await todoCard.boundingBox();
+const mb = await modelCard.boundingBox();
+
+check.push(['保留：技术雷达可见', !!rb]);
+check.push(['保留：巡检异常在右、且顶边与雷达对齐', !!ib && !!rb && ib.x > rb.x && Math.abs(ib.y - rb.y) <= 6]);
+check.push([`巡检异常高度 = 雷达高度（差 ${rb && ib ? Math.abs(Math.round(ib.height - rb.height)) : '-'}px）`,
+  !!ib && !!rb && Math.abs(ib.height - rb.height) <= 8]);
+check.push(['保留：最近活动在雷达下方', !!ab0 && !!rb && ab0.y > rb.y]);
+
+check.push(['最近活动与最新功能左右各半（同一行）',
+  !!ab0 && !!fb && Math.abs(ab0.y - fb.y) <= 6 && fb.x > ab0.x
+  && Math.abs((ab0.width - fb.width)) <= 8]);
+
+check.push(['日历在巡检异常下方（右列）', !!calB && !!ib && calB.y >= ib.y + ib.height - 4]);
+
+check.push(['底部两块：待办(左) ｜ 最近模型(右) 同一行',
+  !!tb && !!mb && Math.abs(tb.y - mb.y) <= 6 && mb.x > tb.x
+  && !!calB && tb.y >= calB.y + calB.height - 4]);
 
 /* 四块用顶部色条区分（颜色互不相同） */
 const accent = async (blk) => p.locator(`[data-block="${blk}"]`).first()
@@ -53,13 +71,13 @@ check.push(['四块顶部色条互不相同（可区分）', new Set(colors.filt
 const layout = await p.evaluate(() => {
   const c = document.querySelector('.ant-layout-content');
   const row = document.querySelector('.ant-row');
-  const left = row.querySelector(':scope > div > div');
-  const right = row.children[1];
+  const left = row.children[0].firstElementChild;
+  const right = row.children[1].firstElementChild;
   const lb = left.getBoundingClientRect();
-  const rb = right.getBoundingClientRect();
+  const rb2 = right.getBoundingClientRect();
   return {
     cch: c.clientHeight, csh: c.scrollHeight, max: c.scrollHeight - c.clientHeight,
-    gap: Math.round(rb.bottom - lb.bottom),
+    gap: Math.round(rb2.bottom - lb.bottom),
   };
 });
 check.push([`内容区可滚动（可滚 ${layout.max}px，不再卡死）`, layout.max > 50]);

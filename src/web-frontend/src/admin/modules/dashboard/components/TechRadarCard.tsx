@@ -184,6 +184,7 @@ export const TechRadarCard: React.FC = () => {
 
   return (
     <Card
+      data-block="radar"
       size="small"
       style={{ borderTop: '2px solid #6366f1' }}
       styles={{ body: { padding: '6px 12px 12px' } }}

@@ -40,7 +40,7 @@ function loadEvents(): CalEvent[] {
   }
 }
 
-const WorkCalendarCard: React.FC = () => {
+const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => {
   const [events, setEvents] = useState<CalEvent[]>(loadEvents);
   const [month, setMonth] = useState<Dayjs>(dayjs().startOf('month'));
   const [open, setOpen] = useState(false);
@@ -116,7 +116,7 @@ const WorkCalendarCard: React.FC = () => {
     <Card
       data-block="calendar"
       size="small"
-      style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #1677ff' }}
+      style={{ height: cardHeight ? `${cardHeight}px` : '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #1677ff' }}
       styles={{ body: { padding: '12px 14px', display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } }}
     >
       {/* 头部：月份 + 上个月 / 今天 / 下个月（与设计稿一致） */}

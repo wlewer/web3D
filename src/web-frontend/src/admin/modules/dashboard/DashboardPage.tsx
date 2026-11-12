@@ -123,6 +123,7 @@ const IssueTimelineCard: React.FC<{
   issues: HealthLedgerRow[]; latestCount: number; latestTs?: string; onGo: () => void; cardHeight?: number;
 }> = ({ issues, latestCount, latestTs, onGo, cardHeight }) => (
   <Card
+    data-block="issues"
     size="small"
     style={{
       // 与左列（雷达 + 最近活动）等高的唯一可靠方式：直接给定高度（内容区 flex 滚动）
@@ -212,18 +213,29 @@ const Dashboard: React.FC = () => {
 
   const statusUi = STATUS_UI[latest?.status ?? 'unknown'];
 
-  // 左列（雷达 + 最近活动）是这一行的"内容基准"：量它的高度，把巡检异常列表卡到同高，
-  // 否则右列下方会空出一大块（用户反馈的"空档"）。ResizeObserver 跟随窗口/内容变化。
+  // 新版版面尺寸联动（对齐设计稿）：
+  //   ④ 巡检异常 高度 = ① 雷达高度；
+  //   ⑤ 日历 高度 = 左列总高 − 雷达高 − 12（把巡检异常省下的空间让给日历）；
+  //   左右两列因此像素级等高，页面底部不出现空白。
   const leftColRef = useRef<HTMLDivElement>(null);
-  const [issuesMaxH, setIssuesMaxH] = useState(420);
+  const radarRef = useRef<HTMLDivElement>(null);
+  const [radarH, setRadarH] = useState(320);
+  const [calH, setCalH] = useState(380);
   useEffect(() => {
-    const el = leftColRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => {
-      const h = el.offsetHeight;
-      if (h > 0) setIssuesMaxH(Math.max(240, Math.round(h)));
-    });
-    ro.observe(el);
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const calc = () => {
+      const lel = leftColRef.current;
+      const rel = radarRef.current;
+      if (!lel || !rel) return;
+      const rh = rel.offsetHeight;
+      const lh = lel.offsetHeight;
+      if (rh > 0) setRadarH(Math.round(rh));
+      if (rh > 0 && lh > 0) setCalH(Math.max(340, Math.round(lh - rh - 12)));
+    };
+    const ro = new ResizeObserver(calc);
+    if (leftColRef.current) ro.observe(leftColRef.current);
+    if (radarRef.current) ro.observe(radarRef.current);
+    calc();
     return () => ro.disconnect();
   }, []);
 
@@ -321,39 +333,44 @@ const Dashboard: React.FC = () => {
         </div>
       </Card>
 
-      {/* ④ 原有三块保持不变：左=技术雷达 + 最近活动；右=巡检异常 */}
-      <Row gutter={[12, 12]} align="top">
+      {/* ④⑤ 设计稿版面：左 = 雷达 + [最近活动 ｜ 最新功能]；右 = [巡检异常(与雷达同高) + 日历] */}
+      <Row gutter={[12, 12]} align="stretch">
         <Col xs={24} xl={14}>
-          <div ref={leftColRef} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <TechRadarCard />
-            <Card
-              size="small"
-              style={{ borderTop: '2px solid #13c2c2' }}
-              styles={{ body: { padding: '10px 12px' } }}
-            >
-              <ActivityTimeline />
-            </Card>
+          <div ref={leftColRef} style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+            <div ref={radarRef} style={{ flex: 'none' }}>
+              <TechRadarCard />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 12, flex: '1 1 auto', minHeight: 0 }}>
+              <Card
+                data-block="activity"
+                size="small"
+                style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #13c2c2' }}
+                styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } }}
+              >
+                <ActivityTimeline />
+              </Card>
+              <FeatureLogCard />
+            </div>
           </div>
         </Col>
         <Col xs={24} xl={10}>
-          <IssueTimelineCard
-            issues={openIssues}
-            latestCount={latestIssues.length}
-            latestTs={latest?.ts}
-            onGo={() => navigate(HEALTH_ROUTE)}
-            cardHeight={issuesMaxH}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+            <IssueTimelineCard
+              issues={openIssues}
+              latestCount={latestIssues.length}
+              latestTs={latest?.ts}
+              onGo={() => navigate(HEALTH_ROUTE)}
+              cardHeight={radarH}
+            />
+            <WorkCalendarCard cardHeight={calH} />
+          </div>
         </Col>
       </Row>
 
-      {/* ⑤ 新增四块（底部 2×2）：日历需要横向空间，12/12 摆放才不被压扁 */}
+      {/* ⑥⑦ 底部只保留两块：待办事项 ｜ 最近新增模型 */}
       <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} xl={12}><WorkCalendarCard /></Col>
         <Col xs={24} xl={12}><TodoCard /></Col>
-      </Row>
-      <Row gutter={[12, 12]} align="stretch">
         <Col xs={24} xl={12}><RecentModelsCard /></Col>
-        <Col xs={24} xl={12}><FeatureLogCard /></Col>
       </Row>
     </div>
   );
