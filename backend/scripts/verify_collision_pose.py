@@ -20,7 +20,7 @@ import requests
 BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
-from app.services.collision_convert import _display_transform, sanitize_opts  # noqa: E402
+from app.services.collision_convert import _display_transform, _to_world, sanitize_opts  # noqa: E402
 
 API = "http://127.0.0.1:8000/api/v1"
 TOKEN = json.loads((BACKEND / "_ui_token_wizard.json").read_text(encoding="utf-8"))["access_token"]
@@ -62,6 +62,10 @@ async def main():
         ok("位置被烘焙（-t 0,2,0）", "-t" in cli and any(x.startswith("0,2,0") for x in cli), joined)
         ok("缩放被烘焙（-s 1.5）", any(x == "1.5" for x in cli), joined)
         ok("旋转被烘焙（有 -r）", "-r" in cli, joined)
+        # 真正作用到几何：w = R·(k·p) + t
+        pts = _to_world([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], tf)
+        ok("几何点被平移到世界系（原点 → 0,2,0）", pts[0] == (0.0, 2.0, 0.0), str(pts[0]))
+        ok("几何点被旋转+缩放（1,0,0 → 0,3.5,0）", pts[1] == (0.0, 3.5, 0.0), str(pts[1]))
     finally:
         del_model(mid)
 
