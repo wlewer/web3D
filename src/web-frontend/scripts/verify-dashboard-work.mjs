@@ -39,21 +39,34 @@ check.push(['常用入口不含仪表盘自身', !qe.some((x) => x.route === '/a
 const row1 = qe.filter((x) => Math.abs(x.y - qe[0].y) <= 2).length;
 const row2 = qe.length - row1;
 check.push([`入口 3+2 两行布局（第一行 ${row1} 个 / 第二行 ${row2} 个，高度 ${qe[0] ? qe[0].h : '-'}px）`,
-  row1 === 3 && row2 === 2 && !!qe[0] && qe[0].h >= 40]);
+  row1 === 3 && row2 === 2 && !!qe[0] && qe[0].h >= 34]);
 
-/* 顶部指标：两组标题 + 9 个方框指标 */
-const metricInfo = await p.evaluate(() => {
-  const h = document.querySelector('[data-group="health"]');
-  const r = document.querySelector('[data-group="res"]');
+/* 顶部「前中后」布局：前=5 入口方块(无标题)、中=状态块跨两行+9 指标方框、后=右侧 */
+const fmb = await p.evaluate(() => {
+  const entries = document.querySelector('[data-quick-entry]');
+  const status = document.querySelector('[data-group="status"]');
+  const metrics = [...document.querySelectorAll('[data-metric]')];
+  const right = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('立即巡检'));
+  const r = (el) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
+  const metricRows = new Set(metrics.map((m) => Math.round(m.getBoundingClientRect().y))).size;
+  const topCard = document.querySelector('.ant-layout-content').firstElementChild;
+  const text = topCard ? topCard.textContent || '' : '';
   return {
-    healthLabel: h ? (h.textContent || '').includes('黄·降级相关信息') : false,
-    resLabel: r ? (r.textContent || '').includes('模型、待审、引擎、用户') : false,
-    boxes: document.querySelectorAll('[data-metric]').length,
-    styled: [...document.querySelectorAll('[data-metric]')].every((e) => getComputedStyle(e).borderRadius !== '0px'),
+    orderOk: !!entries && !!status && !!right && entries.getBoundingClientRect().x < status.getBoundingClientRect().x
+      && status.getBoundingClientRect().x < right.getBoundingClientRect().x,
+    status: status ? r(status) : null,
+    metricsBox: metrics[0] ? r(metrics[0]) : null,
+    boxes: metrics.length,
+    metricRows,
+    styled: metrics.every((e) => getComputedStyle(e).borderRadius !== '0px'),
+    noExtraTitles: !text.includes('常用入口') && !text.includes('黄·降级相关信息') && !text.includes('模型、待审、引擎、用户'),
   };
 });
-check.push(['顶部两组标题存在（黄·降级相关信息 / 模型、待审、引擎、用户）', metricInfo.healthLabel && metricInfo.resLabel]);
-check.push([`顶部指标方框化（${metricInfo.boxes} 个，全部有圆角边框）`, metricInfo.boxes === 9 && metricInfo.styled]);
+check.push(['前中后顺序（入口方块 → 状态/指标 → 右侧操作）', fmb.orderOk]);
+check.push(['没有任何多余标题提示（常用入口/分组标题已去掉）', fmb.noExtraTitles]);
+check.push([`状态块跨两行（高 ${fmb.status ? Math.round(fmb.status.h) : '-'}px，指标 ${fmb.metricRows} 行）`,
+  !!fmb.status && fmb.status.h >= 60 && fmb.metricRows === 2]);
+check.push([`顶部指标方框化（${fmb.boxes} 个，全部有圆角边框）`, fmb.boxes === 9 && fmb.styled]);
 
 /* ===== 新版版面断言（对齐设计稿） ===== */
 const radar = p.locator('[data-block="radar"]').first();
