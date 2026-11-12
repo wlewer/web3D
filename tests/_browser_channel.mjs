@@ -36,12 +36,28 @@ export function channelKind() {
  * cdp 通道：在已登录上下文里**新开标签页**，绝不接管/改写用户当前那个页面。
  * headed 通道：viewport:null ⇒ 交给真实窗口与 OS 缩放（DPR 不再被钉成 1）。
  */
+/** 清理遗留的 run-* profile（异常退出不会执行 close）：只删 7 天前的，绝不碰 base profile */
+function pruneStaleRunProfiles(baseProfile) {
+  try {
+    if (!fs.existsSync(baseProfile)) return;
+    const cut = Date.now() - 7 * 24 * 3600 * 1000;
+    for (const name of fs.readdirSync(baseProfile)) {
+      if (!name.startsWith('run-')) continue;
+      const dir = `${baseProfile}/${name}`;
+      try {
+        if (fs.statSync(dir).mtimeMs < cut) fs.rmSync(dir, { recursive: true, force: true });
+      } catch { /* 被占用就跳过，下一轮再试 */ }
+    }
+  } catch { /* 清理失败不影响探针 */ }
+}
+
 export async function openProbePage({ url, viewport = { width: 1680, height: 950 } } = {}) {
   const kind = channelKind();
   const logs = [];
   let browser;
   let context;
   let ownsBrowser = true;
+  let profDir = '';        // headed 通道的"每轮独立 profile"目录（close 时清掉，见下）
 
   if (kind === 'cdp') {
     browser = await chromium.connectOverCDP(process.env.PROBE_CDP);
@@ -53,9 +69,11 @@ export async function openProbePage({ url, viewport = { width: 1680, height: 950
     //   「Target page/context/browser has been closed」，长得跟 GPU 崩溃一模一样（本轮就撞上了）。
     //   宁可每轮重新登录一次，也不要这种会被错归因的假崩溃。
     const baseProfile = process.env.PROBE_PROFILE || 'D:/HBuilderProjects/web3D/outputs/_probe/cdp-profile';
+    pruneStaleRunProfiles(baseProfile);
     const profile = process.env.PROBE_PROFILE_SHARED === '1'
       ? baseProfile
       : `${baseProfile}/run-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`;
+    if (process.env.PROBE_PROFILE_SHARED !== '1') profDir = profile;
     fs.mkdirSync(profile, { recursive: true });
     // ★ 必须显式给窗口尺寸：不设的话 Chrome 从持久化 profile 里恢复上次那扇 ~1038×802 的小窗，
     //   编辑器左右两栏被响应式规则折叠成 24px ⇒ 右栏换内容的延迟（panelMs）根本测不到。
@@ -103,6 +121,14 @@ export async function openProbePage({ url, viewport = { width: 1680, height: 950
     await page.close().catch(() => {});
     if (ownsBrowser) await browser.close().catch(() => {});
     else await browser.close().catch(() => {});   // connectOverCDP 的 close 只断开连接，不杀进程
+    // ★ 每轮独立 profile 用完即删：一个 Chrome profile 可达 300~850MB，历史曾累积到 77GB（用户 2026-11-12 反馈）。
+    //   需要保留现场时设 PROBE_KEEP_PROFILE=1（排查 profile 相关问题时）。
+    if (profDir && process.env.PROBE_KEEP_PROFILE !== '1') {
+      for (let i = 0; i < 3; i += 1) {
+        try { fs.rmSync(profDir, { recursive: true, force: true, maxRetries: 2 }); break; }
+        catch { await new Promise((r) => setTimeout(r, 500)); }
+      }
+    }
   };
 
   return { kind, browser, context, page, logs, ownsBrowser, close };

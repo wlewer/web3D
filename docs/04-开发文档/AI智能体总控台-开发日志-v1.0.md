@@ -26,6 +26,39 @@
 
 ---
 
+## 2026-11-12 · 临时产物清理（outputs 77GB 排查/清理 + 后台可管 + 自动保留期）
+
+**用户反馈**：`D:\HBuilderProjects\web3D\outputs` 为什么 77GB？重要还是临时？要求后台能监控/手动删，并按日期保留（一周/半个月）自动清理。
+
+### 根因（实测）
+`outputs/_probe/cdp-profile/run-*`：headed 探针每轮新建 Chrome profile，单个 230~850MB，异常退出没人清 →
+**320 个目录 / 243,281 文件 / 75.85GB**（`_probe` 一项就 77G）。
+
+### 立即处理
+- 删除 320 个 `run-*`：**77.09GB → 349MB，释放 75.85GB，0 失败**；
+- 修根因：`tests/_browser_channel.mjs` 的 `close()` 后自动删除本轮 profile（`PROBE_KEEP_PROFILE=1` 可保留）；
+  启动时 `pruneStaleRunProfiles()` 清理 >7 天的 `run-*` 残留。
+
+### 新增能力（后台可管）
+- 服务 `backend/app/services/outputs_cleanup.py`：扫描（体积/文件数/按龄分桶/一级目录/可清理量，60s 缓存）、
+  按保留期清理（**默认 dry-run**、只删 outputs/ 内旧文件、不跟符号链接、删空目录、错误逐条记录）；
+  设置（enabled/retention_days 默认 7/warn 10GB/critical 30GB）。
+- API：`GET /system/outputs/summary`、`POST /system/outputs/cleanup`、`GET/PUT /system/outputs/settings`。
+- 自动：启动 2 分钟后 + 每 24h 一次，**仅当 ≥ warn_gb 才清理**（不无事找事）。
+- 巡检：插件 `outputs_storage`（>10GB medium / >30GB high / 可清理≥5GB low），平台健康可见。
+- 页面：系统管理 → 临时产物清理（`/admin/settings/outputs`）：统计、目录明细、策略设置、先预览再删除。
+- 菜单种子：`backend/scripts/seed_nav_menu_outputs.py`（幂等）。
+
+### 验证
+- 清理后扫描：0.34GB / 1,444 文件 / 可清理 338MB（7 天）；dry-run 命中 1,438 文件 / 338MB（未真删）；
+- `pytest tests/test_outputs_cleanup.py` **5 passed**；`tsc` 0；前端 vitest 见提交记录；
+- E2E `verify-outputs-cleanup.mjs`：页面/统计/目录表/侧栏入口/预览确认框均通过，无页面错误；
+- 证据图 `outputs-cleanup.png`；设计文档 `临时产物清理-设计与运维口径-v1.0.md`。
+
+**边界**：只碰 `outputs/`；不删业务数据/静态资源；正在写入的文件跳过；不做按文件名规则删除。
+
+---
+
 ## 2026-11-12 · 代码质量审计：AI 会话记忆（发现 7 处问题并修复）
 
 **审计对象**：上一轮「会话记忆」列表/详情/实时落库。方式：逐文件读码 + axios 拦截器行为核对 + 单测 + 浏览器 E2E 反证。

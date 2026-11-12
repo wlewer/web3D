@@ -476,6 +476,10 @@ def create_application() -> FastAPI:
     from app.api.v1 import ai_memory as ai_memory_router
     application.include_router(ai_memory_router.router, prefix="/api/v1", tags=["AI会话记忆"])
 
+    # 临时产物清理（outputs/ 扫描 / 手动清理 / 按保留期自动清理）
+    from app.api.v1 import outputs as outputs_router
+    application.include_router(outputs_router.router, prefix="/api/v1", tags=["临时产物清理"])
+
     # 开源技术雷达（GitHub 3D/4D 前沿仓库 + 依赖版本追踪）
     from app.api.v1 import tech_radar as tech_radar_router
     application.include_router(tech_radar_router.router, prefix="/api/v1", tags=["开源技术雷达"])
@@ -1037,6 +1041,34 @@ def create_application() -> FastAPI:
     @application.on_event("shutdown")
     async def _stop_tech_radar():
         t = _tech_radar_task.get("task")
+        if t and not t.done():
+            t.cancel()
+
+    # 临时产物自动清理：每天一次；仅当 outputs/ 超过 warn_gb 才按保留期清理（不无事找事）
+    _outputs_task = {"task": None}
+
+    @application.on_event("startup")
+    async def _boot_outputs_cleanup():
+        import asyncio as _aio
+
+        async def _loop():
+            await _aio.sleep(120)   # 启动稳定后再跑，别和首屏请求抢磁盘
+            while True:
+                try:
+                    from app.services import outputs_cleanup as _oc
+                    res = await _aio.to_thread(_oc.run_auto)
+                    if res:
+                        logger.info("[outputs] 自动清理完成：%s 个文件 / %.2fGB",
+                                    res.get("deleted_files"), res.get("freed_bytes", 0) / 1024 ** 3)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[outputs] 自动清理失败（忽略）: {e}")
+                await _aio.sleep(24 * 3600)
+
+        _outputs_task["task"] = _aio.create_task(_loop())
+
+    @application.on_event("shutdown")
+    async def _stop_outputs_cleanup():
+        t = _outputs_task.get("task")
         if t and not t.done():
             t.cancel()
 
