@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"/><title>仪表盘顶部 · 设计稿 v4（定稿）</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1f2329;padding:20px}
+.page{width:1560px;margin:0 auto}
+.card{background:#fff;border-radius:10px;border-left:3px solid #faad14;box-shadow:0 1px 3px rgba(0,0,0,.06);padding:10px 14px}
+.fmb{display:flex;align-items:stretch;gap:12px}
+/* 前：5 个入口并排一行，每个 84px 高（=指标两行高） */
+.front{flex:1 1 420px;max-width:780px;min-width:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;align-content:center}
+.tile{height:84px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px solid #eef0f3;border-radius:8px;background:#fafbfc;font-size:12.5px;overflow:hidden}
+.tile .ic{font-size:18px}
+.tile .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
+/* 中：9 个指标，两行（5 + 4），固定窄宽 */
+.mid{flex:0 0 auto;display:grid;gap:8px;align-content:center}
+.mrow{display:flex;gap:8px}
+.metric{width:74px;padding:4px 5px;background:#fff;border:1px solid #eef0f3;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
+.metric.with-ic{flex-direction:row;gap:5px}
+.metric b{font-size:17px;line-height:1.15;font-variant-numeric:tabular-nums}
+.metric .lbl{font-size:11px;color:#8c8c8c;line-height:1.3;white-space:nowrap}
+.metric .ic{font-size:13px;flex:none}
+.metric.hot b{color:#cf1322}.metric.warn b{color:#d46b08}.metric.dim b{color:#8c8c8c}
+/* 后：平台健康 + 最近巡检 + 巡检中心（上下，最右） */
+.back{margin-left:auto;flex:none;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;gap:6px;padding-left:12px;border-left:1px solid #f0f0f0}
+.status-title{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:#faad14;box-shadow:0 0 0 3px #fff3e6}
+.tag{background:#fff7e6;border:1px solid #ffe7ba;color:#d46b08;border-radius:3px;font-size:11px;line-height:18px;padding:0 6px;font-weight:600}
+.time{font-size:11px;color:#8c8c8c;display:flex;align-items:center;gap:8px}
+.dots{display:inline-flex;gap:3px}
+.dots i{width:8px;height:8px;border-radius:50%;background:#faad14;display:inline-block}
+.dots i.g{background:#389e0d}.dots i.r{background:#cf1322}
+.link{color:#1677ff;font-size:12px}
+.legend{margin-top:18px;background:#fff;border-radius:10px;padding:12px 16px;font-size:12.5px;color:#434343;line-height:1.95;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+.legend h4{font-size:13px;margin-bottom:6px}
+.legend b{color:#111}
+</style></head><body>
+<div class="page">
+  <div class="card">
+    <div class="fmb">
+      <div class="front">
+        <div class="tile"><span class="ic" style="color:#3b82f6">▤</span><span class="lbl">模型列表</span></div>
+        <div class="tile"><span class="ic" style="color:#fa8c16">✚</span><span class="lbl">平台健康</span></div>
+        <div class="tile"><span class="ic" style="color:#595959">▦</span><span class="lbl">3D 空间编辑</span></div>
+        <div class="tile"><span class="ic" style="color:#595959">⚙</span><span class="lbl">API 密钥配置</span></div>
+        <div class="tile"><span class="ic" style="color:#52c41a">▥</span><span class="lbl">引擎中心</span></div>
+      </div>
+
+      <div class="mid">
+        <div class="mrow">
+          <div class="metric"><b>14</b><span class="lbl">未处理</span></div>
+          <div class="metric hot"><b>1</b><span class="lbl">高危</span></div>
+          <div class="metric warn"><b>3</b><span class="lbl">降级</span></div>
+          <div class="metric dim"><b>10</b><span class="lbl">提示</span></div>
+          <div class="metric"><b>6</b><span class="lbl">运行时异常</span></div>
+        </div>
+        <div class="mrow">
+          <div class="metric with-ic"><span class="ic" style="color:#52c41a">▦</span><div><b>323</b><span class="lbl" style="display:block">模型</span></div></div>
+          <div class="metric with-ic"><span class="ic" style="color:#faad14">✓</span><div><b>3</b><span class="lbl" style="display:block">待审</span></div></div>
+          <div class="metric with-ic"><span class="ic" style="color:#1677ff">▤</span><div><b>17</b><span class="lbl" style="display:block">引擎</span></div></div>
+          <div class="metric with-ic"><span class="ic" style="color:#722ed1">●</span><div><b>4</b><span class="lbl" style="display:block">用户</span></div></div>
+        </div>
+      </div>
+
+      <div class="back">
+        <div class="status-title"><span class="dot"></span>平台健康 <span class="tag">黄 · 降级</span></div>
+        <div class="time">最近巡检 11-12 15:00 <span>近 12 次</span>
+          <span class="dots"><i class="g"></i><i></i><i class="r"></i><i></i><i class="g"></i><i></i><i></i><i class="g"></i><i></i><i class="r"></i><i></i><i></i></span>
+        </div>
+        <span class="link">巡检中心 →</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <h4>设计稿 v4 · 定稿（与当前实现一致）</h4>
+    <b>前</b>：5 个入口<b>并排一行</b>，每个 <b>84px 高</b>（正好等于中间指标两行高度）、约 150px 宽；<b>无 Tooltip、无任何标题</b>。<br/>
+    <b>中</b>：9 个指标方框两行（第一行 5 个健康指标、第二行 4 个资源指标），每个固定 <b>74px 宽</b>，不拉伸、不留空槽。<br/>
+    <b>后</b>：平台健康 / 黄·降级 → 最近巡检 + 近 12 次趋势 → <b>巡检中心 →</b>，上下排列，贴最右；<b>已去掉「立即巡检」按钮</b>。<br/>
+    1366 下同样三段同一行（入口收窄到 84px 宽），不换行、入口下方无空白。
+  </div>
+</div>
+</body></html>

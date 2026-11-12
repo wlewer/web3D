@@ -32,41 +32,48 @@ check.push(['最近新增模型有真实数据行', (await p.locator('div').filt
 /* 常用入口：5 个、不含仪表盘自身、3+2 两行大磁贴 */
 const qe = await p.evaluate(() => [...document.querySelectorAll('[data-quick-entry]')].map((e) => {
   const r = e.getBoundingClientRect();
-  return { route: e.getAttribute('data-quick-entry'), label: e.textContent.trim(), y: Math.round(r.y), h: Math.round(r.height) };
+  return { route: e.getAttribute('data-quick-entry'), label: e.textContent.trim(), y: Math.round(r.y), h: Math.round(r.height), w: Math.round(r.width) };
 }));
 check.push([`常用入口 5 个（实际 ${qe.length}）`, qe.length === 5]);
 check.push(['常用入口不含仪表盘自身', !qe.some((x) => x.route === '/admin' || x.label === '仪表盘')]);
-const row1 = qe.filter((x) => Math.abs(x.y - qe[0].y) <= 2).length;
-const row2 = qe.length - row1;
-check.push([`入口 3+2 两行布局（第一行 ${row1} 个 / 第二行 ${row2} 个，高度 ${qe[0] ? qe[0].h : '-'}px）`,
-  row1 === 3 && row2 === 2 && !!qe[0] && qe[0].h >= 34]);
+const sameRow = qe.every((x) => Math.abs(x.y - qe[0].y) <= 2);
+const widths = qe.map((x) => x.w);
+check.push([`入口 5 个并排一行、等宽、占两行高度（宽 ${Math.min(...widths)}~${Math.max(...widths)}px，高 ${qe[0] ? qe[0].h : '-'}px）`,
+  qe.length === 5 && sameRow && Math.max(...widths) - Math.min(...widths) <= 2 && qe[0].h >= 70]);
 
-/* 顶部「前中后」布局：前=5 入口方块(无标题)、中=状态块跨两行+9 指标方框、后=右侧 */
+/* 顶部「前中后」：前=等宽入口方块 / 中=9 指标方框 / 后=平台健康+巡检入口(靠最右, 上下) */
 const fmb = await p.evaluate(() => {
   const entries = document.querySelector('[data-quick-entry]');
-  const status = document.querySelector('[data-group="status"]');
   const metrics = [...document.querySelectorAll('[data-metric]')];
-  const right = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('立即巡检'));
-  const r = (el) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
-  const metricRows = new Set(metrics.map((m) => Math.round(m.getBoundingClientRect().y))).size;
+  const status = document.querySelector('[data-group="status"]');
+  const btn = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('巡检中心'));
+  const rect = (el) => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
   const topCard = document.querySelector('.ant-layout-content').firstElementChild;
   const text = topCard ? topCard.textContent || '' : '';
+  const lastMetric = metrics[metrics.length - 1];
   return {
-    orderOk: !!entries && !!status && !!right && entries.getBoundingClientRect().x < status.getBoundingClientRect().x
-      && status.getBoundingClientRect().x < right.getBoundingClientRect().x,
-    status: status ? r(status) : null,
-    metricsBox: metrics[0] ? r(metrics[0]) : null,
+    orderOk: !!entries && !!status && !!btn && entries.getBoundingClientRect().x < (lastMetric ? lastMetric.getBoundingClientRect().x : 0)
+      && !!lastMetric && lastMetric.getBoundingClientRect().x < status.getBoundingClientRect().x,
+    statusRight: !!status && !!lastMetric && status.getBoundingClientRect().left >= lastMetric.getBoundingClientRect().right - 2,
+    stacked: !!status && !!btn && status.contains(btn)
+      && btn.getBoundingClientRect().top > status.getBoundingClientRect().top + 10,
     boxes: metrics.length,
-    metricRows,
+    metricRows: new Set(metrics.map((m) => Math.round(m.getBoundingClientRect().y))).size,
     styled: metrics.every((e) => getComputedStyle(e).borderRadius !== '0px'),
     noExtraTitles: !text.includes('常用入口') && !text.includes('黄·降级相关信息') && !text.includes('模型、待审、引擎、用户'),
   };
 });
-check.push(['前中后顺序（入口方块 → 状态/指标 → 右侧操作）', fmb.orderOk]);
-check.push(['没有任何多余标题提示（常用入口/分组标题已去掉）', fmb.noExtraTitles]);
-check.push([`状态块跨两行（高 ${fmb.status ? Math.round(fmb.status.h) : '-'}px，指标 ${fmb.metricRows} 行）`,
-  !!fmb.status && fmb.status.h >= 60 && fmb.metricRows === 2]);
-check.push([`顶部指标方框化（${fmb.boxes} 个，全部有圆角边框）`, fmb.boxes === 9 && fmb.styled]);
+check.push(['前中后顺序（入口方块 → 指标 → 右侧健康/操作）', fmb.orderOk]);
+check.push(['平台健康在最右列（指标右侧）', fmb.statusRight]);
+check.push(['健康信息与巡检按钮上下排列', fmb.stacked]);
+check.push(['没有任何多余标题提示', fmb.noExtraTitles]);
+check.push([`顶部指标方框化（${fmb.boxes} 个 / ${fmb.metricRows} 行，全部圆角边框）`, fmb.boxes === 9 && fmb.metricRows === 2 && fmb.styled]);
+
+/* 用户要求：去掉「立即巡检」按钮，只保留「巡检中心」入口 */
+const hasRunBtn = await p.getByRole('button', { name: /立即巡检/ }).count();
+const hasCenter = await p.getByRole('button', { name: /巡检中心/ }).count();
+check.push(['已去掉「立即巡检」按钮', hasRunBtn === 0]);
+check.push(['保留「巡检中心」入口', hasCenter > 0]);
 
 /* ===== 新版版面断言（对齐设计稿） ===== */
 const radar = p.locator('[data-block="radar"]').first();
