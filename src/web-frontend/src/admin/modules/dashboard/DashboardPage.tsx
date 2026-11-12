@@ -326,12 +326,14 @@ const Dashboard: React.FC = () => {
         </Col>
       </Row>
 
-      {/* ⑤ 新增四块（底部）：日程日历 / 待办事项 / 最近新增模型 / 最新功能 */}
+      {/* ⑤ 新增四块（底部 2×2）：日历需要横向空间，12/12 摆放才不被压扁 */}
       <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} sm={12} xl={6}><WorkCalendarCard /></Col>
-        <Col xs={24} sm={12} xl={6}><TodoCard /></Col>
-        <Col xs={24} sm={12} xl={6}><RecentModelsCard /></Col>
-        <Col xs={24} sm={12} xl={6}><FeatureLogCard /></Col>
+        <Col xs={24} xl={12}><WorkCalendarCard /></Col>
+        <Col xs={24} xl={12}><TodoCard /></Col>
+      </Row>
+      <Row gutter={[12, 12]} align="stretch">
+        <Col xs={24} xl={12}><RecentModelsCard /></Col>
+        <Col xs={24} xl={12}><FeatureLogCard /></Col>
       </Row>
     </div>
   );

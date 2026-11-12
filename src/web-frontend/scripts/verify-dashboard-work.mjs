@@ -24,8 +24,8 @@ p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
 await p.goto('http://127.0.0.1:5173/admin', { waitUntil: 'domcontentloaded' });
 await p.waitForTimeout(7000);
 
-for (const t of ['日程日历', '待办事项', '最近新增模型', '最新功能']) {
-  check.push([`四块卡片存在：${t}`, await p.getByText(t, { exact: true }).first().isVisible().catch(() => false)]);
+for (const [blk, t] of [['calendar', '日程日历'], ['todo', '待办事项'], ['models', '最近新增模型'], ['features', '最新功能']]) {
+  check.push([`四块卡片存在：${t}`, await p.locator(`[data-block="${blk}"]`).first().isVisible().catch(() => false)]);
 }
 check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
 
@@ -39,24 +39,20 @@ check.push(['保留：巡检异常可见且在右', !!ib && !!rb && ib.x > rb.x]
 check.push(['保留：最近活动可见（雷达下方）', !!ab0 && !!rb && ab0.y > rb.y]);
 
 /* 新增四块必须在底部（在最近活动与巡检异常下方） */
-const calCard1 = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
+const calCard1 = p.locator('[data-block="calendar"]').first();
 const calB = await calCard1.boundingBox();
 check.push(['新增块位于底部（日历在最近活动下方）', !!calB && !!ab0 && calB.y >= ab0.y + ab0.height - 4]);
 
 /* 四块用顶部色条区分（颜色互不相同） */
-const accent = async (t) => {
-  const el = p.locator('.ant-card').filter({ hasText: t }).first();
-  return el.evaluate((n) => {
-    let c = n.querySelector(':scope > .ant-card-head, :scope > .ant-card-body')?.parentElement || n;
-    return getComputedStyle(n).borderTopColor;
-  }).catch(() => '');
-};
-const colors = [await accent('日程日历'), await accent('待办事项'), await accent('最近新增模型'), await accent('最新功能')];
+const accent = async (blk) => p.locator(`[data-block="${blk}"]`).first()
+  .evaluate((n) => getComputedStyle(n).borderTopColor).catch(() => '');
+const colors = [await accent('calendar'), await accent('todo'), await accent('models'), await accent('features')];
 check.push(['四块顶部色条互不相同（可区分）', new Set(colors.filter(Boolean)).size === 4]);
 
 /* ---------- 日历：新增 ---------- */
-const cal = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
-await cal.getByRole('button', { name: /新\s*增/ }).click();
+const cal = p.locator('[data-block="calendar"]').first();
+// 设计稿里没有「新增」按钮：点日期格即新增
+await cal.locator('[data-date]').nth(8).click();
 const modal = p.locator('.ant-modal').filter({ hasText: '添加事件' }).first();
 await modal.waitFor({ state: 'visible', timeout: 10000 });
 await modal.getByPlaceholder('请输入活动标题').fill('月度总结会');
@@ -82,7 +78,7 @@ await p.waitForTimeout(800);
 check.push(['日历：删除后事件消失', (await cal.getByText('月度总结会（改）').count()) === 0]);
 
 /* ---------- 待办：新增 / 勾选 / 删除 ---------- */
-const todo = p.locator('.ant-card').filter({ hasText: '待办事项' }).first();
+const todo = p.locator('[data-block="todo"]').first();
 await todo.getByPlaceholder('＋ 添加待办，回车保存').fill('检查上传向导回归');
 await todo.getByPlaceholder('＋ 添加待办，回车保存').press('Enter');
 await p.waitForTimeout(600);
