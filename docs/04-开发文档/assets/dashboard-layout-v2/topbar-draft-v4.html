@@ -13,7 +13,7 @@ body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",s
 .tile .lbl{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
 /* 中：9 个指标，两行（5 + 4），固定窄宽 */
 .mid{flex:4 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px}
-.mrow{display:flex;gap:8px;width:402px}
+.mrow{display:flex;gap:8px;width:100%}
 .metric{width:74px;padding:4px 5px;background:#fff;border:1px solid #eef0f3;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px}
 .metric.with-ic{flex-direction:row;gap:5px}
 .metric b{font-size:17px;line-height:1.15;font-variant-numeric:tabular-nums}
@@ -74,9 +74,9 @@ body{background:#f5f6f8;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",s
   <div class="legend">
     <h4>设计稿 v4 · 定稿（与当前实现一致）</h4>
     <b>前</b>：5 个入口<b>并排一行</b>，每个 <b>84px 高</b>（=中间指标两行高度），宽约 118px（1366 下 ~73px）；<b>无 Tooltip、无标题</b>。<br/>
-    <b>中</b>：9 个指标方框两行（第一行 5 个健康指标、第二行 4 个资源指标），第一行 5 等分、第二行 4 等分铺满（74 / 94px），<b>不留空槽</b>。<br/>
+    <b>中</b>：9 个指标方框两行（第一行 5 个健康指标、第二行 4 个资源指标），第一行 5 等分、第二行 4 等分<b>铺满中段</b>（1900 约 116 / 149px），右侧与段尾均无空槽。<br/>
     <b>后</b>：平台健康 / 黄·降级 → 最近巡检 + 近 12 次趋势 → <b>巡检中心 →</b>，上下排列，贴最右；<b>已去掉「立即巡检」按钮</b>。<br/>
-    三段按 <b>4 : 4 : 2</b> 均衡分宽（实测 1900：620/620/323，段间距仅 12px），无死空档；1366 同样一行，入口收窄到 ~73px。
+    三段按 <b>4 : 4 : 2</b> 分宽（1900 实测 620/620/323），<b>指标区铺满中段、段间距统一 12px</b>，无死空档；1366 同样一行（入口 ~73px）。
   </div>
 </div>
 </body></html>

@@ -67,9 +67,12 @@ const fmb = await p.evaluate(() => {
       const m = midEl ? midEl.getBoundingClientRect() : null;
       const sr = status ? status.getBoundingClientRect() : null;
       if (!f || !m || !sr) return null;
+      const row1 = metrics.slice(0, 5);
+      const contentW = row1.length ? Math.round(row1[row1.length - 1].getBoundingClientRect().right - row1[0].getBoundingClientRect().left) : 0;
       return {
         f: Math.round(f.width), m: Math.round(m.width), s: Math.round(sr.width),
         gapFM: Math.round(m.left - f.right), gapMS: Math.round(sr.left - m.right),
+        midContentW: contentW,
       };
     })(),
   };
@@ -83,6 +86,8 @@ check.push([`三段宽度均衡 4:4:2（${fmb.sections ? `${fmb.sections.f}/${fm
   && fmb.sections.s > 0 && fmb.sections.s <= fmb.sections.f * 0.65]);
 check.push([`段间无死空档（间距 ${fmb.sections ? `${fmb.sections.gapFM}/${fmb.sections.gapMS}` : '-'}px）`,
   !!fmb.sections && fmb.sections.gapFM <= 20 && fmb.sections.gapMS <= 20]);
+check.push([`指标区铺满中段（内容 ${fmb.sections ? fmb.sections.midContentW : '-'} / 段宽 ${fmb.sections ? fmb.sections.m : '-'}）`,
+  !!fmb.sections && Math.abs(fmb.sections.midContentW - fmb.sections.m) <= 8]);
 check.push([`顶部指标方框化（${fmb.boxes} 个 / ${fmb.metricRows} 行，全部圆角边框）`, fmb.boxes === 9 && fmb.metricRows === 2 && fmb.styled]);
 
 /* 用户要求：去掉「立即巡检」按钮，只保留「巡检中心」入口 */

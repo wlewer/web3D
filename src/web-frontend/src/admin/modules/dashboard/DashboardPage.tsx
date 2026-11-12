@@ -284,7 +284,7 @@ const Dashboard: React.FC = () => {
 
           {/* 中：9 个指标方框，两行（5 + 4） */}
           <div style={{ flex: '4 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-            <div style={{ width: '100%', maxWidth: 402, margin: '0 auto', display: 'grid', gap: 8 }}>
+            <div style={{ width: '100%', display: 'grid', gap: 8 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 8, minWidth: 0 }}>
               <StripMetric label={tf('未处理')} value={openIssues.length} onClick={() => navigate(HEALTH_ROUTE)} title={tf('未处理问题台账')} />
               <StripMetric label={tf('高危')} value={openSeverity.high} color="#cf1322" />
