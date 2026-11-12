@@ -29,6 +29,18 @@ for (const [blk, t] of [['calendar', '日程日历'], ['todo', '待办事项'], 
 }
 check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
 
+/* 常用入口：5 个、不含仪表盘自身、3+2 两行大磁贴 */
+const qe = await p.evaluate(() => [...document.querySelectorAll('[data-quick-entry]')].map((e) => {
+  const r = e.getBoundingClientRect();
+  return { route: e.getAttribute('data-quick-entry'), label: e.textContent.trim(), y: Math.round(r.y), h: Math.round(r.height) };
+}));
+check.push([`常用入口 5 个（实际 ${qe.length}）`, qe.length === 5]);
+check.push(['常用入口不含仪表盘自身', !qe.some((x) => x.route === '/admin' || x.label === '仪表盘')]);
+const row1 = qe.filter((x) => Math.abs(x.y - qe[0].y) <= 2).length;
+const row2 = qe.length - row1;
+check.push([`入口 3+2 两行布局（第一行 ${row1} 个 / 第二行 ${row2} 个，高度 ${qe[0] ? qe[0].h : '-'}px）`,
+  row1 === 3 && row2 === 2 && !!qe[0] && qe[0].h >= 40]);
+
 /* ===== 新版版面断言（对齐设计稿） ===== */
 const radar = p.locator('[data-block="radar"]').first();
 const issues = p.locator('[data-block="issues"]').first();

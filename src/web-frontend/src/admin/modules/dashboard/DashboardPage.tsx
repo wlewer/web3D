@@ -173,7 +173,8 @@ const Dashboard: React.FC = () => {
     runs, latest, latestIssues, openIssues, openSeverity, loading, running, error, runChecks,
   } = useHealthOverview({ pollMs: 60000 });
   // 快捷入口按真实点击量排序（侧边栏菜单点击 + 本卡点击都计数），不足 5 个用默认入口补齐
-  const { entries: quickEntries } = useQuickEntries(5);
+  // 仪表盘页自身不做「快捷入口」（点了原地不动）；腾出的名额由其他菜单补位
+  const { entries: quickEntries } = useQuickEntries(5, ['/admin', '/admin/dashboard']);
 
   const [modelStats, setModelStats] = useState<any>(null);
   const [userStats, setUserStats] = useState<any>(null);
@@ -306,17 +307,28 @@ const Dashboard: React.FC = () => {
           <Tooltip title={tf('按你的真实点击量排序：点得最多的 5 个排在最前')}>
             <Text type="secondary" style={{ fontSize: 12, flex: 'none', cursor: 'help' }}>{tf('常用入口')}</Text>
           </Tooltip>
-          <div style={{ display: 'flex', gap: 6, flex: '1 1 220px', flexWrap: 'wrap' }}>
-            {quickEntries.map((entry) => (
+          {/* 五个入口：独立 div 磁贴，3 + 2 两行铺满（比小按钮更醒目、点击区域更大） */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8, flex: '1 1 420px', minWidth: 0 }}>
+            {quickEntries.map((entry, i) => (
               <Tooltip key={entry.route} title={entry.count > 0 ? `${entry.route} · 已点击 ${entry.count} 次` : entry.route}>
-                <Button
-                  size="small"
+                <div
+                  data-quick-entry={entry.route}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => { recordRouteClick(entry.route); navigate(entry.route); }}
-                  style={{ height: 26, minWidth: 92, flex: '0 1 auto', justifyContent: 'center', gap: 4, fontSize: 12 }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { recordRouteClick(entry.route); navigate(entry.route); } }}
+                  style={{
+                    gridColumn: i < 3 ? 'span 2' : 'span 3',
+                    height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                    border: '1px solid #eef0f3', borderRadius: 8, background: '#fafbfc',
+                    cursor: 'pointer', fontSize: 13, color: '#262626', minWidth: 0, transition: 'all .15s',
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#c7d2fe'; e.currentTarget.style.background = '#f5f7ff'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#eef0f3'; e.currentTarget.style.background = '#fafbfc'; }}
                 >
-                  <span style={{ color: entry.color, display: 'inline-flex' }}>{entry.icon}</span>
-                  {entry.label}
-                </Button>
+                  <span style={{ color: entry.color, display: 'inline-flex', fontSize: 16 }}>{entry.icon}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.label}</span>
+                </div>
               </Tooltip>
             ))}
           </div>

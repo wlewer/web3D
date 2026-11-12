@@ -95,7 +95,10 @@ function collectLeaves(nodes: AdminMenuNode[], out: QuickEntry[] = []): QuickEnt
   return out;
 }
 
-function rank(candidates: QuickEntry[], counts: Counts, limit: number): QuickEntry[] {
+function rank(candidates: QuickEntry[], counts: Counts, limit: number, exclude?: Set<string>): QuickEntry[] {
+  if (exclude && exclude.size) {
+    candidates = candidates.filter((c) => !exclude.has(c.route));
+  }
   const withCount = candidates.map((c) => ({ ...c, count: counts[c.route] || 0 }));
   // 1) 有真实点击量的，按次数降序（同次数保持菜单顺序）
   const used = withCount.filter((c) => c.count > 0).sort((a, b) => b.count - a.count);
@@ -104,7 +107,7 @@ function rank(candidates: QuickEntry[], counts: Counts, limit: number): QuickEnt
   // 2) 不足 limit：先用默认入口补齐，再按菜单顺序补齐
   const pickedRoutes = new Set(picked.map((p) => p.route));
   const fill = [
-    ...DEFAULT_ROUTES.map((r) => withCount.find((c) => c.route === r)),
+    ...DEFAULT_ROUTES.filter((r) => !exclude || !exclude.has(r)).map((r) => withCount.find((c) => c.route === r)),
     ...withCount,
   ];
   fill.forEach((item) => {
@@ -116,7 +119,7 @@ function rank(candidates: QuickEntry[], counts: Counts, limit: number): QuickEnt
   return picked;
 }
 
-export function useQuickEntries(limit = 5) {
+export function useQuickEntries(limit = 5, excludeRoutes: string[] = []) {
   const { menuTree } = useAdminMenu();
   const [counts, setCounts] = useState<Counts>(() => ensureCounts());
 
@@ -142,8 +145,13 @@ export function useQuickEntries(limit = 5) {
     return () => window.removeEventListener(QUICK_ENTRIES_EVENT, handler);
   }, []);
 
+  const excludeKey = excludeRoutes.join('|');
   const candidates = useMemo(() => collectLeaves(menuTree), [menuTree]);
-  const entries = useMemo(() => rank(candidates, counts, limit), [candidates, counts, limit]);
+  const entries = useMemo(
+    () => rank(candidates, counts, limit, new Set(excludeRoutes)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [candidates, counts, limit, excludeKey],
+  );
 
   return { entries, counts };
 }
