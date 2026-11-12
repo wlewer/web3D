@@ -29,13 +29,19 @@ for (const t of ['日程日历', '待办事项', '最近新增模型', '最新�
 }
 check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
 
-/* 日历与最近活动必须左右并排（同一行、日历在左） */
-const calCard0 = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
-const actCard0 = p.locator('.ant-card').filter({ hasText: '最近活动' }).first();
-const cb = await calCard0.boundingBox(); const ab = await actCard0.boundingBox();
-check.push(['日历与最近活动左右同排（日历在左）', !!cb && !!ab
-  && cb.x < ab.x && Math.abs(cb.y - ab.y) < 24
-  && cb.y < ab.y + ab.height && ab.y < cb.y + cb.height]);
+/* 原有三块必须保留（github 雷达 / 巡检异常 / 最近活动） */
+const radar = p.locator('.ant-card').filter({ hasText: '开源技术雷达' }).first();
+const issues = p.locator('.ant-card').filter({ hasText: '巡检异常' }).first();
+const actCard = p.locator('.ant-card').filter({ hasText: '最近活动' }).first();
+const rb = await radar.boundingBox(); const ib = await issues.boundingBox(); const ab0 = await actCard.boundingBox();
+check.push(['保留：技术雷达可见', !!rb]);
+check.push(['保留：巡检异常可见且在右', !!ib && !!rb && ib.x > rb.x]);
+check.push(['保留：最近活动可见（雷达下方）', !!ab0 && !!rb && ab0.y > rb.y]);
+
+/* 新增四块必须在底部（在最近活动与巡检异常下方） */
+const calCard1 = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
+const calB = await calCard1.boundingBox();
+check.push(['新增块位于底部（日历在最近活动下方）', !!calB && !!ab0 && calB.y >= ab0.y + ab0.height - 4]);
 
 /* 四块用顶部色条区分（颜色互不相同） */
 const accent = async (t) => {

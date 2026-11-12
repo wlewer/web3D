@@ -302,33 +302,19 @@ const Dashboard: React.FC = () => {
         </div>
       </Card>
 
-      {/* ④ 日历（左）｜最近活动（右）：左右分块，等高 */}
-      <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} xl={11}>
-          <WorkCalendarCard />
-        </Col>
-        <Col xs={24} xl={13}>
-          <Card
-            size="small"
-            style={{ height: '100%', display: 'flex', flexDirection: 'column', borderTop: '2px solid #13c2c2' }}
-            styles={{ body: { padding: '10px 12px', flex: '1 1 auto', minHeight: 0 } }}
-          >
-            <ActivityTimeline />
-          </Card>
-        </Col>
-      </Row>
-
-      {/* ⑤ 日常工作三块：待办 / 最近新增模型 / 最新功能（各色条区分） */}
-      <Row gutter={[12, 12]} align="stretch">
-        <Col xs={24} sm={12} xl={8}><TodoCard /></Col>
-        <Col xs={24} sm={12} xl={8}><RecentModelsCard /></Col>
-        <Col xs={24} sm={12} xl={8}><FeatureLogCard /></Col>
-      </Row>
-
-      {/* ⑥ 开源技术雷达（左）+ 巡检异常（右） */}
+      {/* ④ 原有三块保持不变：左=技术雷达 + 最近活动；右=巡检异常 */}
       <Row gutter={[12, 12]} align="top">
         <Col xs={24} xl={14}>
-          <TechRadarCard />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <TechRadarCard />
+            <Card
+              size="small"
+              style={{ borderTop: '2px solid #13c2c2' }}
+              styles={{ body: { padding: '10px 12px' } }}
+            >
+              <ActivityTimeline />
+            </Card>
+          </div>
         </Col>
         <Col xs={24} xl={10}>
           <IssueTimelineCard
@@ -338,6 +324,14 @@ const Dashboard: React.FC = () => {
             onGo={() => navigate(HEALTH_ROUTE)}
           />
         </Col>
+      </Row>
+
+      {/* ⑤ 新增四块（底部）：日程日历 / 待办事项 / 最近新增模型 / 最新功能 */}
+      <Row gutter={[12, 12]} align="stretch">
+        <Col xs={24} sm={12} xl={6}><WorkCalendarCard /></Col>
+        <Col xs={24} sm={12} xl={6}><TodoCard /></Col>
+        <Col xs={24} sm={12} xl={6}><RecentModelsCard /></Col>
+        <Col xs={24} sm={12} xl={6}><FeatureLogCard /></Col>
       </Row>
     </div>
   );
