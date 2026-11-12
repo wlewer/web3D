@@ -1,4 +1,8 @@
 import { defineConfig } from 'vite'
+// @ts-ignore 本地 dev 插件为 .mjs（无类型声明），仅 dev 生效
+import { devlogPlugin } from './scripts/vite-plugin-devlog.mjs'
+// @ts-ignore 本地 dev 插件为 .mjs（无类型声明），仅 dev 生效
+import { hmrGuardPlugin } from '../../scripts/vite-plugin-hmr-guard.mjs'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
@@ -33,6 +37,8 @@ export default defineConfig({
     },
   },
   plugins: [
+    devlogPlugin(),   // 真机访问日志 + 遥测（写 .devlog/*.jsonl）
+    hmrGuardPlugin(), // ★ HMR 半成品模块自愈 + 渲染进程内存护栏（只在 dev）
     react(),
   ],
   // ★ dev 预构建：把巨依赖一次性编译成单 chunk，大幅缩短首屏模块解析时间。

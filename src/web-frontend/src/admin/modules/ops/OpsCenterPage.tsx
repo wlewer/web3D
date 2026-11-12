@@ -42,7 +42,8 @@ export const OpsCenterPage: React.FC = () => {
   const [logJob, setLogJob] = useState('');
   const [logBusy, setLogBusy] = useState(false);
   // 迁移（SQLite → PostgreSQL）
-  const [pgUrl, setPgUrl] = useState('postgresql+asyncpg://web3d_user:密码@127.0.0.1:5432/web3d');
+  // ★ 不预填含中文占位的假 DSN（否则用户直接点「开始迁移」会拿 '密码' 当密码去连）
+  const [pgUrl, setPgUrl] = useState('');
   const [pgMode, setPgMode] = useState<'upsert' | 'overwrite'>('upsert');
   const [preview, setPreview] = useState<any>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -134,6 +135,8 @@ export const OpsCenterPage: React.FC = () => {
     });
   };
 
+  // 迁移入口是否可用：必须是 PG 连接串且不含中文占位（防呆）
+  const pgUrlOk = /^postgres(ql)?(\+asyncpg)?:\/\/[^\s一-龥]+$/.test(pgUrl.trim());
   const db = summary?.db;
 
   return (
@@ -195,8 +198,8 @@ export const OpsCenterPage: React.FC = () => {
                     { value: 'upsert', label: tf('upsert（保留目标数据）') },
                     { value: 'overwrite', label: tf('overwrite（全量覆盖）') },
                   ]} />
-                <Button size="small" loading={previewBusy} onClick={() => void runPreview()}>{tf('预检')}</Button>
-                <Button size="small" type="primary" loading={migrating} onClick={startMigrate}>{tf('开始迁移')}</Button>
+                <Button size="small" loading={previewBusy} disabled={!pgUrlOk} onClick={() => void runPreview()}>{tf('预检')}</Button>
+                <Button size="small" type="primary" loading={migrating} disabled={!pgUrlOk} onClick={startMigrate}>{tf('开始迁移')}</Button>
               </Space>
               {preview && (
                 <div style={{ marginTop: 8, fontSize: 11, color: preview.error ? '#cf1322' : '#595959' }}>

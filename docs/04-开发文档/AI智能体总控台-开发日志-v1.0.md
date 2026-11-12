@@ -6,6 +6,37 @@
 
 ---
 
+## 2026-11-12 · 崩溃点复现取证 + 防再崩三闸（HMR 自愈 / 内存护栏 / 空间编辑同守卫）+ 任务与运维界面逻辑审查
+
+**用户诉求**：先把"崩溃点"真正修好、避免再崩浏览器；再审查定时任务等界面逻辑；有选择就取最优最稳。
+
+**取证（本机）**
+- WER 记录 `RADAR_PRE_LEAK_64`（chrome-headless-shell）→ Chrome 泄漏雷达已盯上渲染进程；内存 73%；崩溃时段正是另一位代理批量改文件（Vite 推半成品模块）。
+- 新增巡检 `renderer_memory` 读页面心跳 `heap_mb`，一上线就报出：`/admin/scene-composer` **1654MB**、
+  `/spatial-editor`（= /admin/spatial-composer iframe 本体）**1295MB**，其它后台页 166~190MB。
+
+**修复（三道闸，均不碰业务逻辑）**
+1. `scripts/vite-plugin-hmr-guard.mjs`（仅 `apply:'serve'`）：
+   出现 Vite 错误浮层 → 整页重载一次（10s 去抖、1 分钟最多 3 次），丢弃半成品模块图；
+   同时每 10s 看 `performance.memory`：>1.1GB 弹提示（带「立即重载」），连续 60s >1.3GB 自动重载。
+2. `useHiddenRelease` 抽成共用 hook + `CanvasSuspendedPlaceholder`：展厅编排、空间编辑（/spatial-editor）
+   后台满 60s 都卸载画布并 `globalModelCache.clear()`，切回自动重载。
+3. 新巡检项 `renderer_memory`（≥800MB low / ≥1200MB medium）——在"被浏览器回收"之前预警。
+
+**实测**
+- 展厅编排 1239→184→1238MB；空间编辑 1229→175→1230MB（各释放 ~1055MB，切回自动重载）；
+- 页面长跑 60s 无增长（/admin 176、/admin/tasks 166、/admin/ops 166）→ 排除轮询泄漏；
+- 巡检 `renderer_memory` 已注册并 medium 命中（历史峰值），`pytest tests/test_renderer_memory.py` **5 passed**。
+
+**任务/运维界面逻辑审查修正**
+- 迁移 DSN 预填中文「密码」→ 改空 + 校验（非法则禁用「预检/开始迁移」）；
+- 新增任务弹窗 form 提前灌值 → 改为打开后生效（消除 antd "not connected" 警告/丢值）；
+- `stop_scheduler()` 立即置 `running=false` 并 join。
+
+文档：崩溃排查 §9；截图 `ops-center.png`（DSN 校验态）、`ops-task-new.png`（新增任务弹窗）。
+
+---
+
 ## 2026-11-12 · 任务管理 + 运维管理（定时任务 / 一键打包 / 数据库迁移入口 / 巡检监督）
 
 **用户诉求**：schema-dict 页要能「迁移 → PostgreSQL」「一键打包」；新增「任务管理」「运维管理」两个菜单；

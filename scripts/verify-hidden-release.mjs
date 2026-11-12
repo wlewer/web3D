@@ -13,6 +13,8 @@
 import { chromium } from 'playwright';
 
 const BASE = 'http://localhost:5173';
+// 被测页面（默认展厅编排；也可 ROUTE=admin/spatial-composer）
+const ROUTE = '/' + String(process.env.ROUTE || 'admin/scene-composer').split('Git/').pop().replace(/^\/+/, '');
 const API = 'http://127.0.0.1:8000';
 const heapMB = (page) => page.evaluate(() => Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,12 +44,12 @@ const main = async () => {
   const measure = async () => { await cdp.send('HeapProfiler.collectGarbage').catch(() => {}); await sleep(600); return heapMB(p); };
 
   const fails = [];
-  await p.goto(BASE + '/admin/scene-composer', { waitUntil: 'domcontentloaded' });
+  await p.goto(BASE + ROUTE, { waitUntil: 'domcontentloaded' });
 
   // ① 等模型真正加载完（堆 > 800MB，最多 60s）
   let loaded = 0;
   for (let i = 0; i < 30; i++) { await sleep(2000); loaded = await measure(); if (loaded > 800) break; }
-  console.log(`① 打开并加载完成：heap=${loaded}MB`);
+  console.log(`① 打开 ${ROUTE} 并加载完成：heap=${loaded}MB`);
   if (loaded <= 800) fails.push('模型未加载到位（heap 未到 800MB）');
 
   // ② 隐藏 60s+，等占位出现 + 堆回落

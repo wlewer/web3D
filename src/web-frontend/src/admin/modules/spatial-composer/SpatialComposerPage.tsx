@@ -35,6 +35,7 @@ import { axiosInstance } from '@/admin/core/providers';
 import { parseCameraConfig } from '@/utils/cameraParams';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '../../../utils/cruisePath';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
+import { useHiddenRelease, CanvasSuspendedPlaceholder } from '../scene-composer/hooks/useHiddenRelease';
 import { TopBar } from './shell/TopBar';
 import { SceneTreePanel } from './shell/SceneTreePanel';
 import { SpatialCoords } from './shell/SpatialCoords';
@@ -166,6 +167,8 @@ function SpatialShell() {
   const [tlOpen, setTlOpen] = useState(false);
 
   const viewerRef = useRef<Base3DViewerRef>(null);
+  /** ★ 2026-11-12 内存自保：后台满 60s 卸载 3D 画布并清模型缓存（与展厅编排共用同一守卫） */
+  const { suspended: canvasSuspended, resume: resumeCanvas } = useHiddenRelease();
   const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
   const gotoCameraPoseRef = useRef<((pos: [number, number, number], target: [number, number, number]) => boolean) | null>(null);
   const previewPathRef = useRef<((speedScale?: number) => void) | null>(null);
@@ -997,6 +1000,9 @@ function SpatialShell() {
       />
 
       <div className="sp-viewport">
+        {canvasSuspended ? (
+          <CanvasSuspendedPlaceholder onResume={resumeCanvas} />
+        ) : (
         <SceneCanvas
           tool={tool}
           onToolChange={handleToolChange}
@@ -1028,6 +1034,7 @@ function SpatialShell() {
           cruiseProgressRef={cruiseProgressRef}
           cruiseStopRef={cruiseStopRef}
         />
+        )}
 
         {view === '2d' && !browsePanel && (
           <div className="sp-safe" aria-hidden="true">

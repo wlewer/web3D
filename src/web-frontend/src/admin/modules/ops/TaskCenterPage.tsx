@@ -84,12 +84,22 @@ export const TaskCenterPage: React.FC = () => {
 
   const openForm = (t?: OpsTask) => {
     setEditing(t || null);
-    form.setFieldsValue(t ? {
-      name: t.name, code: t.code, cron: t.cron, handler: t.handler,
-      params: t.params || '{}', enabled: !!t.enabled, skip_if_running: !!t.skip_if_running,
-    } : { name: '', code: '', cron: '0 3 * * *', handler: handlers[0]?.code || 'log_cleanup', params: '{}', enabled: true, skip_if_running: true });
     setFormOpen(true);
   };
+
+  // ★ 表单实例只有在 Modal 挂载后才"连接"到 Form；在 openForm 里直接 setFieldsValue 会报
+  //   "Instance created by useForm is not connected"，且 destroyOnClose 下值还可能丢。
+  //   统一在弹窗打开后再灌值（编辑=回填，新增=默认值）。
+  useEffect(() => {
+    if (!formOpen) return;
+    form.setFieldsValue(editing ? {
+      name: editing.name, code: editing.code, cron: editing.cron, handler: editing.handler,
+      params: editing.params || '{}', enabled: !!editing.enabled, skip_if_running: !!editing.skip_if_running,
+    } : {
+      name: '', code: '', cron: '0 3 * * *', handler: handlers[0]?.code || 'log_cleanup',
+      params: '{}', enabled: true, skip_if_running: true,
+    });
+  }, [formOpen, editing, handlers, form]);
 
   const submitForm = async () => {
     const v = await form.validateFields();
