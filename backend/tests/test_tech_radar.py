@@ -160,14 +160,15 @@ def test_manual_refresh_cooldown(temp_db, monkeypatch):
 
 
 def test_403_sets_backoff_and_blocks_next_refresh(temp_db, monkeypatch):
-    """被 GitHub 403 限流 → 写入 rate_limited_until，之后任何刷新都不再发请求。"""
+    """被 GitHub 403 限流 → 按 Retry-After 精确退避；之后任何刷新都不再发请求。"""
     monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_github_quota", lambda *a, **k: _quota())
 
     calls = {"n": 0}
 
     def _forbidden(*_a, **_k):
         calls["n"] += 1
-        raise RuntimeError("HTTP 403: API rate limit exceeded")
+        raise tr._HttpError(403, "API rate limit exceeded", {"Retry-After": "120"})
 
     monkeypatch.setattr(tr, "_get_json", _forbidden)
     out = tr.refresh(force=True)
@@ -175,6 +176,10 @@ def test_403_sets_backoff_and_blocks_next_refresh(temp_db, monkeypatch):
     st = tr.stats()
     assert st["rate_limited"] is True
     assert st["rate_limited_until"]
+    # 精确退避：Retry-After=120s，而不是拍脑袋 60 分钟
+    from datetime import datetime
+    left = (datetime.strptime(st["rate_limited_until"], "%Y-%m-%d %H:%M:%S") - datetime.now()).total_seconds()
+    assert 60 <= left <= 130, left
 
     # 退避期内：即使 force 也直接跳过，且不再发任何请求
     before = calls["n"]
@@ -184,7 +189,7 @@ def test_403_sets_backoff_and_blocks_next_refresh(temp_db, monkeypatch):
 
 
 def test_backoff_expired_allows_refresh(temp_db, monkeypatch):
-    """退避期已过（rate_limited_until 在过去）→ 允许再次尝试。"""
+    """退避期已过（rate_limited_until 在过去）且配额充足 → 允许再次尝试。"""
     c = tr._conn()
     try:
         _set(c, "rate_limited_until", _ago(5))
@@ -194,6 +199,73 @@ def test_backoff_expired_allows_refresh(temp_db, monkeypatch):
         c.close()
 
     monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_github_quota", lambda *a, **k: _quota())
     monkeypatch.setattr(tr, "_get_json", lambda *_a, **_k: ({"items": []}, {}, 200))
     out = tr.refresh(force=True)
     assert not out.get("skipped")
+
+
+# ── 不被限流：并发闸 + 配额预检（2026-11-12 追加）────────────────────────────
+def _quota(search_remaining=9, core_remaining=5000):
+    from datetime import datetime, timedelta
+    reset = int((datetime.now() + timedelta(minutes=10)).timestamp())
+    return {"ok": True,
+            "search": {"limit": 10, "remaining": search_remaining, "reset": reset},
+            "core": {"limit": 60, "remaining": core_remaining, "reset": reset}}
+
+
+def _expire_cache(force_ok=True):
+    """让 ①②③ 三道闸都放行（缓存过期 + 不在冷却/退避期）。"""
+    c = tr._conn()
+    try:
+        _set(c, "last_refresh_at", _ago(60 * 24 * 10))
+        _set(c, "last_attempt_at", _ago(60 * 24 * 10))
+        _set(c, "rate_limited_until", "")
+    finally:
+        c.close()
+    return force_ok
+
+
+def test_quota_preflight_skips_without_network(temp_db, monkeypatch):
+    """搜索配额不够本轮所需（7 条）→ 直接跳过并等到 reset，一个请求都不发（避免吃 403）。"""
+    _expire_cache()
+    monkeypatch.setattr(tr, "_github_quota", lambda *a, **k: _quota(search_remaining=3))
+
+    def _boom(*_a, **_k):
+        raise AssertionError("配额不足时不应发起任何 GitHub 请求")
+
+    monkeypatch.setattr(tr, "_get_json", _boom)
+    out = tr.refresh(force=True)
+    assert out["skipped"] is True and out["reason"] == "quota"
+    assert out["rate_limited_until"]
+    assert out["quota"]["search"]["remaining"] == 3
+    # 已写入退避时间 → 下一次连预检都不用做
+    assert tr.stats()["rate_limited"] is True
+
+
+def test_concurrent_refresh_is_busy_not_doubled(temp_db, monkeypatch):
+    """抓取进行中时第二次调用直接返回 busy（撞车=双倍突发，最容易被限流）。"""
+    _expire_cache()
+    monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_github_quota", lambda *a, **k: _quota())
+    monkeypatch.setattr(tr, "_get_json", lambda *_a, **_k: ({"items": []}, {}, 200))
+
+    assert tr._REFRESH_LOCK.acquire(blocking=False)
+    try:
+        out = tr.refresh(force=True)
+    finally:
+        tr._REFRESH_LOCK.release()
+    assert out["skipped"] is True and out["reason"] == "busy"
+
+
+def test_core_shortage_skips_dependencies_only(temp_db, monkeypatch):
+    """core 配额不够抓依赖库 → 只跳过依赖库（搜索照抓），并如实写明原因。"""
+    _expire_cache()
+    monkeypatch.setattr(tr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_github_quota", lambda *a, **k: _quota(core_remaining=2))
+    monkeypatch.setattr(tr, "_get_json", lambda *_a, **_k: ({"items": []}, {}, 200))
+    out = tr.refresh(force=True)
+    dep = out["detail"]["dependencies"]
+    assert dep["skipped"] is True
+    assert "core 配额" in dep["error"]
+    assert out["detail"]["image3d"]["skipped"] is False

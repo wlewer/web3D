@@ -38,6 +38,7 @@ interface RadarItem {
 }
 interface Category { key: string; label: string }
 interface Detail { ok: number; skipped: boolean; error?: string; min_stars?: number }
+interface RateBucket { limit: number; remaining: number; reset: number }
 interface Stats {
   total: number;
   counts?: Record<string, number>;
@@ -52,6 +53,7 @@ interface Stats {
   cooldown_until?: string;
   refresh_days?: number;
   manual_cooldown_min?: number;
+  quota?: { ok?: boolean; search?: RateBucket; core?: RateBucket; at?: string; error?: string };
   min_stars?: number;
   has_token?: boolean;
 }
@@ -116,7 +118,7 @@ export const TechRadarCard: React.FC = () => {
       : `${tf('从 GitHub 重新抓取；默认每')} ${stats?.refresh_days ?? 3} ${tf('天自动刷新一次，手动刷新有冷却')}`;
 
   const emptyHint = () => {
-    if (detail?.skipped) return 'GitHub 限流，本次未抓取；稍后点「刷新」重试';
+    if (detail?.skipped) return '配额不足/限流，本次未抓取；到点后会自动补抓，不必手动刷';
     if (detail?.error) return `抓取失败：${detail.error}`;
     if (tab && detail && (detail.min_stars ?? 10000) === 0) return '已按星标排序展示（该方向星标普遍偏低，暂无热门仓库）';
     return '暂无 ≥1 万★ 的仓库';
@@ -208,14 +210,19 @@ export const TechRadarCard: React.FC = () => {
             : tf('加载中…')}
         </span>
         {backoffUntil && (
-          <Tag color="red" style={{ marginInlineEnd: 0 }}>{tf('限流退避至')} {dayjs(backoffUntil).format('MM-DD HH:mm')}</Tag>
-        )}
-        {!backoffUntil && stats?.last_rate_limited && (
-          <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('上次抓取被 GitHub 限流')}</Tag>
+          <Tag color="red" style={{ marginInlineEnd: 0 }}>{tf('配额不足/限流，暂停至')} {dayjs(backoffUntil).format('MM-DD HH:mm')}</Tag>
         )}
         {!backoffUntil && stats?.next_refresh_at && dayjs(stats.next_refresh_at).isAfter(now) && (
           <Tooltip title={tf('到点后打开仪表盘会自动抓取一次，无需手动刷新')}>
             <Tag color="blue" style={{ marginInlineEnd: 0 }}>{tf('下次自动抓取')} {dayjs(stats.next_refresh_at).format('MM-DD HH:mm')}</Tag>
+          </Tooltip>
+        )}
+        {/* 配额透明度：抓取前先预检 /rate_limit，剩余不够就等到 reset，不会硬闯 403 */}
+        {stats?.quota?.ok && stats.quota.search && (
+          <Tooltip title={`GitHub 配额（预检 ${stats.quota.at || '—'}）· 搜索 ${stats.quota.search.remaining}/${stats.quota.search.limit} · core ${stats.quota.core?.remaining ?? '—'}/${stats.quota.core?.limit ?? '—'}`}>
+            <Text type="secondary" style={{ fontSize: 11, cursor: 'help' }}>
+              {tf('配额')} {stats.quota.search.remaining}/{stats.quota.search.limit}
+            </Text>
           </Tooltip>
         )}
       </div>
@@ -269,7 +276,7 @@ export const TechRadarCard: React.FC = () => {
         style={{ fontSize: 11, color: '#bfbfbf', marginTop: 6, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
       >
         {tf('数据源：GitHub Search API（只读）。星标数/更新时间以抓取时刻为准，点击条目直达仓库。')}
-        <span> {tf('为避免被 GitHub 限流：默认 3 天刷新一次，手动刷新 30 分钟冷却。')}</span>
+        <span> {tf('为避免被限流：3 天抓一次 + 手动 30 分钟冷却 + 抓取前预检配额（不够就等到重置，不硬闯 403）。')}</span>
         {!stats?.has_token && <span> {tf('配置 GITHUB_TOKEN 提高配额。')}</span>}
       </div>
     </Card>

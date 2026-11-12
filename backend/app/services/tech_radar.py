@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -117,6 +118,8 @@ API = "https://api.github.com"
 UA = "web3d-admin-tech-radar/1.0"
 
 _inited = False
+# 同一时刻只允许一个抓取：启动补抓 / 定时 / 手动可能撞车，撞车=双倍突发，最容易吃 403
+_REFRESH_LOCK = threading.Lock()
 
 
 def _now() -> str:
@@ -165,6 +168,18 @@ def _headers() -> dict:
     return h
 
 
+class _HttpError(RuntimeError):
+    """带状态码与响应头的 GitHub HTTP 错误。
+
+    为什么要带 headers：403 时 GitHub 会回 `Retry-After`（秒）或 `X-RateLimit-Reset`（epoch），
+    按它退避才叫"不撞墙"，拍脑袋固定 60 分钟只是自保。
+    """
+    def __init__(self, status: int, message: str, headers: Optional[dict] = None):
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+        self.headers = {str(k).lower(): v for k, v in (headers or {}).items()}
+
+
 def _get_json(path: str, timeout: int = 15) -> tuple[dict, dict, int]:
     req = urllib.request.Request(f"{API}{path}", headers=_headers())
     try:
@@ -177,7 +192,7 @@ def _get_json(path: str, timeout: int = 15) -> tuple[dict, dict, int]:
             detail = json.loads(body).get("message") or body[:200]
         except Exception:  # noqa: BLE001
             detail = body[:200]
-        raise RuntimeError(f"HTTP {e.code}: {detail}") from e
+        raise _HttpError(e.code, detail, dict(e.headers or {})) from e
 
 
 def _set_meta(c: sqlite3.Connection, k: str, v: str) -> None:
@@ -252,11 +267,66 @@ def _parse(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
-    """抓取/刷新。默认 **每 3 天** 一次；手动刷新有 30 分钟冷却；被 GitHub 限流后暂停 60 分钟。
+def _epoch_str(epoch) -> str:
+    """GitHub 的 reset 是 epoch 秒 → 转本地时间字符串（失败返回空）。"""
+    try:
+        return datetime.fromtimestamp(int(float(epoch))).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:  # noqa: BLE001
+        return ""
 
-    返回里带 per-category 明细：ok=查到条数、skipped=因限流未查、error=错误原因。
-    **没查过的分类绝不能显示成 0 条**（那是撒谎），UI 会显示"限流未抓取"。
+
+def _backoff_from(headers: dict, default_min: int = RATE_LIMIT_BACKOFF_MIN) -> datetime:
+    """按 403 响应头算退避到何时：`Retry-After`(秒) > `X-RateLimit-Reset`(epoch) > 默认分钟数。"""
+    ra = str(headers.get("retry-after") or "").strip()
+    if ra.isdigit():
+        return datetime.now() + timedelta(seconds=int(ra))
+    rst = str(headers.get("x-ratelimit-reset") or "").strip()
+    if rst.isdigit():
+        try:
+            return datetime.fromtimestamp(int(rst))
+        except Exception:  # noqa: BLE001
+            pass
+    return datetime.now() + timedelta(minutes=default_min)
+
+
+def _github_quota(force: bool = False) -> dict:
+    """预检 GitHub 配额（`/rate_limit` 不计入配额）。5 分钟内复用结果，避免每次刷新多打一发。
+
+    这是"不被限流"的关键：先看还剩多少，不够就直接等 reset，而不是发出去吃 403。
+    """
+    cached, at = _get_meta("quota_json"), _parse(_get_meta("quota_at"))
+    if not force and cached and at and datetime.now() - at < timedelta(minutes=5):
+        try:
+            return json.loads(cached)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        data, _, _ = _get_json("/rate_limit")
+    except Exception as e:  # noqa: BLE001  预检失败不阻断（当成"未知"，照常按冷却跑）
+        return {"ok": False, "error": str(e)[:200]}
+    res = data.get("resources") or {}
+    pick = lambda key: {k: (res.get(key) or {}).get(k) for k in ("limit", "remaining", "reset")}  # noqa: E731
+    out = {"ok": True, "search": pick("search"), "core": pick("core"), "at": _now()}
+    try:
+        c = _conn()
+        try:
+            _set_meta(c, "quota_json", json.dumps(out, ensure_ascii=False))
+            _set_meta(c, "quota_at", out["at"])
+            c.commit()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
+    """抓取/刷新。五道闸，按序短路：① 退避期（不发请求）→ ② 手动 30 分钟冷却 →
+    ③ 3 天缓存 → ④ 并发闸（同一时刻只跑一个）→ ⑤ 配额预检（不够就等 reset，不硬闯 403）。
+
+    默认每 3 天一次；被限流时按 `Retry-After` / `X-RateLimit-Reset` 精确退避。
+    返回里带 per-category 明细：ok=查到条数、skipped=未查、error=原因。
+    **没查过的分类绝不能显示成 0 条**（那是撒谎），UI 会显示"限流/配额未抓取"。
     """
     if not init():
         return {"ok": False, "error": "技术雷达库不可用"}
@@ -293,112 +363,164 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
         except Exception:  # noqa: BLE001
             pass
 
-    started = _now()
-    errors: list[str] = []
-    remaining: Optional[int] = None
-    touched: list[str] = []
-    detail: dict = {c["key"]: {"ok": 0, "skipped": False, "error": "", "min_stars": CATEGORY_MIN_STARS.get(c["key"], min_stars)} for c in CATEGORIES}
-    rate_limited = False
+    # ④ 并发闸：启动补抓 / 定时 / 手动可能撞在同一时刻，撞车=双倍突发，最容易吃 403
+    if not _REFRESH_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "busy",
+                "hint": "已有抓取正在进行（约 15 秒），稍后再试"}
 
-    c = _conn()
     try:
-        for idx, (category, q, q_min) in enumerate(QUERIES):
-            if rate_limited or (remaining is not None and remaining <= 1):
-                detail[category]["skipped"] = True
-                continue
-            threshold = int(min_stars if q_min >= min_stars else q_min)
-            url = "/search/repositories?" + urllib.parse.urlencode({
-                # fork:true —— 高星 fork（镜像/衍生）也要进雷达，不再被默认过滤掉
-                "q": f"{q} fork:true stars:>={threshold}",
-                "sort": "stars", "order": "desc", "per_page": 15,
-            })
-            try:
-                data, headers, _ = _get_json(url)
-                if headers.get("X-RateLimit-Remaining"):
-                    remaining = int(headers["X-RateLimit-Remaining"])
-                n = 0
-                for item in data.get("items") or []:
-                    _upsert_repo(c, item, category=category)
-                    n += 1
-                detail[category]["ok"] += n
-                detail[category]["min_stars"] = threshold
-                if category not in touched:
-                    touched.append(category)
-            except Exception as e:  # noqa: BLE001
-                msg = str(e)[:200]
-                errors.append(f"{q} → {msg}")
-                detail[category]["error"] = msg
-                if "rate limit" in msg.lower() or msg.startswith("HTTP 403"):
-                    rate_limited = True
-                    detail[category]["skipped"] = True
-            time.sleep(1.1 if idx < len(QUERIES) - 1 else 0)
-            c.commit()
-
-        # 依赖库：单独按仓库精确查询（含最新 release）。这一组走 core API（未认证 60/h），
-        # 所以 6 小时内抓过的直接跳过，避免几次刷新就把配额打光。
-        dep_cut = (datetime.now() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
-        for dep in DEPENDENCIES:
-            row = c.execute(
-                "SELECT fetched_at, latest_release FROM tech_radar WHERE repo_full_name=?", (dep["repo"],)
-            ).fetchone()
-            if (row and row["fetched_at"] and row["fetched_at"] >= dep_cut
-                    and (row["latest_release"] or "")):
-                detail["dependencies"]["ok"] += 1   # 已有版本信息，6h 内不重复消耗配额
-                continue
-            try:
-                data, _, _ = _get_json(f"/repos/{dep['repo']}")
-                release_tag, release_url = "", ""
+        # ⑤ 配额预检（/rate_limit 不消耗配额）：不够就等到 reset，绝不发出去硬闯限流
+        q = _github_quota()
+        need_search = len(QUERIES)
+        search_rem: Optional[int] = None
+        core_rem: Optional[int] = None
+        if q.get("ok"):
+            search_rem = int((q.get("search") or {}).get("remaining") or 0)
+            core_rem = int((q.get("core") or {}).get("remaining") or 0)
+            if search_rem < need_search:
+                until_txt = (_epoch_str((q.get("search") or {}).get("reset"))
+                             or (now + timedelta(minutes=RATE_LIMIT_BACKOFF_MIN)).strftime("%Y-%m-%d %H:%M:%S"))
                 try:
-                    rel, _, _ = _get_json(f"/repos/{dep['repo']}/releases/latest")
-                    release_tag = rel.get("tag_name") or ""
-                    release_url = rel.get("html_url") or ""
-                except Exception:  # noqa: BLE001  无 release 也正常
+                    cc = _conn()
+                    try:
+                        _set_meta(cc, "rate_limited_until", until_txt)
+                        cc.commit()
+                    finally:
+                        cc.close()
+                except Exception:  # noqa: BLE001
                     pass
-                _upsert_repo(c, data, category="dependencies", is_dependency=True,
-                             local_version=dep["local"], latest_release=release_tag,
-                             release_url=release_url)
-                detail["dependencies"]["ok"] += 1
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"{dep['repo']} → {str(e)[:160]}")
-                detail["dependencies"]["error"] = str(e)[:200]
-            time.sleep(0.6)
+                return {"ok": True, "skipped": True, "reason": "quota",
+                        "rate_limited_until": until_txt, "quota": q,
+                        "hint": f"GitHub 搜索配额只剩 {search_rem}（本轮需 {need_search}），"
+                                f"已自动等到 {until_txt[5:16]} 再抓，不硬闯限流"}
+
+        started = _now()
+        errors: list[str] = []
+        remaining: Optional[int] = None
+        touched: list[str] = []
+        detail: dict = {c["key"]: {"ok": 0, "skipped": False, "error": "", "min_stars": CATEGORY_MIN_STARS.get(c["key"], min_stars)} for c in CATEGORIES}
+        rate_limited = False
+        backoff_at: Optional[datetime] = None
+
+        c = _conn()
+        try:
+            for idx, (category, q_, q_min) in enumerate(QUERIES):
+                if rate_limited or (remaining is not None and remaining <= 1):
+                    detail[category]["skipped"] = True
+                    continue
+                threshold = int(min_stars if q_min >= min_stars else q_min)
+                url = "/search/repositories?" + urllib.parse.urlencode({
+                    # fork:true —— 高星 fork（镜像/衍生）也要进雷达，不再被默认过滤掉
+                    "q": f"{q_} fork:true stars:>={threshold}",
+                    "sort": "stars", "order": "desc", "per_page": 15,
+                })
+                try:
+                    data, headers, _ = _get_json(url)
+                    if headers.get("X-RateLimit-Remaining"):
+                        remaining = int(headers["X-RateLimit-Remaining"])
+                    n = 0
+                    for item in data.get("items") or []:
+                        _upsert_repo(c, item, category=category)
+                        n += 1
+                    detail[category]["ok"] += n
+                    detail[category]["min_stars"] = threshold
+                    if category not in touched:
+                        touched.append(category)
+                except Exception as e:  # noqa: BLE001
+                    msg = str(e)[:200]
+                    errors.append(f"{q_} → {msg}")
+                    detail[category]["error"] = msg
+                    if isinstance(e, _HttpError) and e.status in (403, 429):
+                        rate_limited = True
+                        detail[category]["skipped"] = True
+                        backoff_at = backoff_at or _backoff_from(e.headers)
+                    elif "rate limit" in msg.lower() or msg.startswith("HTTP 403"):
+                        rate_limited = True
+                        detail[category]["skipped"] = True
+                time.sleep(1.1 if idx < len(QUERIES) - 1 else 0)
+                c.commit()
+
+            # 依赖库：独立按仓库精确查询（含最新 release），走 core API（未认证 60/h）。
+            # 6 小时内抓过的直接跳过；本轮要消耗多少先算出来，配额不够就整组跳过（下轮自动补）。
+            dep_cut = (datetime.now() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+            pending = []
+            for dep in DEPENDENCIES:
+                row = c.execute(
+                    "SELECT fetched_at, latest_release FROM tech_radar WHERE repo_full_name=?", (dep["repo"],)
+                ).fetchone()
+                if (row and row["fetched_at"] and row["fetched_at"] >= dep_cut
+                        and (row["latest_release"] or "")):
+                    detail["dependencies"]["ok"] += 1   # 已有版本信息，6h 内不重复消耗配额
+                    continue
+                pending.append(dep)
+            need_core = 2 * len(pending)   # 仓库详情 + latest release（可能 404，按上限算）
+            if core_rem is not None and core_rem < need_core:
+                detail["dependencies"]["skipped"] = True
+                detail["dependencies"]["error"] = (
+                    f"core 配额只剩 {core_rem}（本轮需 {need_core}），本次跳过依赖库，下轮自动补")
+                pending = []
+            for dep in pending:
+                try:
+                    data, _, _ = _get_json(f"/repos/{dep['repo']}")
+                    release_tag, release_url = "", ""
+                    try:
+                        rel, _, _ = _get_json(f"/repos/{dep['repo']}/releases/latest")
+                        release_tag = rel.get("tag_name") or ""
+                        release_url = rel.get("html_url") or ""
+                    except Exception:  # noqa: BLE001  无 release 也正常
+                        pass
+                    _upsert_repo(c, data, category="dependencies", is_dependency=True,
+                                 local_version=dep["local"], latest_release=release_tag,
+                                 release_url=release_url)
+                    detail["dependencies"]["ok"] += 1
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{dep['repo']} → {str(e)[:160]}")
+                    detail["dependencies"]["error"] = str(e)[:200]
+                    if isinstance(e, _HttpError) and e.status in (403, 429):
+                        rate_limited = True
+                        backoff_at = backoff_at or _backoff_from(e.headers)
+                time.sleep(0.6)
+                c.commit()
+
+            # 只有真的抓成功过，才推进"上次成功时间"（避免失败也显示新鲜）
+            if touched or detail["dependencies"]["ok"]:
+                _set_meta(c, "last_refresh_at", started)
+            _set_meta(c, "last_attempt_at", started)
+            _set_meta(c, "last_detail", json.dumps(detail, ensure_ascii=False))
+            _set_meta(c, "last_error", " | ".join(errors)[:1000])
+            _set_meta(c, "min_stars", str(min_stars))
+            _set_meta(c, "rate_limited", "1" if rate_limited else "0")
+            if rate_limited:
+                # 按 GitHub 返回的 Retry-After / X-RateLimit-Reset 精确退避（拿不到才用默认分钟数）
+                bt = backoff_at or (datetime.now() + timedelta(minutes=RATE_LIMIT_BACKOFF_MIN))
+                _set_meta(c, "rate_limited_until", bt.strftime("%Y-%m-%d %H:%M:%S"))
+            else:
+                _set_meta(c, "rate_limited_until", "")
+            if remaining is not None:
+                _set_meta(c, "rate_remaining", str(remaining))
             c.commit()
 
-        # 只有真的抓成功过，才推进"上次成功时间"（避免失败也显示新鲜）
-        if touched or detail["dependencies"]["ok"]:
-            _set_meta(c, "last_refresh_at", started)
-        _set_meta(c, "last_attempt_at", started)
-        _set_meta(c, "last_detail", json.dumps(detail, ensure_ascii=False))
-        _set_meta(c, "last_error", " | ".join(errors)[:1000])
-        _set_meta(c, "min_stars", str(min_stars))
-        _set_meta(c, "rate_limited", "1" if rate_limited else "0")
-        if rate_limited:
-            backoff = (datetime.now() + timedelta(minutes=RATE_LIMIT_BACKOFF_MIN)).strftime("%Y-%m-%d %H:%M:%S")
-            _set_meta(c, "rate_limited_until", backoff)
-        else:
-            _set_meta(c, "rate_limited_until", "")
-        if remaining is not None:
-            _set_meta(c, "rate_remaining", str(remaining))
-        c.commit()
+            counts = _counts(c)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[tech_radar] refresh 失败：%s", e)
+            return {"ok": False, "error": str(e)[:300]}
+        finally:
+            c.close()
 
-        counts = _counts(c)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[tech_radar] refresh 失败：%s", e)
-        return {"ok": False, "error": str(e)[:300]}
+        return {
+            "ok": bool(touched or detail["dependencies"]["ok"]),
+            "errors": errors,
+            "detail": detail,
+            "counts": counts,
+            "last_refresh_at": _get_meta("last_refresh_at"),
+            "rate_limited": rate_limited,
+            "rate_remaining": remaining,
+            "quota": q,
+            "min_stars": min_stars,
+            "has_token": bool(os.getenv("GITHUB_TOKEN", "").strip()),
+        }
     finally:
-        c.close()
-
-    return {
-        "ok": bool(touched or detail["dependencies"]["ok"]),
-        "errors": errors,
-        "detail": detail,
-        "counts": counts,
-        "last_refresh_at": _get_meta("last_refresh_at"),
-        "rate_limited": rate_limited,
-        "rate_remaining": remaining,
-        "min_stars": min_stars,
-        "has_token": bool(os.getenv("GITHUB_TOKEN", "").strip()),
-    }
+        _REFRESH_LOCK.release()
 
 
 def _counts(c: sqlite3.Connection) -> dict:
@@ -471,6 +593,10 @@ def stats() -> dict:
     cooldown_until = (attempt_dt + timedelta(minutes=MANUAL_COOLDOWN_MIN)).strftime("%Y-%m-%d %H:%M:%S") if attempt_dt else ""
     rl_until = _get_meta("rate_limited_until") or ""
     rl_active = bool(_parse(rl_until) and _parse(rl_until) > now)
+    try:
+        quota = json.loads(_get_meta("quota_json") or "{}")
+    except Exception:  # noqa: BLE001
+        quota = {}
     return {
         "total": counts.get("total", 0),
         "counts": counts,
@@ -489,6 +615,7 @@ def stats() -> dict:
         "refresh_days": REFRESH_DAYS,
         "manual_cooldown_min": MANUAL_COOLDOWN_MIN,
         "rate_remaining": _get_meta("rate_remaining"),
+        "quota": quota,   # {"ok":true,"search":{limit,remaining,reset},"core":{...},"at":...}
         "min_stars": int(_get_meta("min_stars") or DEFAULT_MIN_STARS),
         "cache_minutes": CACHE_MINUTES,
         "stale": stale,

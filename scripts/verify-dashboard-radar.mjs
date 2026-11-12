@@ -30,7 +30,7 @@ const nextAt=/下次自动抓取/.test(cardText);
 const refreshBtn=card.getByRole('button',{name:/刷新/}).first();
 const disabled=await refreshBtn.isDisabled().catch(()=>null);
 console.log('节奏显示:',{每3天刷新:cadence,下次自动抓取:nextAt,刷新按钮禁用:disabled},
-  '| 限流标记:',/限流/.test(cardText));
+  '| 配额显示:',/配额\s*\d+\/\d+/.test(cardText), '| 限流标记(应为 false):',/限流退避|暂停至/.test(cardText));
 await p.screenshot({path:'docs/04-开发文档/assets/model-test-ui/dashboard-radar.png',fullPage:false});
 console.log('页面错误:',errs.length?errs:'无');
 await b.close();

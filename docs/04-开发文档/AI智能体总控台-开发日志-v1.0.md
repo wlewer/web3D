@@ -33,6 +33,20 @@
 - `node scripts/verify-tech-radar-cadence.mjs`（新增）：stats 显示 `refresh_days=3 / next_refresh_at=11-15 09:11 / cooldown_until=11-12 09:41`，两次手动刷新均 `reason=cooldown`，`force=false` 返回"3 天内有效"；
 - `node scripts/verify-dashboard-radar.mjs`：`{每3天刷新:true, 下次自动抓取:true, 刷新按钮禁用:true}`，页面无报错；截图 `docs/04-开发文档/assets/model-test-ui/dashboard-radar.png`。
 
+**追加（同日，用户："不要做到被限流，好好避免设计合理抓取"）**
+
+只"降低频率"不够——一轮抓取仍是 7 条搜索 + 最多 18 次 core，撞车照样 403。补两道**预防性**闸：
+1. **并发闸**：`threading.Lock` 非阻塞获取，启动补抓/定时/手动撞车时第二次直接 `reason=busy`（撞车=双倍突发，是最常见的 403 来源）；
+2. **配额预检**：抓取前先 `GET /rate_limit`（该接口**不消耗配额**，5 分钟缓存）：
+   - `search.remaining < 7` → 不发任何请求，直接写 `rate_limited_until = reset`，返回 `reason=quota`；
+   - `core.remaining < 2×待抓依赖数` → **只跳过依赖库**，搜索照抓，并写明原因，下轮自动补；
+3. **精确退避**：403 时读 `Retry-After` / `X-RateLimit-Reset` 决定退避到几点，不再拍脑袋固定 60 分钟；
+4. UI 增加 `配额 10/10`（hover 看 search/core），并把"上次被限流"的橙色标签去掉——只在**当前真处于退避期**才亮红标。
+
+**线上实测（10:14，修复后第一次真实抓取）**：`ok:true`、6 个分类全部 ok（58 条）、`errors:[]`、
+`quota.search=10/10`、`core=58/60`、`rate_limited=false`、`last_error=""`；立即再点刷新 → `reason=cooldown`。
+单测 `test_tech_radar.py` → **12 passed**（新增：配额不足不发请求 / 并发 busy / core 不足只跳依赖 / Retry-After 精确退避）。
+
 **文档**：`docs/02-设计文档/开源技术雷达-设计与抓取口径-v1.0.md` §10；验收清单 6.14/6.19。
 
 ---
