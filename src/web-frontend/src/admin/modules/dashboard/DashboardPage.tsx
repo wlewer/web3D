@@ -313,7 +313,7 @@ const Dashboard: React.FC = () => {
           {/* 后：平台健康（上）+ 时间/趋势/巡检入口（下），整体靠最右 */}
           <div
             data-group="status"
-            style={{ flex: '2 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'flex-end', gap: 6, paddingLeft: 12, borderLeft: '1px solid #f0f0f0' }}
+            style={{ flex: '2 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-evenly', alignItems: 'center', textAlign: 'center', gap: 0, paddingLeft: 12, borderLeft: '1px solid #f0f0f0' }}
           >
             <Space size={6}>
               <Badge status={statusUi.badge} />
