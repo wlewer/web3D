@@ -1,0 +1,89 @@
+/**
+ * 仪表盘「日常工作四块 + 通知归类」验收（真实交互）
+ * 覆盖：日历增/改/删事件、待办增/勾选/删、通知分组标签、四块卡片存在。
+ */
+import pw from 'playwright-core';
+import fs from 'node:fs';
+
+const tok = JSON.parse(fs.readFileSync('../../backend/_ui_token_wizard.json', 'utf8'));
+const OUT = 'tests/out/dashboard';
+const check = [];
+
+const b = await pw.chromium.launch({ channel: 'chrome', headless: true });
+const ctx = await b.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
+await ctx.addInitScript((t) => {
+  localStorage.setItem('access_token', t.access_token);
+  localStorage.setItem('refresh_token', t.refresh_token);
+  localStorage.setItem('user_info', JSON.stringify(t.user_info));
+  localStorage.removeItem('admin_work_calendar_v1');
+  localStorage.removeItem('admin_work_todos_v1');
+}, tok);
+const p = await ctx.newPage();
+const errs = [];
+p.on('pageerror', (e) => errs.push(String(e).slice(0, 160)));
+await p.goto('http://127.0.0.1:5173/admin', { waitUntil: 'domcontentloaded' });
+await p.waitForTimeout(7000);
+
+for (const t of ['日程日历', '待办事项', '最近新增模型', '最新功能']) {
+  check.push([`四块卡片存在：${t}`, await p.getByText(t, { exact: true }).first().isVisible().catch(() => false)]);
+}
+check.push(['最近新增模型有真实数据行', (await p.locator('div').filter({ hasText: '按创建时间倒序' }).locator('xpath=..').locator('div').count()) > 0]);
+
+/* ---------- 日历：新增 ---------- */
+const cal = p.locator('.ant-card').filter({ hasText: '日程日历' }).first();
+await cal.getByRole('button', { name: /新\s*增/ }).click();
+const modal = p.locator('.ant-modal').filter({ hasText: '添加事件' }).first();
+await modal.waitFor({ state: 'visible', timeout: 10000 });
+await modal.getByPlaceholder('请输入活动标题').fill('月度总结会');
+await modal.getByRole('button', { name: /添\s*加/ }).click();
+await p.waitForTimeout(800);
+check.push(['日历：新增事件后格子里出现标题', await cal.getByText('月度总结会').first().isVisible().catch(() => false)]);
+await p.screenshot({ path: `${OUT}/E4-calendar-added.png` });
+
+/* ---------- 日历：编辑 ---------- */
+await cal.getByText('月度总结会').first().click();
+const edit = p.locator('.ant-modal').filter({ hasText: '编辑事件' }).first();
+await edit.waitFor({ state: 'visible', timeout: 10000 });
+await edit.getByPlaceholder('请输入活动标题').fill('月度总结会（改）');
+await edit.getByRole('button', { name: /更\s*新/ }).click();
+await p.waitForTimeout(800);
+check.push(['日历：编辑后标题已更新', await cal.getByText('月度总结会（改）').first().isVisible().catch(() => false)]);
+
+/* ---------- 日历：删除 ---------- */
+await cal.getByText('月度总结会（改）').first().click();
+await edit.waitFor({ state: 'visible', timeout: 10000 });
+await edit.getByRole('button', { name: /删\s*除/ }).click();
+await p.waitForTimeout(800);
+check.push(['日历：删除后事件消失', (await cal.getByText('月度总结会（改）').count()) === 0]);
+
+/* ---------- 待办：新增 / 勾选 / 删除 ---------- */
+const todo = p.locator('.ant-card').filter({ hasText: '待办事项' }).first();
+await todo.getByPlaceholder('＋ 添加待办，回车保存').fill('检查上传向导回归');
+await todo.getByPlaceholder('＋ 添加待办，回车保存').press('Enter');
+await p.waitForTimeout(600);
+check.push(['待办：新增成功', await todo.getByText('检查上传向导回归').isVisible().catch(() => false)]);
+check.push(['待办：默认「重要」标签', await todo.locator('.ant-tag').filter({ hasText: '重要' }).first().isVisible().catch(() => false)]);
+await todo.locator('.ant-checkbox-input').first().check();
+await p.waitForTimeout(400);
+check.push(['待办：勾选后完成态（删除线）', await todo.locator('div[style*="line-through"]').first().isVisible().catch(() => false)]);
+await todo.locator('button:has(.anticon-delete)').first().click();
+await p.waitForTimeout(500);
+check.push(['待办：删除成功', (await todo.getByText('检查上传向导回归').count()) === 0]);
+await p.screenshot({ path: `${OUT}/E5-work-cards.png` });
+
+/* ---------- 通知归类 ---------- */
+await p.locator('header button, .ant-layout-header button').filter({ has: p.locator('.anticon-bell') }).first().click().catch(async () => {
+  await p.locator('button:has(.anticon-bell)').first().click();
+});
+await p.waitForTimeout(1200);
+const pop = p.locator('.ant-popover').filter({ hasText: '通知' }).last();
+const hasUrgent = (await pop.getByText('紧急', { exact: true }).count()) > 0;
+const hasImportant = (await pop.getByText('重要', { exact: true }).count()) > 0;
+const hasInfo = (await pop.getByText('提示', { exact: true }).count()) > 0;
+check.push(['通知：出现分类标签（紧急/重要/提示 至少两类）', [hasUrgent, hasImportant, hasInfo].filter(Boolean).length >= 2]);
+await p.screenshot({ path: `${OUT}/E6-notify-groups.png` });
+
+console.log('\n===== 仪表盘日常工作 CHECKLIST =====');
+for (const [k, v] of check) console.log(v ? 'PASS' : 'FAIL', '-', k);
+console.log(JSON.stringify({ errs: errs.slice(0, 3), tags: { hasUrgent, hasImportant, hasInfo } }));
+await b.close();

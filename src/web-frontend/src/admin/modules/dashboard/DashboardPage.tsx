@@ -16,6 +16,10 @@ import { Badge, Button, Card, Col, Divider, Row, Space, Tag, Tooltip, Typography
 import { axiosInstance } from '@/admin/core/providers';
 import { ActivityTimeline } from './components/ActivityTimeline';
 import { TechRadarCard } from './components/TechRadarCard';
+import WorkCalendarCard from './components/WorkCalendarCard';
+import TodoCard from './components/TodoCard';
+import RecentModelsCard from './components/RecentModelsCard';
+import FeatureLogCard from './components/FeatureLogCard';
 import {
   useHealthOverview,
   STATUS_UI,
@@ -317,6 +321,14 @@ const Dashboard: React.FC = () => {
             onGo={() => navigate(HEALTH_ROUTE)}
           />
         </Col>
+      </Row>
+
+      {/* ⑦ 日常工作四块：日程日历 / 待办事项 / 最近新增模型 / 最新功能（细线滚动条） */}
+      <Row gutter={[12, 12]} align="stretch">
+        <Col xs={24} sm={12} xl={6}><WorkCalendarCard /></Col>
+        <Col xs={24} sm={12} xl={6}><TodoCard /></Col>
+        <Col xs={24} sm={12} xl={6}><RecentModelsCard /></Col>
+        <Col xs={24} sm={12} xl={6}><FeatureLogCard /></Col>
       </Row>
     </div>
   );

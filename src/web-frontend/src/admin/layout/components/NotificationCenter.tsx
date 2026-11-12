@@ -26,15 +26,25 @@ const HEALTH_ROUTE = '/admin/settings/platform-health';
 
 type NotifyLevel = 'error' | 'warning' | 'processing';
 type Sev = 'high' | 'medium' | 'low';
+/** 通知归类：紧急（需立刻处理）/ 重要（要跟进）/ 提示（了解即可） */
+type NotifyCat = 'urgent' | 'important' | 'info';
 
 interface NotifyItem {
   id: string;
   level: NotifyLevel;
+  cat: NotifyCat;
   title: string;
   desc?: string;
   time?: string;
   route: string;
 }
+
+const CAT_UI: Record<NotifyCat, { label: string; color: string; order: number }> = {
+  urgent: { label: '紧急', color: 'red', order: 0 },
+  important: { label: '重要', color: 'orange', order: 1 },
+  info: { label: '提示', color: 'default', order: 2 },
+};
+const sevToCat = (sev: Sev | undefined): NotifyCat => (sev === 'high' ? 'urgent' : sev === 'medium' ? 'important' : 'info');
 
 function loadReadIds(): string[] {
   try {
@@ -81,6 +91,7 @@ export const NotificationCenter: React.FC = () => {
       list.push({
         id: `pending-review:${pending}`,
         level: 'processing',
+        cat: 'important',
         title: `${pending} 个模型待审核`,
         desc: '审核通过后才会出现在官网模型库',
         route: '/admin/models',
@@ -102,6 +113,7 @@ export const NotificationCenter: React.FC = () => {
       list.push({
         id: `perf:${perfRows.length}`,
         level: 'processing',
+        cat: 'info',
         title: `慢请求 ${perfRows.length} 类`,
         desc: `最慢：${perfRows[0].route || '-'}（${String(perfRows[0].message || '').slice(0, 50)}）`,
         time: perfRows[0].last_seen,
@@ -119,6 +131,7 @@ export const NotificationCenter: React.FC = () => {
       list.push({
         id: `runtime:${key}:${row.count || 1}`,
         level: sev === 'high' ? 'error' : sev === 'medium' ? 'warning' : 'processing',
+        cat: sevToCat(sev),
         title: `${row.kind === 'perf' ? '慢请求' : '运行时异常'}${count > 1 ? ` ×${count}` : ''}${row.route ? ` · ${row.route}` : ''}`,
         desc: row.message,
         time: row.last_seen,
@@ -130,18 +143,28 @@ export const NotificationCenter: React.FC = () => {
       list.push({
         id: `health:${key}`,
         level: row.severity === 'high' ? 'error' : row.severity === 'medium' ? 'warning' : 'processing',
+        cat: sevToCat(row.severity),
         title: `${row.kind || row.check_name}${count > 1 ? ` ×${count}` : ''}`,
         desc: [row.scope, row.detail || row.subject].filter(Boolean).join(' · '),
         time: row.last_seen,
         route: HEALTH_ROUTE,
       });
     });
-    return list;
+    // 紧急→重要→提示；同级按时间倒序（最新的在上面）
+    return list.sort((a, b) => (CAT_UI[a.cat].order - CAT_UI[b.cat].order)
+      || String(b.time || '').localeCompare(String(a.time || '')));
   }, [openIssues, pending, runtime]);
 
   const unread = useMemo(() => items.filter((i) => !readIds.includes(i.id)), [items, readIds]);
   // 铃铛颜色 = 未读里最高等级（紧急一眼可见）
+  const catCounts = useMemo(() => ({
+    urgent: unread.filter((i) => i.cat === 'urgent').length,
+    important: unread.filter((i) => i.cat === 'important').length,
+    info: unread.filter((i) => i.cat === 'info').length,
+  }), [unread]);
   const bellColor = useMemo(() => {
+    if (unread.some((i) => i.cat === 'urgent')) return '#cf1322';
+    if (unread.some((i) => i.cat === 'important')) return '#d46b08';
     const rank: Record<string, number> = { error: 3, warning: 2, processing: 1 };
     let top = 'default';
     let best = 0;
@@ -172,6 +195,9 @@ export const NotificationCenter: React.FC = () => {
         <Space size={6}>
           <Text strong>{tf('通知')}</Text>
           {unread.length > 0 && <Tag color="red" style={{ marginInlineEnd: 0 }}>{unread.length} 未读</Tag>}
+          {catCounts.urgent > 0 && <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 11 }}>紧急 {catCounts.urgent}</Tag>}
+          {catCounts.important > 0 && <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 11 }}>重要 {catCounts.important}</Tag>}
+          {catCounts.info > 0 && <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>提示 {catCounts.info}</Tag>}
         </Space>
         <Button type="link" size="small" disabled={unread.length === 0} onClick={() => markRead(items.map((i) => i.id))}>
           全部已读
@@ -185,29 +211,44 @@ export const NotificationCenter: React.FC = () => {
             description={loading ? '加载中…' : '暂无通知（巡检无异常、无待审模型）'}
             style={{ padding: '20px 0', fontSize: 12 }}
           />
-        ) : items.map((item) => {
-          const isUnread = !readIds.includes(item.id);
+        ) : (['urgent', 'important', 'info'] as NotifyCat[]).map((cat) => {
+          const rows = items.filter((i) => i.cat === cat);
+          if (!rows.length) return null;
+          const ui = CAT_UI[cat];
           return (
-            <div
-              key={item.id}
-              onClick={() => go(item)}
-              onMouseEnter={(e) => { e.currentTarget.style.background = '#fafafa'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-              style={{ display: 'flex', gap: 10, padding: '9px 6px', borderBottom: '1px solid #f5f5f5', cursor: 'pointer', alignItems: 'flex-start' }}
-            >
-              <span style={{ marginTop: 6, flex: 'none' }}><Badge status={item.level as 'default' | 'error' | 'warning' | 'processing' | 'success'} /></span>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 13, fontWeight: isUnread ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {item.title}
-                </div>
-                {item.desc && (
-                  <div style={{ fontSize: 12, color: '#8c8c8c', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.desc}>
-                    {item.desc}
-                  </div>
-                )}
-                {item.time && <div style={{ fontSize: 11, color: '#bfbfbf' }}>{item.time}</div>}
+            <div key={cat}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 6px 3px' }}>
+                <Tag color={ui.color} style={{ marginInlineEnd: 0, fontSize: 11 }}>{tf(ui.label)}</Tag>
+                <Text type="secondary" style={{ fontSize: 11 }}>{rows.length}</Text>
               </div>
-              {isUnread && <span style={{ width: 6, height: 6, borderRadius: 3, background: '#ff4d4f', marginTop: 7, flex: 'none' }} />}
+              {rows.map((item) => {
+                const isUnread = !readIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => go(item)}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = '#fafafa'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                    style={{ display: 'flex', gap: 10, padding: '8px 6px', borderBottom: '1px solid #f5f5f5', cursor: 'pointer', alignItems: 'flex-start' }}
+                  >
+                    <span style={{ marginTop: 6, flex: 'none' }}>
+                      <Badge status={item.level as 'default' | 'error' | 'warning' | 'processing' | 'success'} />
+                    </span>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: isUnread ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.title}
+                      </div>
+                      {item.desc && (
+                        <div style={{ fontSize: 12, color: '#8c8c8c', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.desc}>
+                          {item.desc}
+                        </div>
+                      )}
+                      {item.time && <div style={{ fontSize: 11, color: '#bfbfbf' }}>{String(item.time).slice(5, 16).replace('T', ' ')}</div>}
+                    </div>
+                    {isUnread && <span style={{ width: 6, height: 6, borderRadius: 3, background: '#ff4d4f', marginTop: 7, flex: 'none' }} />}
+                  </div>
+                );
+              })}
             </div>
           );
         })}
