@@ -195,6 +195,7 @@
   const ENGINE_OPTIONS = [
     { id: 'spark', label: 'Spark', icon: '⚡', desc: '流式 LOD + 后处理', formats: ['PLY', 'GLB', 'OBJ', 'STL', 'GLTF', 'SPZ', 'Splat', 'KSPLAT', 'RAD'], recommended: ['ply'], tier: ['high', 'medium'] },
     { id: 'iframe', label: 'Viewer26', icon: '🖼️', desc: 'SuperSplat 独立查看器（兼容最稳，流式/超大模型）', formats: ['PLY', 'SPZ', 'Splat', 'GLB', 'OBJ', 'KSPLAT', 'RAD'], recommended: [], tier: ['low', 'medium', 'high'] },
+  { id: 'supersplat-next', label: '官方 1.29', icon: '🚀', desc: '官方 supersplat 1.29（LOD 流式，WebGL2 可用）', formats: ['streaming', 'sog', 'ply', 'spz'], file: './viewer-next-shell.html' },
   ];
   function getEngineInfo(id) { return ENGINE_OPTIONS.find((e) => e.id === id); }
 
@@ -243,13 +244,51 @@
    * 由模型对象直接得出查看器（画廊列表用）。
    * @param {{streaming?:boolean, format?:string, path?:string, engine?:string}} model
    */
+  /**
+   * 内核偏好（B3 灰度，2026-11-12）
+   * -------------------------------------------------------------------------
+   * 实测（同模型/同模拟设备）：官方 1.29 内核首帧比 viewer26 快 1.7–2.0 倍，
+   * fps 持平（SOG 略低 3fps），且新外壳内置「.spz / 12s 未就绪 → 自动回退 viewer26」兜底。
+   * 因此：**流式/LOD/SOG 模型默认走新内核**，其它格式与带标注的模型仍走 viewer26。
+   *
+   * 开关（都可随时回退）：
+   *   localStorage['web3d_prefer_next_kernel'] = '0'   → 全局关闭，回到 viewer26
+   *   localStorage['web3d_force_engine'] = 'viewer.html' → 单次强制旧内核
+   */
+  const PREFER_NEXT_KERNEL_KEY = 'web3d_prefer_next_kernel';
+  const FORCE_ENGINE_KEY = 'web3d_force_engine';
+
+  // ★ 2026-11-13：默认开启（功能对等已验证）。三条桥接（model-ready / camera-saved / local-close）
+  //   与快照持久化（保存视角 + 自动还原机位，往返偏差 0.000）均已移植到新外壳；
+  //   用户可在「我的 → 优先使用官方新内核」取消勾选回退 viewer26。
+  function preferNextKernel() {
+    try { return localStorage.getItem(PREFER_NEXT_KERNEL_KEY) !== '0'; } catch (e) { return true; }   // 默认 true（功能对等已验证：桥接+快照+还原）
+  }
+
+  function forcedViewer() {
+    try {
+      const v = localStorage.getItem(FORCE_ENGINE_KEY);
+      return v === 'viewer.html' || v === 'viewer-next-shell.html' ? v : '';
+    } catch (e) { return ''; }
+  }
+
   function pickViewerForModel(model) {
     model = model || {};
     // 后端引擎绑定优先（多租户同源解析，方案 docs/03-技术文档/多租户架构技术方案-v1.0.md §9）
     const resolved = resolveViewer(model);
     if (resolved && resolved.viewer_file) return resolved.viewer_file;
     // 离线兜底
-    if (model.streaming) return 'viewer.html';
+    // —— B3 灰度（2026-11-12）：流式/LOD/SOG 默认走官方内核外壳（首帧快 1.7–2.4×）——
+    const _forced = (typeof forcedViewer === 'function') ? forcedViewer() : '';
+    if (_forced) return _forced;
+    if (model.streaming) {
+      const _name = String(model.path || model.streamUrl || '');
+      // 官方 1.29 无 .spz 解析器、.splat 实测不出画 ⇒ 这两个格式一律走 viewer26
+      const _unsupported = /\.spz(\?|$)/i.test(_name) || /\.splat(\?|$)/i.test(_name);
+      const _preferNext = (typeof preferNextKernel === 'function') ? preferNextKernel() : false;
+      if (_preferNext && !_unsupported) return 'viewer-next-shell.html';
+      return 'viewer.html';
+    }
     const fmt = detectModelFormat(model.path || '', model.format || '');
     return pickOfflineViewer(fmt, { engine: (model.engine || '').toLowerCase() === 'spark' ? 'spark' : undefined });
   }

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Viewer Bridge · 内核适配层</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #060614; overflow: hidden; }
+  iframe { border: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<!--
+  通用内核适配层（Viewer Bridge）—— 规范 v1
+  ===========================================================================
+  目的：**内核可换、参数总线不变**。产品侧（官网/App）永远只发这一套参数
+  （content / camera / modelTransform / poster / budget / noui / noanim），
+  由本层按 bridge-config.json 的声明，翻译成「当前内核真正认识的参数」。
+
+  ⇒ 以后官方开源升级（1.30/1.40…）只需要：
+     ① 复制一个目录：/app/viewer-bridge/<新engineKey>/index.html（本文件原样）
+     ② 写它的 bridge-config.json（viewerPath + capabilities + paramMap）
+     ③ 产品灰度指向新 engineKey
+    业务代码 **一行都不用改**。
+
+  关键契约：
+    · capabilities.native=true 的参数 → 直传
+    · native=false 且 via=settings → 由本层在内存生成 settings（Blob URL）后传 ?settings=
+    · native=false 且 via=cameraCompensation → 把 modelTransform 预乘到相机
+    · paramMap.to=null → 静默丢弃（官方不认的参数不会导致报错）
+-->
+<iframe id="host" allow="fullscreen; xr-spatial-tracking" allowfullscreen></iframe>
+<script>
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  // 配置位置：默认同目录 bridge-config.json；可用 ?bridgeConfig=<url> 覆盖
+  var cfgUrl = q.get('bridgeConfig') || './bridge-config.json';
+
+  function num(v, d) { var n = Number(v); if (Number.isFinite(n)) return n; return d; }
+  function parseJson(s) { try { return JSON.parse(s || 'null'); } catch (e) { return null; } }
+
+  /** 旧内核机位 → 官方 settings.cameras[0].initial */
+  function cameraFromLegacy(cam) {
+    if (!cam || !Array.isArray(cam.position) || cam.position.length < 3) return null;
+    var eye = [num(cam.position[0], 0), num(cam.position[1], 0), num(cam.position[2], 0)];
+    var target = null;
+    if (Array.isArray(cam.target) && cam.target.length >= 3) {
+      target = [num(cam.target[0], 0), num(cam.target[1], 0), num(cam.target[2], 0)];
+    } else if (Array.isArray(cam.angles) && cam.angles.length >= 2) {
+      var D = Math.PI / 180;
+      var pitch = num(cam.angles[0], 0) * D;
+      var yaw = num(cam.angles[1], 0) * D;
+      var fwd = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+      var dist = num(cam.distance, 1) || 1;
+      target = [eye[0] + fwd[0] * dist, eye[1] + fwd[1] * dist, eye[2] + fwd[2] * dist];
+    }
+    if (!target) return null;
+    return { position: eye, target: target, fov: num(cam.fov, 50) };
+  }
+
+  /** modelTransform 预乘到相机（官方不应用该变换） */
+  function compensate(initial, mt) {
+    if (!initial || !mt) return initial;
+    var rot = mt.rotation;
+    if (!Array.isArray(rot) || rot.length < 3) return initial;
+    if (!rot.some(function (v) { return Math.abs(num(v, 0)) > 1e-6; })) return initial;
+    var rx = num(rot[0], 0), ry = num(rot[1], 0), rz = num(rot[2], 0);
+    var cx = Math.cos(rx), sx = Math.sin(rx);
+    var cy = Math.cos(ry), sy = Math.sin(ry);
+    var cz = Math.cos(rz), sz = Math.sin(rz);
+    var R = [
+      [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+      [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+      [-sy, cy * sx, cy * cx]
+    ];
+    var sc = num(mt.scale, 1) || 1;
+    var off = Array.isArray(mt.position) ? mt.position : [0, 0, 0];
+    function toWorld(v) {
+      var x = num(v[0], 0) * sc, y = num(v[1], 0) * sc, z = num(v[2], 0) * sc;
+      return [
+        R[0][0] * x + R[0][1] * y + R[0][2] * z + num(off[0], 0),
+        R[1][0] * x + R[1][1] * y + R[1][2] * z + num(off[1], 0),
+        R[2][0] * x + R[2][1] * y + R[2][2] * z + num(off[2], 0)
+      ];
+    }
+    return { position: toWorld(initial.position), target: toWorld(initial.target), fov: initial.fov };
+  }
+
+  function buildUrl(cfg) {
+    var initial = cameraFromLegacy(parseJson(q.get('camera')));
+    initial = compensate(initial, parseJson(q.get('modelTransform')));
+
+    // settings：外部直接给的优先，否则用模板 + 翻译后的机位
+    var settingsUrl = null;
+    var externalSettings = q.get('settings');
+    if (externalSettings) {
+      settingsUrl = externalSettings;
+    } else {
+      var base = JSON.parse(JSON.stringify((cfg.defaults && cfg.defaults.settings) || {}));
+      base.cameras = initial ? [{ initial: { position: initial.position, target: initial.target, fov: initial.fov } }] : [];
+      try {
+        settingsUrl = URL.createObjectURL(new Blob([JSON.stringify(base)], { type: 'application/json' }));
+      } catch (e) { settingsUrl = null; }
+    }
+
+    // 按 paramMap 直传（只传 passThrough=true 的）
+    var parts = [];
+    var map = cfg.paramMap || {};
+    Object.keys(map).forEach(function (k) {
+      var m = map[k] || {};
+      if (!m.passThrough) return;
+      var v = q.get(k);
+      if (v == null || v === '') return;
+      parts.push(encodeURIComponent(m.to || k) + '=' + encodeURIComponent(v));
+    });
+    if (settingsUrl) parts.push('settings=' + encodeURIComponent(settingsUrl));
+    // 配置声明要固定注入的参数（如 posterguard）
+    var inj = cfg.alwaysInject || {};
+    Object.keys(inj).forEach(function (k) { parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(inj[k]))); });
+
+    return {
+      url: (cfg.viewerPath || './../supersplat-viewer-next/index.html') + '?' + parts.join('&'),
+      hasCamera: !!initial,
+      hasModelTransform: !!parseJson(q.get('modelTransform')),
+      settingsUrl: settingsUrl,
+    };
+  }
+
+  var frame = document.getElementById('host');
+  window.__wbBridge = { engine: null, ready: false };
+
+  fetch(cfgUrl, { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error('config ' + r.status)); })
+    .then(function (cfg) {
+      var built = buildUrl(cfg);
+      window.__wbBridge = {
+        engine: cfg.engineKey, version: cfg.version, ready: true,
+        hasCamera: built.hasCamera, hasModelTransform: built.hasModelTransform,
+        capabilities: cfg.capabilities, target: built.url,
+      };
+      frame.src = built.url;
+    })
+    .catch(function (err) {
+      // 配置读取失败 ⇒ 退化直连（保证有画）
+      window.__wbBridge = { engine: 'fallback-direct', ready: true, error: String(err) };
+      var parts = [];
+      ['content', 'poster', 'budget', 'noui', 'noanim', 'settings'].forEach(function (k) {
+        var v = q.get(k); if (v) parts.push(k + '=' + encodeURIComponent(v));
+      });
+      frame.src = './../supersplat-viewer-next/index.html?' + parts.join('&');
+    });
+})();
+</script>
+</body>
+</html>

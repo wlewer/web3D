@@ -17,7 +17,9 @@
         ██     AABB 射线打偏 ⇒ doPick 的【最终 null 处】必须保留 pickSurface 兜底   ██
         ██     （Promise.race 1.2s）——删掉它 = 展厅单击双击全部无声失效             ██
         ██  ③ 改完 m08/m12/m27 任意 mod，必须:                                     ██
-        ██     a. bump index.html 里对应 <script> 的 ?_cb= 版本号                  ██
+        ██     a. bump index.html 里对应 <script src="./telemetry.js?v=5"></script>
+<script src="./poster-guard.js?v=1"></script>
+<script> 的 ?_cb= 版本号                  ██
         ██     b. 同步 bump ShowcasePage.tsx 的 VIEWER_VERSION（iframe 文档缓存戳） ██
         ██     ——漏 b ⇒ 展厅 modal 的 iframe 用旧文档，刷新也「不生效」             ██
         ██████████████████████████████████████████████████████████████████████████

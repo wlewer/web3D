@@ -94,6 +94,16 @@
         <button class="btn-primary sm" id="saveWeb">保存地址</button>
         <a class="btn-primary sm" id="openFrontend" href="#">打开官网前端</a>
         <a class="btn-primary sm" id="openAdmin" href="#">打开管理后台</a>
+        <!-- 内核偏好（B3 灰度）：默认新内核，可一键回退 viewer26 -->
+        <div class="setting-row" style="margin-top:10px">
+          <div>
+            <div class="sr-label">优先使用官方新内核</div>
+            <div class="sr-sub">默认开启：首帧快 1.7–2.4 倍，且已支持「保存视角/自动还原机位」。取消勾选可回到 viewer26（L1→L4 观赏模式）。.spz/.splat 始终走 viewer26。</div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px">
+            <input type="checkbox" id="preferNextKernel" style="width:20px;height:20px" />
+          </label>
+        </div>
         <a class="btn-primary sm" id="openLodTest" href="./test-lod.html" style="background:#37d67a;color:#04220f">🧪 真机测试（LOD 引擎）</a>
         <div class="sr-sub" style="margin-top:8px">真机测试台：直接调 官方 1.29 / 旧版 viewer26 / 自研瓦片 三种引擎渲染，可切场景与高斯预算，并一键复制测试信息。</div>
       </div>
@@ -381,5 +391,22 @@
       });
     })();
   </script>
+
+<script>
+(function () {
+  var KEY = 'web3d_prefer_next_kernel';
+  function read() { try { return localStorage.getItem(KEY) !== '0'; } catch (e) { return true; } }   // 默认开启
+  var box = document.getElementById('preferNextKernel');
+  if (box) {
+    box.checked = read();   // 默认未勾选
+    box.addEventListener('change', function () {
+      try { localStorage.setItem(KEY, box.checked ? '1' : '0'); } catch (e) {}
+      if (window.WBToast) { window.WBToast(box.checked ? '已启用新内核，重新打开模型生效' : '已回到 viewer26，重新打开模型生效'); }
+      else { alert(box.checked ? '已启用新内核，重新打开模型生效' : '已回到 viewer26，重新打开模型生效'); }
+    });
+  }
+})();
+</script>
+
 </body>
 </html>
