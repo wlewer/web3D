@@ -58,6 +58,31 @@ const DRAG_WRITE_INTERVAL_MS = 33;
  *   （pickPoint 是否命中、可用盒来源与范围、最终落点坐标）。
  *   默认关闭、纯 console.log、不改任何行为 —— 排查「点了没反应 / 落点埋地」的标准取证入口。
  */
+/** 点云邻域网格哈希（建索引 / 查询共用同一份，避免两处写法漂移导致查不到点） */
+const splatGridHash = (ix: number, iy: number, iz: number): number =>
+  (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) | 0;
+
+/**
+ * 射线管最近点：在点集里取「到射线垂距 ≤ tolM 且沿射线 t 最小」的真实采样点。
+ * 稀疏 3DGS 单射线会从缝里穿过去（实测 486k 点房间 60% 漏检），
+ * 用它把"指到墙上"变成"吸附到墙上最近的真实点"（点本身在模型上，不会凭空造点）。
+ */
+function tubeNearestPoint(
+  pts: Float32Array, ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number, tolM: number,
+): { t: number; x: number; y: number; z: number } | null {
+  const tol2 = tolM * tolM;
+  let bestT = Infinity, bi = -1;
+  for (let i = 0; i < pts.length; i += 3) {
+    const px = pts[i] - ox, py = pts[i + 1] - oy, pz = pts[i + 2] - oz;
+    const t = px * dx + py * dy + pz * dz;
+    if (t <= 0 || t >= bestT) continue;
+    const perp2 = px * px + py * py + pz * pz - t * t;
+    if (perp2 <= tol2) { bestT = t; bi = i; }
+  }
+  return bi < 0 ? null : { t: bestT, x: pts[bi], y: pts[bi + 1], z: pts[bi + 2] };
+}
+
 const SC_DIAG =
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('scdiag') === '1';
 const clampSceneAnchor = (a: [number, number, number], bounds: SceneBounds): [number, number, number] => {
@@ -108,9 +133,10 @@ import { useSceneInstances, useViewerHostReady, type ModelMetrics } from '../hoo
 import { useInstanceMotion } from '../hooks/useInstanceMotion';
 import { usePanelSurfaces } from '../hooks/usePanelSurfaces';
 import { useSceneOverlay } from '../hooks/useSceneOverlay';
-import { MAX_SCENE_CARDS, cardsOf, createCardId, type SceneCard } from '../types';
+import { MAX_SCENE_CARDS, cardWorldAnchor, cardsOf, createCardId, worldToInstanceAnchor, type SceneCard } from '../types';
 import { getCardSubTool } from './toolbar/toolRegistry';
 import { OverlayLayer } from '@/overlay/OverlayLayer';
+import { resolvePanelRenderMode } from '@/overlay/buildOverlaySpecs';
 import { useNoteSigns } from '../hooks/useNoteSigns';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
@@ -340,6 +366,8 @@ export function SceneCanvas({
   onSelectedWaypointIdChange,
   /** ★ 选中数据面板 id（S3.4）：非空时挂 XYZ 平移 Gizmo（面板迁移），与实例 Gizmo 互斥 */
   selectedPanelId,
+  /** ★ 选中卡片 id（编辑器选中反馈：卡面描边；展厅不传） */
+  selectedCardId,
   /** ★ 外部海报（编辑器缓存的"上次画面"）+ 首帧就绪回调 */
   posterOverride,
   /** ★ 画布背景色（后台配色盘 → 用户选择） */
@@ -347,6 +375,7 @@ export function SceneCanvas({
   viewportTransparent,
   onRoomReady,
   roomBoundsRef,
+  snapCardRef,
   orbitPickMode,
   orbitFloorY,
   onOrbitFloorPick,
@@ -355,6 +384,11 @@ export function SceneCanvas({
   /** ★ 数据面板点选回写（S2）：命中面板置 id、命中实例/空白清空——页面层持有，右栏检查器消费 */
   onSelectedPanelIdChange,
   onSelectedCardIdChange,
+  renderCardActions,
+  renderPanelActions,
+  twoDMode,
+  onCardEdit,
+  onSignEdit,
   /** ★ 视角预设（顶/前/左/右）：SceneCanvas 注册 frameContentView 实现，工具栏「视角」段控件调用 */
   viewPresetRef,
   gotoCameraPoseRef,
@@ -401,8 +435,20 @@ export function SceneCanvas({
   onSelectedPanelIdChange?: (id: string | null) => void;
   /** 落卡片后选中回调（与面板同款） */
   onSelectedCardIdChange?: (id: string | null) => void;
+  /** ★ 选中卡片的就地操作条（编辑器）：内容由页面渲染，本层负责贴到卡上方 */
+  renderCardActions?: (id: string) => React.ReactNode;
+  /** ★ 选中面板（展签/大屏）的就地操作条：本层按世界锚点投影定位（随相机跟随） */
+  renderPanelActions?: (id: string) => React.ReactNode;
+  /** ★ 2D 内容模式（编辑器）：模型保持 3D，可 DOM 化的面板改走 2D 浮层 */
+  twoDMode?: boolean;
+  /** ★ 双击卡片 → 就地编辑（编辑器传；展厅不传 = 只读） */
+  onCardEdit?: (id: string, at: { x: number; y: number }) => void;
+  /** ★ 双击展签贴片 → 就地编辑（仅 component='sign'；其余面板内容来自数据源/媒体） */
+  onSignEdit?: (panelId: string, at: { x: number; y: number }) => void;
   /** ★ 选中数据面板 id（S3.4，可选）：非空即挂平移 Gizmo */
   selectedPanelId?: string | null;
+  /** ★ 选中卡片 id（可选）：编辑态卡面描边；展厅不传 */
+  selectedCardId?: string | null;
   /** ★ 编辑器自缓存海报（上次画面）；优先于模型缩略图，避免二次进入黑屏 */
   posterOverride?: string;
   /**
@@ -420,6 +466,8 @@ export function SceneCanvas({
    *   与拾取/贴地同一来源：roomGaussianBoundsRef → sceneBounds → 模型盒兜底。
    */
   roomBoundsRef?: React.MutableRefObject<(() => { center: [number, number, number]; size: [number, number, number]; minY: number } | null) | null>;
+  /** ★ 卡片「一键贴墙」：SceneCanvas 注册 (cardId)=>是否成功；壳的操作条按钮调用 */
+  snapCardRef?: React.MutableRefObject<((id: string) => boolean) | null>;
   /** ★ 环绕范围「描点划线」：开启后点画布地面即回传一个 XZ 点（壳负责拼多边形） */
   orbitPickMode?: boolean;
   orbitFloorY?: number;
@@ -766,6 +814,358 @@ export function SceneCanvas({
   /** 文档镜像（拖拽回调里读最新实例变换，用于"未拖字段保持原值"） */
   const docRef = useRef(doc);
   docRef.current = doc;
+
+  /** ★ DEV 桥（2026-11-13）：撤销栈状态/直接调用，供探针判定"按键没到"还是"栈里没记录" */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __spHistory?: unknown };
+    w.__spHistory = { canUndo, canRedo, undo, redo };
+  }, [canUndo, canRedo, undo, redo]);
+
+  /**
+   * 底模世界跨度（米）：引线「随模型大小自动放大」的口径。
+   * ★ 必须跟**其它功能同一真源**：`roomBoundsRef` 在模型刚就绪的 ~1s 内先给"精确盒"，
+   *   之后稳定在"稳健分位盒"（剔飞点）。实测同一场景 16.71m → 5.17m。
+   *   早先取最大值 ⇒ 引线按 16.71 放大 2.09×，比真实房间粗一倍。
+   *   现在轮询取**最新稳态值**（加载完成后不再跳变，探针 `_bounds_stability_probe` 可核）。
+   */
+  const [roomSpanM, setRoomSpanM] = useState(0);
+  useEffect(() => {
+    setRoomSpanM(0);
+    if (!ready) return;
+    let n = 0, t = 0;
+    /** 取值分布（保留 0.1m 精度）：getter 偶发回落到"精确盒"（含飞点，偏大）——
+     *  取**出现次数最多的值**（众数）= 稳态真源，既不会被一次落后读数带偏，也不会被溢出值放大。 */
+    const seen = new Map<number, number>();
+    const tick = () => {
+      const b = roomBoundsRef?.current?.();
+      const span = b ? Math.max(b.size[0], b.size[1], b.size[2]) : 0;
+      if (span > 0) {
+        const k = Math.round(span * 10) / 10;
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+        let bestK = 0, bestN = -1;
+        for (const [k2, c] of seen) if (c > bestN) { bestK = k2; bestN = c; }
+        setRoomSpanM(bestK);
+      }
+      if (++n >= 12) return;
+      t = window.setTimeout(tick, 500);
+    };
+    tick();
+    return () => { window.clearTimeout(t); };
+  }, [ready, doc.room?.model?.url, roomBoundsRef]);
+
+  /** ★ 引线样式：作者可调（data.overlay.leader），auto 时按场景尺寸放大（大场景 1.4px 看不见） */
+  const leaderStyle = useMemo(() => {
+    const cfg = (doc.data?.overlay as { leader?: { width?: number; dash?: number; gap?: number; auto?: boolean } } | undefined)?.leader ?? {};
+    const scale = cfg.auto === false ? 1 : Math.max(1, Math.min(4, (roomSpanM || 8) / 8));
+    const cl = (v: unknown, dflt: number, lo: number, hi: number) =>
+      Math.max(lo, Math.min(hi, typeof v === 'number' && Number.isFinite(v) ? v : dflt));
+    return { width: cl(cfg.width, 1.4, 0.6, 6) * scale, dash: cl(cfg.dash, 5, 1, 24) * scale, gap: cl(cfg.gap, 4, 1, 24) * scale };
+  }, [doc.data?.overlay, roomSpanM]);
+
+  /* ── 选中面板的就地操作条定位（2026-11-13）：世界锚点 → 屏幕，相机/拖拽变化时跟随 ── */
+  const [panelActionsPos, setPanelActionsPos] = useState<{ x: number; y: number } | null>(null);
+  /** 2D 内容模式：可 DOM 化的面板本身有浮层节点 ⇒ 操作条贴在节点上，不再走世界锚点投影 */
+  const panelActionsInNode = useMemo(() => {
+    if (!twoDMode || !selectedPanelId) return false;
+    const pn = (doc.panels ?? []).find((x) => x.id === selectedPanelId);
+    return !!pn && resolvePanelRenderMode(pn.component, 'overlay', pn.renderMode) === 'overlay';
+  }, [twoDMode, selectedPanelId, doc.panels]);
+  useEffect(() => {
+    if (!renderPanelActions || !selectedPanelId || panelActionsInNode) { setPanelActionsPos(null); return; }
+    let raf = 0;
+    let lastKey = '';
+    const tick = () => {
+      const el = stageRef.current;
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      const pn = (docRef.current.panels ?? []).find((x) => x.id === selectedPanelId);
+      if (!el || !cam || !pn || panelDraggingRef.current) {
+        if (lastKey !== '') { lastKey = ''; setPanelActionsPos(null); }
+      } else {
+        const w = panelWorldAnchor(pn, docRef.current.instances);
+        // ★ 贴到面板**上沿**（不是中心）：实例缩放同样作用到高度
+        const inst = pn.instanceId ? docRef.current.instances.find((i) => i.instanceId === pn.instanceId) : null;
+        const sc = inst?.transform?.scale ?? 1;
+        const topY = w[1] + ((pn.size?.h ?? 0.3) / 2) * sc;
+        const v = new THREE.Vector3(w[0], topY, w[2]).project(cam);
+        const r = el.getBoundingClientRect();
+        const x = (v.x * 0.5 + 0.5) * r.width;
+        const y = (-v.y * 0.5 + 0.5) * r.height;
+        const off = v.z > 1 || x < 0 || x > r.width || y < 0 || y > r.height;
+        const key = off ? 'off' : `${Math.round(x)},${Math.round(y)}`;
+        if (key !== lastKey) {
+          lastKey = key;
+          setPanelActionsPos(off ? null : { x, y: Math.max(44, y) });
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [selectedPanelId, renderPanelActions, panelActionsInNode]);
+
+  /* ── 卡片拖动（2026-11-13）：屏幕位移 → 世界锚点（挂实例折回局部）；拖动中静默、松手一次入栈 ── */
+  const [dragCardId, setDragCardId] = useState<string | null>(null);
+  const cardDragRef = useRef<null | {
+    id: string; pointerId: number; startX: number; startY: number;
+    startWorld: Vec3; moved: boolean; baseline: typeof doc; kind: 'card' | 'panel';
+    /** 按下瞬间的实例快照（自动适配 scale 可能在拖拽中途变化；换算必须与起点同一份） */
+    instSnapshot?: (typeof doc)['instances'][number];
+    /** 最近一次指针屏幕坐标（松手时按指针下方真实表面吸附） */
+    lastClient?: { x: number; y: number };
+    /** 本次拖动是否用了 Shift（=只改高度）⇒ 不许表面吸附，否则 X/Z 会被改写 */
+    shiftOnly?: boolean;
+  }>(null);
+  const [dragCardPos, setDragCardPos] = useState<Vec3 | null>(null);
+  /** ★ 瞬态拖拽偏移（屏幕 px）：只移动 DOM，不写文档/不触发 React —— 60fps 跟手的关键 */
+  const cardDragOffsetRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const cardDragLastWorldRef = useRef<Vec3 | null>(null);
+  const cardHudAtRef = useRef(0);
+  /**
+   * 松手吸附用的表面拾取（悬空引用：这两个 useCallback 声明在本文件更靠后，
+   * 直接调用会触发 use-before-declaration；声明后即时回填，指针抬起时必然已就绪）
+   */
+  const surfacePickRef = useRef<null | {
+    inst: (instanceId: string, x: number, y: number) => [number, number, number] | null;
+    /** 只认真实表面（底模深度 / 高斯点云），点天空返回 null —— 与「落点」同一把尺子 */
+    scene: (x: number, y: number) => Vec3 | null;
+  }>(null);
+  /** window 级监听清理（★ 不用节点 pointer capture：卡本身在动，指针会滑出节点 → 事件漏给画布转镜头） */
+  const cardDragListenersRef = useRef<null | (() => void)>(null);
+
+  /** 世界点 → 舞台内像素（锚点换位时用它把卡片的屏幕位置补回来） */
+  const projectWorldToStage = useCallback((w: Vec3): [number, number] | null => {
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    // ★ 必须与 OverlayKernel 同一个容器（.ov）：卡片坐标是按它算的，用 stage 会差几像素/比例
+    const el = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
+    if (!cam || !el) return null;
+    const v = new THREE.Vector3(w[0], w[1], w[2]).project(cam);
+    const r = el.getBoundingClientRect();
+    return [(v.x * 0.5 + 0.5) * r.width, (-v.y * 0.5 + 0.5) * r.height];
+  }, [viewerRef]);
+
+  const cardDragCoreMove = useCallback((id: string, clientX: number, clientY: number, shiftKey: boolean) => {
+    const drag = cardDragRef.current;
+    if (!drag || drag.id !== id) return;
+    const dx = clientX - drag.startX;
+    const dy = clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;   // 3px 内算点击（双击编辑不受影响）
+    if (!drag.moved) { drag.moved = true; setDragCardId(id); }
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    const h = stageRef.current?.clientHeight ?? 0;
+    if (!cam || (cam as unknown as { isOrthographicCamera?: boolean }).isOrthographicCamera || h <= 0) return;
+    // ★ 用**视深**（沿视线方向的 z）而不是欧氏距离：点偏离画面中心时欧氏距离更大，
+    //   世界位移会被放大 → 长距离拖动时卡片越拖越超前于手指（实测 700px 漂 ~46px）
+    const toP = new THREE.Vector3(drag.startWorld[0], drag.startWorld[1], drag.startWorld[2]).sub(cam.position);
+    const viewDepth = Math.max(0.05, toP.dot(cam.getWorldDirection(new THREE.Vector3())));
+    const wPerPx = (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2) * viewDepth) / h;
+    const world = new THREE.Vector3(drag.startWorld[0], drag.startWorld[1], drag.startWorld[2]);
+    if (shiftKey) {
+      world.y -= dy * wPerPx;   // Shift = 只改高度
+    } else {
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+      world.addScaledVector(right, dx * wPerPx).addScaledVector(up, -dy * wPerPx);
+    }
+    drag.lastClient = { x: clientX, y: clientY };
+    drag.shiftOnly = shiftKey;
+    cardDragLastWorldRef.current = [world.x, world.y, world.z];
+    // ★ 只动 DOM：内核每帧读这个偏移 → 拖动跟手 60fps，文档等松手才写一次
+    cardDragOffsetRef.current = { id, dx, dy };
+    // HUD 降频到 ~10Hz（逐帧 setState 会让整个 SceneCanvas 每帧重渲染）
+    const nowHud = performance.now();
+    if (nowHud - (cardHudAtRef.current || 0) > 100) {
+      cardHudAtRef.current = nowHud;
+      setDragCardPos([world.x, world.y, world.z]);
+    }
+    viewerRef.current?.requestRender?.();
+  }, [viewerRef]);
+
+  const cardDragFinish = useCallback((id: string) => {
+    const drag = cardDragRef.current;
+    if (!drag || drag.id !== id) return;
+    cardDragRef.current = null;
+    setDragCardId(null);
+    setDragCardPos(null);
+    cardDragOffsetRef.current = null;
+    if (cardDragListenersRef.current) { cardDragListenersRef.current(); cardDragListenersRef.current = null; }
+    // ★ 松手才写文桳一次：位置换算 → 一次 commit（一步撤销）
+    const p = cardDragLastWorldRef.current;
+    cardDragLastWorldRef.current = null;
+    if (drag.moved && p) {
+      const d = docRef.current;
+      const inst = drag.instSnapshot ?? (drag.kind === 'card'
+        ? (() => { const c = cardsOf(d.data).find((x) => x.id === id); return c?.instanceId ? d.instances.find((i) => i.instanceId === c.instanceId) : null; })()
+        : (() => { const pn = (d.panels ?? []).find((x) => x.id === id); return pn?.instanceId ? d.instances.find((i) => i.instanceId === pn.instanceId) : null; })());
+      // ★ 2026-11-13 用户：圆点必须"贴墙在模型上"——
+      //   指针下方有真实表面 → 圆点落到该表面；**没有 → 圆点原地不动**（绝不悬空），
+      //   这次拖动改为记到卡片的像素偏移 offsetPx 上（卡跟手、点不跑）。
+      let anchor: Vec3 = inst ? worldToInstanceAnchor(p, inst) : p;
+      let nextOffset: [number, number] | null = null;
+      const lc = drag.lastClient;
+      const pickers = surfacePickRef.current;
+      if (drag.kind === 'card' && !drag.shiftOnly && lc) {
+        const cur = cardsOf(d.data).find((c) => c.id === id);
+        let hitWorld: Vec3 | null = null;
+        if (pickers) {
+          // 命中点是世界坐标：必须经 worldToInstanceAnchor 折回**锚点域**
+          //（viewer 的 worldToLocal 与卡片锚点链含不同基准，直接拿局部坐标会错位 ≈1m，实测）
+          if (inst) hitWorld = pickers.inst(inst.instanceId, lc.x, lc.y);
+          else if (d.room?.model) hitWorld = pickers.scene(lc.x, lc.y);
+        }
+        if (cur) {
+          const off0 = cur.offsetPx ?? [0, 0];
+          if (hitWorld) {
+            const newAnchor = inst ? worldToInstanceAnchor(hitWorld, inst) : hitWorld;
+            // 锚点换位后卡片会跟着锚点位移 → 用 offsetPx 补回来，卡仍停在用户松手的位置
+            const a0 = projectWorldToStage(cardWorldAnchor(cur, d.instances));
+            const a1 = projectWorldToStage(cardWorldAnchor({ ...cur, anchor: newAnchor }, d.instances));
+            anchor = newAnchor;
+            nextOffset = a0 && a1 ? [off0[0] + (a0[0] - a1[0]), off0[1] + (a0[1] - a1[1])] : [off0[0], off0[1]];
+          } else {
+            anchor = cur.anchor;
+            nextOffset = [off0[0] + (lc.x - drag.startX), off0[1] + (lc.y - drag.startY)];
+          }
+          nextOffset = [
+            Math.max(-1600, Math.min(1600, Math.round(nextOffset[0]))),
+            Math.max(-1600, Math.min(1600, Math.round(nextOffset[1]))),
+          ];
+        }
+      }
+      commit((dd) => (drag.kind === 'card'
+        ? { ...dd, data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, anchor, ...(nextOffset ? { offsetPx: nextOffset } : {}) } : c)) } }
+        : { ...dd, panels: (dd.panels ?? []).map((x) => (x.id === id ? { ...x, anchor } : x)) }), drag.baseline);
+    } else {
+      commit((dd) => dd, drag.baseline);
+    }
+    viewerRef.current?.requestRender?.();
+  }, [commit, viewerRef, projectWorldToStage]);
+
+  const cardDragBegin = useCallback((id: string, ev: React.PointerEvent) => {
+    if (tool !== 'select' || ev.button !== 0) return;
+    const d = docRef.current;
+    const card = cardsOf(d.data).find((c) => c.id === id);
+    const panel = card ? undefined : (d.panels ?? []).find((x) => x.id === id);
+    if (!card && !panel) return;
+    const owner = card ?? panel!;
+    cardDragRef.current = {
+      id, pointerId: ev.pointerId, startX: ev.clientX, startY: ev.clientY,
+      startWorld: card ? cardWorldAnchor(card, d.instances) : panelWorldAnchor(panel!, d.instances), moved: false,
+      instSnapshot: owner.instanceId ? (JSON.parse(JSON.stringify(d.instances.find((i) => i.instanceId === owner.instanceId))) as typeof d.instances[number] | undefined) : undefined,
+      baseline: JSON.parse(JSON.stringify(d)) as typeof d,
+      kind: card ? 'card' : 'panel',
+    };
+    ev.preventDefault();   // 防选中文本/原生拖拽
+    const onMove = (e: PointerEvent) => cardDragCoreMove(id, e.clientX, e.clientY, e.shiftKey);
+    const onUp = () => cardDragFinish(id);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    cardDragListenersRef.current = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+    };
+  }, [tool, cardDragCoreMove, cardDragFinish]);
+
+  /* ── 卡片拖角改尺寸（2026-11-13）：卡是像素尺寸 ⇒ 屏幕位移 1:1 映射 sizePx；同款"静默+一次入栈" ── */
+  const [resizingCardId, setResizingCardId] = useState<string | null>(null);
+  const [resizeCardSize, setResizeCardSize] = useState<{ w: number; h: number } | null>(null);
+  const cardResizeRef = useRef<null | {
+    id: string; startX: number; startY: number; startW: number; startH: number;
+    moved: boolean; baseline: typeof doc;
+  }>(null);
+  const cardResizeListenersRef = useRef<null | (() => void)>(null);
+  const cardResizeRafRef = useRef(0);
+  const cardResizePendingRef = useRef<{ w: number; h: number } | null>(null);
+
+  const CARD_MIN_W = 120, CARD_MIN_H = 64, CARD_MAX_W = 720, CARD_MAX_H = 520;
+
+  const cardResizeCoreMove = useCallback((id: string, clientX: number, clientY: number, shiftKey: boolean) => {
+    const drag = cardResizeRef.current;
+    if (!drag || drag.id !== id) return;
+    const dx = clientX - drag.startX;
+    const dy = clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    if (!drag.moved) { drag.moved = true; setResizingCardId(id); }
+    let w = drag.startW + dx;
+    let h = drag.startH + dy;
+    if (shiftKey) {
+      // 等比：以位移更大的那一边为准
+      const ratio = Math.abs(dx) >= Math.abs(dy) ? (drag.startW + dx) / drag.startW : (drag.startH + dy) / drag.startH;
+      w = drag.startW * ratio;
+      h = drag.startH * ratio;
+    }
+    w = Math.max(CARD_MIN_W, Math.min(CARD_MAX_W, Math.round(w)));
+    h = Math.max(CARD_MIN_H, Math.min(CARD_MAX_H, Math.round(h)));
+    cardResizePendingRef.current = { w, h };
+    if (!cardResizeRafRef.current) {
+      cardResizeRafRef.current = requestAnimationFrame(() => {
+        cardResizeRafRef.current = 0;
+        const p = cardResizePendingRef.current;
+        if (!p) return;
+        silent((dd) => ({
+          ...dd,
+          data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, sizePx: { w: p.w, h: p.h } } : c)) },
+        }));
+        setResizeCardSize(p);
+        viewerRef.current?.requestRender?.();
+      });
+    }
+  }, [silent, viewerRef]);
+
+  const cardResizeFinish = useCallback((id: string) => {
+    const drag = cardResizeRef.current;
+    if (!drag || drag.id !== id) return;
+    cardResizeRef.current = null;
+    setResizingCardId(null);
+    setResizeCardSize(null);
+    if (cardResizeListenersRef.current) { cardResizeListenersRef.current(); cardResizeListenersRef.current = null; }
+    if (cardResizeRafRef.current) { cancelAnimationFrame(cardResizeRafRef.current); cardResizeRafRef.current = 0; }
+    cardResizePendingRef.current = null;
+    if (drag.moved) commit((dd) => dd, drag.baseline);
+  }, [commit]);
+
+  const cardResizeBegin = useCallback((id: string, ev: React.PointerEvent) => {
+    if (tool !== 'select' || ev.button !== 0) return;
+    const d = docRef.current;
+    const card = cardsOf(d.data).find((c) => c.id === id);
+    if (!card) return;
+    cardResizeRef.current = {
+      id, startX: ev.clientX, startY: ev.clientY,
+      startW: card.sizePx?.w ?? 240, startH: card.sizePx?.h ?? 110,
+      moved: false, baseline: JSON.parse(JSON.stringify(d)) as typeof d,
+    };
+    ev.preventDefault();
+    const onMove = (e: PointerEvent) => cardResizeCoreMove(id, e.clientX, e.clientY, e.shiftKey);
+    const onUp = () => cardResizeFinish(id);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    cardResizeListenersRef.current = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+    };
+  }, [tool, cardResizeCoreMove, cardResizeFinish]);
+
+  // 卸载兜底（与拖动同一纪律）
+  useEffect(() => () => { cardResizeListenersRef.current?.(); cardResizeListenersRef.current = null; }, []);
+
+  // 卸载兜底：拖到一半切页/切场景也不留 window 监听
+  useEffect(() => () => { cardDragListenersRef.current?.(); cardDragListenersRef.current = null; }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __cardDragState?: unknown };
+    w.__cardDragState = () => ({
+      active: !!cardDragRef.current,
+      id: cardDragRef.current?.id ?? null,
+      listeners: !!cardDragListenersRef.current,
+      draggingId: dragCardId,
+    });
+  }, [dragCardId]);
+
   /** ★ 面板旋转拖拽草稿（rotate 模式）：拖拽中只记 yaw 不提交——rotationY 属结构签名，
    *  逐帧提交 = 每帧 removePanel+addPanel 重建贴片，Gizmo 正挂着的网格被销毁；松手一次性 commit。 */
   const panelYawDraftRef = useRef<number | null>(null);
@@ -846,8 +1246,14 @@ export function SceneCanvas({
   const panelDragAltRef = useRef(false);
   const panelDragShiftRef = useRef(false);
   const panelDragStartZRef = useRef<number | null>(null);
-  /** ★ 2026-11-10 探针取证：最近一次面板落位结论（snapped/anchor/rotationY） */
-  const lastPlacementRef = useRef<PanelPlacement | null>(null);
+  /** ★ 2026-11-10 落位分段计时（DEV 取证：pickPoint / 点云射线 / 法线拟合各耗多少） */
+  const pickTimingRef = useRef({ pick: 0, ray: 0, nrm: 0 });
+  /** ★ 2026-11-12 落位证据来源（mesh=三角面 / cloud=点云 / fallback=相机距离兜底） */
+  const pickViaRef = useRef<'mesh' | 'cloud' | 'fallback'>('fallback');
+  /** ★ 2026-11-12 自动取景只做一次（按底模 url 去重，绝不跟用户抢镜头） */
+  const autoFitRef = useRef<string | null>(null);
+  /** ★ 2026-11-10 探针取证：最近一次面板落位结论（snapped/anchor/rotationY/挂到哪个实例） */
+  const lastPlacementRef = useRef<(PanelPlacement & { instanceId?: string | null; ms?: number; via?: 'mesh' | 'cloud' | 'object' | 'fallback'; t?: { pick: number; ray: number; nrm: number } }) | null>(null);
   /** ★ S3.23 场景安全域：底模包围盒（min/max），拖拽/手输写入按它 +2m 余量钳制 */
   const sceneBoundsRef = useRef<SceneBounds>(null);
   /**
@@ -874,6 +1280,14 @@ export function SceneCanvas({
     pts: Float32Array;
     /** 采样步长相对 total 的倒数值（pts 长度 = ceil(total/stride)*3） */
     stride: number;
+    /**
+     * ★ 2026-11-10 邻域网格（`floor(x/gs)` 三维哈希 → 点索引数组）。
+     *   贴墙法线每次点击都要取"命中点邻域的点"，旧实现**全量扫 33 万点 × 4 档半径**
+     *   ⇒ 实测单次落位 243~367ms（明显的点击卡顿）。有了网格只需查几个格子。
+     */
+    grid: Map<number, number[]>;
+    /** 网格边长（米） */
+    gs: number;
   } | null>(null);
   /**
    * ★ 2026-10-25 底模「拾取分位数盒」（世界坐标，高斯专用）：
@@ -1050,14 +1464,20 @@ export function SceneCanvas({
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
   const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: stablePanels, instances: stableInstances, cullM: doc.panelCullM, containerRef: stageRef, enableVideoScrub: true });
+  const surfacePanels = useMemo(
+    () => (twoDMode ? stablePanels.filter((p) => resolvePanelRenderMode(p.component, 'overlay', p.renderMode) === 'surface') : stablePanels),
+    [twoDMode, stablePanels],
+  );
+  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: surfacePanels, instances: stableInstances, cullM: doc.panelCullM, containerRef: stageRef, enableVideoScrub: true });
 
   // ★ 屏幕空间 2D 悬浮层（2026-11-07 M1）：轻量卡片 + 切到 overlay 模式的面板。
   //   与上面的真 3D 贴片是**双轨**，同一面板只会有一条路激活（判定在 buildOverlaySpecs）。
   //   遮挡盒暂不提供：本里程碑先把投影/避让/剔除的数学与循环纪律跑硬，
   //   遮挡要复用 useNoteSigns 那套 Box3 缓存（签名不含 position），留到 M2 一并接，
   //   届时行为退化为"永不淡化"——是可见性上的保守，不是错。
-  const overlay = useSceneOverlay({ doc, viewerRef, containerRef: stageRef });
+  // ★ 2D 内容模式：模型仍是 3D；可 DOM 化的面板（web/sign/kpi/table/status）改走 2D 浮层，
+  //   图片/视频没有对应的 DOM 卡型，继续用贴片（能力边界，文档记录）。
+  const overlay = useSceneOverlay({ doc, viewerRef, containerRef: stageRef, panelModeOverride: twoDMode ? 'overlay' : undefined });
 
   // ★ 标注展签（2026-09-21 A+B 混合）：编辑器画布与展厅共用 noteSignRenderer ——
   //   徽章常显、点击展开立柱/引线卡片；开关沿用「设置 → 显示说明标注」（原先是死开关）。
@@ -1090,6 +1510,89 @@ export function SceneCanvas({
       getNoteObject3D,
       pickInstanceAt,
       pickPanel,
+      pickSurface: (x: number, y: number) => pickRaySurfacePoint(x, y)?.point ?? null,
+      /** 只认真实表面（吸附口径）：点天空返回 null */
+      pickSurfaceOnly: (x: number, y: number) => computeDropWorld(x, y, true),
+      /** 实例三角面真实命中点（世界坐标；吸附口径，探针用来挑"确实落在模型上"的屏幕点） */
+      instSurface: (id: string, x: number, y: number) => surfacePickRef.current?.inst(id, x, y) ?? null,
+      /**
+       * 点云最近采样点（探针"贴墙是真的"反证用）：返回 { d, at }，
+       * 与“拾取器自己给的答案”无关 —— 用它证明锚点确实贴在模型点云上，而不是自证。
+       */
+      splatNearest: (w: Vec3) => {
+        const idx = roomSplatIndexRef.current;
+        if (!idx || !idx.pts?.length) return null;
+        const pts = idx.pts;
+        let best = Infinity, bi = -1;
+        for (let i = 0; i < pts.length; i += 3) {
+          const dx = pts[i] - w[0], dy = pts[i + 1] - w[1], dz = pts[i + 2] - w[2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < best) { best = d2; bi = i; }
+        }
+        if (bi < 0) return null;
+        return { d: Math.sqrt(best), at: [pts[bi], pts[bi + 1], pts[bi + 2]] };
+      },
+      /** DEV 探针：包围盒取自哪个兜底分支（定位"跨度跳变"用）+ 当前世界缩放 */
+      boundsSrc: () => {
+        const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+        const mk = m ? new THREE.Vector3().setFromMatrixScale(m.matrixWorld).toArray().map((v) => +v.toFixed(3)) : null;
+        const localBox = robustRoomBoundsRef.current;
+        const localSpan = localBox ? +Math.max(...localBox.getSize(new THREE.Vector3()).toArray()).toFixed(3) : null;
+        return {
+          src: boundsSrcRef.current, worldScale: mk, docScale: doc.room?.transform?.scale ?? null,
+          localSpan, objType: m?.type ?? null,
+        };
+      },
+      /** DEV 探针：底模在屏幕上的包围框（含在画面前方的角）；无有效框返回 null */
+      roomScreenBox: () => {
+        const b = roomBoundsRef?.current?.();
+        if (!b) return null;
+        const xs: number[] = []; const ys: number[] = [];
+        for (const dx of [-0.5, 0.5]) for (const dy of [-0.5, 0.5]) for (const dz of [-0.5, 0.5]) {
+          const q = projectWorldToStage([
+            b.center[0] + dx * b.size[0], b.center[1] + dy * b.size[1], b.center[2] + dz * b.size[2],
+          ]);
+          if (q) { xs.push(q[0]); ys.push(q[1]); }
+        }
+        if (xs.length < 4) return null;
+        return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+      },
+      /**
+       * DEV 探针：把镜头框到底模（=「自动取景」的手动版）。
+       * 空场景首帧常常没对准模型，探针必须先取景再测拾取/贴墙，否则测的是"画面里没有模型"。
+       */
+      fitModel: () => {
+        const b = roomBoundsRef?.current?.();
+        const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+        if (!b || !cam) return false;
+        const center = new THREE.Vector3(b.center[0], b.center[1], b.center[2]);
+        const radius = Math.max(0.5, Math.max(b.size[0], b.size[1], b.size[2]) * 0.5);
+        const fov = ((cam.fov || 60) * Math.PI) / 180;
+        const d = Math.max(1.2, (radius / Math.tan(fov / 2)) * 1.35);
+        viewerRef.current?.loadCameraConfig?.({
+          position: [center.x, center.y + radius * 0.22, center.z + d],
+          target: [center.x, center.y, center.z],
+          zoom: 1,
+        });
+        viewerRef.current?.requestRender?.();
+        return true;
+      },
+      /** DEV 探针：给定屏幕点、任意管半径做"点到射线距离"测试（独立于拾取器的对照尺子） */
+      splatRayTube: (x: number, y: number, tolM: number) => {
+        const idx = roomSplatIndexRef.current;
+        const r = rayFromScreen(x, y);
+        if (!idx || !r) return null;
+        const ray = r.raycaster.ray;
+        const hit = tubeNearestPoint(idx.pts, ray.origin.x, ray.origin.y, ray.origin.z,
+          ray.direction.x, ray.direction.y, ray.direction.z, tolM);
+        return hit ? [hit.x, hit.y, hit.z] : null;
+      },
+      /** 一键贴墙（探针直接驱动用）：(cardId)=>是否命中表面 */
+      snapCard: (id: string) => snapCardToSurface(id),
+      /** 引线倍率取证：跨度 / 重算计数 / 实际下发值 */
+      leaderDbg: () => ({ spanM: roomSpanM, span: roomBoundsRef?.current?.() ?? null, style: leaderStyle }),
+      /** 底模稳健包围盒最大边（引线「随模型放大」的口径，探针核对用） */
+      roomSpan: () => { const b = roomBoundsRef?.current?.(); return b ? Math.max(b.size[0], b.size[1], b.size[2]) : 0; },
       pickNote,
       rayFromScreen,
       selectedId,
@@ -2206,12 +2709,25 @@ export function SceneCanvas({
   // ★ 加载完成后应用**已记录的默认机位**：机位一旦记录就该停在这个位置，
   //   而不是让引擎自动取景（用户实测："机位已经确定了，就应该在这个位置"）。
   const camAppliedRef = useRef<string | null>(null);
+  /**
+   * ★ 2026-11-12：默认机位有 0/400/1500/2800ms 四次"压制补丁"（压引擎的自动取景）。
+   *   风险：用户刚进场景就动相机（滚轮/拖拽）时，后续补丁会把手动视角覆盖掉。
+   *   加"用户已动过相机"闸门：任一次 wheel/pointerdown 之后，后续压制一律让位。
+   *   （本机探针里 CDP 的 trusted 滚轮不驱动 three OrbitControls，无法直接复现该竞态；
+   *     闸门属防御性修复，不影响正常加载时的机位还原。）
+   */
+  const camUserTouchedRef = useRef(false);
   useEffect(() => {
     const cam = room?.defaultCamera;
     const key = `${room?.model.url ?? ''}|${cam ? cam.position.join(',') : 'none'}|${cam?.fov ?? ''}`;
     if (!ready || !cam || camAppliedRef.current === key) return;
     camAppliedRef.current = key;
+    // ★ 2026-11-13（注入式复现·真凶）：这里原先每跑一次就 `touched=false`。
+    //   文档/机位对象身份在加载后还会被同步刷新 ⇒ effect 重跑 ⇒ 用户刚飞到的机位被 0ms apply 打回。
+    //   现改为**只在换底模时**复位（见下方按 url 的 effect），重跑不再清掉"用户已接管"。
     const apply = () => {
+      if (import.meta.env.DEV) console.info('[cam-apply] touched=', camUserTouchedRef.current, 'at', Math.round(performance.now()));
+      if (camUserTouchedRef.current) return; // 用户自己接管了镜头 → 压制补丁让位
       try {
         viewerRef.current?.loadCameraConfig({ position: cam.position, target: cam.target, zoom: cam.zoom ?? 1 });
         // ★ 2026-11-09：模型库快照的 fov（常见 75）必须一并还原；只给 pos/target 会按默认 50 取景 ⇒
@@ -2232,6 +2748,10 @@ export function SceneCanvas({
         console.info('[SceneCanvas] 已应用默认机位', { position: cam.position, target: cam.target, fov: cam.fov });
       } catch { /* 机位应用失败不阻断编辑 */ }
     };
+    const canvasEl = stageRef.current?.querySelector('canvas') ?? null;
+    const markTouched = () => { camUserTouchedRef.current = true; };
+    canvasEl?.addEventListener('wheel', markTouched, { capture: true, passive: true });
+    canvasEl?.addEventListener('pointerdown', markTouched, { capture: true });
     apply();
     // 引擎可能在 onLoadComplete 之后自行取景，稍后压一次确保生效
     const t = setTimeout(apply, 400);
@@ -2240,8 +2760,12 @@ export function SceneCanvas({
     //   vs 实机 (-3.14,1.38,-8.28) ⇒ 画面只剩几颗点）。这里补两次压制，晚于那次 refit。
     const t2 = setTimeout(apply, 1500);
     const t3 = setTimeout(apply, 2800);
-    return () => { clearTimeout(t); clearTimeout(t2); clearTimeout(t3); };
-  }, [ready, room?.defaultCamera, room?.model.url, viewerRef]);
+    return () => {
+      clearTimeout(t); clearTimeout(t2); clearTimeout(t3);
+      canvasEl?.removeEventListener('wheel', markTouched, true);
+      canvasEl?.removeEventListener('pointerdown', markTouched, true);
+    };
+  }, [ready, room?.defaultCamera, room?.model.url, viewerRef, stageRef]);
 
   /**
    * ★ 2026-11-09：fov 单独同步。默认机位的主 effect 受 `ready` 闸门与 key 去重影响，
@@ -2742,6 +3266,10 @@ export function SceneCanvas({
   }, [ready, room?.model.url, room?.overrideTransform, room?.model.modelTransform, viewerRef]);
 
   /** 底模包围盒取用器（环绕范围面板专用；与拾取同一真源，兜底顺序见类型注释） */
+  const boundsSrcRef = useRef('');
+  /** 就绪时刻：稳健分位盒通常 +800ms 才出，之前先别把"含飞点的精确盒"当房间尺寸 */
+  const boundsReadyAtRef = useRef(0);
+  useEffect(() => { if (ready) boundsReadyAtRef.current = performance.now(); }, [ready]);
   useEffect(() => {
     if (!roomBoundsRef) return;
     roomBoundsRef.current = () => {
@@ -2750,7 +3278,19 @@ export function SceneCanvas({
       if (rb && !rb.isEmpty()) {
         const c = rb.getCenter(new THREE.Vector3());
         const sz = rb.getSize(new THREE.Vector3());
+        boundsSrcRef.current = 'robust';
         return { center: [c.x, c.y, c.z] as [number, number, number], size: [sz.x, sz.y, sz.z] as [number, number, number], minY: rb.min.y };
+      }
+      // ★ 2026-11-13：能抽样（forEachSplat）的底模，就绪后 3s 内若稳健盒还没出来，
+      //   宁可不给尺寸（消费者走缺省），也不返回**含飞点**的精确盒（实测同一场景 16.71 vs 5.17）。
+      //   3s 后仍没有稳健盒（模型点太少等）→ 照旧走下面的兜底，避免"永远没有包围盒"。
+      if (!rb) {
+        const m0 = viewerRef.current?.getModel?.() as { forEachSplat?: unknown } | null;
+        const canRobust = !!m0 && typeof m0.forEachSplat === 'function';
+        if (canRobust && performance.now() - boundsReadyAtRef.current < 3000) {
+          boundsSrcRef.current = 'warmup';
+          return null;
+        }
       }
       /**
        * ② 精确盒（SplatMesh.getBoundingBox）——含飞点，仅当稳健盒未就绪时用：
@@ -2774,12 +3314,14 @@ export function SceneCanvas({
       if (b && !b.isEmpty()) {
         const c = b.getCenter(new THREE.Vector3());
         const sz = b.getSize(new THREE.Vector3());
+        boundsSrcRef.current = 'gaussian';
         return { center: [c.x, c.y, c.z] as [number, number, number], size: [sz.x, sz.y, sz.z] as [number, number, number], minY: b.min.y };
       }
       const sb = sceneBoundsRef.current;
       if (sb) {
         const c: [number, number, number] = [(sb.min[0] + sb.max[0]) / 2, (sb.min[1] + sb.max[1]) / 2, (sb.min[2] + sb.max[2]) / 2];
         const sz: [number, number, number] = [sb.max[0] - sb.min[0], sb.max[1] - sb.min[1], sb.max[2] - sb.min[2]];
+        boundsSrcRef.current = 'scene';
         return { center: c, size: sz, minY: sb.min[1] };
       }
       try {
@@ -2789,6 +3331,7 @@ export function SceneCanvas({
         if (box.isEmpty()) return null;
         const c = box.getCenter(new THREE.Vector3());
         const sz = box.getSize(new THREE.Vector3());
+        boundsSrcRef.current = 'object';
         return { center: [c.x, c.y, c.z] as [number, number, number], size: [sz.x, sz.y, sz.z] as [number, number, number], minY: box.min.y };
       } catch { return null; }
     };
@@ -2849,15 +3392,33 @@ export function SceneCanvas({
           '| hasPackedSplats=', !!(m as unknown as { packedSplats?: unknown })?.packedSplats,
           '| roomUrl=', urlKey.slice(-28));
       }
+      // ★ 2026-11-12：Points 类底模（SOG/点云直出）没有 packedSplats，但 geometry 有顶点坐标
+      //   ⇒ 也允许建索引（否则落点/贴墙对这类底模整条链路失效，只剩"面向相机"）。
+      if (!m && direct && (direct as THREE.Points).geometry?.getAttribute?.('position')) m = direct;
       if (!m) return null;
       const packed = (m as unknown as {
         packedSplats?: { getNumSplats(): number; getSplat(i: number): { center: THREE.Vector3 } };
       }).packedSplats;
-      const total = packed?.getNumSplats?.() ?? 0;
-      if (!packed || total <= 0) {
-        if (SC_DIAG) console.log('[wb:splat-idx] no packedSplats | total=', total);
+      /**
+       * ★ 2026-11-12 实测：部分底模（如 SOG `model.sog`）Spark 加载成 **THREE.Points**
+       *   （userData.kind='mesh'，无 packedSplats）⇒ 旧索引直接放弃，落点/贴墙全退化成"面向相机"。
+       *   这里补第二条源：Points.geometry.position 采样，后面体素/邻域网格/PCA 全流程共用。
+       */
+      const _v0 = new THREE.Vector3();
+      const posAttr = !(packed && (packed.getNumSplats?.() ?? 0) > 0)
+        ? (m as THREE.Points).geometry?.getAttribute?.('position')
+        : null;
+      const source: { total: number; at: (i: number) => THREE.Vector3 } | null =
+        packed && (packed.getNumSplats?.() ?? 0) > 0
+          ? { total: packed.getNumSplats(), at: (i) => _v0.copy(packed.getSplat(i).center) }
+          : posAttr && posAttr.count > 0
+            ? { total: posAttr.count, at: (i) => _v0.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)) }
+            : null;
+      if (!source) {
+        if (SC_DIAG) console.log('[wb:splat-idx] no point source | packed=', !!packed, '| posAttr=', !!posAttr);
         return null;
       }
+      const total = source.total;
       // ★ 流式底模会持续追加 splat（本场景 259 万点）：已建索引若点数增长 >25% 则重建，
       //   否则会一直用「刚加载那一小撮点」的残缺索引（落点大面积落空）。
       if (cur && cur.total > 0 && total <= cur.total * 1.25) {
@@ -2870,8 +3431,7 @@ export function SceneCanvas({
       const pts: THREE.Vector3[] = [];
       const box = new THREE.Box3();
       for (let i = 0; i < total; i += step) {
-        const s = packed.getSplat(i);
-        v.copy(s.center);
+        v.copy(source.at(i));
         if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
           pts.push(v.clone());
           box.expandByPoint(v);
@@ -2906,7 +3466,19 @@ export function SceneCanvas({
         const h = hashAt(p);
         if (h !== -1) occ.add(h);
       }
-      const idx = { key: urlKey, cell, min: box.min.clone(), dims, occ, total, pts: flat, stride: step };
+      // ★ 邻域网格：一遍扫描建桶（点索引），供法线估计做球邻域查询
+      const gs = Math.max(0.4, cell * 2.5);
+      const grid = new Map<number, number[]>();
+      for (let i = 0, n = flat.length / 3; i < n; i++) {
+        const gx = Math.floor(flat[i * 3] / gs);
+        const gy = Math.floor(flat[i * 3 + 1] / gs);
+        const gz = Math.floor(flat[i * 3 + 2] / gs);
+        const h = splatGridHash(gx, gy, gz);
+        const bucket = grid.get(h);
+        if (bucket) bucket.push(i);
+        else grid.set(h, [i]);
+      }
+      const idx = { key: urlKey, cell, min: box.min.clone(), dims, occ, total, pts: flat, stride: step, grid, gs };
       roomSplatIndexRef.current = idx;
       if (SC_DIAG) {
         console.log('[wb:splat-idx] built | pts=', pts.length, '/', total,
@@ -2921,6 +3493,57 @@ export function SceneCanvas({
       return null;
     }
   }, [viewerRef, room?.model.url, doc.instances, getObject3D]);
+
+  /**
+   * ★ 2026-11-10 空闲预热点云索引：索引要扫 33 万 splat 建体素+邻域网格（首次约 200~300ms）。
+   *   不预热的话这 200ms 会落在**第一次点选**上（用户感知＝"点一下卡一下"）。
+   *   放到浏览器空闲时段建好，点击时就只剩查询（实测降到 10~30ms）。
+   */
+  useEffect(() => {
+    if (!ready) return;
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    if (!ric) return;
+    const id = ric(() => {
+      try {
+        const idx = ensureRoomSplatIndex();
+        if (!idx) return;
+        /**
+         * ★ 2026-11-12 自动取景（只在"模型不在画面里"时动手）：
+         *   实测部分底模（.ply 直出）引擎自动取景会把相机放到模型**下方**（相机 y=-1，点云 y∈[0.03,4.4]）
+         *   ⇒ 打开编辑器看不到模型、点哪都落空。这里用点云 AABB 中心投影判断是否出画，
+         *   出画才把机位拉到能看全模型的距离；文档里已有默认机位（作者定过）时一律不动。
+         */
+        if (room?.defaultCamera) return;
+        const key = room?.model.url ?? '';
+        if (autoFitRef.current === key) return;
+        const { cell, dims, min } = idx;
+        const center = new THREE.Vector3(
+          min.x + (dims[0] * cell) / 2,
+          min.y + (dims[1] * cell) / 2,
+          min.z + (dims[2] * cell) / 2,
+        );
+        const radius = Math.max(0.5, 0.5 * Math.max(dims[0], dims[1], dims[2]) * cell);
+        const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+        if (!cam) return;
+        const ndc = center.clone().project(cam);
+        const offscreen = ndc.z > 1 || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1;
+        const dist = cam.position.distanceTo(center);
+        if (!offscreen && dist < radius * 6) { autoFitRef.current = key; return; }
+        autoFitRef.current = key;
+        const fov = (cam.fov || 60) * Math.PI / 180;
+        const d = Math.max(1.2, radius / Math.tan(fov / 2) * 1.35);
+        const pose = {
+          position: [center.x, center.y + radius * 0.22, center.z + d] as [number, number, number],
+          target: [center.x, center.y, center.z] as [number, number, number],
+        };
+        viewerRef.current?.loadCameraConfig({ ...pose, zoom: 1 });
+        viewerRef.current?.requestRender?.();
+        console.info('[SceneCanvas] 底模不在画面内 → 自动取景', { center: pose.target, radius });
+      } catch { /* 预热/取景失败不影响功能 */ }
+    }, { timeout: 4000 });
+    return () => { try { cic?.(id); } catch { /* ignore */ } };
+  }, [ready, ensureRoomSplatIndex, room?.defaultCamera, room?.model.url, viewerRef]);
 
   /** 射线 × 底模点云：步进到第一个「被占用体素」⇒ 近似表面世界坐标（点屋顶即屋顶） */
   const raycastRoomSplat = useCallback((ray: THREE.Ray): THREE.Vector3 | null => {
@@ -2990,6 +3613,21 @@ export function SceneCanvas({
       }
       if (occNear(q)) return q.clone();
     }
+    /**
+     * ★ 2026-11-13（真实 3DGS 实测驱动）：稀疏点云上单条射线常从缝隙穿过去 ——
+     *   实测 486k 点房间整屏扫描只有 8% 命中，用户看到的就是"圆点贴不上墙"。
+     *   兜底做「射线管吸附」：取管半径内 t 最小的**真实采样点**（点本身在模型上，
+     *   不会凭空造点，符合"圆点必须贴墙"）。命中后返回该点，与步进结果同语义。
+     */
+    {
+      const tol = Math.max(0.5, cell * 4);   // 实测：0.375m 管半径在真实稀疏点云上仍有 60% 漏检
+      const hit = tubeNearestPoint(idx.pts, ray.origin.x, ray.origin.y, ray.origin.z,
+        ray.direction.x, ray.direction.y, ray.direction.z, tol);
+      if (hit) {
+        if (SC_DIAG) console.log('[wb:splat-ray] tube-hit | t=', hit.t.toFixed(2), '| tol=', tol.toFixed(2), '| steps=', steps);
+        return new THREE.Vector3(hit.x, hit.y, hit.z);
+      }
+    }
     if (SC_DIAG) {
       console.log('[wb:splat-ray] miss after steps=', steps,
         '| startT=', startT.toFixed(1), '| span=', span.toFixed(1), '| cell=', cell.toFixed(2));
@@ -3015,23 +3653,41 @@ export function SceneCanvas({
      *   但半径过大又会把相邻垂直墙面一起圈进来 ⇒ 平面度变差。
      *   逐级由小到大试：第一档就够点且够平就返回，否则放宽一档（最多 2.2m）。
      */
+    const { grid, gs } = idx;
+    const CAP = 2500;
+    /** 球邻域取点（走网格桶，不再全量扫 33 万点） */
+    const gather = (r: number): Pt3[] => {
+      const out: Pt3[] = [];
+      const r2 = r * r;
+      const x0 = Math.floor((p.x - r) / gs); const x1 = Math.floor((p.x + r) / gs);
+      const y0 = Math.floor((p.y - r) / gs); const y1 = Math.floor((p.y + r) / gs);
+      const z0 = Math.floor((p.z - r) / gs); const z1 = Math.floor((p.z + r) / gs);
+      for (let gx = x0; gx <= x1; gx++) {
+        for (let gy = y0; gy <= y1; gy++) {
+          for (let gz = z0; gz <= z1; gz++) {
+            const bucket = grid.get(splatGridHash(gx, gy, gz));
+            if (!bucket) continue;
+            for (const i3 of bucket) {
+              const dx = pts[i3 * 3] - p.x;
+              const dy = pts[i3 * 3 + 1] - p.y;
+              const dz = pts[i3 * 3 + 2] - p.z;
+              if (dx * dx + dy * dy + dz * dz <= r2) {
+                out.push([pts[i3 * 3], pts[i3 * 3 + 1], pts[i3 * 3 + 2]]);
+                if (out.length >= CAP) return out;
+              }
+            }
+          }
+        }
+      }
+      return out;
+    };
     const radii = [Math.max(0.3, cell * 3), Math.max(0.5, cell * 6), Math.max(0.8, cell * 10), 2.2];
     let near: Pt3[] = [];
     let tried = 0;
     for (const r of radii) {
       if (tried && r <= tried * 1.2) continue;
       tried = r;
-      const r2 = r * r;
-      near = [];
-      for (let i = 0; i < pts.length; i += 3) {
-        const dx = pts[i] - p.x;
-        const dy = pts[i + 1] - p.y;
-        const dz = pts[i + 2] - p.z;
-        if (dx * dx + dy * dy + dz * dz <= r2) {
-          near.push([pts[i], pts[i + 1], pts[i + 2]]);
-          if (near.length >= 6000) break; // 稠密区上限（点选是一次的活，别让点击卡顿）
-        }
-      }
+      near = gather(r);
       if (near.length < 40) continue; // 点太少：放宽半径再来
       // RANSAC 只认「最大的一整片共面点」⇒ 墙角/杂物交界也能贴到最厚那面墙
       const fit = ransacPlaneNormal(near, Math.min(0.12, Math.max(0.03, r * 0.1)));
@@ -3666,9 +4322,13 @@ export function SceneCanvas({
       if (e.key === '1') onTransformModeChange?.('translate');
       else if (e.key === '2') onTransformModeChange?.('rotate');
       else if (e.key === '3') onTransformModeChange?.('scale');
-      // ★ P1-1：G/R/S 别名（Blender/SuperSplat 肌肉记忆），与 1/2/3 等价
+      // ★ 2026-11-12：W/E/R 由画布统一处理（工具条标签就是 移动(W)/旋转(E)/缩放(R)）。
+      //   此前空间壳层页也绑了一份，且画布把 R 当作"旋转别名" ⇒ 按 R 出现"设置缩放又被改回旋转"
+      //   的互相覆盖（实测）。现在：W/E/R 只在画布这里绑一次；Blender 别名只保留 G/S（R 让位给缩放）。
+      else if (e.key === 'w' || e.key === 'W') onTransformModeChange?.('translate');
+      else if (e.key === 'e' || e.key === 'E') onTransformModeChange?.('rotate');
+      else if (e.key === 'r' || e.key === 'R') onTransformModeChange?.('scale');
       else if (e.key === 'g' || e.key === 'G') onTransformModeChange?.('translate');
-      else if (e.key === 'r' || e.key === 'R') onTransformModeChange?.('rotate');
       else if (e.key === 's' || e.key === 'S') onTransformModeChange?.('scale');
       // ★ P1-1：F 聚焦选中实例（帧选到物体），大场景挂小模型时快速对准
       else if (e.key === 'f' || e.key === 'F') {
@@ -3857,7 +4517,13 @@ export function SceneCanvas({
       const oc = viewerRef.current?.getOrbitControls?.();
       const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
       const canvasEl = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | null;
-      if (!oc || !cam) return;
+      // ★ 返回是否真的开始/已经到位：调用方（航点跳转）需要它来判断"画布还没就绪 → 稍后重试"，
+      //   旧写法无条件 return true，把"点了没反应"伪装成成功（2026-11-13 注入式复现）。
+      if (!oc || !cam) return false;
+      // ★ 2026-11-13（注入式复现 J2 先红后绿）：程序化飞行 = 用户接管镜头，
+      //   ① 本层默认机位压制补丁让位；② 告诉 viewer 别再重放 customCameraConfig（它是"平滑拉回"的另一个来源）。
+      camUserTouchedRef.current = true;
+      viewerRef.current?.markCameraTouched?.();
 
       const startTarget = oc.target.clone();
       const startPos = cam.position.clone();
@@ -3867,7 +4533,7 @@ export function SceneCanvas({
         startTarget.distanceTo(endTarget),
         startPos.distanceTo(endPos),
       );
-      if (flyDist < 1e-3) return;
+      if (flyDist < 1e-3) return true;
       // ★ 2026-10-25：标记程序化动画进行中，target 钳制跳过（避免与平滑过渡抢写）
       isCamAnimatingRef.current = true;
 
@@ -3908,6 +4574,7 @@ export function SceneCanvas({
         detach();
       };
       requestAnimationFrame(step);
+      return true;
     },
     [viewerRef],
   );
@@ -3921,11 +4588,10 @@ export function SceneCanvas({
   const smoothGotoCameraPose = useCallback(
     (pos: [number, number, number], target: [number, number, number]) => {
       if (flyModeRef.current) exitFly(); // 交还相机控制权
-      animateCameraTo(
+      return animateCameraTo(
         new THREE.Vector3(target[0], target[1], target[2]),
         new THREE.Vector3(pos[0], pos[1], pos[2]),
       );
-      return true;
     },
     [animateCameraTo, exitFly],
   );
@@ -3984,7 +4650,14 @@ export function SceneCanvas({
      */
     (clientX: number, clientY: number, surfaceOnly = false): Vec3 | null => {
       // ① GPU 深度拾取（命中底模表面 → 真实表面世界坐标，点屋顶即屋顶）
-      const picked = viewerRef.current?.pickPoint(clientX, clientY);
+      /**
+       * ★ 2026-11-10 性能：`pickPoint` 会**整场重绘一次 + 9 次同步读深度**（实测 200~300ms），
+       *   而 3DGS 底模本来就不写深度 ⇒ 对高斯底模它 100% 白跑（旧逻辑拿到 null 再走点云）。
+       *   所以高斯底模直接跳过它，走「点云射线步进 + 邻域网格」——实测落位从 260~310ms 降到 10~30ms。
+       */
+      const roomModel = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+      const roomIsGaussian = !!roomModel && isGaussianObject(roomModel);
+      const picked = roomIsGaussian ? null : viewerRef.current?.pickPoint(clientX, clientY);
       if (picked) {
         if (SC_DIAG) {
           console.log('[wb:drop-diag] mode=depth',
@@ -3997,7 +4670,7 @@ export function SceneCanvas({
       //    （实测底模中心/主体区 pickPoint 恒 null）。一次渲染 + 十字外扩采样，取最近有效表面点。
       //    ★ 绝不使用「分位数盒求交」兜底：实测该盒与真实表面严重错位
       //    （真实地面 Y≈2，盒 Y∈[-39,43]，射线在触盒前早已掉到 Y≈-94 ⇒ 落点埋地）。
-      const near = viewerRef.current?.pickPointNear?.(clientX, clientY, 24);
+      const near = roomIsGaussian ? null : viewerRef.current?.pickPointNear?.(clientX, clientY, 24);
       if (near) {
         if (SC_DIAG) {
           console.log('[wb:drop-diag] mode=depth-near',
@@ -4053,35 +4726,58 @@ export function SceneCanvas({
    */
   const computePanelPlacement = useCallback(
     (clientX: number, clientY: number): PanelPlacement | null => {
+      const now = () => (typeof performance !== 'undefined' ? performance.now() : 0);
       const cam = viewerRef.current?.getCamera();
       const camPos: Vec3 = cam ? [cam.position.x, cam.position.y, cam.position.z] : [0, 1.6, 5];
-      const picked = viewerRef.current?.pickPoint(clientX, clientY);
+      const roomModel = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+      const roomIsGaussian = !!roomModel && isGaussianObject(roomModel);
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      /**
+       * ★ 2026-11-12（实测取舍）：**网格底模**仍走 `pickPoint`（GPU 深度 + 邻域法线）。
+       *   直接 `intersectObject` 在百万面底模上要 194ms（无 BVH 全量三角形），
+       *   而 `pickPoint` 同场景 72ms —— 网格底模不写"透明混合"，深度可用，所以走它更快。
+       *   高斯底模则相反（见上：不写深度，pickPoint 100% 白跑）→ 直接跳过。
+       */
+      const t0 = now();
+      const picked = roomIsGaussian ? null : viewerRef.current?.pickPoint(clientX, clientY);
+      pickTimingRef.current.pick = now() - t0;
       if (picked) {
-        // ★ 高斯底模：深度能命中（部分机型/底模可回读）但**深度邻域法线求不出**
-        //   ⇒ 这里补一步点云平面拟合，否则永远落到下面的 'camera'（不贴墙）。
+        pickViaRef.current = 'mesh';
         let pos: Vec3 = [picked.position.x, picked.position.y, picked.position.z];
-        let n: Vec3 | null = picked.normal
-          ? [picked.normal.x, picked.normal.y, picked.normal.z]
-          : null;
+        let n: Vec3 | null = picked.normal ? [picked.normal.x, picked.normal.y, picked.normal.z] : null;
         if (!n) {
           const plane = splatSurfaceNormal(picked.position);
           if (plane) {
             n = faceToward(plane.normal, pos, camPos);
-            // ★ 投影到拟合平面：射线步进命中点是**体素格心**，实测会前浮 0.15~0.25m
             const d = (pos[0] - plane.point.x) * n[0] + (pos[1] - plane.point.y) * n[1] + (pos[2] - plane.point.z) * n[2];
             pos = [pos[0] - n[0] * d, pos[1] - n[1] * d, pos[2] - n[2] * d];
           }
         }
         return panelPlacementFromHit({ position: pos, normal: n }, camPos);
       }
-      const ray = rayFromScreen(clientX, clientY);
-      if (!ray) return null;
       // ★ ② 点云表面点（3DGS 的唯一可信命中）：点墙即墙、点地即地
-      const surf = raycastRoomSplat(ray.raycaster.ray);
+      const t1 = now();
+      let surf = raycastRoomSplat(ray.raycaster.ray);
+      // ★ 2026-11-12 实测（点云稀疏的底模，如「恐龙骨架」486k 细杆件）：中心射线常从点云缝隙穿过去
+      //   ⇒ 落点退化成"面向相机"的空中点。这里按屏幕邻域（十字+对角，±10/±20px）再试几枪，
+      //   取第一处真实表面 —— 与「点哪贴哪」的直觉一致，代价只有几毫秒。
+      if (!surf) {
+        for (const [dx, dy] of [[10, 0], [-10, 0], [0, 10], [0, -10], [14, 14], [-14, 14], [14, -14], [-14, -14], [24, 0], [-24, 0], [0, 24], [0, -24]]) {
+          const r2 = rayFromScreen(clientX + dx, clientY + dy);
+          if (!r2) continue;
+          const hit2 = raycastRoomSplat(r2.raycaster.ray);
+          if (hit2) { surf = hit2; break; }
+        }
+      }
+      pickTimingRef.current.ray = now() - t1;
       if (surf) {
+        pickViaRef.current = 'cloud';
         // ★ ③ 邻域平面拟合 → 法线；翻向相机一侧（面板正面朝向房间内部）
         let pos: Vec3 = [surf.x, surf.y, surf.z];
+        const t2 = now();
         const plane = splatSurfaceNormal(surf);
+        pickTimingRef.current.nrm = now() - t2;
         let n: Vec3 | null = null;
         if (plane) {
           n = faceToward(plane.normal, pos, camPos);
@@ -4091,11 +4787,73 @@ export function SceneCanvas({
         return panelPlacementFromHit({ position: pos, normal: n }, camPos);
       }
       // 兜底：点云索引缺席（尚未建好/非高斯）时沿视线取相机距离处的点，朝向相机
+      pickViaRef.current = 'fallback';
       const d = currentCamDist();
       const p = ray.raycaster.ray.at(d, new THREE.Vector3());
       return panelPlacementFromHit({ position: [p.x, p.y, p.z], normal: null }, camPos);
     },
     [viewerRef, rayFromScreen, currentCamDist, raycastRoomSplat, splatSurfaceNormal],
+  );
+
+  /**
+   * ★ 2026-11-10（用户："尤其贴墙很不合理，模型作品那就无缝贴合到模型上做好标签展示"）
+   *   根因：落位只认**底模/房间**（pickPoint 对房间、raycastRoomSplat 找房间表面）——
+   *   点在商品模型上时，标签会飞到它**身后的墙**上，这就是"贴墙不合理"。
+   *
+   *   本函数做「先看点到谁」：命中商品实例 → 贴该实例真实表面，并返回 instanceId；
+   *   调用方把锚点折成**实例局部坐标**后落库 ⇒ 模型一移动/旋转，标签跟着走。
+   *   网格族用三角面法线（精确贴面）；高斯族无三角面时用包围盒交点 + 面向观察者。
+   *
+   *   命中门槛：射线**穿过包围盒**（via='box'，可信）或屏幕内 ≤24px（点在模型本体上）；
+   *   只是"附近"（旧选中用 40px 容差）不算，避免点空白处误挂到旁边的模型。
+   */
+  const computeAttachPlacement = useCallback(
+    (clientX: number, clientY: number): { instanceId: string; anchorWorld: THREE.Vector3; rotationY: number; snapped: PanelPlacement['snapped'] } | null => {
+      const ray = rayFromScreen(clientX, clientY);
+      if (!ray) return null;
+      const picked = pickDropTarget({
+        raycaster: ray.raycaster,
+        camera: ray.camera,
+        width: ray.rect.width,
+        height: ray.rect.height,
+        px: clientX - ray.rect.left,
+        py: clientY - ray.rect.top,
+        candidates: buildCandidates(),
+        minAllowPx: 40,
+        radiusScale: 1.2,
+      });
+      if (!picked.id || !picked.world) return null;
+      if (picked.via === 'screen') {
+        const d = picked.diag.find((r) => r.id === picked.id)?.screenDistPx ?? Infinity;
+        if (!(d <= 24)) return null; // 只是"在附近"，不是点在模型上
+      }
+      const obj = getObject3D(picked.id);
+      const cam = viewerRef.current?.getCamera();
+      const camPos: Vec3 = cam ? [cam.position.x, cam.position.y, cam.position.z] : [0, 1.6, 5];
+      let hits: THREE.Intersection[] = [];
+      try {
+        if (obj) hits = ray.raycaster.intersectObject(obj, true);
+      } catch {
+        /* 高斯族不支持射线求交 → 走包围盒交点 */
+      }
+      const h = hits[0];
+      const pos = h?.point ?? picked.world;
+      let normal: Vec3 | null = null;
+      if (h?.face) {
+        const n = h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize();
+        // ★ 必须翻向观察者：GLB 面法线可能朝模型内部（双面材质/绕序）——
+        //   不翻的话面板法线指向模型里，FrontSide 贴片直接看不见（实测"放了没反应"）。
+        normal = faceToward([n.x, n.y, n.z], [pos.x, pos.y, pos.z], camPos);
+      }
+      const pl = panelPlacementFromHit({ position: [pos.x, pos.y, pos.z], normal }, camPos);
+      return {
+        instanceId: picked.id,
+        anchorWorld: new THREE.Vector3(pl.anchor[0], pl.anchor[1], pl.anchor[2]),
+        rotationY: pl.rotationY,
+        snapped: pl.snapped,
+      };
+    },
+    [rayFromScreen, buildCandidates, getObject3D, viewerRef],
   );
 
   // ── 落点预览标记（pendingDropPoint）：用户已点选的「新商品落点」可视化 ──
@@ -5054,6 +5812,123 @@ export function SceneCanvas({
     [rayFromScreen, viewerRef],
   );
 
+  // 回填松手吸附用的拾取器（两处 useCallback 刚声明完，后面不会再有变化）
+  //   scene 用 computeDropWorld(surfaceOnly)：只认真实表面，点天空返回 null（不会吸到空中）
+  surfacePickRef.current = {
+    // 返回**世界坐标**命中点（intersectObject 自带世界空间），供 worldToInstanceAnchor 折回锚点域
+    inst: (instanceId, x, y) => {
+      const obj = getObject3D(instanceId);
+      const r = rayFromScreen(x, y);
+      if (!obj || !r) return null;
+      try {
+        const pt = r.raycaster.intersectObject(obj, true)[0]?.point;
+        return pt ? [pt.x, pt.y, pt.z] : null;
+      } catch { return null; }
+    },
+    scene: (x, y) => {
+      const p0 = computeDropWorld(x, y, true);
+      if (p0) return p0;
+      // ★ 3DGS 点云稀疏：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错（射线步进只有几毫秒，代价可接受；
+      //   网格族由 computeDropWorld 内部的 pickPointNear(±24px) 负责，不再重复扫）
+      const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+      if (m && !isGaussianObject(m)) return null;
+      for (const [dx, dy] of [[12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
+        const q = computeDropWorld(x + dx, y + dy, true);
+        if (q) return q;
+      }
+      return null;
+    },
+  };
+
+  /**
+   * 一键贴墙：把卡的锚点吸到「卡盒中心」视线下的真实表面（近邻 13 枪容错），
+   * 卡片的屏幕位置保持不变（锚点换位后用 offsetPx 补回来）。
+   * 返回 false = 卡中心附近确实没有表面（例如卡被拖到天空里）。
+   */
+  const snapCardToSurface = useCallback((id: string): boolean => {
+    const d = docRef.current;
+    const card = cardsOf(d.data).find((c) => c.id === id);
+    const pickers = surfacePickRef.current;
+    const el = stageRef.current;
+    if (!card || !pickers || !el) return false;
+    const node = document.querySelector(`[data-ov-id="${id}"]`);
+    const r = node?.getBoundingClientRect();
+    const sr = el.getBoundingClientRect();
+    const cx = r ? r.left + r.width / 2 : sr.left + sr.width / 2;
+    const cy = r ? r.top + r.height / 2 : sr.top + sr.height / 2;
+    const inst = card.instanceId ? d.instances.find((i) => i.instanceId === card.instanceId) : undefined;
+    /**
+     * 候选射线：① 先试**圆点自己的投影**（老卡的锚点往往就在模型附近，差一点点而已）；
+     * ② 再试卡中心；③ 高斯底模再向下/向四周外扩（悬空卡通常浮在模型上方）。
+     *    网格底模的 pickPoint 单枪 70~300ms，只留前两枪（pickPointNear 自带 ±24px 邻域）。
+     */
+    const cands: Array<[number, number]> = [];
+    const aScreen = projectWorldToStage(cardWorldAnchor(card, d.instances));
+    if (aScreen) cands.push([sr.left + aScreen[0], sr.top + aScreen[1]]);
+    cands.push([cx, cy]);
+    // 卡常常浮在模型上方 ⇒ 直接把**底模盒在屏幕上的范围**铺成 4×4 网格，
+    // 按"离卡中心由近到远"排序去打（悬空再远也能找到模型，且圆点落在卡附近的一侧）
+    const b = roomBoundsRef?.current?.();
+    if (b) {
+      const pts: Array<[number, number]> = [];
+      for (const dx of [-0.5, 0.5]) {
+        for (const dy of [-0.5, 0.5]) {
+          for (const dz of [-0.5, 0.5]) {
+            const q = projectWorldToStage([
+              b.center[0] + dx * b.size[0], b.center[1] + dy * b.size[1], b.center[2] + dz * b.size[2],
+            ]);
+            if (q) pts.push([sr.left + q[0], sr.top + q[1]]);
+          }
+        }
+      }
+      if (pts.length) {
+        const minX = Math.max(sr.left + 4, Math.min(...pts.map((q) => q[0])));
+        const maxX = Math.min(sr.right - 4, Math.max(...pts.map((q) => q[0])));
+        const minY = Math.max(sr.top + 4, Math.min(...pts.map((q) => q[1])));
+        const maxY = Math.min(sr.bottom - 4, Math.max(...pts.map((q) => q[1])));
+        const grid: Array<[number, number]> = [];
+        for (let i = 1; i <= 4; i++) {
+          for (let j = 1; j <= 4; j++) {
+            grid.push([minX + ((maxX - minX) * i) / 5, minY + ((maxY - minY) * j) / 5]);
+          }
+        }
+        grid.sort((p, q) => Math.hypot(p[0] - cx, p[1] - cy) - Math.hypot(q[0] - cx, q[1] - cy));
+        cands.push(...grid);
+      }
+    }
+    let hit: Vec3 | null = null;
+    const t0 = performance.now();
+    for (const [x, y] of cands) {
+      if (x < sr.left + 4 || x > sr.right - 4 || y < sr.top + 4 || y > sr.bottom - 4) continue;
+      hit = inst ? pickers.inst(inst.instanceId, x, y) : pickers.scene(x, y);
+      if (hit) break;
+      if (performance.now() - t0 > 1200) break;   // 网格底模 pickPoint 单枪较贵：给 1.2s 预算
+    }
+    if (!hit) return false;
+    const newAnchor = inst ? worldToInstanceAnchor(hit, inst) : hit;
+    const a0 = projectWorldToStage(cardWorldAnchor(card, d.instances));
+    const a1 = projectWorldToStage(cardWorldAnchor({ ...card, anchor: newAnchor }, d.instances));
+    const off0 = card.offsetPx ?? [0, 0];
+    const off = a0 && a1 ? [off0[0] + (a0[0] - a1[0]), off0[1] + (a0[1] - a1[1])] : off0;
+    commit((dd) => ({
+      ...dd,
+      data: {
+        ...dd.data,
+        cards: cardsOf(dd.data).map((c) => (c.id === id
+          ? { ...c, anchor: newAnchor, offsetPx: [Math.round(off[0]), Math.round(off[1])] as [number, number] }
+          : c)),
+      },
+    }));
+    viewerRef.current?.requestRender?.();
+    return true;
+  }, [commit, viewerRef, projectWorldToStage]);
+
+  useEffect(() => {
+    if (!snapCardRef) return;
+    snapCardRef.current = snapCardToSurface;
+    return () => { snapCardRef.current = null; };
+  }, [snapCardRef, snapCardToSurface]);
+
   const handleStageDoubleClick = useCallback(
     (e: React.MouseEvent) => {
       // ★ P2-3 守卫：飞行中双击会误设原点/误聚焦——飞行只看不编辑
@@ -5061,6 +5936,10 @@ export function SceneCanvas({
       if (tool !== 'select') return;
       const target = e.target as HTMLElement;
       if (target?.closest('.sc-transform-panel')) return;
+      // ★ 2026-11-13：双击内容（面板/展签）是"改内容"，不是"聚焦商品"。
+      //   不做这道闸，双击展签会同时选中背后的商品并飞镜头（实测右栏直接串到商品、镜头被拉走）。
+      const rayContent = rayFromScreen(e.clientX, e.clientY);
+      if (rayContent && pickPanel(rayContent.raycaster)) return;
 
       const pickedId = pickInstanceAt(e.clientX, e.clientY);
       if (pickedId) {
@@ -5099,7 +5978,7 @@ export function SceneCanvas({
         if (surf) focusCameraOn(surf.point, Math.max(0.6, surf.dist * 0.5));
       }
     },
-    [tool, pickInstanceAt, selectedId, select, focusInstance, raycastInstanceSurface, setPivotAtSurface, rayFromScreen, viewerRef, focusCameraOn, currentCamDist, pickRaySurfacePoint],
+    [tool, pickInstanceAt, selectedId, select, focusInstance, raycastInstanceSurface, setPivotAtSurface, rayFromScreen, pickPanel, viewerRef, focusCameraOn, currentCamDist, pickRaySurfacePoint],
   );
 
   /** ★ 落点类工具（2026-10-25）：这四种工具下右键 = 该工具的快速落点动作。
@@ -5166,9 +6045,15 @@ export function SceneCanvas({
           // 拖/输入面板 XYZ 只改面板 anchor，绝不让镜头跟着跑。
           clearSelection();
           onSelectedPanelIdChange?.(panelHit.id);
+          // ★ 双击展签贴片 = 就地改标题/正文（其余面板内容来自数据源/媒体，不做文本框编辑）
+          if (e.detail >= 2) {
+            const pn = (doc.panels ?? []).find((x) => x.id === panelHit.id);
+            if (pn?.component === 'sign') onSignEdit?.(panelHit.id, { x: e.clientX, y: e.clientY });
+          }
           return;
         }
         onSelectedPanelIdChange?.(null);   // 未命中面板（点实例/空白）→ 清空面板选中
+        onSelectedCardIdChange?.(null);    // ★ 卡片同样清空：否则点空白后方向键仍会微调"看不见的选中卡"
 
         // ★ 标注展签拾取（2026-09-21）：徽章/展开卡片也可能挡在商品前 ——
         //   命中即选中其所属商品，并展开/收起该展签（同一条再点 = 收起）
@@ -5228,20 +6113,33 @@ export function SceneCanvas({
       //   命中地面/顶面 → 竖直摆放 + 抬升半高；无表面信息 → 维持面向相机（旧行为零回归）。
       //   放置后自动选中 → 右栏检查器绑数据源/字段，画布实时预览（示意视图）。
       if (tool === 'drop-panel') {
-        const placement = computePanelPlacement(e.clientX, e.clientY);
-        if (!placement) {
+        // ★ 先看"点到谁"：命中商品 → 贴该模型表面并挂上去（模型动，标签跟着走）
+        const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+        const attached = computeAttachPlacement(e.clientX, e.clientY);
+        const placement = attached ? null : computePanelPlacement(e.clientX, e.clientY);
+        const pickMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
+        if (!attached && !placement) {
           message.warning(tf('未能取到落点（底模可能未加载完），请稍候再点'));
           return;
         }
-        lastPlacementRef.current = placement;
-        // ★ 2026-10-25 贴地钳制（防「面板在地下 60m」复发——实测 3/5 面板 Y≈−65）：
-        //   放置落点 Y 一律 ≥ 底模地板（分位数盒/安全域盒的 min.y）+0.05m。
-        //   地板真源与 pickRaySurfacePoint 同源（高斯=roomGaussianBoundsRef / 网格=sceneBoundsRef）。
-        {
+        /** 挂到商品时锚点必须折成**实例局部**坐标（移动模型标签保持相对位置） */
+        const localAnchor: Vec3 | null = attached
+          ? (() => {
+            const l = worldToLocal(attached.instanceId, attached.anchorWorld.clone());
+            return l ? [Number(l.x.toFixed(4)), Number(l.y.toFixed(4)), Number(l.z.toFixed(4))] : null;
+          })()
+          : null;
+        const anchor: Vec3 = localAnchor ?? (attached ? [attached.anchorWorld.x, attached.anchorWorld.y, attached.anchorWorld.z] : placement!.anchor);
+        const rotationY = attached ? attached.rotationY : placement!.rotationY;
+        lastPlacementRef.current = { anchor, rotationY, snapped: attached ? attached.snapped : placement!.snapped, instanceId: attached?.instanceId ?? null, ms: Number(pickMs.toFixed(1)), via: attached ? 'object' : pickViaRef.current,
+          t: { pick: Number(pickTimingRef.current.pick.toFixed(1)), ray: Number(pickTimingRef.current.ray.toFixed(1)), nrm: Number(pickTimingRef.current.nrm.toFixed(1)) } };
+        // ★ 贴地钳制只对**场景级**面板成立：挂到商品时 anchor 是实例局部坐标，
+        //   拿房间地板去钳局部 Y 会把标签从模型上拽下来（挂到商品时跳过）。
+        if (!attached) {
           const fY = roomGaussianBoundsRef.current?.min.y
             ?? (sceneBoundsRef.current ? sceneBoundsRef.current.min[1] : null);
-          if (fY != null && Number.isFinite(fY) && placement.anchor[1] < fY + 0.05) {
-            placement.anchor[1] = +(fY + 0.05).toFixed(3);
+          if (fY != null && Number.isFinite(fY) && anchor[1] < fY + 0.05) {
+            anchor[1] = +(fY + 0.05).toFixed(3);
           }
         }
         const cur = doc.panels ?? [];
@@ -5256,8 +6154,8 @@ export function SceneCanvas({
         const panel: ScenePanel = {
           id: createPanelId(),
           title: `${PANEL_COMPONENT_LABEL[subComponent]} ${cur.length + 1}`,
-          instanceId: null,
-          anchor: placement.anchor,
+          instanceId: attached?.instanceId ?? null,
+          anchor,
           // ★ 场景感知默认尺寸（2026-09-22 用户反馈「海报怎么这么大」——茶馆 ±0.5m 微缩场景里
           //   0.66m 缺省=一面墙）。底模包围盒最长边 × 12% 为缺省宽（大佛寺 30m → 钳回 0.66 上限；
           //   茶馆 ~1m → ≈0.12m）。无包围盒信息时维持 0.66 原缺省。
@@ -5271,7 +6169,7 @@ export function SceneCanvas({
             if (subComponent === 'sign') return { w: Number(Math.min(defW, 0.4).toFixed(3)), h: Number((Math.min(defW, 0.4) * 0.625).toFixed(3)) };
             return { w: defW, h: Number((defW * 0.4 / 0.66).toFixed(3)) };
           })(),
-          rotationY: placement.rotationY,
+          rotationY,
           component: subComponent,
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };
@@ -5284,17 +6182,32 @@ export function SceneCanvas({
       // ── 落内容卡片（2026-11-07）：**点哪落哪**，与面板共用同一套表面命中/贴地钳制。
       //   区别只在渲染层：卡片是屏幕空间浮层（恒定像素、字永远清晰），不吃纹理、上限 240。
       if (tool === 'drop-card') {
-        const placement = computePanelPlacement(e.clientX, e.clientY);
-        if (!placement) {
+        // ★ 与面板同一条"先贴商品"的判定：卡片锚在模型表面、挂到该模型（跟着模型走）
+        const attachedC = computeAttachPlacement(e.clientX, e.clientY);
+        const placement = attachedC ? null : computePanelPlacement(e.clientX, e.clientY);
+        if (!attachedC && !placement) {
           message.warning(tf('未能取到落点（底模可能未加载完），请稍候再点'));
           return;
         }
-        // 与面板同款的贴地钳制：防止落点在底板以下（曾实测面板 Y≈-65m 的复发）
-        {
+        // ★ 用户：圆点必须贴墙。落点若只是"沿视线取相机距离"的兜底（没真命中表面），
+        //   放下去就是一张漂浮卡 —— 直接拒绝并提示，改点模型表面。
+        if (!attachedC && pickViaRef.current === 'fallback') {
+          message.warning(tf('请点在模型表面上（引线圆点要贴住模型，不能落在空中）'));
+          return;
+        }
+        const localCard: Vec3 | null = attachedC
+          ? (() => {
+            const l = worldToLocal(attachedC.instanceId, attachedC.anchorWorld.clone());
+            return l ? [Number(l.x.toFixed(4)), Number(l.y.toFixed(4)), Number(l.z.toFixed(4))] : null;
+          })()
+          : null;
+        const cardAnchor: Vec3 = localCard ?? (attachedC ? [attachedC.anchorWorld.x, attachedC.anchorWorld.y, attachedC.anchorWorld.z] : placement!.anchor);
+        // 贴地钳制仅场景级（挂商品时 anchor 是局部坐标，不能拿房间地板钳）
+        if (!attachedC) {
           const fY = roomGaussianBoundsRef.current?.min.y
             ?? (sceneBoundsRef.current ? sceneBoundsRef.current.min[1] : null);
-          if (fY != null && Number.isFinite(fY) && placement.anchor[1] < fY + 0.05) {
-            placement.anchor[1] = +(fY + 0.05).toFixed(3);
+          if (fY != null && Number.isFinite(fY) && cardAnchor[1] < fY + 0.05) {
+            cardAnchor[1] = +(fY + 0.05).toFixed(3);
           }
         }
         const cards = cardsOf(doc.data);
@@ -5307,12 +6220,12 @@ export function SceneCanvas({
         const card: SceneCard = {
           id: createCardId(),
           kind,
-          // 落点即锚点：'billboard' 保证卡片始终面向观众（贴面场景用 world 才合理）
-          instanceId: null,
-          anchor: placement.anchor,
+          // 落点即锚点：挂到商品时锚点是实例局部坐标；默认固定朝向（贴住模型不跟镜头摇摆）
+          instanceId: attachedC?.instanceId ?? null,
+          anchor: cardAnchor,
           sizePx: size,
           priority: 50,
-          placement: 'billboard',
+          placement: 'world',
           occlusion: 'dim',
           // ★ 2026-11-09：默认把卡抬到锚点右上，留出 L 形引线（参考"地块标签卡"的指引效果）
           //   [150,-64] 让卡盒左缘落在锚点右侧 30px、下缘在锚点上方 12px ⇒ 折线有横向段也有斜段
@@ -5435,7 +6348,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, onSelectedCardIdChange, onSignEdit, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
   );
 
   // ── 当前选中的实例（供属性面板使用）──
@@ -5692,6 +6605,33 @@ export function SceneCanvas({
         {/* ★ 屏幕空间 2D 悬浮层（卡片 + overlay 模式面板）。
              只在真有规格时挂载：空规格也挂 = 白多一条 rAF 循环，
              而"循环数不升反降"是 M1 的硬验收项，不能自己先破。 */}
+        {renderPanelActions && selectedPanelId && panelActionsPos && !panelActionsInNode && (
+          <div
+            className="sc-panelactions"
+            style={{ left: panelActionsPos.x, top: panelActionsPos.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            {renderPanelActions(selectedPanelId)}
+          </div>
+        )}
+        {resizingCardId && resizeCardSize && (
+          <div className="sc-carddrag-hud" role="status">
+            <b>{tf('改尺寸')}</b>
+            <span>{resizeCardSize.w} × {resizeCardSize.h} px</span>
+            <em>{tf('Shift = 等比 · 松手即保存')}</em>
+          </div>
+        )}
+        {dragCardId && dragCardPos && (
+          <div className="sc-carddrag-hud" role="status">
+            <b>{tf('拖动中')}</b>
+            <span>X {dragCardPos[0].toFixed(2)}</span>
+            <span>Y {dragCardPos[1].toFixed(2)}</span>
+            <span>Z {dragCardPos[2].toFixed(2)}</span>
+            <em>{tf('Shift = 只改高度 · 松手即保存')}</em>
+          </div>
+        )}
+
         {overlay.specs.length > 0 && (
           <OverlayLayer
             specs={overlay.specs}
@@ -5699,6 +6639,35 @@ export function SceneCanvas({
             maxExpanded={doc.data?.overlay?.maxExpanded}
             onGesture={overlay.onGesture}
             loopId="editor-overlay"
+            // ★ 点卡片 = 选中（编辑态要的是选中，不是播放）；双击 = 就地改内容
+            onNodeActivate={onSelectedCardIdChange ? (id) => {
+              // 浮层里既有卡片也有（2D 内容模式下的）面板：按 id 归属分派，避免"点展签变成选卡片"
+              const isPanel = (docRef.current.panels ?? []).some((x) => x.id === id);
+              if (isPanel) onSelectedPanelIdChange?.(id);
+              else onSelectedCardIdChange(id);
+            } : undefined}
+            onNodeEdit={(id, at) => {
+              const pn = (docRef.current.panels ?? []).find((x) => x.id === id);
+              if (pn) { if (pn.component === 'sign') onSignEdit?.(id, at); return; }
+              onCardEdit?.(id, at);
+            }}
+            selectedId={selectedCardId ?? selectedPanelId ?? null}
+            draggingId={dragCardId}
+            maxFps={(dragCardId || resizingCardId) ? 60 : 30}
+            dragOffsetRef={cardDragOffsetRef}
+            leaderStyle={leaderStyle}
+            onNodePointerDown={onSelectedCardIdChange ? cardDragBegin : undefined}
+            onNodeResizeDown={onSelectedCardIdChange ? cardResizeBegin : undefined}
+            resizingId={resizingCardId}
+            renderNodeActions={(renderCardActions || renderPanelActions)
+              ? (cid) => {
+                if (dragCardId === cid || resizingCardId === cid) return null;
+                const isPanel = (doc.panels ?? []).some((x) => x.id === cid);
+                return isPanel ? renderPanelActions?.(cid) : renderCardActions?.(cid);
+              }
+              : undefined}
+            // 落位工具下浮层不挡点击（否则网页面板会吃掉"再放一件"的点击）
+            interactive={!String(tool).startsWith('drop-')}
           />
         )}
 

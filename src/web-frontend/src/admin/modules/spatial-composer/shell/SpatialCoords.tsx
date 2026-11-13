@@ -111,7 +111,9 @@ export function SpatialCoords({ panelId, cardId, roomLocked = true }: { panelId?
   const hint = !target
     ? ''
     : target.kind === 'panel'
-      ? '改的是这块模板引用的锚点（世界坐标）与朝向（仅 Y）；拖箭头同样回写这里。'
+      ? (panel?.instanceId
+        ? '这块模板挂在设备上：锚点是**实例局部坐标**（移动/旋转设备，标签跟着走）；朝向是相对世界（仅 Y）。'
+        : '改的是这块模板引用的锚点（世界坐标）与朝向（仅 Y）；拖箭头同样回写这里。')
       : target.kind === 'card'
         ? '改的是这张标签卡的锚点（挂模型时为实例局部坐标），拖箭头同样回写这里。'
       : target.kind === 'room'

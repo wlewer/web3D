@@ -130,19 +130,31 @@ export function useHealthOverview(opts: UseHealthOverviewOptions = {}) {
   }, [runLimit, withLatestIssues]);
 
   /** 显式执行一次巡检（写入历史/台账），失败不抛出，交给调用方看 error */
-  const runChecks = useCallback(async () => {
+  const runChecks = useCallback(async (): Promise<{
+    ok: boolean; total?: number; high?: number; medium?: number; low?: number; message?: string;
+  }> => {
     setRunning(true);
     setError('');
     try {
-      await axiosInstance.get('/system/health/checks', {
+      const res = await axiosInstance.get('/system/health/checks', {
         params: { deep: false, persist: true },
         timeout: 0,
       });
       await reload();
-      return true;
+      const d = (res?.data || {}) as {
+        total?: number; high?: number; medium?: number; low?: number;
+        issues?: unknown[]; counts?: { high?: number; medium?: number; low?: number };
+      };
+      return {
+        ok: true,
+        total: Number(d.total ?? (Array.isArray(d.issues) ? d.issues.length : 0)) || 0,
+        high: Number(d.high ?? d.counts?.high ?? 0) || 0,
+        medium: Number(d.medium ?? d.counts?.medium ?? 0) || 0,
+        low: Number(d.low ?? d.counts?.low ?? 0) || 0,
+      };
     } catch (e: any) {
       setError(`巡检执行失败：${e?.message || e}`);
-      return false;
+      return { ok: false, message: e?.message || String(e) };
     } finally {
       setRunning(false);
     }

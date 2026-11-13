@@ -17,6 +17,7 @@ import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { ManifestProduct } from './manifestClient';
 import { NoteSignRenderer, syncNoteSigns, type NoteSignHit, type NoteSignSig, type NoteSignSpec } from './noteSignRenderer';
+import { createSceneClickGuard } from './sceneClickGuard';
 
 /** 展厅空正文文案（编辑态口径见 useNoteSigns） */
 const SHOWROOM_EMPTY_TEXT = '该标注暂未填写讲解内容';
@@ -187,15 +188,16 @@ export function NoteSignLayer({
     rendererRef.current?.setActiveProduct(selectedKey);
   }, [selectedKey, ready]);
 
-  // 点击展签：capture 阶段先于场景自身的相机控制处理（命中即吞掉本次事件）
+  // 点击展签：capture 阶段先于场景自身的相机控制处理（命中后吞掉随后的 click，不拦 pointerup）
   useEffect(() => {
     if (!ready || !onPick) return;
     const el = containerRef.current;
     if (!el) return;
     const ray = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
+    const guard = createSceneClickGuard(el);
     /** 落点位置/时刻：用于区分「点击」与「拖拽（转视角）结束」——
-     *  不做这个守卫，转完视角松手时若手指停在展签上，会误吞 pointerup → 相机可能"粘住"。 */
+     *  不做这个守卫，转完视角松手时手指停在展签上会被误判成点展签（镜头乱飞）。 */
     let downAt = 0;
     let downX = 0;
     let downY = 0;
@@ -214,7 +216,9 @@ export function NoteSignLayer({
       ray.setFromCamera(ndc, cam);
       const hit = rendererRef.current?.pick(ray);
       if (!hit) return;
-      ev.stopPropagation();
+      // ★ 同面板层：吞掉紧随的 click（画布「点击重焦」会把镜头推离展签）；
+      //   不拦 pointerup —— 拦了 OrbitControls 的手势收不了尾（实测镜头被残余旋转带偏）。
+      guard.swallow();
       onPick(hit);
     };
     el.addEventListener('pointerdown', onDown, true);
@@ -222,6 +226,7 @@ export function NoteSignLayer({
     return () => {
       el.removeEventListener('pointerdown', onDown, true);
       el.removeEventListener('pointerup', onUp, true);
+      guard.dispose();
     };
   }, [ready, onPick, containerRef, viewerRef]);
 

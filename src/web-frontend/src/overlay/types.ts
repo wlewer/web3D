@@ -145,6 +145,10 @@ export interface OverlayHost {
   getOccluders?: () => Array<{ id: string; box: Box3 }>;
   /** 每帧节流上限（默认 30fps；DOM 卡不需要渲染帧率） */
   maxFps?: number;
+  /** ★ 拖拽瞬态：某节点临时屏幕偏移（px），不写文档、不触发 React（60fps 跟手） */
+  getDragOffsetPx?: (id: string) => [number, number] | null;
+  /** ★ 是否处于瞬态拖拽：为 true 时跳过节流/空闲跳过，每 rAF 都算 */
+  isTransientActive?: () => boolean;
   /** 空闲重检间隔（默认 2000ms：相机与视口都没变时只在此间隔后重算一次） */
   idleRerunMs?: number;
   /** 同屏最多完整展开几个（来自 `doc.data.overlay.maxExpanded`；缺省 6） */

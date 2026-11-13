@@ -73,6 +73,12 @@ const FRAME_DELAYS = [300, 800, 2000, 4000];
 //   注意：不能在模块顶层求值（bootstrap 的 applyServerEndpoint 是异步的，
 //   顶层求值会早于 localStorage 写入），改为运行时函数，每次取最新被地址。
 export function getViewerBase(): string {
+  // ★ 灰度开关（2026-11-12）：?viewer=next 时切到「官方 supersplat 1.29」，默认行为不变
+  try {
+    const v = new URL(window.location.href).searchParams.get('viewer');
+    // 与 ShowcasePage 同一落点：走标准化适配层（机位/modelTransform 由桥接翻译）
+    if (v === 'next') return `${getEngineBase()}/app/viewer-bridge/supersplat-next/index.html`;
+  } catch { /* ignore */ }
   return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
 }
 
@@ -265,6 +271,15 @@ export function buildViewerSrc(
   // ★ 引擎(supersplat-viewer26/index.html)只读 ?content= 参数，之前用 url= 引擎不识别，
   //   会回退到默认 ./scene.compressed.ply 场景。修正为 content=。
   url.searchParams.set('content', streamUrl);
+  // ★ 灰度默认预算（2026-11-13）：官方内核不带 budget 会全量加载（首帧 4s+）；
+  //   默认（viewer26）路径不受影响。显式 ?budget= 优先。
+  try {
+    const _v = new URL(window.location.href).searchParams.get('viewer');
+    if (_v === 'next') {
+      const _b = new URLSearchParams(window.location.search).get('budget');
+      url.searchParams.set('budget', _b || '2');
+    }
+  } catch { /* 非浏览器环境忽略 */ }
   // ★★ 2026-10-15 修「PLY 卡片萎缩一团 / 满屏大光斑 + m19 no-patch 警告」：
   //   本入口此前不传 webgl=1 ⇒ 有 navigator.gpu 的浏览器一律走 WebGPU/WGSL hybrid 路径，
   //   而 m13~m15 四层链路只注入 GLSL ⇒ 零接管（m19 实锤警告）⇒ 原生大高斯粗层直接铺满

@@ -6,7 +6,7 @@ describe('buildLeaderPath（L 形引线）', () => {
     const r = buildLeaderPath(100, 100, 200, 200);
     expect(r).not.toBeNull();
     // M 起点 → L 折点(与起点同 y) → L 锚点
-    expect(r!.d).toBe('M 100.0 100.0 L 145.0 100.0 L 200.0 200.0');
+    expect(r!.d).toBe('M 100.0 100.0 L 135.0 100.0 Q 145.0 100.0 149.8 108.8 L 200.0 200.0');
     expect(r!.dot).toEqual([200, 200]);
   });
 

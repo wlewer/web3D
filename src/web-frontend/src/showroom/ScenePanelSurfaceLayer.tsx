@@ -24,6 +24,7 @@ import type { ManifestPanel } from './manifestClient';
 import { panelNormalOfYaw } from '@/admin/modules/scene-composer/types';
 import { PanelSurfaceRenderer, type PanelComponent, type PanelFrameView } from './panelSurfaceRenderer';
 import { useVideoScrub } from './useVideoScrub';
+import { createSceneClickGuard } from './sceneClickGuard';
 import {
   PANEL_STALE_AFTER_MS, PanelFrameHTTPError,
   fetchPanelFrame, fetchPanelHistory, formatPanelValue, formatStaleClock, readPath,
@@ -147,7 +148,11 @@ function PanelBridge({ panel, sceneId, viewerRef, active, renderer, selectedEnti
     async (signal?: AbortSignal) => {
       if (stoppedRef.current) return;
       try {
-        const f = await fetchPanelFrame(sceneId, panel.id, signal, entityRef.current);
+        // ★ 预览模式且面板绑了数据源：走草稿取数（公开口只服务已发布快照）
+        const f = await fetchPanelFrame(sceneId, panel.id, signal, entityRef.current,
+          panel.binding?.datasourceId
+            ? { datasourceId: panel.binding.datasourceId, fields: (panel.binding.fields ?? []).map((x) => ({ label: x.label, path: x.path })) }
+            : undefined);
         if (stoppedRef.current || !f) return;
         lastOkAtRef.current = Date.now();
         frameRef.current = f;
@@ -357,6 +362,9 @@ export function ScenePanelSurfaceLayer({
     if (!el) return;
     const ray = new THREE.Raycaster();
     const ndc = new THREE.Vector2();
+    // ★ 内容命中后必须吞掉紧随的 click（画布「点击重焦」会把镜头从面板/航点拽走）；
+    //   但**不能**拦 pointerup —— 拦了 OrbitControls 收不了尾，实测镜头被残余旋转带偏 0.47m。
+    const guard = createSceneClickGuard(el);
     const onUp = (ev: PointerEvent) => {
       const cam = viewerRef.current?.getCamera();
       const r = el.getBoundingClientRect();
@@ -367,12 +375,12 @@ export function ScenePanelSurfaceLayer({
       //   注册序旧的先跑——若在这里 endScrub，而宿主未传聚焦回调时本 effect 不注册，
       //   pointerup 就无人收尾 ⇒ 视频永久暂停。单一职责：这里只让位。）
       if (scrubbingIdRef.current) {
-        ev.stopPropagation();
+        guard.swallow();
         return;
       }
       const hit = rendererRef.current?.pick(ray);
-      if (hit) ev.stopPropagation();               // 命中面板：阻止场景自身的选择逻辑双触发
       if (!hit) return;
+      guard.swallow();
       // ★ 点面板/海报/视频 → 正面对照镜头（2026-09-23 用户定稿）；无该回调时才退旧行为
       if (onFocusPanel) {
         const panel = panels.find((p) => p.id === hit.id);
@@ -381,7 +389,10 @@ export function ScenePanelSurfaceLayer({
       if (hit.instanceId && onFocusProduct) onFocusProduct(hit.instanceId);
     };
     el.addEventListener('pointerup', onUp, true);   // capture 阶段：先于场景监听处理
-    return () => el.removeEventListener('pointerup', onUp, true);
+    return () => {
+      el.removeEventListener('pointerup', onUp, true);
+      guard.dispose();
+    };
   }, [ready, onFocusProduct, onFocusPanel, panels, containerRef, viewerRef]);
 
   // ★ 视频屏 hover 进度条 + 拖拽 seek（2026-10-01 抽离到 useVideoScrub，编辑器/展厅共用）。

@@ -1205,3 +1205,96 @@
 .sp-flyout .sp-row[aria-selected='true'] { background: rgba(59, 130, 246, .18); border-color: rgba(59, 130, 246, .55); }
 .sp-root[data-theme='light'] .sp-flyout .sp-row { background: rgba(15, 23, 42, .035); }
 .sp-root[data-theme='light'] .sp-flyout .sp-row:hover { background: rgba(15, 23, 42, .06); }
+
+/* 多标签页同场景提示条（2026-11-12）：常驻、可关闭 —— toast 3 秒就没了，用户看不到 */
+.sp-dupwarn {
+  position: absolute; left: calc(50% + (var(--sp-lw, 0px) - var(--sp-rw, 0px)) / 2);
+  transform: translateX(-50%);
+  top: 56px; z-index: 26;
+  display: flex; align-items: center; gap: 10px;
+  max-width: min(560px, 72vw); padding: 8px 12px; border-radius: 10px;
+  font-size: 12px; line-height: 1.5;
+  color: #fef3c7; background: rgba(120, 53, 15, .92);
+  border: 1px solid rgba(245, 158, 11, .55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+}
+.sp-dupwarn button {
+  flex: none; width: 20px; height: 20px; border-radius: 5px; cursor: pointer;
+  border: 1px solid rgba(245, 158, 11, .5); background: transparent; color: #fef3c7; font-size: 13px; line-height: 1;
+}
+.sp-dupwarn button:hover { background: rgba(245, 158, 11, .2); }
+
+/* 保存状态异常态（2026-11-12）：冲突/失败必须在顶栏一眼可见，不能只藏在 title 里 */
+.sp-save--conflict, .sp-save--error { color: var(--sp-err, #ef4444); }
+.sp-save--conflict .sp-save__dot, .sp-save--error .sp-save__dot { background: var(--sp-err, #ef4444); box-shadow: 0 0 8px rgba(239, 68, 68, .65); }
+.sp-tbtn--danger { color: #fecaca; border-color: rgba(239, 68, 68, .55); background: rgba(239, 68, 68, .14); }
+.sp-tbtn--danger:hover { background: rgba(239, 68, 68, .26); }
+
+/* ── 卡片/展签「就地改内容」浮层（2026-11-13）：跟随点击处，页面内 fixed 定位 ── */
+.sp-inlineed {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  background: var(--sp-panel, #fff);
+  color: var(--sp-tx, #0f172a);
+  border: 1px solid var(--sp-line, #d9e2ef);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .22);
+}
+.sp-inlineed__hd { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+.sp-inlineed__x { border: 0; background: transparent; font-size: 16px; line-height: 1; cursor: pointer; color: var(--sp-tx-3, #8a94a6); }
+.sp-inlineed__f { display: grid; gap: 4px; font-size: 11px; color: var(--sp-tx-3, #64748b); }
+.sp-inlineed__f--grow { flex: 1; min-height: 0; }
+.sp-inlineed__f .sp-input { width: 100%; box-sizing: border-box; }
+.sp-inlineed__ta { height: 110px; resize: vertical; line-height: 1.5; font: inherit; }
+.sp-inlineed__ft { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sp-inlineed__btns { display: flex; gap: 6px; }
+
+/* ── 卡片拖动实时坐标 HUD（2026-11-13）：手指/鼠标拖卡时看得到 X/Y/Z，精度可预期 ── */
+.sc-carddrag-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--sp-timeline, 46px) + 74px);
+  transform: translateX(-50%);
+  z-index: 21;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--sp-glass, rgba(17, 24, 39, .86));
+  border: 1px solid var(--sp-line, rgba(255,255,255,.14));
+  color: var(--sp-tx, #e5e7eb);
+  font-size: 11px; font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.sc-carddrag-hud b { color: var(--sp-accent, #3b82f6); font-weight: 600; }
+.sc-carddrag-hud em { font-style: normal; color: var(--sp-tx-3, #94a3b8); }
+
+/* ── 选中面板（展签/大屏）的上方操作条（2026-11-13）：随世界锚点投影跟随 ── */
+.sc-panelactions {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 22;
+  pointer-events: none;
+}
+.sc-panelactions .ov-actions { position: static; pointer-events: auto; }
+
+/* ── 多标签页单写者：非 writer 页整页接管提示（2026-11-13） ── */
+.sp-lockout {
+  position: fixed; inset: 0; z-index: 300;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(8, 12, 22, .82);
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+}
+.sp-lockout__box {
+  max-width: 420px; padding: 22px 24px; border-radius: 12px;
+  background: var(--sp-panel, #fff); color: var(--sp-tx, #0f172a);
+  border: 1px solid var(--sp-line, #d9e2ef);
+  box-shadow: 0 18px 48px rgba(2, 6, 23, .45);
+}
+.sp-lockout__box b { display: block; font-size: 15px; margin-bottom: 8px; }
+.sp-lockout__box p { margin: 0 0 16px; font-size: 12px; line-height: 1.7; color: var(--sp-tx-3, #64748b); }
+.sp-lockout__btns { display: flex; gap: 8px; }

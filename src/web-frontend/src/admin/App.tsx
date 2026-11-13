@@ -16,6 +16,10 @@ import { Spin } from 'antd';
 import { AdminLayout } from './layout';
 import { componentRegistry } from './core/menu/registry';
 import { ErrorBoundary } from './core/ErrorBoundary';
+import { startMemoryGuard } from './core/memory-guard';
+
+// 启动后台内存护栏：长时间使用/反复切页导致内存爬升时提前提示刷新，避免渲染进程被回收（RESULT_CODE_KILLED）
+startMemoryGuard();
 
 // 动态路由兜底（路由参数，如 /admin/models/show/:id）
 const DYNAMIC_ROUTE_PATTERNS: Array<{ regex: RegExp; key: string }> = [

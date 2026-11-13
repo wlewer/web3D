@@ -309,6 +309,9 @@ export interface Base3DViewerRef {
   dispose: () => void;  // ✅ 对齐V2：释放资源方法
   saveCameraConfig: () => CameraConfig;
   loadCameraConfig: (config: CameraConfig) => void;
+  /** ★ 2026-11-13：外部程序化飞行（如时间轴跳航点）调用 —— 视为"用户已接管镜头"，
+   *   之后模型加载完成不再重放 customCameraConfig（否则飞到的机位会被平滑拉回默认机位）。 */
+  markCameraTouched?: () => void;
   resetCamera: () => void;
   /** ★ 环绕/轨道动画 */
   startOrbit: (duration?: number) => void;
@@ -610,6 +613,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
   // ★ 环绕控制器初始化（在 cameraReady 后执行一次）
 
+  /** ★ 2026-11-13：用户/外部是否已接管镜头（指针交互或程序化飞行）——加载完成不再重放相机配置 */
+  const cameraTouchedRef = useRef(false);
   // ★ 保存当前 orbitDuration（闭包安全，用于 applyCameraConfig 中恢复环绕）
   const orbitDurationRef = useRef(orbitDuration);
   useEffect(() => { orbitDurationRef.current = orbitDuration; }, [orbitDuration]);
@@ -3110,9 +3115,17 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       zoom: customCameraConfig.zoom
     });
     
+    // ★ 2026-11-13：用户已接管镜头（拖过/飞过）→ 不再重放文档机位，否则"点航点飞过去"会被拉回
+    if (cameraTouchedRef.current) {
+      console.log('⏭️ 用户已接管镜头，跳过相机配置重放');
+      return;
+    }
     // ★ 关键修复：直接执行，不需要延迟
     applyCameraConfig(customCameraConfig);
   }, [modelLoaded, cameraReady, customCameraConfig, applyCameraConfig]);
+
+  // 换模型（新场景）复位"已接管"，保证新模型的默认机位仍能应用
+  useEffect(() => { cameraTouchedRef.current = false; }, [modelUrl]);
 
   // ✅ 对齐V2：独立初始化useEffect（第1470-1529行）
   useEffect(() => {
@@ -3799,7 +3812,20 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
 
       getStats: () => ({
         frame: import.meta.env.DEV ? (rendererRef.current?.info.render.frame ?? -1) : undefined,
-        pointCount: 0,
+        // ★ 2026-11-12：真实点数（此前恒 0）。设置页据此给出"底模规模/预计帧率"提示，
+        //   避免用户把"千万点掉帧"误判成编辑器坏了。
+        pointCount: (() => {
+          try {
+            const m = modelRef.current as unknown as {
+              packedSplats?: { getNumSplats?: () => number };
+              geometry?: { getAttribute?: (n: string) => { count?: number } | undefined };
+            } | null;
+            const n = m?.packedSplats?.getNumSplats?.();
+            if (typeof n === 'number' && n > 0) return n;
+            const p = m?.geometry?.getAttribute?.('position')?.count;
+            return typeof p === 'number' && p > 0 ? p : 0;
+          } catch { return 0; }
+        })(),
         loaded: modelLoaded,
         loading,
         progress,
@@ -3852,6 +3878,7 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
         return config;
       },
 
+      markCameraTouched: () => { cameraTouchedRef.current = true; },
       loadCameraConfig: (config: CameraConfig) => {
         // ★ 七重延迟重试：适合卡片页面多个组件同时初始化场景
         const RETRIES = [100, 300, 800, 1500, 3000, 5000, 10000];
@@ -4053,6 +4080,8 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       ref={containerRef} 
       className={`base-3d-viewer layout-${layout}`}
       style={containerStyle}
+      onPointerDownCapture={() => { cameraTouchedRef.current = true; }}
+      onWheelCapture={() => { cameraTouchedRef.current = true; }}
       onClick={onClick}  // ✅ 对齐V2：单击事件
       onDoubleClick={onDoubleClick}  // ✅ 对齐V2：双击事件
     >

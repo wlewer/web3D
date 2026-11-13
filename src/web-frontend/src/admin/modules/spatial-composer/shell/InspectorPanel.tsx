@@ -108,12 +108,23 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
               </div>
             </div>
           ))}
-          <p className="sp-coord__hint">数值可精确修正；画布上「巡航编辑」里点/拖数字牌也可粗调（Shift+拖 = 调高度）。</p>
+          <p className="sp-coord__hint" title={tf('数值可精确修正；画布上「巡航编辑」里点/拖数字牌也可粗调（Shift+拖 = 调高度）。')}>
+            {tf('画布「巡航编辑」可点/拖数字牌（Shift=高度）。')}
+          </p>
         </div>
         <div className="sp-prop sp-prop--foot">
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button className="sp-btn" onClick={onUpdateWaypointPose}>{tf('用当前机位更新')}</button>
-            <button className="sp-btn sp-btn--ghost" onClick={onDeleteWaypoint}>{tf('删除该航点')}</button>
+          {/* 主操作占满一行；删除降级为右下角小字（与卡片/面板删除同一套规范） */}
+          <button className="sp-btn" style={{ width: '100%' }} onClick={onUpdateWaypointPose}>{tf('用当前机位更新')}</button>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
+            <button
+              type="button"
+              className="sp-btn sp-btn--ghost"
+              style={{ width: 'auto', flex: 'none', height: 26, padding: '0 10px', fontSize: 12, color: 'var(--sp-danger, #ef4444)', borderColor: 'transparent' }}
+              onClick={onDeleteWaypoint}
+              title={tf('删除该航点（Ctrl+Z 可撤销）')}
+            >
+              {tf('删除该航点')}
+            </button>
           </div>
         </div>
       </>
@@ -164,12 +175,17 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
         </div>
 
         <div className="sp-prop sp-prop--foot">
-          <button
-            className="sp-btn sp-btn--ghost"
-            onClick={() => { removeInstance(selected.instanceId); message.success(tf('已从场景移除（可 Ctrl+Z 撤销）')); }}
-          >
-            从场景移除
-          </button>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="sp-btn sp-btn--ghost"
+              style={{ width: 'auto', flex: 'none', height: 26, padding: '0 10px', fontSize: 12, color: 'var(--sp-danger, #ef4444)', borderColor: 'transparent' }}
+              onClick={() => { removeInstance(selected.instanceId); message.success(tf('已从场景移除（可 Ctrl+Z 撤销）')); }}
+              title={tf('从场景移除（Ctrl+Z 可撤销）')}
+            >
+              {tf('从场景移除')}
+            </button>
+          </div>
         </div>
       </>
     );
@@ -193,61 +209,68 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
 
   /* ---------------- 未选中 / 选中底模 ---------------- */
   const showBase = section !== 'overview';
-  const showOverview = section !== 'base';
+  const showOverview = section === 'all';
   return (
     <>
       {showBase && (
       <div className="sp-prop">
         <div className="sp-prop__t">{tf('底模信息')}</div>
-        <div className="sp-field">
-          <label>{tf('底模状态')}</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="sp-input"
-              value={base ? (roomLocked ? '已加载 · 锁定为世界原点' : '已加载 · 已解锁（可纠偏）') : '未选择底模'}
-              readOnly
-            />
-            {base && onToggleRoomLock && (
-              <button
-                type="button"
-                className={`sp-btn sp-btn--ghost${roomLocked ? '' : ' is-unlocked'}`}
-                style={{ width: 96, flex: 'none', height: 32 }}
-                onClick={() => onToggleRoomLock(!roomLocked)}
-                title={roomLocked ? '解锁后可移动/旋转/缩放纠偏（完成建议锁回）' : '锁回世界基准（推荐）'}
-              >
-                {roomLocked ? '解锁纠偏' : '锁回基准'}
-              </button>
-            )}
-          </div>
+        {/* ★ 2026-11-13 右栏收敛（用户：参数提示乱/页签要有必要性）：
+            只读信息不再伪装成输入框（一眼可辨"这是状态"而不是"要填的东西"） */}
+        <div className="sp-kv" style={{ alignItems: 'center' }}>
+          <span>{tf('底模状态')}</span>
+          <b>{base ? (roomLocked ? tf('已锁定 · 世界原点') : tf('已解锁 · 可纠偏')) : tf('未选择底模')}</b>
+          {/* 锁开关做成行内小 chip：它是"偶尔改一次"的次级动作，不该占一整行 */}
+          {base && onToggleRoomLock && (
+            <button
+              type="button"
+              className={`sp-btn sp-btn--ghost${roomLocked ? '' : ' is-unlocked'}`}
+              style={{ width: 'auto', flex: 'none', height: 22, padding: '0 8px', fontSize: 11, marginLeft: 8 }}
+              onClick={() => onToggleRoomLock(!roomLocked)}
+              title={roomLocked ? tf('解锁后可移动/旋转/缩放纠偏（完成建议锁回）') : tf('锁回世界基准（推荐）')}
+            >
+              {roomLocked ? tf('解锁纠偏') : tf('锁回基准')}
+            </button>
+          )}
         </div>
-        <div className="sp-field">
-          <label>{tf('文件')}</label>
-          <input
-            className="sp-input"
-            value={base ? decodeURIComponent((base.url.split('?')[0].split('/').pop() as string) || '') : '—'}
-            readOnly
-            title={base?.url || ''}
-          />
-        </div>
+        <div className="sp-kv"><span>{tf('文件')}</span><b title={base?.url || ''} style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {base ? decodeURIComponent((base.url.split('?')[0].split('/').pop() as string) || '') : '—'}
+        </b></div>
         {onPickRoom && (
-          <button
-            className={`sp-btn${base ? ' sp-btn--ghost' : ''}`}
-            style={{ marginTop: 4 }}
-            onClick={onPickRoom}
-          >
-            {base ? '更换底模（从模型库选择）' : '从模型库选择底模'}
+          <button className="sp-btn" style={{ marginTop: 8 }} onClick={onPickRoom}>
+            {base ? tf('更换底模') : tf('从模型库选择底模')}
           </button>
         )}
         {base && (
-          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <button className="sp-btn sp-btn--ghost" style={{ flex: 1, height: 32 }} onClick={onFlipRoom} title={tf('绕 X 轴翻转 180°（扫描 Y 轴朝下时用）')}>{tf('倒立校正')}</button>
-            <button className="sp-btn sp-btn--ghost" style={{ flex: 1, height: 32 }} onClick={onResetRoomOrientation} title={tf('清除场景级朝向覆盖')}>{tf('恢复朝向')}</button>
+          <div style={{ marginTop: 12 }}>
+            <div className="sp-prop__t" style={{ fontSize: 12, opacity: .8 }}>{tf('方向与机位')}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 }}>
+              <button className="sp-btn sp-btn--ghost" style={{ height: 30, fontSize: 12 }} onClick={onFlipRoom} title={tf('绕 X 轴翻转 180°（扫描 Y 轴朝下时用）')}>{tf('倒立校正')}</button>
+              <button className="sp-btn sp-btn--ghost" style={{ height: 30, fontSize: 12 }} onClick={onResetRoomOrientation} title={tf('清除场景级朝向覆盖')}>{tf('恢复朝向')}</button>
+              {onResetToModelCamera && (
+                <button className="sp-btn sp-btn--ghost" style={{ height: 30, fontSize: 12 }} onClick={onResetToModelCamera} title={tf('重新应用模型库保存的镜头（位置/朝向/fov）')}>{tf('自带机位')}</button>
+              )}
+            </div>
           </div>
         )}
-        {base && onResetToModelCamera && (
-          <button className="sp-btn sp-btn--ghost" style={{ marginTop: 8, height: 32 }} onClick={onResetToModelCamera} title={tf('重新应用模型库保存的镜头（位置/朝向/fov）')}>
-            回到模型自带机位
-          </button>
+        {/* 概览并进「底模」页签：四个计数是"看一眼"的信息，不值得单独占一个页签 */}
+        {section === 'base' && (
+          <div style={{ marginTop: 14 }}>
+            <div className="sp-prop__t" style={{ fontSize: 12, opacity: .8 }}>{tf('场景概览')}</div>
+            <div className="sp-ovgrid">
+              {([
+                ['模型实例', doc.instances.length],
+                ['数据面板', doc.panels.length],
+                ['浮层卡片', (doc.data?.cards ?? []).length],
+                ['巡航航点', doc.cruise?.waypoints?.length ?? 0],
+              ] as Array<[string, number]>).map(([k, v]) => (
+                <div className="sp-ovcard" key={k}>
+                  <span className="sp-ovcard__k">{k}</span>
+                  <b className="sp-ovcard__v">{v}</b>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
       )}
@@ -291,6 +314,10 @@ function PanelInspector({
   const [resource, setResource] = useState(panel.binding?.resource ?? '');
   const [uploading, setUploading] = useState(false);
   const [text, setText] = useState(panel.text ?? '');
+  const [titleDraft, setTitleDraft] = useState(panel.title ?? '');
+  // ★ 就地编辑直接改文档：右栏草稿必须跟随，否则显示旧文案（2026-11-13 实测）
+  useEffect(() => { setText(panel.text ?? ''); }, [panel.text, panel.id]);
+  useEffect(() => { setTitleDraft(panel.title ?? ''); }, [panel.title, panel.id]);
   const [intUrl, setIntUrl] = useState(panel.interaction?.url ?? '');
   const [intHint, setIntHint] = useState(panel.interaction?.hint ?? '');
   /** 数据源下拉（展签实时读数用；拉不到就只剩"不绑定"，不阻塞编辑） */
@@ -348,9 +375,9 @@ function PanelInspector({
           <label>{tf('标题')}</label>
           <input
             className="sp-input"
-            defaultValue={panel.title || ''}
-            key={`t-${panel.id}`}
-            onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== panel.title) onPatch({ title: v }); }}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={() => { const v = titleDraft.trim(); if (v && v !== panel.title) onPatch({ title: v }); }}
             onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
           />
         </div>
@@ -463,6 +490,7 @@ function PanelInspector({
               onChange={(e) => setText(e.target.value)}
               onBlur={() => { if (text !== (panel.text ?? '')) onPatch({ text }); }}
             />
+
           </div>
           {/* ★ 自动讲解（2026-11-09）：模板「默认开启解读播放」落位后为开，可按面板单独关。
               展厅里点这块展签即朗读「标题 + 正文」（点击即手势，符合浏览器自动播放策略）。 */}
@@ -568,7 +596,14 @@ function PanelInspector({
             </select>
           </div>
 
-          <div className="sp-field">
+          {/* ★ 2026-11-13：未绑定数据源时，"字段/刷新"没有意义（填了也不会取数）——
+              直接收起，只留一行说明；避免一屏空输入框 + 一个不可用的大按钮 */}
+          {!panel.binding?.datasourceId && (
+            <p className="sp-coord__hint" title={tf('绑定数据源后可添加实时字段；发布后按间隔轮询取数，编辑器内显示占位值。')}>
+              {tf('绑定数据源后可添加实时字段（发布后轮询取数）。')}
+            </p>
+          )}
+          <div className="sp-field" style={{ display: panel.binding?.datasourceId ? undefined : 'none' }}>
             <label>{tf('字段（显示名 / 数据路径 / 单位）')}</label>
             {(panel.binding?.fields ?? []).map((f, i) => (
               <div className="sp-row" key={`${panel.id}-f${i}`} style={{ gap: 6, marginBottom: 6 }}>
@@ -613,7 +648,7 @@ function PanelInspector({
               }}
             >+ 加一个字段</button>
           </div>
-          <div className="sp-field">
+          <div className="sp-field" style={{ display: panel.binding?.datasourceId ? undefined : 'none' }}>
             <label>{tf('刷新间隔（秒）')}</label>
             <input
               className="sp-input" type="number" min={1} max={3600}
@@ -625,9 +660,11 @@ function PanelInspector({
               }}
             />
           </div>
-          <p className="sp-coord__hint">
-            配了数据源+字段后，展签在展厅/发布页会按间隔轮询取数并显示「实时读数」；编辑器内用占位值预览。
-          </p>
+          {panel.binding?.datasourceId && (
+            <p className="sp-coord__hint" title={tf('配了数据源+字段后，展签在展厅/发布页会按间隔轮询取数并显示「实时读数」；编辑器内用占位值预览。')}>
+              {tf('发布后按间隔轮询取数；编辑器内显示占位值。')}
+            </p>
+          )}
         </div>
       )}
 
@@ -701,7 +738,17 @@ function PanelInspector({
       )}
 
       <div className="sp-prop sp-prop--foot">
-        <button className="sp-btn sp-btn--ghost" onClick={onRemove}>{tf('移除这个引用')}</button>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="sp-btn sp-btn--ghost"
+            style={{ width: 'auto', flex: 'none', height: 26, padding: '0 10px', fontSize: 12, color: 'var(--sp-danger, #ef4444)', borderColor: 'transparent' }}
+            onClick={onRemove}
+            title={tf('只从场景移除引用，不删除模板/数据源（Ctrl+Z 可撤销）')}
+          >
+            {tf('移除这个引用')}
+          </button>
+        </div>
       </div>
     </>
   );

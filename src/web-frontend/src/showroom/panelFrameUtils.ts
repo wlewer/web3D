@@ -94,9 +94,51 @@ export function formatStaleClock(ms: number): string {
  * `binding.entityScope='selected'` 的面板才有服务端意义；其它情况传了也会被忽略
  * （服务端白名单校验），故调用方无需自行判断，可统一传「当前所选商品的 entityId」。
  */
+/** 编辑器「预览」模式（?preview=1）：没有发布快照，取数要走草稿通道 */
+export function isPreviewMode(): boolean {
+  try { return new URLSearchParams(window.location.search).get('preview') === '1'; } catch { return false; }
+}
+
+/**
+ * 草稿预览取数（2026-11-12）：
+ *   公开 panel-frame 只服务**已发布快照** ⇒ 草稿预览里面板/展签永远停在演示帧，
+ *   用户看到的就是"动态数据没上屏"。预览模式改走与编辑器「测试取数」同一个口
+ *   `/dashboard/frames?datasource_id&fields`（登录态，按面板绑定字段映射成 label→值）。
+ */
+async function fetchPreviewPanelFrame(
+  binding: { datasourceId: string; fields: Array<{ label: string; path: string }> },
+  signal?: AbortSignal,
+): Promise<PanelFramePayload | null> {
+  const fields = Object.fromEntries(binding.fields.filter((f) => f.path).map((f) => [f.label, f.path]));
+  const qs = new URLSearchParams({
+    datasource_id: binding.datasourceId,
+    fields: JSON.stringify(fields),
+  });
+  let token = '';
+  try { token = localStorage.getItem('access_token') || ''; } catch { /* ignore */ }
+  const resp = await fetch(buildApiUrl(`/api/v1/dashboard/frames?${qs.toString()}`), {
+    signal,
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (!resp.ok) throw new PanelFrameHTTPError(resp.status);
+  const body = (await resp.json()) as { data?: Record<string, unknown> | null; fallback?: boolean; error?: string | null; updated_at?: string | null };
+  return {
+    data: body?.data ?? null,
+    raw: body?.data ?? null,
+    fallback: !!body?.fallback,
+    error: body?.error ?? null,
+    updated_at: body?.updated_at ?? null,
+  };
+}
+
 export async function fetchPanelFrame(
   sceneId: string, panelId: string, signal?: AbortSignal, entityId?: string | null,
+  /** ★ 预览模式下的草稿绑定（有则走 /dashboard/frames，不再依赖发布快照） */
+  draftBinding?: { datasourceId: string; fields: Array<{ label: string; path: string }> },
 ): Promise<PanelFramePayload | null> {
+  if (isPreviewMode() && draftBinding?.datasourceId) {
+    return fetchPreviewPanelFrame(draftBinding, signal);
+  }
   const qs = new URLSearchParams({ panel_id: panelId });
   if (PANEL_PUBLISH_TOKEN) qs.set('token', PANEL_PUBLISH_TOKEN);
   if (entityId) qs.set('entity_id', entityId);

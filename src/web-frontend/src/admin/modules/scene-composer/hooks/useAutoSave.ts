@@ -19,6 +19,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { saveLocalDoc, sceneApi } from '../api';
+import { canWriteScene } from './useSceneWriter';
 import type { SceneDocument } from '../types';
 
 /** 自动保存防抖间隔（毫秒）：足够吞掉连续拖动，又不会让用户焦虑等待 */
@@ -94,6 +95,13 @@ export function useAutoSave(
       return { ok: true, state: 'saving', message: null };
     }
     const id = sceneIdRef.current;
+    // ★ 多标签页单写者闸门：非 writer 页绝不向服务端写（否则两边自动保存互相覆盖）
+    if (!canWriteScene(id)) {
+      setState('saved');
+      setMessage(null);
+      setDirty(false);
+      return { ok: true, state: 'saved', message: null };
+    }
     const current = docRef.current;
 
     // 本地模式（无服务端场景）：整份文档暂存浏览器
@@ -160,6 +168,11 @@ export function useAutoSave(
   useEffect(() => {
     if (skipRef.current) {
       skipRef.current = false;
+      // ★ 2026-11-12 实测：冲突后点「重新载入」= hydrate 新文档，但保存状态还停在 conflict，
+      //   顶栏永远红着「保存冲突」。hydrate 是"服务端为准"的信号，这里把状态一并复位。
+      setState('saved');
+      setMessage(null);
+      setDirty(false);
       return;
     }
     if (disabled) {

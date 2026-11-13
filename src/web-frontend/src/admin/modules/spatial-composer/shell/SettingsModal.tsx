@@ -24,6 +24,8 @@ interface Props {
   bgPalette: Array<{ id: string; label: string; color: string; transparent?: boolean }>;
   bgId: string;
   onBgId: (id: string) => void;
+  /** ★ 底模点数（真实统计）：渲染页签据此给出"规模/预计流畅度"，避免把"千万点掉帧"当成编辑器坏了 */
+  getPointCount?: () => number;
   onClose: () => void;
 }
 
@@ -34,8 +36,8 @@ const SHORTCUTS: Array<[string, string]> = [
   ['撤销', 'Ctrl+Z'], ['重做', 'Ctrl+Shift+Z'],
 ];
 
-export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQuality, onRenderQuality, detailQuality, onDetailQuality, bgPalette, bgId, onBgId, onClose }: Props) {
-  const { doc, sceneId } = useComposer();
+export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQuality, onRenderQuality, detailQuality, onDetailQuality, bgPalette, bgId, onBgId, getPointCount, onClose }: Props) {
+  const { doc, sceneId, commit } = useComposer();
   const [tab, setTab] = useState<'general' | 'render' | 'theme' | 'keys'>('general');
   if (!open) return null;
 
@@ -76,11 +78,84 @@ export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQu
                   自动保存、版本冲突、发布闸门沿用原编排器的同一套流程（同一份文档、同一套接口），
                   本页不重复实现，避免出现「两套保存」。
                 </p>
+
+                {/* ★ 2026-11-13 用户：指引线可编辑长短粗细，并随模型大小自动放大 */}
+                {(() => {
+                  const leader = ((doc.data?.overlay as { leader?: { width?: number; dash?: number; gap?: number; auto?: boolean } } | undefined)?.leader) ?? {};
+                  const patch = (p: Partial<{ width: number; dash: number; gap: number; auto: boolean }>) => {
+                    commit((d) => {
+                      const data = d.data ?? {};
+                      const overlay = (data.overlay ?? {}) as Record<string, unknown>;
+                      const next = {
+                        ...overlay,
+                        leader: { ...((overlay.leader as object) ?? {}), ...p },
+                      } as NonNullable<typeof data.overlay>;
+                      return { ...d, data: { ...data, overlay: next } };
+                    });
+                  };
+                  const row = (label: string, key: 'width' | 'dash' | 'gap', min: number, max: number, stepv: number, dflt: number, unit: string) => (
+                    <label className="sp-field" style={{ display: 'grid', gridTemplateColumns: '72px 1fr 52px', alignItems: 'center', gap: 8 }}>
+                      <span>{tf(label)}</span>
+                      <input
+                        type="range" min={min} max={max} step={stepv}
+                        aria-label={tf(label)}
+                        value={typeof leader[key] === 'number' ? (leader[key] as number) : dflt}
+                        onChange={(e) => patch({ [key]: Number(e.target.value) } as Record<string, number>)}
+                      />
+                      <b style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+                        {(typeof leader[key] === 'number' ? (leader[key] as number) : dflt).toFixed(1)}{unit}
+                      </b>
+                    </label>
+                  );
+                  return (
+                    <div style={{ marginTop: 14 }}>
+                      <div className="sp-prop__t">{tf('指引线（卡片/面板 → 锚点）')}</div>
+                      <label className="sp-field sp-field--inline" style={{ marginBottom: 6 }}>
+                        <span>{tf('随模型大小自动放大')}</span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={leader.auto !== false}
+                          aria-label={tf('随模型大小自动放大')}
+                          className={`sp-toggle${leader.auto !== false ? ' is-on' : ''}`}
+                          onClick={() => patch({ auto: leader.auto === false })}
+                        />
+                      </label>
+                      {row('粗细', 'width', 0.6, 6, 0.2, 1.4, 'px')}
+                      {row('虚线段长', 'dash', 1, 24, 1, 5, '')}
+                      {row('虚线间隔', 'gap', 1, 24, 1, 4, '')}
+                      <p className="sp-coord__hint">{tf('大场景/远看发虚时调大；开启自动放大后会按场景尺寸再乘一档。')}</p>
+                    </div>
+                  );
+                })()}
               </>
             )}
 
             {tab === 'render' && (
               <>
+                {/* ★ 2026-11-12：底模规模 → 预计流畅度（包络来自 15 个底模实测） */}
+                {(() => {
+                  const n = Math.max(0, getPointCount?.() ?? 0);
+                  if (!n) return null;
+                  const tier = n <= 300000 ? { txt: '流畅（≈60fps）', tone: 'ok' }
+                    : n <= 1500000 ? { txt: '良好（30~60fps）', tone: 'ok' }
+                      : n <= 3000000 ? { txt: '可接受（25~35fps）', tone: 'warn' }
+                        : { txt: '环绕约 10~20fps（逐点计算量受限）', tone: 'warn' };
+                  return (
+                    <div style={{ marginBottom: 14, padding: '8px 10px', borderRadius: 8, background: 'rgba(59,130,246,.08)', border: '1px solid rgba(59,130,246,.28)' }}>
+                      <div style={{ fontSize: 12 }}>
+                        {tf('底模点数')}：<b style={{ fontVariantNumeric: 'tabular-nums' }}>{n.toLocaleString('en-US')}</b>
+                        {' · '}
+                        {tf('预计流畅度')}：<b style={{ color: tier.tone === 'ok' ? '#22c55e' : '#f59e0b' }}>{tier.txt}</b>
+                      </div>
+                      {tier.tone === 'warn' && (
+                        <div className="sp-coord__hint" style={{ marginTop: 4 }}>
+                          {tf('点数越大越吃 GPU；实测降分辨率只能快 ~40%（瓶颈在逐点计算）。可切「省电（更流畅）」或改用分块 LOD 模型。')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {/* ★ 2026-11-10：画质设置统一用"页签"规范（与主标签同一套 pill），不再混在通用里 */}
                 <div className="sp-prop__t">{tf('渲染档位')}</div>
                 <p className="sp-coord__hint" style={{ marginBottom: 8 }}>

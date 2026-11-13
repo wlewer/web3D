@@ -7,6 +7,10 @@
      所以尺寸、圆角、显隐折叠全在这里，别在 JS 里改样式。
    ============================================ */
 
+/* 落位工具下（编辑器 drop-*）：整层不接收指针 —— 点击必须落到画布上放新内容 */
+.ov[data-interactive='0'] .ov-card,
+.ov[data-interactive='0'] .ov-web { pointer-events: none !important; }
+
 /* 容器：pointer-events:none 让手势穿过卡间空隙命中 canvas；
    contain 只到 layout style —— 加 paint 会把出屏贴边卡的引线裁掉（引线在容器外沿）。 */
 .ov {
@@ -437,7 +441,10 @@
 
 
 /* 网页面板（component='web'）：整块 iframe，指针事件全交还给网页 */
-.ov-web { position: relative; width: 100%; height: 100%; background: #0b1120; border-radius: 6px; overflow: hidden; }
+/* ★ 2026-11-12 实测修复：网页面板不走 CardShell，没有这一行会**继承 .ov 的 pointer-events:none**
+   ⇒ iframe 里的按钮点不动（elementFromPoint 命中 canvas），"空间里操控浏览器"直接失效。
+   与 .ov-card 同档：整块可交互。 */
+.ov-web { position: relative; width: 100%; height: 100%; background: #0b1120; border-radius: 6px; overflow: hidden; pointer-events: auto; }
 .ov-web__frame { width: 100%; height: 100%; border: 0; display: block; background: #0b1120; }
 .ov-web__open {
   position: absolute; right: 6px; top: 6px; width: 20px; height: 20px;
@@ -474,3 +481,93 @@
 .ov-card[data-rows='stack'] .ov-kpi__rows li {
   flex-direction: column; align-items: flex-start; gap: 0;
 }
+
+/* ── 编辑器选中卡片（2026-11-13）：卡面外描边，让"点中了谁"在画布上可见 ──
+   展厅不传 selectedId ⇒ 这条规则永不命中，线上零变化。 */
+.ov__node[data-selected='1'] .ov-card {
+  outline: 2px solid var(--twin-accent, #38bdf8);
+  outline-offset: 2px;
+  box-shadow: var(--twin-elev-2), 0 0 0 4px color-mix(in srgb, var(--twin-accent, #38bdf8) 22%, transparent);
+}
+
+/* ── 编辑器卡片拖动（2026-11-13）：可拖光标 + 拖拽中提亮；展厅不传回调 ⇒ 规则不命中 ── */
+.ov[data-draggable='1'] .ov-card { cursor: grab; }
+.ov__node[data-dragging='1'] .ov-card {
+  cursor: grabbing;
+  outline: 2px dashed var(--twin-accent, #38bdf8);
+  outline-offset: 2px;
+  transition: none;
+}
+
+/* ── 卡片右下角改尺寸手柄（2026-11-13）：悬停/选中/拖拽中显现；展厅不传回调 ⇒ 不渲染 ── */
+.ov-card__resize {
+  position: absolute;
+  right: -5px; bottom: -5px;
+  width: 12px; height: 12px;
+  border-radius: 3px;
+  background: var(--twin-accent, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, .35);
+  opacity: 0;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  transition: opacity .12s ease;
+  z-index: 2;
+}
+.ov__node:hover .ov-card__resize,
+.ov__node[data-selected='1'] .ov-card__resize,
+.ov__node[data-resizing='1'] .ov-card__resize { opacity: 1; }
+.ov__node[data-resizing='1'] .ov-card { outline: 2px solid var(--twin-accent, #38bdf8); outline-offset: 2px; }
+
+/* ── 选中卡的上方操作条（2026-11-13）：编辑内容/复制/删除/对准；只在编辑器渲染 ── */
+.ov-actions {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  gap: 0;
+  padding: 2px;
+  border-radius: 7px 7px 0 0;
+  background: var(--twin-bg-0, #0f172a);
+  border: 1px solid var(--twin-line, rgba(255,255,255,.16));
+  border-bottom: 0;
+  box-shadow: 0 -6px 16px rgba(0,0,0,.28);
+  pointer-events: auto;
+}
+.ov-actions button {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--twin-ink, #e2e8f0);
+  cursor: pointer;
+}
+.ov-actions button::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(2, 6, 23, .92);
+  border: 1px solid rgba(148, 163, 184, .25);
+  color: #e2e8f0; font-size: 10px; line-height: 1.2; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity .1s ease;
+}
+.ov-actions button:hover::after { opacity: 1; }
+.ov-actions button:hover { background: rgba(255,255,255,.10); }
+.ov-actions button[data-danger='1']:hover { background: rgba(239,68,68,.22); color: #fecaca; }
+
+/* ── 编辑器浮层悬停提示（2026-11-13）：只在编辑器渲染（展厅不传回调） ── */
+.ov-card__hint {
+  position: absolute;
+  left: 6px; bottom: 4px;
+  font-size: 10px; line-height: 1;
+  color: var(--twin-ink, #cbd5e1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+  white-space: nowrap;
+}
+.ov__node:hover .ov-card__hint { opacity: .78; }

@@ -12,7 +12,7 @@
  *
  * 结构规范与面板一致：页签（内容 / 呈现）→ 分组（对象 → 内容 → 读数 / 尺寸与呈现）→ 底部操作条。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { KIND_LABEL } from '../../scene-composer/components/CardInspector';
 import { cardWorldAnchor, worldToInstanceAnchor, MAX_CARDS_PER_INSTANCE, type SceneCard, type SceneCardKind, type SceneInstance } from '../../scene-composer/types';
 import { tf } from '@/i18n/dict';
@@ -35,6 +35,9 @@ export function SpatialCardInspector({
   onDelete: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('content');
+  // ★ 就地编辑会直接改文档；标题框必须跟着文档走，否则右栏还显示旧标题（2026-11-13 实测）
+  const [titleDraft, setTitleDraft] = useState(card.title ?? '');
+  useEffect(() => { setTitleDraft(card.title ?? ''); }, [card.title, card.id]);
   const supportsText = card.kind === 'text' || card.kind === 'reminder' || card.kind === 'alert';
   const isGauge = card.kind === 'gauge';
   const isTableish = card.kind === 'table' || card.kind === 'entity';
@@ -71,7 +74,7 @@ export function SpatialCardInspector({
             {label}
           </button>
         ))}
-        <span className="sp-rpane-ctx">{tf('标签卡')}</span>
+        <span className="sp-rpane-ctx" title={tf('当前场景卡片数 / 上限')}>{tf('标签卡')} {total}/240</span>
       </div>
 
       {tab === 'content' && (
@@ -88,11 +91,11 @@ export function SpatialCardInspector({
               <label>{tf('标题')}</label>
               <input
                 className="sp-input"
-                defaultValue={card.title ?? ''}
-                key={`t-${card.id}`}
+                value={titleDraft}
                 placeholder={tf('留空则不显示标题条')}
                 maxLength={32}
-                onBlur={(e) => { const v = e.target.value; if (v !== (card.title ?? '')) onPatch({ title: v }); }}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => { const v = titleDraft; if (v !== (card.title ?? '')) onPatch({ title: v }); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
               />
             </div>
@@ -103,7 +106,7 @@ export function SpatialCardInspector({
                 {instances.map((it) => <option key={it.instanceId} value={it.instanceId}>{`${it.alias || tf('未命名设备')}（${tf('跟随设备')}）`}</option>)}
               </select>
             </div>
-            {card.instanceId && <p className="sp-coord__hint">{tf('该卡挂在实例上：坐标是实例局部坐标，移动设备时它会跟着走。')}</p>}
+            {card.instanceId && <p className="sp-coord__hint" title={tf('坐标是实例局部坐标，移动设备时卡片跟随。')}>{tf('挂实例：坐标随设备移动。')}</p>}
           </div>
 
           {(supportsText || isTableish || isGauge) && (
@@ -180,7 +183,7 @@ export function SpatialCardInspector({
                       }}
                     />
                   </div>
-                  <p className="sp-coord__hint">{tf('状态列写「正常 / 注意 / 异常」会自动上四色胶囊。')}</p>
+                  <p className="sp-coord__hint" title={tf('状态列写「正常 / 注意 / 异常」会自动上四色胶囊。')}>{tf('状态列填 正常/注意/异常 会自动上色。')}</p>
                 </>
               )}
             </div>
@@ -193,7 +196,7 @@ export function SpatialCardInspector({
           <div className="sp-prop">
             <div className="sp-prop__t">{tf('尺寸与呈现')}</div>
             <div className="sp-field">
-              <label>{tf('尺寸（像素，恒定清晰）')}</label>
+              <label title={tf('屏幕像素尺寸，恒定清晰（不随距离变糊）')}>{tf('尺寸（像素）')}</label>
               <div className="sp-coord__row">
                 <span className="sp-coord__cells">
                   <span className="sp-cell">
@@ -222,7 +225,7 @@ export function SpatialCardInspector({
               </div>
             </div>
             <div className="sp-field">
-              <label>{tf('优先级（拥挤时谁先占位）')}</label>
+              <label title={tf('数值越大，拥挤时越优先占位')}>{tf('优先级')}</label>
               <input
                 className="sp-input"
                 type="number" min={0} max={100} step={5}
@@ -248,17 +251,30 @@ export function SpatialCardInspector({
                 { value: 'none', label: tf('不动') },
               ], card.occlusion, (v) => onPatch({ occlusion: v }))}
             </div>
-            <p className="sp-coord__hint">{tf('遮挡只对真实网格/墙体/设备包围盒生效；纯点云不写深度，挡不住卡片（物理边界）。')}</p>
+            <p className="sp-coord__hint" title={tf('遮挡只对真实网格/墙体/设备包围盒生效；纯点云不写深度，挡不住卡片（物理边界）。')}>{tf('仅对网格/墙体生效（点云不写深度）。')}</p>
           </div>
         </>
       )}
 
       <div className="sp-prop sp-prop--foot">
-        <p className="sp-coord__hint" style={{ marginBottom: 8 }}>
-          {tf('当前场景共')} {total} {tf('张卡（上限 240，单实例 ≤')} {MAX_CARDS_PER_INSTANCE}）。
-          {!card.text && !card.content ? ` ⚠ ${tf('这张卡还没有内容/绑定：编辑器里可见，但发布时会被剔除。')}` : ''}
-        </p>
-        <button className="sp-btn sp-btn--ghost" onClick={onDelete}>{tf('删除这张卡')}</button>
+        {/* ★ 2026-11-13 右栏收敛：去掉"共 N 张卡/小技巧"两段叙述（卡上已有操作提示），
+            只留**可操作**的告警；删除改成右下角小字按钮，避免和"改内容"混在一起 */}
+        {!card.text && !card.content && (
+          <p className="sp-coord__hint" style={{ marginBottom: 8 }}>
+            ⚠ {tf('这张卡还没有内容/绑定：发布时会被剔除。')}
+          </p>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            className="sp-btn sp-btn--ghost"
+            style={{ width: 'auto', flex: 'none', height: 26, padding: '0 10px', fontSize: 12, color: 'var(--sp-danger, #ef4444)', borderColor: 'transparent' }}
+            onClick={onDelete}
+            title={`${tf('删除卡片（Ctrl+Z 可撤销）')} · ${tf('单实例上限')} ${MAX_CARDS_PER_INSTANCE}`}
+          >
+            {tf('删除卡片')}
+          </button>
+        </div>
       </div>
     </>
   );

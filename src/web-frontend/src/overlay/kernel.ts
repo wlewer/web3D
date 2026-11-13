@@ -179,13 +179,15 @@ export class OverlayKernel {
     const key = cameraKey(cam, rect);
     const changed = key !== this.lastCamKey;
 
+    const transient = this.host.isTransientActive?.() === true;
     // ★ 闸①：相机与视口都没变 → idleRerunMs 内整帧跳过（空闲主线程开销归零）
-    if (!changed && now - this.lastRun < (this.host.idleRerunMs ?? 2000)) {
+    //   瞬态拖拽期间必须每帧算（否则拖动会按"空闲"跳帧，视觉一卡一卡）
+    if (!transient && !changed && now - this.lastRun < (this.host.idleRerunMs ?? 2000)) {
       this.stats.idleSkips += 1;
       return;
     }
     // ★ 闸②：有变化时限 maxFps（默认 30；DOM 卡不需要渲染帧率）
-    if (now - this.lastRun < 1000 / (this.host.maxFps ?? 30)) return;
+    if (!transient && now - this.lastRun < 1000 / (this.host.maxFps ?? 30)) return;
     this.lastRun = now;
     this.lastCamKey = key;
     this.stats.camKey = key;
@@ -365,7 +367,11 @@ export class OverlayKernel {
       }
     }
 
-    node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    // ★ 瞬态拖拽偏移（屏幕 px，不写文档）：只有被拖的节点命中
+    const off = this.host.getDragOffsetPx?.(s.id);
+    const ox = off ? off[0] : 0;
+    const oy = off ? off[1] : 0;
+    node.style.transform = `translate3d(${(x + ox).toFixed(1)}px, ${(y + oy).toFixed(1)}px, 0)`;
     node.style.opacity = opacity.toFixed(2);
     // ★ display:none 而不是移除节点：反复挂载会让 240 节点的场景产生布局抖动
     node.style.display = show ? '' : 'none';

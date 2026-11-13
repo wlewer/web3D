@@ -1232,3 +1232,65 @@
 @media (prefers-reduced-motion: reduce) {
   .sr-fence-vignette { animation: none; }
 }
+
+/* ==========================================================================
+   2026-11-12 手机端（≤820px）：左右栏改为**覆盖式抽屉**，画布始终占满
+   改前实测（iPhone 13 / 390px）：176+280 两栏把 .sr-stage 挤到 0，整页只剩卡片列表。
+   桌面不受影响（媒体查询外零改动）。
+   ========================================================================== */
+@media (max-width: 820px) {
+  .sr-body { --sr-left-w: min(78vw, 300px); --sr-right-w: min(88vw, 360px); }
+  .sr-left, .sr-right {
+    position: absolute; top: 0; bottom: 0; z-index: 30;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, .45);
+    transition: transform .25s ease;
+  }
+  .sr-left { left: 0; }
+  .sr-right { right: 0; }
+  .sr-left.is-collapsed { margin-left: 0; transform: translateX(-100%); }
+  .sr-right.is-collapsed { margin-right: 0; transform: translateX(100%); }
+  /* 收缩钮固定贴屏幕边缘（不再按栏宽计算） */
+  .sr-collapse--left, .sr-collapse--left.is-closed { left: 6px; }
+  .sr-collapse--right, .sr-collapse--right.is-closed { right: 6px; }
+  .sr-stage { width: 100%; }
+}
+
+/* ==========================================================================
+   2026-11-13 用户：预览/展厅两侧面板改「半透明玻璃 + 悬浮」，画布全幅撑满
+   —— 面板不再挤占画布宽度，3D 画面铺满整屏，两侧是浮在上面的磨砂灰面板。
+   ========================================================================== */
+.sr-body { display: block; }
+.sr-stage { position: absolute; inset: 0; z-index: 0; }
+.sr-left, .sr-right {
+  position: absolute; top: 12px; bottom: 12px; z-index: 30;
+  border: 1px solid rgba(255, 255, 255, .5);
+  border-radius: 16px;
+  background: rgba(232, 234, 240, .55);
+  -webkit-backdrop-filter: blur(26px) saturate(1.08) brightness(1.08);
+  backdrop-filter: blur(26px) saturate(1.08) brightness(1.08);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, .32), 0 1px 0 rgba(255, 255, 255, .35) inset;
+  transition: transform .25s ease, opacity .2s ease;
+}
+.sr-left { left: 12px; padding: 10px; }
+.sr-right { right: 12px; padding: 18px; }
+.sr-left.is-collapsed {
+  margin-left: 0; transform: translateX(calc(-100% - 20px)); opacity: 0; pointer-events: none; border-color: transparent;
+}
+.sr-right.is-collapsed {
+  margin-right: 0; transform: translateX(calc(100% + 20px)); opacity: 0; pointer-events: none; border-color: transparent;
+}
+.sr-collapse--left { left: calc(12px + var(--sr-left-w) - 11px); }
+.sr-collapse--left.is-closed { left: 6px; }
+.sr-collapse--right { right: calc(12px + var(--sr-right-w) - 11px); }
+.sr-collapse--right.is-closed { right: 6px; }
+
+/* 手机端：仍是覆盖式抽屉，全高、贴边（不圆角），画布始终满屏 */
+@media (max-width: 820px) {
+  .sr-left, .sr-right { top: 0; bottom: 0; border-radius: 0; }
+  .sr-left { left: 0; }
+  .sr-right { right: 0; }
+  .sr-left.is-collapsed { transform: translateX(-100%); }
+  .sr-right.is-collapsed { transform: translateX(100%); }
+  .sr-collapse--left, .sr-collapse--left.is-closed { left: 6px; }
+  .sr-collapse--right, .sr-collapse--right.is-closed { right: 6px; }
+}

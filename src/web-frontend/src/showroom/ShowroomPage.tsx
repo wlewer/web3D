@@ -39,7 +39,10 @@ import { ShowroomSpaceNav } from './ShowroomSpaceNav';
 import { panelNarratable, playNarration } from './narration';   // 展签「点击即朗读」
 import { createGroundChevrons } from './sceneEffects/groundChevrons';
 import { createVirtualFences } from './sceneEffects/virtualFence';
-import { useFenceAlert } from './useFenceAlert';   // S1：真 3D 贴片层（旧 DOM 投影层 ScenePanelLayer 已按审查项 #5 删除）
+import { useFenceAlert } from './useFenceAlert';
+import { useProximityNarration } from './useProximityNarration';   // 走近商品 → 自动弹卡 + 讲解
+import { hasSpeakableText } from './audioGuide';
+// S1：真 3D 贴片层（旧 DOM 投影层 ScenePanelLayer 已按审查项 #5 删除）
 import { NoteSignLayer } from './NoteSignLayer';                       // 标注展签层（A+B 混合，真 3D）
 import { createRoomOccluder, removeRoomOccluder } from './roomOccluder';   // 空间遮挡壳（3DGS 不写深度的补偿）
 import { ProductPanel } from './ProductPanel';
@@ -182,6 +185,10 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       ...(p.renderMode ? { renderMode: p.renderMode } : {}),
       // ★ 展签自动讲解（2026-11-09）：与后端 build_panels 同口径（只 true 落键）
       ...(p.autoRead ? { autoRead: true } : {}),
+      // ★ 2026-11-12 点击交互：预览必须与发布同口径透传，否则「编辑里能点、预览里点不动」
+      ...(p.interaction?.onClick && p.interaction.onClick !== 'none'
+        ? { interaction: { ...p.interaction, onClick: p.interaction.onClick } }
+        : {}),
       binding: {
         datasourceId: p.binding.datasourceId,
         fields: p.binding.fields,
@@ -360,8 +367,14 @@ export function ShowroomPage() {
   /** 速度弹出层开关（竖向滑条挂在独立速度按钮上） */
   const [speedOpen, setSpeedOpen] = useState(false);
   // ★ 左右栏收缩：收起后中间画布占满整行（对标设计稿的圆形收折按钮）
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  /**
+   * ★ 2026-11-12 手机端（≤820px，项目口径 Chrome 设备模式）：
+   *   窄屏默认把左右栏收起 —— 否则 176+280 > 390 会把 3D 画布挤没（实测整页只剩卡片列表）。
+   *   桌面（>820）保持原样：两栏默认展开。
+   */
+  const isNarrow = () => typeof window !== 'undefined' && window.innerWidth <= 820;
+  const [leftOpen, setLeftOpen] = useState(() => !isNarrow());
+  const [rightOpen, setRightOpen] = useState(() => !isNarrow());
   /**
    * ★ 当前展开的标注 id（2026-09-21 上提为单一真源）：右栏「标注卡」与中栏「3D 展签」
    *   共用同一 id —— 否则两处各存一半：点 3D 徽章右栏不亮、点右栏胶囊 3D 不展开。
@@ -437,6 +450,37 @@ export function ShowroomPage() {
   }, [sceneId]);
 
   const products = manifest?.products ?? [];
+
+  /**
+   * ★ 2026-11-13 用户定稿：走近商品一定范围 → 自动弹出提示卡 + 自动讲解。
+   *   只在「有可朗读内容（或已合成音频）」的商品上触发；关闭语音导览/静音时不触发；
+   *   播放走全局单播（与点击朗读互斥），首次手势解锁后才判定（浏览器策略）。
+   */
+  const proxItems = useMemo(() => {
+    if (manifest?.audioGuide?.enabled === false) return [];
+    return products
+      .filter((pr) => !!pr.audioUrl || hasSpeakableText([pr.alias, pr.info?.tagline, pr.info?.summary]))
+      .map((pr) => ({ key: pr.productKey, pos: pr.transform.position }));
+  }, [manifest, products]);
+  const onProximityEnter = useCallback((key: string) => {
+    const pr = products.find((x) => x.productKey === key);
+    if (!pr) return;
+    setSelectedKey(key);
+    setRightOpen(true);
+    const spoke = playNarration({ text: [pr.alias, pr.info?.tagline, pr.info?.summary], audioUrl: pr.audioUrl ?? null });
+    if (import.meta.env.DEV) {
+      const w = window as unknown as { __srProx?: { hits: number; key: string | null; spoke: boolean } };
+      w.__srProx = { hits: (w.__srProx?.hits ?? 0) + 1, key, spoke };
+    }
+  }, [products]);
+  useProximityNarration({
+    viewerRef,
+    items: proxItems,
+    enabled: manifest?.audioGuide?.enabled !== false && !audioMuted,
+    // 场景可配触发半径（scenes.data.audioGuide.radiusM，发布时下发）；缺省 5m
+    defaultRadiusM: Math.min(60, Math.max(2, Number(manifest?.audioGuide?.radiusM ?? 5) || 5)),
+    onEnter: onProximityEnter,
+  });
 
   // ★ B1：巡航顺序 —— manifest.cruise.order（instanceId 列表）存在时按其排序，
   //   已删除的商品跳过、漏网商品补在末尾；未配置 → 原序（左栏顺序）。
@@ -1368,6 +1412,38 @@ export function ShowroomPage() {
   }, [manifest?.cruise, cruiseSeq]);
 
   /**
+   * 执行面板配置的点击动作（发布快照 / 草稿预览共用同一份 interaction）。
+   * 返回 true = 已执行作者配置的动作，调用方**不再**走默认「飞近 + 朗读」——
+   * 与编辑器 runPanelAction 同语义（否则点「打开网页」会连带把镜头拽到屏幕前）。
+   */
+  const runPanelInteraction = useCallback(
+    (p: ManifestPanel): boolean => {
+      const act = p.interaction;
+      if (!act) return false;
+      if (act.onClick === 'openUrl' && act.url) {
+        if (!/^https?:\/\//i.test(act.url)) return false;
+        try { window.open(act.url, '_blank', 'noopener,noreferrer'); } catch { return false; }
+        return true;
+      }
+      if (act.onClick === 'focusWaypoint' && act.waypointId) {
+        const wp = manifest?.cruise?.waypoints?.find((w) => w.id === act.waypointId);
+        const vr = viewerRef.current;
+        if (!wp || !vr) return false;
+        try {
+          vr.loadCameraConfig({
+            position: wp.position as [number, number, number],
+            target: wp.target as [number, number, number],
+            zoom: 1,
+          });
+        } catch { return false; }
+        return true;
+      }
+      return false;
+    },
+    [manifest?.cruise, viewerRef],
+  );
+
+  /**
    * ★ 点面板/海报/视频 → 相机到其正前方（2026-09-23 用户定稿「点击自动摆正正面对照镜头」）：
    *   面板是物理内容（位置/朝向已定），"摆正正面"的语义 = 相机移到面板法线正前方注视它。
    *   距离按面板宽推（1.6 倍，下限 0.8m），轻微俯角——点一下就正对，不用绕圈找角度。
@@ -1376,6 +1452,7 @@ export function ShowroomPage() {
     (p: ManifestPanel) => {
       const vr = viewerRef.current;
       if (!vr) return;
+      if (runPanelInteraction(p)) return;
       const a = p.worldAnchor;
       const yaw = ((p.rotationY ?? 0) * Math.PI) / 180;
       const dist = Math.max((p.size?.w ?? 0.66) * 1.6, 0.8);
@@ -1390,7 +1467,7 @@ export function ShowroomPage() {
       //   不用再点喇叭。与后端合成触发口径一致（autoRead && 有可读文本）；写错场景不外放。
       if (panelNarratable(p)) playNarration({ text: [p.title, p.text], audioUrl: p.audioUrl ?? null });
     },
-    [viewerRef],
+    [viewerRef, runPanelInteraction],
   );
 
   /**
@@ -1652,7 +1729,10 @@ export function ShowroomPage() {
               key={p.productKey}
               type="button"
               className={`sr-card${p.productKey === selectedKey ? ' is-active' : ''}`}
-              onClick={() => select(p.productKey)} // select 内部已含「拍照机位优先」聚焦
+              onClick={() => {
+                select(p.productKey); // select 内部已含「拍照机位优先」聚焦
+                if (isNarrow()) { setLeftOpen(false); setRightOpen(true); }
+              }}
             >
               {cardImg ? (
                 <img className="sr-card__poster" src={cardImg} alt={p.alias} loading="lazy" />
@@ -1760,9 +1840,12 @@ export function ShowroomPage() {
                   viewerRef={viewerRef}
                   containerRef={stageRef}
                   onPanelActivate={(id) => {
-                    // ★ 浮层模式的展签同样「点一下即朗读」（3D 贴片路径见 focusPanel）
+                    // ★ 浮层模式的展签同样「点一下即朗读」（3D 贴片路径见 focusPanel）；
+                    //   配了交互动作则优先执行动作（与贴片路径同一判据）。
                     const p = (manifest.panels ?? []).find((x) => x.id === id);
-                    if (p && panelNarratable(p)) playNarration({ text: [p.title, p.text], audioUrl: p.audioUrl ?? null });
+                    if (!p) return;
+                    if (runPanelInteraction(p)) return;
+                    if (panelNarratable(p)) playNarration({ text: [p.title, p.text], audioUrl: p.audioUrl ?? null });
                   }}
                   modeFilter={
                     // 空间的可见性过滤：声明了才过滤（未声明 = 全显示，旧场景零变化）
@@ -1776,7 +1859,8 @@ export function ShowroomPage() {
               )}
 
               {/* ★ 标注展签层（2026-09-21 A+B 混合）：徽章常显 → 点击展开立柱/引线真 3D 卡片。
-                  与右栏「场景标注」共用 activeNoteId；点展签选中商品但**不飞相机**（飞走会把人推离展签） */}
+                  与右栏「场景标注」共用 activeNoteId；点徽章 = 选中商品 + 飞到对准该标注
+                  （2026-10-25 SuperSplat 同款反转；点已展开卡片收起时不飞）。 */}
               <NoteSignLayer
                 products={products}
                 viewerRef={viewerRef}

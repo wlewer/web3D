@@ -1195,6 +1195,14 @@ function ModelPreviewModal({
       noui: 'true',
       noanim: 'true',
     });
+
+    // ★ 灰度默认预算（2026-11-13）：官方内核在不带 budget 时会全量加载（实测首帧 4.4s+），
+    //   给它补默认 200 万 ⇒ 首帧回到 1.4–2.0s。默认（viewer26）路径完全不受影响。
+    if (VIEWER_OVERRIDE) {
+      let _bud = '';
+      try { _bud = new URLSearchParams(window.location.search).get('budget') || ''; } catch { /* 忽略 */ }
+      params.set('budget', _bud || '2');
+    }
     if (!isLodContent) {
       // ★ 强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转，与后台预览对齐
       // ★ 2026-10-31 性能 A/B 开关（?gpu=1）：非 LOD 也走 WebGPU（GPU 排序）。

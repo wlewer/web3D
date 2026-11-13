@@ -27,7 +27,8 @@ import { loadEditorPrefs, saveEditorPrefs, type EditorPrefs } from '../scene-com
 import type { CanvasTool, TransformMode } from '../scene-composer/components/toolbar/toolRegistry';
 import { setPanelSubTool, setCardSubTool } from '../scene-composer/components/toolbar/toolRegistry';
 import { SpatialCardInspector } from './shell/SpatialCardInspector';
-import { cameraPoseFromModel, createInstance, orbitBoundOf, type ModelRef } from '../scene-composer/types';
+import { InlineContentEditor } from './shell/InlineContentEditor';
+import { cameraPoseFromModel, cardWorldAnchor, cardsOf, createCardId, createInstance, createPanelId, orbitBoundOf, panelWorldAnchor, worldToInstanceAnchor, type ModelRef } from '../scene-composer/types';
 import { ringCenterRadius, clampXZToBound } from '@/utils/orbitBound';
 import { fetchModels, warmAudioGuide, fetchEditorAppearance, FALLBACK_BG_PALETTE, type EditorAppearance } from '../scene-composer/api';
 import { ModelPickerDrawer } from '../scene-composer/components/ModelPickerDrawer';
@@ -36,6 +37,7 @@ import { parseCameraConfig } from '@/utils/cameraParams';
 import { buildCruiseSampler, effectiveCruiseSpeed } from '../../../utils/cruisePath';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import { useHiddenRelease, CanvasSuspendedPlaceholder } from '../scene-composer/hooks/useHiddenRelease';
+import { useSceneWriter } from '../scene-composer/hooks/useSceneWriter';
 import { TopBar } from './shell/TopBar';
 import { SceneTreePanel } from './shell/SceneTreePanel';
 import { SpatialCoords } from './shell/SpatialCoords';
@@ -77,7 +79,7 @@ const FLYOUT_TITLE: Record<'models' | 'refs' | 'lib', string> = {
 };
 
 function SpatialShell() {
-  const { doc, loading, clearSelection, selected, selectedId, updatePanel, updateCard, removeCard, commit, sceneId, setRoom, setRoomOverrideTransform, syncModelRefs, addInstance } = useComposer();
+  const { doc, loading, clearSelection, selected, selectedId, updatePanel, updateCard, removeCard, removePanel, commit, sceneId, setRoom, setRoomOverrideTransform, syncModelRefs, addInstance } = useComposer();
 
   const [tool, setTool] = useState<CanvasTool>('select');
   const [mode, setMode] = useState<TransformMode>('translate');
@@ -108,7 +110,7 @@ function SpatialShell() {
     const sel = panelId ? panels.find((p) => p.id === panelId) : null;
     if (sel && sel.component === 'web' && sel.binding?.resource) return sel;
     return panels.find((p) => p.component === 'web' && p.binding?.resource) ?? null;
-  }, [view, panelId, doc.panels]);
+  }, [panelId, doc.panels]);
   /** ★ 窄屏（手机/竖屏平板）：右栏默认收起、弹框默认关闭——画布优先，按需再开 */
   const narrow = typeof window !== 'undefined' && window.innerWidth <= 900;
   const [leftOpen, setLeftOpen] = useState(true);
@@ -119,11 +121,13 @@ function SpatialShell() {
   /** 模型库抽屉（给「模型实例 +」用；与底模选择分开） */
   const [instPickerOpen, setInstPickerOpen] = useState(false);
   /** 右栏页签：底模 / 环绕 / 概览（仅在"未选中任何对象"时出现） */
-  const [rightTab, setRightTab] = useState<'base' | 'orbit' | 'overview'>('base');
+  const [rightTab, setRightTab] = useState<'base' | 'orbit'>('base');
   /** ★ 2026-11-10 模板引用右栏页签（内容/交互/呈现）——与场景设置页签同一套规范 */
   const [panelTab, setPanelTab] = useState<'content' | 'interaction' | 'presentation'>('content');
   /** 底模世界包围盒取用器（由 SceneCanvas 注册；环绕范围面板用） */
   const roomBoundsRef = useRef<(() => { center: [number, number, number]; size: [number, number, number]; minY: number } | null) | null>(null);
+  /** 卡片「一键贴墙」：由 SceneCanvas 注册（圆点吸到卡中心视线下的模型表面） */
+  const snapCardRef = useRef<((id: string) => boolean) | null>(null);
   /** ★ 全面展开：收掉左右栏与时间轴，画布铺满（顶栏浮在画布上方） */
   const [immersive, setImmersive] = useState(false);
   const immersivePrevRef = useRef<{ l: boolean; r: boolean; tl: boolean } | null>(null);
@@ -142,8 +146,10 @@ function SpatialShell() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** ★ 2026-11-10 2D 浏览器模式：切到 2D 后把网页/大屏面板当"浏览器"放大操作（便于点按钮/改数据） */
   const [browseReload, setBrowseReload] = useState(0);
-  /** 进 2D 浏览器前记下右栏/弹框开合，退出时恢复（2D 里它们会挡住 iframe 点击） */
-  const browsePrevRef = useRef<{ l: boolean; r: boolean; f: 'models' | 'refs' | 'lib' | null; tl: boolean } | null>(null);
+  /** ★ 2D 内容模式下，用户显式点「浏览」才打开大屏 iframe（默认不盖模型） */
+  const [browseOpen, setBrowseOpen] = useState(false);
+  /** ★ 多标签页单写者锁（2026-11-13）：同一场景同时只允许一个标签页保存 */
+  const writerLock = useSceneWriter(sceneId);
   /** 底模模型库抽屉（空场景的主入口；也用于更换底模） */
   const [roomPickerOpen, setRoomPickerOpen] = useState(false);
   /**
@@ -157,6 +163,15 @@ function SpatialShell() {
     try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
   });
   const [interactMode, setInteractMode] = useState(false);
+  /**
+   * ★ 2026-11-13 工具栏纪律：没有可操作对象时，对应模式就是"死模式"——
+   *   巡航编辑（无航点）点了只会让画布点击变成飞航点、交互预览（无动作面板）点了什么都不会发生。
+   *   这类按钮**按上下文隐藏**，而不是让用户去猜为什么没反应。
+   */
+  const hasWaypoints = (doc.cruise.waypoints ?? []).length > 0;
+  const hasPanelAction = (doc.panels ?? []).some((p) => !!p.interaction?.onClick && p.interaction.onClick !== 'none');
+  useEffect(() => { if (!hasWaypoints && tool === 'track') setTool('select'); }, [hasWaypoints, tool]);
+  useEffect(() => { if (!hasPanelAction && interactMode) setInteractMode(false); }, [hasPanelAction, interactMode]);
   const [wpIndex, setWpIndex] = useState(-1);
   const [playing, setPlaying] = useState(false);
   /** 巡航播放进度（0~1，由画布预览回传；null=未在播）—— 时间轴播放头据此真实移动 */
@@ -191,6 +206,7 @@ function SpatialShell() {
   }
 
   useEffect(() => { saveEditorPrefs(editor); }, [editor]);
+
 
   // 画布背景配色盘：后台配置为准（失败静默用兜底色板，不影响编辑器启动）
   useEffect(() => {
@@ -296,6 +312,15 @@ function SpatialShell() {
     // 首帧后 800ms 再抓（避开骨架半透明/渐变阶段，抓到的是可编辑画面）
     window.setTimeout(capturePoster, 800);
   }, [capturePoster]);
+
+  /** ★ DEV 桥（2026-11-13）：选择态变更史，供探针定位"右栏串台"由谁触发（生产不挂） */
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __spSel?: unknown; __spSelLog?: Array<unknown> };
+    w.__spSel = { panelId, cardId, waypointId, selectedId };
+    (w.__spSelLog ||= []).push({ t: Date.now(), panelId, cardId, waypointId, selectedId });
+    if (w.__spSelLog.length > 200) w.__spSelLog.shift();
+  }, [panelId, cardId, waypointId, selectedId]);
 
   /** 选中实例/底模（store 的 selectedId 变化）→ 退出"航点属性"，避免右栏串台 */
   useEffect(() => {
@@ -435,6 +460,47 @@ function SpatialShell() {
     gotoCameraPoseRef.current?.(pose.position, pose.target);
     setTopView(false);
   }, [doc.room?.model]);
+  /**
+   * 俯瞰（顶视）：记当前机位 → 正上方取景；再点还原。
+   * ★ 壳自管，不走内核 topView 副作用（那套只在轨道工具里成立，壳里会被自动退出）。
+   * 抽成回调是为了工具栏按钮与热键 O 共用同一份实现。
+   */
+  const toggleTopView = useCallback(() => {
+    if (topView) {
+      const saved = topViewSavedRef.current;
+      topViewSavedRef.current = null;
+      setTopView(false);
+      if (saved) gotoCameraPoseRef.current?.(saved.position, saved.target);
+      return;
+    }
+    const vr = viewerRef.current;
+    const pose = vr?.saveCameraConfig?.();
+    if (pose) topViewSavedRef.current = { position: pose.position, target: pose.target };
+    // 先松开选中（Gizmo/选中跟随会逐帧把相机拉回对象，顶视会被拽回去）
+    clearSelection();
+    setPanelId(null);
+    // ① 首选画布给出的房间包围盒（含点云分位剔飞点，高斯/网格都稳）
+    let done = false;
+    const rb = roomBoundsRef.current?.();
+    if (rb) {
+      const span = Math.max(rb.size[0], rb.size[2], 10);
+      done = !!gotoCameraPoseRef.current?.([rb.center[0], rb.center[1] + span * 1.15, rb.center[2]], rb.center);
+    }
+    const model = vr?.getModel?.();
+    if (!done && model && vr) {
+      const box = new THREE.Box3().setFromObject(model);
+      if (!box.isEmpty()) {
+        const c = box.getCenter(new THREE.Vector3());
+        const sz = box.getSize(new THREE.Vector3());
+        const span = Math.max(sz.x, sz.z, 10);
+        done = !!gotoCameraPoseRef.current?.([c.x, c.y + span * 1.15, c.z], [c.x, c.y, c.z]);
+      }
+    }
+    // 高斯底模没有网格包围盒（Spark 点云）→ 走内核「快捷视角·俯视」的取景逻辑
+    if (!done) done = !!viewPresetRef.current?.('top');
+    if (done) setTopView(true);
+  }, [topView, clearSelection, viewerRef, roomBoundsRef]);
+
 
   const focusInstance = useCallback((instanceId: string) => {
     const inst = doc.instances.find((i) => i.instanceId === instanceId);
@@ -487,7 +553,17 @@ function SpatialShell() {
     // ★ 选航点 → 右栏让位给航点：面板/卡片选中必须一起清（否则右栏还停在卡片上，"点时间轴不知道在改谁"）
     setPanelId(null);
     setCardId(null);
-    gotoCameraPoseRef.current?.(wp.position, wp.target);
+    // ★ 2026-11-13（注入式复现）：刚进场景的 ~2s 内画布的 gotoCameraPose 还没注册，
+    //   旧写法 `?.()` 直接吞掉 ⇒ 用户点航点"只选中、机位不动"且无任何提示。
+    //   现在最多补试 10 次（≈1.5s），仍不行才放弃（此时画布大概率还在加载）。
+    const pos = wp.position as [number, number, number];
+    const tgt = wp.target as [number, number, number];
+    let tries = 10;
+    const tryGo = () => {
+      if (gotoCameraPoseRef.current?.(pos, tgt)) return;
+      if (--tries > 0) window.setTimeout(tryGo, 150);
+    };
+    tryGo();
   }, [waypoints]);
 
   const stepWaypoint = useCallback((delta: -1 | 1) => {
@@ -903,6 +979,202 @@ function SpatialShell() {
     });
   }, [updateCard]);
 
+  /**
+   * ★ 2026-11-13 就地编辑：双击卡片/展签 → 在点击处弹浮层改内容（编辑器专属，展厅只读）。
+   *   单击仍是"选中"（为了不打断既有的选中/右栏/拖拽习惯）。
+   */
+  const [inlineEdit, setInlineEdit] = useState<{ kind: 'card' | 'sign'; id: string; x: number; y: number } | null>(null);
+
+  const openCardEditor = useCallback((id: string, at: { x: number; y: number }) => {
+    handleCardSelect(id);
+    setInlineEdit({ kind: 'card', id, ...at });
+  }, [handleCardSelect]);
+
+  const openSignEditor = useCallback((id: string, at: { x: number; y: number }) => {
+    handlePanelSelect(id);
+    setInlineEdit({ kind: 'sign', id, ...at });
+  }, [handlePanelSelect]);
+
+  /** 浮层初始值：卡片按 kind 选正文或参数行（与右栏检查器同一份映射口径） */
+  const inlineTarget = useMemo(() => {
+    if (!inlineEdit) return null;
+    if (inlineEdit.kind === 'card') {
+      const c = cardsOf(doc.data).find((x) => x.id === inlineEdit.id);
+      if (!c) return null;
+      const rows = c.content?.rows ?? [];
+      const usesRows = c.kind !== 'text' && rows.length > 0;
+      return {
+        kind: 'card' as const,
+        title: c.title ?? '',
+        body: usesRows ? rows.map((r) => r.cells.join(' | ')).join('\n') : (c.text ?? ''),
+        bodyLabel: usesRows ? tf('参数行（每行：名称 | 值）') : tf('正文'),
+        titleMaxLength: 32,   // 与右栏卡片检查器同口径
+      };
+    }
+    const p = (doc.panels ?? []).find((x) => x.id === inlineEdit.id);
+    if (!p) return null;
+    return { kind: 'sign' as const, title: p.title ?? '', body: p.text ?? '', bodyLabel: tf('展签正文'), titleMaxLength: undefined };
+  }, [inlineEdit, doc.data, doc.panels]);
+
+  /** ★ 方向键微调选中对象（卡片/面板通用：屏幕平面 5cm/次，Shift 20cm；PageUp/Down 调高度） */
+  const nudgeSelected = useCallback((axis: 'x' | 'y' | 'z', dir: 1 | -1, big: boolean) => {
+    if (!cardId && !panelId) return;
+    const c = cardId ? cardsOf(doc.data).find((x) => x.id === cardId) : undefined;
+    const pn = !c && panelId ? (doc.panels ?? []).find((x) => x.id === panelId) : undefined;
+    if (!c && !pn) return;
+    const step = big ? 0.2 : 0.05;
+    let delta = new THREE.Vector3();
+    if (axis === 'y') {
+      delta = new THREE.Vector3(0, dir * step, 0);
+    } else {
+      const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      if (!cam) return;
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+      delta = (axis === 'x' ? right : up).multiplyScalar(dir * step);
+    }
+    const owner = c ?? pn!;
+    const w = c ? cardWorldAnchor(c, doc.instances) : panelWorldAnchor(pn!, doc.instances);
+    const target: [number, number, number] = [w[0] + delta.x, w[1] + delta.y, w[2] + delta.z];
+    const inst = owner.instanceId ? doc.instances.find((i) => i.instanceId === owner.instanceId) : null;
+    const anchor = inst ? worldToInstanceAnchor(target, inst) : target;
+    if (c) updateCard(c.id, { anchor });
+    else updatePanel(pn!.id, { anchor });
+  }, [cardId, panelId, doc.data, doc.instances, doc.panels, updateCard, updatePanel, viewerRef]);
+
+  /** 卡片操作条：复制（同内容、右移一点）/ 对准（飞过去）——编辑与删除复用既有入口 */
+  const duplicateCard = useCallback((id: string) => {
+    const c = cardsOf(doc.data).find((x) => x.id === id);
+    if (!c) return;
+    const copy = {
+      ...(JSON.parse(JSON.stringify(c)) as typeof c),
+      id: createCardId(),
+      anchor: [c.anchor[0] + 0.3, c.anchor[1], c.anchor[2] + 0.05] as [number, number, number],
+    };
+    commit((d) => ({ ...d, data: { ...d.data, cards: [...cardsOf(d.data), copy] } }));
+    handleCardSelect(copy.id);
+    message.success(tf('已复制卡片'));
+  }, [doc.data, commit, handleCardSelect]);
+
+  const focusCard = useCallback((id: string) => {
+    const c = cardsOf(doc.data).find((x) => x.id === id);
+    if (!c) return;
+    const w = cardWorldAnchor(c, doc.instances);
+    gotoCameraPoseRef.current?.([w[0] + 1.6, w[1] + 0.6, w[2] + 1.6], w);
+    handleCardSelect(id);
+  }, [doc.data, doc.instances, handleCardSelect]);
+
+  const renderCardActions = useCallback((id: string) => {
+    if (id !== cardId || inlineEdit) return null;
+    if (!cardsOf(doc.data).some((c) => c.id === id)) return null;
+    const stop = (fn: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); e.preventDefault(); fn(); };
+    // ★ 2026-11-13 用户定稿：只留图标（悬浮提示），贴住内容顶部，避免按钮条"乱跑/占宽"
+    return (
+      <div className="ov-actions" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+        <button type="button" data-act="edit" data-tip={tf('编辑内容')} aria-label={tf('编辑内容')} onClick={stop(() => openCardEditor(id, { x: window.innerWidth / 2, y: 180 }))}>
+          <Ic name="edit" size={13} />
+        </button>
+        <button type="button" data-act="copy" data-tip={tf('复制卡片')} aria-label={tf('复制卡片')} onClick={stop(() => duplicateCard(id))}>
+          <Ic name="copy" size={13} />
+        </button>
+        <button type="button" data-act="focus" data-tip={tf('镜头对准')} aria-label={tf('镜头对准')} onClick={stop(() => focusCard(id))}>
+          <Ic name="target" size={13} />
+        </button>
+        <button
+          type="button"
+          data-act="snap"
+          data-tip={tf('贴墙（圆点吸到模型表面）')}
+          aria-label={tf('贴墙')}
+          onClick={stop(() => {
+            const ok = snapCardRef.current?.(id) ?? false;
+            if (!ok) message.warning(tf('卡片中心附近没有模型表面：先把卡移到模型上再点贴墙'));
+            else message.success(tf('已贴墙：圆点吸到模型表面'));
+          })}
+        >
+          <Ic name="pin" size={13} />
+        </button>
+        <button type="button" data-act="delete" data-tip={tf('删除卡片（可撤销）')} aria-label={tf('删除卡片')} data-danger="1" onClick={stop(() => { removeCard(id); setCardId(null); })}>
+          <Ic name="trash" size={13} />
+        </button>
+      </div>
+    );
+  }, [cardId, inlineEdit, doc.data, openCardEditor, duplicateCard, focusCard, removeCard]);
+
+  /** 面板操作条：复制（右移 0.3）/ 对准（按朝向正面）/ 删除；编辑仅展签提供 */
+  const duplicatePanel = useCallback((id: string) => {
+    const pn = (doc.panels ?? []).find((x) => x.id === id);
+    if (!pn) return;
+    const copy = {
+      ...(JSON.parse(JSON.stringify(pn)) as typeof pn),
+      id: createPanelId(),
+      anchor: [pn.anchor[0] + 0.3, pn.anchor[1], pn.anchor[2] + 0.05] as [number, number, number],
+    };
+    commit((d) => ({ ...d, panels: [...(d.panels ?? []), copy] }));
+    handlePanelSelect(copy.id);
+    message.success(tf('已复制面板'));
+  }, [doc.panels, commit, handlePanelSelect]);
+
+  const focusPanelAction = useCallback((id: string) => {
+    const pn = (doc.panels ?? []).find((x) => x.id === id);
+    if (!pn) return;
+    const w = panelWorldAnchor(pn, doc.instances);
+    const yaw = ((pn.rotationY ?? 0) * Math.PI) / 180;
+    const d = Math.max((pn.size?.w ?? 0.66) * 1.6, 0.8);
+    gotoCameraPoseRef.current?.([w[0] + Math.sin(yaw) * d, w[1] + d * 0.18, w[2] + Math.cos(yaw) * d], w);
+  }, [doc.panels, doc.instances]);
+
+  const renderPanelActions = useCallback((id: string) => {
+    if (id !== panelId || inlineEdit || tool !== 'select' || pending) return null;
+    const pn = (doc.panels ?? []).find((x) => x.id === id);
+    if (!pn) return null;
+    const stop = (fn: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); e.preventDefault(); fn(); };
+    return (
+      <div className="ov-actions" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+        {pn.component === 'sign' && (
+          <button type="button" data-act="edit" data-tip={tf('编辑展签内容')} aria-label={tf('编辑展签内容')} onClick={stop(() => openSignEditor(id, { x: window.innerWidth / 2, y: 180 }))}>
+            <Ic name="edit" size={13} />
+          </button>
+        )}
+        {pn.component === 'web' && pn.binding?.resource && (
+          <button type="button" data-act="browse" data-tip={tf('放大浏览大屏')} aria-label={tf('放大浏览大屏')} onClick={stop(() => setBrowseOpen(true))}>
+            <Ic name="eye" size={13} />
+          </button>
+        )}
+        <button type="button" data-act="copy" data-tip={tf('复制面板')} aria-label={tf('复制面板')} onClick={stop(() => duplicatePanel(id))}>
+          <Ic name="copy" size={13} />
+        </button>
+        <button type="button" data-act="focus" data-tip={tf('镜头对准')} aria-label={tf('镜头对准')} onClick={stop(() => focusPanelAction(id))}>
+          <Ic name="target" size={13} />
+        </button>
+        <button type="button" data-act="delete" data-tip={tf('删除面板（可撤销）')} aria-label={tf('删除面板')} data-danger="1" onClick={stop(() => { removePanel(id); setPanelId(null); })}>
+          <Ic name="trash" size={13} />
+        </button>
+      </div>
+    );
+  }, [panelId, inlineEdit, tool, pending, doc.panels, openSignEditor, duplicatePanel, focusPanelAction, removePanel]);
+
+  const saveInline = useCallback((v: { title: string; body: string }) => {
+    if (!inlineEdit) return;
+    if (inlineEdit.kind === 'card') {
+      const c = cardsOf(doc.data).find((x) => x.id === inlineEdit.id);
+      if (!c) { setInlineEdit(null); return; }
+      const rows = c.content?.rows ?? [];
+      if (c.kind !== 'text' && rows.length > 0) {
+        const parsed = v.body.split('\n').map((l) => l.trim()).filter(Boolean)
+          .map((l) => ({ cells: l.split('|').map((s) => s.trim()) }));
+        updateCard(c.id, { title: v.title, content: { ...(c.content ?? {}), rows: parsed } });
+      } else {
+        updateCard(c.id, { title: v.title, text: v.body });
+      }
+    } else {
+      // 与右栏展签检查器同口径：写空标题不覆盖（避免"清一下字，牌就没标题了"）
+      const cur = (doc.panels ?? []).find((x) => x.id === inlineEdit.id);
+      updatePanel(inlineEdit.id, { title: v.title || (cur?.title ?? ''), text: v.body });
+    }
+    setInlineEdit(null);
+    message.success(tf('内容已更新（Ctrl+Z 可撤销）'));
+  }, [inlineEdit, doc.data, updateCard, updatePanel]);
+
   const exitDrop = useCallback(() => {
     setPending(null);
     pendingRef.current = null;
@@ -914,47 +1186,59 @@ function SpatialShell() {
    * 3D ⇄ 2D：只换相机投影 + 摆正到正视角，**不重建场景**（模型/面板/选中态一律不动）。
    * 2D 用真正交（viewer.setProjection('ortho', {front:true})），控制器只剩平移/缩放。
    */
+  /**
+   * ★ 2026-11-13 用户定稿：2D = "内容 2D"（模型保持 3D 透视，不切正交、不盖全屏大屏）。
+   *   3D/2D 只决定模板与卡片的渲染形态（贴片 ⇄ 屏幕浮层），相机与底模完全不动。
+   */
   const switchView = useCallback((v: '3d' | '2d') => {
     setView(v);
-    const viewer = viewerRef.current;
-    if (v === '2d') {
-      // ★ 2D 浏览器模式：左栏/右栏/底部时间轴全部收起（用户：切 2D 必须都收缩，专注操作面板）
-      browsePrevRef.current = { l: leftOpen, r: rightOpen, f: flyout, tl: tlOpen };
-      setLeftOpen(false);
-      setRightOpen(false);
-      setFlyout(null);
-      setTlOpen(false);
-      viewer?.setProjection?.('ortho', { front: true });
-      // ★ 2D 浏览器模式：优先当前选中的网页面板；否则自动选第一个网页面板（没有就保持平面视图）
-      const panels = doc.panels ?? [];
-      const sel = panelId ? panels.find((p) => p.id === panelId) : null;
-      if (!(sel && sel.component === 'web' && sel.binding?.resource)) {
-        const firstWeb = panels.find((p) => p.component === 'web' && p.binding?.resource);
-        if (firstWeb) setPanelId(firstWeb.id);
-      }
-    } else {
-      const prev = browsePrevRef.current;
-      browsePrevRef.current = null;
-      if (prev) { setLeftOpen(prev.l); setRightOpen(prev.r); setFlyout(prev.f); setTlOpen(prev.tl); }
-      viewer?.setProjection?.('persp');
-    }
-  }, [doc.panels, panelId, rightOpen, flyout, leftOpen, tlOpen]);
+    if (v === '3d') setBrowseOpen(false);
+  }, []);
+
+
+  // ★ 非 writer 页：接管提示期间拦掉所有编辑快捷键（撤销/工具键等），避免本地文档被改动
+  useEffect(() => {
+    if (writerLock.writer) return;
+    const block = (e: KeyboardEvent) => {
+      if (e.key === 'F5' || e.key === 'F12') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', block, true);
+    return () => window.removeEventListener('keydown', block, true);
+  }, [writerLock.writer]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+      // ★ 2026-11-13 底部工具直达键：O=俯瞰（再按还原）· K=交互预览 · T=巡航编辑开关
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'o') { e.preventDefault(); e.stopPropagation(); toggleTopView(); return; }
+        if (k === 'k' && hasPanelAction) { e.preventDefault(); e.stopPropagation(); setInteractMode((v) => !v); return; }
+        if (k === 't' && hasWaypoints) { e.preventDefault(); e.stopPropagation(); setTool((prev) => (prev === 'track' ? 'select' : 'track')); return; }
+      }
+      // ★ 方向键微调选中卡片（输入框内不触发；相机/工具不动）
+      if ((cardId || panelId) && !inlineEdit && !pending && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const big = e.shiftKey;
+        if (e.key === 'ArrowLeft') nudgeSelected('x', -1, big);
+        else if (e.key === 'ArrowRight') nudgeSelected('x', 1, big);
+        else if (e.key === 'ArrowUp') nudgeSelected('z', 1, big);
+        else if (e.key === 'ArrowDown') nudgeSelected('z', -1, big);
+        else if (e.key === 'PageUp') nudgeSelected('y', 1, big);
+        else nudgeSelected('y', -1, big);
+        return;
+      }
       if (orbitDrawMode) {
         if (e.key === 'Enter') { e.stopImmediatePropagation(); finishOrbitDraw(); return; }
         if (e.key === 'Escape') { e.stopImmediatePropagation(); cancelOrbitDraw(); return; }
       }
-      const k = e.key.toLowerCase();
-      if (k === 'w') setMode('translate');
-      else if (k === 'e') setMode('rotate');
-      else if (k === 'r') setMode('scale');
-      else if (k === 'f' && !e.ctrlKey && !e.metaKey) {
-        if (selected) focusInstance(selected.instanceId);
-      } else if (e.key === 'Escape') {
+      // ★ 2026-11-12：W/E/R/F 统一由画布内核处理（此前页面也绑一份 ⇒ 与画布的 R 别名互相覆盖，
+      //   实测按 R 会停在"旋转"）。页面只保留 Esc 的"层级关闭"语义。
+      if (e.key === 'Escape') {
         const now = performance.now();
         if (now - lastEscRef.current < 300) return; // 同一次按键被重复监听器处理 → 忽略
         lastEscRef.current = now;
@@ -962,18 +1246,22 @@ function SpatialShell() {
         const antdModalOpen = !!document.querySelector('.ant-drawer-open, .ant-modal-wrap');
         if (antdModalOpen) return;
         // ★ 弹框/全屏打开时 Esc 只做"关它"，并且拦住画布内核的 Esc（否则会被它顺手清掉选中）
-        if (view === '2d') { e.stopImmediatePropagation(); switchView('3d'); }
+        if (browseOpen) { e.stopImmediatePropagation(); setBrowseOpen(false); }
+        else if (view === '2d') { e.stopImmediatePropagation(); switchView('3d'); }
         else if (settingsOpen) { e.stopImmediatePropagation(); setSettingsOpen(false); }
         else if (immersive) { e.stopImmediatePropagation(); toggleImmersive(); }
         else if (flyout) { e.stopImmediatePropagation(); setFlyout(null); }
         else if (pending) exitDrop();
-        else { setPanelId(null); clearSelection(); setPlaying(false); }
+        // ★ 2026-11-12 实测：按 P/I/H/N/C 进入落位后按 Esc，工具**退不出去**（提示写的是"Esc 退出落位"）。
+        //   画布内核的 Esc 只清选中，不动工具 —— 这里补上"落位态 → 退出到选择"。
+        else if (tool !== 'select') { e.stopImmediatePropagation(); setTool('select'); exitDrop(); }
+        else { setPanelId(null); setCardId(null); clearSelection(); setPlaying(false); }
       }
     };
     // capture：先于画布内核的 window 冒泡监听执行（Esc 关弹框时不被它清选中）
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [clearSelection, exitDrop, focusInstance, pending, selected, immersive, toggleImmersive, orbitDrawMode, finishOrbitDraw, cancelOrbitDraw, flyout, view, switchView]);
+  }, [clearSelection, exitDrop, pending, immersive, toggleImmersive, orbitDrawMode, finishOrbitDraw, cancelOrbitDraw, flyout, view, switchView, tool, toggleTopView, hasPanelAction, hasWaypoints, browseOpen, cardId, panelId, inlineEdit, nudgeSelected]);
 
   // 悬浮胶囊按「已打开面板之间的可视画布」居中（左 300+16 / 右 320+16），不再被面板挤偏
   const rootStyle = {
@@ -986,11 +1274,11 @@ function SpatialShell() {
     ['--sp-lw' as string]: '0px',
     ['--sp-rw' as string]: rightOpen ? '336px' : '0px',
     // 巡航条收起时把 88px 还一部分给画布
-    ['--sp-timeline' as string]: (immersive || (view === '2d' && browsePanel)) ? '0px' : (tlOpen ? '88px' : '46px'),
+    ['--sp-timeline' as string]: (immersive || (browseOpen && browsePanel)) ? '0px' : (tlOpen ? '88px' : '46px'),
   } as CSSProperties;
 
   return (
-    <div className="sp-root" data-theme={theme} data-immersive={immersive ? '1' : '0'} data-flyout={flyout ? '1' : '0'} data-browse={view === '2d' && browsePanel ? '1' : '0'} data-bg={viewportTransparent ? 'transparent' : 'solid'} style={rootStyle}>
+    <div className="sp-root" data-theme={theme} data-immersive={immersive ? '1' : '0'} data-flyout={flyout ? '1' : '0'} data-browse={browseOpen && browsePanel ? '1' : '0'} data-bg={viewportTransparent ? 'transparent' : 'solid'} style={rootStyle}>
       <TopBar
         onSettings={() => setSettingsOpen(true)}
         onToggleLeft={() => { setLeftOpen((v) => { if (v) setFlyout(null); return !v; }); }}
@@ -1020,9 +1308,16 @@ function SpatialShell() {
           selectedPanelId={panelId}
           onSelectedPanelIdChange={handlePanelSelect}
           onSelectedCardIdChange={handleCardSelect}
+          selectedCardId={cardId}
+          renderCardActions={renderCardActions}
+          renderPanelActions={renderPanelActions}
+          twoDMode={view === '2d'}
+          onCardEdit={openCardEditor}
+          onSignEdit={openSignEditor}
           posterOverride={poster ?? undefined}
           onRoomReady={handleRoomReady}
           roomBoundsRef={roomBoundsRef}
+          snapCardRef={snapCardRef}
           orbitPickMode={orbitDrawMode}
           orbitFloorY={orbitFloorY}
           onOrbitFloorPick={pickOrbitPoint}
@@ -1046,7 +1341,7 @@ function SpatialShell() {
         )}
 
         {/* ★ 2026-11-10 2D 浏览器模式：大屏/网页面板放大为可交互 iframe（按钮/表单直接点） */}
-        {view === '2d' && browsePanel && (
+        {browseOpen && browsePanel && (
           <div className="sp-browse" role="dialog" aria-label={tf('2D 面板浏览')}>
             <div className="sp-browse__hd">
               <span className="sp-browse__dot" />
@@ -1213,7 +1508,7 @@ function SpatialShell() {
             <div className="sp-rpane">
               {/* ★ 2026-11-09（用户：底模信息放第一页签，后面是各设定参数）：右栏页签化 */}
               <div className="sp-rpane-tabs" role="tablist" aria-label={tf('场景设置页签')}>
-                {([['base', '底模'], ['orbit', '环绕'], ['overview', '概览']] as Array<['base' | 'orbit' | 'overview', string]>).map(([id, label]) => (
+                {([['base', '底模'], ['orbit', '环绕']] as Array<['base' | 'orbit', string]>).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
@@ -1251,14 +1546,6 @@ function SpatialShell() {
                     onCancelDraw={cancelOrbitDraw}
                     onFinishDraw={finishOrbitDraw}
                     onUndoPoint={undoOrbitPoint}
-                  />
-                )}
-                {rightTab === 'overview' && (
-                  <InspectorPanel
-                    section="overview"
-                    selectedPanelId={null}
-                    waypointId={null}
-                    onTestInteraction={(id) => runPanelAction(id)}
                   />
                 )}
               </div>
@@ -1305,42 +1592,13 @@ function SpatialShell() {
         onView={switchView}
         onResetCamera={resetCamera}
         topView={topView}
-        onToggleTopView={() => {
-          // ★ 俯瞰由壳自管：记当前机位 → 帧取顶视；再点还原。
-          //   不走内核 topView prop（那套只在轨道工具里成立，壳里会被自动退出 = 点了没反应）
-          if (topView) {
-            const saved = topViewSavedRef.current;
-            topViewSavedRef.current = null;
-            setTopView(false);
-            if (saved) gotoCameraPoseRef.current?.(saved.position, saved.target);
-            return;
-          }
-          const vr = viewerRef.current;
-          const pose = vr?.saveCameraConfig?.();
-          if (pose) topViewSavedRef.current = { position: pose.position, target: pose.target };
-          // 先松开选中（Gizmo/选中跟随会逐帧把相机拉回对象，顶视会被拽回去）
-          clearSelection();
-          setPanelId(null);
-          // 直接按内容包围盒算一个正上方机位（不依赖内核 topView 副作用，任何工具/选中态都成立）
-          const model = vr?.getModel?.();
-          let done = false;
-          if (model && vr) {
-            const box = new THREE.Box3().setFromObject(model);
-            if (!box.isEmpty()) {
-              const c = box.getCenter(new THREE.Vector3());
-              const sz = box.getSize(new THREE.Vector3());
-              const span = Math.max(sz.x, sz.z, 10);
-              done = !!gotoCameraPoseRef.current?.([c.x, c.y + span * 1.15, c.z], [c.x, c.y, c.z]);
-            }
-          }
-          // 高斯底模没有网格包围盒（Spark 点云）→ 走内核「快捷视角·俯视」的取景逻辑
-          if (!done) done = !!viewPresetRef.current?.('top');
-          if (done) setTopView(true);
-        }}
+        onToggleTopView={toggleTopView}
         cruiseTool={tool === 'track'}
         onToggleCruiseTool={() => setTool((t) => (t === 'track' ? 'select' : 'track'))}
         interactMode={interactMode}
         onToggleInteract={() => setInteractMode((v) => !v)}
+        showCruise={hasWaypoints}
+        showInteract={hasPanelAction}
       />
 
       <CruiseTimeline
@@ -1392,8 +1650,38 @@ function SpatialShell() {
         bgPalette={bgPalette.backgrounds}
         bgId={bgOption.id}
         onBgId={(id) => setEditor((p) => ({ ...p, viewportBgId: id }))}
+        getPointCount={() => viewerRef.current?.getStats?.()?.pointCount ?? 0}
         onClose={() => setSettingsOpen(false)}
       />
+
+      {/* ★ 卡片/展签就地编辑浮层（双击触发；fixed 定位，不参与画布布局） */}
+      {inlineEdit && inlineTarget && (
+        <InlineContentEditor
+          key={`${inlineEdit.kind}:${inlineEdit.id}`}
+          kind={inlineEdit.kind}
+          at={{ x: inlineEdit.x, y: inlineEdit.y }}
+          title={inlineTarget.title}
+          body={inlineTarget.body}
+          bodyLabel={inlineTarget.bodyLabel}
+          titleMaxLength={inlineTarget.titleMaxLength}
+          onSave={saveInline}
+          onClose={() => setInlineEdit(null)}
+        />
+      )}
+
+      {/* ★ 多标签页单写者：非 writer 页整页接管提示（自动保存已闸门拦截，不会互相覆盖） */}
+      {!writerLock.writer && (
+        <div className="sp-lockout" role="dialog" aria-modal="true" aria-label={tf('场景正在另一个标签页编辑')}>
+          <div className="sp-lockout__box">
+            <b>{tf('该场景正在另一个标签页编辑')}</b>
+            <p>{tf('为避免两个标签页互相覆盖，本页暂不保存。关闭另一页后会自动恢复；也可以在这里接管编辑。')}</p>
+            <div className="sp-lockout__btns">
+              <button type="button" className="sp-btn" onClick={writerLock.takeover}>{tf('在此接管编辑')}</button>
+              <button type="button" className="sp-tbtn" onClick={() => window.close()}>{tf('关闭本页')}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

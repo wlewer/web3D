@@ -4,7 +4,7 @@
  * —— 状态全部来自 useComposer（单一真源），本组件不持有文档。
  */
 import { useEffect, useState } from 'react';
-import { Dropdown, message } from 'antd';
+import { Dropdown, Modal, message } from 'antd';
 import { useComposer } from '../../scene-composer/store';
 import { warmAudioGuide } from '../../scene-composer/api';
 import { Ic } from './icons';
@@ -21,7 +21,7 @@ interface Props {
 
 export function TopBar({ onSettings, onToggleLeft, onToggleRight, immersive, onToggleImmersive }: Props) {
   const {
-    doc, sceneId, dirty, saveMessage, loading,
+    doc, sceneId, dirty, saveMessage, saveState, reload, loading,
     scenes, switchScene, newScene, renameScene,
     canUndo, canRedo, undo, redo, publish,
   } = useComposer();
@@ -38,6 +38,26 @@ export function TopBar({ onSettings, onToggleLeft, onToggleRight, immersive, onT
     renameScene(v);
   };
 
+  /**
+   * 前台预览（与「场景编排器」同一条通道，2026-11-10 接通）：
+   *   公开清单只服务已发布场景 ⇒ 草稿必须把**当前文档（含未保存编辑）**放进
+   *   sessionStorage 交接给 /showroom?preview=1，否则预览与编辑脱节。
+   *   旧实现这里只弹一条 message.info（"点预览没反应"）。
+   */
+  const handlePreview = () => {
+    try {
+      sessionStorage.setItem('showroom:preview-doc', JSON.stringify({ doc, at: Date.now() }));
+    } catch (e) {
+      console.warn('[spatial] 预览草稿写入失败（可能超出存储配额）', e);
+    }
+    const id = sceneId ?? '';
+    let pt = '';
+    try { pt = id ? sessionStorage.getItem(`showroom:pt:${id}`) ?? '' : ''; } catch { /* ignore */ }
+    const url = `/showroom?preview=1${id ? `&scene=${id}` : ''}${pt ? `&pt=${encodeURIComponent(pt)}` : ''}`;
+    // ★ 不加 noopener：新标签页需要继承 opener 的 sessionStorage（草稿/令牌都在里面）
+    window.open(url, '_blank');
+  };
+
   const handlePublish = async () => {
     if (!sceneId) { message.info(tf('当前是本地草稿（未连接服务端），不能发布')); return; }
     setBusy('publish');
@@ -45,8 +65,43 @@ export function TopBar({ onSettings, onToggleLeft, onToggleRight, immersive, onT
     void warmAudioGuide(sceneId);
     try {
       const r = await publish();
-      if (r.ok) message.success(`发布成功${r.hotspotCount ? ` · ${r.hotspotCount} 个热点` : ''}`);
-      else message.warning(`发布被拦截：${r.message}${r.problems?.length ? `（${r.problems.length} 项）` : ''}`);
+      if (r.ok) {
+        // ★ 2026-11-12：发布令牌**每次轮换**，必须留在本会话（预览/复查复用），
+        //   且分享链接必须带 ?pt= —— 裸链接取不到面板实时数据（实测 403「令牌无效」）。
+        const pt = r.publishToken ?? '';
+        if (pt && sceneId) {
+          try { sessionStorage.setItem(`showroom:pt:${sceneId}`, pt); } catch { /* 配额满不影响发布 */ }
+        }
+        message.success(`发布成功${r.hotspotCount ? ` · ${r.hotspotCount} 个热点` : ''}`);
+        const origin = `${window.location.origin}`;
+        const share = `${origin}/showroom?scene=${encodeURIComponent(sceneId ?? '')}${pt ? `&pt=${encodeURIComponent(pt)}` : ''}`;
+        // 分享链接弹框：复制即用；明确告知"裸链接看不到实时数据"
+        Modal.success({
+          title: '发布成功 · 展厅链接',
+          width: 560,
+          content: (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input readOnly value={share} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, height: 32, padding: '0 8px', border: '1px solid #d9e2ef', borderRadius: 6, fontSize: 12 }} />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try { await navigator.clipboard.writeText(share); message.success('链接已复制'); }
+                    catch { message.warning('复制失败，请手动选中复制'); }
+                  }}
+                  style={{ height: 32, padding: '0 14px', borderRadius: 6, border: '1px solid #3b82f6', background: '#3b82f6', color: '#fff', cursor: 'pointer' }}
+                >
+                  复制
+                </button>
+              </div>
+              <div style={{ fontSize: 12, color: '#8a94a6' }}>
+                该链接含本次发布令牌（每次发布轮换）。不带 <code>pt</code> 的裸链接只能看静态内容，面板实时数据会被拒绝。
+              </div>
+              <a href={share} target="_blank" rel="noreferrer noopener" style={{ fontSize: 12 }}>在新窗口打开展厅 →</a>
+            </div>
+          ),
+        });
+      } else message.warning(`发布被拦截：${r.message}${r.problems?.length ? `（${r.problems.length} 项）` : ''}`);
     } catch (e) {
       message.error(`发布失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -114,11 +169,21 @@ export function TopBar({ onSettings, onToggleLeft, onToggleRight, immersive, onT
       </button>
 
       <div className="sp-top__right">
-        <span className={`sp-save${dirty ? ' sp-save--dirty' : ''}`} title={saveMessage || undefined}>
+        {/* ★ 2026-11-12：保存冲突/失败此前只写进 title（鼠标悬停才看得到），界面永远显示"编辑中…"。
+            现在按真实状态显示，并在冲突时给「重新载入」——否则用户误以为一直在保存、其实服务端没落库。 */}
+        <span
+          className={`sp-save${dirty ? ' sp-save--dirty' : ''}${saveState === 'conflict' ? ' sp-save--conflict' : saveState === 'error' ? ' sp-save--error' : ''}`}
+          title={saveMessage || undefined}
+        >
           <span className="sp-save__dot" />
-          {dirty ? '编辑中…' : '已保存'}
+          {saveState === 'conflict' ? '保存冲突' : saveState === 'error' ? '保存失败' : dirty ? '编辑中…' : '已保存'}
         </span>
-        <button className="sp-tbtn" onClick={() => message.info(tf('预览：以观众视角打开展厅（与原编排器同一份清单）'))}>
+        {saveState === 'conflict' && (
+          <button className="sp-tbtn sp-tbtn--danger" title={saveMessage || tf('场景已被他人更新，重新载入最新版本')} onClick={() => void reload()}>
+            {tf('重新载入')}
+          </button>
+        )}
+        <button className="sp-tbtn" onClick={handlePreview} title={tf('以观众视角打开展厅（当前编辑内容，含未保存改动）')}>
           <Ic name="eye" size={15} />预览
         </button>
         <button className="sp-tbtn sp-tbtn--primary" disabled={busy !== null} onClick={() => void handlePublish()}>

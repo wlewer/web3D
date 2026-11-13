@@ -52,6 +52,8 @@ export const modelApi = {
             has_collision: pick(p.hasCollision, p.has_collision),
             // ★ 2026-10-30：「转换中」筛选（有进行中任务的模型）
             converting: p.converting,
+            // ★ 2026-11-13：lite=1 —— 跳过逐模型磁盘探测/任务聚合（500 条全量实测 74s → 40ms）
+            lite: pick(p.lite, p.lite),
           }).filter(([, v]) => v !== undefined && v !== ''),
         )
       : undefined;

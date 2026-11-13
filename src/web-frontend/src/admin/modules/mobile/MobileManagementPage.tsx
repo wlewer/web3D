@@ -24,11 +24,7 @@ import {
   Tag,
   Button,
   Space,
-  Card,
-  Row,
-  Col,
-  Statistic,
-  Modal,
+  Card,  Modal,
   Form,
   Input,
   Select,
@@ -57,6 +53,7 @@ import {
   BugOutlined,
 } from '@ant-design/icons';
 import UnifiedTable from '@/admin/components/UnifiedTable';
+import MobileLogPanel from './MobileLogPanel';
 import { axiosInstance } from '@/admin/core/providers';
 import { tf } from '@/i18n/dict';
 
@@ -633,38 +630,8 @@ export const MobileManagementPage: React.FC = () => {
     },
     {
       key: 'sync',
-      label: (<span><CloudSyncOutlined /> {tf('同步概览')}</span>),
-      children: (
-        <div>
-          <Row gutter={16} style={{ marginBottom: 16 }}>
-            <Col span={6}>
-              <Card><Statistic title={tf('模型库总量')} value={stats.total} valueStyle={{ color: '#1677ff' }} /></Card>
-            </Col>
-            <Col span={6}>
-              <Card><Statistic title={tf('已同步手机端')} value={stats.mobileEnabled} valueStyle={{ color: '#722ed1' }} /></Card>
-            </Col>
-            <Col span={6}>
-              <Card><Statistic title={tf('手机端菜单数')} value={stats.mobileMenus} valueStyle={{ color: '#52c41a' }} /></Card>
-            </Col>
-            <Col span={6}>
-              <Card><Statistic title={tf('同步率')} value={stats.total ? Math.round(stats.mobileEnabled / stats.total * 100) : 0} suffix="%" valueStyle={{ color: stats.total && stats.mobileEnabled === stats.total ? '#52c41a' : '#faad14' }} /></Card>
-            </Col>
-          </Row>
-          <Alert
-            type="info"
-            showIcon
-            message="离线优先 + 联网同步架构"
-            description={
-              <div style={{ lineHeight: 1.8 }}>
-                <p><strong>{tf('数据流：')}</strong>模型列表「手机端」Switch → PUT /models/id &#123; show_in_mobile: true &#125; → 手机端 App GET /api/v1/models/public?show_in_mobile=true</p>
-                <p><strong>{tf('四源合并：')}</strong>{tf('硬编码 fallback → SQLite 缓存 → models.json → 后端 API（联网时全量拉取并写回 SQLite）')}</p>
-                <p><strong>{tf('海报/镜头：')}</strong>{tf('手机端拍照保存到本地 SQLite posters 表，联网后 POST 回后端 /models/id/thumbnail')}</p>
-                <p><strong>{tf('双向联动：')}</strong>本页与模型列表(/admin/models)通过 mobile:updated 事件实时同步</p>
-              </div>
-            }
-          />
-        </div>
-      ),
+      label: (<span><CloudSyncOutlined /> {tf('手机端日志')}</span>),
+      children: <MobileLogPanel />,
     },
     {
       key: 'buildConfig',

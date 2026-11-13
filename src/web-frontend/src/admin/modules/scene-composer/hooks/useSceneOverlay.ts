@@ -29,6 +29,8 @@ export interface UseSceneOverlayOptions {
   viewerRef: RefObject<Base3DViewerRef | null> | RefObject<Base3DViewerRef>;
   /** 投影容器（视口高度基准；就是 OverlayLayer 挂在舞台里的那块容器） */
   containerRef: RefObject<HTMLElement | null>;
+  /** ★ 强制面板渲染模式（编辑器 2D 内容模式：全部可 DOM 化的面板走浮层） */
+  panelModeOverride?: 'surface' | 'overlay' | 'auto';
 }
 
 export interface SceneOverlayApi {
@@ -37,7 +39,7 @@ export interface SceneOverlayApi {
   onGesture: () => void;
 }
 
-export function useSceneOverlay({ doc, viewerRef, containerRef }: UseSceneOverlayOptions): SceneOverlayApi {
+export function useSceneOverlay({ doc, viewerRef, containerRef, panelModeOverride }: UseSceneOverlayOptions): SceneOverlayApi {
   const tailRef = useRef(0);
 
   const specs = useMemo<OverlaySpec[]>(() => {
@@ -57,7 +59,7 @@ export function useSceneOverlay({ doc, viewerRef, containerRef }: UseSceneOverla
       panels: doc.panels,
       cards: cardsOf(doc.data),
       instances: doc.instances,
-      overlaySettings: doc.data?.overlay,
+      overlaySettings: panelModeOverride ? { ...(doc.data?.overlay ?? {}), panelMode: panelModeOverride } : doc.data?.overlay,
       cullM: doc.data?.panel?.cullM ?? doc.panelCullM,
       view,
       stateBadge: '编辑态',
@@ -65,7 +67,7 @@ export function useSceneOverlay({ doc, viewerRef, containerRef }: UseSceneOverla
       // 留进 DOM 集合就是一堆 display:none 的节点 + 一条白跑的循环（M1 数循环的验收项）
       modeFilter: (s) => s.active,
     });
-  }, [doc, viewerRef, containerRef]);
+  }, [doc, viewerRef, containerRef, panelModeOverride]);
 
   const onGesture = useCallback(() => {
     const viewer = viewerRef.current;

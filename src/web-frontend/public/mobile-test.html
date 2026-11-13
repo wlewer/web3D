@@ -54,8 +54,8 @@
     <select id="budget">
       <option value="1">100 万（省流/低端机）</option>
       <option value="2" selected>200 万（推荐）</option>
-      <option value="4">400 万</option>
-      <option value="8">800 万（高清）</option>
+      <option value="4">400 万（较清晰）</option>
+      <option value="8" data-heavy="1">800 万（高清·手机会卡且有空洞）</option>
       <option value="0">引擎默认</option>
     </select>
   </label>
@@ -84,9 +84,9 @@
 
   // 场景清单（含模型自带机位；settings 由开发机 5173 提供）
   var SCENES = [
-    { id: 'bingheqi', name: '冰河期 · 5700 万高斯', content: '/static-models/converted/%E5%86%B0%E6%B2%B3%E6%9C%9F%E5%93%BA%E4%B9%B3%E5%8A%A8%E7%89%A9%E5%B1%95%E5%8E%85/lod-meta.json', settings: '/viewer-settings/冰河期哺乳动物展厅-model.json' },
-    { id: 'ali', name: '杭州阿里 · 1900 万', content: '/static-models/converted/%E6%9D%AD%E5%B7%9E%E9%98%BF%E9%87%8C%E6%80%BB%E9%83%A8/lod-meta.json', settings: '/viewer-settings/杭州阿里总部-model.json' },
-    { id: 'hetao', name: '核桃 · 914 万', content: '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json', settings: '/viewer-settings/核桃-model.json' },
+    { id: 'bingheqi', poster: '/app/covers/47b814a5_thumb.jpg', name: '冰河期 · 5700 万高斯', content: '/static-models/converted/%E5%86%B0%E6%B2%B3%E6%9C%9F%E5%93%BA%E4%B9%B3%E5%8A%A8%E7%89%A9%E5%B1%95%E5%8E%85/lod-meta.json', settings: '/viewer-settings/冰河期哺乳动物展厅-model.json' },
+    { id: 'ali', poster: '/app/covers/8e0cde2b_thumb.jpg', name: '杭州阿里 · 1900 万', content: '/static-models/converted/%E6%9D%AD%E5%B7%9E%E9%98%BF%E9%87%8C%E6%80%BB%E9%83%A8/lod-meta.json', settings: '/viewer-settings/杭州阿里总部-model.json' },
+    { id: 'hetao', poster: '/app/covers/4d593638_thumb.jpg', name: '核桃 · 914 万', content: '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json', settings: '/viewer-settings/核桃-model.json' },
     { id: 'eurod25', name: 'euro-living · 75 万', content: '/vrlab-sog/euro-d25-sh3/lod-meta.json', settings: '/viewer-settings/eurod25-inside.json' },
     { id: 'baoxiang', name: 'baoxiang · 122 万（全分辨率）', content: '/vrlab-sog/baoxiang-full/lod-meta.json', settings: '/viewer-settings/baoxiang-inside.json' }
   ];
@@ -94,6 +94,34 @@
   var POSE = '1.35,1.51,4.59,4.49,1.51,-1.72';
 
   var $ = function (id) { return document.getElementById(id); };
+
+  /**
+   * 手机端预算夹取（重要）
+   * ---------------------------------------------------------------------
+   * 实测（真机 + 模拟）：800 万预算会让移动端"加载抖动"——
+   *   · 12s 时画面中心仍有 ~82% 空白（黑洞），稳定后才补齐
+   *   · 同时伴随明显卡顿（fps 27，2M 时可 48-60）
+   * 结论：移动端上限 400 万、默认 200 万；桌面端不限制。
+   * 原则（用户要求）：宁可远处降清晰度，也不能在可视区出现未渲染的黑洞。
+   */
+  function clampBudgetForDevice() {
+    var ua = navigator.userAgent;
+    var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    var sel = $('budget');
+    if (!sel) return;
+    if (isMobile) {
+      Array.prototype.forEach.call(sel.options, function (o) {
+        if (o.getAttribute('data-heavy') === '1') { o.disabled = true; o.textContent = o.textContent.replace('（手机会卡且有空洞）', '（手机不支持：会卡顿并出现空洞）'); }
+      });
+      sel.value = '2';
+      var tip = document.createElement('div');
+      tip.className = 'hint';
+      tip.style.marginTop = '6px';
+      tip.innerHTML = '📱 已按手机优化：<b>默认 200 万</b>（首帧最快、fps 最高），最高可选 400 万。<br>800 万在手机上会「加载抖动」，导致可视区出现空洞，故禁用。';
+      if (sel.parentElement && sel.parentElement.parentElement) sel.parentElement.parentElement.appendChild(tip);
+    }
+  }
+  clampBudgetForDevice();
 
   // 开发机地址：优先 localStorage，其次 app-config 默认值
   var host = '';
@@ -148,10 +176,11 @@
       return h + '/vr-lab?tiles=' + encodeURIComponent(TILES) + '&pose=' + POSE + '&vr=1&gpu=1&hud=1';
     }
     var base = h + '/app/' + (eng === 'next' ? 'supersplat-viewer-next' : 'supersplat-viewer26') + '/index.html';
-    var q = '?content=' + encodeURIComponent(sc.content) + '&noui=1&noanim=1';
+    var q = '?content=' + encodeURIComponent(sc.content) + '&noanim=1';   // 不加 noui：海报占位在 UI 内，隐藏 UI 会连海报一起藏起来
     if (eng === 'next') {
       if (budget !== '0') q += '&budget=' + budget;
       if (sc.settings) q += '&settings=' + encodeURIComponent(sc.settings);
+      if (sc.poster) { q += '&poster=' + encodeURIComponent(sc.poster) + '&posterguard=1'; }   // 海报守卫：加载未完成前不撤海报，杜绝黑洞   // 加载期海报占位：先糊后精，不出现黑屏
     }
     return base + q;
   }

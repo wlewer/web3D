@@ -172,6 +172,14 @@ export interface ManifestPanelBinding {
   entityScope?: 'selected' | null;
 }
 
+/** 面板点击交互（清单白名单版：后端只放行 http(s) 直链与存在的航点 id） */
+export interface ManifestPanelInteraction {
+  onClick: 'openUrl' | 'focusWaypoint';
+  url?: string;
+  waypointId?: string;
+  hint?: string;
+}
+
 /** 数据面板（3D 空间锚定；worldAnchor 服务端已按「摆放 ∘ 资产基准 ∘ 枢轴」派生） */
 export interface ManifestPanel {
   id: string;
@@ -196,6 +204,8 @@ export interface ManifestPanel {
   audioMode?: string | null;
   /** ★ 2026-11-10 自定义版式（后端白名单归一后透传；缺省 = 历史样式） */
   layout?: import('./panelLayout').PanelLayout | null;
+  /** ★ 2026-11-12 点击交互（发布快照透传；缺省 = 飞近 + 朗读默认行为） */
+  interaction?: ManifestPanelInteraction | null;
   binding: ManifestPanelBinding;
 }
 
@@ -302,7 +312,7 @@ export interface SceneManifest {
    *   （scenes.data.audioGuide.enabled，零迁移落点）。**缺省不下发 = 开启**，
    *   保证旧清单零破坏（与 cruise.orbitAfterPath 同款「缺省不下发」约定）。
    */
-  audioGuide?: { enabled?: boolean } | null;
+  audioGuide?: { enabled?: boolean; /** 走近自动讲解触发半径（米，2~60；缺省 5） */ radiusM?: number } | null;
   stats: { productCount: number; hotspotCount: number; noteCount: number; panelCount?: number; cardCount?: number };
   /**
    * 巡航配置。★ B1：order（巡航顺序，instanceId 列表）与 loop（是否循环）为

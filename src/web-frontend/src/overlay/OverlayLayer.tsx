@@ -51,11 +51,47 @@ export interface OverlayLayerProps {
    *   编辑器不传 = 点卡不触发任何动作（编辑态要的是选中，不是播放）。
    */
   onNodeActivate?: (id: string) => void;
+  /**
+   * ★ 2026-11-13 编辑器「就地改内容」：双击卡片打开编辑浮层。
+   *   只有编辑器传（展厅只读，双击不产生任何可写行为）。
+   */
+  onNodeEdit?: (id: string, at: { x: number; y: number }) => void;
+  /**
+   * ★ 2026-11-13 编辑器选中反馈：当前选中的卡片 id（展厅不传）。
+   *   用 data 属性而不是 className —— 内核会往节点上追加 ov--collapsed/ov--behind 等类，
+   *   React 重渲染写 className 会把这些类擦掉。
+   */
+  selectedId?: string | null;
+  /** ★ 2026-11-13 卡片拖动（编辑器）：由宿主实现"屏幕位移 → 世界锚点"，本层只转发指针 */
+  onNodePointerDown?: (id: string, ev: React.PointerEvent) => void;
+  /** ★ 拖右下角改尺寸（编辑器）：卡是像素尺寸，屏幕位移直接映射 sizePx */
+  onNodeResizeDown?: (id: string, ev: React.PointerEvent) => void;
+  /** ★ 选中卡的就地操作条（编辑器）：由宿主渲染按钮，本层只给位置（贴在卡上方） */
+  renderNodeActions?: (id: string) => React.ReactNode;
+  resizingId?: string | null;
+  /** 正在拖拽的卡片 id（加 grabbing 光标与提亮） */
+  draggingId?: string | null;
+  /** ★ 内核 tick 上限（缺省 30）：拖拽/缩放时由宿主提到 60，避免"一卡一卡" */
+  maxFps?: number;
+  /** ★ 瞬态拖拽偏移（编辑器）：拖动期间只移动 DOM，不写文档/不重建规格 */
+  dragOffsetRef?: React.MutableRefObject<{ id: string; dx: number; dy: number } | null>;
+  /** ★ 引线样式（px）：宿主按场景尺寸算出后传入；缺省 1.4px / 5 4 */
+  leaderStyle?: { width: number; dash: number; gap: number };
+  /**
+   * ★ 2026-11-12：浮层是否接收指针事件。默认 true（展厅/编辑态都能点网页按钮）。
+   *   编辑器在「落位工具」（drop-*）下必须传 false —— 否则网页面板/卡片会把点击吃掉，
+   *   用户想在大屏前面再放一件展签时"怎么点都没反应"（实测）。
+   */
+  interactive?: boolean;
 }
 
-export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, declutterDisabled, onGesture, loopId = 'overlay', onNodeActivate }: OverlayLayerProps) {
+export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, declutterDisabled, onGesture, loopId = 'overlay', onNodeActivate, onNodeEdit, selectedId, onNodePointerDown, onNodeResizeDown, renderNodeActions, draggingId, resizingId, maxFps, dragOffsetRef, leaderStyle, interactive = true }: OverlayLayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodesRef = useRef(new Map<string, HTMLElement>());
+  /** ★ 触屏双击（2026-11-13）：touch 不保证派发 dblclick，这里自己做 320ms/24px 判定 */
+  const tapRef = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
+  /** 触摸按下点（用于区分"轻点"与"拖动"：位移 >6px 的抬手不参与双击配对） */
+  const downTapRef = useRef<{ id: string; x: number; y: number; t: number } | null>(null);
   const leadsRef = useRef(new Map<string, SVGPathElement>());
   const dotsRef = useRef(new Map<string, SVGCircleElement>());
   const kernelRef = useRef<OverlayKernel | null>(null);
@@ -129,6 +165,12 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
       getOccluders: () => liveRef.current.getOccluders?.() ?? [],
       maxExpanded,
       declutterDisabled,
+      maxFps: maxFps ?? 30,
+      getDragOffsetPx: (id) => {
+        const d = dragOffsetRef?.current;
+        return d && d.id === id ? [d.dx, d.dy] : null;
+      },
+      isTransientActive: () => !!dragOffsetRef?.current,
     };
     const kernel = new OverlayKernel(host, loopId);
     // 引线必须与卡同帧落地（内核的唯一后置钩子就是为这件事开的）
@@ -139,7 +181,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
       kernel.stop();
       if (kernelRef.current === kernel) kernelRef.current = null;
     };
-  }, [loopId, maxExpanded, declutterDisabled, paintLeads]);
+  }, [loopId, maxExpanded, declutterDisabled, paintLeads, maxFps, dragOffsetRef]);
 
   // 节点集合变化（增删卡 / 换 kind / 改尺寸）→ 强制下一帧全量重算，不等相机键
   useEffect(() => {
@@ -149,7 +191,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
   const leads: ReactNode[] = [];
   for (const s of specs) {
     leads.push(
-      <g key={`lead-${s.id}`}>
+      <g key={`lead-${s.id}`} data-lead-id={s.id}>
         <path
           ref={(el) => {
             if (el) leadsRef.current.set(s.id, el);
@@ -171,7 +213,13 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
   return (
     <div
       className="ov"
+      data-interactive={interactive ? '1' : '0'}
+      data-draggable={onNodePointerDown ? '1' : '0'}
       data-twin-surface=""
+      style={{
+        ['--ov-lead-w' as string]: `${leaderStyle?.width ?? 1.4}px`,
+        ['--ov-lead-dash' as string]: `${leaderStyle?.dash ?? 5} ${leaderStyle?.gap ?? 4}`,
+      }}
       ref={containerRef}
       onWheel={onGesture}
       onPointerDown={onGesture}
@@ -187,7 +235,35 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
           //   卡片一旦被避让折叠，正文会被隐藏，按文本匹配会得到"节点不存在"的假象。
           data-ov-id={s.id}
           data-kind={s.kind}
+          data-selected={selectedId === s.id ? '1' : undefined}
+          data-dragging={draggingId === s.id ? '1' : undefined}
+          data-resizing={resizingId === s.id ? '1' : undefined}
+          onPointerDown={onNodePointerDown ? (e) => {
+            if (e.pointerType === 'touch') downTapRef.current = { id: s.id, x: e.clientX, y: e.clientY, t: performance.now() };
+            onNodePointerDown(s.id, e);
+          } : undefined}
+          onPointerUp={onNodeEdit ? (e) => {
+            if (e.pointerType !== 'touch') return;
+            const down = downTapRef.current;
+            downTapRef.current = null;
+            // 长按（>320ms）不是轻点：不参与双击配对
+            if (!down || down.id !== s.id || performance.now() - down.t > 320 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
+              tapRef.current = null;   // 拖动收尾 / 长按抬手：不参与双击配对
+              return;
+            }
+            if (draggingId === s.id) { tapRef.current = null; return; }   // 拖完不算"点"
+            const now = performance.now();
+            const prev = tapRef.current;
+            if (prev && prev.id === s.id && now - prev.t < 320 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 24) {
+              tapRef.current = null;
+              e.stopPropagation();
+              onNodeEdit(s.id, { x: e.clientX, y: e.clientY });
+              return;
+            }
+            tapRef.current = { id: s.id, t: now, x: e.clientX, y: e.clientY };
+          } : undefined}
           onClick={onNodeActivate ? (e) => { e.stopPropagation(); onNodeActivate(s.id); } : undefined}
+          onDoubleClick={onNodeEdit ? (e) => { e.stopPropagation(); e.preventDefault(); onNodeEdit(s.id, { x: e.clientX, y: e.clientY }); } : undefined}
           style={{ width: `${s.sizePx.w}px`, height: `${s.sizePx.h}px` }}
           ref={(el) => {
             if (el) nodesRef.current.set(s.id, el);
@@ -195,6 +271,21 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
           }}
         >
           {renderOverlayCard(s)}
+          {(onNodePointerDown || onNodeResizeDown) && (
+            <span className="ov-card__hint" aria-hidden="true">
+              {onNodePointerDown ? '拖动移动' : ''}{onNodePointerDown && onNodeEdit ? ' · ' : ''}{onNodeEdit ? '双击编辑' : ''}{onNodeResizeDown ? ' · 右下角缩放' : ''}
+            </span>
+          )}
+          {renderNodeActions?.(s.id)}
+          {onNodeResizeDown && (
+            <span
+              className="ov-card__resize"
+              role="presentation"
+              data-ov-resize="1"
+              onPointerDown={(e) => { e.stopPropagation(); onNodeResizeDown(s.id, e); }}
+              onDoubleClick={(e) => e.stopPropagation()}
+            />
+          )}
         </div>
       ))}
     </div>

@@ -167,7 +167,8 @@ export async function fetchModels(options?: {
   //   项目既有写法均显式用 page_size（MobileManagementPage / OfficialTemplateManagement /
   //   Model3DPicker），此处对齐。
   const pageSize = options?.pageSize ?? 500; // 后端 Query 上限即 500
-  const params: Record<string, any> = { page: 1, page_size: pageSize };
+  // ★ lite=1：不拉「逐模型磁盘探测/任务徽标」——那是 74s 的元凶，编辑器只认 url/format/名称
+  const params: Record<string, any> = { page: 1, page_size: pageSize, lite: 1 };
   if (options?.category && !options?.spaceOnly) params.category = options.category;
   const resp = await modelApi.getList(params);
   const list: any[] = (resp as any)?.data?.data ?? (resp as any)?.data?.items ?? [];

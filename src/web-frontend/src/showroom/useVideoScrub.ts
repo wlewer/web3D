@@ -20,6 +20,7 @@
 import { useEffect, useRef, type RefObject, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import type { PanelSurfaceRenderer } from './panelSurfaceRenderer';
+import { armSceneClickSuppression } from './sceneClickGuard';
 
 export interface UseVideoScrubParams {
   ready: boolean;
@@ -102,7 +103,12 @@ export function useVideoScrub(params: UseVideoScrubParams): { scrubbingRef: Muta
       rendererRef.current?.endScrub(scrubbingRef.current);
       scrubbingRef.current = null;
       try { el.releasePointerCapture(ev.pointerId); } catch { /* 未捕获/已释放：无害 */ }
-      ev.stopPropagation();
+      // ★ 拖拽收尾 = 内容操作，不是「点面板」：同元素上的面板/展签 pointerup 监听
+      //   若因重注册跑到本监听之后，会读到 scrubbingRef 已清空而误触发「飞近面板」。
+      //   stopImmediatePropagation 让两种顺序都安全；再登记一次 click 抑制，
+      //   避免松手后画布「点击重焦」把镜头拽走（与 sceneClickGuard 同一弱表）。
+      armSceneClickSuppression(el);
+      ev.stopImmediatePropagation();
     };
     const onLeave = () => {
       if (!scrubbingRef.current) rendererRef.current?.setHovered(null);
