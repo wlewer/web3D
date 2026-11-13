@@ -1180,15 +1180,17 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               size="small"
               rowKey="key"
               pagination={false}
-              scroll={{ x: 900, y: 'max(120px, calc(100vh - 470px))' }}
+              scroll={{ x: 860, y: 'max(120px, calc(100vh - 470px))' }}
               dataSource={items.map((it, idx) => ({ ...it, __idx: idx }))}
               tableLayout="fixed"
               style={{ flex: 1, minWidth: 0 }}
               columns={[
                 {
+                  // 固定在最左：横向滚动去调"地面/填充"时，仍然知道自己在看哪个模型
                   title: tf('模型名称'),
                   dataIndex: 'name',
-                  width: 190,
+                  width: 176,
+                  fixed: 'left',
                   ellipsis: { showTitle: true },
                   render: (_: unknown, r: WizardItem) => (
                     <Space size={6}>
