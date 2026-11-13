@@ -8,7 +8,7 @@
      避免"巡检脚本自己挂了却报健康"。
   3. **安全自愈**：只有标了 `fixable=True` 且实现在 `_FIXERS` 里的项才可能被修；
      修复前统一检查 `ctx.busy`（有 splat-transform 在跑）⇒ 一律只报告不动手。
-  4. **全程审计**：每次决策（含 dry-run 的"将会做什么"）追加到工作区 AUTO-MODE.md。
+  4. **全程审计**：每次决策（含 dry-run 的"将会做什么"）追加到 outputs/AUTO-MODE.md。
 
 调用方：
   · 后台 API：app/api/v1/platform_health.py（/api/v1/system/health/*）
@@ -34,7 +34,8 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3]          # backend/app/services → 项目根
 DB = ROOT / "backend" / "web3d.db"
 CONVERTED = ROOT / "models" / "converted"
-AUDIT = ROOT / "AUTO-MODE.md"
+# 2026-11-13 根目录整洁：审计日志移入 outputs/（根目录只放"入口级"文件）
+AUDIT = ROOT / "outputs" / "AUTO-MODE.md"
 VIEWER_DIR = ROOT / "backend" / "static" / "supersplat-viewer26"
 PORTS = [(8000, "backend"), (5173, "frontend")]
 
@@ -291,6 +292,7 @@ def audit(lines: list) -> None:
     if not lines:
         return
     try:
+        AUDIT.parent.mkdir(parents=True, exist_ok=True)
         new = not AUDIT.exists()
         with AUDIT.open("a", encoding="utf-8") as f:
             if new:

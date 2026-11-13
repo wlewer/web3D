@@ -5,7 +5,7 @@
   GET  /health/registry       已注册的巡检项清单（含 scope/fixable/是否仅深度）
   GET  /health/checks         执行巡检（只读；deep=true 才跑 tsc 等慢检查）
   POST /health/fix            执行三类安全自修（必须 confirm=true；可 dry_run 预演）
-  GET  /health/audit          读取 AUTO-MODE.md 审计尾部
+  GET  /health/audit          读取 outputs/AUTO-MODE.md 审计尾部
 
 所有逻辑在 app/services/platform_health.py（唯一真源），与
 scripts/ops_health_check.py（cron 调用）共用同一套检查器/修复器/审计。
@@ -111,7 +111,7 @@ async def health_fix(body: FixBody, current_user: User = Depends(require_role("a
       · 必须 confirm=true 才真正动手；dry_run=true（默认）只预演；
       · 有 splat-transform 建造进程时，服务重启类修复一律跳过（只报告），
         避免打断几小时的 LOD/碰撞任务；
-      · 每次决策（含预演）写入 AUTO-MODE.md 审计。
+      · 每次决策（含预演）写入 outputs/AUTO-MODE.md 审计。
     """
     if not body.confirm:
         return {"success": False, "message": "需要 confirm=true 才执行自修（可先用 dry_run=true 预演）"}
@@ -121,7 +121,7 @@ async def health_fix(body: FixBody, current_user: User = Depends(require_role("a
     return rep
 
 
-@router.get("/health/audit", summary="读取自动决策审计（AUTO-MODE.md 尾部）")
+@router.get("/health/audit", summary="读取自动决策审计（outputs/AUTO-MODE.md 尾部）")
 async def health_audit(lines: int = 80, current_user: User = Depends(require_role("admin"))):
     n = max(1, min(int(lines or 80), 500))
     return {"lines": ph.audit_tail(n)}

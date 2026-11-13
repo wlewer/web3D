@@ -319,3 +319,6 @@ scripts/_tmp_*
 tests/out/
 
 .tmp-*
+
+ann-editor-*.yml
+*.tmp
