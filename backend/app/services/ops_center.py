@@ -1344,6 +1344,9 @@ REQUIRED_PKG_ENTRIES: list[tuple[str, str, str]] = [
     ("file", "src/web-frontend/src/main.tsx", "前端入口"),
     ("file", "src/web-frontend/src/admin/index.tsx", "后台入口"),
     ("file", "src/web-frontend/public/favicon.svg", "入口 HTML 引用（缺则 404）"),
+    # 2026-11-13 事故：vite.config.ts 依赖的两个插件没入库 → 新电脑起不来；纳入必需项
+    ("file", "src/web-frontend/scripts/vite-plugin-devlog.mjs", "vite 配置依赖（devlog 插件）"),
+    ("file", "scripts/vite-plugin-hmr-guard.mjs", "vite 配置依赖（HMR 守护插件）"),
     # 手机端（www = 手写 App 源码，不是 dist 产物）
     ("file", "mobile-apps/capacitor-app/package.json", "手机端依赖"),
     ("file", "mobile-apps/capacitor-app/capacitor.config.json", "Capacitor 配置"),
