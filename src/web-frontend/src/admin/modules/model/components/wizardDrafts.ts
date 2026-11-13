@@ -20,6 +20,8 @@ export interface WizardDraft {
   modelUrl?: string;
   /** 本模型是否需要生成碰撞体（默认 true；批量里常有"这个不用碰撞"） */
   wantCollision?: boolean;
+  /** 已保存的镜头（引擎快照 JSON 串）：再次进入第 2 步时按它还原取景，而不是重新 auto-fit */
+  cameraParams?: string;
   savedAt: number;
 }
 
@@ -129,6 +131,7 @@ export async function syncServerDrafts(): Promise<WizardDraft[]> {
       posterUrl: (r.thumbnailUrl as string) || undefined,
       streamUrl: (r.streamUrl as string) || undefined,
       modelUrl: (r.modelUrl as string) || undefined,
+      cameraParams: (r.cameraParams as string) || undefined,
       savedAt: Date.now(),
     };
     if (!base) return serverDraft;
@@ -140,6 +143,8 @@ export async function syncServerDrafts(): Promise<WizardDraft[]> {
       category: base.category || serverDraft.category,
       transform: base.transform ?? serverDraft.transform,
       posterSaved: base.posterSaved || serverDraft.posterSaved,
+      // 本地刚抓的镜头优先（服务端可能还没写进 camera_params）
+      cameraParams: base.cameraParams || serverDraft.cameraParams,
     };
   });
 

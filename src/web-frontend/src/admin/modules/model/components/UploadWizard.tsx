@@ -18,7 +18,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Button, Empty, Input, InputNumber, Modal, Segmented, Select, Space, Steps,
+  Button, Empty, Input, InputNumber, Modal, Progress, Segmented, Select, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
 import {
@@ -59,6 +59,8 @@ interface WizardItem {
   groundY?: number | null;
   /** 人工覆盖的碰撞地面高度（留空=交给服务端自动判断） */
   groundManual?: number | null;
+  /** 已保存的镜头（引擎快照 JSON 串）——回到第 2 步按它还原取景，避免 auto-fit 把室内拍成"萎缩一团" */
+  cameraParams?: string;
   status: ItemStatus;
   error?: string;
 }
@@ -77,6 +79,7 @@ const draftToItem = (d: WizardDraft): WizardItem => ({
   posterSaved: d.posterSaved,
   posterUrl: d.posterUrl,
   wantCollision: d.wantCollision !== false,
+  cameraParams: d.cameraParams,
   status: 'ready',
 });
 
@@ -120,6 +123,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         streamUrl: it.streamUrl,
         modelUrl: it.modelUrl,
         wantCollision: it.wantCollision !== false,
+        cameraParams: it.cameraParams,
         savedAt: Date.now(),
       }));
     saveDrafts(drafts);
@@ -132,6 +136,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [collisionFill, setCollisionFill] = useState<'auto' | 'room' | 'outdoor' | 'none'>('auto');
   /** 光标 ref（消息回调里读最新光标，避免闭包旧值） */
   const cursorRef = useRef(0);
+  /** 提交后的碰撞批次跟踪（前端轮询显示进度，避免"点了没动静"） */
+  const [collisionWatch, setCollisionWatch] = useState<{ ids: string[]; targets: number; at: number } | null>(null);
+  const [batchInfo, setBatchInfo] = useState<{
+    running: boolean; done: number; total: number; skipped: number; failed: number; current: string; lastError: string;
+  } | null>(null);
   // 第 4 步发布选项（默认：审核通过=是，其余渠道=否，避免误上首页）
   const [approveOnPublish, setApproveOnPublish] = useState(true);
   const [showInGallery, setShowInGallery] = useState(false);
@@ -290,6 +299,40 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     return true;
   };
 
+  // 碰撞批次进度轮询：按钮点下去后界面必须持续有反馈（排队中/生成中 2/3 · 当前：xxx）
+  useEffect(() => {
+    if (!open || !collisionWatch) return undefined;
+    let alive = true;
+    let timer = 0;
+    const tick = async (): Promise<void> => {
+      try {
+        const r = await modelApi.collisionStatus();
+        if (!alive) return;
+        const all = ((r?.data as { batches?: Array<Record<string, unknown>> })?.batches) || [];
+        const mine = all.filter((b) => collisionWatch.ids.includes(String(b.batch_id)));
+        if (mine.length) {
+          const done = mine.reduce((a, b) => a + Number(b.done || 0), 0);
+          const total = mine.reduce((a, b) => a + Number(b.total || 0), 0) || collisionWatch.targets;
+          const skipped = mine.reduce((a, b) => a + Number(b.skipped || 0), 0);
+          const failed = mine.reduce((a, b) => a + Number(b.failed || 0), 0);
+          const running = mine.some((b) => String(b.status || '') === 'running');
+          const current = String(mine.find((b) => String(b.status || '') === 'running')?.current || '');
+          const lastError = String(mine.map((b) => b.last_error || '').find(Boolean) || '');
+          setBatchInfo({ running, done, total, skipped, failed, current, lastError });
+          if (!running) {
+            setCollisionWatch(null);
+            if (failed > 0) message.warning(`${tf('碰撞生成结束')}：${tf('失败')} ${failed} ${tf('个（看转换记录）')}`, 8);
+            else message.success(`${tf('碰撞生成完成')}：${done - failed} ${tf('个')}`);
+            return;
+          }
+        }
+      } catch { /* 轮询失败不打扰：下一轮继续 */ }
+      if (alive) timer = window.setTimeout(tick, 3000);
+    };
+    void tick();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [open, collisionWatch]);
+
   /** 保存当前模型的名称/介绍/分类（第 2/3 步切换时会调用） */
   const saveBasics = async (it: WizardItem): Promise<void> => {
     if (!it.id) return;
@@ -367,7 +410,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
           body: JSON.stringify({ data_url: shot, camera_params: cam }),
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        patch(cur.key, { posterSaved: true, posterDataUrl: shot });
+        patch(cur.key, { posterSaved: true, posterDataUrl: shot, ...(cam ? { cameraParams: cam } : {}) });
         message.success(tf('开场画面与海报已保存（同一视角）'));
       } catch (e) {
         message.error(`保存开场画面失败：${(e as Error).message}`);
@@ -398,13 +441,44 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         (groups.get(key) as { g: number | null; ids: string[] }).ids.push(it.id as string);
       }
       let skipped = 0;
+      const batchIds: string[] = [];
+      let paused = false;
+      const skippedNames: string[] = [];
       for (const grp of groups.values()) {
         const opts: Record<string, unknown> = { voxel_size: voxelSize, fill_mode: collisionFill };
         if (grp.g != null) opts.ground_y = grp.g;
         const res = await modelApi.buildCollision(grp.ids, { force: false, opts });
-        skipped += (res?.data as { skipped?: unknown[] })?.skipped?.length ?? 0;
+        const body = res?.data as {
+          batch_id?: string; queue_paused?: boolean;
+          skipped?: Array<{ name?: string; reason?: string }>;
+        } | undefined;
+        if (body?.batch_id) batchIds.push(body.batch_id);
+        if (body?.queue_paused) paused = true;
+        const sk = body?.skipped || [];
+        skipped += sk.length;
+        skippedNames.push(...sk.map((x) => `${x.name || '?'}${x.reason ? `（${x.reason}）` : ''}`));
+      }
+      // 立刻给出"已入队"的可见反馈 + 开始轮询真实进度（生成是分钟级，不能让界面看起来没反应）
+      if (batchIds.length) {
+        setCollisionWatch({ ids: batchIds, targets: targets.length, at: Date.now() });
+        setBatchInfo({
+          running: true, done: 0, total: targets.length - skipped, skipped, failed: 0, current: '', lastError: '',
+        });
+      } else {
+        // 全部被跳过（忙 / 共用目录 / 水平<5m …）⇒ 没有批次可轮询，直接收尾，别让进度条假"生成中"
+        setCollisionWatch(null);
+        setBatchInfo({
+          running: false, done: 0, total: targets.length, skipped, failed: 0, current: '',
+          lastError: '',
+        });
       }
       message.success(`已提交碰撞（${targets.length - skipped} 个入队，${skipped} 个跳过）`);
+      if (paused) {
+        message.warning(tf('碰撞队列当前是「暂停」状态：到「运维中心 → 转换队列」点继续后才会开跑'), 8);
+      }
+      if (skippedNames.length) {
+        message.warning(`${tf('跳过')} ${skippedNames.length} ${tf('个')}：${skippedNames.slice(0, 4).join('、')}${skippedNames.length > 4 ? ' 等' : ''}`, 8);
+      }
       const hit = new Set(targets.map((t) => t.key));
       setItems((prev) => prev.map((it) => (hit.has(it.key) ? { ...it, collision: true } : it)));
     } catch (e) {
@@ -479,10 +553,19 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     q.set('content', content);
     q.set('noui', '1');
     if (cur.transform) q.set('modelTransform', JSON.stringify(poseToStored(cur.transform)));
+    // ★ 已存镜头 ⇒ 预览按它还原取景（与海报同一构图）；mode 不透传（引擎默认 orbit 起步）
+    if (cur.cameraParams) {
+      try {
+        const camObj = JSON.parse(cur.cameraParams) as Record<string, unknown>;
+        delete camObj.mode;
+        delete camObj.cm;
+        q.set('camera', JSON.stringify(camObj));
+      } catch { /* 脏数据忽略，退回自动取景 */ }
+    }
     return `${viewerBase}?${q.toString()}`;
     // frameKey 仅用于强制重载
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cur?.id, cur?.transform, cur?.streamUrl, cur?.modelUrl, viewerBase, frameKey]);
+  }, [cur?.id, cur?.transform, cur?.cameraParams, cur?.streamUrl, cur?.modelUrl, viewerBase, frameKey]);
 
   // 设备预览：与 /admin/mobile 同一套做法（只改 iframe 视口尺寸，不改数据）
   const frameBox = device === 'pc'
@@ -965,18 +1048,58 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
             {tf('已上传')} {readyCount} · {tf('已设海报')} {posterCount}
             {posterCount < readyCount && <Typography.Text type="danger" style={{ fontSize: 12 }}> · {tf('缺')} {readyCount - posterCount} {tf('个海报')}</Typography.Text>}
           </div>
+          {/* 提交后的可见进度：生成是分钟级，不能"点了没反应" */}
+          {batchInfo && (
+            <div
+              data-batch-strip
+              style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, padding: '6px 10px', borderRadius: 8, background: batchInfo.running ? '#f0f7ff' : '#f6ffed', border: `1px solid ${batchInfo.running ? '#cfe4ff' : '#d9f7be'}` }}
+            >
+              <Progress
+                type="circle"
+                size={22}
+                percent={batchInfo.total ? Math.round((batchInfo.done / Math.max(1, batchInfo.total)) * 100) : 0}
+                showInfo={false}
+                status={batchInfo.running ? 'active' : 'success'}
+              />
+              <span data-batch-text style={{ fontSize: 12, color: batchInfo.running ? '#1d4ed8' : '#389e0d' }}>
+                {batchInfo.running
+                  ? `${tf('碰撞生成中')} ${batchInfo.done}/${batchInfo.total}${batchInfo.current ? ` · ${tf('当前')}：${batchInfo.current}` : ''}`
+                  : `${tf('碰撞已结束')}：${tf('完成')} ${batchInfo.done} · ${tf('跳过')} ${batchInfo.skipped}${batchInfo.failed ? ` · ${tf('失败')} ${batchInfo.failed}` : ''}`}
+              </span>
+              {batchInfo.running && (
+                <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>
+                  {tf('可先「跳过」去发布，生成在后台继续（日志见转换记录）')}
+                </Typography.Text>
+              )}
+              {!batchInfo.running && batchInfo.failed > 0 && (
+                <Typography.Text type="danger" style={{ fontSize: 12, marginLeft: 'auto' }}>{batchInfo.lastError}</Typography.Text>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 12, alignItems: 'stretch', minHeight: 0 }}>
             <Table
               size="small"
               rowKey="key"
               pagination={false}
-              scroll={{ y: 'max(120px, calc(100vh - 470px))' }}
-              dataSource={items}
+              scroll={{ x: 720, y: 'max(120px, calc(100vh - 470px))' }}
+              dataSource={items.map((it, idx) => ({ ...it, __idx: idx }))}
+              tableLayout="fixed"
               style={{ flex: 1, minWidth: 0 }}
               columns={[
-                { title: tf('模型'), dataIndex: 'name', ellipsis: true },
-                { title: tf('朝向'), width: 60, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
-                { title: tf('海报'), width: 60, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
+                {
+                  title: tf('模型名称'),
+                  dataIndex: 'name',
+                  width: 190,
+                  ellipsis: { showTitle: true },
+                  render: (_: unknown, r: WizardItem) => (
+                    <Space size={6}>
+                      <span data-model-name={r.key} title={r.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name || tf('（未命名）')}</span>
+                      {(r as { __idx?: number }).__idx === cursor && <Tag color="blue" style={{ marginInlineEnd: 0 }}>{tf('当前')}</Tag>}
+                    </Space>
+                  ),
+                },
+                { title: tf('朝向'), width: 58, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
+                { title: tf('海报'), width: 58, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
                 {
                   title: (
                     <Space size={4}>
@@ -986,7 +1109,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       </Tooltip>
                     </Space>
                   ),
-                  width: 108,
+                  width: 96,
                   render: (_: unknown, r: WizardItem) => (
                     r.id ? (
                       <Switch
@@ -1008,12 +1131,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       </Tooltip>
                     </Space>
                   ),
-                  width: 168,
+                  width: 150,
                   render: (_: unknown, r: WizardItem) => (
                     <Space size={4}>
                       <InputNumber
                         size="small"
-                        style={{ width: 86 }}
+                        style={{ width: 78 }}
                         step={0.05}
                         value={r.groundManual ?? null}
                         placeholder={tf('自动')}
@@ -1034,10 +1157,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     </Space>
                   ),
                 },
-                { title: tf('状态'), width: 76, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : (r.wantCollision === false ? <Tag>{tf('跳过')}</Tag> : <Tag>{tf('待生成')}</Tag>)) },
+                { title: tf('状态'), width: 72, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : (r.wantCollision === false ? <Tag>{tf('跳过')}</Tag> : <Tag>{tf('待生成')}</Tag>)) },
               ]}
             />
-            <div style={{ width: 300, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px' }}>
+            <div style={{ width: 264, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                 <b style={{ fontSize: 13 }}>{tf('碰撞参数')}</b>
                 <Tag color={collisionTargets.length ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>{tf('已选')} {collisionTargets.length}</Tag>

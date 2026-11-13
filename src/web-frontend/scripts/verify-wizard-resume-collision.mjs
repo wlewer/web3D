@@ -78,7 +78,12 @@ const launch = async ({ clearDrafts = false } = {}) => {
   }
   p = await ctx.newPage();
   p.on('request', (r) => { if (r.method() === 'POST' && /collision/i.test(r.url())) posts.push({ url: r.url(), body: r.postData() }); });
-  await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded' });
+  for (let i = 0; i < 3; i += 1) {
+    const nav = await p.goto('http://127.0.0.1:5173/admin/models', { waitUntil: 'domcontentloaded', timeout: 30000 })
+      .then(() => true).catch(() => false);
+    if (nav) break;
+    await p.waitForTimeout(1500);
+  }
   await p.waitForTimeout(4500);
 };
 
@@ -163,11 +168,11 @@ await resumeToStep2(modal);
 await waitIframe();
 await p.waitForTimeout(4000);
 for (let i = 0; i < 4; i += 1) {
-  if (await modal.getByText('碰撞参数').isVisible().catch(() => false)) break;
+  if ((await modal.locator('button[role="switch"][data-want-collision]').count()) > 0) break;
   await modal.getByRole('button', { name: /保存并下一个/ }).click({ force: true }).catch(() => {});
   await p.waitForTimeout(1600);
 }
-const atStep3 = await modal.getByText('碰撞参数').isVisible().catch(() => false);
+const atStep3 = (await modal.locator('button[role="switch"][data-want-collision]').count()) > 0;
 ok('走到第 3 步（碰撞参数面板可见）', atStep3);
 if (!atStep3) await p.screenshot({ path: `${OUT}/fail-step3.png` }).catch(() => {});
 
