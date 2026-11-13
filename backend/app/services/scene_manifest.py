@@ -94,6 +94,44 @@ def _layout_out(raw):
     if isinstance(raw.get("divider"), bool):
         out["divider"] = raw["divider"]
     return out or None
+_INTERACTION_ACTIONS = ("openUrl", "focusWaypoint")
+_HTTP_URL = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def _interaction_out(raw: Any, waypoint_ids: set) -> Optional[Dict[str, Any]]:
+    """面板点击交互（编辑器 doc.panels[].interaction）→ 清单白名单。
+
+    ★ 2026-11-12 断链修复：此前 build_panels **整个不透传** interaction，
+      编辑器里配好的「打开网页 / 飞到航点」发布后必然丢失，而且不报错。
+    口径与前端 scene-composer/types.ts PanelInteraction 一致：
+      · openUrl 只收 http(s)（javascript:/data: 是 XSS 入口）；
+      · focusWaypoint 必须命中本次快照下发的航点 id（悬空 id = 点了没反应，不落键）；
+      · onClick='none'/缺省 → 不出键（旧场景零变化，展厅走默认「飞近 + 朗读」）。
+    """
+    if not isinstance(raw, dict):
+        return None
+    action = raw.get("onClick")
+    if action not in _INTERACTION_ACTIONS:
+        return None
+    out: Dict[str, Any] = {"onClick": action}
+    if action == "openUrl":
+        url = raw.get("url")
+        url = url.strip() if isinstance(url, str) else ""
+        if not _HTTP_URL.match(url):
+            return None
+        out["url"] = url[:2048]
+    else:
+        wid = raw.get("waypointId")
+        wid = wid.strip() if isinstance(wid, str) else ""
+        if not wid or wid not in waypoint_ids:
+            return None
+        out["waypointId"] = wid
+    hint = raw.get("hint")
+    if isinstance(hint, str) and hint.strip():
+        out["hint"] = hint.strip()[:40]
+    return out
+
+
 # 静态内容规模上限（前端 sanitizeCards 同口径；两端不一致时表现为"编辑器配了、清单里少了"）
 MAX_CARD_ROWS = 200
 MAX_CARD_TABS = 4
@@ -379,6 +417,13 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
     by_id: Dict[str, Dict[str, Any]] = {
         str(i.get("instanceId") or ""): i for i in instances or [] if isinstance(i, dict)
     }
+    # 航点 id 白名单：focusWaypoint 必须指向本次快照真实存在的航点（与 build_manifest 同口径）
+    cruise = getattr(scene, "cruise", None)
+    waypoint_ids: set = set()
+    if isinstance(cruise, dict):
+        for w in cruise.get("waypoints") or []:
+            if isinstance(w, dict) and str(w.get("id") or "").strip():
+                waypoint_ids.add(str(w.get("id")).strip())
     out: List[Dict[str, Any]] = []
     raw_panels = getattr(scene, "panels", None)
     for p in (raw_panels or [])[:MAX_PANELS]:
@@ -442,6 +487,11 @@ def build_panels(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, 
         layout = _layout_out(p.get("layout"))
         if layout:
             item["layout"] = layout
+        # ★ 2026-11-12 点击交互（openUrl / focusWaypoint）：发布快照必须带上，
+        #   否则编辑器里配的动作到展厅全部丢失（且无任何报错）。
+        interaction = _interaction_out(p.get("interaction"), waypoint_ids)
+        if interaction:
+            item["interaction"] = interaction
 
         # —— 世界锚点（前台投影直接用；真源仍是 anchor + 实例变换）——
         inst = by_id.get(str(p.get("instanceId") or ""))
@@ -957,6 +1007,11 @@ def build_manifest(
     try:
         if audio_guide_enabled(scene):
             attach_audio(manifest)
+            # ★ 2026-11-13：走近触发半径（米）——场景显式配置才下发（缺省仍不下发，旧清单零变化）
+            _ag = (scene.data or {}).get("audioGuide") if isinstance(scene.data, dict) else None
+            _r = _ag.get("radiusM") if isinstance(_ag, dict) else None
+            if isinstance(_r, (int, float)) and 2 <= float(_r) <= 60:
+                manifest["audioGuide"] = {**(manifest.get("audioGuide") or {}), "radiusM": round(float(_r), 1)}
         else:
             manifest["audioGuide"] = {"enabled": False}
     except Exception as exc:  # noqa: BLE001 —— 降级是设计，不是掩盖
