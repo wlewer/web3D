@@ -255,3 +255,53 @@ def test_llm_error_retryable_classification():
     assert _parse_error(401, "{}")["retryable"] is False
     assert _parse_error(404, "{}")["retryable"] is False
     assert _parse_error(422, "{}")["retryable"] is False
+
+
+# ---------------------------------------------------------------- 孤儿任务 / 无主产物
+def test_fix_orphan_archives_record(tmp_path, monkeypatch):
+    """源模型已删除的孤儿任务：归档为 failed 并写明原因（不再计入"转换中"）。"""
+    import sqlite3
+    db = tmp_path / "h.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE convert_tasks(id TEXT, task_id TEXT, status TEXT, progress INT,"
+              " message TEXT, updated_at TEXT)")
+    c.execute("INSERT INTO convert_tasks VALUES('1','auto-lod-x','running',5,'','2026-01-01 00:00:00')")
+    c.commit()
+    c.close()
+    monkeypatch.setattr(ph, "DB", db)
+    ok, act = ph._fix_orphan({"id": "1", "task_id": "auto-lod-x"})
+    assert ok and "孤儿" in act
+    c = sqlite3.connect(db)
+    row = c.execute("SELECT status, progress, message FROM convert_tasks").fetchone()
+    c.close()
+    assert row[0] == "failed" and row[1] == 0 and "源模型已删除" in row[2]
+
+
+def test_orphan_dirs_only_unreferenced_and_old(tmp_path, monkeypatch):
+    """无主产物判定：被引用/近期写入的目录都不算，只有"无引用且 30 分钟未写入"才入选。"""
+    import os
+    import time
+    from app.services.health_plugins import orphan_outputs as oo
+
+    base = tmp_path / "converted"
+    base.mkdir()
+    keep = base / "keep"
+    keep.mkdir()
+    (keep / "a.bin").write_bytes(b"x" * 10)
+    orphan = base / "orphan"
+    orphan.mkdir()
+    (orphan / "b.bin").write_bytes(b"y" * 20)
+    fresh = base / "fresh"
+    fresh.mkdir()
+    (fresh / "c.bin").write_bytes(b"z")
+
+    old = time.time() - 3600
+    os.utime(keep, (old, old))
+    os.utime(orphan, (old, old))
+    os.utime(fresh, None)          # 近期写入（可能在建造中）→ 不能动
+
+    monkeypatch.setattr(oo, "CONVERTED", base)
+    res = oo.orphan_dirs({"keep"})
+    assert {p.name for p, _, _ in res} == {"orphan"}
+    p, size, files = res[0]
+    assert size == 20 and files == 1

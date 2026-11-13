@@ -1534,6 +1534,39 @@ async def update_model(
     return ModelResponse.model_validate(model)
 
 
+async def _cascade_convert_tasks(db: AsyncSession, model_id: str) -> tuple:
+    """删除模型时级联清理 convert_tasks：先终止在跑任务，再删记录。
+
+    ★ 2026-11-12：之前只删 models_3d 行，正在跑的 auto-lod 会永远停在 running
+    （巡检报"僵尸任务"，实测 3 条孤儿），建造线程还继续往 models/converted 写无人引用的半成品。
+    返回 (删除记录数, 终止在跑任务数)。
+    """
+    from sqlalchemy import text as _sqltext
+    try:
+        task_rows = (await db.execute(
+            _sqltext("SELECT task_id, status FROM convert_tasks WHERE model_id=:mid"),
+            {"mid": model_id})).fetchall()
+    except Exception as e:  # noqa: BLE001 —— 表不存在/读失败不阻断删除主流程，但要留痕
+        logger.warning(f"[delete_model] 读取转换任务失败（跳过级联）：{type(e).__name__}: {e}")
+        return 0, 0
+    canceled = 0
+    for tid, tst in task_rows:
+        if tst in ("running", "partial", "queued", "pending"):
+            try:
+                from app.api.v1.model_convert import cancel_task as _cancel_convert_task
+                await _cancel_convert_task(tid)
+                canceled += 1
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[delete_model] 终止任务 {tid} 失败：{type(e).__name__}: {e}")
+    n_tasks = 0
+    try:
+        n_tasks = (await db.execute(
+            _sqltext("DELETE FROM convert_tasks WHERE model_id=:mid"), {"mid": model_id})).rowcount or 0
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[delete_model] 级联清理任务记录失败：{type(e).__name__}: {e}")
+    return n_tasks, canceled
+
+
 @router.delete("/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_model(
     model_id: str,
@@ -1567,6 +1600,14 @@ async def delete_model(
         model.name or model_id, status=model.status,
         detail=f"删除模型，format={model.format}",
     )
+
+    # ★ 2026-11-12：删模型必须级联清理转换任务（含终止在跑的建造）。
+    #   否则任务会永久停在 running ⇒ 巡检报"僵尸任务"（实测 3 条孤儿），
+    #   而且建造线程还会继续往 models/converted 里写没人引用的半成品。
+    n_tasks, canceled = await _cascade_convert_tasks(db, model_id)
+    if n_tasks or canceled:
+        logger.info(f"[delete_model] {model.name}: 清理转换任务 {n_tasks} 条"
+                    f"（其中终止在跑任务 {canceled} 个）")
 
     await db.delete(model)
 

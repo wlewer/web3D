@@ -58,6 +58,10 @@ def check_asset_integrity(ctx: Ctx) -> list:
         out += asset_issue_for(name, "thumbnail_url", asset_rel(r["thumbnail_url"]), "medium")
         out += asset_issue_for(name, "model_url_fallback",
                                asset_rel(r["model_url_fallback"]), "medium")
+        # ★ 2026-11-12：审核通过却没海报（旧数据，规则是后来加的）⇒ 前台是占位图，看着像半成品
+        if not (r["thumbnail_url"] or "").strip():
+            out.append({"kind": "thumbnail_missing", "severity": "medium", "subject": name,
+                        "detail": "审核通过但缺海报（thumbnail_url 为空）⇒ 列表/前台显示占位图，建议补图"})
         if len(out) >= 40:
             break
     return out

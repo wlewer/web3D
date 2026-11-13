@@ -355,11 +355,34 @@ def check_services(ctx: Ctx) -> list:
                          "绝不删产物、不动模型源文件、不改 model_url。")
 def check_task_consistency(ctx: Ctx) -> list:
     out = []
+    # 孤儿任务：model_id 指向的模型已被删除（删模型未级联清理任务时会产生，永远停在 running）
+    model_ids: Optional[set] = None
+    try:
+        _c = _db(True)
+        try:
+            model_ids = {r[0] for r in _c.execute("select id from models_3d")}
+        finally:
+            _c.close()
+    except Exception:  # noqa: BLE001 —— 读不到就先不做孤儿判定，不能因此误报
+        model_ids = None
+
     for r in ctx.rows:
         tid = r.get("task_id") or r.get("id")
         age = _age_sec(r.get("updated_at"))
         d = _product_dir(r)
         has_meta = bool(d and (d / "lod-meta.json").is_file())
+
+        if model_ids is not None and r.get("model_id") and r.get("model_id") not in model_ids:
+            it = {"kind": "orphan_task", "severity": "medium", "subject": tid,
+                  "detail": f"{r.get('status')} {r.get('progress')}%：源模型已删除（孤儿任务记录，不代表真在建造）"}
+            if ctx.fix:
+                ok, act = _fix_orphan(r)
+                it["action"] = act
+                it["fix_verified"] = ok
+            else:
+                it["action"] = "将归档为 failed（源模型已删除）"
+            out.append(it)
+            continue
 
         # 终态不一致（先判，避免被僵尸规则误标）
         if (r.get("status") == "running" and int(r.get("progress") or 0) >= 90
@@ -677,6 +700,25 @@ def _start_service(which: str, verify_sec: int = 20) -> tuple:
                            f"需人工排查。日志尾部：{_tail_text(log)}")
     return False, (f"{which} 拉起命令已发出（pid={p.pid}），但端口 {port} 在 {verify_sec}s 内未监听"
                    f" ⇒ 未确认修复成功，需人工排查（端口占用/启动报错）")
+
+
+def _fix_orphan(row) -> tuple:
+    """孤儿任务（源模型已删除）：归档为 failed，不再计入"转换中"，也不删记录（留痕）。"""
+    tid = row.get("task_id") or row.get("id")
+    c = _db(False)
+    try:
+        cur = c.execute(
+            "update convert_tasks set status='failed', progress=0, message=?, updated_at=? "
+            "where id=? or task_id=?",
+            ("源模型已删除（孤儿记录），巡检已归档；不影响其它模型",
+             datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), row.get("id"), tid))
+        c.commit()
+        changed = cur.rowcount
+    finally:
+        c.close()
+    if changed:
+        return True, f"已归档孤儿任务 {tid}（源模型已删除）"
+    return False, "未变更（记录可能已被清理）"
 
 
 def _fix_zombie(row) -> tuple:
