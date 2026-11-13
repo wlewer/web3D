@@ -18,6 +18,7 @@ tests/data 150MB、backups 489MB、探针日志/截图等。用户要求：**大
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -408,6 +409,268 @@ def cleanup(target: str = "auto", dry_run: bool = True, retention_days: Optional
         except Exception as e:  # noqa: BLE001
             logger.warning("[temp_cleanup] 记录清理结果失败：%s", e)
     return out
+
+
+
+# ───────────────────────── 文件级清单（「可删除文件」页签）─────────────────────────
+# 只在既有白名单内列举；脚本类额外允许"一次性探针脚本"，但必须未被文档/配置/其它脚本引用。
+SCRIPT_ROOTS = [
+    {"key": "scripts", "label": "一次性脚本 scripts", "rel": "scripts"},
+    {"key": "fe_scripts", "label": "一次性脚本（前端）", "rel": "src/web-frontend/scripts"},
+]
+SCRIPT_EXT = {".mjs", ".js", ".cjs", ".py", ".ps1", ".bat", ".sh"}
+# 只认明确的一次性命名；verify-*/build-* 等被文档或流程引用的不在此列
+ONE_OFF_RE = re.compile(r"^_(tmp|probe|diag|shot|smoke|crash|patch)[-_.]", re.I)
+
+_REF_CACHE: dict = {"ts": 0.0, "data": None}
+_REF_TTL = 300.0
+
+
+def _script_refs(force: bool = False) -> dict:
+    """一次性脚本是否被引用：扫 文档 md / 各 package.json / 非一次性脚本与源码 的文本。
+
+    返回 {相对路径: [引用它的文件...]}。只用于"删除前确认"。
+    """
+    now = time.time()
+    if not force and _REF_CACHE["data"] is not None and now - _REF_CACHE["ts"] < _REF_TTL:
+        return _REF_CACHE["data"]
+    cands: dict = {}
+    for sroot in SCRIPT_ROOTS:
+        base = _root_of(sroot["rel"])
+        if not base.is_dir():
+            continue
+        for dp, dns, fns in os.walk(base):
+            dns[:] = [d for d in dns if d not in ("node_modules", "__pycache__", ".git")]
+            for fn in fns:
+                if ONE_OFF_RE.match(fn) and os.path.splitext(fn)[1].lower() in SCRIPT_EXT:
+                    rel = os.path.relpath(os.path.join(dp, fn), PROJECT_ROOT).replace("\\", "/")
+                    cands[rel] = []
+    if not cands:
+        _REF_CACHE.update(ts=now, data={})
+        return {}
+    scan_files: list = []
+    for pat in ("README.md", "README.en.md", "package.json"):
+        p = PROJECT_ROOT / pat
+        if p.is_file():
+            scan_files.append(p)
+    for sub in ("src/web-frontend", "mobile-apps/capacitor-app", "services/splat-convert-service"):
+        p = PROJECT_ROOT / sub / "package.json"
+        if p.is_file():
+            scan_files.append(p)
+    docs = PROJECT_ROOT / "docs"
+    if docs.is_dir():
+        scan_files.extend(docs.rglob("*.md"))
+    for sub in ("scripts", "src/web-frontend/scripts"):
+        base = PROJECT_ROOT / sub
+        if base.is_dir():
+            for dp, dns, fns in os.walk(base):
+                dns[:] = [d for d in dns if d not in ("node_modules", "__pycache__", ".logs")]
+                for fn in fns:
+                    if ONE_OFF_RE.match(fn):
+                        continue          # 一次性脚本之间互相引用不算"被依赖"
+                    if os.path.splitext(fn)[1].lower() in (SCRIPT_EXT | {".ts", ".tsx"}):
+                        scan_files.append(Path(dp) / fn)
+    base_names = {os.path.basename(rel): rel for rel in cands}
+    for f in scan_files:
+        try:
+            txt = f.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for name, rel in base_names.items():
+            if name in txt:
+                cands[rel].append(str(f.relative_to(PROJECT_ROOT)).replace("\\", "/"))
+    _REF_CACHE.update(ts=now, data=cands)
+    return cands
+
+
+def _iter_target_files():
+    """产出 (path, size, mtime, target, cutoff, ext)。"""
+    st = get_settings()
+    default_ret = int(st.get("retention_days") or 7)
+    for t in TARGETS:
+        if t["mode"] not in ("auto", "manual"):
+            continue
+        root = _root_of(t["rel"])
+        if not root.is_dir():
+            continue
+        ret = int(t.get("retention_days") or default_ret)
+        cutoff = time.time() - ret * 86400
+        for dp, dns, fns in os.walk(root, followlinks=False):
+            dns[:] = [d for d in dns if not os.path.islink(os.path.join(dp, d))]
+            for fn in fns:
+                p = os.path.join(dp, fn)
+                try:
+                    if os.path.islink(p):
+                        continue
+                    stt = os.stat(p, follow_symlinks=False)
+                except OSError:
+                    continue
+                ext = os.path.splitext(fn)[1].lower()
+                if not _eligible(fn, ext, t, p):
+                    continue
+                yield p, stt.st_size, stt.st_mtime, t, cutoff, ext
+
+
+def list_files(mode: str = "all", q: str = "", category: str = "",
+               page: int = 1, page_size: int = 50, only_deletable: bool = False) -> dict:
+    """文件级清单：临时/测试文件（按保留期）+ 一次性脚本（未被引用）。"""
+    now = time.time()
+    items: list = []
+    if mode in ("all", "auto", "manual"):
+        for p, size, mt, t, cutoff, _ext in _iter_target_files():
+            if mode != "all" and t["mode"] != mode:
+                continue
+            if category and category != t["key"]:
+                continue
+            deletable = mt < cutoff
+            items.append({
+                "path": p, "rel": os.path.relpath(p, PROJECT_ROOT).replace("\\", "/"),
+                "name": os.path.basename(p), "category": t["key"], "category_label": t["label"],
+                "mode": t["mode"], "size": size, "mtime": datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M"),
+                "age_days": round((now - mt) / 86400, 1), "deletable": deletable,
+                "reason": "超过保留期" if deletable else f"未满 {t.get('retention_days') or 7} 天",
+            })
+    if mode in ("all", "script") and (not category or category in ("scripts", "fe_scripts")):
+        refs = _script_refs()
+        for sroot in SCRIPT_ROOTS:
+            if category and category != sroot["key"]:
+                continue
+            base = _root_of(sroot["rel"])
+            if not base.is_dir():
+                continue
+            for dp, dns, fns in os.walk(base):
+                dns[:] = [d for d in dns if d not in ("node_modules", "__pycache__", ".git", ".logs")]
+                for fn in fns:
+                    if not ONE_OFF_RE.match(fn) or os.path.splitext(fn)[1].lower() not in SCRIPT_EXT:
+                        continue
+                    p = os.path.join(dp, fn)
+                    rel = os.path.relpath(p, PROJECT_ROOT).replace("\\", "/")
+                    try:
+                        stt = os.stat(p)
+                    except OSError:
+                        continue
+                    ref_by = refs.get(rel) or []
+                    items.append({
+                        "path": p, "rel": rel, "name": fn, "category": sroot["key"],
+                        "category_label": sroot["label"], "mode": "script", "size": stt.st_size,
+                        "mtime": datetime.fromtimestamp(stt.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                        "age_days": round((now - stt.st_mtime) / 86400, 1),
+                        "deletable": not ref_by,
+                        "reason": ("被引用，不可删：" + "、".join(ref_by[:2])) if ref_by else "一次性脚本（未被引用）",
+                    })
+    if q:
+        ql = q.lower()
+        items = [i for i in items if ql in i["rel"].lower() or ql in i["name"].lower()]
+    if only_deletable:
+        items = [i for i in items if i["deletable"]]
+    del_items = [i for i in items if i["deletable"]]
+    items.sort(key=lambda x: (not x["deletable"], -x["size"]))
+    page = max(1, int(page))
+    page_size = max(10, min(int(page_size), 500))
+    start = (page - 1) * page_size
+    return {
+        "items": items[start:start + page_size], "total": len(items),
+        "total_bytes": sum(i["size"] for i in items),
+        "deletable_files": len(del_items), "deletable_bytes": sum(i["size"] for i in del_items),
+        "page": page, "page_size": page_size,
+        "scanned_at": _now(),
+    }
+
+
+def _check_deletable(p: Path) -> Optional[str]:
+    """返回 None=可删；否则返回拒绝原因。规则与清单口径一致。"""
+    p = p.resolve()
+    if not _inside(p, PROJECT_ROOT):
+        return "越界（不在项目目录内）"
+    if _denied_path(str(p)):
+        return "红线：模型目录永不删除"
+    if not p.is_file():
+        return "文件不存在"
+    name = p.name
+    ext = p.suffix.lower()
+    st = get_settings()
+    default_ret = int(st.get("retention_days") or 7)
+    for t in TARGETS:
+        if t["mode"] not in ("auto", "manual"):
+            continue
+        if _inside(p, _root_of(t["rel"])):
+            if not _eligible(name, ext, t, str(p)):
+                return "类型不在清理白名单（代码/文档/压缩包/数据库）"
+            ret = int(t.get("retention_days") or default_ret)
+            if p.stat().st_mtime >= time.time() - ret * 86400:
+                return f"未超过保留期（{ret} 天）"
+            return None
+    for sroot in SCRIPT_ROOTS:
+        if _inside(p, _root_of(sroot["rel"])):
+            if not ONE_OFF_RE.match(name) or ext not in SCRIPT_EXT:
+                return "不是一次性脚本（仅 _tmp/_probe/_diag/_shot/_smoke/_crash/_patch）"
+            rel = os.path.relpath(str(p), PROJECT_ROOT).replace("\\", "/")
+            ref_by = (_script_refs().get(rel) or [])
+            if ref_by:
+                return "被引用，不可删：" + "、".join(ref_by[:2])
+            return None
+    return "不在任何清理白名单内"
+
+
+def cleanup_files(paths: Optional[list] = None, all_deletable: bool = True,
+                  include_scripts: bool = False, dry_run: bool = True,
+                  mode: str = "all", max_files: int = 20000) -> dict:
+    """按文件清理（默认 dry-run）：path 列表优先；否则按清单批量。
+
+    include_scripts=False 时批量清理不包含一次性脚本（脚本需明确勾选/显式包含）。
+    """
+    if paths:
+        targets = [Path(x) if os.path.isabs(str(x)) else (PROJECT_ROOT / str(x)) for x in paths]
+    else:
+        rep = list_files(mode=mode, page=1, page_size=max_files, only_deletable=True)
+        targets = [Path(i["path"]) for i in rep["items"] if include_scripts or i["mode"] != "script"]
+    skipped: list = []
+    deleted = freed = 0
+    errors: list = []
+    for p in targets[:max_files]:
+        why = _check_deletable(p)
+        if why:
+            skipped.append({"path": str(p), "reason": why})
+            continue
+        try:
+            size = p.stat().st_size
+            if not dry_run:
+                os.remove(p)
+            deleted += 1
+            freed += size
+        except OSError as e:
+            if len(errors) < 20:
+                errors.append(f"{p.name}: {e}")
+    if not dry_run:
+        seen = set()
+        for p in targets:
+            root = p.parent
+            while _inside(root, PROJECT_ROOT) and str(root) not in seen:
+                seen.add(str(root))
+                try:
+                    if root.is_dir() and not any(root.iterdir()) and root.resolve() != PROJECT_ROOT:
+                        root.rmdir()
+                        root = root.parent
+                        continue
+                except OSError:
+                    pass
+                break
+        try:
+            c = _conn()
+            try:
+                c.execute("UPDATE outputs_cleanup_settings SET last_run_at=?, last_result=? WHERE id=1",
+                          (_now(), json.dumps({"deleted_files": deleted, "freed_bytes": freed,
+                                               "mode": "files", "skipped": len(skipped)},
+                                              ensure_ascii=False)))
+                c.commit()
+            finally:
+                c.close()
+            _cache.update(ts=0, data=None)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[temp_cleanup] 记录文件清理结果失败：%s", e)
+    return {"ok": not errors, "dry_run": dry_run, "deleted_files": deleted, "freed_bytes": freed,
+            "skipped": skipped[:50], "skipped_count": len(skipped), "errors": errors[:20],
+            "finished_at": _now()}
 
 
 def run_auto() -> Optional[dict]:

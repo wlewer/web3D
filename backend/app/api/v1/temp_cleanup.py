@@ -45,6 +45,33 @@ class SettingsBody(BaseModel):
     critical_gb: Optional[float] = Field(None, ge=0, le=100000)
 
 
+class FileCleanupBody(BaseModel):
+    paths: list[str] = Field(default_factory=list, description="精确删除的文件（相对/绝对，须在白名单内）")
+    all_deletable: bool = Field(True, description="paths 为空时：按清单批量删除可删项")
+    include_scripts: bool = Field(False, description="批量时是否包含一次性脚本（默认不含，需显式勾选）")
+    dry_run: bool = Field(True, description="true=只预览不删除")
+    mode: str = Field("all", description="all | auto | manual | script")
+
+
+@router.get("/system/temp/files", summary="临时产物：文件级清单（临时/测试/一次性脚本，可一键清理）")
+async def files(
+    mode: str = Query("all", pattern="^(all|auto|manual|script)$"),
+    q: str = Query("", max_length=200),
+    category: str = Query("", max_length=64),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=10, le=500),
+    only_deletable: bool = Query(False),
+    current_user: User = Depends(require_role("admin")),
+):
+    return await asyncio.to_thread(tc.list_files, mode, q, category, page, page_size, only_deletable)
+
+
+@router.post("/system/temp/cleanup-files", summary="按文件清理（默认预览；红线文件永不删除）")
+async def cleanup_files(body: FileCleanupBody, current_user: User = Depends(require_role("admin"))):
+    return await asyncio.to_thread(tc.cleanup_files, body.paths or None, body.all_deletable,
+                                   body.include_scripts, body.dry_run, body.mode)
+
+
 @router.get("/system/temp/settings", summary="临时产物：读取清理设置")
 async def get_settings(current_user: User = Depends(require_role("admin"))):
     return tc.get_settings()
