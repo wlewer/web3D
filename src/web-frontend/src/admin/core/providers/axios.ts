@@ -5,6 +5,7 @@
  */
 
 import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { isCircuitOpen, recordSuccess, recordNetworkFailure, recordHttpResponse, circuitRemainMs } from './netCircuit';
 import { message } from '@/shared/message';
 import { reportError, isCanceledError } from '@/core/errors/errorReporter';
 
@@ -67,6 +68,8 @@ declare module 'axios' {
       startTime: Date;
     };
     _retry?: boolean;
+    /** 断网/超时的幂等重试计数（2026-11-13） */
+    _netRetry?: number;
   }
 }
 
@@ -156,6 +159,16 @@ function doLogout() {
 // ===== 请求拦截器 =====
 axiosInstance.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    // ★ 熔断：后端连续无响应时，新请求直接快速失败，避免请求风暴把渲染进程打满
+    if (isCircuitOpen(config.url)) {
+      const circuitErr = new axios.AxiosError(
+        `后端暂时不可用（熔断中，约 ${Math.ceil(circuitRemainMs() / 1000)}s 后重试）`,
+        'ERR_NETWORK',
+        config as never,
+      ) as AxiosError;
+      return Promise.reject(circuitErr);
+    }
+
     // 从 localStorage 获取 token
     const token = localStorage.getItem('access_token');
 
@@ -168,13 +181,10 @@ axiosInstance.interceptors.request.use(
 
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
-      console.log('[Axios Request]', {
-        url: (config.baseURL ?? '') + (config.url ?? ''),
-        hasToken: true,
-        tokenPreview: token.slice(0, 20) + '...',
-      });
+      // 只报摘要，不打印 token（安全 + 避免请求风暴时刷爆控制台拖慢渲染进程）
+      if (import.meta.env.DEV) console.debug('[Axios]', (config.baseURL ?? '') + (config.url ?? ''));
     } else {
-      console.warn('[Axios Request] NO TOKEN - url:', (config.baseURL ?? '') + (config.url ?? ''));
+      if (import.meta.env.DEV) console.debug('[Axios] 无 token', (config.baseURL ?? '') + (config.url ?? ''));
     }
 
     // 添加请求时间戳（用于调试）
@@ -191,6 +201,7 @@ axiosInstance.interceptors.request.use(
 // ===== 响应拦截器 =====
 axiosInstance.interceptors.response.use(
   (response) => {
+    recordSuccess();
     // 计算请求耗时
     const endTime = new Date();
     const startTime = response.config.metadata?.startTime || endTime;
@@ -235,13 +246,26 @@ axiosInstance.interceptors.response.use(
   async (error: AxiosError<any>) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    console.error('[Response Error]', {
-      url: error.config?.url,
-      method: error.config?.method,
-      status: error.response?.status,
-      hasToken: !!localStorage.getItem('access_token'),
-      message: error.message,
-    });
+    // ★ 2026-11-13：后端短暂重启/机器卡顿导致的「无响应」不该立刻算故障。
+    //   对幂等请求（GET/HEAD）先做 2 次退避重试（400ms / 1200ms）：
+    //   · 成功 ⇒ 用户无感，也不写"网络错误"台账；
+    //   · 仍失败 ⇒ 才计熔断并上报（保持真实性）。
+    const _cfg = error.config as (InternalAxiosRequestConfig & { _netRetry?: number }) | undefined;
+    const _method = String(_cfg?.method || 'get').toLowerCase();
+    const _netErr = !error.response && !!error.request && !isCanceledError(error) && !_cfg?.silent;
+    if (_cfg && _netErr && (_method === 'get' || _method === 'head') && (_cfg._netRetry || 0) < 2) {
+      _cfg._netRetry = (_cfg._netRetry || 0) + 1;
+      await new Promise((r) => setTimeout(r, _cfg._netRetry === 1 ? 400 : 1200));
+      return axiosInstance(_cfg);
+    }
+
+    // ★ 熔断计数：区分"网络层无响应"（后端挂了/断网）与"业务错误"（有 response）
+    if (!error.response && error.request) recordNetworkFailure();
+    else if (error.response) recordHttpResponse();
+
+    if (import.meta.env.DEV) {
+      console.debug('[Axios] 响应错误', error.config?.method, error.config?.url, error.response?.status ?? '(无响应)');
+    }
 
     // ===== 401 处理：自动刷新 token =====
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {

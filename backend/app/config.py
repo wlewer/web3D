@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "Web3D Platform"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = True
+    # ★ 2026-11-13：SQL echo 与 DEBUG 解耦。DEBUG 打开时逐条打印 SQL 会把
+    #   uvicorn.log 撑到数 MB/小时，且在高频轮询下明显拖慢请求；需要看 SQL 时设 SQL_ECHO=true。
+    SQL_ECHO: bool = False
     ENVIRONMENT: str = "development"
     
     # ==================== 服务器配置 ====================

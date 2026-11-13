@@ -47,7 +47,7 @@ def _events(hours: int) -> list:
         return []
 
 
-@register_check("gpu_tdr", scope="infra", order=16, title="显卡驱动重置（TDR）",
+@register_check("gpu_tdr", scope="infra", order=16, cache_ttl=600, title="显卡驱动重置（TDR）",
                 default_severity="medium", module="健康巡检 / 硬件",
                 route="/admin/settings/platform-health",
                 description="读 Windows System 日志的 Display 4101/4102/4104：驱动被系统重置时，Chrome/Edge 的 GPU 进程与 3D 标签会被杀（RESULT_CODE_KILLED）。",

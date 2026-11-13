@@ -25,7 +25,7 @@ if settings.DATABASE_URL.startswith("sqlite"):
     # SQLite不需要连接池参数
     engine = create_async_engine(
         settings.DATABASE_URL,
-        echo=settings.DEBUG,
+        echo=settings.SQL_ECHO,
         connect_args={"timeout": 30},  # aiosqlite 层 busy timeout（秒）
     )
     event.listen(engine.sync_engine, "connect", _sqlite_pragmas)
@@ -35,7 +35,7 @@ else:
         settings.DATABASE_URL,
         pool_size=settings.DATABASE_POOL_SIZE,
         max_overflow=settings.DATABASE_MAX_OVERFLOW,
-        echo=settings.DEBUG,
+        echo=settings.SQL_ECHO,
     )
 
 # 创建会话工厂
