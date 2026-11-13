@@ -65,23 +65,27 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
           />
         </Tooltip>
 
+        {/* ★ 2026-11-13：Tooltip 直接包 Dropdown 时，antd 找不到可绑定 ref 的 DOM 节点，
+            会走 findDOMNode（React 19 已弃用）并在控制台刷警告。外面套一层 span 即可。 */}
         <Tooltip title={tf('切换语言 / Language')}>
-          <Dropdown
-            trigger={['click']}
-            placement="bottomRight"
-            menu={{
-              selectedKeys: [language],
-              items: (Object.keys(languages) as Array<keyof typeof languages>).map((code) => ({
-                key: code,
-                label: `${languages[code]?.flag ?? ''} ${languages[code]?.nativeName ?? code}`,
-                onClick: () => setLanguage(code),
-              })),
-            }}
-          >
-            <Button type="text" icon={<GlobalOutlined />} aria-label={tf('切换语言')}>
-              {languages[language]?.nativeName ?? language}
-            </Button>
-          </Dropdown>
+          <span>
+            <Dropdown
+              trigger={['click']}
+              placement="bottomRight"
+              menu={{
+                selectedKeys: [language],
+                items: (Object.keys(languages) as Array<keyof typeof languages>).map((code) => ({
+                  key: code,
+                  label: `${languages[code]?.flag ?? ''} ${languages[code]?.nativeName ?? code}`,
+                  onClick: () => setLanguage(code),
+                })),
+              }}
+            >
+              <Button type="text" icon={<GlobalOutlined />} aria-label={tf('切换语言')}>
+                {languages[language]?.nativeName ?? language}
+              </Button>
+            </Dropdown>
+          </span>
         </Tooltip>
 
         {/* ★ 通知：真实数据源（巡检未处理问题 + 待审核模型），点条目直达处理页 */}
