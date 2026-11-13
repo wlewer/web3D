@@ -127,6 +127,130 @@ def _read_live_progress(task_id: str):
     return None
 
 
+# ★ 2026-11-13「后台加载卡」治理（实测：/models 90s、/docs 都超时）：
+#   这个补全要读 voxel.json + 跑 walk_verdict（单模型 ~2s），而列表页每次分页都会调用
+#   （page_size 可达 100）⇒ 同步执行**堵死 asyncio 事件循环**，整站跟着卡。
+#   现在改成「缓存 + 后台预热」：
+#     · 有缓存（产物文件签名未变）⇒ 立刻用；
+#     · 没有 ⇒ **本次响应不等**（前端先显示"待复核"），丢后台线程算完写缓存，下次访问即准确。
+#   这样任何分页请求都只花几毫秒，重活永不阻塞事件循环。
+_LIVE_COL_CACHE: dict = {}          # {model_id: (signature, col)}
+_LIVE_COL_CACHE_MAX = 800
+_LIVE_COL_TASKS: set = set()        # 持有后台任务引用，避免被 GC
+
+
+def _live_col_signature(model, raw_url: str, resp):
+    """缓存签名：产物文件 mtime/size + 是否已有 walk_ok + 机位（变了才重算）。"""
+    try:
+        from app.services.collision_convert import home_dir, _voxel_paths
+        d = home_dir(model.id, raw_url)
+        vp = _voxel_paths(d)[0] if d is not None else None
+        st = vp.stat() if (vp is not None and vp.exists()) else None
+        col = resp.collision_meta if isinstance(resp.collision_meta, dict) else {}
+        cam = model.camera_params if isinstance(model.camera_params, str) else ''
+        return (st.st_mtime_ns if st else 0, st.st_size if st else 0,
+                'walk_ok' in col, str(cam)[:120])
+    except Exception:  # noqa: BLE001
+        return (0, 0, False, '')
+
+
+def _compute_live_col(model_id: str, raw_url: str, cam_raw, base_col: dict) -> Optional[dict]:
+    """（同步、跑在线程池里）读 voxel 补 horizontal / walk_ok。"""
+    from app.services.collision_convert import (
+        home_dir, _voxel_paths, _voxel_horizontal, walk_verdict,
+    )
+    d = home_dir(model_id, raw_url)
+    if d is None or not d.is_dir():
+        return None
+    col = dict(base_col)
+    if col.get('horizontal') in (None, [], 0):
+        hz = _voxel_horizontal(_voxel_paths(d)[0])
+        if hz:
+            col['horizontal'] = hz
+    if 'walk_ok' not in col:
+        cam = None
+        try:
+            cp = json.loads(cam_raw) if isinstance(cam_raw, str) else (cam_raw or {})
+            cam = (cp or {}).get('position') or (cp or {}).get('pos') or None
+        except Exception:  # noqa: BLE001
+            cam = None
+        try:
+            wc = walk_verdict(d, cam, col.get('size'))
+        except Exception as e:  # noqa: BLE001
+            wc = {'ok': False, 'issues': [f'几何验收未能执行（{type(e).__name__}: {str(e)[:80]}）'
+                                          f'⇒ 按『待复核』处理，勿当作达标'], 'metrics': {}}
+        col.setdefault('walk_ok', wc.get('ok'))
+        col.setdefault('walk_issues', wc.get('issues') or [])
+        col.setdefault('walk_metrics', wc.get('metrics') or {})
+    return col
+
+
+def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
+    """把「磁盘上真实的碰撞体指标」补进 collision_meta（只读）。
+
+    ★ 命中缓存立即补；未命中则**只丢后台预热、本次不等待**（重活不阻塞事件循环）。
+    """
+    try:
+        if not getattr(resp, "collision_url", None):
+            return
+        col = dict(resp.collision_meta) if isinstance(resp.collision_meta, dict) else {}
+        need_h = col.get("horizontal") in (None, [], 0)
+        need_w = "walk_ok" not in col
+        if not (need_h or need_w):
+            return
+        sig = _live_col_signature(model, raw_url, resp)
+        hit = _LIVE_COL_CACHE.get(model.id)
+        if hit and hit[0] == sig:
+            resp.collision_meta = dict(hit[1])
+            return
+        import asyncio as _aio
+
+        async def _warm() -> None:
+            try:
+                got = await _aio.to_thread(_compute_live_col, model.id, raw_url, model.camera_params, col)
+                if got:
+                    if len(_LIVE_COL_CACHE) > _LIVE_COL_CACHE_MAX:
+                        _LIVE_COL_CACHE.clear()
+                    _LIVE_COL_CACHE[model.id] = (sig, got)
+            except Exception:  # noqa: BLE001
+                pass
+
+        task = _aio.create_task(_warm())
+        _LIVE_COL_TASKS.add(task)
+        task.add_done_callback(_LIVE_COL_TASKS.discard)
+    except Exception as e:  # noqa: BLE001 —— 只读补全失败不影响响应
+        logger.debug(f"[models] 碰撞体指标补全失败（忽略）: {e}")
+
+
+async def _merge_live_collision_meta_now(resp, model, raw_url: str) -> None:
+    """详情页专用：命中缓存立即补；未命中就**等一次**（单模型，用户正等这份详情）。
+
+    列表页用非阻塞版（后台预热），详情页需要完整结论，所以这里 await 计算。
+    """
+    try:
+        if not getattr(resp, "collision_url", None):
+            return
+        col = dict(resp.collision_meta) if isinstance(resp.collision_meta, dict) else {}
+        need_h = col.get("horizontal") in (None, [], 0)
+        need_w = "walk_ok" not in col
+        if not (need_h or need_w):
+            return
+        sig = _live_col_signature(model, raw_url, resp)
+        hit = _LIVE_COL_CACHE.get(model.id)
+        if hit and hit[0] == sig:
+            resp.collision_meta = dict(hit[1])
+            return
+        import asyncio as _aio
+        got = await _aio.to_thread(_compute_live_col, model.id, raw_url, model.camera_params, col)
+        if got:
+            if len(_LIVE_COL_CACHE) > _LIVE_COL_CACHE_MAX:
+                _LIVE_COL_CACHE.clear()
+            _LIVE_COL_CACHE[model.id] = (sig, got)
+            resp.collision_meta = got
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"[models] 详情碰撞体指标补全失败（忽略）: {e}")
+
+
 def _public_collision_meta(model) -> Optional[dict]:
     """公开接口用的**精简**碰撞元信息（只用于前端判断"要不要开放行走"）。
 
@@ -145,57 +269,6 @@ def _public_collision_meta(model) -> Optional[dict]:
         return None
 
 
-def _merge_live_collision_meta(resp, model, raw_url: str) -> None:
-    """把「磁盘上真实的碰撞体指标」补进 collision_meta（只读，不写库）。
-
-    ★ 2026-10-30 用户反馈：产物明明已生成，面板却显示「场景水平 ≥5m · 待分析」。
-      原因是 metadata_json.collision 是**生成时**的快照，老产物/老版本写入时没有 horizontal；
-      列表/详情只读快照 ⇒ 永远"待分析"。这里按需现场读一次 voxel.json 补齐：
-        · horizontal（水平占地，判定 5m 门槛用）
-        · walk_ok / walk_issues / walk_metrics（行走自检，老产物也能显示「需优化」）
-    """
-    try:
-        if not getattr(resp, "collision_url", None):
-            return
-        col = dict(resp.collision_meta) if isinstance(resp.collision_meta, dict) else {}
-        need_h = col.get("horizontal") in (None, [], 0)
-        need_w = "walk_ok" not in col
-        if not (need_h or need_w):
-            return
-        from app.services.collision_convert import (
-            home_dir, _voxel_paths, _voxel_horizontal, walk_verdict,
-        )
-        d = home_dir(model.id, raw_url)
-        if d is None or not d.is_dir():
-            return
-        if need_h:
-            hz = _voxel_horizontal(_voxel_paths(d)[0])
-            if hz:
-                col["horizontal"] = hz
-        if need_w:
-            # ★ 2026-11-06（同一把尺子）：这里原来只跑 check_walk_quality（质量自检），
-            #   缺了"几何验收门"（机位列可站/净空/连续地面）⇒ 老产物一旦缺 walk_ok，
-            #   API 会按**半个判据**补出一个偏乐观的 walk_ok，前端据此放开行走 ⇒ 假绿。
-            #   改为 walk_verdict（= 生成定稿/复审/验收器同一口径），异常时退回质量自检
-            #   并显式标注"几何门未跑"，绝不静默报绿。
-            _cam = None
-            try:
-                _cp = model.camera_params
-                _cp = json.loads(_cp) if isinstance(_cp, str) else (_cp or {})
-                _cam = _cp.get("position") or _cp.get("pos") or None
-            except Exception:
-                _cam = None
-            try:
-                wc = walk_verdict(d, _cam, col.get("size"))
-            except Exception as _e:  # noqa: BLE001 —— 判据异常按"未跑成"处理
-                wc = {"ok": False, "issues": [f"几何验收未能执行（{type(_e).__name__}: {str(_e)[:80]}）"
-                                              f"⇒ 按『待复核』处理，勿当作达标"], "metrics": {}}
-            col.setdefault("walk_ok", wc.get("ok"))
-            col.setdefault("walk_issues", wc.get("issues") or [])
-            col.setdefault("walk_metrics", wc.get("metrics") or {})
-        resp.collision_meta = col
-    except Exception as e:  # noqa: BLE001 —— 只读补全失败不影响响应
-        logger.debug(f"[models] 碰撞体指标补全失败（忽略）: {e}")
 
 
 async def _attach_lod_tasks(db, responses) -> None:
@@ -589,6 +662,9 @@ async def list_models(
     current_user: User = Depends(get_current_user),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=500),
+    # ★ 2026-11-13（实测 74s → 毫秒级）：lite=1 跳过「逐模型文件系统探测 + 任务聚合」。
+    #   编辑器选模型只要 url/format/名称，命中/碰撞/任务徽标一律用不到。
+    lite: bool = Query(False, description="轻量列表：跳过逐模型磁盘探测与任务聚合（编辑器选模型用）"),
     name: Optional[str] = None,
     category: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
@@ -743,7 +819,10 @@ async def list_models(
             resp = ModelResponse.model_validate(model)
             # 解析 model_url 获取文件目录，检查 meta.json
             raw_url = model.model_url or ""
-            if raw_url.startswith("/static-models/"):
+            if lite:
+                # 轻量模式：不碰磁盘（300+ 模型逐个 listdir/exists 是 74s 的真凶）
+                resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
+            elif raw_url.startswith("/static-models/"):
                 rel_path = raw_url[len("/static-models/"):]
                 model_file = project_root / "models" / rel_path
                 model_dir = model_file.parent
@@ -770,10 +849,11 @@ async def list_models(
                 resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
             model_responses.append(resp)
 
-        # ★ 2026-10-18：聚合 LOD 转换状态（上传自动/行内/批量三路单一真源，见 _attach_lod_tasks）
-        await _attach_lod_tasks(db, model_responses)
-        # ★ 2026-10-29：聚合碰撞体生成任务状态（ConvertTask.target_format='collision'）
-        await _attach_collision_tasks(db, model_responses)
+        if not lite:
+            # ★ 2026-10-18：聚合 LOD 转换状态（上传自动/行内/批量三路单一真源，见 _attach_lod_tasks）
+            await _attach_lod_tasks(db, model_responses)
+            # ★ 2026-10-29：聚合碰撞体生成任务状态（ConvertTask.target_format='collision'）
+            await _attach_collision_tasks(db, model_responses)
 
         return ModelListResponse(
             data=model_responses,
@@ -1031,7 +1111,7 @@ async def get_model(
         _col = _meta.get("collision") if isinstance(_meta.get("collision"), dict) else None
         if _col:
             resp.collision_meta = _col
-        _merge_live_collision_meta(resp, model, raw_url)   # ★ 现场补齐水平占地 / 行走自检
+        await _merge_live_collision_meta_now(resp, model, raw_url)   # ★ 详情：命中缓存立即用，未命中等一次
     else:
         resp.has_streaming = model.format == "streaming" or bool(model.stream_url)
 
