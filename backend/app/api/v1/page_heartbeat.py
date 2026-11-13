@@ -20,22 +20,29 @@ class BeatBody(BaseModel):
     visibility: str = Field("", max_length=16)                   # visible / hidden
     gl_ctx: Optional[int] = Field(None, ge=0, le=10000)          # WebGL 上下文数
     probe: bool = Field(False, description="自动化探针会话（不计入崩溃巡检）")
+    webdriver: bool = Field(False, description="navigator.webdriver（自动化框架会注入 true）")
 
 
 @router.post("/system/page/heartbeat", summary="页面心跳（每 15s）")
 async def heartbeat(body: BeatBody, request: Request, current_user: User = Depends(get_current_user)):
     ua = request.headers.get("user-agent", "")
     username = str(getattr(current_user, "username", "") or "")
-    # UA 兜底：Playwright/无头浏览器即使忘了带 probe 标记也不计入崩溃（避免每日误报）
-    probe = bool(body.probe) or "HeadlessChrome" in ua
+    # 统一判定（探针标记 > webdriver > UA），把"为什么判为探针"一并落库，后台可查
+    probe, why = ph.classify_session(ua, bool(body.probe), bool(body.webdriver))
     return {"ok": ph.beat(body.session_id, body.route, username, ua,
                           heap_mb=body.heap_mb, visibility=body.visibility,
-                          gl_ctx=body.gl_ctx, probe=probe)}
+                          gl_ctx=body.gl_ctx, probe=probe, probe_reason=why)}
 
 
 @router.post("/system/page/leave", summary="页面正常离开标记")
 async def leave(body: BeatBody, current_user: User = Depends(get_current_user)):
     return {"ok": ph.leave(body.session_id)}
+
+
+@router.get("/system/page/sessions", summary="在线会话：区分人工浏览器 / 自动化探针")
+async def sessions(minutes: int = 30, limit: int = 100,
+                   current_user: User = Depends(require_role("admin"))):
+    return ph.sessions(minutes, limit)
 
 
 @router.get("/system/page/suspects", summary="疑似崩溃页面（调试）")

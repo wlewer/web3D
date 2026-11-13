@@ -13,7 +13,7 @@ from app.services.platform_health import register_check, Ctx
 from app.services import proc_guard as pg
 
 
-@register_check("stale_processes", scope="infra", order=17, fixable=True, fixer="kill_orphans",
+@register_check("stale_processes", scope="infra", order=17, fixable=True, fixer="kill_orphans", cache_ttl=60,
                 title="残留进程（父进程已死）", default_severity="medium",
                 module="运维 / 进程治理", route="/admin/settings/platform-health",
                 entry="PlatformHealthPage",

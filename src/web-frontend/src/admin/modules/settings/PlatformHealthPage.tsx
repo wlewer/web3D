@@ -19,6 +19,7 @@ import {
 import {
   BellOutlined, BugOutlined, DeleteOutlined, EyeOutlined, PlayCircleOutlined, PlusOutlined,
   ReloadOutlined, SendOutlined, ThunderboltOutlined, HistoryOutlined, TableOutlined, FilterOutlined, SettingOutlined,
+  TeamOutlined,
 } from '@ant-design/icons';
 import UnifiedTable, { type UnifiedTableColumn } from '@/admin/components/UnifiedTable';
 import axiosInstance from '@/admin/core/providers/axios';
@@ -76,6 +77,8 @@ interface Report {
   lifecycle_summary?: { new: number; ongoing: number; resolved: number };
   /** 进程自证：后端 uptime/boot_count（用于识别"偷偷重启还显示绿"） */
   runtime?: { started_at?: string; boot_count?: number; uptime_s?: number };
+  /** 每项检查本轮耗时（ms）：缓存命中会很小，用于观察"自动扫描成本" */
+  timings?: Record<string, number>;
 }
 interface RunRow {
   id: number; ts: string; trigger_by: string; mode: string; deep: number;
@@ -93,6 +96,13 @@ interface RegistryRow {
   fixable: boolean; only_deep: boolean; default_severity: Sev; description: string;
   boundary: string; fixer?: string | null; plugin_module?: string; contract_errors?: string[];
 }
+/** 在线会话（人工浏览器 / 自动化探针） */
+interface SessionRow {
+  session_id: string; route: string; user: string; kind: 'human' | 'probe';
+  reason: string; started_at?: string; last_seen?: string; heap_mb?: number | null;
+  visibility?: string; gl_ctx?: number; ua?: string;
+}
+
 /** 前端运行时异常（指纹归并后的一行） */
 interface FeErrRow {
   fingerprint: string; kind: 'error' | 'unhandledrejection' | 'resource' | 'api' | 'backend' | 'task' | 'perf';
@@ -171,6 +181,17 @@ const PlatformHealthPage: React.FC = () => {
     try { const d = await apiFetch<{ checks: RegistryRow[] }>('/system/health/registry'); setRegistry(d.checks || []); }
     catch (e: any) { message.warning(`注册表读取失败：${e?.message || e}`); }
   }, []);
+  // 在线会话：区分「你的浏览器」与「探针」（探针不计入崩溃/内存告警）
+  const [sessions, setSessions] = useState<{ human: number; probe: number; items: SessionRow[] }>({ human: 0, probe: 0, items: [] });
+  const [sessLoading, setSessLoading] = useState(false);
+  const loadSessions = useCallback(async () => {
+    setSessLoading(true);
+    try { const d = await apiFetch<{ human: number; probe: number; items: SessionRow[] }>('/system/page/sessions?minutes=30'); setSessions(d); }
+    catch { /* 静默：会话列表不影响巡检主体 */ }
+    finally { setSessLoading(false); }
+  }, []);
+  useEffect(() => { void loadSessions(); }, [loadSessions]);
+
   const loadHistory = useCallback(async () => {
     try { const d = await apiFetch<{ runs: RunRow[] }>('/system/health/history?limit=100'); setRuns(d.runs || []); } catch { /* ignore */ }
   }, []);
@@ -595,6 +616,15 @@ const PlatformHealthPage: React.FC = () => {
     { title: tf('域'), dataIndex: 'scope_cn', key: 'scope_cn', width: 110, fixed: 'left', render: (v: string, r) => <Tag>{v || r.scope}</Tag> },
     { title: tf('功能模块'), dataIndex: 'module', key: 'module', width: 140 },
     { title: tf('检查项'), dataIndex: 'name', key: 'name', width: 190 },
+    {
+      title: tf('最近耗时'), key: 'ms', width: 100, align: 'right' as const,
+      render: (_: unknown, r: RegistryRow) => {
+        const ms = rep?.timings?.[r.name];
+        if (ms == null) return <Typography.Text type="secondary">—</Typography.Text>;
+        const color = ms >= 2000 ? '#cf1322' : ms >= 500 ? '#d46b08' : '#52c41a';
+        return <span style={{ color }}>{ms} ms</span>;
+      },
+    },
     { title: tf('说明（查什么·为什么）'), dataIndex: 'description', key: 'description', width: 300, ellipsis: true },
     { title: tf('安全边界（不做什么）'), dataIndex: 'boundary', key: 'boundary', width: 300, ellipsis: true },
     {
@@ -700,6 +730,28 @@ const PlatformHealthPage: React.FC = () => {
     </Typography.Text>
   );
 
+  const selfSid = (() => { try { return sessionStorage.getItem('page-session-id') || ''; } catch { return ''; } })();
+  const sessionColumns = [
+    {
+      title: tf('类型'), dataIndex: 'kind', key: 'kind', width: 150,
+      render: (k: string, r: SessionRow) => (k === 'probe'
+        ? <Tooltip title={r.reason || '自动化探针'}><Tag color="purple">{tf('探针')}</Tag></Tooltip>
+        : <Tag color="green">{r.session_id === selfSid ? tf('你（当前）') : tf('人工浏览器')}</Tag>),
+    },
+    { title: tf('页面'), dataIndex: 'route', key: 'route', ellipsis: true },
+    { title: tf('用户'), dataIndex: 'user', key: 'user', width: 120 },
+    { title: tf('最近心跳'), dataIndex: 'last_seen', key: 'seen', width: 160 },
+    {
+      title: tf('JS 堆'), dataIndex: 'heap_mb', key: 'heap', width: 100, align: 'right' as const,
+      render: (v?: number | null) => (v != null ? `${v} MB` : '—'),
+    },
+    { title: tf('可见性'), dataIndex: 'visibility', key: 'vis', width: 90, render: (v?: string) => v || '—' },
+    {
+      title: tf('识别依据'), dataIndex: 'reason', key: 'reason', ellipsis: true,
+      render: (v?: string, r?: SessionRow) => (r?.kind === 'probe' ? (v || 'UA 兜底判定') : tf('普通浏览器')),
+    },
+  ];
+
   const tabItems = [
     {
       key: 'issues', label: <Space><TableOutlined />{tf('本次问题')}</Space>,
@@ -759,6 +811,29 @@ const PlatformHealthPage: React.FC = () => {
           }
           scroll={{ x: 1120 }} pagination={{ pageSize: 10 }}
           emptyText={<Empty description={tf('近期没有采集到前端异常')} />}
+        />
+      ),
+    },
+    {
+      key: 'sessions',
+      label: (
+        <Space>
+          <TeamOutlined />
+          {tf('在线会话')}
+          <Tooltip title={tf('人工浏览器（你）与自动化探针分开计数；探针不计入崩溃/内存告警')}>
+            <Tag color={sessions.probe ? 'purple' : 'default'} style={{ marginInlineStart: 2 }}>
+              {sessions.human} / {sessions.probe}
+            </Tag>
+          </Tooltip>
+        </Space>
+      ),
+      children: (
+        <UnifiedTable<SessionRow>
+          storageKey="platform_health_sessions" columns={sessionColumns}
+          dataSource={sessions.items} rowKey="session_id" loading={sessLoading}
+          actions={<Button size="small" icon={<ReloadOutlined />} onClick={() => void loadSessions()}>{tf('刷新会话')}</Button>}
+          scroll={{ x: 1080 }} pagination={{ pageSize: 10 }}
+          emptyText={<Empty description={tf('近 30 分钟没有在线会话')} />}
         />
       ),
     },

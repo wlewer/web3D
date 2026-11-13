@@ -61,6 +61,7 @@ export function startPageHeartbeat(): () => void {
           session_id: sid,
           route: `${window.location.pathname}${window.location.search}`,
           probe,
+          webdriver: (navigator as any).webdriver === true,
           ...snap,
         }),
         keepalive: true,

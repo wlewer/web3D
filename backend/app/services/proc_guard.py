@@ -80,25 +80,39 @@ def classify(procs: list, live: set, repo: str = REPO, now: Optional[float] = No
     return out
 
 
+# 只对这些进程取命令行（Windows 上 cmdline 最贵，全量取实测 6.4s；预筛后 ~0.1-0.3s）
+CANDIDATE_NAMES = {"chrome.exe", "msedge.exe", "node.exe", "python.exe", "pythonw.exe", "splat-transform.exe"}
+
+
 def scan_orphans() -> list:
+    """扫描孤儿进程。性能：先按进程名预筛，只对候选取 cmdline（避免全量枚举拖慢巡检）。"""
     ps = _psutil()
     if ps is None:
         logger.warning("[proc_guard] 未安装 psutil，跳过孤儿进程扫描（pip install psutil）")
         return []
+    if os.environ.get("PROC_GUARD", "1") == "0":
+        return []                      # 开发期可通过 PROC_GUARD=0 完全关闭
     procs = []
     try:
-        for p in ps.process_iter(["pid", "ppid", "name", "cmdline", "create_time", "memory_info"]):
+        live = set(ps.pids())
+        for p in ps.process_iter(["pid", "ppid", "name"]):
             try:
                 info = p.info
-                cmd = " ".join(info.get("cmdline") or [])
-                mem = info.get("memory_info")
+                name = str(info.get("name") or "").lower()
+                if name not in CANDIDATE_NAMES:
+                    continue
+                cmd = " ".join(p.cmdline() or [])
+                low = cmd.lower()
+                # 快速跳过明显无关的候选（不读内存信息）
+                if not any(m in low for m in CONVERT_MARKS) and PLAYWRIGHT_PROFILE not in low                         and REPO not in low:
+                    continue
+                mem = p.memory_info()
                 procs.append({"pid": info["pid"], "ppid": info.get("ppid") or 0,
-                              "name": info.get("name") or "", "cmd": cmd,
-                              "create_time": info.get("create_time") or 0,
+                              "name": name, "cmd": cmd,
+                              "create_time": p.create_time() or 0,
                               "rss": getattr(mem, "rss", 0) if mem else 0})
             except (ps.NoSuchProcess, ps.AccessDenied, ps.ZombieProcess):
                 continue
-        live = {p.pid for p in ps.process_iter(["pid"])}
     except Exception as e:  # noqa: BLE001
         logger.warning("[proc_guard] 进程枚举失败：%s", e)
         return []

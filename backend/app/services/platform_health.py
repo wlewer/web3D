@@ -57,6 +57,8 @@ _CHECK_CACHE: dict[str, tuple] = {}
 # 仅非 fix 模式复用（fix 时实时探测，避免繁忙判定过期导致误操作）。
 _PROCS_CACHE = [0.0, []]   # [ts, procs]
 _PROCS_TTL = 20.0
+# 巡检项单项超时冷却（name → 超时时间戳）：超时后 10 分钟不再重跑，防线程堆积
+_TIMEOUT_COOLDOWN: dict = {}
 
 # ---- 源码内容签名（用于全量扫描的"未变更即复用"） ----
 # 实测：901 个源文件、内容哈希 ~91ms；而三个源码扫描合计 ~2.86s、tsc ~12s。
@@ -888,8 +890,22 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         return _sig_holder["v"]
 
     issues, lines, ran = [], [], []
+    timings: dict = {}
     cached_names: list = []
     for c in selected:
+        _t_check = time.time()
+        # 单项超时冷却：超时一次后 10 分钟内不再重复跑（避免线程堆积/反复拖慢巡检）
+        _to_ts = _TIMEOUT_COOLDOWN.get(c["name"])
+        if _to_ts and (time.time() - _to_ts) < 600:
+            issues.append({"check": c["name"], "scope": c["scope"],
+                           "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
+                           "module": c.get("module", ""), "route": c.get("route", ""),
+                           "entry": c.get("entry", ""), "kind": "checker_timeout",
+                           "severity": "low", "subject": c["name"], "severity_rank": 2,
+                           "detail": f"上轮超时，冷却中（{int((time.time() - _to_ts) / 60)} 分钟前），"
+                                     f"本轮跳过以免再次拖慢巡检"})
+            timings[c["name"]] = 0
+            continue
         ran.append(c["name"])
         _ctx = ctx
         if _fix_allow and c["name"] not in _fix_allow:
@@ -915,13 +931,18 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                         _age = time.time() - _ts
                         cached_names.append(c["name"])
             if res is None:
-                if asyncio.iscoroutinefunction(c["fn"]):
-                    res = await c["fn"](_ctx)
-                else:
-                    # 同步检查器下放线程：避免其 CPU/IO 占用事件循环（见上）
-                    res = await asyncio.to_thread(c["fn"], _ctx)
-                    if asyncio.iscoroutine(res):
-                        res = await res
+                _timeout = float(os.environ.get("HEALTH_CHECK_TIMEOUT_S", "20"))
+                try:
+                    if asyncio.iscoroutinefunction(c["fn"]):
+                        res = await asyncio.wait_for(c["fn"](_ctx), timeout=_timeout)
+                    else:
+                        # 同步检查器下放线程：避免其 CPU/IO 占用事件循环（见上）
+                        res = await asyncio.wait_for(asyncio.to_thread(c["fn"], _ctx), timeout=_timeout)
+                        if asyncio.iscoroutine(res):
+                            res = await asyncio.wait_for(res, timeout=_timeout)
+                except asyncio.TimeoutError:
+                    _TIMEOUT_COOLDOWN[c["name"]] = time.time()
+                    raise
                 if _ttl > 0 and not fix:
                     _CHECK_CACHE[c["name"]] = (
                         time.time(),
@@ -949,6 +970,14 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                     lines.append(f"[{_tag}] "
                                  f"{it['scope']}/{it['kind']} {it.get('subject') or ''}："
                                  f"{it.get('action') or it.get('detail')}")
+        except asyncio.TimeoutError:
+            issues.append({"check": c["name"], "scope": c["scope"],
+                           "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
+                           "module": c.get("module", ""), "route": c.get("route", ""),
+                           "entry": c.get("entry", ""), "kind": "checker_timeout",
+                           "severity": "medium", "subject": c["name"], "severity_rank": 1,
+                           "detail": f"检查器超过 {os.environ.get('HEALTH_CHECK_TIMEOUT_S', '20')}s 未返回，"
+                                     f"本轮跳过（10 分钟内不再重跑，避免拖慢巡检）"})
         except Exception as e:  # noqa: BLE001 —— 检查器自己坏了也要可见
             issues.append({"check": c["name"], "scope": c["scope"],
                            "scope_cn": SCOPE_CN.get(c["scope"], c["scope"]),
@@ -956,6 +985,8 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                            "entry": c.get("entry", ""), "kind": "checker_error",
                            "severity": "medium", "subject": c["name"], "severity_rank": 1,
                            "detail": f"检查器异常：{type(e).__name__}: {e}"})
+        finally:
+            timings[c["name"]] = int((time.time() - _t_check) * 1000)
 
     # 级别优先：high → medium → low（同级按 scope/kind 稳定排序）
     issues.sort(key=lambda i: (i.get("severity_rank", 1), i.get("scope") or "", i.get("kind") or ""))
@@ -995,6 +1026,7 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "trigger": trigger,
         "deep": bool(deep),
         "checks_run": ran,
+        "timings": timings,                  # 每项耗时 ms（回答"自动扫描会不会拖慢"）
         "issues": issues,
         "counts": counts,
         "active_counts": active_counts,      # 计入状态色的口径（排除静默/抑制）

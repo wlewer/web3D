@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS page_sessions (
   is_probe   INTEGER DEFAULT 0,   -- 1=自动化探针（Playwright）会话，崩溃巡检要排除，否则每条探针结束都误报
   heap_mb    REAL,                -- 最近一次心跳的 JS 堆（MB）：判断是"页面自己吃爆内存"还是"被外部杀掉"
   visibility TEXT,                -- visible/hidden：隐藏标签最容易被 Chrome 内存回收/管家加速结束
-  gl_ctx     INTEGER DEFAULT 0    -- WebGL 上下文数（3D 页泄漏线索）
+  gl_ctx     INTEGER DEFAULT 0,   -- WebGL 上下文数（3D 页泄漏线索）
+  probe_reason TEXT               -- 为什么判为探针（人工可读；空=普通浏览器）
 );
 CREATE INDEX IF NOT EXISTS ix_page_seen ON page_sessions(last_seen DESC);
 """
@@ -68,7 +69,8 @@ def init() -> bool:
             for name, ddl in (("is_probe", "INTEGER DEFAULT 0"),
                               ("heap_mb", "REAL"),
                               ("visibility", "TEXT"),
-                              ("gl_ctx", "INTEGER DEFAULT 0")):
+                              ("gl_ctx", "INTEGER DEFAULT 0"),
+                              ("probe_reason", "TEXT")):
                 if name not in cols:
                     c.execute(f"ALTER TABLE page_sessions ADD COLUMN {name} {ddl}")
             # 只保留 7 天
@@ -84,9 +86,33 @@ def init() -> bool:
         return False
 
 
+def classify_session(ua: str = "", probe: bool = False, webdriver: bool = False) -> tuple:
+    """判定会话类型（纯函数，可单测）：返回 (is_probe, reason)。
+
+    判据按可信度从高到低：
+      1. 前端显式 probe 标记（脚本主动声明）
+      2. navigator.webdriver === true（Playwright/Selenium 自动注入）
+      3. UA 含 HeadlessChrome / Playwright / Headless
+    否则视为普通浏览器（用户本人）。
+    """
+    u = str(ua or "")
+    if probe:
+        return True, "探针显式标记 probe=1"
+    if webdriver:
+        return True, "navigator.webdriver=true"
+    low = u.lower()
+    if "headlesschrome" in low:
+        return True, "UA=HeadlessChrome"
+    if "playwright" in low:
+        return True, "UA=Playwright"
+    if "headless" in low:
+        return True, "UA 含 Headless"
+    return False, ""
+
+
 def beat(session_id: str, route: str, user_id: str = "", ua: str = "",
          heap_mb: Optional[float] = None, visibility: str = "", gl_ctx: Optional[int] = None,
-         probe: bool = False) -> bool:
+         probe: bool = False, probe_reason: str = "") -> bool:
     sid = (session_id or "").strip()
     if not sid:
         return False
@@ -98,13 +124,15 @@ def beat(session_id: str, route: str, user_id: str = "", ua: str = "",
         try:
             c.execute(
                 "INSERT INTO page_sessions(session_id,route,user_id,ua,started_at,last_seen,clean_exit,"
-                "is_probe,heap_mb,visibility,gl_ctx)"
-                " VALUES(?,?,?,?,?,?,0,?,?,?,?)"
+                "is_probe,heap_mb,visibility,gl_ctx,probe_reason)"
+                " VALUES(?,?,?,?,?,?,0,?,?,?,?,?)"
                 " ON CONFLICT(session_id) DO UPDATE SET route=excluded.route, last_seen=excluded.last_seen,"
                 " clean_exit=0, is_probe=excluded.is_probe, heap_mb=excluded.heap_mb,"
-                " visibility=excluded.visibility, gl_ctx=excluded.gl_ctx",
+                " visibility=excluded.visibility, gl_ctx=excluded.gl_ctx,"
+                " probe_reason=excluded.probe_reason",
                 (sid[:64], (route or "")[:200], (user_id or "")[:64], (ua or "")[:300], now, now,
-                 1 if probe else 0, heap_mb, (visibility or "")[:16], int(gl_ctx or 0)),
+                 1 if probe else 0, heap_mb, (visibility or "")[:16], int(gl_ctx or 0),
+                 (probe_reason or "")[:120]),
             )
             c.commit()
             return True
@@ -166,6 +194,42 @@ def suspects(min_age_seconds: int = 180, within_hours: int = 24, limit: int = 20
         return out
     except Exception:  # noqa: BLE001
         return []
+
+
+def sessions(minutes: int = 30, limit: int = 100) -> dict:
+    """最近 N 分钟内有心跳的会话：区分「人工浏览器」与「探针」，供后台查看。"""
+    if not init():
+        return {"human": 0, "probe": 0, "items": []}
+    now = time.time()
+    since = datetime.fromtimestamp(now - max(1, minutes) * 60).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        c = _conn(ro=True)
+        try:
+            rows = c.execute(
+                "SELECT session_id,route,user_id,ua,started_at,last_seen,is_probe,heap_mb,"
+                " visibility,gl_ctx,probe_reason FROM page_sessions WHERE last_seen >= ?"
+                " ORDER BY last_seen DESC LIMIT ?", (since, max(1, min(limit, 300)))).fetchall()
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return {"human": 0, "probe": 0, "items": []}
+    items = []
+    for r in rows:
+        d = dict(r)
+        is_probe = bool(d.get("is_probe"))
+        ua = str(d.get("ua") or "")
+        items.append({
+            "session_id": d["session_id"], "route": d.get("route") or "",
+            "user": d.get("user_id") or "", "kind": "probe" if is_probe else "human",
+            "reason": d.get("probe_reason") or ("" if not is_probe else "UA 兜底判定"),
+            "started_at": d.get("started_at"), "last_seen": d.get("last_seen"),
+            "heap_mb": d.get("heap_mb"), "visibility": d.get("visibility") or "",
+            "gl_ctx": d.get("gl_ctx") or 0,
+            "ua": ua[:120],
+        })
+    return {"human": sum(1 for i in items if i["kind"] == "human"),
+            "probe": sum(1 for i in items if i["kind"] == "probe"),
+            "items": items}
 
 
 def stats() -> dict:
