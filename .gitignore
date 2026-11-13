@@ -309,3 +309,13 @@ backend/static/_lod_test/
 # SQLite WAL/SHM（运行期文件）
 *.db-wal
 *.db-shm
+
+# 2026-11-13：运行期污染（开发遥测 / 质量截图 / 模型隔离区 / 临时探针脚本）
+.devlog/
+_quarantine/
+scripts/_quality-shots/
+src/web-frontend/scripts/_quality-shots/
+scripts/_tmp_*
+tests/out/
+
+.tmp-*

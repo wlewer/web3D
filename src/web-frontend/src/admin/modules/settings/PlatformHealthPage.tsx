@@ -389,6 +389,8 @@ const PlatformHealthPage: React.FC = () => {
     sog_empty: 'SOG 为空', sog_meta_empty: 'SOG 索引为空', sog_data_missing: 'SOG 数据文件缺失',
     zombie_record: '僵尸任务记录', terminal_unwritten: '终态未写', invisible_build: '隐形建造',
     orphan_task: '孤儿任务记录（源模型已删）', orphan_outputs: '无主产物目录（可隔离）',
+    models_orphan: 'models 无引用文件/目录', models_placeholder: 'models 占位/截断文件',
+    lod_staging_orphan: 'LOD 暂存残留', models_backup: 'models 备份/任务源（保留）',
     thumbnail_missing: '缺海报（审核通过）',
     stale_status: '状态长时间未更新', port_down: '端口未监听', disk_low: '磁盘不足',
     viewer_asset_missing: 'viewer 脚本缺失', router_import_missing: '路由未导入',

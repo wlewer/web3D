@@ -55,8 +55,14 @@ TARGETS = [
     {"key": "fe_probe_logs", "label": "前端探针日志", "rel": "src/web-frontend/scripts/.logs", "mode": "auto"},
     {"key": "fe_test_out", "label": "前端测试截图", "rel": "src/web-frontend/tests/out", "mode": "auto",
      "include_ext": {".png", ".jpg", ".jpeg", ".webp"}},
+    # ★ 2026-11-13：根 tests/out 实测 1.2GB（spatial/dust/closedloop 测试产物），此前不在白名单里，
+    #   属于"没人管就会长"的污染源；只按保留期清，代码/脚本/模型一律不动。
+    {"key": "tests_out", "label": "测试输出 tests/out", "rel": "tests/out", "mode": "auto"},
+    {"key": "devlog", "label": "开发遥测 .devlog", "rel": ".devlog", "mode": "auto"},
     {"key": "quality_shots", "label": "质量截图 scripts/_quality-shots", "rel": "scripts/_quality-shots", "mode": "auto",
      "include_ext": {".png", ".jpg", ".jpeg", ".webp"}},
+    {"key": "fe_quality_shots", "label": "前端质量截图", "rel": "src/web-frontend/scripts/_quality-shots",
+     "mode": "auto", "include_ext": {".png", ".jpg", ".jpeg", ".webp"}},
     {"key": "lod_test", "label": "LOD 测试产物", "rel": "backend/static/_lod_test", "mode": "auto"},
     {"key": "lod_fast", "label": "LOD 快测产物", "rel": "backend/static/_lod_fast", "mode": "auto"},
     {"key": "sog_test", "label": "SOG 测试产物", "rel": "backend/static/_sog_test", "mode": "auto"},
@@ -76,6 +82,9 @@ TARGETS = [
 # 只展示、绝不删除（红线）
 PROTECTED = [
     {"key": "models", "label": "模型库（红线）", "rel": "models"},
+    # ★ 2026-11-13：models 审计出的无引用半成品统一移到 _quarantine/models/（可原样移回），
+    #   这里只统计展示，绝不自动删——删不删由人确认。
+    {"key": "quarantine", "label": "模型隔离区 _quarantine（人工确认后清理）", "rel": "_quarantine"},
     {"key": "static_models", "label": "静态模型（红线）", "rel": "backend/static/models"},
     {"key": "covers", "label": "模型封面", "rel": "backend/static/covers"},
     {"key": "scene_notes", "label": "场景标注图", "rel": "backend/static/scene-notes"},
