@@ -17,6 +17,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { decodePng, imageStats } from './lib/png.mjs';
 
 const require = createRequire(import.meta.url);
 const pw = require(process.env.PLAYWRIGHT_CORE
@@ -24,11 +25,29 @@ const pw = require(process.env.PLAYWRIGHT_CORE
 
 const BASE = process.env.BASE_URL || 'http://localhost:5173';
 const VIEWER = process.env.VIEWER || '/app/supersplat-viewer26/index.html';
-const CONTENT = process.env.CONTENT || '/models/test.sog';
+// ★ P-10 修复：原默认 /models/test.sog 已从库中删除 ⇒ 门禁长期假失败。改为可达性探测。
+const CANDIDATES = [
+  process.env.CONTENT,
+  '/models/test.sog',
+  '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json',
+  '/models/84d0f527_%E6%96%B0%E9%B2%9C%E6%B0%B4%E6%9E%9C%E5%BA%97.sog',
+].filter(Boolean);
+
+async function pickReachableContent(base) {
+  for (const path of CANDIDATES) {
+    try {
+      const r = await fetch(base + path, { headers: { Range: 'bytes=0-0' } });
+      if (r.ok || r.status === 206) return path;
+    } catch { /* 试下一个 */ }
+  }
+  return CANDIDATES[CANDIDATES.length - 1];
+}
+
+const CONTENT = await pickReachableContent(BASE);
 const OUT = resolve('test-artifacts');
 mkdirSync(OUT, { recursive: true });
 const HEADFUL = process.env.HEADFUL === '1';
-const DWELL = Number(process.env.DWELL || 20000);
+const DWELL = Number(process.env.DWELL || 35000);   // ★ P-10：20s 偏短，实测需 ~22-28s 才出画
 
 const url = `${BASE}${VIEWER}?content=${encodeURIComponent(CONTENT)}&noui=1${process.env.EXTRA || ''}`;
 console.log('URL:', url);
@@ -52,21 +71,19 @@ let ready = false;
 let readyMs = 0;
 let firstCov = 0;
 const deadline = Date.now() + DWELL;
-const sampleCov = async () => page.evaluate(() => {
-  const c = document.querySelector('canvas');
-  if (!c) return 0;
-  const W = 128, H = Math.max(2, Math.round((W * c.height) / c.width));
-  const c2 = document.createElement('canvas'); c2.width = W; c2.height = H;
-  const ctx = c2.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(c, 0, 0, W, H);
-  const d = ctx.getImageData(0, 0, W, H).data;
-  let non = 0;
-  for (let i = 0; i < W * H; i += 1) {
-    const v = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) / 255;
-    if (v > 0.06) non += 1;
-  }
-  return non / (W * H);
-}).catch(() => 0);
+// ★ P-10 修复：WebGL/WebGPU 画布用 drawImage 回读会得到全黑（未开 preserveDrawingBuffer）
+//   ⇒ 改为对**真实截图**做统计，与用户所见一致。
+const sampleCov = async () => {
+  try {
+    const box = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+    const w = Math.min(360, box.w), h = Math.min(240, box.h);
+    const buf = await page.screenshot({
+      type: 'png',
+      clip: { x: Math.max(0, Math.floor((box.w - w) / 2)), y: Math.max(0, Math.floor((box.h - h) / 2)), width: w, height: h },
+    });
+    return imageStats(decodePng(buf)).coverage;
+  } catch { return 0; }
+};
 
 while (Date.now() < deadline) {
   await new Promise((r) => setTimeout(r, 700));
@@ -123,3 +140,4 @@ if (stats && stats.coverage < 0.05) fails.push(`画面几乎全黑（覆盖 ${st
 if (errs.length) fails.push(`关键 console 错误 ${errs.length} 条`);
 if (fails.length) { console.error(`\n✗ ${fails.length} 项：`); for (const f of fails) console.error('  -', f); process.exit(1); }
 console.log('\n✓ 产品渲染路径探针通过');
+

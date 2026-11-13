@@ -152,8 +152,9 @@ ok('前端出现「未保存」标记', await modal.locator('.ant-tag').filter({
 await p.screenshot({ path: `${OUT}/K1-move-tool.png` });
 
 await modal.getByRole('button', { name: /保存坐标/ }).click();
+await p.waitForTimeout(1500);
 let saved = null;
-for (let i = 0; i < 15; i += 1) {
+for (let i = 0; i < 30; i += 1) {
   const d = await (await fetch(`${API}/models/${s.id}`, { headers: H })).json();
   saved = d?.metadata_json?.renderConfig?.modelTransform || null;
   if (saved) break;
