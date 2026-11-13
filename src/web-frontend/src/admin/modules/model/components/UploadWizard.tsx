@@ -140,7 +140,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const [collisionWatch, setCollisionWatch] = useState<{ ids: string[]; targets: number; at: number } | null>(null);
   const [batchInfo, setBatchInfo] = useState<{
     running: boolean; done: number; total: number; skipped: number; failed: number; current: string; lastError: string;
+    /** 进度多久没变化（秒）：用来提示"在排队/可能被其它转换占用" */
+    idleSec: number;
   } | null>(null);
+  /** 上一次进度变化的时间戳（轮询里判断是否长时间无进展） */
+  const batchProgressRef = useRef<{ done: number; at: number }>({ done: -1, at: Date.now() });
   // 第 4 步发布选项（默认：审核通过=是，其余渠道=否，避免误上首页）
   const [approveOnPublish, setApproveOnPublish] = useState(true);
   const [showInGallery, setShowInGallery] = useState(false);
@@ -318,7 +322,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
           const running = mine.some((b) => String(b.status || '') === 'running');
           const current = String(mine.find((b) => String(b.status || '') === 'running')?.current || '');
           const lastError = String(mine.map((b) => b.last_error || '').find(Boolean) || '');
-          setBatchInfo({ running, done, total, skipped, failed, current, lastError });
+          if (done !== batchProgressRef.current.done) batchProgressRef.current = { done, at: Date.now() };
+          const idleSec = Math.round((Date.now() - batchProgressRef.current.at) / 1000);
+          setBatchInfo({ running, done, total, skipped, failed, current, lastError, idleSec });
           if (!running) {
             setCollisionWatch(null);
             if (failed > 0) message.warning(`${tf('碰撞生成结束')}：${tf('失败')} ${failed} ${tf('个（看转换记录）')}`, 8);
@@ -461,15 +467,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       // 立刻给出"已入队"的可见反馈 + 开始轮询真实进度（生成是分钟级，不能让界面看起来没反应）
       if (batchIds.length) {
         setCollisionWatch({ ids: batchIds, targets: targets.length, at: Date.now() });
+        batchProgressRef.current = { done: -1, at: Date.now() };
         setBatchInfo({
-          running: true, done: 0, total: targets.length - skipped, skipped, failed: 0, current: '', lastError: '',
+          running: true, done: 0, total: targets.length - skipped, skipped, failed: 0, current: '', lastError: '', idleSec: 0,
         });
       } else {
         // 全部被跳过（忙 / 共用目录 / 水平<5m …）⇒ 没有批次可轮询，直接收尾，别让进度条假"生成中"
         setCollisionWatch(null);
         setBatchInfo({
           running: false, done: 0, total: targets.length, skipped, failed: 0, current: '',
-          lastError: '',
+          lastError: '', idleSec: 0,
         });
       }
       message.success(`已提交碰撞（${targets.length - skipped} 个入队，${skipped} 个跳过）`);
@@ -1063,7 +1070,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               />
               <span data-batch-text style={{ fontSize: 12, color: batchInfo.running ? '#1d4ed8' : '#389e0d' }}>
                 {batchInfo.running
-                  ? `${tf('碰撞生成中')} ${batchInfo.done}/${batchInfo.total}${batchInfo.current ? ` · ${tf('当前')}：${batchInfo.current}` : ''}`
+                  ? `${tf('碰撞生成中')} ${batchInfo.done}/${batchInfo.total}${batchInfo.current ? ` · ${tf('当前')}：${batchInfo.current}` : ''}${batchInfo.idleSec > 120 && batchInfo.done === 0 ? tf(' · 排队中（前面可能有转换任务，稍等）') : ''}`
                   : `${tf('碰撞已结束')}：${tf('完成')} ${batchInfo.done} · ${tf('跳过')} ${batchInfo.skipped}${batchInfo.failed ? ` · ${tf('失败')} ${batchInfo.failed}` : ''}`}
               </span>
               {batchInfo.running && (
