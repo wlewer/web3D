@@ -32,6 +32,19 @@ import { getCategoryOptions, categoryLabel, createCategory, refreshCategories, s
 import { loadDrafts, saveDrafts, removeDrafts, addIgnored, removeIgnored, type WizardDraft } from './wizardDrafts';
 import { tf } from '@/i18n/dict';
 
+/** 碰撞"硬性不适用"原因：永远做不了 / 已有产物（不必再排队） */
+const COLLISION_HARD_NO: Record<string, string> = {
+  horizontal_too_small: '水平占地 < 5m，达不到行走门槛',
+  no_source: '没有可体素化的源文件',
+  no_bounds: '读不出包围盒，算不出种子点',
+  ready_but_small: '已有碰撞体，但水平 < 5m（引擎不出行走按钮）',
+};
+const COLLISION_SOFT_REASON: Record<string, string> = {
+  shared_dir: '与其它模型共用目录：提交后会自动先转流式再生成',
+  bounds_unknown: '有源文件但读不出尺寸（可生成）',
+  probe_error: '上次分析异常，可重试',
+};
+
 type DeviceMode = 'pc' | 'portrait' | 'landscape';
 type ItemStatus = 'pending' | 'uploading' | 'ready' | 'error';
 
@@ -61,6 +74,12 @@ interface WizardItem {
   groundManual?: number | null;
   /** 已保存的镜头（引擎快照 JSON 串）——回到第 2 步按它还原取景，避免 auto-fit 把室内拍成"萎缩一团" */
   cameraParams?: string;
+  /** 后端探针结论（metadata_json.collision）：判断该模型是否值得/能生成碰撞体 */
+  collisionInfo?: {
+    has?: boolean; eligible?: boolean; reason?: string; hz?: [number, number];
+  } | null;
+  /** 逐模型地面填充方式（undefined = 跟随右侧「通用」） */
+  fillMode?: 'auto' | 'room' | 'outdoor' | 'none';
   status: ItemStatus;
   error?: string;
 }
@@ -303,6 +322,55 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     return true;
   };
 
+  // 进第 3 步时读取每个模型的碰撞探针结论（metadata_json.collision）：
+  // 已有碰撞体 / 硬性不适用（<5m、无源文件…）⇒ 自动取消勾选，避免用户无脑提交浪费资源
+  useEffect(() => {
+    if (!open || step !== 2) return undefined;
+    const todo = items.filter((it) => it.id && it.collisionInfo === undefined);
+    if (!todo.length) return undefined;
+    let alive = true;
+    void (async () => {
+      for (let i = 0; i < todo.length; i += 4) {
+        const chunk = todo.slice(i, i + 4);
+        const got = await Promise.all(chunk.map(async (it) => {
+          try {
+            const r = await modelApi.getById(it.id as string);
+            const data = ((r?.data || {}) as unknown) as Record<string, unknown>;
+            const md = (data.metadata_json || data.metadataJson) as Record<string, unknown> | undefined;
+            const cm = ((md?.collision as Record<string, unknown>) || {});
+            const pub = ((data.collision_meta || data.collisionMeta) || {}) as Record<string, unknown>;
+            const hz = Array.isArray(cm.horizontal)
+              ? (cm.horizontal as [number, number])
+              : (Array.isArray(pub.horizontal) ? (pub.horizontal as [number, number]) : undefined);
+            return {
+              key: it.key,
+              info: {
+                // 有产物（collision_url）或有 has_collision 都算"已有"
+                has: !!(cm.has_collision || data.collision_url),
+                eligible: cm.eligible === true,
+                reason: String(cm.reason || ''),
+                hz,
+              } as NonNullable<WizardItem['collisionInfo']>,
+            };
+          } catch {
+            return { key: it.key, info: null };
+          }
+        }));
+        if (!alive) return;
+        setItems((prev) => prev.map((x) => {
+          const hit = got.find((g) => g.key === x.key);
+          if (!hit) return x;
+          const info = hit.info;
+          const hardNo = !!info && (info.has === true || (!!info.reason && !!COLLISION_HARD_NO[info.reason]));
+          const next: WizardItem = { ...x, collisionInfo: info };
+          if (hardNo) next.wantCollision = false;   // 自动取消勾选
+          return next;
+        }));
+      }
+    })();
+    return () => { alive = false; };
+  }, [open, step, items]);
+
   // 碰撞批次进度轮询：按钮点下去后界面必须持续有反馈（排队中/生成中 2/3 · 当前：xxx）
   useEffect(() => {
     if (!open || !collisionWatch) return undefined;
@@ -428,6 +496,28 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     try { w.postMessage('capture-thumbnail', '*'); } catch { cleanup(); setBusy(''); message.error(tf('无法与预览通信')); }
   };
 
+  const fillLabel = (v: 'auto' | 'room' | 'outdoor' | 'none'): string => (
+    v === 'room' ? tf('室内') : v === 'outdoor' ? tf('室外') : v === 'none' ? tf('不填充') : tf('自动')
+  );
+  /** 第 3 步每行的「碰撞结论」：已有 / 不适用 / 需先转流式 / 待生成 / 已提交 / 跳过 */
+  const collisionStateOf = (r: WizardItem): { text: string; color: string; tip?: string } => {
+    const info = r.collisionInfo;
+    if (r.collision) return { text: tf('已提交'), color: 'green' };
+    if (info?.has) return { text: tf('已有'), color: 'green', tip: tf('该模型已有碰撞体，不必重建') };
+    if (info?.reason && COLLISION_HARD_NO[info.reason]) {
+      return { text: tf('不适用'), color: 'default', tip: COLLISION_HARD_NO[info.reason] };
+    }
+    if (info?.reason && COLLISION_SOFT_REASON[info.reason]) {
+      return { text: tf('需先转流式'), color: 'orange', tip: COLLISION_SOFT_REASON[info.reason] };
+    }
+    if (r.wantCollision === false) return { text: tf('跳过'), color: 'default' };
+    if (info === null || !info || (!info.reason && !info.has && !info.eligible)) {
+      // 没有探针结论（新上传还没跑分析）：仍允许提交，服务端自己会再判一次
+      return { text: tf('未检测'), color: 'default', tip: tf('还没跑碰撞分析；提交时服务端会再判一次（不合适的会自动跳过）') };
+    }
+    return { text: tf('待生成'), color: 'default' };
+  };
+
   /** 第 3 步：碰撞（逐模型勾选；参数默认自动，可纠正地面高度） */
   const collisionTargets = items.filter((it) => it.id && it.wantCollision !== false);
   const runCollision = async (): Promise<void> => {
@@ -439,19 +529,21 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       //   （快=0.20m / 标准=0.13m / 精细=0.09m；越小越准、越慢、产物体积越大）
       const voxelSize = collisionTier === 'fast' ? 0.2 : collisionTier === 'fine' ? 0.09 : 0.13;
       // 地面高度是**逐模型**的（每个模型贴地高度不同）⇒ 按覆盖值分组提交，留空=服务端自动判断
-      const groups = new Map<string, { g: number | null; ids: string[] }>();
+      // 逐模型可能覆盖「地面」与「地面填充」⇒ 按 (地面, 填充) 组合分组，一个组合一个请求
+      const groups = new Map<string, { g: number | null; fill: string; ids: string[] }>();
       for (const it of targets) {
         const g = it.groundManual != null && Number.isFinite(it.groundManual) ? it.groundManual : null;
-        const key = g == null ? '__auto__' : String(g);
-        if (!groups.has(key)) groups.set(key, { g, ids: [] });
-        (groups.get(key) as { g: number | null; ids: string[] }).ids.push(it.id as string);
+        const fill = it.fillMode ?? collisionFill;
+        const key = `${g == null ? '__auto__' : g}|${fill}`;
+        if (!groups.has(key)) groups.set(key, { g, fill, ids: [] });
+        (groups.get(key) as { g: number | null; fill: string; ids: string[] }).ids.push(it.id as string);
       }
       let skipped = 0;
       const batchIds: string[] = [];
       let paused = false;
       const skippedNames: string[] = [];
       for (const grp of groups.values()) {
-        const opts: Record<string, unknown> = { voxel_size: voxelSize, fill_mode: collisionFill };
+        const opts: Record<string, unknown> = { voxel_size: voxelSize, fill_mode: grp.fill };
         if (grp.g != null) opts.ground_y = grp.g;
         const res = await modelApi.buildCollision(grp.ids, { force: false, opts });
         const body = res?.data as {
@@ -1088,7 +1180,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               size="small"
               rowKey="key"
               pagination={false}
-              scroll={{ x: 720, y: 'max(120px, calc(100vh - 470px))' }}
+              scroll={{ x: 900, y: 'max(120px, calc(100vh - 470px))' }}
               dataSource={items.map((it, idx) => ({ ...it, __idx: idx }))}
               tableLayout="fixed"
               style={{ flex: 1, minWidth: 0 }}
@@ -1116,18 +1208,23 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       </Tooltip>
                     </Space>
                   ),
-                  width: 96,
-                  render: (_: unknown, r: WizardItem) => (
-                    r.id ? (
-                      <Switch
-                        size="small"
-                        checked={r.wantCollision !== false}
-                        onChange={(v) => patch(r.key, { wantCollision: v })}
-                        data-want-collision={r.key}
-                        disabled={!!r.collision}
-                      />
-                    ) : <Tag color="red">{r.error || '上传失败'}</Tag>
-                  ),
+                  width: 92,
+                  render: (_: unknown, r: WizardItem) => {
+                    if (!r.id) return <Tag color="red">{r.error || '上传失败'}</Tag>;
+                    const st = collisionStateOf(r);
+                    const hardNo = !!(r.collisionInfo?.has || (r.collisionInfo?.reason && COLLISION_HARD_NO[r.collisionInfo.reason]));
+                    return (
+                      <Tooltip title={hardNo ? st.tip : (r.collisionInfo?.reason ? (COLLISION_SOFT_REASON[r.collisionInfo.reason] || st.tip) : undefined)}>
+                        <Switch
+                          size="small"
+                          checked={r.wantCollision !== false}
+                          onChange={(v) => patch(r.key, { wantCollision: v })}
+                          data-want-collision={r.key}
+                          disabled={!!r.collision || hardNo}
+                        />
+                      </Tooltip>
+                    );
+                  },
                 },
                 {
                   title: (
@@ -1164,7 +1261,42 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     </Space>
                   ),
                 },
-                { title: tf('状态'), width: 72, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : (r.wantCollision === false ? <Tag>{tf('跳过')}</Tag> : <Tag>{tf('待生成')}</Tag>)) },
+                {
+                  title: (
+                    <Space size={4}>
+                      <span>{tf('地面填充')}</span>
+                      <Tooltip title={tf('留空=跟随右侧「通用」；单独选则只对这一个模型生效。')}>
+                        <InfoCircleOutlined style={{ color: '#bfbfbf' }} />
+                      </Tooltip>
+                    </Space>
+                  ),
+                  width: 118,
+                  render: (_: unknown, r: WizardItem) => (
+                    <Select
+                      size="small"
+                      allowClear
+                      style={{ width: 110 }}
+                      value={r.fillMode}
+                      placeholder={`${tf('通用')}·${fillLabel(collisionFill)}`}
+                      onChange={(v) => patch(r.key, { fillMode: v as WizardItem['fillMode'] })}
+                      options={[
+                        { value: 'auto', label: tf('自动') },
+                        { value: 'room', label: tf('室内') },
+                        { value: 'outdoor', label: tf('室外') },
+                        { value: 'none', label: tf('不填充') },
+                      ]}
+                      disabled={r.wantCollision === false}
+                    />
+                  ),
+                },
+                {
+                  title: tf('状态'),
+                  width: 92,
+                  render: (_: unknown, r: WizardItem) => {
+                    const st = collisionStateOf(r);
+                    return st.tip ? <Tooltip title={st.tip}><Tag color={st.color}>{st.text}</Tag></Tooltip> : <Tag color={st.color}>{st.text}</Tag>;
+                  },
+                },
               ]}
             />
             <div style={{ width: 264, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px' }}>
