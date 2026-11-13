@@ -4,7 +4,7 @@
  * 从 GET /nav-menus?scope=admin 拉取菜单树，构建 antd Menu items，
  * 并按当前用户角色过滤（有权才显示）。替代 AdminLayout 中的硬编码 menuItems。
  */
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useGetIdentity } from '@refinedev/core';
 import axiosInstance from '../providers/axios';
 import { resolveIcon } from './registry';
@@ -102,6 +102,7 @@ export function useAdminMenu() {
   };
   const lang = langMap[locale] || 'zh';
 
+  const retryRef = useRef(0);
   const fetchMenus = useCallback(async () => {
     setLoading(true);
     try {
@@ -151,7 +152,19 @@ export function useAdminMenu() {
       cachedMenuTree = normalized as AdminMenuNode[];
       setMenuTree(normalized as AdminMenuNode[]);
       setError(null);
+      retryRef.current = 0;
     } catch (e: any) {
+      // 切页/重复请求的取消不算失败（快速导航时常见，之前会误显示"菜单加载失败"）
+      const canceled = e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError';
+      if (canceled) { setLoading(false); return; }
+      // 瞬时失败（后端重启/卡顿）：退避重试 2 次再报错，避免一次抖动就让侧边栏永久报错
+      if (retryRef.current < 2) {
+        retryRef.current += 1;
+        const delay = 400 * retryRef.current;
+        setTimeout(() => { void fetchMenus(); }, delay);
+        return;
+      }
+      retryRef.current = 0;
       setError(e?.message || '加载菜单失败');
     } finally {
       setLoading(false);
