@@ -1530,6 +1530,7 @@ export function SceneCanvas({
       get tc() { return tcRef.current; },
       get panelTc() { return panelTcRef.current; },
       get noteTc() { return noteTcRef.current; },
+      get cardTc() { return cardTcRef.current; },
       getObject3D,
       getPanelObject,
       getNoteObject3D,
@@ -1614,6 +1615,25 @@ export function SceneCanvas({
       },
       /** 一键贴墙（探针直接驱动用）：(cardId)=>是否命中表面 */
       snapCard: (id: string) => snapCardToSurface(id),
+      /** ★ 实例高斯点云拾取诊断：(instanceId, x, y)=>世界命中点 */
+      pickInstSplat: (id: string, x: number, y: number) => pickInstanceSplatWorld(id, x, y),
+      /** ★ 实例拾取自检：读实例高斯对象世界位置→屏幕投影→拾取命中（探针端到端核账） */
+      instSplatTest: (id: string) => {
+        const obj = getObject3D(id);
+        if (!obj) return { err: 'no obj' };
+        let g: THREE.Object3D | null = null;
+        if ((obj as unknown as { packedSplats?: unknown }).packedSplats) g = obj;
+        else obj.traverse((c) => { if (!g && (c as unknown as { packedSplats?: unknown }).packedSplats) g = c as THREE.Object3D; });
+        if (!g) return { err: 'no packedSplats' };
+        g.updateWorldMatrix(true, false);
+        const wp = new THREE.Vector3();
+        g.getWorldPosition(wp);
+        const sp = projectWorldToStage([wp.x, wp.y, wp.z]);
+        const sr = stageRef.current?.getBoundingClientRect();
+        if (!sp || !sr) return { err: 'no screen', wp: [wp.x, wp.y, wp.z] };
+        const hit = pickInstanceSplatWorld(id, sr.left + sp[0], sr.top + sp[1]);
+        return { wp: [wp.x, wp.y, wp.z], screen: sp, hit };
+      },
       /** 引线倍率取证：跨度 / 重算计数 / 实际下发值 */
       leaderDbg: () => ({ spanM: roomSpanM, span: roomBoundsRef?.current?.() ?? null, style: leaderStyle }),
       /** 底模稳健包围盒最大边（引线「随模型放大」的口径，探针核对用） */
@@ -1716,6 +1736,15 @@ export function SceneCanvas({
   const panelDraggingRef = useRef(false);
   const panelMovedRef = useRef(false);
   panelIdRef.current = selectedPanelId ?? null;   // 事件闭包读最新值（本 effect 空依赖）
+  // ★ 2026-11-14 卡片 Gizmo（移动工具=translate 模式下，选中卡片挂 XYZ 手柄三维拖拽；select 2D 拖拽仍保留）
+  const cardTcRef = useRef<TransformControls | null>(null);
+  const cardTcHelperRef = useRef<THREE.Object3D | null>(null);
+  const cardProxyRef = useRef<THREE.Object3D | null>(null);
+  const cardGizmoDraggingRef = useRef(false);
+  const cardGizmoMovedRef = useRef(false);
+  const cardGizmoBaselineRef = useRef<typeof doc | null>(null);
+  const cardGizmoIdRef = useRef<string | null>(null);
+  cardGizmoIdRef.current = selectedCardId ?? null;   // 事件闭包读最新值
 
   useEffect(() => {
     if (!ready || !stageRef.current || !viewerRef.current) return;
@@ -2416,6 +2445,8 @@ export function SceneCanvas({
     //   实例 TC 的指针监听仍活着 —— 拖拽光标若同时命中两套 picker 会双双起拖。
     //   enabled=false 让 TransformControls 全部指针 handler 早退，是唯一的硬闸。
     if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
+    if (cardTcRef.current) { cardTcRef.current.detach(); cardTcRef.current.enabled = false; }
+    if (noteTcRef.current) { noteTcRef.current.detach(); noteTcRef.current.enabled = false; }
     // ★ 2026-09-22 v4 修复（用户实测「海报没法拖拽 + 拖拽底模跟着动」）：面板接管时必须**把自己解禁**——
     //   实例侧 attach 时会把面板 TC enabled=false（硬闸是双向的）；只关对方不重新武装自己，
     //   面板 Gizmo 就永久失能：拖不动海报，手势漏给轨道控制器 = 相机转动 = 「底模跟着动」。
@@ -2452,6 +2483,7 @@ export function SceneCanvas({
     }
     if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
     if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
+    if (cardTcRef.current) { cardTcRef.current.detach(); cardTcRef.current.enabled = false; }
     tcAttachedRef.current = null;
     const key = selectedNoteKey;
     const ci = key.indexOf(':');
@@ -2463,6 +2495,118 @@ export function SceneCanvas({
     if (tc.object !== obj) { tc.detach(); tc.attach(obj); }
     tc.enabled = true;
   }, [selectedNoteKey, tool, ready, getNoteObject3D]);
+
+  // ★ 2026-11-14 卡片 Gizmo 创建：移动工具（transformMode='translate'）+ 选中卡片 → XYZ 手柄三维拖拽。
+  //   保留三轴箭头 + XY/XZ/YZ 平面手柄（用户要能往深度方向拖），只摘万能旋转球（GIZMO_PLANE_KILL）。
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!ready || !viewer) return;
+    const scene = viewer.getScene();
+    const camera = viewer.getCamera();
+    const canvas = stageRef.current?.querySelector('canvas') as HTMLCanvasElement | undefined;
+    if (!scene || !camera || !canvas) return;
+    const tc = new TransformControls(camera as THREE.Camera, canvas);
+    tc.setSize(0.9);
+    tc.setSpace('world');
+    tc.setMode('translate');
+    const helper = typeof (tc as any).getHelper === 'function'
+      ? ((tc as any).getHelper() as THREE.Object3D)
+      : (tc as unknown as THREE.Object3D);
+    stripGizmoPlaneHandles(helper);
+    scene.add(helper);
+    const proxy = new THREE.Object3D();   // 坐标载体：位置=卡片世界锚点，不参与渲染
+    proxy.visible = false;
+    scene.add(proxy);
+    cardTcRef.current = tc;
+    cardTcHelperRef.current = helper;
+    cardProxyRef.current = proxy;
+    const setControls = (enabled: boolean) => setEngineControlsEnabled(viewer, enabled);
+
+    tc.addEventListener('mouseDown', () => {
+      cardGizmoDraggingRef.current = true;
+      cardGizmoBaselineRef.current = docRef.current;   // ★ 撤销起点，非松手时的中途态
+      if (!flyModeRef.current) setControls(false);
+      setEngineSortFrozen(viewer, true);
+      try { (viewer as any).wakeAnimationLoop?.(); } catch { /* ignore */ }
+    });
+
+    // ★ 与面板/标注同口径：silent 预览（不入撤销栈）+ 松手一次 commit + rAF 节流 + window mouseup 兜底。
+    let dragRaf = 0;
+    let lastWriteAt = 0;
+    const writeAnchor = (final: boolean) => {
+      const id = cardGizmoIdRef.current;
+      const obj = tc.object as THREE.Object3D | null;
+      if (!id || !obj) return;
+      const d = docRef.current;
+      const card = cardsOf(d.data).find((c) => c.id === id);
+      if (!card) return;
+      const inst = card.instanceId ? d.instances.find((i) => i.instanceId === card.instanceId) : null;
+      const anchor = worldToInstanceAnchor([obj.position.x, obj.position.y, obj.position.z], inst);
+      const patch = (dd: typeof d) => ({ ...dd, data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, anchor } : c)) } });
+      if (final) commit(patch, cardGizmoBaselineRef.current);
+      else silent(patch);
+    };
+    tc.addEventListener('objectChange', () => {
+      viewerRef.current?.requestRender?.();   // ★ 按需渲染：Gizmo 拖拽不改相机位姿，须显式置脏
+      if (!cardGizmoDraggingRef.current) return;
+      cardGizmoMovedRef.current = true;
+      gizmoHitAtRef.current = Date.now();   // ★ 真实拖动才豁免尾部 click
+      const now = performance.now();
+      if (dragRaf || now - lastWriteAt < DRAG_WRITE_INTERVAL_MS) return;
+      lastWriteAt = now;
+      dragRaf = requestAnimationFrame(() => { dragRaf = 0; writeAnchor(false); });
+    });
+    tc.addEventListener('mouseUp', () => { if (cardGizmoMovedRef.current) gizmoHitAtRef.current = Date.now(); });
+    const onUp = () => {
+      cardGizmoDraggingRef.current = false;
+      if (!flyModeRef.current) setControls(true);
+      setEngineSortFrozen(viewer, false);
+      if (!cardGizmoMovedRef.current) { cardGizmoBaselineRef.current = null; return; }   // 纯点击不 commit
+      cardGizmoMovedRef.current = false;
+      writeAnchor(true);
+      cardGizmoBaselineRef.current = null;
+    };
+    window.addEventListener('mouseup', onUp);
+
+    return () => {
+      window.removeEventListener('mouseup', onUp);
+      if (dragRaf) cancelAnimationFrame(dragRaf);
+      setEngineSortFrozen(viewer, false);
+      scene.remove(helper);
+      scene.remove(proxy);
+      try { (tc as any).dispose?.(); } catch { /* ignore */ }
+      cardTcRef.current = null;
+      cardTcHelperRef.current = null;
+      cardProxyRef.current = null;
+    };
+  }, [ready, viewerRef, worldToInstanceAnchor, silent, commit]);
+
+  // ★ 2026-11-14 卡片 Gizmo 挂载：translate 模式 + 选中卡片 → 挂 XYZ 手柄（与实例/面板/标注四向互斥）。
+  //   select 工具的 2D 拖拽（cardDragBegin）保留 —— 拖卡片本身=2D，拖 gizmo 手柄=3D，互不干扰。
+  useEffect(() => {
+    const tc = cardTcRef.current;
+    const proxy = cardProxyRef.current;
+    if (!tc || !proxy) return;
+    if (!selectedCardId || tool !== 'select' || (transformMode ?? 'translate') !== 'translate') {
+      tc.detach();
+      if (tcRef.current) tcRef.current.enabled = true;
+      if (panelTcRef.current) panelTcRef.current.enabled = true;
+      if (noteTcRef.current) noteTcRef.current.enabled = true;
+      return;
+    }
+    if (cardGizmoDraggingRef.current) return;   // 拖拽中不重挂
+    // 四向互斥硬闸（enabled=false 让 TransformControls 全部指针 handler 早退，唯一硬闸）
+    if (tcRef.current) { tcRef.current.detach(); tcRef.current.enabled = false; }
+    if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
+    if (noteTcRef.current) { noteTcRef.current.detach(); noteTcRef.current.enabled = false; }
+    tcAttachedRef.current = null;
+    const card = cardsOf(docRef.current.data).find((c) => c.id === selectedCardId);
+    if (!card) { tc.detach(); return; }
+    const w = cardWorldAnchor(card, docRef.current.instances);
+    proxy.position.set(w[0], w[1], w[2]);
+    tc.enabled = true;
+    if (tc.object !== proxy) { tc.detach(); tc.attach(proxy); }
+  }, [selectedCardId, tool, ready, transformMode]);
 
   // ★ 海报 / 展签 / 视频 / 子标注的世界坐标回显（2026-10-29 用户要求「这些都应该可以点击选择
   //   位移世界坐标」）：选中即在画布底部 HUD 报「这个贴片/锚点现在在世界哪儿」，拖拽中随
@@ -4167,6 +4311,8 @@ export function SceneCanvas({
     tcAttachedRef.current = selectedId;
     // ★ 2026-09-21 双向互斥：实例持有 Gizmo 期间，面板 TC 整体禁用（指针 handler 早退，硬闸）
     if (panelTcRef.current) { panelTcRef.current.detach(); panelTcRef.current.enabled = false; }
+    if (cardTcRef.current) { cardTcRef.current.detach(); cardTcRef.current.enabled = false; }
+    if (noteTcRef.current) { noteTcRef.current.detach(); noteTcRef.current.enabled = false; }
 
     // 显示当前变换（底模读 doc.room.transform，商品读实例 transform）
     if (selectedId === ROOM_SELECTION_ID && room) {
@@ -5741,6 +5887,54 @@ export function SceneCanvas({
   }, [ready, selectSeq]);
 
   /**
+   * ★ 2026-11-14 实例高斯点云拾取：蝴蝶这类 spz 商品是 SplatMesh（无三角面），
+   *   raycaster.intersectObject 恒空/抛异常 ⇒ 卡片贴墙/拖拽吸附永远吸不到实例。
+   *   取实例 packedSplats 的 centers（局部坐标）做射线管最近点拾取（把射线折到局部空间，
+   *   垂距与坐标系无关），与底模 raycastRoomSplat 的 tubeNearestPoint 兜底同语义（点本身在模型上）。
+   */
+  const pickInstanceSplatWorld = useCallback(
+    (instanceId: string, clientX: number, clientY: number): Vec3 | null => {
+      const obj = getObject3D(instanceId);
+      if (!obj) return null;
+      // 找带 packedSplats 的高斯对象（obj 本身或子孙）。spz 商品加载为带 packedSplats 的
+      //   Object3D/SplatMesh，isGaussianObject 依赖 userData.kind，这里直接用 packedSplats 判定更鲁棒。
+      let g: THREE.Object3D | null = null;
+      if ((obj as unknown as { packedSplats?: unknown }).packedSplats) g = obj;
+      else obj.traverse((c) => { if (!g && (c as unknown as { packedSplats?: unknown }).packedSplats) g = c as THREE.Object3D; });
+      if (!g) return null;
+      const packed = (g as unknown as {
+        packedSplats?: { getNumSplats(): number; getSplat(i: number): { center: THREE.Vector3 } };
+      }).packedSplats;
+      const total = packed?.getNumSplats?.() ?? 0;
+      if (!packed || total === 0) return null;
+      const r = rayFromScreen(clientX, clientY);
+      if (!r) return null;
+      const ray = r.raycaster.ray;
+      // 采样 centers：蝴蝶级小商品点少（数万）全量；大商品采样到 30 万避免卡点击
+      const step = Math.max(1, Math.floor(total / 300000));
+      const v = new THREE.Vector3();
+      const flat = new Float32Array(Math.ceil(total / step) * 3);
+      let n = 0;
+      for (let i = 0; i < total; i += step) {
+        v.copy(packed.getSplat(i).center);
+        if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+          flat[n * 3] = v.x; flat[n * 3 + 1] = v.y; flat[n * 3 + 2] = v.z; n += 1;
+        }
+      }
+      if (n === 0) return null;
+      g.updateWorldMatrix(true, false);
+      const inv = new THREE.Matrix4().copy(g.matrixWorld).invert();
+      const lo = ray.origin.clone().applyMatrix4(inv);
+      const ld = ray.direction.clone().transformDirection(inv).normalize();
+      const hit = tubeNearestPoint(flat.subarray(0, n * 3), lo.x, lo.y, lo.z, ld.x, ld.y, ld.z, 0.5);
+      if (!hit) return null;
+      const w = new THREE.Vector3(hit.x, hit.y, hit.z).applyMatrix4(g.matrixWorld);
+      return [w.x, w.y, w.z];
+    },
+    [getObject3D, rayFromScreen],
+  );
+
+  /**
    * P1-2：射线命中「已选中实例」的表面 → 取命中点的**模型局部坐标**作为新枢轴。
    * 复用 worldToLocal（与热点投影/落点同一矩阵链）把世界命中折回实例局部域，
    * 该域正是 fit.pivot 的存放域（与 pivotFromMeansBox 同源），直接可账。
@@ -5847,21 +6041,39 @@ export function SceneCanvas({
       if (!obj || !r) return null;
       try {
         const pt = r.raycaster.intersectObject(obj, true)[0]?.point;
-        return pt ? [pt.x, pt.y, pt.z] : null;
-      } catch { return null; }
+        if (pt) return [pt.x, pt.y, pt.z];
+      } catch { /* 高斯族射线求交不支持 → 走点云回退 */ }
+      // ★ 2026-11-14 高斯实例（蝴蝶）回退：点云射线管最近点拾取
+      return pickInstanceSplatWorld(instanceId, x, y);
     },
     scene: (x, y) => {
-      const p0 = computeDropWorld(x, y, true);
-      if (p0) return p0;
-      // ★ 3DGS 点云稀疏：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错（射线步进只有几毫秒，代价可接受；
-      //   网格族由 computeDropWorld 内部的 pickPointNear(±24px) 负责，不再重复扫）
+      // ★ 2026-11-14：底模与实例（蝴蝶等高斯商品）都参与拾取，取**离相机最近**的真实表面命中。
+      //   这样卡片在蝴蝶旁时吸蝴蝶（近），在墙边时吸墙（近），不再"底模优先"把卡片拽到远处。
+      let best: Vec3 | null = null;
+      let bestD = Infinity;
+      const camPick = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      const consider = (pt: Vec3 | null) => {
+        if (!pt) return;
+        const d = camPick ? Math.hypot(pt[0] - camPick.position.x, pt[1] - camPick.position.y, pt[2] - camPick.position.z) : 0;
+        if (d < bestD) { bestD = d; best = pt; }
+      };
       const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
-      if (m && !isGaussianObject(m)) return null;
-      for (const [dx, dy] of [[12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
-        const q = computeDropWorld(x + dx, y + dy, true);
-        if (q) return q;
+      if (m && !isGaussianObject(m)) {
+        // 网格底模：pickPoint 单枪已含 ±24px 邻域，命中即最近表面
+        consider(computeDropWorld(x, y, true));
+        return best;
       }
-      return null;
+      // 高斯底模：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错
+      for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
+        consider(computeDropWorld(x + dx, y + dy, true));
+      }
+      // ★ 底模点云索引不含实例（彩虹蝴蝶被显式排除以免误当底模）⇒ 场景级卡片贴墙也要能吸实例表面
+      for (const inst of docRef.current.instances) {
+        for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12]]) {
+          consider(pickInstanceSplatWorld(inst.instanceId, x + dx, y + dy));
+        }
+      }
+      return best;
     },
   };
 
@@ -5891,6 +6103,16 @@ export function SceneCanvas({
     const aScreen = projectWorldToStage(cardWorldAnchor(card, d.instances));
     if (aScreen) cands.push([sr.left + aScreen[0], sr.top + aScreen[1]]);
     cands.push([cx, cy]);
+    // ★ 2026-11-14 蝴蝶等小商品实例：把实例世界位置的屏幕投影加入候选（优先于底模网格），
+    //   贴墙才能吸到实例表面 —— 底模点云索引不含实例，光扫底模网格永远命中地面/墙。
+    for (const it of d.instances) {
+      const obj = getObject3D(it.instanceId);
+      if (!obj) continue;
+      const wp = new THREE.Vector3();
+      obj.getWorldPosition(wp);
+      const q = projectWorldToStage([wp.x, wp.y, wp.z]);
+      if (q) cands.push([sr.left + q[0], sr.top + q[1]]);
+    }
     // 卡常常浮在模型上方 ⇒ 直接把**底模盒在屏幕上的范围**铺成 4×4 网格，
     // 按"离卡中心由近到远"排序去打（悬空再远也能找到模型，且圆点落在卡附近的一侧）
     const b = roomBoundsRef?.current?.();
