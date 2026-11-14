@@ -192,8 +192,10 @@ try {
     const camEnd = await camOf();
     const drift = camStart && camEnd ? dist(camStart, camEnd) : 99;
     // 新口径（圆点必须贴墙）：有表面→锚点变；无表面→锚点不动、位移记到 offsetPx ⇒ 两者任一变化都算拖动成功
+    // ★ 2026-11-14 offsetPx 语义改世界米：拖 12~38px 在典型 ppm(≈200px/m) 下约 0.06~0.19m，
+    //   阈值从「>1(像素)」改为「>0.01(米)」。
     const movedByDrag = aStart && aDrag ? dist(aStart, aDrag) : 0;
-    const offMoved = Math.hypot(offDrag[0] - offStart[0], offDrag[1] - offStart[1]) > 1;
+    const offMoved = Math.hypot(offDrag[0] - offStart[0], offDrag[1] - offStart[1]) > 0.01;
     const sizeChanged = !!sResize && sStart && (sResize.w !== sStart.w || sResize.h !== sStart.h);
     const nudged = aPreNudge && aNudge ? dist(aPreNudge, aNudge) : 0;
     const ok = (movedByDrag > 0.015 || offMoved)
