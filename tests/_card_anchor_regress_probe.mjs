@@ -53,7 +53,7 @@ try {
     method: 'PUT', body: JSON.stringify({
       name: '探针-卡片锚点回归', status: 'draft', cruise: null, coverUrl: null, panelCullM: null,
       instances: [], panels: [],
-      data: { cards: [{ id: 'crd-probe', kind: 'text', title: '探针卡', instanceId: null, anchor: [0, 1.0, 0], sizePx: { w: 200, h: 100 }, priority: 50, placement: 'world', occlusion: 'dim', offsetPx: [3, -2], text: '探针卡', binding: {} }] },
+      data: { cards: [{ id: 'crd-probe', kind: 'text', title: '探针卡', instanceId: null, anchor: [0, 0.6, -3], sizePx: { w: 200, h: 100 }, priority: 50, placement: 'world', occlusion: 'dim', offsetPx: [3, -2], text: '探针卡', binding: {} }] },
       room: {
         model: { modelId: d.id, name: d.name, url: abs(d.stream_url || d.model_url), format: String(d.format || 'ply'), streaming: true, modelTransform: d.metadata_json?.renderConfig?.modelTransform, cameraParams: d.camera_params },
         transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: 1 },
@@ -68,13 +68,8 @@ try {
     if (ok) break; await p.waitForTimeout(1500);
   }
   await p.waitForTimeout(2500);
-  // ★ 等房间包围盒就绪（fitModel 依赖它，未就绪会取到错误跨度 → 相机贴脸）
-  for (let i = 0; i < 20; i++) {
-    const span = await p.evaluate(() => window.__scGizmo?.roomSpan?.() ?? 0);
-    if (span > 0.5) break;
-    await p.waitForTimeout(800);
-  }
-  await p.evaluate(() => window.__scGizmo?.fitModel?.());
+  // ★ 不用 fitModel（房间 bounds 就绪后会把相机拉到 ~60m，offsetPx 渲染像素只剩几十 px，
+  //   dot 噪声占比大 → D 判据失真）。默认机位（defaultCamera）dist≈6m，渲染像素足够大、测量准。
   // ★ 相机过渡是 1.5~2.5s 的 Tween 动画：轮询等位置连续两次相同才继续（否则投影漂移污染测量）
   const settle = async () => {
     let last = '';
@@ -145,8 +140,7 @@ try {
     A('D 镜头拉远卡片相对锚点按视深缩放（偏差 <15%）', drift < 0.15, `期望${expect.toFixed(0)} 实测${off2.toFixed(0)} 偏差${(drift * 100).toFixed(0)}%`);
   } else A('D 镜头拉远卡片相对锚点按视深缩放', false, '缺 dot/卡片位置');
 
-  // ── Phase C：拖拽（fitModel 复位后）──
-  await p.evaluate(() => window.__scGizmo?.fitModel?.());
+  // ── Phase C：拖拽（默认机位下直接拖，不用 fitModel 复位）──
   await settle();
   const before = await read();
   const nb = await p.locator('[data-ov-id="crd-probe"]').boundingBox();
