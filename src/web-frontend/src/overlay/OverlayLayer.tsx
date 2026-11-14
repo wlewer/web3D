@@ -105,6 +105,9 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
   useEffect(() => {
     liveRef.current = { specs, getCamera, getOccluders };
   }, [specs, getCamera, getOccluders]);
+  /** ★ maxFps 走 ref 动态读：改 fps 不重建内核（重建会丢统计 + resize 起手长帧） */
+  const maxFpsRef = useRef(maxFps ?? 30);
+  useEffect(() => { maxFpsRef.current = maxFps ?? 30; }, [maxFps]);
 
   /**
    * 引线重绘（2026-11-09 升级）：
@@ -165,7 +168,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
       getOccluders: () => liveRef.current.getOccluders?.() ?? [],
       maxExpanded,
       declutterDisabled,
-      maxFps: maxFps ?? 30,
+      get maxFps() { return maxFpsRef.current ?? 30; },
       getDragOffsetPx: (id) => {
         const d = dragOffsetRef?.current;
         return d && d.id === id ? [d.dx, d.dy] : null;
@@ -181,7 +184,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
       kernel.stop();
       if (kernelRef.current === kernel) kernelRef.current = null;
     };
-  }, [loopId, maxExpanded, declutterDisabled, paintLeads, maxFps, dragOffsetRef]);
+  }, [loopId, maxExpanded, declutterDisabled, paintLeads, dragOffsetRef]);
 
   // 节点集合变化（增删卡 / 换 kind / 改尺寸）→ 强制下一帧全量重算，不等相机键
   useEffect(() => {
