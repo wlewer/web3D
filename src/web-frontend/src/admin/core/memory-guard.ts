@@ -60,6 +60,12 @@ function banner(kind: 'warn' | 'danger', usedMB: number) {
 
 export function startMemoryGuard() {
   if (typeof window === 'undefined') return;
+  // ★ 2026-11-14：探针/E2E 会话不启用页内提示（顶部横幅会遮挡并拦截点击，且无意义）
+  try {
+    if ((navigator as any).webdriver === true) return;
+    if (/HeadlessChrome|Playwright|Headless/i.test(navigator.userAgent || '')) return;
+    if (new URLSearchParams(window.location.search).has('probe')) return;
+  } catch { /* ignore */ }
   if (!readMem()) return; // 非 Chrome / 不支持 performance.memory 时静默退出
   const tick = () => {
     if (!onlyAdminPath()) { removeBanner(); warned = false; dangerShown = false; return; }

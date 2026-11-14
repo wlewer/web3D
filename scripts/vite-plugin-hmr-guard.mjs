@@ -21,6 +21,17 @@ const CLIENT = String.raw`
 (() => {
   const KEY = 'web3d-hmr-guard';
   const guard = (window.__hmrGuard = { reloads: [], lastReason: '' });
+  // ★ 2026-11-14：探针/E2E 会话不做内存自动重载（否则跑一半被页面自己 reload，测试直接断）
+  const IS_PROBE = (() => {
+    try {
+      if (navigator.webdriver === true) return true;
+      if (/HeadlessChrome|Playwright|Headless/i.test(navigator.userAgent || '')) return true;
+      if (new URLSearchParams(location.search).has('probe')) return true;
+      if (localStorage.getItem('web3d:probe') === '1') return true;
+    } catch (e) {}
+    return false;
+  })();
+  guard.probe = IS_PROBE;
   const now = () => Date.now();
   const recent = (windowMs) => guard.reloads.filter((t) => now() - t < windowMs).length;
 
@@ -59,6 +70,7 @@ const CLIENT = String.raw`
   // ── ② 渲染进程内存护栏 ───────────────────────────────────────────────
   const LIMIT_WARN = 1100 * 1024 * 1024;   // 1.1GB
   const LIMIT_HARD = 1300 * 1024 * 1024;   // 1.3GB → 自动重载
+  if (IS_PROBE) { return; }                // 探针：内存护栏整段跳过（不做提示、不自愈）
   let overSince = 0;
   let banner = null;
 

@@ -11,15 +11,11 @@
 
 const BEAT_MS = 15000;
 
-/** 自动化探针（Playwright）会话：UA 带 Headless 或 URL 带 ?probe=1 时不上报为"真实用户" */
+import { isProbeSession } from './probeDetect';
+
+/** 自动化探针（Playwright/webdriver/?probe=1）：不上报为"真实用户"，也不计入崩溃/内存告警 */
 function isProbe(): boolean {
-  try {
-    return /HeadlessChrome|Playwright/.test(navigator.userAgent)
-      || (navigator as any).webdriver === true
-      || new URLSearchParams(window.location.search).has('probe');
-  } catch {
-    return false;
-  }
+  return isProbeSession();
 }
 
 /** 崩溃取证：JS 堆大小 + 标签可见性 + canvas 数（≈WebGL 上下文数；只数不新建，避免额外占显存） */

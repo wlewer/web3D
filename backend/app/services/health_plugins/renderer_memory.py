@@ -35,6 +35,9 @@ def check_renderer_memory(ctx: Ctx) -> list:
             rows = [dict(r) for r in c.execute(
                 "SELECT route, heap_mb, last_seen, user_id FROM page_sessions"
                 " WHERE last_seen>=? AND COALESCE(is_probe,0)=0 AND heap_mb IS NOT NULL"
+                # 2026-11-14：探针 UA 兜底排除（CDP 附着时 is_probe 可能漏标）
+                " AND COALESCE(ua,'') NOT LIKE '%Playwright%'"
+                " AND COALESCE(ua,'') NOT LIKE '%HeadlessChrome%'"
                 " ORDER BY heap_mb DESC LIMIT 5", (since,))]
         finally:
             c.close()
