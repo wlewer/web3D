@@ -6919,7 +6919,8 @@ export function SceneCanvas({
             }}
             selectedId={selectedCardId ?? selectedPanelId ?? null}
             draggingId={dragCardId}
-            maxFps={(dragCardId || resizingCardId) ? 60 : 30}
+            /* 拖拽不切 maxFps：transient 时 kernel 已每帧跑，切 60 反而重建 kernel 造成起手长帧 */
+            maxFps={resizingCardId ? 60 : 30}
             dragOffsetRef={cardDragOffsetRef}
             leaderStyle={leaderStyle}
             onNodePointerDown={onSelectedCardIdChange ? cardDragBegin : undefined}
