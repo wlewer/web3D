@@ -322,3 +322,10 @@ tests/out/
 
 ann-editor-*.yml
 *.tmp
+
+# 2026-11-14：运行期/生成产物（TTS 音频缓存 / 临时诊断脚本 / 一次性截图）
+backend/static/audio-guide/
+tests/_tmp_*.mjs
+tests/h5-home.png
+src/web-frontend/scripts/_dbg-err2.mjs
+src/web-frontend/scripts/_probe3.mjs
