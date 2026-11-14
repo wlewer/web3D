@@ -498,6 +498,8 @@
   outline-offset: 2px;
   transition: none;
 }
+/* 拖拽中隐藏就地操作条（由 DOM 直设 data-dragging，不再走 React 渲染） */
+.ov__node[data-dragging='1'] .ov-actions { display: none; }
 
 /* ── 卡片右下角改尺寸手柄（2026-11-13）：悬停/选中/拖拽中显现；展厅不传回调 ⇒ 不渲染 ── */
 .ov-card__resize {

@@ -236,7 +236,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
           data-ov-id={s.id}
           data-kind={s.kind}
           data-selected={selectedId === s.id ? '1' : undefined}
-          data-dragging={draggingId === s.id ? '1' : undefined}
+          /* 拖拽标记改由宿主用 DOM 直设（data-dragging），不走 React 渲染 */
           data-resizing={resizingId === s.id ? '1' : undefined}
           onPointerDown={onNodePointerDown ? (e) => {
             if (e.pointerType === 'touch') downTapRef.current = { id: s.id, x: e.clientX, y: e.clientY, t: performance.now() };

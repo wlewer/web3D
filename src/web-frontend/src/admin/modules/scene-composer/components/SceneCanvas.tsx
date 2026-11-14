@@ -906,7 +906,8 @@ export function SceneCanvas({
   }, [selectedPanelId, renderPanelActions, panelActionsInNode]);
 
   /* ── 卡片拖动（2026-11-13）：屏幕位移 → 世界锚点（挂实例折回局部）；拖动中静默、松手一次入栈 ── */
-  const [dragCardId, setDragCardId] = useState<string | null>(null);
+  /** ★ 拖拽中的卡片 id（ref 而非 state：setState 会触发 6694 行组件整树重渲染，拖拽起手长帧来源） */
+  const cardDraggingIdRef = useRef<string | null>(null);
   const cardDragRef = useRef<null | {
     id: string; pointerId: number; startX: number; startY: number;
     startWorld: Vec3; moved: boolean; baseline: typeof doc; kind: 'card' | 'panel';
@@ -960,7 +961,12 @@ export function SceneCanvas({
     const dx = clientX - drag.startX;
     const dy = clientY - drag.startY;
     if (!drag.moved && Math.hypot(dx, dy) < 3) return;   // 3px 内算点击（双击编辑不受影响）
-    if (!drag.moved) { drag.moved = true; setDragCardId(id); }
+    if (!drag.moved) {
+      drag.moved = true;
+      // ★ 拖拽标记走 ref + DOM 直设（不 setState，避免整树重渲染拖出起手长帧）
+      cardDraggingIdRef.current = id;
+      document.querySelector(`[data-ov-id="${id}"]`)?.setAttribute('data-dragging', '1');
+    }
     const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
     const h = stageRef.current?.clientHeight ?? 0;
     if (!cam || (cam as unknown as { isOrthographicCamera?: boolean }).isOrthographicCamera || h <= 0) return;
@@ -995,7 +1001,9 @@ export function SceneCanvas({
     const drag = cardDragRef.current;
     if (!drag || drag.id !== id) return;
     cardDragRef.current = null;
-    setDragCardId(null);
+    const draggingWas = cardDraggingIdRef.current;
+    cardDraggingIdRef.current = null;
+    if (draggingWas) document.querySelector(`[data-ov-id="${draggingWas}"]`)?.removeAttribute('data-dragging');
     setDragCardPos(null);
     cardDragOffsetRef.current = null;
     if (cardDragListenersRef.current) { cardDragListenersRef.current(); cardDragListenersRef.current = null; }
@@ -1187,9 +1195,9 @@ export function SceneCanvas({
       active: !!cardDragRef.current,
       id: cardDragRef.current?.id ?? null,
       listeners: !!cardDragListenersRef.current,
-      draggingId: dragCardId,
+      draggingId: cardDraggingIdRef.current,
     });
-  }, [dragCardId]);
+  }, []);
 
   /** ★ 面板旋转拖拽草稿（rotate 模式）：拖拽中只记 yaw 不提交——rotationY 属结构签名，
    *  逐帧提交 = 每帧 removePanel+addPanel 重建贴片，Gizmo 正挂着的网格被销毁；松手一次性 commit。 */
@@ -6888,7 +6896,7 @@ export function SceneCanvas({
             <em>{tf('Shift = 等比 · 松手即保存')}</em>
           </div>
         )}
-        {dragCardId && dragCardPos && (
+        {dragCardPos && (
           <div className="sc-carddrag-hud" role="status">
             <b>{tf('拖动中')}</b>
             <span>X {dragCardPos[0].toFixed(2)}</span>
@@ -6918,8 +6926,7 @@ export function SceneCanvas({
               onCardEdit?.(id, at);
             }}
             selectedId={selectedCardId ?? selectedPanelId ?? null}
-            draggingId={dragCardId}
-            /* 拖拽不切 maxFps：transient 时 kernel 已每帧跑，切 60 反而重建 kernel 造成起手长帧 */
+            /* 拖拽标记改由 DOM 直设（data-dragging），不再传 draggingId；maxFps 只随 resize 切 60 */
             maxFps={resizingCardId ? 60 : 30}
             dragOffsetRef={cardDragOffsetRef}
             leaderStyle={leaderStyle}
@@ -6928,7 +6935,7 @@ export function SceneCanvas({
             resizingId={resizingCardId}
             renderNodeActions={(renderCardActions || renderPanelActions)
               ? (cid) => {
-                if (dragCardId === cid || resizingCardId === cid) return null;
+                if (resizingCardId === cid) return null;   // 拖拽时操作条由 CSS(data-dragging) 隐藏
                 const isPanel = (doc.panels ?? []).some((x) => x.id === cid);
                 return isPanel ? renderPanelActions?.(cid) : renderCardActions?.(cid);
               }
