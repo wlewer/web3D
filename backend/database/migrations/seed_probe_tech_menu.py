@@ -25,8 +25,8 @@ ROUTE = "/admin/probe-tech"
 SIBLING_ROUTE = "/admin/ui-architecture"   # 同级锚点（UI 架构库）
 PARENT_ROUTE = "/admin/templates-group"    # 期望父级（种子脚本里的分组路由）
 COMPONENT_KEY = "ProbeTech"
-LABEL = {"zh": "探针技术库", "en": "Probe Tech"}
-ICON = "ExperimentOutlined"
+LABEL = {"zh": "开源插件库", "en": "Plugin Hub"}
+ICON = "AppstoreOutlined"
 
 
 def seed():

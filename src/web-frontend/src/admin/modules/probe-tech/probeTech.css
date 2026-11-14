@@ -109,3 +109,16 @@
   font-size: 12px;
   color: rgba(0, 0, 0, 0.45);
 }
+
+.pt-usage {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.62);
+  line-height: 1.6;
+}
+
+.pt-gh {
+  color: rgba(0, 0, 0, 0.4);
+  font-size: 14px;
+}
+
