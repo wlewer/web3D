@@ -4780,6 +4780,26 @@ async def download_converted(task_id: str):
     )
 
 
+def _convert_failure_kind(msg: str) -> str:
+    """把失败文案归类，前端据此显示「内存不足·可重试 / 服务中断·可重试」等，避免一律红"失败"。
+
+    memory       : LOD 建造内存闸门（可用内存 < 5GB）—— 释放内存后重试即可
+    orphan       : 源模型已删除（孤儿记录）
+    interrupted  : 进程被杀 / 服务重启 / 心跳超时（只到"已获得槽位"或超时）
+    error        : 其它真错误
+    """
+    m = str(msg or "")
+    if "可用内存不足" in m:
+        return "memory"
+    if "孤儿记录" in m or "源模型已删除" in m:
+        return "orphan"
+    if "已获得本机建造槽位" in m:
+        return "interrupted"
+    if "status.json" in m or "心跳" in m or "超时" in m or "中断" in m:
+        return "interrupted"
+    return "error"
+
+
 @router.get("/model-convert/history", summary="获取转换历史记录")
 async def get_convert_history(
     db: AsyncSession = Depends(get_db),
@@ -4820,7 +4840,19 @@ async def get_convert_history(
                     break
     except Exception as _e:  # noqa: BLE001
         logger.debug(f"[history] 建立 model→converted 目录索引失败（忽略）: {_e}")
+    # 现存模型 id 集合：**源模型已删除的失败记录不再展示**（它们是巡检归档的孤儿记录，
+    # 留着只会让用户以为"这么多失败"，实际无可操作对象）。
+    try:
+        from app.models.model import Model3D as _M3
+        _alive_ids = set((await db.execute(select(_M3.id))).scalars().all())
+    except Exception as _e:  # noqa: BLE001
+        logger.debug(f"[history] 读取现存模型 id 失败（跳过滤孤儿）: {_e}")
+        _alive_ids = None
+
     for r in db_records:
+        if (r.status == "failed" and _alive_ids is not None
+                and r.model_id and r.model_id not in _alive_ids):
+            continue   # 孤儿记录：模型已删，不展示
         seen_task_ids.add(r.task_id)
         # ★ 自动修正：DB 里 status 仍为 running 但实际已完成的任务（进程退出后未更新 DB）
         EXPECTED_WEBP_COUNT = 6  # means_l/u, quats, scales, opacities, sh0
@@ -4929,6 +4961,8 @@ async def get_convert_history(
                         except Exception as e:
                             logger.warning(f"[history] 僵尸任务 DB 更新失败: {e}")
         item = r.to_dict()
+        if str(item.get("status") or "") == "failed":
+            item["failureKind"] = _convert_failure_kind(item.get("message") or "")
         # ★ 2026-11-03（#62 展示准确性）：
         #   ① 真实耗时：合并 status.json 的 started_at/elapsed_sec（前端此前从"页面打开"计时）；
         #   ② 大小补全：auto-lod 记录创建时未写 file_size ⇒ 页面显示空/0.0MB。

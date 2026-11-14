@@ -69,6 +69,8 @@ interface ConvertRecord {
   status: 'pending' | 'queued' | 'converting' | 'running' | 'paused' | 'completed' | 'partial' | 'failed' | 'error' | 'waiting';
   progress: number;
   message: string;
+  /** 失败归类（后端给）：memory=内存不足可重试 / interrupted=服务中断可重试 / error=真错误 */
+  failureKind?: 'memory' | 'orphan' | 'interrupted' | 'error';
   outputPath?: string;
   modelId?: string;
   startedAt?: string;
@@ -344,6 +346,7 @@ const ModelConvertPage: React.FC = () => {
         ) as ConvertRecord['status'],
         progress: r.progress || (r.status === 'completed' ? 100 : 0),
         message: r.message || '',
+        failureKind: (r.failureKind || r.failure_kind || undefined) as ConvertRecord['failureKind'],
         outputPath: r.outputPath || r.output_path || '',
         taskId: r.taskId || r.task_id || r.id,
         createdAt: r.createdAt || r.created_at || '',
@@ -1006,9 +1009,21 @@ const ModelConvertPage: React.FC = () => {
           <Space size={4}>
             {/* ★ 有补全按钮时隐藏原状态标签，避免冗余 */}
             {!(r.status === 'partial' || (['pending','queued','waiting'].includes(r.status) && (r.message||'').includes('webp'))) && (
-              <Tag color={statusConfig[r.status]?.color || 'default'}>
-                {statusConfig[r.status]?.icon} {statusConfig[r.status]?.label}
-              </Tag>
+              (r.status === 'failed' || r.status === 'error') && r.failureKind && r.failureKind !== 'error' ? (
+                <Tooltip title={r.failureKind === 'memory'
+                  ? tf('LOD 建造需要 ≥5GB 可用内存（大模型需先稀释）：关掉占内存的程序/浏览器后点右侧「重试」即可')
+                  : r.failureKind === 'interrupted'
+                    ? tf('转换进程被中断（服务重启/被杀）：直接点右侧「重试」重新排队')
+                    : (r.message || '')}>
+                  <Tag color="warning">
+                    <WarningOutlined /> {r.failureKind === 'memory' ? tf('内存不足') : r.failureKind === 'interrupted' ? tf('服务中断') : tf('已归档')}
+                  </Tag>
+                </Tooltip>
+              ) : (
+                <Tag color={statusConfig[r.status]?.color || 'default'}>
+                  {statusConfig[r.status]?.icon} {statusConfig[r.status]?.label}
+                </Tag>
+              )
             )}
             {/* ★ 补全转换按钮：partial 或 有残留文件的排队任务 */}
             {(r.status === 'partial' || (['pending','queued','waiting'].includes(r.status) && (r.message||'').includes('webp'))) && (
@@ -1392,6 +1407,23 @@ const ModelConvertPage: React.FC = () => {
           <SwapOutlined style={{ color: token.colorPrimary }} />
           <Text strong style={{ fontSize: 14 }}>{tf('转换记录')}</Text>
           <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
+          {(() => {
+            const fails = records.filter((r) => r.status === 'failed' || r.status === 'error');
+            if (!fails.length) return null;
+            const mem = fails.filter((r) => r.failureKind === 'memory').length;
+            const itr = fails.filter((r) => r.failureKind === 'interrupted').length;
+            const oth = fails.length - mem - itr;
+            return (
+              <Tooltip title={tf('失败按原因分类：内存不足=可用内存 <5GB（可重试）；服务中断=进程被杀/重启（可重试）；其它=真错误，看消息列')}>
+                <Text type="secondary" style={{ fontSize: 11, cursor: 'help' }}>
+                  · {tf('失败')} {fails.length}
+                  {mem ? `（${tf('内存不足')} ${mem}）` : ''}
+                  {itr ? `（${tf('服务中断')} ${itr}）` : ''}
+                  {oth ? `（${tf('其它')} ${oth}）` : ''}
+                </Text>
+              </Tooltip>
+            );
+          })()}
         </Space>
 
         <Divider type="vertical" style={{ margin: '0 4px', height: 18 }} />
