@@ -1,0 +1,5 @@
+#!/bin/sh
+# 提交前拦截"被引用但未入库"的源码（2026-11-13/14 三次事故）
+cd "$(git rev-parse --show-toplevel)" || exit 0
+command -v node >/dev/null 2>&1 || { echo "[pre-commit] 未安装 node，跳过依赖完整性检查"; exit 0; }
+node scripts/check-tracked-deps.mjs || exit 1
