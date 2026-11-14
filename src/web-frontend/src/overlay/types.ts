@@ -107,7 +107,7 @@ export interface OverlaySpec {
   collapsedHPx: number;
   /** 避让优先级（照 Mapbox symbol-sort-key；越大越先占位） */
   priority: number;
-  /** 屏幕偏移（引线末端） */
+  /** 屏幕偏移（★ 2026-11-14 起为**世界米**偏移，渲染端随视深缩放 —— 钉在模型锚点旁，镜头拉远不漂移） */
   offsetPx: [number, number];
   /** 距离显隐区间（米），照 Cesium distanceDisplayCondition */
   distanceDisplay: [number, number];

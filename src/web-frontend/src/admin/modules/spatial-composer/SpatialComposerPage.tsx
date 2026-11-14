@@ -975,7 +975,7 @@ function SpatialShell() {
       // ★ 默认固定（world）：挂到模型/墙面后不随镜头摇摆；需要时才选"跟随镜头"
       placement: 'world',
       priority: 60,
-      offsetPx: [150, -64],
+      // ★ offsetPx 由落位逻辑按当前视深折成世界米写入（2026-11-14），这里不再用固定像素覆盖
     });
   }, [updateCard]);
 

@@ -23,7 +23,7 @@
  * @date 2026-11-07
  */
 import * as THREE from 'three';
-import { anchorOffsetPx, cameraKey, clampToViewport, isInsideViewport, projectPoint } from './project';
+import { anchorOffsetPx, cameraKey, clampToViewport, isInsideViewport, metersToPx, projectPoint } from './project';
 import { declutter, DEFAULT_MAX_EXPANDED, type DeclutterBox } from './declutter';
 import { isOccluded, OCCLUDED_OPACITY, OCCLUSION_INTERVAL, OCCLUSION_MAX_PER_TICK } from './occlusion';
 import type { OverlayHost, OverlaySpec, OverlayTier2, ProjectedState } from './types';
@@ -194,6 +194,7 @@ export class OverlayKernel {
     this.frame += 1;
 
     this.camPosV.set(cam.position.x, cam.position.y, cam.position.z);
+    const camFov = (cam as { fov?: number }).fov ?? 60;
     const occluders = this.host.getOccluders?.() ?? [];
     // 遮挡是这堆判定里最贵的：每 OCCLUSION_INTERVAL 帧、只测最近的若干个
     const occlusionTick = occluders.length > 0 && this.frame % OCCLUSION_INTERVAL === 0;
@@ -212,8 +213,12 @@ export class OverlayKernel {
       const p = projectPoint(cam, s.anchor[0], s.anchor[1], s.anchor[2], rect);
       const prev = this.states.get(s.id);
       const [ox, oy] = anchorOffsetPx(s.anchor9, s.sizePx.w, s.sizePx.h);
-      const bx = p.x + ox + s.offsetPx[0];
-      const by = p.y + oy + s.offsetPx[1];
+      // ★ offsetPx 是世界米偏移（2026-11-14 起）：随视深缩放，卡片相对锚点的世界距离恒定，
+      //   镜头拉远才「钉在模型上」而不是跟着镜头飘（旧像素语义实测漂移 46%）。
+      //   ppm 必须用**视线深度**（viewDepth），欧氏距离会让偏离画面中心的点 ppm 偏小 ⇒ 拖拽漂移。
+      const vd = Math.max(0.05, p.viewDepth);
+      const bx = p.x + ox + metersToPx(camFov, rect.height, vd, s.offsetPx[0]);
+      const by = p.y + oy + metersToPx(camFov, rect.height, vd, s.offsetPx[1]);
 
       const st: ProjectedState = {
         x: prev?.x ?? bx,

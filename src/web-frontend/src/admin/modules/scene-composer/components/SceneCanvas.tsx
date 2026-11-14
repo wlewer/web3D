@@ -137,6 +137,7 @@ import { MAX_SCENE_CARDS, cardWorldAnchor, cardsOf, createCardId, worldToInstanc
 import { getCardSubTool } from './toolbar/toolRegistry';
 import { OverlayLayer } from '@/overlay/OverlayLayer';
 import { resolvePanelRenderMode } from '@/overlay/buildOverlaySpecs';
+import { pxPerMeter } from '@/overlay/project';
 import { useNoteSigns } from '../hooks/useNoteSigns';
 import { isStreamInstance } from '../format';
 import { pickDropTarget, isUsableBox, type DropCandidate } from '../dropTargeting';
@@ -944,6 +945,15 @@ export function SceneCanvas({
     return [(v.x * 0.5 + 0.5) * r.width, (-v.y * 0.5 + 0.5) * r.height];
   }, [viewerRef]);
 
+  /** 世界点 → 视线深度（米，沿相机前向分量）。像素↔米换算必须用它（与渲染端 projectPoint.viewDepth 同口径），
+   *  欧氏距离会让偏离画面中心的点 ppm 偏小 ⇒ 拖拽/贴墙松手漂移。 */
+  const viewDepthOf = useCallback((w: Vec3): number => {
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (!cam) return 0;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    return (w[0] - cam.position.x) * fwd.x + (w[1] - cam.position.y) * fwd.y + (w[2] - cam.position.z) * fwd.z;
+  }, [viewerRef]);
+
   const cardDragCoreMove = useCallback((id: string, clientX: number, clientY: number, shiftKey: boolean) => {
     const drag = cardDragRef.current;
     if (!drag || drag.id !== id) return;
@@ -999,7 +1009,7 @@ export function SceneCanvas({
         : (() => { const pn = (d.panels ?? []).find((x) => x.id === id); return pn?.instanceId ? d.instances.find((i) => i.instanceId === pn.instanceId) : null; })());
       // ★ 2026-11-13 用户：圆点必须"贴墙在模型上"——
       //   指针下方有真实表面 → 圆点落到该表面；**没有 → 圆点原地不动**（绝不悬空），
-      //   这次拖动改为记到卡片的像素偏移 offsetPx 上（卡跟手、点不跑）。
+      //   这次拖动记到卡片的世界米偏移 offsetPx 上（卡跟手、点不跑，镜头拉远不漂移）。
       let anchor: Vec3 = inst ? worldToInstanceAnchor(p, inst) : p;
       let nextOffset: [number, number] | null = null;
       const lc = drag.lastClient;
@@ -1013,22 +1023,37 @@ export function SceneCanvas({
           if (inst) hitWorld = pickers.inst(inst.instanceId, lc.x, lc.y);
           else if (d.room?.model) hitWorld = pickers.scene(lc.x, lc.y);
         }
+        // ★ 2026-11-14 守卫：射线管兜底会把远处点云当命中（实测拖到天空时圆点飞到 42m 外）。
+        //   命中点离「拖拽后位置」太远 = 误命中 ⇒ 视为无表面（保持锚点，绝不乱跑）。
+        if (hitWorld) {
+          const dHit = Math.hypot(hitWorld[0] - p[0], hitWorld[1] - p[1], hitWorld[2] - p[2]);
+          if (dHit > 8) hitWorld = null;
+        }
         if (cur) {
           const off0 = cur.offsetPx ?? [0, 0];
+          // ★ offsetPx 已是世界米（2026-11-14）：像素位移/像素补偿都要 ÷ ppm 折成米，
+          //   与渲染端 metersToPx 同口径。ppm 用**视线深度**算（与渲染端 projectPoint.viewDepth 一致）。
+          const elNow = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
+          const aw0 = cardWorldAnchor(cur, d.instances);
+          const ppmNow = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elNow?.clientHeight ?? 0, viewDepthOf(aw0));
+          const dragM = ppmNow > 0 ? [(lc.x - drag.startX) / ppmNow, (lc.y - drag.startY) / ppmNow] : [0, 0];
           if (hitWorld) {
             const newAnchor = inst ? worldToInstanceAnchor(hitWorld, inst) : hitWorld;
-            // 锚点换位后卡片会跟着锚点位移 → 用 offsetPx 补回来，卡仍停在用户松手的位置
-            const a0 = projectWorldToStage(cardWorldAnchor(cur, d.instances));
+            // 锚点换位后卡片会跟锚点位移 → 用米补回，卡仍停在用户松手的位置
+            const a0 = projectWorldToStage(aw0);
             const a1 = projectWorldToStage(cardWorldAnchor({ ...cur, anchor: newAnchor }, d.instances));
             anchor = newAnchor;
-            nextOffset = a0 && a1 ? [off0[0] + (a0[0] - a1[0]), off0[1] + (a0[1] - a1[1])] : [off0[0], off0[1]];
+            // ★ 2026-11-14 修复「松手回弹」：补偿目标 = 旧位置 + 拖拽位移，之前只补 a0-a1、
+            //   丢掉了本次拖拽位移 ⇒ 卡片松手被拽回旧位置。
+            const compM = a0 && a1 && ppmNow > 0 ? [(a0[0] - a1[0]) / ppmNow, (a0[1] - a1[1]) / ppmNow] : [0, 0];
+            nextOffset = [off0[0] + compM[0] + dragM[0], off0[1] + compM[1] + dragM[1]];
           } else {
             anchor = cur.anchor;
-            nextOffset = [off0[0] + (lc.x - drag.startX), off0[1] + (lc.y - drag.startY)];
+            nextOffset = [off0[0] + dragM[0], off0[1] + dragM[1]];
           }
           nextOffset = [
-            Math.max(-1600, Math.min(1600, Math.round(nextOffset[0]))),
-            Math.max(-1600, Math.min(1600, Math.round(nextOffset[1]))),
+            Math.max(-40, Math.min(40, nextOffset[0])),
+            Math.max(-40, Math.min(40, nextOffset[1])),
           ];
         }
       }
@@ -1039,7 +1064,7 @@ export function SceneCanvas({
       commit((dd) => dd, drag.baseline);
     }
     viewerRef.current?.requestRender?.();
-  }, [commit, viewerRef, projectWorldToStage]);
+  }, [commit, viewerRef, projectWorldToStage, viewDepthOf]);
 
   const cardDragBegin = useCallback((id: string, ev: React.PointerEvent) => {
     if (tool !== 'select' || ev.button !== 0) return;
@@ -5898,30 +5923,43 @@ export function SceneCanvas({
     }
     let hit: Vec3 | null = null;
     const t0 = performance.now();
+    const anchorWorld0 = cardWorldAnchor(card, d.instances);
     for (const [x, y] of cands) {
       if (x < sr.left + 4 || x > sr.right - 4 || y < sr.top + 4 || y > sr.bottom - 4) continue;
-      hit = inst ? pickers.inst(inst.instanceId, x, y) : pickers.scene(x, y);
-      if (hit) break;
+      const h = inst ? pickers.inst(inst.instanceId, x, y) : pickers.scene(x, y);
+      if (h) {
+        // ★ 2026-11-14 守卫：射线管兜底会命中远处点云（实测离卡 26m），吸过去=圆点乱跑。
+        //   只接受离卡片当前锚点 8m 内的表面，远的跳过继续试近处候选。
+        const dHit = Math.hypot(h[0] - anchorWorld0[0], h[1] - anchorWorld0[1], h[2] - anchorWorld0[2]);
+        if (dHit <= 8) { hit = h; break; }
+      }
       if (performance.now() - t0 > 1200) break;   // 网格底模 pickPoint 单枪较贵：给 1.2s 预算
     }
     if (!hit) return false;
     const newAnchor = inst ? worldToInstanceAnchor(hit, inst) : hit;
-    const a0 = projectWorldToStage(cardWorldAnchor(card, d.instances));
+    const a0 = projectWorldToStage(anchorWorld0);
     const a1 = projectWorldToStage(cardWorldAnchor({ ...card, anchor: newAnchor }, d.instances));
     const off0 = card.offsetPx ?? [0, 0];
-    const off = a0 && a1 ? [off0[0] + (a0[0] - a1[0]), off0[1] + (a0[1] - a1[1])] : off0;
+    // ★ offsetPx 是世界米：像素补偿 ÷ ppm 折米（与渲染端同口径，ppm 用视线深度）
+    const elNow = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
+    const ppmNow = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elNow?.clientHeight ?? 0, viewDepthOf(anchorWorld0));
+    const compM = a0 && a1 && ppmNow > 0 ? [(a0[0] - a1[0]) / ppmNow, (a0[1] - a1[1]) / ppmNow] : [0, 0];
+    const off = [
+      Math.max(-40, Math.min(40, off0[0] + compM[0])),
+      Math.max(-40, Math.min(40, off0[1] + compM[1])),
+    ];
     commit((dd) => ({
       ...dd,
       data: {
         ...dd.data,
         cards: cardsOf(dd.data).map((c) => (c.id === id
-          ? { ...c, anchor: newAnchor, offsetPx: [Math.round(off[0]), Math.round(off[1])] as [number, number] }
+          ? { ...c, anchor: newAnchor, offsetPx: off as [number, number] }
           : c)),
       },
     }));
     viewerRef.current?.requestRender?.();
     return true;
-  }, [commit, viewerRef, projectWorldToStage]);
+  }, [commit, viewerRef, projectWorldToStage, viewDepthOf]);
 
   useEffect(() => {
     if (!snapCardRef) return;
@@ -6227,9 +6265,15 @@ export function SceneCanvas({
           priority: 50,
           placement: 'world',
           occlusion: 'dim',
-          // ★ 2026-11-09：默认把卡抬到锚点右上，留出 L 形引线（参考"地块标签卡"的指引效果）
-          //   [150,-64] 让卡盒左缘落在锚点右侧 30px、下缘在锚点上方 12px ⇒ 折线有横向段也有斜段
-          offsetPx: [150, -64],
+          // ★ 2026-11-09：默认把卡抬到锚点右上，留出 L 形引线（参考"地块标签卡"的指引效果）。
+          //   offsetPx 是世界米（2026-11-14 起）：把「右上 150px/-64px」按当前锚点视深折成米，
+          //   落位瞬间视觉不变，镜头拉远后卡片仍钉在锚点右上方（不随镜头漂）。
+          offsetPx: (() => {
+            const elDrop = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
+            const awDrop: Vec3 = attachedC ? [attachedC.anchorWorld.x, attachedC.anchorWorld.y, attachedC.anchorWorld.z] : placement!.anchor;
+            const ppmDrop = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elDrop?.clientHeight ?? 0, viewDepthOf(awDrop));
+            return ppmDrop > 0 ? [150 / ppmDrop, -64 / ppmDrop] as [number, number] : [0, 0] as [number, number];
+          })(),
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };
         commit((d) => ({ ...d, data: { ...d.data, cards: [...cardsOf(d.data), card] } }));
@@ -6348,7 +6392,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, onSelectedCardIdChange, onSignEdit, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, onSelectedCardIdChange, onSignEdit, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey, viewDepthOf],
   );
 
   // ── 当前选中的实例（供属性面板使用）──

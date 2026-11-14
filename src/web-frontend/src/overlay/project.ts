@@ -31,6 +31,8 @@ export interface ProjectedPoint {
   ndcZ: number;
   /** 相机到该点的距离（米），LOD 与剔除都用它 */
   distM: number;
+  /** 视线深度（米，沿相机前向的分量）——像素/米换算必须用它，欧氏距离会让偏离画面中心的点 ppm 偏小 */
+  viewDepth: number;
 }
 
 // 模块级 scratch：投影每帧每个元素都要跑，逐次 new Vector3 会制造大量短命对象
@@ -55,7 +57,8 @@ export function projectPoint(cam: THREE.Camera, wx: number, wy: number, wz: numb
 
   // 相机前向 = 单位 Z 轴经相机四元数旋转（three 约定相机看向 -Z，故取 -Z 列）
   _fwd.set(0, 0, -1).applyQuaternion(cam.quaternion);
-  const inFront = dx * _fwd.x + dy * _fwd.y + dz * _fwd.z > 0;
+  const viewDepth = dx * _fwd.x + dy * _fwd.y + dz * _fwd.z;
+  const inFront = viewDepth > 0;
 
   _v.project(cam);
   return {
@@ -64,6 +67,7 @@ export function projectPoint(cam: THREE.Camera, wx: number, wy: number, wz: numb
     inFront,
     ndcZ: _v.z,
     distM,
+    viewDepth,
   };
 }
 

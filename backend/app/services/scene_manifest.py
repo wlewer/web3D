@@ -680,7 +680,17 @@ def build_cards(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, A
             item["unit"] = _cell_text(c.get("unit"))[:16]
         off = c.get("offsetPx")
         if isinstance(off, (list, tuple)) and len(off) >= 2:
-            item["offsetPx"] = [_clamp_num(off[0], -2000, 2000, 0.0), _clamp_num(off[1], -2000, 2000, 0.0)]
+            # ★ 2026-11-14 offsetPx 语义从「屏幕像素」改为「世界米」。老数据是像素（|值|可达 1600+），
+            #   新数据是米（|值|<40）。阈值 50 分界：老像素 ÷60 折米（1600→26.7m<50 ⇒ 幂等）。
+            def _offset_m(v):
+                try:
+                    v = float(v)
+                except (TypeError, ValueError):
+                    return 0.0
+                if abs(v) > 50:
+                    v = v / 60.0
+                return _clamp_num(v, -40, 40, 0.0)
+            item["offsetPx"] = [_offset_m(off[0]), _offset_m(off[1])]
         dd = c.get("distanceDisplay")
         if isinstance(dd, (list, tuple)) and len(dd) >= 2:
             near = _clamp_num(dd[0], 0, 5000, 0.0)

@@ -1251,7 +1251,7 @@ export interface SceneCard {
   priority: number;
   placement: OverlayPlacement;
   occlusion: OverlayOcclusion;
-  /** 屏幕空间偏移（引线末端） */
+  /** 卡片盒相对锚点的**世界米**偏移（★ 2026-11-14 起；渲染端随视深缩放，镜头拉远不漂移） */
   offsetPx?: [number, number];
   /** 距离显隐区间（米），照 Cesium `distanceDisplayCondition` 语义 */
   distanceDisplay?: [number, number];
@@ -1383,6 +1383,14 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
 
     const sizePx = (c.sizePx ?? {}) as Record<string, unknown>;
     const off = c.offsetPx;
+    // ★ 2026-11-14 offsetPx 语义从「屏幕像素」改为「世界米」。老数据是像素（|值|可达 1600+，
+    //   median 170），新数据是米（|值|<40）。阈值 50 分界：老像素 ÷60 → 米（1600→26.7m<50），
+    //   迁移后恒 <50 ⇒ 幂等（同一份老数据读两次不会再除）。
+    const offM = Array.isArray(off) && off.length >= 2 && Number.isFinite(off[0]) && Number.isFinite(off[1])
+      ? (Math.abs(off[0]) > 50 || Math.abs(off[1]) > 50
+        ? [off[0] / 60, off[1] / 60]
+        : [off[0], off[1]])
+      : null;
     const dd = c.distanceDisplay;
     const near = Array.isArray(dd) ? clampCardNum(dd[0], 0, 5000, Number.NaN) : Number.NaN;
     const far = Array.isArray(dd) ? clampCardNum(dd[1], 0, 5000, 30) : Number.NaN;
@@ -1411,8 +1419,8 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
       ...(text ? { text } : {}),
       ...(content ? { content } : {}),
       ...(cardCellText(c.unit) ? { unit: cardCellText(c.unit).slice(0, 16) } : {}),
-      ...(Array.isArray(off) && off.length >= 2
-        ? { offsetPx: [clampCardNum(off[0], -2000, 2000, 0), clampCardNum(off[1], -2000, 2000, 0)] as [number, number] }
+      ...(offM
+        ? { offsetPx: [clampCardNum(offM[0], -40, 40, 0), clampCardNum(offM[1], -40, 40, 0)] as [number, number] }
         : {}),
       ...(Number.isFinite(near) && Number.isFinite(far)
         ? { distanceDisplay: [near, far > near ? far : 5000] as [number, number] }
