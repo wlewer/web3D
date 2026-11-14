@@ -7,7 +7,7 @@
    ========================================================================== */
 
 .uia-page {
-  padding: 18px 22px 32px;
+  padding: 12px 20px 28px;
   background: var(--uia-surface);
   border: 1px solid var(--uia-border);
   border-radius: 16px;
@@ -16,16 +16,17 @@
 }
 
 /* ---------- 页头 ---------- */
+/* 极简元信息行：标题 + 版本 + 技术栈 + 一个说明图标，共约 28px，不再独占一栏 */
 .uia-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
-  padding-bottom: 14px;
-  margin-bottom: 6px;
+  padding-bottom: 6px;
+  margin-bottom: 0;
   border-bottom: 1px solid var(--uia-border);
 }
+.uia-header-info { color: var(--uia-text-sub); font-size: 13px; cursor: help; }
 
 /* ---------- 页头工具条（终端视角 + 一键调用） ---------- */
 .uia-toolbar {
@@ -34,8 +35,8 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin: 16px 0 4px;
-  padding: 12px 14px;
+  margin: 8px 0 2px;
+  padding: 8px 12px;
   background: var(--uia-hover);
   border: 1px solid var(--uia-border);
   border-radius: 12px;
@@ -58,7 +59,10 @@
 }
 
 /* ---------- 顶层页签：与模板库一致的胶囊分段 ---------- */
-.uia-tabs .ant-tabs-nav { margin-bottom: 18px; }
+/* nav / nav-wrap 放开 overflow：页签多时允许换行撑高，不再被裁切遮住下方列表 */
+.uia-tabs .ant-tabs-nav { margin-bottom: 8px; overflow: visible; }
+.uia-tabs .ant-tabs-nav-wrap { overflow: visible; }
+.uia-tabs .ant-tabs-nav .ant-tabs-extra-content { display: flex; align-items: center; }
 .uia-tabs .ant-tabs-nav::before { border-bottom: 0; }
 .uia-tabs .ant-tabs-ink-bar { display: none; }
 .uia-tabs .ant-tabs-nav-list {
@@ -92,7 +96,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin: 22px 0 12px;
+  margin: 12px 0 8px;
   padding-left: 10px;
   border-left: 3px solid var(--uia-primary);
   font-size: 15px;
@@ -118,7 +122,46 @@
 }
 .uia-card .ant-card-head-title { display: flex; align-items: center; gap: 6px; }
 
-.uia-alert { margin: 16px 0 4px; }
+/* ---------- 图标化轻提示（替代全宽 Alert 横幅，不挤占网格） ---------- */
+.uia-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin: 6px 0 4px;
+  padding: 3px 10px;
+  border-left: 2px solid var(--uia-primary);
+  border-radius: 0 6px 6px 0;
+  background: var(--uia-hover);
+}
+.uia-hint-warning { border-left-color: var(--uia-warning); }
+.uia-hint-icon { flex: 0 0 auto; color: var(--uia-primary); font-size: 13px; }
+.uia-hint-warning .uia-hint-icon { color: var(--uia-warning); }
+.uia-hint-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px !important;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uia-hint-more { flex: 0 0 auto; color: var(--uia-text-sub); cursor: help; }
+.uia-hint-tip { max-width: 340px; white-space: normal; font-size: 12px; line-height: 1.7; }
+
+/* 页签条右侧的视角说明：只占图标 + 一行小字，完整说明收进 Tooltip */
+.uia-tab-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  color: var(--uia-text-sub);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: help;
+}
+.uia-tab-extra .anticon { color: var(--uia-primary); }
 
 /* ---------- 选型决策卡 ---------- */
 .uia-decision-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -218,6 +261,10 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
+@media (max-width: 991px) {
+  /* 窄屏只留图标，避免页签条被说明文字挤到换行 */
+  .uia-tab-extra-text { display: none; }
+}
 @media (max-width: 767px) {
   .uia-page { padding: 14px 12px 24px; }
   .uia-tabs .ant-tabs-tab { padding: 7px 12px !important; font-size: 13px; }

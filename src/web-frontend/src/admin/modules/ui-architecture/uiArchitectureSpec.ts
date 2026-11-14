@@ -417,6 +417,8 @@ export const ANTI_PATTERNS: AntiPattern[] = [
   { bad: '新增页面直接改 App.tsx 加 if/else 路由', why: '破坏「registry 单一真相源」，多套路由漂移', fix: 'registry.ts 注册 + nav_menus seed' },
   { bad: '同一字段有的地方 snake、有的地方 camel', why: 'axios 拦截器转 camel，手写 snake 会恒 undefined', fix: 'axiosInstance→camel；原生 fetch→snake' },
   { bad: '引入第二套 UI 库（TDesign / Arco）局部试用', why: '同一页面两套设计语言，一致性彻底失守', fix: '一律 antd，缺组件就基于 antd 封装' },
+  { bad: '列表上方放全宽 <Alert> 说明横幅', why: '两条横幅即占 120px+，把网格/表格挤出首屏', fix: '用 InlineHint：图标 + 一行短句，全文收进 Tooltip' },
+  { bad: '页头副标题复述页签名称', why: '与页签重复却独占一栏，信息零增量', fix: '标题+版本+技术栈压成一行，说明收进 ⓘ 图标' },
 ];
 
 /* ==========================================================================
@@ -435,6 +437,7 @@ export const SOURCE_FILES: SourceFile[] = [
   { label: '菜单 Hook', path: 'src/web-frontend/src/admin/core/menu/useAdminMenu.tsx', duty: 'GET /nav-menus 构建 antd Menu items' },
   { label: '菜单数据', path: 'backend/web3d.db → nav_menus', duty: 'scope=admin 菜单树，component_key 关联前端' },
   { label: '菜单种子', path: 'backend/database/migrations/seed_ui_architecture_menu.py', duty: '幂等插入本页菜单（同级挂 templates-group）' },
+  { label: '图标化轻提示', path: 'src/web-frontend/src/admin/modules/ui-architecture/InlineHint.tsx', duty: '替代全宽 Alert 的一行提示，Tooltip 看全文' },
 ];
 
 export const NEW_PAGE_CHECKLIST: string[] = [

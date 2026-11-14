@@ -5,10 +5,11 @@
  * 内容全部读 uiArchitectureSpec.ts，不另存文案。
  */
 import React from 'react';
-import { Alert, Card, Col, Row, Table, Tag, Typography, Space } from 'antd';
+import { Card, Col, Row, Table, Tag, Typography, Space } from 'antd';
 import {
-  ApiOutlined, MobileOutlined, ThunderboltOutlined, CheckCircleOutlined,
+  ApiOutlined, MobileOutlined, ThunderboltOutlined, CheckCircleOutlined, AppstoreOutlined,
 } from '@ant-design/icons';
+import { InlineHint } from './InlineHint';
 import {
   INTERFACE_CONTRACT, MOBILE_RULES, QUICK_ACTIONS, TERMINALS, TAB_KEYS,
   terminalProfile, type Terminal,
@@ -24,7 +25,7 @@ export const TAB_LABEL: Record<string, string> = {
 
 /** 终端差异矩阵：一眼看清「哪个终端需要哪些页签」 */
 export const TerminalMatrix: React.FC<{ active: Terminal }> = ({ active }) => (
-  <div className="uia-matrix-wrap" style={{ marginTop: 18 }}>
+  <div className="uia-matrix-wrap" style={{ marginTop: 14 }}>
     <div className="uia-section-title">
       <span>多终端视角差异（同一份真源，按视角过滤）</span>
       <span className="uia-section-extra">✅ = 该终端可见页签</span>
@@ -53,14 +54,12 @@ export const TerminalMatrix: React.FC<{ active: Terminal }> = ({ active }) => (
         })),
       ]}
     />
-    <Alert
-      style={{ marginTop: 12 }}
-      type="info"
-      showIcon
-      message="设计决策：不拆多套页面"
-      description="拆成「后台版 / 手机版 / 后端版」三套页面必然产生三份规范、三处漂移。这里用一份真源 + 终端 Profile 过滤，视角切换只改变可见页签与样板，内容永不重复维护。"
+    <InlineHint
+      icon={<AppstoreOutlined />}
+      text="设计决策：不拆多套页面"
+      detail="拆成「后台版 / 手机版 / 后端版」三套页面必然产生三份规范、三处漂移。这里用一份真源 + 终端 Profile 过滤，视角切换只改变可见页签与样板，内容永不重复维护。"
     />
-    <div style={{ marginTop: 12 }}>
+    <div style={{ marginTop: 10 }}>
       <Space direction="vertical" size={4}>
         {TERMINALS.filter((t) => t.key !== 'all').map((t) => (
           <Text key={t.key} type={t.key === active ? undefined : 'secondary'} style={{ fontSize: 12 }}>
@@ -75,15 +74,12 @@ export const TerminalMatrix: React.FC<{ active: Terminal }> = ({ active }) => (
 /** 后端视角：接口契约 */
 export const ContractPane: React.FC = () => (
   <div>
-    <Alert
-      className="uia-alert"
-      type="info"
-      showIcon
+    <InlineHint
       icon={<ApiOutlined />}
-      message="后端不需要色板与组件样板，需要的是接口契约"
-      description="以下规则实测自项目代码与项目规范，写新接口 / 让 AI 生成接口时按此对齐，可避免 snake/camel 漂移、错误提示笼统、分页参数不一致等高频返工。"
+      text="后端不需要色板与组件样板，需要的是接口契约"
+      detail="以下规则实测自项目代码与项目规范，写新接口 / 让 AI 生成接口时按此对齐，可避免 snake/camel 漂移、错误提示笼统、分页参数不一致等高频返工。"
     />
-    <div className="uia-section-title" style={{ marginTop: 18 }}>接口契约清单</div>
+    <div className="uia-section-title" style={{ marginTop: 12 }}>接口契约清单</div>
     <Card className="uia-card" styles={{ body: { padding: 0 } }}>
       <Table
         rowKey="topic"
@@ -112,15 +108,13 @@ export const ContractPane: React.FC = () => (
 /** 手机端视角：H5 规范 */
 export const MobilePane: React.FC = () => (
   <div>
-    <Alert
-      className="uia-alert"
-      type="warning"
-      showIcon
+    <InlineHint
+      tone="warning"
       icon={<MobileOutlined />}
-      message="手机端是同仓库 H5，不是 Flutter / 小程序"
-      description="规范与后台共用同一份 Token，但交互形态有终端变体：禁 Table、触控目标 ≥44px、<768px 单列。不要照搬后台的数据密集布局。"
+      text="手机端是同仓库 H5，不是 Flutter / 小程序"
+      detail="规范与后台共用同一份 Token，但交互形态有终端变体：禁 Table、触控目标 ≥44px、<768px 单列。不要照搬后台的数据密集布局。"
     />
-    <div className="uia-section-title" style={{ marginTop: 18 }}>必须 / 禁止对照</div>
+    <div className="uia-section-title" style={{ marginTop: 12 }}>必须 / 禁止对照</div>
     <Card className="uia-card" styles={{ body: { padding: 0 } }}>
       <Table
         rowKey="topic"
@@ -145,7 +139,7 @@ export const MobilePane: React.FC = () => (
 export const QuickActionsPane: React.FC<{ terminal: Terminal }> = ({ terminal }) => {
   const p = terminalProfile(terminal);
   return (
-    <div style={{ marginTop: 22 }}>
+    <div style={{ marginTop: 16 }}>
       <div className="uia-section-title">
         <span><ThunderboltOutlined /> 以后怎么调用这套规范</span>
         <span className="uia-section-extra">当前视角：{p.label}</span>

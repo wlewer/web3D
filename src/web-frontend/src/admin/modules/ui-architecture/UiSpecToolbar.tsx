@@ -5,7 +5,7 @@
  * 单独成文件，保持主页面只负责状态与页签组装。
  */
 import React from 'react';
-import { Button, Segmented, Space, Tooltip, Tag } from 'antd';
+import { Button, Segmented, Space, Tooltip } from 'antd';
 import { CopyOutlined, DownloadOutlined, QuestionCircleOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { TERMINALS, type Terminal } from './uiArchitectureSpec';
 
@@ -28,7 +28,6 @@ export const UiSpecToolbar: React.FC<Props> = ({
         onChange={(v) => onTerminalChange(v as Terminal)}
         options={TERMINALS.map((t) => ({ label: t.label, value: t.key }))}
       />
-      <Tag color="blue">{TERMINALS.find((t) => t.key === terminal)?.tabs.length ?? 0} 个页签</Tag>
     </div>
     <Space size={8} wrap>
       <Tooltip title="快捷键与调用方式">

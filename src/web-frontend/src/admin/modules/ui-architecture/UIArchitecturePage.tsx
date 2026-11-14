@@ -9,14 +9,14 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Tabs, Row, Col, Card, Tag, Typography, Space, Button, Segmented, message,
-  theme, Alert, Tooltip, Table, Modal,
+  Tabs, Row, Col, Card, Tag, Typography, Button, Segmented, message,
+  theme, Tooltip, Table, Modal,
 } from 'antd';
 import {
   CheckCircleOutlined, CloseCircleOutlined, CopyOutlined, CodeOutlined,
   AppstoreOutlined, TableOutlined, TagOutlined, LayoutOutlined, ControlOutlined,
   IdcardOutlined, FormOutlined, ThunderboltOutlined, FileTextOutlined,
-  ApiOutlined, MobileOutlined,
+  ApiOutlined, MobileOutlined, InfoCircleOutlined,
 } from '@ant-design/icons';
 import {
   UI_ARCH_META, DECISIONS, TECH_STACK, LAYERS, DESIGN_TOKENS, COMPONENT_SPECS,
@@ -27,13 +27,14 @@ import {
 import { ComponentPreview } from './ComponentPreviews';
 import { UiSpecToolbar } from './UiSpecToolbar';
 import { TerminalMatrix, ContractPane, MobilePane, QuickActionsPane } from './TerminalPanes';
+import { InlineHint } from './InlineHint';
 import './uiArchitecture.css';
 
 const readParams = () => new URLSearchParams(
   typeof window === 'undefined' ? '' : window.location.search,
 );
 
-const { Title, Text, Paragraph } = Typography;
+const { Title, Text } = Typography;
 
 const SPEC_ICON: Record<string, React.ReactNode> = {
   page: <LayoutOutlined />, grid: <AppstoreOutlined />, table: <TableOutlined />,
@@ -177,14 +178,7 @@ export const UIArchitecturePage: React.FC = () => {
   /** ① 架构总览：选型结论 */
   const overview = (
     <div>
-      <Alert
-        className="uia-alert"
-        type="info"
-        showIcon
-        icon={<ThunderboltOutlined />}
-        message="本项目的 UI 架构结论"
-        description={UI_ARCH_META.summary}
-      />
+      <InlineHint icon={<ThunderboltOutlined />} text={UI_ARCH_META.summary} detail={UI_ARCH_META.summary} />
       <SectionTitle extra={`${DECISIONS.length} 条决策`}>技术选型结论（为什么是 Ant Design，而不是 TDesign / Flutter）</SectionTitle>
       <Row gutter={[16, 16]}>
         {DECISIONS.map((d) => (
@@ -269,12 +263,10 @@ export const UIArchitecturePage: React.FC = () => {
       <TokenGrid items={DESIGN_TOKENS.spacing} />
       <SectionTitle extra="28 / 34 / 40">控件高度与表格单元格</SectionTitle>
       <TokenGrid items={DESIGN_TOKENS.control} />
-      <Alert
-        className="uia-alert"
-        type="warning"
-        showIcon
-        message="Token 使用方式"
-        description="组件内用 theme.useToken() 取色（本页即示范）；CSS 里用 var(--uia-*) 或 styles/design-tokens.css 的全局变量。禁止出现 #1890ff、padding: 13px、borderRadius: 7px 这类魔法值。"
+      <InlineHint
+        tone="warning"
+        text="禁止硬编码：颜色一律取 theme.useToken()，CSS 用全局变量"
+        detail="组件内用 theme.useToken() 取色（本页即示范）；CSS 里用 var(--uia-*) 或 styles/design-tokens.css 的全局变量。禁止出现 #1890ff、padding: 13px、borderRadius: 7px 这类魔法值。"
       />
     </div>
   );
@@ -402,18 +394,16 @@ export const UIArchitecturePage: React.FC = () => {
   return (
     <div className="uia-page" style={rootVars}>
       {ctxHolder}
+      {/* 极简元信息行：标题/版本/技术栈一行放完；副标题与页签重复，收进图标 Tooltip */}
       <div className="uia-header">
-        <div>
-          <Title level={4} style={{ marginBottom: 4 }}>UI 架构库</Title>
-          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            前后端技术栈 · UI 分层 · 设计 Token · Table / 标签 / 组件统一规范 —— 写新页面前先看这里，不再每次重新纠正布局。
-          </Paragraph>
-        </div>
-        <Space size={8} wrap>
-          <Tag color="blue">{UI_ARCH_META.version}</Tag>
-          <Tag>{UI_ARCH_META.updatedAt}</Tag>
-          <Tag color="purple">React 18 + Ant Design 5</Tag>
-        </Space>
+        <Title level={4} style={{ margin: 0, fontSize: 16, lineHeight: '22px' }}>UI 架构库</Title>
+        <Text type="secondary" style={{ fontSize: 12 }}>
+          {UI_ARCH_META.version} · {UI_ARCH_META.updatedAt}
+        </Text>
+        <Tag color="purple">React 18 + Ant Design 5</Tag>
+        <Tooltip title="前后端技术栈 · UI 分层 · 设计 Token · Table / 标签 / 组件统一规范。页签即完整归类，本页只按终端视角过滤，无需重复说明。">
+          <InfoCircleOutlined className="uia-header-info" />
+        </Tooltip>
       </div>
       <UiSpecToolbar
         terminal={terminal}
@@ -422,19 +412,27 @@ export const UIArchitecturePage: React.FC = () => {
         onExportJson={exportJson}
         onShowShortcuts={() => setShortcutsOpen(true)}
       />
-      <Alert
-        className="uia-alert"
-        type="info"
-        showIcon
-        message={`当前视角：${profile.label} · ${profile.desc}`}
-        description={profile.highlight}
-      />
       <Tabs
         className="uia-tabs"
         activeKey={currentTab}
         onChange={setActiveTab}
         items={visibleTabs}
         destroyInactiveTabPane
+        tabBarExtraContent={{
+          right: (
+            <Tooltip title={
+              <div className="uia-hint-tip">
+                <b>当前视角：{profile.label}</b> · {profile.desc}
+                <br /><br />{profile.highlight}
+              </div>
+            }>
+              <span className="uia-tab-extra">
+                <InfoCircleOutlined />
+                <span className="uia-tab-extra-text">{profile.label} · {profile.tabs.length} 页签</span>
+              </span>
+            </Tooltip>
+          ),
+        }}
       />
       <Modal
         open={shortcutsOpen}
