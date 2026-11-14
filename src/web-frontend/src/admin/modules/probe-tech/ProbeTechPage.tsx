@@ -27,6 +27,7 @@ function PluginCardView({ plugin }: { plugin: PluginCard }) {
       title={
         <Space size={6} wrap>
           <span>{plugin.name}</span>
+          {plugin.origin === 'self-built' && <Tag color="magenta">自研</Tag>}
           <Tag color={STATUS_COLOR[plugin.status]}>{PLUGIN_STATUS_LABEL[plugin.status]}</Tag>
         </Space>
       }
@@ -61,6 +62,10 @@ export default function ProbeTechPage() {
   const [tab, setTab] = useState(PLUGIN_CATEGORIES[0].id);
   const active = useMemo(() => PLUGIN_CATEGORIES.find((c) => c.id === tab) ?? PLUGIN_CATEGORIES[0], [tab]);
   const totalPlugins = useMemo(() => PLUGIN_CATEGORIES.reduce((n, c) => n + c.plugins.length, 0), []);
+  const selfBuiltCount = useMemo(
+    () => PLUGIN_CATEGORIES.filter((c) => c.origin === 'self-built').reduce((n, c) => n + c.plugins.length, 0),
+    [],
+  );
 
   return (
     <div className="pt-page">
@@ -72,6 +77,8 @@ export default function ProbeTechPage() {
               开源插件库
               <Text type="secondary" style={{ fontSize: 13, fontWeight: 400, marginLeft: 10 }}>
                 {PLUGIN_CATEGORIES.length} 类 · {totalPlugins} 个插件
+                <Tag color="magenta" style={{ marginLeft: 8 }}>自研 {selfBuiltCount}</Tag>
+                <Tag style={{ marginLeft: 4 }}>开源 {totalPlugins - selfBuiltCount}</Tag>
               </Text>
             </Title>
             <Paragraph type="secondary" style={{ margin: '4px 0 0' }}>

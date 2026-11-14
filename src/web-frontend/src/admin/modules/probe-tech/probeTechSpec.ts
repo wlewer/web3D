@@ -11,6 +11,7 @@
  *   watched   关注中（将来可能用）
  */
 export type PluginStatus = 'in-use' | 'reference' | 'watched';
+export type PluginOrigin = 'third-party' | 'self-built';
 
 export interface PluginCard {
   name: string;
@@ -18,6 +19,7 @@ export interface PluginCard {
   repo?: string;
   usage?: string;
   status: PluginStatus;
+  origin?: PluginOrigin;
   points?: string[];
   code?: { lang: string; snippet: string };
 }
@@ -26,14 +28,75 @@ export interface PluginCategory {
   id: string;
   title: string;
   subtitle: string;
+  origin: PluginOrigin;
   plugins: PluginCard[];
 }
 
 export const PLUGIN_CATEGORIES: PluginCategory[] = [
   {
+    id: 'self-built',
+    title: '自研插件',
+    subtitle: '本项目自己造的插件机制 —— 区别于下方的第三方开源插件',
+    origin: 'self-built',
+    plugins: [
+      {
+        name: '健康巡检插件体系',
+        summary: '自研插件机制：backend/app/services/health_plugins/ 下每个 .py = 一个插件模块，pkgutil 自动发现 + register_check 契约注册。',
+        usage: 'backend/app/services/health_plugins/（27 个巡检插件）',
+        status: 'in-use',
+        origin: 'self-built',
+        points: [
+          '自动发现：丢 .py 进目录即加载，无需改核心或后台页面',
+          '契约：name 小写+下划线 / description / boundary / fixable 必给 fixer / 不得重名',
+          '坏插件不拖垮整体：LOAD_ERRORS 记录 + plugin_contract 自检如实上报',
+          '插件市场 API /health/plugins（按模块归组 + 契约违规 + 加载失败）',
+          '第三方接入模板 TEMPLATE.py.tpl（复制改名即用）',
+        ],
+        code: {
+          lang: 'py',
+          snippet: `# 每个 .py = 一个插件模块；import 时 register_check 注册
+from app.services.platform_health import register_check
+register_check(
+    name="my_check", description="检查什么", boundary="只读安全边界",
+    fixable=False, scope="backend",
+)`,
+        },
+      },
+      {
+        name: '巡检插件清单（27 个）',
+        summary: 'route_shadow / api_contract / git_deps / cover_format / backend_error_log / gpu_tdr / lod_integrity / unawaited_coroutine / root_hygiene / writable_paths ...',
+        usage: '覆盖路由遮蔽、API 契约、未入库文件、封面格式、静默吞异常、TDR、骨架点径等巡检',
+        status: 'in-use',
+        origin: 'self-built',
+      },
+      {
+        name: '前端菜单注册表',
+        summary: 'admin/core/menu/registry.ts 的 component_key → route 反查，模块页面像插件一样挂载（ui-architecture / probe-tech 即此模式）。',
+        usage: 'src/web-frontend/src/admin/core/menu/registry.ts',
+        status: 'in-use',
+        origin: 'self-built',
+      },
+      {
+        name: '前端工具注册表',
+        summary: 'CanvasToolbar 的 TOOL_DEFINITIONS（toolRegistry）——画布工具像插件一样注册（select / drop-* / track）。',
+        usage: 'scene-composer/components/toolbar/toolRegistry.tsx',
+        status: 'in-use',
+        origin: 'self-built',
+      },
+      {
+        name: 'overlay 单一构造器',
+        summary: 'buildOverlaySpecs 编辑器与展厅共用同一个构造器，新增卡片类型只加一份定义、两端自动同步。',
+        usage: 'src/overlay/buildOverlaySpecs.ts',
+        status: 'in-use',
+        origin: 'self-built',
+      },
+    ],
+  },
+  {
     id: 'browser-automation',
     title: '浏览器自动化',
     subtitle: '驱动浏览器、拿真实输入事件的开源工具（agent 浏览器操作的底层）',
+    origin: 'third-party',
     plugins: [
       {
         name: 'Playwright',
@@ -76,6 +139,7 @@ export const PLUGIN_CATEGORIES: PluginCategory[] = [
     id: 'probe-truth',
     title: '探针真源',
     subtitle: '让探针拿到最真实结果的输入注入技术（本仓已落地验证）',
+    origin: 'third-party',
     plugins: [
       {
         name: '事件真实性分级',
@@ -117,6 +181,7 @@ await cdp.send('Input.dispatchMouseEvent', {
     id: '3d-rendering',
     title: '3D 渲染',
     subtitle: '三维渲染与高斯泼溅引擎（编辑器/展厅的渲染底座）',
+    origin: 'third-party',
     plugins: [
       {
         name: 'three.js',
@@ -151,6 +216,7 @@ await cdp.send('Input.dispatchMouseEvent', {
     id: 'ai-generation',
     title: 'AI 生成',
     subtitle: '3D 生成与语音合成（导览讲解 / 模型生成链路）',
+    origin: 'third-party',
     plugins: [
       {
         name: 'Hunyuan3D',
@@ -183,6 +249,7 @@ await cdp.send('Input.dispatchMouseEvent', {
     id: 'ui-components',
     title: 'UI 组件',
     subtitle: '前端组件库与设计令牌（后台 40+ 模块的统一底座）',
+    origin: 'third-party',
     plugins: [
       {
         name: 'Ant Design 5',
@@ -210,6 +277,7 @@ await cdp.send('Input.dispatchMouseEvent', {
     id: 'build-engineering',
     title: '构建与工程',
     subtitle: '构建、语言与测试底座',
+    origin: 'third-party',
     plugins: [
       {
         name: 'Vite',
