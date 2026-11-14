@@ -77,6 +77,10 @@ interface WizardItem {
   /** 后端探针结论（metadata_json.collision）：判断该模型是否值得/能生成碰撞体 */
   collisionInfo?: {
     has?: boolean; eligible?: boolean; reason?: string; hz?: [number, number];
+    /** 场景类型（后端探针 detect_scene_type）：indoor / outdoor / object */
+    sceneType?: string;
+    /** 世界系尺寸 [x,y,z]（米），用于前端兜底判定 */
+    size?: number[];
   } | null;
   /** 逐模型地面填充方式（undefined = 跟随右侧「通用」） */
   fillMode?: 'auto' | 'room' | 'outdoor' | 'none';
@@ -350,6 +354,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 eligible: cm.eligible === true,
                 reason: String(cm.reason || ''),
                 hz,
+                sceneType: String(cm.scene_type || ''),
+                size: Array.isArray(cm.size) ? (cm.size as number[]) : undefined,
               } as NonNullable<WizardItem['collisionInfo']>,
             };
           } catch {
@@ -363,7 +369,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
           const info = hit.info;
           const hardNo = !!info && (info.has === true || (!!info.reason && !!COLLISION_HARD_NO[info.reason]));
           const next: WizardItem = { ...x, collisionInfo: info };
-          if (hardNo) next.wantCollision = false;   // 自动取消勾选
+          if (hardNo) next.wantCollision = false;   // 已有/不适用 ⇒ 自动取消
+          // ★ 单体/雕塑（object）默认也不需要碰撞：只有房间/户外才值得生成
+          if (info && info.has !== true && needCollisionOf(next).need === false) next.wantCollision = false;
           return next;
         }));
       }
@@ -496,6 +504,27 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     try { w.postMessage('capture-thumbnail', '*'); } catch { cleanup(); setBusy(''); message.error(tf('无法与预览通信')); }
   };
 
+  /**
+   * 这个模型**需不需要**碰撞体（用户口径：单体小模型/雕塑不需要；只有房间、户外场景需要）。
+   * 口径与后端 detect_scene_type 一致（它们才是生成碰撞时的真源）：
+   *   object：水平 <8m 且高度 < max(3, 水平×0.8) ⇒ 单体/雕塑，没有可走空间。
+   * 有 scene_type 用后端的；旧探针没有就用 size 本地兜底。
+   */
+  const needCollisionOf = (r: WizardItem): { need: boolean; why: string } => {
+    const info = r.collisionInfo;
+    let st = info?.sceneType || '';
+    const size = info?.size;
+    if (!st && Array.isArray(size) && size.length >= 3) {
+      const horiz = Math.max(Number(size[0]) || 0, Number(size[2]) || 0);
+      const h = Number(size[1]) || 0;
+      if (horiz > 0 && horiz < 8 && h < Math.max(3, horiz * 0.8)) st = 'object';
+    }
+    if (st === 'object') {
+      return { need: false, why: tf('单体/雕塑（水平 <8m 且高度接近水平）：没有可走空间，通常不需要碰撞体') };
+    }
+    return { need: true, why: st === 'indoor' ? tf('房间/室内场景：需要碰撞体才能行走') : st === 'outdoor' ? tf('户外/自然地景：需要碰撞体才能行走') : '' };
+  };
+
   const fillLabel = (v: 'auto' | 'room' | 'outdoor' | 'none'): string => (
     v === 'room' ? tf('室内') : v === 'outdoor' ? tf('室外') : v === 'none' ? tf('不填充') : tf('自动')
   );
@@ -510,7 +539,12 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     if (info?.reason && COLLISION_SOFT_REASON[info.reason]) {
       return { text: tf('需先转流式'), color: 'orange', tip: COLLISION_SOFT_REASON[info.reason] };
     }
-    if (r.wantCollision === false) return { text: tf('跳过'), color: 'default' };
+    if (r.wantCollision === false) {
+      const need = needCollisionOf(r);
+      return need.need
+        ? { text: tf('跳过'), color: 'default' }
+        : { text: tf('无需碰撞'), color: 'default', tip: need.why };
+    }
     if (info === null || !info || (!info.reason && !info.has && !info.eligible)) {
       // 没有探针结论（新上传还没跑分析）：仍允许提交，服务端自己会再判一次
       return { text: tf('未检测'), color: 'default', tip: tf('还没跑碰撞分析；提交时服务端会再判一次（不合适的会自动跳过）') };
@@ -711,6 +745,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const goPrevModel = (): void => {
     if (blockIfDirty()) return;
     setEditTool('none');
+    void ensureGround();
     if (cursor > 0) setCursor(cursor - 1); else setStep(0);
   };
 
@@ -737,8 +772,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     if (blockIfDirty()) return;
     setEditTool('none');
     if (cur) await saveBasics(cur);
-    if (cursor < items.length - 1) { setCursor(cursor + 1); return; }
+    // 每离开一个模型前都量一次贴地高度（iframe 还在；否则切走后这一行就没有实测值）
     await ensureGround();
+    if (cursor < items.length - 1) { setCursor(cursor + 1); return; }
     setStep(2);
   };
 
@@ -773,8 +809,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         {step === 2 && (
           <>
             <Button onClick={() => setStep(1)}>{tf('上一步')}</Button>
-            <Button onClick={() => { if (blockIfDirty()) return; void (async () => { if (cur) await saveBasics(cur); await ensureGround(); setStep(3); })(); }}>{tf('跳过')}</Button>
-            <Button type="primary" onClick={() => void runCollision()} disabled={!collisionTargets.length} loading={!!busy}>{tf('提交碰撞')}</Button>
+            {/* 有勾选的才出现「提交碰撞」；不勾选（或全被自动判定为不需要）时就是一步「下一步」 */}
+            {collisionTargets.length > 0 && (
+              <Button type="primary" onClick={() => void runCollision()} loading={!!busy}>{tf('提交碰撞')}</Button>
+            )}
+            <Button
+              type={collisionTargets.length ? 'default' : 'primary'}
+              onClick={() => { if (blockIfDirty()) return; void (async () => { if (cur) await saveBasics(cur); await ensureGround(); setStep(3); })(); }}
+            >
+              {tf('下一步')}
+            </Button>
           </>
         )}
         {step === 3 && (
@@ -794,7 +838,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     <Modal
       open={open}
       onCancel={handleClose}
-      width={[640, 1200, 760, 1080][step]}
+      width={[640, 1200, 1120, 1080][step]}
       centered
       footer={footer}
       destroyOnHidden
@@ -1188,7 +1232,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               size="small"
               rowKey="key"
               pagination={false}
-              scroll={{ x: 860, y: 'max(120px, calc(100vh - 470px))' }}
+              scroll={{ x: 640, y: 'max(120px, calc(100vh - 470px))' }}
               dataSource={items.map((it, idx) => ({ ...it, __idx: idx }))}
               tableLayout="fixed"
               style={{ flex: 1, minWidth: 0 }}
@@ -1207,8 +1251,6 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     </Space>
                   ),
                 },
-                { title: tf('朝向'), width: 58, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
-                { title: tf('海报'), width: 58, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
                 {
                   title: (
                     <Space size={4}>
@@ -1412,7 +1454,20 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
               },
               { title: tf('朝向'), width: 62, render: (_: unknown, r: WizardItem) => (r.transform ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="orange">{tf('默认')}</Tag>) },
               { title: tf('海报'), width: 62, render: (_: unknown, r: WizardItem) => (r.posterSaved ? <Tag color="green">{tf('已设')}</Tag> : <Tag color="red">{tf('缺')}</Tag>) },
-              { title: tf('碰撞'), width: 64, render: (_: unknown, r: WizardItem) => (r.collision ? <Tag color="green">{tf('已提交')}</Tag> : <Tag>{tf('未生成')}</Tag>) },
+              {
+                // 提交阶段生成还没跑完 ⇒ 这里只表达"这个模型是否需要碰撞"，不表达生成进度
+                title: (
+                  <Tooltip title={tf('是否需要生成碰撞体。生成在提交后由后台完成，可在「转换记录」查看进度')}>
+                    <span>{tf('需要碰撞')}</span>
+                  </Tooltip>
+                ),
+                width: 84,
+                render: (_: unknown, r: WizardItem) => (
+                  r.wantCollision === false
+                    ? <Tooltip title={needCollisionOf(r).why}><Tag>{tf('否')}</Tag></Tooltip>
+                    : <Tag color="blue">{tf('是')}</Tag>
+                ),
+              },
               { title: tf('上传'), width: 62, render: (_: unknown, r: WizardItem) => (r.id ? <Tag color="green">{tf('完成')}</Tag> : <Tag color="red">{tf('失败')}</Tag>) },
             ]}
           />

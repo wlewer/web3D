@@ -113,7 +113,7 @@ for (let i = 0; i < 15; i += 1) {
   await p.waitForTimeout(700);
 }
 if (await modal.getByText('碰撞参数').isVisible().catch(() => false)) {
-  await modal.getByRole('button', { name: /跳\s*过/ }).click();
+  await modal.getByRole('button', { name: /^下一步$/ }).click();
   await p.waitForTimeout(1500);
 }
 const atStep4 = await modal.locator('.ant-table-row').first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false);

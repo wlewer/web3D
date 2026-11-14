@@ -20,7 +20,7 @@ import requests
 BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
-from app.services.collision_convert import _display_transform, _to_world, sanitize_opts  # noqa: E402
+from app.services.collision_convert import _display_transform, _to_world, detect_scene_type, sanitize_opts  # noqa: E402
 
 API = "http://127.0.0.1:8000/api/v1"
 TOKEN = json.loads((BACKEND / "_ui_token_wizard.json").read_text(encoding="utf-8"))["access_token"]
@@ -78,7 +78,16 @@ async def main():
     finally:
         del_model(mid2)
 
-    # ---- C. ground_y / 体素 / 填充模式原样下发 ----
+    # ---- C. 场景类型判定（上传向导据此自动关闭"需要碰撞"）----
+    ok("单体小模型(3×2.2×3m) ⇒ object（无需碰撞）", detect_scene_type({}, [3, 2.2, 3]) == "object",
+       detect_scene_type({}, [3, 2.2, 3]))
+    ok("房间(12×3×9m) ⇒ indoor（需要碰撞）", detect_scene_type({}, [12, 3, 9]) == "indoor",
+       detect_scene_type({}, [12, 3, 9]))
+    ok("大场景(80×20×40m) ⇒ outdoor", detect_scene_type({}, [80, 20, 40]) == "outdoor",
+       detect_scene_type({}, [80, 20, 40]))
+    ok("尺寸读不出 ⇒ 保守判 outdoor（不误关）", detect_scene_type({}, None) == "outdoor")
+
+    # ---- D. ground_y / 体素 / 填充模式原样下发 ----
     o = sanitize_opts({"voxel_size": 0.13, "fill_mode": "auto", "ground_y": 2.632})
     ok("ground_y 被保留（第 2 步地面）", o.get("ground_y") == 2.632, json.dumps({k: o.get(k) for k in ("ground_y", "voxel_size", "fill_mode")}))
     ok("voxel_size/fill_mode 原样", o.get("voxel_size") == 0.13 and o.get("fill_mode") == "auto", "")

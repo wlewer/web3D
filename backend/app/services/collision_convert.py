@@ -548,6 +548,14 @@ async def probe_and_store(model_id: str, model_url: str, auto_build: bool = Fals
                          f"（宁可漏判，不可抹掉已有可用产物）")
             return {"skipped": True, "reason": "no_url_to_resolve", "model_id": model_id}
     probe = await asyncio.to_thread(probe_collision, model_id, model_url)
+    # ★ 2026-11-14：探针阶段就把「场景类型」落库（indoor/outdoor/object）。
+    #   上传向导第 3 步据此自动关闭"需要碰撞"：单体/雕塑（object）没有可走空间，
+    #   生成碰撞体纯属浪费；只有房间/户外场景才需要。口径与碰撞生成时同一函数。
+    try:
+        if not probe.get("scene_type"):
+            probe = {**probe, "scene_type": detect_scene_type(probe, probe.get("size"))}
+    except Exception as _e:  # noqa: BLE001 —— 判不出来就不写，不影响探针本身
+        logger.debug(f"[collision] scene_type 判定失败（忽略）: {_e}")
     await _store_probe(model_id, probe)
     if auto_build:
         _maybe_auto_build(model_id, model_url, probe)
