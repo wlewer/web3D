@@ -16,7 +16,7 @@ import {
   CheckCircleOutlined, CloseCircleOutlined, CopyOutlined, CodeOutlined,
   AppstoreOutlined, TableOutlined, TagOutlined, LayoutOutlined, ControlOutlined,
   IdcardOutlined, FormOutlined, ThunderboltOutlined, FileTextOutlined,
-  ApiOutlined, MobileOutlined, InfoCircleOutlined,
+  ApiOutlined, MobileOutlined, InfoCircleOutlined, ClusterOutlined,
 } from '@ant-design/icons';
 import {
   UI_ARCH_META, DECISIONS, TECH_STACK, LAYERS, DESIGN_TOKENS, COMPONENT_SPECS,
@@ -25,9 +25,10 @@ import {
   type TechGroup, type TokenEntry, type Terminal, type TabKey,
 } from './uiArchitectureSpec';
 import { ComponentPreview } from './ComponentPreviews';
-import { UiSpecToolbar } from './UiSpecToolbar';
+import { UiSpecToolbar, TerminalFilter } from './UiSpecToolbar';
 import { TerminalMatrix, ContractPane, MobilePane, QuickActionsPane } from './TerminalPanes';
 import { InlineHint } from './InlineHint';
+import { SystemArchPane } from './SystemArchPane';
 import './uiArchitecture.css';
 
 const readParams = () => new URLSearchParams(
@@ -147,14 +148,14 @@ export const UIArchitecturePage: React.FC = () => {
     window.history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
   }, [terminal, activeTab, activeSpec]);
 
-  // 页面内快捷键：1~8 切页签 / C 复制当前样板 / G 复制给 AI / ? 打开说明
+  // 页面内快捷键：1~9 切页签（2 = 本系统架构）/ C 复制当前样板 / G 复制给 AI / ? 打开说明
   // 输入框内不拦截，避免影响正常编辑；全局 Ctrl/⌘+Shift+U 由 UiSpecQuickAccess 处理。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (/^[1-8]$/.test(e.key)) {
+      if (/^[1-9]$/.test(e.key)) {
         const next = profile.tabs[Number(e.key) - 1];
         if (next) { setActiveTab(next); e.preventDefault(); }
       } else if (e.key.toLowerCase() === 'c' && activeTab === 'components') {
@@ -191,7 +192,10 @@ export const UIArchitecturePage: React.FC = () => {
                 </Tag>
               </div>
               <div className="uia-decision-conclusion">{d.conclusion}</div>
-              <Text type="secondary" className="uia-decision-reason">{d.reason}</Text>
+              {/* 长说明默认截 3 行，避免撑高整行卡片；全文收进 Tooltip，信息不丢 */}
+              <Tooltip title={<div className="uia-hint-tip">{d.reason}</div>}>
+                <Text type="secondary" className="uia-decision-reason" title={d.reason}>{d.reason}</Text>
+              </Tooltip>
             </Card>
           </Col>
         ))}
@@ -203,7 +207,7 @@ export const UIArchitecturePage: React.FC = () => {
   /** ② 技术栈网格 */
   const stack = (
     <div>
-      <SectionTitle extra={`${TECH_STACK.length} 项 · 实测自 package.json`}>前后端技术栈</SectionTitle>
+      <SectionTitle extra={`${TECH_STACK.length} 项 · UI 速查 · 实测自 package.json`}>UI 相关技术栈（全系统全景见「本系统架构」页签）</SectionTitle>
       {groups.map((g) => (
         <div key={g} className="uia-group">
           <div className="uia-group-label"><Tag color="geekblue">{g}</Tag></div>
@@ -378,6 +382,7 @@ export const UIArchitecturePage: React.FC = () => {
 
   const tabItems = [
     { key: 'overview', label: <span><ThunderboltOutlined /> 架构总览</span>, children: overview },
+    { key: 'system', label: <span><ClusterOutlined /> 本系统架构</span>, children: <SystemArchPane /> },
     { key: 'stack', label: <span><AppstoreOutlined /> 技术栈</span>, children: stack },
     { key: 'layers', label: <span><LayoutOutlined /> 分层调用链</span>, children: layers },
     { key: 'tokens', label: <span><ControlOutlined /> 设计 Token</span>, children: tokens },
@@ -394,24 +399,28 @@ export const UIArchitecturePage: React.FC = () => {
   return (
     <div className="uia-page" style={rootVars}>
       {ctxHolder}
-      {/* 极简元信息行：标题/版本/技术栈一行放完；副标题与页签重复，收进图标 Tooltip */}
+      {/* v1.2 单行导航：页头 = 元信息 + 筛选 + 动作；页签条 = 唯一一排主导航。
+          筛选器不能放进 Tabs extra（会占 229px，把 9 个页签挤成两排）。 */}
       <div className="uia-header">
-        <Title level={4} style={{ margin: 0, fontSize: 16, lineHeight: '22px' }}>UI 架构库</Title>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {UI_ARCH_META.version} · {UI_ARCH_META.updatedAt}
-        </Text>
-        <Tag color="purple">React 18 + Ant Design 5</Tag>
-        <Tooltip title="前后端技术栈 · UI 分层 · 设计 Token · Table / 标签 / 组件统一规范。页签即完整归类，本页只按终端视角过滤，无需重复说明。">
-          <InfoCircleOutlined className="uia-header-info" />
-        </Tooltip>
+        <div className="uia-header-left">
+          <Title level={4} style={{ margin: 0, fontSize: 16, lineHeight: '22px' }}>UI 架构库</Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {UI_ARCH_META.version} · {UI_ARCH_META.updatedAt}
+          </Text>
+          <Tag color="purple">React 18 + Ant Design 5</Tag>
+          <Tooltip title="本系统技术架构（前后端 / 手机端 / 3D 引擎）· UI 分层 · 设计 Token · Table / 标签 / 组件统一规范。下方胶囊是唯一主导航；页头「适用终端」只是筛选，动作按钮在同一行右侧。">
+            <InfoCircleOutlined className="uia-header-info" />
+          </Tooltip>
+        </div>
+        <div className="uia-header-controls">
+          <TerminalFilter terminal={terminal} onTerminalChange={changeTerminal} />
+          <UiSpecToolbar
+            onCopyAi={() => void copyAiContext()}
+            onExportJson={exportJson}
+            onShowShortcuts={() => setShortcutsOpen(true)}
+          />
+        </div>
       </div>
-      <UiSpecToolbar
-        terminal={terminal}
-        onTerminalChange={changeTerminal}
-        onCopyAi={() => void copyAiContext()}
-        onExportJson={exportJson}
-        onShowShortcuts={() => setShortcutsOpen(true)}
-      />
       <Tabs
         className="uia-tabs"
         activeKey={currentTab}
@@ -423,12 +432,13 @@ export const UIArchitecturePage: React.FC = () => {
             <Tooltip title={
               <div className="uia-hint-tip">
                 <b>当前视角：{profile.label}</b> · {profile.desc}
+                <br /><br />按「适用终端」筛选，只显示相关的 {visibleTabs.length} / {tabItems.length} 个页签；选「全部」查看完整规范。页签顺序固定，数字键按当前可见顺序切换。
                 <br /><br />{profile.highlight}
               </div>
             }>
               <span className="uia-tab-extra">
                 <InfoCircleOutlined />
-                <span className="uia-tab-extra-text">{profile.label} · {profile.tabs.length} 页签</span>
+                <span className="uia-tab-extra-text">已筛出 {visibleTabs.length} / {tabItems.length} 页</span>
               </span>
             </Tooltip>
           ),
@@ -454,7 +464,7 @@ export const UIArchitecturePage: React.FC = () => {
         />
         <div style={{ marginTop: 12 }}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            页内快捷键：数字 1~8 切页签 · C 复制当前样板 · G 复制给 AI · ? 打开本说明。
+            页头「适用终端」是筛选，下方胶囊页签是唯一主导航。页内快捷键：数字 1~9 切页签（2 = 本系统架构）· C 复制当前样板 · G 复制给 AI · ? 打开本说明。
             输入框聚焦时全部不拦截，不影响正常编辑。
           </Text>
         </div>

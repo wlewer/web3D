@@ -1,7 +1,8 @@
 /**
  * UI 架构库 · 终端专属面板
  * --------------------------------------------------------------------------
- * 后端看「接口契约」、手机端看「H5 规范」、全体看「终端差异矩阵」与「快捷调用」。
+ * 后端看「接口契约」、手机端看「H5 规范」、全体看「终端差异矩阵」与「快捷调用」；
+ * 「本系统架构」页签由 SystemArchPane.tsx 单独承载（全系统真实技术全景，所有视角可见）。
  * 内容全部读 uiArchitectureSpec.ts，不另存文案。
  */
 import React from 'react';
@@ -19,7 +20,7 @@ const { Text } = Typography;
 
 /** 页签 key → 中文名（矩阵表头用） */
 export const TAB_LABEL: Record<string, string> = {
-  overview: '架构总览', stack: '技术栈', layers: '分层调用链', tokens: '设计 Token',
+  overview: '架构总览', system: '本系统架构', stack: '技术栈', layers: '分层调用链', tokens: '设计 Token',
   components: '组件样板', mobile: '手机端 H5', contract: '接口契约', rules: '反例与索引',
 };
 
@@ -111,8 +112,13 @@ export const MobilePane: React.FC = () => (
     <InlineHint
       tone="warning"
       icon={<MobileOutlined />}
-      text="手机端是同仓库 H5，不是 Flutter / 小程序"
-      detail="规范与后台共用同一份 Token，但交互形态有终端变体：禁 Table、触控目标 ≥44px、<768px 单列。不要照搬后台的数据密集布局。"
+      text="手机端 = 共享 H5 内核 + 小程序 / Capacitor / 鸿蒙三个原生薄壳"
+      detail={
+        '【v1.1 事实修正】移动端不止 H5：仓库实有原生微信小程序、Capacitor 8 App、鸿蒙 ArkTS 薄壳，' +
+        '但都复用同一套 viewer26 H5 与 design-tokens.css，没有第二套 UI 设计体系。' +
+        '交互形态按终端变体：禁 Table、触控目标 ≥44px、<768px 单列；小程序 web-view 必带 wb=1 且配 30s 看门狗。' +
+        '各端完整技术构成见「本系统架构」页签。'
+      }
     />
     <div className="uia-section-title" style={{ marginTop: 12 }}>必须 / 禁止对照</div>
     <Card className="uia-card" styles={{ body: { padding: 0 } }}>
