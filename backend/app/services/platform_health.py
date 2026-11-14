@@ -122,7 +122,7 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                    default_severity: str = "medium", description: str = "",
                    boundary: str = "", fixer: Optional[str] = None,
                    module: str = "", route: str = "", entry: str = "",
-                   cache_ttl: float = 0, full_scan: bool = False):
+                   cache_ttl: float = 0, full_scan: bool = False, timeout_s: float = 0):
     """注册一个巡检项（插件化入口）。checker 签名：fn(ctx) -> list[dict]（可为 async）。
 
     返回的 dict 至少含：kind / severity(high|medium|low) / detail；
@@ -165,6 +165,7 @@ def register_check(name: str, *, scope: str = "core", order: int = 100,
                          "fixer": fixer, "module": module, "route": route, "entry": entry,
                          "cache_ttl": cache_ttl,
                          "full_scan": bool(full_scan),
+                         "timeout_s": float(timeout_s or 0),
                          "plugin_module": getattr(fn, "__module__", "") or "",
                          "_contract_errors": errs}
         return fn
@@ -524,7 +525,7 @@ def check_router_mounts(ctx: Ctx) -> list:
             for m in missing]
 
 
-@register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True, cache_ttl=120, full_scan=True,
+@register_check("frontend_typecheck", scope="frontend", order=90, only_deep=True, cache_ttl=120, full_scan=True, timeout_s=300,
                 title="前端类型检查（深度，慢）", default_severity="high", module="前端工程",
                 route="", entry="web-frontend(tsc)",
                 description="跑 tsc --noEmit 抓 TypeScript 类型错误（约 1~2 分钟，仅深度巡检执行）。",
@@ -931,7 +932,7 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                         _age = time.time() - _ts
                         cached_names.append(c["name"])
             if res is None:
-                _timeout = float(os.environ.get("HEALTH_CHECK_TIMEOUT_S", "20"))
+                _timeout = float(c.get("timeout_s") or os.environ.get("HEALTH_CHECK_TIMEOUT_S", "20"))
                 try:
                     if asyncio.iscoroutinefunction(c["fn"]):
                         res = await asyncio.wait_for(c["fn"](_ctx), timeout=_timeout)

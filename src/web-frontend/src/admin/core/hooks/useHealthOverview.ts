@@ -16,7 +16,7 @@ import { axiosInstance } from '@/admin/core/providers';
 
 export type HealthStatus = 'green' | 'yellow' | 'red';
 export type Severity = 'high' | 'medium' | 'low';
-export type IssueLifecycle = 'new' | 'ongoing' | 'resolved';
+export type IssueLifecycle = 'new' | 'ongoing' | 'resolved' | 'unverified';
 
 export interface HealthRun {
   id: number;
@@ -113,7 +113,8 @@ export function useHealthOverview(opts: UseHealthOverviewOptions = {}) {
       const runRows: HealthRun[] = hist.data?.runs || [];
       const ledgerRows: HealthLedgerRow[] = states.data?.states || [];
       setRuns(runRows);
-      setOpenIssues(ledgerRows.filter((r) => r.status !== 'resolved'));
+      // 待复核=本轮没跑到的检查项（全量/深度），不能算"未处理"
+      setOpenIssues(ledgerRows.filter((r) => r.status !== 'resolved' && r.status !== 'unverified'));
       setError('');
 
       if (!withLatestIssues) return;

@@ -80,7 +80,7 @@ def reconcile(rep: dict) -> dict:
         return {"new": 0, "ongoing": 0, "resolved": 0, "stored": False}
     now = rep.get("ts") or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     checks_run = set(rep.get("checks_run") or [])
-    summary = {"new": 0, "ongoing": 0, "resolved": 0, "stored": True}
+    summary = {"new": 0, "ongoing": 0, "resolved": 0, "unverified": 0, "stored": True}
     c = _conn()
     try:
         seen_fps: set = set()
@@ -114,6 +114,19 @@ def reconcile(rep: dict) -> dict:
                 it["occurrences"] = occ
                 it["is_new"] = False
                 summary["ongoing"] += 1
+
+        # ★ 2026-11-14：本次**没跑**的检查项（如 full_scan/only_deep）不能一直算"未处理"。
+        #   把它们的活跃记录置为 unverified（待复核）——仪表盘不再把"没复核"当成"仍未解决"；
+        #   该检查下次真正跑过时：仍出现→ongoing，未出现→resolved。
+        if checks_run:
+            qmarks0 = ",".join("?" * len(checks_run))
+            unv = c.execute(
+                f"UPDATE health_issue_states SET status='unverified'"
+                f" WHERE status IN ('new','ongoing') AND check_name NOT IN ({qmarks0})",
+                tuple(checks_run),
+            ).rowcount
+            if unv:
+                summary["unverified"] = unv
 
         # 恢复判定：仅在本次确实跑过的检查项范围内，把"活跃(new/ongoing)却没再出现"的置 resolved
         if checks_run:
@@ -168,11 +181,11 @@ def list_states(status: Optional[str] = None, limit: int = 200) -> list:
 def counts() -> dict:
     """台账概览：new / ongoing / resolved 各多少。"""
     if not init():
-        return {"new": 0, "ongoing": 0, "resolved": 0}
+        return {"new": 0, "ongoing": 0, "resolved": 0, "unverified": 0}
     try:
         c = _conn()
         try:
-            out = {"new": 0, "ongoing": 0, "resolved": 0}
+            out = {"new": 0, "ongoing": 0, "resolved": 0, "unverified": 0}
             for r in c.execute("SELECT status, COUNT(*) n FROM health_issue_states GROUP BY status"):
                 if r["status"] in out:
                     out[r["status"]] = int(r["n"])

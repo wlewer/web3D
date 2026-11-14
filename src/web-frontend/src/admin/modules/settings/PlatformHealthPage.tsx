@@ -139,6 +139,8 @@ const LC_META: Record<string, { color: string; text: string }> = {
   new: { color: 'red', text: tf('新') },
   ongoing: { color: 'orange', text: tf('持续') },
   resolved: { color: 'green', text: tf('已恢复') },
+  // 本次巡检没跑到的检查项（全量/深度类）：待复核，不计入"未处理/高危"
+  unverified: { color: 'default', text: tf('待复核') },
 };
 
 const PlatformHealthPage: React.FC = () => {
@@ -148,7 +150,7 @@ const PlatformHealthPage: React.FC = () => {
   const [rep, setRep] = useState<Report | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
-  const [ledgerCounts, setLedgerCounts] = useState<{ new: number; ongoing: number; resolved: number }>({ new: 0, ongoing: 0, resolved: 0 });
+  const [ledgerCounts, setLedgerCounts] = useState<{ new: number; ongoing: number; resolved: number; unverified?: number }>({ new: 0, ongoing: 0, resolved: 0, unverified: 0 });
   const [registry, setRegistry] = useState<RegistryRow[]>([]);
   const [settings, setSettings] = useState<HealthSettings>({
     enabled: false, auto_fix: false, interval_min: 30, deep: false, scope: '', disabled_checks: [],
@@ -717,9 +719,9 @@ const PlatformHealthPage: React.FC = () => {
       <FilterOutlined style={{ color: '#8c8c8c' }} />
       <Select allowClear size="small" style={{ minWidth: 130 }} placeholder={tf('全部状态')}
         value={ledgerStatus || undefined} onChange={(v) => setLedgerStatus(v || '')}
-        options={[{ label: tf('新'), value: 'new' }, { label: tf('持续'), value: 'ongoing' }, { label: tf('已恢复'), value: 'resolved' }]} />
+        options={[{ label: tf('新'), value: 'new' }, { label: tf('持续'), value: 'ongoing' }, { label: tf('已恢复'), value: 'resolved' }, { label: tf('待复核'), value: 'unverified' }]} />
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        新 {ledgerCounts.new} · 持续 {ledgerCounts.ongoing} · 已恢复 {ledgerCounts.resolved}（按问题指纹跨多次巡检归并）
+        新 {ledgerCounts.new} · 持续 {ledgerCounts.ongoing} · 已恢复 {ledgerCounts.resolved} · 待复核 {ledgerCounts.unverified ?? 0}（全量/深度类本轮未跑，不算未处理）
       </Typography.Text>
     </Space>
   );

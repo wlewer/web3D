@@ -89,7 +89,7 @@ async def set_error_status(fp: str, status: str, current_user: User = Depends(re
 
 
 @router.post("/system/errors/__selftest", summary="自检：故意抛异常/造任务异常，验证采集链路（admin）")
-async def _selftest_raise(mode: str = "", current_user: User = Depends(require_role("admin"))):
+async def selftest_raise(mode: str = "", current_user: User = Depends(require_role("admin"))):
     """给"总控台是否真能兜住后端异常"提供一个可复现的探针。
 
     这**不是**调试后门：只由 admin 调用、不返回任何内部数据；用途是验收/巡检时
