@@ -183,6 +183,8 @@ const ModelConvertPage: React.FC = () => {
 
   const [fileList, setFileList] = useState<any[]>([]);
   const [records, setRecords] = useState<ConvertRecord[]>([]);
+  /** 当前可用内存（MB）：页面顶部展示，配合"内存不足"失败让原因自证（LOD 闸门 ≥5GB） */
+  const [memAvailMb, setMemAvailMb] = useState<number | null>(null);
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
   const [libraryModels, setLibraryModels] = useState<any[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -317,6 +319,14 @@ const ModelConvertPage: React.FC = () => {
 
     let timer = setInterval(pollOnce, currentInterval);
     pollTimers.current.set(recordId, timer);
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    axiosInstance.get('/settings/model-convert/system-memory', { timeout: 5000 })
+      .then((r) => { if (alive) setMemAvailMb(Number((r.data as { availableMb?: number })?.availableMb) || null); })
+      .catch(() => { /* 忽略：拿不到就不显示 */ });
+    return () => { alive = false; };
   }, []);
 
   // ========== 数据持久化 ==========
@@ -1413,6 +1423,7 @@ const ModelConvertPage: React.FC = () => {
             const mem = fails.filter((r) => r.failureKind === 'memory').length;
             const itr = fails.filter((r) => r.failureKind === 'interrupted').length;
             const oth = fails.length - mem - itr;
+            const memTight = mem > 0 && memAvailMb != null && memAvailMb < 5 * 1024;
             return (
               <Tooltip title={tf('失败按原因分类：内存不足=可用内存 <5GB（可重试）；服务中断=进程被杀/重启（可重试）；其它=真错误，看消息列')}>
                 <Text type="secondary" style={{ fontSize: 11, cursor: 'help' }}>
@@ -1420,6 +1431,12 @@ const ModelConvertPage: React.FC = () => {
                   {mem ? `（${tf('内存不足')} ${mem}）` : ''}
                   {itr ? `（${tf('服务中断')} ${itr}）` : ''}
                   {oth ? `（${tf('其它')} ${oth}）` : ''}
+                  {memAvailMb != null && (
+                    <span style={{ color: memTight ? '#d46b08' : undefined }}>
+                      {' '}· {tf('当前可用内存')} {(memAvailMb / 1024).toFixed(1)}GB
+                      {memTight ? tf('（LOD 需 ≥5GB，建议先关掉占内存的程序再重试）') : ''}
+                    </span>
+                  )}
                 </Text>
               </Tooltip>
             );
