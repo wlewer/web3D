@@ -39,6 +39,9 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
   '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
+  // ★ UI 架构库（与模板库同级）：技术栈 / 分层 / 设计 Token / Table·Tag·组件规范样板，
+  //   规范真源在 modules/ui-architecture/uiArchitectureSpec.ts，本页只做可视化。
+  '/admin/ui-architecture': React.lazy(() => import('../../modules/ui-architecture/UIArchitecturePage').then(m => ({ default: m.default }))),
   // 看板模板可视化编辑器（MVP 闭环）：/admin/dashboard-templates/edit/:id
   '/admin/dashboard-templates/edit/:id': React.lazy(() => import('../../modules/dashboard-templates/DashboardEditorPage').then(m => ({ default: m.default }))),
   // ★ 数据源管理（twin_datasources CRUD + 连接测试）
@@ -84,6 +87,7 @@ export const componentKeyToRoute: Record<string, string> = {
   VideoToImgsPage: '/admin/media/video-imgs',
   MobileManagement: '/admin/mobile',
   DashboardTemplates: '/admin/dashboard-templates',
+  UIArchitecture: '/admin/ui-architecture',
   AiAssistantPage: '/admin/ai/assistant',
   ModelConfigPage: '/admin/ai/models',
   ExecLogPage: '/admin/ai/logs',

@@ -1,0 +1,224 @@
+/* ==========================================================================
+   UI 架构库（后台）· 页面样式
+   --------------------------------------------------------------------------
+   ★ 本文件不写死任何颜色：全部取 UIArchitecturePage.tsx 注入的 --uia-* 变量，
+     而这些变量来自 theme.useToken() ⇒ light/dark 自动跟随，本身即为规范示范。
+   ★ 与「模板库」(.tpl-lib-page) 保持同一套白面板容器规格，视觉不另起一套。
+   ========================================================================== */
+
+.uia-page {
+  padding: 18px 22px 32px;
+  background: var(--uia-surface);
+  border: 1px solid var(--uia-border);
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(20, 35, 60, .05);
+  color: var(--uia-text);
+}
+
+/* ---------- 页头 ---------- */
+.uia-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--uia-border);
+}
+
+/* ---------- 页头工具条（终端视角 + 一键调用） ---------- */
+.uia-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0 4px;
+  padding: 12px 14px;
+  background: var(--uia-hover);
+  border: 1px solid var(--uia-border);
+  border-radius: 12px;
+}
+.uia-toolbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.uia-toolbar-label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.uia-toolbar .ant-segmented { background: var(--uia-surface); }
+.uia-matrix-wrap .uia-section-title:first-child { margin-top: 0; }
+
+/* 全局快捷抽屉宽 420px，5 个终端视角要全部显示完整，不能被 antd 省略号截断 */
+.uia-drawer-seg { width: 100%; }
+.uia-drawer-seg .ant-segmented-group { display: flex; }
+.uia-drawer-seg .ant-segmented-item { flex: 1 1 auto; min-width: 0; padding: 3px 4px; }
+.uia-drawer-seg .ant-segmented-item-label {
+  min-width: 0; padding: 0 2px; font-size: 12px;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+
+/* ---------- 顶层页签：与模板库一致的胶囊分段 ---------- */
+.uia-tabs .ant-tabs-nav { margin-bottom: 18px; }
+.uia-tabs .ant-tabs-nav::before { border-bottom: 0; }
+.uia-tabs .ant-tabs-ink-bar { display: none; }
+.uia-tabs .ant-tabs-nav-list {
+  background: var(--uia-hover);
+  padding: 4px;
+  border-radius: 12px;
+  gap: 4px;
+  border: 1px solid var(--uia-border);
+  flex-wrap: wrap;
+}
+.uia-tabs .ant-tabs-tab {
+  padding: 8px 16px !important;
+  margin: 0 !important;
+  border-radius: 9px;
+  font-size: 14px;
+  transition: background .16s, color .16s;
+}
+.uia-tabs .ant-tabs-tab + .ant-tabs-tab { margin-left: 0 !important; }
+.uia-tabs .ant-tabs-tab:hover:not(.ant-tabs-tab-active) { background: var(--uia-surface); }
+.uia-tabs .ant-tabs-tab-active {
+  background: var(--uia-primary);
+  box-shadow: 0 6px 16px rgba(102, 126, 234, .28);
+}
+.uia-tabs .ant-tabs-tab-btn { display: flex; align-items: center; gap: 6px; }
+.uia-tabs .ant-tabs-tab-active .ant-tabs-tab-btn,
+.uia-tabs .ant-tabs-tab-active .ant-tabs-tab-btn .anticon { color: #fff !important; }
+
+/* ---------- 区块标题 ---------- */
+.uia-section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 22px 0 12px;
+  padding-left: 10px;
+  border-left: 3px solid var(--uia-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.uia-section-title:first-child { margin-top: 8px; }
+.uia-section-extra { font-size: 12px; font-weight: 400; color: var(--uia-text-sub); }
+
+.uia-group { margin-bottom: 20px; }
+.uia-group-label { margin-bottom: 10px; }
+
+/* ---------- 通用卡片 ---------- */
+.uia-card {
+  height: 100%;
+  border: 1px solid var(--uia-border);
+  border-radius: var(--uia-radius);
+}
+.uia-card .ant-card-head {
+  border-bottom: 1px solid var(--uia-border);
+  font-size: 14px;
+  min-height: 44px;
+}
+.uia-card .ant-card-head-title { display: flex; align-items: center; gap: 6px; }
+
+.uia-alert { margin: 16px 0 4px; }
+
+/* ---------- 选型决策卡 ---------- */
+.uia-decision-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uia-decision-topic { font-size: 13px; color: var(--uia-text-sub); }
+.uia-decision-conclusion { margin: 10px 0 8px; font-size: 15px; font-weight: 600; line-height: 1.5; }
+.uia-decision-reason { font-size: 12px; line-height: 1.65; }
+
+/* ---------- 技术栈卡 ---------- */
+.uia-tech-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uia-tech-name { font-size: 14px; font-weight: 600; }
+.uia-tech-role { margin: 8px 0 6px; font-size: 12px; line-height: 1.6; }
+.uia-tech-source {
+  display: block;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+/* ---------- 分层调用链卡 ---------- */
+.uia-layer-head { display: flex; align-items: center; gap: 8px; }
+.uia-layer-no {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 8px;
+  background: var(--uia-primary); color: #fff; font-size: 12px; font-weight: 700;
+}
+.uia-layer-name { font-size: 14px; font-weight: 600; }
+.uia-layer-file {
+  margin: 10px 0 6px; font-size: 11px; color: var(--uia-primary);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-layer-duty { font-size: 12px; line-height: 1.6; }
+.uia-layer-calls { margin-top: 8px; font-size: 11px; color: var(--uia-text-sub); }
+
+/* ---------- 设计 Token 卡 ---------- */
+.uia-token-card {
+  height: 100%;
+  padding: 12px;
+  border: 1px solid var(--uia-border);
+  border-radius: var(--uia-radius);
+  background: var(--uia-surface);
+}
+.uia-swatch {
+  display: block; width: 100%; height: 34px; margin-bottom: 10px;
+  border: 1px solid var(--uia-border); border-radius: 6px;
+}
+.uia-token-name {
+  font-size: 11px; color: var(--uia-text-sub);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-token-value { margin-top: 3px; font-size: 14px; font-weight: 600; }
+.uia-token-note {
+  margin-top: 4px; font-size: 11px; color: var(--uia-text-sub);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- 组件样板区 ---------- */
+.uia-segmented-wrap { overflow-x: auto; margin-bottom: 14px; padding-bottom: 4px; }
+.uia-seg-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.uia-spec-summary { font-size: 13px; line-height: 1.7; margin-bottom: 12px; }
+.uia-rule-list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
+.uia-rule-list li { margin-bottom: 4px; }
+.uia-preview { min-height: 120px; }
+
+.uia-code {
+  margin: 0;
+  padding: 16px 18px;
+  max-height: 420px;
+  overflow: auto;
+  background: var(--uia-hover);
+  color: var(--uia-text);
+  border-radius: 0 0 var(--uia-radius) var(--uia-radius);
+  font-family: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* ---------- 反例表 / 文件索引 ---------- */
+.uia-bad {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--uia-hover);
+  color: var(--uia-error);
+  font-size: 12px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+.uia-file-label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.uia-file-path {
+  margin: 6px 0; font-size: 11px; color: var(--uia-primary);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+@media (max-width: 767px) {
+  .uia-page { padding: 14px 12px 24px; }
+  .uia-tabs .ant-tabs-tab { padding: 7px 12px !important; font-size: 13px; }
+}

@@ -6,6 +6,7 @@ import { AdminHeader } from './AdminHeader';
 import { FullscreenContent } from './FullscreenContent';
 import { useMenuCollapse } from '../hooks/useMenuCollapse';
 import { AiDock } from '../../modules/ai/components/AiDock';
+import { UiSpecQuickAccess } from '../../modules/ui-architecture/UiSpecQuickAccess';
 import { startPageHeartbeat } from '../../core/utils/pageHeartbeat';
 
 const { Content } = Layout;
@@ -108,6 +109,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       )}
       {/* ★ 全局浮动 AI 助手：除"AI 助手整页"（本身已有完整聊天）外，后台任意页面（含全屏编辑器）都能就地提问 */}
       {!location.pathname.startsWith('/admin/ai/assistant') && <AiDock />}
+      {/* ★ UI 规范快捷面板：Ctrl/⌘+Shift+U 全局唤起；全屏/撑满型编辑器只隐藏浮动按钮，快捷键仍可用 */}
+      <UiSpecQuickAccess showFloat={!fullscreen && !flush} />
     </Layout>
   );
 };
