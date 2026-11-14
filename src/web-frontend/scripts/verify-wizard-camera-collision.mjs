@@ -67,6 +67,21 @@ for (let i = 0; i < 20; i += 1) {
   if (!removed) break;
   await p.waitForTimeout(200);
 }
+// 队列只留本次模型（其它历史 pending 先移除，避免要连点很多次才到第 3 步）
+for (let i = 0; i < 40; i += 1) {
+  const inputs = modal.locator('input.ant-input');
+  const n = await inputs.count();
+  let removed = false;
+  for (let j = 0; j < n; j += 1) {
+    const v = await inputs.nth(j).inputValue().catch(() => '');
+    if (v && v !== NAME) {
+      const del = modal.locator('button:has(.anticon-delete)').nth(j);
+      if (await del.count()) { await del.click({ force: true }); removed = true; break; }
+    }
+  }
+  if (!removed) break;
+  await p.waitForTimeout(200);
+}
 const resumeBtn = modal.getByRole('button', { name: /继续处理这些模型/ });
 if (await resumeBtn.count()) await resumeBtn.first().click();
 await modal.getByText('模型姿态', { exact: true }).waitFor({ timeout: 20000 });

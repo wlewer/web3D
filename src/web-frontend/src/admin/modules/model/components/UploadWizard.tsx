@@ -644,6 +644,16 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     }
   };
 
+  // ★ 2026-11-13「保存坐标/抓拍就黑屏重载」根因：previewSrc 里带了 transform/cameraParams，
+  //   这两个一改（保存坐标、抓拍后记录镜头）URL 就变 ⇒ iframe 整页重载 = 黑屏若干秒。
+  //   现在把它们**按"模型 + 手动重载"闩住**：切换模型/点「重新加载预览」才取一次；
+  //   运行中的姿态变化一律走 postMessage（wb:model-transform / wb:gizmo），不再改 URL。
+  const previewInit = useMemo(
+    () => ({ transform: cur?.transform ?? null, camera: cur?.cameraParams }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // step 也作为依赖：从第 3 步「上一步」回到第 2 步时，要用**刚保存的**镜头/姿态重新装载
+    [cur?.key, frameKey, step],
+  );
   const previewSrc = useMemo(() => {
     if (!cur || !viewerBase) return '';
     const content = cur.streamUrl || cur.modelUrl;
@@ -651,20 +661,18 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     const q = new URLSearchParams();
     q.set('content', content);
     q.set('noui', '1');
-    if (cur.transform) q.set('modelTransform', JSON.stringify(poseToStored(cur.transform)));
-    // ★ 已存镜头 ⇒ 预览按它还原取景（与海报同一构图）；mode 不透传（引擎默认 orbit 起步）
-    if (cur.cameraParams) {
+    if (previewInit.transform) q.set('modelTransform', JSON.stringify(poseToStored(previewInit.transform)));
+    // ★ 已存镜头 ⇒ 首次装载按它还原取景（与海报同一构图）；mode 不透传（引擎默认 orbit 起步）
+    if (previewInit.camera) {
       try {
-        const camObj = JSON.parse(cur.cameraParams) as Record<string, unknown>;
+        const camObj = JSON.parse(previewInit.camera) as Record<string, unknown>;
         delete camObj.mode;
         delete camObj.cm;
         q.set('camera', JSON.stringify(camObj));
       } catch { /* 脏数据忽略，退回自动取景 */ }
     }
     return `${viewerBase}?${q.toString()}`;
-    // frameKey 仅用于强制重载
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cur?.id, cur?.transform, cur?.cameraParams, cur?.streamUrl, cur?.modelUrl, viewerBase, frameKey]);
+  }, [previewInit, cur?.id, cur?.streamUrl, cur?.modelUrl, viewerBase, frameKey]);
 
   // 设备预览：与 /admin/mobile 同一套做法（只改 iframe 视口尺寸，不改数据）
   const frameBox = device === 'pc'
