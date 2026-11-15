@@ -39,6 +39,12 @@ interface PanelProps {
   // 轨迹
   traj: TrajectoryConfig;
   setTraj: (c: TrajectoryConfig) => void;
+  /** 当前录制模式：4D 时轨迹面板必须明确提示「此面板只管 3DGS 环绕，画布显示的是 4D 阵列」 */
+  recMode: '3dgs' | '4dgs';
+  /** 4D 阵列摘要（recMode='4dgs' 时在轨迹面板显示，避免用户把两套体系搞混） */
+  rigBrief: { layout: 'ring' | 'dome'; cams: number; frames: number };
+  /** 从轨迹面板直达 4D 阵列配置（录制设置 → 4DGS 页签） */
+  onOpenSettings: () => void;
   // 画质/输出
   options: CaptureOptions;
   setOptions: (o: Partial<CaptureOptions>) => void;
@@ -196,6 +202,22 @@ function TrajectoryPanel(p: PanelProps) {
   const overlap = Math.round(ringOverlap(traj.samplesPerRing, p.options.fovDeg ?? 50, aspectNum(p.options.aspect)) * 100);
   return (
     <div className="oc-panel-body">
+      {/*
+       * ★ 4D 模式提示：轨迹面板（环绕轨迹）与 4D 机位阵列是两套体系——
+       *   4D 模式下画布显示的是固定机位阵列，本面板的「球面环绕」对它不生效。
+       *   不说明这一点，用户就会问"球面环绕怎么只有一层"（实测反馈）。
+       */}
+      {p.recMode === '4dgs' && (
+        <div className="oc-rig-note">
+          <div className="oc-rig-note-text">
+            {t('traj.rigModeNote', { cams: p.rigBrief.cams, frames: p.rigBrief.frames, layout: p.rigBrief.layout === 'dome' ? t('rig.layoutDome') : t('rig.layoutRing') })}
+          </div>
+          <button type="button" className="oc-rig-note-btn" onClick={p.onOpenSettings}>
+            {t('traj.openRig')}
+          </button>
+        </div>
+      )}
+      <div className={p.recMode === '4dgs' ? 'oc-dim' : undefined}>
       {/* ★ 采集预设：把「行业标准」摊到第一行，避免用户自己乱调出不可训的参数 */}
       <Field label={t('traj.preset')} hint={t('traj.presetHint')}>
         <div className="oc-preset-row">
@@ -306,6 +328,7 @@ function TrajectoryPanel(p: PanelProps) {
         {t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b>
       </div>
       <div className="oc-field-hint">{t('qa.hint')}</div>
+      </div>
     </div>
   );
 }

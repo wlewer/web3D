@@ -787,6 +787,13 @@ export function OrbitCapturePage() {
   }, []);
   const frameAspect = useMemo(() => aspectNum(options.aspect), [options.aspect]);
 
+  /** 4D 阵列摘要（轨迹面板提示条用）：机位布局 + 台数 + 帧数；保存 4D 配置 / 切模式后刷新 */
+  const rigBrief = useMemo(() => {
+    const rig = recSettingsRef.current.rig;
+    const plan = rigMomentPlan(rig);
+    return { layout: rig.layout, cams: plan.cams, frames: plan.frames };
+  }, [recMode, rigVer]);
+
   /**
    * 诊断钩子：URL 带 ?ocdebug=1 或 localStorage.ocdebug=1 时，把视口句柄挂到 window，
    * 供自动化回归读取「画布上到底摆了几台机位、正在拍第几台」等真实状态。
@@ -894,6 +901,9 @@ export function OrbitCapturePage() {
         onResetTransform={onResetTransform}
         traj={traj}
         setTraj={setTrajSafe}
+        recMode={recMode}
+        rigBrief={rigBrief}
+        onOpenSettings={openSettings}
         options={options}
         setOptions={setOptions}
         onDownloadZip={downloadZip}
