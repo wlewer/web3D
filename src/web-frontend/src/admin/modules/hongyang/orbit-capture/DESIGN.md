@@ -899,3 +899,28 @@ README.txt                                          范围 + 目录 + motion_sou
 2. 系统文件只碰白名单三处，每处 [AUTHOR] 注释；禁区（渲染内核/碰撞/认证/数据库层/hooks/CI）改了不予合并。
 3. 新增菜单必须带幂等 seed 脚本（backend/database/migrations/seed_<标识>_<功能>.py）；禁止 .db/业务数据/日志/临时脚本入库。
 4. 提交前自检：tsc -b + npm run build + git diff --stat 确认目录外仅白名单改动。
+
+---
+
+## 20. 会话持久化 · 抽屉双页签 · 4D 预览语义纠偏（2026-11-15 晚）
+
+### 20.1 会话持久化（刷新/断网不重选模型）
+- 参数快照 `oc.session.v1`（localStorage）：options / traj / rec 配置 / recMode / gridOn / 模型引用；防抖 400ms 自动存，rec 保存在 ref 里故 onRecSave、自转开关、阵列形状切换均显式落盘。
+- 模型字节 `oc-cache-v1.models`（IndexedDB）：URL 模型按 URL 为 key、本地文件按 `file:<名>:<字节>`；加载成功后台 fetch 落盘，总量 400MB 按 ts 淘汰。
+- 恢复：参数回填 + 优先读 IDB 字节构造 blob URL（**断网可用**），未命中走原 URL 在线兜底，成功 toast「已恢复上次模型与参数」。`_probe_session.mjs` 8/8 PASS（Butterfly 4.0MB）。
+
+### 20.2 抽帧抽屉改版 + 修真 bug
+- 两页签「帧列表（质检条+网格）/ 按机位导出（4D 多机位才出现）」，消除清单与网格上下堆叠；浮动条只留 ZIP/MP4 两个纯图标，删除「共 N 帧 / 固定在右侧」文案（计数在抽屉标题）。
+- **真 bug**：重写时 `useMemo` 放在 `if (!open) return null` 之后 → open 切换时 hook 数量变化 → React「Rendered more hooks than during the previous render」→ 抽屉整体不渲染。所有 hook 前置后修复，`_probe_drawer.mjs` 7/7 PASS。教训：任何提前 return 前必须把 hook 调完。
+
+### 20.3 4D 预览语义（用户重发反馈的实测定位）
+- 现版「平面/球面」双向映射正常（4D 模式下切换直接改阵列形状）：`getRigVizInfo.tiers` 画布真实层数验证 ring=1 ↔ dome=2，`_probe_stylemap.mjs` 4/4 PASS（旧断言依赖已删除的提示条，已改）。
+- **真问题**：4D 预览仍调用 `playPreview` 逐台轮转高亮，观感就是「一台相机从下到上绕每一层」= 3D 单机绕行。新增 `setRigPreview`：全体固定机位同时呼吸闪烁、`active=-1`、零相机移动/零轮转；真实录制保留逐台高亮（`setRigBlink`）。`_probe_preview4d.mjs` 5/5、_probe_light 5/5。
+- 「4D 录制模型跳动」= 逐时刻姿态推进（真 4D 的时间维度必要条件，时间维度闸门会验证）。两处改进：① `seekMotion` 由 `tSec % dur` 改**钳制末姿态**，消除 clip 循环边界瞬移硬跳；② 底栏新增「时刻 m/n」，让姿态变化可解释。
+
+### 20.4 弹框紧凑化收尾
+- 时长档位 2/4/8s + 自由输入 1~600s（10 分钟），长表演 clip 不再被 8s 卡死；超帧上限自动截断并 ⓘ 警示。
+- 估算条文字与 ⓘ 绑成 `nowrap` 组（文字过长组内省略、ⓘ 恒在行尾），彻底消除 ⓘ 单独跨行；3DGS/4D 两页签同改。`_layout4d` 6 视口 0 溢出。
+
+### 20.5 验收
+全量 61/61 PASS（PAGE_ERRORS=0、bad API=0、真实 MP4 3465B）；专项：session 8/8、drawer 7/7、preview4d 5/5、stylemap 4/4、light 5/5、dome 8/8、p1p2 3/3；tsc -b 0 错误。`dev-one` 已推送（c64f854 及之前 13 个提交）。
