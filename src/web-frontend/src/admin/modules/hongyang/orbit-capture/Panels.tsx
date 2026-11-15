@@ -1,0 +1,406 @@
+// 右面板：点左侧哪个按钮，显示对应布局框（模型 / 轨迹 / 画质 / 输出）。
+import { useEffect, useState, type ChangeEvent } from 'react';
+import {
+  Button, Divider, Input, InputNumber, Segmented, Select, Slider, Switch, ColorPicker,
+} from 'antd';
+import {
+  LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
+  ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
+  DoubleLeftOutlined, DoubleRightOutlined,
+} from '@ant-design/icons';
+import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
+import type { MotionClip } from './core/motion';
+import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS } from './core/trajectory';
+import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
+import { aspectDims } from './core/extractor';
+import type { TabKey } from './Chrome';
+
+interface PanelProps {
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  // 模型
+  modelKind: ModelKind;
+  setModelKind: (k: ModelKind) => void;
+  modelUrl: string;
+  setModelUrl: (u: string) => void;
+  modelLoading: boolean;
+  /** 模型是否已成功加载（true → 模型面板切换到「调整态」） */
+  modelLoaded: boolean;
+  currentModelLabel: string;
+  /** 当前模型解析出的 glTF 动画片段（0 段 = 没有骨骼动画，只能走程序化或 3DGS） */
+  motions: MotionClip[];
+  onLoadUrl: () => void;
+  onUpload: (file: File) => void;
+  /** 从模型库点选一个模型直接加载 */
+  onPickModel: (m: LibModel) => void;
+  // 变换工具（旋转/移动/复位）
+  transformMode: 'none' | 'rotate' | 'translate';
+  onTransformMode: (m: 'none' | 'rotate' | 'translate') => void;
+  onResetTransform: () => void;
+  // 轨迹
+  traj: TrajectoryConfig;
+  setTraj: (c: TrajectoryConfig) => void;
+  // 画质/输出
+  options: CaptureOptions;
+  setOptions: (o: Partial<CaptureOptions>) => void;
+  onDownloadZip: () => void;
+  packaging: boolean;
+  /** 已抽取帧数 / 内存估算 / 视频能力（输出面板展示） */
+  framesCount: number;
+  memoryEstimate: string;
+  videoSupport: { supported: boolean; label: string };
+  videoing: boolean;
+  onDownloadVideo: () => void;
+}
+
+const BG_PRESETS: { key: string; color: string; label: string }[] = [
+  { key: 'white', color: '#ffffff', label: '白' },
+  { key: 'black', color: '#000000', label: '黑' },
+  { key: 'gray', color: '#9aa7b5', label: '灰' },
+];
+
+function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+  return (
+    <div className="oc-field">
+      <div className="oc-field-label">{label}</div>
+      <div className="oc-field-ctrl">{children}</div>
+      {hint && <div className="oc-field-hint">{hint}</div>}
+    </div>
+  );
+}
+
+function ModelPanel(p: PanelProps) {
+  const onFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (f) p.onUpload(f);
+  };
+  // 两态切换：选择态（模型库 + 手动加载）⇄ 调整态（模型调整）。
+  // 加载中跟随选择态；「更换模型」回到选择态；新模型加载完成自动回到调整态。
+  const [choosing, setChoosing] = useState(false);
+  /** 选择态内三个互斥页签：模型库 / 动态模型（glTF）/ 手动添加。一次只渲染一块，面板不再双滚动条 */
+  const [sourceTab, setSourceTab] = useState<'library' | 'animated' | 'manual'>('library');
+  useEffect(() => {
+    if (p.modelLoaded) setChoosing(false);
+  }, [p.modelLoaded, p.currentModelLabel]);
+  const picking = !p.modelLoaded || p.modelLoading || choosing;
+  return (
+    <div className="oc-panel-body">
+      {/* ① 当前模型状态（两种态都置顶，一眼看到加载结果） */}
+      <div className="oc-current-row">
+        <span className="oc-current-label">{p.t('model.current')}</span>
+        <span className="oc-current-value">
+          {p.modelLoading ? <><LoadingOutlined /> {p.t('model.loading')}</> : (p.currentModelLabel || p.t('model.none'))}
+        </span>
+      </div>
+      {/* ② 骨骼动画状态：直接告诉用户「这个模型能不能做 4D 骨骼动画素材」 */}
+      {!picking && (
+        <div className={'oc-motion-badge' + (p.motions.length ? ' has-clip' : '')}>
+          {p.motions.length
+            ? p.t('model.clipsFound', { n: p.motions.length })
+            : p.t('model.clipsNone')}
+        </div>
+      )}
+      {/* 加载久了的解释：外网大模型（数字人 glb 常见 10~40MB）确实会慢，别让用户以为卡死 */}
+      {p.modelLoading && <div className="oc-load-note">{p.t('model.slowHint')}</div>}
+
+      {picking ? (
+        <>
+          <Segmented
+            block
+            className="oc-source-tabs"
+            value={sourceTab}
+            onChange={(v) => setSourceTab(v as 'library' | 'animated' | 'manual')}
+            options={[
+              { label: p.t('model.tabLibrary'), value: 'library' },
+              { label: p.t('model.tabAnimated'), value: 'animated' },
+              { label: p.t('model.tabManual'), value: 'manual' },
+            ]}
+          />
+          {sourceTab === 'library' && (
+            /* ── 页签 A：模型库（两列海报网格，最高操作频率） ── */
+            <ModelLibraryPicker onPick={p.onPickModel} activeName={p.currentModelLabel} t={p.t} />
+          )}
+          {sourceTab === 'animated' && (
+            /* ── 页签 B：动态模型（glTF 骨骼动画 + 开源示例 + 导入） ── */
+            <ModelLibraryPicker mode="animated" onPick={p.onPickModel} onImport={p.onUpload}
+              activeName={p.currentModelLabel} t={p.t} />
+          )}
+          {sourceTab === 'manual' && (
+            /* ── 页签 C：手动添加（URL / 本机文件 / 类型） ── */
+            <div className="oc-manual-form">
+              <Field label={p.t('model.url')}>
+                <Input
+                  placeholder="https://…/model.glb"
+                  value={p.modelUrl}
+                  onChange={(e) => p.setModelUrl(e.target.value)}
+                  onPressEnter={p.onLoadUrl}
+                />
+              </Field>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button icon={<LinkOutlined />} onClick={p.onLoadUrl} loading={p.modelLoading}>
+                  {p.t('model.load')}
+                </Button>
+                <label className="oc-upload-btn">
+                  <UploadOutlined /> {p.t('model.upload')}
+                  <input type="file" accept=".glb,.gltf,.obj,.ply,.spz,.splat" style={{ display: 'none' }} onChange={onFile} />
+                </label>
+              </div>
+              <Field label={p.t('model.mesh') + ' / ' + p.t('model.gaussian')} hint={p.t('model.hint')}>
+                <Segmented
+                  block
+                  value={p.modelKind}
+                  onChange={(v) => p.setModelKind(v as ModelKind)}
+                  options={[{ label: p.t('model.mesh'), value: 'mesh' }, { label: p.t('model.gaussian'), value: 'gaussian' }]}
+                />
+              </Field>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {/* ── 调整态：只放模型调整工具，干净不混杂 ── */}
+          <Field label={p.t('model.transform')} hint={p.t('model.transformHint')}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button
+                type={p.transformMode === 'rotate' ? 'primary' : 'default'}
+                icon={<ReloadOutlined />}
+                onClick={() => p.onTransformMode('rotate')}
+              >
+                {p.t('model.rotate')}
+              </Button>
+              <Button
+                type={p.transformMode === 'translate' ? 'primary' : 'default'}
+                icon={<DragOutlined />}
+                onClick={() => p.onTransformMode('translate')}
+              >
+                {p.t('model.move')}
+              </Button>
+              <Button icon={<UndoOutlined />} onClick={p.onResetTransform}>
+                {p.t('model.reset')}
+              </Button>
+            </div>
+          </Field>
+          <Divider style={{ margin: '4px 0' }} />
+          <Button block icon={<SwapOutlined />} onClick={() => setChoosing(true)}>
+            {p.t('model.change')}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function TrajectoryPanel(p: PanelProps) {
+  const { traj, setTraj, t } = p;
+  const est = estimateFrameCount(traj);
+  // 行业口径：每圈相邻画面的重叠率（≥70% 才算合格采集）
+  const overlap = Math.round(ringOverlap(traj.samplesPerRing, p.options.fovDeg ?? 50, aspectNum(p.options.aspect)) * 100);
+  return (
+    <div className="oc-panel-body">
+      {/* ★ 采集预设：把「行业标准」摊到第一行，避免用户自己乱调出不可训的参数 */}
+      <Field label={t('traj.preset')} hint={t('traj.presetHint')}>
+        <div className="oc-preset-row">
+          {TRAJ_PRESETS.map((pr) => {
+            const cfg = { ...traj, ...pr.patch };
+            const on = matchPreset(traj, pr);
+            return (
+              <button
+                key={pr.key}
+                type="button"
+                className={'oc-preset' + (on ? ' is-active' : '')}
+                title={t(pr.descKey)}
+                onClick={() => setTraj(cfg)}
+              >
+                <span className="oc-preset-name">{t(pr.labelKey)}</span>
+                <span className="oc-preset-frames">{estimateFrameCount(cfg)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </Field>
+
+      <Field label={t('traj.mode')}>
+        <Segmented
+          value={traj.mode}
+          onChange={(v) => setTraj({ ...traj, mode: v as TrajectoryMode })}
+          options={[
+            { label: t('traj.horizontal'), value: 'horizontal' },
+            { label: t('traj.spherical'), value: 'spherical' },
+            { label: t('traj.fibonacci'), value: 'fibonacci' },
+          ]}
+        />
+      </Field>
+
+      <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
+        <Segmented
+          value={traj.azimuthSpanDeg >= 360 ? 360 : 180}
+          onChange={(v) => setTraj({ ...traj, azimuthSpanDeg: Number(v) })}
+          options={[{ label: t('traj.full'), value: 360 }, { label: t('traj.half'), value: 180 }]}
+        />
+      </Field>
+
+      {traj.mode === 'spherical' && (
+        <>
+          <Field label={t('traj.bandGap')} hint={t('traj.bandHint')}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Select
+                value={traj.bandGapDeg}
+                style={{ flex: 1 }}
+                onChange={(v) => setTraj({ ...traj, bandGapDeg: v })}
+                options={[5, 10, 15, 20, 30, 45, 60].map((d) => ({ label: `${d}°`, value: d }))}
+              />
+              <InputNumber min={5} max={90} step={1} value={traj.bandGapDeg} title={t('traj.custom')}
+                style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, bandGapDeg: v ?? 30 })} />
+            </div>
+          </Field>
+          <Field label={t('traj.samples')}>
+            <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
+              onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />
+          </Field>
+          <Field label={t('traj.elevation')}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <InputNumber min={-90} max={90} value={traj.elevationMinDeg} style={{ width: '50%' }}
+                onChange={(v) => setTraj({ ...traj, elevationMinDeg: v ?? -75 })} />
+              <InputNumber min={-90} max={90} value={traj.elevationMaxDeg} style={{ width: '50%' }}
+                onChange={(v) => setTraj({ ...traj, elevationMaxDeg: v ?? 75 })} />
+            </div>
+          </Field>
+        </>
+      )}
+
+      {traj.mode === 'fibonacci' && (
+        <Field label={t('traj.fibCount')}>
+          <InputNumber min={8} max={2000} value={traj.fibonacciCount} style={{ width: '100%' }}
+            onChange={(v) => setTraj({ ...traj, fibonacciCount: v ?? 200 })} />
+        </Field>
+      )}
+
+      <Field label={t('traj.radius')} hint={t('traj.radiusHint', { v: traj.radiusScale.toFixed(2) })}>
+        {/* ★ 下限放到 0.3：高斯/数字人模型的包围球常被外围稀疏点撑大，
+            用户需要能把相机明显拉近（<1 拉近），否则只能拍出"小黑点"素材 */}
+        <Slider min={0.3} max={2} step={0.05} value={traj.radiusScale}
+          onChange={(v) => setTraj({ ...traj, radiusScale: v })} />
+      </Field>
+
+      <Divider style={{ margin: '12px 0' }} />
+      <div className="oc-est-frames">
+        {t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b>
+      </div>
+      <div className="oc-field-hint">{t('qa.hint')}</div>
+    </div>
+  );
+}
+
+function QualityPanel(p: PanelProps) {
+  const { options, setOptions, t } = p;
+  return (
+    <div className="oc-panel-body">
+      <Field label={t('quality.background')} hint={t('quality.clean')}>
+        <div className="oc-bg-row">
+          {BG_PRESETS.map((b) => (
+            <button key={b.key} type="button"
+              className="oc-bg-swatch"
+              onClick={() => setOptions({ background: b.color })}
+              style={{
+                background: b.color,
+                borderColor: options.background.toLowerCase() === b.color.toLowerCase() ? '#4da3ff' : '#3a4655',
+              }} />
+          ))}
+          <ColorPicker
+            size="small"
+            value={options.background}
+            onChange={(c) => setOptions({ background: c.toHexString() })}
+            className="oc-bg-picker"
+          />
+        </div>
+      </Field>
+      <Field label={t('quality.hideGrid')}>
+        <Switch checked={options.hideGridOnCapture} onChange={(v) => setOptions({ hideGridOnCapture: v })} />
+      </Field>
+      <Field label={t('quality.alpha')} hint={t('quality.alphaHint')}>
+        <Switch checked={!!options.transparent} disabled={options.format === 'jpeg'}
+          onChange={(v) => setOptions({ transparent: v })} />
+      </Field>
+      <Divider style={{ margin: '12px 0' }} />
+      <div className="oc-field-hint">{t('quality.help')}</div>
+    </div>
+  );
+}
+
+function OutputPanel(p: PanelProps) {
+  const {
+    options, setOptions, t, onDownloadZip, packaging,
+    framesCount, memoryEstimate, videoSupport, videoing, onDownloadVideo,
+  } = p;
+  const res = aspectDims(options.aspect, options.captureHeight);
+  return (
+    <div className="oc-panel-body">
+      <div className="oc-current-row">
+        <span className="oc-current-label">{t('output.framesReady')}</span>
+        <span className="oc-current-value">{framesCount} 帧 · 预计 ≈{memoryEstimate}</span>
+      </div>
+      <Field label={t('output.resolution')} hint={t('output.resHint')}>
+        <div className="oc-res-badge">{res.w} × {res.h} px</div>
+      </Field>
+      {/* 画幅只由顶部胶囊统一控制（避免同一参数两处入口），此处仅显示联动结果 */}
+      <Field label={t('output.height')}>
+        <InputNumber min={256} max={4096} step={64} value={options.captureHeight} style={{ width: '100%' }}
+          onChange={(v) => setOptions({ captureHeight: v ?? 720 })} />
+      </Field>
+      <Divider style={{ margin: '12px 0' }} />
+      <Button type="primary" block icon={<DownloadOutlined />} loading={packaging} onClick={onDownloadZip}>
+        {t('output.zip')}
+      </Button>
+      <Button block icon={<PlayCircleOutlined />} loading={videoing} disabled={!videoSupport.supported}
+        onClick={onDownloadVideo} style={{ marginTop: 8 }}>
+        {t('output.videoBtn')}
+      </Button>
+      <div className="oc-field-hint" style={{ marginTop: 8 }}>
+        {videoSupport.supported
+          ? t('output.videoHint', { fmt: videoSupport.label, fps: options.fps ?? 30 })
+          : t('msg.videoUnsupported')}
+      </div>
+      <div className="oc-field-hint">{t('output.colmapHint')}</div>
+    </div>
+  );
+}
+
+export function RightPanel(props: PanelProps & {
+  tab: TabKey;
+  locked?: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}) {
+  const { tab, t, locked, collapsed, onToggleCollapse } = props;
+  const titleMap: Record<TabKey, string> = {
+    model: t('model.title'), trajectory: t('traj.title'), quality: t('quality.title'), output: t('output.title'),
+  };
+
+  // ★ 收缩态：右侧窄胶囊，只占 36px，露出更多视口；录制中也可用（不改任何参数）
+  if (collapsed) {
+    return (
+      <button type="button" className="oc-panel-toggle is-collapsed"
+        onClick={onToggleCollapse} title={t('panel.expand')}>
+        <DoubleLeftOutlined />
+        <span>{titleMap[tab]}</span>
+      </button>
+    );
+  }
+  return (
+    <div className="oc-rightpanel">
+      <div className="oc-panel-head">
+        <div className="oc-panel-title">
+          {titleMap[tab]}
+          {locked && <span className="oc-panel-lock-badge">{t('panel.locked')}</span>}
+        </div>
+        <button type="button" className="oc-panel-toggle"
+          onClick={onToggleCollapse} title={t('panel.collapse')}>
+          <DoubleRightOutlined />
+        </button>
+      </div>
+      {tab === 'model' && <ModelPanel {...props} />}
+      {tab === 'trajectory' && <TrajectoryPanel {...props} />}
+      {tab === 'quality' && <QualityPanel {...props} />}
+      {tab === 'output' && <OutputPanel {...props} />}
+    </div>
+  );
+}

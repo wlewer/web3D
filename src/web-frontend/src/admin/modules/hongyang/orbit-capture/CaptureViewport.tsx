@@ -1,0 +1,1203 @@
+// 环绕采集 3D 视口引擎（独立组件，零官方改动）
+// 复用项目已验证范式：SparkRenderer + SplatMesh 渲染高斯；THREE 加载网格。
+// ★ 第三人称视角（用户定调）：观察相机 viewCamera 永远不动，模型居中静止；
+//   出帧相机 captureCamera 独立沿球面轨迹运动，场景里用「蓝色采集相机」可视化它的位置。
+//   黄色 = 计划机位 / 轨迹环；蓝色 = 已执行抽帧 + 当前执行相机。两者绝不混色。
+// 暴露命令式句柄：loadModel / setGridVisible / showTrajectoryViz / captureFrame / fitCamera 等。
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+import type { CameraPose, CaptureOptions, ModelBounds, ModelKind } from './core/types';
+import type { MotionClip, MotionSettings } from './core/motion';
+import { proceduralAt } from './core/motion';
+import { captureDistance } from './core/trajectory';
+
+export type TransformMode = 'none' | 'rotate' | 'translate';
+
+export interface CaptureViewportHandle {
+  /** sourceName：原始文件名/URL（blob: 链接无扩展名时用于类型判定） */
+  loadModel: (url: string, kind?: ModelKind, sourceName?: string) => Promise<void>;
+  hasModel: () => boolean;
+  getBounds: () => ModelBounds | null;
+  fitCamera: () => void;
+  // ── 4D 动态来源（骨骼动画 / 程序化）──
+  /** 当前模型里解析出的 glTF 动画片段（无动画返回空数组） */
+  getMotions: () => MotionClip[];
+  /** 应用动态来源：骨骼动画切 clip 并归零；程序化按公式摆位；静态回落到加载姿态 */
+  setMotion: (m: MotionSettings) => void;
+  /** ★ 确定性 seek：把动态场景精确推到 t 秒（4D 出帧时每个时刻调用一次） */
+  seekMotion: (tSec: number) => void;
+  /** 恢复正常姿态 / 动画起点（抽帧结束后调用，避免画面停在随机帧） */
+  resetMotion: () => void;
+  /** 变换工具：rotate=旋转手柄 / translate=移动手柄 / none=收起（对齐官方编辑器交互） */
+  setTransformMode: (mode: TransformMode) => void;
+  /** 复位模型到加载时的位置/姿态（纠正倒立等误操作） */
+  resetModelTransform: () => void;
+  setGridVisible: (v: boolean) => void;
+  setBackground: (color: string) => void;
+  /** 轨迹穹顶可视化：机位点 + 俯仰带圈线（rings 由 ringSegments 生成，与真实机位同半径） */
+  showTrajectoryViz: (poses: CameraPose[], rings?: [number, number, number][][]) => void;
+  /** 已拍机位高亮：前 done 个点标成蓝色，并把蓝色采集相机移到当前执行机位 */
+  setTrajectoryProgress: (done: number) => void;
+  /**
+   * ★ 4D 固定机位阵列可视化：把 N 台相机**全部摆出来并固定**（每台一个机身 + 视锥）。
+   * 与 3DGS 的「一条环绕轨迹 + 一台飞行相机」是两套语义：
+   * 4D 的相机从开拍前就固定在空中，全程不动，只有时间轴在推进。
+   */
+  showRigViz: (cams: { camId: string; pose: CameraPose }[]) => void;
+  /** 4D 执行进度：高亮当前正在出帧的那台机位（其余保持待拍色） */
+  setRigActive: (index: number) => void;
+  /** 4D 采集完成：整圈机位全部标成「已拍」 */
+  setRigAllDone: () => void;
+  /** 诊断：当前画布上摆了多机位阵列没有、共几台、正在出帧的是第几台 */
+  getRigVizInfo: () => { cams: number; active: number };
+  /** ★ 4D 录制中：每台机位的蓝色光点闪烁（呼吸灯），直观看到「哪几台在录、哪台正在出帧」 */
+  setRigBlink: (on: boolean) => void;
+  /** 第三人称执行层：把轨迹机位投影到「观察相机」的归一化屏幕坐标（0~1） */
+  projectTrajectory: () => {
+    points: { x: number; y: number; visible: boolean }[];
+    center: { x: number; y: number } | null;
+  };
+  clearTrajectoryViz: () => void;
+  setInteractive: (v: boolean) => void;
+  /** 录制中让 animate 让出 spark 串行队列（仍执行 controls.update，第三人称可拖拽） */
+  setSuspended: (v: boolean) => void;
+  /** 诊断/回归：观察相机是否可交互 + 当前位置（验证录制期间第三人称仍可自由拖拽） */
+  getViewState: () => { enabled: boolean; position: [number, number, number] };
+  /** 录制中隐藏 3D 舞台杂项（网格 / 轴线 / 黄色轨迹环），画面只留模型 + 蓝色执行层 */
+  setStageClean: (v: boolean) => void;
+  /** 用户主动拖拽观察镜头后同步重绘一帧并返回快照（不排 spark 队列，不引入闪烁/自转） */
+  refreshFreeze: () => string;
+  /** 截取当前主视口画面（录制开始时生成冻结快照） */
+  snapshot: () => string;
+  /** 抽一帧：用独立出帧相机渲染，直接返回 Blob（不走 base64 dataURL） */
+  captureFrame: (pose: CameraPose, opts: {
+    background?: string; hideGrid?: boolean; width?: number; height?: number;
+    format?: 'png' | 'jpeg'; transparent?: boolean; fov?: number;
+  }) => Promise<Blob>;
+  /** 第三人称预览：观察相机不动，只让蓝色采集相机沿轨迹绕模型飞 */
+  playPreview: (poses: CameraPose[], fps?: number) => void;
+  stopPreview: () => void;
+  dispose: () => void;
+}
+
+interface Props {
+  options: CaptureOptions;
+  onModelLoaded?: () => void;
+  /** 视口自动识别出真实模型类型时回调（如 .ply 高斯被误选成网格）→ 页面纠正类型标签 */
+  onModelKindDetected?: (k: ModelKind) => void;
+  /** 模型解析出的 glTF 动画片段（无动画回调空数组）→ 页面据此判断能否做 4D 骨骼动画素材 */
+  onMotionsDetected?: (clips: MotionClip[]) => void;
+  onError?: (msg: string) => void;
+  /** 拖拽变换结束（松手）后回调：包围球已重算，页面借此刷新轨迹可视化 */
+  onBoundsChanged?: () => void;
+  // —— 视口内浮层文案（由页面注入，视口按内部真实状态渲染）——
+  /** 模型类型标签文案（高斯/网格） */
+  modelKindLabel?: string;
+  /** 当前模型名 */
+  modelLabel?: string;
+  /** 空状态主标题 */
+  emptyTitle?: string;
+  /** 空状态副提示 */
+  emptyHint?: string;
+  /** 加载中提示文案 */
+  loadingText?: string;
+  /** 输出画幅宽高比（用于视口内取景安全框，DOM 浮层不进帧） */
+  frameAspect?: number;
+  /** 模块 i18n（视口内错误信息不再硬编码中文） */
+  t?: (k: string) => string;
+}
+
+const BG_DEFAULT = '#0d1117';
+/** 计划轨迹 / 未拍机位：琥珀黄 */
+const VIZ_AMBER = 0xffb547;
+/** 已执行抽帧 / 采集相机：蓝 */
+const VIZ_BLUE = 0x2f81f7;
+/** 当前执行机位：亮蓝 */
+const VIZ_BLUE_BRIGHT = 0x8ecbff;
+/** 程序化自转轴（Y-up）与复用四元数（每帧不新建对象，避免 GC 抖动） */
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const SPIN_Q = new THREE.Quaternion();
+
+/** 卸载轨迹可视化组并释放 GPU 资源（反复切换轨迹时防几何体/材质泄漏） */
+function disposeVizGroup(scene: THREE.Scene | null, group: THREE.Group | null): void {
+  if (!scene || !group) return;
+  scene.remove(group);
+  group.traverse((o) => {
+    const obj = o as THREE.Mesh | THREE.Points | THREE.Line;
+    obj.geometry?.dispose?.();
+    const mat = obj.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+    else mat?.dispose?.();
+  });
+}
+
+/**
+ * 蓝色「采集相机」可视化模型：机身 + 镜头 + 视锥线 + 执行光点。
+ * 仅用于第三人称观察，不参与任何出帧渲染；随当前执行机位绕模型运动。
+ * Object3D.lookAt() 让本地 +Z 指向目标，因此镜头/视锥统一放在 +Z 侧。
+ */
+function makeCaptureRig(radius: number): THREE.Group {
+  const s = Math.max(0.04, radius * 0.075);
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(s * 1.3, s * 0.95, s * 1.5),
+    new THREE.MeshBasicMaterial({ color: VIZ_BLUE }),
+  );
+  body.position.z = -s * 0.35;
+  g.add(body);
+  const lens = new THREE.Mesh(
+    new THREE.CylinderGeometry(s * 0.42, s * 0.5, s * 0.6, 12),
+    new THREE.MeshBasicMaterial({ color: VIZ_BLUE_BRIGHT }),
+  );
+  lens.rotation.x = Math.PI / 2; // 圆柱默认沿 Y，转成沿 Z（镜头朝 +Z 指向模型）
+  lens.position.z = s * 0.68;
+  g.add(lens);
+
+  // 视锥：从镜头前端向目标方向张开的四棱锥线框（淡蓝，明确「正在朝模型拍」）
+  const d = s * 2.8, w = s * 1.6, h = s * 1.1;
+  const origin = new THREE.Vector3(0, 0, s * 0.98);
+  const corners = [
+    new THREE.Vector3(-w, -h, d), new THREE.Vector3(w, -h, d),
+    new THREE.Vector3(w, h, d), new THREE.Vector3(-w, h, d),
+  ];
+  const seg: number[] = [];
+  for (const c of corners) seg.push(origin.x, origin.y, origin.z, c.x, c.y, c.z);
+  for (let i = 0; i < 4; i++) {
+    const a = corners[i], b = corners[(i + 1) % 4];
+    seg.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  g.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: VIZ_BLUE_BRIGHT, transparent: true, opacity: 0.6 })));
+
+  // 执行光点：当前正在抽帧的机位始终带一个亮蓝光球
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(s * 0.3, 12, 10),
+    new THREE.MeshBasicMaterial({ color: VIZ_BLUE_BRIGHT }),
+  );
+  core.position.z = s * 1.02;
+  g.add(core);
+  g.traverse((o) => { o.renderOrder = 3; });
+  return g;
+}
+
+/** 4D 机位标记的三态：待拍 / 正在出帧 / 已拍 */
+type RigMarkerState = 'idle' | 'active' | 'done';
+
+/**
+ * 4D 阵列里的单台机位标记（轻量版相机：机身 + 视锥线框 + 前部光点）。
+ *
+ * ★ 为什么要单独一个轻量实现、不复用 makeCaptureRig：
+ *   4D 一屏要同时显示 4~24 台，makeCaptureRig 每台含 2 个 Mesh + 1 组线段 + 3 个材质，
+ *   24 台就是上百个 draw call；这里每台只有 1 个 Mesh（机身）+ 1 组线段 + 1 个光点，
+ *   材质独立（要单独改色），几何体尺寸由模型半径统一缩放。
+ *
+ * 朝向：机身本地 +Z 指向模型中心（由 showRigViz 里的 lookAt 设置），
+ * 因此视锥统一往 +Z 张开 —— 一眼能看出「这台相机朝哪拍、拍多大范围」。
+ */
+function makeRigMarker(size: number): {
+  group: THREE.Group;
+  setState: (s: RigMarkerState) => void;
+  /** 前部光点材质：录制时由 animate 逐帧闪烁（每台相位不同） */
+  coreMat: THREE.MeshBasicMaterial;
+} {
+  const s = Math.max(0.02, size);
+  const g = new THREE.Group();
+  const bodyMat = new THREE.MeshBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.5 });
+  g.add(new THREE.Mesh(new THREE.BoxGeometry(s * 1.2, s * 0.9, s * 1.4), bodyMat));
+
+  const d = s * 2.6;
+  const w = s * 1.35;
+  const h = s * 0.95;
+  const origin = new THREE.Vector3(0, 0, s * 0.7);
+  const corners = [
+    new THREE.Vector3(-w, -h, d), new THREE.Vector3(w, -h, d),
+    new THREE.Vector3(w, h, d), new THREE.Vector3(-w, h, d),
+  ];
+  const seg: number[] = [];
+  for (const c of corners) seg.push(origin.x, origin.y, origin.z, c.x, c.y, c.z);
+  for (let i = 0; i < 4; i++) {
+    const a = corners[i];
+    const b = corners[(i + 1) % 4];
+    seg.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  const frameMat = new THREE.LineBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.38 });
+  g.add(new THREE.LineSegments(fg, frameMat));
+
+  const coreMat = new THREE.MeshBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.45 });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(s * 0.26, 10, 8), coreMat);
+  core.position.z = s * 0.95;
+  g.add(core);
+  g.traverse((o) => { o.renderOrder = 3; });
+
+  const setState = (st: RigMarkerState): void => {
+    const col = st === 'active' ? VIZ_BLUE_BRIGHT : VIZ_BLUE;
+    bodyMat.color.setHex(col);
+    bodyMat.opacity = st === 'active' ? 1 : st === 'done' ? 0.85 : 0.45;
+    frameMat.color.setHex(col);
+    frameMat.opacity = st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34;
+    coreMat.color.setHex(st === 'active' ? 0xffffff : col);
+    coreMat.opacity = st === 'idle' ? 0.4 : 1;
+    // 当前机位稍稍放大：24 台同屏时靠尺寸差比靠颜色更容易一眼定位
+    g.scale.setScalar(st === 'active' ? 1.45 : 1);
+  };
+  setState('idle');
+  return { group: g, setState, coreMat };
+}
+
+/** 探测 PLY 文件头是否 3DGS 高斯属性（供 .ply 二义性判定；导出以便独立验证） */export async function isGaussianPly(url: string): Promise<boolean> {
+  try {
+    // 只读文件头 64KB：大 PLY 可能几百 MB，整块 arrayBuffer() 会爆内存；读完立即 cancel 响应体
+    const isBlob = url.startsWith('blob:');
+    const resp = await fetch(url, isBlob ? undefined : { headers: { Range: 'bytes=0-65535' } });
+    if (!resp.ok && resp.status !== 206) return false;
+    const reader = resp.body?.getReader();
+    let buf = new Uint8Array(0);
+    if (reader) {
+      while (buf.length < 65536) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const merged = new Uint8Array(buf.length + value.length);
+        merged.set(buf, 0);
+        merged.set(value, buf.length);
+        buf = merged.length > 65536 ? merged.subarray(0, 65536) : merged;
+      }
+      try { await reader.cancel(); } catch { /* 已读完或不支持取消，忽略 */ }
+    } else {
+      buf = new Uint8Array(await resp.arrayBuffer()).subarray(0, 65536);
+    }
+    const text = new TextDecoder('latin1').decode(buf);
+    const h = text.toLowerCase();
+    return h.includes('ply') && (h.includes('scale_0') || h.includes('rot_0') || h.includes('f_dc_0') || h.includes('opacity'));
+  } catch {
+    return false;
+  }
+}
+
+/** 由对象（网格或高斯 SplatMesh）推包围球；高斯无标准几何，用 Spark 的 getBoundingBox() 方法 */
+function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean): ModelBounds | null {
+  const finalize = (b: THREE.Box3): ModelBounds | null => {
+    const size = b.getSize(new THREE.Vector3());
+    const center = b.getCenter(new THREE.Vector3());
+    const radius = Math.max(size.x, size.y, size.z) / 2;
+    if (!isFinite(radius) || radius <= 0) return null;
+    return { center: [center.x, center.y, center.z], radius };
+  };
+
+  if (isGauss) {
+    const m = obj as unknown as {
+      getBoundingBox?: (centersOnly?: boolean) => THREE.Box3;
+      boundingBox?: THREE.Box3;
+      boundingSphere?: THREE.Sphere;
+    };
+    let box: THREE.Box3 | null = null;
+    // ★ Spark SplatMesh 的包围盒是**方法** getBoundingBox(centers_only)（非属性）；centers-only 低估外沿 → 半径补 10%
+    const mb = m.getBoundingBox?.(true);
+    if (mb && isFinite(mb.min.x)) box = mb.clone();
+    if (!box && m.boundingBox && isFinite(m.boundingBox.min.x)) box = m.boundingBox.clone();
+    if (box) {
+      // 局部盒套世界变换（覆盖 SPZ Y-up 翻转与用户拖拽旋转/移动后的重算）
+      (obj as THREE.Object3D).updateWorldMatrix(true, false);
+      box.applyMatrix4((obj as THREE.Object3D).matrixWorld);
+      const fin = finalize(box);
+      if (fin) return { center: fin.center, radius: fin.radius * 1.1 }; // centers-only 低估外沿补偿
+    }
+    if (m.boundingSphere && isFinite(m.boundingSphere.radius)) {
+      const c = m.boundingSphere.center;
+      const rad = m.boundingSphere.radius;
+      return finalize(new THREE.Box3(
+        new THREE.Vector3(c.x - rad, c.y - rad, c.z - rad),
+        new THREE.Vector3(c.x + rad, c.y + rad, c.z + rad),
+      ));
+    }
+    // 退化兜底：拿不到任何包围信息时不中断流程，按单位球环绕（不遮不裁，可后续手动调整）
+    const c = new THREE.Vector3();
+    (obj as THREE.Object3D).getWorldPosition(c);
+    return { center: [c.x, c.y, c.z], radius: 1 };
+  }
+
+  return finalize(new THREE.Box3().setFromObject(obj as THREE.Object3D));
+}
+
+export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, modelKindLabel, modelLabel, emptyTitle, emptyHint, loadingText, frameAspect, t }, ref) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  /** 观察相机（第三人称）：绑定 OrbitControls，抽帧/预览期间绝不移动 */
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  /** 出帧相机：独立于观察相机，逐帧沿轨迹摆位并渲染成素材 */
+  const captureCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const sparkRef = useRef<SparkRenderer | null>(null);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const axisXRef = useRef<THREE.Line | null>(null); // 红 X 轴（官方 SuperSplat 同款世界坐标面板）
+  const axisZRef = useRef<THREE.Line | null>(null); // 蓝 Z 轴
+  const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
+  const boundsRef = useRef<ModelBounds | null>(null);
+  // ── 动态来源（4D 的时间维度）──
+  /** glTF 骨骼动画混合器（只有带 animations 的 glb/gltf 才会有） */
+  const mixerRef = useRef<THREE.AnimationMixer | null>(null);
+  /** 模型自带动画片段（gltf.animations 原样保存，索引即 clipIndex） */
+  const clipsRef = useRef<THREE.AnimationClip[]>([]);
+  const actionRef = useRef<THREE.AnimationAction | null>(null);
+  /** 当前动态来源配置（页面保存的 4D 参数） */
+  const motionRef = useRef<MotionSettings>({ source: 'static', clipIndex: 0, spinTurnsPerSec: 0, bobAmpRatio: 0, bobHz: 0.5 });
+  /** 程序化的「静止基准姿态」：浮动/自转都在它之上叠加，绝不覆盖用户手工调整 */
+  const motionBaseRef = useRef<{ pos: THREE.Vector3; quat: THREE.Quaternion; scale: THREE.Vector3 } | null>(null);
+  /** 程序化 / 实时播放用的自有时间轴（不受 spark 队列影响） */
+  const motionTimeRef = useRef(0);
+  const motionLastRef = useRef(0);
+  const transformModeRef = useRef<TransformMode>('none');
+  const vizRef = useRef<THREE.Group | null>(null);
+  /** 蓝色采集相机（可视化，不参与出帧） */
+  const rigRef = useRef<THREE.Group | null>(null);
+  /** 轨迹机位点缓存（用于「已拍/未拍」着色） */
+  const vizPosesRef = useRef<CameraPose[]>([]);
+  const vizProgressRef = useRef<THREE.Points | null>(null);
+  /** 4D 阵列的机位标记（与轨迹点互斥：4D 用标记组，3DGS 用点云） */
+  const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; coreMat: THREE.MeshBasicMaterial }[]>([]);
+  /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
+  const rigActiveRef = useRef(-1);
+  /** ★ 机位闪烁灯开关：录制中每台相机的光点按各自相位呼吸闪烁（一眼看出「都在录、哪台在出帧」） */
+  const rigBlinkRef = useRef(false);
+  const rafRef = useRef<number>(0);
+  const previewStopRef = useRef(false);
+  const sparkFailedRef = useRef(false);
+  const modelIsGaussianRef = useRef(false);
+  const renderingLockRef = useRef(false); // 帧同步锁：防 spark.update() 异步堆积耗尽累加器池（SparkViewer 同款防护）
+  const sparkQueueRef = useRef<Promise<void>>(Promise.resolve()); // Spark 渲染串行队列（animate 与 captureFrame 共用）
+  const suspendRef = useRef(false); // 抽帧挂起：实时渲染让位给 captureFrame
+  // ★ 视口内部真实状态：空状态提示 / 模型标签据此渲染（不依赖页面 state 跨组件同步，杜绝"模型已渲染但提示未隐藏"）
+  const [modelPresent, setModelPresent] = useState(false);
+  const [modelBusy, setModelBusy] = useState(false);
+  const tcRef = useRef<TransformControls | null>(null); // 旋转/移动变换手柄（官方编辑器同款）
+  const tcHelperRef = useRef<THREE.Object3D | null>(null);
+  const initTransformRef = useRef<{ pos: THREE.Vector3; quat: THREE.Quaternion; scale: THREE.Vector3 } | null>(null); // 加载时初始姿态（供复位）
+  // 输出画幅取景框：按输出宽高比在视口内画最大内接矩形（DOM 浮层，不进帧图）
+  const [guideSize, setGuideSize] = useState<{ w: number; h: number } | null>(null);
+
+  // —— 初始化场景（仅一次）——
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 500;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(options.background || BG_DEFAULT);
+    sceneRef.current = scene;
+
+    // 第三人称观察相机：用户可自由 Orbit，模型始终居中不动
+    const camera = new THREE.PerspectiveCamera(50, width / height, 0.01, 5000);
+    camera.position.set(0, 1.2, 4);
+    camera.up.set(0, 1, 0);
+    cameraRef.current = camera;
+
+    // 出帧相机：只在 captureFrame 里被摆位/改分辨率，与观察相机完全解耦
+    const captureCam = new THREE.PerspectiveCamera(50, width / height, 0.01, 5000);
+    captureCam.up.set(0, 1, 0);
+    captureCameraRef.current = captureCam;
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true, // 支持「透明背景帧」（masks 抠图前提）；常规 scene.background 为纯色时仍不透明
+      preserveDrawingBuffer: true, // 关键：保证 toDataURL/toBlob 捕获正确
+      powerPreference: 'high-performance',
+    });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    rendererRef.current = renderer;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    dir.position.set(5, 8, 5);
+    scene.add(dir);
+    const fill = new THREE.DirectionalLight(0xaabbff, 0.4);
+    fill.position.set(-4, -2, -4);
+    scene.add(fill);
+
+    // 世界坐标面板（借鉴官方 SuperSplat 编辑器观感）：暗色中性灰细网格 + 红 X 轴 / 蓝 Z 轴贯穿原点
+    const grid = new THREE.GridHelper(40, 40, 0x3d434c, 0x282d34);
+    (grid.material as THREE.Material).transparent = true;
+    (grid.material as THREE.Material).opacity = 0.85;
+    gridRef.current = grid;
+    scene.add(grid);
+    const mkAxisLine = (a: 'x' | 'z', color: number): THREE.Line => {
+      const pts = a === 'x'
+        ? [new THREE.Vector3(-20, 0, 0), new THREE.Vector3(20, 0, 0)]
+        : [new THREE.Vector3(0, 0, -20), new THREE.Vector3(0, 0, 20)];
+      const g = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }));
+      line.renderOrder = 1;
+      return line;
+    };
+    axisXRef.current = mkAxisLine('x', 0xe23a3a);
+    axisZRef.current = mkAxisLine('z', 0x2f6bff);
+    scene.add(axisXRef.current, axisZRef.current);
+
+    const spark = new SparkRenderer({ renderer });
+    sparkRef.current = spark;
+    scene.add(spark);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enablePan = false;
+    controls.minDistance = 0.2;
+    controls.maxDistance = 200;
+    controlsRef.current = controls;
+
+    // 旋转/移动变换手柄（官方编辑器同款）：拖拽时与 OrbitControls 互斥；松手重算包围球
+    const tc = new TransformControls(camera, renderer.domElement);
+    tc.setSize(0.85);
+    tc.addEventListener('dragging-changed', (e) => {
+      const dragging = (e as unknown as { value: boolean }).value;
+      controls.enabled = !dragging;
+      if (!dragging) {
+        recomputeBounds();
+        captureMotionBase(); // 用户手调后的姿态成为程序化运动的新基准
+        onBoundsChanged?.();
+      }
+    });
+    const tcHelper = typeof (tc as unknown as { getHelper?: () => THREE.Object3D }).getHelper === 'function'
+      ? (tc as unknown as { getHelper: () => THREE.Object3D }).getHelper()
+      : (tc as unknown as THREE.Object3D);
+    tcHelper.visible = false;
+    tcHelper.traverse((o) => { o.renderOrder = 999; });
+    scene.add(tcHelper);
+    tcRef.current = tc;
+    tcHelperRef.current = tcHelper;
+
+    const animate = () => {
+      rafRef.current = requestAnimationFrame(animate);
+      // ★ 4D 机位闪烁灯：录制中每台相机的光点按各自相位呼吸（挂起分支也要更新，
+      //   否则录制时 animate 提前 return，灯就不会闪）。
+      //   当前出帧的那台亮蓝高亮由 applyRigActive 负责，这里的闪烁覆盖全部机位。
+      if (rigBlinkRef.current && rigMarkersRef.current.length > 0) {
+        const now = performance.now() / 1000;
+        rigMarkersRef.current.forEach((m, i) => {
+          m.coreMat.opacity = 0.22 + 0.78 * Math.abs(Math.sin(now * 2.8 + i * 0.9));
+        });
+      }
+      // ★ 录制中：animate 让出 spark 串行队列给 captureFrame（每帧末由 captureFrame 重绘观察相机），
+      //   但仍执行 controls.update() → 第三人称观察镜头在录制期间可以正常拖拽 / 缩放。
+      if (suspendRef.current) {
+        controls.update();
+        return;
+      }
+      const cam = cameraRef.current;
+      const r = rendererRef.current;
+      const sc = sceneRef.current;
+      if (!cam || !r || !sc) return;
+      controls.update();
+      // ★ 动态来源实时预览：不抽帧时让用户直接看到「时间在走」（骨骼动画 / 程序化）。
+      //   只读 refs，不依赖 state，挂在首帧闭包里也不会读到过期值。
+      syncLiveMotion();
+      if (modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current && !renderingLockRef.current) {
+        // 帧同步锁 + 串行队列：前一次 spark.update 未完成则本帧走普通渲染（对齐项目 SparkViewer 已验证范式）
+        renderingLockRef.current = true;
+        sparkQueueRef.current = sparkQueueRef.current
+          .then(() => {
+            const sp = sparkRef.current!;
+            return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
+          })
+          .catch(() => { sparkFailedRef.current = true; })
+          .finally(() => { renderingLockRef.current = false; });
+      } else {
+        r.render(sc, cam);
+      }
+    };
+    animate();
+
+    const ro = new ResizeObserver(() => {
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (cameraRef.current && rendererRef.current && w > 0 && h > 0) {
+        cameraRef.current.aspect = w / h;
+        cameraRef.current.updateProjectionMatrix();
+        rendererRef.current.setSize(w, h);
+      }
+    });
+    ro.observe(container);
+
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      ro.disconnect();
+      tcRef.current?.detach();
+      tcRef.current?.dispose();
+      controls.dispose();
+      if (modelRef.current) try { (modelRef.current as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
+      sparkRef.current = null;
+      renderer.dispose();
+      scene.clear();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !frameAspect) return;
+    const compute = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      let fw = w, fh = w / frameAspect;
+      if (fh > h) { fh = h; fw = h * frameAspect; }
+      setGuideSize({ w: Math.round(fw), h: Math.round(fh) });
+    };
+    compute();
+    const roGuide = new ResizeObserver(compute);
+    roGuide.observe(el);
+    return () => roGuide.disconnect();
+  }, [frameAspect]);
+
+  useEffect(() => {
+    if (sceneRef.current) sceneRef.current.background = new THREE.Color(options.background || BG_DEFAULT);
+  }, [options.background]);
+
+  /** 把蓝色采集相机摆到某个机位（第三人称：只动它，不动观察相机） */
+  function moveRigTo(pose?: CameraPose): void {
+    const rig = rigRef.current;
+    if (!rig) return;
+    if (!pose) { rig.visible = false; return; }
+    rig.visible = true;
+    rig.position.set(...pose.position);
+    rig.lookAt(new THREE.Vector3(...pose.target)); // 普通 Object3D 的 +Z 指向目标
+  }
+
+  /** 4D：把第 index 台机位标成「正在出帧」，已过的那几台标成「已拍」 */
+  function applyRigActive(index: number): void {
+    rigActiveRef.current = index;
+    rigMarkersRef.current.forEach((m, i) => {
+      m.setState(i === index ? 'active' : i < index ? 'done' : 'idle');
+    });
+  }
+
+  /** 世界点 → 观察相机的归一化屏幕坐标（0~1）。用于录制冻结画面上的蓝色执行层 */
+  function projectToScreen(p: [number, number, number]): { x: number; y: number; visible: boolean } {
+    const cam = cameraRef.current;
+    if (!cam) return { x: 0.5, y: 0.5, visible: false };
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    const v = new THREE.Vector3(...p).project(cam);
+    return { x: (v.x + 1) / 2, y: (1 - v.y) / 2, visible: v.z > -1 && v.z < 1 };
+  }
+
+  /** 由当前模型对象重算包围球（拖拽移动/旋转后轨迹中心必须跟随，否则环绕拍偏） */
+  function recomputeBounds(): void {
+    const m = modelRef.current;
+    if (!m) return;
+    const b = computeObjectBounds(m, modelIsGaussianRef.current);
+    if (!b) return;
+    boundsRef.current = b;
+    const controls = controlsRef.current;
+    if (controls) controls.target.set(b.center[0], b.center[1], b.center[2]);
+  }
+
+  function fitCamera(): void {
+    const cam = cameraRef.current;
+    const controls = controlsRef.current;
+    const b = boundsRef.current;
+    if (!cam || !controls || !b) return;
+    const [cx, cy, cz] = b.center;
+    // ★ 第三人称总览距离：观察相机必须退到「轨迹球半径的约 2.5 倍」之外，
+    //   才能把整圈黄色轨迹环 + 绕行的蓝色采集相机完整收进画面（旧值 1.18 与抽帧距离几乎相同，
+    //   机位点会投影到视口外，看起来就像模型自己在转 —— 正是用户要求纠正的观感）。
+    // ★ 用观察相机自身的 aspect（容器画幅），而不是输出画幅：出帧相机已独立，两者不再耦合。
+    const d = captureDistance(b, cam.fov, cam.aspect, 2.9);
+    // 轻微俯视增强球面层次；轴心严格取模型中心，保证轨迹球居中
+    cam.position.set(cx, cy + b.radius * 0.35, cz + d);
+    cam.lookAt(cx, cy, cz);
+    cam.updateProjectionMatrix();
+    controls.target.set(cx, cy, cz);
+    controls.update();
+  }
+
+  // ── 动态来源（4D 时间维度）──
+
+  /** 记录「静止基准姿态」：程序化的自转/浮动都在它之上叠加，不会吃掉用户手工调整 */
+  function captureMotionBase(): void {
+    const m = modelRef.current;
+    if (!m) return;
+    motionBaseRef.current = { pos: m.position.clone(), quat: m.quaternion.clone(), scale: m.scale.clone() };
+  }
+
+  function restoreBaseTransform(): void {
+    const m = modelRef.current;
+    const base = motionBaseRef.current;
+    if (!m || !base) return;
+    m.position.copy(base.pos);
+    m.quaternion.copy(base.quat);
+    m.scale.copy(base.scale);
+    m.updateMatrixWorld(true);
+  }
+
+  /** 程序化运动在 t 秒的根节点变换（纯公式，4D 出帧与实时预览共用同一套） */
+  function applyProceduralAt(t: number): void {
+    const m = modelRef.current;
+    const base = motionBaseRef.current;
+    if (!m || !base) return;
+    const cfg = motionRef.current;
+    const { spinRad, bobY } = proceduralAt(t, cfg, boundsRef.current?.radius ?? 1);
+    m.position.set(base.pos.x, base.pos.y + bobY, base.pos.z);
+    m.quaternion.copy(base.quat);
+    if (spinRad) m.quaternion.multiply(SPIN_Q.setFromAxisAngle(Y_AXIS, spinRad));
+    m.updateMatrixWorld(true);
+  }
+
+  /** 实时预览：骨骼动画按帧推进 mixer；程序化按自有时间轴摆位（拖拽手柄时让位给用户） */
+  function syncLiveMotion(): void {
+    const cfg = motionRef.current;
+    if (cfg.source === 'static') return;
+    const now = performance.now();
+    if (!motionLastRef.current) motionLastRef.current = now;
+    // 上限 100ms：切标签页/暂停回来后不让动画一次跳过好几秒
+    const dt = Math.min(0.1, (now - motionLastRef.current) / 1000);
+    motionLastRef.current = now;
+    if (cfg.source === 'skeletal') {
+      mixerRef.current?.update(dt);
+      return;
+    }
+    if (transformModeRef.current !== 'none') return;
+    motionTimeRef.current += dt;
+    applyProceduralAt(motionTimeRef.current);
+  }
+
+  useImperativeHandle(ref, () => ({
+    async loadModel(url: string, kind?: ModelKind, sourceName?: string) {
+      const scene = sceneRef.current;
+      const spark = sparkRef.current;
+      if (!scene || !spark) return;
+      setModelBusy(true);
+      try {
+        if (modelRef.current) {
+          // ★ 换模型必须先停掉旧 mixer：否则旧动画继续驱动已移除对象的骨骼（报错 + 内存泄漏）
+          mixerRef.current?.stopAllAction();
+          mixerRef.current = null;
+          actionRef.current = null;
+          clipsRef.current = [];
+          try { (modelRef.current as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
+          // splat 挂在 spark（scene 子对象）之下，scene.remove 无效 → 用 removeFromParent
+          (modelRef.current as THREE.Object3D).removeFromParent();
+          modelRef.current = null;
+        }
+        // ★ 类型判定（修复：.ply 二义性 + blob: URL 无扩展名 → 旧探测只在 kind===undefined 时才跑，等于死代码）
+        // .ply 既可为网格点云也可为 3DGS 高斯（含 scale_0/f_dc_0 等属性），必须读文件头判定，
+        // 否则用户选「网格」加载高斯 PLY 会走 PLYLoader → 空几何/报错，模型一片空白。
+        const hint = (sourceName || url).toLowerCase();
+        const knownMesh = /\.(glb|gltf|obj)(\?|#|$)/i.test(hint);
+        let isGauss = kind === 'gaussian';
+        if (!isGauss && !knownMesh && await isGaussianPly(url)) isGauss = true;
+        if (kind === undefined && /\.(spz|splat)(\?|#|$)/i.test(hint)) isGauss = true;
+        const isMesh = !isGauss;
+
+        modelIsGaussianRef.current = isGauss;
+        onModelKindDetected?.(isGauss ? 'gaussian' : 'mesh');
+
+        let loaded: THREE.Object3D | SplatMesh;
+        /** glTF 自带的动画片段（骨骼动画 / 节点动画都在这里；.obj/.ply/.spz 恒为空） */
+        let loadedClips: THREE.AnimationClip[] = [];
+        if (isGauss) {
+          const splat = new SplatMesh({ url });
+          await splat.initialized;
+          if (/\.(spz)(\?|#|$)/i.test(hint)) splat.quaternion.set(1, 0, 0, 0); // SPZ Y-up 翻转（SparkViewer 已验证范式）
+          spark.add(splat);
+          loaded = splat;
+        } else if (isMesh) {
+          let obj: THREE.Object3D;
+          if (/\.(glb|gltf)(\?|#|$)/i.test(hint)) {
+            const gltf = await new GLTFLoader().loadAsync(url);
+            obj = gltf.scene;
+            loadedClips = gltf.animations ?? [];
+          } else if (/\.(obj)(\?|#|$)/i.test(hint)) {
+            obj = await new OBJLoader().loadAsync(url);
+          } else {
+            const geo = await new PLYLoader().loadAsync(url);
+            if (!geo.attributes.position || geo.attributes.position.count === 0) {
+              // 关键：PLYLoader 对 .spz/.splat 等非 PLY 数据会静默返回空几何（不抛错）→ 必须显式报错，否则出现"空壳模型"
+              throw new Error(t?.('msg.plyEmpty') ?? 'PLY parse returned empty geometry');
+            }
+            geo.computeVertexNormals();
+            obj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x9aa7b5, metalness: 0.1, roughness: 0.8, side: THREE.DoubleSide }));
+          }
+          scene.add(obj);
+          loaded = obj;
+        } else {
+          throw new Error(t?.('msg.unsupported') ?? 'Unsupported model type');
+        }
+        modelRef.current = loaded;
+        // 记录加载时初始姿态（供「复位」一键纠正倒立/误拖）
+        initTransformRef.current = {
+          pos: loaded.position.clone(),
+          quat: loaded.quaternion.clone(),
+          scale: loaded.scale.clone(),
+        };
+        // ★ 动态来源接线：把 glTF 的 animations 交给 AnimationMixer（4D 逐时刻出帧的基础）
+        clipsRef.current = loadedClips;
+        if (loadedClips.length > 0) mixerRef.current = new THREE.AnimationMixer(loaded);
+        motionTimeRef.current = 0;
+        motionLastRef.current = 0;
+        captureMotionBase();
+        onMotionsDetected?.(loadedClips.map((c, i) => ({
+          index: i,
+          name: c.name || `clip_${i}`,
+          durationSec: Number.isFinite(c.duration) ? c.duration : 0,
+        })));
+
+        const b = computeObjectBounds(loaded, isGauss);
+        if (!b) throw new Error(t?.('msg.badBounds') ?? 'Cannot resolve model bounds');
+        boundsRef.current = b;
+        if (controlsRef.current) controlsRef.current.target.set(b.center[0], b.center[1], b.center[2]);
+        fitCamera();
+        setModelBusy(false);
+        setModelPresent(true);
+        onModelLoaded?.();
+      } catch (e) {
+        setModelBusy(false);
+        setModelPresent(false);
+        onError?.(e instanceof Error ? e.message : String(e));
+      }
+    },
+    hasModel: () => !!modelRef.current,
+    getBounds: () => boundsRef.current,
+    fitCamera,
+    getMotions: () => clipsRef.current.map((c, i) => ({
+      index: i,
+      name: c.name || `clip_${i}`,
+      durationSec: Number.isFinite(c.duration) ? c.duration : 0,
+    })),
+    setMotion(m: MotionSettings) {
+      motionRef.current = m;
+      motionTimeRef.current = 0;
+      motionLastRef.current = 0;
+      const mixer = mixerRef.current;
+      const clips = clipsRef.current;
+      if (mixer) {
+        mixer.stopAllAction();
+        actionRef.current = null;
+      }
+      if (m.source === 'skeletal' && mixer && clips.length > 0) {
+        const idx = Math.min(Math.max(0, m.clipIndex), clips.length - 1);
+        const action = mixer.clipAction(clips[idx]);
+        action.reset();
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        action.play();
+        actionRef.current = action;
+        mixer.setTime(0);
+      } else if (m.source === 'procedural') {
+        applyProceduralAt(0);
+      } else {
+        restoreBaseTransform();
+      }
+    },
+    seekMotion(tSec: number) {
+      const cfg = motionRef.current;
+      const m = modelRef.current;
+      if (!m) return;
+      if (cfg.source === 'skeletal') {
+        const mixer = mixerRef.current;
+        const action = actionRef.current;
+        if (mixer && action) {
+          const dur = action.getClip().duration;
+          // 时间轴长于 clip 时按 clip 循环取模；setTime 内部会把 action.time 归零再推进 t，天然确定性
+          mixer.setTime(dur > 0 ? tSec % dur : tSec);
+        }
+      } else if (cfg.source === 'procedural') {
+        applyProceduralAt(tSec);
+      }
+      m.updateMatrixWorld(true);
+    },
+    resetMotion() {
+      motionTimeRef.current = 0;
+      motionLastRef.current = 0;
+      const mixer = mixerRef.current;
+      if (mixer) mixer.setTime(0);
+      restoreBaseTransform();
+    },
+    setTransformMode(mode: TransformMode) {
+      transformModeRef.current = mode;
+      const tc = tcRef.current;
+      const m = modelRef.current;
+      if (!tc) return;
+      if (mode === 'none' || !m) {
+        tc.detach();
+        if (tcHelperRef.current) tcHelperRef.current.visible = false;
+        // 松手/收起手柄后把当前姿态作为新的基准（程序化叠加不会被「撤销」用户的手调）
+        captureMotionBase();
+        return;
+      }
+      tc.attach(m as THREE.Object3D);
+      tc.setMode(mode === 'rotate' ? 'rotate' : 'translate');
+      if (tcHelperRef.current) tcHelperRef.current.visible = true;
+    },
+    resetModelTransform() {
+      const m = modelRef.current;
+      const init = initTransformRef.current;
+      if (!m || !init) return;
+      m.position.copy(init.pos);
+      m.quaternion.copy(init.quat);
+      m.scale.copy(init.scale);
+      m.updateWorldMatrix(true, false);
+      captureMotionBase();
+      recomputeBounds();
+      onBoundsChanged?.();
+    },
+    setGridVisible(v: boolean) {
+      if (gridRef.current) gridRef.current.visible = v;
+      if (axisXRef.current) axisXRef.current.visible = v;
+      if (axisZRef.current) axisZRef.current.visible = v;
+    },
+    setBackground(color: string) {
+      if (sceneRef.current) sceneRef.current.background = new THREE.Color(color);
+    },
+    showTrajectoryViz(poses: CameraPose[], rings?: [number, number, number][][]) {
+      const scene = sceneRef.current;
+      if (!scene) return;
+      // 先清旧对象（含 GPU 资源），避免反复改轨迹时几何体泄漏
+      disposeVizGroup(scene, vizRef.current);
+      const group = new THREE.Group();
+      const pts = new Float32Array(poses.length * 3);
+      poses.forEach((p, i) => {
+        pts[i * 3] = p.position[0];
+        pts[i * 3 + 1] = p.position[1];
+        pts[i * 3 + 2] = p.position[2];
+      });
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+      // 黄色 = 计划机位（尚未执行）
+      group.add(new THREE.Points(g, new THREE.PointsMaterial({ color: VIZ_AMBER, size: 0.06, sizeAttenuation: true })));
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', new THREE.BufferAttribute(pts.slice(), 3));
+      group.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: VIZ_AMBER, transparent: true, opacity: 0.18 })));
+
+      // 俯仰带圈线（穹顶骨架）：同为黄色系，避免把「计划轨迹」误读成蓝色执行
+      for (const ring of rings ?? []) {
+        if (ring.length < 2) continue;
+        const arr = new Float32Array(ring.length * 3);
+        ring.forEach((p, i) => { arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2]; });
+        const rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+        group.add(new THREE.Line(rg, new THREE.LineBasicMaterial({ color: VIZ_AMBER, transparent: true, opacity: 0.1 })));
+      }
+
+      // 蓝色 = 已执行抽帧：drawRange 随进度增长，叠加在黄色计划点上
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.BufferAttribute(pts.slice(), 3));
+      pg.setDrawRange(0, 0);
+      const progress = new THREE.Points(pg, new THREE.PointsMaterial({ color: VIZ_BLUE, size: 0.13, sizeAttenuation: true }));
+      group.add(progress);
+      vizProgressRef.current = progress;
+
+      // ★ 蓝色采集相机：第三人称视角里绕模型飞的那台「正在拍照的相机」
+      const rig = makeCaptureRig(boundsRef.current?.radius ?? 1);
+      group.add(rig);
+      rigRef.current = rig;
+
+      vizPosesRef.current = poses;
+      vizRef.current = group;
+      scene.add(group);
+      // 3DGS 轨迹模式与 4D 阵列互斥：清掉上一轮的机位标记引用
+      rigMarkersRef.current = [];
+      moveRigTo(poses[0]);
+    },
+    setTrajectoryProgress(done: number) {
+      const p = vizProgressRef.current;
+      const n = Math.max(0, Math.min(vizPosesRef.current.length, Math.floor(done)));
+      if (p) (p.geometry as THREE.BufferGeometry).setDrawRange(0, n);
+      // 当前执行机位：蓝色采集相机跟着走（不动观察相机 → 模型始终居中静止）
+      moveRigTo(n > 0 ? vizPosesRef.current[n - 1] : undefined);
+    },
+    /**
+     * ★ 4D 阵列：N 台相机全部摆出来、全部固定。
+     * 环线只是「它们属于同一个刚性阵列」的视觉提示，不代表相机在移动。
+     */
+    showRigViz(cams: { camId: string; pose: CameraPose }[]) {
+      const scene = sceneRef.current;
+      if (!scene) return;
+      disposeVizGroup(scene, vizRef.current);
+      const group = new THREE.Group();
+      const radius = boundsRef.current?.radius ?? 1;
+      // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型
+      const size = Math.max(0.012, radius * 0.05);
+      const markers: { setState: (s: RigMarkerState) => void; coreMat: THREE.MeshBasicMaterial }[] = [];
+      for (const c of cams) {
+        const m = makeRigMarker(size);
+        m.group.position.set(c.pose.position[0], c.pose.position[1], c.pose.position[2]);
+        m.group.lookAt(new THREE.Vector3(...c.pose.target));
+        group.add(m.group);
+        markers.push({ setState: m.setState, coreMat: m.coreMat });
+      }
+      // 阵列环线（闭合）：固定机位之间的连线，语义是「刚性阵列」，不是轨迹
+      if (cams.length >= 3) {
+        const arr = new Float32Array((cams.length + 1) * 3);
+        cams.forEach((c, i) => {
+          arr[i * 3] = c.pose.position[0];
+          arr[i * 3 + 1] = c.pose.position[1];
+          arr[i * 3 + 2] = c.pose.position[2];
+        });
+        const first = cams[0].pose.position;
+        arr[cams.length * 3] = first[0];
+        arr[cams.length * 3 + 1] = first[1];
+        arr[cams.length * 3 + 2] = first[2];
+        const lg = new THREE.BufferGeometry();
+        lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+        group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.18 })));
+      }
+      rigMarkersRef.current = markers;
+      vizPosesRef.current = cams.map((c) => c.pose);
+      vizProgressRef.current = null;
+      // 4D 没有「绕行采集相机」这台对象，置空避免 setTrajectoryProgress 误移动它
+      rigRef.current = null;
+      vizRef.current = group;
+      scene.add(group);
+      if (markers.length > 0) applyRigActive(0);
+    },
+    setRigActive(index: number) {
+      applyRigActive(index);
+    },
+    setRigAllDone() {
+      rigActiveRef.current = -1;
+      rigMarkersRef.current.forEach((m) => m.setState('done'));
+    },
+    getRigVizInfo() {
+      return { cams: rigMarkersRef.current.length, active: rigActiveRef.current };
+    },
+    /** 录制中开启机位闪烁灯；关闭时把光点恢复到各自的静态状态色 */
+    setRigBlink(on: boolean) {
+      rigBlinkRef.current = on;
+      if (!on) {
+        rigMarkersRef.current.forEach((m) => { m.coreMat.opacity = 1; });
+      }
+    },
+    projectTrajectory() {
+      const points = vizPosesRef.current.map((p) => projectToScreen(p.position));
+      const b = boundsRef.current;
+      const c = b ? projectToScreen(b.center) : null;
+      return { points, center: c ? { x: c.x, y: c.y } : null };
+    },
+    clearTrajectoryViz() {
+      disposeVizGroup(sceneRef.current, vizRef.current);
+      vizRef.current = null;
+      vizProgressRef.current = null;
+      vizPosesRef.current = [];
+      rigRef.current = null;
+      rigMarkersRef.current = [];
+    },
+    setInteractive(v: boolean) {
+      if (controlsRef.current) controlsRef.current.enabled = v;
+    },
+    setSuspended(v: boolean) {
+      suspendRef.current = v;
+      // 挂起/恢复都不累计时间：否则录制结束后动画会突然往前跳一大段
+      motionLastRef.current = 0;
+    },
+    getViewState() {
+      const cam = cameraRef.current;
+      return {
+        enabled: controlsRef.current?.enabled ?? false,
+        position: cam
+          ? [cam.position.x, cam.position.y, cam.position.z] as [number, number, number]
+          : [0, 0, 0] as [number, number, number],
+      };
+    },
+    setStageClean(v: boolean) {
+      if (gridRef.current) gridRef.current.visible = !v;
+      if (axisXRef.current) axisXRef.current.visible = !v;
+      if (axisZRef.current) axisZRef.current.visible = !v;
+      if (vizRef.current) vizRef.current.visible = !v;
+      if (v && tcHelperRef.current) tcHelperRef.current.visible = false;
+    },
+    refreshFreeze() {
+      const cam = cameraRef.current;
+      const r = rendererRef.current;
+      const sc = sceneRef.current;
+      if (!cam || !r || !sc) return '';
+      const sp = sparkRef.current;
+      // 只在用户主动拖拽结束时同步画一次：不排 spark 队列、不与抽帧争抢，也不让模型自转。
+      if (modelIsGaussianRef.current && sp && !sparkFailedRef.current) sp.render(sc, cam);
+      else r.render(sc, cam);
+      return r.domElement.toDataURL('image/png');
+    },
+    snapshot() {
+      const c = rendererRef.current?.domElement;
+      return c ? c.toDataURL('image/png') : '';
+    },
+    async captureFrame(pose: CameraPose, opts): Promise<Blob> {
+      // ★ 只用出帧相机；观察相机（第三人称）完全不受影响
+      const cam = captureCameraRef.current;
+      const r = rendererRef.current;
+      const sc = sceneRef.current;
+      if (!cam || !r || !sc) throw new Error('viewport not ready');
+      const restoreBg = (sc.background as THREE.Color)?.getStyle?.() ?? (options.background || BG_DEFAULT);
+      const restoreGrid = gridRef.current ? gridRef.current.visible : true;
+      const restoreViz = vizRef.current ? vizRef.current.visible : true; // ★ 轨迹环/蓝色相机录制瞬间隐藏，不污染素材
+      const restoreGizmo = tcHelperRef.current ? tcHelperRef.current.visible : false; // ★ 变换手柄同样不进帧
+      const prevClearColor = new THREE.Color();
+      r.getClearColor(prevClearColor);
+      const prevClearAlpha = r.getClearAlpha();
+      const prevSize = new THREE.Vector2();
+      r.getSize(prevSize);
+      const prevAspect = cam.aspect;
+      const prevPixelRatio = r.getPixelRatio();
+      // 透明背景只对 PNG 有意义（JPEG 无 alpha 通道）
+      const transparent = !!opts.transparent && opts.format !== 'jpeg';
+
+      if (transparent) {
+        sc.background = null;
+        r.setClearColor(0x000000, 0);
+      } else if (opts.background) {
+        sc.background = new THREE.Color(opts.background);
+      }
+      if (opts.hideGrid && gridRef.current) gridRef.current.visible = false;
+      if (opts.hideGrid && axisXRef.current) axisXRef.current.visible = false;
+      if (opts.hideGrid && axisZRef.current) axisZRef.current.visible = false;
+      if (vizRef.current) vizRef.current.visible = false;
+      if (tcHelperRef.current) tcHelperRef.current.visible = false;
+
+      // 目标分辨率：按配置的画幅 + 每帧高度输出（而非屏幕分辨率）
+      const targetW = opts.width;
+      const targetH = opts.height;
+      if (targetW && targetH) {
+        cam.fov = opts.fov ?? 50;
+        cam.aspect = targetW / targetH;
+        cam.updateProjectionMatrix();
+        r.setPixelRatio(1);
+        r.setSize(targetW, targetH, false);
+      }
+
+      cam.position.set(...pose.position);
+      cam.up.set(...pose.up);
+      cam.lookAt(new THREE.Vector3(...pose.target));
+      cam.updateProjectionMatrix();
+
+      if (modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current) {
+        // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）
+        const runOnce = () => {
+          const sp = sparkRef.current!;
+          return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
+        };
+        sparkQueueRef.current = sparkQueueRef.current.then(runOnce, runOnce);
+        await sparkQueueRef.current;
+      } else {
+        r.render(sc, cam);
+      }
+
+      // ★ 直接 toBlob：PNG/JPEG 本身就是压缩格式，避免 dataURL base64 再复制一份并二次解码
+      const mime = transparent || opts.format !== 'jpeg' ? 'image/png' : 'image/jpeg';
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        r.domElement.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('canvas.toBlob failed'))),
+          mime,
+          mime === 'image/jpeg' ? 0.92 : undefined,
+        );
+      });
+
+      // 还原实时视口尺寸与背景（观察相机 aspect 由 ResizeObserver 独立维护，无需还原）
+      if (targetW && targetH) {
+        cam.aspect = prevAspect;
+        cam.updateProjectionMatrix();
+        r.setPixelRatio(prevPixelRatio);
+        r.setSize(prevSize.x, prevSize.y, false);
+      }
+      sc.background = new THREE.Color(restoreBg);
+      r.setClearColor(prevClearColor, prevClearAlpha);
+      if (opts.hideGrid && gridRef.current) gridRef.current.visible = restoreGrid;
+      if (opts.hideGrid && axisXRef.current) axisXRef.current.visible = restoreGrid;
+      if (opts.hideGrid && axisZRef.current) axisZRef.current.visible = restoreGrid;
+      if (vizRef.current) vizRef.current.visible = restoreViz;
+      if (tcHelperRef.current) tcHelperRef.current.visible = restoreGizmo;
+
+      // ★ 关键：把「世界坐标系观察视角」同步画回主 canvas 后才返回。
+      //   若只排出帧相机画面，屏幕会跟着采集机位走 → 看起来像模型在自转 / 界面闪烁。
+      //   这里 await 队列完成（不能只排队不等待），且用当前观察相机 → 用户拖拽后立刻反映新角度。
+      //   录制中 animate 仍被挂起（只 controls.update），所以每帧恰好 1 次出帧 + 1 次观察重绘，速度稳定。
+      const observeCam = cameraRef.current;
+      const sp = sparkRef.current;
+      if (observeCam && r && sc) {
+        if (modelIsGaussianRef.current && sp && !sparkFailedRef.current) {
+          const drawLive = () => sp.update({ scene: sc, camera: observeCam }).then(() => sp.render(sc, observeCam));
+          sparkQueueRef.current = sparkQueueRef.current.then(drawLive, drawLive).catch(() => { /* 保持队列可用 */ });
+          await sparkQueueRef.current;
+        } else {
+          r.render(sc, observeCam);
+        }
+      }
+      return blob;
+    },
+    /** ★ 第三人称预览：观察相机不动，蓝色采集相机绕模型飞；4D 阵列则逐台点亮 */
+    playPreview(poses: CameraPose[], fps = 12) {
+      previewStopRef.current = false;
+      if (poses.length === 0) return;
+      let i = 0;
+      const step = () => {
+        if (previewStopRef.current) return;
+        const k = i % poses.length;
+        moveRigTo(poses[k]);
+        // 4D：没有飞行相机，改成依次点亮阵列里的每一台 —— 明确「相机是固定的」
+        if (rigMarkersRef.current.length > 0) applyRigActive(k);
+        i++;
+        window.setTimeout(step, 1000 / fps);
+      };
+      step();
+    },
+    stopPreview() {
+      // 不碰 controls.enabled：录制前的互斥锁由页面 setInteractive(false) 负责，这里恢复会破坏互斥
+      previewStopRef.current = true;
+    },
+    dispose() {
+      previewStopRef.current = true;
+      suspendRef.current = false;
+      cancelAnimationFrame(rafRef.current);
+    },
+  }), [options.background, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, t, frameAspect]);
+
+  return (
+    <div ref={containerRef} style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
+      <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%' }} />
+      {/* 输出画幅取景框：框外淡遮罩，一眼看清实际会被拍进帧图的范围（DOM 浮层不进帧） */}
+      {guideSize && frameAspect && (
+        <div className="oc-frame-guide" style={{ width: guideSize.w, height: guideSize.h }}>
+          <span className="oc-frame-guide-label">{t?.('guide.frame') ?? 'Capture frame'}</span>
+        </div>
+      )}
+      {/* 模型标签：视口内部真实状态驱动（加载成功才出现） */}
+      {modelPresent && (
+        <div className="oc-model-tag">
+          {modelKindLabel}{modelLabel ? ` · ${modelLabel}` : ''}
+        </div>
+      )}
+      {/* 第三人称 + 颜色语义图例（录制冻结画面上也要可见，z-index 高于快照） */}
+      {modelPresent && (
+        <div className="oc-viz-legend">
+          <span className="oc-viz-legend-title">{t?.('guide.thirdPerson') ?? 'Third-person'}</span>
+          <span className="oc-viz-legend-item"><i className="oc-viz-swatch is-amber" />{t?.('guide.legendAmber') ?? 'Planned'}</span>
+          <span className="oc-viz-legend-item"><i className="oc-viz-swatch is-blue" />{t?.('guide.legendBlue') ?? 'Captured'}</span>
+        </div>
+      )}
+      {/* 空状态提示：仅在「无模型且不在加载中」时显示，加载完成后自动消失 */}
+      {!modelPresent && !modelBusy && (
+        <div className="oc-empty-hint">
+          <div className="oc-empty-title">{emptyTitle}</div>
+          <div className="oc-empty-sub">{emptyHint}</div>
+        </div>
+      )}
+      {modelBusy && (
+        <div className="oc-empty-hint">
+          <div className="oc-empty-title">{loadingText || 'Loading…'}</div>
+        </div>
+      )}
+    </div>
+  );
+});
