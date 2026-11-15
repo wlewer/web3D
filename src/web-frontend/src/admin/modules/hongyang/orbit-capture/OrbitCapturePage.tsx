@@ -988,8 +988,6 @@ export function OrbitCapturePage() {
             onMotionsDetected={onMotionsDetected}
             onError={onError}
             onBoundsChanged={onBoundsChanged}
-            modelKindLabel={modelKind === 'gaussian' ? t('model.gaussian') : t('model.mesh')}
-            modelLabel={currentModelLabel}
             loadingText={t('model.loading')}
             frameAspect={frameAspect}
             t={t}

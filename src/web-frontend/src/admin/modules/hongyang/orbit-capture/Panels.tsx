@@ -106,23 +106,29 @@ function ModelPanel(p: PanelProps) {
   const picking = !p.modelLoaded || p.modelLoading || choosing;
   return (
     <div className="oc-panel-body">
-      {/* ① 当前模型状态（两种态都置顶，一眼看到加载结果） */}
+      {/* ① 当前模型状态：纯文本一行，无边框/划线（用户定调：面板空间别浪费） */}
       <div className="oc-current-row">
         <span className="oc-current-label">{p.t('model.current')}</span>
         <span className="oc-current-value">
           {p.modelLoading ? <><LoadingOutlined /> {p.t('model.loading')}</> : (p.currentModelLabel || p.t('model.none'))}
         </span>
+        {/* ② 骨骼动画状态收进「?」图标（悬停显示全文）；保留 has-clip 类供回归识别 */}
+        {!picking && (
+          <Tooltip
+            title={p.motions.length ? p.t('model.clipsFound', { n: p.motions.length }) : p.t('model.clipsNone')}
+            placement="left"
+          >
+            <span className={'oc-motion-badge is-icon' + (p.motions.length ? ' has-clip' : '')}>
+              <QuestionCircleOutlined />
+              {/* 视觉隐藏但保留文本：无障碍语义 + 回归探针识别「已识别 N 段 clip」 */}
+              <span className="oc-sr-only">
+                {p.motions.length ? p.t('model.clipsFound', { n: p.motions.length }) : p.t('model.clipsNone')}
+              </span>
+            </span>
+          </Tooltip>
+        )}
       </div>
-      {/* ② 骨骼动画状态：直接告诉用户「这个模型能不能做 4D 骨骼动画素材」 */}
-      {!picking && (
-        <div className={'oc-motion-badge' + (p.motions.length ? ' has-clip' : '')}>
-          {p.motions.length
-            ? p.t('model.clipsFound', { n: p.motions.length })
-            : p.t('model.clipsNone')}
-        </div>
-      )}
-      {/* 加载久了的解释：外网大模型（数字人 glb 常见 10~40MB）确实会慢，别让用户以为卡死 */}
-      {p.modelLoading && <div className="oc-load-note">{p.t('model.slowHint')}</div>}
+      {/* 旧的整行状态条 / 加载说明条已移除：带划线的提示不必常驻（用户实测定调） */}
 
       {picking ? (
         <>

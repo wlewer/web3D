@@ -58,8 +58,8 @@ export interface CaptureViewportHandle {
   setRigActive: (index: number) => void;
   /** 4D 采集完成：整圈机位全部标成「已拍」 */
   setRigAllDone: () => void;
-  /** 诊断：画布机位台数 / 正在出帧序号 / 闪烁灯 / 俯仰层数（ring=1，dome≥2） */
-  getRigVizInfo: () => { cams: number; active: number; blink: boolean; tiers: number };
+  /** 诊断：机位台数 / 当前序号 / 闪烁灯 / 俯仰层数 / 红色尾灯数 / 蓝色视框数 */
+  getRigVizInfo: () => { cams: number; active: number; blink: boolean; tiers: number; redTails: number; blueFrames: number };
   /** ★ 4D 录制中：每台机位的蓝色光点闪烁（呼吸灯），直观看到「哪几台在录、哪台正在出帧」 */
   setRigBlink: (on: boolean) => void;
   /**
@@ -107,10 +107,6 @@ interface Props {
   /** 拖拽变换结束（松手）后回调：包围球已重算，页面借此刷新轨迹可视化 */
   onBoundsChanged?: () => void;
   // —— 视口内浮层文案（由页面注入，视口按内部真实状态渲染）——
-  /** 模型类型标签文案（高斯/网格） */
-  modelKindLabel?: string;
-  /** 当前模型名 */
-  modelLabel?: string;
   /** 加载中提示文案：仅作 spinner 的悬停标题，画布中央不再出现任何说明文字 */
   loadingText?: string;
   /** 输出画幅宽高比（用于视口内取景安全框，DOM 浮层不进帧） */
@@ -126,6 +122,14 @@ const VIZ_AMBER = 0xffb547;
 const VIZ_BLUE = 0x2f81f7;
 /** 当前执行机位：亮蓝 */
 const VIZ_BLUE_BRIGHT = 0x8ecbff;
+/**
+ * ★ 机位录制灯：红色。只亮在相机**尾部的长方形机身**上，前面的视锥线框/光点恒蓝。
+ *   选红色的理由：与底栏「红圈录制」按钮同语义（录制中 = 红），且不和
+ *   「蓝色 = 执行抽帧」的轨迹语义撞色；一眼能区分「静态蓝阵列」与「正在录」。
+ *   想换颜色只改这两个常量。
+ */
+const VIZ_REC_RED = 0xff4d4f;
+const VIZ_REC_RED_HOT = 0xffb3b5;
 /** 程序化自转轴（Y-up）与复用四元数（每帧不新建对象，避免 GC 抖动） */
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const SPIN_Q = new THREE.Quaternion();
@@ -214,6 +218,8 @@ function makeRigMarker(size: number): {
   blink: (k: number, active: boolean) => void;
   /** 结束闪烁后恢复到指定状态色 */
   restore: (s: RigMarkerState) => void;
+  /** 诊断：尾部矩形灯 / 前面视框当前颜色（验证「只有尾灯红、前面恒蓝」） */
+  colors: () => { tail: number; frame: number };
 } {
   const s = Math.max(0.02, size);
   const g = new THREE.Group();
@@ -247,40 +253,49 @@ function makeRigMarker(size: number): {
   g.add(core);
   g.traverse((o) => { o.renderOrder = 3; });
 
-  const apply = (col: number, bodyOp: number, frameOp: number, coreOp: number, coreCol: number, scale: number): void => {
-    bodyMat.color.setHex(col); bodyMat.opacity = bodyOp;
-    frameMat.color.setHex(col); frameMat.opacity = frameOp;
-    coreMat.color.setHex(coreCol); coreMat.opacity = coreOp;
-    g.scale.setScalar(scale);
+  const applyBlue = (st: RigMarkerState): void => {
+    // 只管「前面」：视锥线框 + 前部光点，恒为蓝系（深浅表示待拍/已拍/当前）
+    const col = st === 'active' ? VIZ_BLUE_BRIGHT : VIZ_BLUE;
+    frameMat.color.setHex(col);
+    frameMat.opacity = st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34;
+    coreMat.color.setHex(st === 'active' ? 0xffffff : col);
+    coreMat.opacity = st === 'idle' ? 0.4 : 1;
+    g.scale.setScalar(st === 'active' ? 1.45 : 1);
+  };
+  /** 尾部矩形灯恢复静态蓝（不录制时不留红灯） */
+  const tailBlue = (): void => {
+    bodyMat.color.setHex(VIZ_BLUE);
+    bodyMat.opacity = 0.5;
   };
   const setState = (st: RigMarkerState): void => {
-    const col = st === 'active' ? VIZ_BLUE_BRIGHT : VIZ_BLUE;
-    apply(
-      col,
-      st === 'active' ? 1 : st === 'done' ? 0.85 : 0.45,
-      st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34,
-      st === 'idle' ? 0.4 : 1,
-      st === 'active' ? 0xffffff : col,
-      st === 'active' ? 1.45 : 1,
-    );
+    // ★ 录制中每帧都会 setState（逐台点亮），绝不在这里碰尾灯，否则红灯会被刷回蓝
+    applyBlue(st);
   };
   setState('idle');
+  tailBlue();
   return {
     group: g,
     setState,
     /**
-     * ★ 整机呼吸闪烁（不只小光点）：主体机身/视框/光点一起按相位呼吸，
-     *   否则远距离下只有一个小点在闪、根本看不见——观感会退化成"单镜头在跳"（用户实测反馈）。
-     *   k = 0~1 呼吸系数；active 台保持全亮白芯。
+     * ★ 录制/预览闪烁：**只有尾部矩形灯**呼吸变红，前面视锥与光点保持蓝色不动
+     *   （用户定调：只在摄像机尾部长方形闪烁，其他前面保持蓝色，这样好区别）。
+     *   k = 0~1 呼吸系数；当前正在出帧那台常亮亮红，不再忽明忽暗。
      */
     blink(k: number, isActive: boolean): void {
       if (isActive) {
-        apply(VIZ_BLUE_BRIGHT, 1, 0.95, 1, 0xffffff, 1.45);
-        return;
+        bodyMat.color.setHex(VIZ_REC_RED_HOT);
+        bodyMat.opacity = 1;
+      } else {
+        bodyMat.color.setHex(VIZ_REC_RED);
+        bodyMat.opacity = 0.22 + 0.78 * k;
       }
-      apply(VIZ_BLUE, 0.25 + 0.7 * k, 0.2 + 0.75 * k, 0.2 + 0.8 * k, VIZ_BLUE_BRIGHT, 1);
     },
-    restore: setState,
+    /** 结束闪烁：前面回状态蓝 + 尾部灯回静态蓝 */
+    restore(st: RigMarkerState): void {
+      applyBlue(st);
+      tailBlue();
+    },
+    colors: () => ({ tail: bodyMat.color.getHex(), frame: frameMat.color.getHex() }),
   };
 }
 
@@ -358,7 +373,7 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
   return finalize(new THREE.Box3().setFromObject(obj as THREE.Object3D));
 }
 
-export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, modelKindLabel, modelLabel, loadingText, frameAspect, t }, ref) {
+export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, loadingText, frameAspect, t }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -396,7 +411,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const vizPosesRef = useRef<CameraPose[]>([]);
   const vizProgressRef = useRef<THREE.Points | null>(null);
   /** 4D 阵列的机位标记（与轨迹点互斥：4D 用标记组，3DGS 用点云） */
-  const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void }[]>([]);
+  const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void; colors: () => { tail: number; frame: number } }[]>([]);
   /** 灯光三件套（环境/主/补），强度由画质面板的「灯光」调节 */
   const ambientRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -418,8 +433,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const renderingLockRef = useRef(false); // 帧同步锁：防 spark.update() 异步堆积耗尽累加器池（SparkViewer 同款防护）
   const sparkQueueRef = useRef<Promise<void>>(Promise.resolve()); // Spark 渲染串行队列（animate 与 captureFrame 共用）
   const suspendRef = useRef(false); // 抽帧挂起：实时渲染让位给 captureFrame
-  // ★ 视口内部真实状态：空状态提示 / 模型标签据此渲染（不依赖页面 state 跨组件同步，杜绝"模型已渲染但提示未隐藏"）
-  const [modelPresent, setModelPresent] = useState(false);
+  // ★ 视口内部真实状态：加载中 spinner 据此渲染（不依赖页面 state 跨组件同步）
   const [modelBusy, setModelBusy] = useState(false);
   const tcRef = useRef<TransformControls | null>(null); // 旋转/移动变换手柄（官方编辑器同款）
   const tcHelperRef = useRef<THREE.Object3D | null>(null);
@@ -537,9 +551,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
 
     const animate = () => {
       rafRef.current = requestAnimationFrame(animate);
-      // ★ 4D 机位闪烁灯：录制/预览中每台相机**整机呼吸**（机身+视框+光点一起闪，
-      //   每台相位不同）——只闪小光点在远距离下看不见，观感会退化成"单镜头在跳"。
-      //   当前出帧的那台亮蓝白芯由 blink(k, true) 保持全亮。
+      // ★ 4D 机位录制灯：录制/预览中每台相机的**尾部矩形**按各自相位呼吸变红，
+      //   前面视锥线框与光点恒蓝；当前正在出帧那台尾灯常亮亮红。
       if (rigBlinkRef.current && rigMarkersRef.current.length > 0) {
         const now = performance.now() / 1000;
         rigMarkersRef.current.forEach((m, i) => {
@@ -820,11 +833,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         if (controlsRef.current) controlsRef.current.target.set(b.center[0], b.center[1], b.center[2]);
         fitCamera();
         setModelBusy(false);
-        setModelPresent(true);
         onModelLoaded?.();
       } catch (e) {
         setModelBusy(false);
-        setModelPresent(false);
         onError?.(e instanceof Error ? e.message : String(e));
       }
     },
@@ -1005,13 +1016,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const radius = boundsRef.current?.radius ?? 1;
       // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型
       const size = Math.max(0.012, radius * 0.05);
-      const markers: { setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void }[] = [];
+      const markers: { setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void; colors: () => { tail: number; frame: number } }[] = [];
       for (const c of cams) {
         const m = makeRigMarker(size);
         m.group.position.set(c.pose.position[0], c.pose.position[1], c.pose.position[2]);
         m.group.lookAt(new THREE.Vector3(...c.pose.target));
         group.add(m.group);
-        markers.push({ setState: m.setState, blink: m.blink, restore: m.restore });
+        markers.push({ setState: m.setState, blink: m.blink, restore: m.restore, colors: m.colors });
       }
       // ★ 分层环线：按俯仰角分组，每层画一条闭合圆环（层间不连）——
       //   ring 单层 = 一个圈；dome 多层 = 球体骨架，一眼看出"这是球面阵列不是平面圈"。
@@ -1065,11 +1076,14 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       rigMarkersRef.current.forEach((m) => m.setState('done'));
     },
     getRigVizInfo() {
+      const cols = rigMarkersRef.current.map((m) => m.colors());
       return {
         cams: rigMarkersRef.current.length,
         active: rigActiveRef.current,
         blink: rigBlinkRef.current,
         tiers: rigTiersRef.current,
+        redTails: cols.filter((c) => c.tail === VIZ_REC_RED || c.tail === VIZ_REC_RED_HOT).length,
+        blueFrames: cols.filter((c) => c.frame === VIZ_BLUE || c.frame === VIZ_BLUE_BRIGHT).length,
       };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */
@@ -1283,24 +1297,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           <span className="oc-frame-guide-label">{t?.('guide.frame') ?? 'Capture frame'}</span>
         </div>
       )}
-      {/* 模型标签：视口内部真实状态驱动（加载成功才出现） */}
-      {modelPresent && (
-        <div className="oc-model-tag">
-          {modelKindLabel}{modelLabel ? ` · ${modelLabel}` : ''}
-        </div>
-      )}
-      {/* 第三人称 + 颜色语义图例（录制冻结画面上也要可见，z-index 高于快照） */}
-      {modelPresent && (
-        <div className="oc-viz-legend">
-          <span className="oc-viz-legend-title">{t?.('guide.thirdPerson') ?? 'Third-person'}</span>
-          <span className="oc-viz-legend-item"><i className="oc-viz-swatch is-amber" />{t?.('guide.legendAmber') ?? 'Planned'}</span>
-          <span className="oc-viz-legend-item"><i className="oc-viz-swatch is-blue" />{t?.('guide.legendBlue') ?? 'Captured'}</span>
-        </div>
-      )}
       {/*
-       * ★ 画布中央不再显示「尚未加载 / 支持 .glb…」这类常驻说明文字（用户定调）：
-       *   右面板模型库已经能说明一切，加载成功后视口内本来就有模型标识（oc-model-tag）。
-       *   空态 = 干净画布；加载中只留一个小旋转点（悬停才有文字）。
+       * ★ 视口左上角两个常驻胶囊（「高斯 · Butterfly」模型标签 / 第三人称图例）已移除：
+       *   右面板「当前模型」已有名字，底栏图标自带悬停说明；画布只留模型本身与机位阵列
+       *   （用户实测定调：左上角这里没必要体现）。
+       * ★ 画布中央也不显示「尚未加载 / 支持格式」空态文字：空态 = 干净画布，
+       *   加载中只留一个小旋转点（悬停才有文字）。
        */}
       {modelBusy && <div className="oc-load-dot" title={loadingText} />}
     </div>
