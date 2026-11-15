@@ -1,12 +1,12 @@
 // 右面板：点左侧哪个按钮，显示对应布局框（模型 / 轨迹 / 画质 / 输出）。
 import { useEffect, useState, type ChangeEvent } from 'react';
 import {
-  Button, Divider, Input, InputNumber, Segmented, Select, Slider, Switch, ColorPicker,
+  Button, Divider, Input, InputNumber, Segmented, Select, Slider, Switch, ColorPicker, Tooltip,
 } from 'antd';
 import {
   LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
   ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
-  DoubleLeftOutlined, DoubleRightOutlined,
+  DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined,
 } from '@ant-design/icons';
 import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
 import type { MotionClip } from './core/motion';
@@ -45,6 +45,11 @@ interface PanelProps {
   rigBrief: { layout: 'ring' | 'dome'; cams: number; frames: number };
   /** 从轨迹面板直达 4D 阵列配置（录制设置 → 4DGS 页签） */
   onOpenSettings: () => void;
+  /**
+   * ★ 4D 模式下「平面/球面」与阵列形状的双向映射：切换采集方式时同步改 4D 阵列
+   * （平面 → 环形单圈；球面 → 半球多层），画布立即跟随。3DGS 模式不传（走轨迹语义）。
+   */
+  onStyleChange?: (style: 'plane' | 'sphere') => void;
   // 画质/输出
   options: CaptureOptions;
   setOptions: (o: Partial<CaptureOptions>) => void;
@@ -64,12 +69,23 @@ const BG_PRESETS: { key: string; color: string; label: string }[] = [
   { key: 'gray', color: '#9aa7b5', label: '灰' },
 ];
 
+/**
+ * 一行参数格：label + 控件。
+ * ★ 说明文字一律收进 label 旁的 "?" 图标（悬停显示全文）——
+ *   之前每条 hint 占一整行小字，轨迹面板被撑得拥挤（用户实测反馈：提示直接用图标）。
+ */
 function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
   return (
     <div className="oc-field">
-      <div className="oc-field-label">{label}</div>
+      <div className="oc-field-label">
+        <span>{label}</span>
+        {hint && (
+          <Tooltip title={hint} placement="right">
+            <QuestionCircleOutlined className="oc-field-q" />
+          </Tooltip>
+        )}
+      </div>
       <div className="oc-field-ctrl">{children}</div>
-      {hint && <div className="oc-field-hint">{hint}</div>}
     </div>
   );
 }
@@ -245,12 +261,22 @@ function TrajectoryPanel(p: PanelProps) {
        *   命名对齐用户语言：平面环绕（转台式单圈）/ 球面环绕（多层俯仰覆盖球面）。
        *   旧第三项「球面均匀」（斐波那契点阵）降级为球面环绕下的「分布」子选项，
        *   避免 3 项并列造成选择困难 —— 先决定"平面还是球体"，再决定"怎么分布"。
+       *   ★ 4D 模式：此选择直接映射阵列形状（平面 → 环形单圈 / 球面 → 半球多层），
+       *     画布立即跟随 —— 4D 没有相机运动，"平面/球面"就是阵列形状本身。
        */}
       <Field label={t('traj.mode')} hint={t('traj.modeHint')}>
         <Segmented
           block
-          value={traj.mode === 'fibonacci' ? 'spherical' : traj.mode}
-          onChange={(v) => setTraj({ ...traj, mode: v as TrajectoryMode })}
+          value={p.recMode === '4dgs'
+            ? (p.rigBrief.layout === 'ring' ? 'horizontal' : 'spherical')
+            : (traj.mode === 'fibonacci' ? 'spherical' : traj.mode)}
+          onChange={(v) => {
+            if (p.recMode === '4dgs') {
+              p.onStyleChange?.(v === 'horizontal' ? 'plane' : 'sphere');
+              return;
+            }
+            setTraj({ ...traj, mode: v as TrajectoryMode });
+          }}
           options={[
             { label: t('traj.horizontal'), value: 'horizontal' },
             { label: t('traj.spherical'), value: 'spherical' },
@@ -319,8 +345,11 @@ function TrajectoryPanel(p: PanelProps) {
       <Field label={t('traj.radius')} hint={t('traj.radiusHint', { v: traj.radiusScale.toFixed(2) })}>
         {/* ★ 下限放到 0.3：高斯/数字人模型的包围球常被外围稀疏点撑大，
             用户需要能把相机明显拉近（<1 拉近），否则只能拍出"小黑点"素材 */}
-        <Slider min={0.3} max={2} step={0.05} value={traj.radiusScale}
-          onChange={(v) => setTraj({ ...traj, radiusScale: v })} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Slider min={0.3} max={2} step={0.05} value={traj.radiusScale} style={{ flex: 1 }}
+            onChange={(v) => setTraj({ ...traj, radiusScale: v })} />
+          <b className="oc-radius-val">{traj.radiusScale.toFixed(2)}×</b>
+        </div>
       </Field>
 
       <Divider style={{ margin: '12px 0' }} />

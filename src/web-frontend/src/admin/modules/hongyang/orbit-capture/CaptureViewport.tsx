@@ -208,13 +208,16 @@ type RigMarkerState = 'idle' | 'active' | 'done';
 function makeRigMarker(size: number): {
   group: THREE.Group;
   setState: (s: RigMarkerState) => void;
-  /** 前部光点材质：录制时由 animate 逐帧闪烁（每台相位不同） */
-  coreMat: THREE.MeshBasicMaterial;
+  /** 闪烁通道：录制/预览时由 animate 逐帧驱动整机呼吸（body/frame/core 三件套） */
+  blink: (k: number, active: boolean) => void;
+  /** 结束闪烁后恢复到指定状态色 */
+  restore: (s: RigMarkerState) => void;
 } {
   const s = Math.max(0.02, size);
   const g = new THREE.Group();
   const bodyMat = new THREE.MeshBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.5 });
-  g.add(new THREE.Mesh(new THREE.BoxGeometry(s * 1.2, s * 0.9, s * 1.4), bodyMat));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(s * 1.2, s * 0.9, s * 1.4), bodyMat);
+  g.add(body);
 
   const d = s * 2.6;
   const w = s * 1.35;
@@ -242,19 +245,41 @@ function makeRigMarker(size: number): {
   g.add(core);
   g.traverse((o) => { o.renderOrder = 3; });
 
+  const apply = (col: number, bodyOp: number, frameOp: number, coreOp: number, coreCol: number, scale: number): void => {
+    bodyMat.color.setHex(col); bodyMat.opacity = bodyOp;
+    frameMat.color.setHex(col); frameMat.opacity = frameOp;
+    coreMat.color.setHex(coreCol); coreMat.opacity = coreOp;
+    g.scale.setScalar(scale);
+  };
   const setState = (st: RigMarkerState): void => {
     const col = st === 'active' ? VIZ_BLUE_BRIGHT : VIZ_BLUE;
-    bodyMat.color.setHex(col);
-    bodyMat.opacity = st === 'active' ? 1 : st === 'done' ? 0.85 : 0.45;
-    frameMat.color.setHex(col);
-    frameMat.opacity = st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34;
-    coreMat.color.setHex(st === 'active' ? 0xffffff : col);
-    coreMat.opacity = st === 'idle' ? 0.4 : 1;
-    // 当前机位稍稍放大：24 台同屏时靠尺寸差比靠颜色更容易一眼定位
-    g.scale.setScalar(st === 'active' ? 1.45 : 1);
+    apply(
+      col,
+      st === 'active' ? 1 : st === 'done' ? 0.85 : 0.45,
+      st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34,
+      st === 'idle' ? 0.4 : 1,
+      st === 'active' ? 0xffffff : col,
+      st === 'active' ? 1.45 : 1,
+    );
   };
   setState('idle');
-  return { group: g, setState, coreMat };
+  return {
+    group: g,
+    setState,
+    /**
+     * ★ 整机呼吸闪烁（不只小光点）：主体机身/视框/光点一起按相位呼吸，
+     *   否则远距离下只有一个小点在闪、根本看不见——观感会退化成"单镜头在跳"（用户实测反馈）。
+     *   k = 0~1 呼吸系数；active 台保持全亮白芯。
+     */
+    blink(k: number, isActive: boolean): void {
+      if (isActive) {
+        apply(VIZ_BLUE_BRIGHT, 1, 0.95, 1, 0xffffff, 1.45);
+        return;
+      }
+      apply(VIZ_BLUE, 0.25 + 0.7 * k, 0.2 + 0.75 * k, 0.2 + 0.8 * k, VIZ_BLUE_BRIGHT, 1);
+    },
+    restore: setState,
+  };
 }
 
 /** 探测 PLY 文件头是否 3DGS 高斯属性（供 .ply 二义性判定；导出以便独立验证） */export async function isGaussianPly(url: string): Promise<boolean> {
@@ -369,14 +394,16 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const vizPosesRef = useRef<CameraPose[]>([]);
   const vizProgressRef = useRef<THREE.Points | null>(null);
   /** 4D 阵列的机位标记（与轨迹点互斥：4D 用标记组，3DGS 用点云） */
-  const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; coreMat: THREE.MeshBasicMaterial }[]>([]);
+  const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void }[]>([]);
   /** 灯光三件套（环境/主/补），强度由画质面板的「灯光」调节 */
   const ambientRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
-  /** ★ 机位闪烁灯开关：录制中每台相机的光点按各自相位呼吸闪烁（一眼看出「都在录、哪台在出帧」） */
+  /** 整圈已拍完（闪烁结束后据此恢复"已拍"态而不是待拍态） */
+  const rigDoneRef = useRef(false);
+  /** ★ 机位闪烁灯开关：录制/预览时每台相机整机呼吸闪烁（一眼看出「每台都在各自位置录」） */
   const rigBlinkRef = useRef(false);
   const rafRef = useRef<number>(0);
   const previewStopRef = useRef(false);
@@ -498,13 +525,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
 
     const animate = () => {
       rafRef.current = requestAnimationFrame(animate);
-      // ★ 4D 机位闪烁灯：录制中每台相机的光点按各自相位呼吸（挂起分支也要更新，
-      //   否则录制时 animate 提前 return，灯就不会闪）。
-      //   当前出帧的那台亮蓝高亮由 applyRigActive 负责，这里的闪烁覆盖全部机位。
+      // ★ 4D 机位闪烁灯：录制/预览中每台相机**整机呼吸**（机身+视框+光点一起闪，
+      //   每台相位不同）——只闪小光点在远距离下看不见，观感会退化成"单镜头在跳"。
+      //   当前出帧的那台亮蓝白芯由 blink(k, true) 保持全亮。
       if (rigBlinkRef.current && rigMarkersRef.current.length > 0) {
         const now = performance.now() / 1000;
         rigMarkersRef.current.forEach((m, i) => {
-          m.coreMat.opacity = 0.22 + 0.78 * Math.abs(Math.sin(now * 2.8 + i * 0.9));
+          m.blink(0.5 + 0.5 * Math.sin(now * 2.8 + i * 0.9), i === rigActiveRef.current);
         });
       }
       // ★ 录制中：animate 让出 spark 串行队列给 captureFrame（每帧末由 captureFrame 重绘观察相机），
@@ -957,13 +984,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const radius = boundsRef.current?.radius ?? 1;
       // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型
       const size = Math.max(0.012, radius * 0.05);
-      const markers: { setState: (s: RigMarkerState) => void; coreMat: THREE.MeshBasicMaterial }[] = [];
+      const markers: { setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void }[] = [];
       for (const c of cams) {
         const m = makeRigMarker(size);
         m.group.position.set(c.pose.position[0], c.pose.position[1], c.pose.position[2]);
         m.group.lookAt(new THREE.Vector3(...c.pose.target));
         group.add(m.group);
-        markers.push({ setState: m.setState, coreMat: m.coreMat });
+        markers.push({ setState: m.setState, blink: m.blink, restore: m.restore });
       }
       // ★ 分层环线：按俯仰角分组，每层画一条闭合圆环（层间不连）——
       //   ring 单层 = 一个圈；dome 多层 = 球体骨架，一眼看出"这是球面阵列不是平面圈"。
@@ -1004,6 +1031,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       rigRef.current = null;
       vizRef.current = group;
       scene.add(group);
+      rigDoneRef.current = false;
       if (markers.length > 0) applyRigActive(0);
     },
     setRigActive(index: number) {
@@ -1011,16 +1039,19 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     },
     setRigAllDone() {
       rigActiveRef.current = -1;
+      rigDoneRef.current = true;
       rigMarkersRef.current.forEach((m) => m.setState('done'));
     },
     getRigVizInfo() {
       return { cams: rigMarkersRef.current.length, active: rigActiveRef.current, blink: rigBlinkRef.current };
     },
-    /** 录制中开启机位闪烁灯；关闭时把光点恢复到各自的静态状态色 */
+    /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */
     setRigBlink(on: boolean) {
       rigBlinkRef.current = on;
       if (!on) {
-        rigMarkersRef.current.forEach((m) => { m.coreMat.opacity = 1; });
+        rigMarkersRef.current.forEach((m, i) => {
+          m.restore(rigDoneRef.current ? 'done' : i === rigActiveRef.current ? 'active' : 'idle');
+        });
       }
     },
     projectTrajectory() {

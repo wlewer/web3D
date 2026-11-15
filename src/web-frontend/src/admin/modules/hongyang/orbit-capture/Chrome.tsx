@@ -5,7 +5,8 @@ import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import {
   AimOutlined, BgColorsOutlined, BoxPlotOutlined, DownloadOutlined,
-  FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined,
+  FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined, GlobalOutlined,
+  Loading3QuartersOutlined,
   PauseCircleOutlined, PlayCircleOutlined, StopFilled,
   SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
 } from '@ant-design/icons';
@@ -173,10 +174,17 @@ export function BottomBar(props: {
          * ★ 只读展示当前采集方式（不做第二套开关）：
          *   模式的唯一选择入口在右侧「轨迹」面板（平面环绕 / 球面环绕 + 分布），
          *   底栏提供两个可点 pill 会造成"同一选择两处改、枚举还不一致"的混乱（用户实测反馈）。
+         *   ★ 图标语义：球面 = 网格球体；平面 = 单圈环线（hover 显示完整名称）。
          */}
-        <span className="oc-cap-pill" style={{ color: '#c7d0da', cursor: 'default' }}>
-          {mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
-        </span>
+        <Tooltip title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}>
+          <span
+            className="oc-cap-icon"
+            title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
+            style={{ color: '#c7d0da', cursor: 'default', fontSize: 15 }}
+          >
+            {mode === 'horizontal' ? <Loading3QuartersOutlined /> : <GlobalOutlined />}
+          </span>
+        </Tooltip>
       </div>
       <div className="oc-bb-sep" />
 

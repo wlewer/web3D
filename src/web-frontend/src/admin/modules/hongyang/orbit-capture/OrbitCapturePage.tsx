@@ -21,7 +21,7 @@ import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
-import { defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES } from './core/rig';
+import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES } from './core/rig';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
 import { useOrbitT } from './i18n';
@@ -807,6 +807,26 @@ export function OrbitCapturePage() {
   }, [recMode, rigVer]);
 
   /**
+   * ★「平面 / 球面」与 4D 阵列的双向映射：4D 模式下轨迹面板切采集方式，
+   * 直接改 4D 阵列形状（平面 → 环形单圈；球面 → 半球多层）并立即重建画布可视化。
+   * 不做映射的话，用户切了面板画布不动，又会问"切换后怎么没变化"。
+   * 3DGS 模式此回调不传，方式切换走原本的轨迹语义。
+   */
+  const setRigLayoutStyle = useCallback((style: 'plane' | 'sphere') => {
+    const cur = recSettingsRef.current;
+    const layout: 'ring' | 'dome' = style === 'plane' ? 'ring' : 'dome';
+    if (cur.rig.layout === layout) return;
+    const rig: typeof cur.rig = {
+      ...cur.rig,
+      layout,
+      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg),
+    };
+    recSettingsRef.current = { ...cur, rig };
+    setRigVer((v) => v + 1);
+    message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
+  }, [t]);
+
+  /**
    * 诊断钩子：URL 带 ?ocdebug=1 或 localStorage.ocdebug=1 时，把视口句柄挂到 window，
    * 供自动化回归读取「画布上到底摆了几台机位、正在拍第几台」等真实状态。
    * 用 localStorage 是因为登录跳转可能丢掉 URL 参数；每次 effect 都检查（modelLoaded/rigVer 变化会重跑）。
@@ -916,6 +936,7 @@ export function OrbitCapturePage() {
         recMode={recMode}
         rigBrief={rigBrief}
         onOpenSettings={openSettings}
+        onStyleChange={setRigLayoutStyle}
         options={options}
         setOptions={setOptions}
         onDownloadZip={downloadZip}

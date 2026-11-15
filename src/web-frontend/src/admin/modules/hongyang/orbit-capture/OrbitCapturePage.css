@@ -918,6 +918,16 @@
 /* 4D 模式下轨迹参数淡显：能看能改（切回 3DGS 仍生效），但明确"现在不是主战场" */
 .oc-dim { opacity: 0.55; }
 
+/* ===== Field 提示图标化（防拥挤）：hint 收进 "?" 图标，悬停显示全文 ===== */
+.oc-field-label { display: flex; align-items: center; gap: 5px; }
+.oc-field-q {
+  font-size: 11px; color: #5d6b7a; cursor: help;
+  transition: color 0.15s ease;
+}
+.oc-field-q:hover { color: #4da3ff; }
+/* 距离系数当前值（滑杆右侧，替代原来的整行 hint 文本） */
+.oc-radius-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
+
 /* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
 .oc-light-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
 .oc-light-preset {
