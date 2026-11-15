@@ -918,6 +918,35 @@
 /* 4D 模式下轨迹参数淡显：能看能改（切回 3DGS 仍生效），但明确"现在不是主战场" */
 .oc-dim { opacity: 0.55; }
 
+/* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
+.oc-light-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.oc-light-preset {
+  padding: 4px 0; border-radius: 7px; cursor: pointer;
+  font-size: 11px; font-weight: 600;
+  color: #9fb0c0; background: rgba(120, 160, 220, 0.08);
+  border: 1px solid rgba(120, 160, 220, 0.18);
+}
+.oc-light-preset:hover { color: #eaf0f6; background: rgba(77, 163, 255, 0.14); border-color: rgba(47, 129, 247, 0.4); }
+.oc-light-preset.is-active { color: #fff; background: #2f81f7; border-color: #2f81f7; }
+.oc-light-slider { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.oc-light-name { flex: 0 0 52px; font-size: 10.5px; color: #9fb0c0; }
+.oc-light-slider .ant-slider { flex: 1; margin: 6px 0; }
+.oc-light-val { flex: 0 0 30px; text-align: right; font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; }
+
+/* ===== Segmented 深色对比度修正 =====
+   项目 antd 版本的 Segmented 没有独立 thumb 元素，选中项直接是 .ant-segmented-item-selected，
+   默认样式 = 白底 + 白字（rgb(255,255,255) 两层叠一起）→ "选中的根本看不出来"（用户实测反馈）。
+   统一改为蓝底白字（与 .oc-rec-pill 同一视觉语言）。 */
+.oc-rightpanel .ant-segmented { background: rgba(120, 160, 220, 0.1); padding: 2px; border-radius: 8px; }
+.oc-rightpanel .ant-segmented .ant-segmented-item { color: #9fb0c0; border-radius: 6px; }
+.oc-rightpanel .ant-segmented .ant-segmented-item:hover:not(.ant-segmented-item-selected) { color: #d5dde6; }
+.oc-rightpanel .ant-segmented .ant-segmented-item-selected,
+.oc-rightpanel .ant-segmented .ant-segmented-thumb {
+  background: #2f81f7 !important;
+  color: #fff !important;
+  box-shadow: 0 1px 4px rgba(47, 129, 247, 0.45);
+}
+
 /* ===== 4D 按机位导出（每台相机一个独立素材包）===== */
 .oc-cam-export {
   margin-bottom: 10px; padding: 8px 10px 6px; border-radius: 8px;

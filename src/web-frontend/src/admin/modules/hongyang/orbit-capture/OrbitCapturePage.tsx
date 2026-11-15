@@ -43,6 +43,7 @@ const DEFAULT_TRAJ: TrajectoryConfig = {
 const DEFAULT_OPTIONS: CaptureOptions = {
   background: '#000000',
   hideGridOnCapture: true,
+  lighting: { ambient: 1, key: 1 },
   aspect: '16:9',
   captureHeight: 720,
   fovDeg: 50,
@@ -141,6 +142,11 @@ export function OrbitCapturePage() {
 
   useEffect(() => { setProgress((p) => ({ ...p, total: plannedFrames })); }, [plannedFrames]);
   useEffect(() => { if (viewportRef.current) viewportRef.current.setGridVisible(gridOn); }, [gridOn]);
+  // 灯光强度同步（画质面板滑杆/预设 → 视口三件套灯光）
+  useEffect(() => {
+    const l = options.lighting ?? { ambient: 1, key: 1 };
+    viewportRef.current?.setLighting(l.ambient, l.key);
+  }, [options.lighting]);
 
   // 模型加载后 / 轨迹变化时刷新「俯仰带」可视化
   // ★ 轨迹点与真实拍摄机位一致：按 FOV + 当前画幅套用全貌安全距离（竖幅自动更远）
@@ -598,12 +604,18 @@ export function OrbitCapturePage() {
     if (!vp || !b) { message.warning(t('msg.noModel')); return; }
     if (previewing) {
       vp.stopPreview();
+      // 4D 预览结束：熄灭阵列闪烁灯（与录制共用同一组呼吸灯）
+      if (recMode === '4dgs') vp.setRigBlink(false);
       setPreviewing(false);
     } else {
       // ★ 预览与真实抽帧同一套机位距离；第三人称：观察相机不动，只让蓝色采集相机绕模型飞
-      // ★ 4D 模式预览的是「机位阵列」：蓝色相机在 N 个固定机位之间跳（相机本身不移动）
       const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
       if (recMode === '4dgs') {
+        // ★ 4D 预览 ≠ 3D 预览：相机是固定的，没有"一台相机绕圈飞"的语义。
+        //   演示方式 = 每台机位在各自位置呼吸闪烁 + 依次点亮"下一个出帧"的那台，
+        //   直观传达"N 台相机同时各拍各的"（用户实测定调：闪烁蓝灯标识）。
+        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, dist));
+        vp.setRigBlink(true);
         vp.playPreview(rigPoseList(recSettingsRef.current.rig, b, dist).map((x) => x.pose), 4);
       } else {
         vp.playPreview(planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist)), 12);

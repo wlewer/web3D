@@ -335,6 +335,15 @@ function TrajectoryPanel(p: PanelProps) {
 
 function QualityPanel(p: PanelProps) {
   const { options, setOptions, t } = p;
+  // 灯光：环境光/主光各 0~2；预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8」。
+  // 深色模型 + 纯黑背景 default 确实偏暗（用户实测），明亮档一键解决。
+  const l = options.lighting ?? { ambient: 1, key: 1 };
+  const presets: { label: string; ambient: number; key: number }[] = [
+    { label: t('light.dim'), ambient: 0.5, key: 0.6 },
+    { label: t('light.std'), ambient: 1, key: 1 },
+    { label: t('light.bright'), ambient: 1.5, key: 1.8 },
+  ];
+  const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05 && Math.abs(x.key - l.key) < 0.05);
   return (
     <div className="oc-panel-body">
       <Field label={t('quality.background')} hint={t('quality.clean')}>
@@ -356,6 +365,34 @@ function QualityPanel(p: PanelProps) {
           />
         </div>
       </Field>
+
+      <Field label={t('light.title')} hint={t('light.hint')}>
+        <div className="oc-light-presets">
+          {presets.map((x) => (
+            <button
+              key={x.label}
+              type="button"
+              className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
+              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key } })}
+            >
+              {x.label}
+            </button>
+          ))}
+        </div>
+        <div className="oc-light-slider">
+          <span className="oc-light-name">{t('light.ambient')}</span>
+          <Slider min={0} max={2} step={0.1} value={l.ambient}
+            onChange={(v) => setOptions({ lighting: { ...l, ambient: v } })} />
+          <b className="oc-light-val">{l.ambient.toFixed(1)}</b>
+        </div>
+        <div className="oc-light-slider">
+          <span className="oc-light-name">{t('light.key')}</span>
+          <Slider min={0} max={2} step={0.1} value={l.key}
+            onChange={(v) => setOptions({ lighting: { ...l, key: v } })} />
+          <b className="oc-light-val">{l.key.toFixed(1)}</b>
+        </div>
+      </Field>
+
       <Field label={t('quality.hideGrid')}>
         <Switch checked={options.hideGridOnCapture} onChange={(v) => setOptions({ hideGridOnCapture: v })} />
       </Field>

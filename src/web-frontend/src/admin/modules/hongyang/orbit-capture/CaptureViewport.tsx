@@ -40,6 +40,10 @@ export interface CaptureViewportHandle {
   resetModelTransform: () => void;
   setGridVisible: (v: boolean) => void;
   setBackground: (color: string) => void;
+  /** 灯光强度调节：环境光 / 主光各 0~2（画质面板控制） */
+  setLighting: (ambient: number, key: number) => void;
+  /** 诊断：当前灯光强度 */
+  getLighting: () => { ambient: number; key: number };
   /** 轨迹穹顶可视化：机位点 + 俯仰带圈线（rings 由 ringSegments 生成，与真实机位同半径） */
   showTrajectoryViz: (poses: CameraPose[], rings?: [number, number, number][][]) => void;
   /** 已拍机位高亮：前 done 个点标成蓝色，并把蓝色采集相机移到当前执行机位 */
@@ -54,8 +58,8 @@ export interface CaptureViewportHandle {
   setRigActive: (index: number) => void;
   /** 4D 采集完成：整圈机位全部标成「已拍」 */
   setRigAllDone: () => void;
-  /** 诊断：当前画布上摆了多机位阵列没有、共几台、正在出帧的是第几台 */
-  getRigVizInfo: () => { cams: number; active: number };
+  /** 诊断：当前画布上摆了多机位阵列没有、共几台、正在出帧的是第几台、闪烁灯是否开启 */
+  getRigVizInfo: () => { cams: number; active: number; blink: boolean };
   /** ★ 4D 录制中：每台机位的蓝色光点闪烁（呼吸灯），直观看到「哪几台在录、哪台正在出帧」 */
   setRigBlink: (on: boolean) => void;
   /** 第三人称执行层：把轨迹机位投影到「观察相机」的归一化屏幕坐标（0~1） */
@@ -366,6 +370,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const vizProgressRef = useRef<THREE.Points | null>(null);
   /** 4D 阵列的机位标记（与轨迹点互斥：4D 用标记组，3DGS 用点云） */
   const rigMarkersRef = useRef<{ setState: (s: RigMarkerState) => void; coreMat: THREE.MeshBasicMaterial }[]>([]);
+  /** 灯光三件套（环境/主/补），强度由画质面板的「灯光」调节 */
+  const ambientRef = useRef<THREE.AmbientLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
   /** ★ 机位闪烁灯开关：录制中每台相机的光点按各自相位呼吸闪烁（一眼看出「都在录、哪台在出帧」） */
@@ -421,12 +429,19 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     rendererRef.current = renderer;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+    // ★ 灯光三件套（可调）：环境光 + 主光 + 补光。强度由 options.lighting 控制，
+    //   默认 0.7/1.1/0.4 —— 深色模型在纯黑背景下确实偏暗（用户实测反馈），
+    //   「画质」面板提供 0~2 滑杆与暗/标准/明亮三档预设。
+    const ambient = new THREE.AmbientLight(0xffffff, 0.7);
+    ambientRef.current = ambient;
+    scene.add(ambient);
     const dir = new THREE.DirectionalLight(0xffffff, 1.1);
     dir.position.set(5, 8, 5);
+    keyLightRef.current = dir;
     scene.add(dir);
     const fill = new THREE.DirectionalLight(0xaabbff, 0.4);
     fill.position.set(-4, -2, -4);
+    fillLightRef.current = fill;
     scene.add(fill);
 
     // 世界坐标面板（借鉴官方 SuperSplat 编辑器观感）：暗色中性灰细网格 + 红 X 轴 / 蓝 Z 轴贯穿原点
@@ -862,6 +877,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     setBackground(color: string) {
       if (sceneRef.current) sceneRef.current.background = new THREE.Color(color);
     },
+    /** 灯光强度：ambient/key 各 0~2（画质面板滑杆与预设共用） */
+    setLighting(ambient: number, key: number) {
+      if (ambientRef.current) ambientRef.current.intensity = ambient;
+      if (keyLightRef.current) keyLightRef.current.intensity = key;
+      if (fillLightRef.current) fillLightRef.current.intensity = key * 0.36; // 补光随主光比例走
+    },
+    /** 诊断：当前灯光强度 */
+    getLighting: () => ({
+      ambient: +(ambientRef.current?.intensity ?? 0).toFixed(2),
+      key: +(keyLightRef.current?.intensity ?? 0).toFixed(2),
+    }),
     showTrajectoryViz(poses: CameraPose[], rings?: [number, number, number][][]) {
       const scene = sceneRef.current;
       if (!scene) return;
@@ -988,7 +1014,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       rigMarkersRef.current.forEach((m) => m.setState('done'));
     },
     getRigVizInfo() {
-      return { cams: rigMarkersRef.current.length, active: rigActiveRef.current };
+      return { cams: rigMarkersRef.current.length, active: rigActiveRef.current, blink: rigBlinkRef.current };
     },
     /** 录制中开启机位闪烁灯；关闭时把光点恢复到各自的静态状态色 */
     setRigBlink(on: boolean) {

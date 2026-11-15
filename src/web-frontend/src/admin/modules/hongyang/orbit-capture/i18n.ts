@@ -101,6 +101,10 @@ const zh: Dict = {
 
   // 画质面板
   'quality.title': '画质',
+  'light.title': '灯光',
+  'light.hint': '深色模型在黑底上偏暗？拉高环境光/主光即可；出帧与预览同一套灯光',
+  'light.dim': '暗', 'light.std': '标准', 'light.bright': '明亮',
+  'light.ambient': '环境光', 'light.key': '主光',
   'quality.background': '背景',
   'quality.clean': '纯色干净背景（训练推荐）',
   'quality.white': '白',
@@ -291,6 +295,10 @@ const en: Dict = {
   'traj.presetDraftDesc': '±20° / 2 rings / 12 per ring · ~21 frames; for framing checks only, not for training',
   'traj.overlap': 'overlap',
   'quality.title': 'Quality', 'quality.background': 'Background', 'quality.clean': 'Solid clean bg (for training)',
+  'light.title': 'Lighting',
+  'light.hint': 'Dark model on black bg? Raise ambient/key; capture and preview share the same lighting',
+  'light.dim': 'Dim', 'light.std': 'Standard', 'light.bright': 'Bright',
+  'light.ambient': 'Ambient', 'light.key': 'Key light',
   'quality.white': 'White', 'quality.black': 'Black', 'quality.gray': 'Gray',
   'quality.hideGrid': 'Hide grid on capture', 'quality.help': 'Gaussian training needs clean bg and full-sphere coverage.',
   'output.title': 'Output', 'output.aspect': 'Aspect', 'output.resolution': 'Output resolution', 'output.height': 'Frame height (px)',
