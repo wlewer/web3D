@@ -924,3 +924,14 @@ README.txt                                          范围 + 目录 + motion_sou
 
 ### 20.5 验收
 全量 61/61 PASS（PAGE_ERRORS=0、bad API=0、真实 MP4 3465B）；专项：session 8/8、drawer 7/7、preview4d 5/5、stylemap 4/4、light 5/5、dome 8/8、p1p2 3/3；tsc -b 0 错误。`dev-one` 已推送（c64f854 及之前 13 个提交）。
+
+---
+
+## 21. 画布空态去文案 + 会话恢复类型判定修复（2026-11-15 21:00）
+
+用户反馈：画布中央常驻「尚未加载 / 支持格式」两行文字，顶部连弹两条「模型加载失败: PLY 解析为空」；定调「不用提示这些，中间有模型标识」。
+
+- **空态**：删 emptyTitle/emptyHint props 与空态文案块；加载中只留呼吸小点 .oc-load-dot（悬停显示文字）；模型标识 oc-model-tag 保留，空态=干净画布。
+- **真 bug 根因**：会话恢复用 IndexedDB 字节构造 blob: URL（无扩展名），loadModel 第三参传展示名 Butterfly → .spz 字节掉进 PLYLoader 解析为空；React.StrictMode 双跑 effect → 两条重复 toast。
+- **修复**：① OcSessionModel 加 hint（原始 URL/文件名带扩展名），三种加载路径写入、恢复时传入，兼容旧会话（hint ?? url ?? name）；② loadModel 扩展名硬证据优先于 kind：.spz/.splat 恒高斯、.glb/.gltf/.obj 恒网格，其余 .ply 读文件头；③ restoreStartedRef 防二次加载；④ 错误 toast 去重（同消息 4s）+ 后台恢复失败静默。
+- 验收：_probe_session 10/10 PASS（含「无 PLY toast」「空态无文字」）、tsc -b 0 错误；dev-one 已推送 53a6f76。
