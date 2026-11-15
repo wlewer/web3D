@@ -103,20 +103,25 @@ export function buildRigCameras(
     }
     return out;
   }
-  // dome：多层球状阵列。★ 均匀分层：12 台 → 6+6 两层、16 → 8+8、24 → 8+8+8，
-  // 而不是"每层固定 8 台、12 台挤成 8+4"——层内台数不均匀会让球面出现明显空档。
-  const rings = Math.max(1, Math.ceil(n / 8));
+  // dome：多层球状阵列。
+  // ★ 均匀分层：层数封顶 5 层（行业 dome 的合理极限），大机位数靠**加宽每层**消化：
+  //   12→6+6、24→8+8+8、100→20×5 层（对齐 4dv.ai/OBSBOT 的 70~100 台实体阵列形态）。
+  // ★ 底层含**负俯仰（仰视环）**：真实 4D 摄影棚的底层相机接近地面、微仰视，
+  //   用于拍摄物体底面/下半身——没有这层，重建出的 4D 模型底部是空洞。
+  //   层俯仰 = -elevationDeg + bandGap × r：12 台（elev15/gap30）→ -15°/15°，
+  //   24 台 → -15°/15°/45°，100 台 → -15°/15°/45°/75°/85°（封顶防"贴脸俯拍"）。
+  const rings = Math.max(1, Math.min(Math.ceil(n / 8), 5));
   const perRing = Math.ceil(n / rings);
   let idx = 0;
   for (let r = 0; r < rings; r++) {
-    const elev = elevationDeg + bandGapDeg * r;
+    const elev = -elevationDeg + bandGapDeg * r;
     const count = Math.min(perRing, n - idx); // 最后一层可能不满员
     const offset = (360 / perRing / 2) * r; // 层间错开半格
     for (let i = 0; i < count; i++, idx++) {
       out.push({
         id: `cam_${pad2(idx)}`,
         azimuthDeg: Math.round((360 / count) * i + offset) % 360,
-        elevationDeg: Math.round(Math.min(elev, 89)),
+        elevationDeg: Math.round(Math.max(-89, Math.min(elev, 85))),
         distanceScale: 1,
         enabled: true,
       });

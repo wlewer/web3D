@@ -235,6 +235,18 @@ function RigPanel({
               {RIG_COUNT_OPTIONS.map((n) => (
                 <Pill key={n} active={rig.cameraCount === n} onClick={() => rebuild(rig.layout, n)}>{n}</Pill>
               ))}
+              {/* ★ 自由输入（对齐 4dv.ai 70~100 台实体阵列）：档位外的台数直接输，不弹档 */}
+              <InputNumber
+                size="small"
+                min={2}
+                max={128}
+                value={rig.cameraCount}
+                onChange={(v) => {
+                  const n = Number(v ?? 0);
+                  if (Number.isFinite(n) && n >= 2 && n <= 128) rebuild(rig.layout, n);
+                }}
+                style={{ width: 62 }}
+              />
             </div>
           </Cell>
           <Cell label={rig.layout === 'ring' ? t('rig.elev') : t('rig.bandGap')}>
@@ -338,7 +350,7 @@ function RigPanel({
           {' · '}{t('rec.memory', { v: memText })}
         </span>
       </div>
-      {/* 边界提示：截断 / 动态来源性质 / 保存后可执行 */}
+      {/* 边界提示：截断 / 动态来源性质（底部教学行已按用户要求移除——按钮自解释，省一行） */}
       <div className="oc-rec-hint">
         {plan.truncated
           ? t('rig.truncated', { n: RIG_MAX_FRAMES })
@@ -350,7 +362,6 @@ function RigPanel({
                 ? t('rig.skeletalHint')
                 : t('rig.staticWarn')}
       </div>
-      <div className="oc-rec-savehint">{t('rig.saveHint')}</div>
     </>
   );
 }
@@ -531,7 +542,6 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                 {height >= 2160 ? `${t('rec.heavyHint')} ` : ''}
                 {output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint')}
               </div>
-              <div className="oc-rec-savehint">{t('rec.saveHint')}</div>
             </>
           ) : (
             <RigPanel rig={rig} setRig={setRig} motion={motion} setMotion={setMotion}

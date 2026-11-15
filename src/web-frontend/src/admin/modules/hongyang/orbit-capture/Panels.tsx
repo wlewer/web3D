@@ -219,21 +219,11 @@ function TrajectoryPanel(p: PanelProps) {
   return (
     <div className="oc-panel-body">
       {/*
-       * ★ 4D 模式提示：轨迹面板（环绕轨迹）与 4D 机位阵列是两套体系——
-       *   4D 模式下画布显示的是固定机位阵列，本面板的「球面环绕」对它不生效。
-       *   不说明这一点，用户就会问"球面环绕怎么只有一层"（实测反馈）。
+       * 4D 模式说明（已移除大提示条）：「平面/球面」与阵列形状做了双向映射后，
+       * 混淆根源已根治，不再占用面板空间（用户实测反馈：提示条没用还遮住底部）。
+       * 4D 模式下：方式 Segmented 的选中态跟随阵列、切换直接改阵列形状。
        */}
-      {p.recMode === '4dgs' && (
-        <div className="oc-rig-note">
-          <div className="oc-rig-note-text">
-            {t('traj.rigModeNote', { cams: p.rigBrief.cams, frames: p.rigBrief.frames, layout: p.rigBrief.layout === 'dome' ? t('rig.layoutDome') : t('rig.layoutRing') })}
-          </div>
-          <button type="button" className="oc-rig-note-btn" onClick={p.onOpenSettings}>
-            {t('traj.openRig')}
-          </button>
-        </div>
-      )}
-      <div className={p.recMode === '4dgs' ? 'oc-dim' : undefined}>
+      <div className={p.recMode === '4dgs' ? undefined : undefined}>
       {/* ★ 采集预设：把「行业标准」摊到第一行，避免用户自己乱调出不可训的参数 */}
       <Field label={t('traj.preset')} hint={t('traj.presetHint')}>
         <div className="oc-preset-row">

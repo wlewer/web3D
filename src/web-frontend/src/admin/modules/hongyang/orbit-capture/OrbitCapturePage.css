@@ -198,8 +198,8 @@
   writing-mode: vertical-rl; letter-spacing: 2px; font-size: 11px;
 }
 /* 面板紧凑化：页签互斥 + 间距收敛 + 长提示截断，内容尽量不触发整面板滚动条 */
-.oc-panel-body { display: flex; flex-direction: column; gap: 10px; }
-.oc-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.oc-panel-body { display: flex; flex-direction: column; gap: 8px; }
+.oc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .oc-field-label { font-size: 12px; color: #9fb0c0; }
 .oc-field-ctrl { font-size: 13px; min-width: 0; }
 .oc-field-hint {
@@ -643,7 +643,7 @@
   white-space: nowrap; font-size: 11.5px; color: #8b9aab;
 }
 /* ★ nowrap：参数行高度恒定（一旦换行，两列网格会出现高低不齐，视觉立刻变乱） */
-.oc-rec-pills { display: flex; gap: 4px; flex-wrap: nowrap; min-width: 0; }
+.oc-rec-pills { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
 .oc-rec-switch { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .oc-rec-sub {
   font-size: 10.5px; color: #6b7a8a;
@@ -857,8 +857,8 @@
 /* ===== 轨迹采集预设（行业标准 / 全包裹 / 草稿） ===== */
 .oc-preset-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .oc-preset {
-  display: flex; flex-direction: column; align-items: center; gap: 1px;
-  padding: 5px 4px; border-radius: 8px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 0;
+  padding: 4px 3px; border-radius: 8px; cursor: pointer;
   border: 1px solid rgba(120, 160, 220, 0.18);
   background: rgba(120, 160, 220, 0.06);
   color: #c7d0da;
