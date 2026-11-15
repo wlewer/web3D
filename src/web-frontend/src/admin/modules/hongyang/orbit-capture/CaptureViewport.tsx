@@ -939,21 +939,37 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         group.add(m.group);
         markers.push({ setState: m.setState, coreMat: m.coreMat });
       }
-      // 阵列环线（闭合）：固定机位之间的连线，语义是「刚性阵列」，不是轨迹
+      // ★ 分层环线：按俯仰角分组，每层画一条闭合圆环（层间不连）——
+      //   ring 单层 = 一个圈；dome 多层 = 球体骨架，一眼看出"这是球面阵列不是平面圈"。
       if (cams.length >= 3) {
-        const arr = new Float32Array((cams.length + 1) * 3);
-        cams.forEach((c, i) => {
-          arr[i * 3] = c.pose.position[0];
-          arr[i * 3 + 1] = c.pose.position[1];
-          arr[i * 3 + 2] = c.pose.position[2];
-        });
-        const first = cams[0].pose.position;
-        arr[cams.length * 3] = first[0];
-        arr[cams.length * 3 + 1] = first[1];
-        arr[cams.length * 3 + 2] = first[2];
-        const lg = new THREE.BufferGeometry();
-        lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-        group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.18 })));
+        const layers = new Map<number, { camId: string; pose: CameraPose }[]>();
+        for (const c of cams) {
+          const key = c.pose.elevationDeg;
+          const arr = layers.get(key) ?? [];
+          arr.push(c);
+          layers.set(key, arr);
+        }
+        let li = 0;
+        for (const [, layer] of layers) {
+          if (layer.length < 3) continue; // 每层至少 3 台才能看出"环"
+          const sorted = [...layer].sort((a, b) => a.pose.azimuthDeg - b.pose.azimuthDeg);
+          const arr = new Float32Array((sorted.length + 1) * 3);
+          sorted.forEach((c, i) => {
+            arr[i * 3] = c.pose.position[0];
+            arr[i * 3 + 1] = c.pose.position[1];
+            arr[i * 3 + 2] = c.pose.position[2];
+          });
+          const first = sorted[0].pose.position;
+          arr[sorted.length * 3] = first[0];
+          arr[sorted.length * 3 + 1] = first[1];
+          arr[sorted.length * 3 + 2] = first[2];
+          const lg = new THREE.BufferGeometry();
+          lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+          group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({
+            color: VIZ_BLUE, transparent: true, opacity: 0.14 + 0.04 * li,
+          })));
+          li++;
+        }
       }
       rigMarkersRef.current = markers;
       vizPosesRef.current = cams.map((c) => c.pose);

@@ -103,17 +103,19 @@ export function buildRigCameras(
     }
     return out;
   }
-  // dome：每层约 8 台（少于 8 台时单层），层数由机位数推导
-  const perRing = n >= 8 ? 8 : n;
-  const rings = Math.max(1, Math.round(n / perRing));
+  // dome：多层球状阵列。★ 均匀分层：12 台 → 6+6 两层、16 → 8+8、24 → 8+8+8，
+  // 而不是"每层固定 8 台、12 台挤成 8+4"——层内台数不均匀会让球面出现明显空档。
+  const rings = Math.max(1, Math.ceil(n / 8));
+  const perRing = Math.ceil(n / rings);
   let idx = 0;
   for (let r = 0; r < rings; r++) {
     const elev = elevationDeg + bandGapDeg * r;
+    const count = Math.min(perRing, n - idx); // 最后一层可能不满员
     const offset = (360 / perRing / 2) * r; // 层间错开半格
-    for (let i = 0; i < perRing && idx < n; i++, idx++) {
+    for (let i = 0; i < count; i++, idx++) {
       out.push({
         id: `cam_${pad2(idx)}`,
-        azimuthDeg: Math.round((360 / perRing) * i + offset) % 360,
+        azimuthDeg: Math.round((360 / count) * i + offset) % 360,
         elevationDeg: Math.round(Math.min(elev, 89)),
         distanceScale: 1,
         enabled: true,
@@ -197,17 +199,22 @@ export function rigPoseList(
   return rigEnabledCameras(rig).map((c) => ({ camId: c.id, pose: rigCameraPose(c, bounds, baseDist) }));
 }
 
-/** 默认 4D 配置：环形 8 台 + 2 秒 @15fps（240 帧，浏览器与训练侧都能接受的下限区间） */
+/**
+ * 默认 4D 配置：**半球 12 台（6+6 两层）+ 2s @ 10fps = 240 帧**。
+ * 为什么默认 dome 而不是 ring：4D 的核心价值是"多视角"，单层 ring 在预览里只是一个圈，
+ * 用户无法直观确认阵列覆盖；两层球状（低层平视 + 高层俯视）才是 4D 行业阵列的标准形态，
+ * 且 12 台是接近研究级的最小实用规模（4DGaussians 社区下限 4~6 台）。
+ */
 export function defaultRig(): RigSettings {
-  const count = 8;
+  const count = 12;
   return {
-    layout: 'ring',
+    layout: 'dome',
     cameraCount: count,
     elevationDeg: 15,
     bandGapDeg: 30,
     durationSec: 2,
-    timelineFps: 15,
-    cameras: buildRigCameras('ring', count, 15, 30),
+    timelineFps: 10,
+    cameras: buildRigCameras('dome', count, 15, 30),
     sync: 'virtual',
   };
 }
