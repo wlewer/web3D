@@ -908,7 +908,6 @@ export function OrbitCapturePage() {
       {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}
       <BottomBar
         mode={traj.mode}
-        onMode={(m) => setTrajSafe({ ...traj, mode: m })}
         previewing={previewing}
         onPreviewToggle={togglePreview}
         recording={recording}

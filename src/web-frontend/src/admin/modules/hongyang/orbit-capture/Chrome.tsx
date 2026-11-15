@@ -118,8 +118,8 @@ export function TopCapsule(props: {
 }
 
 export function BottomBar(props: {
+  /** 当前采集方式（只读展示；选择入口在轨迹面板） */
   mode: TrajectoryMode;
-  onMode: (m: TrajectoryMode) => void;
   previewing: boolean;
   onPreviewToggle: () => void;
   recording: boolean;
@@ -138,7 +138,7 @@ export function BottomBar(props: {
   t: (k: string) => string;
 }) {
   const {
-    mode, onMode, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
+    mode, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
     paused, onPauseToggle, done, total, etaSec, el, az, onOpenFrames, t,
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
@@ -169,17 +169,14 @@ export function BottomBar(props: {
         </button>
       </Tooltip>
       <div className="oc-cap-group">
-        {([{ v: 'horizontal', l: t('bar.orbit') }, { v: 'spherical', l: t('traj.spherical') }] as { v: TrajectoryMode; l: string }[]).map((o) => (
-          <button
-            key={o.v}
-            type="button"
-            className="oc-cap-pill"
-            style={{ background: mode === o.v ? '#2a3340' : 'transparent', color: mode === o.v ? '#fff' : '#9fb0c0' }}
-            onClick={() => onMode(o.v)}
-          >
-            {o.l}
-          </button>
-        ))}
+        {/*
+         * ★ 只读展示当前采集方式（不做第二套开关）：
+         *   模式的唯一选择入口在右侧「轨迹」面板（平面环绕 / 球面环绕 + 分布），
+         *   底栏提供两个可点 pill 会造成"同一选择两处改、枚举还不一致"的混乱（用户实测反馈）。
+         */}
+        <span className="oc-cap-pill" style={{ color: '#c7d0da', cursor: 'default' }}>
+          {mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
+        </span>
       </div>
       <div className="oc-bb-sep" />
 

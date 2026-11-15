@@ -218,17 +218,37 @@ function TrajectoryPanel(p: PanelProps) {
         </div>
       </Field>
 
-      <Field label={t('traj.mode')}>
+      {/*
+       * ★ 采集方式：唯一的选择入口（底栏的同名项只作只读展示，不再提供第二套开关）。
+       *   命名对齐用户语言：平面环绕（转台式单圈）/ 球面环绕（多层俯仰覆盖球面）。
+       *   旧第三项「球面均匀」（斐波那契点阵）降级为球面环绕下的「分布」子选项，
+       *   避免 3 项并列造成选择困难 —— 先决定"平面还是球体"，再决定"怎么分布"。
+       */}
+      <Field label={t('traj.mode')} hint={t('traj.modeHint')}>
         <Segmented
-          value={traj.mode}
+          block
+          value={traj.mode === 'fibonacci' ? 'spherical' : traj.mode}
           onChange={(v) => setTraj({ ...traj, mode: v as TrajectoryMode })}
           options={[
             { label: t('traj.horizontal'), value: 'horizontal' },
             { label: t('traj.spherical'), value: 'spherical' },
-            { label: t('traj.fibonacci'), value: 'fibonacci' },
           ]}
         />
       </Field>
+
+      {traj.mode !== 'horizontal' && (
+        <Field label={t('traj.dist')} hint={t('traj.distHint')}>
+          <Segmented
+            block
+            value={traj.mode}
+            onChange={(v) => setTraj({ ...traj, mode: v as TrajectoryMode })}
+            options={[
+              { label: t('traj.distLayered'), value: 'spherical' },
+              { label: t('traj.distUniform'), value: 'fibonacci' },
+            ]}
+          />
+        </Field>
+      )}
 
       <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
         <Segmented
@@ -268,7 +288,7 @@ function TrajectoryPanel(p: PanelProps) {
       )}
 
       {traj.mode === 'fibonacci' && (
-        <Field label={t('traj.fibCount')}>
+        <Field label={t('traj.fibCount')} hint={t('traj.fibHint')}>
           <InputNumber min={8} max={2000} value={traj.fibonacciCount} style={{ width: '100%' }}
             onChange={(v) => setTraj({ ...traj, fibonacciCount: v ?? 200 })} />
         </Field>
