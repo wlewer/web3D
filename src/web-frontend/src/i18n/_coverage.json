@@ -1,0 +1,294 @@
+{
+  "generatedAt": "2026-11-10T21:12:03.759Z",
+  "sourceLanguage": "zh-CN",
+  "languages": [
+    {
+      "code": "zh-CN",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "en-US",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "fr-FR",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "ru-RU",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "es-ES",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "ar-SA",
+      "enabled": true,
+      "dir": "rtl"
+    },
+    {
+      "code": "ja-JP",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "de-DE",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "pt-BR",
+      "enabled": true,
+      "dir": "ltr"
+    },
+    {
+      "code": "ko-KR",
+      "enabled": true,
+      "dir": "ltr"
+    }
+  ],
+  "namespaces": {
+    "frontend": {
+      "label": "前台",
+      "total": 740,
+      "languages": {
+        "en-US": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "en-US.ts"
+        },
+        "fr-FR": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "fr-FR.ts"
+        },
+        "ru-RU": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "ru-RU.ts"
+        },
+        "es-ES": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "es-ES.ts"
+        },
+        "ar-SA": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "ar-SA.ts"
+        },
+        "ja-JP": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "ja-JP.ts"
+        },
+        "de-DE": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "de-DE.ts"
+        },
+        "pt-BR": {
+          "total": 740,
+          "missing": 2,
+          "percent": 99.7,
+          "file": "pt-BR.ts"
+        },
+        "ko-KR": {
+          "total": 740,
+          "missing": 0,
+          "percent": 100,
+          "file": "ko-KR.ts"
+        }
+      }
+    },
+    "admin": {
+      "label": "后台核心",
+      "total": 38,
+      "languages": {
+        "en-US": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-en-US.ts"
+        },
+        "fr-FR": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-fr-FR.ts"
+        },
+        "ru-RU": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-ru-RU.ts"
+        },
+        "es-ES": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-es-ES.ts"
+        },
+        "ar-SA": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-ar-SA.ts"
+        },
+        "ja-JP": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-ja-JP.ts"
+        },
+        "de-DE": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-de-DE.ts"
+        },
+        "pt-BR": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-pt-BR.ts"
+        },
+        "ko-KR": {
+          "total": 38,
+          "missing": 0,
+          "percent": 100,
+          "file": "admin-ko-KR.ts"
+        }
+      }
+    },
+    "admin-locales": {
+      "label": "后台 Refine 语言包",
+      "total": 157,
+      "languages": {
+        "en-US": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "en-US.ts"
+        },
+        "fr-FR": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "fr-FR.ts"
+        },
+        "ru-RU": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "ru-RU.ts"
+        },
+        "es-ES": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "es-ES.ts"
+        },
+        "ar-SA": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "ar-SA.ts"
+        },
+        "ja-JP": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "ja-JP.ts"
+        },
+        "de-DE": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "de-DE.ts"
+        },
+        "pt-BR": {
+          "total": 157,
+          "missing": 1,
+          "percent": 99.4,
+          "file": "pt-BR.ts"
+        },
+        "ko-KR": {
+          "total": 157,
+          "missing": 0,
+          "percent": 100,
+          "file": "ko-KR.ts"
+        }
+      }
+    }
+  },
+  "backend": {
+    "en-US": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    },
+    "fr-FR": {
+      "total": 176,
+      "missing": 2,
+      "percent": 98.9,
+      "enabled": true
+    },
+    "ru-RU": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    },
+    "es-ES": {
+      "total": 176,
+      "missing": 3,
+      "percent": 98.3,
+      "enabled": true
+    },
+    "ar-SA": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    },
+    "ja-JP": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    },
+    "de-DE": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    },
+    "pt-BR": {
+      "total": 176,
+      "missing": 2,
+      "percent": 98.9,
+      "enabled": true
+    },
+    "ko-KR": {
+      "total": 176,
+      "missing": 0,
+      "percent": 100,
+      "enabled": true
+    }
+  }
+}

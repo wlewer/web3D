@@ -14,6 +14,7 @@ import { progressiveLoader } from '@/core/3d/optimization/ProgressiveLoader';
 import { preloadQueue } from '@/core/3d/optimization/PreloadQueue';
 import { adaptiveQuality } from '@/core/3d/optimization/AdaptiveQuality';
 import { modelCache } from '@/core/3d/optimization/ModelCache';
+import { getT } from '@/i18n';
 
 // ==================== Props ====================
 
@@ -122,6 +123,7 @@ export const LazyModel3D: React.FC<LazyModel3DProps> = ({
   style,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const t = getT();
   const [loadState, setLoadState] = useState<LoadState>('idle');
   const [modelData, setModelData] = useState<ArrayBuffer | null>(null);
   const [qualityLevel, setQualityLevel] = useState<QualityLevel>('high');
@@ -325,7 +327,7 @@ export const LazyModel3D: React.FC<LazyModel3DProps> = ({
             <line x1="15" y1="9" x2="9" y2="15" />
             <line x1="9" y1="9" x2="15" y2="15" />
           </svg>
-          加载失败
+          {t.system.loadFailed}
         </div>
       )}
 
@@ -357,7 +359,7 @@ export const LazyModel3D: React.FC<LazyModel3DProps> = ({
               animation: 'lazy3d-spin 0.8s linear infinite',
             }}
           />
-          加载中...
+          {t.system.loading}
           <style>{`
             @keyframes lazy3d-spin {
               to { transform: rotate(360deg); }

@@ -1,8 +1,13 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 REM ========================================
-REM Web3D å¹³å°æœ¬åœ°å¼€å‘å¯åŠ¨è„šæœ¬ï¼ˆå•ç»ˆç«¯æ¨¡å¼ï¼‰
-REM ä»…åŒ…å«ï¼šåŽç«¯API + å‰ç«¯å±•ç¤ºï¼ˆæ— Dockerï¼‰
+REM Web3D Æ½Ì¨±¾µØ¿ª·¢Æô¶¯½Å±¾(µ¥ÖÕ¶ËÄ£Ê½)
+REM ½ö°üº¬:ºó¶ËAPI + Ç°¶ËÕ¹Ê¾(ÎÞDocker)
+REM
+REM Python »·¾³¹æ·¶:
+REM Î¨Ò»±ê×¼Â·¾¶: C:\Users\boston\AppData\Local\Programs\Python\Python312
+REM ÐéÄâ»·¾³: .venv312 (ÓÉ´Ë°æ±¾´´½¨)
+REM ½ûÖ¹»ìÓÃÆäËû Python °æ±¾!
 REM ========================================
 
 setlocal enabledelayedexpansion
@@ -11,26 +16,37 @@ set "ROOT=%~dp0"
 
 echo.
 echo ========================================
-echo   Web3D æœ¬åœ°å¼€å‘çŽ¯å¢ƒå¯åŠ¨
+echo   Web3D ±¾µØ¿ª·¢»·¾³Æô¶¯
 echo ========================================
 echo.
 
-REM â”€â”€â”€ ç¬¬ä¸€æ­¥ï¼šPython è‡ªåŠ¨æŽ¢æµ‹ â”€â”€â”€
-echo [1/5] æ£€æŸ¥PythonçŽ¯å¢ƒ...
+REM --- µÚÒ»²½:Python ×Ô¶¯Ì½²â(Í³Ò»±ê×¼Â·¾¶) ---
+echo [1/5] ¼ì²éPython»·¾³...
 set PYTHON_CMD=
 
-REM å°è¯•å¤šä¸ªå¯èƒ½çš„ Python è·¯å¾„
+REM Î¨Ò»±ê×¼ Python °²×°Â·¾¶(Python 3.12.10)
+REM ×¢Òâ: D:\Program Files\Python-3.12.13 ÊÇÔ´ÂëÄ¿Â¼(ÎÞpython.exe),²»ÊÇ°²×°Ä¿Â¼!
+if exist "C:\Users\boston\AppData\Local\Programs\Python\Python312\python.exe" (
+    set PYTHON_CMD="C:\Users\boston\AppData\Local\Programs\Python\Python312\python.exe"
+    goto :PYTHON_FOUND
+)
+
+REM Fallback: ³¢ÊÔÆäËû¿ÉÄÜÎ»ÖÃ
+echo [!]  ±ê×¼Â·¾¶²»´æÔÚ£¬³¢ÊÔ±¸ÓÃÂ·¾¶...
 if exist "D:\Program Files\Python-3.12.13\python.exe" set PYTHON_CMD="D:\Program Files\Python-3.12.13\python.exe"
 if exist "D:\Program Files\Python312\python.exe" set PYTHON_CMD="D:\Program Files\Python312\python.exe"
 if exist "C:\Program Files\Python312\python.exe" set PYTHON_CMD="C:\Program Files\Python312\python.exe"
 
-REM å¦‚æžœç¡¬ç¼–ç è·¯å¾„éƒ½ä¸å­˜åœ¨ï¼Œå°è¯•ä»Ž PATH å¯»æ‰¾
+REM Èç¹ûÓ²±àÂëÂ·¾¶¶¼²»´æÔÚ,³¢ÊÔ´Ó PATH Ñ°ÕÒ
 if "%PYTHON_CMD%"=="" (
     where python >nul 2>&1
     if !errorlevel! equ 0 (
         for /f "delims=" %%a in ('where python') do (
-            set PYTHON_CMD="%%a"
-            goto :PYTHON_FOUND
+            echo %%a | findstr /i "Python38" >nul
+            if !errorlevel! neq 0 (
+                set PYTHON_CMD="%%a"
+                goto :PYTHON_FOUND
+            )
         )
     )
 )
@@ -40,123 +56,165 @@ if "%PYTHON_CMD%"=="" (
     where py >nul 2>&1
     if !errorlevel! equ 0 (
         set PYTHON_CMD=py -3
-        echo â„¹ï¸  ä½¿ç”¨ py launcher (è‡ªåŠ¨é€‰æ‹© Python 3)
+        echo [i]  Ê¹ÓÃ py launcher (×Ô¶¯Ñ¡Ôñ Python 3)
     )
 )
 
 :PYTHON_FOUND
 if "%PYTHON_CMD%"=="" (
-    echo âŒ æœªæ‰¾åˆ° Pythonï¼è¯·å®‰è£… Python 3.12
-    echo    ä¸‹è½½åœ°å€: https://www.python.org/downloads/
+    echo [X] Î´ÕÒµ½ Python£¡Çë°²×° Python 3.12 µ½ C:\Users\boston\AppData\Local\Programs\Python\Python312
+    echo    ÏÂÔØµØÖ·: https://www.python.org/downloads/
     pause
     exit /b 1
 )
-echo âœ… Python: %PYTHON_CMD%
+echo [OK] Python: %PYTHON_CMD%
 
-REM â”€â”€â”€ æ£€æŸ¥å¹¶åˆ›å»ºè™šæ‹ŸçŽ¯å¢ƒ â”€â”€â”€
+REM --- ¼ì²é²¢´´½¨ÐéÄâ»·¾³ ---
 cd /d "%ROOT%backend"
 if not exist "%ROOT%.venv312\Scripts\python.exe" (
-    echo âš ï¸  è™šæ‹ŸçŽ¯å¢ƒä¸å­˜åœ¨ï¼Œæ­£åœ¨åˆ›å»º...
+    echo [!]  ÐéÄâ»·¾³²»´æÔÚ£¬ÕýÔÚ´´½¨...
     %PYTHON_CMD% -m venv "%ROOT%.venv312"
     if !errorlevel! neq 0 (
-        echo âŒ è™šæ‹ŸçŽ¯å¢ƒåˆ›å»ºå¤±è´¥
+        echo [X] ÐéÄâ»·¾³´´½¨Ê§°Ü
         pause
         exit /b 1
     )
-    echo âœ… è™šæ‹ŸçŽ¯å¢ƒåˆ›å»ºæˆåŠŸ
+    echo [OK] ÐéÄâ»·¾³´´½¨³É¹¦
 
-    echo â³ å®‰è£…Pythonä¾èµ–ï¼ˆé¦–æ¬¡è¿è¡Œå¯èƒ½éœ€è¦å‡ åˆ†é’Ÿï¼‰...
+    echo [..] °²×°PythonÒÀÀµ£¨Ê×´ÎÔËÐÐ¿ÉÄÜÐèÒª¼¸·ÖÖÓ£©...
     "%ROOT%.venv312\Scripts\pip" install -r "%ROOT%backend\requirements.txt"
     if !errorlevel! neq 0 (
-        echo âŒ ä¾èµ–å®‰è£…å¤±è´¥
+        echo [X] ÒÀÀµ°²×°Ê§°Ü
         pause
         exit /b 1
     )
-    echo âœ… ä¾èµ–å®‰è£…å®Œæˆ
+    echo [OK] ÒÀÀµ°²×°Íê³É
 ) else (
-    echo âœ… Pythonè™šæ‹ŸçŽ¯å¢ƒå·²å­˜åœ¨
+    echo [OK] PythonÐéÄâ»·¾³ÒÑ´æÔÚ (.venv312)
 )
 
-REM â”€â”€â”€ æ£€æŸ¥ç«¯å£å¹¶æ¸…ç†ï¼ˆå¢žå¼ºç‰ˆï¼šå¼ºåˆ¶æ€é™¤æ—§ uvicorn + node è¿›ç¨‹ï¼‰ â”€â”€â”€
+REM --- ¼ì²é¶Ë¿Ú²¢ÇåÀí(ÔöÇ¿°æ:Ç¿ÖÆÉ±³ý¾É uvicorn + node ½ø³Ì) ---
 echo.
-echo [2/5] æ£€æŸ¥ç«¯å£å ç”¨...
+echo [2/5] ¼ì²é¶Ë¿ÚÕ¼ÓÃ...
 
 :PORT_CLEANUP
-REM æ€é™¤æ‰€æœ‰å·²æœ‰çš„ uvicorn è¿›ç¨‹ï¼ˆé˜²æ­¢ --reload å­è¿›ç¨‹æ®‹ç•™ï¼‰
-taskkill /f /im python.exe 2>nul | findstr /i "æˆåŠŸ" >nul && echo âœ… å·²æ¸…ç†æ®‹ç•™ Python è¿›ç¨‹
-timeout /t 1 /nobreak >nul
+REM °´¶Ë¿Ú¾«×¼É±³ý¾É½ø³Ì(Ö»É±Õ¼ÓÃÄ¿±ê¶Ë¿ÚµÄ½ø³Ì,¾øÎóÉ±ÆäËû python.exe)
+REM ²»É±ÏµÍ³¼¶ python.exe(Ðè¹ÜÀíÔ±È¨ÏÞÇÒ»áÎóÉË IDE/¹¤¾ß),½öÇå±¾ÓÃ»§»á»°ÄÚµÄÄ¿±ê½ø³Ì
+REM ¸²¸ÇÈ«²¿ÊÜ¹Ü¶Ë¿Ú: 8000(ºó¶Ë) 3001(×ª»») 5173(Ç°¶Ë) 8090(ÊÖ»úÔ¤ÀÀ)
+REM Æô¶¯Ê±Í³Ò»ÇåÀí + ¶þ´ÎÈ·ÈÏ,¿É×ÔÓú"ÉÏÒ»´ÎÖ±½Ó¹Ø´°¿Úµ¼ÖÂ½ø³ÌÐ¹Â©"µÄÎÊÌâ
 
-REM æ£€æµ‹ç«¯å£ 8000
-set PORT8000_CLEARED=0
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
-    echo âš ï¸  ç«¯å£ 8000 è¢« PID %%a å ç”¨ï¼Œæ­£åœ¨é‡Šæ”¾...
-    taskkill /f /pid %%a >nul 2>&1
-    set PORT8000_CLEARED=1
-)
-REM ç¬¬äºŒæ¬¡æ£€æµ‹ç¡®ä¿å·²é‡Šæ”¾ï¼ˆæŸäº›è¿›ç¨‹éœ€è¦æ—¶é—´é€€å‡ºï¼‰
-if !PORT8000_CLEARED! equ 1 (
-    timeout /t 2 /nobreak >nul
-    for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
-        echo âš ï¸  ç«¯å£ 8000 ä»è¢« PID %%a å ç”¨ï¼Œå†æ¬¡å¼ºåˆ¶æ€é™¤...
-        taskkill /f /pid %%a >nul 2>&1
-        timeout /t 1 /nobreak >nul
-    )
+REM ¶Ë¿ÚÇåÀí¸¨Öú:ÓÃ PowerShell Ñ­»·É±¾»,Ö±µ½¶Ë¿ÚÍêÈ«ÊÍ·Å(¶Å¾ø¡¸Ë« uvicorn ÇÀÍ¬Ò»¶Ë¿Ú¡¹)
+REM ¡ï 2026-08-19 ÔöÇ¿:taskkill µ¥´Î¿ÉÄÜÂ©É±(TIME_WAIT/Òì²½ÍË³ö),¸ÄÓÃ PowerShell Ñ­»·:
+REM   ·´¸´ Get-NetTCPConnection -LocalPort ²éµ½Õ¼ÓÃ PID ¡ú Stop-Process,Ö±µ½¶Ë¿ÚÎÞ¼àÌý¡£
+REM   PowerShell ±È cmd µÄ for+findstr ¸ü¿É¿¿,ÇÒÄÜ´¦Àí¶à½ø³ÌÕ¼ÓÃÍ¬Ò»¶Ë¿Ú¡£
+REM ¡ï ¶Ë¿ÚÇåÀíÍ³Ò»×ß tests\clean-port.ps1 £¬µ¥¶Ë¿ÚÑ­»·É±¾»,Ö±µ½¶Ë¿ÚÊÍ·Å,¶Å¾øË« uvicorn ÇÀ¶Ë¿Ú
+REM   ÀúÊ·½ÌÑµ:ÔøÔÚÄÚÁª PowerShell ÓÃ·´Ð±¸Ü×ªÒåË«ÒýºÅ,±» bat ÎóÅÐÎª×Ö·û´®ÌáÇ°±ÕºÏ;ÇÒ×¢ÊÍº¬ÓÒÀ¨ºÅÊ±
+REM   Ò²»á±»µ±³É´úÂë¿é½áÊø,ÖÂÃüÓï·¨´íÎó,Ë«»÷ÉÁÍË¡£¹ÊÍ³Ò»¸ÄÓÃ -File µ÷¶ÀÁ¢ .ps1,ÇÒ×¢ÊÍ²»·Å ASCII À¨ºÅ¡£
+set "PORTS=8000 3001 5173 8090"
+for %%p in (%PORTS%) do (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tests\clean-port.ps1" -Port %%p
+    timeout /t 1 /nobreak >nul
 )
 
-REM æ£€æµ‹ç«¯å£ 3001ï¼ˆNode.js è½¬æ¢æœåŠ¡ï¼‰
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
-    echo âš ï¸  ç«¯å£ 3001 è¢« PID %%a å ç”¨ï¼Œæ­£åœ¨é‡Šæ”¾...
-    taskkill /f /pid %%a >nul 2>&1
-)
-
-REM æ£€æµ‹ç«¯å£ 5173
-for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":5173 "') do (
-    echo âš ï¸  ç«¯å£ 5173 è¢« PID %%a å ç”¨ï¼Œæ­£åœ¨é‡Šæ”¾...
-    taskkill /f /pid %%a >nul 2>&1
-)
-
-REM â”€â”€â”€ å¯åŠ¨ Python åŽç«¯ â”€â”€â”€
+REM --- Æô¶¯ Python ºó¶Ë ---
 echo.
-echo [3/5] å¯åŠ¨ Python åŽç«¯APIæœåŠ¡...
+echo [3/5] Æô¶¯ Python ºó¶ËAPI·þÎñ...
 cd /d "%ROOT%backend"
-start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > "%ROOT%backend\uvicorn.log" 2>&1
-echo â„¹ï¸  åŽç«¯æ—¥å¿—: backend\uvicorn.log
+if not exist "%ROOT%backend\logs" mkdir "%ROOT%backend\logs"
 
-REM ç­‰å¾… Python åŽç«¯å°±ç»ª
+REM ¡ï Æô¶¯Ç°ÖÃÌå¼ì(2026-09-26 ÐÞ 8000 ¶Ë¿Ú 10048 ¾ºÌ¬):
+REM   kill ¾É uvicorn ºó socket »áÏÈ½øÈë TIME_WAIT(ÎÞ½ø³Ìµ«Õ¼¶Ë¿Ú),´ËÊ±À­ÆðÐÂ½ø³Ì»á
+REM   ±¨ winerror 10048,¶ø¸Ã´íÎóÔÚ uvicorn ÈÕÖ¾ÀïÍíÓÚ¡¸Application startup complete¡¹
+REM   ³öÏÖ,¾É°æ½Å±¾Ö»ÌáÊ¾¡¸Æô¶¯³¬¹ý 15 Ãë¡¹= Îóµ¼¡£ÕâÀïÌå¼ì + ¶ÌÔÝÖØÊÔ×ÔÓú¡£
+set PORT_OK=0
+set PORT_TRY=0
+:PORT_CHECK_LOOP
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tests\clean-port.ps1" -Port 8000 -CheckOnly
+if !errorlevel! equ 1 goto :PORT_BLOCKED
+if !errorlevel! equ 0 (
+    set PORT_OK=1
+    goto :PORT_CHECK_DONE
+)
+set /a PORT_TRY+=1
+if !PORT_TRY! lss 4 (
+    echo    ¶Ë¿Ú 8000 ÈÔÓÐ TIME_WAIT ²ÐÁô,5 ÃëºóÖØÊÔ (!PORT_TRY!/3)...
+    timeout /t 5 /nobreak >nul
+    goto :PORT_CHECK_LOOP
+)
+echo [X] ºó¶Ë¶Ë¿Ú 8000 ²»¿ÉÓÃ,ÒÑ·ÅÆúÆô¶¯¡£
+echo    Ô­Òò: ¶Ë¿Ú 8000 ÈÔÓÐ²ÐÓàÁ¬½Ó(TIME_WAIT,Ô¼ 60 Ãë×ÔÈ»ÊÍ·Å)¡£
+echo    ´¦Àí: µÈ´ý 60 ÃëºóÖØÅÜ±¾½Å±¾,»òÏÈÖ´ÐÐ¡¸ÖØÆôºó¶Ë.bat¡¹¡£
+echo    Èô³£Äê³åÍ»,Çë¼ì²éÊÇ·ñÓÐÍâ²¿³ÌÐòÕ¼ÓÃ 8000(Èç Docker / ÆäËü Python ·þÎñ)¡£
+pause >nul
+exit /b 1
+:PORT_BLOCKED
+echo [X] ºó¶Ë¶Ë¿Ú 8000 ÒÑ±»ÆäËü½ø³Ì¼àÌýÕ¼ÓÃ,ÎÞ·¨Æô¶¯(ÖØÊÔ²»»á½â¾ö)¡£
+echo    ÇëÓÃÈÎÎñ¹ÜÀíÆ÷½áÊøÕ¼ÓÃ 8000 µÄ½ø³Ì,»òÖ´ÐÐ¡¸ÖØÆôºó¶Ë.bat¡¹¡£
+pause >nul
+exit /b 1
+:PORT_CHECK_DONE
+if !PORT_OK! equ 1 echo [OK] ¶Ë¿Ú 8000 ¿ÉÓÃ,×¼±¸À­Æðºó¶Ë
+
+start /b "" "%ROOT%.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > "%ROOT%backend\logs\uvicorn.log" 2>&1
+echo [i]  ºó¶ËÈÕÖ¾: backend\logs\uvicorn.log
+
+REM µÈ´ý Python ºó¶Ë¾ÍÐ÷
 set BACKEND_WAIT=0
+set BACKEND_FATAL=0
+echo [..] µÈ´ýºó¶Ë¾ÍÐ÷ (×î³¤ 15 Ãë)...
 :BACKEND_WAIT_LOOP
 timeout /t 1 /nobreak >nul
 set /a BACKEND_WAIT+=1
+REM ¡ï ÖÂÃü´íÎó¿ìËÙÊ§°Ü:bind ³åÍ»/½ø³ÌÍË³öÊ±²»ÈÃÓÃ»§¸ÉµÈÂú 15 Ãë,Ö±½Ó¸ø½áÂÛ
+findstr /c:"10048" /c:"Application shutdown complete" /c:"Traceback" "%ROOT%backend\logs\uvicorn.log" >nul 2>&1
+if !errorlevel! equ 0 set BACKEND_FATAL=1
 >nul 2>&1 curl -s http://localhost:8000/health
+if !BACKEND_FATAL! equ 1 goto :BACKEND_FAILED
 if !errorlevel! neq 0 (
     if !BACKEND_WAIT! lss 15 goto :BACKEND_WAIT_LOOP
-    echo âš ï¸  åŽç«¯å¯åŠ¨è¶…è¿‡ 15 ç§’ï¼Œæ£€æŸ¥æ—¥å¿—: backend\uvicorn.log
-    type "%ROOT%backend\uvicorn.log" 2>nul
-    echo.
-    echo    æŒ‰ä»»æ„é”®ç»§ç»­å¯åŠ¨...
-    pause >nul
 )
-echo âœ… PythonåŽç«¯å°±ç»ª (http://localhost:8000)
-
-REM â”€â”€â”€ å¯åŠ¨ Node.js è½¬æ¢æœåŠ¡ â”€â”€â”€
+REM ¡ï ³¬Ê±¶µµ×(2026-09-26):Ô­Âß¼­³¬Ê±ºóÖ±½ÓÂäµ½ÏÂ·½´òÓ¡¡¸ºó¶Ë¾ÍÐ÷¡¹= ¼Ù³É¹¦¡£
+REM   ºó¶Ë /health ³¤ÆÚÎÞÏìÓ¦È´±¨¾ÍÐ÷,»áÈÃÓÃ»§ÒÔÎª·þÎñ¿ÉÓÃ¶ø°×µÈ¡£ÕâÀïÖ±½ÓÅÐÊ§°ÜÍË³ö¡£
+if !BACKEND_WAIT! geq 15 goto :BACKEND_TIMEOUT
+if !BACKEND_FATAL! equ 1 goto :BACKEND_FAILED
+goto :BACKEND_READY
+:BACKEND_TIMEOUT
+echo [X] ºó¶Ë 15 ÃëÄÚÎ´¾ÍÐ÷ (http://localhost:8000/health ÎÞÏìÓ¦)¡£
+echo    ¹Ø¼ü´íÎóÈçÏÂ(ÈôÎª 10048 ±íÊ¾¶Ë¿Ú±»Õ¼ÓÃ,ÈôÎª Traceback ±íÊ¾ÒÀÀµÈ±Ê§):
+findstr /c:"10048" /c:"Traceback" /c:"Application shutdown complete" "%ROOT%backend\logs\uvicorn.log" 2>nul
+echo    ÍêÕûÈÕÖ¾: backend\logs\uvicorn.log
+pause >nul
+exit /b 1
+:BACKEND_FAILED
+echo [X] ºó¶ËÆô¶¯Ê§°Ü,¹Ø¼ü´íÎóÈçÏÂ:
+findstr /c:"10048" /c:"Application shutdown complete" /c:"Traceback" "%ROOT%backend\logs\uvicorn.log" 2>nul
 echo.
-echo [4/5] å¯åŠ¨ Node.js æ ¼å¼è½¬æ¢æœåŠ¡...
-if not exist "%ROOT%backend-node\node_modules" (
-    echo âš ï¸  Node.js ä¾èµ–æœªå®‰è£…ï¼Œæ­£åœ¨å®‰è£…...
-    cd /d "%ROOT%backend-node"
+echo    ³£¼ûÔ­Òò: ¶Ë¿Ú 8000 ±»Õ¼ÓÃ(bind 10048) / ÒÀÀµÈ±Ê§(Traceback)¡£
+echo    ÍêÕûÈÕÖ¾: backend\logs\uvicorn.log
+pause >nul
+exit /b 1
+:BACKEND_READY
+echo [OK] Pythonºó¶Ë¾ÍÐ÷ (http://localhost:8000)
+
+REM --- Æô¶¯ Node.js ×ª»»·þÎñ ---
+echo.
+echo [4/5] Æô¶¯ Node.js ¸ñÊ½×ª»»·þÎñ (services/splat-convert-service)...
+if not exist "%ROOT%services\splat-convert-service\node_modules" (
+    echo [!]  Node.js ÒÀÀµÎ´°²×°£¬ÕýÔÚ°²×°...
+    cd /d "%ROOT%services\splat-convert-service"
     call npm install
     if !errorlevel! neq 0 (
-        echo âŒ Node.js ä¾èµ–å®‰è£…å¤±è´¥ï¼Œè·³è¿‡è½¬æ¢æœåŠ¡
-        echo    æ¨¡åž‹æ ¼å¼è½¬æ¢åŠŸèƒ½ä¸å¯ç”¨ï¼Œå…¶ä»–æœåŠ¡ä¸å—å½±å“
+        echo [X] Node.js ÒÀÀµ°²×°Ê§°Ü£¬Ìø¹ý×ª»»·þÎñ
+        echo    Ä£ÐÍ¸ñÊ½×ª»»¹¦ÄÜ²»¿ÉÓÃ£¬ÆäËû·þÎñ²»ÊÜÓ°Ïì
         goto :NODE_SKIP
     )
-    echo âœ… Node.js ä¾èµ–å®‰è£…å®Œæˆ
+    echo [OK] Node.js ÒÀÀµ°²×°Íê³É
 )
-cd /d "%ROOT%backend-node"
-start /b "" node src/index.js > "%ROOT%backend-node\service.log" 2>&1
-echo â„¹ï¸  Node.js æœåŠ¡æ—¥å¿—: backend-node\service.log
+cd /d "%ROOT%services\splat-convert-service"
+start /b "" node src/index.js > "%ROOT%backend\logs\node-service.log" 2>&1
+echo [i]  Node.js ·þÎñÈÕÖ¾: backend\logs\node-service.log
 
-REM ç­‰å¾… Node.js æœåŠ¡å°±ç»ª
+REM µÈ´ý Node.js ·þÎñ¾ÍÐ÷
 set NODE_WAIT=0
 :NODE_WAIT_LOOP
 timeout /t 1 /nobreak >nul
@@ -164,53 +222,77 @@ set /a NODE_WAIT+=1
 >nul 2>&1 curl -s http://localhost:3001/api/health
 if !errorlevel! neq 0 (
     if !NODE_WAIT! lss 10 goto :NODE_WAIT_LOOP
-    echo âš ï¸  Node.js å¯åŠ¨è¶…æ—¶ï¼Œæ£€æŸ¥æ—¥å¿—: backend-node\service.log
+    echo [!]  Node.js Æô¶¯³¬Ê±£¬¼ì²éÈÕÖ¾: backend\logs\node-service.log
 ) else (
-    echo âœ… Node.js è½¬æ¢æœåŠ¡å°±ç»ª (http://localhost:3001)
+    echo [OK] Node.js ×ª»»·þÎñ¾ÍÐ÷ (http://localhost:3001)
 )
 :NODE_SKIP
 
-REM â”€â”€â”€ æ£€æŸ¥å‰ç«¯ä¾èµ– â”€â”€â”€
+REM --- Æô¶¯ÊÖ»ú¶Ë¾²Ì¬Ô¤ÀÀ·þÎñ(Capacitor www/,ÁãÒÀÀµ node ¾²Ì¬·þÎñÆ÷) ---
+REM ×¢Òâ: ¶Ë¿ÚÓÃ 8090 ¶ø·Ç 8080,±Ü¿ª±¾µØ Tomcat(ÀúÊ·ÉÏ 8080 ±» Tomcat Õ¼ÓÃµ¼ÖÂ³åÍ»)
 echo.
-echo [5/5] å¯åŠ¨å‰ç«¯æœåŠ¡...
+echo Æô¶¯ÊÖ»ú¶Ë¾²Ì¬Ô¤ÀÀ·þÎñ (mobile-apps/capacitor-app, ¶Ë¿Ú 8090)...
+cd /d "%ROOT%mobile-apps\capacitor-app"
+start /b "" node scripts/serve.mjs 8090 > "%ROOT%backend\logs\mobile-serve.log" 2>&1
+echo [i]  ÊÖ»ú¶Ë·þÎñÈÕÖ¾: backend\logs\mobile-serve.log
+echo [OK] ÊÖ»ú¶Ë¾²Ì¬Ô¤ÀÀ¾ÍÐ÷ (http://localhost:8090)
+
+REM --- ¼ì²éÇ°¶ËÒÀÀµ(Monorepo hoist Ä£Ê½:ÒÀÀµÍ³Ò»ÔÚ¸ù node_modules) ---
+echo.
+echo [5/5] Æô¶¯Ç°¶Ë·þÎñ...
 cd /d "%ROOT%src\web-frontend"
-if not exist "node_modules" (
-    echo âš ï¸  å‰ç«¯ä¾èµ–æœªå®‰è£…ï¼Œæ­£åœ¨å®‰è£…...
+REM ¹Ø¼ü:npm workspaces hoist ºó,Ç°¶ËÒÀÀµÔÚ"¸ù node_modules",×ÓÄ¿Â¼²»Ó¦ÓÐ×Ô¼ºµÄ node_modules
+REM ¾ÉÂß¼­¼ì²â×ÓÄ¿Â¼ node_modules È±Ê§ -> Îó´¥·¢±¾µØ npm install -> ÔÚ×ÓÄ¿Â¼ÖØ½¨ node_modules(Î¥¹æ)
+REM ÐÂÂß¼­:¼ì²â"¸ù node_modules"ÊÇ·ñ´æÔÚ web-frontend ËùÐèÒÀÀµ(ÒÔ vite ÎªÀý)
+REM ÃüÖÐ¸ùÒÀÀµºó,¶îÍâÇåÀíÀúÊ·Îó½¨µÄ src/web-frontend/node_modules »º´æ(½öº¬ vite/tsc »º´æ,·ÇÕæÊµÒÀÀµ)
+if not exist "%ROOT%node_modules\vite" (
+    echo [!]  ¸ùÒÀÀµÎ´°²×°£¨Monorepo hoist£©£¬ÕýÔÚ¸ùÄ¿Â¼°²×°...
+    cd /d "%ROOT%"
     call npm install
     if !errorlevel! neq 0 (
-        echo âŒ å‰ç«¯ä¾èµ–å®‰è£…å¤±è´¥
+        echo [X] ¸ùÒÀÀµ°²×°Ê§°Ü
         pause
         exit /b 1
     )
-    echo âœ… å‰ç«¯ä¾èµ–å®‰è£…å®Œæˆ
+    echo [OK] ¸ùÒÀÀµ°²×°Íê³É
+    cd /d "%ROOT%src\web-frontend"
+) else (
+    echo [OK] Ç°¶ËÒÀÀµÒÑÍ¨¹ý¸ù node_modules Ìá¹©£¨hoist Ä£Ê½£¬Ìø¹ý×ÓÄ¿Â¼ install£©
+    if exist "%ROOT%src\web-frontend\node_modules" (
+        echo    ÇåÀí×ÓÄ¿Â¼Îó½¨ node_modules »º´æ...
+        rmdir /s /q "%ROOT%src\web-frontend\node_modules" 2>nul
+    )
 )
 
-REM â”€â”€â”€ å¯åŠ¨å‰ç«¯ï¼ˆå‰å°è¿è¡Œï¼ŒCtrl+C åœæ­¢åŽè‡ªåŠ¨æ¸…ç†åŽç«¯ï¼‰ â”€â”€â”€
+REM --- Æô¶¯Ç°¶Ë(µ¥´°¿ÚÇ°Ì¨ÔËÐÐ) ---
 echo.
-echo ========================================
-echo   => Frontend:  http://localhost:5173
-echo   => Backend:   http://localhost:8000
-echo   => SplatSrv:  http://localhost:3001  (æ ¼å¼è½¬æ¢)
-echo   => Admin:     http://localhost:5173/admin/login
-echo.
-echo   => Account:   admin / Admin123456
-echo.
-echo   => Press Ctrl+C to stop all services
-echo ========================================
+echo ============================================================
+echo   [WEB] Frontend: http://localhost:5173
+echo   [ÓÃ»§] Admin:    http://localhost:5173/admin/login  (admin / Admin123456)
+echo   [¹¤¾ß] Backend:  http://localhost:8000
+echo   [Ä£¿é] SplatSrv: http://localhost:3001
+echo   [ÊÖ»ú] Mobile:   http://localhost:8090  (ÊÖ»ú¶Ë¾²Ì¬Ô¤ÀÀ / Õæ»úÌî±¾»ú¾ÖÓòÍøIP:8090)
+echo ============================================================
 echo.
 
+REM Ç°¶ËÇ°Ì¨ÔËÐÐ(vite ½Ó¹Ü±¾´°¿ÚÖÕ¶ËÊä³ö,ÉÏ·½µØÖ·¿ÉÉÏ¹ö²é¿´)
 call npm run dev
 
-REM â”€â”€â”€ å‰ç«¯åœæ­¢åŽï¼Œæ¸…ç†æ‰€æœ‰åŽå°æœåŠ¡ â”€â”€â”€
+REM --- Ç°¶ËÍ£Ö¹ºó(Ctrl+C),ÇåÀíËùÓÐºóÌ¨·þÎñ ---
 echo.
-echo æ­£åœ¨åœæ­¢åŽå°æœåŠ¡...
+echo ÕýÔÚÍ£Ö¹ºóÌ¨·þÎñ...
 for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8000 "') do (
     taskkill /f /pid %%a >nul 2>&1
 )
 for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":3001 "') do (
     taskkill /f /pid %%a >nul 2>&1
 )
-echo âœ… æ‰€æœ‰æœåŠ¡å·²åœæ­¢
+for /f "skip=4 tokens=5" %%a in ('netstat -ano ^| findstr /c:":8090 "') do (
+    taskkill /f /pid %%a >nul 2>&1
+)
+echo [OK] ËùÓÐ·þÎñÒÑÍ£Ö¹
+echo.
+echo [OK] ËùÓÐ·þÎñÒÑÍ£Ö¹
 echo.
 
 pause

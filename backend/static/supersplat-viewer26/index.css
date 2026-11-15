@@ -1,6 +1,5 @@
 :root {
   --canvas-opacity: 1;
-  --canvas-blur: 0px;
 }
 
 * {
@@ -20,9 +19,6 @@ body {
 
 canvas {
   opacity: var(--canvas-opacity);
-  filter: blur(var(--canvas-blur));
-  transition: filter 0.15s ease;
-  filter: blur(var(--canvas-blur));
   position: fixed;
   top: 0;
   left: 0;
@@ -101,11 +97,11 @@ button {
 #viewerBranding:hover {
   color: #fff;
 }
-#viewerBranding > svg {
-  height: 16px;
+#viewerBranding > img {
+  height: 24px;
   width: auto;
   flex-shrink: 0;
-  padding: 8px;
+  padding: 3px;
   border-radius: 6px;
   background-color: rgba(0, 0, 0, 0.3);
 }
@@ -755,17 +751,5 @@ button {
 }
 
 /*# sourceMappingURL=index.css.map */
-
-/* ★ Embed mode (noui=true): 完全隐藏内部 UI，只渲染 canvas */
-#ui.hidden,
-#ui.hidden > * {
-    display: none !important;
-}
-#loadingWrap {
-    transition: opacity 0.3s ease !important;
-}
-#loadingWrap.hidden {
-    opacity: 0 !important;
-    pointer-events: none !important;
-}
-
+/* 隐藏嵌入模式顶部三个按钮（annotationNav 分页导航） */
+#annotationNav { display: none !important; }

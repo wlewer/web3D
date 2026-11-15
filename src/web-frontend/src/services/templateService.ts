@@ -15,20 +15,29 @@ import type {
 const API_BASE = '/api/v1';
 
 // ===== 导航菜单 API =====
-
+// ★ 公网/官网前端只允许拿 scope=website 的菜单。
+//   后台菜单(scope=admin)的 /admin/* 路由不能挂在公网 NavBar 上，否则会出现
+//   "菜单能点但页面未找到"——公网 Router 只挂 /* 走 AppContent，admin 路由无响应。
 export async function fetchNavMenus(includeHidden = false): Promise<NavMenuItem[]> {
-  const url = `${API_BASE}/nav-menus${includeHidden ? '?include_hidden=true' : ''}`;
+  const params = new URLSearchParams();
+  params.set('scope', 'website');
+  if (includeHidden) params.set('include_hidden', 'true');
+  const url = `${API_BASE}/nav-menus?${params.toString()}`;
   const resp = await fetch(url);
   if (!resp.ok) {
     console.warn('导航菜单 API 获取失败，使用默认数据');
     return [];
   }
   const result: NavMenuListResponse = await resp.json();
-  return result.data || [];
+  // 兜底过滤：即使 API 端未来出错漏传 scope，前端也拒绝 admin 路由挂在公网
+  return (result.data || []).filter((m) => !(m.route || '').startsWith('/admin'));
 }
 
 export async function fetchNavMenusFlat(includeHidden = false): Promise<NavMenuItem[]> {
-  const url = `${API_BASE}/nav-menus/flat${includeHidden ? '?include_hidden=true' : ''}`;
+  const params = new URLSearchParams();
+  params.set('scope', 'website');
+  if (includeHidden) params.set('include_hidden', 'true');
+  const url = `${API_BASE}/nav-menus/flat?${params.toString()}`;
   const resp = await fetch(url);
   if (!resp.ok) {
     return [];

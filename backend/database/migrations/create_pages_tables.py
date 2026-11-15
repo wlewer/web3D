@@ -22,7 +22,6 @@ def create_pages_tables():
     try:
         # 查找SQLite数据库路径
         db_candidates = [
-            backend_dir / "web3d_test.db",
             backend_dir / "web3d.db",
             backend_dir / "database" / "web3d.db",
         ]

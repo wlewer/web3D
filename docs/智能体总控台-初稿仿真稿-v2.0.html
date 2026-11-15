@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>智能体总控台 · 初稿仿真稿 v2.0（长在现有巡检页上）</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#f0f2f5;color:#000000d9;font:14px/1.5715 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.page{padding:0 8px 8px;display:flex;gap:0}
+.card{background:#fff;border:1px solid #f0f0f0;border-radius:8px;flex:1;min-width:0;transition:margin-right .18s}
+.tabs{display:flex;align-items:center;gap:24px;padding:10px 14px 0;border-bottom:1px solid #f0f0f0;flex-wrap:wrap}
+.tab{padding:8px 0 10px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;color:#000000d9}
+.tab.on{color:#1677ff;border-bottom-color:#1677ff;font-weight:500}
+.tab .b{font-size:12px;color:#00000073;margin-left:4px}
+.actions{margin-left:auto;display:flex;align-items:center;gap:8px;padding-bottom:8px}
+.btn{border:1px solid #d9d9d9;background:#fff;border-radius:6px;height:30px;padding:0 13px;font-size:13px;cursor:pointer;color:#000000d9}
+.btn:hover{border-color:#4096ff;color:#4096ff}
+.btn.p{background:#1677ff;border-color:#1677ff;color:#fff}
+.btn.ai{border-color:#91caff;color:#0958d9;background:#e6f4ff}
+.sel{border:1px solid #d9d9d9;border-radius:6px;height:30px;padding:0 9px;display:inline-flex;align-items:center;gap:8px;font-size:13px;background:#fff;color:#000000d9}
+.sw{width:34px;height:18px;border-radius:9px;background:#bfbfbf;position:relative;display:inline-block}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+.status{display:flex;align-items:center;gap:12px;padding:8px 14px;flex-wrap:wrap}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.mono{font-family:ui-monospace,Consolas,monospace}
+.mut{color:#00000073;font-size:12px}
+.trend i{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:2px}
+.filters{display:flex;align-items:center;gap:8px;padding:0 14px 8px;flex-wrap:wrap}
+.f{border:1px solid #d9d9d9;border-radius:6px;height:28px;padding:0 8px;display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#00000073;background:#fff;min-width:110px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{background:#fafafa;text-align:left;font-weight:600;padding:10px 12px;border-bottom:1px solid #f0f0f0;white-space:nowrap;font-size:13px}
+td{padding:10px 12px;border-bottom:1px solid #f0f0f0;vertical-align:top}
+tr:hover td{background:#fafafa}
+.tag{display:inline-block;border:1px solid #d9d9d9;background:#fafafa;border-radius:4px;padding:0 7px;font-size:12px;line-height:19px}
+.lnk{color:#1677ff;cursor:pointer}
+.foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:10px 14px;color:#00000073;font-size:12px}
+
+/* 抽屉 */
+.drawer{width:420px;flex:none;background:#fff;border:1px solid #f0f0f0;border-radius:8px;display:flex;flex-direction:column;max-height:calc(100vh - 20px);margin-left:8px}
+.dh{height:46px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid #f0f0f0;font-weight:500;font-size:14px}
+.dh .x{margin-left:auto;border:0;background:none;font-size:15px;color:#00000073;cursor:pointer}
+.ctx{margin:10px 14px 0;padding:7px 9px;background:#f6f9ff;border:1px solid #d6e4ff;border-radius:6px;font-size:11px;color:#0958d9;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px 4px}
+.chip{border:1px solid #d6e4ff;background:#f0f7ff;color:#0958d9;border-radius:14px;padding:2px 10px;font-size:11px;cursor:pointer}
+.chip:hover{background:#e6f4ff}
+.msgs{flex:1;overflow:auto;padding:8px 14px;display:flex;flex-direction:column;gap:8px}
+.m{border-radius:9px;padding:8px 10px;font-size:12px;line-height:1.6}
+.m.u{background:#e6f4ff;align-self:flex-end;max-width:86%}
+.m.a{background:#fafafa;border:1px solid #f0f0f0;max-width:94%}
+.m.t{background:#f6ffed;border:1px solid #b7eb8f;font-family:ui-monospace,monospace;font-size:11px;max-width:94%;color:#237804}
+.src{display:block;margin-top:4px;font-size:10px;color:#bfbfbf;font-family:ui-monospace,monospace}
+.plan{border:1px solid #d6e4ff;background:#f6f9ff;border-radius:8px;padding:9px 10px;font-size:12px}
+.plan h6{font-size:12px;color:#0958d9;margin-bottom:6px}
+.steps{list-style:none}
+.steps li{display:flex;gap:7px;align-items:flex-start;padding:3px 0;color:#000000a6;font-size:11px}
+.ic{width:14px;height:14px;border-radius:50%;border:1px solid #d9d9d9;flex:none;display:flex;align-items:center;justify-content:center;font-size:9px;margin-top:1px}
+.ic.done{background:#52c41a;border-color:#52c41a;color:#fff}
+.ic.run{border-color:#1677ff;color:#1677ff}
+.danger{border:1px solid #ffccc7;background:#fff2f0;border-radius:8px;padding:9px 10px;font-size:12px}
+.danger h6{color:#cf1322;margin-bottom:5px}
+.danger ul{margin:4px 0 8px 16px}
+.danger li{font-size:11px;color:#a8071a;padding:1px 0}
+.inp{border-top:1px solid #f0f0f0;padding:9px 14px;display:flex;gap:8px}
+.inp input{flex:1;border:1px solid #d9d9d9;border-radius:8px;padding:7px 10px;font-size:12px;outline:none}
+.ball{position:fixed;right:16px;bottom:16px;width:46px;height:46px;border-radius:50%;background:linear-gradient(135deg,#1677ff,#69b1ff);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;box-shadow:0 6px 18px rgba(22,119,255,.4);cursor:pointer;border:0;display:none}
+.ball.show{display:flex}
+.note{font-size:11px;color:#8c8c8c}
+.dtabs{display:flex;gap:18px;padding:0 14px;border-bottom:1px solid #f0f0f0}
+.dt{padding:8px 0 9px;font-size:13px;color:#00000073;cursor:pointer;border-bottom:2px solid transparent}
+.dt.on{color:#1677ff;border-bottom-color:#1677ff;font-weight:500}
+.cap{padding:12px 14px;overflow:auto;flex:1}
+.capt{width:100%;border-collapse:collapse;font-size:12px}
+.capt th{background:#fafafa;text-align:left;padding:7px 8px;border-bottom:1px solid #f0f0f0;color:#00000073;font-weight:600}
+.capt td{padding:8px;border-bottom:1px solid #f0f0f0;vertical-align:top}
+.auth{font-family:ui-monospace,monospace;font-size:10.5px;color:#8c8c8c}
+.st{font-size:11px;border-radius:10px;padding:0 7px;line-height:18px;display:inline-block;border:1px solid}
+.st.ok{color:#389e0d;border-color:#b7eb8f;background:#f6ffed}
+.st.next{color:#0958d9;border-color:#91caff;background:#e6f4ff}
+.st.pend{color:#8c8c8c;border-color:#d9d9d9;background:#fafafa}
+</style></head><body>
+
+<div class="page">
+  <!-- ================= 现有页面（与线上一致） ================= -->
+  <div class="card">
+    <div class="tabs">
+      <div class="tab on">▦ 本次问题 <span class="b">7</span></div>
+      <div class="tab">🕘 问题台账 <span class="b">新0/持续7/已恢复16</span></div>
+      <div class="tab">🕘 运行历史</div>
+      <div class="tab">⚡ 检查项清单</div>
+      <div class="actions">
+        <span class="sel">全局（所有域） ▾</span>
+        <span style="font-size:12px;color:#8c8c8c">全量扫描</span><span class="sw"></span>
+        <button class="btn p">▷ 运行巡检</button>
+        <button class="btn">⟳ 刷新</button>
+        <button class="btn ai" onclick="openAI()">✦ 问 AI</button>
+      </div>
+    </div>
+
+    <div class="status">
+      <span style="display:inline-flex;align-items:center;gap:6px"><span class="dot" style="background:#52c41a"></span><b>绿 · 健康</b></span>
+      <span class="mut"><span class="mono">11-10 22:08</span> · 手动 · 全局</span>
+      <span style="font-size:12px"><b>7</b> 问题<span style="color:#cf1322"> · 高0</span><span style="color:#d46b08"> · 中0</span><span style="color:#389e0d"> · 低7</span><span style="color:#8c8c8c"> · 1315ms</span></span>
+      <span class="trend"><span class="mut" style="margin-right:4px">近20次</span>
+        <i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#d46b08"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i><i style="background:#52c41a"></i>
+      </span>
+      <span style="margin-left:auto;display:flex;gap:6px">
+        <button class="btn">⚡ 自动巡检 30m <span class="dot" style="background:#52c41a"></span></button>
+        <button class="btn">🔔 告警 <span class="dot" style="background:#d9d9d9"></span></button>
+      </span>
+    </div>
+
+    <div class="filters">
+      <span class="f">▽ 全部域 ▾</span>
+      <span class="f">▽ 全部级别 ▾</span>
+      <span class="mut">显示 <b id="cnt">7/7</b>（级别优先：高→中→低）</span>
+      <span class="mut" style="margin-left:8px"><span class="dot" style="background:#ff4d4f"></span> 红=高危 <span class="dot" style="background:#faad14"></span> 黄=降级 <span class="dot" style="background:#52c41a"></span> 绿=健康</span>
+      <span class="mut" style="margin-left:auto">⚙ 设置列</span>
+    </div>
+
+    <table><thead><tr>
+      <th>级别</th><th>时间</th><th>功能模块</th><th>类型</th><th>对象</th><th>详情</th>
+    </tr></thead><tbody id="tb"></tbody></table>
+
+    <div class="foot">共 <b id="total">7</b> 条 <span class="sel" style="height:26px">10 / page ▾</span></div>
+  </div>
+
+  <!-- ================= AI 抽屉（叠加层，不换页） ================= -->
+  <div class="drawer" id="dr">
+    <div class="dh">✦ 巡检助手<span class="note" style="font-weight:400">· 只读优先 · 写操作需确认</span><button class="x" onclick="closeAI()">✕</button></div>
+    <div class="dtabs">
+      <span class="dt on" data-t="chat" onclick="dt('chat')">对话执行</span>
+      <span class="dt" data-t="cap" onclick="dt('cap')">全站能力 <span style="color:#bfbfbf;font-size:11px">31 入口</span></span>
+    </div>
+
+    <div id="pane-chat" style="display:flex;flex-direction:column;flex:1;min-height:0">
+      <div class="ctx">上下文：本次问题 · 7 条 · 筛选=全部 · 未选行 <span style="cursor:pointer" onclick="this.parentNode.style.display='none'">×</span></div>
+      <div class="chips">
+        <span class="chip" onclick="ask1()">这 7 条分别是什么</span>
+        <span class="chip" onclick="ask2()">归档已决策的 5 条</span>
+        <span class="chip" onclick="ask3()">为什么 lod_tmp 20.7GB</span>
+        <span class="chip" onclick="ask4()">要不要跑一次全量扫描</span>
+      </div>
+      <div class="msgs" id="msgs">
+        <div class="m a">我在这一页里，能读巡检结果/台账/历史，也能帮你执行动作——但会先给你看计划。<span class="src">来源：health.summary · 只读</span></div>
+      </div>
+      <div class="inp"><input placeholder="描述你要做什么，例如：把这些已决策的归档"><button class="btn p" onclick="sendFree(this)">发送</button></div>
+    </div>
+
+    <div id="pane-cap" class="cap" style="display:none">
+      <div class="note" style="margin-bottom:8px">一个 Agent 一套工具，入口在每页。按价值与风险分 4 批开放；<b>工具 &gt;30 个自动按域路由</b>（防 LLM 选错）。</div>
+      <table class="capt"><thead><tr><th>批次</th><th>模块</th><th>工具</th><th>状态</th></tr></thead><tbody>
+        <tr><td><b>B1</b></td><td>监测<br><span class="auth">platform-health</span></td><td>10</td><td><span class="st ok">✓ 已设计</span></td></tr>
+        <tr><td><b>B2</b></td><td>资产<br><span class="auth">models · review</span></td><td>12</td><td><span class="st next">下一批</span></td></tr>
+        <tr><td><b>B3</b></td><td>流水线<br><span class="auth">convert · opensplat · professional</span></td><td>9</td><td><span class="st pend">需 job 化</span></td></tr>
+        <tr><td><b>B4</b></td><td>展示与配置<br><span class="auth">scene · templates · media · settings</span></td><td>12</td><td><span class="st pend">后续</span></td></tr>
+      </tbody></table>
+      <div class="note" style="margin-top:10px">不做 AI 入口：<span class="auth">/admin/ai/**</span>（自身即 AI）、<span class="auth">/admin/account/settings</span>（账户保持人工）。</div>
+      <div class="card" style="margin-top:10px;background:#f6ffed;border-color:#b7eb8f;border-radius:8px;padding:9px">
+        <b style="font-size:12px;color:#237804">为什么这样分</b>
+        <div class="note" style="color:#3f6600">B1 风险最低、当前最痛（已做）；B2 价值最高（模型资产天天用）；B3 最重（分钟级任务，必须 job 化 + 不打断在建）；B4 面广但单点价值低，放最后。</div>
+      </div>
+    </div>
+  </div>
+
+  <button class="ball" id="ball" onclick="openAI()">✦ AI</button>
+
+<script>
+const ROWS=[
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'国际帆船展厅',d:'已决策不开放行走：#99 旧批次碰撞体验收不达标（无连续地面/机位不合格）；产物 0.32 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'天安骏业集团餐厅',d:'已决策不开放行走：可站面积不足 2m²，海报机位落在模型外 1.1m；产物 0.17 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'欧式简约套房',d:'已决策不开放行走：净空 2.0m 达标但主平面仅 34%；产物 1.25 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'欧式套房',d:'已决策不开放行走：网格 6.0×5.6m 仅覆盖 12%（选错连通簇）；产物 0.13 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'欧式客厅房',d:'已决策不开放行走：室内净高 4.8m 超行走上限，楼梯未建模；产物 0.11 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'模型转换 / 碰撞',k:'不开放行走（已决策）',raw:'collision_walk_disabled',o:'丽水莲都刘祠堂背历史文化街区',d:'实测 1.7m 净空可站面积 ~1m²、海报机位在模型外侧 1.3m；产物 1.28 MB',decided:true},
+ {lv:'低',t:'2026-11-10 22:08:50',sc:'转换流水线',md:'LOD 中间件',k:'LOD 中间件偏大',raw:'lod_tmp_large',o:'_lod_tmp',d:'合计 20.7GB（keep_intermediates 缓存，可择机清理）',decided:false}
+];
+let rows=[...ROWS];
+function render(){
+  document.getElementById('tb').innerHTML=rows.map((r,i)=>`<tr>
+    <td><span class="dot" style="background:#1677ff"></span> ${r.lv}</td>
+    <td class="mono mut">${r.t}</td>
+    <td><span class="tag">${r.sc}</span><div class="lnk" style="font-size:12px;margin-top:3px">${r.md}</div></td>
+    <td style="font-size:12px;cursor:pointer" title="${r.raw}（点击按此类型筛选）" onclick="filterKind('${r.k}')">${r.k}</td>
+    <td>${r.o}</td>
+    <td style="font-size:12px" title="${r.d}">${r.d.slice(0,42)}…</td>
+  </tr>`).join('');
+  document.getElementById('cnt').textContent=rows.length+'/'+ROWS.length;
+  document.getElementById('total').textContent=rows.length;
+}
+function filterKind(k){ rows=ROWS.filter(r=>r.k===k); render(); }
+render();
+
+function dt(t){document.querySelectorAll('.dt').forEach(e=>e.classList.toggle('on',e.dataset.t===t));document.getElementById('pane-chat').style.display=t==='chat'?'flex':'none';document.getElementById('pane-cap').style.display=t==='cap'?'block':'none';}
+function openAI(){document.getElementById('dr').style.display='flex';document.getElementById('ball').classList.remove('show');}
+function closeAI(){document.getElementById('dr').style.display='none';document.getElementById('ball').classList.add('show');}
+function say(role,html){const d=document.createElement('div');d.className='m '+role;d.innerHTML=html;const box=document.getElementById('msgs');box.appendChild(d);box.scrollTop=1e6;return d;}
+function ask1(){
+  say('u','这 7 条分别是什么？');
+  setTimeout(()=>{
+    const lines=ROWS.map(r=>`· <b>${r.o}</b> — ${r.k}（${r.sc}）`).join('<br>');
+    say('a',`当前 7 条：<br>${lines}<br><br>其中 <b>6 条是同一种</b>（不开放行走，已决策），1 条是 LOD 中间件占用 20.7GB。<span class="src">来源 health.listIssues · 22:08:50 · 只读</span>`);
+  },400);
+}
+function ask2(){
+  say('u','归档已决策的 5 条');
+  setTimeout(()=>{
+    const n=ROWS.filter(r=>r.decided&&r.k==='不开放行走（已决策）').length;
+    say('a','这是写操作。我先看影响面，再给你计划。');
+    say('t',`health.listIssues(kind=collision_walk_disabled, decided=true) → ${n} 条`);
+    const plan=document.createElement('div');plan.className='m a';
+    plan.innerHTML=`<div class="plan"><h6>执行计划（3 步）</h6>
+      <ul class="steps">
+        <li><span class="ic done">✓</span>校验 scope=health:write ✔</li>
+        <li><span class="ic run">●</span>dryRun：将把 ${n} 条标记为"已归档"（不改产物、不改模型）</li>
+        <li><span class="ic">3</span>提交（幂等键 ack-20261110-01）</li>
+      </ul></div>
+      <div class="danger" style="margin-top:8px"><h6>⚠ 需要确认</h6>
+        <ul><li>对象：${n} 条 collision_walk_disabled（已决策，均为低危）</li>
+        <li>影响：仅从"本次问题"隐藏并记入台账=已恢复；不影响碰撞产物与模型</li></ul>
+        <label style="font-size:11px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="ck" onchange="document.getElementById('okBtn').disabled=!this.checked"> 我已知悉上述影响面</label>
+        <div style="margin-top:6px"><button class="btn p" id="okBtn" disabled onclick="doAck()">确认执行</button> <button class="btn" onclick="this.closest('.m').remove()">取消</button></div>
+      </div>`;
+    document.getElementById('msgs').appendChild(plan);
+  },400);
+}
+function doAck(){
+  const before=rows.length;
+  rows=rows.filter(r=>r.k!=='不开放行走（已决策）');
+  render();
+  say('a',`已归档 ${before-rows.length} 条，剩余 ${rows.length} 条。台账记为"已恢复"，产物与模型未改动。`);
+  say('t','health.batchAck → ok · 影响 5 行 · 幂等键已写');
+}
+function ask3(){
+  say('u','为什么 lod_tmp 20.7GB');
+  setTimeout(()=>say('a','这是 <b>keep_intermediates</b> 开着留下的 LOD 中间件缓存：<br>· 用途：重建时秒级复用，不用重新解码<br>· 代价：占盘 20.7GB（阈值 20GB 触发提示）<br>· 建议：<b>不要自动删</b>——若近期要重建碰撞/LOD，删了会变慢；建议择机清理。<span class="src">来源 health.listIssues(kind=lod_tmp_large) · 只读</span>'),350);
+}
+function ask4(){
+  say('u','要不要跑一次全量扫描');
+  setTimeout(()=>say('a','我查了历史：<b>上次全量是 3 天前</b>，期间改动过 12 个源文件。<br>建议：<b>值得跑一次</b>（源码已变，签名会失效）。<br>· 预计耗时：首次约 4s（未变则 0.34s）<br>· 期间不阻塞其它接口（已测：巡检时 /health 仍 9–28ms）<br>要我现在跑吗？需要你在"全量扫描"开关上确认。<span class="src">来源 health.history + 源码签名 · 只读</span>'),350);
+}
+function sendFree(btn){
+  const el=btn.parentNode.querySelector('input'); const v=el.value.trim(); if(!v)return; el.value='';
+  say('u',v);
+  setTimeout(()=>say('a','（仿真稿）真实实现：先按上下文路由到只读工具取证 → 给计划 → 写/危险操作走确认卡。'),350);
+}
+</script>
+</body></html>

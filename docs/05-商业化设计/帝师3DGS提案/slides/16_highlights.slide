@@ -1,0 +1,52 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 90, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>合作亮点 · 为什么现在就做</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'column', gap: 18, height: 500 }}>
+      <Box style={{ height: 300, flexDirection: 'row', gap: 18 }}>
+        <Box style={{ flex: 1, padding: 22, background: '#1E293B', borderRadius: 12, borderTop: '4px solid #F59E0B', flexDirection: 'column', gap: 10 }}>
+          <Text style={{ fontSize: 40, fontWeight: 'bold', color: 'rgba(245,158,11,0.35)', lineHeight: 1 }}>01</Text>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>独家窗口期保障</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8', lineHeight: 1.5 }}>首场景品类 6 个月内，我方不向直接竞品主播提供同类 3DGS 服务——把「人无我有」从口号写进合作条款。</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 22, background: '#1E293B', borderRadius: 12, borderTop: '4px solid #3B82F6', flexDirection: 'column', gap: 10 }}>
+          <Text style={{ fontSize: 40, fontWeight: 'bold', color: 'rgba(59,130,246,0.35)', lineHeight: 1 }}>02</Text>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#3B82F6' }}>三重低门槛启动</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8', lineHeight: 1.5 }}>零改动（不动现有直播流程与设备）· 零绑定（可随时终止，无违约金）· 效果验收（以共同确认指标为准）。</Text>
+        </Box>
+        <Box style={{ flex: 1, padding: 22, background: '#1E293B', borderRadius: 12, borderTop: '4px solid #06B6D4', flexDirection: 'column', gap: 10 }}>
+          <Text style={{ fontSize: 40, fontWeight: 'bold', color: 'rgba(6,182,212,0.35)', lineHeight: 1 }}>03</Text>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#06B6D4' }}>能力已验证，非概念</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8', lineHeight: 1.5 }}>真实 3DGS 作品案例 + 6 项已落地技术能力，Web / App / 小程序多端可达，交付即可用。</Text>
+        </Box>
+      </Box>
+      <Box style={{
+        height: 182,
+        padding: 24,
+        borderRadius: 12,
+        background: 'linear-gradient(135deg, rgba(245,158,11,0.16) 0%, rgba(59,130,246,0.12) 100%)',
+        borderLeft: '4px solid #F59E0B',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+      }}>
+        <Text style={{ fontSize: 26, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.35 }}>3DGS 正处在商用化窗口期：先落地的人吃的是「独家内容」红利</Text>
+        <Text style={{ fontSize: 18, color: '#94A3B8', lineHeight: 1.5 }}>等技术全面普及再做，它就只是行业标配——而帝师的核心竞争力，恰恰是永远快人一步的「人无我有」。窗口期约 6–12 个月。</Text>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>16 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

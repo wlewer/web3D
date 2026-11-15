@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -71,7 +72,7 @@ export const SectionPlugin: IComponentPlugin = {
   category: ComponentCategory.LAYOUT,
   version: '1.0.0',
   icon: '📑',
-  description: '全宽Section区块，内部内容区定宽居中',
+  description: tf('全宽Section区块，内部内容区定宽居中'),
 
   renderer: SectionRenderer as React.FC<Record<string, unknown>>,
 

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>真机测试 · LOD 引擎</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0f16; --card:#141b26; --line:#26303f; --fg:#e8eef7; --dim:#8b9aad; --acc:#3ea6ff; --ok:#37d67a; --warn:#f2b53b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif; padding:14px 14px 90px; }
+  h1 { font-size:17px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:12.5px; margin-bottom:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:12px; }
+  .card h2 { font-size:13.5px; margin:0 0 10px; color:#cfe0f5; font-weight:600; }
+  label.row { display:flex; justify-content:space-between; gap:10px; align-items:center; padding:7px 0; border-bottom:1px dashed #1f2836; }
+  label.row:last-child { border-bottom:0; }
+  label.row span { color:var(--dim); font-size:13px; }
+  select, input[type=text] { background:#0d1420; color:var(--fg); border:1px solid var(--line); border-radius:9px; padding:8px 10px; font-size:14px; min-width:0; flex:1; max-width:62%; }
+  .btns { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+  button, a.btn { flex:1; min-width:120px; text-align:center; background:var(--acc); color:#03121f; border:0; border-radius:11px; padding:12px 14px; font-size:15px; font-weight:600; text-decoration:none; }
+  button.ghost, a.btn.ghost { background:#1b2534; color:var(--fg); border:1px solid var(--line); font-weight:500; }
+  .kv { display:flex; justify-content:space-between; gap:10px; font-size:13px; padding:4px 0; border-bottom:1px dashed #1f2836; }
+  .kv:last-child { border:0; }
+  .kv b { color:var(--ok); font-weight:600; }
+  .kv b.bad { color:var(--warn); }
+  .hint { color:var(--dim); font-size:12.5px; margin-top:8px; line-height:1.6; }
+  code { background:#0d1420; padding:1px 5px; border-radius:5px; font-size:12px; }
+  #out { white-space:pre-wrap; word-break:break-all; font-size:12px; color:#b9c8db; background:#0d1420; border:1px solid var(--line); border-radius:10px; padding:10px; margin-top:8px; display:none; }
+</style>
+</head>
+<body>
+<h1>真机测试 · LOD 引擎</h1>
+<div class="sub">用手机直接打开我们的引擎版本渲染（官方 supersplat-viewer 1.29 / 旧版 viewer26 / 自研瓦片）。</div>
+
+<div class="card">
+  <h2>设备与能力</h2>
+  <div id="devInfo"></div>
+</div>
+
+<div class="card">
+  <h2>测试配置</h2>
+  <label class="row"><span>开发机地址</span><input id="host" type="text" spellcheck="false" placeholder="http://192.168.x.x:5173" /></label>
+  <label class="row"><span>引擎版本</span>
+    <select id="engine">
+      <option value="next">官方 1.29（next，推荐）</option>
+      <option value="viewer26">viewer26（旧版）</option>
+      <option value="vrtiles">自研瓦片（vr-lab）</option>
+    </select>
+  </label>
+  <label class="row"><span>场景</span>
+    <select id="scene"></select>
+  </label>
+  <label class="row"><span>高斯预算</span>
+    <select id="budget">
+      <option value="1">100 万（省流/低端机）</option>
+      <option value="2" selected>200 万（推荐）</option>
+      <option value="4">400 万（较清晰）</option>
+      <option value="8" data-heavy="1">800 万（高清·手机会卡且有空洞）</option>
+      <option value="0">引擎默认</option>
+    </select>
+  </label>
+  <div class="btns">
+    <button id="go">▶ 打开测试</button>
+    <button class="ghost" id="copy">复制结果</button>
+  </div>
+  <div class="hint" id="urlPreview"></div>
+  <div id="out"></div>
+</div>
+
+<div class="card">
+  <h2>说明</h2>
+  <div class="hint">
+    ① 手机与电脑需同一局域网，电脑上跑着 <code>npm run dev</code>（5173）；<br>
+    ② 打不开时先点「复制结果」把信息发我，并确认电脑防火墙放行 5173；<br>
+    ③ 引擎版本差异：<code>next</code>=官方最新（WebGL2 也能跑 LOD）、<code>viewer26</code>=我们改过的旧版、<code>vrtiles</code>=自研瓦片调度。
+  </div>
+</div>
+
+<script src="./app-config.js"></script>
+<script>
+(function () {
+  var CFG = window.CFG || {};
+  var LS = (CFG.LS || {}).webBase || 'web3d.dev.webBase';
+
+  // 场景清单（含模型自带机位；settings 由开发机 5173 提供）
+  var SCENES = [
+    { id: 'bingheqi', poster: '/app/covers/47b814a5_thumb.jpg', name: '冰河期 · 5700 万高斯', content: '/static-models/converted/%E5%86%B0%E6%B2%B3%E6%9C%9F%E5%93%BA%E4%B9%B3%E5%8A%A8%E7%89%A9%E5%B1%95%E5%8E%85/lod-meta.json', settings: '/viewer-settings/冰河期哺乳动物展厅-model.json' },
+    { id: 'ali', poster: '/app/covers/8e0cde2b_thumb.jpg', name: '杭州阿里 · 1900 万', content: '/static-models/converted/%E6%9D%AD%E5%B7%9E%E9%98%BF%E9%87%8C%E6%80%BB%E9%83%A8/lod-meta.json', settings: '/viewer-settings/杭州阿里总部-model.json' },
+    { id: 'hetao', poster: '/app/covers/4d593638_thumb.jpg', name: '核桃 · 914 万', content: '/static-models/converted/%E6%A0%B8%E6%A1%83/lod-meta.json', settings: '/viewer-settings/核桃-model.json' },
+    { id: 'eurod25', name: 'euro-living · 75 万', content: '/vrlab-sog/euro-d25-sh3/lod-meta.json', settings: '/viewer-settings/eurod25-inside.json' },
+    { id: 'baoxiang', name: 'baoxiang · 122 万（全分辨率）', content: '/vrlab-sog/baoxiang-full/lod-meta.json', settings: '/viewer-settings/baoxiang-inside.json' }
+  ];
+  var TILES = '/vrlab-tiles/euro-living/webgpu-tiles.json';
+  var POSE = '1.35,1.51,4.59,4.49,1.51,-1.72';
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  /**
+   * 手机端预算夹取（重要）
+   * ---------------------------------------------------------------------
+   * 实测（真机 + 模拟）：800 万预算会让移动端"加载抖动"——
+   *   · 12s 时画面中心仍有 ~82% 空白（黑洞），稳定后才补齐
+   *   · 同时伴随明显卡顿（fps 27，2M 时可 48-60）
+   * 结论：移动端上限 400 万、默认 200 万；桌面端不限制。
+   * 原则（用户要求）：宁可远处降清晰度，也不能在可视区出现未渲染的黑洞。
+   */
+  function clampBudgetForDevice() {
+    var ua = navigator.userAgent;
+    var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    var sel = $('budget');
+    if (!sel) return;
+    if (isMobile) {
+      Array.prototype.forEach.call(sel.options, function (o) {
+        if (o.getAttribute('data-heavy') === '1') { o.disabled = true; o.textContent = o.textContent.replace('（手机会卡且有空洞）', '（手机不支持：会卡顿并出现空洞）'); }
+      });
+      sel.value = '2';
+      var tip = document.createElement('div');
+      tip.className = 'hint';
+      tip.style.marginTop = '6px';
+      tip.innerHTML = '📱 已按手机优化：<b>默认 200 万</b>（首帧最快、fps 最高），最高可选 400 万。<br>800 万在手机上会「加载抖动」，导致可视区出现空洞，故禁用。';
+      if (sel.parentElement && sel.parentElement.parentElement) sel.parentElement.parentElement.appendChild(tip);
+    }
+  }
+  clampBudgetForDevice();
+
+  // 开发机地址：优先 localStorage，其次 app-config 默认值
+  var host = '';
+  try { host = localStorage.getItem(LS) || ''; } catch (e) {}
+  if (!host) { try { host = (CFG.getDefaultWebBase && CFG.getDefaultWebBase()) || ''; } catch (e) {} }
+  if (!host) host = 'http://192.168.2.5:5173';
+  host = host.replace(/\/+$/, '');
+  $('host').value = host;
+
+  // 场景下拉
+  SCENES.forEach(function (s) {
+    var o = document.createElement('option');
+    o.value = s.id; o.textContent = s.name;
+    $('scene').appendChild(o);
+  });
+
+  // 设备信息
+  function devInfo() {
+    var ua = navigator.userAgent;
+    var dpr = window.devicePixelRatio || 1;
+    var gpu = !!navigator.gpu;
+    var gl2 = false;
+    try { gl2 = !!document.createElement('canvas').getContext('webgl2'); } catch (e) {}
+    var mem = navigator.deviceMemory || '';
+    var conn = navigator.connection || {};
+    var rows = [
+      ['平台', /iPhone|iPad|iPod/.test(ua) ? 'iOS' : (/Android/.test(ua) ? 'Android' : 'Desktop')],
+      ['视口 / DPR', window.innerWidth + '×' + window.innerHeight + ' @' + (Math.round(dpr * 100) / 100)],
+      ['WebGPU', gpu ? '可用' : '不可用', gpu ? 'ok' : 'bad'],
+      ['WebGL2', gl2 ? '可用' : '不可用', gl2 ? 'ok' : 'bad'],
+      ['内存 / 网络', (mem ? mem + ' GB' : '未知') + ' / ' + (conn.effectiveType || '未知') + (conn.downlink ? ' ' + conn.downlink + 'Mbps' : '')],
+      ['UA', ua.slice(0, 90)]
+    ];
+    $('devInfo').innerHTML = rows.map(function (r) {
+      return '<div class="kv"><span>' + r[0] + '</span><b class="' + (r[2] || '') + '">' + r[1] + '</b></div>';
+    }).join('');
+    return rows;
+  }
+  devInfo();
+
+  function sceneById(id) {
+    for (var i = 0; i < SCENES.length; i++) if (SCENES[i].id === id) return SCENES[i];
+    return SCENES[0];
+  }
+
+  function buildUrl() {
+    var h = $('host').value.trim().replace(/\/+$/, '');
+    var eng = $('engine').value;
+    var sc = sceneById($('scene').value);
+    var budget = $('budget').value;
+    if (eng === 'vrtiles') {
+      return h + '/vr-lab?tiles=' + encodeURIComponent(TILES) + '&pose=' + POSE + '&vr=1&gpu=1&hud=1';
+    }
+    var base = h + '/app/' + (eng === 'next' ? 'supersplat-viewer-next' : 'supersplat-viewer26') + '/index.html';
+    var q = '?content=' + encodeURIComponent(sc.content) + '&noanim=1';   // 不加 noui：海报占位在 UI 内，隐藏 UI 会连海报一起藏起来
+    if (eng === 'next') {
+      if (budget !== '0') q += '&budget=' + budget;
+      if (sc.settings) q += '&settings=' + encodeURIComponent(sc.settings);
+      if (sc.poster) { q += '&poster=' + encodeURIComponent(sc.poster) + '&posterguard=1'; }   // 海报守卫：加载未完成前不撤海报，杜绝黑洞   // 加载期海报占位：先糊后精，不出现黑屏
+    }
+    return base + q;
+  }
+
+  function preview() {
+    var u = buildUrl();
+    var shortU = u.length > 120 ? u.slice(0, 118) + '…' : u;
+    $('urlPreview').innerHTML = '将打开：<code style="word-break:break-all">' + shortU.replace(/</g, '&lt;') + '</code>';
+  }
+  ['host', 'engine', 'scene', 'budget'].forEach(function (id) {
+    $(id).addEventListener('change', preview);
+    $(id).addEventListener('input', preview);
+  });
+  preview();
+
+  $('go').addEventListener('click', function () {
+    var h = $('host').value.trim().replace(/\/+$/, '');
+    try { localStorage.setItem(LS, h); } catch (e) {}
+    window.location.href = buildUrl();
+  });
+
+  $('copy').addEventListener('click', function () {
+    var eng = $('engine').selectedOptions[0].textContent;
+    var sc = sceneById($('scene').value).name;
+    var ua = navigator.userAgent;
+    var txt = [
+      '=== 真机测试结果 ===',
+      '引擎：' + eng,
+      '场景：' + sc,
+      '预算：' + $('budget').value + 'M',
+      'URL：' + buildUrl(),
+      '平台：' + (/iPhone|iPad/.test(ua) ? 'iOS' : (/Android/.test(ua) ? 'Android' : 'Desktop')),
+      '视口/DPR：' + window.innerWidth + '×' + window.innerHeight + ' @' + (window.devicePixelRatio || 1),
+      'WebGPU：' + (navigator.gpu ? '可用' : '不可用'),
+      'UA：' + ua,
+      '时间：' + new Date().toLocaleString()
+    ].join('\n');
+    $('out').style.display = 'block';
+    $('out').textContent = txt;
+    var done = function () { $('out').textContent = txt + '\n\n（已复制到剪贴板）'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(done, function () { /* 让用户手动长按复制 */ });
+    }
+  });
+})();
+</script>
+</body>
+</html>

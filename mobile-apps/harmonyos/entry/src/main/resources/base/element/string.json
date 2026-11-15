@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Web3D 手机端鸿蒙薄壳，加载共享 H5（拍摄指引）"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Web3D Viewer 入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Web3D Viewer"
+    },
+    {
+      "name": "perm_camera",
+      "value": "拍摄指引需要摄像头以实时分析画面"
+    },
+    {
+      "name": "perm_mic",
+      "value": "拍摄指引录制的视频需要麦克风权限"
+    },
+    {
+      "name": "perm_acc",
+      "value": "需要加速度计判断绕行角度"
+    },
+    {
+      "name": "perm_gyro",
+      "value": "需要陀螺仪判断绕行角度"
+    }
+  ]
+}

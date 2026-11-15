@@ -9,6 +9,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { ColorPicker as AntColorPicker, Space, Tag, Input, Row, Col, Slider } from 'antd';
 import type { Color } from 'antd/es/color-picker';
 import { ClockCircleOutlined } from '@ant-design/icons';
+import { tf } from '@/i18n/dict';
 
 /** 预设常用颜色 */
 const PRESET_COLORS = [
@@ -148,7 +149,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
             showText
             presets={[
               {
-                label: '预设',
+                label: tf('预设'),
                 colors: PRESET_COLORS,
               },
             ]}
@@ -166,7 +167,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
       </Row>
 
       <div style={{ marginTop: 12 }}>
-        <div style={{ marginBottom: 6, fontSize: 12, color: '#8c8c8c' }}>透明度</div>
+        <div style={{ marginBottom: 6, fontSize: 12, color: '#8c8c8c' }}>{tf('透明度')}</div>
         <Slider
           min={0}
           max={100}
@@ -223,7 +224,7 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
 
 ColorPicker.displayName = 'ColorPicker';
 
-// eslint-disable-next-line react-refresh/only-export-components
+ 
 function useMemo<T>(factory: () => T, deps: React.DependencyList): T {
   return React.useMemo(factory, deps);
 }

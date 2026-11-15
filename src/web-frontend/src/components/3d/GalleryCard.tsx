@@ -17,6 +17,7 @@
 
 import { Simple3DViewer } from './Simple3DViewer';
 import './GalleryCard.css';
+import { getT } from '../../i18n';
 
 // ==================== 类型定义 ====================
 
@@ -68,7 +69,7 @@ export function GalleryCard({
         {/* 悬停遮罩 */}
         <div className="gallery-card-overlay">
           <div className="gallery-card-overlay-text">
-            点击查看详情
+            {getT().viewer.clickViewDetail}
           </div>
         </div>
       </div>

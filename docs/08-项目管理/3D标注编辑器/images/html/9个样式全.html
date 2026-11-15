@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D可视化大屏搭建平台 - UI Demo (细节完善版)</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* ================= 全局重置 ================= */
+        * { box-sizing: border-box; margin: 0; padding: 0; outline: none; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #0b0f19; color: #c8d0e0; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #151b26; }
+        ::-webkit-scrollbar-thumb { background: #2a3446; border-radius: 3px; }
+        :root { --border-color: #232a37; --hover-bg: #1c2536; --active-bg: #0b162b; --theme-blue: #2d8cf0; }
+
+        /* ================= 1. Top Module ================= */
+        .top-module { height: 48px; display: flex; align-items: center; justify-content: space-between; background: #121926; border-bottom: 1px solid var(--border-color); padding: 0 16px; flex-shrink: 0; }
+        .top-left { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+        .top-menu-item { padding: 6px 12px; cursor: pointer; border-radius: 4px; transition: 0.2s; display: flex; align-items: center; gap: 4px; }
+        .top-menu-item:hover { background: var(--hover-bg); color: white; }
+        .top-divider { width: 1px; height: 16px; background: var(--border-color); }
+        .top-right { display: flex; align-items: center; gap: 10px; }
+        .btn { border: none; padding: 5px 16px; border-radius: 4px; font-size: 12px; cursor: pointer; transition: 0.2s; }
+        .btn-primary { background: var(--theme-blue); color: white; }
+        .btn-primary:hover { opacity: 0.9; }
+        .btn-outline { background: transparent; color: #a0a8b8; border: 1px solid #3c4658; }
+        .btn-outline:hover { border-color: var(--theme-blue); color: var(--theme-blue); }
+
+        /* ================= 2. Body 布局 ================= */
+        .body-container { display: flex; flex: 1; overflow: hidden; position: relative; }
+
+        /* ================= 3. Left Module ================= */
+        .left-module { display: flex; flex-direction: row; width: 360px; background: #111722; border-right: 1px solid var(--border-color); flex-shrink: 0; position: relative; }
+        .left-module { min-width: 280px; max-width: 600px; }
+        
+        .left-toolbar { width: 64px; background: #131a27; border-right: 1px solid var(--border-color); flex-shrink: 0; display: flex; flex-direction: column; align-items: center; padding: 12px 0; gap: 12px; }
+        .tool-item { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 54px; height: 54px; cursor: pointer; color: #7a8498; border-radius: 4px; transition: 0.2s; font-size: 11px; gap: 2px; }
+        .tool-item:hover { color: white; background: #1f2a3f; }
+        .tool-item.active { color: var(--theme-blue); background: #0e1a2a; border-left: 2px solid var(--theme-blue); border-radius: 0 4px 4px 0; }
+        .tool-item i { font-size: 20px; margin-bottom: 2px; }
+
+        .left-panel-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+        .left-top { height: 48px; padding: 0 12px; border-bottom: 1px solid var(--border-color); display: flex; align-items: center; gap: 8px; background: #141b28; }
+        .left-top .title { font-size: 14px; flex: 1; display: flex; align-items: center; gap: 8px; }
+        .left-top .actions { display: flex; gap: 12px; color: #7a8498; cursor: pointer; }
+        .left-top .actions i:hover { color: white; }
+        
+        .left-tree { flex: 1; overflow-y: auto; padding: 8px 0; background: #111722; }
+        .tree-node { padding-left: 12px; cursor: pointer; user-select: none; }
+        .tree-node-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 0; font-size: 13px; color: #8892a8; border-radius: 4px; margin-right: 8px; }
+        .tree-node-header:hover { background: #1f283a; color: white; }
+        .tree-node-header .node-name { display: flex; align-items: center; gap: 4px; }
+        .tree-node-header .node-actions { display: none; gap: 8px; font-size: 12px; color: #a0a8b8; }
+        .tree-node-header:hover .node-actions { display: flex; }
+        .tree-node.open > .tree-node-header { color: white; }
+        .tree-node-children { display: none; padding-left: 16px; }
+        .tree-node.open > .tree-node-children { display: block; }
+        .tree-leaf { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 20px; margin-right: 8px; font-size: 13px; color: #8892a8; cursor: pointer; border-radius: 4px; }
+        .tree-leaf:hover, .tree-leaf.active { color: white; background: var(--hover-bg); }
+        .tree-leaf.active { color: var(--theme-blue); background: #111f36; }
+        .tree-leaf .leaf-name { display: flex; align-items: center; gap: 6px; }
+        .tree-leaf .leaf-actions { display: none; gap: 8px; font-size: 12px; color: #a0a8b8; }
+        .tree-leaf:hover .leaf-actions, .tree-leaf.active .leaf-actions { display: flex; }
+        .leaf-actions i { cursor: pointer; }
+        .leaf-actions i:hover { color: white; }
+
+        .resize-handle-left { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 10; }
+        .resize-handle-left:hover { background: var(--theme-blue); opacity: 0.4; }
+
+        /* ================= 4. Middle Module ================= */
+        .middle-canvas { flex: 1; display: flex; flex-direction: column; background: #0b0f19; position: relative; overflow: hidden; }
+        .ruler-top { height: 24px; display: flex; border-bottom: 1px solid var(--border-color); background: #121926; flex-shrink: 0; overflow: hidden; }
+        .ruler-corner { width: 24px; height: 24px; border-right: 1px solid var(--border-color); background: #141b28; flex-shrink: 0; }
+        .ruler-track-top { flex: 1; display: flex; align-items: flex-end; background-image: repeating-linear-gradient(90deg, transparent, transparent 9px, rgba(255,255,255,0.15) 9px, rgba(255,255,255,0.15) 10px); position: relative; }
+        .canvas-body { display: flex; flex: 1; overflow: hidden; }
+        .ruler-left { width: 24px; background: #121926; border-right: 1px solid var(--border-color); flex-shrink: 0; position: relative; background-image: repeating-linear-gradient(0deg, transparent, transparent 9px, rgba(255,255,255,0.15) 9px, rgba(255,255,255,0.15) 10px); }
+        .canvas-content { flex: 1; position: relative; background: radial-gradient(circle at 50% 50%, #162135, #06090f); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .canvas-content::before { content: ''; position: absolute; width: 200%; height: 200%; background-image: linear-gradient(rgba(45, 140, 240, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(45, 140, 240, 0.05) 1px, transparent 1px); background-size: 40px 40px; transform: rotateX(60deg); top: -50%; left: -50%; }
+        
+        .mock-3d-panel { position: absolute; width: 85%; height: 85%; background: rgba(0,0,0,0.3); border: 1px solid rgba(45, 140, 240, 0.2); border-radius: 8px; display: flex; flex-direction: column; padding: 20px; box-shadow: 0 0 30px rgba(0,0,0,0.6); }
+        .mock-title { border-left: 3px solid var(--theme-blue); padding-left: 12px; font-size: 16px; font-weight: bold; display: flex; justify-content: space-between; }
+        .mock-window { display: flex; margin-top: 20px; gap: 20px; flex: 1; }
+        .mock-video { flex: 2; background: #09101a; border: 1px solid #2a3446; border-radius: 4px; position: relative; }
+        .mock-video::after { content: '▶ 视频内容'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: var(--theme-blue); padding: 8px 16px; border-radius: 20px; color: white; font-size: 14px; }
+        .mock-text { flex: 1; background: rgba(0,0,0,0.2); border: 1px solid #2a3446; border-radius: 4px; padding: 16px; font-size: 12px; line-height: 1.8; color: #c0c8d8; display: flex; flex-direction: column; justify-content: center; }
+        .mock-action { margin-top: 16px; color: var(--theme-blue); cursor: pointer; text-align: center; border-top: 1px solid var(--border-color); padding-top: 12px; font-size: 13px; }
+        
+        .canvas-bottom-tabs { height: 36px; display: flex; align-items: center; background: #121926; border-top: 1px solid var(--border-color); padding: 0 16px; gap: 4px; flex-shrink: 0; }
+        .canvas-bottom-tabs .tab-item { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 13px; color: #8892a8; cursor: pointer; border-radius: 4px; border: 1px solid transparent; }
+        .canvas-bottom-tabs .tab-item:hover { color: white; background: #1f283a; }
+        .canvas-bottom-tabs .tab-item.active { color: var(--theme-blue); background: #142233; border-color: #232a37; }
+        .canvas-bottom-tabs .tab-add { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; background: var(--theme-blue); color: white; border-radius: 4px; cursor: pointer; font-size: 12px; margin: 0 8px; }
+        .canvas-bottom-tabs .tab-item.tab-bg { color: #6a758a; border-color: transparent; }
+        
+        .canvas-footer { height: 28px; background: rgba(0,0,0,0.6); display: flex; align-items: center; padding: 0 16px; font-size: 12px; color: #6a758a; justify-content: flex-end; gap: 20px; border-top: 1px solid var(--border-color); }
+
+        /* ================= 5. Right Module ================= */
+        .right-module { width: 380px; background: #111722; border-left: 1px solid var(--border-color); display: flex; flex-direction: column; flex-shrink: 0; position: relative; min-width: 280px; max-width: 600px; }
+        .resize-handle-right { position: absolute; top: 0; left: -3px; width: 6px; height: 100%; cursor: col-resize; z-index: 10; }
+        .resize-handle-right:hover { background: var(--theme-blue); opacity: 0.4; }
+
+        .right-tabs { display: flex; border-bottom: 1px solid var(--border-color); height: 40px; align-items: center; justify-content: space-around; padding: 0 8px; }
+        .right-tabs .tab { flex: 1; text-align: center; padding: 8px 0; font-size: 14px; color: #8a94a8; cursor: pointer; border-bottom: 2px solid transparent; transition: 0.2s; }
+        .right-tabs .tab:hover { color: white; }
+        .right-tabs .tab.active { color: var(--theme-blue); border-bottom-color: var(--theme-blue); }
+        
+        .right-header { display: flex; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border-color); align-items: flex-start; }
+        .right-header .title-wrap { display: flex; flex-direction: column; gap: 2px; }
+        .right-header h3 { font-size: 14px; font-weight: normal; color: #c8d0e0; margin: 0; }
+        .right-header .sub-title { font-size: 12px; color: #6a758a; }
+        .right-header .sub-title span { margin-left: 4px; color: #8892a8; }
+        .btn-tutorial { background: var(--theme-blue); border: none; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+        .right-status { background: #1a212e; border: 1px solid #232a37; color: #c8d0e0; padding: 4px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+        
+        /* ================= 右侧 9个子项 UI ================= */
+        .right-content { flex: 1; overflow-y: auto; padding: 0 8px 20px 8px; }
+        .props-group { margin-top: 8px; border-bottom: 1px solid #1a212e; }
+        .props-header { display: flex; justify-content: space-between; padding: 12px 8px; font-size: 13px; color: #8a94a8; cursor: pointer; align-items: center; border-radius: 4px; transition: 0.2s; }
+        .props-header:hover { background: var(--hover-bg); color: white; }
+        .props-header .title { display: flex; align-items: center; gap: 8px; }
+        .props-header .header-actions { display: flex; align-items: center; gap: 8px; }
+        .props-header .header-actions .switch { width: 32px; height: 16px; margin-right: 4px; }
+        .props-header .header-actions .lock-icon { color: #6a758a; }
+        .props-header .arrow { transition: 0.2s; font-size: 10px; }
+        .props-body { display: none; padding: 8px 4px 12px 4px; gap: 12px; flex-direction: column; }
+        .props-group.open .props-body { display: flex; }
+        .props-group.open .props-header .arrow { transform: rotate(90deg); }
+        
+        .props-row { display: flex; align-items: center; justify-content: space-between; font-size: 13px; }
+        .props-row label { color: #8892a8; flex-shrink: 0; }
+        .props-control { display: flex; align-items: center; gap: 8px; background: #181f2c; padding: 4px 8px; border-radius: 4px; border: 1px solid transparent; width: 160px; justify-content: flex-end; }
+        .props-control input[type="number"], .props-control input[type="text"] { background: transparent; border: none; color: white; width: 60px; text-align: right; font-size: 13px; }
+        .props-control .unit { color: #6a758a; font-size: 12px; }
+        .props-input { display: flex; align-items: center; gap: 8px; background: #181f2c; border-radius: 4px; padding: 0 8px; height: 28px; flex: 1; }
+        .props-input input { background: transparent; border: none; color: white; width: 100%; font-size: 13px; }
+        
+        .switch { width: 32px; height: 16px; background: #364050; border-radius: 10px; cursor: pointer; position: relative; transition: 0.3s; flex-shrink: 0; }
+        .switch.active { background: var(--theme-blue); }
+        .switch::after { content: ''; position: absolute; width: 12px; height: 12px; background: white; border-radius: 50%; top: 2px; left: 2px; transition: 0.3s; }
+        .switch.active::after { left: 18px; }
+        .slider { flex: 1; height: 4px; background: #364050; border-radius: 2px; appearance: none; outline: none; }
+        .slider::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; background: var(--theme-blue); border-radius: 50%; cursor: pointer; }
+        .color-picker { width: 24px; height: 24px; border-radius: 4px; border: 1px solid #364050; cursor: pointer; background: #ffffff; }
+        
+        .font-tabs { display: flex; border-bottom: 1px solid var(--border-color); margin-bottom: 12px; gap: 8px; }
+        .font-tabs span { padding: 4px 12px; font-size: 12px; color: #8892a8; cursor: pointer; border-bottom: 2px solid transparent; }
+        .font-tabs span.active { color: white; border-bottom-color: var(--theme-blue); }
+        .font-tabs span:hover { color: white; }
+
+        .btn-group { display: flex; gap: 4px; background: #181f2c; padding: 2px; border-radius: 4px; }
+        .btn-group button { background: transparent; border: none; color: #8892a8; font-size: 12px; padding: 4px 12px; border-radius: 2px; cursor: pointer; }
+        .btn-group button.active { background: var(--theme-blue); color: white; }
+
+        .cover-box { display: flex; justify-content: center; padding: 20px 0; }
+        .cover-mock { width: 120px; height: 120px; background: white; border-radius: 50%; display: flex; align-items: center; justify-content: center; position: relative; border: 2px solid #ddd; }
+        .cover-mock::after { content: '证'; font-size: 80px; font-weight: bold; color: #d32f2f; transform: rotate(-15deg); opacity: 0.9; }
+        .cover-btn { display: block; width: 100%; padding: 6px; background: #1a212e; border: none; color: #a0a8b8; margin-top: 12px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+        .cover-btn:hover { background: var(--hover-bg); color: white; }
+        .cover-img-preview { width: 100%; height: 150px; background: #0b0f19; border-radius: 4px; display: flex; align-items: center; justify-content: center; overflow: hidden; margin: 8px 0; border: 1px solid var(--border-color); }
+        .cover-img-preview img { max-width: 80%; max-height: 100%; object-fit: contain; }
+        
+        .dropdown-trigger { display: flex; align-items: center; justify-content: space-between; background: #181f2c; padding: 4px 8px; border-radius: 4px; border: 1px solid #232a37; width: 100%; height: 28px; cursor: pointer; font-size: 13px; }
+        .dropdown-trigger .sub-val { font-size: 12px; color: #6a758a; margin-left: 4px; }
+        
+        .xy-group { display: flex; gap: 8px; width: 100%; }
+        .xy-input { display: flex; align-items: center; background: #181f2c; border-radius: 4px; padding: 0 8px; height: 28px; flex: 1; border: 1px solid transparent; }
+        .xy-input span { color: #6a758a; font-size: 12px; margin-right: 4px; }
+        .xy-input input { background: transparent; border: none; color: white; width: 100%; text-align: right; font-size: 13px; }
+        
+        .color-block { width: 100%; height: 100%; border-radius: 2px; }
+        .inline-color-block { display: inline-block; width: 16px; height: 16px; border-radius: 2px; border: 1px solid #444; background: #fff; }
+
+        @media (max-width: 1200px) { .right-module { width: 320px; } .left-module { width: 320px; } }
+    </style>
+</head>
+<body>
+    <header class="top-module">
+        <div class="top-left">
+            <div class="top-menu-item"><i class="fas fa-bars"></i></div>
+            <div class="top-menu-item"><i class="fas fa-project-diagram"></i> 项目</div>
+            <div class="top-divider"></div>
+            <div class="top-menu-item"><i class="fas fa-database"></i> 数据</div>
+            <div class="top-menu-item"><i class="fas fa-edit"></i> 操作</div>
+            <div class="top-menu-item"><i class="fas fa-cube"></i> 3D</div>
+            <div class="top-divider"></div>
+            <div class="top-menu-item"><i class="fas fa-save"></i> 保存 (Ctrl+S)</div>
+        </div>
+        <div class="top-right">
+            <button class="btn btn-outline"><i class="fas fa-eye"></i> 预览</button>
+            <button class="btn btn-primary"><i class="fas fa-cloud-upload-alt"></i> 发布</button>
+        </div>
+    </header>
+
+    <div class="body-container">
+        <!-- ================= Left Module ================= -->
+        <aside class="left-module" id="leftModule">
+            <div class="resize-handle-left" id="resizeLeft"></div>
+            <div class="left-toolbar">
+                <div class="tool-item active"><i class="fas fa-chart-pie"></i><span>图表</span></div>
+                <div class="tool-item"><i class="fas fa-font"></i><span>文本</span></div>
+                <div class="tool-item"><i class="fas fa-photo-video"></i><span>媒体</span></div>
+                <div class="tool-item"><i class="fas fa-expand-arrows-alt"></i><span>控件</span></div>
+                <div class="tool-item"><i class="fas fa-map"></i><span>地图</span></div>
+                <div class="tool-item"><i class="fas fa-cubes"></i><span>3D</span></div>
+                <div class="tool-item"><i class="fas fa-project-diagram"></i><span>拓扑</span></div>
+                <div class="tool-item"><i class="fas fa-layer-group"></i><span>套件</span></div>
+            </div>
+
+            <div class="left-panel-content">
+                <div class="left-top">
+                    <div class="title"><i class="fas fa-sitemap" style="color:var(--theme-blue);"></i> 看板图层</div>
+                    <div class="actions">
+                        <i class="fas fa-filter"></i>
+                        <i class="fas fa-search"></i>
+                    </div>
+                </div>
+                
+                <div class="left-tree" id="leftTree">
+                    <div class="tree-node open">
+                        <div class="tree-node-header">
+                            <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="fas fa-folder-open"></i> 子看板1</div>
+                            <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                        </div>
+                        <div class="tree-node-children">
+                            <div class="tree-node open">
+                                <div class="tree-node-header">
+                                    <div class="node-name"><i class="fas fa-caret-down arrow"></i> <i class="far fa-folder-open"></i> 弹窗</div>
+                                    <div class="node-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                </div>
+                                <div class="tree-node-children">
+                                    <div class="tree-leaf">
+                                        <div class="leaf-name"><i class="fas fa-cube"></i> iframe</div>
+                                        <div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                    </div>
+                                    <div class="tree-leaf">
+                                        <div class="leaf-name"><i class="fas fa-cube"></i> 弹窗标题</div>
+                                        <div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                    </div>
+                                    <div class="tree-leaf active" onclick="selectComponent(this)">
+                                        <div class="leaf-name"><i class="fas fa-cube" style="color:var(--theme-blue);"></i> 解释文本</div>
+                                        <div class="leaf-actions"><i class="fas fa-lock"></i><i class="fas fa-eye"></i></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="tree-leaf"><div class="leaf-name"><i class="fas fa-cube"></i> 底部装饰</div></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- ================= Middle Canvas ================= -->
+        <main class="middle-canvas">
+            <div class="ruler-top"><div class="ruler-corner"></div><div class="ruler-track-top"></div></div>
+            <div class="canvas-body">
+                <div class="ruler-left"></div>
+                <div class="canvas-content" id="canvasContent">
+                    <div class="mock-3d-panel">
+                        <div class="mock-title">
+                            <span>企业销售数据管理系统</span>
+                            <span style="font-size: 13px; color: #ffc107;">本年度总销售额 <span style="font-size:20px; color:white;">14,024.00</span> 万元</span>
+                        </div>
+                        <div class="mock-window">
+                            <div class="mock-video"></div>
+                            <div class="mock-text">
+                                <div style="font-weight:bold; font-size:16px; border-left: 2px solid var(--theme-blue); padding-left:10px; margin-bottom:8px;">山海鲸可视化新手入门视频教程</div>
+                                本视频为山海鲸可视化新手入门视频教程，通过演示一个项目从零开始制作的全过程，给您介绍山海鲸的一些基本操作。当前您看到的作为一个弹窗组件，里面放置了一个iframe组件...
+                            </div>
+                        </div>
+                        <div class="mock-action">在浏览器中查看教程</div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="canvas-bottom-tabs">
+                <span class="tab-item"><i class="fas fa-desktop"></i> 前景看板</span>
+                <span class="tab-item active"><i class="fas fa-layer-group"></i> 子看板1</span>
+                <span class="tab-item"><i class="fas fa-layer-group"></i> 子看板2</span>
+                <span class="tab-add"><i class="fas fa-plus"></i></span>
+                <span class="tab-item tab-bg"><i class="fas fa-image"></i> 背景看板</span>
+            </div>
+            <div class="canvas-footer">
+                <span>内存: 204 / 286 / 4192 MB</span>
+                <span>组件数: 48 / 48</span>
+                <span>FPS: 60</span>
+            </div>
+        </main>
+
+        <!-- ================= Right Module (精准还原9个子项) ================= -->
+        <aside class="right-module" id="rightModule">
+            <div class="resize-handle-right" id="resizeRight"></div>
+            
+            <div class="right-tabs" id="rightTabs">
+                <div class="tab active" onclick="switchTab(this, 'style')">样式</div>
+                <div class="tab" onclick="switchTab(this, 'interact')">交互</div>
+                <div class="tab" onclick="switchTab(this, 'data')">数据</div>
+                <div class="tab" onclick="switchTab(this, 'code')">代码</div>
+            </div>
+            
+            <div class="right-header">
+                <div class="title-wrap">
+                    <h3>解释文本</h3>
+                    <div class="sub-title">多行文本 <span>| v0.1.0</span></div>
+                </div>
+                <div style="display:flex; gap: 8px; align-items: center;">
+                    <select class="right-status"><option>默认状态</option></select>
+                    <button class="btn-tutorial">查看教程</button>
+                </div>
+            </div>
+
+            <div class="right-content" id="rightContent">
+                
+                <!-- 1. 基本设置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 基本设置</div><div class="header-actions"></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>不透明度</label><div class="props-control"><input type="range" class="slider" value="100"><span>100%</span></div></div>
+                        <div class="props-row"><label>鼠标穿透</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row" style="align-items: flex-start;"><label>文本</label><div style="color:#a0a8b8;font-size:12px; flex:1; text-align: right; line-height:1.5;">本视频为山海鲸可视化新手入门视频教程，通过演示一个项目从零开始制作的全过程，给您介绍山海鲸的一些基本操作。<br><br>当前您看到的是一个弹窗组件，里面放置了一...</div></div>
+                    </div>
+                </div>
+
+                <!-- 2. 字体设置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 字体设置</div><div class="header-actions"><div class="switch" onclick="toggleSwitch(this)"></div><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="font-tabs"><span class="active" onclick="event.stopPropagation();">文字样式</span><span onclick="event.stopPropagation();">文字发光</span></div>
+                        <div class="props-row"><label>字体</label><div class="dropdown-trigger" style="justify-content:flex-end; gap:8px;">系统默认字体 <span class="sub-val">16 px</span><i class="fas fa-chevron-down" style="font-size:10px;"></i></div></div>
+                        <div class="props-row"><label>字重</label><div class="dropdown-trigger" style="justify-content:space-between;"><span>Regular</span> <span><i class="fas fa-bold"></i> <i class="fas fa-italic"></i> <i class="fas fa-underline"></i></span></div></div>
+                        <div class="props-row"><label>文字间隔</label><div class="props-control"><input type="number" value="2"><span class="unit">px</span></div></div>
+                        <div class="props-row"><label>行高</label><div class="props-control"><input type="number" value="25"><span class="unit"></span></div></div>
+                        <div class="props-row"><label>文字缩进</label><div class="props-control"><input type="number" value="0"><span class="unit">px</span></div></div>
+                        <div class="props-row"><label>水平对齐方式</label><div class="dropdown-trigger">左对齐<i class="fas fa-chevron-down" style="font-size:10px;"></i></div></div>
+                        <div class="props-row"><label>内边距</label><div class="xy-group"><div class="xy-input"><span>左</span><input type="number" value="0"><span class="unit">px</span></div><div class="xy-input"><span>右</span><input type="number" value="0"><span class="unit">px</span></div></div></div>
+                        <div class="props-row" style="padding-left: 72px; margin-top: -8px;"><div class="xy-group"><div class="xy-input"><span>上</span><input type="number" value="0"><span class="unit">px</span></div><div class="xy-input"><span>下</span><input type="number" value="0"><span class="unit">px</span></div></div></div>
+                    </div>
+                </div>
+
+                <!-- 3. 语音播报 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 语音播报</div><div class="header-actions"><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>开始播报</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>循环播报</label><div class="switch" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>播报间隔时间</label><div class="props-control"><input type="number" value="1"><span class="unit">秒</span></div></div>
+                        <div class="props-row"><label>语速</label><div class="props-control"><input type="range" class="slider" value="1"><span>1</span></div></div>
+                        <div class="props-row"><label>语调</label><div class="props-control"><input type="range" class="slider" value="1"><span>1</span></div></div>
+                        <div class="props-row"><label>音量</label><div class="props-control"><input type="range" class="slider" value="100"><span>100%</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 4. 展示设置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 展示设置</div><div class="header-actions"><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>播放动画</label><div class="switch active" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>动画延迟时长</label><div class="props-control"><input type="number" value="1"><span class="unit">秒</span></div></div>
+                        <div class="props-row"><label>单个动画持续时间</label><div class="props-control"><input type="number" value="1"><span class="unit">秒</span></div></div>
+                        <div class="props-row"><label>循环播放动画</label><div class="switch active" onclick="toggleSwitch(this)"></div></div>
+                        <div class="props-row"><label>循环间隔</label><div class="props-control"><input type="number" value="0"><span class="unit">秒</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 5. 大小&位置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 大小&位置</div><div class="header-actions"><span class="lock-icon"><i class="fas fa-lock"></i></span></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>组件大小</label><div class="xy-group"><div class="xy-input"><span>W</span><input type="number" value="366"><span class="unit">px</span></div><div class="xy-input"><span>H</span><input type="number" value="467"><span class="unit">px</span></div></div></div>
+                        <div class="props-row"><label>组件位置</label><div class="xy-group"><div class="xy-input"><span>X</span><input type="number" value="8"><span class="unit">px</span></div><div class="xy-input"><span>Y</span><input type="number" value="88"><span class="unit">px</span></div></div></div>
+                        <div class="props-row"><label>组件旋转</label><div class="xy-group"><div class="xy-input"><span>X</span><input type="number" value="0"></div><div class="xy-input"><span>Y</span><input type="number" value="0"></div><div class="xy-input"><span>Z</span><input type="number" value="0"></div></div></div>
+                    </div>
+                </div>
+
+                <!-- 6. 响应式布局 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 响应式布局</div><div class="header-actions"><div class="switch" onclick="toggleSwitch(this)"></div><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>横向布局</label><div class="dropdown-trigger">左间距固定<i class="fas fa-chevron-down" style="font-size:10px;"></i></div></div>
+                        <div class="props-row"><label>纵向布局</label><div class="dropdown-trigger">上间距固定<i class="fas fa-chevron-down" style="font-size:10px;"></i></div></div>
+                    </div>
+                </div>
+
+                <!-- 7. 边框设置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 边框设置</div><div class="header-actions"><div class="switch active" onclick="toggleSwitch(this)"></div><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>边框颜色</label><div class="color-picker" style="background:#ffffff;"></div></div>
+                        <div class="props-row"><label>边框宽度</label><div class="props-control"><input type="number" value="1"><span class="unit">px</span></div></div>
+                        <div class="props-row"><label>圆角半径</label><div class="props-control"><input type="number" value="8"><span class="unit">px</span></div></div>
+                        <div class="props-row"><label>边框样式</label><div class="btn-group"><button class="active">实线</button><button>虚线</button><button>点状线</button><button>无边框</button></div></div>
+                    </div>
+                </div>
+
+                <!-- 8. 背景设置 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 背景设置</div><div class="header-actions"><div class="switch active" onclick="toggleSwitch(this)"></div><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>背景颜色</label><div class="color-picker" style="background:#000000;"></div></div>
+                        <div class="props-row"><label>背景图/视频</label><div class="dropdown-trigger" style="justify-content:flex-start; gap:4px; color:#6a758a;">resources/logo.png</div></div>
+                        <div class="cover-img-preview">
+                            <div style="width: 120px; height: 120px; background: white; border-radius: 4px; display: flex; align-items: center; justify-content: center; position: relative; transform: rotate(0deg);">
+                                <div style="font-size: 80px; font-weight: bold; color: #d32f2f; transform: rotate(-15deg);">证</div>
+                            </div>
+                        </div>
+                        <div class="props-row"><label>填充方式</label><div class="btn-group"><button>拉伸</button><button class="active">平铺</button><button>不填充</button></div></div>
+                        <div class="props-row"><label>背景模糊</label><div class="props-control"><input type="number" value="0"><span class="unit">px</span></div></div>
+                    </div>
+                </div>
+
+                <!-- 9. 组件封面 -->
+                <div class="props-group open" onclick="toggleGroup(this)">
+                    <div class="props-header"><div class="title"><i class="fas fa-caret-right arrow"></i> 组件封面</div><div class="header-actions"><i class="fas fa-ellipsis-v"></i></div></div>
+                    <div class="props-body">
+                        <div class="props-row"><label>封面</label><div style="color:#6a758a; font-size:12px;"><i class="fas fa-info-circle"></i></div></div>
+                        <div class="cover-box"><div class="cover-mock"></div></div>
+                        <button class="cover-btn">截屏</button>
+                    </div>
+                </div>
+
+            </div>
+        </aside>
+    </div>
+
+    <script>
+        // 左侧树选择联动
+        function selectComponent(el) {
+            document.querySelectorAll('.tree-leaf').forEach(item => item.classList.remove('active'));
+            el.classList.add('active');
+            document.querySelector('.right-header h3').innerText = el.innerText.trim();
+            document.querySelector('.right-header .sub-title').innerHTML = '多行文本 <span>| v0.1.0</span>';
+        }
+
+        function switchTab(el, tabId) {
+            document.querySelectorAll('.right-tabs .tab').forEach(item => item.classList.remove('active'));
+            el.classList.add('active');
+        }
+
+        function toggleGroup(el) { el.classList.toggle('open'); }
+
+        function toggleSwitch(el) { el.classList.toggle('active'); }
+
+        // ========== 左右拖拽功能 JS ==========
+        let resizeTarget = null;
+        let startX = 0;
+        let startWidth = 0;
+        let isResizing = false;
+
+        function initResize(handleId, panelId, isLeftPanel = true) {
+            const handle = document.getElementById(handleId);
+            const panel = document.getElementById(panelId);
+            handle.addEventListener('mousedown', function(e) {
+                isResizing = true;
+                startX = e.clientX;
+                startWidth = panel.offsetWidth;
+                resizeTarget = { panel, isLeftPanel, startX, startWidth };
+                document.body.style.cursor = 'col-resize';
+                document.body.style.userSelect = 'none';
+            });
+        }
+
+        document.addEventListener('mousemove', function(e) {
+            if (!isResizing || !resizeTarget) return;
+            const diff = e.clientX - resizeTarget.startX;
+            let newWidth = resizeTarget.startWidth;
+            if (resizeTarget.isLeftPanel) {
+                newWidth = resizeTarget.startWidth + diff;
+            } else {
+                newWidth = resizeTarget.startWidth - diff;
+            }
+            if (newWidth < 280) newWidth = 280;
+            if (newWidth > 600) newWidth = 600;
+            resizeTarget.panel.style.width = newWidth + 'px';
+        });
+
+        document.addEventListener('mouseup', function() {
+            if (isResizing) {
+                isResizing = false;
+                resizeTarget = null;
+                document.body.style.cursor = 'default';
+                document.body.style.userSelect = 'auto';
+            }
+        });
+
+        initResize('resizeLeft', 'leftModule', true);
+        initResize('resizeRight', 'rightModule', false);
+    </script>
+</body>
+</html>

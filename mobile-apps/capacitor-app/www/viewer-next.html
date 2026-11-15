@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<title>LOD Viewer (官方 1.29)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #060614; overflow: hidden; }
+  iframe { border: 0; width: 100vw; height: 100vh; display: block; }
+  /* 桥接失败提示（仅当 next 引擎加载异常时出现） */
+  #tip { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+         color: #cfe0f5; font: 14px/1.7 system-ui, sans-serif; text-align: center; padding: 24px; }
+  #tip b { color: #ff9a9a; }
+</style>
+</head>
+<body>
+<!--
+  viewer-next.html —— 手机端「官方 supersplat 1.29」桥接页
+  ---------------------------------------------------------------------------
+  作用：把收到的查询串（content / budget / settings / poster / camera / modelTransform ...）
+        原样转发给内置的 ./viewer-next/index.html，从而在 App 里跑新内核，
+        同时**不改动** viewer.html（viewer26 主路径）的任何行为。
+
+  用法：
+    viewer-next.html?content=<模型URL>&budget=2&settings=...
+  切回旧内核：继续用 viewer.html（默认路径不变）。
+-->
+<iframe id="host" allow="fullscreen; xr-spatial-tracking" allowfullscreen></iframe>
+<div id="tip">新版引擎加载失败。<br />可返回上一页用 <b>viewer26</b> 继续查看。</div>
+<script>
+(function () {
+  var qs = location.search || '';
+  // 内置引擎路径（相对当前页面，App 内为 capacitor://localhost 或 http://localhost）
+  var target = './viewer-next/index.html' + qs;
+  var frame = document.getElementById('host');
+  var failed = false;
+
+  frame.addEventListener('error', function () { failed = true; });
+  frame.src = target;
+
+  // 5s 内 iframe 没有文档（极少数环境），提示可回退
+  setTimeout(function () {
+    try {
+      var doc = frame.contentDocument;
+      if (!doc || !doc.body) { /* 跨域/未就绪，交给下一轮判定 */ }
+    } catch (e) { /* 跨域属正常 */ }
+  }, 5000);
+
+  // 把 iframe 内未捕获错误上报给宿主（便于真机排查）
+  window.addEventListener('message', function (ev) {
+    var d = ev && ev.data;
+    if (d && d.type === 'wb-error') {
+      console.warn('[viewer-next] inner error:', d.message);
+    }
+  });
+
+  window.__wbViewerBridge = { engine: 'supersplat-next', target: target, failed: function () { return failed; } };
+})();
+</script>
+</body>
+</html>

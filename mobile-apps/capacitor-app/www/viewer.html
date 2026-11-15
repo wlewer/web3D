@@ -1,0 +1,3068 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <title>SuperSplat Viewer</title>
+        <!-- ★ 抑制 favicon.ico 404（手机端每次打开都报一条 Failed to load resource，污染日志） -->
+        <link rel="icon" href="data:,">
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+        <base href="">
+<link rel="stylesheet" href="./index.css?v=20260811d">
+
+    <!-- 统一配置入口（模型 snapshot 在线同步需要 AppConfig.modelUrl/resolveUrl） -->
+    <script src="./app-config.js"></script>
+    <style>
+      /* ★ 本页禁用首屏骨架（2026-10-22）：custom-patches 会注入 #skeleton（圆角卡片+双条占位），
+         它由「引擎 loading 层消失」驱动隐藏 —— 在"正在初始化渲染 99%"阶段模型未显形、
+         骨架卡片就会孤零零浮在加载海报上（用户截图红框）。本页的加载视觉统一由
+         #loadPoster（真封面/深色渐变 + 进度）负责并无缝淡出进模型，骨架纯多余。 */
+      #skeleton { display: none !important; }
+    </style>
+    <script src="./db-sqlite.js?v=20260811e"></script>
+    <script src="./local-models.js"></script>
+    <!-- ★ 2026-10-25 fflate（纯 JS raw-deflate，UMD 挂 window.fflate）——custom-patches 的
+         __wbInflateRaw 旧内核回退依赖它。15:39 包曾漏引本文件 ⇒ 回退时 window.fflate 为
+         undefined ⇒ 兜底失效仍黑屏（18:19 真机实证）。必须在 defer 的 custom-patches 之前。 -->
+    <script src="./vendor/fflate.min.js"></script>
+    <!-- 确保本页（及引擎 Worker）的 fetch 受 Service Worker 管控：本地模型经 /__local__/<id>.<ext>
+         从 IndexedDB 读取，等价于「文件 URL 直载」的成功路径。已在 create.html 注册，这里兜底（深链直开）。 -->
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js?v=20261027b').catch(function () {});
+        // ★ 2026-10-25 LOD 离线包取数：/converted/{key}/... 由 sw.js 经 importScripts('./convert-sw.js')
+        //   接管（根 SW 才能拦根页面 fetch；子 scope SW 对根页面无效，2026-10-25 电脑端实证后回退）。
+        //   ⚠ 勿再注册独立 convert-sw SW——无效且误导。
+      }
+    </script>
+    <!-- ★ 2026-10-25 调试面板已插件化：debug-panel.js（全局错误收集 + 🐞 屏上面板 + 跨页面共享日志）。
+         启动方式：引入即生效；URL 加 ?debug=1 自动弹出；前端任意处 DebugPanel.show()；
+         原生端 evaluateJavascript("window.DebugPanel&&DebugPanel.show()") 可从后台随时拉起。 -->
+    <script src="./debug-panel.js"></script>
+    <script>
+    /* ★ WebGL 上下文补丁（2026-10-22 封面闭环的前置条件）
+       【为什么】引擎以默认属性创建 WebGL2 上下文（preserveDrawingBuffer=false）⇒
+       合成后 backbuffer 即被清空，canvas.toDataURL() 只能拿到黑图。
+       而引擎的截图管线（超采样离屏 target）只存在于**导出模板**的内嵌源码里，
+       运行时没有注册任何 'capture-thumbnail' 消息 handler —— viewer.html 原拍照按钮
+       postMessage 后 5s 必超时，是死代码（已实测取证：index.js 全文 0 处 capture-thumbnail）。
+       【修法】包一层 getContext，为 webgl/webgl2 补 preserveDrawingBuffer:true ——
+       toDataURL 随时可用，「首帧自动封面」与「拍照存海报」共用这一能力。
+       【代价】手机 GPU 每个 backbuffer 不再即弃，理论上有合成开销；viewer 本就半分辨率渲染，
+       实测可接受。逃生开关：?wbdbuf=0（对照取证用）。 */
+    (function () {
+      if (/[?&]wbdbuf=0\b/.test(location.search)) { console.log('[wb:buf] ⏸ ?wbdbuf=0 ⇒ 保持引擎默认'); return; }
+      var _orig = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type) {
+        var args = Array.prototype.slice.call(arguments);
+        if (/^webgl2?$/i.test(String(type || ''))) {
+          args[1] = Object.assign({}, args[1] || {}, { preserveDrawingBuffer: true });
+        }
+        return _orig.apply(this, args);
+      };
+    })();
+    </script>
+    <!-- 首屏骨架 / 移动端体验补丁：defer 保证 DOM 解析后、模块执行前插入占位，避免白屏 -->
+    <script defer src="./custom-patches.js?v=20261003b"></script>
+    <!-- ★ 2026-10-26：SOG meta 自适应规范化（第三方转码 .sog 键名差异 ⇒ 静默 0 点黑屏的通用解） -->
+    <script defer src="./sog-meta-fix.js"></script>
+        <script type="module">
+            const createImage = (url) => {
+                const img = new Image();
+                img.src = url;
+                return img;
+            };
+
+            const url = new URL(location.href);
+
+            const posterUrl = url.searchParams.get('poster');
+            const skyboxUrl = url.searchParams.get('skybox');
+            const collisionUrl = url.searchParams.get('collision') ?? url.searchParams.get('voxel');
+            const settingsUrl = url.searchParams.has('settings') ? url.searchParams.get('settings') : './settings.json';
+            const RAW_CONTENT_URL = url.searchParams.has('content') ? url.searchParams.get('content') : './models/burger.ply';
+            // ★ 本地模型（IndexedDB → blob URL）格式判定修复（2026-10-22）：
+            //   引擎按 contentUrl 的 basename 推格式（getExtension: split('.').pop()），
+            //   blob: URL 只有 uuid、无扩展名 ⇒ .sog 的 ZIP 字节被误喂给 ply 解析器
+            //   （报 "Invalid ply header"，模型永远打不开）。
+            //   修法：content 为 blob 且显式带 ?fmt= 时，contentUrl 改用「带扩展名的假名」
+            //   仅供引擎判定格式与命名；字节仍从真实 blob fetch（引擎 memFs 按
+            //   filename+contents 成对建立，假名不参与任何网络请求）。
+            const FMT_PARAM = (url.searchParams.get('fmt') || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const IS_BLOB_CONTENT = /^blob:/i.test(RAW_CONTENT_URL);
+            // ★ 本地模型通道（2026-10-23）：转换产物存 IndexedDB，openLocalModelById 把 content 设为
+            //   「/__local__/<id>.<ext>」，由 sw.js（Service Worker）从 IndexedDB 读 blob 返回。
+            //   引擎按 URL basename 判定格式，并在 Worker 内 fetch —— blob: URL 既无扩展名又绕不过
+            //   Worker fetch，统一走 SW 真实路径即等价于「文件 URL 直载」的成功路径。
+            const IS_LOCAL_SW = /^\/__local__\//.test(RAW_CONTENT_URL);
+            const contentUrl = RAW_CONTENT_URL;
+            const FETCH_CONTENT_URL = RAW_CONTENT_URL;
+
+            // ★ 等 Service Worker 接管本页再发起 fetch（2026-10-23 关键）：
+            //   本地模型字节全靠 SW 从 IndexedDB 取；若 SW 尚未控制本页，引擎的 fetch
+            //   会落到普通网络（404）⇒ dataReady 永远 false ⇒ 黑屏。SW 必由 create.html
+            //   （parent）或本页注册并激活（sw.js 含 skipWaiting + clients.claim）。
+            if (IS_LOCAL_SW && 'serviceWorker' in navigator) {
+              try {
+                await navigator.serviceWorker.ready;
+                if (!navigator.serviceWorker.controller) {
+                  await new Promise(function (res) {
+                    navigator.serviceWorker.addEventListener('controllerchange', res, { once: true });
+                  });
+                }
+              } catch (e) { /* 无 SW 则按普通网络走，失败由引擎报错 */ }
+            }
+
+            // ★★ 默认值必须是 webgl（2026-10-02 对齐源端 backend/static/supersplat-viewer26/index.html:58）
+            //   本引擎有两条互不相通的 gsplat 渲染路径：
+            //     WebGL2 ──► GSplatQuadRenderer  ──► GLSL  ──► ✅ m13~m18 注入生效（四层渐进可用）
+            //     WebGPU ──► GSplatHybridRenderer ──► WGSL(gsplatHybridVS) ──► ❌ 零接管
+            //   只要 WebView 存在 navigator.gpu 就自动掉进 WGSL 分支 ⇒ 整条四层微尘链路
+            //   **静默失效**，画面看起来"加载了但观感不对"，极易误判成参数没调好。
+            //   旧写法 has('webgl')?'webgl':'webgpu' 把未加参的默认情况判给了 webgpu，
+            //   等于手机端每一次打开都走失效路径（详见 m19-wb-path.js 头部说明）。
+            //   ⇒ 反转：显式加 ?webgpu 才走 WebGPU；默认/排查用 ?webgl 一律走 WebGL2。
+            //
+            // ★★ 2026-10-12 补 webgl→webgpu 的唯一例外：LOD 流式模型必须由 GPU 路线渲染。
+            //   实测（scripts/_verify-lod-mobile.mjs）：把 lod-meta.json 喂给默认 WebGL2 路径，
+            //   引擎仍会建 GSplatOctreeResource，但只能用 quad/GLSL 画 ⇒ 结果不是报错而是**残缺**：
+            //     4739 点只出 2562 点（单个最粗瓦片）、m16 只预取到 2 个节点、
+            //     m27 报 "GSPLatHybridRenderer 不可见，octree 特效不启用"，
+            //     页面**一句话都不说**，用户看到的就是"模型缺一块 / 加载完很空"。
+            //   ⇒ LOD 内容自动改用 webgpu；设备不支持时给出明确告知（见 #lodNotice）。
+            //   ⚠ 判据只认 LOD 特征文件名（与引擎 GSplatHandler._getParser() 同口径：
+            //      basename === 'lod-meta.json' 或扩展名 octree），普通模型完全不受影响。
+            const CONTENT_STR = String(contentUrl || '');
+            const CONTENT_BASE = CONTENT_STR.split('?')[0].split('/').pop() || '';
+            const IS_LOD = /^lod-meta\.json$/i.test(CONTENT_BASE) || /\.octree$/i.test(CONTENT_BASE);
+            const GPU_PRESENT = (typeof navigator !== 'undefined') && !!navigator.gpu;
+            const renderer = url.searchParams.has('webgpu')
+                ? 'webgpu'
+                : (IS_LOD && GPU_PRESENT && !url.searchParams.has('webgl') ? 'webgpu' : 'webgl');
+            // 留给后续脚本/取证读取（不要依赖注释里的名词，要运行时锚点）
+            window.__wbLodRoute = { isLod: IS_LOD, gpuPresent: GPU_PRESENT, renderer };
+
+            // 残缺渲染必须**说出来**：WebGL2 跑 LOD 不报错，只是缺一块，用户无从判断。
+            // ★ 只对 LOD 生效；普通模型永远不会看到这层提示。
+            (function ensureLodNotice() {
+                var shown = false;
+                function show(html, kind) {
+                    if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
+                    // ★ 用户定稿（2026-10-26）：同种提示每台设备只弹一次——用户已知晓
+                    //   WebGL2 局限，每次打开 LOD 都弹很扰人；点「我知道了」后 localStorage
+                    //   记忆（key 含 kind：no-webgpu / fallback 分别记忆）。重新导入不会
+                    //   也不再触发——它检测的是设备能力，与导入次数无关。
+                    try { if (localStorage.getItem('wb:lodwarn:' + kind)) return; } catch (_) {}
+                    shown = true;
+                    var d = document.createElement('div');
+                    d.id = 'wbLodNotice';
+                    d.setAttribute('data-wb-lod-notice', kind);   // 取证锚（运行时行为，不是注释）
+                    d.style.cssText = 'position:fixed;left:12px;right:12px;top:64px;z-index:9998;' +
+                        'padding:12px 14px;border-radius:12px;pointer-events:none;' +
+                        'background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);' +
+                        'color:#fde68a;font-size:12px;line-height:1.6;backdrop-filter:blur(6px)';
+                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html +
+                        '<div style="text-align:right;margin-top:8px">' +
+                        '<button id="wbLodNoticeOk" style="pointer-events:auto;background:rgba(245,158,11,.22);' +
+                        'border:1px solid rgba(245,158,11,.6);color:#fde68a;border-radius:8px;' +
+                        'padding:6px 16px;font-size:12px;font-family:inherit">我知道了</button></div>';
+                    (document.body || document.documentElement).appendChild(d);
+                    var okBtn = document.getElementById('wbLodNoticeOk');
+                    if (okBtn) okBtn.addEventListener('click', function () {
+                        try { localStorage.setItem('wb:lodwarn:' + kind, '1'); } catch (_) {}
+                        if (d.parentNode) d.parentNode.removeChild(d);
+                    });
+                }
+                window.addEventListener('DOMContentLoaded', function () {
+                    setTimeout(function () {
+                        var r = window.__wbLodRoute;
+                        if (!r || !r.isLod) return;                 // 非 LOD：永不打扰
+                        var diag = window.__wbDiag || {};
+                        if (r.renderer === 'webgpu' && diag.isWebGPU === true) return;   // 正常走通
+                        if (!r.gpuPresent) {
+                            show('当前设备/浏览器<b>不支持 WebGPU</b>，而 LOD 流式（lod-meta.json）只有 WebGPU 渲染器能完整呈现。' +
+                                '画面可能<b>只显示局部瓦片</b>。<br/>建议在支持 WebGPU 的浏览器中打开，或改用单文件格式（.ply / .spz / .sog）。', 'no-webgpu');
+                        } else {
+                            show('已按 LOD 格式切到 WebGPU，但未能成功创建 WebGPU 设备（已回落 WebGL2），画面可能不完整。' +
+                                '<br/>请更换/升级支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'fallback');
+                        }
+                    }, 2600);
+                });
+            })();
+
+            const budgetParam = url.searchParams.get('budget');
+            const budget = budgetParam !== null ? Number(budgetParam) : undefined;
+
+            // ════════════════════════════════════════════════════════════════════════════════
+            // ★★★ 本地/抓取模型加载「铁律」(2026-10-25，读引擎源码 SogBundleParser/downloadArrayBuffer 后确立) ★★★
+            // 改下方 sseConfig 的 contents / filename / contentUrl 接线前，务必重测渲染，否则极易回到 count=0 黑屏。
+            // 1. 知天下/本地 .sog 必须是「含【根】meta.json 的 zip」（后端 supersplat_service 已证实；
+            //    本引擎 SogBundleParser.load 强制 files.find(f=>f.filename==='meta.json')，否则回调
+            //    "Error: meta.json not found"——是【字符串回调而非 throw】，console.error 收不到 ⇒ 黑屏零报错）。
+            // 2. 取数通道：SogBundleParser.load → downloadArrayBuffer(url,asset) =
+            //       asset.file?.contents ?? fetch(url.load)
+            //    ⇒ 优先用 contents。本段对 .sog 恒传 contents = fetch(FETCH_CONTENT_URL)（经 SW/IndexedDB
+            //    返回的完整 zip 字节）。🐞「取数探测」会报 HTTP=200 + 头=PK + zip含meta.json，改动后必看。
+            // 3. ⚠ 不要把 contents 改成 undefined 去逼引擎走 fetch(url.load)：iframe+SW 下该 fetch 不受 SW
+            //    控制 → 404 → 解析失败（已踩坑，见下方 line 189 段注释）。contents 才是唯一可靠通道。
+            // 4. 诊断三件套（统一入口，勿重复造）：
+            //    · viewer.html installDiagProbe「取数探测」：fetch 模型 URL，报格式/是否含 meta.json（唯一 fetch 入口）
+            //    · custom-patches installAssetErrorProbe「模型加载错误」：暴露引擎隐藏的解析失败（含 meta.json not found）
+            //    · debug-panel：收集 console.error / console.warn / [wb 前缀日志
+            // ════════════════════════════════════════════════════════════════════════════════
+            const sseConfig = {
+                poster: posterUrl && createImage(posterUrl),
+                skyboxUrl,
+                collisionUrl,
+                contentUrl,
+                // ★ filename 携带正确扩展名供引擎判定格式（2026-10-23）：contentUrl 已是 blob: 真实
+                //   可 fetch 地址（主文件 fetch 成功、派生 -gsplat 非法 URL 自然回退），但 blob URL
+                //   无 basename 扩展名 ⇒ 引擎会误判成 ply（报 "Invalid ply header"）。用假名
+                //   'local-model.<ext>' 仅作格式判定，不参与任何网络请求（字节仍来自 contentUrl）。
+                filename: (IS_BLOB_CONTENT && FMT_PARAM) ? ('local-model.' + FMT_PARAM) : contentUrl,
+                // 2026-10-03：曾改为复用 __wbModelPrefetch 预取 Promise；实测证伪（模型本就与 JS
+                //   并行并行，预取零收益反增复杂度）已回退原样。主体下载无论何时发起，都会经过
+                //   custom-patches.js 的 fetch 覆写写 IndexedDB ⇒ 全程仅 1 次网络请求。
+                // ★ 本地内容通道按格式分流（2026-10-23，实测结论）：
+                //   · sog：引擎走 createSource(contents) —— 给 Response 就能解析（1.9M 点验证）
+                //   · ply/spz：引擎的读取器**不接受** contents（给 Response/ArrayBuffer 都解析出
+                //     0 个高斯），它按 filename 自己去 fetch ⇒ 这里不传 contents，
+                //     由上方「假名 → 真 blob」fetch 门面提供字节（文件名仍带正确扩展名）。
+                // ★ 2026-10-25（代码逻辑分析后修正）：.sog 实际由 SogBundleParser 加载，它优先取
+                //   asset.file.contents（完整 zip blob/Response）走 parseZipArchive 解开 meta.json + 各 webp，
+                //   完全在本地完成、不依赖任何「.sog/子文件」子路径请求（已读 SogBundleParser.load 源码确认）。
+                //   此前误改成 undefined，逼引擎改走 fetch(url.load) 取 zip，在 iframe+SW 下该 fetch 常未受
+                //   SW 控制（返回 404）→ parseZipArchive 抛错 → 黑屏 99%。故还原为：把完整 zip 作为
+                //   contents 传给引擎（与上方 line 216 注释「sog：给 Response 就能解析」一致，1.9M 点已验证）。
+                // ★★ 2026-10-25 真机取数健壮化（黑屏收口修复 A，配套 custom-patches.js 的 fetch 取证探针）：
+                //   页面求值时此 fetch 立即发出；真机 SW/IndexedDB 就绪慢于它 → 首取 404/失败 →
+                //   引擎 downloadArrayBuffer await(asset.file.contents) 抛错 → 资产静默死亡 →
+                //   renderers=0 / count=0 黑屏（真机 app 不可达 ⇒ 所有依赖 app.assets 的错误探针挂不上）。
+                //   故包一层退避重试（共 6 次尝试），全部失败才拒绝——与原行为一致但多 5 次机会。
+                //   ⚠ 改回「直接 fetch(FETCH_CONTENT_URL)」会重新引入真机时序黑屏，删前必读上方历史。
+                contents: (IS_BLOB_CONTENT && FMT_PARAM && FMT_PARAM !== 'sog')
+                    ? undefined
+                    : (function __wbRetryContents(u, n) {
+                        return fetch(u).then(function (r) {
+                            if (!r.ok) throw new Error('HTTP ' + r.status);
+                            // ★ 2026-10-26 SOG meta 自适应规范化：仅 .sog 介入；合规 SOG 直接透传（零开销）。
+                            //   Response body 只能读一次 ⇒ 先 clone 一份作失败回退。
+                            var isSog = (FMT_PARAM === 'sog') || /\.sog($|[?#])/i.test(String(FETCH_CONTENT_URL));
+                            if (!isSog || !window.__wbSogFix) return r;
+                            var backup = null;
+                            try { backup = r.clone(); } catch (e) {}
+                            return r.arrayBuffer().then(function (ab) {
+                              return window.__wbSogFix.normalize(new Uint8Array(ab)).then(function (fixed) {
+                                return fixed ? new Response(fixed, { status: 200 }) : new Response(ab, { status: 200 });
+                              });
+                            }).catch(function () { return backup || r; });
+                        }).catch(function (e) {
+                            if (n > 0) {
+                                console.warn('[wb:contents] 取数失败(' + (e && e.message) + ')，' + n + ' 次重试剩余，800ms 后再试');
+                                return new Promise(function (res) { setTimeout(res, 800); }).then(function () { return __wbRetryContents(u, n - 1); });
+                            }
+                            throw e;
+                        });
+                    })(FETCH_CONTENT_URL, 5),
+                noui: url.searchParams.has('noui'),
+                noanim: url.searchParams.has('noanim'),
+                nofx: url.searchParams.has('nofx'),
+                hpr: url.searchParams.has('hpr') ? ['', '1', 'true', 'enable'].includes(url.searchParams.get('hpr')) : undefined,
+                ministats: url.searchParams.has('ministats'),
+                colorize: url.searchParams.has('colorize'),
+                renderer,
+                aa: url.searchParams.has('aa'),
+                budget,
+                heatmap: url.searchParams.has('heatmap'),
+                fullload: url.searchParams.has('fullload'),
+                debug: url.searchParams.has('debug'),
+            };
+
+            // ═══ 2026-10-25 真机诊断（已插件化 → debug-panel.js，此处只负责页面专属探测）═══
+            // ① 记录关键环境（content/fmt/renderer/SW 状态）；② 2.5s 后主动 fetch 模型 URL 验证
+            //    取数链路（SW 是否真返回字节、头 8 字节是否 PK 魔数）。UI/收集/开关均在插件内。
+            // ════════════════════════════════════════════════════════════════════════════
+            // ★ 模型取数诊断（唯一 fetch 入口，勿与 custom-patches 看门狗里的旧「0点诊断」重复造）
+            //   抓模型 URL → 报 HTTP/大小/Content-Type/魔数 + 是否为「含根 meta.json 的 zip」。
+            //   这直接对应本引擎 SogBundleParser.load 的判定：file.find(f=>f.filename==='meta.json')，
+            //   缺它则回调 "Error: meta.json not found"（字符串回调，console.error 收不到 → 黑屏零报错）。
+            // ════════════════════════════════════════════════════════════════════════════
+            (function installDiagProbe() {
+              function zipNames(u8) { // 极简 zip 中央目录文件名解析（只读名，不解压）
+                try {
+                  for (var i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65536); i--) {
+                    if (u8[i] === 0x50 && u8[i + 1] === 0x4b && u8[i + 2] === 0x05 && u8[i + 3] === 0x06) {
+                      var n = u8[i + 10] | (u8[i + 11] << 8);
+                      var off = (u8[i + 16] | (u8[i + 17] << 8) | (u8[i + 18] << 16) | (u8[i + 19] << 24)) >>> 0;
+                      var names = [];
+                      for (var k = 0; k < n && k < 40; k++) {
+                        if (off + 46 > u8.length || u8[off] !== 0x50 || u8[off + 1] !== 0x4b || u8[off + 2] !== 0x01 || u8[off + 3] !== 0x02) break;
+                        var nl = u8[off + 28] | (u8[off + 29] << 8);
+                        var nm = '';
+                        for (var j = 0; j < nl; j++) nm += String.fromCharCode(u8[off + 46 + j]);
+                        names.push(nm);
+                        var el = u8[off + 30] | (u8[off + 31] << 8);
+                        var cl = u8[off + 32] | (u8[off + 33] << 8);
+                        off += 46 + nl + el + cl;
+                      }
+                      return names;
+                    }
+                  }
+                } catch (e) {}
+                return null;
+              }
+              async function zipEntryText(u8, wantName) { // 读指定 zip 条目文本（STORE 直取；DEFLATE 走 DecompressionStream）
+                try {
+                  for (var i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65536); i--) {
+                    if (!(u8[i] === 0x50 && u8[i + 1] === 0x4b && u8[i + 2] === 0x05 && u8[i + 3] === 0x06)) continue;
+                    var n = u8[i + 10] | (u8[i + 11] << 8);
+                    var off = (u8[i + 16] | (u8[i + 17] << 8) | (u8[i + 18] << 16) | (u8[i + 19] << 24)) >>> 0;
+                    for (var k = 0; k < n; k++) {
+                      if (off + 46 > u8.length) return null;
+                      var nl = u8[off + 28] | (u8[off + 29] << 8);
+                      var nm = ''; for (var j = 0; j < nl; j++) nm += String.fromCharCode(u8[off + 46 + j]);
+                      var el = u8[off + 30] | (u8[off + 31] << 8), cl = u8[off + 32] | (u8[off + 33] << 8);
+                      var method = u8[off + 10] | (u8[off + 11] << 8);
+                      var csize = (u8[off + 20] | (u8[off + 21] << 8) | (u8[off + 22] << 16) | (u8[off + 23] << 24)) >>> 0;
+                      if (nm === wantName) {
+                        var lho = (u8[off + 42] | (u8[off + 43] << 8) | (u8[off + 44] << 16) | (u8[off + 45] << 24)) >>> 0;
+                        var lnl = u8[lho + 26] | (u8[lho + 27] << 8), lel = u8[lho + 28] | (u8[lho + 29] << 8);
+                        var data = u8.slice(lho + 30 + lnl + lel, lho + 30 + lnl + lel + csize);
+                        if (method === 0) return new TextDecoder().decode(data);
+                        if (typeof DecompressionStream === 'undefined') return '(deflate 且 DecompressionStream 不可用，size=' + csize + ')';
+                        var ds = new DecompressionStream('deflate-raw');
+                        var ab = await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer();
+                        return new TextDecoder().decode(ab);
+                      }
+                      off += 46 + nl + el + cl;
+                    }
+                    return null;
+                  }
+                } catch (e) { return '(读取失败: ' + e.message + ')'; }
+                return null;
+              }
+              var add = (window.DebugPanel && DebugPanel.log) || window.__wbAddDiag;
+              if (!add) return;
+              add('环境', 'content=' + RAW_CONTENT_URL +
+                ' | fmt=' + (FMT_PARAM || '-') + ' | renderer=' + renderer +
+                ' | blob=' + IS_BLOB_CONTENT + ' | localSW=' + IS_LOCAL_SW +
+                ' | SW控制=' + ((navigator.serviceWorker && navigator.serviceWorker.controller) ? '是' : '否') +
+                ' | UA=' + navigator.userAgent.slice(0, 90));
+              setTimeout(async function () {
+                try {
+                  var t0 = performance.now();
+                  var r = await fetch(FETCH_CONTENT_URL);
+                  var ct = r.headers.get('content-type') || '';
+                  var buf = await r.arrayBuffer();
+                  var u8 = new Uint8Array(buf);
+                  var head = String.fromCharCode.apply(null, Array.prototype.slice.call(u8, 0, 8));
+                  var hex = Array.prototype.map.call(u8.slice(0, 8), function (b) { return ('0' + b.toString(16)).slice(-2); }).join(' ');
+                  var names = zipNames(u8), fmtNote;
+                  if (names) {
+                    var hasMeta = names.some(function (nm) { return /(^|\/)meta\.json$/.test(nm); });
+                    fmtNote = 'zip 包 ' + names.length + ' 项' + (hasMeta ? '（✓含 meta.json，SogBundleParser 可解析）' : '（✗无 meta.json！SogBundleParser 必失败）') +
+                      (names.length <= 8 ? '：' + names.join(', ') : '');
+                  } else if (/^\s*</.test(head)) {
+                    fmtNote = 'HTML 错误页 ✗（SW/存储异常，未返回模型字节）';
+                  } else if (head.indexOf('ply') === 0 || /^format/.test(head)) {
+                    fmtNote = 'PLY ✗（本模型按 .sog 解析，格式不匹配）';
+                  } else if (head.indexOf('SOG') === 0) {
+                    fmtNote = '单文件 SOG ✗（非 zip，SogBundleParser 必失败）';
+                  } else {
+                    fmtNote = '非 zip/未知 ✗（SogBundleParser 必失败，魔数=' + JSON.stringify(head.slice(0, 6)) + '）';
+                  }
+                  add('取数探测', 'fetch(' + FETCH_CONTENT_URL + ') → HTTP ' + r.status +
+                    '，' + buf.byteLength + ' B，' + Math.round(performance.now() - t0) + 'ms，Content-Type=' + ct +
+                    '，头8字节=' + hex + ' ⇒ ' + fmtNote);
+                  if (names && hasMeta) {
+                    var metaTxt = await zipEntryText(u8, 'meta.json');
+                    if (metaTxt && metaTxt.charAt(0) !== '(') {
+                      try {
+                        var m = JSON.parse(metaTxt);
+                        var ks = Object.keys(m);
+                        add('SOG meta', 'version=' + m.version + ' · keys=' + ks.slice(0, 14).join(',') +
+                          (m.version === undefined ? ' · ⚠️缺version字段' : '') +
+                          (ks.indexOf('counts') < 0 && ks.indexOf('count') < 0 && ks.indexOf('numSplats') < 0 ? ' · ⚠️未见点数字段' : ''));
+                      } catch (e2) { add('SOG meta', 'meta.json 非法 JSON：' + metaTxt.slice(0, 140)); }
+                    } else if (metaTxt) { add('SOG meta', metaTxt.slice(0, 140)); }
+                  }
+                } catch (e) { add('取数探测', 'fetch 失败: ' + ((e && e.message) || e)); }
+              }, 2500);
+            })();
+
+            window.sse = {
+                config: sseConfig,
+                settings: fetch(settingsUrl).then(response => response.json()).then(json => {
+                    // ★ 手机端干净查看器：noanim=1 时剥离模型自带的动画轨道与动画启动模式，
+                    //   避免 timeline 首个 keyframe 把相机拽回原点（模型"萎缩一团"）。
+                    //   引擎自带 noanim 只暂停动画（animationPaused=true），不够干净；
+                    //   这里直接从 settings 摘掉 animTracks，让 controllers.anim 为 null → hasAnimation=false → cameraMode 回落到 orbit。
+                    const noanimFlag = url.searchParams.has('noanim');
+                    if (noanimFlag && json && typeof json === 'object') {
+                        if (Array.isArray(json.animTracks)) json.animTracks = [];
+                        if (json.startMode === 'animTrack') json.startMode = 'default';
+                    }
+                    return json;
+                })
+            };
+        </script>
+    <style>
+      .back-fab {
+        position: fixed; left: calc(12px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top));
+        z-index: 9999; display: inline-flex; align-items: center; gap: 4px;
+        padding: 8px 14px; border-radius: 999px; text-decoration: none;
+        font: 600 13px/1 -apple-system, "PingFang SC", sans-serif; color: #e8eefc;
+        background: rgba(12,20,38,0.72); border: 1px solid rgba(120,160,255,0.3);
+        backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+      }
+      .back-fab:active { transform: scale(0.95); }
+    </style>
+
+    <!--
+      ── 移动端手势（2026-10-03）──────────────────────────────────────────────
+      【先说结论：canvas 的 touch-action 并不需要在这里写】
+        index.css 第 5~9 行已有全局守卫：  `* { margin:0; padding:0; touch-action: none; }`
+        A/B 对照取证已证实：即使完全不加载本 style，canvas 的 computed touch-action
+        仍是 none（详见 scripts/_verify-mobile-touch.mjs 对照组）。
+        ⇒ 在这里再写一遍只会制造**第二份事实**（改一处忘另一处），违反项目红线。
+        ⇒ 正确做法是**监测而非重复**：运行时治理会定期读 computed 值，
+           一旦发现不是 none 就 console.warn + `__wbPerfQ.touchGuard='lost'`。
+           这种回归在桌面 headless 上完全看不出来（鼠标不受 touch-action 约束），
+           所以必须留痕，不能只靠 CSS 静止地"应该没问题"。
+
+      【本 style 唯一职责：overscroll-behavior】
+        这是 A/B 对照中**确实缺失**的一项（对照组测出 auto）。它与 touch-action 是两回事：
+        管的是"滚到边界后要不要把滚动传给父级/触发下拉刷新"。
+        放在 html,body 上是安全的——不阻止自身滚动，只掐掉橡皮筋与下拉刷新。
+      ─────────────────────────────────────────────────────────────────────────
+    -->
+    <!--
+      ── 引擎原生封面 #poster 的"透明墙"（2026-10-03）────────────────────────
+      viewer.html:127 原本写死：
+          <div id="poster" style="display:none !important; visibility:hidden !important;">
+      设计意图写得明明白白（见 :898 注释）：手机端**用自己的全屏封面 #loadPoster 替代**
+      引擎自带的简陋加载条 ⇒ #poster 理应彻底退出舞台。
+
+      但实测发现**引擎在运行期会把它改回去**：
+          elementsFromPoint(195,420) 命中栈：
+            #0 <DIV id="poster" class="revealed">  display=block op=1 pointer-events=auto 全屏
+            #1 <CANVAS id="application-canvas">
+      它看不见（内部没有视觉内容），却是 z-index 上压在 canvas 之前的**透明墙**：
+      所有手指事件的 target 都是 #poster，而引擎的相机控制器监听在 canvas 上
+      ⇒ **一个 pointerdown 都收不到 ⇒ 真机上怎么搓模型都不动**。
+      桌面用鼠标同样会中，但历史上没发现，是因为它不产生任何报错、也不影响截图观感。
+
+      这里用 CSS 做首帧前的兜底；运行时另有 MutationObserver 持久校正（见治理模块），
+      因为单靠 CSS 挡不住 JS 反复改 style/class。
+      逃生开关：?wbposter=0（供 A/B 取证对照）。
+      ─────────────────────────────────────────────────────────────────────────
+    -->
+    <style id="wbPosterGuard">
+      #poster {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    </style>
+    <style id="wbTouchGuard">
+      html, body {
+        overscroll-behavior: none;
+      }
+    </style>
+    </head>
+    <body>
+    <a class="back-fab" href="index.html">‹ 模型库</a>
+        <canvas id="application-canvas"></canvas>
+
+        <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
+        <script>
+        (function() {
+            const canvas = document.getElementById('application-canvas');
+            if (!canvas) return;
+
+            // 问题：PlayCanvas 引擎在 pointerleave 时自动释放指针并停止拖拽
+            // 在 iframe 场景中，鼠标离开 canvas 边界就会触发 pointerleave
+            // 导致拖拽中断、镜头跳回
+            //
+            // 修复：拦截 pointerleave，阻止引擎将其当作 pointerup
+
+            // 1. 在捕获阶段拦截 pointerleave，不让它到达引擎的监听器
+            canvas.addEventListener('pointerleave', function(e) {
+                // 仅当指针仍按下时拦截（拖拽中鼠标离开 canvas）
+                if (e.buttons > 0) {
+                    e.stopImmediatePropagation();
+                }
+            }, true);  // ← capture=true，在引擎监听器之前触发
+
+            // 2. 窗口失焦时主动释放指针捕获（安全兆底）
+            window.addEventListener('blur', function() {
+                try {
+                    // 释放所有指针捕获
+                    if (document.pointerLockElement) document.exitPointerLock();
+                } catch(_) {}
+            });
+        })();
+        </script>
+
+        <div id="ui">
+            <!-- ★ poster 默认强制隐藏（CSS+inline style 双保险），避免任何路径下模糊遮盖模型 -->
+            <div id="poster" style="display: none !important; visibility: hidden !important;"></div>
+
+            <!-- SuperSplat Branding -->
+            <a id="viewerBranding" class="hidden" target="_blank" rel="noopener noreferrer">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 384 384" role="img" aria-label="SuperSplat">
+                    <path
+                        fill="#F26722"
+                        d="M129.83,217c9.75,0,17.64-7.9,17.64-17.64s-7.9-17.64-17.64-17.64-17.64,7.9-17.64,17.64,7.9,17.64,17.64,17.64Z"
+                    />
+                    <path
+                        fill="#F26722"
+                        d="M388.74,253.94c-12.46,0-22.57,10.11-22.57,22.57s10.11,22.57,22.57,22.57,22.57-10.11,22.57-22.57-10.11-22.57-22.57-22.57h0Z"
+                    />
+                    <path
+                        fill="#F26722"
+                        d="M345.26,161.1h.02c.37-.05.65-.22.97-.33,16.78-2.32,29.75-16.57,29.75-33.99,0-19.04-15.43-34.46-34.46-34.46s-34.46,15.43-34.46,34.46c0,4.29.88,8.35,2.32,12.14.04.12-.01.25.04.38,10.55,29.18-22.33,23.62-39.07,20.74-.49-.09-.88-.07-1.32-.11-4.27-.56-8.59-.97-13.03-.97-53.93,0-97.64,43.71-97.64,97.64,0,9.84,1.48,19.32,4.2,28.28.04.1,0,.17.05.27,8.97,30.15-14.83,25.49-25.52,25.69-1.04-.13-2.09-.32-3.18-.32-13.51,0-24.45,10.94-24.45,24.45s10.94,24.45,24.45,24.45c11.69,0,21.44-8.22,23.85-19.19h.02c6.31-26.57,25.9-18.02,31.15-12.67.2.2.4.26.59.42,17.44,16.25,40.75,26.26,66.47,26.26.67,0,1.34-.09,2.01-.1.66.01,1.31.04,2.04.04,9.7-.04,17.82,10.91,4.94,29.68h.13c-4.42,6.01-7.1,13.36-7.1,21.41,0,20.09,16.29,36.39,36.39,36.39s36.39-16.29,36.39-36.39c0-15.4-9.61-28.49-23.12-33.81-.32-.15-.61-.29-.98-.45-12.28-4.94-25.43-17.69-6.89-27.1l-.04-.1c31.93-16.06,53.88-49.02,53.88-87.2,0-21.15-6.8-40.68-18.23-56.66-.13-.23-.23-.47-.44-.74-23.15-31.67-2.37-36.07,10.3-38.09h-.01Z"
+                    />
+                    <path
+                        fill="#fff"
+                        d="M230.79,284.71c0,7.95-6.44,14.38-14.38,14.38s-14.38-6.44-14.38-14.38v-22.95c0-7.95,6.44-14.38,14.38-14.38s14.38,6.44,14.38,14.38v22.95Z"
+                    />
+                    <path
+                        fill="#fff"
+                        d="M309.78,284.71c0,7.95-6.44,14.38-14.38,14.38s-14.38-6.44-14.38-14.38v-22.95c0-7.95,6.44-14.38,14.38-14.38s14.38,6.44,14.38,14.38v22.95Z"
+                    />
+                </svg>
+                <span>SuperSplat</span>
+            </a>
+
+            <!-- Loading Indicator -->
+            <div id="loadingWrap">
+                <div id="loadingText"></div>
+                <div id="loadingBar"></div>
+            </div>
+
+            <div id="controlsWrap" class="hidden">
+
+                <!-- Timeline Panel -->
+                <div id="timelineContainer" class="hidden">
+                    <div id="line"></div>
+                    <div id="handle"></div>
+                    <div id="time" class="hidden">0:00</div>
+                </div>
+
+                <!-- Buttons Panel -->
+                <div id="buttonsContainer">
+                    <div class="buttonGroup">
+                        <button id="play" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#playIcon"/></g>
+                                <g class='fill'><use href="#playIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="pause" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24px" height="24px">
+                                <g class='stroke'><use href="#pauseIcon"/></g>
+                                <g class='fill'><use href="#pauseIcon"/></g>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <div class="spacer"></div>
+
+                    <div class="buttonGroup">
+                        <button id="orbitCamera" class="controlButton toggle left">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#orbitIcon"/></g>
+                                <g class='fill'><use href="#orbitIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="flyCamera" class="controlButton toggle right">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#flyIcon"/></g>
+                                <g class='fill'><use href="#flyIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="fpsCamera" class="controlButton toggle right hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#walkIcon"/></g>
+                                <g class='fill'><use href="#walkIcon"/></g>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <div class="buttonGroup">
+                        <button id="arMode" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#arIcon"/></g>
+                                <g class='fill'><use href="#arIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="vrMode" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#vrIcon"/></g>
+                                <g class='fill'><use href="#vrIcon"/></g>
+                            </svg>
+                        </button>
+
+                        <button id="showCollision" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#voxelIcon"/></g>
+                                <g class='fill'><use href="#voxelIcon"/></g>
+                            </svg>
+                        </button>
+
+                        <button id="info" class="controlButton">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#infoIcon"/></g>
+                                <g class='fill'><use href="#infoIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="settings" class="controlButton">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#settingsIcon"/></g>
+                                <g class='fill'><use href="#settingsIcon"/></g>
+                            </svg>
+                        </button>
+
+                        <button id="enterFullscreen" class="controlButton">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#enterFullscreenIcon"/></g>
+                                <g class='fill'><use href="#enterFullscreenIcon"/></g>
+                            </svg>
+                        </button>
+                        <button id="exitFullscreen" class="controlButton hidden">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                                <g class='stroke'><use href="#exitFullscreenIcon"/></g>
+                                <g class='fill'><use href="#exitFullscreenIcon"/></g>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="walkHint" class="walkHint hidden"></div>
+
+            <!-- Settings Panel -->
+            <div id="settingsPanel" class="hidden">
+                <div id="performanceModeRow" class="settingsRow">
+                    <div id="performanceModeOption" data-i18n="settings.performance-mode">Performance Mode</div>
+                    <div id="performanceModeCheck" class="toggleSwitch"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
+                </div>
+                <div id="gamingControlsDivider" class="divider"></div>
+                <div id="gamingControlsRow" class="settingsRow">
+                    <div id="gamingControlsOption" data-i18n="settings.gaming-controls">Gaming Controls</div>
+                    <div id="gamingControlsCheck" class="toggleSwitch"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
+                </div>
+                <div id="annotationsRow" class="settingsRow">
+                    <div id="annotationsOption" data-i18n="settings.show-annotations">Show Annotations</div>
+                    <div id="annotationsCheck" class="toggleSwitch active"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
+                </div>
+                <div class="divider"></div>
+                <div class="settingsRow">
+                    <button id="frame" data-i18n="settings.frame">Frame</button>
+                    <button id="reset" data-i18n="settings.reset">Reset</button>
+                </div>
+            </div>
+
+            <!-- Info Panel -->
+            <div id="infoPanel" class="hidden">
+                <div id="infoPanelContent" onpointerdown="event.stopPropagation()" onwheel="event.stopPropagation()">
+                    <a id="viewerTitle" target="_blank" rel="noopener noreferrer">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 32 32">
+                            <g class='stroke'><use href="#supersplatIcon"/></g>
+                            <g class='fill'><use href="#supersplatIcon"/></g>
+                        </svg>
+                        <span class="title-name">SuperSplat Viewer</span>
+                        <span class="title-version">v<span id="appVersionLabel"></span></span>
+                    </a>
+                    <div id="infoPanels">
+                        <div id="desktopInfoPanel">
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.orbit">Orbit Mode</h1>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.orbit">Orbit</span>
+                                <span class="control-key" data-i18n="help.key.left-click-drag">Left Click + Drag</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.pan">Pan</span>
+                                <span class="control-key" data-i18n="help.key.right-click-drag">Right Click + Drag</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.zoom">Zoom</span>
+                                <span class="control-key" data-i18n="help.key.mouse-wheel">Mouse Wheel</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.set-focus">Set Focus</span>
+                                <span class="control-key" data-i18n="help.key.left-click">Left Click</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.fly-to-point">Fly to Point</span>
+                                <span class="control-key" data-i18n="help.key.double-click">Double-click</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.frame-scene">Frame Scene</span>
+                                <span class="control-key">F</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.reset-camera">Reset Camera</span>
+                                <span class="control-key">R</span>
+                            </div>
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.fly">Fly Mode</h1>
+                            <div id="desktopFlyClickToFly">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.fly-to">Fly To</span>
+                                    <span class="control-key" data-i18n="help.key.left-click">Left Click</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.left-click-drag">Left Click + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.pan">Pan</span>
+                                    <span class="control-key" data-i18n="help.key.right-click-drag">Right Click + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key">W,S,A,D</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.run-slow">Run / Slow</span>
+                                    <span class="control-key" data-i18n="help.key.shift-ctrl">Shift / Ctrl</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.focus-point">Focus Point</span>
+                                    <span class="control-key" data-i18n="help.key.double-click">Double-click</span>
+                                </div>
+                            </div>
+                            <div id="desktopFlyGamingControls" class="hidden">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.mouse">Mouse</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key">W,S,A,D</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.vertical">Vertical</span>
+                                    <span class="control-key">Q,E</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.run-slow">Run / Slow</span>
+                                    <span class="control-key" data-i18n="help.key.shift-ctrl">Shift / Ctrl</span>
+                                </div>
+                            </div>
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.walk">Walk Mode</h1>
+                            <div id="desktopClickToWalk">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.walk-to">Walk To</span>
+                                    <span class="control-key" data-i18n="help.key.left-click">Left Click</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.left-click-drag">Left Click + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.run-slow">Run / Slow</span>
+                                    <span class="control-key" data-i18n="help.key.shift-ctrl">Shift / Ctrl</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.fly-to-point">Fly to Point</span>
+                                    <span class="control-key" data-i18n="help.key.double-click">Double-click</span>
+                                </div>
+                            </div>
+                            <div id="desktopGamingControls">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.mouse">Mouse</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key">W,S,A,D</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.jump">Jump</span>
+                                    <span class="control-key" data-i18n="help.key.space">Space</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.run-slow">Run / Slow</span>
+                                    <span class="control-key" data-i18n="help.key.shift-ctrl">Shift / Ctrl</span>
+                                </div>
+                            </div>
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.modes">Mode Switching</h1>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.orbit-mode">Orbit Mode</span>
+                                <span class="control-key">1</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.fly-mode">Fly Mode</span>
+                                <span class="control-key">2</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.toggle-walk">Toggle Walk</span>
+                                <span class="control-key">3</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.toggle-gaming">Toggle Gaming Controls</span>
+                                <span class="control-key">G</span>
+                            </div>
+                            <div id="desktopShowCollisionHelp" class="control-item hidden">
+                                <span class="control-action" data-i18n="help.action.show-collision">Show Collision</span>
+                                <span class="control-key">V</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.play-pause">Play / Pause</span>
+                                <span class="control-key" data-i18n="help.key.space">Space</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.toggle-help">Toggle Help</span>
+                                <span class="control-key">H</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.exit-cancel">Exit / Cancel</span>
+                                <span class="control-key" data-i18n="help.key.esc">Esc</span>
+                            </div>
+                        </div>
+                        <div id="touchInfoPanel" class="hidden">
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.orbit">Orbit Mode</h1>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.orbit">Orbit</span>
+                                <span class="control-key" data-i18n="help.key.one-finger-drag">One Finger Drag</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.pan">Pan</span>
+                                <span class="control-key" data-i18n="help.key.two-finger-drag">Two Finger Drag</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.zoom">Zoom</span>
+                                <span class="control-key" data-i18n="help.key.pinch">Pinch</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.set-focus">Set Focus</span>
+                                <span class="control-key" data-i18n="help.key.tap">Tap</span>
+                            </div>
+                            <div class="control-item">
+                                <span class="control-action" data-i18n="help.action.fly-to-point">Fly to Point</span>
+                                <span class="control-key" data-i18n="help.key.double-tap">Double-tap</span>
+                            </div>
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.fly">Fly Mode</h1>
+                            <div id="touchFlyClickToWalk">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.fly-to">Fly To</span>
+                                    <span class="control-key" data-i18n="help.key.tap">Tap</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.touch-drag">Touch + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key" data-i18n="help.key.pinch-two-finger">Pinch / Two Finger Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.focus-point">Focus Point</span>
+                                    <span class="control-key" data-i18n="help.key.double-tap">Double-tap</span>
+                                </div>
+                            </div>
+                            <div id="touchFlyGamingControls" class="hidden">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.touch-drag">Touch + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key" data-i18n="help.key.joystick">Joystick</span>
+                                </div>
+                            </div>
+                            <div class="control-spacer"></div>
+                            <h1 data-i18n="help.section.walk">Walk Mode</h1>
+                            <div id="touchClickToWalk">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.walk-to">Walk To</span>
+                                    <span class="control-key" data-i18n="help.key.tap">Tap</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.touch-drag">Touch + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.fly-to-point">Fly to Point</span>
+                                    <span class="control-key" data-i18n="help.key.double-tap">Double-tap</span>
+                                </div>
+                            </div>
+                            <div id="touchGamingControls" class="hidden">
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.look-around">Look Around</span>
+                                    <span class="control-key" data-i18n="help.key.touch-drag">Touch + Drag</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.move">Move</span>
+                                    <span class="control-key" data-i18n="help.key.joystick">Joystick</span>
+                                </div>
+                                <div class="control-item">
+                                    <span class="control-action" data-i18n="help.action.jump">Jump</span>
+                                    <span class="control-key" data-i18n="help.key.tap">Tap</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="tabs">
+                        <div id="desktopTab" class="tab active" data-i18n="help.tab.desktop">Desktop</div>
+                        <div id="touchTab" class="tab" data-i18n="help.tab.touch">Touch</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Touch Joystick -->
+            <div id="joystickBase" class="hidden">
+                <div id="joystick"></div>
+            </div>
+
+            <!-- Annotation Navigator -->
+            <div id="annotationNav" class="hidden">
+                <button id="annotationPrev">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+                        <g class='stroke'><use href="#chevronLeftIcon"/></g>
+                        <g class='fill'><use href="#chevronLeftIcon"/></g>
+                    </svg>
+                </button>
+                <div id="annotationInfo">
+                    <span id="annotationNavTitle"></span>
+                </div>
+                <button id="annotationNext">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+                        <g class='stroke'><use href="#chevronRightIcon"/></g>
+                        <g class='fill'><use href="#chevronRightIcon"/></g>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Tooltip -->
+            <div id="tooltip"></div>
+
+            <!-- XR WebGL-required modal -->
+            <div id="xrModal" class="hidden" onwheel="event.stopPropagation()">
+                <div id="xrModalContent" onpointerdown="event.stopPropagation()">
+                    <h2 data-i18n="xr-modal.title">WebGL Required</h2>
+                    <p data-i18n="xr-modal.message">AR and VR are not supported on the WebGPU renderer. Pressing OK will reload the viewer with WebGL.</p>
+                    <div id="xrModalButtons">
+                        <button id="xrModalCancel" data-i18n="xr-modal.cancel">Cancel</button>
+                        <button id="xrModalOk" data-i18n="xr-modal.ok">OK</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ★ 拍照保存的海报封面（放在 #ui 外层，确保真正的全屏覆盖，不受引擎堆叠上下文影响） -->
+        <div class="load-poster hidden" id="loadPoster">
+          <img id="loadPosterImg" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;" alt="">
+          <div class="load-poster-title" id="loadPosterTitle"></div>
+          <div class="load-poster-status">
+            <div class="load-poster-status-text" id="loadPosterStatus">正在加载模型…</div>
+            <div class="load-poster-progress"><div class="load-poster-progress-bar" id="loadPosterProgress"></div><span class="load-poster-pct" id="loadPosterPct"></span></div>
+          </div>
+        </div>
+
+        <!-- SVG Icons -->
+        <svg>
+            <symbol id="playIcon" viewBox="-2 0 24 24">
+                <path
+                    d="M1 1.98725C1 1.20022 1.87789 0.730421 2.5332 1.16694L14.5605 9.18061C15.146 9.57066 15.146 10.4302 14.5605 10.8203L2.5332 18.833C1.87788 19.2695 1 18.7997 1 18.0126V1.98725Z"
+                    transform="translate(2 2)"
+                />
+            </symbol>
+            <symbol id="pauseIcon" viewBox="0 0 20 20">
+                <path d="M5 16V4h3v12H5zm7-12h3v12h-3V4z"/>
+            </symbol>
+            <symbol id="orbitIcon" viewBox="-2 -2 20 20">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M4.44728 1.7561C6.14077 0.763957 8.53159 1.57857 10.4375 3.58357C12.75 3.02099 14.4585 3.40647 14.6491 4.73071C14.7831 5.66256 14.139 6.87994 12.9942 8.09008C13.7427 10.7586 13.2413 13.2551 11.5527 14.2444C9.85867 15.2369 7.46679 14.4208 5.56056 12.4143C3.34914 12.9521 1.691 12.6254 1.38412 11.4371L1.35092 11.2698C1.21678 10.3379 1.85972 9.11931 3.00457 7.90909C2.28693 5.34963 2.72037 2.94871 4.24741 1.88435L4.44728 1.7561ZM11.9889 9.03995C11.002 9.88136 9.79998 10.6808 8.47918 11.3303L8.13673 11.4937C7.70533 11.6942 7.28148 11.8681 6.8698 12.0172C7.32387 12.4287 7.79226 12.7587 8.25326 12.9983C9.39237 13.5903 10.3231 13.574 10.946 13.2092C11.5745 12.841 12.0613 12.0184 12.1263 10.7086C12.1518 10.1934 12.1065 9.62999 11.9889 9.03995ZM3.46225 9.20206C3.15128 9.5802 2.91825 9.93412 2.76238 10.2489C2.54363 10.6909 2.51958 10.967 2.53842 11.0985C2.54902 11.1721 2.56635 11.2146 2.67058 11.2763C2.81832 11.3636 3.12484 11.4626 3.6478 11.467C3.95641 11.4696 4.3074 11.4373 4.69402 11.3707C4.45655 11.0439 4.23084 10.6971 4.02215 10.3303C3.81017 9.95774 3.62416 9.58004 3.46225 9.20206ZM10.0358 4.9423C9.42018 5.13611 8.75205 5.40184 8.05014 5.74698C6.61265 6.45384 5.33887 7.34291 4.37175 8.24373C4.55213 8.73829 4.78227 9.2401 5.06511 9.73722C5.33995 10.2202 5.64271 10.6614 5.96355 11.0575C6.5793 10.8637 7.24782 10.5987 7.94988 10.2535C9.38732 9.54667 10.6605 8.65688 11.6276 7.7561C11.4473 7.26173 11.2176 6.76019 10.9349 6.26326C10.66 5.78001 10.3568 5.33855 10.0358 4.9423ZM7.74675 3.00219C6.60759 2.41015 5.67698 2.42644 5.05405 2.79126C4.42548 3.15953 3.93866 3.98199 3.87371 5.29191C3.84822 5.80668 3.89236 6.36967 4.00978 6.95922C4.91091 6.19088 5.9923 5.45862 7.17905 4.84269L7.52084 4.67016C8.07056 4.39986 8.6096 4.17089 9.12957 3.98266C8.67568 3.57138 8.20757 3.24172 7.74675 3.00219ZM12.3522 4.53344C12.0433 4.53086 11.6918 4.56177 11.3047 4.6285C11.5425 4.95566 11.7689 5.3029 11.9779 5.67016C12.1897 6.04255 12.3753 6.41999 12.5371 6.79777C12.8481 6.41965 13.0818 6.06635 13.2376 5.75154C13.4564 5.30973 13.4804 5.03352 13.4616 4.90193C13.451 4.82831 13.4337 4.7859 13.3294 4.7242C13.1817 4.63684 12.8753 4.53787 12.3522 4.53344Z"/>
+            </symbol>
+            <symbol id="flyIcon" viewBox="-2 -2 20 20">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 1.33337C13.4727 1.33337 14.6666 2.52728 14.6666 4.00004C14.6666 5.4728 13.4727 6.66671 12 6.66671C11.4931 6.66671 11.0194 6.52491 10.6159 6.27934L10.2721 6.62374C10.0345 6.86142 9.90102 7.18411 9.90102 7.52022V8.47986C9.90102 8.81597 10.0345 9.13866 10.2721 9.37634L10.6159 9.72009C11.0193 9.47463 11.4932 9.33337 12 9.33337C13.4727 9.33337 14.6666 10.5273 14.6666 12C14.6666 13.4728 13.4727 14.6667 12 14.6667C10.5272 14.6667 9.33331 13.4728 9.33331 12C9.33331 11.4932 9.47457 11.0194 9.72003 10.6159L9.37628 10.2722C9.1386 10.0345 8.81591 9.90108 8.4798 9.90108H7.52016C7.18405 9.90108 6.86136 10.0345 6.62368 10.2722L6.27928 10.6159C6.52485 11.0195 6.66665 11.4931 6.66665 12C6.66665 13.4728 5.47274 14.6667 3.99998 14.6667C2.52722 14.6667 1.33331 13.4728 1.33331 12C1.33331 10.5273 2.52722 9.33337 3.99998 9.33337C4.50658 9.33337 4.98008 9.47481 5.38344 9.72009L5.72784 9.37634C5.9655 9.13866 6.09894 8.81597 6.09894 8.47986V7.52022C6.09894 7.18411 5.9655 6.86142 5.72784 6.62374L5.38344 6.27934C4.98001 6.52473 4.5067 6.66671 3.99998 6.66671C2.52722 6.66671 1.33331 5.4728 1.33331 4.00004C1.33331 2.52728 2.52722 1.33337 3.99998 1.33337C5.47274 1.33337 6.66665 2.52728 6.66665 4.00004C6.66665 4.50676 6.52467 4.98008 6.27928 5.3835L6.62368 5.72791C6.86136 5.96556 7.18405 6.099 7.52016 6.099H8.4798C8.81591 6.099 9.1386 5.96556 9.37628 5.72791L9.72003 5.3835C9.47475 4.98014 9.33331 4.50664 9.33331 4.00004C9.33331 2.52728 10.5272 1.33337 12 1.33337ZM3.99998 10.3998C3.11632 10.3998 2.39972 11.1164 2.39972 12C2.39972 12.8837 3.11632 13.6003 3.99998 13.6003C4.88364 13.6003 5.60024 12.8837 5.60024 12C5.60024 11.7911 5.55917 11.5919 5.48631 11.4089L4.41469 12.4812C4.16723 12.7284 3.76625 12.7286 3.51886 12.4812C3.27147 12.2338 3.27158 11.8328 3.51886 11.5853L4.59047 10.5131C4.40769 10.4404 4.20862 10.3998 3.99998 10.3998ZM12 10.3998C11.7911 10.3998 11.5918 10.4403 11.4088 10.5131L12.4811 11.5853C12.7284 11.8328 12.7285 12.2338 12.4811 12.4812C12.2337 12.7286 11.8327 12.7284 11.5853 12.4812L10.513 11.4089C10.4402 11.5918 10.3997 11.7912 10.3997 12C10.3997 12.8837 11.1163 13.6003 12 13.6003C12.8836 13.6003 13.6002 12.8837 13.6002 12C13.6002 11.1164 12.8836 10.3998 12 10.3998ZM3.99998 2.39978C3.11632 2.39978 2.39972 3.11639 2.39972 4.00004C2.39972 4.8837 3.11632 5.6003 3.99998 5.6003C4.20871 5.6003 4.40763 5.55909 4.59047 5.48637L3.51886 4.41475C3.27158 4.16729 3.27147 3.76631 3.51886 3.51892C3.76625 3.27153 4.16723 3.27164 4.41469 3.51892L5.48631 4.59054C5.55903 4.40769 5.60024 4.20877 5.60024 4.00004C5.60024 3.11639 4.88364 2.39978 3.99998 2.39978ZM12 2.39978C11.1163 2.39978 10.3997 3.11639 10.3997 4.00004C10.3997 4.20868 10.4403 4.40775 10.513 4.59054L11.5853 3.51892C11.8327 3.27164 12.2337 3.27153 12.4811 3.51892C12.7285 3.76631 12.7284 4.16729 12.4811 4.41475L11.4088 5.48637C11.5918 5.55923 11.791 5.6003 12 5.6003C12.8836 5.6003 13.6002 4.8837 13.6002 4.00004C13.6002 3.11639 12.8836 2.39978 12 2.39978Z"/>
+            </symbol>
+            <symbol id="walkIcon" viewBox="-2 -2 20 20">
+                <path d="M9.75 2a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 0 1 3.5 0zM5.25 4.75h5.5v4.5h-.5v5h-2v-5h-.5v5h-2v-5h-.5z"/>
+            </symbol>
+            <symbol id="arIcon" viewBox="0 0 24 24">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 15.3994V6H16.9629C18.2109 6 19.1167 6.1089 19.6797 6.32715C20.248 6.53997 20.7021 6.92247 21.042 7.47363C21.3818 8.02476 21.5518 8.65491 21.5518 9.36426C21.5518 10.2645 21.2943 11.0093 20.7793 11.5986C20.2641 12.1825 19.4938 12.5513 18.4688 12.7041C18.9786 13.0097 19.3983 13.3453 19.7275 13.7109C20.0621 14.0766 20.5113 14.7261 21.0742 15.6592L22.5 18H19.6797L17.9746 15.3887C17.3694 14.4559 16.9555 13.8691 16.7324 13.6289C16.5095 13.3835 16.2729 13.2172 16.0234 13.1299C15.7738 13.0371 15.3777 12.9902 14.8359 12.9902H14.3584V18H10.4053L9.35742 15.2744H4.56055L3.57031 18H1L5.67383 6H8.23633L12 15.3994ZM5.30566 13.252H8.58008L6.92676 8.7998L5.30566 13.252ZM14.3584 11.0752H16.1025C17.2336 11.0752 17.9401 11.0259 18.2217 10.9277C18.5032 10.8295 18.7235 10.66 18.8828 10.4199C19.0421 10.1798 19.1221 9.87966 19.1221 9.51953C19.122 9.11597 19.016 8.79138 18.8037 8.5459C18.5966 8.29488 18.3013 8.13677 17.9189 8.07129C17.7276 8.04401 17.1541 8.03027 16.1982 8.03027H14.3584V11.0752Z"/>
+            </symbol>
+            <symbol id="vrIcon" viewBox="0 0 24 24">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M5.52148 10.7021L7.15918 15.1133L8.76465 10.7021L9.50195 8.7002L10.4834 6H16.9541C18.1903 6 19.0879 6.10801 19.6455 6.32422C20.2081 6.53499 20.6576 6.9134 20.9941 7.45898C21.3308 8.00484 21.499 8.62946 21.499 9.33203C21.499 10.2239 21.2446 10.9622 20.7344 11.5459C20.2241 12.1242 19.4606 12.4893 18.4453 12.6406C18.9503 12.9433 19.3662 13.2756 19.6924 13.6377C20.0238 13.9999 20.4688 14.6432 21.0264 15.5674L22.4385 17.8857H19.6455L17.9561 15.2998C17.3565 14.3758 16.9466 13.7946 16.7256 13.5566C16.5047 13.3135 16.2706 13.148 16.0234 13.0615C15.7762 12.9696 15.3841 12.9238 14.8477 12.9238H14.374V17.8857H12.0381V8.54395L8.39941 17.8857H5.86133L1.10254 6H3.71289L5.52148 10.7021ZM14.374 11.0264H16.1025C17.2228 11.0264 17.9224 10.9781 18.2012 10.8809C18.4799 10.7836 17.6986 10.6157 18.8564 10.3779C19.0141 10.1402 19.0928 9.84288 19.0928 9.48633C19.0928 9.08641 18.9877 8.7647 18.7773 8.52148C18.5722 8.27286 18.2801 8.11565 17.9014 8.05078C17.712 8.02376 17.1439 8.01075 16.1973 8.01074H14.374V11.0264Z"/>
+            </symbol>
+            <symbol id="infoIcon" viewBox="-2 -2 24 24">
+                <path d="M9.98633 7.58301C10.2598 7.58301 10.4854 7.67643 10.6631 7.86328C10.8408 8.05013 10.9297 8.3099 10.9297 8.64258V14.0361C10.9297 14.4098 10.8408 14.6924 10.6631 14.8838C10.4854 15.0752 10.2598 15.1709 9.98633 15.1709C9.71289 15.1709 9.48958 15.0729 9.31641 14.877C9.14779 14.681 9.06348 14.4007 9.06348 14.0361V8.69727C9.06348 8.32812 9.14779 8.05013 9.31641 7.86328C9.48958 7.67643 9.71289 7.58301 9.98633 7.58301Z"/>
+                <path d="M10.0068 4.88965C10.2484 4.88965 10.4626 4.96712 10.6494 5.12207C10.8363 5.27702 10.9297 5.5026 10.9297 5.79883C10.9297 6.08594 10.8385 6.31152 10.6562 6.47559C10.474 6.63509 10.2575 6.71484 10.0068 6.71484C9.74707 6.71484 9.52376 6.63509 9.33691 6.47559C9.15462 6.31608 9.06348 6.09049 9.06348 5.79883C9.06348 5.53451 9.1569 5.31803 9.34375 5.14941C9.53516 4.97624 9.75618 4.88965 10.0068 4.88965Z"/>
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M10 0C15.5228 0 20 4.47715 20 10C20 15.5228 15.5228 20 10 20C4.47715 20 0 15.5228 0 10C0 4.47715 4.47715 0 10 0ZM10 1.7998C5.47126 1.7998 1.7998 5.47126 1.7998 10C1.7998 14.5287 5.47126 18.2002 10 18.2002C14.5287 18.2002 18.2002 14.5287 18.2002 10C18.2002 5.47126 14.5287 1.7998 10 1.7998Z"/>
+            </symbol>
+            <symbol id="settingsIcon" viewBox="0 0 24 24">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 8C14.2091 8 16 9.79086 16 12C16 14.2091 14.2091 16 12 16C9.79086 16 8 14.2091 8 12C8 9.79086 9.79086 8 12 8ZM12 9.7998C10.785 9.7998 9.7998 10.785 9.7998 12C9.7998 13.215 10.785 14.2002 12 14.2002C13.215 14.2002 14.2002 13.215 14.2002 12C14.2002 10.785 13.215 9.7998 12 9.7998Z"/>
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12.7119 2.2002C13.1961 2.20028 13.6296 2.49055 13.8164 2.93066L13.8506 3.02051L14.3652 4.56641C14.7875 4.70091 15.1932 4.87075 15.5801 5.07129L17.042 4.3418L17.1299 4.30176C17.5436 4.13502 18.017 4.21245 18.3564 4.50195L18.4268 4.56641L19.4336 5.57324C19.7985 5.93836 19.8889 6.49621 19.6582 6.95801L18.9268 8.41895C19.1274 8.80592 19.2971 9.21159 19.4316 9.63379L20.9795 10.1504C21.4693 10.3138 21.7997 10.7717 21.7998 11.2881V12.7119C21.7997 13.2284 21.4695 13.6873 20.9795 13.8506L19.4316 14.3652C19.2971 14.7875 19.1274 15.1932 18.9268 15.5801L19.6582 17.042C19.8889 17.5038 19.7985 18.0616 19.4336 18.4268L18.4268 19.4336C18.0616 19.7985 17.5038 19.8889 17.042 19.6582L15.5801 18.9268C15.1932 19.1274 14.7875 19.2971 14.3652 19.4316L13.8506 20.9795C13.6873 21.4695 13.2284 21.7997 12.7119 21.7998H11.2881C10.7717 21.7997 10.3138 21.4693 10.1504 20.9795L9.63379 19.4316C9.21159 19.2971 8.80592 19.1274 8.41895 18.9268L6.95801 19.6582C6.49621 19.8889 5.93836 19.7985 5.57324 19.4336L4.56641 18.4268C4.20146 18.0617 4.1112 17.5038 4.3418 17.042L5.07129 15.5801C4.87075 15.1932 4.70091 14.7875 4.56641 14.3652L3.02051 13.8506C2.53057 13.6873 2.20029 13.2283 2.2002 12.7119V11.2881C2.20024 10.7718 2.53076 10.3139 3.02051 10.1504L4.56641 9.63379C4.70094 9.21149 4.86966 8.80498 5.07031 8.41797L4.3418 6.95801C4.11113 6.49617 4.20145 5.93834 4.56641 5.57324L5.57324 4.56641C5.93834 4.20145 6.49617 4.11113 6.95801 4.3418L8.41797 5.07031C8.80498 4.86966 9.21149 4.70094 9.63379 4.56641L10.1504 3.02051L10.1836 2.92969C10.3706 2.49001 10.8042 2.20023 11.2881 2.2002H12.7119ZM11.0186 5.4707L10.8809 5.88477L10.458 5.99316C9.88479 6.13982 9.34317 6.36768 8.84473 6.66309L8.46875 6.88477L8.0791 6.69043L6.50098 5.90137L5.90137 6.50098L6.69043 8.0791L6.88477 8.46875L6.66309 8.84473C6.36768 9.34317 6.13982 9.88479 5.99316 10.458L5.88477 10.8809L5.4707 11.0186L3.7998 11.5762V12.4229L5.4707 12.9805L5.88477 13.1182L5.99316 13.541C6.13969 14.1141 6.36763 14.6556 6.66309 15.1543L6.88477 15.5303L6.69043 15.9199L5.90137 17.498L6.50098 18.0977L8.0791 17.3086L8.46875 17.1133L8.84473 17.3359C9.34314 17.6314 9.88463 17.8591 10.458 18.0059L10.8809 18.1143L11.0186 18.5283L11.5771 20.2002H12.4229L13.1182 18.1143L13.541 18.0059C14.1143 17.8593 14.6556 17.6314 15.1543 17.3359L15.5303 17.1143L15.9199 17.3086L17.498 18.0977L18.0977 17.498L17.3086 15.9199L17.1143 15.5303L17.3359 15.1543C17.6314 14.6556 17.8593 14.1143 18.0059 13.541L18.1143 13.1182L20.2002 12.4229V11.5762L18.1143 10.8809L18.0059 10.458C17.8591 9.88463 17.6314 9.34314 17.3359 8.84473L17.1133 8.46875L17.3086 8.0791L18.0977 6.50098L17.498 5.90137L15.9199 6.69043L15.5303 6.88477L15.1543 6.66309C14.6556 6.36763 14.1141 6.13969 13.541 5.99316L13.1182 5.88477L12.9805 5.4707L12.4229 3.7998H11.5762L11.0186 5.4707Z"/>
+            </symbol>
+            <symbol id="enterFullscreenIcon" viewBox="0 0 24 24">
+                <path d="M3 14.7002C3.49693 14.7002 3.90018 15.1027 3.90039 15.5996V20C3.90039 20.0552 3.94477 20.0996 4 20.0996H8.40039C8.89727 20.0998 9.2998 20.5031 9.2998 21C9.2998 21.4969 8.89727 21.9002 8.40039 21.9004H4C2.95066 21.9004 2.09961 21.0493 2.09961 20V15.5996C2.09982 15.1027 2.50307 14.7002 3 14.7002Z"/>
+                <path d="M21 14.7002C21.4969 14.7002 21.9002 15.1027 21.9004 15.5996V20C21.9004 21.0493 21.0493 21.9004 20 21.9004H15.5996C15.1027 21.9002 14.7002 21.4969 14.7002 21C14.7002 20.5031 15.1027 20.0998 15.5996 20.0996H20C20.0552 20.0996 20.0996 20.0552 20.0996 20V15.5996C20.0998 15.1027 20.5031 14.7002 21 14.7002Z"/>
+                <path d="M8.40039 2.09961C8.89727 2.09982 9.2998 2.50307 9.2998 3C9.2998 3.49693 8.89727 3.90018 8.40039 3.90039H4C3.94477 3.90039 3.90039 3.94477 3.90039 4V8.40039C3.90018 8.89727 3.49693 9.2998 3 9.2998C2.50307 9.2998 2.09982 8.89727 2.09961 8.40039V4C2.09961 2.95066 2.95066 2.09961 4 2.09961H8.40039Z"/>
+                <path d="M20 2.09961C21.0493 2.09961 21.9004 2.95066 21.9004 4V8.40039C21.9002 8.89727 21.4969 9.2998 21 9.2998C20.5031 9.2998 20.0998 8.89727 20.0996 8.40039V4C20.0996 3.94477 20.0552 3.90039 20 3.90039H15.5996C15.1027 3.90018 14.7002 3.49693 14.7002 3C14.7002 2.50307 15.1027 2.09982 15.5996 2.09961H20Z"/>
+            </symbol>
+            <symbol id="chevronLeftIcon" viewBox="0 0 24 24">
+                <path d="M15 19l-7-7 7-7"/>
+            </symbol>
+            <symbol id="chevronRightIcon" viewBox="0 0 24 24">
+                <path d="M9 5l7 7-7 7"/>
+            </symbol>
+            <symbol id="voxelIcon" viewBox="0 0 16 16">
+                <path d="M8 1L2 4.5v7L8 15l6-3.5v-7L8 1zm0 1.15L12.85 5 8 7.85 3.15 5 8 2.15zM3 5.85l4.5 2.6v5.1L3 10.95V5.85zm5.5 7.7v-5.1L13 5.85v5.1l-4.5 2.6z"/>
+            </symbol>
+            <symbol id="exitFullscreenIcon" viewBox="0 0 24 24">
+                <path d="M8 15.0996C8.49706 15.0996 8.90039 15.5029 8.90039 16V21C8.90039 21.4971 8.49706 21.9004 8 21.9004C7.50294 21.9004 7.09961 21.4971 7.09961 21V16.9004H3C2.50294 16.9004 2.09961 16.4971 2.09961 16C2.09961 15.5029 2.50294 15.0996 3 15.0996H8Z" />
+                <path d="M21 15.0996C21.4971 15.0996 21.9004 15.5029 21.9004 16C21.9004 16.4971 21.4971 16.9004 21 16.9004H16.9004V21C16.9004 21.4971 16.4971 21.9004 16 21.9004C15.5029 21.9004 15.0996 21.4971 15.0996 21V16C15.0996 15.5029 15.5029 15.0996 16 15.0996H21Z" />
+                <path d="M8 2.09961C8.49706 2.09961 8.90039 2.50294 8.90039 3V8C8.90039 8.49706 8.49706 8.90039 8 8.90039H3C2.50294 8.90039 2.09961 8.49706 2.09961 8C2.09961 7.50294 2.50294 7.09961 3 7.09961H7.09961V3C7.09961 2.50294 7.50294 2.09961 8 2.09961Z" />
+                <path d="M16 2.09961C16.4971 2.09961 16.9004 2.50294 16.9004 3V7.09961H21C21.4971 7.09961 21.9004 7.50294 21.9004 8C21.9004 8.49706 21.4971 8.90039 21 8.90039H16C15.5029 8.90039 15.0996 8.49706 15.0996 8V3C15.0996 2.50294 15.5029 2.09961 16 2.09961Z" />
+            </symbol>
+        </svg>
+
+        <!-- ★ 2026-09-28：手机端默认「开启」四层渐进的显形序闸门（m14-wb-*）。
+             为什么要在这里置位、而不是沿用桌面 index.html 的「默认关闭」：
+               · backend/static/supersplat-viewer26/index.html 是**桌面与手机共用的页面**，Web 端的
+                 PlaycanvasViewer / ModelPreviewModal / StreamingTestPage / AnnotationLayer 全指向它，
+                 那边的「默认关闭」是为了不让未充分验证的链路影响桌面预览（改动隔离纪律 §8）。
+               · 手机端 WebView 走的**不是**那个 index.html，而是本文件 + ./index.js（打包后的 mods），
+                 没有 head 里的那段内联脚本 ⇒ 必须在入口处显式置位，否则 m14 恒为关闭，
+                 手机端等于完全没接过四层渐进。
+             仍可用 URL 回退：?wb=0 或 ?wb=m14off 关闭（排查用）。 -->
+        <script>
+            window.__wbM14 = !/[?&]wb=(0|m14off)\b/.test(location.search);
+        </script>
+
+        <!-- Application Script -->
+        <script type="module">
+            import { main } from './index.js';
+
+            const { config, settings } = window.sse;
+            const { poster } = config;
+
+            // ★ 从 URL 读取模型变换参数（用于修正倒立/位移/缩放）
+            const url = new URL(location.href);
+            const modelTransformRaw = url.searchParams.get('modelTransform');
+            let modelTransform = null;
+            if (modelTransformRaw) {
+                try { modelTransform = JSON.parse(modelTransformRaw); }
+                catch (e) { console.warn('[viewer26] modelTransform JSON parse failed:', e); }
+            }
+            // 把 modelTransform 注入 config，让 main() 内部读取
+            if (modelTransform) {
+                config.modelTransform = modelTransform;
+                console.log('[viewer26] modelTransform from URL:', modelTransform);
+            }
+
+            // ★ [已移除] 加载开始不再设 poster display:block + blur 40px / canvas opacity:0
+            //   之前这套逻辑依赖 initPoster 监听 loaded:changed 来清除，但该事件从未 fire，
+            //   导致 poster 永远以 40px blur 盖在画面上。3DGS 流式加载本身有内容，无需 poster 占位。
+            //   canvas 默认 opacity:1 / blur:0 / poster 默认 display:none，加载即清晰可见。
+            const root = document.documentElement;
+            // 仅作为保险：万一未来需要，保留 root 引用但不设置任何初始 blur/opacity
+
+            document.addEventListener('DOMContentLoaded', async () => {
+                const canvas = document.getElementById('application-canvas');
+
+                // ★ 读取本模型已保存的镜头/海报（拍照功能写入 localStorage），让加载即还原
+                //   镜头采用与引擎 captureCameraState 完全一致的完整格式：
+                //   { position:[x,y,z], angles:[x,y,z], distance, fov, mode }
+                const modelKey = new URL(location.href).searchParams.get('content') || 'default';
+                let saved = null;
+                // 离线优先：原生可用时读 SQLite（survives adb install -r），否则回退 localStorage
+                try { if (window.DB) saved = await window.DB.posters.get(modelKey); } catch (e) {}
+                if (!saved) {
+                  try { saved = (JSON.parse(localStorage.getItem('web3d_viewer_snapshots') || '{}'))[modelKey]; } catch (e) {}
+                }
+
+                // ★ 预取后端快照（镜头+缩略图）——在 main() 之前获取，确保首次打开模型即有正确机位
+                var modelId = new URL(location.href).searchParams.get('modelId');
+                var apiBase = (typeof CFG !== 'undefined' && CFG.getApiBase) ? CFG.getApiBase() : '';
+                var hasBackend = !!modelId && !!apiBase;
+                var modelUrlBase = hasBackend && typeof CFG !== 'undefined' && CFG.modelUrl
+                  ? CFG.modelUrl('/' + modelId) : '';
+                var backendSnapshot = null;
+                if (hasBackend && modelUrlBase) {
+                    try {
+                        var ctrl = new AbortController();
+                        setTimeout(function () { ctrl.abort(); }, 3000);
+                        var resp = await fetch(modelUrlBase + '/snapshot', {
+                            headers: (typeof CFG !== 'undefined' && CFG.authHeaders) ? CFG.authHeaders() : {},
+                            signal: ctrl.signal
+                        });
+                        if (resp.ok) backendSnapshot = await resp.json();
+                    } catch (e) {
+                        console.log('[Viewer] 后端快照获取失败（非致命）:', e.message);
+                    }
+                }
+
+                // ★ 镜头优先级：URL参数(?camera=) > 后端数据库 > 本地保存
+                //   后端镜头是"标准机位"（用户拍照保存或管理员设置），对首次打开模型至关重要
+                const cameraRaw = new URL(location.href).searchParams.get('camera');
+                if (cameraRaw) {
+                    try { config.camera = JSON.parse(cameraRaw); } catch (e) { console.warn('[viewer26] camera JSON 解析失败', e); }
+                } else if (backendSnapshot && backendSnapshot.camera_params) {
+                    try {
+                        config.camera = JSON.parse(backendSnapshot.camera_params);
+                        console.log('[Viewer] ✅ 使用后端标准镜头');
+                    } catch (e) {}
+                } else if (saved && saved.camera) {
+                    config.camera = saved.camera;
+                }
+
+                // ★ 海报优先级：本地保存 > 后端缩略图 > URL参数(?poster=)
+                if (saved && saved.poster) {
+                    const img = new Image();
+                    img.src = saved.poster;
+                    config.poster = img;
+                } else if (backendSnapshot && backendSnapshot.thumbnail_url) {
+                    var resolvedThumb = (typeof CFG !== 'undefined' && CFG.resolveUrl)
+                        ? CFG.resolveUrl(backendSnapshot.thumbnail_url) : backendSnapshot.thumbnail_url;
+                    if (resolvedThumb) {
+                        const img2 = new Image();
+                        img2.src = resolvedThumb;
+                        config.poster = img2;
+                    }
+                }
+
+                const settingsJson = await settings;
+                const viewer = await main(canvas, settingsJson, config);
+
+                // ★ 后端数据回写到本地存储（下次离线可用）
+                if (backendSnapshot) {
+                    const store = getStore ? getStore() : {};
+                    const rec = store[modelKey] || {};
+                    var changed = false;
+                    if (backendSnapshot.thumbnail_url) {
+                        var resolved = (typeof CFG !== 'undefined' && CFG.resolveUrl)
+                            ? CFG.resolveUrl(backendSnapshot.thumbnail_url) : backendSnapshot.thumbnail_url;
+                        if (resolved && resolved !== rec.poster) { rec.poster = resolved; changed = true; }
+                    }
+                    if (backendSnapshot.camera_params) {
+                        try {
+                            var cam = JSON.parse(backendSnapshot.camera_params);
+                            if (cam && JSON.stringify(cam) !== JSON.stringify(rec.camera)) { rec.camera = cam; changed = true; }
+                        } catch (e) {}
+                    }
+                    if (changed) {
+                        store[modelKey] = rec;
+                        try { if (typeof setStore === 'function') setStore(store); } catch (e) {}
+                    }
+                }
+
+                // 暴露给拍照 / 外部脚本使用
+                window.__viewer = viewer;
+            });
+        </script>
+
+        <!-- ★ 渲染可靠性看门狗 + 本地预览关闭（同源引擎统一保障） -->
+        <script>
+        (function () {
+          var url = new URL(location.href);
+          var isLocal = url.searchParams.has('local');
+          // ★ 2026-10-02：跟随上方默认值反转。看门狗的含义彻底变了——
+          //   旧语义「没加 ?webgl 就有风险」在默认已是 webgl 后不再成立；
+          //   现在只有**显式**要求 WebGPU 的人才可能在 WGSL 分支上黑屏，才需要兜底。
+          var isWebgpu = url.searchParams.has('webgpu');
+
+          // 1) 本地预览模式：拦截「‹ 模型库」返回按钮，改为关闭父页 iframe 预览层
+          if (isLocal) {
+            var back = document.querySelector('.back-fab');
+            if (back) {
+              back.addEventListener('click', function (e) {
+                e.preventDefault();
+                try { window.parent.postMessage('local-close', '*'); } catch (e) {}
+              });
+            }
+          }
+
+          // 2) 渲染看门狗：**仅在显式 ?webgpu 时启用**（默认已是 WebGL2，本来就不需要兜底）。
+          //    不再具备兜底条件却仍启用，会在 SOG/SPZ 流式慢加载（常 >18s，见下方 28s 兜底说明）
+          //    时把正在初始化的页面 reload 掉 ⇒ 用户体验是"加载一半又从头开始"，直接破坏衔接。
+          //
+          //    ★★ 判据必须是「引擎真的渲染出模型」，不能用 canvas 尺寸：
+          //       旧判据 web3d:model-ready 由下方 postMessage 桥接段的 `c.width>1 && c.height>1`
+          //       触发 —— 那**只证明画布被创建**（首轮询 600ms 就满足），与模型有没有出图毫无关系。
+          //       后果有两面：WebGPU 黑屏时它认为"已就绪" ⇒ 保护形同虚设；
+          //       而真有慢场景时，它又可能在模型还没出图前就抢跑重载。
+          //       ⇒ 改听 web3d:model-rendered（由 onModelActuallyRendered 派发，真·出图信号）。
+          if (isWebgpu) {
+            var fired = false;
+            window.addEventListener('web3d:model-rendered', function () { fired = true; });
+            setTimeout(function () {
+              if (fired) return;
+              fired = true;
+              try {
+                var u = new URL(location.href);
+                u.searchParams.delete('webgpu');   // 回落到默认 WebGL2 路径（而非叠加 ?webgl）
+                location.replace(u.toString());
+              } catch (e) {}
+            }, 18000);
+          }
+        })();
+        </script>
+
+        <!-- 父页通信桥接（复用 IframeEngineAdapter 的 postMessage 协议） -->
+        <script>
+        (function () {
+          function post(msg) { try { window.parent.postMessage(msg, '*'); } catch (e) {} }
+          window.addEventListener('error', function (e) {
+            post('viewer:error:' + (e && e.message ? e.message : 'unknown'));
+          });
+          var sent = false;
+          function check() {
+            if (sent) return;
+            var c = document.getElementById('application-canvas');
+            if (c && c.width > 1 && c.height > 1) {
+              sent = true;
+              post('viewer:ready');
+              post('viewer:loaded');
+              try { window.parent.postMessage('model-ready', '*'); } catch (e) {}
+              // 通知本页：首帧已就绪，可淡出拍照保存的海报封面
+              try { window.dispatchEvent(new Event('web3d:model-ready')); } catch (e) {}
+              return;
+            }
+            setTimeout(check, 400);
+          }
+          // 画布由模块脚本异步创建，轮询检测
+          setTimeout(check, 600);
+          // 监听父页消息（兼容 EngineManager 协议）
+          window.addEventListener('message', function (ev) {
+            var d = ev.data;
+            if (typeof d === 'string' && d.indexOf('viewer:') === 0) {
+              // 父页下发的控制指令，这里仅占位确认
+            }
+          });
+        })();
+        </script>
+
+        <!-- ★ 拍照 / 海报 / 镜头坐标记录（viewer.html 通用） -->
+        <style>
+          .snapshot-fab {
+            position: fixed; top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right));
+            z-index: 9999; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+            padding: 10px 14px; border-radius: 999px; border: 1px solid rgba(120,160,255,0.35);
+            background: rgba(12,20,38,0.78); color: #e8eefc; font: 600 13px/1 -apple-system, "PingFang SC", sans-serif;
+            backdrop-filter: blur(8px); box-shadow: 0 4px 16px rgba(0,0,0,0.4); cursor: pointer; touch-action: manipulation;
+          }
+          .snapshot-fab:active { transform: scale(0.95); }
+          .snapshot-fab svg { width: 18px; height: 18px; fill: currentColor; }
+          /* ★ 隐藏引擎自带的简陋加载条（手机端用 .load-poster 全屏封面替代） */
+          #loadingWrap { display: none !important; }
+          .snapshot-toast {
+            position: fixed; left: 50%; bottom: calc(78px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(12px);
+            z-index: 10000; padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none; transition: all .25s ease;
+            background: rgba(20,30,50,0.9); color: #fff; font: 13px/1.4 -apple-system, "PingFang SC", sans-serif; border: 1px solid rgba(120,160,255,0.25);
+          }
+          .snapshot-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+          /* ★ 拍照保存的海报：全屏加载封面（放在 #ui 外层，z-index 9999 覆盖所有引擎元素） */
+          .load-poster {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            z-index: 9999; margin: 0; padding: 0; border: 0;
+            /* ★ 无海报时用微妙渐变（非纯黑），让用户知道"正在加载"而非"坏了" */
+            background: linear-gradient(135deg, #0d1320 0%, #131c2e 50%, #0a1020 100%);
+            opacity: 1;
+            display: flex; flex-direction: column; justify-content: space-between; align-items: center;
+            /* ★ 用 visibility 切换而非 opacity 过渡，避免淡出过程中"透底"黑屏 */
+            transition: none;
+            /* ★ 小图模糊放大铺底时裁掉溢出（scale(1.25) 会超出视口） */
+            overflow: hidden;
+          }
+          .load-poster.hidden {
+            /* ★ 瞬间隐藏（display:none），不做渐变淡出 — 渐变淡出在半透明状态会露出底层暗色引擎内容=黑屏 */
+            display: none !important;
+          }
+          /* ★ 有海报图片时的容器样式 */
+          .load-poster.has-image {
+            background: #0a0f18;
+          }
+          /* ★ 小缩略图（<256px）不再丢弃：模糊+放大当"质感底图"铺满（2026-10-11 手机端
+             黑屏修复）。此前 <256px 直接 display:none ⇒ 回落到深色渐变页 = 用户看到的"黑屏"；
+             现在模糊后作为背景反而有电影感，且与::before 渐变暗角天然融合。 */
+          .load-poster #loadPosterImg.thumb-sm {
+            filter: blur(28px) saturate(1.25) brightness(0.78);
+            transform: scale(1.25);
+            transform-origin: center center;
+          }
+          /* ★ 海报底部渐变暗角 + 加载信息叠加层 */
+          .load-poster::before {
+            content: ''; position: absolute; inset: 0;
+            background: linear-gradient(
+              to bottom,
+              rgba(10,15,26,0.15) 0%,
+              rgba(10,15,26,0) 40%,
+              rgba(10,15,26,.55) 70%,
+              rgba(10,15,26,.92) 100%
+            );
+            pointer-events: none; z-index: 1;
+          }
+          /* ★ 模型名称标签（顶部居中） */
+          .load-poster-title {
+            position: relative; z-index: 2; margin-top: max(18px, env(safe-area-inset-top));
+            padding: 8px 20px; border-radius: 999px;
+            background: rgba(10,15,26,.65); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(120,160,255,.18);
+            font: 600 13px/1.4 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+            color: #e0ecff; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+            max-width: calc(100% - 48px); text-align: center;
+            box-shadow: 0 4px 20px rgba(0,0,0,.35);
+          }
+          /* ★ 底部加载状态区 */
+          .load-poster-status {
+            position: relative; z-index: 2; margin-bottom: max(28px, env(safe-area-inset-bottom));
+            display: flex; flex-direction: column; align-items: center; gap: 12px; width: 80%; max-width: 340px;
+            /* ★ 脉冲呼吸动画：吸引注意力，明确告知"正在加载" */
+            animation: load-pulse 2s ease-in-out infinite;
+          }
+          @keyframes load-pulse {
+            0%, 100% { opacity: 0.85; transform: scale(1); }
+            50% { opacity: 1; transform: scale(1.02); }
+          }
+          .load-poster-status-text {
+            font: 500 13px/1.4 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+            color: rgba(220,230,255,.9); text-align: center; letter-spacing: .3px;
+            text-shadow: 0 1px 6px rgba(0,0,0,.4);
+          }
+          .load-poster-status-text.error {
+            color: #ff6b6b; font-weight: 600;
+          }
+          .load-poster-status-text.warning {
+            color: #f5a623; font-weight: 500;  /* 橙色警告：非致命，模型仍在后台加载 */
+          }
+          .load-poster-progress {
+            width: 100%; height: 6px; border-radius: 999px;
+            background: rgba(120,160,255,.3); /* 加深轨道：14%→30%，在暗色背景上可见 */
+            overflow: visible;
+            box-shadow: 0 0 12px rgba(59,130,246,.25) inset;
+            position: relative;
+          }
+          .load-poster-progress-bar {
+            height: 100%; width: 0%; border-radius: 999px;
+            background: linear-gradient(90deg, #3b82f6, #22d3ee);
+            transition: width .25s ease-out; box-shadow: 0 0 14px rgba(59,130,246,.45);
+          }
+          .load-poster-pct {
+            /* ★ 移到进度条下方居中（不再用 top:-22px 溢出），确保不被裁剪 */
+            display: block; text-align: center; position: static; margin-top: 6px;
+            font: 700 13px/1 -apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+            color: #e0ecff; letter-spacing: .5px;
+            pointer-events: none; white-space: nowrap;
+            text-shadow: 0 1px 4px rgba(0,0,0,.5);
+          }
+          }
+        </style>
+        <button class="snapshot-fab" id="snapshotFab" title="拍照记录当前镜头">
+          <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M20 6h-2.5l-1.5-2h-7L7.5 6H5c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h15c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2Zm-10 13c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6Z"/></svg>
+          拍照
+        </button>
+        <div class="snapshot-toast" id="snapshotToast">已保存海报与镜头坐标</div>
+        <script>
+        (function() {
+          const LS_KEY = 'web3d_viewer_snapshots';
+          const CFG = window.AppConfig || {};
+          const urlParams = new URL(location.href).searchParams;
+          const modelId = urlParams.get('modelId') || '';
+          const apiBase = CFG.getApiBase ? CFG.getApiBase() : '';
+          const hasBackend = !!modelId && !!apiBase;
+          const modelUrlBase = hasBackend ? CFG.modelUrl('/' + modelId) : '';
+
+          // ── 本地存储：同步包装层，底层优先 SQLite(DB)，不可用回退 localStorage ──
+          // getStore/setStore 保持同步语义，所有旧调用点无需改动；setStore 同时异步落 SQLite。
+          var memStore = {};
+          var _storeHydrated = false;
+          function hydrateStore() {
+            if (_storeHydrated) return; _storeHydrated = true;
+            try {
+              if (window.DB) {
+                window.DB.posters.getAll().then(function (list) {
+                  (list || []).forEach(function (r) {
+                    if (r && r.key) memStore[r.key] = { poster: r.poster, camera: r.camera, savedAt: r.savedAt, backendId: r.backendId };
+                  });
+                  // ★ 关键修复：水合完成后重新评估海报显示。
+                  //   showLoadPoster() 在脚本底部同步调用时 memStore 还是空的（SQLite 异步），
+                  //   导致只能看到深色背景(#0a0f1a)=黑屏。水合后必须重调以补上已保存的海报图片。
+                  try { showLoadPoster(); } catch (_) {}
+                }).catch(function () {});
+              }
+            } catch (e) {}
+          }
+          function getStore() { return memStore; }
+          function setStore(store) {
+            memStore = store || {};
+            try {
+              if (window.DB) {
+                Object.keys(memStore).forEach(function (k) {
+                  var r = memStore[k];
+                  window.DB.posters.set(k, { poster: r.poster, camera: r.camera, savedAt: r.savedAt, backendId: r.backendId });
+                });
+              }
+            } catch (e) {}
+          }
+          // 提前把 SQLite/localStorage 已有海报/镜头载入内存，保证后续 getStore 立即可用
+          try { if (window.DB) window.DB.init().then(hydrateStore).catch(function () {}); } catch (e) {}
+          function getModelKey() {
+            // ★ 本地模型（?lmid=<本地目录 id>）用稳定 id 做 key（2026-10-22 修复）
+            //   此前用 content 参数，而本地模型 content 是 blob: URL —— **每次打开都不同**
+            //   ⇒ 拍照存的海报/镜头坐标下次打开永远查不到（用户反馈"保存新坐标没真保存"）。
+            //   改为 'local:<id>' 后，拍照、tryRestore、autoSaveCameraOnce 全部立即可用。
+            const lmid = urlParams.get('lmid');
+            if (lmid) return 'local:' + lmid;
+            return urlParams.get('content') || 'default';
+          }
+
+          // ═══ 在线同步：从后端拉取持久化海报/镜头，回写 localStorage ═══
+          function fetchBackendSnapshot() {
+            if (!hasBackend) return Promise.resolve(null);
+            var ctrl = new AbortController();
+            setTimeout(function () { ctrl.abort(); }, 3000);
+            return fetch(modelUrlBase + '/snapshot', { headers: CFG.authHeaders ? CFG.authHeaders() : {}, signal: ctrl.signal })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (data) {
+                if (!data) return null;
+                const store = getStore();
+                const key = getModelKey();
+                const rec = store[key] || {};
+                let changed = false;
+                if (data.thumbnail_url) {
+                  const resolved = CFG.resolveUrl ? CFG.resolveUrl(data.thumbnail_url) : data.thumbnail_url;
+                  if (resolved && resolved !== rec.poster) { rec.poster = resolved; changed = true; }
+                }
+                if (data.camera_params) {
+                  try {
+                    const cam = JSON.parse(data.camera_params);
+                    if (cam && JSON.stringify(cam) !== JSON.stringify(rec.camera)) { rec.camera = cam; changed = true; }
+                  } catch (e) {}
+                }
+                if (changed) {
+                  store[key] = rec;
+                  setStore(store);
+                  showLoadPoster();
+                }
+                return data;
+              })
+              .catch(function () { return null; });
+          }
+
+          // ═══ 在线同步：保存镜头/海报到后端（失败静默，仍保留本地） ═══
+          function postJson(url, body) {
+            if (!url) return Promise.resolve(false);
+            var headers = Object.assign({ 'Content-Type': 'application/json' }, CFG.authHeaders ? CFG.authHeaders() : {});
+            return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body) })
+              .then(function (r) { return r.ok; })
+              .catch(function () { return false; });
+          }
+          function saveBackendCamera(cam) {
+            if (!hasBackend) return;
+            postJson(modelUrlBase + '/camera', { camera_params: cam });
+          }
+          function saveBackendThumbnail(posterUrl, cam) {
+            if (!hasBackend) return;
+            postJson(modelUrlBase + '/thumbnail', { data_url: posterUrl, camera_params: cam });
+          }
+          function getViewer() {
+            if (window.__viewer && window.__viewer.cameraManager) return window.__viewer;
+            if (window.global && window.global.viewer && window.global.viewer.cameraManager) return window.global.viewer;
+            return null;
+          }
+
+          // ★ 镜头存取：与引擎 captureCameraState / restoreCameraState 完全对齐
+          //   完整格式：{ position:[x,y,z], angles:[x,y,z], distance, fov, mode }
+          function readCameraState(viewer) {
+            const cm = viewer && viewer.cameraManager;
+            const st = viewer && viewer.global && viewer.global.state;
+            if (!cm || !cm.camera) return null;
+            const c = cm.camera;
+            return {
+              position: [c.position.x, c.position.y, c.position.z],
+              angles: [c.angles.x, c.angles.y, c.angles.z],
+              distance: c.distance,
+              fov: c.fov,
+              mode: st ? st.cameraMode : 'orbit'
+            };
+          }
+          function applyCameraState(viewer, snap) {
+            const cm = viewer && viewer.cameraManager;
+            const st = viewer && viewer.global && viewer.global.state;
+            if (!cm || !cm.camera || !snap) return false;
+            if (snap.mode && st) st.cameraMode = snap.mode;   // 先切模式，再写位姿
+            cm.camera.position.set(snap.position[0], snap.position[1], snap.position[2]);
+            cm.camera.angles.set(snap.angles[0], snap.angles[1], snap.angles[2]);
+            cm.camera.distance = snap.distance;
+            cm.camera.fov = snap.fov;
+            if (typeof cm.snap === 'function') cm.snap();      // 让活动控制器重新 seed
+            return true;
+          }
+
+          // ★ 把引擎返回的 PNG dataURL 压缩成 JPEG（最大边 480px），避免 localStorage 5MB 配额撑爆
+          function compressPoster(dataUrl, maxEdge, quality) {
+            return new Promise((resolve) => {
+              maxEdge = maxEdge || 480; quality = quality || 0.85;
+              const img = new Image();
+              img.onload = function() {
+                const w = img.naturalWidth || img.width;
+                const h = img.naturalHeight || img.height;
+                if (!w || !h) { resolve(''); return; }
+                const scale = Math.min(1, maxEdge / Math.max(w, h));
+                const ow = Math.max(1, Math.round(w * scale));
+                const oh = Math.max(1, Math.round(h * scale));
+                const cv = document.createElement('canvas');
+                cv.width = ow; cv.height = oh;
+                const ctx = cv.getContext('2d');
+                if (!ctx) { resolve(''); return; }
+                ctx.fillStyle = '#05080f';
+                ctx.fillRect(0, 0, ow, oh);
+                ctx.drawImage(img, 0, 0, ow, oh);
+                try { resolve(cv.toDataURL('image/jpeg', quality)); } catch (e) { resolve(''); }
+              };
+              img.onerror = function() { resolve(''); };
+              img.src = dataUrl;
+            });
+          }
+          // 检测图片是否几乎全黑（防止 preserveDrawingBuffer 或 capture 异常时保存黑图）
+          // 判断标准：亮度>30 的像素占比不足 0.5% 才认为是黑图
+          function isNearlyBlack(dataUrl) {
+            return new Promise((resolve) => {
+              const img = new Image();
+              img.onload = function() {
+                const cv = document.createElement('canvas');
+                const w = Math.min(img.naturalWidth || img.width, 128);
+                const h = Math.min(img.naturalHeight || img.height, 128);
+                cv.width = w; cv.height = h;
+                const ctx = cv.getContext('2d');
+                ctx.drawImage(img, 0, 0, w, h);
+                try {
+                  const d = ctx.getImageData(0, 0, w, h).data;
+                  let brightPixels = 0;
+                  const total = d.length / 4;
+                  for (let i = 0; i < d.length; i += 4) {
+                    const bright = (d[i] + d[i+1] + d[i+2]) / 3;
+                    if (bright > 30) brightPixels++;
+                  }
+                  resolve(total > 0 && (brightPixels / total) < 0.005);
+                } catch (e) { resolve(true); }
+              };
+              img.onerror = function() { resolve(true); };
+              img.src = dataUrl;
+            });
+          }
+
+          window.__snapshot = { getStore, getModelKey, getViewer, readCameraState, applyCameraState, compressPoster };
+
+          const btn = document.getElementById('snapshotFab');
+          const toast = document.getElementById('snapshotToast');
+          const posterEl = document.getElementById('loadPoster');
+
+          // 加载期：若已保存海报，则作为全屏封面显示（引擎 #poster 被 !important 隐藏，这里自行管理）
+          var _posterProgressTimer = null;
+          var _posterShowTime = 0;       // 海报首次显示的时间戳
+          var _MIN_POSTER_SHOW = 1500;   // ★ 最短显示时间(ms)：即使模型已就绪也至少展示1.5s，让用户看清海报/模型名
+          var _hideScheduled = false;    // 是否已调度了延迟隐藏（防止重复调度）
+
+          // ★ 2026-10-11 真实下载进度：由 custom-patches.js 的 fetch 缓存层上报（流式读取）。
+          //   { url, loaded, total }；total=0 表示流不可用（老 WebView），loaded>0 表示下完。
+          var _wbLastDl = { url: '', loaded: 0, total: 0 };
+          window.__wbDlProgress = function (u, loaded, total) {
+            // 只认当前页 content 参数对应的模型请求，避免缓存预热/别的资源串台
+            var want = new URL(location.href).searchParams.get('content') || '';
+            if (want && String(u).indexOf(want.split('/').pop()) < 0) return;
+            _wbLastDl = { url: String(u), loaded: loaded, total: total };
+          };
+
+          // ★ 进度条百分比文字更新（note 可选：覆盖状态行为更具体的阶段文案）
+          // ★ 2026-10-25（用户反馈：百分比乱跳）：引擎 loading 事件会重复/乱序上报（如 99→20→99），
+          //   导致数字来回跳。改为**单调递增、封顶 99%**；100% 才清空（出图节点）。
+          var _pctMax = 0;
+          function updateProgressPct(pct, note) {
+            var pctEl = document.getElementById('loadPosterPct');
+            if (typeof pct === 'number') {
+              if (pct >= 100) _pctMax = 100;
+              else if (pct > _pctMax) _pctMax = Math.min(99, pct);
+            }
+            if (pctEl) pctEl.textContent = (_pctMax > 0 && _pctMax < 100) ? _pctMax + '%' : '';
+            var stEl = document.getElementById('loadPosterStatus');
+            if (stEl && note) stEl.textContent = note;   // 如「已下载 3.2 / 25.0 MB」
+          }
+
+          function showLoadPoster() {
+            try {
+              const rec = getStore()[getModelKey()];
+              const posterEl = document.getElementById('loadPoster');
+              const posterImg = document.getElementById('loadPosterImg');
+              const titleEl = document.getElementById('loadPosterTitle');
+              const statusEl = document.getElementById('loadPosterStatus');
+              const progressBar = document.getElementById('loadPosterProgress');
+              if (!posterEl) return;
+
+              // ★ L0 守卫：模型已出图之后（海报层已收尾），
+              //   不允许再被"迟到的数据"重新拉回来 —— 本函数会被 SQLite 水合 / 后端快照
+              //   两处异步重调来补海报图，若不拦，封面会在已渲染好的画面上复辟，
+              //   而此时 L0 watcher 已经退出 ⇒ **再也没有人揭盖子**。这是个硬性回归点。
+              if (_posterHidden) {
+                console.log('[showLoadPoster] 已过出图节点(_posterHidden=true)，忽略本次重入');
+                return;
+              }
+
+              // 记录显示起始时间（用于最短显示时间计算）
+              _posterShowTime = Date.now();
+              _hideScheduled = false;
+
+              // ★ 提取模型名称（从 content 路径中取最后一段）
+              var contentPath = urlParams.get('content') || '';
+              // 同时处理 / 和 \（Windows 路径、URL 编码等）
+              var modelName = contentPath.split(/[\\/]/).pop()
+                .replace(/\.(ply|spz|splat|glb|gltf|sog|json)$/i, '')
+                .replace(/^[a-f0-9]{6,}$/i, '') // 去掉纯 hash（如 860f2874）
+                || '3D 模型';
+              // 可读化：常见模型名映射
+              var nameMap = {
+                'dino-skeleton': '恐龙骨架', 'butterfly-gs': '蝴蝶高斯', 'dessert': '甜点',
+                'burger': '汉堡', 'garden': '花园', 'stump': '树桩', 'room': '室内场景',
+                'meta_json': '3D 模型', 'meta': '3D 模型',   // supersplat 内部文件
+                '大像寺': '大像寺', 'sog': '3D 模型'
+              };
+              if (nameMap[modelName]) modelName = nameMap[modelName];
+              // 额外清理：如果名字太长或包含特殊字符，截断处理
+              if (modelName.length > 20) modelName = modelName.substring(0, 18) + '…';
+              if (titleEl) titleEl.textContent = modelName;
+
+              // ★ 海报优先级：本地保存 > URL参数(?poster=) > 无海报(纯色背景)
+              //   注意：URL poster 由画廊传入（模型缩略图或后端缩略图），对首次打开的模型至关重要
+              var posterSrc = null;
+              if (rec && rec.poster) {
+                posterSrc = rec.poster; // 最高优：用户拍照保存 / 后端同步的海报
+              } else {
+                // 次优：URL 参数 ?poster=（画廊传入的模型缩略图）
+                var urlPoster = urlParams.get('poster');
+                if (urlPoster && urlPoster.indexOf('data:') !== 0) {
+                  posterSrc = urlPoster;
+                }
+              }
+              if (posterSrc) {
+                if (posterImg) {
+                  posterImg.onerror = function() { this.style.display = 'none'; };
+                  // ★ 2026-10-06 占位图判定（真机反馈「海报又糊又久」）：画廊 URL 传来的
+                  //   缩略图可能是 <256px 的占位 PNG（1~4KB），object-fit:cover 拉满全屏
+                  //   只会糊成一块色斑。⇒ 小图不显示，回落到深色渐变 + 模型名 + 进度条。
+                  //   真海报（用户拍照保存 / 后端高清缩略图）尺寸大，不受影响。
+                  posterImg.onload = function() {
+                    // ★ 2026-10-11 修订：小图不再丢弃。此前 <256px 直接隐藏 ⇒ 只剩深色渐变页
+                    //   （用户反馈的"黑屏"）；改为模糊放大铺底，任何有缩略图的模型都能出质感封面。
+                    if (this.naturalWidth && this.naturalWidth < 256) {
+                      this.classList.add('thumb-sm');
+                    } else {
+                      this.classList.remove('thumb-sm');
+                    }
+                    this.style.display = 'block';
+                    if (posterEl) posterEl.classList.add('has-image');
+                  };
+                  posterImg.src = posterSrc;
+                }
+                posterEl.classList.remove('hidden');
+                if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';
+              } else {
+                // 无已保存海报：隐藏 img，显示纯色背景
+                if (posterImg) { posterImg.src = ''; posterImg.style.display = 'none'; }
+                posterEl.classList.remove('hidden');
+                if (statusEl) statusEl.textContent = '正在加载「' + modelName + '」…';
+                // ★ 本地模型封面（2026-10-22）：深链带 ?lmid=<本地模型id> 时，从 LocalModels
+                //   异步取上次自动截图的封面作海报背景，第二次打开起告别"黑屏轮廓"兜底。
+                //   ⚠ 封面绝不能经 URL 传大 dataURL（15KB 就会撞 Node 16KB 头上限 ⇒ 431 空 iframe）。
+                var lmId = new URLSearchParams(location.search).get('lmid');
+                if (lmId && window.LocalModels && window.LocalModels.get) {
+                  window.LocalModels.get(lmId).then(function (rec) {
+                    if (!rec || !rec.cover || !posterImg) return;
+                    posterImg.onload = function () {
+                      posterImg.style.display = 'block';
+                      if (posterEl) posterEl.classList.add('has-image');
+                    };
+                    posterImg.src = rec.cover;
+                  }).catch(function () { /* 无封面静默：保持深色兜底 */ });
+                }
+              }
+
+              // ★ 进度条动画：四段式 — 快启动(0→30%) → 稳定爬升(30→70%) → 缓慢趋近(70→88%) → 蠕动等待(88→93%)
+              //   总时长约 3-4s，88% 后极慢蠕动避免"完全卡死"的观感
+              if (progressBar) progressBar.style.width = '0%';
+              updateProgressPct(0);
+              if (_posterProgressTimer) clearInterval(_posterProgressTimer);
+              var pct = 0;
+              var phase = 1; // 1=快启 2=爬升 3=缓进 4=蠕动
+              _posterProgressTimer = setInterval(function () {
+                // ★ 2026-10-11 真实下载进度接管：custom-patches 的 fetch 缓存层流式上报
+                //   __wbDlProgress(url, loaded, total)。有真实数据时直接显示真实百分比，
+                //   假动画只在拿不到 content-length 的兜底场景才可见。
+                //   （此前假动画是"46% 卡很久"观感的根源——它根本不是下载进度。）
+                var dl = _wbLastDl;
+                if (dl && dl.total > 0) {
+                  pct = Math.max(pct, Math.min(99, dl.loaded / dl.total * 100));
+                  var roundedPct = Math.round(pct);
+                  if (progressBar) progressBar.style.width = roundedPct + '%';
+                  // 下载已完成 ⇒ 剩下的是解析/初始化，文案要跟上（否则 25MB 秒下完时
+                  // 用户盯着「已下载 25.0 / 25.0 MB」卡半分钟，像死了）
+                  var dlDone = dl.loaded >= dl.total;
+                  updateProgressPct(roundedPct, dlDone ? '正在初始化渲染…'
+                    : '已下载 ' + (dl.loaded / 1048576).toFixed(1) + ' / ' + (dl.total / 1048576).toFixed(1) + ' MB');
+                  return;
+                }
+                if (dl && dl.total === 0 && dl.loaded > 0) {
+                  // 流不可用但下载已结束 ⇒ 显示"初始化渲染"阶段文案
+                  if (pct > 93) {
+                    var rp = Math.round(pct);
+                    updateProgressPct(rp, '正在初始化渲染…');
+                    if (progressBar) progressBar.style.width = rp + '%';
+                    return;
+                  }
+                }
+                switch (phase) {
+                  case 1: pct += Math.random() * 6 + 3; break;  // 0→30%: 每120ms +3~9%
+                  case 2: pct += Math.random() * 3 + 1; break;  // 30→70%: 每120ms +1~4%
+                  case 3: pct += Math.random() * 1.5 + 0.3; break; // 70→88%: 每120ms +0.3~1.8%
+                  case 4: pct += Math.random() * 0.6 + 0.05; break; // 88→93%: 每120ms 极慢蠕动
+                }
+                if (pct > 93) { pct = 93; } // 卡在 93% 等 WebGL 检测到模型渲染
+                if (pct >= 30 && phase === 1) phase = 2;
+                if (pct >= 70 && phase === 2) phase = 3;
+                if (pct >= 88 && phase === 3) phase = 4;
+                var roundedPct = Math.round(pct);
+                if (progressBar) progressBar.style.width = roundedPct + '%';
+                updateProgressPct(roundedPct, dl && dl.loaded > 0 ? '正在初始化渲染…' : '');
+              }, 120);
+
+            } catch (e) { console.warn('[showLoadPoster]', e); }
+          }
+
+          function hideLoadPoster() {
+            // ★ 最短显示时间保护
+            var elapsed = Date.now() - _posterShowTime;
+            var remaining = _MIN_POSTER_SHOW - elapsed;
+
+            if (remaining > 0 && !_hideScheduled) {
+              _hideScheduled = true;
+              setTimeout(hideLoadPoster, remaining);
+              return;
+            }
+
+            var posterEl = document.getElementById('loadPoster');
+            var progressBar = document.getElementById('loadPosterProgress');
+
+            // 进度条填满（幂等：重复调用无副作用）
+            if (progressBar) progressBar.style.width = '100%';
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            // ★ 直接隐藏海报（无需额外等帧 — 调用方 onModelActuallyRendered 已通过 WebGL readPixels
+            //    确认画布上有模型内容，再加 rAF 只会凭空增加 50-100ms 的"卡住"感）
+            if (posterEl) posterEl.classList.add('hidden');
+          }
+
+          // ════════════════════════════════════════════════════════════════
+          // ★★ L0 海报层：把海报接进四层时间轴（2026-10-02 无缝衔接改造）
+          // ════════════════════════════════════════════════════════════════
+          // 【症状】从画廊海报卡片点进 viewer，海报会在某一瞬间整块消失、露出一个还很空的画面。
+          //
+          // 【根因】海报退场挂在 viewer:first-frame ⇒ onModelActuallyRendered ⇒ instant display:none。
+          //   但 first-frame 只代表"第一批像素落地"，此刻四层才刚进 L1：画面上只有极稀疏的微尘，
+          //   远不是海报那种"完整模型"。⇒ 满屏海报 → 近乎空白，是一刀切的**视觉断崖**。
+          //   （进度条虽走到 100%，但它衡量的是"加载"，不是"画面密度"，两者不同步。）
+          //
+          // 【原理】海报不该是"加载占位"，它是四层的 **L0 层**，必须跟同一条显形时间轴退场。
+          //   驱动量 = window.__wbPhase.revealK（m15-wb-skeleton 每帧写出的显形水位）。
+          //   ★ 量纲注意：__wbPhase.revealK 是**归一化 0→1**；而 shader 里的 uRevealK 是
+          //     0→count 的绝对数量。两者同名不同义，这里只能用前者。
+          //
+          // 【为什么 opacity 不直接等于 f(revealK)】m18-wb-adaptive 会按实际加载时长 fastForward，
+          //   revealK 可能**跳变**（例如从 0.2 一下冲到 1.0）。若 opacity 跟着它跳，淡出依旧是硬切。
+          //   ⇒ 采用「水位触发 + 固定时长平滑」：到达阈值才起跑，起跑后按固定时长匀速蚕食，
+          //     与实际水位解耦，保证观感一定连续。
+          // ★ 2026-10-22 修正「海报→模型 断崖」：原逻辑在 revealK>=0.30 即跑固定 900ms 淡出，
+          //   但四层是按**渲染帧**推进的（手机帧率低 ⇒ revealK 爬得极慢，实测 1971ms 时 revealK 仍仅 0.35、
+          //   模型还只是稀疏轮廓），海报却已淡到 0 ⇒ 用户看到「完整海报 → 稀疏微尘」的断层。
+          //   ⇒ 改为**海报透明度与四层显形水位做限速交叉淡入淡出**：
+          //     opacity = 1 - revealK（revealK 越高海报越淡），且每 tick 最多降 POSTER_FADE_STEP，
+          //     即便 m18/mobile-pace 的 fastForward 让 revealK 跳变，也只会平滑淡出、绝不硬切；
+          //     revealK>=POSTER_HIDE_K 且 opacity≈0 才真正揭掉占位层。⇒ 海报淡出与模型显形同步，全程无缝。
+          var POSTER_FADE_STEP = 0.08;        // 每 100ms 最多降这么多（≈1.2s 走完，且与 revealK 跳变解耦）
+          var POSTER_HIDE_K = 0.9;            // 模型显形到此才允许揭封面
+          var _L0_TIMEOUT_MS = 15000;         // ★ 绝对兜底：水位迟迟不到也要揭封面
+
+          function drivePosterOpacity() {
+            if (_posterHidden) return;
+            var p = document.getElementById('loadPoster');
+            if (!p) { _posterHidden = true; return; }
+            var ph = window.__wbPhase;
+            // 四层不在场/未启动 ⇒ 不动海报，交给 onModelActuallyRendered（首帧）旧逻辑
+            if (!ph || ph.phase === 'off' || typeof ph.revealK !== 'number') return;
+            var target = Math.max(0, Math.min(1, 1 - ph.revealK));   // revealK 越高，海报越淡
+            var cur = parseFloat(p.style.opacity || getComputedStyle(p).opacity) || 1;
+            var next = Math.max(target, cur - POSTER_FADE_STEP);    // 限速：跳变也不会硬切
+            p.style.transition = 'none';            // 透明度逐帧驱动，不交给 CSS（避免双重动画）
+            p.style.opacity = String(next);
+            if (next <= 0.02 && ph.revealK >= POSTER_HIDE_K) {
+              p.classList.add('hidden');            // 淡出结束才移除占位层，避免透明层挡触摸
+              p.style.opacity = '';
+              _posterHidden = true;
+              console.log('[Viewer] ★ 海报随四层显形同步退场（revealK=' + ph.revealK.toFixed(2) + '）');
+            }
+          }
+
+          function startPosterDissolveWatcher() {
+            var waited = 0, TICK = 100;
+            var iv = setInterval(function () {
+              waited += TICK;
+              if (_posterHidden) { clearInterval(iv); return; }
+              // ★ 兜底优先：永远不允许封面把画面堵死（历史上出过"卡 93% 且封面不揭"的事故）
+              if (waited >= _L0_TIMEOUT_MS) {
+                clearInterval(iv);
+                console.warn('[Viewer] L0 兜底：显形水位未达标（waited=' + waited + 'ms）→ 强制揭封面');
+                var p = document.getElementById('loadPoster');
+                if (p) { p.style.transition = 'opacity 600ms ease-out'; p.style.opacity = '0'; }
+                setTimeout(function () { if (p) p.classList.add('hidden'); _posterHidden = true; }, 660);
+                return;
+              }
+              // 四层在场时，逐帧把海报透明度推向「1 - revealK」（限速），与模型显形同步。
+              // 四层不在场（phase==='off'）⇒ 此处不介入，交给 onModelActuallyRendered 首帧逻辑。
+              drivePosterOpacity();
+            }, TICK);
+          }
+
+          showLoadPoster();
+          startPosterDissolveWatcher();
+          // ★ 后端快照已在 main() 前预取（DOMContentLoaded 阶段），此处不再重复请求
+          //   保留 fetchBackendSnapshot 函数体以备手动调用，但不再自动触发
+          // if (CFG && CFG.ready) CFG.ready.then(fetchBackendSnapshot); // 已移至 main() 前
+
+          // ★★★ 引擎原生事件驱动的加载流程（不再猜测）★★★
+          //
+          // SuperSplat/PlayCanvas 引擎（index.js main()）有完整的加载事件系统：
+          //   1. _postToParent('viewer:progress', {progress: 0~1}) — 模型下载真实进度
+          //   2. _postToParent('viewer:first-frame') — 首帧已渲染（模型可见！）
+          //   3. _postToParent('viewer:ready') — 完全就绪
+          //
+          // 之前的问题：
+          //   - web3d:model-ready 基于 canvas.width>1 → 只是画布创建，模型还没开始下载！
+          //   - WebGL readPixels 检测 → getContext 返回新上下文，读不到引擎渲染内容
+          //   - 各种超时兜底 → 都是"猜测"，永远无法准确
+          //
+          // 现在的方案：直接监听引擎的 postMessage，100% 准确
+
+          var _posterProgressTimer = null;  // 初始阶段动画（引擎进度到来前）
+          var _engineProgressStarted = false; // 引擎是否开始报进度
+          var _posterHidden = false;
+          var _loadFailureHandled = false;
+
+          function onModelActuallyRendered() {
+            // ★★ 真·出图信号：派发给上方 WebGPU 看门狗。
+            //    取代 web3d:model-ready —— 后者基于 canvas.width>1，只是"画布被创建"的**假判据**。
+            try { window.dispatchEvent(new Event('web3d:model-rendered')); } catch (e) {}
+
+            if (_posterHidden) return;
+
+            // ★ L0 改造：四层模块在场时，海报退场交给 runPosterDissolve 按显形水位蚕食淡出。
+            //   此处若照旧 instant display:none，就会重演「满屏海报 → 稀疏微尘」的视觉断崖。
+            //   放心：startPosterDissolveWatcher 带 15s 兜底，四层卡住也一定揭封面，
+            //   不会重蹈当年「poster 永远盖着画面」那次事故。
+            //   ★ 判定必须与 startPosterDissolveWatcher 里的完全一致：
+            //     __wbPhase 存在就带 revealK=1 的初值（phase='off'，driver 未跑），
+            //   ★ 2026-10-22 修正首帧竞态：原判定要求 phase!=='off'，但 __wbPhase 初值为
+            //     {revealK:1, phase:'off'}（driver 尚未启动），若首帧恰在 phase 翻成 L1 之前触发，
+            //     ⇒ 不命中提前 return，会走下面兜底 hideLoadPoster ⇒ **海报被 display:none，L0 溶解被架空**（实测）。
+            //     ⇒ 改为「__wbPhase 存在即委托 watcher 接管」。四层不在场（__wbPhase 缺失）才走旧式即时隐藏。
+            //     退化情形（phase 永远 'off'）由 watcher 的 15s 兜底强制揭盖，行为与旧设计一致，不回归。
+            var _ph = window.__wbPhase;
+            if (_ph) {
+              console.log('[Viewer] 首帧已出且四层模块在场（phase=' + _ph.phase +
+                          ', revealK=' + (_ph.revealK || 0) + '）→ 海报退场交 L0 时间轴');
+              return;
+            }
+
+            _posterHidden = true;
+
+            // ★ 如果之前因兜底显示了错误，清除错误态（引擎最终成功了）
+            if (_loadFailureHandled) {
+              _loadFailureHandled = false;
+              var statusEl = document.getElementById('loadPosterStatus');
+              if (statusEl) { statusEl.textContent = ''; statusEl.classList.remove('error'); }
+              console.log('[Viewer] ★ onModelActuallyRendered：清除之前的错误态');
+            }
+
+            // 停掉所有定时器
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) progressBar.style.width = '100%';
+            updateProgressPct(100);
+
+            // 进度条 100% 保持 200ms 让用户感知完成态，再隐藏海报
+            setTimeout(function () {
+              hideLoadPoster();
+            }, 200);
+          }
+
+          function onModelLoadFailed(reason) {
+            if (_loadFailureHandled || _posterHidden) return;
+            _loadFailureHandled = true;
+
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            var statusEl = document.getElementById('loadPosterStatus');
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) { progressBar.style.width = '0%'; updateProgressPct(0); }
+            if (statusEl) {
+              statusEl.textContent = reason || '模型加载失败，请返回重试';
+              statusEl.classList.add('error');
+            }
+            console.warn('[Viewer] 模型加载失败:', reason);
+          }
+
+          // ★ 警告态（非错误）：用于 SOG 等流式格式初始化较慢的场景
+          //   与 error 的区别：不归零进度条、用 warning 样式（橙色）、允许自动恢复
+          var _loadWarningShown = false;
+          function onModelLoadWarning(reason) {
+            if (_loadWarningShown || _posterHidden || _loadFailureHandled) return;
+            _loadWarningShown = true;
+            // 注意：不设 _loadFailureHandled=true，保留恢复能力；也不停 progressTimer
+
+            var statusEl = document.getElementById('loadPosterStatus');
+            if (statusEl) {
+              statusEl.textContent = reason || '模型正在初始化…';
+              statusEl.classList.add('warning');  // 橙色警告，非红色错误
+            }
+            console.warn('[Viewer] 模型加载警告:', reason);
+          }
+
+          // ════════════════════════════════════════
+          // ⑤ 智能镜头校正（解决 sog/webp分片/特殊格式"缩成一团"）
+          // ════════════════════════════════════════
+          // 根因链路：
+          //   1. 用户没拍过照 → getSavedCamera()=null
+          //   2. models.json 无 camera 字段 → model.camera=空
+          //   3. 后端 snapshot 无 camera_params → 后端没存
+          //   4. config.camera=null → 引擎用默认 bbox 拟合
+          //   5. webp分片/sog 格式的 customAabb 可能不准 → 相机太远 → 缩成一团
+          //
+          // 方案：首帧后渐进式校正（3轮链式执行），每轮更激进
+          var _cameraFixRound = 0;
+          function scheduleSmartCameraFix() {
+            _cameraFixRound++;
+            if (_cameraFixRound > 3) return;
+
+            var delay = _cameraFixRound === 1 ? 800 : (_cameraFixRound === 2 ? 1200 : 2000);
+            setTimeout(function() {
+              try {
+                var viewer = window.__viewer;
+                if (!viewer) { scheduleSmartCameraFix(); return; }
+
+                var cm = viewer.cameraManager;
+                if (!cm || !cm.camera) { scheduleSmartCameraFix(); return; }
+
+                var cam = cm.camera;
+                var dist = cam.distance || 0;
+                var pos = cam.position || {};
+                var posZero = Math.abs(pos.x||0) < 0.01 && Math.abs(pos.y||0) < 0.01 && Math.abs(pos.z||0) < 0.01;
+
+                console.log('[CameraFix] 第' + _cameraFixRound + '轮: distance=' + dist.toFixed(1) +
+                  ' pos=[' + (pos.x||0).toFixed(1) + ',' + (pos.y||0).toFixed(1) + ',' + (pos.z||0).toFixed(1) + ']');
+
+                // ★ 第1轮：触发引擎 reset（基于内部 bbox 重拟合）+ 链式调用第2轮
+                if (_cameraFixRound === 1) {
+                  console.log('[CameraFix] 第1轮: 触发引擎 camera reset...');
+                  try {
+                    if (viewer.global && viewer.global.events) {
+                      viewer.global.events.fire('inputEvent', 'reset');
+                    }
+                  } catch(e) {
+                    console.warn('[CameraFix] reset 事件触发失败（非致命）:', e.message);
+                  }
+                  // ★ 关键：链式调用下一轮！之前这里直接 return 导致后续轮次永远不执行
+                  scheduleSmartCameraFix();
+                  return;
+                }
+
+                // ★ 第2轮：reset 后检测，distance > 30 就认为太远（正常 3DGS 模型通常 5~25）
+                if (_cameraFixRound === 2) {
+                  if (dist > 30 || dist < 0.3 || posZero) {
+                    console.warn('[CameraFix] 第2轮: distance=' + dist.toFixed(1) + ' 异常，手动校正');
+                    cam.distance = Math.max(Math.min(dist * 0.15, 35), 3);
+                    if (cm.snap) try { cm.snap(); } catch(e) {}
+                    console.log('[CameraFix] → ' + dist.toFixed(1) + ' → ' + cam.distance.toFixed(1));
+                  } else {
+                    console.log('[CameraFix] 第2轮: distance=' + dist.toFixed(1) + ' 在正常范围');
+                  }
+                  scheduleSmartCameraFix();
+                  return;
+                }
+
+                // ★ 第3轮（最终兜底）：用更激进的条件，并尝试从场景获取实际大小
+                if (_cameraFixRound === 3) {
+                  var stillBad = dist > 20 || posZero;
+                  if (stillBad) {
+                    // 尝试从引擎内部获取模型包围盒
+                    var modelSize = null;
+                    try {
+                      var app = viewer.global?.app;
+                      if (app) {
+                        var gsplatSystem = app.systems?.gsplat;
+                        if (gsplatSystem && gsplatSystem.entity) {
+                          var aabb = gsplatSystem.entity.gsplat?.customAabb ||
+                                     gsplatSystem.entity.aabb;
+                          if (aabb && aabb.halfExtents) {
+                            modelSize = aabb.halfExtents.length() * 2; // 包围盒对角线长度
+                            console.log('[CameraFix] 检测到模型 size=' + modelSize.toFixed(1));
+                          }
+                        }
+                      }
+                    } catch(e3) { /* 获取 bounds 失败不影响后续 */ }
+
+                    if (modelSize && modelSize > 0) {
+                      // 根据实际模型大小计算距离：让模型占视野的 ~60%
+                      var fovRad = (cam.fov || 50) * Math.PI / 180;
+                      var idealDist = (modelSize * 0.6) / Math.tan(fovRad / 2);
+                      cam.distance = Math.max(idealDist, 2);
+                      console.warn('[CameraFix] 第3轮: 基于模型size=' + modelSize.toFixed(1) +
+                        ' 计算理想距离=' + idealDist.toFixed(1));
+                    } else {
+                      // 没拿到 size，按比例强制拉近
+                      cam.distance = Math.max(dist * 0.2, 8);
+                      console.warn('[CameraFix] 第3轮兜底: 强制 ' + dist.toFixed(1) + ' → ' + cam.distance.toFixed(1));
+                    }
+                    if (cm.snap) try { cm.snap(); } catch(e) {}
+                  } else {
+                    console.log('[CameraFix] 第3轮: distance=' + dist.toFixed(1) + ' 正常，校正完成');
+                  }
+                  // 第3轮是最后一轮，不再递归
+                  return;
+                }
+
+              } catch(err) {
+                console.warn('[CameraFix] 第' + _cameraFixRound + '轮出错:', err.message);
+                // 出错也继续下一轮
+                scheduleSmartCameraFix();
+              }
+            }, delay);
+          }
+
+          // ════════════════════════════════════════
+          // ① 监听引擎的真实进度（viewer:progress）
+          //    引擎 loadGsplat() 在下载/解析时持续上报
+          // ════════════════════════════════════════
+          var _lastProgressTime = 0;      // 上次收到进度的时间戳
+          var _lastProgressPct = 0;       // 上次收到的进度百分比
+          var _stallTimer = null;         // 进度停滞检测定时器
+
+          function checkProgressStall() {
+            if (_posterHidden || _loadFailureHandled) return;
+            var now = Date.now();
+            var elapsed = now - _lastProgressTime;
+
+            // ★ 进度停滞检测：
+            //   当进度 >= 85% 且超过 800ms 没有新进度更新 → 认为引擎已完成（可能不发送 first-frame）
+            //   这解决了"模型已渲染但卡在93%"的问题
+            if (_lastProgressPct >= 85 && elapsed > 800) {
+              console.log('[Viewer] ★ 进度停滞检测触发：' + _lastProgressPct + '% 已停滞 ' + elapsed + 'ms → 自动完成');
+              onModelActuallyRendered();
+              scheduleSmartCameraFix();
+              return;
+            }
+
+            // ★ 高进度快速通道：>= 95% 时只等 500ms
+            if (_lastProgressPct >= 95 && elapsed > 500) {
+              console.log('[Viewer] ★ 高进度快速通道：' + _lastProgressPct + '% → 自动完成');
+              onModelActuallyRendered();
+              scheduleSmartCameraFix();
+              return;
+            }
+          }
+
+          window.addEventListener('message', function onEngineMessage(e) {
+            if (!e.data || typeof e.data !== 'object') return;
+
+            // 真实进度：0~1 的小数 → 转百分比
+            if (e.data.type === 'viewer:progress' && typeof e.data.progress === 'number') {
+              _engineProgressStarted = true;
+              // 停掉初始假动画
+              if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+              var pct = Math.round(Math.min(100, Math.max(0, e.data.progress * 100)));
+              var progressBar = document.getElementById('loadPosterProgress');
+              if (progressBar && !_posterHidden) {
+                progressBar.style.width = pct + '%';
+                updateProgressPct(pct);
+              }
+
+              // ★ 更新进度时间戳，用于停滞检测
+              _lastProgressTime = Date.now();
+              _lastProgressPct = pct;
+
+              // ★ 启动/重置停滞检测（每200ms检查一次）
+              if (!_posterHidden && !_loadFailureHandled) {
+                if (_stallTimer) clearTimeout(_stallTimer);
+                _stallTimer = setTimeout(checkProgressStall, 400);
+              }
+
+              return;
+            }
+
+            // ★ 首帧渲染完成 = 模型已可见！（这是关键信号）
+            if (e.data === 'viewer:first-frame' || e.data.type === 'viewer:first-frame') {
+              console.log('[Viewer] ★ 收到引擎 viewer:first-frame → 模型已首帧渲染');
+              onModelActuallyRendered();
+              // ★ 智能镜头校正：部分格式（sog/自定义坐标）引擎 bbox 拟合不佳，
+              //   导致模型"缩成一团"。首帧后检测并自动校正。
+              scheduleSmartCameraFix();
+              return;
+            }
+
+            // 完全就绪（first-frame 后 200ms）
+            if (e.data === 'viewer:ready' || e.data.type === 'viewer:ready') {
+              console.log('[Viewer] 收到引擎 viewer:ready');
+              return;
+            }
+          });
+
+          // ════════════════════════════════════════
+          // ② 初始动画：引擎进度到来前的等待期（0→28%）
+          //    避免"0% 卡死不动"的感觉
+          // ════════════════════════════════════════
+          if (_posterProgressTimer) clearInterval(_posterProgressTimer);
+          var initPct = 0;
+          _posterProgressTimer = setInterval(function () {
+            // 一旦引擎开始报真实进度，这个动画会被停掉
+            if (_engineProgressStarted || _posterHidden) return;
+            initPct += Math.random() * 4 + 1;
+            if (initPct > 28) initPct = 28; // 不超过28%，等引擎接管
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar) { progressBar.style.width = Math.round(initPct) + '%'; updateProgressPct(Math.round(initPct)); }
+          }, 150);
+
+          // ════════════════════════════════════════
+          // ③ 智能兜底：28s 超时分情况处理（不再盲目揭黑屏）
+          // ════════════════════════════════════════
+          // ★ 为什么是 28s 而不是 15s？
+          //   - .splat（单文件）：通常 1~3s 就开始下载，5s 兜底够用
+          //   - .sog / .spz（流式/压缩）：需先拉 meta.json → 解析分片索引 → 逐片请求纹理
+          //     前 10~20s 可能全是 0%（引擎在初始化，不是失败！）
+          //   - 统一用 15s 给流式格式足够初始化时间，避免"误杀"
+          var _fallbackHandled = false;
+          function clearErrorOrWarningRecover(reason) {
+            // 同时处理 error 和 warning 两种状态的恢复
+            if (_posterHidden) return;
+            var wasError = _loadFailureHandled;
+            var wasWarning = _loadWarningShown;
+            if (!wasError && !wasWarning) return;
+            _loadFailureHandled = false;
+            _loadWarningShown = false;
+            _fallbackHandled = true;
+            console.log('[Viewer] ★ 引擎恢复：' + reason + ' → 清除' + (wasError ? '错误' : '警告') + '态');
+            var statusEl = document.getElementById('loadPosterStatus');
+            if (statusEl) { statusEl.textContent = '正在加载模型…'; statusEl.classList.remove('error', 'warning'); }
+            var progressBar = document.getElementById('loadPosterProgress');
+            if (progressBar && _lastProgressPct > 0) progressBar.style.width = Math.round(_lastProgressPct) + '%';
+          }
+
+          setTimeout(function () {
+            if (_posterHidden || _loadFailureHandled) return;
+
+            var pct = _lastProgressPct;
+            console.log('[Viewer] ⚠️ 28s 兜底触发（当前进度: ' + pct + '%，引擎事件: ' + (_engineProgressStarted ? '有' : '无') + '）');
+
+            if (_posterProgressTimer) { clearInterval(_posterProgressTimer); _posterProgressTimer = null; }
+
+            // ★ 分情况处理：
+            //   A) 进度 > 0 或引擎已报过 progress → 模型在下载/解析，first-frame 可能丢了 → 揭海报
+            //   B) 进度 === 0 且无引擎 progress 事件 → 模型可能无法访问或 SOG 初始化极慢 → 显示警告（非错误）并保留恢复能力
+            if (pct > 0 || _engineProgressStarted) {
+              // 情况 A/C：模型有进展，揭海报让用户看到渲染结果
+              console.log('[Viewer] 28s 兜底 → 有下载进展(' + pct + '%)，揭海报');
+              var progressBar = document.getElementById('loadPosterProgress');
+              if (progressBar) { progressBar.style.width = '100%'; updateProgressPct(100); }
+              hideLoadPoster();
+            } else {
+              // 情况 B：零进展。可能是：
+              //   ① 真的网络不通（localhost 在手机端不可达等）
+              //   ② SOG 流式格式初始化慢（meta.json 解析+分片索引构建耗时，大模型可能需 20~30s）
+              //   → 显示警告（warning 而非 error），保留进度条动画和自动恢复窗口
+              console.warn('[Viewer] 28s 兜底 → 零进展！显示警告（保留自动恢复）');
+              onModelLoadWarning('模型正在初始化，请稍候…');
+
+              // ★ 自动恢复窗口：持续监听 30s
+              //    恢复触发条件（任一）：
+              //      a) 引擎开始报进度（_lastProgressPct > 0）
+              //      b) 引擎发出 first-frame / ready（说明模型已渲染成功）
+              var _recoveryTimer = setInterval(function () {
+                if (_posterHidden) { clearInterval(_recoveryTimer); return; }
+                // 条件 a: 有进度了
+                if (_lastProgressPct > 0) {
+                  clearInterval(_recoveryTimer);
+                  clearErrorOrWarningRecover('引擎开始报进度(' + _lastProgressPct + '%)');
+                  return;
+                }
+                // 条件 b: 引擎已就绪（通过标记检测——first-frame/ready 处理会设 _posterHidden=true，
+                //   但如果 _loadFailureHandled 阻挡了，这里需要额外检查引擎状态）
+                var viewer = getViewer();
+                if (viewer && viewer.cameraManager) {
+                  // 引擎对象已完全初始化，说明模型大概率已加载
+                  clearInterval(_recoveryTimer);
+                  clearErrorOrWarningRecover('引擎已就绪(cameraManager 存在)');
+                  // 再给 500ms 让首帧渲染，然后揭海报
+                  setTimeout(function () {
+                    if (!_posterHidden) {
+                      var progressBar = document.getElementById('loadPosterProgress');
+                      if (progressBar) { progressBar.style.width = '100%'; updateProgressPct(100); }
+                      hideLoadPoster();
+                    }
+                  }, 500);
+                }
+              }, 800);
+              // 30s 后彻底停止恢复尝试
+              setTimeout(function () { clearInterval(_recoveryTimer); }, 30000);
+            }
+          }, 28000);
+
+          // ════════════════════════════════════════
+          // ④ 资源错误快速检测（仅限核心模型文件）
+          // ════════════════════════════════════════
+          // 注意：引擎内部纹理（.webp/.jpg 等）由引擎自行管理，
+          //       不应在此拦截。只监听真正的模型数据文件（.ply/.spz/.splat/.sog/.glb/.gltf）
+          var _resourceErrors = [];
+          window.addEventListener('error', function (e) {
+            var target = e.target;
+            if (!target || target === window) return; // 只处理元素资源错误，忽略 JS 运行时错误
+            var src = (target.src || '').toLowerCase();
+            // ★ 2026-10-11 修复「模型资源加载失败」假警报（华为端黑屏的来源之一）：
+            //   页面 URL 本身是 viewer.html?content=/models/xxx.spz —— 以 .spz 结尾！
+            //   favicon（LINK 元素）等请求失败时 error 事件的 target.src = 页面 URL
+            //   ⇒ 被下面的后缀正则误判成"模型文件加载失败" ⇒ 直接弹失败遮罩。
+            //   取证实锤：headless + 真机（画廊跳转必然带 ?content=…spz）都会命中。
+            //   ⇒ 两道排除：① LINK 元素（favicon/预加载）不是模型载体；
+            //              ② src 是页面自身（含 ?content= 或 viewer.html）必非模型文件。
+            if (target.tagName === 'LINK') return;
+            if (src.indexOf('?content=') >= 0 || src.indexOf('viewer.html') >= 0) return;
+            // ★ 精确匹配：只认核心模型数据文件扩展名
+            //   不再用 indexOf('content')/indexOf('model') 模糊匹配（曾导致 webp 分片格式误报）
+            var isModelFile = /\.(ply|spz|splat|sog|glb|gltf)$/i.test(src);
+            if (!isModelFile) return;
+
+            _resourceErrors.push({ src: target.src, tag: target.tagName });
+            console.warn('[Viewer] 模型资源加载失败:', target.src);
+
+            // 第一个模型文件错误后给 3s 容错（可能 CDN 重试），仍失败则报错
+            if (_resourceErrors.length === 1 && !_posterHidden && !_loadFailureHandled) {
+              setTimeout(function () {
+                if (!_loadFailureHandled && !_posterHidden) {
+                  onModelLoadFailed('模型资源加载失败（' +
+                    (_resourceErrors[0].src.split('/').pop() || '文件') + '），请返回重试');
+                }
+              }, 3000);
+            }
+          }, true);
+
+          // ★ 初始加载自动保存镜头坐标：用户没有手动拍照时，模型首帧就绪后自动把
+          //   默认镜头写入数据表（{ camera }），下次打开即还原同一机位。
+          //   手动拍照过的模型不覆盖（以用户手动保存为准）。
+          function autoSaveCameraOnce() {
+            const viewer = getViewer();
+            const cam = viewer ? readCameraState(viewer) : null;
+            if (!cam) return false;
+            const store = getStore();
+            const key = getModelKey();
+            if (store[key] && store[key].camera) return true; // 已有镜头（手动或之前自动），不覆盖
+            store[key] = store[key] || {};
+            store[key].camera = cam;
+            store[key].autoCamera = true;
+            store[key].savedAt = Date.now();
+            try { setStore(store); } catch (e) {}
+            saveBackendCamera(cam);
+            return true;
+          }
+          window.addEventListener('web3d:model-ready', function () {
+            // 引擎 viewer 就绪可能晚于 canvas 首帧，轮询几次直到拿到 cameraManager
+            let tries = 0;
+            (function poll() {
+              if (autoSaveCameraOnce()) return;
+              if (++tries < 30) setTimeout(poll, 300); // 最多 ~9s
+            })();
+          }, { once: true });
+
+          function showToast(msg) {
+            if (!toast) return;
+            toast.textContent = msg;
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 1800);
+          }
+
+          if (btn) {
+            btn.addEventListener('click', function() {
+              const viewer = getViewer();
+              if (!viewer) { showToast('相机未就绪，请稍后再试'); return; }
+
+              // ★ 2026-10-22 直截 canvas（依赖本页 getContext 补丁的 preserveDrawingBuffer:true）。
+              //   旧实现 postMessage('capture-thumbnail') 给引擎——但 index.js 运行时从未注册
+              //   该 handler（全文 0 处），拍照永远走 5s 超时"截图超时"⇒ 死代码，已删除。
+              const cv = document.getElementById('application-canvas');
+              if (!cv || !cv.width) { showToast('画面未就绪，请稍后再试'); return; }
+              let pngUrl = '';
+              try { pngUrl = cv.toDataURL('image/png'); } catch (e) { showToast('截图失败：' + e.message); return; }
+              compressPoster(pngUrl, 480, 0.85).then((posterUrl) => {
+                if (!posterUrl) { showToast('海报压缩失败'); return; }
+
+                isNearlyBlack(posterUrl).then((black) => {
+                  if (black) { showToast('海报过暗，请等模型加载完成后再拍'); return; }
+
+                  const cam = readCameraState(viewer);
+                  if (!cam) { showToast('读取镜头坐标失败'); return; }
+
+                  const store = getStore();
+                  const key = getModelKey();
+                  store[key] = { poster: posterUrl, camera: cam, savedAt: Date.now() };
+                  try { setStore(store); }
+                  catch (e) { showToast('保存失败：' + e.message); return; }
+                  // ★ 双源一致（2026-10-26）：同步更新 localStorage 快照 —— 否则 LS 里旧海报永驻，
+                  //   首页首屏（同步读 LS）闪旧图，要等 DB 异步覆盖才换新（“海报没及时替换”观感）。
+                  //   序列化全量快照可能超 LS 5MB 配额 → 失败静默降级（DB 仍是权威源）。
+                  try { localStorage.setItem('web3d_viewer_snapshots', JSON.stringify(store)); } catch (e2) {}
+
+                  // 同步到后端数据库（在线时持久化，离线静默失败仍保留本地）
+                  saveBackendThumbnail(posterUrl, cam);
+
+                  // ★ 本地模型：把这张海报同步为网格卡片封面（一份真源，2026-10-22）
+                  //   否则网格仍显示自动截图那张，用户会疑惑"拍的海报去哪了、是不是被替换了"。
+                  var lmIdForShot = urlParams.get('lmid');
+                  if (lmIdForShot && window.LocalModels && window.LocalModels.setCover) {
+                    window.LocalModels.setCover(lmIdForShot, posterUrl)
+                      .catch(function (e) { console.warn('[snapshot] setCover 失败（非致命）:', e.message); });
+                  }
+
+                  // 立即把刚拍的海报设为封面，并通知父页（嵌套场景）已保存镜头
+                  if (posterEl) posterEl.style.backgroundImage = 'url(' + posterUrl + ')';
+                  try { window.parent.postMessage('camera-saved:' + JSON.stringify(cam), '*'); } catch (e) {}
+                  showToast('已保存海报与镜头坐标');
+                });
+              });
+            });
+          }
+
+          // 安全网：若 config.camera 未生效，2s 后从 localStorage 还原（与引擎 restoreCameraState 结果一致）
+          function tryRestore() {
+            const viewer = getViewer();
+            if (!viewer) return setTimeout(tryRestore, 500);
+            const rec = getStore()[getModelKey()];
+            if (!rec || !rec.camera) return;
+            applyCameraState(viewer, rec.camera);
+          }
+          setTimeout(tryRestore, 2000);
+        })();
+        </script>
+
+        <!-- ═══════════════════════════════════════════════════════════════════════
+             首帧自动封面（Auto Cover）· 2026-10-22
+             ─────────────────────────────────────────────────────────────────────
+             【解决什么】海报系统一直在等一张永远不会被生产的封面图：
+               · 抓取保存不写 cover（平台真封面只有知天下有，SuperSplat meta 无）；
+               · 拍照存海报的 postMessage 路径是死代码（见上方拍照模块注释）；
+               · 本地模型的快照 key=content URL，而 blob URL 每次打开都不同 ⇒ 存了也查不到。
+             ⇒ 网格卡片与加载海报永远落到"深色渐变兜底"（用户反馈的"黑屏轮廓图片"）。
+
+             【触发时机】监听 #loadPoster 被加 .hidden（= L0 揭盖，revealK≥0.9 模型已显形）
+               ——复用现有 DOM 信号，不与引擎内部耦合；揭盖后 1.2s 等 L4 终态更完整。
+             【黑图防御】preserveDrawingBuffer 已由页首 getContext 补丁兜住，但仍保留
+               isNearlyBlack 式检测 + 最多 8 次重试（500ms 间隔），防止极端时序截到空帧。
+             【写回两个去处】
+               1) ?lmid=<本地模型id> → LocalModels.setCover（首页网格卡片 + 下次打开海报）
+               2) 快照库 poster（key=content URL）——画廊等稳定 URL 模型下次打开即有真封面；
+                  仅在**无已存海报**时写入，绝不覆盖用户手动拍的海报。
+             【开关】?autocover=0 关闭（取证对照用）。
+             ═══════════════════════════════════════════════════════════════════════ -->
+        <script>
+        (function () {
+          'use strict';
+          if (/[?&]autocover=0\b/.test(location.search)) return;
+          var TAG = '[wb:autocover]';
+          var Q = new URLSearchParams(location.search);
+          var lmid = Q.get('lmid') || '';
+          var modelKey = Q.get('content') || 'default';
+
+          function snapOnce() {
+            var cv = document.getElementById('application-canvas');
+            if (!cv || !cv.width || !cv.height) return Promise.resolve('');
+            try {
+              // ★ 2026-10-27 关键修复（浏览器自测实锤）：原实现把 **WebGPU canvas 直接
+              //   drawImage 到 2D 画布**做降采样 —— WebGPU backbuffer 合成后即被清空，
+              //   drawImage 拿到的是空白 ⇒ 缩略图全黑 ⇒ 自动封面永远失败（真机日志
+              //   「重试耗尽仍黑图」同因）。路径实测对比：cv.toDataURL 能拿到 65KB 正常图，
+              //   而 drawImage(webgpuCanvas) 得到黑图 —— 差异即在此。
+              //   改法：先 toDataURL 取全尺寸图，再用普通 Image 中转降采样（Image 无此限制）。
+              var full = cv.toDataURL('image/jpeg', 0.85);
+              if (!full) return Promise.resolve('');
+              var scale = Math.min(1, 512 / Math.max(cv.width, cv.height));
+              if (scale >= 1) return Promise.resolve(full);
+              return new Promise(function (res) {
+                var img = new Image();
+                img.onload = function () {
+                  try {
+                    var off = document.createElement('canvas');
+                    off.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                    off.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                    var octx = off.getContext('2d');
+                    if (!octx) { res(full); return; }
+                    octx.drawImage(img, 0, 0, off.width, off.height);
+                    res(off.toDataURL('image/jpeg', 0.8) || full);
+                  } catch (e) { res(full); }
+                };
+                img.onerror = function () { res(full); };
+                img.src = full;
+              });
+            } catch (e) { return Promise.resolve(''); }
+          }
+          function isBlack(dataUrl) {
+            return new Promise(function (resolve) {
+              if (!dataUrl) { resolve(true); return; }
+              var img = new Image();
+              img.onload = function () {
+                var w = Math.min(img.naturalWidth || 64, 96);
+                var h = Math.min(img.naturalHeight || 64, 96);
+                var cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+                var ctx = cv.getContext('2d');
+                if (!ctx) { resolve(true); return; }
+                ctx.drawImage(img, 0, 0, w, h);
+                try {
+                  var d = ctx.getImageData(0, 0, w, h).data, bright = 0, total = d.length / 4;
+                  for (var i = 0; i < d.length; i += 4) { if ((d[i] + d[i+1] + d[i+2]) / 3 > 30) bright++; }
+                  resolve(total > 0 && (bright / total) < 0.005);
+                } catch (e) { resolve(true); }
+              };
+              img.onerror = function () { resolve(true); };
+              img.src = dataUrl;
+            });
+          }
+
+          // ★ 等引擎真的把 splat 数据装上再截图（2026-10-27）：LOD/octree 路线首帧只预取最粗档，
+          //   立刻截图拿到的是稀疏暗画面；先等活跃点数 > 0，再交给 captureWithRetry 挑非黑帧。
+          function waitForSplats(timeoutMs) {
+            var t0 = Date.now();
+            return new Promise(function (res) {
+              (function tick() {
+                var n = window.__wbLiveSplats;
+                if (typeof n === 'number' && n > 0) { res(true); return; }
+                if (Date.now() - t0 > timeoutMs) { res(false); return; }
+                setTimeout(tick, 400);
+              })();
+            });
+          }
+          function captureWithRetry(triesLeft) {
+            // 返回成功截图的 dataURL；''=重试耗尽仍黑图（放弃）
+            return snapOnce().then(function (dataUrl) {
+              return isBlack(dataUrl).then(function (black) {
+                if (!black) return dataUrl;
+                if (triesLeft <= 0) { console.warn(TAG + ' 重试耗尽仍黑图，放弃本次'); return ''; }
+                return new Promise(function (res) {
+                  // ★ 2026-10-27 修复（浏览器自测实锤）：原间隔 500ms ⇒ 8 次重试全落在
+                  //   「模型尚未显形」的窗口内，画面仍暗 ⇒ 全部判黑 ⇒ 自动封面永远失败
+                  //   （真机日志「重试耗尽仍黑图，放弃本次」同因）。改为 2s 间隔，覆盖显形过程。
+                  setTimeout(function () { captureWithRetry(triesLeft - 1).then(res); }, 2000);
+                });
+              });
+            });
+          }
+
+          function persist(dataUrl) {
+            // 1) 本地模型：写回 LocalModels（网格卡片 + 下次打开海报即时生效）
+            //    ★ 但不覆盖用户手动拍的海报（拍照会显式 setCover，那是更高优先级的选择）
+            if (lmid && window.LocalModels && window.LocalModels.setCover && window.LocalModels.get) {
+              window.LocalModels.get(lmid).then(function (rec) {
+                if (rec && rec.cover) { console.log(TAG + ' 已有封面（含手动拍照），跳过自动封面'); return; }
+                return window.LocalModels.setCover(lmid, dataUrl)
+                  .then(function () { console.log(TAG + ' ✔ 封面已写回本地目录：' + lmid); });
+              }).catch(function (e) { console.warn(TAG + ' setCover 失败（非致命）:', e.message); });
+            }
+            // 2) 快照库 poster（稳定 URL 模型；绝不覆盖已有/用户拍照的海报）
+            try {
+              var store = JSON.parse(localStorage.getItem('web3d_viewer_snapshots') || '{}');
+              var rec = store[modelKey];
+              if (rec && rec.poster) { console.log(TAG + ' 已有海报，跳过快照写入'); return; }
+              store[modelKey] = Object.assign({}, rec || {}, { poster: dataUrl, savedAt: Date.now() });
+              localStorage.setItem('web3d_viewer_snapshots', JSON.stringify(store));
+              console.log(TAG + ' ✔ 封面已写入快照库（' + Math.round(dataUrl.length / 1024) + 'KB）');
+            } catch (e) { console.warn(TAG + ' 快照写入失败（非致命）:', e.message); }
+          }
+
+          // 轮询检测 L0 揭盖（模型显形 ≥90% 的既有信号）。
+          // ★ 不用 MutationObserver：海报元素可能被重建（custom-patches/引擎 UI），
+          //   监听固定节点会在节点游离后永远收不到事件 —— 每次都 getElementById 取当前节点。
+          var armed = false;
+          var waited = 0;
+          var poll = setInterval(function () {
+            if (armed) { clearInterval(poll); return; }
+            waited += 800;
+            if (waited > 180000) { clearInterval(poll); return; }   // 3min 上限：永不揭盖的异常场景不再轮询
+            var el = document.getElementById('loadPoster');
+            var revealed = !el || el.classList.contains('hidden') ||
+                           (parseFloat(el.style.opacity || '1') <= 0.02);
+            if (!revealed) return;
+            armed = true;
+            clearInterval(poll);
+            console.log(TAG + ' L0 已揭盖 → 1.2s 后自动截图存封面' + (lmid ? '（lmid=' + lmid + '）' : ''));
+            setTimeout(function () {
+              // 先等活跃点数到位（最多 15s），再开始挑非黑帧截图
+              waitForSplats(15000).then(function () {
+                return captureWithRetry(6);
+              }).then(function (url) {
+                if (url) persist(url);
+              });
+            }, 1200);
+          }, 800);
+        })();
+        </script>
+
+        <!-- ═══════════════════════════════════════════════════════════════════════
+             手机端运行时治理（Mobile Runtime Guard）· 2026-10-02
+             ───────────────────────────────────────────────────────────────────────
+             为什么单独一个 script 块、且放在最后：
+               这三件事都属于「运行时兜底/调优」，与主业务（海报、截图、相机同步）无耦合，
+               独立成块才能保证：加错不影响主流程、出问题能整块 ?wbguard=0 关掉逃生。
+
+             【本模块要解决的实测事实，勿凭直觉改动，改前请重新取证】
+               1) 引擎 canvas 定尺链路（mods/m12-entry.js:158~180）：
+                      maxPixelDim = platform.mobile ? 1080 : 2160
+                      ratio       = min(maxPixelDim / min(screen.w, screen.h), dpr)
+                      deviceSize  = clientSize * ratio            // iPhone 视口 ⇒ 1080
+                      apply()     : w = ceil(deviceSize * (performanceMode ? 0.5 : 1.0))
+                  ⇒ iPhone(390×844, dpr3) 实测 **canvas 仅 540×1169**，而该屏吃满应是 1170px。
+                  性能模式把 iTerm 的一半砍掉 ⇒ L4 终态的「微尘颗粒」在手机上根本看不清。
+
+               2) performanceMode 默认取自 mods/m12-entry.js:357 —— `platform.mobile`，
+                  而 platform.mobile 判定是 ["android","ios"].includes(平台名)。
+                  ⇒ 手机端**出厂即半分辨率**，且 localStorage 无值时永远如此。
+
+               3) 想提分辨率有三条路，已逐条实测（scripts/_probe-perfmode.mjs）：
+                    ① 覆写 window.devicePixelRatio —— ❌ 不行。ratio 已被 maxPixelDim 封顶，
+                       再乘 0.5 之后**仍然是 540**，放大 dpr 无处使力。
+                    ② 点 UI 的 #performanceModeRow —— ✅ 可行，实测 540 → 1080（像素量 4×）。
+                       该行 m03-ui.js:1258 绑定了 click ⇒ 改 state 并派发 performanceMode:changed，
+                       apply() 在 framerender 每帧重跑 ⇒ 下一帧即生效。**本模块采用此路**。
+                    ③ 写 localStorage 后 reload —— 可靠但要重载画面，体验断层，**仅作兜底**。
+
+              【URL 开关（真机调优/取证必备）】
+                   ?wbguard=0        关闭本模块全部行为（逃生开关）
+                   ?wbperf=full      终态无条件全分辨率（不测帧率，取证/演示用）
+                   ?wbperf=fast      始终性能模式（低端机 / 明确优先流畅时）
+                   ?wbperfmin=<fps>  覆盖最低可接受帧率（默认 24）
+             ═══════════════════════════════════════════════════════════════════════ -->
+        <script>
+        (function () {
+          'use strict';
+          var TAG = '[wb:guard]';
+          try {
+            var Q = new URLSearchParams(location.search);
+            if (Q.get('wbguard') === '0') { console.log(TAG + ' ⏸ ?wbguard=0 ⇒ 已关闭'); return; }
+
+            var MODE = Q.get('wbperf') || 'auto';           // auto | full | fast
+            var MIN_FPS = Number(Q.get('wbperfmin')) || 24; // 升级后的最低可接受帧率
+
+            // ── 逃生开关（2026-10-03）：?wbtouch=0 ⇒ 停用触摸手势独占 ──
+            //   存在的唯一目的是给 A/B 取证提供对照组。没有对照组，
+            //   "加了 touch-action 就好"这句话和"本来就好"在取证上无法区分。
+            if (Q.get('wbtouch') === '0') {
+              var _tg = document.getElementById('wbTouchGuard');
+              if (_tg) { _tg.disabled = true; _tg.remove(); }
+              console.log(TAG + ' ⚠ ?wbtouch=0 ⇒ 已停用 overscroll 修正（对照取证用）');
+            }
+
+            // ── 手势守卫监测（2026-10-03）───────────────────────────────────
+            //   移动端「拖得动」这件事，全靠 index.css 第 5~9 行的全局通配符：
+            //       * { margin:0; padding:0; touch-action: none; }
+            //   它一旦被误删、被更高优先级规则覆盖、或被某次 CSS 重构顺手清掉，
+            //   浏览器就会重新把手势当页面滚动 ⇒ 抛 pointercancel ⇒
+            //   真机上表现为「转一半卡住」，而桌面 headless **完全看不出来**。
+            //   ⇒ 所以运行时读真实 computed 值来监测，而不是在这里再声明一遍。
+            //     重复声明会形成两份事实，改一处忘另一处（本项目红线）；
+            //     且 A/B 对照已证实 canvas 本来就是 none（额外声明属于冗余）。
+            function checkTouchGuard() {
+              var c = document.getElementById('application-canvas');
+              if (!c) { window.__wbPerfQ.touchGuard = 'no-canvas'; return; }
+              var ta = getComputedStyle(c).touchAction;
+              if (ta !== 'none') {
+                window.__wbPerfQ.touchGuard = 'lost(' + ta + ')';
+                console.warn(TAG + ' ⚠ 移动端手势守卫失效：canvas touch-action=' + ta +
+                             '（应为 none）。多半是 index.css 的 "* { touch-action:none }" ' +
+                             '被删或被覆盖 ⇒ 拖拽会被浏览器抢走，须真机复验。');
+              } else {
+                window.__wbPerfQ.touchGuard = 'ok';
+              }
+            }
+            var IDLE_MS = 1200;                             // 静置多久才动分辨率
+            var PROBE_MS = 900;                             // 单次帧率采样窗口
+
+            // ── 状态 ──────────────────────────────────────────────────────────
+            var lastInteract = Date.now();
+            var readyAt = 0;
+            var upgraded = false, downgraded = false, busy = false;
+            var reloadCount = 0;
+            var canvasEl = null;
+
+            // ── 设备分级（2026-10-03 新增）─────────────────────────────────────
+            //   iPadOS 13+ 的 Safari / WKWebView 出于兼容把 UA 伪装成 Macintosh：
+            //       Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 …
+            //   里面**没有 iPad/iPhone 字样**，但 navigator.maxTouchPoints > 0。
+            //   引擎 vendor-engine.js 据此判 platformName='osx' ⇒ mobile=false, desktop=true
+            //   ⇒ maxPixelDim 取 2160（手机只有 1080），且 performanceMode 默认等于
+            //     platform.mobile ⇒ iPad 为 false，**连砍半这一步都没有**。
+            //   实测（详见 scripts/_probe-touch-device.mjs 三组 UA 对照）：
+            //       iPhone  390×844  dpr3 → canvas 540×1169  = 0.63M
+            //       iPad  1024×1366 dpr2 → canvas 2048×2732 = 5.60M  ← 比桌面 Mac 的 5.18M 还多
+            //     桌面Mac 1440×900  dpr2 → canvas 2880×1800 = 5.18M
+            //   同样是 5M+ 像素，桌面有独显、iPad 只有移动 GPU ⇒ 掉帧/发热/上下文丢失/闪退。
+            //   ★ 对照组是判据的关键：同样的 Macintosh UA，**不带触屏**的桌面就该全分辨率。
+            //     所以被漏判的那一维是「触屏」而不是「Macintosh」。
+            var _ua = navigator.userAgent || '';
+            var IS_TOUCH_MAC = /Macintosh/i.test(_ua) &&
+                               (navigator.maxTouchPoints || 0) > 0 &&
+                               !/iPhone|iPad|iPod/i.test(_ua);
+            // ── 华为 / 鸿蒙识别（2026-10-11）────────────────────────────────
+            //   vendor-engine.js:149 的 platformName 只认 android/ios/windows/osx/linux/cros。
+            //   纯血鸿蒙（HarmonyOS Next）ArkWeb 的 UA = "Phone; OpenHarmony ... ArkWeb/..."
+            //   **不含 Android** ⇒ platformName=null ⇒ mobile=false ⇒ maxPixelDim 取桌面档 2160
+            //   且 performanceMode=false 不砍半。实测（scripts/_probe-huawei.mjs）：
+            //     ArkWeb       412×915 dpr3.5 → canvas 1442×3203 = 4.62M（iPhone 的 7.3 倍！）
+            //     HuaweiBrowser（UA 含 Android）→ 540×1200 = 0.65M（正常，命中 android 档）
+            //   ⇒ 只需要救「UA 含鸿蒙特征但不含 Android」这一类；含 Android 的已被引擎正确归档。
+            //   处理与 iPad 同通道：基线保护 halved 一次 + 严一档的帧率校验。
+            var IS_HUAWEI_UNRECOGNIZED = /OpenHarmony|ArkWeb|HarmonyOS/i.test(_ua) &&
+                                         !/Android/i.test(_ua) &&
+                                         (navigator.maxTouchPoints || 0) > 0;
+            // ?wbhuawei=0 逃生开关（A/B 取证对照）：显式停用华为基线保护
+            //   ★ 必须在 NEEDS_BASELINE_GUARD 求值**之前**——曾把开关放在其后，
+    //     结果开关只改了 IS_HUAWEI_UNRECOGNIZED、NEEDS_BASELINE_GUARD 仍为 true，
+    //     阴性对照（wbhuawei=0）照样 halved ⇒ 守卫形同虚设。取证抓出来的真 bug。
+            try {
+              if (new URL(location.href).searchParams.get('wbhuawei') === '0') IS_HUAWEI_UNRECOGNIZED = false;
+            } catch (e) {}
+            var NEEDS_BASELINE_GUARD = IS_TOUCH_MAC || IS_HUAWEI_UNRECOGNIZED;
+            // 这类设备屏幕大/漏判，一旦放开就是数倍像素量 ⇒ 校验必须比手机更严：
+            //   · 最低帧率提到 45（手机 24）—— 它们本不该靠"卡着能跑"来达标
+            //   · 校验轮次 3 次（手机 2 次）—— 避免单次抖动就被判成扛得住
+            var MIN_FPS_EFF = NEEDS_BASELINE_GUARD ? Math.max(MIN_FPS, 45) : MIN_FPS;
+            var VERIFY_ROUNDS = NEEDS_BASELINE_GUARD ? 3 : 2;
+            // ★ 2026-10-21 手机端加固：升档 = 分辨率翻倍（像素量 ×4）。原逻辑是「先升后验」
+            //   （反应式）——真机 GPU 已被压爆（上下文丢失 ⇒ 黑屏/卡死）才回落，损失已发生。
+            //   ⇒ 新增**升档前余量门禁**：半档基线 FPS 低于此值即判定无余量，直接不升。
+            //   （半分辨率流畅可用 ≫ 全分辨率黑屏。可用 window.__wbPerfQ.upHeadroom 覆盖取证。）
+            var UP_HEADROOM_FPS = (typeof window.__WB_PERF_UP_HEADROOM === 'number' && window.__WB_PERF_UP_HEADROOM > 0)
+              ? window.__WB_PERF_UP_HEADROOM : 45;
+
+            window.__wbPerfQ = {                 // 取证/调试读这里
+              mode: MODE, minFps: MIN_FPS, upgraded: false, downgraded: false,
+              lossCount: 0, lastReason: 'init',
+              deviceClass: IS_TOUCH_MAC ? 'tablet(macintosh+touch)'
+                        : IS_HUAWEI_UNRECOGNIZED ? 'phone(huawei-unrecognized)' : 'phone/desktop',
+              effMinFps: MIN_FPS_EFF, verifyRounds: VERIFY_ROUNDS,
+              baselineGuard: 'not-run', baselineWidth: 0,
+              touchGuard: 'pending',
+            };
+
+            // ── 启动手势守卫监测 ────────────────────────────────────────────
+            // ★ 必须写在 __wbPerfQ 赋值**之后**：上面那段曾是踩过的坑
+            //   （在对象尚未创建时写 `window.__wbPerfQ.touchGuard = ...` ⇒ TypeError ⇒
+            //    外层 try/catch 吞掉 ⇒ **整个治理模块静默初始化失败**，
+            //    连带自适应分辨率、上下文丢失恢复、iPad 基线保护全部失效）。
+            //   语法检查看不出来，只有跑起来读 __wbPerfQ 才会暴露，务必保持此顺序。
+            // 暴露给取证脚本与真机远程调试：可随时手动复验手势守卫是否还在
+            // （阴性对照靠它：注入一条覆盖规则把 touch-action 改坏，守卫必须报 lost）
+            window.__wbCheckTouchGuard = checkTouchGuard;
+            setTimeout(checkTouchGuard, 3000);
+            window.addEventListener('web3d:model-ready', function () { setTimeout(checkTouchGuard, 1000); });
+
+            // ── 引擎原生封面 #poster 的持久校正（2026-10-03）────────────────
+            //   CSS 挡不住 JS：引擎会在运行期把 #poster 改回 class="revealed"、display:block，
+            //   变成一层**看不见却吃掉全部手指操作**的全屏透明墙（详见 <style id="wbPosterGuard">）。
+            //   ⇒ 必须用 MutationObserver 盯着它改回来就纠正。
+            //   ★ 注意这与 touch-action 是两回事：这里的问题不是"手势被浏览器抢"，
+            //     而是**事件的 target 根本不是 canvas**，相机控制器一个事件都收不到，
+            //     所以就算 touch-action 完美也照样不能转。
+            function fixEnginePoster() {
+              var p = document.getElementById('poster');
+              if (!p) return;
+              // 已处于目标态就早退 —— 这同时掐断了 Observer 死循环：
+              // 本函数改 style 会再触发 MutationObserver，但第二次进来时条件成立 ⇒ 不再改 ⇒ 收敛。
+              if (p.style.getPropertyValue('display') === 'none' &&
+                  p.style.getPropertyPriority('display') === 'important' &&
+                  p.style.getPropertyValue('pointer-events') === 'none') return;
+              p.style.setProperty('display', 'none', 'important');
+              p.style.setProperty('visibility', 'hidden', 'important');
+              p.style.setProperty('pointer-events', 'none', 'important');
+              window.__wbPerfQ.posterGuard = 'corrected';
+            }
+            window.__wbPerfQ.posterGuard = 'pending';
+            if (Q.get('wbposter') === '0') {
+              // 逃生开关：A/B 取证的**阴性对照**——必须能复现"确实被挡"，才能证明修复有效。
+              var _pg = document.getElementById('wbPosterGuard');
+              if (_pg) { _pg.disabled = true; _pg.remove(); }
+              window.__wbPerfQ.posterGuard = 'disabled(?wbposter=0)';
+              console.log(TAG + ' ⚠ ?wbposter=0 ⇒ 已停用 #poster 透明墙修正（对照取证用）');
+            } else {
+              fixEnginePoster();
+              var _pEl = document.getElementById('poster');
+              if (_pEl) {
+                new MutationObserver(fixEnginePoster).observe(_pEl, {
+                  attributes: true, attributeFilter: ['style', 'class'],
+                });
+                window.__wbPerfQ.posterGuard = 'armed(observer)';
+              }
+            }
+
+            // 用户操作期间不要重分配 framebuffer —— 那正是最容易被看见卡顿的时刻
+            ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(function (ev) {
+              window.addEventListener(ev, function () { lastInteract = Date.now(); }, { passive: true });
+            });
+            window.addEventListener('web3d:model-ready', function () { readyAt = Date.now(); });
+
+            // ── 工具：读/写 performanceMode ───────────────────────────────────
+            //   约定：localStorage['performanceMode'] 为 'true' ⇒ 性能模式（半分辨率）
+            //         'false' ⇒ 全分辨率；null ⇒ 走 platform.mobile 默认（手机端＝半分辨率）。
+            function lsPerf() { try { return localStorage.getItem('performanceMode'); } catch (e) { return null; } }
+            function wantFull() { return lsPerf() === 'false'; }
+            // 真机唯一走得通的一条路：借用 UI 行自身的 click 处理器去切 state。
+            // row 虽然视觉隐藏（offsetParent===null），但 click() 照常派发且生效 —— 已实测。
+            function flip() {
+              var row = document.getElementById('performanceModeRow');
+              if (!row) return false;
+              row.click();
+              return true;
+            }
+            function canvasW() { return canvasEl ? canvasEl.width : 0; }
+            function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+            // ── 平板基线保护（2026-10-03 新增）─────────────────────────────────
+            //   触屏 Macintosh 设备出厂就是「全分辨率 + maxPixelDim 2160」，起步即在危险区。
+            //   这里把它拉回性能模式（半分辨率）作为基线，之后由 tick() 按更严门槛决定要不要升上去。
+            //
+            //   ★★ flip() 是 **toggle**，认错方向会适得其反（把半分辨率拨成全分辨率，
+            //   在弱设备上那一瞬间可能直接把上下文撑爆）。所以不能假设当前处于哪一档，
+            //   必须**先判断、后动手**：
+            //     全分辨率时 canvas.width ≈ clientWidth × dpr
+            //     半分辨率时 canvas.width ≈ clientWidth × dpr × 0.5
+            //   取 0.85 作为分界，两边都留足余量：
+            //     iPad 全 2048 ≥ 1024×2×0.85=1741 ✅ / iPad 半 1024 ✗
+            //     iPhone 全 1080 ≥ 390×3×0.85=995 ✅ / iPhone 半 540 ✗
+            //     Mac 全 2880 ≥ 1440×2×0.85=2448 ✅
+            //   （比复算引擎内部的 maxPixelDim 公式稳健得多 —— 那套公式一改就会误判。）
+            function looksFullRes() {
+              if (!canvasEl || !canvasEl.clientWidth) return false;
+              return canvasEl.width >= canvasEl.clientWidth * (window.devicePixelRatio || 1) * 0.85;
+            }
+
+            async function tabletBaselineGuard() {
+              if (!NEEDS_BASELINE_GUARD) { window.__wbPerfQ.baselineGuard = 'n/a'; return; }
+              if (window.__wbPerfQ.baselineGuard !== 'not-run') return;   // 幂等：只认​​首次
+              if (looksFullRes() === false) {                            // canvas 还没出图时也走这里
+                return;                                                  // 保持 not-run，下一轮再试
+              }
+              if (lsPerf() !== null) {                                   // 上层/用户已显式设定 ⇒ 尊重它
+                window.__wbPerfQ.baselineGuard = 'skipped(lsPerf=' + lsPerf() + ')';
+                return;
+              }
+              var row = document.getElementById('performanceModeRow');
+              if (!row) return;                                          // UI 未挂载，下一轮再试
+              var before = canvasW();
+              if (!flip()) { window.__wbPerfQ.baselineGuard = 'no-row'; return; }
+              await sleep(300);
+              var after = canvasW();
+              if (after >= before) {          // 方向反了（理论上到不了这里）⇒ 立刻拨回去
+                flip();
+                window.__wbPerfQ.baselineGuard =
+                  'flip 后宽度未降（' + before + '→' + after + '）⇒ 已回拨';
+                console.warn(TAG + ' ⚠ ' + window.__wbPerfQ.baselineGuard);
+                return;
+              }
+              window.__wbPerfQ.baselineGuard = 'halved(' + before + '→' + after + ')';
+              window.__wbPerfQ.baselineWidth = after;
+              console.log(TAG + ' ⬇ 触屏大屏设备基线保护：canvas ' + before + '→' + after +
+                          'px（像素量 ' + ((after * after / (before * before)) * 100).toFixed(0) + '% 面积比）');
+            }
+
+            // ── 帧率采样 ─────────────────────────────────────────────────────
+            // ★ 只在 document.hidden===false 时采样：后台时 rAF 被浏览器节流甚至暂停，
+            //   测出来接近 0，若拿去判"卡"就会**把后台浏览误判成设备跑不动**而永久降画质。
+            function sampleFps() {
+              return new Promise(function (resolve) {
+                if (document.hidden) return resolve(-1);
+                var n = 0, t0 = performance.now();
+                (function tick() {
+                  if (document.hidden) return resolve(-1);
+                  n++;
+                  var el = performance.now() - t0;
+                  if (el >= PROBE_MS) return resolve(n / (el / 1000));
+                  requestAnimationFrame(tick);
+                })();
+              });
+            }
+
+            // ── 终态判定：此刻提升分辨率才有意义 ─────────────────────────────
+            //   四层在场 ⇒ 到 L4；四层不在场（phase==='off'/缺失）⇒ 模型就绪后保守等待再给。
+            //   ★ 早期踩过的坑：__wbPhase 一存在就带 revealK:1 的初值（m15-wb-skeleton.js:121），
+            //     只认 revealK 会把"还没开始"误判成"已经到底" ⇒ 必须以 phase 为准。
+            function reachedTerminal() {
+              var ph = window.__wbPhase;
+              if (ph && typeof ph.phase === 'string') {
+                if (ph.phase === 'L4') return true;
+                if (ph.phase === 'off') return readyAt && Date.now() - readyAt > 6000;
+                return false;
+              }
+              return readyAt && Date.now() - readyAt > 6000;
+            }
+
+            // ── 主循环 ───────────────────────────────────────────────────────
+            async function tick() {
+              // 平板基线保护放在最前且幂等；MODE=full 表示用户显式要求全分辨率，此时不作干预。
+              if (MODE !== 'full') { try { await tabletBaselineGuard(); } catch (e) { /* 不拖累主流程 */ } }
+
+              if (busy || downgraded) return;
+
+              if (MODE === 'fast') { window.__wbPerfQ.lastReason = 'mode=fast 常驻性能模式'; return; }
+              if (!document.hidden && !reachedTerminal()) return;
+              // 静置不足 ⇒ 不动。避免在拖拽中重分配 framebuffer 造成可感知卡顿。
+              if (MODE === 'auto' && Date.now() - lastInteract < IDLE_MS) return;
+
+              busy = true;
+              try {
+                // ★ 升档前余量门禁（2026-10-21）：先测当前（半档）基线 FPS，没余量就绝不升档。
+                //   仅在 MODE=auto 生效（用户显式 wbperf=full 时不干预其选择）。
+                if (MODE === 'auto') {
+                  if (window.__wbPerfQ.baselineFps == null) {
+                    var bf = await sampleFps();
+                    if (bf >= 0) {
+                      window.__wbPerfQ.baselineFps = Math.round(bf);
+                      console.log(TAG + ' · 半档基线 FPS=' + window.__wbPerfQ.baselineFps + '（升档门槛 ' + UP_HEADROOM_FPS + '）');
+                    }
+                  }
+                  if (window.__wbPerfQ.baselineFps != null && window.__wbPerfQ.baselineFps < UP_HEADROOM_FPS) {
+                    if (!window.__wbPerfQ.noHeadroomLogged) {
+                      window.__wbPerfQ.noHeadroomLogged = true;
+                      window.__wbPerfQ.lastReason =
+                        '半档基线仅 ' + window.__wbPerfQ.baselineFps + 'fps（< ' + UP_HEADROOM_FPS + '）⇒ 无余量，保持性能模式不升档（避免升档压爆 GPU ⇒ 黑屏/卡死）';
+                      console.log(TAG + ' ⓘ ' + window.__wbPerfQ.lastReason);
+                    }
+                    return;
+                  }
+                }
+
+                if (!wantFull()) {
+                  if (!flip()) { window.__wbPerfQ.lastReason = '未找到 performanceModeRow（UI 未挂载）'; return; }
+                  await new Promise(function (r) { setTimeout(r, 260); });
+                  console.log(TAG + ' ⬆ 终态已达 ⇒ 提升至全分辨率，canvas.width=' + canvasW());
+                }
+                window.__wbPerfQ.upgraded = true;
+
+                if (MODE === 'full') { window.__wbPerfQ.lastReason = 'mode=full 跳过帧率校验'; return; }
+
+                // 升级后二次校验：连续 N 次都跌破阈值才回落（迟滞，防止来回抖）。
+                // 触屏 Macintosh（iPad）用 N=3 + 门槛 45fps，比手机严格一档。
+                var bad = 0;
+                for (var i = 0; i < VERIFY_ROUNDS; i++) {
+                  var f = await sampleFps();
+                  if (f < 0) { window.__wbPerfQ.lastReason = '页面不可见，推迟校验'; return; }
+                  window.__wbPerfQ.lastFps = Math.round(f);
+                  if (f < MIN_FPS_EFF) bad++; else break;
+                }
+                if (bad >= VERIFY_ROUNDS) {
+                  flip();
+                  downgraded = true;
+                  window.__wbPerfQ.downgraded = true;
+                  window.__wbPerfQ.lastReason =
+                    '帧率不足（< ' + MIN_FPS_EFF + 'fps，连续 ' + VERIFY_ROUNDS +
+                    ' 次）⇒ 回落性能模式，不再自动升级';
+                  console.log(TAG + ' ⬇ ' + window.__wbPerfQ.lastReason);
+                } else {
+                  window.__wbPerfQ.lastReason = '全分辨率稳定，保持';
+                }
+              } finally { busy = false; }
+            }
+
+            // ══ WebGL 上下文丢失 ═════════════════════════════════════════════
+            // 移动端在这件事上是高频场景：熄屏解锁、切后台被系统回收 GPU、内存吃紧都会触发。
+            // 引擎层完全没有监听 ⇒ 一旦丢失就是**永久黑屏，且无任何提示**，用户只能杀进程重进。
+            function ensureOverlay(text) {
+              var el = document.getElementById('wbGuardOverlay');
+              if (!el) {
+                el = document.createElement('div');
+                el.id = 'wbGuardOverlay';
+                el.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;' +
+                  'align-items:center;justify-content:center;flex-direction:column;gap:10px;' +
+                  'background:#0a0f1a;color:#e6e9f0;font:14px/1.6 system-ui,-apple-system,sans-serif;' +
+                  'text-align:center;padding:24px;';
+                document.body.appendChild(el);
+              }
+              // ★ 2026-10-22：遮罩不再是一块死深色——若已有海报图，直接拿它做背板（轻模糊 + 压暗），
+              //   让「上下文丢失/恢复」看起来是同一次加载的延续，而不是「海报退出 → 灰屏 → 模型」的断层。
+              var posterSrc = '';
+              try {
+                var pi = document.getElementById('loadPosterImg');
+                posterSrc = (pi && pi.src) || '';
+                if (!posterSrc) {
+                  var q = new URLSearchParams(location.search).get('poster');
+                  if (q) posterSrc = new URL(q, location.href).href;
+                }
+              } catch (_) {}
+              var bgHtml = posterSrc
+                ? '<img src="' + posterSrc.replace(/"/g, '&quot;') + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;' +
+                  'object-fit:cover;filter:blur(10px) brightness(0.62) saturate(1.05);transform:scale(1.06);z-index:0;">'
+                : '';
+              el.innerHTML = bgHtml +
+                '<div style="position:relative;z-index:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;">' +
+                '<div style="width:26px;height:26px;border:2px solid #4a5570;' +
+                'border-top-color:#7aa2f7;border-radius:50%;animation:wbspin 0.9s linear infinite"></div>' +
+                '<div>' + text + '</div></div>';
+              if (!document.getElementById('wbspin')) {
+                var st = document.createElement('style');
+                st.id = 'wbspin';
+                st.textContent = '@keyframes wbspin{to{transform:rotate(360deg)}}';
+                document.head.appendChild(st);
+              }
+              return el;
+            }
+            function bindContextGuard() {
+              var c = document.querySelector('canvas');
+              if (!c) return false;
+              canvasEl = c;
+              c.addEventListener('webglcontextlost', function (e) {
+                e.preventDefault();               // ★ 必须 preventDefault，否则系统不再发 restored
+                window.__wbPerfQ.lossCount++;
+                console.warn(TAG + ' ⚠ WebGL 上下文丢失 #' + window.__wbPerfQ.lossCount);
+                ensureOverlay('渲染上下文已丢失，正在恢复…');
+              }, false);
+              c.addEventListener('webglcontextrestored', function () {
+                // 四层注入、序纹理、算子补丁都是在 init 期一次性钩上去的；
+                // restored 不等于这些补丁还在 ⇒ 唯一的诚实做法是重载并从 localStorage 里的相机/海报状态重建。
+                // ★ 2026-10-22 提速：原逻辑「restored ⇒ 立刻整页 reload」会让用户把整个模型再等一遍
+                //   （海报 → 加载 → 模型 全流程重来），这正是「海报退出后出现灰蒙画面再出模型」的体感来源。
+                //   改为**先给引擎自恢复一次机会**：PlayCanvas 在上下文恢复后会重建资源；只要还能出帧，
+                //   就不必重载（补丁虽是一次性钩挂，但已注入的 chunk 表仍在内存里，实测可继续出帧）。
+                //   兜底：1.5s 内帧数不前进 ⇒ 仍按原策略重载（行为不退化）。
+                var ov = document.getElementById('wbGuardOverlay');
+                if (ov) ov.innerHTML = '<div>渲染上下文已恢复，正在重建…</div>';
+                var frames0 = 0;
+                try { frames0 = window.__wbReveal && window.__wbReveal.state ? (window.__wbReveal.state().frames || 0) : 0; } catch (_) {}
+                setTimeout(function () {
+                  var frames1 = frames0;
+                  try { frames1 = window.__wbReveal && window.__wbReveal.state ? (window.__wbReveal.state().frames || 0) : 0; } catch (_) {}
+                  if (frames1 > frames0 + 3) {
+                    var ov2 = document.getElementById('wbGuardOverlay');
+                    if (ov2 && ov2.parentNode) ov2.parentNode.removeChild(ov2);
+                    console.log(TAG + ' ✅ 上下文自恢复成功（帧数 ' + frames0 + '→' + frames1 + '），无需重载');
+                    return;
+                  }
+                  try { sessionStorage.setItem('wbGuardReloads', String(reloadCount)); } catch (_) {}
+                  var ov3 = document.getElementById('wbGuardOverlay');
+                  if (ov3) ov3.innerHTML = '<div>渲染上下文已恢复，正在重新载入…</div>';
+                  console.warn(TAG + ' ⚠ 自恢复未出帧（' + frames0 + '→' + frames1 + '）⇒ 按兜底策略重载');
+                  location.reload();
+                }, 1500);
+              }, false);
+              return true;
+            }
+            try { reloadCount = Number(sessionStorage.getItem('wbGuardReloads') || 0) || 0; } catch (e) {}
+            if (reloadCount >= 3) {
+              // 丢/恢复/丢/恢复 的死循环会让用户陷入"永远在重载"。到第三次就停在提示上让他选。
+              ensureOverlay('渲染上下文反复丢失（第 ' + reloadCount + ' 次）。<br>' +
+                '通常是显存不足或后台被系统回收 —— 建议降低模型规模后重试。');
+              try { sessionStorage.removeItem('wbGuardReloads'); } catch (_) {}
+              console.error(TAG + ' ❌ 上下文丢失已进入死循环（' + reloadCount + '次），停止自动重载');
+            } else if (!bindContextGuard()) {
+              setTimeout(bindContextGuard, 1500);
+            }
+
+            // ══ 页面可见性 ═══════════════════════════════════════════════════
+            // 两个用途：① 不在后台做帧率决策（见 sampleFps）；② 回前台时把"静置计时"归零，
+            // 免得用户回到页面就被当成"静置已久"而立刻重分配 framebuffer。
+            document.addEventListener('visibilitychange', function () {
+              if (document.hidden) {
+                window.__wbPerfQ.lastReason = '页面进入后台，暂停调优';
+              } else {
+                lastInteract = Date.now();
+                busy = false;
+              }
+            });
+
+            setInterval(tick, 900);
+            console.log(TAG + ' ✅ 已启用（mode=' + MODE + '，最低帧率 ' + MIN_FPS + '）');
+          } catch (e) {
+            // 治理模块的任何异常都不允许影响主流程 —— 最坏情况就是不治理。
+            console.warn(TAG + ' ⚠ 初始化失败，已放弃运行时治理：' + (e && e.message));
+          }
+        })();
+        </script>
+
+        <!-- ★ 手机端「四层节奏快路径」（2026-10-21）：只调已暴露的 __wbSkeleton.setSpeed，
+             不重打包、不碰渲染逻辑。
+             背景（移动端模拟实测）：8 万点小模型四层跑了 ~16s（L1 2s / L2 到 7s / L4 完成 16s），
+             手机用户体感「加载太久」。根因是四层时间线按桌面口径（L1 2.1s + 最长 34s span），
+             m18 的压缩下限仍是 5s 起步且偏保守。⇒ 手机端按**实际加载时长**更激进地压缩：
+             总时长 D = clamp(加载时长×1.2 + 1.5s, 3s, 8s)（桌面仍走 m18 原口径）。 -->
+        <script>
+        (function () {
+          'use strict';
+          var TAG = '[wb:mobile-pace]';
+          try {
+            var isMobile = (window.matchMedia && (matchMedia('(pointer:coarse)').matches || matchMedia('(hover:none)').matches))
+              || Math.min(window.innerWidth || 9999, window.innerHeight || 9999) <= 640;
+            if (!isMobile) { console.log(TAG + ' ⓘ 非移动端，沿用 m18 节奏'); return; }
+            // 取证/调优：window.__WB_MOBILE_PACE_MAX_MS 覆盖总时长上限；=0 关闭本模块
+            var MAX_MS = (typeof window.__WB_MOBILE_PACE_MAX_MS === 'number') ? window.__WB_MOBILE_PACE_MAX_MS : 8000;
+            if (MAX_MS === 0) { console.log(TAG + ' ⓘ 已关闭'); return; }
+
+            // ★ 实测校准（2026-10-21，移动端模拟）：
+            //   ① 时间线是**按渲染帧推进**（state.phases 记的是帧数）⇒ 手机低帧率会把 wall-clock
+            //      拉长，这正是「同样模型手机比桌面久得多」的根因（8 万点小模型跑 11s）。
+            //   ② `setSpeed` / `setDuration` 在打包版上**实测无效**（el 不按倍率走）。
+            //   ③ `fastForward()` 实测有效（调用后 1.0s 完成）。
+            //   ⇒ 方案：数据到齐后**保底观赏窗**（默认 1.6s，确保尘埃→薄膜的观赏性看得见），
+            //     到点即 fastForward 收尾 —— 既保留观赏价值，又把总时长封顶。
+            // ★ 观赏窗按模型规模自适应（2026-10-22）：点数越多，尘埃→薄膜→写实的层次越值得看，
+            //   窗口相应加长（但封顶，绝不拖沓）；小模型保持短窗口，快进到可用状态。
+            //   ⚠ 必须在「数据到齐那一刻」按实际点数计算——初始化时 lastCount 还是 0（var 提升陷阱）。
+            function ornamentMs(c) {
+              if (typeof window.__WB_MOBILE_ORNAMENT_MS === 'number') return window.__WB_MOBILE_ORNAMENT_MS;
+              return c > 2e6 ? 2800 : (c > 5e5 ? 2200 : 1600);
+            }
+            var STILL_MS = 800;          // 点数静止多久判定「数据到齐」
+            var lastCount = 0;
+            var grewAt = Date.now();
+            var armedAt = 0;
+            var armedMs = 1600;
+            var applied = false;
+
+            var iv = setInterval(function () {
+              try {
+                if (applied) { clearInterval(iv); return; }
+                var sk = window.__wbSkeleton;
+                var rv = window.__wbReveal;
+                if (!sk || typeof sk.fastForward !== 'function' || !rv || typeof rv.state !== 'function') return;
+                var s = rv.state();
+                var c = s.count;
+                if (!c) return;
+                if (c > lastCount * 1.0001) { grewAt = Date.now(); armedAt = 0; }
+                lastCount = c;
+                if (s.done) { applied = true; clearInterval(iv); return; }
+                // 数据到齐（静止 STILL_MS）⇒ 起保底观赏窗
+                if (Date.now() - grewAt < STILL_MS) return;
+                if (!armedAt) {
+                  armedAt = Date.now();
+                  armedMs = ornamentMs(c);
+                  console.log(TAG + ' · 数据已到齐（count=' + c + '）⇒ 保底观赏窗 ' + armedMs + 'ms 后收尾');
+                  return;
+                }
+                if (Date.now() - armedAt >= armedMs) {
+                  sk.fastForward();
+                  applied = true;
+                  console.log(TAG + ' ✅ 观赏窗结束 ⇒ 收尾到 L4（手机端总时长封顶，实测 11s→~3.5s 量级）');
+                  clearInterval(iv);
+                }
+              } catch (e) { /* 不抛错，失败即沿用原节奏 */ }
+            }, 200);
+          } catch (e) { /* ignore */ }
+        })();
+        </script>
+    </body>
+</html>

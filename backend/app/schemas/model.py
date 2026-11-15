@@ -53,7 +53,8 @@ class ModelBase(BaseModel):
     """模型基础Schema"""
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
-    category: ModelCategory = ModelCategory.OTHER
+    # ★ 2026-11-10：分类放开为字符串（支持后台自定义新增类型），默认 other
+    category: str = Field('other', max_length=20)
     format: ModelFormat
     model_url: str
     thumbnail_url: Optional[str] = None
@@ -64,7 +65,10 @@ class ModelBase(BaseModel):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: bool = False
+    homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
+    show_in_mobile: Optional[bool] = False  # ★ 是否同步到手机端 App（None 安全：兼容旧数据未回填）
+    mobile_visible: Optional[bool] = True  # ★ 手机端 App 是否可见（L2 显示，与 show_in_mobile 解耦）
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
     stream_url: Optional[str] = None  # 流式渲染URL
@@ -83,7 +87,7 @@ class ModelUpdate(BaseModel):
     """更新模型Schema"""
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
-    category: Optional[ModelCategory] = None
+    category: Optional[str] = Field(None, max_length=20)  # ★ 允许自定义分类
     thumbnail_url: Optional[str] = None
     tags: Optional[List[str]] = None
     metadata_json: Optional[Dict[str, Any]] = None
@@ -94,7 +98,10 @@ class ModelUpdate(BaseModel):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: Optional[bool] = None
+    homepage_added: Optional[bool] = None
     show_in_gallery: Optional[bool] = None
+    show_in_mobile: Optional[bool] = None  # ★ 是否同步到手机端 App
+    mobile_visible: Optional[bool] = None  # ★ 手机端 App 是否可见
     sort_order: Optional[int] = None
     model_url_fallback: Optional[str] = None
     stream_url: Optional[str] = None
@@ -128,21 +135,52 @@ class ModelResponse(ModelBase):
     icon: Optional[str] = None
     color_hex: Optional[str] = None
     show_on_homepage: bool = False
+    homepage_added: bool = False  # 是否已加入首页配置
     show_in_gallery: bool = False
+    show_in_mobile: Optional[bool] = False  # ★ 是否同步到手机端 App（None 安全：兼容旧数据未回填）
+    mobile_visible: Optional[bool] = True  # ★ 手机端 App 是否可见（L2 显示，与 show_in_mobile 解耦）
     sort_order: int = 0
     model_url_fallback: Optional[str] = None
 
     has_streaming: bool = False  # 磁盘上是否有 meta.json + .webp 流式渲染文件
     has_lod: bool = False         # 是否有 lod-meta.json 渐进式 LOD 格式文件
+    # ★ LOD 包总字节（lod-meta.json + 其声明的分块）。与 file_size（源包体积）是两个口径：
+    #   走 LOD 通道时客户端下载的是这个包，不是源包。缺省 None = 未取到（前端回退显示源体积）。
+    lod_size_bytes: Optional[int] = None
+    # ★ 2026-10-29 行走模式：与模型同目录的碰撞体 URL（scene.voxel.json / scene.collision.glb）。
+    #   引擎侧要求「有碰撞体 + 场景水平 ≥5m」才放开 walk；无碰撞体时该字段为 null，
+    #   前端不传 ?collision= ⇒ 引擎 walkAllowed=false ⇒ 行走按钮不渲染。
+    collision_url: Optional[str] = None
+    has_collision: bool = False   # 是否带碰撞体（= collision_url 非空，供列表徽标/调试用）
+    # ★ 2026-10-29：碰撞体候选信息（上传时探针结果，缓存在 metadata_json.collision）
+    #   {eligible, reason, horizontal:[x,z], size:[x,y,z], suggest_fill, probed_at, ...}
+    #   eligible=false 且 reason=horizontal_too_small 时，列表显示「不适用 · 水平 <5m」
+    collision_meta: Optional[dict] = None
+    # 碰撞体生成任务状态（ConvertTask.target_format='collision' 聚合，供列表显示生成中/排队中/失败）
+    collision_task: Optional[dict] = None
+    stream_format: Optional[str] = None  # ★ 具体流式/LOD 格式：'lod-sog'(octree 分级流式) 等；前端据此走 octree 渲染通道
+    # ★ 2026-10-18：LOD 转换任务状态（convert_tasks.model_id 聚合，单一真源）
+    #   {task_id, status, progress, message}；status ∈ running/queued/partial/paused/failed。
+    #   列表「流式渲染」列据此展示「转换中 xx% / 转换失败」，覆盖上传自动/行内/批量三条路径。
+    lod_task: Optional[dict] = None
 
     class Config:
         from_attributes = True
 
     @staticmethod
     def _fix_model_url(url: str) -> str:
-        """将本地绝对路径转为 /static-models/ URL 路径"""
-        if not url or url.startswith('/') or url.startswith('http'):
+        """将本地绝对路径转为 /static-models/ URL 路径。
+
+        ★ 额外兜底：把 Windows 反斜杠统一为正斜杠。
+          后端部分逻辑用 os.path.join 拼接相对路径后直接入库，Windows 上会产出
+          /static-models/supersplat\\<id>\\meta.json 这类 URL，而 HTTP 路径只认
+          正斜杠，会导致模型 404（且此类脏数据不会被其他分支修复）。
+          对站点内 URL 仅替换分隔符，不影响缩略图查询串（如 ?t=xxx）。
+        """
+        if not url or url.startswith('http'):
             return url
+        if url.startswith('/'):
+            return url.replace('\\', '/')
         from pathlib import Path
         try:
             url_path = Path(url).resolve()
@@ -160,7 +198,6 @@ class ModelResponse(ModelBase):
         并对枚举字段做容错，避免单条脏数据导致整个列表接口 500。"""
         # 枚举合法值集合
         valid_formats = {f.value for f in ModelFormat}
-        valid_categories = {c.value for c in ModelCategory}
         valid_status = {s.value for s in ModelStatus}
 
         def _safe_enum(value, valid_set, default):
@@ -175,8 +212,6 @@ class ModelResponse(ModelBase):
             # 枚举容错（dict 输入）
             if 'format' in data:
                 data['format'] = _safe_enum(data['format'], valid_formats, 'glb')
-            if 'category' in data:
-                data['category'] = _safe_enum(data['category'], valid_categories, 'other')
             if 'status' in data:
                 data['status'] = _safe_enum(data['status'], valid_status, 'pending')
         else:
@@ -188,12 +223,23 @@ class ModelResponse(ModelBase):
             # 枚举容错（ORM 输入）
             for field, valid_set, default in (
                 ('format', valid_formats, 'glb'),
-                ('category', valid_categories, 'other'),
                 ('status', valid_status, 'pending'),
             ):
                 cur = getattr(data, field, None)
                 if cur is not None and cur not in valid_set:
                     setattr(data, field, default)
+        # ★ 流式子格式派生（2026-10-10）：Model3D 无独立 stream_format 列，
+        #   其值存在 metadata_json.stream_format；在此派生后 from_attributes 即可回填，
+        #   供前端在模型列表明确标识 LOD / SOG 等流式类型，避免混淆「哪个流式模型」。
+        meta = getattr(data, 'metadata_json', None)
+        if isinstance(meta, dict):
+            sf = meta.get('stream_format')
+            if not sf and getattr(data, 'format', None) == 'streaming':
+                sf = 'sog-bundle'  # 旧式 meta.json 打包 SOG 默认归类
+            if sf:
+                data.stream_format = sf
+                if sf == 'lod-sog':
+                    data.has_lod = True
         return data
 
 

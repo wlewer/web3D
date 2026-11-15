@@ -16,12 +16,10 @@ API域名: ai3d.tencentcloudapi.com
 认证方式：SecretId + SecretKey（TC3-HMAC-SHA256签名）
 """
 import time
-import uuid
 import base64
 import asyncio
-import json
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable, List
+from typing import Dict, Any, Optional, Callable
 import logging
 import aiohttp
 from PIL import Image
@@ -123,6 +121,71 @@ class Hunyuan3DCloudService:
             f"region={self.region}, site={config['desc']}"
         )
     
+    # 腾讯混元3D API 允许的图片单边分辨率范围
+    MIN_RESOLUTION = 128
+    MAX_RESOLUTION = 5000
+
+    @staticmethod
+    def _resize_image_if_needed(image_data: bytes, max_resolution: int = 5000) -> tuple:
+        """
+        检查图片分辨率，如果超过限制则等比缩放。
+        
+        腾讯混元3D API 要求单边分辨率在 [128, 5000] 范围内。
+        如果图片任一边超过 max_resolution，则等比缩放至该限制。
+        
+        Args:
+            image_data: 原始图片字节数据
+            max_resolution: 最大允许的单边分辨率
+            
+        Returns:
+            (处理后的图片字节数据, resize_info dict or None)
+            resize_info = {'original': (w,h), 'resized': (w,h), 'ratio': float} | None
+        """
+        from io import BytesIO
+        
+        try:
+            img = Image.open(BytesIO(image_data))
+            width, height = img.size
+            max_dim = max(width, height)
+            
+            if max_dim <= max_resolution:
+                logger.info(f"[Hunyuan3D Cloud] 图片分辨率 {width}x{height} 在限制内，无需缩放")
+                return image_data, None
+            
+            # 等比缩放
+            ratio = max_resolution / max_dim
+            new_width = int(width * ratio)
+            new_height = int(height * ratio)
+            
+            logger.warning(
+                f"[Hunyuan3D Cloud] 图片分辨率 {width}x{height} 超过限制 {max_resolution}，"
+                f"自动等比缩放至 {new_width}x{new_height} (ratio={ratio:.4f})"
+            )
+            
+            # 保持原始格式（若无法确定则用 PNG）
+            original_format = img.format or 'PNG'
+            if original_format.upper() in ('JPG', 'JPEG'):
+                save_format = 'JPEG'
+            elif original_format.upper() == 'WEBP':
+                save_format = 'WEBP'
+            else:
+                save_format = 'PNG'
+            
+            resized_img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+            
+            # 转回 bytes
+            output_buffer = BytesIO()
+            resized_img.save(output_buffer, format=save_format)
+            return output_buffer.getvalue(), {
+                'original': (width, height),
+                'resized': (new_width, new_height),
+                'ratio': round(ratio, 4)
+            }
+            
+        except Exception as e:
+            logger.warning(f"[Hunyuan3D Cloud] 图片分辨率检测失败（将使用原始图片）: {e}")
+            return image_data, None
+
     async def generate(
         self,
         image_path: str,
@@ -131,26 +194,32 @@ class Hunyuan3DCloudService:
         result_format: str = "GLB",
         progress_callback: Optional[callable] = None,  # 进度回调函数，参数为 progress 0-100
         multi_view_images: Optional[Dict[str, str]] = None,  # {view_type: base64_data}
-        enable_pbr: Optional[bool] = None  # 是否开启PBR材质
+        enable_pbr: Optional[bool] = None,  # 是否开启PBR材质
+        face_count: Optional[int] = None,    # 模型面数（3000-1500000；None/0=使用SDK默认）
     ) -> Dict[str, Any]:
         """
         从图片生成3D模型
-        
+
         Args:
             image_path: 输入图片路径
             output_path: 输出GLB文件路径
             prompt: 可选的文本提示
             result_format: 输出格式（glb/obj）
             multi_view_images: 多视角图片base64字典（仅专业版3.1支持）；
-                                键: 'left', 'right', 'back'；值: base64编码
+                               键: 'left', 'right', 'back'；值: base64编码
             enable_pbr: 是否开启PBR材质（仅专业版3.1支持）
-            
+            face_count: 3D模型面数，3000-1500000，越大细节越清晰；
+                        仅 pro 版本生效；None 或 0 表示不设置（用 SDK 默认 500000）
+
         Returns:
             dict: {
                 'success': bool,
                 'output_path': str,
                 'generation_time': float,
-                'error': str (if failed)
+                'error': str (if failed),
+                'error_code': str (if failed),
+                'image_resized': dict or None — 主图缩放信息 {'original':(w,h), 'resized':(w,h), 'ratio':float},
+                'multi_view_resized': dict or None — 多视角缩放信息 {view_type: {...}},
             }
         """
         try:
@@ -160,7 +229,23 @@ class Hunyuan3DCloudService:
             # 1. 读取图片并转为base64
             with open(image_path, 'rb') as f:
                 image_data = f.read()
+            
+            # 1.5 检查并自动缩放图片分辨率（腾讯云限制128-5000）
+            image_data, main_resize_info = self._resize_image_if_needed(image_data, self.MAX_RESOLUTION)
+            
             image_base64 = base64.b64encode(image_data).decode('utf-8')
+            
+            # 1.6 同样处理多视角图片（如果有的话），收集所有缩放信息
+            multi_view_resize_infos = {}
+            if multi_view_images:
+                resized_views = {}
+                for view_type, view_b64 in multi_view_images.items():
+                    view_bytes = base64.b64decode(view_b64)
+                    view_bytes, view_resize_info = self._resize_image_if_needed(view_bytes, self.MAX_RESOLUTION)
+                    resized_views[view_type] = base64.b64encode(view_bytes).decode('utf-8')
+                    if view_resize_info:
+                        multi_view_resize_infos[view_type] = view_resize_info
+                multi_view_images = resized_views
             
             logger.info(f"[Hunyuan3D Cloud] 图片已编码: {len(image_base64)} bytes")
             
@@ -170,7 +255,8 @@ class Hunyuan3DCloudService:
                 prompt=prompt,
                 result_format=result_format,
                 multi_view_images=multi_view_images,
-                enable_pbr=enable_pbr
+                enable_pbr=enable_pbr,
+                face_count=face_count
             )
             
             logger.info(f"[Hunyuan3D Cloud] 任务已提交: {task_id}")
@@ -217,7 +303,9 @@ class Hunyuan3DCloudService:
                 'output_path': str(output_path),
                 'generation_time': elapsed,
                 'task_id': task_id,
-                'file_size': file_size
+                'file_size': file_size,
+                'image_resized': main_resize_info or None,
+                'multi_view_resized': multi_view_resize_infos or None,
             }
             
         except Exception as e:
@@ -243,7 +331,8 @@ class Hunyuan3DCloudService:
         prompt: str = None,
         result_format: str = "GLB",
         multi_view_images: Optional[Dict[str, str]] = None,
-        enable_pbr: Optional[bool] = None
+        enable_pbr: Optional[bool] = None,
+        face_count: Optional[int] = None
     ) -> str:
         """提交3D生成任务（使用腾讯云官方SDK）
         
@@ -304,6 +393,11 @@ class Hunyuan3DCloudService:
             # 设置PBR材质（仅专业版3.1支持）
             if enable_pbr is not None and self.version == "pro":
                 req.EnablePBR = enable_pbr
+
+            # 设置模型面数（仅专业版支持，直接决定网格细节密度；范围 3000-1500000）
+            if face_count and self.version == "pro":
+                req.FaceCount = int(face_count)
+                logger.info(f"[Hunyuan3D Cloud] 设置 FaceCount={face_count}（最高清晰度）")
             
             # 调用API（在线程池中执行，避免阻塞事件循环）
             if self.version == "pro":

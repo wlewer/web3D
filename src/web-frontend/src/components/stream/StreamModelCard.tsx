@@ -2,6 +2,16 @@
 // 画廊/首页/弹框通用：poster → iframe 渐进加载 → 镜头恢复 → 揭海报
 import { useState, useEffect, useMemo, useRef, useCallback, createContext, useContext } from 'react';
 import './StreamModelCard.css';
+import type { RenderConfig } from '../../types/render-config';
+import { getEngineBase } from '../../utils/apiConfig';
+import type { NavEngineConfig } from '../../types/template';
+// ★ 统一版本解析层（OK 渲染引擎插件化方案 §3.9.4）：首页/画廊的流式卡片必须从此取路径，
+//   否则会绕过后台菜单引擎版本绑定（HomePage 此前就因未透传 menuEngine 而永远用 viewer26）。
+import { resolveViewer } from '../../core/template/resolveViewer';
+import { usePageContext } from '../../core/template/PageContext';
+import { getT } from '../../i18n';
+// ★ 2026-10-18：camera_params 宽容解析单一真源（DB 存量有无引号键脏数据）
+import { parseCameraParamsLoose } from '@/utils/cameraParams';
 
 export type StreamPhase = 'idle' | 'connecting' | 'rendering' | 'settling' | 'ready' | 'error';
 
@@ -59,7 +69,18 @@ export function StreamCacheProvider({ children }: { children: React.ReactNode })
 const FRAME_DELAYS = [300, 800, 2000, 4000];
 
 // 流式查看器入口： supersplat-viewer 流式分支
-export const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大 .webp 走代理慢 ~11 倍）
+//   注意：不能在模块顶层求值（bootstrap 的 applyServerEndpoint 是异步的，
+//   顶层求值会早于 localStorage 写入），改为运行时函数，每次取最新被地址。
+export function getViewerBase(): string {
+  // ★ 灰度开关（2026-11-12）：?viewer=next 时切到「官方 supersplat 1.29」，默认行为不变
+  try {
+    const v = new URL(window.location.href).searchParams.get('viewer');
+    // 与 ShowcasePage 同一落点：走标准化适配层（机位/modelTransform 由桥接翻译）
+    if (v === 'next') return `${getEngineBase()}/app/viewer-bridge/supersplat-next/index.html`;
+  } catch { /* ignore */ }
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
 
 export interface StreamModelSource {
   id: string;
@@ -83,6 +104,156 @@ export interface StreamModelCardProps {
   onReady?: () => void;
   onError?: (error?: string) => void;
   className?: string;
+  /** 单模型渲染覆盖配置（来自 metadata_json.renderConfig）；仅显式设置的字段会生效 */
+  renderConfig?: RenderConfig;
+  /**
+   * ★ 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）：来自 nav_menus.config.render_engine。
+   *   传入后本卡片的 iframe 路径由 resolveViewer 解析（受 URL ?engine= > 菜单 > 全局 stable > 兜底 控制），
+   *   使后台菜单绑定的引擎版本对首页流式卡片生效。不传则跟随全局 stable（默认 viewer26）。
+   */
+  menuEngine?: NavEngineConfig | null;
+}
+
+// 计算"完整 bbox 帧相机"：与官方 viewer26 的 createFrameCamera 同款公式，
+// 用于在缺少用户已保存镜头时，给流式模型固化一个稳定相机，避免加载期
+// bbox 增量触发 figure-8 飘移动画 -> 末帧跳变到"萎缩一团"。
+// 取 bbox：SOG(meta.json) -> means.mins/maxs；Streamed SOG(lod-meta.json) -> tree.bound.min/max
+export interface FrameCamera { position: number[]; target: number[]; fov: number; }
+const DEFAULT_FOV = 55;
+
+/**
+ * ★★ 相机参数「有效性」判定（单一真源，2026-10-01）。
+ *
+ * 【为什么需要它】此前判断"有没有相机"用的是**字符串真值**（`cameraParams` 非空即为有），
+ *   而 DB 里 camera_params 是多形状混存（见 utils/cameraParams.ts：长键 {position,angles/target,
+ *   distance,fov} / 短键 {p,a,d,f,ap,at,cm} / 脏数据），只要存了**任何**值，
+ *   旧逻辑就认定"有相机" ⇒ **永不**预取 meta.json 算兜底相机；
+ *   而 URL 构造侧又转换不出有效相机 ⇒ **两侧皆空** ⇒ 引擎按**增量 bbox** 自动 fit
+ *   ⇒ 加载期 figure-8 飘移 ⇒ 末帧跳到「中央小簇 + 近点巨斑」=「萎缩一团」。
+ *
+ * 【判据】必须同时满足：能解析出 **position**（或短键 p）**且**能得出**朝向**
+ *   （angles / a / target 任一）。只有 position 没有朝向 = 无法定机位，等同无效。
+ *
+ * ★ 同一个 bug 曾在 ShowcasePage（:598 camParamsValid）单独修过；这里是**全面排查后**把它
+ *   提成单一真源导出，杜绝两处再各写一份判定而再次走偏。
+ */
+export function isCameraParamsUsable(raw?: string | null): boolean {
+  if (!raw) return false;
+  // ★ 2026-10-18：宽容解析（DB 存在无引号键脏数据，严格 parse 抛错会被误判为「无相机」）
+  const o: any = parseCameraParamsLoose(raw);
+  if (!o || typeof o !== 'object') return false;
+  const hasPos = Array.isArray(o.position) || Array.isArray(o.p);
+  const hasDir = Array.isArray(o.angles) || Array.isArray(o.a) || Array.isArray(o.target);
+  return hasPos && hasDir;
+}
+// ★★ meta 探测缓存（2026-10-16 请求风暴收口，对齐 lodPrefetch.ts 的模块级去重标准）：
+//   此前 computeFrameCamera 每次组件挂载都裸 fetch —— 同一模型在首页卡片 / Showcase 双入口
+//   重复拉取，404（DB stream_url 与磁盘产物错位）也在每次挂载重试，Network 面板出现成片
+//   meta.json 404。规则：
+//   · 同 URL 并发共享同一个 Promise（首屏 N 张卡片只发 1 个请求）；
+//   · 成功结果整会话缓存（bbox 相机对同一清单是确定值，无需重算）；
+//   · 404/解析失败记否定缓存，本会话不再重试同一坏地址；
+//   · 404 时对同目录另一份清单（meta.json ↔ lod-meta.json）做一次兜底探测并互为缓存。
+const frameCameraCache = new Map<string, Promise<FrameCamera | null>>();
+const frameCameraNegCache = new Set<string>();
+
+function toAbsoluteMetaUrl(metaUrl: string): string {
+  return metaUrl.startsWith('http')
+    ? metaUrl
+    : `${window.location.origin}${metaUrl.startsWith('/') ? '' : '/'}${metaUrl}`;
+}
+
+/** 同目录另一份流式清单（meta.json ↔ lod-meta.json）；非清单后缀返回 null */
+function siblingMetaUrl(absUrl: string): string | null {
+  try {
+    const u = new URL(absUrl);
+    if (/\/meta\.json$/i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/meta\.json$/i, '/lod-meta.json');
+      return u.toString();
+    }
+    if (/\/lod-meta\.json$/i.test(u.pathname)) {
+      u.pathname = u.pathname.replace(/\/lod-meta\.json$/i, '/meta.json');
+      return u.toString();
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+/** 单次探测：fetch 一份清单并解析 bbox 相机；网络失败/404/无 bbox 字段一律返回 null */
+async function fetchFrameCameraFrom(abs: string): Promise<FrameCamera | null> {
+  try {
+    const res = await fetch(abs);
+    if (!res.ok) return null;
+    const json = await res.json();
+    let min: number[] | undefined, max: number[] | undefined;
+    let isLogDomain = false;
+    if (json?.means?.mins && json?.means?.maxs) {
+      min = json.means.mins; max = json.means.maxs;
+      // ★★ 2026-10-13「海报揭开后萎缩一团/碎屑」收口 + 2026-10-18 误判修正：
+      //   **仅当是真正的 SOG bundle（means.files 存在，量化分片清单）才做 log 域展开**——
+      //   引擎 GSplatSogData（vendor-engine.js:35980 calcAabb）只对 SOG 做
+      //   v=sign(x)·ln(|x|+1) 编码、invLog=sign(v)(exp|v|−1) 解码，且 loadSogs.ts:1331
+      //   要求 SOG meta 必须有 means.files 才认作 SOG。
+      //   部分流式/非 SOG 的 meta 的 means.mins/maxs **本就是世界坐标**（如诚品 ±4.7），
+      //   若一律按 log 域展开会被错误膨胀到 ±124m ⇒ fbDist≈268 ⇒ 把合法近景机位
+      //   误判为「深入模型内部」而拒收。故：有 means.files ⇒ 真 SOG ⇒ 展开；否则
+      //   按世界坐标裸算 bbox（与引擎实际渲染口径一致）。
+      isLogDomain = Array.isArray((json.means as any)?.files);
+    } else if (json?.tree?.bound?.min && json?.tree?.bound?.max) {
+      min = json.tree.bound.min; max = json.tree.bound.max;   // LOD lod-meta.json：世界坐标，不展开
+    }
+    if (!min || !max) return null;
+    if (isLogDomain) {
+      const expand = (w: number) => Math.sign(w) * (Math.exp(Math.abs(w)) - 1);
+      min = min.map(expand);
+      max = max.map(expand);
+    }
+    const center = [ (min[0]+max[0])/2, (min[1]+max[1])/2, (min[2]+max[2])/2 ];
+    const he = [ (max[0]-min[0])/2, (max[1]-min[1])/2, (max[2]-min[2])/2 ];
+    const halfLen = Math.hypot(he[0], he[1], he[2]);
+    const fov = DEFAULT_FOV * Math.PI / 180;
+    const distance = halfLen / Math.sin(fov / 2);
+    const dir = [2, 1, 2]; const dlen = Math.hypot(dir[0], dir[1], dir[2]);
+    const pos = [
+      center[0] + dir[0]/dlen * distance,
+      center[1] + dir[1]/dlen * distance,
+      center[2] + dir[2]/dlen * distance,
+    ];
+    return { position: pos, target: center, fov: DEFAULT_FOV };
+  } catch { return null; }
+}
+
+export function computeFrameCamera(metaUrl: string): Promise<FrameCamera | null> {
+  if (!metaUrl) return Promise.resolve(null);
+  const abs = toAbsoluteMetaUrl(metaUrl);
+  const cached = frameCameraCache.get(abs);
+  if (cached) return cached;
+
+  const probe = (async () => {
+    let result: FrameCamera | null = null;
+    if (!frameCameraNegCache.has(abs)) {
+      result = await fetchFrameCameraFrom(abs);
+      if (!result) frameCameraNegCache.add(abs); // 404/解析失败：本会话不再重试
+    }
+    // ★ 兜底：DB stream_url 与磁盘产物错位（如 LOD 化后 stream_url 仍指 meta.json）时，
+    //   对同目录另一份清单做一次探测，消除「有 lod-meta 却拿不到 bbox 相机」的静默失效。
+    if (!result) {
+      const sib = siblingMetaUrl(abs);
+      if (sib && !frameCameraNegCache.has(sib)) {
+        const sibKey = sib;
+        const sibProbe = fetchFrameCameraFrom(sib).then((c) => {
+          if (!c) frameCameraNegCache.add(sibKey);
+          return c;
+        });
+        frameCameraCache.set(sibKey, sibProbe); // 兄弟结果同样进缓存，他人命中零请求
+        result = await sibProbe;
+      }
+    }
+    return result;
+  })();
+
+  frameCameraCache.set(abs, probe);
+  return probe;
 }
 
 // 构造 iframe 加载地址：统一通过查询参数把流式 url / 缩略图 / 相机参数传给 viewer
@@ -92,16 +263,65 @@ export function buildViewerSrc(
   cameraParams?: string,
   isModal?: boolean,
   autoRotate?: boolean,
-  autoRotateSpeed?: number
+  autoRotateSpeed?: number,
+  renderConfig?: RenderConfig,
+  viewerBase: string = getViewerBase()
 ): string {
-  const url = new URL(VIEWER_BASE, window.location.origin);
-  // 注意：不要手动 encodeURIComponent，URL 对象会自动处理
-  url.searchParams.set('url', streamUrl);
+  const url = new URL(viewerBase, window.location.origin);
+  // ★ 引擎(supersplat-viewer26/index.html)只读 ?content= 参数，之前用 url= 引擎不识别，
+  //   会回退到默认 ./scene.compressed.ply 场景。修正为 content=。
+  url.searchParams.set('content', streamUrl);
+  // ★ 灰度默认预算（2026-11-13）：官方内核不带 budget 会全量加载（首帧 4s+）；
+  //   默认（viewer26）路径不受影响。显式 ?budget= 优先。
+  try {
+    const _v = new URL(window.location.href).searchParams.get('viewer');
+    if (_v === 'next') {
+      const _b = new URLSearchParams(window.location.search).get('budget');
+      url.searchParams.set('budget', _b || '2');
+    }
+  } catch { /* 非浏览器环境忽略 */ }
+  // ★★ 2026-10-15 修「PLY 卡片萎缩一团 / 满屏大光斑 + m19 no-patch 警告」：
+  //   本入口此前不传 webgl=1 ⇒ 有 navigator.gpu 的浏览器一律走 WebGPU/WGSL hybrid 路径，
+  //   而 m13~m15 四层链路只注入 GLSL ⇒ 零接管（m19 实锤警告）⇒ 原生大高斯粗层直接铺满
+  //   ⇒「萎缩一团 + 大光斑 + 无四层渐进」，且 m16 相机首波（octree 专用）也不存在。
+  //   对齐 index.html 的唯一判据（与引擎 GSplatHandler._getParser 同口径）：
+  //   LOD 内容（lod-meta.json / .octree）必须走 WebGPU（octree 只有 hybrid 渲染器能完整呈现，
+  //   强传 webgl 反而残缺）；非 LOD（.ply/.spz/.sog 等）强制 webgl=1 ⇒ GLSL 四层接管 + 相机链路生效。
+  //   （与 ShowcasePage 843-846、Gallery buildViewerSrc 180 行、后台预览口径一致。）
+  try {
+    const base = String(streamUrl).split('?')[0].split('/').pop() || '';
+    const isLodContent = /^lod-meta\.json$/i.test(base) || /\.octree$/i.test(base);
+    if (!isLodContent) url.searchParams.set('webgl', '1');
+  } catch { /* fail-soft：解析失败保持原行为 */ }
+  // ★ 透传「真实环境自检器」开关（2026-10-01）：父页面 URL 带 ?wbselftest=1 ⇒ 引擎 iframe 内
+  //   m20 自检器启动（真机 GPU 量化 L1→L4，页面左上角出报告）。本机浏览器自动化被拦，验证借真机完成。
+  try {
+    if (new URLSearchParams(window.location.search).has('wbselftest')) {
+      url.searchParams.set('wbselftest', '1');
+    }
+  } catch { /* 非浏览器环境（SSR/测试）忽略 */ }
   if (thumbnailUrl) {
     url.searchParams.set('poster', thumbnailUrl);
   }
-  if (cameraParams) {
+  // ★★ 2026-10-17 修复「萎缩成一团」：仅当用户已保存且**可用**的镜头才传 ?camera=。
+  //   不再传 bbox 兜底相机（其按 means.min/max 算，被飞点撑爆→相机推到 268 远→模型缩成小簇）。
+  //   不传 camera 时引擎用 sceneBound 紧凑盒（m10-renderer 离群抑制 124→16.5）自动取景，
+  //   实测艺术展 d=24.86、模型填满画面（正确）。用户保存镜头仍最高优先保留。
+  if (cameraParams && isCameraParamsUsable(cameraParams)) {
     url.searchParams.set('camera', cameraParams);
+  }
+  // ★ 叠加"编辑渲染"配置（单模型覆盖）：仅当管理员显式设置时才覆盖，避免影响 Showcase 已保存镜头
+  if (renderConfig?.camera?.fov != null) {
+    let camObj: Record<string, any> = {};
+    if (cameraParams) {
+      try { camObj = JSON.parse(cameraParams); } catch { camObj = {}; }
+    }
+    camObj = { ...camObj, f: renderConfig.camera.fov };
+    url.searchParams.set('camera', JSON.stringify(camObj));
+  }
+  // ★ 模型变换（旋转/位置/缩放）：修正数据源坐标系导致的倒立/侧躺/偏移
+  if (renderConfig?.modelTransform) {
+    url.searchParams.set('modelTransform', JSON.stringify(renderConfig.modelTransform));
   }
   if (isModal) {
     url.searchParams.set('modal', '1');
@@ -124,15 +344,40 @@ export function StreamModelCard({
   onReady,
   onError,
   className = '',
+  menuEngine = null,
+  renderConfig,
 }: StreamModelCardProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const streamCache = useStreamCache();
+  const t = getT();
   const modelId = model.id || model.modelUrl || '';
 
   const cachedEntry = streamCache.get(modelId);
   const initialPhase: StreamPhase = cachedEntry?.phase || 'idle';
 
   const [phase, setPhase] = useState<StreamPhase>(initialPhase);
+
+  // ★ 阶段 7：消费模板级引擎（来自 context.templateEngine），优先级低于菜单级 menuEngine
+  const templateEngine = usePageContext()?.templateEngine ?? null;
+
+  // ★ 统一版本解析层（§3.9.4）：首屏用内置兜底路径（getViewerBase=viewer26），
+  //   解析完成后升级到菜单/全局 stable 指定的版本。与 GalleryPage 模式一致。
+  //   ★ 阶段 7：同时透传 templateEngine（模板级引擎），resolveViewer 优先级链处理 菜单 > 模板 > 全局。
+  //   依赖用原始值（engine_key/version/viewer_path）入依赖，避免对象引用导致无限重解析。
+  const [viewerBase, setViewerBase] = useState<string>(getViewerBase());
+  const meKey = menuEngine?.engine_key ?? '';
+  const meVer = menuEngine?.version ?? '';
+  const mePath = menuEngine?.viewer_path ?? '';
+  const tplKey = templateEngine?.engine_key ?? '';
+  const tplVer = templateEngine?.version ?? '';
+  useEffect(() => {
+    let cancelled = false;
+    resolveViewer({ engineType: 'iframe', menuEngine, templateEngine: tplKey ? { engine_key: tplKey, version: tplVer || undefined } : null })
+      .then((res) => { if (!cancelled) setViewerBase(res.viewerPath || getViewerBase()); })
+      .catch(() => { /* 解析失败保持兜底 */ });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meKey, meVer, mePath, tplKey, tplVer]);
   const phaseRef = useRef<StreamPhase>(phase);
   const hasFirstFrameRef = useRef(false);
   const mountTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -292,7 +537,7 @@ export function StreamModelCard({
             <span className="stream-model-card__icon">{categoryIcon}</span>
             <span className="stream-model-card__label">{categoryLabel}</span>
           </div>
-          <div className="stream-model-card__error">流式地址缺失</div>
+          <div className="stream-model-card__error">{t.system.streamUrlMissing}</div>
         </div>
       </div>
     );
@@ -319,10 +564,10 @@ export function StreamModelCard({
           </div>
           <div className="stream-model-card__spinner" />
           <div className="stream-model-card__status">
-            {phase === 'idle' && '等待播放'}
-            {phase === 'connecting' && '连接流式服务…'}
-            {phase === 'rendering' && '渲染首帧…'}
-            {phase === 'settling' && '恢复镜头…'}
+            {phase === 'idle' && t.system.waitingToPlay}
+            {phase === 'connecting' && t.system.connectingStream}
+            {phase === 'rendering' && t.system.renderingFirstFrame}
+            {phase === 'settling' && t.system.restoringCamera}
           </div>
         </div>
       )}
@@ -336,7 +581,7 @@ export function StreamModelCard({
           </div>
           <div
             className="stream-model-card__error"
-            title={hasFirstFrame ? '模型已渲染，点击关闭提示' : '点击重试'}
+            title={hasFirstFrame ? getT().viewer.streamRenderedHint : getT().viewer.clickRetry}
             onClick={() => {
               if (hasFirstFrame) {
                 // 已渲染：关闭错误提示，保留 iframe 交互
@@ -348,7 +593,7 @@ export function StreamModelCard({
               }
             }}
           >
-            {hasFirstFrame ? '加载异常，点击继续交互' : '加载失败，请重试'}
+            {hasFirstFrame ? t.system.loadErrorContinue : t.system.loadFailedRetry}
           </div>
         </div>
       )}
@@ -357,7 +602,7 @@ export function StreamModelCard({
         <iframe
           ref={iframeRef}
           className="stream-model-card__iframe"
-          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed)}
+          src={buildViewerSrc(streamUrl, model.thumbnailUrl, model.cameraParams, false, autoRotate, autoRotateSpeed, renderConfig, viewerBase)}
           title={model.name}
           allow="autoplay; fullscreen"
           referrerPolicy="no-referrer"

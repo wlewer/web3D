@@ -29,13 +29,6 @@ declare global {
   }
 }
 
-// LOD 预算配置
-const LOD_BUDGETS: Record<DeviceTier, number> = {
-  high: 6_000_000,
-  medium: 3_000_000,
-  low: 1_000_000,
-};
-
 // 后处理配置
 const POST_PROCESSING_CONFIG: Record<DeviceTier, { enabled: boolean; bloomStrength: number }> = {
   high: { enabled: true, bloomStrength: 0.35 },
@@ -106,7 +99,6 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
   private fallbackPoints: THREE.Points | null = null;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
-  private postProcessingEnabled: boolean = false;
 
   get fps(): number { return this._fps; }
   get isReady(): boolean { return this._isReady; }
@@ -164,7 +156,6 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
 
   private setupPostProcessing(w: number, h: number): void {
     const config = POST_PROCESSING_CONFIG[this.deviceTier];
-    this.postProcessingEnabled = config.enabled;
     if (!config.enabled || !this.renderer || !this.scene || !this.camera) return;
 
     this.composer = new EffectComposer(this.renderer);
@@ -174,12 +165,11 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
     this.composer.addPass(new OutputPass());
   }
 
-  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+  async loadModel(url: string, _options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
     if (!this.scene || !this.renderer) throw new Error('MKelloGGEngineAdapter 未 mount');
     this.clearModel();
 
     const ext = (url.split('?')[0] || '').toLowerCase();
-    const signal = options?.signal;
 
     if (ext.endsWith('.ksplat') || ext.endsWith('.rad')) {
       const ksplatLoaded = await loadKSplatViewer();
@@ -226,7 +216,7 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
     // 重建后处理管线以适应新性能等级
     if (this.bloomPass) this.bloomPass.strength = config.bloomStrength;
     if (this.composer) {
-      this.composer.enabled = config.enabled;
+      (this.composer as any).enabled = config.enabled;
     } else if (config.enabled && this.renderer && this.scene && this.camera) {
       // 性能等级从 low 切换到 high/medium：重新创建后处理
       const w = this.renderer.domElement.width;
@@ -244,8 +234,8 @@ export class MKelloGGEngineAdapter implements EngineAdapter {
       // KSplatViewer 接管渲染时，跳过 Three.js 渲染以节省 GPU
       const ksplatActive = !!this.ksplatViewer;
       if (!ksplatActive && this.renderer && this.scene && this.camera) {
-        if (this.composer?.enabled) {
-          this.composer.render();
+        if ((this.composer as any)?.enabled) {
+          (this.composer as any)?.render?.();
         } else {
           this.renderer.render(this.scene, this.camera);
         }

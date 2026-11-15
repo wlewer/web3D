@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "src_dur": 30.0,
+      "cv2_dur": 30.0,
+      "fps": 4,
+      "ffmpeg_fps_frames": 120,
+      "cv2_seek_frames": 120,
+      "formula_floor_plus1": 121,
+      "formula_ceil_minus_eps": 120
+    },
+    {
+      "src_dur": 28.55,
+      "cv2_dur": 28.5667,
+      "fps": 4,
+      "ffmpeg_fps_frames": 114,
+      "cv2_seek_frames": 115,
+      "formula_floor_plus1": 115,
+      "formula_ceil_minus_eps": 115
+    },
+    {
+      "src_dur": 10.0,
+      "cv2_dur": 10.0,
+      "fps": 4,
+      "ffmpeg_fps_frames": 40,
+      "cv2_seek_frames": 40,
+      "formula_floor_plus1": 41,
+      "formula_ceil_minus_eps": 40
+    },
+    {
+      "src_dur": 6.0,
+      "cv2_dur": 6.0,
+      "fps": 4,
+      "ffmpeg_fps_frames": 24,
+      "cv2_seek_frames": 24,
+      "formula_floor_plus1": 25,
+      "formula_ceil_minus_eps": 24
+    },
+    {
+      "src_dur": 6.0,
+      "cv2_dur": 6.0,
+      "fps": 2.5,
+      "ffmpeg_fps_frames": 15,
+      "cv2_seek_frames": 15,
+      "formula_floor_plus1": 16,
+      "formula_ceil_minus_eps": 15
+    },
+    {
+      "src_dur": 10.0,
+      "cv2_dur": 10.0,
+      "fps": 3,
+      "ffmpeg_fps_frames": 30,
+      "cv2_seek_frames": 30,
+      "formula_floor_plus1": 31,
+      "formula_ceil_minus_eps": 30
+    },
+    {
+      "src_dur": 28.55,
+      "cv2_dur": 28.5667,
+      "fps": 5,
+      "ffmpeg_fps_frames": 143,
+      "cv2_seek_frames": 143,
+      "formula_floor_plus1": 143,
+      "formula_ceil_minus_eps": 143
+    },
+    {
+      "src_dur": 12.0,
+      "cv2_dur": 12.0,
+      "fps": 7,
+      "ffmpeg_fps_frames": 84,
+      "cv2_seek_frames": 84,
+      "formula_floor_plus1": 85,
+      "formula_ceil_minus_eps": 84
+    }
+  ],
+  "vfr": {
+    "container_fps": 30.0,
+    "declared_frames": 200,
+    "declared_duration": 6.6667,
+    "cv2_seek_frames_at_4fps": 27,
+    "ffmpeg_fps_frames_at_4fps": 27,
+    "theoretical_4fps": 27
+  }
+}

@@ -1,0 +1,38 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/HBuilderProjects/web3D/src/web-frontend[39m
+
+ [32m✓[39m src/admin/modules/scene-composer/publishGate.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/autoHotspot.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/types.motion.test.ts [2m([22m[2m26 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/types.info.test.ts [2m([22m[2m21 tests[22m[2m)[22m[32m 46[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/types.panels.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/types.cruiseHealth.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/transformMath.anchor.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/panelTemplates.test.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/components/flyControls.test.ts [2m([22m[2m28 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/types.camera.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/dropTargeting.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/components/numericInput.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/transformMath.test.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/hooks/useCanvasWorkspace.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 107[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/hooks/useInstanceMotion.test.tsx [2m([22m[2m8 tests[22m[2m)[22m[32m 71[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/hooks/useSceneSession.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 86[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/format.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m扩展名白名单仍拦截脏 URL（如 .zip / .txt），无扩展名放行
+[22m[39m[scene-composer] 模型「脏数据」不可渲染(url=.zip, format=ply)，跳过
+
+[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m★ 白名单必须与 format.ts 单一真源一致：rad / ksplat 放行（旧实现自建白名单漏了这两个）
+[22m[39m[scene-composer] 模型「fbx模型」不可渲染(url=.fbx, format=fbx)，跳过
+
+[90mstderr[2m | src/admin/modules/scene-composer/api.test.ts[2m > [22m[2mfetchModels —— 返回值归一（toModelRef）[2m > [22m[2m无扩展名 URL 退回看库声明格式：format 不可渲染则剔除
+[22m[39m[scene-composer] 模型「无扩展+不可渲染」不可渲染(url=.(无), format=fbx)，跳过
+
+ [32m✓[39m src/admin/modules/scene-composer/api.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/hooks/useSceneInstances.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 302[2mms[22m[39m
+ [32m✓[39m src/admin/modules/scene-composer/components/HealthIssues.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[32m 157[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m20 passed[39m[22m[90m (20)[39m
+[2m      Tests [22m [1m[32m248 passed[39m[22m[90m (248)[39m
+[2m   Start at [22m 07:33:49
+[2m   Duration [22m 7.11s[2m (transform 6.02s, setup 0ms, collect 16.23s, tests 989ms, environment 15.30s, prepare 4.35s)[22m
+

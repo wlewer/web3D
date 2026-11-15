@@ -35,7 +35,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 # 数据库连接配置（使用SQLite）
-DATABASE_URL = "sqlite+aiosqlite:///./web3d_test.db"
+DATABASE_URL = "sqlite+aiosqlite:///./web3d.db"
 
 # 创建异步引擎
 engine = create_async_engine(DATABASE_URL, echo=False)

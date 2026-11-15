@@ -1,0 +1,142 @@
+{
+  "1680x950": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 878,
+      "h": 852,
+      "right": 1384,
+      "bottom": 942
+    },
+    "hud": {
+      "x": 588,
+      "y": 895,
+      "w": 713,
+      "h": 34,
+      "right": 1302,
+      "bottom": 929
+    },
+    "cam": {
+      "x": 1261,
+      "y": 103,
+      "w": 110,
+      "h": 30,
+      "right": 1371,
+      "bottom": 133
+    },
+    "overlap": false,
+    "outside": false,
+    "mainOverflow": {
+      "sw": 1440,
+      "cw": 1440
+    },
+    "left": "sc-col sc-col--left",
+    "right": "sc-col sc-col--right",
+    "bodyScrollX": 0
+  },
+  "1366x768": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 564,
+      "h": 670,
+      "right": 1070,
+      "bottom": 760
+    },
+    "hud": {
+      "x": 515,
+      "y": 688,
+      "w": 546,
+      "h": 63,
+      "right": 1061,
+      "bottom": 751
+    },
+    "cam": {
+      "x": 947,
+      "y": 103,
+      "w": 110,
+      "h": 30,
+      "right": 1057,
+      "bottom": 133
+    },
+    "overlap": false,
+    "outside": false,
+    "mainOverflow": {
+      "sw": 1126,
+      "cw": 1126
+    },
+    "left": "sc-col sc-col--left",
+    "right": "sc-col sc-col--right",
+    "bodyScrollX": 0
+  },
+  "1024x768": {
+    "center": {
+      "x": 280,
+      "y": 164,
+      "w": 704,
+      "h": 596,
+      "right": 984,
+      "bottom": 760
+    },
+    "hud": {
+      "x": 289,
+      "y": 696,
+      "w": 686,
+      "h": 55,
+      "right": 975,
+      "bottom": 751
+    },
+    "cam": {
+      "x": 861,
+      "y": 177,
+      "w": 110,
+      "h": 30,
+      "right": 971,
+      "bottom": 207
+    },
+    "overlap": false,
+    "outside": false,
+    "mainOverflow": {
+      "sw": 784,
+      "cw": 784
+    },
+    "left": "sc-col sc-col--left is-collapsed",
+    "right": "sc-col sc-col--right is-collapsed",
+    "bodyScrollX": 0
+  },
+  "768x900": {
+    "center": {
+      "x": 280,
+      "y": 223,
+      "w": 448,
+      "h": 669,
+      "right": 728,
+      "bottom": 892
+    },
+    "hud": {
+      "x": 289,
+      "y": 799,
+      "w": 430,
+      "h": 84,
+      "right": 719,
+      "bottom": 883
+    },
+    "cam": {
+      "x": 605,
+      "y": 236,
+      "w": 110,
+      "h": 30,
+      "right": 715,
+      "bottom": 266
+    },
+    "overlap": false,
+    "outside": false,
+    "mainOverflow": {
+      "sw": 528,
+      "cw": 528
+    },
+    "left": "sc-col sc-col--left is-collapsed",
+    "right": "sc-col sc-col--right is-collapsed",
+    "bodyScrollX": 0
+  }
+}

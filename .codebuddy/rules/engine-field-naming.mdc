@@ -1,0 +1,44 @@
+---
+description: 引擎/模型数据字段命名规范（snake/camel 按传输方式严格分层，禁同物异名）
+alwaysApply: true
+---
+
+# 引擎 / 模型数据字段命名规范（禁同物异名）
+
+> 教训：2026-08-14 发现 `OfficialTemplateManagement` 的 `HeroModel/GalleryModelItem/ApiModelData` 接口声明 **snake_case**，但数据来自 `axiosInstance`（响应拦截器已转 **camelCase**），导致 `record.display_name` 恒为 `undefined`——编辑回填读不到自定义名、保存反而清空自定义名（真实数据丢失）。同类问题曾造成多轮 TS 红线（render_engine→renderEngine、viewerPath→viewer_path）。根因：**同一字段两套拼写、取决于传输方式，且缺乏强制约定**。
+
+## 核心原则：按「传输方式」决定字段大小写
+| 场景 | 数据形态 | 字段命名 | 示例 |
+|:---|:---|:---|:---|
+| 后端 DB / API / 响应原文 | snake | snake | `engine_key` `viewer_path` `is_active` `display_name` |
+| 前端经 `axiosInstance` 获取（拦截器已转） | camel | **camel** | `engineKey` `viewerPath` `isActive` `displayName` |
+| 前端经原生 `fetch` / `apiFetch` 获取（不转） | snake | **snake** | `engine_key` `viewer_path` `render_engine` |
+| 请求体（前端 → 后端） | snake | snake | `display_name` `color_hex` `sort_order` |
+| 解析输出类型（如 `ViewerResolution`） | — | camel | `engineType` `viewerPath` `fromBackend` |
+
+## 单一类型真源（已存在，复用勿另起）
+- `RenderEngineRecord` / `NavEngineConfig`：**snake**，对应 fetch 原始后端记录（`resolveViewer.ts`、`RouteEngineBinding`、`EngineBindingPanel`、`NavMenuManagement` 用，正确）。
+- `ViewerResolution`：**camel**，解析后输出，供组件消费（正确）。
+- axios 列表类型（`HeroModel`/`GalleryModelItem`/`ApiModelData`/`ApiModelList` 等）：**必须声明 camelCase 字段**，与 axios 实际返回一致（2026-08-14 已修正 `OfficialTemplateManagement`）。
+
+## 铁律
+1. **禁同物异名**：禁止同一逻辑字段在不同文件用不同大小写。
+2. **禁读 snake 于 axios 数据、禁读 camel 于 fetch 数据**——拿不准时 grep 该文件用的是 `axiosInstance` 还是 `apiFetch`/`fetch`。
+3. **改完跑 `tsc -b`** 验证（错名字段会立刻报 TS2339/2353）。
+4. 新增模型/引擎相关 TS 接口时，先确认数据来源（axios 还是 fetch），再决定字段大小写；并在字段旁注释来源。
+5. 后端契约（`render_engines` 表、API schema）保持 snake；前端 camel 由拦截器/手动映射保证，命名一一对应，不得创造第三套拼写。
+
+## 快速判定清单
+- 文件里 import 了 `axiosInstance` 或 `request`？→ 读取用 camel。
+- 文件里用了 `apiFetch` / `fetch(`？→ 读取用 snake（除非显式 JSON 转换）。
+- 写 `axiosInstance.put/post` 的 body？→ 用 snake。
+
+## 引擎版本 / 菜单 / engine_key 命名规范（统一权威：`docs/04-开发文档/引擎命名与目录备份对应规范-v2.0.md`）
+> **2026-08-14 合并**：原《引擎字段命名规范》《引擎命名与备份对应规范》《引擎命名规范技术方案》三份已归档 `oldFile/`，本 mdc 仅作可执行摘要，全文以 v2.0 为准。
+
+**三层命名（一份文档）**：
+- **L0 字段大小写**：本文件上方「核心原则」表（axios→camel、fetch→snake、请求体→snake、解析输出→camel）。已落地修复 `OfficialTemplateManagement` 接口 snake→camel。
+- **L1 引擎标识命名**：`engine_key`(小写 snake 机器标识,终身不变,禁前端硬编码实例) / `engine_kind`(技术族枚举,单一真源后端,同源变体同 kind 不同 key) / `version`(`^v\d+\.\d+\.\d+$` ∪ 通道关键字 `beta`,@钉选大小写敏感) / `display_name`(UI 唯一人读名须含品牌词 Viewer26/SOG/Spark,菜单显示 `displayName@version`,**禁露裸 key**)。
+- **L2 命名↔目录/备份**：`engine_key` 为派生根；现状 `supersplat-viewer26` 仅在 resolveViewer 内映射即合规，**目录改名 `static/<engine_key>/` 为目标/延后(破坏性)**；克隆 `_clones/<engine_key>-stable/`（API 受管克隆）；禁手工 `*-copy` 副本（API 受管克隆除外）；部署须重跑 `freeze-iframe-stable.py`。
+
+**执行要点**：选择串 `<engine_key>@<version>` 用 `engineIdentity()`/`parseEngineIdentity()`（禁散落 `lastIndexOf('@')`）；落地优先零破坏项（解析归一 + UI 改 `displayName@version` + 后端 display_name 补品牌词），目录改名延后。

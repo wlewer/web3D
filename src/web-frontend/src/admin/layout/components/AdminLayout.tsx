@@ -1,315 +1,116 @@
+import React, { useEffect } from 'react';
+import { Layout, theme } from 'antd';
+import { useLocation } from 'react-router-dom';
+import { AdminSider } from './AdminSider';
+import { AdminHeader } from './AdminHeader';
+import { FullscreenContent } from './FullscreenContent';
+import { useMenuCollapse } from '../hooks/useMenuCollapse';
+import { AiDock } from '../../modules/ai/components/AiDock';
+import { UiSpecQuickAccess } from '../../modules/ui-architecture/UiSpecQuickAccess';
+import { startPageHeartbeat } from '../../core/utils/pageHeartbeat';
+
+const { Content } = Layout;
+
+export interface AdminLayoutProps {
+  children: React.ReactNode;
+}
+
 /**
- * Web3D Admin - 主布局组件
- * 
- * 包含侧边栏、顶部导航、面包屑等
+ * 需要全屏铺满的路由白名单
+ * 进入这些页面时：隐藏顶部 Header、Content 无 padding 且固定铺满
+ * （场景编排器是全屏三栏编辑器，顶栏只会浪费纵向空间 —— 用户明确要求隐藏）
  */
-
-import React, { useState } from 'react';
-import { Layout, Menu, theme as antdTheme, Avatar, Dropdown, Space, Badge } from 'antd';
-import {
-  DashboardOutlined,
-  UserOutlined,
-  BoxPlotOutlined,
-  HomeOutlined,
-  AppstoreOutlined,
-  SettingOutlined,
-  LogoutOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  BellOutlined,
-  GlobalOutlined,
-  ExperimentOutlined,
-  SwapOutlined,
-  DatabaseOutlined,
-} from '@ant-design/icons';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { useGetIdentity } from '@refinedev/core';
-import type { IUser } from '@/admin/core/types';
-
-const { Header, Sider, Content } = Layout;
-
-// 菜单配置
-const menuItems = [
-  {
-    key: '/admin',
-    icon: <DashboardOutlined />,
-    label: '仪表盘',
-  },
-  {
-    key: 'model-management',
-    icon: <BoxPlotOutlined />,
-    label: '模型管理',
-    children: [
-      {
-        key: '/admin/models',
-        label: '模型列表',
-      },
-
-      {
-        key: '/admin/models/review',
-        label: (
-          <Space>
-            模型审核
-            <Badge count={3} size="small" />
-          </Space>
-        ),
-      },
-    ],
-  },
-  {
-    key: 'template-management',
-    icon: <AppstoreOutlined />,
-    label: '模板管理',
-    children: [
-      {
-        key: '/admin/templates/nav-menus',
-        label: '导航菜单',
-      },
-      {
-        key: '/admin/templates',
-        label: '模板列表',
-      },
-      {
-        key: '/admin/templates/official',
-        label: '官网模板',
-      },
-    ],
-  },
-  {
-    key: 'experimental-management',
-    icon: <ExperimentOutlined />,
-    label: 'AI生成实验',
-    children: [
-      {
-        key: '/admin/experimental/generation',
-        label: '3D生成',
-      },
-      {
-        key: '/admin/professional/generation',
-        label: '3D官方模型',
-      },
-      {
-        key: '/admin/experimental/threepipe-editor',
-        label: 'Threepipe 3D编辑器',
-      },
-      {
-        key: '/admin/experimental/supersplat',
-        label: 'SuperSplat编辑器',
-      },
-    ],
-  },
-  {
-    key: 'settings-management',
-    icon: <SettingOutlined />,
-    label: '系统设置',
-    children: [
-      {
-        key: '/admin/settings/api-keys',
-        label: 'API 密钥配置',
-      },
-      {
-        key: '/admin/settings/endpoints',
-        label: '服务端点配置',
-      },
-      {
-        key: '/admin/settings/gallery-layouts',
-        label: 'Gallery 画廊布局',
-      },
-      {
-        key: '/admin/settings/supersplat',
-        label: 'SuperSplat 模型抓取',
-      },
-      {
-        key: '/admin/settings/model-convert',
-        icon: <SwapOutlined />,
-        label: '模型转换工具',
-      },
-      {
-        key: '/admin/settings/streaming-test',
-        icon: <DashboardOutlined />,
-        label: '流式加载测试',
-      },
-      {
-        key: '/admin/settings/schema-dict',
-        icon: <DatabaseOutlined />,
-        label: '数据库字典',
-      },
-    ],
-  },
+const FULLSCREEN_IFRAME_ROUTES: string[] = [
+  '/admin/engine-binding',
+  '/admin/engine-management',
+  '/admin/scene-composer',
+  // ★ 3D 空间编辑**不在此列**（2026-11-09 用户要求）：它走常规 Content + iframe 内嵌，
+  //   保留后台顶栏与侧栏层级；编辑器本体是独立路由 /spatial-editor
 ];
 
-export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [collapsed, setCollapsed] = useState(false);
-  const navigate = useNavigate();
+/**
+ * 判断当前路由是否需要全屏展示
+ */
+function isFullscreenRoute(pathname: string): boolean {
+  return FULLSCREEN_IFRAME_ROUTES.some((route) => pathname.startsWith(route));
+}
+
+/**
+ * 需要「撑满内容区」的普通路由：保留后台 Header/侧栏层级，但去掉 Content 的 24px 内边距，
+ * 让 iframe/编辑器贴边铺满（用户 2026-11-09：编辑器要撑满整个，别太小不好操控）。
+ */
+const FLUSH_ROUTES: string[] = ['/admin/spatial-composer'];
+function isFlushRoute(pathname: string): boolean {
+  return FLUSH_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
+}
+
+/**
+ * Admin 后台统一布局
+ *
+ * 结构拆分：
+ * - AdminSider：左侧菜单 + 显式边缘折叠按钮
+ * - AdminHeader：顶部导航 + 折叠按钮
+ * - FullscreenContent：全屏引擎页容器
+ * - Content：常规内容容器
+ */
+export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
+  const { token } = theme.useToken();
   const location = useLocation();
-  const { token } = antdTheme.useToken();
-  const { data: user } = useGetIdentity<IUser>();
+  const { collapsed, setCollapsed, toggleCollapsed } = useMenuCollapse();
 
-  // 用户下拉菜单
-  const userMenuItems = [
-    {
-      key: 'profile',
-      icon: <UserOutlined />,
-      label: '个人中心',
-    },
-    {
-      key: 'settings',
-      icon: <SettingOutlined />,
-      label: '账号设置',
-    },
-    {
-      type: 'divider' as const,
-    },
-    {
-      key: 'logout',
-      icon: <LogoutOutlined />,
-      label: '退出登录',
-      danger: true,
-      onClick: () => {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('user_info');
-        navigate('/admin/login');
-      },
-    },
-  ];
+  // 页面心跳：渲染进程崩溃时页内 JS 无法上报，用"心跳 + 正常离开"补这条通道
+  useEffect(() => startPageHeartbeat(), []);
 
-  // 语言切换
-  const localeMenuItems = [
-    {
-      key: 'zh-CN',
-      label: '中文',
-    },
-    {
-      key: 'en-US',
-      label: 'English',
-    },
-  ];
+  const fullscreen = isFullscreenRoute(location.pathname);
+  const flush = isFlushRoute(location.pathname);
+  const siderWidth = collapsed ? 80 : 240;
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      {/* 侧边栏 */}
-      <Sider
-        trigger={null}
-        collapsible
+    <Layout style={{ height: '100vh', minHeight: 0, overflow: 'hidden', background: token.colorBgLayout }}>
+      <AdminSider
         collapsed={collapsed}
-        width={240}
-        style={{
-          background: token.colorBgContainer,
-          boxShadow: '2px 0 8px rgba(0, 0, 0, 0.06)',
-          zIndex: 10,
-        }}
-      >
-        {/* Logo */}
-        <div
-          style={{
-            height: 64,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-          }}
-        >
-          <h2
+        setCollapsed={setCollapsed}
+        toggleCollapsed={toggleCollapsed}
+      />
+
+      {fullscreen ? (
+        <FullscreenContent collapsed={collapsed}>
+          {children}
+        </FullscreenContent>
+      ) : (
+        <>
+          {/* ★ 撑满型页面（3D 空间编辑）：保留侧栏层级、隐藏顶栏，编辑器铺满整块区域 */}
+          {!flush && (
+            <AdminHeader
+              collapsed={collapsed}
+              toggleCollapsed={toggleCollapsed}
+              setCollapsed={setCollapsed}
+            />
+          )}
+          <Content
+            className={flush ? undefined : 'admin-content-scroll'}
             style={{
-              margin: 0,
-              color: token.colorPrimary,
-              fontSize: collapsed ? 18 : 20,
-              fontWeight: 600,
+              // ★ html/body 都是 overflow:hidden，页面唯一滚动容器必须是这里：
+              //   固定高度 + overflow:auto，否则内容把自身撑高（高度=内容高）→ 永远不出现滚动条、下半页被裁掉。
+              marginLeft: siderWidth,
+              marginTop: flush ? 0 : 64,
+              padding: flush ? 0 : 24,
+              height: flush ? '100vh' : 'calc(100vh - 64px)',
+              minHeight: 0,
+              minWidth: 0,
+              overflow: flush ? 'hidden' : 'auto',
+              overscrollBehavior: 'contain',
+              transition: 'margin-left 0.2s',
             }}
           >
-            {collapsed ? 'W3D' : 'Web3D Admin'}
-          </h2>
-        </div>
-
-        {/* 菜单 */}
-        <Menu
-          mode="inline"
-          selectedKeys={[location.pathname]}
-          defaultOpenKeys={['/admin/models', '/admin/templates', 'settings-management']}
-          items={menuItems}
-          onClick={({ key }) => navigate(key)}
-          style={{
-            borderRight: 0,
-            marginTop: 8,
-          }}
-        />
-      </Sider>
-
-      <Layout>
-        {/* 顶部导航 */}
-        <Header
-          style={{
-            padding: '0 24px',
-            background: token.colorBgContainer,
-            borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            height: 64,
-          }}
-        >
-          {/* 左侧：折叠按钮 + 面包屑 */}
-          <Space size="large">
-            {React.createElement(collapsed ? MenuUnfoldOutlined : MenuFoldOutlined, {
-              onClick: () => setCollapsed(!collapsed),
-              style: {
-                fontSize: 18,
-                cursor: 'pointer',
-                color: token.colorTextSecondary,
-              },
-            })}
-          </Space>
-
-          {/* 右侧：通知 + 语言 + 用户 */}
-          <Space size="middle">
-            {/* 通知 */}
-            <Badge count={5} size="small">
-              <BellOutlined
-                style={{
-                  fontSize: 18,
-                  cursor: 'pointer',
-                  color: token.colorTextSecondary,
-                }}
-              />
-            </Badge>
-
-            {/* 语言切换 */}
-            <Dropdown menu={{ items: localeMenuItems }} placement="bottomRight">
-              <GlobalOutlined
-                style={{
-                  fontSize: 18,
-                  cursor: 'pointer',
-                  color: token.colorTextSecondary,
-                }}
-              />
-            </Dropdown>
-
-            {/* 用户信息 */}
-            <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
-              <Space style={{ cursor: 'pointer' }}>
-                <Avatar src={user?.avatar} icon={<UserOutlined />} />
-                <span style={{ color: token.colorText }}>{user?.username || 'Admin'}</span>
-              </Space>
-            </Dropdown>
-          </Space>
-        </Header>
-
-        {/* 内容区域 */}
-        <Content
-          style={{
-            margin: 24,
-            padding: 24,
-            background: token.colorBgContainer,
-            borderRadius: token.borderRadiusLG,
-            minHeight: 280,
-            overflow: 'auto',
-          }}
-        >
-          {children}
-        </Content>
-      </Layout>
+            {children}
+          </Content>
+        </>
+      )}
+      {/* ★ 全局浮动 AI 助手：除"AI 助手整页"（本身已有完整聊天）外，后台任意页面（含全屏编辑器）都能就地提问 */}
+      {!location.pathname.startsWith('/admin/ai/assistant') && <AiDock />}
+      {/* ★ UI 规范快捷面板：Ctrl/⌘+Shift+U 全局唤起；全屏/撑满型编辑器只隐藏浮动按钮，快捷键仍可用 */}
+      <UiSpecQuickAccess showFloat={!fullscreen && !flush} />
     </Layout>
   );
 };
-
-export default AdminLayout;

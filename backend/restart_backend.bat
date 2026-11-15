@@ -19,7 +19,7 @@ echo.
 
 echo [步骤3] 启动新的后端服务...
 echo 提示：新窗口将打开，请勿关闭
-start "Web3D Backend (Cloud Mode)" cmd /k "cd /d %~dp0 && python -m uvicorn app.main:app --reload --port 8000"
+start "Web3D Backend (Cloud Mode)" cmd /k "cd /d %~dp0 && ..\.venv312\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
 echo.
 
 echo [步骤4] 等待后端启动...

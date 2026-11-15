@@ -1,9 +1,9 @@
 /**
- * Web3D Admin - Internationalization Resources (English)
+ * en-US 语言包 —— 由 scripts/i18n/i18n-sync.mjs 生成（真源：zh-CN）
+ * 人工修正请改 src/i18n/translation-cache.json 对应条目，或直接改本文件后不要跑 --force。
+ * 未翻译的条目暂时回落中文，改完跑 `npm run i18n:sync` 即可增量补全。
  */
-
 export default {
-  // Common
   common: {
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -25,10 +25,8 @@ export default {
     info: 'Info',
     noData: 'No Data',
     total: 'Total {total} items',
-    page: 'Page {current} / {total}',
+    page: 'Page {current} / {total}'
   },
-
-  // Navigation Menu
   menu: {
     dashboard: 'Dashboard',
     userManagement: 'User Management',
@@ -40,10 +38,8 @@ export default {
     templateList: 'Template List',
     templateEditor: 'Template Editor',
     systemSettings: 'System Settings',
-    operationLogs: 'Operation Logs',
+    operationLogs: 'Operation Logs'
   },
-
-  // User Management
   user: {
     title: 'User Management',
     username: 'Username',
@@ -64,23 +60,21 @@ export default {
       super_admin: 'Super Admin',
       admin: 'Admin',
       editor: 'Editor',
-      viewer: 'Viewer',
+      viewer: 'Viewer'
     },
     statusOptions: {
       active: 'Active',
       inactive: 'Inactive',
-      suspended: 'Suspended',
+      suspended: 'Suspended'
     },
     messages: {
       createSuccess: 'User created successfully',
       updateSuccess: 'User updated successfully',
       deleteSuccess: 'User deleted successfully',
       deleteConfirm: 'Are you sure to delete this user?',
-      passwordResetSuccess: 'Password reset successfully',
-    },
+      passwordResetSuccess: 'Password reset successfully'
+    }
   },
-
-  // Model Management
   model: {
     title: 'Model Management',
     name: 'Model Name',
@@ -106,13 +100,13 @@ export default {
       scene: 'Scene',
       prop: 'Prop',
       vehicle: 'Vehicle',
-      other: 'Other',
+      other: 'Other'
     },
     statusOptions: {
       pending: 'Pending',
       approved: 'Approved',
       rejected: 'Rejected',
-      archived: 'Archived',
+      archived: 'Archived'
     },
     formats: {
       glb: 'GLB',
@@ -120,17 +114,15 @@ export default {
       fbx: 'FBX',
       obj: 'OBJ',
       ply: 'PLY',
-      splat: 'Splat (3DGS)',
+      splat: 'Splat (3DGS)'
     },
     messages: {
       reviewSuccess: 'Review completed',
       approveSuccess: 'Model approved',
       rejectSuccess: 'Model rejected',
-      deleteConfirm: 'Are you sure to delete this model?',
-    },
+      deleteConfirm: 'Are you sure to delete this model?'
+    }
   },
-
-  // Template Management
   template: {
     title: 'Template Management',
     name: 'Template Name',
@@ -150,21 +142,19 @@ export default {
       landing: 'Landing Page',
       gallery: 'Gallery',
       editor: 'Editor',
-      custom: 'Custom',
+      custom: 'Custom'
     },
     statusOptions: {
       draft: 'Draft',
       published: 'Published',
-      archived: 'Archived',
+      archived: 'Archived'
     },
     messages: {
       publishSuccess: 'Template published successfully',
       rollbackSuccess: 'Version rolled back successfully',
-      deleteConfirm: 'Are you sure to delete this template?',
-    },
+      deleteConfirm: 'Are you sure to delete this template?'
+    }
   },
-
-  // Login Page
   login: {
     title: 'Web3D Admin',
     subtitle: 'Welcome Back',
@@ -177,52 +167,46 @@ export default {
       usernameRequired: 'Please enter username',
       passwordRequired: 'Please enter password',
       loginSuccess: 'Login successful',
-      loginFailed: 'Login failed',
-    },
+      loginFailed: 'Login failed'
+    }
   },
-
-  // Error Pages
   error: {
     notFound: 'Page Not Found',
     forbidden: 'Access Forbidden',
     internalError: 'Internal Server Error',
-    backToHome: 'Back to Home',
+    backToHome: 'Back to Home'
   },
-
-  // Validation Messages
   validation: {
     required: '{field} is required',
     email: 'Please enter a valid email address',
     phone: 'Please enter a valid phone number',
     minLength: '{field} must be at least {min} characters',
     maxLength: '{field} must be at most {max} characters',
-    pattern: '{field} format is invalid',
+    pattern: '{field} format is invalid'
   },
-
-  // AI Generation Lab Module
   experimental: {
     title: 'AI Generation Lab',
     generation: {
       title: '3D Generation',
-      subtitle: 'Generate 3D models from images using AI',
+      subtitle: 'Generate 3D models from images using AI'
     },
     threepipeEditor: {
       title: 'Threepipe 3D Editor',
       subtitle: 'Full-featured 3D editor based on threepipe, supports multi-format drag & drop import',
       initLoading: 'Initializing 3D Editor...',
       switchLangToEn: 'Switch to English',
-      switchLangToZh: 'Switch to Chinese',
+      switchLangToZh: 'Switch to Chinese'
     },
     supersplat: {
       title: 'SuperSplat Editor',
       subtitle: '3D Gaussian Splatting point cloud editor',
       loading: 'Loading SuperSplat Editor...',
-      loadError: 'Editor failed to load, please ensure backend is running at http://localhost:8000',
-      loadErrorTitle: 'Load Error',
+      loadError: 'Editor failed to load, please ensure the backend service is running and reachable',
+      loadErrorTitle: 'Load Error'
     },
     officialModel: {
       title: '3D Official Models',
-      subtitle: 'Browse and manage official 3D model resources',
-    },
-  },
+      subtitle: 'Browse and manage official 3D model resources'
+    }
+  }
 };

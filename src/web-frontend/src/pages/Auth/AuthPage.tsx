@@ -1,6 +1,7 @@
 // 认证页面组件
 import { useState } from 'react';
-import { Input, Button, Form, message } from 'antd';
+import { Input, Button, Form } from 'antd';
+import { message } from '@/shared/message';
 import { UserOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
 import { useTranslation } from '../../i18n';
 import { login, register } from './auth.service';
@@ -140,8 +141,7 @@ export function AuthPage({ mode: initialMode = 'login', onSuccess }: AuthPagePro
 
             {/* 测试账号提示 */}
             <div className="auth-hint">
-              <p>测试账号：admin@example.com / admin123</p>
-              <p>测试账号：user@example.com / user123</p>
+              <p>{t.auth.demoAccounts}</p>
             </div>
           </Form>
         )}
@@ -156,7 +156,7 @@ export function AuthPage({ mode: initialMode = 'login', onSuccess }: AuthPagePro
           >
             <Form.Item
               name="username"
-              rules={[{ required: true, message: '请输入用户名' }]}
+              rules={[{ required: true, message: t.auth.usernameRequired }]}
             >
               <Input
                 prefix={<UserOutlined />}
@@ -192,7 +192,7 @@ export function AuthPage({ mode: initialMode = 'login', onSuccess }: AuthPagePro
 
             <Form.Item
               name="confirmPassword"
-              rules={[{ required: true, message: '请确认密码' }]}
+              rules={[{ required: true, message: t.auth.confirmPasswordRequired }]}
             >
               <Input.Password
                 prefix={<LockOutlined />}

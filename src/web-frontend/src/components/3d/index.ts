@@ -54,6 +54,10 @@ export type { Simple3DViewerProps } from './Simple3DViewer';
 export { GalleryCard } from './GalleryCard';
 export type { GalleryCardProps } from './GalleryCard';
 
+// PlayCanvas viewer26 引擎（SuperSplat 官网同款操控体验）
+export { PlaycanvasViewer } from './PlaycanvasViewer';
+export type { PlaycanvasViewerProps, PlaycanvasViewerRef } from './PlaycanvasViewer';
+
 // ==================== 旧版组件（向后兼容） ====================
 
 // UniversalGaussianCard V2.0 - 融合版通用组件

@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 智能助手 - 配置抽屉交互</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* ================= 全局重置与变量 ================= */
+        * { box-sizing: border-box; margin: 0; padding: 0; outline: none; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; 
+            background: #f1f5f9; color: #334155; height: 100vh; display: flex; justify-content: center; align-items: center; 
+        }
+        :root {
+            --primary-color: #4F46E5; --primary-hover: #4338ca;
+            --bg-color: #ffffff; --border-radius: 16px;
+            --shadow-card: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+            --shadow-modal: 0 20px 25px -5px rgba(0,0,0,0.2);
+            --transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .app-container {
+            display: flex; width: 100%; max-width: 1280px; height: 90vh;
+            background: var(--bg-color); border-radius: var(--border-radius);
+            box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1); overflow: hidden; position: relative;
+        }
+
+        /* ================= 1. 可折叠左侧边栏 ================= */
+        .sidebar {
+            width: 260px; background: #f8fafc; border-right: 1px solid #e2e8f0;
+            display: flex; flex-direction: column; padding: 20px; position: relative;
+            flex-shrink: 0; transition: all 0.3s ease; overflow: hidden; white-space: nowrap;
+        }
+        .sidebar.collapsed { width: 0; padding: 0; border-right: none; }
+        .sidebar-header { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; font-weight: 600; font-size: 16px; }
+        .sidebar-header i { color: var(--primary-color); font-size: 24px; }
+        .btn-new-chat { background: var(--primary-color); color: white; border: none; padding: 10px 16px; border-radius: 8px; display: flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; transition: var(--transition); margin-bottom: 20px; }
+        .btn-new-chat:hover { background: var(--primary-hover); transform: translateY(-1px); }
+        .search-history { position: relative; margin-bottom: 16px; }
+        .search-history input { width: 100%; padding: 8px 12px 8px 36px; border: 1px solid #e2e8f0; border-radius: 6px; background: white; }
+        .search-history i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #94a3b8; }
+        .history-list { flex: 1; overflow-y: auto; margin-bottom: 20px; }
+        .history-item { padding: 8px 12px; border-radius: 6px; cursor: pointer; margin-bottom: 4px; font-size: 14px; color: #475569; transition: var(--transition); display: flex; justify-content: space-between; align-items: center; }
+        .history-item:hover { background: #e2e8f0; }
+        .history-item.active { background: #e0e7ff; color: var(--primary-color); font-weight: 500; }
+        .history-item .delete-btn { opacity: 0; color: #94a3b8; cursor: pointer; transition: var(--transition); }
+        .history-item:hover .delete-btn { opacity: 1; }
+        .history-item .delete-btn:hover { color: #ef4444; }
+
+        /* ================= 左下角用户与设置面板 ================= */
+        .user-profile {
+            border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: auto;
+            display: flex; align-items: center; gap: 12px; position: relative;
+        }
+        .user-avatar { width: 36px; height: 36px; background: #cbd5e1; color: white; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 14px; }
+        .user-info { display: flex; flex-direction: column; flex: 1; }
+        .user-info h4 { font-size: 14px; font-weight: 500; color: #0f172a; margin-bottom: 2px; }
+        .user-status { font-size: 12px; color: #22c55e; display: flex; align-items: center; gap: 4px; }
+        .user-status i { font-size: 8px; }
+        .settings-trigger-wrapper { position: relative; }
+        .settings-trigger { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 50%; color: #64748b; cursor: pointer; transition: var(--transition); }
+        .settings-trigger:hover { background: #e2e8f0; }
+        /* 设置下拉菜单 */
+        .settings-dropdown { position: absolute; bottom: 120%; right: 0; background: white; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); padding: 6px 0; min-width: 140px; display: none; z-index: 50; }
+        .settings-dropdown.open { display: block; }
+        .settings-dropdown .item { padding: 10px 16px; font-size: 14px; color: #334155; cursor: pointer; transition: var(--transition); }
+        .settings-dropdown .item:hover, .settings-dropdown .item.active { background: #f1f5f9; }
+        .settings-dropdown .item.active { font-weight: 500; }
+
+        /* ================= 2. 右侧主交互区 ================= */
+        .main-content { flex: 1; display: flex; flex-direction: column; background: #ffffff; position: relative; }
+        .top-nav { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; border-bottom: 1px solid #f1f5f9; flex-shrink: 0; }
+        .nav-left { display: flex; align-items: center; gap: 12px; }
+        .btn-toggle-sidebar { background: transparent; border: none; font-size: 18px; color: #64748b; cursor: pointer; transition: var(--transition); padding: 4px; }
+        .btn-toggle-sidebar:hover { background: #f1f5f9; border-radius: 4px; }
+        .nav-title { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 16px; }
+        .nav-actions { display: flex; gap: 12px; align-items: center; }
+        .btn-log { background: #eef2ff; color: var(--primary-color); border: 1px solid #c7d2fe; padding: 6px 14px; border-radius: 6px; font-size: 13px; cursor: pointer; transition: var(--transition); display: flex; align-items: center; gap: 6px; }
+        .btn-log:hover { background: #e0e7ff; border-color: #a5b4fc; }
+        .connection-btn { padding: 4px 12px; border-radius: 16px; font-size: 13px; display: flex; align-items: center; gap: 6px; cursor: pointer; transition: var(--transition); }
+        .connection-btn.connected { border: 1px solid #bbf7d0; background: #f0fdf4; color: #16a34a; }
+        .connection-btn.disconnected { border: 1px solid #fecaca; background: #fef2f2; color: #dc2626; }
+
+        /* ================= 3. 聊天内容区 ================= */
+        .chat-area { flex: 1; overflow-y: auto; padding: 20px 40px; display: flex; flex-direction: column; align-items: center; }
+        .welcome-section { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; width: 100%; max-width: 720px; }
+        .welcome-logo { width: 64px; height: 64px; background: #eef2ff; color: var(--primary-color); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 28px; margin-bottom: 16px; }
+        .welcome-title { font-size: 28px; font-weight: 600; margin-bottom: 8px; background: linear-gradient(135deg, #4F46E5 0%, #7c3aed 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+        .welcome-desc { color: #64748b; font-size: 15px; margin-bottom: 32px; }
+
+        .message-list { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; padding: 10px 0 30px 0; }
+        .message-item { display: flex; flex-direction: column; gap: 4px; }
+        .message-item.user { align-items: flex-end; }
+        .message-item.ai { align-items: flex-start; }
+        .message-bubble { max-width: 80%; padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.6; position: relative; }
+        .message-item.user .message-bubble { background: var(--primary-color); color: white; border-bottom-right-radius: 4px; }
+        .message-item.ai .message-bubble { background: #f1f5f9; color: #334155; border-bottom-left-radius: 4px; }
+        .message-time { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+
+        /* ================= 4. 进度面板 ================= */
+        .progress-panel-wrapper { width: 100%; max-width: 720px; margin-bottom: 12px; background: #ffffff; border: 1px solid #f1f5f9; border-radius: 12px; padding: 16px; box-shadow: var(--shadow-card); }
+        .progress-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 12px; }
+        .progress-title { font-size: 13px; font-weight: 500; color: #334155; display: flex; align-items: center; gap: 6px; }
+        .progress-hint { font-size: 12px; color: #94a3b8; }
+        .progress-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+        .progress-item:last-child { border-bottom: none; padding-bottom: 0; }
+        .progress-left { display: flex; align-items: center; gap: 10px; }
+        .progress-check { color: #22c55e; font-size: 15px; }
+        .progress-name { font-size: 14px; color: #334155; }
+        .progress-status { font-size: 13px; color: #22c55e; font-weight: 500; }
+
+        /* ================= 5. 底部输入区 ================= */
+        .input-area { padding: 0 40px 24px 40px; display: flex; justify-content: center; flex-direction: column; align-items: center; }
+        .input-wrapper { width: 100%; max-width: 720px; background: white; border: 1px solid #e2e8f0; border-radius: 16px; padding: 12px 16px; box-shadow: var(--shadow-card); transition: var(--transition); }
+        .input-wrapper:focus-within { border-color: var(--primary-color); box-shadow: 0 4px 12px rgba(79, 70, 229, 0.15); }
+        .input-wrapper.disabled { background: #f8fafc; opacity: 0.7; }
+        .input-row { display: flex; align-items: center; gap: 12px; position: relative; flex-wrap: wrap; }
+        
+        .context-selector-wrapper { position: relative; }
+        .context-selector { display: flex; align-items: center; gap: 6px; padding: 6px 12px 6px 8px; border-radius: 6px; background: #f1f5f9; font-size: 13px; border: 1px solid transparent; cursor: pointer; transition: var(--transition); white-space: nowrap; }
+        .context-selector:hover { background: #e2e8f0; }
+        .context-dropdown { position: absolute; top: 110%; left: 0; background: white; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); min-width: 140px; display: none; z-index: 20; padding: 4px 0; overflow: hidden; }
+        .context-dropdown.open { display: block; }
+        .context-option { padding: 8px 16px; font-size: 13px; color: #334155; cursor: pointer; transition: var(--transition); }
+        .context-option:hover { background: #f1f5f9; color: var(--primary-color); }
+
+        .file-capsule { display: none; align-items: center; gap: 8px; background: #f1f5f9; padding: 4px 12px 4px 8px; border-radius: 16px; font-size: 13px; color: #334155; }
+        .file-capsule.visible { display: flex; }
+        .file-capsule .remove-file { cursor: pointer; color: #94a3b8; transition: var(--transition); }
+        .file-capsule .remove-file:hover { color: #ef4444; }
+        .input-textarea { flex: 1; border: none; resize: none; height: 44px; max-height: 120px; padding: 10px 0; font-size: 14px; background: transparent; line-height: 1.5; min-width: 80px; }
+        .input-actions { display: flex; align-items: center; gap: 8px; }
+        .input-actions button { background: transparent; border: none; color: #94a3b8; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; transition: 0.2s; }
+        .input-actions button:hover:not(:disabled) { background: #f1f5f9; }
+        .btn-send { background: var(--primary-color) !important; color: white !important; width: 36px !important; height: 36px !important; }
+        .btn-send:hover:not(:disabled) { background: var(--primary-hover) !important; transform: scale(1.02); }
+        .input-footer { display: flex; justify-content: center; margin-top: 8px; font-size: 12px; color: #94a3b8; gap: 4px; }
+
+        /* ================= 🚀 执行日志抽屉 ================= */
+        .drawer-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100vh; background: rgba(0,0,0,0.4); z-index: 1000; display: none; opacity: 0; transition: opacity 0.3s; }
+        .drawer-overlay.active { display: block; opacity: 1; }
+        .exec-drawer { position: fixed; top: 0; right: 0; width: 700px; max-width: 100%; height: 100vh; background: #ffffff; z-index: 1001; box-shadow: -10px 0 30px rgba(0,0,0,0.1); transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1); display: flex; flex-direction: column; }
+        .exec-drawer.active { transform: translateX(0); }
+        .exec-drawer-header { padding: 20px 24px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+        .exec-drawer-header h3 { display: flex; align-items: center; gap: 8px; font-size: 18px; color: #0f172a; }
+        .exec-drawer-close { background: transparent; border: none; font-size: 20px; color: #64748b; cursor: pointer; }
+        .exec-drawer-close:hover { color: #ef4444; }
+        .exec-drawer-body { flex: 1; overflow-y: auto; padding: 20px 24px; background: #f8fafc; }
+        .exec-drawer-footer { padding: 16px 24px; border-top: 1px solid #e2e8f0; text-align: right; color: #64748b; font-size: 12px; }
+        .detail-card { background: white; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; border: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: 6px; }
+        .detail-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; }
+        .detail-title { font-weight: 600; font-size: 14px; color: #0f172a; display: flex; align-items: center; gap: 6px; }
+        .detail-intent { font-size: 12px; color: #64748b; background: #f1f5f9; padding: 2px 8px; border-radius: 12px; font-weight: normal; }
+        .detail-header-right { display: flex; align-items: center; gap: 8px; }
+        .detail-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; color: #64748b; border-top: 1px solid #f1f5f9; padding-top: 6px; margin-top: 2px; }
+        .meta-divider { color: #e2e8f0; font-weight: 300; }
+        .detail-api-box { background: #f8fafc; border-radius: 4px; padding: 4px 10px; font-family: monospace; font-size: 12px; color: #334155; border: 1px solid #e2e8f0; overflow-x: auto; white-space: nowrap; display: block; margin: 4px 0; }
+        .detail-desc-row { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: #475569; margin-bottom: 4px; }
+        .detail-desc-row i { color: #94a3b8; margin-top: 2px; }
+        .btn-rollback-inline { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; padding: 2px 10px; border-radius: 4px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 4px; transition: var(--transition); height: 26px; }
+        .btn-rollback-inline:hover { background: #fee2e2; border-color: #fca5a5; }
+        .btn-rollback-inline.disabled { opacity: 0.5; cursor: not-allowed; }
+
+        /* ================= 🚀 新功能：配置中心抽屉 ================= */
+        .config-drawer { position: fixed; top: 0; right: 0; width: 700px; max-width: 100%; height: 100vh; background: #ffffff; z-index: 1002; box-shadow: -10px 0 30px rgba(0,0,0,0.1); transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1); display: flex; flex-direction: column; }
+        .config-drawer.active { transform: translateX(0); }
+        .config-drawer-header {
+            padding: 20px 24px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+        .config-drawer-header h3 { font-size: 18px; font-weight: 600; color: #0f172a; }
+        .config-drawer-close { background: transparent; border: none; font-size: 20px; color: #94a3b8; cursor: pointer; transition: var(--transition); }
+        .config-drawer-close:hover { color: #ef4444; }
+        .config-drawer-body { flex: 1; overflow-y: auto; padding: 24px; background: #ffffff; }
+        .config-current-wrapper {
+            background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px;
+            display: flex; align-items: center; gap: 12px; margin-bottom: 24px;
+        }
+        .config-current-label { font-size: 13px; color: #475569; font-weight: 500; }
+        .config-current-badge { background: #e2e8f0; color: #334155; padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 500; }
+        .config-model-list-title { font-size: 14px; font-weight: 500; color: #0f172a; margin-bottom: 12px; }
+        .config-empty-state {
+            display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 60px 20px;
+            background: #ffffff; border: 1px dashed #e2e8f0; border-radius: 8px;
+        }
+        .config-empty-icon-wrapper {
+            width: 48px; height: 48px; border-radius: 8px; background: #f1f5f9;
+            display: flex; align-items: center; justify-content: center; margin-bottom: 16px;
+        }
+        .config-empty-icon-wrapper svg { width: 28px; height: 28px; fill: #94a3b8; }
+        .config-empty-title { font-size: 15px; font-weight: 500; color: #0f172a; margin-bottom: 8px; }
+        .config-empty-desc { font-size: 13px; color: #64748b; margin-bottom: 24px; text-align: center; max-width: 400px; line-height: 1.6;}
+        .config-btn-add { background: var(--primary-color); color: white; border: none; padding: 8px 20px; border-radius: 6px; font-weight: 500; cursor: pointer; transition: var(--transition); display: flex; align-items: center; gap: 6px;}
+        .config-btn-add:hover { background: var(--primary-hover); }
+
+        /* ================= 🚀 新增模型弹窗 ================= */
+        .add-model-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100vh; background: rgba(0,0,0,0.4); z-index: 2100; display: none; justify-content: center; align-items: center; }
+        .add-model-overlay.open { display: flex; }
+        .add-model-content { background: white; width: 90%; max-width: 520px; border-radius: 12px; display: flex; flex-direction: column; box-shadow: var(--shadow-modal); }
+        .add-model-header { padding: 16px 20px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; font-size: 16px; font-weight: 600; }
+        .add-model-actions { display: flex; gap: 12px; }
+        .add-model-actions i { cursor: pointer; color: #64748b; }
+        .add-model-actions i:hover { color: #0f172a; }
+        .add-model-body { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+        .form-group { display: flex; flex-direction: column; gap: 4px; }
+        .form-group label { font-size: 14px; font-weight: 500; color: #475569; display: flex; gap: 4px; }
+        .form-group label .required { color: #dc2626; }
+        .form-group input, .form-group select { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 14px; transition: var(--transition); background: white; width: 100%; }
+        .form-group input:focus, .form-group select:focus { border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1); }
+        .form-row { display: flex; gap: 12px; align-items: center; }
+        .form-row .form-group { flex: 1; }
+        .preset-wrapper { position: relative; display: flex; }
+        .preset-btn { background: #f1f5f9; border: 1px solid #e2e8f0; border-left: none; border-radius: 0 6px 6px 0; padding: 0 12px; cursor: pointer; font-size: 13px; transition: var(--transition); color: #475569; white-space: nowrap; height: 100%; display: flex; align-items: center; gap: 6px; }
+        .preset-btn:hover { background: #e2e8f0; }
+        .preset-dropdown { position: absolute; top: 110%; right: 0; left: 0; background: white; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); min-width: 220px; display: none; z-index: 30; padding: 6px 0; overflow: hidden; }
+        .preset-dropdown.open { display: block; }
+        .preset-item { padding: 8px 16px; cursor: pointer; transition: var(--transition); display: flex; flex-direction: column; gap: 2px; }
+        .preset-item:hover { background: #f1f5f9; }
+        .preset-item .name { font-size: 14px; color: #0f172a; }
+        .preset-item .url { font-size: 12px; color: #64748b; }
+        .temp-control { display: flex; align-items: center; gap: 12px; }
+        .temp-control input[type="range"] { flex: 1; accent-color: var(--primary-color); }
+        .temp-control input[type="number"] { width: 60px; text-align: center; }
+        .helper-text { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+        .add-model-footer { padding: 16px 20px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 12px; }
+        .btn-cancel { background: transparent; border: 1px solid #e2e8f0; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; transition: var(--transition); }
+        .btn-cancel:hover { background: #f1f5f9; }
+        .btn-save-model { background: var(--primary-color); color: white; border: none; padding: 6px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; display: flex; align-items: center; gap: 6px; transition: var(--transition); }
+        .btn-save-model:hover { background: var(--primary-hover); }
+
+    </style>
+</head>
+<body>
+<div class="app-container">
+    <!-- ================= 1. 左侧边栏 ================= -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header"><i class="fas fa-robot"></i><span>FA 智能助手</span></div>
+        <button class="btn-new-chat" onclick="createNewChat()"><i class="fas fa-plus"></i> 开启新对话</button>
+        <div class="search-history"><i class="fas fa-search"></i><input type="text" placeholder="搜索会话历史..."></div>
+        <div class="history-list" id="historyList"></div>
+        <div class="user-profile">
+            <div class="user-avatar">FA</div>
+            <div class="user-info">
+                <h4>超级管理员</h4>
+                <div class="user-status"><i class="fas fa-circle"></i> 在线</div>
+            </div>
+            <div class="settings-trigger-wrapper">
+                <div class="settings-trigger" id="settingsTrigger"><i class="fas fa-cog"></i></div>
+                <div class="settings-dropdown" id="settingsDropdown">
+                    <div class="item">个人中心</div>
+                    <div class="item active" id="openConfigBtn">设置</div>
+                    <div class="item">退出登录</div>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- ================= 2. 右侧主交互区 ================= -->
+    <main class="main-content">
+        <header class="top-nav">
+            <div class="nav-left">
+                <button class="btn-toggle-sidebar" id="toggleSidebarBtn"><i class="fas fa-bars"></i></button>
+                <div class="nav-title"><i class="fas fa-robot" style="color:var(--primary-color);"></i> FA 助手</div>
+            </div>
+            <div class="nav-actions">
+                <button class="btn-log" id="openLogDrawer"><i class="fas fa-diagram-project"></i> 执行日志</button>
+                <button class="connection-btn connected" id="connectionBtn" onclick="toggleConnection()">
+                    <i class="fas fa-circle" style="font-size:10px;"></i> <span id="statusText">已连接</span>
+                </button>
+            </div>
+        </header>
+
+        <section class="chat-area" id="chatArea">
+            <div id="conversationView">
+                <div class="welcome-section">
+                    <div class="welcome-logo"><i class="fas fa-comment-dots"></i></div>
+                    <h1 class="welcome-title">智能助手</h1>
+                    <p class="welcome-desc">我是您的专属 AI 助手，可以帮您回答问题、调用系统工具和执行任务。</p>
+                </div>
+            </div>
+        </section>
+
+        <div class="input-area">
+            <div class="progress-panel-wrapper" id="progressPanelWrapper">
+                <div class="progress-header">
+                    <div class="progress-title"><i class="fas fa-list-check" style="color:var(--primary-color);"></i> 当前执行进度</div>
+                    <div class="progress-hint">详情请查看右上角按钮</div>
+                </div>
+                <div id="progressList"></div>
+            </div>
+
+            <div class="input-wrapper" id="inputWrapper">
+                <div class="input-row">
+                    <div class="context-selector-wrapper">
+                        <button class="context-selector" id="contextToggle"><i class="fas fa-cubes"></i> <span id="contextLabel">系统默认</span> <i class="fas fa-chevron-down" style="font-size:10px;margin-left:2px;"></i></button>
+                        <div class="context-dropdown" id="contextDropdown">
+                            <div class="context-option" data-value="system">系统默认</div>
+                            <div class="context-option" data-value="data">数据分析库</div>
+                            <div class="context-option" data-value="code">代码生成库</div>
+                            <div class="context-option" data-value="doc">文档问答库</div>
+                        </div>
+                    </div>
+
+                    <div class="file-capsule" id="fileCapsule">
+                        <i class="fas fa-file-alt"></i> <span id="fileName">design_doc.pdf</span> <span class="remove-file" onclick="removeFile()"><i class="fas fa-xmark"></i></span>
+                    </div>
+                    
+                    <textarea class="input-textarea" id="mainInput" placeholder="例如：帮我切换到大屏 2026 年报表..."></textarea>
+                    
+                    <div class="input-actions">
+                        <button onclick="document.getElementById('fileUpload').click();"><i class="fas fa-paperclip"></i></button>
+                        <input type="file" id="fileUpload" style="display:none;" onchange="handleFileUpload(event)">
+                        <button class="btn-send" onclick="triggerAIExecution()"><i class="fas fa-paper-plane"></i></button>
+                    </div>
+                </div>
+                <div class="input-footer">按 <span style="font-weight:bold;">Enter</span> 发送消息，<span style="font-weight:bold;">Shift + Enter</span> 换行</div>
+            </div>
+        </div>
+    </main>
+</div>
+
+<!-- ================= 🚀 执行日志抽屉 ================= -->
+<div class="drawer-overlay" id="execDrawerOverlay" onclick="closeExecDrawer()"></div>
+<div class="exec-drawer" id="execDrawer">
+    <div class="exec-drawer-header"><h3><i class="fas fa-diagram-project" style="color:var(--primary-color);"></i> 执行日志详情</h3><button class="exec-drawer-close" onclick="closeExecDrawer()"><i class="fas fa-times"></i></button></div>
+    <div class="exec-drawer-body" id="execDrawerBody"><div style="text-align:center;color:#94a3b8;padding:40px;">暂无执行日志，请先发送指令。</div></div>
+    <div class="exec-drawer-footer">系统执行记录保留最近 100 条</div>
+</div>
+
+<!-- ================= 🚀 配置中心抽屉 ================= -->
+<div class="drawer-overlay" id="configDrawerOverlay" onclick="closeConfigDrawer()"></div>
+<div class="config-drawer" id="configDrawer">
+    <div class="config-drawer-header">
+        <h3>配置中心</h3>
+        <button class="config-drawer-close" onclick="closeConfigDrawer()"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="config-drawer-body">
+        <div class="config-current-wrapper">
+            <span class="config-current-label">当前使用</span>
+            <span class="config-current-badge"><i class="fas fa-circle" style="font-size:8px;color:#475569;margin-right:4px;"></i> 系统默认</span>
+        </div>
+        <div class="config-model-list-title">已配置的模型</div>
+        
+        <div id="configModelList">
+            <!-- 空状态 -->
+            <div class="config-empty-state">
+                <div class="config-empty-icon-wrapper">
+                    <!-- 自定义 AI 芯片 SVG 图标 -->
+                    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M11 2v4h2V2h-2zm0 16v4h2v-4h-2zM2 11h4v2H2v-2zm16 0h4v2h-4v-2zm-3 0h-2v2h2v-2zm-6 0H7v2h2v-2zM7 7v2h2V7H7zm0 8v2h2v-2H7zm8-8v2h2V7h-2zm0 8v2h2v-2h-2zm2-8.5l1.4-1.4 1.5 1.4-1.4 1.5zm-14 1.5L1.6 7.6 3.1 6.1l1.4 1.4zM8.5 3.1L7.1 1.6 5.6 3.1 7.1 4.5zm7 0l1.5-1.5L17.9 3l-1.5 1.5zM3.1 16.4l-1.5 1.5 1.5 1.5 1.5-1.5zm17.8 0l-1.5 1.5 1.5 1.5 1.5-1.5zM8.5 20.9L7.1 22.4l-1.5-1.5 1.5-1.5zm7 0l1.5 1.5 1.5-1.5-1.5-1.5z"/>
+                        <circle cx="12" cy="12" r="4" fill="#cbd5e1"/>
+                    </svg>
+                </div>
+                <div class="config-empty-title">添加你的第一个 AI 模型</div>
+                <div class="config-empty-desc">
+                    支持 OpenAI、DeepSeek、Ollama 等任何 OpenAI 兼容服务<br>
+                    配置后即可在 AI 助手页一键切换
+                </div>
+                <button class="config-btn-add" onclick="openAddModelModal()"><i class="fas fa-plus"></i> 立即添加</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ================= 🚀 新增模型弹窗 ================= -->
+<div class="add-model-overlay" id="addModelModal">
+    <div class="add-model-content">
+        <div class="add-model-header">
+            <span>新增模型</span>
+            <div class="add-model-actions"><i class="fas fa-expand"></i><i class="fas fa-times" onclick="closeAddModelModal()"></i></div>
+        </div>
+        <div class="add-model-body">
+            <div class="form-group">
+                <label>配置名称 <span class="required">*</span></label>
+                <input type="text" placeholder="如：日常对话 / 代码助手">
+                <div style="text-align:right;font-size:12px;color:#94a3b8;">0 / 50</div>
+            </div>
+            
+            <div class="form-group">
+                <label>Base URL <span class="required">*</span></label>
+                <div class="form-row" style="align-items: stretch;">
+                    <input type="text" id="baseUrlInput" value="https://api.openai.com/v1" style="flex:1; border-radius: 6px 0 0 6px;">
+                    <div class="preset-wrapper">
+                        <button class="preset-btn" id="presetBtn">预设 <i class="fas fa-chevron-down" style="font-size:10px;"></i></button>
+                        <div class="preset-dropdown" id="presetDropdown">
+                            <div class="preset-item" data-url="https://api.openai.com/v1">
+                                <div class="name">OpenAI 官方</div>
+                                <div class="url">https://api.openai.com/v1</div>
+                            </div>
+                            <div class="preset-item" data-url="https://api.deepseek.com/v1">
+                                <div class="name">DeepSeek</div>
+                                <div class="url">https://api.deepseek.com/v1</div>
+                            </div>
+                            <div class="preset-item" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1">
+                                <div class="name">通义千问</div>
+                                <div class="url">https://dashscope.aliyuncs.com/compatible-mode/v1</div>
+                            </div>
+                            <div class="preset-item" data-url="https://api.moonshot.cn/v1">
+                                <div class="name">月之暗面 Moonshot</div>
+                                <div class="url">https://api.moonshot.cn/v1</div>
+                            </div>
+                            <div class="preset-item" data-url="https://open.bigmodel.cn/api/paas/v4">
+                                <div class="name">智谱 GLM</div>
+                                <div class="url">https://open.bigmodel.cn/api/paas/v4</div>
+                            </div>
+                            <div class="preset-item" data-url="http://localhost:11434/v1">
+                                <div class="name">Ollama (本地)</div>
+                                <div class="url">http://localhost:11434/v1</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>API Key <span class="required">*</span></label>
+                <input type="password" placeholder="sk-...">
+            </div>
+
+            <div class="form-group">
+                <label>模型 ID <span class="required">*</span></label>
+                <input type="text" placeholder="如：gpt-4o-mini / deepseek-chat">
+            </div>
+
+            <div class="form-group">
+                <label>Temperature <span class="required">*</span></label>
+                <div class="temp-control">
+                    <input type="range" min="0" max="2" step="0.1" value="0.7">
+                    <input type="number" value="0.7" step="0.1" min="0" max="2">
+                </div>
+                <div class="helper-text">越高越有创造性，0 更确定</div>
+            </div>
+        </div>
+        <div class="add-model-footer">
+            <button class="btn-cancel" onclick="closeAddModelModal()">取消</button>
+            <button class="btn-save-model" onclick="closeAddModelModal()"><i class="fas fa-check"></i> 新增并使用</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // ================= 数据状态 =================
+    let conversations = [];
+    let activeId = null;
+    let isConnected = true; 
+    let isSidebarOpen = true;
+    const sidebar = document.getElementById('sidebar');
+    const toggleBtn = document.getElementById('toggleSidebarBtn');
+    const historyList = document.getElementById('historyList');
+    const conversationView = document.getElementById('conversationView');
+    const mainInput = document.getElementById('mainInput');
+
+    // ================= 下拉菜单逻辑 =================
+    const contextToggle = document.getElementById('contextToggle');
+    const contextDropdown = document.getElementById('contextDropdown');
+    const contextLabel = document.getElementById('contextLabel');
+    contextToggle.addEventListener('click', (e) => { e.stopPropagation(); contextDropdown.classList.toggle('open'); });
+    document.addEventListener('click', () => { contextDropdown.classList.remove('open'); });
+    document.querySelectorAll('.context-option').forEach(option => {
+        option.addEventListener('click', (e) => {
+            contextLabel.innerText = e.target.innerText;
+            contextDropdown.classList.remove('open');
+        });
+    });
+
+    // ================= 🚀 预设下拉菜单交互 =================
+    const presetBtn = document.getElementById('presetBtn');
+    const presetDropdown = document.getElementById('presetDropdown');
+    const baseUrlInput = document.getElementById('baseUrlInput');
+    presetBtn.addEventListener('click', (e) => { e.stopPropagation(); presetDropdown.classList.toggle('open'); });
+    document.addEventListener('click', () => { presetDropdown.classList.remove('open'); });
+    document.querySelectorAll('.preset-item').forEach(item => {
+        item.addEventListener('click', () => {
+            const url = item.getAttribute('data-url');
+            baseUrlInput.value = url;
+            presetDropdown.classList.remove('open');
+        });
+    });
+
+    // ================= 🚀 抽屉与弹窗交互逻辑 =================
+    const settingsTrigger = document.getElementById('settingsTrigger');
+    const settingsDropdown = document.getElementById('settingsDropdown');
+    const openConfigBtn = document.getElementById('openConfigBtn');
+    const configDrawer = document.getElementById('configDrawer');
+    const configDrawerOverlay = document.getElementById('configDrawerOverlay');
+    const addModelModal = document.getElementById('addModelModal');
+
+    // 设置下拉菜单触发
+    settingsTrigger.addEventListener('click', (e) => { e.stopPropagation(); settingsDropdown.classList.toggle('open'); });
+    document.addEventListener('click', () => { settingsDropdown.classList.remove('open'); });
+    openConfigBtn.addEventListener('click', () => { settingsDropdown.classList.remove('open'); openConfigDrawer(); });
+
+    // 打开配置抽屉
+    function openConfigDrawer() {
+        configDrawer.classList.add('active');
+        configDrawerOverlay.classList.add('active');
+    }
+    // 关闭配置抽屉
+    function closeConfigDrawer() {
+        configDrawer.classList.remove('active');
+        configDrawerOverlay.classList.remove('active');
+    }
+
+    // 打开新增模型弹窗
+    function openAddModelModal() { addModelModal.classList.add('open'); }
+    // 关闭新增模型弹窗
+    function closeAddModelModal() { addModelModal.classList.remove('open'); }
+    addModelModal.addEventListener('click', (e) => { if (e.target === addModelModal) closeAddModelModal(); });
+
+    // ================= 渲染函数 =================
+    function renderSidebar() {
+        historyList.innerHTML = '';
+        if (conversations.length === 0) {
+            historyList.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:20px;font-size:13px;">暂无会话历史</div>`;
+            return;
+        }
+        conversations.forEach(conv => {
+            const item = document.createElement('div');
+            item.className = `history-item ${conv.id === activeId ? 'active' : ''}`;
+            const title = conv.messages.length > 0 ? conv.messages[0].content.substring(0, 12) + '...' : '新对话';
+            item.innerHTML = `<span onclick="switchConversation(${conv.id})">${title}</span><i class="fas fa-trash-alt delete-btn" onclick="event.stopPropagation(); deleteConversation(${conv.id})"></i>`;
+            historyList.appendChild(item);
+        });
+    }
+
+    function renderConversation() {
+        const activeConv = conversations.find(c => c.id === activeId);
+        if (!activeConv || activeConv.messages.length === 0) {
+            conversationView.innerHTML = `
+                <div class="welcome-section">
+                    <div class="welcome-logo"><i class="fas fa-comment-dots"></i></div>
+                    <h1 class="welcome-title">智能助手</h1>
+                    <p class="welcome-desc">我是您的专属 AI 助手，可以帮您回答问题、调用系统工具和执行任务。</p>
+                </div>
+            `;
+            return;
+        }
+        let html = `<div class="message-list">`;
+        activeConv.messages.forEach(msg => {
+            html += `<div class="message-item ${msg.role}"><div class="message-bubble">${msg.content}</div><div class="message-time">${msg.time}</div></div>`;
+        });
+        html += `</div>`;
+        conversationView.innerHTML = html;
+        document.getElementById('chatArea').scrollTop = document.getElementById('chatArea').scrollHeight;
+    }
+
+    function renderProgressList(logs) {
+        const list = document.getElementById('progressList');
+        list.innerHTML = '';
+        if (!logs || logs.length === 0) {
+            list.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:12px;font-size:13px;">暂无执行任务</div>`;
+            return;
+        }
+        const latest = logs.slice(-3).reverse();
+        latest.forEach(item => {
+            const div = document.createElement('div');
+            div.className = 'progress-item';
+            div.innerHTML = `<div class="progress-left"><i class="fas fa-circle-check progress-check"></i><span class="progress-name">${item.actionType}: ${item.intent}</span></div><div class="progress-status">${item.status === 'success' ? '成功' : '失败'}</div>`;
+            list.appendChild(div);
+        });
+    }
+
+    // ================= 会话与连接逻辑 =================
+    function createNewChat() {
+        const newConv = { id: Date.now(), messages: [], logs: [] };
+        conversations.unshift(newConv);
+        activeId = newConv.id;
+        renderSidebar(); renderConversation(); renderProgressList(newConv.logs);
+    }
+
+    function switchConversation(id) {
+        activeId = id;
+        const conv = conversations.find(c => c.id === id);
+        renderSidebar(); renderConversation();
+        if(conv) renderProgressList(conv.logs);
+    }
+
+    function deleteConversation(id) {
+        if (id === activeId) {
+            const index = conversations.findIndex(c => c.id === id);
+            if (index === 0 && conversations.length > 1) activeId = conversations[1].id;
+            else if (index > 0) activeId = conversations[index-1].id;
+            else activeId = null;
+        }
+        conversations = conversations.filter(c => c.id !== id);
+        if (conversations.length === 0) activeId = null;
+        renderSidebar(); renderConversation();
+        const activeConv = conversations.find(c => c.id === activeId);
+        renderProgressList(activeConv ? activeConv.logs : []);
+    }
+
+    function toggleConnection() {
+        const connectionBtn = document.getElementById('connectionBtn');
+        const statusText = document.getElementById('statusText');
+        const inputWrapper = document.getElementById('inputWrapper');
+        isConnected = !isConnected;
+        if (isConnected) {
+            connectionBtn.className = 'connection-btn connected';
+            connectionBtn.innerHTML = `<i class="fas fa-circle" style="font-size:10px;"></i> 已连接`;
+            inputWrapper.classList.remove('disabled');
+            mainInput.disabled = false; mainInput.placeholder = "向 FA 助手发送消息...";
+            document.querySelectorAll('.input-actions button').forEach(b => b.disabled = false);
+            if (conversations.length === 0) createNewChat();
+        } else {
+            connectionBtn.className = 'connection-btn disconnected';
+            connectionBtn.innerHTML = `<i class="fas fa-circle" style="font-size:10px;"></i> 未连接`;
+            inputWrapper.classList.add('disabled');
+            mainInput.disabled = true; mainInput.placeholder = "请先连接到服务器";
+            document.querySelectorAll('.input-actions button').forEach(b => b.disabled = true);
+        }
+    }
+
+    toggleBtn.addEventListener('click', () => {
+        isSidebarOpen = !isSidebarOpen;
+        sidebar.classList.toggle('collapsed', !isSidebarOpen);
+        toggleBtn.innerHTML = isSidebarOpen ? `<i class="fas fa-bars"></i>` : `<i class="fas fa-indent"></i>`;
+    });
+
+    function handleFileUpload(event) {
+        const file = event.target.files[0];
+        if (file) { document.getElementById('fileName').innerText = file.name; document.getElementById('fileCapsule').classList.add('visible'); }
+        event.target.value = '';
+    }
+    function removeFile() { document.getElementById('fileCapsule').classList.remove('visible'); document.getElementById('fileUpload').value = ''; }
+
+    function triggerAIExecution() {
+        const text = mainInput.value.trim();
+        if (!text || !isConnected) return;
+        let activeConv = conversations.find(c => c.id === activeId);
+        if (!activeConv) { createNewChat(); activeConv = conversations.find(c => c.id === activeId); }
+        const userMsg = { role: 'user', content: text, time: new Date().toLocaleTimeString() };
+        activeConv.messages.push(userMsg); renderConversation();
+        const logs = [
+            { id: Date.now() + 1, actionType: 'CLI', intent: '识别目标环境', apiCmd: `ParseIntent("${text}")`, description: '通过自然语言模型解析用户意图，匹配到对应的底层 API 与资源库。', startTime: new Date().toLocaleTimeString(), status: 'success', duration: '210ms' },
+            { id: Date.now() + 2, actionType: 'API', intent: '查询数据库', apiCmd: `GET /api/v1/board/list?filter=${encodeURIComponent(text)}`, description: '跨模块调用数据查询接口，获取当前系统的快照列表。', startTime: new Date().toLocaleTimeString(), status: 'success', duration: '450ms' },
+            { id: Date.now() + 3, actionType: 'SDK', intent: '执行操作指令', apiCmd: `SDK.BoardUpdater.execute("${text}")`, description: '通过底层 SDK 调用执行图表切换或渲染动作，绑定实时数据流。', startTime: new Date().toLocaleTimeString(), status: 'success', duration: '85ms' }
+        ];
+        activeConv.logs.push(...logs);
+        renderProgressList(activeConv.logs);
+        setTimeout(() => {
+            const aiContent = `收到指令：${text}。\n系统已完成相关执行动作，详情请查看「执行日志」窗口。`;
+            const aiMsg = { role: 'ai', content: aiContent, time: new Date().toLocaleTimeString() };
+            activeConv.messages.push(aiMsg); renderConversation();
+        }, 800);
+        mainInput.value = '';
+    }
+
+    // ================= 执行日志抽屉逻辑 =================
+    const execDrawer = document.getElementById('execDrawer');
+    const execDrawerOverlay = document.getElementById('execDrawerOverlay');
+
+    function renderExecDrawer() {
+        const drawerBody = document.getElementById('execDrawerBody');
+        const activeConv = conversations.find(c => c.id === activeId);
+        if (!activeConv || activeConv.logs.length === 0) {
+            drawerBody.innerHTML = '<div style="text-align:center;color:#94a3b8;padding:40px;">当前对话暂无执行日志。</div>';
+            return;
+        }
+        drawerBody.innerHTML = '';
+        const reversedLogs = [...activeConv.logs].reverse();
+        reversedLogs.forEach(item => {
+            const card = document.createElement('div');
+            card.className = 'detail-card';
+            let statusBadge = `<span style="color:#22c55e;background:#dcfce7;padding:2px 8px;border-radius:4px;font-size:12px;">成功</span>`;
+            let isRollbackable = true;
+            if(item.status === 'failed') { statusBadge = `<span style="color:#ef4444;background:#fee2e2;padding:2px 8px;border-radius:4px;font-size:12px;">失败</span>`; isRollbackable = false; }
+            card.innerHTML = `
+                <div class="detail-header">
+                    <div class="detail-title"><i class="fas fa-code-branch" style="color:var(--primary-color);"></i> ${item.actionType} 调用 <span class="detail-intent">意图识别: ${item.intent}</span></div>
+                    <div class="detail-header-right">${statusBadge} ${isRollbackable ? `<button class="btn-rollback-inline" onclick="alert('已触发模拟回退')"><i class="fas fa-rotate-left"></i> 回退此操作</button>` : ''}</div>
+                </div>
+                <div class="detail-meta-row">
+                    <span>开始: ${item.startTime}</span><span class="meta-divider">|</span>
+                    <span>耗时: ${item.duration}</span><span class="meta-divider">|</span>
+                    <span>状态: <span style="color:#22c55e;font-weight:500;">${item.status}</span></span>
+                </div>
+                <div class="detail-api-box">${item.apiCmd}</div>
+                <div class="detail-desc-row"><i class="far fa-file-alt"></i><span>${item.description}</span></div>
+            `;
+            drawerBody.appendChild(card);
+        });
+    }
+
+    function openExecDrawer() { execDrawer.classList.add('active'); execDrawerOverlay.classList.add('active'); renderExecDrawer(); }
+    function closeExecDrawer() { execDrawer.classList.remove('active'); execDrawerOverlay.classList.remove('active'); }
+    document.getElementById('openLogDrawer').addEventListener('click', openExecDrawer);
+
+    mainInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); triggerAIExecution(); }
+    });
+
+    // 初始化演示数据
+    window.onload = function() {
+        const initConv = { id: Date.now(), messages: [], logs: [
+            { actionType: 'SDK', intent: '执行操作指令', status: 'success' },
+            { actionType: 'API', intent: '查询数据库', status: 'success' },
+            { actionType: 'CLI', intent: '识别目标环境', status: 'success' }
+        ]};
+        conversations.push(initConv);
+        activeId = initConv.id;
+        renderSidebar(); renderConversation(); renderProgressList(initConv.logs);
+    };
+</script>
+</body>
+</html>

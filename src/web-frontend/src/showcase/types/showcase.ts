@@ -28,7 +28,7 @@ export type LoadingStage = 'idle' | 'poster' | 'loading' | 'ready' | 'error';
 
 export interface EngineAdapter {
   mount(container: HTMLElement): Promise<void>;
-  loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void>;
+  loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; progressive?: boolean; onStage?: (msg: string) => void }): Promise<void>;
   setPerformanceTier(tier: DeviceTier): void;
   startLoop(): void;
   stopLoop(): void;
@@ -42,8 +42,35 @@ export interface EngineAdapter {
   restoreCamera?(jsonParams: string): void;
 }
 
+/** 相机初始化参数 */
+export interface EngineInitCamera {
+  position?: [number, number, number];
+  target?: [number, number, number];
+  fov?: number;
+  near?: number;
+  far?: number;
+}
+
+/** 引擎初始化配置 */
+export interface EngineInitConfig {
+  container: HTMLElement;
+  canvas?: HTMLCanvasElement;
+  modelUrl?: string;
+  modelTransform?: ModelTransformParams;
+  backgroundColor?: string;
+  performanceTier?: DeviceTier;
+  signal?: AbortSignal;
+  /** 是否开启抗锯齿 */
+  antialias?: boolean;
+  /** 初始相机参数 */
+  camera?: EngineInitCamera;
+}
+
+/** 模型源 */
+export type ModelSource = ModelItem | { url: string; name?: string; format?: ModelFormat };
+
 // ─── 模型格式 ───
-export type ModelFormat = 'ply' | 'spz' | 'splat' | 'ksplat' | 'rad' | 'glb' | 'gltf' | 'obj' | 'stl' | 'unknown';
+export type ModelFormat = 'ply' | 'spz' | 'splat' | 'ksplat' | 'rad' | 'sog' | 'streaming' | 'glb' | 'gltf' | 'obj' | 'stl' | 'unknown';
 
 // ─── 模型 ───
 export interface ModelItem {
@@ -61,6 +88,11 @@ export interface ModelItem {
   engineHint?: EngineType;  // 建议使用的引擎
   /** 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform） */
   modelTransform?: ModelTransformParams;
+  /**
+   * ★ 2026-10-29 碰撞体 URL（后端探测 scene.voxel.json/.bin 或 .collision.glb 后下发）。
+   *   有值时 iframe 需透传 `?collision=`：引擎据此放开行走模式（另有场景水平 ≥5m 门槛）。
+   */
+  collisionUrl?: string;
 }
 
 // ─── 相机 ───

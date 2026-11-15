@@ -4,9 +4,8 @@ Texture Compressor: extract textures from GLB, compress resolution, convert to W
 """
 import os
 import io
-import uuid
 from dataclasses import dataclass, field
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List
 from loguru import logger
 
 

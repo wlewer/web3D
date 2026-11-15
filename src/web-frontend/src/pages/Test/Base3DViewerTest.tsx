@@ -7,6 +7,7 @@
 import { useRef } from 'react';
 import { Base3DViewer } from '../../components/3d/Base3DViewer';
 import type { Base3DViewerRef } from '../../components/3d/Base3DViewer';
+import { tf } from '@/i18n/dict';
 
 export function Base3DViewerTest() {
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -99,7 +100,7 @@ export function Base3DViewerTest() {
 
       {/* 说明 */}
       <div style={{ marginTop: '20px', padding: '15px', backgroundColor: '#f5f5f5', borderRadius: '8px' }}>
-        <h3>测试说明</h3>
+        <h3>{tf('测试说明')}</h3>
         <ul>
           <li>✅ 使用新引擎层（SmartCenteringEngine、ModelLoader、CameraManager）</li>
           <li>✅ 支持SPZ/GLB/GLTF/PLY格式</li>
@@ -109,9 +110,9 @@ export function Base3DViewerTest() {
           <li>✅ 完整的TypeScript类型定义</li>
         </ul>
         
-        <h3>测试模型</h3>
-        <p>当前测试模型：butterfly.spz</p>
-        <p>可以修改modelUrl测试其他模型：</p>
+        <h3>{tf('测试模型')}</h3>
+        <p>{tf('当前测试模型：butterfly.spz')}</p>
+        <p>{tf('可以修改modelUrl测试其他模型：')}</p>
         <ul>
           <li>/models/cat.spz</li>
           <li>/models/burger-from-amboy.spz</li>

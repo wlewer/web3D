@@ -6,10 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from fastapi import HTTPException, status
 from loguru import logger
-from datetime import timedelta
 
 from app.models.user import User
-from app.schemas.auth import UserCreate, UserLogin, TokenResponse
+from app.schemas.auth import UserCreate, UserLogin
 from app.core.security import (
     get_password_hash,
     verify_password,

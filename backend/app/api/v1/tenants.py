@@ -2,11 +2,13 @@
 Web3D Backend - 租户管理API路由
 Tenant Management API endpoints - Platform admin only
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func as sa_func
 from typing import Optional
 import math
+import os
+import uuid
 
 from app.database import get_db
 from app.models.user import User
@@ -18,11 +20,13 @@ from app.schemas.tenant import (
     TenantListResponse,
     TenantConfigUpdate,
     TenantConfigResponse,
+    TenantMeUpdate,
     TenantPlanType,
     TenantStatus,
 )
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_current_active_user
 from app.services.tenant_service import TenantService
+from app.config import BACKEND_DIR
 from loguru import logger
 
 router = APIRouter()
@@ -153,6 +157,116 @@ async def list_tenants(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to list tenants: {str(e)}"
+        )
+
+
+def _build_tenant_response(tenant: Tenant) -> TenantResponse:
+    """构造包含 config 的租户响应，并把 tenants.logo_url/favicon_url 合并到 config 中。"""
+    response = TenantResponse.model_validate(tenant)
+    if tenant.config:
+        config_data = TenantConfigResponse.model_validate(tenant.config).model_dump()
+        config_data["logo_url"] = tenant.logo_url
+        config_data["favicon_url"] = tenant.favicon_url
+        response.config = TenantConfigResponse(**config_data)
+    return response
+
+
+@router.get("/me", response_model=TenantResponse)
+async def get_my_tenant(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    获取当前登录用户所属的租户配置；未关联时自动创建默认租户。
+    """
+    try:
+        tenant = await TenantService.get_or_create_my_tenant(db, current_user)
+        return _build_tenant_response(tenant)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[TenantsAPI] Failed to get my tenant: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get tenant: {str(e)}"
+        )
+
+
+@router.put("/me", response_model=TenantResponse)
+async def update_my_tenant(
+    update_data: TenantMeUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    更新当前登录用户所属的租户基本设置（站点标题、Logo）。
+    """
+    try:
+        tenant = await TenantService.update_my_tenant(
+            db=db,
+            user=current_user,
+            site_title=update_data.site_title,
+            logo_url=update_data.logo_url,
+        )
+        return _build_tenant_response(tenant)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[TenantsAPI] Failed to update my tenant: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update tenant: {str(e)}"
+        )
+
+
+@router.post("/me/logo")
+async def upload_my_tenant_logo(
+    file: UploadFile = File(..., description="租户 Logo 图片 (建议 200x60)"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    上传当前租户的 Logo 图片。
+    """
+    try:
+        # 限制文件类型与大小
+        allowed_content_types = {"image/png", "image/jpeg", "image/svg+xml", "image/webp"}
+        if file.content_type not in allowed_content_types:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file type: {file.content_type}. Allowed: PNG, JPEG, SVG, WEBP"
+            )
+
+        contents = await file.read()
+        if len(contents) > 2 * 1024 * 1024:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Logo file too large, max 2MB"
+            )
+
+        # 保存到 backend/static/tenant-logos/
+        static_dir = BACKEND_DIR / "static" / "tenant-logos"
+        static_dir.mkdir(parents=True, exist_ok=True)
+
+        ext = os.path.splitext(file.filename or "logo.png")[1].lower() or ".png"
+        if ext not in {".png", ".jpg", ".jpeg", ".svg", ".webp"}:
+            ext = ".png"
+        filename = f"{uuid.uuid4().hex}{ext}"
+        file_path = static_dir / filename
+
+        with open(file_path, "wb") as f:
+            f.write(contents)
+
+        logo_url = f"/app/tenant-logos/{filename}"
+        logger.info(f"[TenantsAPI] Uploaded tenant logo for user {current_user.id}: {logo_url}")
+        return {"success": True, "logo_url": logo_url, "logoUrl": logo_url}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[TenantsAPI] Failed to upload tenant logo: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to upload logo: {str(e)}"
         )
 
 

@@ -2,7 +2,7 @@
 SQLite → PostgreSQL 数据迁移工具
 
 用法：
-    python scripts/migrate_to_postgres.py --sqlite-path ./web3d_test.db --pg-url postgresql://user:pass@host:5432/web3d
+    python scripts/migrate_to_postgres.py --sqlite-path ./web3d.db --pg-url postgresql://web3d_user:pass@host:5432/web3d
 
 说明：
     1. 连接SQLite读取所有表数据
@@ -60,8 +60,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--sqlite-path",
-        default="./web3d_test.db",
-        help="SQLite数据库文件路径 (默认: ./web3d_test.db)",
+        default="./web3d.db",
+        help="SQLite数据库文件路径 (默认: ./web3d.db)",
     )
     parser.add_argument(
         "--pg-url",

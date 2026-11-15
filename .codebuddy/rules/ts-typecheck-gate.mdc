@@ -1,0 +1,33 @@
+---
+description: 前端 TypeScript 红线零容忍闸门（tsc 必须在每次改动后通过）
+alwaysApply: true
+---
+
+# 前端 TypeScript 红线闸门（P0 - 零容忍）
+
+> 教训：2026-08-14 一次性清零了累积到 180 条的 TS 红线。根因是**缺少类型检查的硬性闸门**，错误长期堆积。本规则强制把检查前置为"每次改动必过"，杜绝再次堆积。
+
+## 铁律
+1. **改动 `src/web-frontend` 下任意 `.ts/.tsx` 后，必须运行类型检查**，且**零红线**方可结束本轮任务。
+2. 运行命令（在 `src/web-frontend` 目录）：
+   ```bash
+   node ../../node_modules/typescript/bin/tsc -b --pretty false
+   ```
+   或调用闸门脚本：`scripts\check-frontend-types.bat`（退出码非 0 即存在红线）。
+3. 新增/修改前端代码时，若引入红线，**不得留到下一轮**——本轮内定位并修复（类型断言 `as` / 注释死代码 / 字段改名对齐真源，三选一，禁止删除业务活逻辑）。
+4. 结束每轮前端任务前，最后一步必须是一次成功的 `tsc -b`（EXIT=0）作为收尾证明。
+5. 人肉提交前建议安装闸门：`scripts\install-git-hooks.bat`（pre-commit 自动跑 tsc，红线阻止入库）。
+
+## 红线分类与处理手法（复用经验）
+- **TS6133 未使用声明**：注释 import / 解构项 / 死代码块；或用 `void xxx()` / `_` 前缀重命名保留调用。
+- **TS2322/2353/2561 类型/属性不匹配**：类型断言 `as any/string/具体类型`；或字段改名对齐接口真源。
+- **TS2551 字段名错（snake/camel 漂移）**：对齐传输真实形状（axios→camel，fetch→snake），见 `engine-field-naming.mdc`。
+- **TS18048 可能 undefined**：补 `?.` / 默认值 / 守卫。
+- **TS2741 缺属性**：补全 Record 映射或补默认。
+- **TS2304 找不到名字**：补 import 或补 `useTranslation()` 等 hook。
+- **无效 AntD token / 重复 i18n key**：`// @ts-expect-error` 单行豁免（仅限确认无误的第三方/生成物）。
+
+## 审计三道关（确保修复不伤功能）
+1. 判性质：死代码 vs 活逻辑（grep 确认调用点）。
+2. 活逻辑改动必须对齐接口真源，禁止臆测字段。
+3. 改完跑 `tsc -b` 验证零红线。

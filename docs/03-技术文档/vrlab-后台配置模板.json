@@ -1,0 +1,347 @@
+{
+  "_说明": [
+    "把下面需要的键填进后台「导航菜单」对应条目的 config（nav_menus.config）。",
+    "优先级：URL 参数 > 后台 config > 设备预设 > 默认值。",
+    "所有键都可热改（改完刷新页面生效），无需改代码。"
+  ],
+  "_实验台开关": {
+    "cam_mode": {
+      "说明": "相机模式：orbit 环绕 / walk 行走（定高）/ fly 飞行",
+      "取值": [
+        "orbit",
+        "walk",
+        "fly"
+      ]
+    },
+    "occlusion_mode": {
+      "说明": "遮挡判定方式：hiz 深度金字塔（默认）/ ray 盒子射线",
+      "取值": [
+        "hiz",
+        "ray"
+      ]
+    },
+    "tier_auto": {
+      "说明": "按设备能力只下发一档资产（true/false）",
+      "取值": [
+        true,
+        false
+      ]
+    },
+    "tiers": {
+      "说明": "距离分档资产列表（按近→远），如 [\"/a-d100.spz\",\"/a-d50.spz\",\"/a-d25.spz\"]",
+      "取值": [
+        "[string]"
+      ]
+    },
+    "tier_bands": {
+      "说明": "距离分档阈值（世界单位），如 \"1.5,4\"",
+      "取值": [
+        "\"1.5,4\""
+      ]
+    },
+    "pose": {
+      "说明": "默认机位 \"x,y,z,tx,ty,tz\"（URL 的 ?pose= 优先）",
+      "取值": [
+        "\"x,y,z,tx,ty,tz\""
+      ]
+    },
+    "fov": {
+      "说明": "默认视场角（度，10–140）",
+      "取值": [
+        50
+      ]
+    },
+    "model": {
+      "说明": "默认模型地址（URL 的 ?model= 优先）",
+      "取值": [
+        "/models/x.spz"
+      ]
+    },
+    "tiles": {
+      "说明": "默认瓦片清单（URL 的 ?tiles= 优先）",
+      "取值": [
+        "/vrlab-tiles/x/tiles-manifest.json"
+      ]
+    },
+    "preset": {
+      "说明": "预算预设：desktop / mobileHigh / mobileMid / mobileLow",
+      "取值": [
+        "desktop",
+        "mobileMid"
+      ]
+    },
+    "enabled": {
+      "说明": "是否启用 VR 预算优化（false=基线对照）",
+      "取值": [
+        true,
+        false
+      ]
+    },
+    "auto": {
+      "说明": "是否开启 Governor 自动降档",
+      "取值": [
+        true,
+        false
+      ]
+    }
+  },
+  "_运行时旋钮": {
+    "stream_init": {
+      "说明": "首屏加载块数（越小首屏越快，但初画面越少）",
+      "范围": [
+        1,
+        256
+      ],
+      "URL短键": "si"
+    },
+    "stream_concurrency": {
+      "说明": "流式并发块数（越大越快补全，越吃主线程/带宽）",
+      "范围": [
+        1,
+        8
+      ],
+      "URL短键": "sc"
+    },
+    "stream_pump_ms": {
+      "说明": "流式巡检间隔 ms（越小越跟手）",
+      "范围": [
+        100,
+        2000
+      ],
+      "URL短键": "sp"
+    },
+    "stream_preload_pad": {
+      "说明": "视锥预取外扩倍率（转头前提前取，减空洞）",
+      "范围": [
+        1,
+        2
+      ],
+      "URL短键": "spp"
+    },
+    "stream_max_resident_mb": {
+      "说明": "resident budget in MB (0 = count-based only; >0 takes precedence)",
+      "范围": [
+        0,
+        4096
+      ],
+      "URL短键": "smb"
+    },
+    "stream_max_resident": {
+      "说明": "常驻块数上限（超出按最久未可见卸载；0=不限）",
+      "范围": [
+        0,
+        512
+      ],
+      "URL短键": "smr"
+    },
+    "lod_hysteresis": {
+      "说明": "hysteresis for level switching (0 = off)",
+      "范围": [
+        0,
+        0.45
+      ],
+      "URL短键": "lodh"
+    },
+    "lod_dwell_ms": {
+      "说明": "min interval between two level switches of same tile (ms)",
+      "范围": [
+        0,
+        5000
+      ],
+      "URL短键": "lodd"
+    },
+    "first_paint_ratio": {
+      "说明": "首屏用哪一档（先粗后细；25=先用 25% 档点亮，再自动细化）",
+      "范围": [
+        5,
+        100
+      ],
+      "URL短键": "fpr"
+    },
+    "stream_min_area": {
+      "说明": "屏幕占比阈值（小于它就先不加载；0=不启用）",
+      "范围": [
+        0,
+        0.1
+      ],
+      "URL短键": "sma"
+    },
+    "lod_area_hi": {
+      "说明": "选层：块的屏幕高度 ≥ 该像素数 ⇒ 100% 档",
+      "范围": [
+        50,
+        2000
+      ],
+      "URL短键": "lah"
+    },
+    "occlusion": {
+      "说明": "遮挡剔除开关（默认 0）。注意：盒子级遮挡在互相重叠的分块/室内会过度剔除，建议只在分离几何（城市/展厅）开启",
+      "范围": [
+        0,
+        1
+      ],
+      "URL短键": "occ"
+    },
+    "occlusion_margin": {
+      "说明": "遮挡判定距离余量（世界单位，越大越保守）",
+      "范围": [
+        0,
+        5
+      ],
+      "URL短键": "ocm"
+    },
+    "occlusion_every_ms": {
+      "说明": "遮挡判定频率 ms（越小越跟手、越吃 CPU）",
+      "范围": [
+        100,
+        2000
+      ],
+      "URL短键": "oce"
+    },
+    "occlusion_max_occluders": {
+      "说明": "遮挡体上限（取最近 N 个，控制 O(N) 成本）",
+      "范围": [
+        1,
+        128
+      ],
+      "URL短键": "ocn"
+    },
+    "lod_area_lo": {
+      "说明": "选层：≥ 该像素数 ⇒ 50% 档，更小用最轻档",
+      "范围": [
+        20,
+        1000
+      ],
+      "URL短键": "lal"
+    },
+    "cull_pad_ratio": {
+      "说明": "剔除外扩比例（占包围盒对角线）",
+      "范围": [
+        0,
+        0.2
+      ],
+      "URL短键": "cpr"
+    },
+    "cull_pad_min": {
+      "说明": "剔除外扩下限（世界单位）",
+      "范围": [
+        0,
+        1
+      ],
+      "URL短键": "cpm"
+    },
+    "cull_max_distance": {
+      "说明": "剔除距离上限（0=不限；远处直接剔）",
+      "范围": [
+        0,
+        5000
+      ],
+      "URL短键": "cmd"
+    },
+    "gov_target_ms": {
+      "说明": "Governor 目标帧时间 ms（16.7=60fps，33.3=30fps）",
+      "范围": [
+        1,
+        1000
+      ],
+      "URL短键": "gt"
+    },
+    "gov_degrade": {
+      "说明": "降档阈值倍率（超目标多少倍就降）",
+      "范围": [
+        1,
+        5
+      ],
+      "URL短键": "gd"
+    },
+    "gov_recover": {
+      "说明": "恢复阈值倍率（低于目标多少倍才升）",
+      "范围": [
+        0.1,
+        1
+      ],
+      "URL短键": "gr"
+    },
+    "gov_freeze_ms": {
+      "说明": "切换冻结窗 ms（防抖）",
+      "范围": [
+        0,
+        5000
+      ],
+      "URL短键": "gf"
+    },
+    "gov_hold_ms": {
+      "说明": "恢复确认时长 ms（连续达标多久才升档）",
+      "范围": [
+        0,
+        20000
+      ],
+      "URL短键": "gh"
+    },
+    "gov_emergency": {
+      "说明": "熔断倍率（超目标多少倍直接跳最低档）",
+      "范围": [
+        1,
+        20
+      ],
+      "URL短键": "ge"
+    },
+    "bounds_stride_big": {
+      "说明": "大步长（1=全量；8=每 8 点取 1）",
+      "范围": [
+        1,
+        64
+      ],
+      "URL短键": "bsb"
+    },
+    "bounds_stride_mid": {
+      "说明": "中步长",
+      "范围": [
+        1,
+        64
+      ],
+      "URL短键": "bsm"
+    },
+    "hud_ms": {
+      "说明": "HUD 刷新间隔 ms",
+      "范围": [
+        100,
+        2000
+      ],
+      "URL短键": "hm"
+    },
+    "ab_sample_ms": {
+      "说明": "A/B SSIM 采样间隔 ms",
+      "范围": [
+        200,
+        10000
+      ],
+      "URL短键": "as"
+    },
+    "ab_thumb_w": {
+      "说明": "A/B 缩略宽度 px（越小越省，但噪声大）",
+      "范围": [
+        64,
+        640
+      ],
+      "URL短键": "aw"
+    }
+  },
+  "_示例": {
+    "cam_mode": "orbit",
+    "occlusion_mode": "hiz",
+    "tier_auto": true,
+    "tiers": [
+      "/vrlab-assets/baoxiang/baoxiang-d100.spz",
+      "/vrlab-assets/baoxiang/baoxiang-d50.spz",
+      "/vrlab-assets/baoxiang/baoxiang-d25.spz"
+    ],
+    "tier_bands": "1.5,4",
+    "stream_max_resident_mb": 64,
+    "lod_hysteresis": 0.15,
+    "lod_dwell_ms": 600,
+    "first_paint_ratio": 25,
+    "lod_area_hi": 420,
+    "lod_area_lo": 140
+  }
+}

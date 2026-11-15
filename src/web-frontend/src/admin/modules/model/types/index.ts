@@ -23,6 +23,10 @@ export interface IModelListParams {
   description?: string;
   /** 流式渲染筛选 */
   hasStreaming?: boolean;
+  /** 碰撞体筛选（行走模式 walk 前置产物，磁盘上是否有 scene.voxel.json+.bin / .collision.glb） */
+  hasCollision?: boolean;
+  /** 转换中筛选（有 running/queued/paused 转换任务：碰撞体 / LOD / 流式） */
+  converting?: boolean;
 }
 
 // 模型统计信息
@@ -33,6 +37,12 @@ export interface IModelStats {
   rejected: number;
   archived: number;
   disabled: number;
+  /** 流式模型数量（已就绪） */
+  streaming?: number;
+  /** 碰撞体模型数量（已就绪，可直接走行走模式） */
+  collision?: number;
+  /** 转换中模型数量（有 running/queued/paused 任务的模型，去重） */
+  converting?: number;
   byCategory: Record<ModelCategory, number>;
   totalSize: number; // bytes
 }

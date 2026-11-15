@@ -1,0 +1,207 @@
+{
+  "sceneId": "33911ee2-c851-48a7-b6e6-1cd7bf7f122c",
+  "readBack": {
+    "panel": {
+      "cullM": 12.0
+    },
+    "cards": [
+      {
+        "id": "crd-probe-1",
+        "instanceId": null,
+        "anchor": [
+          1.0,
+          1.5,
+          -2.0
+        ],
+        "kind": "gauge",
+        "title": "R2辊道温度",
+        "sizePx": {
+          "w": 88,
+          "h": 88
+        },
+        "priority": 30,
+        "unit": "℃",
+        "thresholds": [
+          35,
+          40
+        ],
+        "binding": {
+          "datasourceId": "",
+          "fields": [],
+          "refreshMs": 5000,
+          "resource": "/app/probe.png"
+        }
+      }
+    ],
+    "overlay": {
+      "panelMode": "overlay",
+      "cardMode": "overlay",
+      "cullPx": 220
+    },
+    "twin": {
+      "defaultSpaceId": "sp-inspect",
+      "spaces": [
+        {
+          "id": "sp-inspect",
+          "name": "点检作业",
+          "walk": {
+            "speedMps": 1.6
+          },
+          "showCards": [
+            "crd-probe-1"
+          ]
+        }
+      ]
+    }
+  },
+  "manifestKeys": [
+    "cards",
+    "coordinateSystem",
+    "coverUrl",
+    "cruise",
+    "generatedAt",
+    "manifestVersion",
+    "name",
+    "overlay",
+    "panelCullM",
+    "panels",
+    "products",
+    "room",
+    "sceneId",
+    "stats",
+    "twin"
+  ],
+  "manifest": {
+    "panelCullM": 12.0,
+    "panels": [
+      {
+        "id": "pnl-probe-1",
+        "title": "探针面板",
+        "component": "kpi",
+        "instanceId": null,
+        "anchor": [
+          0.0,
+          1.4,
+          0.0
+        ],
+        "size": {
+          "w": 0.66,
+          "h": 0.4
+        },
+        "rotationY": null,
+        "audioMode": "near",
+        "binding": {
+          "datasourceId": "",
+          "fields": [],
+          "refreshMs": 5000,
+          "resource": "/app/probe.png"
+        },
+        "worldAnchor": [
+          0.0,
+          1.4,
+          0.0
+        ]
+      }
+    ],
+    "cards": [
+      {
+        "id": "crd-probe-1",
+        "kind": "gauge",
+        "title": "R2辊道温度",
+        "instanceId": null,
+        "anchor": [
+          1.0,
+          1.5,
+          -2.0
+        ],
+        "sizePx": {
+          "w": 88,
+          "h": 88
+        },
+        "priority": 30,
+        "placement": "world",
+        "occlusion": "dim",
+        "binding": {
+          "datasourceId": "",
+          "fields": [],
+          "refreshMs": 5000,
+          "resource": "/app/probe.png"
+        },
+        "unit": "℃",
+        "worldAnchor": [
+          1.0,
+          1.5,
+          -2.0
+        ]
+      }
+    ],
+    "overlay": {
+      "panelMode": "overlay",
+      "cardMode": "overlay"
+    },
+    "twin": {
+      "spaces": [
+        {
+          "id": "sp-inspect",
+          "name": "点检作业",
+          "walk": {
+            "speedMps": 1.6,
+            "eyeHeightM": 1.65
+          },
+          "showCards": [
+            "crd-probe-1"
+          ]
+        }
+      ],
+      "defaultSpaceId": "sp-inspect"
+    }
+  },
+  "checks": [
+    {
+      "name": "read-back  data.panel.cullM",
+      "ok": true,
+      "detail": "got={\"cullM\": 12.0}"
+    },
+    {
+      "name": "read-back  data.cards[0].id",
+      "ok": true,
+      "detail": "n=1"
+    },
+    {
+      "name": "read-back  data.overlay.panelMode",
+      "ok": true,
+      "detail": "got={\"panelMode\": \"overlay\", \"cardMode\": \"overlay\", \"cullPx\": 220}"
+    },
+    {
+      "name": "read-back  data.twin.spaces",
+      "ok": true,
+      "detail": "got={\"defaultSpaceId\": \"sp-inspect\", \"spaces\": [{\"id\": \"sp-inspect\", \"name\": \"点检作业\", \"walk\": {\"speedMps\": 1.6}, \"showCards\":"
+    },
+    {
+      "name": "manifest   panelCullM == 12",
+      "ok": true,
+      "detail": "got=12.0  (backend reads scene.panelCullM; column does not exist)"
+    },
+    {
+      "name": "manifest   cards present",
+      "ok": true,
+      "detail": "got=[{\"id\": \"crd-probe-1\", \"kind\": \"gauge\", \"title\": \"R2辊道温度\", \"instanceId\": null, \"anchor\": [1.0, 1.5, -2.0], \"sizePx\": {\"w"
+    },
+    {
+      "name": "manifest   overlay present",
+      "ok": true,
+      "detail": "got={\"panelMode\": \"overlay\", \"cardMode\": \"overlay\"}"
+    },
+    {
+      "name": "manifest   twin present",
+      "ok": true,
+      "detail": "got={\"spaces\": [{\"id\": \"sp-inspect\", \"name\": \"点检作业\", \"walk\": {\"speedMps\": 1.6, \"eyeHeightM\": 1.65}, \"showCards\": [\"crd-probe"
+    },
+    {
+      "name": "manifest   panels[0].id",
+      "ok": true,
+      "detail": "n=1"
+    }
+  ],
+  "failed": 0
+}

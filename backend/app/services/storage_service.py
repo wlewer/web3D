@@ -3,7 +3,7 @@ Web3D Backend - 对象存储服务
 Object Storage Service (MinIO/S3)
 """
 import os
-from typing import Optional, BinaryIO
+from typing import Optional
 from pathlib import Path
 from loguru import logger
 from minio import Minio

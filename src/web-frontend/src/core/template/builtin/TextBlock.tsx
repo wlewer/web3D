@@ -4,8 +4,10 @@
  */
 import React from 'react';
 import type { TemplateComponentProps } from '../../../types/template';
+import { useTranslation } from '../../../i18n';
 
 export const TextBlock: React.FC<TemplateComponentProps> = ({ config }) => {
+  const { t } = useTranslation();
   const props = (config.props || {}) as Record<string, unknown>;
   const content = (props.content as string) || '';
   const align = (props.align as string) || 'left';
@@ -13,7 +15,7 @@ export const TextBlock: React.FC<TemplateComponentProps> = ({ config }) => {
   if (!content) {
     return (
       <div style={{ padding: '2rem', textAlign: 'center', color: 'rgba(255,255,255,0.3)' }}>
-        [文本区块 - 请在后台配置内容]
+        {t.template.textBlockPlaceholder}
       </div>
     );
   }

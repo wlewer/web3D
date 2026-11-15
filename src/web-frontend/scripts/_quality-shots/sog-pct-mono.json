@@ -1,0 +1,32 @@
+{
+  "note": "W3 P1-7 SOG 进度单调性验收",
+  "seq": [],
+  "len": 0,
+  "monotonic": true,
+  "violations": [],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "[SparkLodDemo] 加载失败原始错误: Error: HTTP 502\n    at loadGaussianProgressive (http://localhost:5173/src/components/3d/utils/pointCloudSkeleton.ts:2221:37)\n    at async loadProgressiveGaussian (http://localhost:5173/src/components/3d/utils/progressiveSplat.ts:38:13)\n    at async http://localhost:5173/src/pages/Test/SparkLodDemo.tsx:979:69",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "❌ 模型加载失败: /static-models/ztx/%E8%A5%BF%E7%BA%A2%E6%9F%BF%E9%A6%96%E5%AF%8C.sog Error: SOG自解码失败(HTTP 502)；后备PCSOGSZIP：下载失败: HTTP 502 Bad Gateway\n    at ModelLoader.loadSog (http://localhost:5173/src/components/3d/engines/ModelLoader.ts:388:10)\n    at async ModelLoader.load (http://localhost:5173/src/components/3d/engines/ModelLoader.ts:120:14)\n    at async loadProgressiveGaussian (http://localhost:5173/src/components/3d/utils/progressiveSplat.ts:53:14)\n    at async http://localhost:5173/src/pages/Test/SparkLodDemo.tsx:979:69",
+    "[SparkLodDemo] 加载失败原始错误: Error: SOG自解码失败(HTTP 502)；后备PCSOGSZIP：下载失败: HTTP 502 Bad Gateway\n    at ModelLoader.loadSog (http://localhost:5173/src/components/3d/engines/ModelLoader.ts:388:10)\n    at async ModelLoader.load (http://localhost:5173/src/components/3d/engines/ModelLoader.ts:120:14)\n    at async loadProgressiveGaussian (http://localhost:5173/src/components/3d/utils/progressiveSplat.ts:53:14)\n    at async http://localhost:5173/src/pages/Test/SparkLodDemo.tsx:979:69",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)"
+  ]
+}

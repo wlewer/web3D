@@ -3,7 +3,7 @@ Web3D Backend - Pydantic数据模式
 Pydantic schemas for request/response validation
 """
 from pydantic import BaseModel, EmailStr, Field, validator
-from typing import Optional, Union
+from typing import Optional
 from datetime import datetime
 from uuid import UUID
 

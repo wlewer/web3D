@@ -1,0 +1,7 @@
+goto: 1610ms
+sc-root: 89ms
+data-ready: 20ms
+click 底模项: FAIL 8536ms → locator.click: Timeout 8000ms exceeded.
+click 商品实例: FAIL 8344ms → locator.click: Timeout 8000ms exceeded.
+canvas click: OK 14405ms → ok
+toolbar 落点工具: FAIL 8004ms → locator.click: Timeout 8000ms exceeded.

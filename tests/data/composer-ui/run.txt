@@ -1,0 +1,51 @@
+hit login wall (url=http://localhost:5173/admin/login) → 快速登录
+after login url = http://localhost:5173/admin/
+after re-goto url = http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73
+sc-root present = true
+=== PROBE ===
+{
+  "url": "http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73",
+  "canvases": 1,
+  "canvasVisible": true,
+  "hasScRoot": true,
+  "leftPanel": true,
+  "rightPanel": true,
+  "buttons": [
+    "巨石阵实例 4",
+    "▾",
+    "机位",
+    "预览",
+    "发布",
+    "设置",
+    "重置该变换",
+    "添加商品",
+    "🛩 飞行漫游",
+    "02",
+    "03",
+    "04",
+    "记录机位",
+    "回到机位",
+    "重新截取",
+    "移除"
+  ],
+  "leftText": "空间底模\n史前遗迹巨石阵\nSTREAMING\n商品实例\n4\n添加商品\n01\n悟空\n0 处标注\n·\n实高已校\n02\n彩虹蝴蝶\n0 处标注\n03\n女武士\n0 处标注\n·\n实高已校\n04\n锻造炉\n1 处标注",
+  "rightText": "默认机位已记录\n自动巡航\n发布\n1 项需处理\n位置\n65.14, -45.92, 31.78\n记录机位\n回到机位\n视角速度\n慢\n中\n快\n空间介绍\n0 / 500\n场景封面\nPreview\n重新截取\n移除\n看板显示\n米（0 = 不剔除）\n\n数据看板（指标/趋势/表格/状态）超过该距离自动隐藏；海报与视频始终显示。\n\n语音导览\n语音导览开关\n\n音频在发布时自动生成并缓存；改动文字后重新发布会自动重新合成。"
+}
+shot FAIL: 03-instance-selected page.screenshot: Timeout 15000ms exceeded.
+shot FAIL: 04-after-canvas-click page.screenshot: Timeout 15000ms exceeded.
+shot FAIL: 05-tool-switched page.screenshot: Timeout 15000ms exceeded.
+=== TIMELINE ===
+goto: 1537ms
+sc-root: 675ms
+data-ready: 66ms
+click 底模项: FAIL 8009ms → locator.click: Timeout 8000ms exceeded.
+click 商品实例: OK 9766ms → count=10
+canvas click: OK 21238ms → ok
+toolbar 落点工具: FAIL 8024ms → locator.click: Timeout 8000ms exceeded.
+=== ERRORS (5) ===
+Failed to load resource: the server responded with a status of 409 (Conflict)
+[Response Error] {url: /scenes/7e461ffb-c992-4e8c-8c59-30e98dadfc73, method: put, status: 409, hasToken: true, message: Request failed with status code 409}
+❌ Splat model load error: AbortError: 加载已中止（切换模型）
+Failed to load resource: the server responded with a status of 409 (Conflict)
+[Response Error] {url: /scenes/7e461ffb-c992-4e8c-8c59-30e98dadfc73, method: put, status: 409, hasToken: true, message: Request failed with status code 409}
+DONE. artifacts → D:/HBuilderProjects/web3D/tests/data/composer-ui

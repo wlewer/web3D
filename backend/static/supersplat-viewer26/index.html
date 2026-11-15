@@ -2,11 +2,33 @@
 <html lang="en">
     <head>
         <title>SuperSplat Viewer</title>
+        <!--
+        ██████████████████████████████████████████████████████████████████████████
+        ██  ⚠️ 易失效高危区：单击聚焦 / 双击飞近（点击交互全链） — 改动前必读 ⚠️      ██
+        ██                                                                        ██
+        ██  事件链: m08-navigation.js（pointerup/dblclick 检测, ~302/364/396 行）    ██
+        ██         → m12-entry.js doPick（__wbPickAt, ~638 行起）                  ██
+        ██         → m10/m09 octree 拾取树（__wbPickWarm 预热 / pickSurface）      ██
+        ██                                                                        ██
+        ██  ★ 三处高频回归坑（2026-10-16 历时多轮排查定案，勿删勿改）:               ██
+        ██  ① m12 doPick 的 sceneBound 必须写 `viewer.sceneBound ||               ██
+        ██     window.__wbSceneBound`（m10 只给全局赋值，部分模型 viewer 上没有）   ██
+        ██  ② modal/iframe 嵌套环境（展厅弹框）下 screenToWorld「存在但返回无效」、  ██
+        ██     AABB 射线打偏 ⇒ doPick 的【最终 null 处】必须保留 pickSurface 兜底   ██
+        ██     （Promise.race 1.2s）——删掉它 = 展厅单击双击全部无声失效             ██
+        ██  ③ 改完 m08/m12/m27 任意 mod，必须:                                     ██
+        ██     a. bump index.html 里对应 <script src="./telemetry.js?v=5"></script>
+<script src="./poster-guard.js?v=1"></script>
+<script> 的 ?_cb= 版本号                  ██
+        ██     b. 同步 bump ShowcasePage.tsx 的 VIEWER_VERSION（iframe 文档缓存戳） ██
+        ██     ——漏 b ⇒ 展厅 modal 的 iframe 用旧文档，刷新也「不生效」             ██
+        ██████████████████████████████████████████████████████████████████████████
+        -->
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
         <link rel="stylesheet" href="./index.css">
-        <script type="module">
+        <script>
             const createImage = (url) => {
                 const img = new Image();
                 img.src = url;
@@ -21,7 +43,142 @@
             const settingsUrl = url.searchParams.has('settings') ? url.searchParams.get('settings') : './settings.json';
             const contentUrl = url.searchParams.has('content') ? url.searchParams.get('content') : './scene.compressed.ply';
 
-            const renderer = url.searchParams.has('webgl') ? 'webgl' : 'webgpu';
+            // ★ 2026-09-28：把当前模型 URL 显式交给 m14-wb-order（四层渐进「显形序」融合）。
+            //   必须在这里注入：本内联脚本位于 <head>，先于 body 末尾的 m14 脚本执行 ⇒
+            //   m14 若在加载时才自行从 location.search 猜 URL，会与真正的模型地址不同源/不同参数，
+            //   导致「字节重排静默不生效」。显形序是这个方案的地基，URL 必须由这里唯一确定。
+            window.__wbRevealModelURL = contentUrl;
+
+            // ★★ 2026-09-28 默认关闭开关（安全兜底，见 总设计方案 §8「改动隔离纪律」）：
+            //   本页面 desktop + mobile 共用（src/web-frontend 的 PlaycanvasViewer / ModelPreviewModal /
+            //   StreamingTestPage / AnnotationLayer 全指向它），而 m14 的「字节重排 + shader 闸门」
+            //   在 2026-09-28 代码审查中查出**技术前提尚未实测坐实**（splatId 是否真等于显形槽位）。
+            //   默认 OFF ⇒ 桌面端模型预览保持原样，不受未验证链路影响；
+            //   开启方式：URL 带 ?wb=1，或 localStorage['wb:m14']='1'（验收脚本用前者）。
+            //   ⚠ 关掉后 m14 的 window.__wbCore/__wbOrder/__wbReveal 全部 installed=false，
+            //     调用方（m13 等）必须能容忍 —— 见各模块开头的 disabled 分支。
+            window.__wbM14 = /[?&]wb=1\b/.test(location.search)
+                || (function () { try { return localStorage.getItem('wb:m14') === '1'; } catch (e) { return false; } })();
+
+            // ★★ 2026-09-30 渲染路径唯一真源（P0）：默认 WebGL，不再默认 WebGPU。
+            //   取证链（逐行核对 mods/vendor-engine.js + m12-entry.js）：
+            //     m12-entry.js:109  useWebGPU = config.renderer === 'webgpu'
+            //     m12-entry.js:114  deviceTypes: useWebGPU ? ['webgpu'] : []
+            //     vendor-engine.js:16015  (deviceType==='webgpu' && window.navigator.gpu) → WebGPU 设备
+            //     vendor-engine.js:27768  _resolveRenderer(AUTO) = isWebGPU ? RASTER_GPU_SORT : RASTER_CPU_SORT
+            //     vendor-engine.js:62055  GPU_SORT → GSplatHybridRenderer（vertexWGSL: gsplatHybridVS）
+            //                             CPU_SORT → GSplatQuadRenderer（GLSL，m13~m15 注入点）
+            //   ⇒ 只要浏览器有 navigator.gpu（Chrome 113+ 桌面默认开），旧默认值 'webgpu' 会让
+            //     整条自研四层链路（m13 水位闸门 / m14 显形序+shader 补丁 / m15 分段编排 /
+            //     m17 循环接管 / m18 快进）**全部零接管**——因为补丁只改 GLSL，WGSL 是另一份源码。
+            //     这正是「同一引擎两种观感」的根因：ShowcasePage / StreamingTestPage 显式传了
+            //     webgl=1（四层生效），而 StreamModelCard.buildViewerSrc 等入口没传（走 WGSL，
+            //     四层全失效，只剩原生长出的大光斑 + 无渐进）。
+            //   修法：把默认值反过来，让 WebGL 成为唯一权威路径（与项目既有决策一致：
+            //     ShowcasePage:778 注释「强制 WebGL：流式模型的 WebGPU 路径在某些场景下 Y 轴翻转」）。
+            //     需要压测原生 WebGPU 性能时，显式带 ?webgpu=1 开启，属例外而非常态。
+            //
+            // ★★ 2026-10-12 唯一例外：LOD 流式模型必须走 WebGPU，否则渲染残缺但不报错。
+            //   实测（scripts/_verify-lod-mobile.mjs，与 App 壳 viewer.html 同一份结论）：
+            //   lod-meta.json 喂给 WebGL2 时引擎照样建 GSplatOctreeResource，却只能用
+            //   quad/GLSL 画 ⇒ 4739 点只出 2562 点、m16 仅预取 2 节点、m27 报 hybrid 不可见，
+            //   而页面一句话不说，用户看到的是"模型缺一块"。
+            //   ⇒ LOD 内容自动切 webgpu；设备不支持时 #wbLodNotice 明确告知。
+            //   判据与引擎 GSplatHandler._getParser() 同口径：basename==='lod-meta.json' 或 .octree。
+            const CONTENT_STR = String(contentUrl || '');
+            const CONTENT_BASE = CONTENT_STR.split('?')[0].split('/').pop() || '';
+            const IS_LOD = /^lod-meta\.json$/i.test(CONTENT_BASE) || /\.octree$/i.test(CONTENT_BASE);
+            const GPU_PRESENT = (typeof navigator !== 'undefined') && !!navigator.gpu;
+            const renderer = url.searchParams.has('webgpu')
+                ? 'webgpu'
+                : (IS_LOD && GPU_PRESENT && !url.searchParams.has('webgl') ? 'webgpu' : 'webgl');
+            window.__wbLodRoute = { isLod: IS_LOD, gpuPresent: GPU_PRESENT, renderer };
+
+            (function ensureLodNotice() {
+                var shown = false;
+                // 嵌入态（showcase/后台预览都带 noui=true）由父页面负责呈现提示，
+                // 这里只落数据信号 window.__wbLodRoute.notice，不再往画面上压一条横幅。
+                var EMBEDDED = url.searchParams.has('noui') && url.searchParams.get('noui') !== 'false';
+                function show(html, kind) {
+                    if (shown || document.getElementById('wbLodNotice')) { shown = true; return; }
+                    shown = true;
+                    window.__wbLodRoute.notice = kind;
+                    if (EMBEDDED) {
+                        console.warn('[wbLod] LOD 渲染受限（嵌入态只报信号，不弹横幅）：' + kind);
+                        return;
+                    }
+                    var d = document.createElement('div');
+                    d.id = 'wbLodNotice';
+                    d.setAttribute('data-wb-lod-notice', kind);
+                    d.style.cssText = 'position:fixed;left:12px;right:12px;top:64px;z-index:9998;' +
+                        'padding:12px 14px;border-radius:12px;pointer-events:none;' +
+                        'background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45);' +
+                        'color:#fde68a;font-size:12px;line-height:1.6;backdrop-filter:blur(6px)';
+                    d.innerHTML = '<b>⚠️ LOD 流式模型渲染受限</b><br/>' + html;
+                    (document.body || document.documentElement).appendChild(d);
+                }
+                // ★★ 2026-10-12 误报修复：原实现只在 2.6s 读一次 m19 的 __wbDiag。
+                //   m19 的 app 实例"拿不到是常态"（其自身注释），拿不到时保守置 isWebGPU=false
+                //   ⇒ 大 LOD 模型（如 438MB 石头绿植园）加载慢于 2.6s 时，WebGPU 明明正常
+                //     （实测 requestAdapter() 成功）也会弹"设备创建失败"横幅 = 误报。
+                //   修法：轮询权威信号——直读 live app 的 graphicsDevice.isWebGPU
+                //   （与 m19.findLiveApp 同口径），确认成功即静默；确认失败才报警。
+                function probeDevice() {
+                    try {
+                        var g = window.global || window.__global || window.pc || window.__pc;
+                        var dev = g && g.app && g.app.graphicsDevice;
+                        // ★ 2026-11-01：上面那四个把手在本构建里**全都拿不到** app（真机实测：
+                        //   LOD 模型实际跑在 WebglGraphicsDevice 上，却因为读不到设备而落到
+                        //   下面的 m27 renderers>0 启发式 ⇒ 判定"WebGPU 必然生效"⇒ 静默，
+                        //   用户看不到"已回落 WebGL2、画面可能不完整"的横幅 = 假健康。
+                        //   viewer26 的权威把手是 m12-entry 挂的 window.__wbGlobal()（→ .app）。
+                        if (!dev && typeof window.__wbGlobal === 'function') {
+                            var g2 = window.__wbGlobal();
+                            dev = (g2 && g2.app && g2.app.graphicsDevice) || (g2 && g2.graphicsDevice) || null;
+                        }
+                        if (dev) return { known: true, isWebGPU: !!dev.isWebGPU };
+                    } catch (e) { /* ignore */ }
+                    // ★ 2026-10-12 补充权威信号：m27 已捕获 hybrid renderer ⇒ WebGPU 必然生效
+                    //   （GSplatHybridRenderer 只有 WebGPU 实现），比 graphicsDevice 可达性更可靠，
+                    //   大模型加载慢时也能尽早静默，不再误弹"无法确认"中性横幅。
+                    try {
+                        var fx = window.__wbOctreeFx;
+                        if (fx && typeof fx.state === 'function') {
+                            var st = fx.state();
+                            if (st && st.renderers > 0) return { known: true, isWebGPU: true };
+                        }
+                    } catch (e) { /* ignore */ }
+                    var diag = window.__wbDiag;
+                    if (diag && diag.appReach === 'direct') return { known: true, isWebGPU: !!diag.isWebGPU };
+                    return { known: false, isWebGPU: false };
+                }
+                window.addEventListener('DOMContentLoaded', function () {
+                    if (!window.__wbLodRoute || !window.__wbLodRoute.isLod) return;
+                    if (!window.__wbLodRoute.gpuPresent) {
+                        show('当前设备/浏览器<b>不支持 WebGPU</b>，而 LOD 流式（lod-meta.json）只有 WebGPU 渲染器能完整呈现。' +
+                            '画面可能<b>只显示局部瓦片</b>。<br/>建议在支持 WebGPU 的浏览器中打开，或改用单文件格式（.ply / .spz / .sog）。', 'no-webgpu');
+                        return;
+                    }
+                    var tries = 0;
+                    var timer = setInterval(function () {
+                        tries += 1;
+                        var p = probeDevice();
+                        if (p.known) {
+                            clearInterval(timer);
+                            if (!p.isWebGPU) {
+                                show('已按 LOD 格式切到 WebGPU，但引擎实际回落到 WebGL2 渲染，画面可能不完整。' +
+                                    '<br/>请更换/升级支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'fallback');
+                            }
+                            return;   // isWebGPU=true → 渲染正常，静默
+                        }
+                        if (tries >= 33) {   // ~20s 仍无法确认：不再断言"创建失败"，只给中性提示
+                            clearInterval(timer);
+                            show('暂时无法确认 WebGPU 渲染是否生效（大模型加载中）。若画面<b>缺块/不完整</b>，' +
+                                '请更换支持 WebGPU 的浏览器，或改用单文件格式（.ply / .spz / .sog）。', 'unproven');
+                        }
+                    }, 600);
+                });
+            })();
 
             const budgetParam = url.searchParams.get('budget');
             const budget = budgetParam !== null ? Number(budgetParam) : undefined;
@@ -31,9 +188,15 @@
                 skyboxUrl,
                 collisionUrl,
                 contentUrl,
-                contents: fetch(contentUrl),
+                // ★ 2026-10-12：lod-meta 不再预取。m12 只在单级 meta.json 时消费 contents；
+                //   octree 路线 GSplatOctreeParser 自己拉 lod-meta ⇒ 原写法白拉一次
+                //   （Network 面板可见 lod-meta.json 双请求）。
+                contents: /lod-meta\.json/i.test(contentUrl) ? undefined : fetch(contentUrl),
                 noui: url.searchParams.has('noui'),
                 noanim: url.searchParams.has('noanim'),
+                // ★ 2026-11-05（#97）：父页在 collision.walk_ok===false 时传 nowalk=1
+                //   ⇒ 引擎不提供行走模式（否则会出现"进得去走不了/被重定位 14~43m"）。
+                nowalk: url.searchParams.has('nowalk'),
                 nofx: url.searchParams.has('nofx'),
                 hpr: url.searchParams.has('hpr') ? ['', '1', 'true', 'enable'].includes(url.searchParams.get('hpr')) : undefined,
                 ministats: url.searchParams.has('ministats'),
@@ -44,6 +207,54 @@
                 heatmap: url.searchParams.has('heatmap'),
                 fullload: url.searchParams.has('fullload'),
                 debug: url.searchParams.has('debug'),
+                lang: url.searchParams.get('lang'),
+                // ★ 2026-08-11：外部可传入 ?brand=xxx 覆盖左上角 "SuperSplat" 品牌文字（如 Viewer26、SOG 实验引擎）
+                brand: url.searchParams.get('brand'),
+                // ★ Option A：读取 ?camera= 参数，在 viewer 初始化时恢复保存的镜头（第一帧渲染前）
+                camera: (() => {
+                    const v = url.searchParams.get('camera');
+                    if (!v) { console.log('[engine] ❌ URL 无 camera 参数'); return null; }
+                    try {
+                        const parsed = JSON.parse(v);
+                        console.log('[engine] ✅ 解析 camera URL 成功:', parsed);
+                        return parsed;
+                    } catch (e) {
+                        console.error('[engine] ❌ camera JSON 解析失败:', e, v.slice(0, 80));
+                        return null;
+                    }
+                })(),
+                // ★ 单模型方向/坐标系校正（来自 metadata_json.renderConfig.modelTransform）
+                modelTransform: (() => {
+                    const v = url.searchParams.get('modelTransform');
+                    if (!v) { return null; }
+                    try {
+                        const parsed = JSON.parse(v);
+                        console.log('[engine] ✅ 解析 modelTransform URL 成功:', parsed);
+                        return parsed;
+                    } catch (e) {
+                        console.error('[engine] ❌ modelTransform JSON 解析失败:', e, v.slice(0, 80));
+                        return null;
+                    }
+                })(),
+                // ★ locklod：仅非流式模型强制锁最高 LOD（直接渲染终态）。
+                //   流式模型绝对不能锁——其 octree 最高 LOD 需等全部数据下完才可用，
+                //   锁住会导致加载期间只渲染极少的最高级 splats（即\"萎缩一团\"）。
+                locklod: url.searchParams.has('locklod'),
+
+                // ★ 第 22 轮：操控控制参数（来自后台引擎属性页签 ViewerParamsForm）
+                fov: (() => { const v = url.searchParams.get('fov'); return v !== null ? Number(v) : undefined; })(),
+                autoRotateSpeed: (() => { const v = url.searchParams.get('autoRotateSpeed'); return v !== null ? Number(v) : undefined; })(),
+                dampingFactor: (() => { const v = url.searchParams.get('dampingFactor'); return v !== null ? Number(v) : undefined; })(),
+                flySpeed: (() => { const v = url.searchParams.get('flySpeed'); return v !== null ? Number(v) : undefined; })(),
+                walkSpeed: (() => { const v = url.searchParams.get('walkSpeed'); return v !== null ? Number(v) : undefined; })(),
+                rollSpeed: (() => { const v = url.searchParams.get('rollSpeed'); return v !== null ? Number(v) : undefined; })(),
+                rotateSpeed: (() => { const v = url.searchParams.get('rotateSpeed'); return v !== null ? Number(v) : undefined; })(),
+                zoomSpeed: (() => { const v = url.searchParams.get('zoomSpeed'); return v !== null ? Number(v) : undefined; })(),
+                showCameraToolbar: url.searchParams.has('showCameraToolbar'),
+                enableKeyboard: (() => {
+                    const v = url.searchParams.get('enableKeyboard');
+                    return v === null || v !== '0' && v !== 'false';
+                })(),
             };
 
             window.sse = {
@@ -55,64 +266,13 @@
     <body>
         <canvas id="application-canvas"></canvas>
 
-        <!-- ★ Pointer Capture 修复：iframe 嵌入时拖拽鼠标离开边界导致镜头跳回 -->
-        <script>
-        (function() {
-            const canvas = document.getElementById('application-canvas');
-            if (!canvas) return;
-
-            // 问题：PlayCanvas 引擎在 pointerleave 时自动释放指针并停止拖拽
-            // 在 iframe 场景中，鼠标离开 canvas 边界就会触发 pointerleave
-            // 导致拖拽中断、镜头跳回
-            //
-            // 修复：拦截 pointerleave，阻止引擎将其当作 pointerup
-
-            // 1. 在捕获阶段拦截 pointerleave，不让它到达引擎的监听器
-            canvas.addEventListener('pointerleave', function(e) {
-                // 仅当指针仍按下时拦截（拖拽中鼠标离开 canvas）
-                if (e.buttons > 0) {
-                    e.stopImmediatePropagation();
-                }
-            }, true);  // ← capture=true，在引擎监听器之前触发
-
-            // 2. 窗口失焦时主动释放指针捕获（安全兆底）
-            window.addEventListener('blur', function() {
-                try {
-                    // 释放所有指针捕获
-                    if (document.pointerLockElement) document.exitPointerLock();
-                } catch(_) {}
-            });
-        })();
-        </script>
-
         <div id="ui">
             <div id="poster"></div>
 
             <!-- SuperSplat Branding -->
             <a id="viewerBranding" class="hidden" target="_blank" rel="noopener noreferrer">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 384 384" role="img" aria-label="SuperSplat">
-                    <path
-                        fill="#F26722"
-                        d="M129.83,217c9.75,0,17.64-7.9,17.64-17.64s-7.9-17.64-17.64-17.64-17.64,7.9-17.64,17.64,7.9,17.64,17.64,17.64Z"
-                    />
-                    <path
-                        fill="#F26722"
-                        d="M388.74,253.94c-12.46,0-22.57,10.11-22.57,22.57s10.11,22.57,22.57,22.57,22.57-10.11,22.57-22.57-10.11-22.57-22.57-22.57h0Z"
-                    />
-                    <path
-                        fill="#F26722"
-                        d="M345.26,161.1h.02c.37-.05.65-.22.97-.33,16.78-2.32,29.75-16.57,29.75-33.99,0-19.04-15.43-34.46-34.46-34.46s-34.46,15.43-34.46,34.46c0,4.29.88,8.35,2.32,12.14.04.12-.01.25.04.38,10.55,29.18-22.33,23.62-39.07,20.74-.49-.09-.88-.07-1.32-.11-4.27-.56-8.59-.97-13.03-.97-53.93,0-97.64,43.71-97.64,97.64,0,9.84,1.48,19.32,4.2,28.28.04.1,0,.17.05.27,8.97,30.15-14.83,25.49-25.52,25.69-1.04-.13-2.09-.32-3.18-.32-13.51,0-24.45,10.94-24.45,24.45s10.94,24.45,24.45,24.45c11.69,0,21.44-8.22,23.85-19.19h.02c6.31-26.57,25.9-18.02,31.15-12.67.2.2.4.26.59.42,17.44,16.25,40.75,26.26,66.47,26.26.67,0,1.34-.09,2.01-.1.66.01,1.31.04,2.04.04,9.7-.04,17.82,10.91,4.94,29.68h.13c-4.42,6.01-7.1,13.36-7.1,21.41,0,20.09,16.29,36.39,36.39,36.39s36.39-16.29,36.39-36.39c0-15.4-9.61-28.49-23.12-33.81-.32-.15-.61-.29-.98-.45-12.28-4.94-25.43-17.69-6.89-27.1l-.04-.1c31.93-16.06,53.88-49.02,53.88-87.2,0-21.15-6.8-40.68-18.23-56.66-.13-.23-.23-.47-.44-.74-23.15-31.67-2.37-36.07,10.3-38.09h-.01Z"
-                    />
-                    <path
-                        fill="#fff"
-                        d="M230.79,284.71c0,7.95-6.44,14.38-14.38,14.38s-14.38-6.44-14.38-14.38v-22.95c0-7.95,6.44-14.38,14.38-14.38s14.38,6.44,14.38,14.38v22.95Z"
-                    />
-                    <path
-                        fill="#fff"
-                        d="M309.78,284.71c0,7.95-6.44,14.38-14.38,14.38s-14.38-6.44-14.38-14.38v-22.95c0-7.95,6.44-14.38,14.38-14.38s14.38,6.44,14.38,14.38v22.95Z"
-                    />
-                </svg>
-                <span>SuperSplat</span>
+                <img id="viewerBrandingLogo" src="./logo.png" alt="logo" />
+<span>SuperSplat</span>
             </a>
 
             <!-- Loading Indicator -->
@@ -232,6 +392,10 @@
                 <div id="gamingControlsRow" class="settingsRow">
                     <div id="gamingControlsOption" data-i18n="settings.gaming-controls">Gaming Controls</div>
                     <div id="gamingControlsCheck" class="toggleSwitch"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
+                </div>
+                <div id="annotationsRow" class="settingsRow">
+                    <div id="annotationsOption" data-i18n="settings.show-annotations">Show Annotations</div>
+                    <div id="annotationsCheck" class="toggleSwitch active"><div class="toggleTrack"><div class="toggleThumb"></div></div></div>
                 </div>
                 <div class="divider"></div>
                 <div class="settingsRow">
@@ -593,29 +757,157 @@
         </svg>
 
         <!-- Application Script -->
-        <script type="module">
-            import { main } from './index.js?v=4';
-
+        <!-- 物理拆分：按原 index.js 行号顺序加载 mods/ 下模块，经典 <script> 共享全局作用域 -->
+        <!-- ★ 自研：LOD 粗瓦片「vendor 前最早预热」（2026-10-14）。几 KB 小脚本，在 2.4MB 引擎
+             下载/求值之前就从 ?content= 直接发起「元数据 + 首帧所需数据」预热，与引擎 boot 完全并行，
+             压掉 m29 排在 vendor 后的串行等待。只发只读 fetch、异常静默，不碰渲染逻辑。
+             ⚠️ 2026-10-17 曾扩展「流式 SOG 数据预热」分支 B，**已撤销**（_cb=20261018a = 回退版）：
+               实测预热 128ms 发起、但引擎仍把 7 个 webp 全部重下（25MB×2），因流式资源响应头是
+               `no-cache, must-revalidate`（不许改 immutable：同名文件重转换会永久吃旧模型）
+               ⇒ 预热对 no-cache 资源只会双倍下载。本杠杆只对 immutable 的 LOD 瓦片有效。
+               详见 m30 文件头 2026-10-17 撤销记录，勿重犯。 -->
+        <!-- ★ boot 期日志自缓冲（#49）：父页的 console 转发器只能在 iframe load 之后挂上，
+             而各 mod 的注入结果/编译错误/揭幕闩锁都在 load 前就打完了 ⇒ 服务端 Debug 时间线
+             里一条都看不到（90s 实测：只有 [wb:path] 8 条，[wb:octree-fx] 0 条）。
+             这里在任何 mod 之前把 [wb:*] 行缓存下来，父页挂钩后回取一次即可。 -->
+        <script>
+        (function () {
+            try {
+                var buf = []; window.__wbLogBuf = buf;
+                var orig = { log: console.log, warn: console.warn, error: console.error };
+                var fmt = function (a) { var s = ''; for (var i = 0; i < a.length; i++) { if (typeof a[i] === 'string') s += (s ? ' ' : '') + a[i]; } return s; };
+                var wrap = function (k, lv) {
+                    console[k] = function () {
+                        try {
+                            var t = fmt(arguments);
+                            if (t && t.indexOf('[wb:') >= 0 && buf.length < 400) buf.push({ level: lv, text: t.slice(0, 400) });
+                        } catch (e2) { /* 缓冲失败绝不影响渲染 */ }
+                        return orig[k].apply(console, arguments);
+                    };
+                };
+                wrap('log', 'info'); wrap('warn', 'warn'); wrap('error', 'error');
+            } catch (e) { /* 老浏览器/被冻结 ⇒ 静默 */ }
+        })();
+        </script>
+        <script src="./mods/m30-wb-early-preload.js?_cb=20261018b"></script>
+        <script src="./mods/vendor-engine.js?_cb=20261021g"></script>
+        <!-- ★ 自研：LOD 粗瓦片「网络预热」（2026-10-14）。在引擎 boot 期间并行把最粗 LOD 瓦片
+             预热进 HTTP 缓存（URL 规则与 vendor:57898 逐字一致），使引擎首帧 updateLod/m16 预取
+             的网络请求命中缓存、跳过等待 ⇒ 揭幕提前。仅发只读 fetch，不碰 octree/queue/材质，
+             失败一律静默降级。必须紧接 vendor-engine 之后（sse.config 已就绪、最早拿到 contentUrl）。 -->
+        <script src="./mods/m29-wb-octree-preload.js?_cb=20261014a"></script>
+        <script src="./mods/m01-input.js?_cb=20261004"></script>
+        <script src="./mods/m02-collision.js?_cb=20261004"></script>
+        <script src="./mods/m03-ui.js?_cb=20261004"></script>
+        <script src="./mods/m04-annotations.js?_cb=20261004"></script>
+        <script src="./mods/m05-camera.js?_cb=20261106k"></script>
+        <script src="./mods/m06-camera-mgr.js?_cb=20261112f"></script>
+        <script src="./mods/m07-debug.js?_cb=20261004"></script>
+        <script src="./mods/m08-navigation.js?_cb=20261106m"></script>
+        <script src="./mods/m09-pick.js?_cb=20261007e"></script>
+        <script src="./mods/m10-renderer.js?_cb=20261112e"></script>
+        <script src="./mods/m11-xr.js?_cb=20261004"></script>
+        <!-- ★ 官方 PlayCanvas 旋转 gizmo（原样搬运，生成器 backend/scripts/build_official_gizmo.mjs）
+             仅定义类，不依赖运行时；必须排在 vendor-engine 之后、m12 之前。 -->
+        <script src="./mods/m32-wb-official-gizmo.js?_cb=20261112b"></script>
+        <script src="./mods/m12-entry.js?_cb=20261112s"></script>
+        <!-- ★ 行走 A* 路径规划：碰撞体素栅格 + A* + 拉直（m06 navigateTo 调用） -->
+        <script src="./mods/m28-walk-nav.js?_cb=20261105a3"></script>
+        <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
+             依赖 vendor-engine.js 暴露的 GSplatQuadRenderer 顶层 class。
+             升级 bundle 后若四层渐进失效，先确认本行仍在且 m13-progressive.js 未被删除。 -->
+        <script src="./mods/m13-progressive.js?_cb=20261007a"></script>
+        <!-- ★ 自研：四层渐进「显形序」融合（★.17 §9）。m13 只给了「序索引」阀门，
+             但那是 front-to-back 前缀（实测空间偏斜 54.7，见验收 §7.2），必须靠 m14 解耦。
+             加载顺序：core（纯算法）→ reveal（注入 + 时间轴），reveal 依赖 core 的 window.__wbCore。 -->
+        <script src="./mods/m14-wb-core.js?_cb=20260930b"></script>
+        <script src="./mods/m14-wb-order.js?_cb=20261001a"></script>
+        <!-- ★ P2（2026-10-02）：**独立** uWbOrder 显形序纹理通道。
+             必须排在 m14-wb-reveal **之前**：reveal 每帧从 window.__wbOrderTex.state() 读
+             ready / texW 并下发 uWbOrderReady / uWbOrderSize；排在 m13 之后：它包的是
+             GSplatQuadRenderer.prototype.update（m13 已包一层，m22 只是再包一层，顺序无碍）。
+             ★ 默认关闭（?wfbo=1 或 __wbOrderTexOn=true 才开）⇒ 未开时 uWbOrderReady=0，
+             reveal 闸门走原 ②③ 分支，与改动前逐帧一致（零回归）。 -->
+        <!-- ★ P3（2026-10-02）：策略表（radial / noise / shape:heart …）。
+             必须排在 m22 之前：m23 往 `window.__wbOrderTexGen` 装的是**单例**，
+             m22 在首次 GSplatQuadRenderer.update 时取一次 —— 顺序反了会取到空。
+             策略文件自身不依赖任何 wb 模块（只依赖引擎的 getApplication / resource.centers），
+             ?wbfx=<策略> 切换；不指定则 m22 用自己的随机置换（零回归）。 -->
+        <!-- ★ 自研：通用「图案切换」调度门面（2026-10-12 插件化重构）。
+             必须排在所有 register 调用方(m22/m23/m27/m24)之前：它定义 window.__wbPattern，
+             各渲染路线(quad GLSL / octree WGSL / 未来内核)向它 register 自己的 handler；
+             面板(m24)只调 setStrategy/rebuild，门面按 active 路线分发 ⇒ 新增渲染技术只 register、
+             不重接管线。门面缺失时各 mod 自动回落 legacy 全局，向后兼容。 -->
+        <script src="./mods/m28-wb-pattern-dispatch.js?_cb=20261101za"></script>
+        <script src="./mods/m23-wb-strategies.js?_cb=20261103d"></script>
+        <script src="./mods/m22-wb-ordertex.js?_cb=20261101z1"></script>
+        <script src="./mods/m14-wb-reveal.js?_cb=20261102a"></script>
+        <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
+             点开是形状网格（矩形块/同心环/磁盘/扇形/中心扩散/爱心/噪声/随机/文件序），
+             选中即重建 uWbOrder 纹理并把水位打回 0 重播。
+             必须排在 m23 + m22 + m14 之后：它要用 __wbStrategiesSetStrategy（m23 提供）、
+             __wbOrderTexRebuild（m22 提供）、__wbReveal.setProgress/auto（m14 提供）。
+             面板文案一律英文（零中文硬要求），标签直接用策略英文名。
+             升级 bundle 后若面板不出现，先确认本行仍在。 -->
+        <script src="./mods/m24-fx-panel.js?_cb=20261020e"></script>
+        <script src="./mods/m25-fit.js?_cb=20261004"></script>
+        <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
+             必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
+             uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
+             升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261021c"></script>
+        <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
+             → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
+             GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
+             不依赖相机）+ 提升拉取并发（细化自动推进）。必须排在 m12-entry 之后。 -->
+        <script src="./mods/m16-wb-octree.js?_cb=20261014a"></script>
+        <!-- ★ 自研：LOD/octree 路线「显形特效/图案切换」（2026-10-11，方案规划 m17 落地，
+             编号顺延为 m27）。octree+WGSL hybrid 材质没有 quad/GLSL 注入点 ⇒ m24 图案面板
+             此前在这条路线静默失效。m27 = gsplatHybridVS WGSL 源串注入（v2：12 个 uniform +
+             显形闸门 + 尘埃收细 + 色调调制，pass 宏守卫）+ setHybridSortedRendering/updateLod
+             每帧推参 + 四层时间轴（L1 微尘平台 ≥3000ms / 数据沉降 / hold 上限 12s → L2 填充
+             tone 0.4→1 → L4 接管）+ 注入回读校验与编译失败自动回滚 + 向 __wbPattern 门面
+             注册 octree handler（quad/GLSL 路线由 m22 注册的 handler 接管，门面按 active 分发）。
+             fail-soft：门面缺失时回落 hookPanelBridgeLegacy（原全局 wrap）；任一步失败回退引擎原生。
+             必须排在 m28（门面）/m22/m24（register 目标）与 m16（octree 预取）之后。 -->
+        <script src="./mods/m27-wb-octree-fx.js?_cb=20261104a"></script>
+        <!-- ★ 自研：微尘颗粒点云层（引擎内原生 POINTS 网格，2026-10-19 #颗粒膜）。
+             职责边界：只负责「已显形的点长什么样」——屏幕恒定硬点（minPx~maxPx 双钳制）+ 圆盘 mask
+             + 均匀生长（洗牌索引逐帧推进）+ 与 splat 层交叉淡化。
+             ⚠️ 不动图案系统（m22 序纹理 / m23 策略 / m28 门面）：图案决定「哪些点先显形」，
+             两层正交、互不覆盖（分支①=序，分支④=尘化尺寸）。
+             ★ 必须排在 m14（让位钩在 pushUniform 里读 __wbPoints）与 m15（时间轴真源）之后。 -->
+        <script src="./mods/m31-wb-points.js?_cb=20261102b"></script>
+        <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
+             四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
+             m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
+        <script src="./mods/m17-wb-loop.js?_cb=20261019e"></script>
+        <!-- ★ 自研：四层渐进「数据到齐快进」（2026-09-30）。流式模型 count 停止增长 ~60 帧后
+             setProgress(1) 锁定 L4 ⇒ 数据下完不陪时间线干等；SOG 一次到位模型不触发。 -->
+        <script src="./mods/m18-wb-adaptive.js?_cb=20261001b"></script>
+        <!-- ★ 自研：渲染路径守卫 / 运行时诊断（2026-09-30 P0）。引擎有 GLSL(GSplatQuadRenderer)
+             与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
+             跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。
+             m19 只测量不修改：输出 window.__wbDiag / console 汇总，WebGPU+wb 时打醒目 ERROR。 -->
+        <script src="./mods/m19-wb-path.js?_cb=20261102i"></script>
+        <!-- ★ 自研：四层「真实环境自检器」（2026-10-01）。URL 带 &wbselftest=1 时运行：
+             在 frameend（与渲染同任务，规避 preserveDrawingBuffer 读空）内自采样画布，
+             量化 lum/grain/sat/innerCov，按 L1 plateau + L4 终态 + 失步哨兵三组判据出 PASS/FAIL。
+             报告打在页面左上角面板 + console，截图即可验收。fail-soft，不影响渲染。 -->
+        <script src="./mods/m20-wb-selftest.js?_cb=20261001a"></script>
+        <!-- ★ 自研：四层毫秒级分环节日志（2026-10-01）。URL 带 &wbtrace=1 时按相位/进度里程碑
+             打印与 demo 同款措辞的逐环节日志（L1 骨架 → L2 写实充实 25/50/75/90/100% → L3 纹理 → L4 接管）。
+             只读探针，只在状态变化时打印，静默失败。 -->
+        <script src="./mods/m21-wb-trace.js?_cb=20261001a"></script>
+        <!-- ★ 自研：H5 链手机端守卫（2026-10-05）。画质自适应此前只有 Capacitor 壳
+             （www/viewer.html）才有，手机浏览器直接访问 /showcase 走的是本页 ⇒ 治理整块缺席，
+             canvas 恒锁半档 540，而全档开关藏在 noui 隐藏的引擎 UI 里、用户点不到。
+             本模块补上：终态静置后升全画质 + 连续掉帧回落 + WebGL 上下文丢失恢复。
+             桌面与 Capacitor 壳自动让位（见模块内判定），不重复治理。 -->
+        <script src="./mods/m26-mobile-guard.js?_cb=20261021"></script>
+        <script>
             const { config, settings } = window.sse;
             const { poster } = config;
-
-            // ★ 从 URL 读取模型变换参数（用于修正倒立/位移/缩放）
-            const url = new URL(location.href);
-            const modelTransformRaw = url.searchParams.get('modelTransform');
-            let modelTransform = null;
-            if (modelTransformRaw) {
-                try { modelTransform = JSON.parse(modelTransformRaw); }
-                catch (e) { console.warn('[viewer26] modelTransform JSON parse failed:', e); }
-            }
-            // 把 modelTransform 注入 config，让 main() 内部读取
-            if (modelTransform) {
-                config.modelTransform = modelTransform;
-                console.log('[viewer26] modelTransform from URL:', modelTransform);
-            }
-
-            // ★ 始终启用 canvas 模糊渐进渲染（模型从模糊到高清）
-            const root = document.documentElement;
-            root.style.setProperty('--canvas-blur', '20px');
 
             // Show the poster image
             if (poster) {
@@ -625,7 +917,7 @@
                 element.style.filter = 'blur(40px)';
 
                 // hide the canvas
-                root.style.setProperty('--canvas-opacity', '0');
+                document.documentElement.style.setProperty('--canvas-opacity', '0');
             }
 
             document.addEventListener('DOMContentLoaded', async () => {
@@ -633,28 +925,21 @@
                 const settingsJson = await settings;
                 const viewer = await main(canvas, settingsJson, config);
 
-                // ★ 从 URL ?camera=JSON 读取数据库保存的镜头并应用（不改变实体旋转）
-                const cameraRaw = new URL(location.href).searchParams.get('camera');
-                if (cameraRaw) {
-                    const restoreCam = () => {
-                        try {
-                            const cp = JSON.parse(cameraRaw);
-                            const cm = viewer?.cameraManager;
-                            if (!cm?.camera) return false;
-                            // ★ 关键：先切换 cameraMode（如 fly/orbit），否则 angles 解释方式不同
-                            if (cp.cm && viewer.global?.state) {
-                                viewer.global.state.cameraMode = cp.cm;
-                            }
-                            if (cp.a) cm.camera.angles.set(cp.a[0], cp.a[1], cp.a[2]);
-                            if (cp.d !== undefined) cm.camera.distance = cp.d;
-                            if (cp.f !== undefined) cm.camera.fov = cp.f;
-                            if (typeof cm.snap === 'function') cm.snap();
-                            return true;
-                        } catch (e) { return false; }
-                    };
-                    restoreCam();
-                    // ★ 重试：cameraManager 可能延迟就绪，多试几次确保 saved 镜头生效
-                    [500, 1500, 3000, 6000, 10000].forEach(d => setTimeout(restoreCam, d));
+                // ★ 2026-08-11：嵌入模式(iframe)强制显示左上角品牌区（含 logo.png 图标），
+            //   若有 ?brand=xxx 则把 "SuperSplat" 文字覆盖为引擎可读名称（如 Viewer26、SOG 实验引擎）。
+                const brandingEl = document.querySelector('#viewerBranding');
+                if (brandingEl) {
+                    brandingEl.classList.remove('hidden');
+                    // ★ logo.png 图标：替换原 SuperSplat 火焰 SVG（img 已在 HTML 中内联）
+                    const brandingSpan = brandingEl.querySelector('span');
+                    if (config.brand && brandingSpan) {
+                        brandingSpan.textContent = config.brand;
+                    }
+                    // 同时更新 info panel 标题
+                    const titleSpan = document.querySelector('#viewerTitle .title-name');
+                    if (titleSpan) {
+                        titleSpan.textContent = (config.brand || 'SuperSplat') + ' Viewer';
+                    }
                 }
             });
         </script>

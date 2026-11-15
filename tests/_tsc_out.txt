@@ -1,0 +1,200 @@
+src/admin/core/config/theme.ts(99,7): error TS2561: Object literal may only specify known properties, but 'cellPaddingBlockLG' does not exist in type 'Partial<ComponentToken> & Partial<AliasToken> & { algorithm?: boolean | MappingAlgorithm[] | MappingAlgorithm | undefined; }'. Did you mean to write 'cellPaddingBlock'?
+src/admin/core/config/theme.ts(130,7): error TS2353: Object literal may only specify known properties, and 'labelPadding' does not exist in type 'Partial<ComponentToken> & Partial<AliasToken> & { algorithm?: boolean | MappingAlgorithm[] | MappingAlgorithm | undefined; }'.
+src/admin/core/config/theme.ts(141,7): error TS2353: Object literal may only specify known properties, and 'titleFontSize' does not exist in type 'Partial<ComponentToken> & Partial<AliasToken> & { algorithm?: boolean | MappingAlgorithm[] | MappingAlgorithm | undefined; }'.
+src/admin/core/menu/EngineBindingPanel.tsx(5,10): error TS2305: Module '"../../../core/template/resolveViewer"' has no exported member 'engineIdentity'.
+src/admin/core/menu/EngineBindingPanel.tsx(5,26): error TS2305: Module '"../../../core/template/resolveViewer"' has no exported member 'parseEngineIdentity'.
+src/admin/core/menu/EngineBindingPanel.tsx(61,46): error TS2339: Property 'is_bindable' does not exist on type 'RenderEngineRecord'.
+src/admin/modules/model/pages/ModelDetail.tsx(27,7): error TS2741: Property 'disabled' is missing in type '{ pending: { color: string; text: string; }; approved: { color: string; text: string; }; rejected: { color: string; text: string; }; archived: { color: string; text: string; }; }' but required in type 'Record<ModelStatus, { color: string; text: string; }>'.
+src/admin/modules/model/pages/ModelDetail.tsx(35,7): error TS2740: Type '{ character: string; scene: string; prop: string; vehicle: string; other: string; }' is missing the following properties from type 'Record<ModelCategory, string>': animal, animation, architecture, art, and 4 more.
+src/admin/modules/opensplat/OpenSplatPage.tsx(610,47): error TS2339: Property 'meta' does not exist on type 'ImportedRefineModel'.
+src/admin/modules/opensplat/OpenSplatPage.tsx(611,29): error TS2339: Property 'source_step' does not exist on type 'ImportedRefineModel'.
+src/admin/modules/opensplat/OpenSplatPage.tsx(612,29): error TS2339: Property 'final_step' does not exist on type 'ImportedRefineModel'.
+src/admin/modules/opensplat/OpenSplatPage.tsx(1851,15): error TS2322: Type '{ phase: string; progress: number; stepInfo: string; totalIters: number; trainIters: number; status: "processing"; }' is not assignable to type 'IntrinsicAttributes & TrainingPhaseBarProps'.
+  Property 'progress' does not exist on type 'IntrinsicAttributes & TrainingPhaseBarProps'.
+src/admin/modules/opensplat/OpenSplatPage.tsx(1999,19): error TS2322: Type '{ modelUrl: string; modelFormat: string; height: number; autoRotate: true; backgroundColor: string; title: string; viewerBase: string | undefined; brand: string | undefined; onError: (e: any) => void; }' is not assignable to type 'IntrinsicAttributes & PlaycanvasViewerProps & RefAttributes<PlaycanvasViewerRef>'.
+  Property 'modelFormat' does not exist on type 'IntrinsicAttributes & PlaycanvasViewerProps & RefAttributes<PlaycanvasViewerRef>'.
+src/admin/modules/opensplat/OpenSplatPage.tsx(2007,29): error TS7006: Parameter 'e' implicitly has an 'any' type.
+src/admin/modules/opensplat/OpenSplatTabs.tsx(75,11): error TS2322: Type 'Dispatch<SetStateAction<number>>' is not assignable to type '() => void'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+src/admin/modules/settings/GalleryLayoutPanel.tsx(276,48): error TS2551: Property 'name_en' does not exist on type 'LayoutConfig'. Did you mean 'nameEn'?
+src/admin/modules/settings/RenderDefaultsPanel.tsx(62,37): error TS2339: Property 'getRenderDefaults' does not exist on type '{ getApiKeys: () => Promise<AxiosResponse<ApiKeysResponse, any, {}, any>>; batchUpdateApiKeys: (items: ApiKeyUpdateItem[]) => Promise<...>; syncApiKeyDefinitions: () => Promise<...>; getServiceEndpoints: () => Promise<...>; saveServiceEndpoints: (items: EndpointUpdatePayload[]) => Promise<...>; }'.
+src/admin/modules/settings/RenderDefaultsPanel.tsx(69,36): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/admin/modules/settings/RenderDefaultsPanel.tsx(102,25): error TS2339: Property 'saveRenderDefaults' does not exist on type '{ getApiKeys: () => Promise<AxiosResponse<ApiKeysResponse, any, {}, any>>; batchUpdateApiKeys: (items: ApiKeyUpdateItem[]) => Promise<...>; syncApiKeyDefinitions: () => Promise<...>; getServiceEndpoints: () => Promise<...>; saveServiceEndpoints: (items: EndpointUpdatePayload[]) => Promise<...>; }'.
+src/admin/modules/settings/RenderDefaultsPanel.tsx(128,58): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/admin/modules/settings/SchemaDictPage.tsx(326,11): error TS2322: Type '({ title: string; dataIndex: string; key: string; width: number; sorter: (a: any, b: any) => number; render: (name: string) => Element; defaultSortOrder?: undefined; } | { title: string; ... 5 more ...; defaultSortOrder?: undefined; } | { ...; } | { ...; } | { ...; })[]' is not assignable to type '(ColumnGroupType<any> | ColumnType<any>)[]'.
+  Type '{ title: string; dataIndex: string; key: string; width: number; sorter: (a: any, b: any) => number; render: (name: string) => Element; defaultSortOrder?: undefined; } | { title: string; ... 5 more ...; defaultSortOrder?: undefined; } | { ...; } | { ...; } | { ...; }' is not assignable to type 'ColumnGroupType<any> | ColumnType<any>'.
+    Type '{ title: string; dataIndex: string; key: string; width: number; sorter: (a: any, b: any) => number; defaultSortOrder: string; render: (_: any, record: any) => React.JSX.Element; }' is not assignable to type 'ColumnGroupType<any> | ColumnType<any>'.
+      Type '{ title: string; dataIndex: string; key: string; width: number; sorter: (a: any, b: any) => number; defaultSortOrder: string; render: (_: any, record: any) => React.JSX.Element; }' is not assignable to type 'ColumnType<any>'.
+        Types of property 'defaultSortOrder' are incompatible.
+          Type 'string' is not assignable to type 'SortOrder | undefined'.
+src/admin/modules/settings/SettingsPage.tsx(279,28): error TS6133: 'configKey' is declared but its value is never read.
+src/admin/modules/settings/SettingsPage.tsx(421,42): error TS6133: 'cat' is declared but its value is never read.
+src/admin/modules/settings/SettingsPage.tsx(575,17): error TS2322: Type 'string | boolean' is not assignable to type 'string'.
+  Type 'boolean' is not assignable to type 'string'.
+src/admin/modules/settings/SettingsPage.tsx(576,17): error TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'.
+  Type 'undefined' is not assignable to type 'boolean'.
+src/admin/modules/settings/SettingsPage.tsx(594,17): error TS2322: Type 'string | boolean' is not assignable to type 'string'.
+  Type 'boolean' is not assignable to type 'string'.
+src/admin/modules/settings/SettingsPage.tsx(595,17): error TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'.
+  Type 'undefined' is not assignable to type 'boolean'.
+src/admin/modules/settings/StreamingTestPage.tsx(380,59): error TS2304: Cannot find name 'setViewerLoaded'.
+src/admin/modules/settings/SupersplatDownloadPage.tsx(184,20): error TS2339: Property 'already_imported' does not exist on type '{ message: string; model: any; }'.
+src/admin/modules/template/AdminMenuManagement.tsx(516,43): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/admin/modules/template/AdminMenuManagement.tsx(517,19): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/admin/modules/template/AdminMenuManagement.tsx(518,16): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/admin/modules/template/AdminMenuManagement.tsx(539,35): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/admin/modules/template/AdminMenuManagement.tsx(554,50): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'Key'.
+  Type 'undefined' is not assignable to type 'Key'.
+src/admin/modules/template/AdminMenuManagement.tsx(563,34): error TS2322: Type 'Key | undefined' is not assignable to type 'Key'.
+  Type 'undefined' is not assignable to type 'Key'.
+src/admin/modules/template/AdminMenuManagement.tsx(563,51): error TS2322: Type 'string | undefined' is not assignable to type 'Key'.
+  Type 'undefined' is not assignable to type 'Key'.
+src/admin/modules/template/AdminMenuManagement.tsx(619,35): error TS2345: Argument of type '"admin" | "directory" | "website"' is not assignable to parameter of type 'SetStateAction<"admin" | "website">'.
+  Type '"directory"' is not assignable to type 'SetStateAction<"admin" | "website">'.
+src/admin/modules/template/AdminMenuManagement.tsx(629,8): error TS2367: This comparison appears to be unintentional because the types '"admin" | "website"' and '"directory"' have no overlap.
+src/admin/modules/template/AdminMenuManagement.tsx(678,62): error TS2367: This comparison appears to be unintentional because the types '"admin"' and '"directory"' have no overlap.
+src/admin/modules/template/AdminMenuManagement.tsx(678,217): error TS2367: This comparison appears to be unintentional because the types '"admin"' and '"directory"' have no overlap.
+src/admin/modules/template/AdminMenuManagement.tsx(686,9): error TS2322: Type '{ title: string; open: boolean; onOk: () => Promise<void>; onCancel: () => void; width: number; okText: string; cancelText: string; destroyOnHidden: true; id: string; children: Element; }' is not assignable to type 'IntrinsicAttributes & ModalProps'.
+  Property 'id' does not exist on type 'IntrinsicAttributes & ModalProps'.
+src/admin/modules/template/AdminMenuManagement.tsx(686,13): error TS2367: This comparison appears to be unintentional because the types '"admin" | "website"' and '"directory"' have no overlap.
+src/admin/modules/template/components/ViewerParamsForm.tsx(4,15): error TS2305: Module '"@/types/render-config"' has no exported member 'ViewerParams'.
+src/admin/modules/template/components/ViewerParamsForm.tsx(16,40): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/admin/modules/template/pages/NavMenuManagement.tsx(170,33): error TS2551: Property 'viewerPath' does not exist on type 'NavEngineConfig'. Did you mean 'viewer_path'?
+src/admin/modules/template/pages/NavMenuManagement.tsx(177,26): error TS2551: Property 'pageTitle' does not exist on type 'NavMenuItem'. Did you mean 'page_title'?
+src/admin/modules/template/pages/NavMenuManagement.tsx(178,27): error TS2551: Property 'templateId' does not exist on type 'NavMenuItem'. Did you mean 'template_id'?
+src/admin/modules/template/pages/NavMenuManagement.tsx(179,30): error TS2551: Property 'pageComponent' does not exist on type 'NavMenuItem'. Did you mean 'page_component'?
+src/admin/modules/template/pages/NavMenuManagement.tsx(180,26): error TS2551: Property 'sortOrder' does not exist on type 'NavMenuItem'. Did you mean 'sort_order'?
+src/admin/modules/template/pages/NavMenuManagement.tsx(181,26): error TS2551: Property 'isVisible' does not exist on type 'NavMenuItem'. Did you mean 'is_visible'?
+src/admin/modules/template/pages/OfficialTemplateManagement.tsx(31,33): error TS6133: 'mergeRenderConfig' is declared but its value is never read.
+src/admin/modules/template/pages/OfficialTemplateManagement.tsx(459,24): error TS6133: 'prev' is declared but its value is never read.
+src/admin/modules/template/pages/OfficialTemplateManagement.tsx(508,29): error TS2551: Property 'nameZh' does not exist on type 'ProductTagItem'. Did you mean 'name'?
+src/admin/modules/template/pages/OfficialTemplateManagement.tsx(538,66): error TS2322: Type '"decor"' is not assignable to type 'keyof RenderConfig'.
+src/admin/modules/template/pages/OfficialTemplateManagement.tsx(563,9): error TS6133: 'handleResetRenderConfig' is declared but its value is never read.
+src/admin/modules/template/pages/RouteEngineBinding.tsx(13,8): error TS6133: 'React' is declared but its value is never read.
+src/admin/modules/template/pages/RouteEngineBinding.tsx(155,27): error TS2304: Cannot find name 'ApiOutlined'.
+src/admin/modules/template/pages/TemplateListManagement.tsx(159,26): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(159,61): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(160,19): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(160,53): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(225,16): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(226,46): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/admin/modules/template/pages/TemplateListManagement.tsx(226,80): error TS2551: Property 'render_engine' does not exist on type 'TemplateItem'. Did you mean 'renderEngine'?
+src/components/3d/Base3DViewer.tsx(508,5): error TS2322: Type '"fly" | "orbit" | "walk"' is not assignable to type '"fly" | "orbit"'.
+  Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/Base3DViewer.tsx(534,12): error TS2339: Property 'position0' does not exist on type 'FlyControls'.
+src/components/3d/Base3DViewer.tsx(542,12): error TS2339: Property 'position0' does not exist on type 'FlyControls'.
+src/components/3d/Base3DViewer.tsx(545,26): error TS2345: Argument of type '"fly" | "orbit" | "walk"' is not assignable to parameter of type '"fly" | "orbit"'.
+  Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/Base3DViewer.tsx(554,28): error TS2322: Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/Base3DViewer.tsx(1809,11): error TS6133: 'showMarker' is declared but its value is never read.
+src/components/3d/Base3DViewer.tsx(2605,9): error TS2322: Type '"fly" | "orbit" | "walk"' is not assignable to type '"fly" | "orbit"'.
+  Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/Base3DViewer.tsx(2615,16): error TS2339: Property 'position0' does not exist on type 'FlyControls'.
+src/components/3d/Base3DViewer.tsx(2812,17): error TS2322: Type '"fly" | "orbit" | "walk"' is not assignable to type '"fly" | "orbit"'.
+  Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/Base3DViewer.tsx(2823,23): error TS2339: Property 'position0' does not exist on type 'FlyControls'.
+src/components/3d/Base3DViewer.tsx(2826,38): error TS2345: Argument of type '"fly" | "orbit" | "walk"' is not assignable to parameter of type '"fly" | "orbit"'.
+  Type '"walk"' is not assignable to type '"fly" | "orbit"'.
+src/components/3d/UniversalGaussianCardV2.tsx(971,20): error TS2304: Cannot find name 't'.
+src/components/3d/UniversalGaussianCardV3.tsx(81,34): error TS2739: Type '{ getModel: () => Object3D<Object3DEventMap> | null; getCamera: () => Camera | null; getModelScale: () => number; pickPoint: (x: number, y: number) => Vector3 | null; ... 10 more ...; getOrbitController: () => OrbitController | null; }' is missing the following properties from type 'Base3DViewerRef': setCameraMode, getCameraMode
+src/components/GaussianCard.tsx(592,18): error TS2304: Cannot find name 't'.
+src/components/GaussianCard.tsx(661,18): error TS2304: Cannot find name 't'.
+src/components/ModelRail.tsx(68,41): error TS2322: Type 'RefObject<HTMLDivElement | null>' is not assignable to type 'LegacyRef<HTMLDivElement> | undefined'.
+  Type 'RefObject<HTMLDivElement | null>' is not assignable to type 'RefObject<HTMLDivElement>'.
+    Type 'HTMLDivElement | null' is not assignable to type 'HTMLDivElement'.
+      Type 'null' is not assignable to type 'HTMLDivElement'.
+src/components/ModelSwitcherSidebar.tsx(70,14): error TS6133: 'language' is declared but its value is never read.
+src/core/template/TemplateRenderer.tsx(82,19): error TS2304: Cannot find name 't'.
+src/core/template/TemplateRenderer.tsx(345,50): error TS2304: Cannot find name 'useMemo'.
+src/core/template/TemplateRenderer.tsx(358,40): error TS2304: Cannot find name 'useMemo'.
+src/core/template/resolveViewer.ts(256,39): error TS2345: Argument of type 'NavEngineConfig | null | undefined' is not assignable to parameter of type 'NavEngineConfig | null'.
+  Type 'undefined' is not assignable to type 'NavEngineConfig | null'.
+src/core/template/resolveViewer.ts(260,43): error TS2345: Argument of type 'NavEngineConfig | null | undefined' is not assignable to parameter of type 'NavEngineConfig | null'.
+  Type 'undefined' is not assignable to type 'NavEngineConfig | null'.
+src/core/template/viewerParams.ts(6,38): error TS2305: Module '"@/types/render-config"' has no exported member 'ViewerParams'.
+src/core/template/viewerParams.ts(10,15): error TS2305: Module '"@/types/render-config"' has no exported member 'ViewerParams'.
+src/core/template/viewerParams.ts(24,8): error TS2339: Property 'getRenderDefaults' does not exist on type '{ getApiKeys: () => Promise<AxiosResponse<ApiKeysResponse, any, {}, any>>; batchUpdateApiKeys: (items: ApiKeyUpdateItem[]) => Promise<...>; syncApiKeyDefinitions: () => Promise<...>; getServiceEndpoints: () => Promise<...>; saveServiceEndpoints: (items: EndpointUpdatePayload[]) => Promise<...>; }'.
+src/core/template/viewerParams.ts(28,51): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/core/template/viewerParams.ts(32,51): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/core/template/viewerParams.ts(47,30): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/core/template/viewerParams.ts(72,71): error TS2339: Property 'viewerParams' does not exist on type 'Required<RenderConfig>'.
+src/editor/store/editorStore.ts(585,11): error TS2322: Type 'ComponentNode[]' is not assignable to type 'Record<string, unknown>[]'.
+  Type 'ComponentNode' is not assignable to type 'Record<string, unknown>'.
+    Index signature for type 'string' is missing in type 'ComponentNode'.
+src/editor/store/editorStore.ts(605,11): error TS2322: Type 'ComponentNode[]' is not assignable to type 'Record<string, unknown>[]'.
+  Type 'ComponentNode' is not assignable to type 'Record<string, unknown>'.
+    Index signature for type 'string' is missing in type 'ComponentNode'.
+src/editor/store/editorStore.ts(627,15): error TS2740: Type '{ id: string; parentId: string; children: never[]; }' is missing the following properties from type 'ComponentNode': type, props, styles, locked, and 2 more.
+src/i18n/en-US.ts(774,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/i18n/en-US.ts(775,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/i18n/zh-CN.ts(774,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/i18n/zh-CN.ts(775,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/pages/Annotation/AnnotationEditorPage.tsx(784,55): error TS2345: Argument of type 'null' is not assignable to parameter of type 'SetStateAction<string>'.
+src/pages/Annotation/AnnotationEditorPage.tsx(1424,69): error TS2552: Cannot find name 'annotation'. Did you mean 'annotations'?
+src/pages/Annotation/AnnotationEditorPage.tsx(2356,65): error TS2304: Cannot find name 't'.
+src/pages/Gallery/GalleryPage.tsx(1496,11): error TS17001: JSX elements cannot have multiple attributes with the same name.
+src/pages/Home/HomePage.tsx(98,7): error TS2322: Type 'number' is not assignable to type 'Timeout'.
+src/pages/Test/Week2ComponentsTest.tsx(545,25): error TS2322: Type '{ rotation: number[]; position: number[]; scale: number; }' is not assignable to type 'ModelTransformParams'.
+  Types of property 'rotation' are incompatible.
+    Type 'number[]' is not assignable to type '[number, number, number]'.
+      Target requires 3 element(s) but source may have fewer.
+src/pages/Test/Week2ComponentsTest.tsx(579,25): error TS2322: Type '{ rotation: number[]; position: number[]; scale: number; }' is not assignable to type 'ModelTransformParams'.
+  Types of property 'rotation' are incompatible.
+    Type 'number[]' is not assignable to type '[number, number, number]'.
+      Target requires 3 element(s) but source may have fewer.
+src/pages/Test/Week2ComponentsTest.tsx(610,17): error TS2322: Type '{ rotation: number[]; position: number[]; scale: number; }' is not assignable to type 'ModelTransformParams'.
+  Types of property 'rotation' are incompatible.
+    Type 'number[]' is not assignable to type '[number, number, number]'.
+      Target requires 3 element(s) but source may have fewer.
+src/showcase/engine/AholoEngineAdapter.ts(11,30): error TS2305: Module '"../types/showcase"' has no exported member 'EngineInitConfig'.
+src/showcase/engine/AholoEngineAdapter.ts(11,48): error TS2305: Module '"../types/showcase"' has no exported member 'ModelSource'.
+src/showcase/engine/AholoEngineAdapter.ts(312,48): error TS2339: Property 'label' does not exist on type 'SplatFileType.SPZ | SplatFileType.SPLAT | SplatFileType.KSPLAT | SplatFileType.SOG | SplatFileType.LCC | SplatFileType.ESZ'.
+  Property 'label' does not exist on type 'SplatFileType.SPZ'.
+src/showcase/engine/AholoEngineAdapter.ts(312,66): error TS2339: Property 'id' does not exist on type 'SplatFileType.SPZ | SplatFileType.SPLAT | SplatFileType.KSPLAT | SplatFileType.SOG | SplatFileType.LCC | SplatFileType.ESZ'.
+  Property 'id' does not exist on type 'SplatFileType.SPZ'.
+src/showcase/engine/AholoEngineAdapter.ts(315,80): error TS2345: Argument of type 'AbortSignal | undefined' is not assignable to parameter of type 'SplatPackType | undefined'.
+  Type 'AbortSignal' is not assignable to type 'SplatPackType | undefined'.
+src/showcase/engine/AholoEngineAdapter.ts(332,32): error TS2339: Property 'splatCount' does not exist on type 'SplatData'.
+src/showcase/engine/AholoEngineAdapter.ts(332,57): error TS2339: Property 'pointCount' does not exist on type 'SplatData'.
+src/showcase/engine/AholoEngineAdapter.ts(347,27): error TS2352: Conversion of type '{ engine: string; state: string; message: string; stats?: Record<string, any> | undefined; }' to type 'EngineStatus' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+src/showcase/engine/AholoEngineAdapter.ts(490,30): error TS2322: Type '(e: MouseEvent) => void' is not assignable to type 'EventListener'.
+  Types of parameters 'e' and 'evt' are incompatible.
+    Type 'Event' is missing the following properties from type 'MouseEvent': altKey, button, buttons, clientX, and 23 more.
+src/showcase/engine/AholoEngineAdapter.ts(490,43): error TS2322: Type '(e: MouseEvent) => void' is not assignable to type 'EventListener'.
+  Types of parameters 'e' and 'evt' are incompatible.
+    Type 'Event' is missing the following properties from type 'MouseEvent': altKey, button, buttons, clientX, and 23 more.
+src/showcase/engine/AholoEngineAdapter.ts(490,67): error TS2322: Type '(e: WheelEvent) => void' is not assignable to type 'EventListener'.
+  Types of parameters 'e' and 'evt' are incompatible.
+    Type 'Event' is missing the following properties from type 'WheelEvent': deltaMode, deltaX, deltaY, deltaZ, and 30 more.
+src/showcase/engine/AholoEngineAdapter.ts(491,7): error TS2322: Type '(e: TouchEvent) => void' is not assignable to type 'EventListener'.
+  Types of parameters 'e' and 'evt' are incompatible.
+    Type 'Event' is missing the following properties from type 'TouchEvent': altKey, changedTouches, ctrlKey, metaKey, and 7 more.
+src/showcase/engine/AholoEngineAdapter.ts(491,21): error TS2322: Type '(e: TouchEvent) => void' is not assignable to type 'EventListener'.
+  Types of parameters 'e' and 'evt' are incompatible.
+    Type 'Event' is missing the following properties from type 'TouchEvent': altKey, changedTouches, ctrlKey, metaKey, and 7 more.
+src/showcase/engine/EngineManager.ts(182,7): error TS2322: Type 'string' is not assignable to type 'EngineType | null'.
+src/showcase/engine/GPUTier.ts(9,13): error TS1294: This syntax is not allowed when 'erasableSyntaxOnly' is enabled.
+src/showcase/engine/IframeEngineAdapter.ts(184,7): error TS2353: Object literal may only specify known properties, and 'payload' does not exist in type 'ViewerMessage'.
+src/showcase/engine/MKelloGGEngineAdapter.ts(168,32): error TS6133: 'options' is declared but its value is never read.
+src/showcase/engine/MKelloGGEngineAdapter.ts(219,21): error TS2339: Property 'enabled' does not exist on type 'EffectComposer'.
+src/showcase/engine/MKelloGGEngineAdapter.ts(237,28): error TS2339: Property 'enabled' does not exist on type 'EffectComposer'.
+src/showcase/engine/SparkEngineAdapter.ts(137,26): error TS2740: Type 'PagedSplats' is missing the following properties from type 'Object3D<Object3DEventMap>': isObject3D, id, uuid, name, and 74 more.
+src/showcase/engine/SparkEngineAdapter.ts(138,36): error TS2740: Type 'PagedSplats' is missing the following properties from type 'Object3D<Object3DEventMap>': isObject3D, id, uuid, name, and 74 more.
+src/showcase/engine/ThreepipeEngineAdapter.ts(42,5): error TS2552: Cannot find name 'container'. Did you mean '_container'?
+src/showcase/engine/ThreepipeEngineAdapter.ts(47,7): error TS2353: Object literal may only specify known properties, and 'alpha' does not exist in type 'ThreeViewerOptions'.
+src/showcase/engine/ThreepipeEngineAdapter.ts(192,26): error TS2554: Expected 0 arguments, but got 2.
+src/showcase/engine/sparkLoader.ts(53,12): error TS2339: Property 'dispose' does not exist on type 'SplatLoader'.
+src/showcase/engine/sparkLoader.ts(57,23): error TS2345: Argument of type 'ExtSplats | PackedSplats' is not assignable to parameter of type 'PackedSplats'.
+  Type 'ExtSplats' is missing the following properties from type 'PackedSplats': packedArray, target, source, needsUpdate, and 11 more.
+src/showcase/engine/sparkLoader.ts(66,5): error TS2353: Object literal may only specify known properties, and 'onProgress' does not exist in type 'PagedSplatsOptions'.
+src/showcase/pages/ShowcasePage.tsx(412,9): error TS2741: Property 'aholo' is missing in type '{ iframe: string; spark: string; playcanvas: string; mkkellogg: string; threepipe: string; }' but required in type 'Record<EngineType, string>'.
+src/showcase/pages/ShowcasePage.tsx(578,11): error TS2304: Cannot find name 'firstFrameReceived'.
+src/showcase/pages/ShowcasePage.tsx(584,11): error TS2304: Cannot find name 'firstFrameReceived'.
+src/showcase/pages/ShowcasePage.tsx(606,9): error TS2304: Cannot find name 'firstFrameReceived'.
+src/showcase/pages/ShowcasePage.tsx(2023,36): error TS2339: Property 'thumbnail' does not exist on type '{ id: string; name: string; content: string; isStreamed: boolean; }'.
+src/showcase/pages/ShowcasePage.tsx(2026,17): error TS2322: Type 'string | null' is not assignable to type 'string | undefined'.
+  Type 'null' is not assignable to type 'string | undefined'.

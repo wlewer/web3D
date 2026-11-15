@@ -19,6 +19,7 @@ import {
 } from 'antd';
 import { SearchOutlined, FileOutlined } from '@ant-design/icons';
 import axios from 'axios';
+import { tf } from '@/i18n/dict';
 
 /** 模型数据项 */
 export interface Model3DItem {
@@ -49,15 +50,15 @@ export interface Model3DPickerProps {
 
 /** 模型分类选项 */
 const MODEL_CATEGORIES = [
-  { value: 'all', label: '全部分类' },
-  { value: 'character', label: '角色' },
-  { value: 'animal', label: '动物' },
-  { value: 'scene', label: '场景' },
-  { value: 'product', label: '产品' },
-  { value: 'food', label: '食物' },
-  { value: 'vehicle', label: '交通工具' },
-  { value: 'architecture', label: '建筑' },
-  { value: 'other', label: '其他' },
+  { value: 'all', label: tf('全部分类') },
+  { value: 'character', label: tf('角色') },
+  { value: 'animal', label: tf('动物') },
+  { value: 'scene', label: tf('场景') },
+  { value: 'product', label: tf('产品') },
+  { value: 'food', label: tf('食物') },
+  { value: 'vehicle', label: tf('交通工具') },
+  { value: 'architecture', label: tf('建筑') },
+  { value: 'other', label: tf('其他') },
 ];
 
 /** 每页显示数量 */
@@ -72,7 +73,7 @@ export const Model3DPicker: React.FC<Model3DPickerProps> = ({
   visible,
   onCancel,
   onSelect,
-  title = '选择 3D 模型',
+  title = tf('选择 3D 模型'),
   apiBaseUrl = '',
 }) => {
   const [models, setModels] = useState<Model3DItem[]>([]);
@@ -183,12 +184,12 @@ export const Model3DPicker: React.FC<Model3DPickerProps> = ({
       onCancel={onCancel}
       width={800}
       footer={null}
-      destroyOnClose
+      destroyOnHidden
     >
       {/* 搜索和筛选栏 */}
       <Space style={{ width: '100%', marginBottom: 16 }} size={12}>
         <Input
-          placeholder="搜索模型名称、描述或标签..."
+          placeholder={tf('搜索模型名称、描述或标签...')}
           prefix={<SearchOutlined />}
           value={searchQuery}
           onChange={handleSearchChange}

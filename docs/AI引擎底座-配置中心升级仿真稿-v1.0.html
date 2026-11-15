@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 引擎底座 · 配置中心升级 仿真稿 v1.0</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#f0f2f5;color:#000000d9;font:14px/1.5715 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;padding:10px}
+.wrap{display:flex;gap:10px;align-items:flex-start}
+.panel{background:#fff;border:1px solid #f0f0f0;border-radius:8px}
+/* 左：对话预览 */
+.chat{width:430px;flex:none;display:flex;flex-direction:column;height:760px}
+.chat .h{height:44px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid #f0f0f0;font-weight:500}
+.chat .body{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:9px;background:#fafafa}
+.m{border-radius:9px;padding:8px 10px;font-size:12.5px;line-height:1.65;max-width:94%}
+.m.u{background:#e6f4ff;align-self:flex-end}
+.m.a{background:#fff;border:1px solid #f0f0f0}
+.m.bad{background:#fff2f0;border:1px solid #ffccc7;color:#a8071a}
+.m.warn{background:#fffbe6;border:1px solid #ffe58f;color:#614700}
+.src{display:inline-block;margin-top:5px;font-size:10.5px;font-family:ui-monospace,monospace;background:#f0f5ff;border:1px solid #adc6ff;color:#1d39c4;border-radius:4px;padding:0 5px}
+.badge{font-size:10px;border-radius:8px;padding:0 6px;line-height:16px;display:inline-block;border:1px solid;margin-right:4px}
+.b-ok{color:#389e0d;border-color:#b7eb8f;background:#f6ffed}
+.b-inf{color:#0958d9;border-color:#91caff;background:#e6f4ff}
+.b-unk{color:#8c8c8c;border-color:#d9d9d9;background:#fafafa}
+/* 右：配置中心 */
+.cfg{flex:1;min-width:0;height:760px;display:flex;flex-direction:column}
+.cfg .h{height:44px;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid #f0f0f0;font-weight:500}
+.cfg .h .x{margin-left:auto;color:#00000073;border:0;background:none;font-size:15px;cursor:pointer}
+.tabs{display:flex;gap:22px;padding:0 14px;border-bottom:1px solid #f0f0f0}
+.tab{padding:10px 0;font-size:13.5px;color:#000000d9;cursor:pointer;border-bottom:2px solid transparent}
+.tab.on{color:#1677ff;border-bottom-color:#1677ff;font-weight:500}
+.tab .cnt{font-size:11px;color:#bfbfbf;margin-left:4px}
+.pane{flex:1;overflow:auto;padding:12px 14px}
+.bar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.btn{border:1px solid #d9d9d9;background:#fff;border-radius:6px;height:28px;padding:0 11px;font-size:12px;cursor:pointer;color:#000000d9}
+.btn:hover{border-color:#4096ff;color:#4096ff}
+.btn.p{background:#1677ff;border-color:#1677ff;color:#fff}
+.btn.sm{height:24px;padding:0 8px;font-size:11.5px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{background:#fafafa;text-align:left;font-weight:600;padding:8px 9px;border-bottom:1px solid #f0f0f0;color:#000000d9;font-size:12px;white-space:nowrap}
+td{padding:9px;border-bottom:1px solid #f0f0f0;vertical-align:middle}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:#00000073}
+.tag{display:inline-block;border:1px solid #d9d9d9;background:#fafafa;border-radius:4px;padding:0 6px;font-size:11px;line-height:18px;color:#595959}
+.tag.g{border-color:#b7eb8f;background:#f6ffed;color:#389e0d}
+.tag.b{border-color:#91caff;background:#e6f4ff;color:#0958d9}
+.tag.p{border-color:#d3adf7;background:#f9f0ff;color:#531dab}
+.rot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 12px}
+.chain{display:inline-flex;align-items:center;gap:6px;border:1px dashed #d9d9d9;border-radius:8px;padding:5px 9px;font-size:11.5px;background:#fafafa}
+.arrow{color:#bfbfbf}
+.card{border:1px solid #f0f0f0;border-radius:8px;padding:10px;margin-bottom:10px;background:#fff}
+.card h6{font-size:12.5px;margin-bottom:6px;display:flex;align-items:center;gap:6px}
+.note{font-size:11.5px;color:#8c8c8c;line-height:1.7}
+.inp{width:100%;border:1px solid #d9d9d9;border-radius:6px;padding:6px 9px;font-size:12px;font-family:inherit;resize:vertical}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kv{display:flex;justify-content:space-between;font-size:11.5px;color:#594d4d;padding:2px 0}
+.kv b{color:#000000d9}
+.res{background:#f6ffed;border:1px solid #b7eb8f;border-radius:6px;padding:8px 10px;font-size:11.5px;color:#237804;margin-top:8px;display:none}
+.res.bad{background:#fff2f0;border-color:#ffccc7;color:#a8071a}
+</style></head><body>
+<div class="wrap">
+
+  <!-- ============ 左：AI 中枢对话（示范"边界 + 引用"） ============ -->
+  <div class="panel chat">
+    <div class="h">🤖 AI 中枢 · 对话<span class="note" style="font-weight:400">· 3D/4D 专业域</span></div>
+    <div class="body" id="chat">
+      <div class="m a">我是 web3D 的 AI 中枢，只处理 3D/4D 资产与平台相关事务。<br><span class="note">能做什么：模型/LOD/碰撞/3DGS/机位/标注/巡检。不能做什么：与系统无关的通用开发、法律医疗等。</span></div>
+      <div class="m u">这个模型有多少高斯点？</div>
+      <div class="m a"><span class="badge b-ok">确定</span>共 <b>2,530,437</b> 点，最细层 1,367,804。<br><span class="src">tool:model.get(id=7796…)@22:10</span></div>
+      <div class="m u">帮我写个爬虫抓竞品网站</div>
+      <div class="m bad"><span class="badge b-unk">越界</span>这不在本系统范畴内，我不能做。<br>如果是想批量导入模型，我可以用 <b>model.import</b> / <b>convert.start</b> 帮你走站内流程。</div>
+      <div class="m u">LOD 分块设多大合适？</div>
+      <div class="m a"><span class="badge b-ok">确定</span>本机安全值 <b>64K</b>（官方默认 512K/16m 在本机易触发 TDR）。<br><span class="src">doc:docs/LOD分块成本模型#结论</span></div>
+      <div class="m u">这台机器能跑 8K 实时渲染吗？</div>
+      <div class="m warn"><span class="badge b-inf">推断</span>没有该机型的实测数据，我不能给你确定答案。建议：跑一次 <b>health.checks</b> + 用 3 个样本模型压测（我可以发起）。</div>
+    </div>
+  </div>
+
+  <!-- ============ 右：配置中心（3 页签） ============ -->
+  <div class="panel cfg">
+    <div class="h">⚙ 设置 · 模型与能力中心<button class="x">✕</button></div>
+    <div class="tabs">
+      <div class="tab on" data-t="m" onclick="tab('m')">模型 <span class="cnt">6</span></div>
+      <div class="tab" data-t="r" onclick="tab('r')">路由与兜底</div>
+      <div class="tab" data-t="b" onclick="tab('b')">边界与评测</div>
+    </div>
+
+    <!-- 模型 -->
+    <div class="pane" id="pane-m">
+      <div class="bar">
+        <select class="btn" style="height:28px"><option>预设：DeepSeek-V4-Flash</option><option>DeepSeek-V4-Pro</option><option>通义千问</option><option>Moonshot</option><option>智谱 GLM</option><option>OpenAI</option><option>Ollama（本地）</option><option>自定义（OpenAI 兼容）</option></select>
+        <button class="btn">+ 新增模型</button>
+        <span class="note" style="margin-left:auto">Key 仅存服务端（Fernet 加密 · 列表脱敏）</span>
+      </div>
+      <table><thead><tr><th>名称</th><th>类型</th><th>模型 ID</th><th>能力</th><th>连通</th><th>默认</th><th>操作</th></tr></thead>
+      <tbody id="tb"></tbody></table>
+      <div class="note" style="margin-top:8px">能力由「测试」自动探测（tool calling / json / vision / 上下文长度），路由据此选模型——不是靠人工猜。</div>
+    </div>
+
+    <!-- 路由 -->
+    <div class="pane" id="pane-r" style="display:none">
+      <div class="card"><h6>按任务路由</h6>
+        <table><thead><tr><th>任务类型</th><th>首选</th><th>原因</th></tr></thead><tbody>
+          <tr><td>多步工具编排</td><td><span class="tag b">DeepSeek-V4-Flash</span></td><td class="note">快 + 支持 tool calling</td></tr>
+          <tr><td>复杂诊断/根因</td><td><span class="tag p">DeepSeek-V4-Pro</span></td><td class="note">推理更强</td></tr>
+          <tr><td>长文档问答</td><td><span class="tag">Qwen-Plus</span></td><td class="note">上下文更长</td></tr>
+          <tr><td>隐私敏感（内部数据）</td><td><span class="tag g">Ollama 本地</span></td><td class="note">不出内网</td></tr>
+        </tbody></table>
+      </div>
+      <div class="card"><h6>兜底链（失败/超时自动降级，且界面标注）</h6>
+        <div class="rot">
+          <span class="chain">① DeepSeek-V4-Flash</span><span class="arrow">→</span>
+          <span class="chain">② Qwen-Plus</span><span class="arrow">→</span>
+          <span class="chain">③ Ollama（本地）</span>
+          <span class="note" style="margin-left:6px">降级时必须提示"已切换到备用模型"</span>
+        </div>
+      </div>
+      <div class="card"><h6>预算护栏</h6>
+        <div class="row2">
+          <div class="kv"><span>单会话 token 上限</span><b>60,000</b></div>
+          <div class="kv"><span>单次调用超时</span><b>45s</b></div>
+          <div class="kv"><span>单任务工具调用上限</span><b>12 次</b></div>
+          <div class="kv"><span>并发上限</span><b>3</b></div>
+        </div>
+        <div class="note" style="margin-top:6px">超限即中止并提示拆小任务（防成本放大 / 自激循环）。</div>
+      </div>
+    </div>
+
+    <!-- 边界 -->
+    <div class="pane" id="pane-b" style="display:none">
+      <div class="card"><h6>领域卡（结构化注入，不是随缘提示词）</h6>
+        <div class="note" style="margin-bottom:6px">能做什么</div>
+        <textarea class="inp" rows="2">3D/4D 资产：模型管理、LOD 分级、碰撞体、3DGS 渲染与机位、标注、场景编排、平台巡检。</textarea>
+        <div class="note" style="margin:8px 0 6px">不能做什么</div>
+        <textarea class="inp" rows="2">与系统无关的通用开发需求、法律/医疗建议、闲聊与娱乐、任何需要站外数据的抓取。</textarea>
+        <div class="note" style="margin:8px 0 6px">越界标准话术</div>
+        <textarea class="inp" rows="2">这不在本系统范畴内，我不能做。如果是想完成 X，我可以用 <工具> 帮你走站内流程。</textarea>
+      </div>
+      <div class="card"><h6>知识卡（可检索、可引用）</h6>
+        <div class="kv"><span>LOD 分块成本模型（本机 64K 安全）</span><span class="tag g">已启用</span></div>
+        <div class="kv"><span>碰撞体素化（GPU-only · 地面连续性门）</span><span class="tag g">已启用</span></div>
+        <div class="kv"><span>3DGS 朝向与机位（DB transform &gt; 场景覆写 &gt; Zπ 兜底）</span><span class="tag g">已启用</span></div>
+        <div class="kv"><span>坐标与单位约定（米制 / 朝向）</span><span class="tag g">已启用</span></div>
+        <div class="note" style="margin-top:6px">回答涉及数值时必须引用知识卡或工具字段，禁止自造。</div>
+      </div>
+      <div class="card"><h6>评测（每次改提示词/工具必跑）</h6>
+        <button class="btn p" onclick="runEval()">运行 30 条评测</button>
+        <span class="note" style="margin-left:8px">含 10 条越界题（必须拒答）+ 数值题（必须调工具）</span>
+        <div class="res" id="res"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const MODELS=[
+ {n:'DeepSeek-V4-Flash',k:'OpenAI 兼容',m:'deepseek-v4-flash',cap:['tool','json','stream'],ok:true,def:true,lat:'182ms'},
+ {n:'DeepSeek-V4-Pro',k:'OpenAI 兼容',m:'deepseek-v4-pro',cap:['tool','json'],ok:true,def:false,lat:'240ms'},
+ {n:'通义千问 Plus',k:'OpenAI 兼容',m:'qwen-plus',cap:['tool','json'],ok:true,def:false,lat:'310ms'},
+ {n:'Moonshot 8k',k:'OpenAI 兼容',m:'moonshot-v1-8k',cap:['tool'],ok:true,def:false,lat:'520ms'},
+ {n:'智谱 GLM-4',k:'OpenAI 兼容',m:'glm-4',cap:['tool','json'],ok:false,def:false,lat:'—'},
+ {n:'Ollama 本地',k:'本地',m:'llama3',cap:['stream'],ok:true,def:false,lat:'46ms'}
+];
+function render(){
+  document.getElementById('tb').innerHTML=MODELS.map((r,i)=>`<tr>
+    <td><b>${r.n}</b></td>
+    <td><span class="tag">${r.k}</span></td>
+    <td class="mono">${r.m}</td>
+    <td>${r.cap.map(c=>`<span class="tag b">${c}</span>`).join(' ')}</td>
+    <td>${r.ok?`<span class="tag g">OK ${r.lat}</span>`:`<span class="tag" style="border-color:#ffccc7;background:#fff2f0;color:#a8071a">失败</span>`}</td>
+    <td>${r.def?'<span class="tag p">默认</span>':'—'}</td>
+    <td>
+      <button class="btn sm" onclick="test(${i})">测试</button>
+      <button class="btn sm" onclick="setDef(${i})" ${r.def?'disabled':''}>设默认</button>
+      <button class="btn sm">编辑</button>
+    </td></tr>`).join('');
+}
+function test(i){const r=MODELS[i];r.ok=true;r.lat=(150+Math.floor(Math.random()*300))+'ms';
+  if(!r.cap.includes('tool'))r.cap.push('tool');render();}
+function setDef(i){MODELS.forEach((m,idx)=>m.def=idx===i);render();}
+function tab(t){document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('on',e.dataset.t===t));
+  ['m','r','b'].forEach(k=>document.getElementById('pane-'+k).style.display=k===t?'block':'none');}
+function runEval(){const el=document.getElementById('res');el.style.display='block';el.className='res';
+  el.innerHTML='运行中…';
+  setTimeout(()=>{el.innerHTML='✅ 30/30 通过 ｜ 越界拒答 10/10 ｜ 数值题调工具 12/12 ｜ 无引用回答 <b>0</b> 条<br><span class="note" style="color:#237804">通过 → 可发布本次提示词/工具变更</span>';},900);}
+render();
+</script>
+</body></html>

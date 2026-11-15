@@ -7,15 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
 from app.database import get_db
-from app.schemas.auth import (
-    UserCreate,
-    UserLogin,
-    UserResponse,
-    TokenResponse,
-    TokenRefresh,
-    WeChatLogin,
-    ResponseModel
-)
+from app.schemas.auth import UserCreate, UserLogin, UserResponse, TokenRefresh, WeChatLogin, ResponseModel
 from app.services.auth_service import auth_service
 from app.dependencies import get_current_user
 from app.models.user import User

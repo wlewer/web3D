@@ -6,14 +6,15 @@
  */
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
-  Card, Select, Space, Tag, Typography, Tooltip,
+  Button, Segmented, Select, Space, Typography, Tooltip, theme,
 } from 'antd';
 import {
   ReloadOutlined, DashboardOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
 const { Option } = Select;
 
 interface TestModel {
@@ -23,7 +24,10 @@ interface TestModel {
   camera_params?: string;  // 保存的相机参数JSON
 }
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 使用相对路径访问模型查看器，避免跨域和绝对路径问题
+function getViewerBase(): string {
+  return '/app/supersplat-viewer26/index.html';
+}
 const FORMAT_LABELS: Record<string, string> = {
   sog: '🌊 SOG(流式)', 'compressed.ply': '压缩PLY', ply: 'PLY', splat: 'SPLAT',
 };
@@ -69,6 +73,8 @@ const toHttpUrl = (filePath: string): string => {
 
 const StreamingTestPage: React.FC = () => {
   useEffect(() => { injectCSS(); }, []);
+
+  const { token } = theme.useToken();
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -169,7 +175,7 @@ const StreamingTestPage: React.FC = () => {
     const renderUrl = currentModel?.streamUrl || modelUrl;
     const params = new URLSearchParams();
     params.set('content', renderUrl);
-    // 显式指定 settings（复用后端的全局 settings.json）
+    // 显式指定 settings（使用相对路径）
     params.set('settings', '/app/supersplat-viewer26/settings.json');
 
     // 强制使用 WebGL（WebGPU 在某些浏览器不可用，会导致黑屏）
@@ -178,7 +184,7 @@ const StreamingTestPage: React.FC = () => {
     if (cameraParams) {
       params.set('camera', cameraParams);
     }
-    return `${VIEWER_BASE}?${params.toString()}`;
+    return `${getViewerBase()}?${params.toString()}`;
   }, [modelUrl, currentModel?.streamUrl, cameraParams]);
 
   // ====== postMessage ======
@@ -306,14 +312,13 @@ const StreamingTestPage: React.FC = () => {
     };
   }, [cameraMode]);
 
-  const previewH = 'calc(100vh - 180px)';
-
   return (
     <div style={{ padding: '0 0 12px 0', height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* ====== 顶部工具栏 ====== */}
       <div style={{
         display: 'flex', justifyContent: 'space-between',
         alignItems: 'center', padding: '8px 0', flexShrink: 0,
+        borderBottom: `1px solid ${token.colorBorderSecondary}`, marginBottom: 8,
       }}>
         <Space size={12}>
           <Title level={5} style={{ margin: 0, whiteSpace: 'nowrap' }}>
@@ -333,7 +338,7 @@ const StreamingTestPage: React.FC = () => {
             filterOption={(input, option) =>
               (option?.children as any)?.toString().toLowerCase().includes(input.toLowerCase())
             }
-            placeholder="选择模型..."
+            placeholder={tf('选择模型...')}
           >
             {models.map(m => (
               <Option key={m.id} value={m.id}>
@@ -343,69 +348,40 @@ const StreamingTestPage: React.FC = () => {
           </Select>
         </Space>
 
-        <Space size={4}>
-          {/* 相机模式按钮 */}
-          <Tooltip title="轨道模式 [1]">
-            <span
-              onClick={() => setCamera('orbit')}
-              style={{
-                padding: '3px 10px', borderRadius: 4, cursor: 'pointer', fontSize: 12,
-                background: cameraMode === 'orbit' ? 'rgba(59, 130, 246, 0.2)' : 'transparent',
-                color: cameraMode === 'orbit' ? '#3b82f6' : '#999',
-                border: cameraMode === 'orbit' ? '1px solid rgba(59,130,246,0.4)' : '1px solid transparent',
-              }}
-            >🔄 轨道</span>
+        <Space size={8} wrap>
+          {/* 相机模式：用 Segmented 统一呈现，选中态由 antd 主题驱动 */}
+          <Segmented
+            value={cameraMode}
+            onChange={(v) => setCamera(v as 'orbit' | 'fly' | 'walk')}
+            options={[
+              { label: tf('🔄 轨道'), value: 'orbit' },
+              { label: tf('✈ 飞行'), value: 'fly' },
+              { label: tf('🚶 步行'), value: 'walk' },
+            ]}
+          />
+          <Tooltip title={tf('居中场景 [F]')}>
+            <Button size="small" onClick={handleFrame}>📐 居中</Button>
           </Tooltip>
-          <Tooltip title="飞行模式 [2]">
-            <span
-              onClick={() => setCamera('fly')}
-              style={{
-                padding: '3px 10px', borderRadius: 4, cursor: 'pointer', fontSize: 12,
-                background: cameraMode === 'fly' ? 'rgba(34, 197, 94, 0.2)' : 'transparent',
-                color: cameraMode === 'fly' ? '#22c55e' : '#999',
-                border: cameraMode === 'fly' ? '1px solid rgba(34,197,94,0.4)' : '1px solid transparent',
-              }}
-            >✈ 飞行</span>
+          <Tooltip title={tf('重置视角 [R]')}>
+            <Button size="small" onClick={handleReset}>↺ 重置</Button>
           </Tooltip>
-          <Tooltip title="步行模式 [3]">
-            <span
-              onClick={() => setCamera('walk')}
-              style={{
-                padding: '3px 10px', borderRadius: 4, cursor: 'pointer', fontSize: 12,
-                background: cameraMode === 'walk' ? 'rgba(239, 68, 68, 0.2)' : 'transparent',
-                color: cameraMode === 'walk' ? '#ef4444' : '#999',
-                border: cameraMode === 'walk' ? '1px solid rgba(239,68,68,0.4)' : '1px solid transparent',
-              }}
-            >🚶 步行</span>
-          </Tooltip>
-
-          <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.1)', margin: '0 4px' }} />
-
-          <Tooltip title="居中场景 [F]">
-            <span onClick={handleFrame} style={{ padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: '#999' }}>📐 居中</span>
-          </Tooltip>
-          <Tooltip title="重置视角 [R]">
-            <span onClick={handleReset} style={{ padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: '#999' }}>↺ 重置</span>
-          </Tooltip>
-
-          <div style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.1)', margin: '0 4px' }} />
-
-          <Tooltip title="保存当前镜头位置，下次加载自动恢复">
-            <span onClick={handleSaveCamera} style={{
-              padding: '3px 10px', borderRadius: 4, cursor: 'pointer', fontSize: 12,
-              color: cameraParams ? '#52c41a' : '#999',
-              background: cameraParams ? 'rgba(82, 196, 26, 0.15)' : 'transparent',
-              border: cameraParams ? '1px solid rgba(82,196,26,0.4)' : '1px solid transparent',
-            }}>
+          <Tooltip title={tf('保存当前镜头位置，下次加载自动恢复')}>
+            <Button
+              size="small"
+              type={cameraParams ? 'primary' : 'default'}
+              onClick={handleSaveCamera}
+            >
               📷 {cameraParams ? '镜头已存' : '保存镜头'}
-            </span>
+            </Button>
           </Tooltip>
-
-          <Tooltip title="刷新">
-            <span onClick={() => { setRefreshKey(k => k + 1); setViewerLoaded(false); triggerRipple(); }}
-              style={{ padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: '#999' }}>
-              <ReloadOutlined /> 刷新
-            </span>
+          <Tooltip title={tf('刷新')}>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              onClick={() => { setRefreshKey(k => k + 1); triggerRipple(); }}
+            >
+              刷新
+            </Button>
           </Tooltip>
         </Space>
       </div>
@@ -475,7 +451,7 @@ const StreamingTestPage: React.FC = () => {
             color: '#666', gap: 12,
           }}>
             <div style={{ fontSize: 48, opacity: 0.3 }}>🖼️</div>
-            <div style={{ fontSize: 16, color: '#999' }}>选择模型开始查看</div>
+            <div style={{ fontSize: 16, color: '#999' }}>{tf('选择模型开始查看')}</div>
           </div>
         )}
       </div>

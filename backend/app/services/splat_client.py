@@ -1,15 +1,35 @@
 """
 splat_client.py - Node.js splat-transform 服务 HTTP 客户端
-替代所有 subprocess CLI 调用，通过 http://localhost:3001 调用
+替代所有 subprocess CLI 调用，通过 NODE_SERVICE_URL 调用。
+
+🔴 服务位置（改名指引）：
+  - 微服务目录：services/splat-convert-service/（原名 backend-node/ 已于 2026-08-11 重命名删除）
+  - 启动：node services/splat-convert-service/src/index.js  （见 启动本地开发.bat）
+  - 端口：3001  （NODE_SERVICE_URL 见 app/config.py / docker-compose 环境变量）
+  - 功能：3D 高斯 Splat 格式转换（PLY→SPZ/SOG/GLB/LOD/MetaJson）
+
+🔴 调用链（避免误删前端老文件）：
+  前端界面（模型格式转换 ModelConvertPage）→ /api/v1/settings/model-convert/* （Python 后端）
+    → backend/app/api/v1/model_convert.py → 本文件 splat_client.convert_auto()
+    → HTTP NODE_SERVICE_URL （Node 微服务）
+  ⚠️ 前端【不】直接调用 3001；若删除 services/splat-convert-service/，仅损失 GPU 加速转换，
+     model_convert.py 会回退到 CLI（splat-transform），不会整体报错。
+
+🔴 2026-08-26 修复：NODE_SERVICE_URL 不再硬编码 localhost:3001。
+   Docker 内后端容器通过 http://web3d-convert:3001 访问转换服务（由 compose 环境变量注入）；
+   开发态默认 localhost:3001。必须读环境变量否则 Docker 中永远连不上转换服务。
 """
+import os
 import httpx
-import asyncio
 import logging
 from typing import Optional
 
 logger = logging.getLogger(__name__)
-NODE_SERVICE_URL = "http://localhost:3001"
-TIMEOUT = 300  # 大文件转换可能较久
+# ★ 优先读环境变量（Docker compose 注入 http://web3d-convert:3001），开发态默认 localhost:3001
+NODE_SERVICE_URL = os.environ.get("NODE_SERVICE_URL", "http://localhost:3001")
+# ★ 大文件(如78MB .sog)流式转换需 30-60 分钟：超时须足够大，否则会过早失败并被迫回退本地 CLI(更易OOM)。
+# 普通小文件秒级返回，本值仅作兜底上限，避免真卡死时无限等待。
+TIMEOUT = 3600
 
 _client: Optional[httpx.AsyncClient] = None
 

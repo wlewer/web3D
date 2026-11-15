@@ -16,14 +16,14 @@ import os
 import uuid
 import sys
 from pathlib import Path
-from datetime import datetime
 import urllib.parse
+
+from loguru import logger
 
 # 添加 backend 目录到 Python 路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import async_session_maker
 from app.models.model import Model3D
 
@@ -164,18 +164,6 @@ async def import_models():
         skipped_count = 0
 
         for mf in model_files:
-            # 检查是否已存在
-            query = select(Model3D).where(
-                Model3D.name == mf['filename'],
-                Model3D.model_url == mf['filepath']
-            )
-            result = await session.execute(query)
-            existing = result.scalar_one_or_none()
-
-            if existing:
-                skipped_count += 1
-                continue
-
             # 检测分类
             category = detect_category(mf['filename'], mf['subdir'])
             display_name = beautify_name(mf['filename'])
@@ -183,6 +171,23 @@ async def import_models():
             # 相对路径作为 URL（前端通过 API 获取后拼接到静态文件服务）
             # 对路径中的中文进行 URL 编码，确保 3D 引擎能正确加载
             model_url = f"/static-models/{urllib.parse.quote(mf['subdir'])}/{urllib.parse.quote(mf['filename'])}"
+
+            # 检查是否已存在（按显示名+格式去重，避免重复导入）
+            query = select(Model3D).where(
+                Model3D.name == display_name,
+                Model3D.format == mf['ext'],
+            )
+            result = await session.execute(query)
+            existing = result.scalar_one_or_none()
+
+            if existing:
+                # 已存在：若 model_url 路径不对（如漏写子目录），自愈修正
+                if existing.model_url != model_url:
+                    existing.model_url = model_url
+                    logger.warning(f"修正已有模型路径: {display_name} -> {model_url}")
+                    await session.commit()
+                skipped_count += 1
+                continue
 
             model = Model3D(
                 id=str(uuid.uuid4()),

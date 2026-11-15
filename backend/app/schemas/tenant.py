@@ -77,6 +77,7 @@ class TenantResponse(TenantBase):
     created_at: datetime
     updated_at: datetime
     expires_at: Optional[datetime] = None
+    config: Optional["TenantConfigResponse"] = None
 
     class Config:
         from_attributes = True
@@ -127,8 +128,22 @@ class TenantConfigResponse(TenantConfigBase):
     features_enabled: Optional[Dict[str, bool]] = None
     custom_head_html: Optional[str] = None
     custom_footer_html: Optional[str] = None
+    # logo 与 favicon 实际存储在 tenants 表，但前端习惯从 config 读取
+    logo_url: Optional[str] = Field(None, max_length=500)
+    favicon_url: Optional[str] = Field(None, max_length=500)
     created_at: datetime
     updated_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class TenantMeUpdate(BaseModel):
+    """当前租户设置更新Schema（普通管理员自助修改）"""
+    site_title: Optional[str] = Field(None, max_length=255)
+    logo_url: Optional[str] = Field(None, max_length=500)
+
+
+# 解析 TenantResponse 中对后定义的 TenantConfigResponse 的前向引用
+# （TenantResponse 在第 66 行引用了第 123 行才定义的 TenantConfigResponse）
+TenantResponse.model_rebuild()

@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -68,7 +69,7 @@ export const ContainerPlugin: IComponentPlugin = {
   category: ComponentCategory.LAYOUT,
   version: '1.0.0',
   icon: '📦',
-  description: '通用布局容器，支持Flex/Grid布局方式',
+  description: tf('通用布局容器，支持Flex/Grid布局方式'),
 
   renderer: ContainerRenderer as React.FC<Record<string, unknown>>,
 

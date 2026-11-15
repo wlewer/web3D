@@ -13,18 +13,19 @@ import { formatMessage } from '../../../i18n';
 import type { BookGalleryItem, GalleryConfig, LayoutMode, PageContentData } from '../../../types/book.types';
 import { OpenBook } from '../Book/OpenBook';
 import './BookGallery.css';
+import { tf } from '@/i18n/dict';
 
 // 示例书籍页面内容数据
 const BOOK_CONTENTS: Record<string, PageContentData[]> = {
   'book-1': [
-    { pageNumber: 1, type: 'mixed', title: '自然探索', text: '大自然是人类最好的老师。从微小的昆虫到宏伟的山川，每一个生命都在讲述着属于自己的故事。', imageUrl: '', imageCaption: '图1: 美丽的自然景观', backgroundColor: '#f0f8ff' },
-    { pageNumber: 2, type: 'text', title: '生态系统', text: '生态系统是生物群落与其非生物环境相互作用的整体。它包括生产者、消费者和分解者三个基本组成部分。', backgroundColor: '#f5f5f5' },
+    { pageNumber: 1, type: 'mixed', title: tf('自然探索'), text: tf('大自然是人类最好的老师。从微小的昆虫到宏伟的山川，每一个生命都在讲述着属于自己的故事。'), imageUrl: '', imageCaption: '图1: 美丽的自然景观', backgroundColor: '#f0f8ff' },
+    { pageNumber: 2, type: 'text', title: tf('生态系统'), text: tf('生态系统是生物群落与其非生物环境相互作用的整体。它包括生产者、消费者和分解者三个基本组成部分。'), backgroundColor: '#f5f5f5' },
     { pageNumber: 3, type: 'image', title: '', imageUrl: '', imageCaption: '图2: 森林生态系统', backgroundColor: '#fff8dc' },
-    { pageNumber: 4, type: 'mixed', title: '生物多样性', text: '生物多样性是地球上生命的多样性，包括遗传多样性、物种多样性和生态系统多样性。', imageUrl: '', imageCaption: '图3: 各种生物', backgroundColor: '#f0fff0' },
+    { pageNumber: 4, type: 'mixed', title: tf('生物多样性'), text: tf('生物多样性是地球上生命的多样性，包括遗传多样性、物种多样性和生态系统多样性。'), imageUrl: '', imageCaption: '图3: 各种生物', backgroundColor: '#f0fff0' },
   ],
   'book-2': [
-    { pageNumber: 1, type: 'mixed', title: '科技前沿', text: '科技创新正在改变我们的生活方式。人工智能、量子计算、生物技术等领域的突破层出不穷。', backgroundColor: '#e6f3ff' },
-    { pageNumber: 2, type: 'text', title: '人工智能', text: 'AI技术正在快速发展，从机器学习到深度学习，从自然语言处理到计算机视觉，应用越来越广泛。', backgroundColor: '#f5f5f5' },
+    { pageNumber: 1, type: 'mixed', title: tf('科技前沿'), text: tf('科技创新正在改变我们的生活方式。人工智能、量子计算、生物技术等领域的突破层出不穷。'), backgroundColor: '#e6f3ff' },
+    { pageNumber: 2, type: 'text', title: tf('人工智能'), text: tf('AI技术正在快速发展，从机器学习到深度学习，从自然语言处理到计算机视觉，应用越来越广泛。'), backgroundColor: '#f5f5f5' },
   ],
 };
 
@@ -69,16 +70,16 @@ const DEFAULT_CONFIG: GalleryConfig = {
 
 // 默认书籍数据
 const DEFAULT_BOOKS: BookGalleryItem[] = [
-  { id: 'book-1', number: 1, title: '第一本书', subtitle: '自然探索', coverColor: '#ff6b6b', totalPages: 10 },
-  { id: 'book-2', number: 2, title: '第二本书', subtitle: '科技前沿', coverColor: '#4ecdc4', totalPages: 8 },
-  { id: 'book-3', number: 3, title: '第三本书', subtitle: '艺术鉴赏', coverColor: '#45b7d1', totalPages: 12 },
-  { id: 'book-4', number: 4, title: '第四本书', subtitle: '历史长河', coverColor: '#f9ca24', totalPages: 15 },
-  { id: 'book-5', number: 5, title: '第五本书', subtitle: '文学经典', coverColor: '#6c5ce7', totalPages: 10 },
-  { id: 'book-6', number: 6, title: '第六本书', subtitle: '地理百科', coverColor: '#a29bfe', totalPages: 9 },
-  { id: 'book-7', number: 7, title: '第七本书', subtitle: '物理世界', coverColor: '#fd79a8', totalPages: 11 },
-  { id: 'book-8', number: 8, title: '第八本书', subtitle: '化学奥秘', coverColor: '#00b894', totalPages: 10 },
-  { id: 'book-9', number: 9, title: '第九本书', subtitle: '生物世界', coverColor: '#e17055', totalPages: 13 },
-  { id: 'book-10', number: 10, title: '第十本书', subtitle: '数学之美', coverColor: '#0984e3', totalPages: 10 },
+  { id: 'book-1', number: 1, title: tf('第一本书'), subtitle: '自然探索', coverColor: '#ff6b6b', totalPages: 10 },
+  { id: 'book-2', number: 2, title: tf('第二本书'), subtitle: '科技前沿', coverColor: '#4ecdc4', totalPages: 8 },
+  { id: 'book-3', number: 3, title: tf('第三本书'), subtitle: '艺术鉴赏', coverColor: '#45b7d1', totalPages: 12 },
+  { id: 'book-4', number: 4, title: tf('第四本书'), subtitle: '历史长河', coverColor: '#f9ca24', totalPages: 15 },
+  { id: 'book-5', number: 5, title: tf('第五本书'), subtitle: '文学经典', coverColor: '#6c5ce7', totalPages: 10 },
+  { id: 'book-6', number: 6, title: tf('第六本书'), subtitle: '地理百科', coverColor: '#a29bfe', totalPages: 9 },
+  { id: 'book-7', number: 7, title: tf('第七本书'), subtitle: '物理世界', coverColor: '#fd79a8', totalPages: 11 },
+  { id: 'book-8', number: 8, title: tf('第八本书'), subtitle: '化学奥秘', coverColor: '#00b894', totalPages: 10 },
+  { id: 'book-9', number: 9, title: tf('第九本书'), subtitle: '生物世界', coverColor: '#e17055', totalPages: 13 },
+  { id: 'book-10', number: 10, title: tf('第十本书'), subtitle: '数学之美', coverColor: '#0984e3', totalPages: 10 },
 ];
 
 // 单本书组件

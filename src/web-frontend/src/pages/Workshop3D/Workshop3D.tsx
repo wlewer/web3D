@@ -6,6 +6,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import './Workshop3D.css';
+import { tf } from '@/i18n/dict';
 
 // 3D车间Props
 interface Workshop3DProps {
@@ -387,7 +388,7 @@ function Workshop3D({ panoramaUrl }: Workshop3DProps) {
       {/* 加载提示 */}
       <div className="workshop-loading-overlay">
         <div className="loading-spinner"></div>
-        <span>加载3D场景中...</span>
+        <span>{tf('加载3D场景中...')}</span>
       </div>
       
       {/* 操作提示 */}

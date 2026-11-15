@@ -1,0 +1,104 @@
+/* ============================================
+   数字孪生 HUD 表面令牌（twin tokens）—— 2026-11-07 悬浮层 M1/M6
+   ============================================
+   ★ 为什么另立一套而不是复用 design-tokens.css：
+     design-tokens 是**浅色 admin 外壳 + 通用营销页**的语言（AntD indigo / 纸质米色），
+     而数字孪生卡必须是参考帧（docs/mage-UI/数字孪生-抽帧/raw_frames 37/110/214）
+     那种「深蓝底 + 青蓝描边 + 角标括号 + 等宽读数」的 HUD 语言。
+     真源已经存在且被验证过好看了 —— 就是 canvas 贴片侧的私有常量
+     （panelSurfaceRenderer.ts:913-943）。本文件把它**提升为令牌**，
+     DOM 卡与 Canvas 贴片从同一处取色，终结「四套并行视觉语言」。
+
+   ★ 作用域：所有令牌挂在 [data-twin-surface] 上（.ov 悬浮层容器 / .sc-stage / .sr-stage）。
+     于是浅色编辑器外壳与深色 HUD 卡在同一页面共存而互不污染 ——
+     全局 :root 定义会被 admin 的 AntD 主题反向覆盖，那是本方案明确要避免的事。
+
+   ★ canvas 侧回读令牌（getComputedStyle）是 M6 的后续动作；本期先立 DOM 侧真源，
+     不改动 panelSurfaceRenderer（避免与并行作业冲突）。
+   ============================================ */
+
+[data-twin-surface] {
+  /* ─── 背景阶（贴片 drawFrame 的渐变两端，逐字对齐）─── */
+  --twin-bg-0: rgba(11, 19, 35, 0.96);
+  --twin-bg-1: rgba(8, 13, 24, 0.92);
+  /* 内部卡槽（kpi 三格、表格斑马行）用的极淡青底 */
+  --twin-bg-2: rgba(56, 208, 255, 0.07);
+
+  /* ─── 线 ─── */
+  --twin-line: rgba(56, 208, 255, 0.55);
+  --twin-line-strong: rgba(56, 208, 255, 0.95);
+  --twin-line-soft: rgba(255, 255, 255, 0.1);
+
+  /* ─── 文字 ─── */
+  --twin-ink: #e8eefc;
+  --twin-ink-sub: #8b98b8;
+  --twin-ink-num: #dff6ff;
+
+  /* ─── 语义四色（与贴片 stateColor 同源）─── */
+  --twin-accent: #38d0ff;
+  --twin-live: #3ddc97;
+  --twin-demo: #ffb648;
+  --twin-fault: #ff5f6d;
+  /* 同一批色的 RGB 分量：HUD 里大量"半透明描边/渐晕"要用 rgba() 组，
+     分量做成令牌才不会一边改色一边漏改（DOM 与贴片分叉的老路）。 */
+  --twin-accent-rgb: 56, 208, 255;
+  --twin-live-rgb: 61, 220, 151;
+  --twin-demo-rgb: 255, 182, 72;
+  --twin-fault-rgb: 255, 95, 109;
+
+  /* ─── 间距：4/8 网格（贴片与 DOM 卡共用同一把尺）─── */
+  --twin-space-1: 4px;
+  --twin-space-2: 8px;
+  --twin-space-3: 12px;
+  --twin-space-4: 16px;
+  --twin-space-5: 24px;
+
+  /* ─── 圆角：三档 ─── */
+  --twin-radius-1: 4px;
+  --twin-radius-2: 8px;
+  --twin-radius-3: 12px;
+
+  /* ─── 阴影：三级（取代散落的 one-off box-shadow）─── */
+  --twin-elev-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --twin-elev-2: 0 6px 22px rgba(4, 10, 22, 0.55);
+  --twin-elev-3: 0 14px 44px rgba(4, 10, 22, 0.7);
+
+  /* ─── 字体：等宽读数用系统栈（明确**不**引 webfont / CDN —— 大陆不稳且已在仓外翻过车）─── */
+  --twin-font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --twin-font-sans: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* ─── 读数两档（沿用贴片 32px 主读数 + 前台卡 22px 的先例）─── */
+  --twin-num-lg: 32px;
+  --twin-num-sm: 22px;
+
+  /* ─── 动效 ─── */
+  --twin-dur-1: 120ms;
+  --twin-dur-2: 220ms;
+  --twin-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --twin-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 动效做成令牌而不是写死在规则里：prefers-reduced-motion 只需把这三条归 none，
+     颜色与位移变化照旧保留（分级降级，不是全仓一刀切 !important）。 */
+  --twin-anim-enter: ov-card-enter var(--twin-dur-2) var(--twin-ease-out) both;
+  --twin-anim-pulse: ov-dot-pulse 1.8s var(--twin-ease) infinite;
+  --twin-anim-vignette: ov-vignette 2.4s var(--twin-ease) infinite;
+
+  /* ─── z 阶（引线在卡之下、告警卡在最上）─── */
+  --twin-z-lead: 18;
+  --twin-z-card: 20;
+  --twin-z-alert: 24;
+}
+
+/* 表格数字工具类：等宽 + tabular-nums，读数跳动时不抖行宽（散在仓内 8 处的收口点） */
+[data-twin-surface] .twin-num {
+  font-family: var(--twin-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-twin-surface] {
+    --twin-anim-enter: none;
+    --twin-anim-pulse: none;
+    --twin-anim-vignette: none;
+  }
+}

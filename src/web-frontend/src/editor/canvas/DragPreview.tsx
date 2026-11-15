@@ -12,6 +12,7 @@ import { useDragLayer } from 'react-dnd';
 import type { DragItem } from '../types/dnd';
 import { COMPONENT_DND_TYPE } from './DropZone';
 import { ComponentRegistry } from '../core/ComponentRegistry';
+import { tf } from '@/i18n/dict';
 
 /** DragPreview属性 */
 export interface DragPreviewProps {
@@ -63,7 +64,7 @@ export const DragPreview: React.FC<DragPreviewProps> = () => {
       return plugin?.name ?? dragItem.componentType;
     }
     if (dragItem.source === 'canvas' && dragItem.nodeId) {
-      return `移动组件`;
+      return tf('移动组件');
     }
     return '拖拽中';
   };

@@ -3,6 +3,7 @@ import asyncio
 from app.database import engine, Base
 # 导入所有模型以注册到 Base.metadata
 from app.models import User, Model3D
+from app.models.render_engine import RenderEngine, RenderStrategy, RenderConfigSnapshot
 
 
 async def create_tables():

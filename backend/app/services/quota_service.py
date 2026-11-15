@@ -3,7 +3,6 @@
 User usage statistics service - quota is managed directly by Tencent Cloud API
 """
 from typing import Dict, Any
-from datetime import datetime, timezone
 import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select

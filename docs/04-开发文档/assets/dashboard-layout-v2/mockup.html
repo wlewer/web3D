@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>仪表盘新版布局 · 设计样稿 v1</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --line:#eef0f3; --text:#1f2329; --sub:#8c8c8c;
+    --blue:#1677ff; --orange:#faad14; --green:#52c41a; --purple:#722ed1; --teal:#13c2c2; --red:#ff4d4f; --indigo:#6366f1;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);padding:18px}
+  .page{width:1600px;margin:0 auto}
+  .gap{height:12px}
+  /* 顶部状态卡 */
+  .status{background:var(--card);border-radius:8px;border-left:3px solid #faad14;padding:10px 14px;display:flex;align-items:center;gap:18px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .status .dot{width:8px;height:8px;border-radius:50%;background:#faad14}
+  .status .tag{background:#fff7e6;color:#d46b08;border:1px solid #ffe7ba;border-radius:2px;font-size:12px;padding:0 6px}
+  .metric{display:flex;align-items:center;gap:6px}
+  .metric b{font-size:16px}
+  .metric span{font-size:11px;color:var(--sub)}
+  .sep{width:1px;height:26px;background:var(--line)}
+  .status .right{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--sub);font-size:12px}
+  .btn{border:1px solid #d9d9d9;background:#fff;border-radius:6px;font-size:12px;padding:3px 10px}
+  /* 栅格 */
+  .row{display:grid;gap:12px}
+  .row.a{grid-template-columns:14fr 10fr}
+  .row.b{grid-template-columns:1fr 1fr}
+  .col{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .card{background:var(--card);border-radius:8px;border-top:2px solid var(--indigo);padding:10px 12px;min-width:0;display:flex;flex-direction:column}
+  .card h3{font-size:13px;display:flex;align-items:center;gap:6px;margin-bottom:8px}
+  .chip{width:20px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:11px}
+  .card .hint{font-weight:400;font-size:11px;color:var(--sub)}
+  .card .extra{margin-left:auto;font-size:12px;color:var(--sub);display:flex;gap:6px;align-items:center}
+  .h320{height:320px}
+  .h300{height:300px}
+  .fill{flex:1;min-height:0}
+  .scroll{border-top:1px solid var(--line);overflow:hidden;position:relative}
+  .scroll::after{content:"";position:absolute;right:2px;top:8px;bottom:8px;width:4px;border-radius:2px;background:rgba(99,102,241,.28)}
+  .line{font-size:12px;color:#5b6167;padding:6px 2px;border-bottom:1px dashed #f2f3f5;display:flex;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .time{color:#bfbfbf;font-size:11px;min-width:34px}
+  .tag2{font-size:10px;border-radius:2px;padding:0 4px;line-height:16px;height:16px}
+  .t-org{background:#fff7e6;color:#d46b08;border:1px solid #ffe7ba}
+  .t-grn{background:#f6ffed;color:#389e0d;border:1px solid #d9f7be}
+  /* 日历 */
+  .cal-head{display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:8px}
+  .cal-head .btns{margin-left:auto;display:flex;gap:6px}
+  .cal{border:1px solid #ebeef5;border-radius:6px;overflow:hidden;font-size:11px}
+  .cal .w,.cal .cells{display:grid;grid-template-columns:repeat(7,1fr)}
+  .cal .w div{background:#fafafa;color:#909399;text-align:center;padding:5px 0;border-bottom:1px solid #ebeef5}
+  .cal .cells div{min-height:38px;border-right:1px solid #f0f2f5;border-bottom:1px solid #f0f2f5;padding:3px 4px;color:#606266}
+  .cal .cells div:nth-child(7n){border-right:none}
+  .cal .today{background:#f5f0ff;color:#7c3aed;font-weight:700}
+  .ev{margin-top:2px;font-size:10px;line-height:15px;border-radius:3px;padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ev.b{background:#e8f0fe;color:#1d4ed8}.ev.g{background:#e7f8ee;color:#15803d}.ev.o{background:#fff3e6;color:#c2410c}
+  /* 两卡并排（最近活动 / 最新功能） */
+  .pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0}
+  .pair .card{height:100%}
+  /* 标注 */
+  .mark{position:relative}
+  .mark::before{content:attr(data-n);position:absolute;left:-10px;top:-10px;width:20px;height:20px;border-radius:50%;background:#111;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;z-index:2}
+  .legend{margin-top:14px;background:#fff;border-radius:8px;padding:12px 16px;font-size:12.5px;line-height:1.9;color:#434343}
+  .legend b{color:#111}
+  .legend code{background:#f5f5f5;border-radius:3px;padding:0 4px}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- 顶部状态卡 -->
+  <div class="status">
+    <span class="dot"></span><b style="font-size:14px">平台健康</b><span class="tag">黄 · 降级</span>
+    <span class="sep"></span>
+    <span class="metric"><b>13</b><span>未处理</span></span>
+    <span class="metric"><b style="color:#cf1322">1</b><span>高危</span></span>
+    <span class="metric"><b style="color:#d46b08">3</b><span>降级</span></span>
+    <span class="metric"><b style="color:#8c8c8c">9</b><span>提示</span></span>
+    <span class="metric"><b>4</b><span>运行时异常</span></span>
+    <span class="sep"></span>
+    <span class="metric"><b>323</b><span>模型</span></span>
+    <span class="metric"><b>3</b><span>待审</span></span>
+    <span class="metric"><b>17</b><span>引擎</span></span>
+    <span class="metric"><b>4</b><span>用户</span></span>
+    <span class="right">11-12 12:34 · 自动 · 近 12 次 ●●●●●●●●●●●● <span class="btn">立即巡检</span> 巡检中心 →</span>
+  </div>
+
+  <div class="gap"></div>
+
+  <!-- A 行：雷达 / 巡检异常（等高） + 左：活动｜最新功能；右：日历 -->
+  <div class="row a">
+    <!-- 左列 -->
+    <div class="col">
+      <div class="card h320 mark" data-n="1">
+        <h3><span class="chip" style="background:#6366f11a;color:#6366f1">◎</span>开源技术雷达 <span class="hint">6 格网格</span><span class="extra">刷新</span></h3>
+        <div class="scroll" style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:8px;border-top:none;padding-top:2px">
+          <div class="line">img2threejs/img2threejs ★21k</div>
+          <div class="line">NVlabs/instant-ngp ★18k</div>
+          <div class="line">Tencent-Hunyuan/Hunyuan3D-2 ★15k</div>
+          <div class="line">microsoft/TRELLIS ★14k</div>
+          <div class="line">nerfstudio-project/nerfstudio ★12k</div>
+          <div class="line">bmild/nerf ★11k</div>
+        </div>
+      </div>
+
+      <div class="pair">
+        <div class="card mark" data-n="2" style="border-top-color:#13c2c2">
+          <h3><span class="chip" style="background:#13c2c21a;color:#13c2c2">↻</span>最近活动 <span class="hint">近 7 天</span></h3>
+          <div class="scroll fill" style="border-top:none">
+            <div class="line"><span class="time">00:32</span>admin 删除了模型 官方旋转器验证 <span class="tag2 t-org">待审核</span></div>
+            <div class="line"><span class="time">00:31</span>admin 上传了新模型 官方旋转器验证 <span class="tag2 t-org">待审核</span></div>
+            <div class="line"><span class="time">00:27</span>admin 删除了模型 提交路径验证 <span class="tag2 t-grn">已通过</span></div>
+            <div class="line"><span class="time">00:26</span>admin 审核通过 提交路径验证 <span class="tag2 t-grn">已通过</span></div>
+          </div>
+        </div>
+
+        <div class="card mark" data-n="3" style="border-top-color:#722ed1">
+          <h3><span class="chip" style="background:#722ed11a;color:#722ed1">🚀</span>最新功能 <span class="hint">已上线</span></h3>
+          <div class="scroll fill" style="border-top:none">
+            <div class="line"><span class="time">11-12</span>仪表盘新版布局 <b style="color:#722ed1;font-size:10px">新</b></div>
+            <div class="line"><span class="time">11-12</span>旋转工具接入官方 PlayCanvas Gizmo</div>
+            <div class="line"><span class="time">11-12</span>通知按 紧急/重要/提示 归类</div>
+            <div class="line"><span class="time">11-12</span>技术雷达纳入 fork 仓库</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右列 -->
+    <div class="col">
+      <div class="card h320 mark" data-n="4" style="border-top-color:#ff4d4f">
+        <h3><span class="chip" style="background:#ff4d4f1a;color:#ff4d4f">!</span>巡检异常 <span class="tag2 t-org" style="margin:0">10</span><span class="hint">本次巡检 8 条 · 11-12 12:34</span><span class="extra">全部 →</span></h3>
+        <div class="scroll fill" style="border-top:none">
+          <div class="line"><span class="time">19:30</span>route_helper_bound</div>
+          <div class="line"><span class="time">12:34</span>runtime_error</div>
+          <div class="line"><span class="time">17:55</span>frontend_runtime_error</div>
+          <div class="line"><span class="time">12:34</span>lod_tmp_large</div>
+          <div class="line"><span class="time">12:34</span>collision_walk_disabled</div>
+        </div>
+      </div>
+
+      <div class="card fill mark" data-n="5" style="border-top-color:#1677ff;min-height:0">
+        <div class="cal-head"><b>2026 年 11 月</b><span class="btns"><span class="btn">上个月</span><span class="btn">今天</span><span class="btn">下个月</span></span></div>
+        <div class="cal" style="flex:1;min-height:0">
+          <div class="w"><div>日</div><div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div></div>
+          <div class="cells">
+            <div>01</div><div>02</div><div>03<div class="ev b">产品评审</div></div><div>04</div><div>05<div class="ev b">项目启动</div></div><div>06</div><div>07</div>
+            <div>08</div><div>09<div class="ev g">瑜伽课</div></div><div>10</div><div>11</div><div class="today">12</div><div>13</div><div>14</div>
+            <div>15<div class="ev b">团队周会</div></div><div>16</div><div>17</div><div>18</div><div>19<div class="ev o">代账复核</div></div><div>20</div><div>21</div>
+            <div>22</div><div>23</div><div>24</div><div>25</div><div>26</div><div>27</div><div>28<div class="ev o">月度总结</div></div>
+            <div>29</div><div>30</div><div style="color:#c0c4cc">01</div><div style="color:#c0c4cc">02</div><div style="color:#c0c4cc">03</div><div style="color:#c0c4cc">04</div><div style="color:#c0c4cc">05</div>
+            <div style="color:#c0c4cc">06</div><div style="color:#c0c4cc">07</div><div style="color:#c0c4cc">08</div><div style="color:#c0c4cc">09</div><div style="color:#c0c4cc">10</div><div style="color:#c0c4cc">11</div><div style="color:#c0c4cc">12</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="gap"></div>
+
+  <!-- B 行：待办 ｜ 最近模型 -->
+  <div class="row b">
+    <div class="card h300 mark" data-n="6" style="border-top-color:#faad14">
+      <h3><span class="chip" style="background:#faad141a;color:#faad14">✓</span>待办事项 <span class="tag2 t-org" style="margin:0">0</span><span class="hint">按紧急度排序</span></h3>
+      <div class="line" style="color:#bfbfbf">＋ 添加待办，回车保存　　　　　　重要 ▾ ＋</div>
+      <div class="scroll fill" style="border-top:none;display:flex;align-items:center;justify-content:center;color:#bfbfbf;font-size:12px">暂无待办</div>
+    </div>
+    <div class="card h300 mark" data-n="7" style="border-top-color:#52c41a">
+      <h3><span class="chip" style="background:#52c41a1a;color:#52c41a">▦</span>最近新增模型 <span class="hint">按创建时间倒序</span></h3>
+      <div class="scroll fill" style="border-top:none">
+        <div class="line">E2E测试-splat <span class="tag2 t-grn">已通过</span></div>
+        <div class="line">大佛寺 <span class="tag2 t-grn">已通过</span></div>
+        <div class="line">Butterfly <span class="tag2 t-grn">已通过</span></div>
+        <div class="line">Snow Street <span class="tag2 t-grn">已通过</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <b>新版布局说明（待确认）</b><br/>
+    ① 雷达与 ④ 巡检异常 <b>同高</b>（320px 示例，实际由雷达内容定高，巡检列表内部滚动）；<br/>
+    ② 最近活动与 ③ 最新功能 <b>左右各半</b>，占雷达下方整行宽度，高度与右列「日历」对齐；<br/>
+    ⑤ 日历占用右列下半部分（原巡检异常多出来的高度让给日历），点日期新增 / 点事件编辑；<br/>
+    ⑥⑦ 底部只保留两块：<b>待办事项 ｜ 最近新增模型</b>，去掉「最新功能」独占一行；<br/>
+    整页仍是 <code>.ant-layout-content</code> 单一滚动容器（右侧细滚动条常显），无空档、两列底边对齐。
+  </div>
+</div>
+</body>
+</html>

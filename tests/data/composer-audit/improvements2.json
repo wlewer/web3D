@@ -1,0 +1,248 @@
+{
+  "initial": {
+    "leftText": "空间底模\n建造设计\nPLY\n商品实例\n1\n添加商品\n01\n彩虹蝴蝶\n3 处标注\n内容面板\n8\n看板 1\n看板\n看板 2\n看板\n展签 3\n展签\n展签 4\n展签\n展签 6\n展签\n海报 7\n海报\n展签 11\n展签\n看板 12\n看板\n巡航航点\n1\n航点 1\n26.8, -55.5, 4.5",
+    "panels": 8,
+    "status": "4 项可补▸",
+    "statusMeta": {
+      "tag": "BUTTON",
+      "role": null,
+      "tabIndex": 0,
+      "aria": "4 项可补，点击查看处理清单"
+    },
+    "toolRadioText": [
+      "选择",
+      "落子标注",
+      "落内容面板",
+      "轨道"
+    ],
+    "instanceButtons": [
+      "选择商品 彩虹蝴蝶，编号 1，3 处标注",
+      "彩虹蝴蝶 的更多操作"
+    ]
+  },
+  "hudWaitMs": 13573,
+  "hudMetrics": {
+    "1680x950": {
+      "center": {
+        "x": 506,
+        "y": 90,
+        "w": 878,
+        "h": 852,
+        "right": 1384,
+        "bottom": 942
+      },
+      "hud": {
+        "x": 607,
+        "y": 895,
+        "w": 676,
+        "h": 34,
+        "right": 1283,
+        "bottom": 929
+      },
+      "cam": {
+        "x": 1261,
+        "y": 103,
+        "w": 110,
+        "h": 30,
+        "right": 1371,
+        "bottom": 133
+      },
+      "overlap": false,
+      "outside": false,
+      "leftClass": "sc-col sc-col--left",
+      "rightClass": "sc-col sc-col--right",
+      "hudRows": 1,
+      "optionsH": 41
+    },
+    "1440x900": {
+      "center": {
+        "x": 506,
+        "y": 90,
+        "w": 638,
+        "h": 802,
+        "right": 1144,
+        "bottom": 892
+      },
+      "hud": {
+        "x": 515,
+        "y": 820,
+        "w": 620,
+        "h": 63,
+        "right": 1135,
+        "bottom": 883
+      },
+      "cam": {
+        "x": 1021,
+        "y": 103,
+        "w": 110,
+        "h": 30,
+        "right": 1131,
+        "bottom": 133
+      },
+      "overlap": false,
+      "outside": false,
+      "leftClass": "sc-col sc-col--left",
+      "rightClass": "sc-col sc-col--right",
+      "hudRows": 2,
+      "optionsH": 41
+    },
+    "1366x768": {
+      "center": {
+        "x": 506,
+        "y": 90,
+        "w": 564,
+        "h": 670,
+        "right": 1070,
+        "bottom": 760
+      },
+      "hud": {
+        "x": 515,
+        "y": 688,
+        "w": 546,
+        "h": 63,
+        "right": 1061,
+        "bottom": 751
+      },
+      "cam": {
+        "x": 947,
+        "y": 103,
+        "w": 110,
+        "h": 30,
+        "right": 1057,
+        "bottom": 133
+      },
+      "overlap": false,
+      "outside": false,
+      "leftClass": "sc-col sc-col--left",
+      "rightClass": "sc-col sc-col--right",
+      "hudRows": 2,
+      "optionsH": 41
+    },
+    "1280x800": {
+      "center": {
+        "x": 280,
+        "y": 90,
+        "w": 960,
+        "h": 702,
+        "right": 1240,
+        "bottom": 792
+      },
+      "hud": {
+        "x": 422,
+        "y": 745,
+        "w": 676,
+        "h": 34,
+        "right": 1098,
+        "bottom": 779
+      },
+      "cam": {
+        "x": 1117,
+        "y": 103,
+        "w": 110,
+        "h": 30,
+        "right": 1227,
+        "bottom": 133
+      },
+      "overlap": false,
+      "outside": false,
+      "leftClass": "sc-col sc-col--left is-collapsed",
+      "rightClass": "sc-col sc-col--right is-collapsed",
+      "hudRows": 1,
+      "optionsH": 41
+    },
+    "1024x768": {
+      "center": {
+        "x": 280,
+        "y": 128,
+        "w": 704,
+        "h": 632,
+        "right": 984,
+        "bottom": 760
+      },
+      "hud": {
+        "x": 296,
+        "y": 717,
+        "w": 672,
+        "h": 34,
+        "right": 968,
+        "bottom": 751
+      },
+      "cam": {
+        "x": 861,
+        "y": 141,
+        "w": 110,
+        "h": 30,
+        "right": 971,
+        "bottom": 171
+      },
+      "overlap": false,
+      "outside": false,
+      "leftClass": "sc-col sc-col--left is-collapsed",
+      "rightClass": "sc-col sc-col--right is-collapsed",
+      "hudRows": 1,
+      "optionsH": 79
+    }
+  },
+  "room": {
+    "status": "4 项可补▸",
+    "statusMeta": {
+      "tag": "BUTTON",
+      "role": null,
+      "tabIndex": 0,
+      "aria": "4 项可补，点击查看处理清单"
+    },
+    "ops": [
+      {
+        "tag": "BUTTON",
+        "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-primary ant-btn-color-primary ant-btn-variant-solid ant-btn-sm sc-campose__ops-primary",
+        "text": "记录机位",
+        "rect": {
+          "x": 1445,
+          "right": 1643,
+          "w": 198
+        }
+      },
+      {
+        "tag": "BUTTON",
+        "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-color-default ant-btn-variant-outlined ant-btn-sm",
+        "text": "回到机位",
+        "rect": {
+          "x": 1445,
+          "right": 1541,
+          "w": 96
+        }
+      },
+      {
+        "tag": "BUTTON",
+        "cls": "ant-btn css-dev-only-do-not-override-8tqs31 ant-btn-default ant-btn-dangerous ant-btn-color-dangerous ant-btn-variant-outlined ant-btn-sm",
+        "text": "清除",
+        "rect": {
+          "x": 1547,
+          "right": 1643,
+          "w": 96
+        }
+      }
+    ],
+    "body": {
+      "sw": 254,
+      "cw": 254,
+      "overflow": false
+    }
+  },
+  "panelSelection": {
+    "right": "数据面板\n场景级\n内容\n模板\n快速套用版式\n模板库\n标题\n组件\n指标看板\n尺寸\n宽\n高 0.40 m\n摆放\n位置\nX\nY\nZ\n朝向\n°\n快捷角度\n0°\n90°\n180°\n270°\n数据\n数据源\n选择数据源\n指标字段\n添加字段 1/6\n刷新\nms\n测试\n实体下钻\n操作\n对准面板\n删除面板",
+    "active": 1
+  },
+  "aria": {
+    "toolbar": "- button \"当前画板 巨石阵\": 巨石阵 实例 1\n- button \"画板 巨石阵 的更多操作\": ▾\n- button \"新建画板\":\n  - img \"plus\"\n- button \"撤销\" [disabled]:\n  - img \"undo\"\n- button \"重做\" [disabled]:\n  - img \"redo\"\n- radiogroup \"segmented control\":\n  - radio \"选择\" [checked]\n  - text: 选择\n  - radio \"落子标注\"\n  - text: 落子标注\n  - radio \"落内容面板\"\n  - text: 落内容面板\n  - radio \"轨道\"\n  - text: 轨道\n- button \"camera 机位\":\n  - img \"camera\"\n  - text: 机位\n- status \"最近保存于 19:02（自动保存）\": 已保存\n- button \"eye 预览\":\n  - img \"eye\"\n  - text: 预览\n- button \"export 发布\":\n  - img \"export\"\n  - text: 发布\n- button \"setting 设置\":\n  - img \"setting\"\n  - text: 设置\n- text: 变换\n- radiogroup \"segmented control\":\n  - radio \"移动\" [checked]\n  - text: 移动\n  - radio \"旋转\"\n  - text: 旋转\n  - radio \"缩放\"\n  - text: 缩放\n- text: 坐标系\n- radiogroup \"segmented control\":\n  - radio \"世界\" [checked]\n  - text: 世界\n  - radio \"局部\"\n  - text: 局部\n- text: 吸附\n- switch \"吸附\"\n- text: 角度\n- radiogroup \"segmented control\":\n  - radio \"15°\" [checked]\n  - text: 15°\n  - radio \"45°\"\n  - text: 45°\n  - radio \"关\"\n  - text: 关\n- text: 步进\n- radiogroup \"segmented control\":\n  - radio \"0.1\"\n  - text: \"0.1\"\n  - radio \"0.5\" [checked]\n  - text: \"0.5\"\n  - radio \"1m\"\n  - text: 1m\n  - radio \"5m\"\n  - text: 5m\n- button \"reload 重置该变换\" [disabled]:\n  - img \"reload\"\n  - text: 重置该变换\n- text: 点画布选中商品后拖动手柄 v3.39",
+    "left": "- complementary:\n  - text: 空间底模\n  - button \"更换空间底模\":\n    - img \"swap\"\n  - button \"选择空间底模 建造设计\": 建造设计 PLY\n  - button \"撤销底模朝向纠正\":\n    - img \"tool\"\n  - button \"移除空间底模\":\n    - img \"delete\"\n  - text: 商品实例 1\n  - button \"plus 添加商品\":\n    - img \"plus\"\n    - text: 添加商品\n  - button \"选择商品 彩虹蝴蝶，编号 1，3 处标注\": 彩虹蝴蝶 3 处标注\n  - button \"彩虹蝴蝶 的更多操作\":\n    - img \"more\"\n  - text: 内容面板 8\n  - img \"search\"\n  - textbox \"搜索内容面板\":\n    - /placeholder: 搜索面板\n  - list \"内容面板列表\":\n    - listitem:\n      - button \"看板 1，类型 看板\": 看板 1 看板\n      - button \"定位面板 看板 1\":\n        - img \"aim\"\n      - button \"删除面板 看板 1\":\n        - img \"delete\"\n    - listitem:\n      - button \"看板 2，类型 看板\": 看板 2 看板\n      - button \"定位面板 看板 2\":\n        - img \"aim\"\n      - button \"删除面板 看板 2\":\n        - img \"delete\"\n    - listitem:\n      - button \"展签 3，类型 展签\": 展签 3 展签\n      - button \"定位面板 展签 3\":\n        - img \"aim\"\n      - button \"删除面板 展签 3\":\n        - img \"delete\"\n    - listitem:\n      - button \"展签 4，类型 展签\": 展签 4 展签\n      - button \"定位面板 展签 4\":\n        - img \"aim\"\n      - button \"删除面板 展签 4\":\n        - img \"delete\"\n    - listitem:\n      - button \"展签 6，类型 展签\": 展签 6 展签\n      - button \"定位面板 展签 6\":\n        - img \"aim\"\n      - button \"删除面板 展签 6\":\n        - img \"delete\"\n    - listitem:\n      - button \"海报 7，类型 海报\": 海报 7 海报\n      - button \"定位面板 海报 7\":\n        - img \"aim\"\n      - button \"删除面板 海报 7\":\n        - img \"delete\"\n    - listitem:\n      - button \"展签 11，类型 展签\": 展签 11 展签\n      - button \"定位面板 展签 11\":\n        - img \"aim\"\n      - button \"删除面板 展签 11\":\n        - img \"delete\"\n    - listitem:\n      - button \"看板 12，类型 看板\": 看板 12 看板\n      - button \"定位面板 看板 12\":\n        - img \"aim\"\n      - button \"删除面板 看板 12\":\n        - img \"delete\"\n  - text: 巡航航点 1\n  - list \"巡航航点列表\":\n    - listitem:\n      - button \"航点 1 航点 1\": 航点 1 26.8, -55.5, 4.5\n  - button \"收起空间和对象面板\":\n    - img \"left\""
+  },
+  "unnamed": [
+    {
+      "name": "",
+      "tag": "BUTTON",
+      "cls": "ant-input-clear-icon ant-input-clear-icon-hidden"
+    }
+  ],
+  "errors": []
+}

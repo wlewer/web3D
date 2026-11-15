@@ -1,0 +1,2836 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>制作 · web3D</title>
+  <!-- ★ 抑制 favicon.ico 404 -->
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./gallery.css" />
+  <style>
+    /* 视频抽帧：预览播放器"设为起/止"按钮激活态，给用户即时反馈 */
+    .frame-set-on { background: #2f7d4f !important; box-shadow: 0 0 0 2px #2f7d4f33; }
+    /* 「时间范围」行点击后平滑定位到视频：短暂高亮"设为起/止"一行，指引用户视线 */
+    .frame-seek-flash { animation: frameSeekFlash 1.5s ease; border-radius: 10px; }
+    @keyframes frameSeekFlash {
+      0%, 100% { box-shadow: none; }
+      25%, 60% { box-shadow: 0 0 0 3px #4f7dff66; }
+    }
+    /* 省竖向空间①：面板内行间距统一交给 .frame-params 的 gap；
+       .setting-row 自带 margin-bottom:10px 与 gap 叠加 ⇒ 实际是双倍 20px，这里归零 */
+    .frame-params .setting-row { margin-bottom: 0; }
+    /* 省竖向空间②：「每秒帧数」与「输出格式」并排左右布局，
+       每列内部仍是「标签/说明在上、控件在下」 ⇒ 上下 + 左右混合布局 */
+    .frame-params .params-col2 {
+      display: flex; gap: 10px; padding: 12px 16px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--line);
+    }
+    .frame-params .params-col2 .pc-item { flex: 1; min-width: 0; }
+    .frame-params .params-col2 .pc-label { font-size: 14px; font-weight: 600; }
+    .frame-params .params-col2 .pc-sub { font-size: 11px; color: var(--txt-dim); margin-top: 2px; }
+    /* 半宽列里输入框铺满并左对齐（覆盖 .text-input.sm 的 width:auto / text-align:right） */
+    .frame-params .params-col2 .text-input {
+      margin-top: 6px; width: 100%; min-width: 0; text-align: left;
+    }
+    /* 抽帧结果：完整帧网格（可滚动，替代原来"只显示前 8 张"的横向条） */
+    .frame-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+      margin-top: 10px; max-height: 300px; overflow-y: auto;
+    }
+    .frame-grid .frame-thumb { width: 100%; height: auto; aspect-ratio: 4 / 3; }
+    /* 结果区两个操作按钮并排（下载 ZIP / 转发分享） */
+    .frame-acts { display: flex; gap: 10px; margin-top: 10px; }
+    .frame-acts button { flex: 1; text-align: center; }
+    /* ★ 2026-10-25（用户反馈）：抽帧结果的下载/分享改成两个纯文字圆圈，居中、无图标、简单明了。
+       此前 .frame-actions 没有任何样式 ⇒ 两个按钮是裸 inline 元素、错行靠右（截图所见别扭布局）。 */
+    .frame-actions { display: flex; gap: 20px; justify-content: center; margin-top: 14px; }
+    .fab-round {
+      width: 66px; height: 66px; border-radius: 50%; border: none; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font-size: 12.5px; line-height: 1.18; font-weight: 600; color: #fff; text-align: center;
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      box-shadow: 0 6px 14px rgba(59, 130, 246, .38), inset 0 1px 0 rgba(255, 255, 255, .3);
+      transition: transform .08s;
+    }
+    .fab-round:active { transform: translateY(1px) scale(.97); }
+    /* 选中视频后的紧凑摘要行：替代大卡省竖向空间；「替换」= 选错重选入口 */
+    .frame-picked-row {
+      display: flex; align-items: center; gap: 8px; margin-top: 10px;
+      padding: 8px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line);
+    }
+    .frame-picked-row .fp-name {
+      flex: 1; min-width: 0; font-size: 12px; color: var(--txt-dim);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .frame-picked-row .fp-btn {
+      border: 1px solid var(--line); background: transparent; color: var(--txt);
+      font: 600 12px/1 inherit; padding: 7px 12px; border-radius: 8px; cursor: pointer;
+    }
+  </style>
+  <script src="./app-config.js"></script>
+  <script src="./debug-panel.js"></script>
+  <script src="./engine-core.js"></script>
+  <!-- ★ 本地模型目录（IndexedDB 持久化）：单一真源，create.html 与 index.html 共用 -->
+  <script src="./local-models.js"></script>
+  <!-- ★ 2026-10-25 LOD 离线包导入并入本地入口（用户定稿：避免与首页重复按钮）：
+       lod-import 仅在有 #wbLodHost 宿主的页面注入面板；导入后与本地模型同列表管理。 -->
+  <script src="./lod-import.js"></script>
+  <script src="./platform-grab.js"></script>
+  <script src="./train-3dgs.js"></script>
+  <script src="./convert-local.js"></script>
+  <script src="./vendor/fflate.js"></script>
+  <!-- 本地模型 Service Worker：把 IndexedDB 里的模型暴露为可 fetch 的真实路径 /__local__/<id>.<ext>，
+       供 viewer 引擎在 Worker 内 fetch（blob: URL 既无扩展名又无法被页面层门面拦截）。详见 sw.js。 -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('./sw.js?v=20261026z').catch(function () {});
+      });
+    }
+  </script>
+  <script defer src="./custom-patches.js"></script>
+</head>
+<body data-page="create">
+
+  <!-- ═══ 页头 ═══ -->
+  <header class="app-bar">
+    <div class="brand">
+      <img class="brand-logo-img" src="./assets/logo.png" alt="logo" />
+      <div class="brand-text"><h1 id="siteTitle">制作工坊</h1></div>
+    </div>
+    <!-- ★ 2026-10-11：原右上「中」语言按钮在本页从未绑定事件（只有 index.html 有实现），
+         点了没反应 ⇒ 纯装饰按钮，直接移除。换成真正有用的「后端连接状态」徽标：
+         本页 5 个功能里有 4 个依赖后端，把连接状态从隐性失败变成显性可见。 -->
+    <div class="bar-tools">
+      <button class="conn-badge" id="connBadge" title="后端连接状态">
+        <span class="cb-dot" id="cbDot"></span><span class="cb-txt" id="cbTxt">未连接</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ═══ 模块网格：2列卡片，点击进入对应功能 ═══ -->
+  <main class="create-grid" id="createGrid">
+    <!-- 卡片由 JS 动态渲染（支持按权限/在线状态显隐） -->
+  </main>
+
+  <!-- ═══ 底部三导航 ═══ -->
+  <nav class="bottom-nav">
+    <a class="nav-item" data-nav="home" href="./index.html">
+      <span class="nav-ico">🏠</span><span class="nav-txt">首页</span>
+    </a>
+    <a class="nav-item active" data-nav="create" href="./create.html">
+      <span class="nav-ico">🛠️</span><span class="nav-txt">制作</span>
+    </a>
+    <a class="nav-item" data-nav="me" href="./me.html">
+      <span class="nav-ico">👤</span><span class="nav-txt">我的</span>
+    </a>
+  </nav>
+
+  <!-- ═══ 本地模型内联预览层 ═══ -->
+  <div id="localViewer" class="local-viewer hidden">
+    <button id="localClose" class="local-close" aria-label="关闭">✕ 关闭</button>
+    <iframe id="localFrame" class="local-frame" frameborder="0"></iframe>
+  </div>
+
+  <!-- ═══ 子页面容器（格式转换 / 视频抽帧 / 拍照指引 等在此区域内切换）═══ -->
+  <div id="subPage" class="sub-page hidden">
+    <div class="sub-page-head">
+      <button class="sub-back" id="subBack">‹ 返回</button>
+      <h2 id="subTitle"></h2>
+    </div>
+    <div class="sub-page-body" id="subBody"></div>
+  </div>
+
+  <div id="toast" style="position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(20px);opacity:0;transition:.25s;z-index:99;background:rgba(10,16,28,.92);color:#e8eefc;padding:10px 16px;border-radius:10px;border:1px solid rgba(120,160,255,.3);font-size:13px;pointer-events:none"></div>
+
+  <script>
+    (function () {
+      var CFG = window.AppConfig || {};
+      var BUILD_VERSION = CFG.BUILD_VERSION || '0';
+
+      // ════════════════════════════════════════════════
+      // ★ 模块定义表（单一真源：所有功能模块在此声明）
+      //   type: 'inline' | 'page' | 'external' | 'coming'
+      //     inline  — 在子页面容器(#subPage)内渲染，点返回回到网格
+      //     page    — 跳转到独立 HTML 页面
+      //     external—跳转到网页端
+      //     coming  — 即将上线（置灰不可点）
+      // ════════════════════════════════════════════════
+      var MODULES = [
+        // 「后端连接」卡片已移除（2026-10-22，用户指示）：它属于"一次性配置"而非创作步骤，
+        // 放在流水线首位占据黄金位却极少再点。面板本身保留（renderServicePanel）：
+        //   · 页头连接徽标点击可进（连接状态始终可见，出问题有入口）
+        //   · 「我的 → 后端连接」深链 / ?panel=service 仍可用（面板只存在一处）
+        {
+          id: 'local',
+          group: 'tool',
+          icon: '📂',
+          title: '本地模型预览',
+          desc: 'PLY / GLB / SPLAT 等本地文件直接渲染',
+          tag: '离线',
+          tagColor: '#22c55e',
+          type: 'inline',
+          // inline 类型：render 函数返回 HTML 字符串 + init 函数绑定事件
+          // ★ 2026-10-12：本地预览原本是"选文件 → blob URL → 看完即丢"，关页再也找不回来。
+          //   现在补上「本地模型目录」：可把文件存进手机（IndexedDB），之后随时离线打开，
+          //   并且首页网格也会列出它们（见 index.html 的 _localGrabbed 一路）。
+          // ★ 2026-10-25 布局规范化（用户定稿："本地文件功能布局混乱，好好规范"）：
+          //   ① 删顶部独立提示块（与卡片描述重复）——要点并入卡片 desc；
+          //   ② 分区间距统一 18px，底部留白 24px 避让固定导航条。
+          // ★ 2026-10-26 标签页化（用户定稿）：「本地模型 / LOD 离线包」分两个 tab，
+          //   各自底部列表对应各自记录（此前 LOD 区紧贴本地目录下方，信息混在一起）。
+          render: function() {
+            // tab 样式内联注入（同 dl-pill 先例）：面板动态渲染，静态 <style> 时机不稳
+            return '<style>.wb-tabs{display:flex;gap:8px;margin-bottom:14px}.wb-tabs button{flex:1;padding:11px 0;' +
+              'border-radius:10px;border:1px solid #2a3546;background:#141c28;color:#8fa3bd;font:inherit;font-size:13px;cursor:pointer}' +
+              '.wb-tabs button.on{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}</style>' +
+            '<div class="wb-tabs">' +
+              '<button type="button" class="on" data-wbtab="local">本地模型</button>' +
+              '<button type="button" data-wbtab="lod">LOD 离线包</button>' +
+              '</div>' +
+              '<div id="wbtab-local">' +
+              '<label class="action-card primary drop-zone" for="localFile">' +
+              '<span class="ac-ico">📂</span>' +
+              '<span class="ac-title">选择本地模型文件</span>' +
+              '<span class="ac-desc">支持 PLY · GLB · GLTF · OBJ · STL · SPLAT · SPZ，离线可预览</span>' +
+              '</label>' +
+              '<input id="localFile" type="file" accept=".ply,.glb,.gltf,.obj,.stl,.splat,.spz" style="display:none" />' +
+              '<button id="localSave" type="button" class="action-card" ' +
+                'style="display:none;width:100%;margin-top:8px;cursor:pointer;font:inherit;text-align:left">' +
+              '<span class="ac-ico">💾</span><span class="ac-title">保存到模型目录</span>' +
+              '<span class="ac-desc" id="localSaveDesc">保存后可在下方目录与首页网格离线打开</span></button>' +
+              '<div style="margin-top:18px">' +
+              '<div class="sr-label" style="margin-bottom:8px">本地模型目录</div>' +
+              '<div id="localDir"></div>' +
+              '</div></div>' +
+              '<div id="wbtab-lod" style="display:none;padding-bottom:24px">' +
+              '<div class="sr-label" style="margin-bottom:8px">LOD 离线包清单</div>' +
+              '<div id="wbLodHost"></div>' +
+              '</div>';
+          },
+          init: function(container) {
+            var pickedFile = null;
+            var saveBtn = container.querySelector('#localSave');
+            var saveDesc = container.querySelector('#localSaveDesc');
+            var dirEl = container.querySelector('#localDir');
+
+            function esc(s) {
+              return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+              });
+            }
+            function fmtOf(name) {
+              return (window.EngineCore && window.EngineCore.detectModelFormat)
+                ? window.EngineCore.detectModelFormat(name)
+                : (String(name).split('.').pop() || '').toLowerCase();
+            }
+            function viewerFor(fmt) {
+              return (window.EngineCore && window.EngineCore.pickOfflineViewer)
+                ? window.EngineCore.pickOfflineViewer(fmt)
+                : (['glb', 'gltf', 'obj', 'stl'].indexOf(fmt) >= 0 ? 'mesh-viewer.html' : 'viewer.html');
+            }
+
+            var _dirLimit = 30; // 懒加载游标（renderDir 外声明，翻页状态跨调用保持）
+            function renderDir() {
+              if (!window.LocalModels) {
+                dirEl.innerHTML = '<div class="panel-hint">目录模块未加载（local-models.js 缺失）</div>';
+                return;
+              }
+              // ★ 2026-10-26 列表懒加载（用户定稿：列表多时不占爆界面）：首屏 30 条，
+              //   底部「显示更多」按钮翻页加载，避免几十条 DOM 一次性铺满+拖慢面板。
+              //   游标 _dirLimit 声明在 renderDir 外（否则每次调用重置、翻页失效）。
+              window.LocalModels.list().then(function (items) {
+                if (!items.length) {
+                  dirEl.innerHTML = '<div class="panel-hint">目录为空。选择文件后点「保存到模型目录」，' +
+                    '或从「模型抓取」下载的模型会自动进入这里。</div>';
+                  return;
+                }
+                var html = '';
+                var shown = items.slice(0, _dirLimit);
+                shown.forEach(function (m) {
+                  html += '<div class="setting-row" data-lid="' + esc(m.id) + '">' +
+                    '<div style="min-width:0"><div class="sr-label" style="font-size:14px">' + esc(m.name) + '</div>' +
+                    '<div class="sr-sub">' + esc(m.format || m.ext || '模型') + ' · ' +
+                      esc(window.LocalModels.fmtSize(m.size)) +
+                      (m.platform ? ' · ' + esc(m.platform) : '') + '</div></div>' +
+                    '<div style="display:flex;gap:8px;flex:0 0 auto;align-items:center">' +
+                      '<button class="btn-primary sm" data-act="open">预览</button>' +
+                      '<button class="conv-cancel" data-act="del" title="删除">×</button>' +
+                    '</div></div>';
+                });
+                // 持久化不可用时必须说清楚：否则用户以为存住了，关页才发现没了
+                if (!window.LocalModels.isPersistent()) {
+                  html += '<div class="panel-hint" style="margin-top:8px">⚠ 当前环境不允许持久化存储，' +
+                    '此目录仅在本次会话内有效（关页即失）。</div>';
+                }
+                // 懒加载翻页按钮（还有剩余时）
+                if (items.length > shown.length) {
+                  html += '<button class="wb-more" data-act="more">显示更多（还有 ' + (items.length - shown.length) + ' 条）</button>';
+                }
+                dirEl.innerHTML = html;
+              });
+            }
+
+            // 打开逻辑已提升到模块级 openLocalModelById（跨面板唯一实现，含封面/lmid 传递），
+            // 这里保留别名让目录列表的点击继续走同一实现。
+            var openById = openLocalModelById;
+
+            dirEl.addEventListener('click', function (e) {
+              var btn = e.target.closest('[data-act]');
+              if (btn && btn.getAttribute('data-act') === 'more') {
+                _dirLimit += 30;
+                renderDir();
+                return;
+              }
+              var row = e.target.closest('[data-lid]');
+              if (!btn || !row) return;
+              var id = row.getAttribute('data-lid');
+              if (btn.getAttribute('data-act') === 'open') {
+                openById(id);
+              } else if (btn.getAttribute('data-act') === 'del') {
+                if (!confirm('从本地目录删除该模型？')) return;
+                window.LocalModels.remove(id).then(function () {
+                  renderDir();
+                  showToast('已删除');
+                });
+              }
+            });
+
+            container.querySelector('#localFile').addEventListener('change', function (e) {
+              var file = e.target.files && e.target.files[0];
+              if (!file) return;
+              pickedFile = file;
+              // ★ 2026-10-11 本地预览优化：移动端内存有限，超大文件直接预览大概率被系统
+              //   杀掉 WebView（表现为"点开就白屏闪退"）。先给一句明确提醒让用户自己决定。
+              var mb = file.size / 1048576;
+              if (mb > 150 && !confirm('文件 ' + mb.toFixed(0) + ' MB 较大，手机端预览可能卡顿或被系统回收。\n建议先在电脑端转换为流式格式（制作工坊 → 格式转换）。\n仍要继续预览吗？')) return;
+              var url = URL.createObjectURL(file);
+              var fmt = fmtOf(file.name);
+              openLocalViewer(url, viewerFor(fmt), fmt);
+              showToast('正在加载本地模型：' + file.name);
+              // 存下来的入口：此前预览完就丢，补上
+              saveBtn.style.display = 'block';
+              saveDesc.textContent = '把「' + file.name + '」存入本地目录（' +
+                (mb < 1 ? (file.size / 1024).toFixed(0) + 'KB' : mb.toFixed(1) + 'MB') + '）';
+            });
+
+            saveBtn.addEventListener('click', function () {
+              if (!pickedFile || !window.LocalModels) return;
+              var fmt = fmtOf(pickedFile.name);
+              window.LocalModels.save({
+                id: 'file:' + pickedFile.name + ':' + pickedFile.size,   // 可复现：同名同大小=覆盖
+                name: pickedFile.name,
+                format: fmt,
+                ext: (pickedFile.name.split('.').pop() || '').toLowerCase(),
+                size: pickedFile.size,
+                blob: pickedFile,
+              }).then(function () {
+                showToast('已保存到本地模型目录');
+                saveBtn.style.display = 'none';
+                renderDir();
+              }).catch(function (err) {
+                showToast('保存失败：' + ((err && err.message) || err));
+              });
+            });
+
+            renderDir();
+
+            // ★ LOD 离线包面板挂载（2026-10-25）：#wbLodHost 是动态渲染节点，
+            //   lod-import 的 boot 时它尚不存在 ⇒ 面板 render 后手动 mountPanel。
+            if (window.__wbLodImport && window.__wbLodImport.mountPanel) {
+              var lodHost = container.querySelector('#wbLodHost');
+              if (lodHost) window.__wbLodImport.mountPanel(lodHost);
+            }
+
+            // ★ 标签页切换（2026-10-26）：本地模型 / LOD 离线包 各自独立列表视图
+            var tabs = container.querySelector('.wb-tabs');
+            if (tabs) {
+              tabs.addEventListener('click', function (ev) {
+                var btn = ev.target && ev.target.closest('button[data-wbtab]');
+                if (!btn) return;
+                Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (b) {
+                  b.classList.toggle('on', b === btn);
+                });
+                container.querySelector('#wbtab-local').style.display = btn.dataset.wbtab === 'local' ? '' : 'none';
+                container.querySelector('#wbtab-lod').style.display = btn.dataset.wbtab === 'lod' ? '' : 'none';
+                if (btn.dataset.wbtab === 'lod' && window.__wbLodImport && window.__wbLodImport.refreshList) {
+                  window.__wbLodImport.refreshList(); // 切到 LOD 页时刷新清单（导入后回看最新）
+                }
+              });
+            }
+
+            // ★ 首页网格深链：create.html?panel=local&open=<id>
+            var openM = /[?&]open=([^&]+)/.exec(location.search);
+            if (openM && window.LocalModels) {
+              openById(decodeURIComponent(openM[1]));
+            }
+          }
+        },
+        {
+          id: 'capture-guide',
+          group: 'flow',
+          icon: '📸',
+          title: '拍摄指引',
+          desc: '实时方向引导 + 覆盖度评估，拍完直传抽帧',
+          tag: '核心',
+          tagColor: '#22c55e',
+          type: 'page',
+          page: 'video-guide.html'
+        },
+        {
+          id: 'frame',
+          group: 'flow',
+          icon: '🎬',
+          title: '视频抽帧',
+          desc: '已有视频 → 图片序列，供 3DGS 训练使用',
+          tag: '离线',
+          tagColor: '#22c55e',
+          type: 'inline'
+        },
+        {
+          id: 'train',
+          group: 'flow',
+          icon: '🧠',
+          title: '训练 3D 模型',
+          desc: '照片 / 视频 → 高斯泼溅模型，存进手机离线看',
+          tag: '核心',
+          tagColor: '#22c55e',
+          type: 'inline'
+        },
+        {
+          id: 'grab',
+          group: 'flow',
+          icon: '🔗',
+          title: '模型抓取',
+          desc: '平台链接 → 下载模型存进手机，离线可看',
+          tag: '直连CDN',
+          tagColor: '#3b82f6',
+          type: 'inline'
+        },
+        {
+          id: 'ai-gen',
+          group: 'flow',
+          icon: '✨',
+          title: 'AI 生成模型',
+          desc: '单张照片 → 3D 模型（GLB），5 种引擎可选',
+          tag: '联网',
+          tagColor: '#3b82f6',
+          type: 'inline'
+        },
+        {
+          id: 'convert',
+          group: 'flow',
+          icon: '🔄',
+          title: '格式转换',
+          desc: 'PLY/SPZ/SOG 离线压缩互转（手机本地完成，不联网、不上传）',
+          tag: '离线',
+          tagColor: '#22c55e',
+          type: 'inline'
+        },
+        {
+          id: 'upload',
+          group: 'flow',
+          icon: '⬆️',
+          title: '上传到云端',
+          desc: '本地模型 → 平台画廊（入库自动建 LOD 流式）',
+          tag: '需Token',
+          tagColor: '#f59e0b',
+          type: 'inline'
+        }
+        // 「精选展示」已移除（2026-10-11）：首页画廊已承载浏览职责，制作页再放一个
+        // 跳外链入口属重复。external 类型保留（openExternal 仍在用）以备网页端专属功能。
+        // 主题设置卡片亦已移除（同日，用户指示「没必要放这里」）——
+        // 主题属个性化偏好不属制作流程，入口归位到「我的」页；renderThemePanel() 已删。
+      ];
+
+      // ═══ 分组定义（制作是一条流水线，不是七个并列入口）═══
+      //   组顺序 = 用户实际心智：创作流水线 → 本地离线工具。
+      //   「后端连接」不再是网格卡片（2026-10-22 移除）：连接状态的可见性由页头徽标承担，
+      //   配置入口收敛到「我的 → 后端连接」（面板仍是同一份 renderServicePanel）。
+      var GROUPS = [
+        { id: 'flow',   title: '创作流水线',  icon: '🧩' },
+        { id: 'tool',   title: '本地工具',    icon: '🧰' }
+      ];
+
+      // ═══ 渲染模块网格（按分组）═══
+      function renderGrid() {
+        var grid = document.getElementById('createGrid');
+        grid.innerHTML = '';
+
+        GROUPS.forEach(function(g) {
+          var items = MODULES.filter(function(m) { return m.group === g.id; });
+          if (!items.length) return;
+          var head = document.createElement('div');
+          head.className = 'create-group';
+          head.innerHTML =
+            '<span class="cg-ico">' + g.icon + '</span>' +
+            '<span class="cg-title">' + g.title + '</span>' +
+            '<span class="cg-line"></span>';
+          grid.appendChild(head);
+          items.forEach(function(m) { grid.appendChild(buildCard(m)); });
+        });
+
+        // 兜底：以后新增卡片若忘了写 group，不能被静默丢掉 ⇒ 收进「其他」组
+        var rest = MODULES.filter(function(m) {
+          return !GROUPS.some(function(g) { return g.id === m.group; });
+        });
+        if (rest.length) {
+          var head = document.createElement('div');
+          head.className = 'create-group';
+          head.innerHTML = '<span class="cg-ico">🔧</span><span class="cg-title">其他</span><span class="cg-line"></span>';
+          grid.appendChild(head);
+          rest.forEach(function(m) { grid.appendChild(buildCard(m)); });
+        }
+      }
+
+      // ★ 2026-10-25 卡片重设计（用户定稿）：去 emoji 图标（占空间无意义），
+      //   改「顶部渐变色条 + 左侧功能色竖条 + 右上角大号编号水印」的立体卡片——
+      //   每块按功能色区分、有纵深。内联样式覆盖旧 .module-card，不依赖外链 CSS。
+      var _cardSeq = 0;
+      function buildCard(m) {
+        var card = document.createElement('div');
+        card.className = 'module-card';
+        card.dataset.id = m.id;
+        card.setAttribute('data-type', m.type);
+        if (m.type === 'coming') card.classList.add('disabled');
+        var seq = ('0' + (++_cardSeq)).slice(-2);
+        var accent = m.tagColor || '#1677ff';
+        card.style.cssText =
+          'position:relative;overflow:hidden;min-height:96px;padding:16px 14px 12px 20px;cursor:pointer;' +
+          'background:linear-gradient(145deg,rgba(35,48,68,.88),rgba(14,20,30,.96));' +
+          'border:1px solid rgba(96,128,168,.28);border-radius:14px;' +
+          'box-shadow:0 6px 18px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06);' +
+          'transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease';
+        card.addEventListener('mouseenter', function () {
+          card.style.transform = 'translateY(-2px)';
+          card.style.boxShadow = '0 10px 26px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.08)';
+          card.style.borderColor = 'rgba(120,160,210,.45)';
+        });
+        card.addEventListener('mouseleave', function () {
+          card.style.transform = '';
+          card.style.boxShadow = '0 6px 18px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)';
+          card.style.borderColor = 'rgba(96,128,168,.28)';
+        });
+        card.innerHTML =
+          // 顶部渐变色条（功能色）
+          '<div style="position:absolute;top:0;left:0;right:0;height:3px;' +
+            'background:linear-gradient(90deg,' + accent + ',transparent)"></div>' +
+          // 左侧功能色竖条
+          '<div style="position:absolute;top:14px;bottom:12px;left:8px;width:3px;border-radius:2px;' +
+            'background:linear-gradient(180deg,' + accent + '99,transparent)"></div>' +
+          // 右上角大号编号水印（特殊感/秩序感）
+          '<div style="position:absolute;top:6px;right:10px;font-size:26px;font-weight:800;' +
+            'color:rgba(255,255,255,.07);letter-spacing:1px;line-height:1;pointer-events:none">' + seq + '</div>' +
+          '<div class="mc-info" style="position:relative">' +
+            '<div class="mc-title-row">' +
+              '<span class="mc-title">' + m.title + '</span>' +
+              (m.tag ? '<span class="mc-tag" style="background:' + m.tagColor + '">' + m.tag + '</span>' : '') +
+            '</div>' +
+            '<span class="mc-desc">' + m.desc + '</span>' +
+          '</div>';
+        card.addEventListener('click', function() { handleModuleClick(m); });
+        return card;
+      }
+
+      // ═══ 点击模块卡片 ═══
+      function handleModuleClick(m) {
+        if (m.type === 'coming') { showToast('该功能即将上线，敬请期待'); return; }
+        // ★ 拍摄是重投入行为（要绕物体走一圈），拍完才发现"传不出去"最伤。
+        // ★ 2026-10-25：抽帧已改为手机本地离线（video + canvas 逐帧抽取，零上传、零后端），
+        //   原「拍完后无法上传抽帧」的提示前提已不成立，会误导用户以为没配后端就不能抽帧 ⇒ 移除。
+        switch (m.type) {
+          case 'inline': openSubPage(m); break;
+          case 'page': location.href = m.page; break;
+          case 'external': openExternal(m.path); break;
+        }
+      }
+
+      // 按 id 直接打开某个内联面板（供"下一步"跨面板跳转复用）
+      function openSubPageById(id) {
+        var m = MODULES.filter(function(x) { return x.id === id; })[0];
+        if (!m) return false;
+        if (m.type === 'page') { location.href = m.page; return true; }
+        if (m.type === 'inline') { openSubPage(m); return true; }
+        return false;
+      }
+
+      // ═══ 内联子页面系统 ═══
+      var subPage = document.getElementById('subPage');
+      var subBody = document.getElementById('subBody');
+      var subTitle = document.getElementById('subTitle');
+      var currentModule = null;
+
+      function openSubPage(m) {
+        // ★ 联网功能的前置守卫：后端未配置时不让用户白点一遍再吃到"网络错误"，
+        //   直接带到连接卡片并说明原因。离线能力（本地预览、连接卡片自身）不拦截。
+        if (NET_MODULES.indexOf(m.id) >= 0 && !ensureBackend('「' + m.title + '」需要连接后端')) return;
+        currentModule = m;
+        subTitle.textContent = m.icon + ' ' + m.title;
+        subBody.innerHTML = '';
+
+        // 各模块的专属渲染
+        switch (m.id) {
+          case 'service':
+            renderServicePanel();
+            break;
+          case 'local':
+            subBody.innerHTML = m.render();
+            m.init(subBody);
+            break;
+          case 'convert':
+            renderConvertPanel();
+            break;
+          case 'frame':
+            renderFramePanel();
+            break;
+          case 'train':
+            renderTrainPanel();
+            break;
+          case 'grab':
+            renderGrabPanel();
+            break;
+          case 'ai-gen':
+            renderAiPanel();
+            break;
+          case 'upload':
+            renderUploadPanel();
+            break;
+        }
+
+        subPage.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
+      }
+
+      // ── 依赖后端的卡片（前置守卫名单）──
+      //   注意：「模型抓取」已改为**前端直连平台 CDN**（零后端/零 Token），故不在本名单内。
+      // ★ 2026-10-24：convert（格式转换）、frame（视频抽帧）均已改为手机本地离线能力，
+    //   从依赖后端名单移除，避免未配后端时被误拦。frame 现为前端 video+canvas 逐帧抽帧，
+    //   零后端、零上传。依赖后端的仅剩 train/ai-gen/upload。
+    var NET_MODULES = ['train', 'ai-gen', 'upload'];
+
+      function closeSubPage() {
+        if (subPage.classList.contains('hidden')) return;
+        // ★ 退场动画：先播 subOut（与打开 subIn 对称），结束后再 display:none，避免生硬消失
+        subPage.classList.add('closing');
+        setTimeout(function () {
+          subPage.classList.add('hidden');
+          subPage.classList.remove('closing');
+        }, 200);
+        document.body.style.overflow = '';
+        currentModule = null;
+        // 子页轮询/抽帧的停止由各面板自己的取消按钮负责（stop flag）。
+      }
+
+      document.getElementById('subBack').addEventListener('click', closeSubPage);
+
+      // ═══ 外部链接跳转 ═══
+      function openExternal(path) {
+        var u = CFG.webUrl ? CFG.webUrl(path) : '';
+        if (!u) { showToast('该功能需在 web3D 网页端使用'); return; }
+        var w = window.open(u, '_blank');
+        if (!w) showToast('无法打开网页端，请手动访问');
+      }
+
+      // ═══ Toast ═══
+      var toast = document.getElementById('toast');
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateX(-50%) translateY(0)';
+        setTimeout(function(){ toast.style.opacity='0'; toast.style.transform='translateX(-50%) translateY(20px)'; }, 2000);
+      }
+
+      // ════════════════════════════════════════════════
+      // ═══ 以下为各内联模块的完整实现（从原 create.html 迁移）═══
+      // ════════════════════════════════════════════════
+
+      // ── 本地预览 ──
+      var localViewer = document.getElementById('localViewer');
+      var localFrame = document.getElementById('localFrame');
+      var localClose = document.getElementById('localClose');
+      var currentBlob = null;
+      var localViewerResources = [];
+      function cleanupLocalViewer() {
+        if (currentBlob) { try { URL.revokeObjectURL(currentBlob); } catch(e){} currentBlob = null; }
+        localViewerResources.forEach(function(u){ try{URL.revokeObjectURL(u);}catch(e){} });
+        localViewerResources = [];
+      }
+      // ★ 跨面板统一入口（2026-10-23）：任何面板（格式转换产物、目录列表）都用它打开本地模型。
+      //   之前「打开」逻辑写在「本地模型预览」的 init() 里 —— 那个面板不打开时函数不存在，
+      //   其它面板调用会 ReferenceError（被 Promise 吞掉 ⇒ 点了没反应）。这里提到模块级。
+      // 本地模型（IndexedDB → blob URL）查看器路由。
+      // ⚠ 不能直接用 EngineCore.pickOfflineViewer：它把 spz/sog 路由到 spark-viewer.html，
+      //   而 Spark 靠 URL 扩展名识别格式 —— blob URL 没有扩展名 ⇒ "Unknown file type"、
+      //   loadWithLod 失败降级，模型打不开（实测）。viewer.html 支持 ?fmt= 显式格式，稳。
+      function viewerForLocal(fmt) {
+        var f = String(fmt || '').toLowerCase();
+        if (['glb', 'gltf', 'obj', 'stl', 'fbx', '3mf'].indexOf(f) >= 0) return 'mesh-viewer.html';
+        return 'viewer.html';
+      }
+      function openLocalModelById(id) {
+        if (!window.LocalModels) { showToast('本地目录不可用'); return; }
+        window.LocalModels.get(id).then(function (rec) {
+          if (!rec) { showToast('模型不存在'); return; }
+          var fmt = rec.format || rec.ext || '';
+          // ★ 用 Service Worker 暴露的真实路径（2026-10-23）：/__local__/<id>.<ext>
+          //   由 sw.js 从 IndexedDB 读 blob 返回。引擎按 URL basename 判定格式（.sog/.spz/.ply），
+          //   且在 Worker 内 fetch —— blob: URL 既无扩展名又会触发引擎 Worker fetch 门面够不到的问题，
+          //   统一走 SW 真实路径即与「文件 URL 直载」等价的成功路径。
+          var contentPath = '/__local__/' + encodeURIComponent(id) + '.' + (fmt || 'sog');
+          openLocalViewer(contentPath, viewerForLocal(fmt), fmt, rec.id);
+        }).catch(function (err) {
+          showToast('打开失败：' + ((err && err.message) || err));
+        });
+      }
+      window.__wbOpenLocalById = openLocalModelById;
+      function openLocalViewer(url, viewer, fmt, lmid) {
+        cleanupLocalViewer(); currentBlob = url;
+        var src = viewer + '?v=' + BUILD_VERSION + '&content=' + encodeURIComponent(url) +
+                  (fmt ? '&fmt=' + encodeURIComponent(fmt) : '') + '&webgl=1&noanim=1&local=1&wbfast=1' +
+                  // ★ 2026-10-25 黑屏 99% 根因修复：引擎内渐进补丁的 reveal（显形遮罩）已随补丁安装，
+                  //   「数据到齐 ⇒ 快进 L4 + tone 收口」需要 URL 带 wbfast=1（index.js 补丁逻辑写明）；
+                  //   且 SOG 为「一次到位」加载，自适应快进明确「不触发」。二者叠加 ⇒ 数据全部加载完
+                  //   却因 reveal/tone 停在初始暗态而黑屏 99%（[wb:path] 日志 installed=true/shaderPatched=false 佐证）。
+                  //   补 wbfast=1 → 数据到齐即收口显形。与 webgl=1（viewer 自身判定）互补：wbfast 才是引擎侧开关。
+                  // ★ lmid：①自动封面回写目标（首帧截图 → LocalModels.setCover）
+                  //        ②viewer 端按 lmid 自行从 LocalModels 读封面作加载海报。
+                  //   ⚠ 严禁把封面 dataURL 直接拼进 URL：15KB dataURL 会让请求行超 Node 16KB
+                  //     上限 ⇒ 431 "Request Header Fields Too Large" ⇒ iframe 空白（实测踩坑）。
+                  (lmid ? '&lmid=' + encodeURIComponent(lmid) : '');
+        localFrame.src = src; localViewer.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
+      }
+      function closeLocalViewer() {
+        localViewer.classList.add('hidden'); localFrame.src = 'about:blank';
+        document.body.style.overflow = ''; cleanupLocalViewer();
+        // ★ 「返回 / 关闭」回到"来处"（2026-10-23）：返回目标由调用方通过 ?ret= 指定，
+        //   不在本页写死：
+        //     · 首页网格点卡片 → index.html 带上 ret=index.html ⇒ 返回后回到网格
+        //       （并自动滚动/高亮定位到刚看的模型，见 index.html tryRestoreScroll）
+        //     · 「本地模型预览」面板点打开 → 无 ret ⇒ 只关闭预览层，停留在你所在的位置
+        //   ⚠ 不能用 history.back()：本页有 pushState 面板路由，back 会落回同一 URL
+        //     ⇒ 实测"点了返回页面没动"。
+        var ret = returnTarget();
+        if (ret) {
+          // ★ 2026-10-25 返回瞬间先隐藏本页：60ms replace 前 create 会完整渲染一帧，
+          //   用户看到「本地模型预览」闪现一秒再回首页（真机实证）。隐藏 ⇒ 无感过渡。
+          try { document.documentElement.style.visibility = 'hidden'; } catch (e) {}
+          setTimeout(function () { location.replace(ret); }, 60);
+        }
+      }
+      // 返回目标安全解析：只允许本站相对 URL，阻断开放重定向（http(s):// / //host / ../）
+      function returnTarget() {
+        try {
+          var ret = (new URLSearchParams(location.search).get('ret') || '').trim();
+          if (!ret) return '';
+          if (/^(\.\.|https?:\/\/|\/\/|[a-z][a-z0-9+.-]*:)/i.test(ret)) return '';
+          return ret;
+        } catch (e) { return ''; }
+      }
+      localClose.addEventListener('click', closeLocalViewer);
+      window.addEventListener('message', function(ev) {
+        if (ev && ev.data === 'local-close') closeLocalViewer();
+      });
+
+      // ── 格式转换面板（2026-10-23 重做：手机本地转换，零后端依赖）──
+      //   设计思路直接借鉴后端（backend → splat-convert-service → @playcanvas/splat-transform）：
+      //   同一套转换内核已内嵌进 www/vendor/splat-transform（含 WebP WASM），
+      //   在 Web Worker 里跑 ⇒ 手机独立完成 PLY/SPZ/SPLAT ⇄ SPZ / SOG / PLY。
+      //   移除原「后端地址 / Admin Token」提示块与上传流程：那是服务端转换时代的残留，
+      //   在本地转换场景里既无用处也占首屏（用户明确反馈）。
+      function renderConvertPanel() {
+        // ★ 2026-10-26（用户定稿）：两段说明折叠块收成 ⓘ 图标 → 弹框，面板不再被
+        //   说明文字撑高；格式长文案一并入弹框，面板内只留一行精简摘要。
+        subBody.innerHTML =
+          // ⓘ 说明图标（右上角，点击弹框）
+          '<div style="display:flex;justify-content:flex-end;margin-bottom:6px">' +
+            '<button id="convInfoBtn" type="button" style="border:1px solid #2a3546;background:#141c28;color:#8fa3bd;' +
+              'border-radius:999px;padding:5px 14px;font-size:12px;cursor:pointer;font-family:inherit">ⓘ 转换说明</button></div>' +
+          // ⓪ 本地模型库优先（点选即用，零文件管理器）
+          '<details id="convLibBox" class="hint-fold" open><summary>📁 从本地模型库选择（优先）</summary>' +
+            '<div id="convLibList" class="conv-list" style="margin-top:6px"></div></details>' +
+          // ① 选文件
+          '<label id="convPickCard" class="action-card primary" for="convFile" style="cursor:pointer;display:block">' +
+            '<span class="ac-ico">📦</span><span class="ac-title">选择模型文件</span>' +
+            '<span class="ac-desc">支持 ply / spz / splat / sog / ksplat</span></label>' +
+          '<input id="convFile" type="file" accept=".ply,.spz,.sog,.splat,.ksplat" style="display:none"/>' +
+          // 选中后：文件名 + 替换
+          '<div id="convPickedRow" class="frame-picked-row" style="display:none">' +
+            '<span class="fp-ico">📦</span>' +
+            '<span id="convPickedName" class="fp-name"></span>' +
+            '<button id="convReplaceBtn" type="button" class="fp-btn">替换</button>' +
+          '</div>' +
+          // ② 目标格式
+          '<div class="setting-row" style="margin-top:10px"><div><div class="sr-label">目标格式</div>' +
+            '<div class="sr-sub">决定压缩率与兼容性</div></div></div>' +
+          '<div class="seg" id="convTargetSeg">' +
+            '<button type="button" class="on" data-tf="sog">SOG（推荐）</button>' +
+            '<button type="button" data-tf="spz">SPZ</button>' +
+            '<button type="button" data-tf="ply">PLY</button>' +
+          '</div>' +
+          '<div class="sr-sub" id="convTargetDesc" style="margin-top:6px">SOG 压缩率最高，手机本地秒开；大点数模型若渲染异常可改 PLY。</div>' +
+          // ③ 转换
+          '<button id="convGo" type="button" class="action-card primary" ' +
+            'style="display:block;width:100%;margin-top:10px;cursor:pointer;font:inherit;text-align:left;opacity:.5" disabled>' +
+            '<span class="ac-ico">⚙️</span><span class="ac-title">开始转换</span>' +
+            '<span class="ac-desc" id="convGoDesc">先选择模型文件</span></button>' +
+          '<div id="convProgress" class="conv-progress hidden"><div class="conv-bar"><div id="convBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="convStatus" class="conv-status">准备中…</div></div></div>' +
+          '<div id="convList" class="conv-list"></div>';
+        initConvertLogic();
+        // ⓘ 弹框（点遮罩/✕ 关闭）
+        var infoBtn = subBody.querySelector('#convInfoBtn');
+        if (infoBtn) infoBtn.addEventListener('click', openConvertInfo);
+      }
+
+      // 格式转换说明弹框（2026-10-26：从面板内 details 折叠块迁入，不占面板空间）
+      function openConvertInfo() {
+        var ov = document.createElement('div');
+        ov.id = 'convInfoOverlay';
+        ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.62);' +
+          'display:flex;align-items:center;justify-content:center;padding:20px';
+        ov.innerHTML =
+          '<div style="max-width:430px;width:100%;max-height:76vh;overflow:auto;background:#141c28;' +
+            'border:1px solid #2a3546;border-radius:14px;padding:18px;color:#dfe8ff;font-size:13px;line-height:1.7">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+              '<b style="font-size:15px">转换说明</b>' +
+              '<button id="convInfoClose" type="button" style="border:none;background:#1f2937;color:#8fa3bd;' +
+                'border-radius:8px;padding:4px 12px;cursor:pointer;font-size:13px;font-family:inherit">✕</button></div>' +
+            '<div style="margin-bottom:12px"><b>这是什么？</b><br/>把高精度模型压成手机能<b>秒开</b>的格式。转换<b>完全在手机本地完成</b>：' +
+              '不联网、不上传、不依赖后端。典型效果：200 MB 的 PLY → 20~30 MB。</div>' +
+            '<div style="margin-bottom:12px"><b>三种目标格式怎么选？</b><br/>' +
+              '<b>SOG</b>：压缩率最高（meta.json + WebP 打包），手机本地秒开，日常首选；<br/>' +
+              '<b>SPZ</b>：Niantic 压缩格式，体积小、解析快，兼容性好；<br/>' +
+              '<b>PLY</b>：未压缩、最稳最通用，但体积大——大点数模型渲染异常时的兜底选择。</div>' +
+            '<div><b>需要 LOD 分片流式？</b><br/>超大场景首屏只拉最粗层需要服务端做 octree 分块，请在电脑端网页生成；' +
+              '手机端换算出的 SPZ / SOG 已能直接本地渲染。</div>' +
+          '</div>';
+        document.body.appendChild(ov);
+        function close() { if (ov.parentNode) ov.parentNode.removeChild(ov); }
+        ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
+        var x = ov.querySelector('#convInfoClose');
+        if (x) x.addEventListener('click', close);
+      }
+
+      // ── 视频抽帧面板 ──
+      // ★ 2026-10-12 简化 + 补齐起止时间：
+      //   ① 后端 /extract-frames 早就支持 time_start / time_end（纯秒数或 mm:ss.cc），
+      //      但手机端从未传出 ⇒ 只能整段抽。这是本轮最核心的缺口。
+      //   ② 移除「按角度」模式：它需要 rotation_period / auto_period 调参，
+      //      手机上没有调参场景，纯属噪音（后端仍保留给网页端）。
+      //   ③ 默认帧率 5→2：绕拍一圈通常 20~60s，fps=2 → 40~120 帧，正合 3DGS 训练区间。
+      function renderFramePanel() {
+        // ★ 2026-10-15 精简（用户反馈）：顶部说明卡、后端配置横幅、起/止两个数字框全部移除——
+        //   占首屏空间且折腾用户。起止时间收成一行「时间范围」摘要，点击后未选视频直接弹
+        //   选视频框、已选则平滑定位到视频画面（高亮"设为起/止"行），在画面上选取起止。
+        //   原数字框保留但隐藏：仍是唯一数据源，校验/预估/回填等既有逻辑零改动。
+        subBody.innerHTML =
+          // ★ 2026-10-15 重排（用户反馈）：「选择视频」提到最上，本地视频名直接显示在卡片上
+          //   （frameFileDesc），预览画面紧跟其后 ⇒ 拖画面点「设为起/止」贴着视频，操作路径最短。
+          //   参数区（时间范围/帧率/格式/最大帧数）整体下沉到预览之下。
+          '<label id="framePickCard" class="action-card primary" for="frameFile" style="cursor:pointer;display:block;margin-top:12px">' +
+            '<span class="ac-ico">🎥</span><span class="ac-title">选择视频</span>' +
+            '<span class="ac-desc" id="frameFileDesc">MP4 / MOV / AVI / MKV</span></label>' +
+          '<input id="frameFile" type="file" accept="video/*" style="display:none"/>' +
+          // ★ 2026-10-15（用户反馈）：选中后大卡隐藏，换成一行紧凑摘要（本地名）+「替换」——
+          //   预览画面成为主体不重复占地方，同时保留选错重选入口。
+          '<div id="framePickedRow" class="frame-picked-row" style="display:none">' +
+            '<span class="fp-ico">🎞</span>' +
+            '<span id="framePickedName" class="fp-name"></span>' +
+            '<button id="frameReplaceBtn" type="button" class="fp-btn">替换</button>' +
+          '</div>' +
+          '<video id="framePreview" controls playsinline preload="metadata" ' +
+            'style="display:none;width:100%;margin-top:10px;border-radius:10px;background:#000;aspect-ratio:16/9"></video>' +
+          '<div id="frameSeekRow" style="display:none;align-items:center;gap:8px;margin-top:8px">' +
+            '<button id="frameSetStart" type="button" class="btn-primary sm" style="flex:1;cursor:pointer">⟨ 设为起始</button>' +
+            '<span id="frameCurTime" class="sr-sub" style="min-width:52px;text-align:center">0:00</span>' +
+            '<button id="frameSetEnd" type="button" class="btn-primary sm" style="flex:1;cursor:pointer">设为结束 ⟩</button>' +
+          '</div>' +
+          // ★ 2026-10-24（用户反馈）：提示行删除；参数区收成两个标签按钮（点开才显示），
+          //   「设为起始/结束」行成为中部主体，首屏只保留操作元素。
+          // ★ 2026-10-25（用户反馈）：两个标签改为「分段切换」——点哪个只显示对应内容（不再一起挤着）；
+          //   外层加 .frame-params 让 .params-col2 的左右并排 CSS 生效（此前放在无该类容器里，退化成竖排）。
+          '<div class="seg" id="frameTabSeg" style="margin-top:8px">' +
+            '<button id="frameTabRange" type="button" class="on">⏱ 时间范围 · <span id="frameTabRangeText">整段</span></button>' +
+            '<button id="frameTabParams" type="button">⚙ <span id="frameTabParamsText">2 FPS · JPG</span></button>' +
+          '</div>' +
+          '<div id="frameParamsBody" class="frame-params" style="margin-top:8px">' +
+            '<div id="framePaneRange">' +
+              '<div class="setting-row" id="frameRangeRow" style="cursor:pointer">' +
+                '<div><div class="sr-label">时间范围</div>' +
+                  '<div class="sr-sub">默认整段；也可点视频画面选起止</div></div>' +
+                '<div id="frameRangeText" class="text-input sm" style="pointer-events:none">整段</div>' +
+              '</div>' +
+            '</div>' +
+            '<div id="framePaneParams" style="display:none">' +
+              '<div class="params-col2">' +
+                '<div class="pc-item"><div class="pc-label">每秒帧数</div>' +
+                  '<div class="pc-sub">建议 2</div>' +
+                  '<input id="frameRate" class="text-input sm" type="number" value="2" min="1" max="10"/></div>' +
+                '<div class="pc-item"><div class="pc-label">输出格式</div>' +
+                  '<div class="pc-sub">图片序列</div>' +
+                  '<select id="frameFormat" class="text-input sm"><option value="jpg">JPG</option><option value="png">PNG</option><option value="webp">WebP</option></select></div>' +
+              '</div>' +
+            '</div>' +
+            '<input id="frameStartSec" type="number" value="0" min="0" step="0.5" style="display:none"/>' +
+            '<input id="frameEndSec" type="number" value="0" min="0" step="0.5" style="display:none"/>' +
+            '<input id="frameMax" type="number" value="60" style="display:none"/>' +
+          '</div>' +
+          '<button id="frameGo" type="button" class="action-card primary" ' +
+            'style="display:none;width:100%;margin-top:8px;cursor:pointer;font:inherit;text-align:left">' +
+            '<span class="ac-ico">▶</span><span class="ac-title">开始抽帧</span>' +
+            '<span class="ac-desc" id="frameGoDesc">按设定的时间范围与帧率抽取</span></button>' +
+          '<div id="frameProgress" class="conv-progress hidden"><div class="conv-bar"><div id="frameBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="frameStatus" class="conv-status">准备中…</div>' +
+            '<button id="frameCancel" class="conv-cancel" title="取消">×</button></div></div>' +
+          '<details id="frameRecentBox" class="hint-fold" style="margin-top:10px"><summary>🕘 最近抽帧（7 天内保留）</summary>' +
+            '<div id="frameRecentList" class="conv-list" style="margin-top:6px"></div></details>' +
+          '<div id="frameList" class="conv-list"></div>' +
+          '<div id="frameActions" class="frame-actions hidden">' +
+            '<button id="frameDownloadAll" type="button" class="fab-round">下载<br/>ZIP</button>' +
+            '<button id="frameShare" type="button" class="fab-round">分享</button>' +
+          '</div>';
+        initFrameLogic();
+      }
+
+      // ── 模型抓取面板（2026-10-12 新增）──
+      //   后端两个**专用新增**端点（与 admin 现有链路隔离，内部复用既有 service）：
+      //     提交  POST /api/v1/settings/supersplat/grab          { model_id, platform }
+      //     取件  GET  /api/v1/settings/supersplat/grab/{id}/file
+      //           —— 未就绪返回 202 + 进度；就绪返回 200 流式单文件
+      //   ★ 两平台差异由**格式**决定，不是偷懒：
+      //     知天下(explorerglobal) → .sog 本身就是单文件，引擎原生可渲染，一步到位；
+      //     SuperSplat            → meta.json + .webp 分片，手机无法直接渲染，
+      //                             后端自动补一步 splat-transform 转出 output.ply。
+      //   ★ 直接用同一个取件端点轮询：省掉"先查任务状态再下载"的两套循环。
+      var GRAB_PLATFORMS = [
+        { id: 'explorerglobal', name: '知天下', ph: '4xd0d792 或 https://3d.explorerglobal.cn/model/4xd0d792' },
+        { id: 'supersplat', name: 'SuperSplat', ph: '30269d18 或 https://superspl.at/s?id=30269d18' },
+      ];
+
+      /**
+   * 从「平台链接或裸 ID」里取出模型 ID 与版本。
+   * ★ 2026-10-13：这个函数此前**只被调用、从未定义** —— 点「解析」直接抛
+   *   ReferenceError，抓取功能第一步就死，且因为是在事件回调里抛的，页面上
+   *   表现为"点了没反应"，极难自查。（语法闸用 vm.Script 只编译不执行，抓不到
+   *   "函数未定义"这类问题，只能靠行为级验证。）
+   * 支持形态：
+   *   · 知天下：4xd0d792 | https://3d.explorerglobal.cn/model/4xd0d792
+   *   · SuperSplat：30269d18 | https://superspl.at/s?id=30269d18
+   */
+  function parseModelId(raw, platform) {
+    var out = { modelId: '', version: 0 };
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return out;
+
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        var u = new URL(s);
+        // SuperSplat 形态：/s?id=xxxx
+        var qid = u.searchParams.get('id');
+        if (qid) out.modelId = qid;
+        // 知天下形态：/model/xxxx（也可能带 /v2 之类版本段）
+        if (!out.modelId) {
+          var m = /\/model\/([A-Za-z0-9_\-]+)/.exec(u.pathname);
+          if (m) out.modelId = m[1];
+        }
+        // 兜底：路径末段
+        if (!out.modelId) {
+          var segs = u.pathname.split('/').filter(Boolean);
+          if (segs.length) out.modelId = segs[segs.length - 1];
+        }
+        var v = parseInt(u.searchParams.get('version') || '', 10);
+        if (v > 0) out.version = v;
+      } catch (e) { /* URL 解析失败 → 落到裸 ID 处理 */ }
+    }
+
+    // 裸 ID（也覆盖上面没提取到的情况）
+    if (!out.modelId) {
+      var m2 = /([A-Za-z0-9_\-]{4,})/.exec(s);
+      if (m2) out.modelId = m2[1];
+    }
+    // 去掉可能的 .sog / .ply 后缀
+    out.modelId = String(out.modelId).replace(/\.(sog|ply|spz|splat|ksplat)$/i, '');
+    return out;
+  }
+
+  function renderGrabPanel() {
+        var opts = GRAB_PLATFORMS.map(function (p, i) {
+          return '<button type="button"' + (i === 0 ? ' class="on"' : '') +
+            ' data-pf="' + p.id + '">' + p.name + '</button>';
+        }).join('');
+        subBody.innerHTML =
+          '<style>.dl-pill{display:flex;align-items:center;gap:12px;width:100%;cursor:pointer;padding:13px 20px;margin-top:10px;border:none;border-radius:999px;background:linear-gradient(135deg,#3b82f6,#6366f1);color:#fff;box-shadow:0 6px 14px rgba(59,130,246,.35),inset 0 1px 0 rgba(255,255,255,.3);font:inherit;text-align:left;transition:transform .08s,box-shadow .15s}.dl-pill:active{transform:translateY(1px) scale(.995);box-shadow:0 3px 8px rgba(59,130,246,.3)}.dl-pill .ac-ico{display:flex;align-items:center;justify-content:center;width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:rgba(255,255,255,.22);font-size:19px}.dl-pill .ac-text{display:flex;flex-direction:column;min-width:0}.dl-pill .ac-title{font-weight:700;font-size:15px;line-height:1.2}.dl-pill .ac-desc{font-size:12px;opacity:.92;line-height:1.25;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style>' +
+          '<div class="setting-row"><div class="sr-label">来源平台</div>' +
+            '<div class="seg" id="grabPfSeg">' + opts + '</div></div>' +
+          '<input id="grabInput" class="text-input" style="margin:10px 0" ' +
+            'placeholder="粘贴链接或模型ID，如 4xd0d792 / 30269d18"/>' +
+          '<div id="grabInfo"></div>' +
+          '<button id="grabMain" type="button" class="dl-pill">' +
+            '<span class="ac-ico" id="grabMainIco">🔍</span>' +
+            '<span class="ac-text"><span class="ac-title" id="grabMainTitle">解析模型</span>' +
+            '<span class="ac-desc" id="grabMainDesc">先看清是什么、多大，再决定要不要下</span></span></button>' +
+          '<div id="grabProgress" class="conv-progress hidden"><div class="conv-bar"><div id="grabBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="grabStatus" class="conv-status">准备中…</div>' +
+            '<button id="grabCancel" class="conv-cancel" title="取消">×</button></div></div>' +
+          '<div id="grabResult"></div>';
+        initGrabLogic();
+      }
+
+      function initGrabLogic() {
+        var pfSeg = subBody.querySelector('#grabPfSeg');
+        var inputEl = subBody.querySelector('#grabInput');
+        var infoEl = subBody.querySelector('#grabInfo');
+        var mainBtn = subBody.querySelector('#grabMain');
+        var mainIco = subBody.querySelector('#grabMainIco');
+        var mainTitle = subBody.querySelector('#grabMainTitle');
+        var mainDesc = subBody.querySelector('#grabMainDesc');
+        var prog = subBody.querySelector('#grabProgress'), fill = subBody.querySelector('#grabBarFill');
+        var st = subBody.querySelector('#grabStatus'), resultEl = subBody.querySelector('#grabResult');
+        var platform = GRAB_PLATFORMS[0].id;
+        var resolved = null;
+        var stop = false, busy = false;
+
+        function esc(s) {
+          return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+          });
+        }
+        function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+        pfSeg.querySelectorAll('button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            platform = b.getAttribute('data-pf');
+            pfSeg.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
+            var p = GRAB_PLATFORMS.filter(function (q) { return q.id === platform; })[0];
+            if (p) inputEl.placeholder = p.ph;
+            resolved = null; infoEl.innerHTML = ''; resultEl.innerHTML = ''; setBtnResolve();
+          });
+        });
+
+        // ★ 单主按钮：未解析=「解析模型」；解析成功=变身为「下载到手机」；改动输入即复位。
+        mainBtn.addEventListener('click', function () {
+          if (resolved && resolved.info && resolved.info.ok) doDownload();
+          else doResolve();
+        });
+        // ★ 2026-10-26（用户定稿"只点一次"）：输入即自动解析——停止输入 0.6s 后自动
+        //   doResolve，解析成功直接出模型信息卡并把按钮变身为「下载到手机」，
+        //   用户全程只需点一下下载。解析失败时按钮回退为「解析模型」重试入口。
+        var autoT = null;
+        inputEl.addEventListener('input', function () {
+          if (busy) return;
+          resolved = null; infoEl.innerHTML = ''; resultEl.innerHTML = ''; setBtnResolve();
+          clearTimeout(autoT);
+          var raw = inputEl.value.trim();
+          if (!raw) return;
+          var parsed = parseModelId(raw, platform);
+          if (!parsed.modelId) return;   // 尚未构成可识别链接/ID，不打扰
+          autoT = setTimeout(doResolve, 600);
+        });
+
+        // ★ 2026-10-24（用户反馈）：复制链接后自动填入，免去手动粘贴。
+        //   面板渲染时先试一次（剪贴板权限允许则直接填入）；输入框获得焦点（用户手势）时再试并自动解析。
+        //   仅当输入框为空、且剪贴板内容能被识别为模型链接/ID 时才填入。
+        function tryClipboard(autoResolve) {
+          try {
+            if (!navigator.clipboard || !navigator.clipboard.readText) return;
+            navigator.clipboard.readText().then(function (t) {
+              t = (t || '').trim();
+              if (!t) return;
+              if (inputEl.value && inputEl.value.trim()) return;   // 已有内容不覆盖
+              var test = parseModelId(t, platform);
+              if (test && test.modelId) {
+                inputEl.value = t;
+                showToast('已自动填入剪贴板链接');
+                if (autoResolve && !busy) doResolve();
+              }
+            }).catch(function () {});
+          } catch (e) { /* 权限/不支持：静默忽略 */ }
+        }
+        tryClipboard(false);
+        inputEl.addEventListener('focus', function () { tryClipboard(true); });
+        subBody.querySelector('#grabCancel').addEventListener('click', function () {
+          stop = true; prog.classList.add('hidden'); st.textContent = '已取消';
+          mainBtn.style.display = '';   // ★ 清空内联 display，交回 .dl-pill 的 flex（写死 'block' 会让药丸布局变回堆叠）
+        });
+        function setBtnResolve() {
+          mainIco.textContent = '🔍';
+          mainTitle.textContent = '解析模型';
+          mainDesc.textContent = '粘贴链接后自动解析，确认后一键下载';
+        }
+        function setBtnDownload() {
+          var sizeMb = (resolved && resolved.info && resolved.info.sizeMb) || 0;
+          mainIco.textContent = '↓';
+          mainTitle.textContent = '下载到手机';
+          mainDesc.textContent = (sizeMb ? '约 ' + Math.round(sizeMb) + 'MB · ' : '') + '直连下载后自动入库';
+        }
+
+        // ★ 2026-10-22 直连重构：抓取全程不经过后端（无需 Admin Token / 后端在线）。
+        //   知天下 → 公开详情API拿签名 .sog 直链；SuperSplat → CDN meta.json+分片本地打包 .sog。
+        //   网络层在 ./platform-grab.js（PlatformGrab）。
+
+        function doResolve() {
+          var raw = inputEl.value.trim();
+          if (!raw) { showToast('请输入模型链接或 ID'); return; }
+          var parsed = parseModelId(raw, platform);
+          if (!parsed.modelId) { showToast('无法识别该输入，请检查格式'); return; }
+          mainIco.textContent = '⏳';
+          mainTitle.textContent = '解析中…';
+          mainDesc.textContent = raw;
+          infoEl.innerHTML = '<div class="panel-hint">解析中…</div>';
+          PlatformGrab.preview(platform, parsed.modelId).then(function (j) {
+            resolved = { id: parsed.modelId, info: j };
+            renderInfo(parsed.modelId, j);
+          }).catch(function (err) {
+            infoEl.innerHTML = '<div class="panel-hint">解析失败：' + esc(err.message) + '</div>';
+            showToast('解析失败：' + err.message);
+          });
+        }
+
+        // 时间戳 → YYYY-MM-DD（解析失败/非时间原样展示）
+        function fmtTime(t) {
+          if (!t) return '';
+          var d = new Date(t);
+          if (isNaN(d.getTime())) return String(t);
+          return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        }
+        function renderInfo(id, j) {
+          var name = j.title || id;
+          var bits = [];
+          if (j.format) bits.push(j.format);                       // SOG · 高斯泼溅
+          if (j.sizeMb) bits.push('约 ' + Math.round(j.sizeMb) + 'MB');
+          var ct = fmtTime(j.createdAt);
+          if (ct) bits.push('创建于 ' + esc(ct));
+          if (j.version) bits.push('v' + j.version);
+          if (j.shardCount) bits.push(j.shardCount + ' 分片');
+          infoEl.innerHTML =
+            '<div class="setting-row" style="margin-top:8px"><div style="min-width:0">' +
+              '<div class="sr-label" style="font-size:14px">' + esc(name) + '</div>' +
+              '<div class="sr-sub">' + esc(platform === 'explorerglobal' ? '知天下' : 'SuperSplat') +
+                (bits.length ? ' · ' + esc(bits.join(' · ')) : '') +
+              '</div></div></div>' +
+            (j.coverUrl ? '<img src="' + esc(j.coverUrl) + '" alt="" style="width:100%;border-radius:10px;margin-top:8px"/>' : '') +
+            (j.ok ? '' : '<div class="panel-hint">' + esc(j.message) + '</div>');
+          if (j.ok) setBtnDownload();
+          else setBtnResolve();
+        }
+
+        function doDownload() {
+          if (!resolved || busy || !resolved.info || !resolved.info.ok) return;
+          var sizeMb = resolved.info.sizeMb || 0;
+          // 手机必须有体积把关：大文件在流量下下载体验极差，且容易撑爆 IndexedDB 配额
+          if (sizeMb > 300) { showToast('模型过大（约 ' + Math.round(sizeMb) + 'MB），建议在电脑端操作'); return; }
+          if (sizeMb > 150 && !confirm('模型约 ' + Math.round(sizeMb) + 'MB，下载较耗流量与时间。\n建议在 Wi-Fi 下进行，仍要继续吗？')) return;
+          busy = true; stop = false;
+          mainBtn.style.display = 'none';          // 下载期间让位给进度条，避免双入口
+          prog.classList.remove('hidden'); fill.style.width = '0%';
+          st.textContent = '准备中…';
+          resultEl.innerHTML = '';
+          PlatformGrab.grab({
+            platform: platform,
+            modelId: resolved.id,
+            title: (resolved.info && resolved.info.title) || '',
+            onStage: function (msg, pct) {
+              st.textContent = msg;
+              if (typeof pct === 'number') fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+            },
+            onProgress: function (loaded, total) {
+              if (total > 0) {
+                fill.style.width = Math.round(loaded / total * 100) + '%';
+                st.textContent = '下载中…' + (loaded / 1048576).toFixed(1) + 'MB / ' + (total / 1048576).toFixed(1) + 'MB';
+              } else if (loaded > 0) {
+                st.textContent = '下载中…' + (loaded / 1048576).toFixed(1) + 'MB';
+              }
+            },
+            isCancelled: function () { return stop; },
+          }).then(function (out) {
+            // ★ 2026-10-25：撤回上一版「降采样 + 转 PLY」。
+            //   依据你的判断与本轮代码分析：SOG 渲染本身不是问题，黑屏是**打开通道**的问题
+            //   （本地 /__local__/ 路径走了「传 Response」而非已验证的「文件 URL 直载」通道，已在 viewer.html 修正）。
+            //   既然 SOG 能渲染，就不该降质/转格式 —— 直接保存抓取产物，保留原始清晰度与最小体积。
+            var title = out.title || resolved.id, sizeMb = out.sizeMb, rawExt = out.ext || 'sog';
+            st.textContent = '存入本地目录…';
+            return saveBlob(out.blob, title, sizeMb, rawExt);
+          }).catch(function (err) {
+            if (stop) { st.textContent = '已取消'; return; }
+            st.textContent = '失败：' + err.message;
+            showToast('抓取失败：' + err.message);
+          }).finally(function () { busy = false; mainBtn.style.display = ''; });   // ★ 同上：清空内联 display 保持药丸 flex 布局
+        }
+
+        function saveBlob(blob, title, sizeMb, ext) {
+          ext = ext || 'sog';   // 后端通道：知天下产出 model.sog，SuperSplat 自动转 output.ply
+          st.textContent = '存入本地目录…';
+          if (!window.LocalModels) { st.textContent = '目录模块未加载'; return null; }
+          return window.LocalModels.save({
+            id: platform + ':' + resolved.id,        // 可复现：同一模型重复抓取=覆盖，不攒副本
+            name: title || resolved.id,
+            format: ext,
+            ext: ext,
+            size: blob.size,
+            blob: blob,
+            platform: platform === 'explorerglobal' ? '知天下' : 'SuperSplat',
+          }).then(function (meta) {
+            fill.style.width = '100%';
+            st.textContent = '✅ 已存入本地模型目录';
+            resultEl.innerHTML = '<div class="next-step">已保存为 <b>' + esc(meta.name) + '</b>（' +
+              esc(window.LocalModels.fmtSize(meta.size)) + '）。</div>' +
+              // ★ 2026-10-25（用户反馈）：下载完成给一个直接入口，点了就打开，不用自己去网格里找。
+              '<div style="display:flex;gap:8px;margin-top:8px">' +
+                '<button id="grabOpen" type="button" class="btn-primary sm" style="flex:1">打开模型</button></div>';
+            var openBtn = resultEl.querySelector('#grabOpen');
+            if (openBtn) openBtn.addEventListener('click', function () { openLocalModelById(platform + ':' + resolved.id); });
+            showToast('模型已存进手机');
+          }).catch(function (err) {
+            st.textContent = '保存失败：' + (err && err.message ? err.message : '存储配额不足');
+            showToast('保存失败：' + (err && err.message ? err.message : '存储配额不足'));
+          });
+        }
+      }
+
+      // ── 主题面板 ──
+      // 已随「主题设置」卡片一并移除（2026-10-11）：卡片入口归位到「我的」页，
+      // 本页不再承载主题切换。原 renderThemePanel 删除，不留死代码。
+
+      // ════════════════════════════════════════════════
+      // ═══ AI 生成模型：单图 → 3D 网格（GLB）═══
+      //   后端契约（app/api/v1/generation.py，**免鉴权**）：
+      //     混元3D  POST /api/v1/generation/upload
+      //              FormData{ file, enable_texture, steps, guidance_scale, seed,
+      //                        octree_resolution, remove_background } → { uid, status }
+      //     其余引擎 POST /api/v1/generation/{engine}/upload   FormData{ file } → { uid }
+      //     轮询    GET  /api/v1/generation/status/{uid}  → { status, message, progress }
+      //     取结果  GET  /api/v1/generation/download/{uid} → GLB 二进制
+      //   ⚠ 为什么必须做成内联而不是跳网页端：手机 App 跳外链要重新登录、且拿不到生成结果，
+      //     而这个接口本身免鉴权 —— 不做成真功能等于白白浪费一条现成链路（此前是卡片跳外链）。
+      // ════════════════════════════════════════════════
+      var AI_ENGINES = [
+        { id: 'hunyuan3d',   name: '腾讯混元3D',  desc: '云端推理，支持贴图', endpoint: '/upload' },
+        { id: 'sf3d',        name: 'SF3D',        desc: '极速，约 0.5 秒',   endpoint: '/sf3d/upload' },
+        { id: 'trellis2',    name: 'TRELLIS.2',   desc: '微软出品，高质量',  endpoint: '/trellis2/upload' },
+        { id: 'instantmesh', name: 'InstantMesh', desc: '多视角一致性好',    endpoint: '/instantmesh/upload' },
+        { id: 'triposr',     name: 'TripoSR',     desc: '轻量，速度快',      endpoint: '/triposr/upload' }
+      ];
+      var aiEngine = AI_ENGINES[0];
+
+      function renderAiPanel() {
+        var opts = AI_ENGINES.map(function(e, i) {
+          return '<div class="engine-opt' + (i === 0 ? ' active' : '') + '" data-engine="' + e.id + '">' +
+                   '<span class="eo-name">' + e.name + '</span>' +
+                   '<span class="eo-desc">' + e.desc + '</span>' +
+                 '</div>';
+        }).join('');
+        subBody.innerHTML =
+          '<div class="panel-hint">选一张<b>主体清晰、背景简洁</b>的照片，后端生成 <b>GLB 网格模型</b>，' +
+            '可直接预览或下载。<br/>提示：AI 生成的是<b>网格</b>；若要在手机上获得' +
+            '<b>高斯泼溅</b>的渐进观感，再用「格式转换」压成手机秒开的 SOG/SPZ 格式。</div>' +
+          connBanner('生成接口免鉴权，但仍需要正确的后端地址。') +
+          '<div class="engine-grid">' + opts + '</div>' +
+          '<label class="action-card primary" for="aiFile" style="cursor:pointer;display:block;margin-top:12px">' +
+            '<span class="ac-ico">🖼️</span><span class="ac-title">选择照片 / 拍照</span>' +
+            '<span class="ac-desc">JPG · PNG · WEBP</span></label>' +
+          '<input id="aiFile" type="file" accept="image/*" style="display:none"/>' +
+          '<div id="aiProgress" class="conv-progress hidden"><div class="conv-bar"><div id="aiBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="aiStatus" class="conv-status">准备中…</div>' +
+            '<button id="aiCancel" class="conv-cancel" title="取消">×</button></div></div>' +
+          '<div id="aiResult"></div>';
+        initAiLogic();
+      }
+
+      function initAiLogic() {
+        var grid = subBody.querySelector('.engine-grid');
+        var fileEl = subBody.querySelector('#aiFile');
+        var prog = subBody.querySelector('#aiProgress'), fill = subBody.querySelector('#aiBarFill');
+        var st = subBody.querySelector('#aiStatus'), result = subBody.querySelector('#aiResult');
+        var stop = false, busy = false;
+
+        grid.querySelectorAll('.engine-opt').forEach(function(el) {
+          el.addEventListener('click', function() {
+            grid.querySelectorAll('.engine-opt').forEach(function(x) { x.classList.remove('active'); });
+            el.classList.add('active');
+            aiEngine = AI_ENGINES.filter(function(e) { return e.id === el.dataset.engine; })[0] || AI_ENGINES[0];
+          });
+        });
+
+        subBody.querySelector('#aiCancel').addEventListener('click', function() {
+          stop = true; prog.classList.add('hidden'); st.textContent = '已取消';
+        });
+
+        fileEl.addEventListener('change', function(e) {
+          var file = e.target.files && e.target.files[0];
+          if (!file || busy) return;
+          if (!/^image\//.test(file.type)) { showToast('请选择图片文件'); return; }
+          busy = true; stop = false;
+          prog.classList.remove('hidden'); fill.style.width = '0%';
+          st.textContent = '上传照片（' + (file.size / 1048576).toFixed(1) + ' MB）· ' + aiEngine.name + '…';
+          result.innerHTML = '';
+          aiSubmit(file, aiEngine).then(function(uid) {
+            if (stop) return null;
+            st.textContent = '已提交，排队生成中…';
+            return aiPoll(uid, { fill: fill, st: st, stop: function() { return stop; } });
+          }).then(function(uid) {
+            if (uid) aiDone(uid, result, st);
+          }).catch(function(err) {
+            st.textContent = '失败：' + humanErr(err);
+            showToast('生成失败：' + humanErr(err));
+          }).finally(function() { busy = false; });
+        });
+      }
+
+      function aiSubmit(file, engine) {
+        var fd = new FormData();
+        fd.append('file', file);
+        // 混元3D 是唯一接受调参的引擎；其余只吃 file，多传会被 FastAPI 422 拒
+        if (engine.id === 'hunyuan3d') {
+          fd.append('enable_texture', 'true');
+          fd.append('remove_background', 'true');
+        }
+        return fetch(CFG.apiUrl('/generation' + engine.endpoint), { method: 'POST', body: fd })
+          .then(function(r) {
+            if (!r.ok) return r.json().catch(function() { throw new Error('HTTP ' + r.status); })
+              .then(function(j) { throw new Error(j.detail || ('HTTP ' + r.status)); });
+            return r.json();
+          })
+          .then(function(j) {
+            if (!j.uid) throw new Error('后端未返回任务 uid');
+            return j.uid;
+          });
+      }
+
+      function aiPoll(uid, els) {
+        return fetch(CFG.apiUrl('/generation/status/' + uid))
+          .then(function(r) { if (!r.ok) throw new Error('状态查询 HTTP ' + r.status); return r.json(); })
+          .then(function(s) {
+            if (els.stop()) return null;
+            els.fill.style.width = (s.progress || 0) + '%';
+            els.st.textContent = (s.message || s.status || '处理中') + '（' + (s.progress || 0) + '%）';
+            if (s.status === 'completed' || s.status === 'done') { els.fill.style.width = '100%'; return uid; }
+            if (s.status === 'failed') throw new Error(s.message || '生成失败');
+            return new Promise(function(r) { setTimeout(r, 2000); }).then(function() { return aiPoll(uid, els); });
+          });
+      }
+
+      function aiDone(uid, result, st) {
+        var glb = CFG.apiUrl('/generation/download/' + uid);
+        st.textContent = '✅ 生成完成';
+        result.innerHTML =
+          '<div class="result-card">' +
+            '<div class="rc-title">✨ 3D 模型已生成</div>' +
+            '<div class="rc-meta">引擎：' + aiEngine.name + '<br/>任务 ID：' + uid + '</div>' +
+            '<div class="result-actions">' +
+              '<button class="btn-primary" id="aiView">预览模型</button>' +
+              '<a class="btn-ghost" href="' + glb + '" download="' + uid + '.glb">下载 GLB</a>' +
+              '<button class="btn-ghost" id="aiToConv">转换为 LOD 流式</button>' +
+            '</div>' +
+            '<div class="next-step">GLB 是<b>网格</b>模型。上传到画廊可直接浏览；若要用手机' +
+              '<b>高斯泼溅</b>的渐进秒开观感，请先转格式（本区域内的模型同样适用）。</div>' +
+          '</div>';
+        subBody.querySelector('#aiView').addEventListener('click', function() {
+          location.href = 'mesh-viewer.html?v=' + BUILD_VERSION +
+            '&url=' + encodeURIComponent(glb) + '&name=' + encodeURIComponent(aiEngine.name + ' 生成');
+        });
+        subBody.querySelector('#aiToConv').addEventListener('click', function() {
+          openSubPageById('convert');
+        });
+        showToast('生成完成');
+      }
+
+      // ════════════════════════════════════════════════
+      // ═══ 上传到云端：本地模型 → 平台画廊 ═══
+      //   后端契约（app/api/v1/models.py:1477 upload_model）：
+      //     FormData{ file, display_name, category, auto_lod=true }，需 Bearer **Admin Token**
+      //     → 201 ModelResponse（status=approved）
+      //   ⚠ auto_lod 默认 True ⇒ 入库即自动建 LOD 分片流式，手机端首屏秒开渐进。
+      // ════════════════════════════════════════════════
+      var UP_CATEGORIES = [
+        { id: 'other', label: '其他' },      { id: 'character', label: '角色' },
+        { id: 'scene', label: '场景' },      { id: 'prop',      label: '道具' },
+        { id: 'vehicle', label: '载具' },    { id: 'architecture', label: '建筑' },
+        { id: 'nature', label: '自然' },     { id: 'art',       label: '艺术' }
+      ];
+
+      // 与后端 models.py upload_model 支持的后缀保持一致；HTML accept 与 JS 校验共用此表
+      // （此前两处各写一份，加格式容易漏改一边 ⇒ 选择器拦住、实际又放行，或反之）
+      var UP_EXTS = ['glb','gltf','ply','spz','obj','fbx','stl','splat','sog'];
+
+      function renderUploadPanel() {
+        var cats = UP_CATEGORIES.map(function(c) {
+          return '<option value="' + c.id + '">' + c.label + '</option>';
+        }).join('');
+        subBody.innerHTML =
+          '<div class="panel-hint">把本地模型上传到平台画廊，<b>入库即自动建 LOD 分片流式</b>，' +
+            '手机端首屏只拉最粗层、秒开渐进加载。<br/>⚠ 上传走本机网络：手机上建议 <b>200 MB 以内</b>，' +
+            '更大文件建议在 Wi-Fi 下或改用电脑端；中途可点 ✕ 取消。</div>' +
+          // ★ 2026-10-26（用户定稿）：配置信息不留在面板——环境由打包的 app-config.json
+          //   唯一决定（dev=开发 / prod=生产内置域名），手机端零配置调整；只读一行展示。
+          //   Token 属凭据，仍在「我的 → 后端连接」登录。
+          '<div class="panel-hint" style="display:flex;align-items:center;gap:6px">🌍 环境：<b>' +
+            ((window.AppConfig && AppConfig.env === 'prod') ? '生产' : '开发') + '</b>' +
+            ((window.AppConfig && AppConfig.apiBase) ? ' · ' + AppConfig.apiBase : '') +
+            ' · 需 Admin Token（「我的→后端连接」登录）</div>' +
+          '<div class="frame-params">' +
+            '<div class="setting-row"><div class="sr-label">模型名称</div>' +
+              '<input id="upName" class="text-input" placeholder="留空则使用文件名"/></div>' +
+            '<div class="setting-row"><div><div class="sr-label">分类</div>' +
+              '<div class="sr-sub">用于画廊筛选</div></div>' +
+              '<select id="upCat" class="text-input sm">' + cats + '</select></div>' +
+          '</div>' +
+          // ★ 2026-10-26 本地模型库直传：手机本地（IndexedDB）拿到的模型不用导出文件，
+          //   点行内「上传」直接走同一上传管道，入库待审核。
+          '<details id="upLibBox" class="hint-fold" open style="margin-top:10px"><summary>📁 从本地模型库上传（点行内按钮直传）</summary>' +
+            '<div id="upLibList" class="conv-list" style="margin-top:6px"></div></details>' +
+          '<label class="action-card primary" for="upFile" style="cursor:pointer;display:block;margin-top:12px">' +
+            '<span class="ac-ico">⬆️</span><span class="ac-title">选择模型文件</span>' +
+            '<span class="ac-desc">支持 glb / ply / spz 等 9 种</span></label>' +
+          '<input id="upFile" type="file" accept=".' + UP_EXTS.join(',.') + '" style="display:none"/>' +
+          '<div id="upProgress" class="conv-progress hidden"><div class="conv-bar"><div id="upBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="upStatus" class="conv-status">准备中…</div>' +
+            '<button id="upCancel" class="conv-cancel" title="取消">×</button></div></div>' +
+          '<div id="upResult"></div>';
+        initUploadLogic();
+      }
+
+      function initUploadLogic() {
+        var fileEl = subBody.querySelector('#upFile');
+        var prog = subBody.querySelector('#upProgress'), fill = subBody.querySelector('#upBarFill');
+        var st = subBody.querySelector('#upStatus'), result = subBody.querySelector('#upResult');
+        var xhr = null;
+
+        subBody.querySelector('#upCancel').addEventListener('click', function() {
+          if (xhr) { try { xhr.abort(); } catch (e) { /* 已结束 */ } xhr = null; }
+          prog.classList.add('hidden'); st.textContent = '已取消';
+        });
+
+        // ★ 2026-10-26 本地模型库直传：列出手上传格式匹配的本地模型，点行内「上传」
+        //   经 LocalModels.get 取 blob → 与文件选择同一 uploadModelFile 管道。
+        var libListEl = subBody.querySelector('#upLibList');
+        if (libListEl && window.LocalModels) {
+          window.LocalModels.list().then(function (items) {
+            var usable = (items || []).filter(function (m) {
+              var ext = String(m.ext || (m.name || '').split('.').pop() || '').toLowerCase();
+              return UP_EXTS.indexOf(ext) >= 0;
+            });
+            if (!usable.length) {
+              libListEl.innerHTML = '<div class="panel-hint" style="margin:0">本地库暂无可上传的模型（glb / ply / spz 等 9 种）。</div>';
+              return;
+            }
+            libListEl.innerHTML = '';
+            usable.forEach(function (m) {
+              var row = document.createElement('div');
+              row.className = 'setting-row';
+              var safeName = String(m.name || m.id).replace(/[&<>]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c];
+              });
+              row.innerHTML =
+                '<div style="min-width:0"><div class="sr-label" style="font-size:14px">' + safeName + '</div>' +
+                  '<div class="sr-sub">' + (m.ext || '模型') + ' · ' + window.LocalModels.fmtSize(m.size) + '</div></div>' +
+                '<button class="btn-primary sm" type="button">上传</button>';
+              row.querySelector('button').addEventListener('click', function () {
+                window.LocalModels.get(m.id).then(function (full) {
+                  if (!full || !full.blob) { showToast('模型数据缺失（可能已被系统清理）'); return; }
+                  var f = full.blob; f.name = full.name; f.size = full.size || full.blob.size;
+                  var nameInput = subBody.querySelector('#upName');
+                  if (nameInput && !nameInput.value.trim()) nameInput.value = full.name.replace(/\.[^.]+$/, '');
+                  prog.classList.remove('hidden'); fill.style.width = '0%';
+                  st.textContent = '准备上传（' + (f.size / 1048576).toFixed(1) + ' MB）…';
+                  result.innerHTML = '';
+                  uploadModelFile(f, { fill: fill, st: st, setXhr: function (x) { xhr = x; } })
+                    .then(function (model) { upDone(model, result, st); })
+                    .catch(function (err) {
+                      if (String(err && err.message) === '已取消') { st.textContent = '已取消'; return; }
+                      st.textContent = '失败：' + err.message;
+                      showToast('上传失败：' + err.message);
+                    });
+                });
+              });
+              libListEl.appendChild(row);
+            });
+          });
+        }
+
+        fileEl.addEventListener('change', function(e) {
+          var file = e.target.files && e.target.files[0];
+          if (!file) return;
+          // ⚠ 不在这里用 confirm() 预先拦一道：未配 Token 时应该让它真的去请求，
+          //   由后端 401 触发明确提示（错误信息里指向「后端连接」卡片）。
+          //   提前 confirm 既打断流程，在移动端 WebView 里也容易被误触/被自动取消。
+          // ① 格式白名单：accept 只是给文件选择器的过滤，用户仍能从系统"文件"里选到别的类型，
+          //    不校验会让后端返回一个含糊的 422/500，用户只能干瞪眼。
+          var ext = (file.name.split('.').pop() || '').toLowerCase();
+          if (UP_EXTS.indexOf(ext) < 0) {
+            showToast('不支持的格式：.' + ext + '（支持 ' + UP_EXTS.join(' / ') + '）');
+            st.textContent = '已阻止：不支持 .' + ext;
+            fileEl.value = '';
+            return;
+          }
+          // ② 体积把关：移动网络下超大模型的失败形态是"超时/断流"，用户只看到"上传失败"
+          //    却不知道是网络还是文件本身。事前说清楚，让用户把有限的耐心用在能成的事上。
+          var mb = file.size / 1048576;
+          if (mb > 200 && !confirm('文件 ' + mb.toFixed(0) + ' MB，手机上传耗时长、易因网络波动中断。\n建议在 Wi-Fi 下上传，或改用电脑端。\n仍要继续吗？')) {
+            fileEl.value = '';
+            return;
+          }
+          prog.classList.remove('hidden'); fill.style.width = '0%';
+          st.textContent = '准备上传（' + (file.size / 1048576).toFixed(1) + ' MB）…';
+          result.innerHTML = '';
+          uploadModelFile(file, { fill: fill, st: st, setXhr: function(x) { xhr = x; } })
+            .then(function(m) { upDone(m, result, st); })
+            .catch(function(err) {
+              st.textContent = '失败：' + humanErr(err);
+              showToast('上传失败：' + humanErr(err));
+            });
+        });
+      }
+
+      // 用 XHR 而非 fetch：fetch 拿不到上传进度百分比，而模型动辄几十上百 MB，
+      // 没有实时进度用户只能干等（手机上极易被误判成卡死）。
+      function uploadModelFile(file, els) {
+        return new Promise(function(resolve, reject) {
+          var fd = new FormData();
+          fd.append('file', file);
+          fd.append('display_name', (subBody.querySelector('#upName').value || '').trim() || file.name);
+          fd.append('category', subBody.querySelector('#upCat').value || 'other');
+          fd.append('auto_lod', 'true');   // ★ 入库即建 LOD 分片流式
+          fd.append('approve', 'false');   // ★ 2026-10-26：手机端上传一律待审核（pending），admin 后台审核放行
+          var x = new XMLHttpRequest();
+          els.setXhr(x);
+          x.open('POST', CFG.modelUrl('/upload'));
+          var h = hdrs();
+          Object.keys(h).forEach(function(k) { x.setRequestHeader(k, h[k]); });
+          x.upload.addEventListener('progress', function(ev) {
+            if (!ev.lengthComputable) return;
+            els.fill.style.width = Math.round(ev.loaded / ev.total * 100) + '%';
+            els.st.textContent = '上传中 ' + (ev.loaded / 1048576).toFixed(1) + ' / ' +
+              (ev.total / 1048576).toFixed(1) + ' MB';
+          });
+          x.addEventListener('load', function() {
+            var j = null;
+            try { j = JSON.parse(x.responseText); } catch (e) { /* 非 JSON 响应 */ }
+            if (x.status === 401 || x.status === 403) {
+              reject(new Error('需要 Admin Token：请在「我的 → 后端连接」填写 Token')); return;
+            }
+            if (x.status >= 200 && x.status < 300 && j) { els.fill.style.width = '100%'; resolve(j); return; }
+            reject(new Error((j && (j.detail || j.message)) || ('HTTP ' + x.status)));
+          });
+          x.addEventListener('error', function() { reject(new Error('网络错误，请检查后端地址')); });
+          x.addEventListener('abort', function() { reject(new Error('已取消')); });
+          x.send(fd);
+        });
+      }
+
+      function upDone(model, result, st) {
+        st.textContent = '✅ 已上传 · 后台待审核（pending）';
+        var name = model.display_name || model.name || '(未命名)';
+        result.innerHTML =
+          '<div class="result-card">' +
+            '<div class="rc-title">⬆️ 已上传到后台（待审核）</div>' +
+            '<div class="rc-meta">名称：' + name + '<br/>状态：待审核（管理员在后台「模型管理」放行）<br/>格式：' + (model.format || '-') +
+              '<br/>ID：' + (model.id || '-') + '</div>' +
+            '<div class="result-actions">' +
+              '<button class="btn-primary" id="upGoto">去画廊查看</button>' +
+            '</div>' +
+            '<div class="next-step">LOD 分片流式正在后台构建；审核通过后在画廊/首页网格可见。</div>' +
+          '</div>';
+        subBody.querySelector('#upGoto').addEventListener('click', function() { location.href = 'index.html'; });
+        showToast('上传完成');
+      }
+
+      // ════════════════════════════════════════════════════════
+      // ═══ 公共：后端连接（唯一真源 = AppConfig）═══
+      //   ⚠ 2026-10-11 修「同物异名」（红线 #4）：本页此前自建一套私有事实源——
+      //     token 存 'web3d_admin_token'（AppConfig 用 'web3d_api_token'）、
+      //     URL 自己拼字符串（AppConfig 有 apiUrl/convertUrl/mediaUrl/modelUrl）。
+      //     后果：在别处填的地址与 Token 到制作页读不到，反之亦然，
+      //     表现为「明明配过了还是 401 / 网络错误」，且无任何提示指向根因。
+      //     现在一切走 AppConfig；老键做一次性迁移，保证存量用户不丢配置。
+      // ════════════════════════════════════════════════════════
+      var LEGACY_TOK_KEY = 'web3d_admin_token';
+      var connVerified = false;          // 本次会话是否 ping 通过（页头徽标用）
+
+      function migrateLegacyToken() {
+        try {
+          var old = localStorage.getItem(LEGACY_TOK_KEY) || '';
+          if (old && !CFG.getApiToken()) {
+            CFG.setApiToken(old);
+            localStorage.removeItem(LEGACY_TOK_KEY);
+          }
+        } catch (e) { /* storage 不可用时静默跳过 */ }
+      }
+
+      function api() { return CFG.getApiBase ? CFG.getApiBase() : ''; }
+      function tok() { return CFG.getApiToken ? CFG.getApiToken() : ''; }
+      function hdrs() { return CFG.authHeaders ? CFG.authHeaders() : {}; }
+
+      // 联网前置守卫：未配置 ⇒ 明确告知并带到连接卡片，而不是让用户撞网络错误
+      function ensureBackend(what) {
+        if (api()) return true;
+        showToast('尚未配置后端地址：请先在「我的 → 后端连接」里填写');
+        var m = MODULES.filter(function(x) { return x.id === 'service'; })[0];
+        if (m) openSubPage(m);
+        return false;
+      }
+
+      // 面板内共用的连接横幅（替代此前每个面板各放一份的重复 <details> 表单）
+      function connBanner(note) {
+        return '<div class="conn-banner">' +
+          '<span class="cb-left">🔌 <b>' + (api() ? '后端已配置' : '后端未配置') + '</b>' +
+            '<span class="cb-base">' + (api() ? maskUrl(api()) : '点右侧按钮填写地址与 Token') + '</span></span>' +
+          '<button class="btn-ghost sm go-conn">修改</button>' +
+          (note ? '<div class="cb-note">' + note + '</div>' : '') +
+        '</div>';
+      }
+      function bindConnBanner(root) {
+        var btn = root.querySelector('.go-conn');
+        if (btn) btn.addEventListener('click', function() {
+          var m = MODULES.filter(function(x) { return x.id === 'service'; })[0];
+          if (m) openSubPage(m);
+        });
+      }
+      // 文案保持中性：不暴露完整 IP（OK-资源路径规范 坑4）
+      function maskUrl(u) {
+        try {
+          var h = String(u).replace(/^https?:\/\//, '').split('/')[0];
+          return h.length <= 12 ? h : h.slice(0, 6) + '…' + h.slice(-4);
+        } catch (e) { return '已配置'; }
+      }
+      function authHeaders() { return hdrs(); }   // 兼容历史内部引用
+      // ★ 2026-10-13：fetch 网络层失败的原始文案（Failed to fetch / NetworkError /
+      //   load failed）对用户毫无信息量，且**后端日志里不会有任何痕迹**（请求根本
+      //   没发出去，多半是 CORS 拦截或地址不可达）⇒ 必须翻译成"下一步该干什么"。
+      function humanErr(e) {
+        var m = (e && e.message) ? e.message : String(e);
+        if (/failed to fetch|networkerror|load failed|network request failed/i.test(m)) {
+          return '无法连接后端：请确认①电脑上的后端已启动；②「我的 → 后端连接」里的地址正确；' +
+                 '③手机与电脑在同一网络（若从局域网 IP 打开本页，需后端允许该来源）';
+        }
+        return m;
+      }
+
+      // ═══ 后端连接卡片：地址 + Admin Token + 连通性自检 ═══
+      //   自检 GET /api/v1/system/ping（backend/app/main.py:199 挂载，免鉴权），
+      //   与小程序 components/connection-panel 同源 ⇒ 两端结论一致。
+      function renderServicePanel() {
+        subBody.innerHTML =
+          // ★ 2026-10-25 校对：抽帧 / 转换已改为手机本地离线、抓取已改直连平台 CDN，
+          //   三者均不再依赖后端。原文案把它们列进「都走后端」是错误的，会让用户误以为
+          //   不配后端就用不了这些功能 ⇒ 按 NET_MODULES（train / ai-gen / upload）改正。
+          '<div class="panel-hint">本页只有 <b>AI 生成 / 训练 3DGS / 上传</b> 需要连接后端；' +
+            '<b>视频抽帧、格式转换、模型抓取</b>已改为手机本地离线，不联网也能用。<br/>' +
+            '其中上传等接口需要鉴权，共用下面的 <b>Admin Token</b>。</div>' +
+            '填写后存入统一配置，App 内其它页面随之生效。</div>' +
+          '<div class="frame-params">' +
+            '<div class="setting-row"><div><div class="sr-label">后端地址</div>' +
+              '<div class="sr-sub">例 https://your-domain.com（结尾不要带 /）</div></div>' +
+              '<input id="svcBase" class="text-input" placeholder="未配置" spellcheck="false"/></div>' +
+            '<div class="setting-row"><div><div class="sr-label">Admin Token</div>' +
+              '<div class="sr-sub">上传等接口需要；本地功能（抽帧 / 转换 / 抓取）无需填写</div></div>' +
+              '<input id="svcToken" class="text-input" type="password" placeholder="可留空"/></div>' +
+          '</div>' +
+          // ★ 2026-10-25 校对：「模型抓取 / 格式转换」现已零后端（抓取直连平台 CDN、
+          //   转换为手机本地 WASM），都不再需要 Admin Token ⇒ 原「这两个功能在手机上
+          //   实际是废的（实测 401）」的结论已失效。此处登录服务于仍依赖后端的
+          //   AI 生成 / 训练 3DGS / 上传（见 NET_MODULES），手填入口保留用于运维排查。
+          '<div class="sr-label" style="margin-top:14px">用账号登录取 Token（推荐）</div>' +
+          '<div class="sr-sub">不用手抄长串 Token，登录一次即可</div>' +
+          '<input id="svcEmail" class="text-input" style="margin-top:6px" placeholder="邮箱" ' +
+            'autocomplete="username" spellcheck="false"/>' +
+          '<input id="svcPwd" class="text-input" style="margin-top:6px" type="password" ' +
+            'placeholder="密码" autocomplete="current-password"/>' +
+          '<div class="result-actions">' +
+            '<button class="btn-primary" id="svcLogin">登录取 Token</button>' +
+          '</div>' +
+          '<div class="result-actions">' +
+            '<button class="btn-primary" id="svcPing">测试连接</button>' +
+            '<button class="btn-ghost" id="svcSave">保存</button>' +
+            '<button class="btn-ghost" id="svcReset">恢复默认</button>' +
+          '</div>' +
+          '<div id="svcStatus" class="svc-status"></div>';
+        initServiceLogic();
+      }
+
+      function initServiceLogic() {
+        var baseEl = subBody.querySelector('#svcBase');
+        var tokEl = subBody.querySelector('#svcToken');
+        var status = subBody.querySelector('#svcStatus');
+        baseEl.value = api();
+        tokEl.value = tok();
+        setServiceStatus(status, api() ? '已配置，尚未验证连通性' : '当前未配置后端地址', '');
+
+        subBody.querySelector('#svcSave').addEventListener('click', function() {
+          CFG.setApiBase(baseEl.value.trim());
+          CFG.setApiToken(tokEl.value.trim());
+          connVerified = false;                 // 地址变过 ⇒ 旧结论作废
+          refreshConnBadge();
+          showToast('已保存到统一配置');
+          setServiceStatus(status, '已保存。建议点「测试连接」确认手机能访问该地址', '');
+        });
+
+        subBody.querySelector('#svcReset').addEventListener('click', function() {
+          CFG.setApiBase('');                   // 清用户覆盖 ⇒ 回落 app-config.json
+          connVerified = false;
+          baseEl.value = api();
+          refreshConnBadge();
+          setServiceStatus(status, '已清除自定义地址，改用内置默认配置', '');
+        });
+
+        // ★ 登录取 Token：POST /api/v1/auth/login { email, password }
+        //   → { code, data: { access_token, ... } }（backend/app/api/v1/auth.py:63）
+        //   成功后写入 AppConfig 统一键 ⇒ 模型抓取 / 格式转换立刻可用，并刷新页头徽标。
+        subBody.querySelector('#svcLogin').addEventListener('click', function() {
+          var email = (subBody.querySelector('#svcEmail').value || '').trim();
+          var pwd = subBody.querySelector('#svcPwd').value || '';
+          if (!email || !pwd) { showToast('请填写邮箱与密码'); return; }
+          if (!api()) { showToast('请先填写并保存后端地址'); return; }
+          setServiceStatus(status, '正在登录…', 'wait');
+          fetch(CFG.apiUrl('/auth/login'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email, password: pwd }),
+          }).then(function(r) {
+            return r.json().catch(function() { throw new Error('HTTP ' + r.status); })
+              .then(function(j) {
+                if (!r.ok) throw new Error((j && (j.detail || j.message)) || ('HTTP ' + r.status));
+                var d = (j && j.data) || j || {};
+                var token = d.access_token || d.accessToken || '';
+                if (!token) throw new Error('登录成功但未返回 Token');
+                CFG.setApiToken(token);
+                tokEl.value = token;
+                var who = (d.user && (d.user.email || d.user.username)) || email;
+                setServiceStatus(status, '已登录：' + who + '，Token 已保存（模型抓取 / 格式转换可用）', 'ok');
+                showToast('登录成功，Token 已保存');
+              });
+          }).catch(function(err) {
+            setServiceStatus(status, '登录失败：' + humanErr(err), 'bad');
+          });
+        });
+
+        subBody.querySelector('#svcPing').addEventListener('click', function() {
+          if (!api()) { showToast('请先填写后端地址'); return; }
+          setServiceStatus(status, '正在连接…', 'wait');
+          var t0 = Date.now();
+          var timer = setTimeout(function() { setServiceStatus(status, '连接超时（10 秒）', 'bad'); }, 10000);
+          fetch(CFG.apiUrl('/system/ping'), { headers: hdrs(), cache: 'no-store' })
+            .then(function(r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              connVerified = true; refreshConnBadge();
+              clearTimeout(timer);
+              setServiceStatus(status, '连通正常（往返 ' + (Date.now() - t0) + ' ms）', 'ok');
+              showToast('后端连通');
+            })
+            .catch(function(err) {
+              connVerified = false; refreshConnBadge();
+              clearTimeout(timer);
+              setServiceStatus(status, '连接失败：' + humanErr(err) +
+                '。请确认地址为 https、且手机能访问该地址', 'bad');
+            });
+        });
+      }
+
+      function setServiceStatus(el, text, kind) {
+        if (!el) return;
+        el.textContent = text;
+        el.className = 'svc-status' + (kind ? ' ' + kind : '');
+      }
+
+      // ── 页头连接徽标：让连接状态在制作页始终可见 ──
+      var cbDot = document.getElementById('cbDot');
+      var cbTxt = document.getElementById('cbTxt');
+      function refreshConnBadge() {
+        if (!cbDot) return;
+        var cls = connVerified ? 'ok' : (api() ? 'warn' : 'bad');
+        cbDot.className = 'cb-dot ' + cls;
+        cbTxt.textContent = connVerified ? '已连接' : (api() ? '待验证' : '未连接');
+      }
+      document.getElementById('connBadge').addEventListener('click', function() {
+        var m = MODULES.filter(function(x) { return x.id === 'service'; })[0];
+        if (m) openSubPage(m);
+      });
+
+      // ═══ 后端自动连接（手机端自救；后端零改动）═══
+      //   「Failed to fetch」的三种常见原因：后端没开 / 地址不对（换网后 IP 变了）/ CORS。
+      //   手机用户改不了 app-config.json ⇒ 抽帧前自动按候选顺序探测 GET /api/v1/system/ping（免鉴权）：
+      //     ① 当前生效地址（localStorage 覆盖 || 内置默认）
+      //     ② 内置默认地址（用户可能改错了 localStorage 覆盖，但内置默认仍是对的）
+      //     ③ 本页所在主机的 :8000（浏览器/局域网打开本页时，后端多半就在同一台电脑上）
+      //   命中 ⇒ 写回统一配置（AppConfig.setApiBase，App 内其它页面随之生效）+ 刷新徽标 + 提示；
+      //   全部失败 ⇒ 返回 null，抽帧入口据此立刻给出明确失败文案。每个候选 3 秒超时，不让用户干等。
+      var _probedBase = '';                 // 本次会话已验证可用的地址（命中后不重复探测）
+      function _probeOne(base) {
+        var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var timer = ctl ? setTimeout(function () { ctl.abort(); }, 3000) : null;
+        return fetch(base + '/api/v1/system/ping', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+          .then(function (r) { return r.ok ? base : null; })
+          .catch(function () { return null; })
+          .then(function (hit) { if (timer) clearTimeout(timer); return hit; });
+      }
+      // ⚠ 命名红线：本页已有一个同名的同步守卫 ensureBackend(what)（:1199，供各面板「未配置就拦下」用）。
+      //   两者同处一个 IIFE 作用域，重名会被后者整体覆盖 ⇒ 第 457 行的判空失效。
+      //   故本「探测候选地址并自愈」的函数必须另起名字，不得叫 ensureBackend。
+      function ensureBackendLive() {
+        var cur = CFG.getApiBase ? CFG.getApiBase() : '';
+        if (cur && _probedBase === cur) return Promise.resolve(cur);   // 已验证过且地址没变
+        var cands = [];
+        if (cur) cands.push(cur);
+        var def = (CFG.getDefaultApiBase ? CFG.getDefaultApiBase() : '') || '';
+        if (def && cands.indexOf(def) < 0) cands.push(def);
+        try {
+          // 本页所在主机的 :8000：桌面预览（serve.mjs:8080 打开）时后端多半就在同一台电脑；
+          // 手机浏览器经局域网 IP 打开时即电脑 IP。端口相同则无需尝试。
+          // ★ 仅限 http: 环境启用；且 APK 内（window.Capacitor 存在，源为 http://localhost）
+          //   location.hostname:8000 探测的是手机自己 ⇒ 跳过，避免无意义候选。
+          var inApk = !!(window.Capacitor && (location.hostname === 'localhost' || location.hostname === '127.0.0.1'));
+          if (location.protocol === 'http:' && !inApk && location.port !== '8000') {
+            var c = location.protocol + '//' + location.hostname + ':8000';
+            if (c && cands.indexOf(c) < 0) cands.push(c);
+          }
+        } catch (e) {}
+        if (!cands.length) return Promise.resolve(null);
+        return cands.reduce(function (chain, base) {
+          return chain.then(function (hit) { return hit || _probeOne(base); });
+        }, Promise.resolve(null)).then(function (hit) {
+          if (!hit) return null;
+          _probedBase = hit;
+          if (hit !== cur) {
+            CFG.setApiBase(hit);              // 单一真源写回（localStorage 覆盖）
+            connVerified = false; refreshConnBadge();
+            showToast('已自动连接后端 ' + hit.replace(/^https?:\/\//, ''));
+          } else {
+            connVerified = true; refreshConnBadge();
+          }
+          return hit;
+        });
+      }
+
+
+      // ═══ 格式转换：手机本地转换（2026-10-23 重做）═══
+      //   旧实现：FormData 上传后端 → 轮询任务 → 下载（需 Admin Token / 网络 / 服务端）
+      //   新实现：Web Worker + 内嵌 @playcanvas/splat-transform（含 WebP WASM）
+      //          → 全程设备本地，产物存进「本地模型目录」，离线可用。
+      //   能力对齐后端：PLY/SPZ/SPLAT/SOG → SPZ / SOG(单文件) / PLY
+      //   LOD 分片流式需服务端 octree，本页不做（面板已注明）。
+      // ════════════════════════════════════════════════
+      function initConvertLogic() {
+        var fileEl = subBody.querySelector('#convFile');
+        var prog = subBody.querySelector('#convProgress'), fill = subBody.querySelector('#convBarFill');
+        var st = subBody.querySelector('#convStatus'), list = subBody.querySelector('#convList');
+        var pickCard = subBody.querySelector('#convPickCard');
+        var pickedRow = subBody.querySelector('#convPickedRow');
+        var pickedName = subBody.querySelector('#convPickedName');
+        var goBtn = subBody.querySelector('#convGo');
+        var goDesc = subBody.querySelector('#convGoDesc');
+        var segEl = subBody.querySelector('#convTargetSeg');
+        var descEl = subBody.querySelector('#convTargetDesc');
+
+        var picked = null;          // File
+        var target = 'sog';
+        var busy = false;
+
+        // ★ 2026-10-25 校对（以实测为准，不再沿用旧结论）：
+        //   spz —— 引擎 SPARK_CAPABLE 含 spz，且 convert-worker 已固定 spzVersion:2（v4 会被静默解析成
+        //          0 个高斯导致白屏，v2 可渲染）⇒ 手机端可预览，原「支持受限」为修复前的过时结论。
+        //   sog —— 与引擎 SogParser 同构（zip: meta.json + webp），是手机首选；但百万级点数模型
+        //          在部分手机可能渲染异常（抓取实测黑屏），故如实提示可改选 PLY。
+        var DESCS = {
+          spz: 'SPZ：Niantic 压缩格式，体积小、解析快，输出已锁定 v2 版本（手机端引擎可渲染）；若个别机型预览异常，改选 SOG。',
+          sog: 'SOG：单文件压缩（meta.json + WebP 打包），压缩率最高，手机本地可直接预览与长期保存；点数极大的模型若渲染异常，可改选 PLY。',
+          ply: 'PLY：标准未压缩格式，通用性最好、最稳（无纹理尺寸限制）但体积大，适合中小模型或导出到电脑端处理。'
+        };
+
+        if (!window.LocalConvert) {
+          subBody.innerHTML = '<div class="panel-hint">转换引擎未加载（convert-local.js 缺失），请重新安装应用。</div>';
+          return;
+        }
+
+        segEl.querySelectorAll('button').forEach(function (b) {
+          b.addEventListener('click', function () {
+            if (busy) return;
+            target = b.getAttribute('data-tf') || 'spz';
+            segEl.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
+            if (descEl) descEl.textContent = DESCS[target] || '';
+          });
+        });
+
+        function refreshGo() {
+          if (!goBtn) return;
+          var ready = !!picked && !busy;
+          goBtn.disabled = !ready;
+          goBtn.style.opacity = ready ? '1' : '.5';
+          if (goDesc) {
+            goDesc.textContent = busy ? '转换中…'
+              : picked ? ('输出：' + picked.name.replace(/\.[^.]+$/, '') + '.' + target + ' · 约 ' + (picked.size / 1048576).toFixed(1) + ' MB 源文件')
+              : '先选择模型文件';
+          }
+        }
+
+        // ★ 体积守卫（2026-10-25）：手机端 Worker 转超大 PLY 会内存不足，或触发 300s 超时。
+        //   与其让用户点「开始转换」后白等一场再吃超时错误，不如选文件时直接拦下并说明。
+        var MAX_SRC_MB = 300;
+        function sizeOk(f) {
+          if (!f) return false;
+          var mb = f.size / 1048576;
+          if (mb > MAX_SRC_MB) {
+            showToast('源文件 ' + mb.toFixed(0) + ' MB 超出手机端安全上限（' + MAX_SRC_MB +
+              ' MB）：转换会内存不足或超时，建议先在电脑端压缩后再转');
+            return false;
+          }
+          return true;
+        }
+
+        fileEl.addEventListener('change', function (e) {
+          var f = e.target.files && e.target.files[0];
+          if (!f || busy) return;
+          if (!sizeOk(f)) { fileEl.value = ''; return; }   // 清空以便再次选择同一文件时仍触发 change
+          picked = f;
+          if (pickedRow) pickedRow.style.display = 'flex';
+          if (pickedName) pickedName.textContent = f.name + ' · ' + (f.size / 1048576).toFixed(1) + ' MB';
+          if (pickCard) pickCard.style.display = 'none';
+          list.innerHTML = '';
+          refreshGo();
+        });
+
+        // ★ 本地模型库优先选择（2026-10-24，用户反馈）：列出已入库模型点选即用，
+        //   避免每次都去文件管理器找文件。Blob 上附加 name/size 后与 File 同构，
+        //   refreshGo/LocalConvert.convert 零改动兼容。
+        (function initLibPicker() {
+          var libListEl = subBody.querySelector('#convLibList');
+          if (!libListEl) return;
+          var recs = [];
+          try { recs = window.LocalModels.list() || []; } catch (e) {}
+          if (!recs.length) {
+            libListEl.innerHTML = '<div class="sr-sub" style="padding:6px 2px">本地模型库为空（可先在首页抓取 / 转换入库）</div>';
+            return;
+          }
+          libListEl.innerHTML = recs.map(function (r, i) {
+            return '<div class="lib-item" data-i="' + i + '">' +
+              '<span class="li-ico">📦</span>' +
+              '<span class="li-name">' + r.name + '</span>' +
+              '<span class="li-size">' + ((r.size || 0) / 1048576).toFixed(1) + ' MB</span></div>';
+          }).join('');
+          libListEl.querySelectorAll('.lib-item').forEach(function (el) {
+            el.addEventListener('click', function () {
+              if (busy) return;
+              var r = recs[parseInt(el.getAttribute('data-i'), 10)];
+              window.LocalModels.get(r.id).then(function (full) {
+                if (!full || !full.blob) { showToast('模型数据缺失（可能已被系统清理）'); return; }
+                var f = full.blob; f.name = full.name; f.size = full.size || full.blob.size;
+                if (!sizeOk(f)) return;   // 同上：本地库选中的模型也做体积把关
+                picked = f;
+                if (pickedRow) pickedRow.style.display = 'flex';
+                if (pickedName) pickedName.textContent = f.name + ' · ' + (f.size / 1048576).toFixed(1) + ' MB（本地库）';
+                if (pickCard) pickCard.style.display = 'none';
+                list.innerHTML = '';
+                refreshGo();
+              });
+            });
+          });
+        })();
+
+        subBody.querySelector('#convReplaceBtn').addEventListener('click', function () {
+          if (busy) return;
+          picked = null; fileEl.value = '';
+          if (pickedRow) pickedRow.style.display = 'none';
+          if (pickCard) pickCard.style.display = 'block';
+          refreshGo();
+        });
+
+        // 编码阶段没有细粒度进度回调（库内部一次性写完），用阶段 + 缓慢爬升表达真实感
+        var creepTimer = null;
+        function startCreep(from, to) {
+          stopCreep();
+          var cur = from;
+          creepTimer = setInterval(function () {
+            if (cur < to) { cur = Math.min(to, cur + Math.max(0.4, (to - cur) * 0.06)); fill.style.width = cur.toFixed(1) + '%'; }
+          }, 400);
+        }
+        function stopCreep() { if (creepTimer) { clearInterval(creepTimer); creepTimer = null; } }
+
+        goBtn.addEventListener('click', function () {
+          if (busy || !picked) return;
+          busy = true; refreshGo();
+          list.innerHTML = '';
+          prog.classList.remove('hidden');
+          fill.style.width = '2%';
+          st.textContent = '准备转换…';
+
+          window.LocalConvert.convert(picked, target, function (phase, pct) {
+            st.textContent = phase + '…';
+            // ★ 进度诚实化（2026-10-24）：原实现中段用定时器"假爬升"到 92%，但引擎只回报
+            //   5/25/100 三档，中段其实卡在 wasm 编译/编码，虚假百分比误导用户。现改为：
+            //   ≤25 显真实百分比；中段停在 30% 仅以文案说明阶段；=100 才满格。
+            if (pct <= 25) { stopCreep(); fill.style.width = Math.max(2, pct) + '%'; }
+            else if (pct >= 100) { stopCreep(); fill.style.width = '100%'; }
+            else { stopCreep(); fill.style.width = '30%'; }
+          }).then(function (r) {
+            stopCreep(); fill.style.width = '100%';
+            st.textContent = '✅ 转换完成（' + (r.bytes / 1048576).toFixed(1) + ' MB，耗时 ' + (r.ms / 1000).toFixed(1) + 's）';
+
+            // 存进「本地模型目录」→ 首页网格立即可见、离线可用
+            var id = 'conv:' + Date.now() + ':' + Math.random().toString(36).slice(2, 7);
+            var rec = {
+              id: id,
+              name: r.name,
+              format: r.fmt,
+              ext: r.fmt,
+              size: r.bytes,
+              blob: r.blob,
+              platform: 'local-convert'
+            };
+            return window.LocalModels.save(rec).then(function () {
+              list.innerHTML =
+                '<div class="next-step">已保存到<b>本地模型目录</b>：' + r.name +
+                  '（' + (r.bytes / 1048576).toFixed(1) + ' MB）<br/>可以直接打开，或回首页网格查看。</div>' +
+                '<div style="display:flex;gap:8px;margin-top:8px">' +
+                  '<button id="convOpen" class="btn-primary sm" style="flex:1;cursor:pointer">打开模型</button>' +
+                  '<a class="btn-primary sm" style="flex:1;text-align:center;text-decoration:none;line-height:2" ' +
+                    'href="index.html?v=' + BUILD_VERSION + '">去首页</a></div>';
+              var ob = list.querySelector('#convOpen');
+              if (ob) ob.addEventListener('click', function () {
+                // 走本地预览层的公开入口（openLocalViewer 在其 IIFE 内私有，跨面板不可见）
+                if (typeof window.__wbOpenLocalById === 'function') {
+                  window.__wbOpenLocalById(id);
+                } else {
+                  showToast('预览层未就绪，请返回重进本页');
+                }
+              });
+              showToast('转换完成，已存入本地目录');
+            });
+          }).catch(function (err) {
+            stopCreep(); fill.style.width = '0%';
+            st.textContent = '❌ 转换失败：' + humanErr(err);
+            showToast('转换失败：' + humanErr(err));
+          }).then(function () {
+            busy = false; refreshGo();
+          });
+        });
+
+        refreshGo();
+      }
+
+      // ════════════════════════════════════════════════
+      // ═══ 视频抽帧：接通 POST /api/v1/media/extract-frames ═══
+      //   后端契约（app/api/v1/media.py:1302，轮询模式，免鉴权）：
+      //     FormData{ files, output_format, frame_rate, max_frames, mode, angle_step }
+      //     → { task_id } ⇒ 轮询 GET /api/v1/media/tasks/{task_id}
+      //       → { status, percent, count, frames[], zip_url, error }
+      // ════════════════════════════════════════════════
+      function initFrameLogic() {
+        var fileEl = subBody.querySelector('#frameFile');
+        var prog = subBody.querySelector('#frameProgress'), fill = subBody.querySelector('#frameBarFill');
+        var st = subBody.querySelector('#frameStatus'), list = subBody.querySelector('#frameList');
+        var startEl = subBody.querySelector('#frameStartSec');
+        var endEl = subBody.querySelector('#frameEndSec');
+        var goBtn = subBody.querySelector('#frameGo');
+        var fileDesc = subBody.querySelector('#frameFileDesc');
+        var goDesc = subBody.querySelector('#frameGoDesc');
+        var rateEl = subBody.querySelector('#frameRate'), maxEl = subBody.querySelector('#frameMax');
+        var previewEl = subBody.querySelector('#framePreview'), seekRow = subBody.querySelector('#frameSeekRow');
+        var curTimeEl = subBody.querySelector('#frameCurTime');
+        var setStartBtn = subBody.querySelector('#frameSetStart'), setEndBtn = subBody.querySelector('#frameSetEnd');
+        var rangeRow = subBody.querySelector('#frameRangeRow'), rangeText = subBody.querySelector('#frameRangeText');
+        var pickCard = subBody.querySelector('#framePickCard');
+        var pickedRow = subBody.querySelector('#framePickedRow'), pickedName = subBody.querySelector('#framePickedName');
+        var replaceBtn = subBody.querySelector('#frameReplaceBtn');
+        var stop = false, uploading = false, picked = null, duration = 0, pickedUrl = null;
+        var frames = [];   // ★ 离线抽帧结果（Blob 数组），供预览网格/下载/分享复用
+        var actionsEl = subBody.querySelector('#frameActions');
+        var dlAllBtn = subBody.querySelector('#frameDownloadAll');
+        var shareBtn = subBody.querySelector('#frameShare');
+
+        // ── 抽帧结果 7 天保留（2026-10-24，用户反馈）──
+        //   抽完自动存 IndexedDB，重新打开面板可从「最近抽帧」一键回看/下载/分享，
+        //   避免"抽完没看到结果就没了"。超过 7 天的记录在打开面板时自动清理。
+        var FDB_NAME = 'web3d_frame_sets', FDB_VER = 1, FSTORE = 'frameSets';
+        var SEVEN_DAYS = 7 * 24 * 3600 * 1000;
+        function fOpen() {
+          return new Promise(function (res, rej) {
+            if (typeof indexedDB === 'undefined') { rej(new Error('no-idb')); return; }
+            var rq = indexedDB.open(FDB_NAME, FDB_VER);
+            rq.onupgradeneeded = function () {
+              if (!rq.result.objectStoreNames.contains(FSTORE)) rq.result.createObjectStore(FSTORE, { keyPath: 'id' });
+            };
+            rq.onsuccess = function () { res(rq.result); };
+            rq.onerror = function () { rej(rq.error); };
+          });
+        }
+        function fTx(mode, fn) {
+          return fOpen().then(function (db) {
+            return new Promise(function (res, rej) {
+              var t = db.transaction(FSTORE, mode);
+              var rq = fn(t.objectStore(FSTORE));
+              t.oncomplete = function () { res(rq && rq.result); };
+              t.onerror = function () { rej(t.error); };
+            });
+          });
+        }
+        function fPut(rec) { return fTx('readwrite', function (s) { return s.put(rec); }); }
+        function fAll() { return fTx('readonly', function (s) { return s.getAll(); }); }
+        function fDel(id) { return fTx('readwrite', function (s) { return s['delete'](id); }); }
+        function renderRecent() {
+          var box = subBody.querySelector('#frameRecentBox'), lst = subBody.querySelector('#frameRecentList');
+          if (!box || !lst) return;
+          fAll().then(function (recs) {
+            var now = Date.now(), keep = [], stale = [];
+            (recs || []).forEach(function (r) { ((now - r.createdAt) <= SEVEN_DAYS ? keep : stale).push(r); });
+            stale.forEach(function (r) { fDel(r.id); });
+            keep.sort(function (a, b) { return b.createdAt - a.createdAt; });
+            if (!keep.length) { box.style.display = 'none'; lst.innerHTML = ''; return; }
+            box.style.display = '';
+            lst.innerHTML = keep.map(function (r) {
+              var d = new Date(r.createdAt);
+              var t = (d.getMonth() + 1) + '-' + d.getDate() + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+              return '<div class="lib-item" data-id="' + r.id + '">' +
+                '<span class="li-ico">🖼</span>' +
+                '<span class="li-name">' + r.videoName + '</span>' +
+                '<span class="li-size">' + r.count + ' 帧 · ' + t + '</span></div>';
+            }).join('');
+            lst.querySelectorAll('.lib-item').forEach(function (el) {
+              el.addEventListener('click', function () {
+                var id = el.getAttribute('data-id');
+                fAll().then(function (rs) {
+                  var r = (rs || []).filter(function (x) { return x.id === id; })[0];
+                  if (!r) { showToast('该记录已过期清理'); return; }
+                  frames = r.frames || [];
+                  renderThumbGrid(frames);
+                  if (actionsEl) actionsEl.classList.remove('hidden');
+                  showToast('已加载 ' + frames.length + ' 帧（' + r.videoName + '）');
+                });
+              });
+            });
+          });
+        }
+        renderRecent();
+
+        // ★ 2026-10-25（用户反馈）：分段切换——两个标签各自对应一个 pane，只显示一个；
+        //   默认停在「时间范围」（整段已选好），点「⚙」才切到帧率/格式（左右并排）。
+        (function initFrameTabs() {
+          var tabRange = subBody.querySelector('#frameTabRange'),
+              tabParams = subBody.querySelector('#frameTabParams'),
+              paneRange = subBody.querySelector('#framePaneRange'),
+              paneParams = subBody.querySelector('#framePaneParams');
+          function refreshTabTexts() {
+            var rt = subBody.querySelector('#frameRangeText');
+            var t1 = subBody.querySelector('#frameTabRangeText');
+            var t2 = subBody.querySelector('#frameTabParamsText');
+            var fr = subBody.querySelector('#frameRate'), ff = subBody.querySelector('#frameFormat');
+            if (t1 && rt) t1.textContent = rt.textContent || '整段';
+            if (t2 && fr && ff) t2.textContent = (parseInt(fr.value, 10) || 2) + ' FPS · ' + (ff.value || 'jpg').toUpperCase();
+          }
+          function show(which) {
+            if (paneRange) paneRange.style.display = which === 'range' ? '' : 'none';
+            if (paneParams) paneParams.style.display = which === 'params' ? '' : 'none';
+            if (tabRange) tabRange.classList.toggle('on', which === 'range');
+            if (tabParams) tabParams.classList.toggle('on', which === 'params');
+            refreshTabTexts();
+          }
+          if (tabRange) tabRange.addEventListener('click', function () { show('range'); });
+          if (tabParams) tabParams.addEventListener('click', function () { show('params'); });
+          show('range');   // 默认时间范围
+        })();
+
+        function fmtSec(s) {
+          if (!s || s <= 0 || !isFinite(s)) return '0:00';
+          var m = Math.floor(s / 60), sec = Math.floor(s % 60);
+          return m + ':' + (sec < 10 ? '0' : '') + sec;
+        }
+
+        // 文件摘要：大卡的 ac-desc 与紧凑行（选中后）同步显示同一段文案
+        function setFileDesc(t) {
+          fileDesc.textContent = t;
+          if (pickedName) pickedName.textContent = t;
+        }
+
+        // 读视频时长（用于预填"结束时间"）。读不出返回 0 ⇒ 交给后端按整段兜底。
+        // ★ 改为复用 pickedUrl（预览播放器同源），不再自己造 URL 又立刻 revoke。
+        function readDuration(url, cb) {
+          var done = false;
+          function fin(d) {
+            if (done) return; done = true;
+            // ★ duration 有三种"假值"必须一律当读不出，否则后面全崩坏：
+            //   · Infinity —— 无 Duration 头的 WebM（手机录屏/MediaRecorder 常见）、直播流
+            //                 ⇒ 若不拦，endEl.value 会被写成 "Infinity"（number 框显示为空），
+            //                   预估帧数还会虚报到上限 60，用户以为要抽 60 帧。
+            //   · NaN      —— 元数据损坏
+            //   · 0/负数   —— 未就绪
+            cb(isFinite(d) && d > 0 ? d : 0);
+          }
+          try {
+            var v = document.createElement('video');
+            v.preload = 'metadata';
+            v.onloadedmetadata = function () { fin(v.duration); };
+            v.onerror = function () { fin(0); };
+            v.src = url;
+            setTimeout(function () { fin(0); }, 4000);   // 元数据读不出的兜底
+          } catch (e) { fin(0); }
+        }
+
+        function estimateCount() {
+          var a = parseFloat(startEl.value); if (!isFinite(a) || a < 0) a = 0;
+          var b = duration > 0 ? duration : (parseFloat(endEl.value) || 0);
+          var span = Math.max(0, b - a);
+          var fps = parseFloat(rateEl.value) || 2;
+          var cap = parseInt(maxEl.value || 60, 10) || 60;
+          return Math.max(1, Math.min(cap, Math.round(span * fps)));
+        }
+
+        // 「时间范围」行右侧摘要：与起/止数字框同源（数字框已隐藏但仍是唯一数据源）
+        function refreshRangeText() {
+          if (!rangeText) return;
+          var a = parseFloat(startEl.value); if (!isFinite(a) || a < 0) a = 0;
+          var b = parseFloat(endEl.value); if (!isFinite(b) || b <= 0) b = 0;
+          rangeText.textContent = (b > 0) ? (fmtSec(a) + ' ~ ' + fmtSec(b))
+                                : (a > 0 ? fmtSec(a) + ' ~ 结尾' : '整段');
+        }
+
+        function refreshGoDesc() {
+          refreshRangeText();
+          if (!picked) { goDesc.textContent = '按设定的时间范围与帧率抽取'; return; }
+          var a = parseFloat(startEl.value) || 0;
+          var b = parseFloat(endEl.value); if (!isFinite(b) || b <= 0) b = duration;
+          if (b > 0 && b > a) goDesc.textContent = '抽取 ' + fmtSec(a) + ' ~ ' + fmtSec(b) + '，约 ' + estimateCount() + ' 帧';
+          else goDesc.textContent = '抽取整段（约 ' + estimateCount() + ' 帧）';
+        }
+
+        goBtn.addEventListener('click', function () {
+          if (!picked || uploading) return;
+          var s0 = parseFloat(startEl.value); if (!isFinite(s0) || s0 < 0) s0 = 0;
+          var s1 = parseFloat(endEl.value); if (!isFinite(s1) || s1 < 0) s1 = 0;
+          if (s1 > 0 && s1 <= s0) { showToast('结束时间必须大于起始时间'); return; }
+          if (duration > 0 && s1 > duration + 0.5) { showToast('结束时间超过视频时长 ' + fmtSec(duration)); return; }
+          startUpload(s0, s1);
+        });
+
+        subBody.querySelector('#frameCancel').addEventListener('click', function () {
+          stop = true; prog.classList.add('hidden'); st.textContent = '已取消';
+        });
+
+        // 选视频 ⇒ 只选不传：先读时长预填"结束时间"，让用户确认范围后再点「开始抽帧」
+        fileEl.addEventListener('change', function (e) {
+          var file = e.target.files && e.target.files[0];
+          if (!file || uploading) return;
+          picked = file; duration = 0;
+          // ★ 预览：旧 URL 先回收，再给新视频建 URL —— 播放器与时长探测共用一个，
+          //   避免此前"造了就 revoke"导致没法同时喂给 <video>
+          if (pickedUrl) { try { URL.revokeObjectURL(pickedUrl); } catch (err) {} }
+          pickedUrl = URL.createObjectURL(file);
+          if (previewEl) {
+            previewEl.src = pickedUrl;
+            previewEl.style.display = 'block';
+            seekRow.style.display = 'flex';
+          }
+          // 大卡 → 紧凑摘要行（本地名随选中即时上屏），预览成为主体
+          if (pickCard) pickCard.style.display = 'none';
+          if (pickedRow) pickedRow.style.display = 'flex';
+          setFileDesc(file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB）');
+          goDesc.textContent = '正在读取时长…';
+          goBtn.style.display = 'block';
+          readDuration(pickedUrl, function (d) {
+            duration = d;
+            if (d > 0) {
+              endEl.value = String(Math.round(d * 10) / 10);
+              setFileDesc(file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB，时长 ' + fmtSec(d) + '）');
+            } else {
+              setFileDesc(file.name + '（' + (file.size / 1048576).toFixed(1) + ' MB，时长未知）');
+            }
+            refreshGoDesc();
+          });
+        });
+
+        [startEl, endEl, rateEl, maxEl].forEach(function (el) {
+          if (el) el.addEventListener('input', refreshGoDesc);
+        });
+
+        // ★ 预览播放器：拖动到目标画面 ⇒ 实时显示当前时间；
+        //   点「设为起始 / 设为结束」把当前帧秒数写入时间范围（用户不再盲填数字）。
+        if (previewEl) {
+          previewEl.addEventListener('timeupdate', function () {
+            if (curTimeEl) curTimeEl.textContent = fmtSec(previewEl.currentTime);
+          });
+          function markSet(btn, other) {
+            try { btn.classList.add('frame-set-on'); other.classList.remove('frame-set-on'); } catch (e) {}
+          }
+          setStartBtn.addEventListener('click', function () {
+            startEl.value = previewEl.currentTime.toFixed(1);
+            if (curTimeEl) curTimeEl.textContent = fmtSec(previewEl.currentTime);
+            markSet(setStartBtn, setEndBtn);
+            refreshGoDesc();
+          });
+          setEndBtn.addEventListener('click', function () {
+            endEl.value = previewEl.currentTime.toFixed(1);
+            if (curTimeEl) curTimeEl.textContent = fmtSec(previewEl.currentTime);
+            markSet(setEndBtn, setStartBtn);
+            refreshGoDesc();
+          });
+        }
+
+        // ★「替换」：选错重选入口。先清 input.value ⇒ 即使重选同一个文件也会触发 change。
+        if (replaceBtn) replaceBtn.addEventListener('click', function () {
+          try { fileEl.value = ''; } catch (e) {}
+          fileEl.click();
+        });
+
+        // ★「时间范围」行点击（替代原起/止数字框）：
+        //   未选视频 → 直接弹选视频框；已选 → 平滑定位到视频画面并高亮「设为起/止」一行，
+        //   引导用户在画面上选取起止（setStart/setEnd 写回隐藏数字框，逻辑零改动）。
+        if (rangeRow) rangeRow.addEventListener('click', function () {
+          if (!picked) { fileEl.click(); return; }
+          try { previewEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+          catch (e) { previewEl.scrollIntoView(); }
+          if (seekRow) {
+            seekRow.classList.remove('frame-seek-flash');
+            void seekRow.offsetWidth;   // 强制 reflow 重启动画
+            seekRow.classList.add('frame-seek-flash');
+            setTimeout(function () { seekRow.classList.remove('frame-seek-flash'); }, 1600);
+          }
+        });
+
+        // ★ 2026-10-24：视频抽帧改为手机本地离线（不再依赖后端 extract-frames）。
+        //   隐藏 <video> 按目标 fps 逐帧 seek → canvas.drawImage → toBlob 导出，纯前端、零上传、零后端。
+        //   抽完渲染预览网格 + 显示「下载压缩帧 / 分享到微信」按钮。
+        function startUpload(s0, s1) {
+          uploading = true; stop = false; frames = []; clearThumbs();
+          prog.classList.remove('hidden'); fill.style.width = '0%';
+          st.textContent = '离线抽帧中…（不联网）';
+          list.innerHTML = '';
+          if (actionsEl) actionsEl.classList.add('hidden');
+          var fmtSel = subBody.querySelector('#frameFormat');
+          var fmt = (fmtSel && fmtSel.value) || 'jpg';
+          var fps = parseFloat(rateEl.value) || 2;
+          var cap = parseInt(maxEl.value || 60, 10) || 60;
+          var a = s0, b = (s1 > s0 ? s1 : (duration > 0 ? duration : s0 + 1));
+          var span = Math.max(0, b - a);
+          var total = Math.max(1, Math.min(cap, Math.round(span * fps)));
+          if (total <= 0) { st.textContent = '时间范围无效'; uploading = false; return; }
+          var mime = fmt === 'png' ? 'image/png' : (fmt === 'webp' ? 'image/webp' : 'image/jpeg');
+          var q = fmt === 'png' ? undefined : 0.85;
+          var v = document.createElement('video');
+          v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = pickedUrl;
+          var cv = document.createElement('canvas'); var ctx = cv.getContext('2d');
+          function seekTo(t, done) {
+            var onSeek = function () { v.removeEventListener('seeked', onSeek); setTimeout(done, 60); };
+            v.addEventListener('seeked', onSeek);
+            try { v.currentTime = t; } catch (e) { done(); }
+          }
+          function finish() {
+            uploading = false; fill.style.width = '100%';
+            st.textContent = '✅ 离线抽帧完成，共 ' + frames.length + ' 帧';
+            renderThumbGrid(frames, fmt);
+            if (actionsEl) actionsEl.classList.remove('hidden');
+            showToast('抽帧完成（本地，未联网）');
+            // ★ 7 天保留：写入 IndexedDB，之后打开面板可从「最近抽帧」回看/下载/分享
+            fPut({
+              id: 'fs_' + Date.now(),
+              videoName: (picked && picked.name) || 'video',
+              fmt: fmt, fps: fps, count: frames.length,
+              createdAt: Date.now(),
+              frames: frames.slice()
+            }).then(renderRecent).catch(function () {});
+          }
+          var i = 0;
+          function step() {
+            if (stop) { uploading = false; st.textContent = '已取消'; return; }
+            if (i >= total) { finish(); return; }
+            var t = a + (total <= 1 ? 0 : span * i / (total - 1));
+            seekTo(t, function () {
+              if (stop) { uploading = false; return; }
+              try {
+                cv.width = v.videoWidth || 640; cv.height = v.videoHeight || 360;
+                ctx.drawImage(v, 0, 0, cv.width, cv.height);
+                cv.toBlob(function (blob) {
+                  if (blob) frames.push({ blob: blob, idx: i, fmt: fmt });
+                  i++; fill.style.width = Math.round(i / total * 100) + '%';
+                  st.textContent = '抽帧中 ' + i + '/' + total;
+                  if (!stop) setTimeout(step, 30);
+                }, mime, q);
+              } catch (e) { i++; if (!stop) setTimeout(step, 30); }
+            });
+          }
+          v.addEventListener('loadeddata', step);
+          v.addEventListener('error', function () { st.textContent = '视频解码失败'; uploading = false; });
+        }
+
+        // ★ 预览网格：抽出的帧渲染进 #frameList，三列方形网格 + 点击应用内全屏预览
+        //   （2026-10-24：原实现 54px 内联小图 + window.open('_blank')——WebView 新开窗口
+        //   没有返回键，用户点开图片后只能杀 App 退出。改为 lightbox + 右上角关闭。）
+        var thumbUrls = [];
+        function clearThumbs() {
+          thumbUrls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+          thumbUrls = [];
+        }
+        function openLightbox(url) {
+          var lb = document.createElement('div');
+          lb.className = 'img-lightbox';
+          var img = document.createElement('img'); img.src = url;
+          var btn = document.createElement('button'); btn.className = 'lb-close'; btn.textContent = '✕';
+          lb.appendChild(img); lb.appendChild(btn);
+          lb.addEventListener('click', function (e) {
+            if (e.target === lb || e.target === btn) { document.body.removeChild(lb); }
+          });
+          document.body.appendChild(lb);
+        }
+        function renderThumbGrid(items) {
+          if (!list) return;
+          clearThumbs();
+          list.innerHTML = '';
+          list.classList.add('frame-grid');
+          items.forEach(function (f, i) {
+            var u = URL.createObjectURL(f.blob);
+            thumbUrls.push(u);
+            var img = document.createElement('img');
+            img.src = u;
+            img.alt = '第 ' + (i + 1) + ' 帧';
+            img.onclick = function () { openLightbox(u); };
+            list.appendChild(img);
+          });
+        }
+
+        // ★ 把抽出的帧打包成单个 ZIP（fflate，零后端），便于下载/分享到微信
+        function buildZip() {
+          var files = {};
+          var chain = Promise.resolve();
+          frames.forEach(function (f, i) {
+            // ★ 用抽帧时记录的真实格式（f.fmt），而非当前 #frameFormat 下拉值：
+            //   用户抽完后再改下拉会导致 zip 内扩展名与内容不符（S5 修复）
+            var ext = f.fmt || (subBody.querySelector('#frameFormat') || {}).value || 'jpg';
+            chain = chain.then(function () {
+              return f.blob.arrayBuffer().then(function (ab) {
+                files['frame_' + (i + 1) + '.' + ext] = new Uint8Array(ab);
+              });
+            });
+          });
+          return chain.then(function () {
+            return new Promise(function (res, rej) {
+              // ★ 2026-10-24 真机修复：改用 zipSync（同步版）。异步 fflate.zip 内部依赖 Web
+              //   Worker，而本 UMD 构建的 fallback 用 Node 专属 setImmediate——真机 WebView
+              //   Worker 失败时静默死掉、回调永不触发（表现为"下载/分享点了没反应"）。
+              //   zipSync 纯同步、无 Worker、无 setImmediate，路径唯一且可靠。
+              try { res(fflate.zipSync(files, { level: 6 })); }
+              catch (e) { rej(e); }
+            });
+          });
+        }
+        function u8ToB64(u8) {
+          var s = '';
+          for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+          return btoa(s);
+        }
+        // ★ 下载：Android WebView 的 <a download> 无效（无系统下载管理器，点了"没反应"）。
+        //   改用 @capacitor/filesystem 写进「文档」目录——真实落盘、文件管理器可见，等价于下载。
+        //   无插件（纯浏览器自检）时回退 <a download>。
+        if (dlAllBtn) dlAllBtn.addEventListener('click', function () {
+          if (!frames.length || dlAllBtn.disabled) return;
+          dlAllBtn.disabled = true; var old = dlAllBtn.innerHTML; dlAllBtn.innerHTML = '打包中';
+          buildZip().then(function (z) {
+            var Cap = window.Capacitor;
+            var FS = Cap && Cap.Plugins && Cap.Plugins.Filesystem;
+            if (!FS) {
+              var u = URL.createObjectURL(new Blob([z], { type: 'application/zip' }));
+              var a = document.createElement('a'); a.href = u; a.download = 'frames.zip';
+              document.body.appendChild(a); a.click(); a.remove();
+              setTimeout(function () { URL.revokeObjectURL(u); }, 2000);
+              showToast('已下载 frames.zip（' + frames.length + ' 帧）');
+              return;
+            }
+            return FS.writeFile({
+              path: 'frames_' + Date.now() + '.zip',
+              data: u8ToB64(z),
+              directory: 'DOCUMENTS',
+              recursive: true
+            }).then(function (r) {
+              showToast('已保存到文档目录（文件管理器可打开）：' + (r.uri || 'frames.zip'));
+            });
+          }).catch(function (e) { showToast('保存失败：' + ((e && e.message) || e)); })
+            .finally(function () { dlAllBtn.disabled = false; dlAllBtn.textContent = old; });
+        });
+        // ★ 分享到微信：打包 ZIP → @capacitor/filesystem 写缓存目录（原生分享不接受 Blob）→ @capacitor/share 系统面板选微信
+        if (shareBtn) shareBtn.addEventListener('click', function () {
+          if (!frames.length || shareBtn.disabled) return;   // ★ 与下载对称：空结果/重复点击不触发（S1 修复）
+          var Cap = window.Capacitor;
+          var Share = Cap && Cap.Plugins && Cap.Plugins.Share;
+          var FS = Cap && Cap.Plugins && Cap.Plugins.Filesystem;
+          if (!Share) { showToast('分享需安装 @capacitor/share 插件并重新打包 APK'); return; }
+          if (!FS) { showToast('分享需安装 @capacitor/filesystem 插件并重新打包 APK'); return; }
+          shareBtn.disabled = true; var old = shareBtn.innerHTML; shareBtn.innerHTML = '打包中';
+          buildZip().then(function (z) {
+            // ★ 用 base64 写盘（原生 Filesystem 的可靠接口），避免个别机型对 Blob data 不识别导致分享静默失败。
+            //   （此前为绕 OOM 用 Blob，但真机兼容性差；普通抽帧 zip 仅数 MB，base64 无压力。）
+            return FS.writeFile({
+              path: 'frames_' + Date.now() + '.zip',
+              data: u8ToB64(z),
+              directory: 'CACHE',
+              recursive: true
+            }).then(function (r) {
+              return Share.share({ title: '抽帧结果', files: [r.uri], dialogTitle: '分享到微信' });
+            });
+          }).catch(function (e) { showToast('分享失败：' + ((e && e.message) || e)); })
+            .finally(function () { shareBtn.disabled = false; shareBtn.innerHTML = old; });
+        });
+
+        function doUpload(s0, s1) {
+          var fd = new FormData();
+          fd.append('files', picked);
+          fd.append('output_format', subBody.querySelector('#frameFormat').value);
+          fd.append('max_frames', maxEl.value || 60);
+          // ★ 用户定案（2026-10-15）：「抽帧方式」切换属多余 UI，已移除 ⇒ 恒为时间均匀模式。
+          //   （注：后端 time 模式本身不做模糊/去重过滤，这是后端既有行为，本轮不碰后端。）
+          fd.append('mode', 'time');
+          fd.append('frame_rate', rateEl.value || 2);
+          // ★ 起止时间（纯秒数）：后端 _parse_time 直接吃；0/空/≤start/超长 均由后端兜底到整段
+          fd.append('time_start', String(s0));
+          fd.append('time_end', String(s1));
+          fetch(CFG.mediaUrl('/extract-frames'), { method: 'POST', body: fd })
+            .then(function (r) {
+              if (r.status === 413) throw new Error('视频过大（后端上限 1GB）');
+              if (!r.ok) return r.json().catch(function () { throw new Error('HTTP ' + r.status); })
+                .then(function (j) { throw new Error(j.detail || ('HTTP ' + r.status)); });
+              return r.json();
+            })
+            .then(function (j) { return poll(j.task_id); })
+            .catch(function (err) { st.textContent = '失败：' + humanErr(err); showToast('抽帧失败：' + humanErr(err)); })
+            .finally(function () { uploading = false; });
+        }
+
+        function poll(taskId) {
+            return fetch(CFG.mediaUrl('/tasks/' + taskId))
+              .then(function (r) { if (!r.ok) throw new Error('状态查询 HTTP ' + r.status); return r.json(); })
+              .then(function (s) {
+                if (stop) return null;
+                fill.style.width = (s.percent || 0) + '%';
+                st.textContent = s.phase === 'extract'
+                  ? '抽帧中 ' + (s.current_frame || 0) + '/' + (s.total_frames || '?') + '（' + (s.percent || 0) + '%）'
+                  : (s.status === 'processing' ? '处理中…（' + (s.percent || 0) + '%）' : s.status);
+                if (s.status === 'done' || s.status === 'completed') {
+                  fill.style.width = '100%';
+                  st.textContent = '✅ 抽帧完成，共 ' + (s.count || (s.frames && s.frames.length) || 0) + ' 帧';
+                  renderFrames(s, taskId);
+                  showToast('抽帧完成');
+                  return null;
+                }
+                if (s.status === 'failed' || s.error) throw new Error(s.error || '抽帧失败');
+                return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return poll(taskId); });
+              });
+        }
+
+        function renderFrames(s, taskId) {
+          var html = '';
+          var frames = s.frames || [];
+          // ★ 2026-10-15：原来是「只显示前 8 张」的横向条 —— 抽了 60 帧却只能核对 8 张。
+          //   改为完整网格（可滚动 + 懒加载），抽了多少就能看到多少。
+          if (frames.length) {
+            html += '<div class="frame-grid">';
+            for (var i = 0; i < frames.length; i++) {
+              var u = frames[i]; if (typeof u === 'object') u = u.url || u.filename || '';
+              if (!/^https?:\/\//.test(u)) u = CFG.mediaUrl('/frames/' + taskId + '/' + String(u).split('/').pop());
+              html += '<img class="frame-thumb" loading="lazy" src="' + u + '"/>';
+            }
+            html += '</div>';
+          }
+          // ★ 2026-10-13：ZIP 下载原来是「跨源 http 链接 + download 属性」，这是**无效的**：
+          //   HTML 的 download 属性只对**同源**或 blob:/data: 生效。后端地址（如
+          //   http://192.168.x.x:8000）与页面（capacitor:// 或 file://）不同源 ⇒ 浏览器
+          //   直接忽略 download，把这次点击当成**导航** ⇒ 手机上表现为跳到一堆二进制乱码，
+          //   而不是保存文件。且后端是"现打 ZIP"，几秒到几十秒内点了毫无反馈，用户以为坏了。
+          //   修法：先 fetch 成 blob，再用**同源 blob URL** 触发下载，并全程给状态反馈。
+          // ★ 2026-10-15：手机上抽完帧的终点是**把包发出去**（微信等），只有下载没有转发的话
+          //   用户还得自己去文件管理器翻包再手动发 ⇒ 下载与转发并排，一条路径走完。
+          if (s.zip_url) html += '<div class="frame-acts">' +
+            '<button id="frameZip" type="button" class="btn-primary sm">下载 ZIP</button>' +
+            '<button id="frameShare" type="button" class="btn-primary sm">转发分享</button>' +
+            '</div>';
+          // ★ 2026-10-16：抽帧不再是终点——手机端就地训练，不必把包搬到电脑。
+          //   后端 POST /api/v1/generation/opensplat 收多图（免鉴权），
+          //   于是「抽完这批帧 → 直接训练 → 模型存进手机 → 离线看」在手机上一次走完。
+          //   帧已在服务端，这里按需回取成 Blob 再上传（手机流量可控：每帧通常几十 KB）。
+          html += '<button id="frameTrain" type="button" class="action-card primary" ' +
+            'style="width:100%;margin-top:8px;cursor:pointer;font:inherit;text-align:left">' +
+            '<span class="ac-ico">🧠</span><span class="ac-title">用这 ' + (s.count || frames.length || 0) +
+            ' 帧训练 3D 模型</span>' +
+            '<span class="ac-desc">手机端直接训练，产出模型自动存进本地目录</span></button>';
+          html += '<div class="next-step">图片序列是 <b>3DGS 训练（OpenSplat）</b> 的输入。' +
+            '点上方按钮可在手机上直接训练；也可下载 / 转发 ZIP 到电脑端再训练。</div>';
+          list.innerHTML = html;
+
+          function zipName() { return 'frames_' + taskId + '.zip'; }
+          function fetchZip() {
+            return fetch(CFG.resolveUrl(s.zip_url)).then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.blob();
+            });
+          }
+          // 同源 blob URL ⇒ download 属性这次才真的生效（跨源 http 链接的 download 会被忽略）
+          function downloadBlob(blob, fname) {
+            var u = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = u; a.download = fname; a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(u); }, 60000);   // 给系统下载器留足时间
+          }
+          function fmtSize(b) {
+            return window.LocalModels ? window.LocalModels.fmtSize(b) : (b / 1048576).toFixed(1) + ' MB';
+          }
+
+          var zipBtn = list.querySelector('#frameZip');
+          if (zipBtn) zipBtn.addEventListener('click', function () {
+            if (zipBtn.disabled) return;
+            zipBtn.disabled = true;
+            zipBtn.textContent = '打包中…（帧越多越久）';
+            fetchZip().then(function (blob) {
+              downloadBlob(blob, zipName());
+              zipBtn.textContent = '已触发下载（' + fmtSize(blob.size) + '）';
+              showToast('ZIP 已下载：' + fmtSize(blob.size));
+            }).catch(function (err) {
+              zipBtn.disabled = false;
+              zipBtn.textContent = '下载失败，点此重试';
+              showToast('ZIP 下载失败：' + humanErr(err));
+            });
+          });
+
+          // ★ 转发分享：优先 Web Share API 把 ZIP 直接交给系统面板（微信就在里面）；
+          //   设备不支持文件分享 ⇒ **回落到下载**，绝不静默失败让用户以为坏了。
+          //   AbortError = 用户主动取消分享，属于正常路径，不算失败。
+          // ★ 手机端就地训练：把本次抽出的帧回取成 Blob 再喂给训练端点。
+          //   帧 URL 已在服务端，回取只是几百 KB 级，远比"把 ZIP 搬去电脑"省事。
+          var trainBtn = list.querySelector('#frameTrain');
+          if (trainBtn) trainBtn.addEventListener('click', function () {
+            if (trainBtn.dataset.busy === '1') return;
+            if (!window.Train3DGS) { showToast('训练模块未加载'); return; }
+            trainBtn.dataset.busy = '1';
+            trainBtn.querySelector('.ac-title').textContent = '正在回取帧…';
+            var urls = frames.map(function (f) {
+              var u = (typeof f === 'object') ? (f.url || f.filename || '') : f;
+              return /^https?:\/\//.test(u) ? u : CFG.mediaUrl('/frames/' + taskId + '/' + String(u).split('/').pop());
+            });
+            Promise.all(urls.map(function (u) {
+              return fetch(u).then(function (r) { return r.ok ? r.blob() : null; }).catch(function () { return null; });
+            })).then(function (blobs) {
+              var ok = blobs.filter(Boolean);
+              // ★ 后端硬约束（实测 400）：少于 8 视角无法重建 ⇒ 抽帧数不够就别浪费一轮上传。
+              if (ok.length < 8) {
+                throw new Error('只有 ' + ok.length + ' 帧，至少需要 8 帧。' +
+                  '请提高「每秒帧数」或放宽时间范围后重新抽帧');
+              }
+              trainBtn.querySelector('.ac-title').textContent = '训练中（' + ok.length + ' 帧）…';
+              return runTraining({
+                files: ok, baseName: (picked && picked.name ? picked.name.replace(/\.[^.]+$/, '') : '抽帧'),
+                st: st, fill: fill, isStop: function () { return stop; },
+              });
+            }).then(function (out) {
+              trainBtn.querySelector('.ac-title').textContent = '✅ 已训练并存入本地目录';
+              st.textContent = '✅ 模型已存入本地目录：' + out.meta.name;
+              showToast('训练完成，模型已存进手机');
+            }).catch(function (err) {
+              trainBtn.dataset.busy = '';
+              trainBtn.querySelector('.ac-title').textContent = '训练失败，点此重试';
+              showToast('训练失败：' + humanErr(err));
+            });
+          });
+
+          var shareBtn = list.querySelector('#frameShare');
+          if (shareBtn) shareBtn.addEventListener('click', function () {
+            if (shareBtn.disabled) return;
+            shareBtn.disabled = true;
+            shareBtn.textContent = '打包中…';
+            fetchZip().then(function (blob) {
+              var file = null;
+              try { file = new File([blob], zipName(), { type: 'application/zip' }); } catch (e) {}
+              if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+                shareBtn.textContent = '正在唤起分享…';
+                return navigator.share({
+                  files: [file],
+                  title: '3DGS 抽帧包 ' + zipName(),
+                  text: '共 ' + (s.count || frames.length || 0) + ' 帧，用于 3DGS（OpenSplat）训练',
+                }).then(function () { shareBtn.textContent = '已转发 ✓'; });
+              }
+              downloadBlob(blob, zipName());
+              shareBtn.textContent = '已下载（设备不支持转发）';
+              showToast('当前设备不支持直接转发，已改为下载');
+            }).catch(function (err) {
+              shareBtn.disabled = false;
+              if (err && err.name === 'AbortError') { shareBtn.textContent = '转发分享'; return; }
+              shareBtn.textContent = '转发失败，重试';
+              showToast('转发失败：' + humanErr(err));
+            });
+          });
+        }
+      }
+
+      // ════════════════════════════════════════════════════════════
+      // ═══ 训练 3D 模型（3DGS / OpenSplat）═══
+      //   后端契约（app/api/v1/generation.py:405，**免鉴权**，实测验证）：
+      //     POST /api/v1/generation/opensplat  FormData{ files[], device, num_threads,
+      //          max_image_size, iters, ai_* } → { uid, status:'processing', ... }
+      //     GET  /api/v1/generation/status/{uid} → { status, progress, message, result_url, step_info }
+      //     产物 = /static-models/opensplat/{uid}.ply（main.py 静态挂载，.ply 在放行扩展名内）
+      //   ★ 这是手机端此前**完全缺失**的一环：抽帧只产出图片，没有任何通往模型的路，
+      //     用户只能把 ZIP 搬去电脑端训练。现在手机上即可闭环：
+      //       拍摄/选视频 →（抽帧）→ 训练 → PLY 存进本地目录 → 离线打开看效果
+      // ════════════════════════════════════════════════════════════
+
+      /** 训练公共执行器：提交 → 轮询 → 下载 PLY → 存本地目录。抽帧面板与训练卡片共用。 */
+      function runTraining(o) {
+        var st = o.st, fill = o.fill;
+        return ensureBackendLive().then(function (base) {
+          if (!base) throw new Error('后端不可达：请确认电脑上的后端已启动');
+          if (o.onStage) o.onStage('已连接后端，正在上传输入…');
+          return window.Train3DGS.run({
+            files: o.files,
+            device: o.device || 'cpu',
+            numThreads: o.numThreads || 4,
+            maxImageSize: o.maxImageSize || 1600,
+            iters: 0,
+            shouldStop: function () { return !!o.isStop(); },
+            onProgress: function (pct, msg, step) {
+              if (fill) fill.style.width = Math.max(2, Math.min(100, pct || 0)) + '%';
+              var t = String(msg || '').replace(/^\[OpenSplat\]\s*/, '') || '训练中…';
+              if (step) t += '（' + step + '）';
+              if (st) st.textContent = t + ' ' + Math.round(pct || 0) + '%';
+            },
+          }).then(function (res) {
+            if (fill) fill.style.width = '100%';
+            if (st) st.textContent = '✅ 训练完成，正在存入手机…';
+            var id = 'train:' + res.uid;
+            var name = (o.baseName || '训练模型') + ' · ' + res.uid.slice(-6);
+            if (!window.LocalModels) throw new Error('本地目录模块未加载');
+            return window.LocalModels.save({
+              id: id, name: name, format: 'ply', ext: 'ply',
+              size: res.size, blob: res.blob, platform: 'OpenSplat 训练',
+            }).then(function (meta) {
+              if (st) st.textContent = '✅ 已存入本地模型目录';
+              return { meta: meta, res: res };
+            });
+          });
+        });
+      }
+
+      function renderTrainPanel() {
+        subBody.innerHTML =
+          // ★ 后端硬约束（实测 generation.py：单图直接 400）——"至少需要 8~30 张不同角度照片，
+          //   或一段环绕视频"。前端必须前置校验，否则用户白等一轮才看到 400。
+          '<div class="panel-hint">选<b>绕拍照片</b>（<b>8~30 张</b>，绕物体一圈不同角度）或' +
+            '<b>一段环绕视频</b>，后端用 <b>OpenSplat</b> 训练成高斯泼溅模型，产出自动' +
+            '<b>存进手机本地目录</b>，之后离线可看。' +
+            '<br/>⚠ 训练在服务端跑（COLMAP + 迭代），通常需要<b>几分钟</b>，请保持网络连通。</div>' +
+          '<label class="action-card primary" for="trainFiles" style="cursor:pointer;display:block;margin-top:12px">' +
+            '<span class="ac-ico">🖼️</span><span class="ac-title">选择照片（可多选）</span>' +
+            '<span class="ac-desc">JPG · PNG；绕物体一圈拍 8~30 张</span></label>' +
+          '<input id="trainFiles" type="file" accept="image/*" multiple style="display:none"/>' +
+          '<label class="action-card" for="trainVideo" style="cursor:pointer;display:block;margin-top:8px">' +
+            '<span class="ac-ico">🎬</span><span class="ac-title">或选一段视频</span>' +
+            '<span class="ac-desc">MP4 / MOV；后端自行抽帧训练</span></label>' +
+          '<input id="trainVideo" type="file" accept="video/*" style="display:none"/>' +
+          '<div id="trainPicked" class="sr-sub" style="margin-top:8px">尚未选择输入</div>' +
+          '<button id="trainGo" type="button" class="action-card primary" ' +
+            'style="display:none;width:100%;margin-top:8px;cursor:pointer;font:inherit;text-align:left">' +
+            '<span class="ac-ico">🧠</span><span class="ac-title">开始训练</span>' +
+            '<span class="ac-desc" id="trainGoDesc">训练完成后自动存入本地模型目录</span></button>' +
+          '<div id="trainProgress" class="conv-progress hidden"><div class="conv-bar"><div id="trainBarFill" class="conv-bar-fill"></div></div>' +
+            '<div class="conv-status-row"><div id="trainStatus" class="conv-status">准备中…</div>' +
+            '<button id="trainCancel" class="conv-cancel" title="取消">×</button></div></div>' +
+          '<div id="trainResult"></div>';
+        initTrainLogic();
+      }
+
+      function initTrainLogic() {
+        var filesEl = subBody.querySelector('#trainFiles');
+        var videoEl = subBody.querySelector('#trainVideo');
+        var pickedEl = subBody.querySelector('#trainPicked');
+        var goBtn = subBody.querySelector('#trainGo');
+        var prog = subBody.querySelector('#trainProgress'), fill = subBody.querySelector('#trainBarFill');
+        var st = subBody.querySelector('#trainStatus'), resultEl = subBody.querySelector('#trainResult');
+        var picked = null;               // { files: [], label: '', baseName: '' }
+        var running = false, stop = false;
+
+        function esc(s) {
+          return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+          });
+        }
+        function setPicked(p) {
+          picked = p;
+          if (!p) { pickedEl.textContent = '尚未选择输入'; goBtn.style.display = 'none'; return; }
+          pickedEl.textContent = p.label;
+          goBtn.style.display = 'block';
+        }
+
+        filesEl.addEventListener('change', function (e) {
+          var fs = Array.prototype.slice.call(e.target.files || []);
+          if (!fs.length) return;
+          setPicked({ files: fs, kind: 'img', label: '已选 ' + fs.length + ' 张照片', baseName: '照片训练' });
+        });
+        videoEl.addEventListener('change', function (e) {
+          var f = e.target.files && e.target.files[0];
+          if (!f) return;
+          setPicked({ files: [f], kind: 'video', label: '已选视频：' + f.name, baseName: f.name.replace(/\.[^.]+$/, '') });
+        });
+
+        subBody.querySelector('#trainCancel').addEventListener('click', function () {
+          stop = true; prog.classList.add('hidden'); st.textContent = '已取消';
+        });
+
+        goBtn.addEventListener('click', function () {
+          if (!picked || running) return;
+          if (!window.Train3DGS) { showToast('训练模块未加载'); return; }
+          // ★ 后端硬约束（实测 400）：单图/少于 8 张无法重建，必须不同角度多视角。
+          //   前端先拦，别让用户上传完才吃到 400。
+          if (picked.kind === 'img' && picked.files.length < 8) {
+            showToast('至少需要 8 张不同角度的照片（当前 ' + picked.files.length + ' 张）');
+            return;
+          }
+          running = true; stop = false;
+          prog.classList.remove('hidden'); fill.style.width = '2%';
+          st.textContent = '正在连接后端…';
+          resultEl.innerHTML = '';
+          runTraining({
+            files: picked.files, baseName: picked.baseName, st: st, fill: fill,
+            isStop: function () { return stop; },
+            onStage: function () {},
+          }).then(function (out) {
+            st.textContent = '✅ 已存入本地模型目录：' + out.meta.name;
+            resultEl.innerHTML =
+              '<div class="next-step">训练完成，产物已保存为 <b>' + esc(out.meta.name) + '</b>（' +
+                esc(window.LocalModels.fmtSize(out.meta.size)) +
+                '）。<br/>可在「本地模型预览」的目录里，或<b>首页网格</b>中离线打开。</div>' +
+              '<button id="trainOpen" type="button" class="btn-primary sm" style="width:100%;margin-top:8px">立即打开查看</button>' +
+              '<a class="btn-primary sm" style="display:block;text-align:center;margin-top:8px" ' +
+                'href="index.html?v=' + BUILD_VERSION + '">去首页网格</a>';
+            var openBtn = resultEl.querySelector('#trainOpen');
+            if (openBtn) openBtn.addEventListener('click', function () {
+              window.LocalModels.objectUrl(out.meta.id).then(function (r) {
+                openLocalViewer(r.url, 'viewer.html', 'ply');
+              }).catch(function (err) { showToast('打开失败：' + ((err && err.message) || err)); });
+            });
+            showToast('训练完成，模型已存进手机');
+          }).catch(function (err) {
+            st.textContent = '失败：' + humanErr(err);
+            showToast('训练失败：' + humanErr(err));
+          }).finally(function () { running = false; });
+        });
+      }
+
+      // ═══ 启动 ═══
+      renderGrid();
+      migrateLegacyToken();     // 老私有键 → AppConfig 统一键，一次性
+      refreshConnBadge();
+
+      // ★ 支持 ?panel=<id> 深链：「我的 → 后端连接 → 去配置」从别的页面直接进连接面板。
+      //   连接 UI 因此只需要存在一处，App 内任何入口都指向它。
+      //   ⚠ 必须等 AppConfig.ready（app-config.json 是异步读取的）：否则此时 getApiBase()
+      //     还是空值，深链到联网面板会被前置守卫误拦 —— 典型的"异步就绪早于使用"坑。
+      var deep = /[?&]panel=([a-z\-]+)\b/.exec(location.search);
+
+      // app-config.json 是异步读取的 ⇒ 读完才知道"内置默认"是否存在，需再刷一次徽标
+      if (CFG.ready) {
+        CFG.ready.then(function() {
+          refreshConnBadge();
+          if (deep) { openSubPageById(deep[1]); return; }
+          if (!api()) showToast('尚未配置后端地址，联网功能需先在「我的 → 后端连接」里填写');
+        });
+      } else if (deep) {
+        openSubPageById(deep[1]);
+      }
+
+    })();
+  </script>
+</body>
+</html>

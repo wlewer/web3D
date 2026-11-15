@@ -1,0 +1,1351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>场景编辑器 · 工具栏交互原型 v1.2（可操作）</title>
+<style>
+  :root{
+    --bg:#eceff5; --panel:#fff; --bar:#fff; --bar2:#fafbfe; --line:#e6e9f2; --line-strong:#d7dbe8;
+    --text:#1f2233; --sub:#8c93a8; --primary:#667eea; --primary-soft:rgba(102,126,234,.10);
+    --accent:#e8833a; --ok:#30a46c;
+    --btn-bg:#fff; --btn-hover:#f2f4fa; --btn-active-bg:var(--primary-soft);
+    --shadow:0 6px 24px rgba(20,26,60,.10);
+    --stage:#20242f; --stage2:#2c3143;
+  }
+  body.dark{
+    --bg:#0e1119; --panel:#1b1f2c; --bar:#1b1f2c; --bar2:#171b26; --line:#2a3040; --line-strong:#39415a;
+    --text:#e7eaf3; --sub:#8f97ad; --primary:#7a90ff; --primary-soft:rgba(122,144,255,.16);
+    --accent:#ffa94d; --ok:#4ec98b;
+    --btn-bg:transparent; --btn-hover:#242a3a; --btn-active-bg:rgba(122,144,255,.16);
+    --shadow:0 10px 30px rgba(0,0,0,.45);
+    --stage:#0a0d14; --stage2:#171c28;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1280px;margin:0 auto;padding:22px 20px 80px}
+  h1{font-size:19px;margin:0 0 4px}
+  h2{font-size:14px;margin:28px 0 10px;display:flex;align-items:center;gap:8px}
+  h2 .tag{font-size:11px;font-weight:500;padding:1px 7px;border-radius:99px;background:var(--primary-soft);color:var(--primary)}
+  h2 .tag.ok{background:rgba(48,164,108,.14);color:var(--ok)}
+  .lead{color:var(--sub);margin:0 0 4px;font-size:12.5px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--sub);font-size:12px;margin-top:10px;align-items:center}
+  .legend b{color:var(--text)}
+  .pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);background:var(--btn-bg);
+    color:var(--text);font-size:12px;padding:4px 10px;border-radius:8px;cursor:pointer}
+  .pill:hover{background:var(--btn-hover)}
+  .swatch{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;margin-right:4px}
+
+  /* ══ 主栏 ══ */
+  .tb{display:flex;align-items:center;gap:9px;padding:6px 12px;background:var(--bar);min-height:48px;flex-wrap:wrap}
+  .tb__tabs{display:flex;align-items:center;gap:3px;min-width:0}
+  .tab{padding:4px 9px;border-radius:8px;font-size:12.5px;color:var(--sub);border:1px solid transparent;cursor:pointer;white-space:nowrap}
+  .tab:hover{background:var(--btn-hover)}
+  .tab.is-active{color:var(--primary);background:var(--primary-soft);border-color:color-mix(in srgb, var(--primary) 30%, transparent);font-weight:600}
+  .tb__spacer{flex:1 1 auto;min-width:8px}
+  .grp{display:flex;align-items:center;gap:2px;position:relative}
+  .div{width:1px;height:22px;background:var(--line-strong);margin:0 5px;flex:0 0 auto}
+  /* 同组内的次级分隔（把「轨道」与 4 个场景编辑工具视觉分开，但语义上仍互斥同组） */
+  .div.mini{height:16px;margin:0 3px}
+  .ib{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+      width:34px;height:34px;border-radius:8px;border:1px solid transparent;background:var(--btn-bg);
+      color:var(--text);cursor:pointer;transition:background .12s,border-color .12s,color .12s,transform .06s}
+  .ib.wide{width:auto;padding:0 9px;font-size:12.5px}
+  .ib:hover{background:var(--btn-hover)}
+  .ib:active{transform:translateY(1px)}
+  .ib:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+  .ib[aria-pressed="true"]{background:var(--btn-active-bg);border-color:var(--primary);color:var(--primary)}
+  .ib[disabled]{opacity:.32;cursor:not-allowed}
+  .ib[disabled]:hover{background:transparent}
+  .ib svg{width:18px;height:18px;display:block}
+  .ib .caret{width:9px;height:9px;opacity:.55;transition:transform .15s}
+  #optBtn[aria-expanded="false"] .caret{transform:rotate(-90deg)}
+  .ib.is-primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+  .ib.is-primary:hover{filter:brightness(1.07);background:var(--primary)}
+  .ib.is-mode[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb, var(--accent) 13%, transparent)}
+  .meta{font-size:11.5px;color:var(--sub);white-space:nowrap;padding:0 2px}
+  .meta b{color:var(--text);font-weight:600}
+
+  /* ══ 子栏（上下文选项栏）══
+     折叠 = 整条消失（display:none）→ 零高度、无缝；不留任何残留细条。
+     是否展开由「当前主工具」的默认值决定（见 SUB_DEF），也可靠主栏「选项」手动切换。 */
+  .workwrap{position:relative;border-top:1px solid var(--line)}
+  .tb2{display:flex;align-items:center;gap:7px;padding:5px 12px;min-height:42px;
+    background:var(--bar2);border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:12px}
+  .tb2.is-collapsed,.tb2.is-hidden{display:none}
+  .tb2__body{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+  .tb2__spacer{flex:1 1 auto;min-width:8px}
+  .tdiv{width:1px;height:18px;background:var(--line-strong);margin:0 3px;flex:0 0 auto}
+  .ib.sm{width:28px;height:28px;border-radius:7px}
+  .ib.sm svg{width:15px;height:15px}
+  .xbtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border-radius:7px;
+    border:1px solid transparent;background:var(--btn-bg);color:var(--text);cursor:pointer;
+    font-size:11.5px;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}
+  .xbtn:hover{background:var(--btn-hover)}
+  .xbtn:focus-visible{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+  .xbtn[aria-pressed="true"]{background:var(--btn-active-bg);border-color:var(--primary);color:var(--primary)}
+  .xbtn.warn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb, var(--accent) 12%, transparent)}
+  .xbtn svg{width:14px;height:14px;flex:0 0 auto}
+  .seg{display:inline-flex;background:var(--btn-hover);border-radius:7px;padding:2px}
+  .seg button{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--sub);
+    font-size:11.5px;padding:3px 8px;border-radius:5px;cursor:pointer;white-space:nowrap}
+  .seg button:focus-visible{outline:none;box-shadow:0 0 0 2px var(--primary)}
+  .seg button.is-active{background:var(--panel);color:var(--primary);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .seg-label{color:var(--sub);font-size:11.5px;padding-left:2px}
+  .chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:99px;font-size:11.5px;
+    background:var(--btn-hover);color:var(--text);border:1px solid var(--line);white-space:nowrap}
+  .chip.ok{background:color-mix(in srgb, var(--primary) 12%, transparent);color:var(--primary);
+    border-color:color-mix(in srgb, var(--primary) 30%, transparent)}
+  .chip.warn{background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent);
+    border-color:color-mix(in srgb, var(--accent) 35%, transparent)}
+  .hintline{color:var(--sub);font-size:11.5px;white-space:nowrap}
+  /* 「选项」开关：当前工具有被收起的选项时，用强调色描边提示（安静但有指向） */
+  .ib.has-hidden{border-color:color-mix(in srgb, var(--accent) 55%, transparent);color:var(--accent)}
+
+  /* ══ 三栏工作区 ══ */
+  .work{display:flex;height:456px;background:var(--bg)}
+  .side{width:170px;flex:0 0 auto;background:var(--panel);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;overflow:hidden}
+  .side.right{border-right:0;border-left:1px solid var(--line);width:184px}
+  .side__hd{padding:8px 10px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
+  .side__hd .cnt{color:var(--sub);font-weight:400}
+  .side__bd{flex:1 1 auto;overflow:auto;padding:6px}
+  .item{display:flex;align-items:center;gap:7px;padding:6px 7px;border-radius:8px;cursor:pointer;font-size:12.5px}
+  .item:hover{background:var(--btn-hover)}
+  .item.is-active{background:var(--primary-soft);color:var(--primary);font-weight:600}
+  .item .sw2{width:14px;height:14px;border-radius:4px;flex:0 0 auto;border:1px solid rgba(0,0,0,.08)}
+  .item .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .addbtn{margin:6px;display:flex;align-items:center;justify-content:center;gap:5px;height:30px;border-radius:8px;
+    border:1px dashed var(--line-strong);background:transparent;color:var(--text);font-size:12.5px;cursor:pointer}
+  .addbtn:hover{background:var(--btn-hover);border-color:var(--primary);color:var(--primary)}
+  .addbtn[disabled]{opacity:.4;cursor:not-allowed}
+  .prop{display:flex;align-items:center;gap:6px;padding:5px 7px;font-size:12px}
+  .prop .k{color:var(--sub);width:46px;flex:0 0 auto}
+  .prop .v{font-family:ui-monospace,Menlo,Consolas,monospace;flex:1 1 auto}
+  .prop.is-hot .v{color:var(--primary);font-weight:600}
+  .minibtn{margin:5px 7px;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:7px;
+    border:1px solid var(--line-strong);background:var(--btn-bg);color:var(--text);font-size:12px;cursor:pointer}
+  .minibtn:hover{background:var(--btn-hover)}
+  .empty{padding:16px 10px;text-align:center;color:var(--sub);font-size:12px}
+
+  /* ══ 画布 ══ */
+  .stage{flex:1 1 auto;position:relative;overflow:hidden;
+    background:radial-gradient(120% 90% at 50% 0%, var(--stage2) 0%, var(--stage) 72%)}
+  .stage svg{display:block;width:100%;height:100%}
+  .stage.cursor-cross svg{cursor:crosshair}
+  .stage.cursor-grabbing svg{cursor:grabbing}
+  .hud{position:absolute;left:10px;bottom:10px;background:rgba(18,22,32,.74);color:#dfe4f0;
+    border:1px solid rgba(255,255,255,.1);padding:5px 10px;border-radius:8px;font-size:11.5px;
+    pointer-events:none;backdrop-filter:blur(6px);font-family:ui-monospace,Menlo,Consolas,monospace}
+  .hud b{color:#fff}
+  .modehint{position:absolute;left:50%;top:12px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;
+    background:rgba(232,131,58,.94);color:#fff;padding:5px 12px;border-radius:99px;font-size:12px;font-weight:600;
+    box-shadow:0 6px 20px rgba(0,0,0,.28);white-space:nowrap;z-index:5}
+  .modehint button{border:0;background:rgba(255,255,255,.24);color:#fff;border-radius:99px;
+    padding:2px 9px;font-size:11.5px;cursor:pointer;font-weight:600}
+  .stage__tip{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);color:#8b93a8;font-size:11.5px;
+    pointer-events:none;white-space:nowrap}
+
+  /* ══ 下拉 / 设置 ══ */
+  .menu,.sheet{position:absolute;top:42px;background:var(--panel);border:1px solid var(--line);
+    border-radius:11px;box-shadow:var(--shadow);padding:5px;display:none;z-index:60}
+  .menu{left:0;min-width:214px}
+  .sheet{right:0;width:336px;max-height:392px;overflow:auto;padding:7px}
+  .menu.show,.sheet.show{display:block}
+  .menu button{display:flex;width:100%;align-items:center;gap:9px;border:0;background:transparent;color:var(--text);
+    font-size:12.5px;padding:7px 9px;border-radius:7px;cursor:pointer;text-align:left}
+  .menu button:hover{background:var(--btn-hover)}
+  .menu button[disabled]{opacity:.4;cursor:not-allowed}
+  .menu .hr,.sheet .hr{height:1px;background:var(--line);margin:5px 4px}
+  .sheet h4{margin:9px 7px 3px;font-size:11px;color:var(--sub);font-weight:700;letter-spacing:.5px}
+  .sheet .row{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;font-size:12.5px;cursor:pointer}
+  .sheet .row:hover{background:var(--btn-hover)}
+  .sheet .row .lb{flex:1 1 auto;min-width:0}
+  .sheet .row .lb small{display:block;color:var(--sub);font-size:11px;line-height:1.35}
+  .sheet .sub{display:flex;align-items:center;gap:7px;padding:3px 8px 7px 16px;color:var(--sub);font-size:11.5px}
+  .sw{width:34px;height:19px;border-radius:99px;background:var(--line-strong);position:relative;flex:0 0 auto;
+    border:0;cursor:pointer;transition:background .15s;padding:0}
+  .sw::after{content:'';position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:99px;
+    background:#fff;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+  .sw[aria-checked="true"]{background:var(--primary)}
+  .sw[aria-checked="true"]::after{left:17px}
+  .sw:focus-visible{outline:none;box-shadow:0 0 0 3px var(--primary-soft)}
+  .badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;
+    border-radius:99px;background:var(--primary-soft);color:var(--primary);font-size:10.5px;font-weight:600}
+
+  /* ══ 提示 & 消息 ══ */
+  #tip{position:fixed;z-index:9999;pointer-events:none;opacity:0;transform:translateY(-4px);
+    transition:opacity .12s, transform .12s;background:#20242f;color:#fff;border-radius:7px;
+    padding:6px 9px;font-size:12px;line-height:1.4;box-shadow:0 8px 24px rgba(0,0,0,.35);max-width:300px}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .k{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:rgba(255,255,255,.16);
+    font-size:11px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  #tip .d{display:block;color:#b9c0d4;font-size:11px;margin-top:2px}
+  #toasts{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:9998;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+  .toast{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:9px;
+    box-shadow:var(--shadow);padding:7px 13px;font-size:12.5px;display:flex;align-items:center;gap:8px}
+  .toast .dot{width:7px;height:7px;border-radius:99px;background:var(--primary);flex:0 0 auto}
+  .toast.ok .dot{background:var(--ok)} .toast.warn .dot{background:var(--accent)}
+
+  ul.rules{margin:6px 0 0;padding-left:18px;font-size:12.5px}
+  ul.rules li{margin:5px 0}
+  code{background:var(--btn-hover);padding:1px 5px;border-radius:4px;font-size:12px}
+  table.mtx{width:100%;border-collapse:collapse;font-size:12.5px}
+  table.mtx th,table.mtx td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  table.mtx th{color:var(--sub);font-weight:600;font-size:12px;background:var(--bar2)}
+  table.mtx tr:last-child td{border-bottom:0}
+  .verdict{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;white-space:nowrap}
+  .v-keep{background:var(--primary-soft);color:var(--primary)}
+  .v-merge{background:rgba(48,164,108,.14);color:var(--ok)}
+  .v-out{background:color-mix(in srgb, var(--accent) 15%, transparent);color:var(--accent)}
+  .v-down{background:var(--btn-hover);color:var(--sub)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>场景编辑器 · 工具栏交互原型 <span style="font-size:12px;color:var(--sub)">v1.2 —— 全部控件可操作</span></h1>
+  <p class="lead">主工具 / 子工具 / 画布 / 设置全部真实联动：能选、能落点、能拖航点、能转镜头、能撤销。</p>
+
+  <div class="legend">
+    <label><b>主题</b><button class="pill" id="themeBtn" style="margin-left:6px">切换 深/浅</button></label>
+    <button class="pill" id="resetAll">重置演示</button>
+    <span><span class="swatch" style="background:var(--primary)"></span>主色=当前工具</span>
+    <span><span class="swatch" style="background:var(--accent)"></span>强调=编辑模式</span>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <!-- ══ 主栏 ══ -->
+    <div class="tb" id="tbMain">
+      <div class="tb__tabs">
+        <span class="tab is-active">大佛寺空间</span><span class="tab" data-canvas="2">郴州别墅</span><span class="tab" data-canvas="3">画板 5</span><span class="tab" data-canvas="new">＋</span>
+      </div>
+      <span class="div"></span>
+
+      <div class="grp" role="group" aria-label="历史">
+        <button class="ib" id="undoBtn" data-tip="撤销" data-key="Ctrl+Z" data-desc="回退上一步编辑">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7H15a4 4 0 0 1 0 8H7"/><path d="M10 4 7 7l3 3"/></svg>
+        </button>
+        <button class="ib" id="redoBtn" data-tip="重做" data-key="Ctrl+Shift+Z" data-desc="重做被回退的编辑">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7H9a4 4 0 0 0 0 8h8"/><path d="m14 4 3 3-3 3"/></svg>
+        </button>
+      </div>
+      <span class="div"></span>
+
+      <div class="grp" role="radiogroup" aria-label="编辑工具" data-radio="tool">
+        <button class="ib" data-radio-value="select" data-tip="选择" data-key="V" data-desc="点选商品；变换方式在下方选项栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v16l4-4h6z"/></svg>
+        </button>
+        <button class="ib" data-radio-value="drop-instance" data-tip="落点" data-key="I" data-desc="点画布指定新商品落点（点桌面就站桌面）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11Z"/><circle cx="12" cy="10" r="2.4"/></svg>
+        </button>
+        <button class="ib" data-radio-value="drop-hotspot" data-tip="落编号热点" data-key="H" data-desc="点商品锚定它的编号">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        </button>
+        <button class="ib" data-radio-value="drop-note" data-tip="落子标注" data-key="N" data-desc="给商品添加说明标注，可连落多个">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11V4h7l10 10-7 7L3 11Z"/><circle cx="7.5" cy="8" r="1.4"/></svg>
+        </button>
+        <span class="div mini"></span>
+        <button class="ib is-mode" data-radio-value="track" data-tip="轨道" data-key="T"
+          data-desc="编辑巡航相机轨迹：拖编号航点改线、Shift+拖调高度、单击选中。它编辑的是「镜头轨迹」而非场景内容，故用强调色；与上面 4 个工具互斥（同时只有一个激活）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h6a4 4 0 0 0 0-8H9a4 4 0 0 1 0-8h8" stroke-dasharray="3 2.4"/></svg>
+        </button>
+      </div>
+      <span class="div"></span>
+
+      <div class="grp" id="camGrp">
+        <button class="ib wide" id="camBtn" data-tip="机位" data-desc="点击＝回到默认机位；未记录时点击即记录。右箭头展开更多">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 11 6-3.5v9L15 13z"/></svg>
+          <span>机位</span>
+          <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="menu" id="camMenu">
+          <button data-act="camSave" data-tip="记录当前视角为默认机位" data-desc="前台展厅打开时用的机位">📷 记录当前视角为默认机位</button>
+          <button data-act="camGoto" id="gotoCam" data-tip="回到默认机位" data-desc="把相机拉回已记录的机位">🎬 回到默认机位</button>
+          <div class="hr"></div>
+          <button data-act="camReset" data-tip="重置到初始视角" data-desc="相机拉回引擎初始位置（钻进模型里时用）">⟲ 重置到初始视角</button>
+        </div>
+      </div>
+
+      <div class="tb__spacer"></div>
+      <span class="meta">底模 <b id="metaRoom">大佛寺空间</b> · 商品 <b id="metaCnt">4</b> · 航点 <b id="metaWp">8</b></span>
+      <div class="tb__spacer"></div>
+
+      <div class="grp" role="group" aria-label="交付">
+        <button class="ib wide" id="previewBtn" data-tip="前台预览" data-desc="打开前台展厅看效果（含未发布草稿）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+          <span>预览</span>
+        </button>
+        <button class="ib is-primary wide" id="publishBtn" data-tip="发布场景" data-key="Ctrl+S" data-desc="生成前台快照；体检未通过会自动拦截并弹出详情">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 15v4h16v-4"/></svg>
+          <span>发布</span>
+        </button>
+      </div>
+      <span class="div"></span>
+
+      <div class="grp" role="group" aria-label="选项栏">
+        <button class="ib wide" id="optBtn" aria-expanded="true"
+          data-tip="选项栏" data-desc="展开/收起当前工具的选项栏；收起后不占任何高度（初始状态由当前主工具决定）">
+          <svg class="caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          <span>选项</span>
+        </button>
+      </div>
+      <span class="div"></span>
+
+      <div class="grp" id="gearGrp">
+        <button class="ib" id="gearBtn" data-tip="设置" data-desc="场景清单 / 封面 / 显示与网格 / 偏好 / 体检 / 快捷键">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z"/></svg>
+        </button>
+        <div class="sheet" id="gearSheet">
+          <h4>场景</h4>
+          <div class="row" data-act="manifest" data-tip="查看服务端派生的 SceneManifest v3" data-desc="开发者/排障用；低频，收进设置">
+            📄 <span class="lb">场景清单<small>SceneManifest JSON · 可复制</small></span>
+          </div>
+          <div class="row" data-act="cover" data-tip="用当前画面截取场景封面" data-desc="与右栏「空间 → 场景封面」同一能力，此处为快捷入口">
+            🖼️ <span class="lb">截取场景封面<small>场景列表 / 分享卡缩略图</small></span>
+          </div>
+          <div class="sub" id="sceneInfo">底模 大佛寺空间 · 商品 4 · 航点 8</div>
+          <div class="hr"></div>
+          <h4>显示与网格</h4>
+          <div class="row" data-tip="地面网格" data-desc="画布地面显示网格（俯瞰时自动开启）">
+            ▦ <span class="lb">地面网格</span><button class="sw" data-sw="grid" aria-checked="false"></button>
+          </div>
+          <div class="sub">单元
+            <span class="seg" data-seg="gridCell"><button data-v="auto" class="is-active">自动</button><button data-v="1">1m</button><button data-v="2">2m</button><button data-v="5">5m</button></span>
+          </div>
+          <div class="row" data-tip="坐标轴" data-desc="X 红 / Y 绿 / Z 蓝，判方位用">
+            ✛ <span class="lb">坐标轴</span><button class="sw" data-sw="axes" aria-checked="false"></button>
+          </div>
+          <div class="row" data-tip="编号热点" data-desc="画布上显示商品编号热点标记">
+            ◎ <span class="lb">显示编号热点</span><button class="sw" data-sw="hotspots" aria-checked="true"></button>
+          </div>
+          <div class="row" data-tip="说明标注" data-desc="画布上显示说明标注">
+            🏷 <span class="lb">显示说明标注</span><button class="sw" data-sw="notes" aria-checked="true"></button>
+          </div>
+          <div class="row" data-tip="巡航轨道" data-desc="在画布上显示巡航轨道与航点（切到「轨道」工具时自动显示）。显示 ≠ 可编辑：只有「轨道」工具能拖动航点">
+            〰️ <span class="lb">巡航轨道</span><button class="sw" data-sw="showTrack" aria-checked="false"></button>
+          </div>
+          <div class="hr"></div>
+          <h4>偏好</h4>
+          <div class="row" data-tip="编辑态相机灵敏度" data-desc="编辑航点时压低旋转/平移/缩放灵敏度，避免手抖把镜头甩飞">
+            🎚 <span class="lb">编辑态相机灵敏度</span>
+          </div>
+          <div class="sub">
+            <span class="seg" data-seg="sens"><button data-v="low" class="is-active">慢</button><button data-v="mid">中</button><button data-v="high">快</button></span>
+          </div>
+          <div class="hr"></div>
+          <h4>质量与帮助</h4>
+          <div class="row" data-act="health" data-tip="发布体检" data-desc="查看体检详情；发布若未通过会自动拦截并跳到这里">
+            🩺 <span class="lb">发布体检<span class="badge" id="healthBadge">8</span></span>
+          </div>
+          <div class="row" data-act="keys" data-tip="快捷键一览" data-desc="V/I/H/N · 1/2/3 · Ctrl+Z · Ctrl+S · Esc">
+            ⌨️ <span class="lb">快捷键一览</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══ 子栏 + 工作区 ══ -->
+    <div class="workwrap">
+      <div class="tb2" id="tbSub">
+        <div class="tb2__body" id="subBody"></div>
+      </div>
+
+      <div class="work">
+        <aside class="side">
+          <div class="side__hd">商品实例 <span class="cnt" id="listCnt">(4)</span></div>
+          <div class="side__bd" id="itemList"></div>
+          <button class="addbtn" id="addBtn">＋ 添加商品</button>
+        </aside>
+
+        <div class="stage" id="stage">
+          <svg id="scene" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div class="modehint" id="modehint" style="display:none">
+            <span id="modehintText"></span>
+            <button id="modehintClear" style="display:none">清除落点</button>
+          </div>
+          <div class="hud" id="hud"></div>
+        </div>
+
+        <aside class="side right">
+          <div class="side__hd">属性</div>
+          <div class="side__bd" id="propBody"></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <h2>工具模型规范化 <span class="tag ok">一个工具 = 一个编辑对象 · 互斥单选 · 单一真源</span></h2>
+  <div class="card">
+    <table class="mtx">
+      <thead><tr><th style="width:118px">主栏工具</th><th style="width:126px">编辑对象</th><th style="width:180px">画布交互</th><th>选项栏 / 提示条 / 快捷键</th></tr></thead>
+      <tbody>
+        <tr><td><b>选择</b>（主色）</td><td>商品实例</td><td>点选 + 拖手柄（移动/旋转/缩放）</td><td>选项栏＝变换·坐标系·吸附·步进；提示条＝无；<code>V</code></td></tr>
+        <tr><td><b>落点</b>（主色）</td><td>新商品的落点位置</td><td>点空白 → 取该处世界坐标</td><td>选项栏＝落点读数·清除·落到哪个面；提示条＝落点；<code>I</code></td></tr>
+        <tr><td><b>落编号热点</b>（主色）</td><td>商品的编号热点</td><td>点商品 → 锚定编号</td><td>选项栏＝起始编号·自动递增·清除；提示条＝落热点；<code>H</code></td></tr>
+        <tr><td><b>落子标注</b>（主色）</td><td>商品的说明标注</td><td>点商品 → 添加标注</td><td>选项栏＝样式·字号·连续落点·清除；提示条＝落标注；<code>N</code></td></tr>
+        <tr><td><b>轨道</b>（<span style="color:var(--accent)">强调色</span>）</td><td>巡航<b>相机轨迹</b>（航点）</td><td>点选/拖动航点；Shift+拖调高度</td><td>选项栏＝俯瞰·视角·航点数·添加/删除航点；提示条＝轨道；<code>T</code></td></tr>
+        <tr><td colspan="4" style="color:var(--sub)">★ 5 个工具<b>同属一组单选 → 永远只有一个激活态</b>（不会再出现两个按钮同时高亮）。「轨道」用强调色，是因为它编辑的是<b>镜头轨迹</b>而非场景内容，但它<b>不是模式开关</b>，不再与上面的工具叠加。</td></tr>
+      </tbody>
+    </table>
+    <div style="padding:12px 14px;border-top:1px solid var(--line)">
+      <b style="font-size:13px">为什么这样规范化（修掉你看到的问题）</b>
+      <ul class="rules">
+        <li><b>之前的问题</b>：「轨道编辑」是独立的模式开关（布尔量），和「画布工具」构成两层；选项栏判定写成 <code>if (轨道模式) …</code> 且<b>优先于工具</b> → 结果是<b>切了主工具，选项栏还停在轨道那套</b>（就是你说的"再点主工具子工具不显示"），同时两个按钮一起高亮。</li>
+        <li><b>现在的规则</b>：<code>tool</code> 是<b>唯一真源</b> —— <b>选项栏 / 画布提示条 / 画布交互 / 快捷键</b> 四者全部由 <code>tool</code> 派生，不存在第二层覆盖。</li>
+        <li><b>显示与编辑解耦</b>：轨道与航点的<b>显示</b>是全局显示偏好（⚙️ → 显示 → 巡航轨道），<b>编辑</b>才需要「轨道」工具。<b>看得见 ≠ 能改</b>。</li>
+        <li><b>去掉重复入口</b>：原先画布左缘还浮着一套「俯瞰 / 顶前后左右」，与选项栏内容重复 → 已删除，只保留选项栏一处。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>控件审计：13 → 主栏 8 组 <span class="tag ok">能力零丢失</span></h2>
+  <div class="card">
+    <table class="mtx">
+      <thead><tr><th style="width:150px">原控件</th><th style="width:88px">判定</th><th style="width:110px">去向</th><th>理由</th></tr></thead>
+      <tbody>
+        <tr><td>画板标签 ＋</td><td><span class="verdict v-keep">保留</span></td><td>主栏</td><td>核心导航，最高频。</td></tr>
+        <tr><td>撤销 / 重做</td><td><span class="verdict v-keep">保留</span></td><td>主栏</td><td>需可见的禁用态反馈（能否撤销）；本原型已实现真实历史栈。</td></tr>
+        <tr><td>选择 / 落点 / 落热点 / 落标注</td><td><span class="verdict v-keep">保留</span></td><td>主栏</td><td>四大创作动作，编辑器核心循环。</td></tr>
+        <tr><td>移动 / 旋转 / 缩放</td><td><span class="verdict v-down">下沉</span></td><td>子栏</td><td>它不是与「选择」平级的工具，而是"选择工具的参数"。两组单选并排 = 分不清当前工具。</td></tr>
+        <tr><td>轨道编辑（模式开关）</td><td><span class="verdict v-merge">并入工具组</span></td><td>主栏工具第 5 项</td><td>它与「画布工具」是两层 → 选项栏被覆盖、两个按钮同时高亮。<b>改为同组的第 5 个互斥工具「轨道」</b>，用强调色表示"编辑对象是镜头轨迹"，<b>两层变一层</b>。</td></tr>
+        <tr><td>画布左缘「俯瞰/视角」浮层</td><td><span class="verdict v-out">删除</span></td><td>—</td><td>与选项栏里的「俯瞰 / 顶前后左右」<b>完全重复</b> → 删掉浮层，只留选项栏一处。</td></tr>
+        <tr><td>重置视角 / 回到机位 / 记录机位</td><td><span class="verdict v-merge">三合一</span></td><td>主栏「机位 ▾」</td><td>三者都是"把相机移到某个位置"：重置＝引擎初始位、回到＝已记录位、记录＝写入记录位。合成一个下拉：点击＝回机位（未记录则记录）。<b>3 位 → 1 位</b></td></tr>
+        <tr><td>清单（SceneManifest）</td><td><span class="verdict v-out">移出</span></td><td>⚙️ 场景</td><td>开发者排障项，低频，不该常驻主栏。</td></tr>
+        <tr><td>截取封面</td><td><span class="verdict v-out">移出</span></td><td>⚙️ 场景</td><td>低频；右栏已有入口，避免双入口（能力只实现一份）。</td></tr>
+        <tr><td>发布体检（详情）</td><td><span class="verdict v-out">移出</span></td><td>⚙️ 质量</td><td>发布未通过会自动拦截并弹详情，此处只是主动查阅。</td></tr>
+        <tr><td>显示 热点 / 标注 / 网格</td><td><span class="verdict v-out">移出</span></td><td>⚙️ 显示</td><td>全局偏好，若放子栏会随工具切换出现/消失 → 造成"子栏 + 设置"两处重复。</td></tr>
+        <tr><td>相机灵敏度</td><td><span class="verdict v-out">移出</span></td><td>⚙️ 偏好</td><td>全局偏好、低频调整。</td></tr>
+        <tr><td>场景信息（商品/航点数）</td><td><span class="verdict v-keep">改形</span></td><td>主栏只读文本</td><td>有用但不该占按钮位。</td></tr>
+        <tr><td>预览 / 发布</td><td><span class="verdict v-keep">保留</span></td><td>主栏</td><td>交付主线；发布是唯一实心主操作。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>子栏内容矩阵 <span class="tag">只放"该工具自己的参数"</span></h2>
+  <div class="card">
+    <table class="mtx">
+      <thead><tr><th style="width:150px">主栏工具</th><th style="width:92px">选项栏默认</th><th>子栏内容（本原型全部可点）</th></tr></thead>
+      <tbody>
+        <tr><td><b>选择 · 移动/旋转/缩放</b></td><td><span class="verdict v-keep">展开</span></td><td>变换 · 坐标系 · 吸附 · 角度吸附 · 步进 · 重置该变换</td></tr>
+        <tr><td><b>轨道</b></td><td><span class="verdict v-keep">展开</span></td><td>俯瞰锁定 · 视角（顶/前/左/右）· 航点数 · 添加当前视角 · 删除选中航点</td></tr>
+        <tr><td><b>落点</b></td><td><span class="verdict v-keep">展开</span></td><td>落点坐标读数 + 清除落点 · 落到（表面/地面）· 落完回到「选择」</td></tr>
+        <tr><td><b>落编号热点</b></td><td><span class="verdict v-down">收起</span></td><td>起始编号 · 自动递增 · 清除全部热点</td></tr>
+        <tr><td><b>落子标注</b></td><td><span class="verdict v-down">收起</span></td><td>样式 · 字号 · 连续落点 · 清除本商品标注</td></tr>
+        <tr><td colspan="3" style="color:var(--sub)"><b>展开默认由当前主工具决定</b>（上表第 2 列，可在实现时按频次调整）。收起与"无子项"都是 <code>display:none</code> → <b>零高度、无缝</b>，不留残留细条；随时可用主栏「选项」开关展开。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div style="padding:12px 14px">
+      <b style="font-size:13px">规范自检</b>
+      <ul class="rules">
+        <li><b>① 悬停提示 ② 键盘聚焦提示</b>：名称 + 快捷键 + 一句说明；<code>Tab</code> 聚焦时同样弹出（WCAG 2.4.7 / 3.3.2）。</li>
+        <li><b>③ 一个工具组 = 一组单选，永远只有一个激活</b>：5 个工具（选择 / 落点 / 落编号热点 / 落子标注 / 轨道）同组互斥；「轨道」用强调色区分编辑对象，但<b>不再是叠加的模式开关</b>。</li>
+        <li><b>③b 单一真源</b>：选项栏 / 画布提示条 / 画布交互 / 快捷键，全部由 <code>tool</code> 派生 —— 切工具必然四者同步，不存在"切了工具选项栏不跟着换"。</li>
+        <li><b>④ 分组 + 分隔线</b>：画板 ｜ 历史 ｜ 工具 ｜ 模式 ｜ 机位 ｜ 交付 ｜ 设置，每组 ≤4 项。</li>
+        <li><b>⑤ 模式用强调色</b>：轨道编辑 / 俯瞰激活时橙色描边，与"当前工具"的主色区分。</li>
+        <li><b>⑥ 能力只留一处</b>：清单/封面/体检/显示开关/灵敏度只在 ⚙️；机位族只在「机位 ▾」，设置面板不重复。</li>
+        <li><b>⑦ 低频收进 ⚙️</b>：主栏只留高频不可替代项（13 → 8 组）。</li>
+        <li><b>⑧ 子栏不重复主栏信息</b>：主栏已高亮当前工具，子栏绝不再写一遍工具名。</li>
+        <li><b>⑨ 选项栏的展开默认「由当前主工具决定」</b>：高频工具（选择 / 轨道编辑 / 落点）切过来<b>直接展开</b>；低频工具（落编号热点 / 落子标注）切过来<b>整条收起</b>。</li>
+        <li><b>⑩ 收起 = 零高度、无缝</b>：收起与"无子项"都走 <code>display:none</code>，<b>不保留任何残留细条</b>，画布始终拿满高度；用主栏「选项」开关展开（有被收起的选项时该按钮描边提示）。</li>
+        <li><b>⑪ 视觉强度递减</b>（主 48 / 子 42px，子栏控件 28px）　<b>⑫ 折行不横向滚动</b></li>
+        <li><b>⑬ 信息不占按钮位</b>（商品数/航点数用只读文本）　<b>⑭ 禁用态明确</b>（未记录机位时「回到默认机位」置灰）</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<div id="tip" role="tooltip" aria-hidden="true"></div>
+<div id="toasts"></div>
+
+<script>
+(function(){
+  'use strict';
+
+  /* ══════════ 图标 ══════════ */
+  var SWs = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+  function ic(inner){ return '<svg viewBox="0 0 24 24" ' + SWs + '>' + inner + '</svg>'; }
+  var I = {
+    overlook: ic('<rect x="3.5" y="9" width="17" height="11" rx="1.6"/><path d="M12 2.5v4M9.8 4.7 12 6.9l2.2-2.2"/>'),
+    magnet: ic('<path d="M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4z"/>'),
+    reset:  ic('<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 4v4.5h4.5"/>'),
+    clear:  ic('<path d="M6 6l12 12M18 6 6 18"/>'),
+    cam:    ic('<path d="M4 8h3l1.4-2h7.2L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>'),
+    trash:  ic('<path d="M5 7h14M10 7V5h4v2M8 7l1 13h6l1-13"/>'),
+    move:   ic('<path d="M12 3v18M3 12h18"/><path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9 3 12l3 3M18 9l3 3-3 3"/>'),
+    rotate: ic('<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/>'),
+    scale:  ic('<path d="M4 20 20 4"/><path d="M14 4h6v6"/><rect x="4" y="15" width="5" height="5" rx="1"/>')
+  };
+
+  /* ══════════ 场景 & 状态 ══════════ */
+  var ROOM = { hx:5, hz:4, h:3 };
+  var DEF = { yaw:-0.44, pitch:0.42, dist:13.2, foc:640 };
+  var NAMES = ['展示柜','陶罐','木箱','木椅','花瓶','雕塑','纸箱','灯架'];
+
+  function fresh(){
+    return {
+      tool:'select', transform:'translate',
+      cam:{ yaw:DEF.yaw, pitch:DEF.pitch, dist:DEF.dist, foc:DEF.foc },
+      locked:false, topView:false, viewName:'persp',
+      grid:false, axes:false, hotspots:true, notes:true, showTrack:false, gridCell:'auto',
+      space:'world', snap:true, snapAngle:'15', step:'0.5',
+      selId:null, selWp:null, pendingDrop:null,
+      landing:'surface', returnAfterDrop:true,
+      hsStart:'1', hsAuto:true,
+      noteStyle:'bubble', noteFont:'m', noteChain:true,
+      sens:'low', camSaved:null, published:false, seq:4,
+      instances:[
+        { id:'i1', name:'汉堡包', x:-2.3, z:-0.6, w:0.9, h:0.7, d:0.9, color:'#e8a33d', rot:0,  hs:1, note:null },
+        { id:'i2', name:'海鲈鱼', x: 1.5, z:-1.9, w:1.2, h:0.5, d:0.7, color:'#5aa9e6', rot:24, hs:2, note:null },
+        { id:'i3', name:'木箱',   x: 2.5, z: 1.3, w:1.0, h:1.0, d:1.0, color:'#b07d4f', rot:0,  hs:3, note:null },
+        { id:'i4', name:'陶罐',   x:-1.3, z: 2.0, w:0.7, h:1.2, d:0.7, color:'#8f7fd6', rot:0,  hs:null, note:null }
+      ],
+      waypoints: [[-3.6,-2.5],[-0.9,-3.1],[1.6,-2.6],[3.6,-1.2],[3.9,1.0],[2.0,2.9],[-0.7,3.2],[-3.3,2.2]]
+        .map(function(a,i){ return { id:'w'+(i+1), n:i+1, x:a[0], y:1.5, z:a[1] }; })
+    };
+  }
+  var S = fresh();
+  var undoStack = [], redoStack = [];
+
+  function snapState(){
+    return JSON.stringify({ instances:S.instances, waypoints:S.waypoints, pendingDrop:S.pendingDrop,
+      selId:S.selId, cam:S.cam, grid:S.grid, axes:S.axes, hotspots:S.hotspots, notes:S.notes, seq:S.seq });
+  }
+  function pushHistory(){ undoStack.push(snapState()); if (undoStack.length>60) undoStack.shift(); redoStack.length = 0; syncHistory(); }
+  function undo(){ if(!undoStack.length) return; redoStack.push(snapState()); var o = JSON.parse(undoStack.pop()); restore(o); toast('已撤销'); }
+  function redo(){ if(!redoStack.length) return; undoStack.push(snapState()); var o = JSON.parse(redoStack.pop()); restore(o); toast('已重做'); }
+  function restore(o){
+    S.instances=o.instances; S.waypoints=o.waypoints; S.pendingDrop=o.pendingDrop; S.selId=o.selId;
+    S.cam=o.cam; S.grid=o.grid; S.axes=o.axes; S.hotspots=o.hotspots; S.notes=o.notes; S.seq=o.seq;
+    syncHistory(); syncSwitches(); renderAll();
+  }
+  function syncHistory(){
+    document.getElementById('undoBtn').disabled = !undoStack.length;
+    document.getElementById('redoBtn').disabled = !redoStack.length;
+  }
+
+  /* ══════════ 相机 / 投影 ══════════ */
+  var W = 800, H = 456, CX = 400, CY = 264;
+  function measure(){
+    var st = document.getElementById('stage');
+    W = Math.max(260, st.clientWidth); H = Math.max(180, st.clientHeight);
+    CX = W/2; CY = H*0.58;
+    document.getElementById('scene').setAttribute('viewBox','0 0 '+W+' '+H);
+  }
+  function project(p){
+    var c = S.cam, cy=Math.cos(c.yaw), sy=Math.sin(c.yaw), cp=Math.cos(c.pitch), sp=Math.sin(c.pitch);
+    var x1 =  p.x*cy + p.z*sy;
+    var z1 = -p.x*sy + p.z*cy;
+    var y2 =  p.y*cp - z1*sp;
+    var z2 =  p.y*sp + z1*cp;
+    var d = c.dist + z2;
+    if (d < 0.4) return null;
+    var f = c.foc/d;
+    return { x:CX + x1*f, y:CY - y2*f, d:d };
+  }
+  function unproject(sx, sy){
+    var c = S.cam, sp=Math.sin(c.pitch), cp=Math.cos(c.pitch);
+    if (sp < 0.18) return null;
+    var cy=Math.cos(c.yaw), syw=Math.sin(c.yaw);
+    var u = sx - CX, v = CY - sy;
+    var den = v*cp + sp*c.foc;
+    if (Math.abs(den) < 1e-6) return null;
+    var z1 = -v*c.dist/den;
+    var f = c.foc/(c.dist + z1*cp);
+    if (f <= 0) return null;
+    var x1 = u/f;
+    return { x: x1*cy - z1*syw, z: x1*syw + z1*cy };
+  }
+  var anim = null;
+  function flyTo(t, ms){
+    if (anim) cancelAnimationFrame(anim);
+    var from = { yaw:S.cam.yaw, pitch:S.cam.pitch, dist:S.cam.dist }, t0 = performance.now();
+    ms = ms || 430;
+    (function step(){
+      var k = Math.min(1,(performance.now()-t0)/ms), e = k<0.5 ? 2*k*k : -1+(4-2*k)*k;
+      S.cam.yaw   = from.yaw   + (t.yaw   - from.yaw)*e;
+      S.cam.pitch = from.pitch + (t.pitch - from.pitch)*e;
+      S.cam.dist  = from.dist  + (t.dist  - from.dist)*e;
+      renderScene();
+      if (k < 1) anim = requestAnimationFrame(step); else anim = null;
+    })();
+  }
+  function wrap(a){ while (a> Math.PI) a -= Math.PI*2; while (a< -Math.PI) a += Math.PI*2; return a; }
+  function flyAngles(yaw, pitch, dist){ flyTo({ yaw:S.cam.yaw + wrap(yaw - S.cam.yaw), pitch:pitch, dist:dist }); }
+
+  var VIEWNAMES = { persp:'自由', top:'顶视', front:'前视', left:'左视', right:'右视' };
+  function setView(name){
+    S.viewName = name;
+    if (name==='persp')      { flyAngles(DEF.yaw, DEF.pitch, DEF.dist); if (S.topView) S.locked=false; }
+    else if (name==='top')   flyAngles(0, 1.465, 13.8);
+    else if (name==='front') flyAngles(0, 0.22, 13.2);
+    else if (name==='left')  flyAngles(-Math.PI/2, 0.22, 13.2);
+    else if (name==='right') flyAngles( Math.PI/2, 0.22, 13.2);
+    syncSub(); renderScene();
+    toast('视角：' + VIEWNAMES[name]);
+  }
+  function toggleTopView(){
+    S.topView = !S.topView;
+    if (S.topView) { S.locked = true; S.grid = true; S.axes = true; flyAngles(0,1.465,14.6); toast('已进入俯瞰锁定：底模固定，只拖航点','ok'); }
+    else           { S.locked = false; S.grid = false; S.axes = false; flyAngles(DEF.yaw,DEF.pitch,DEF.dist); toast('已退出俯瞰'); }
+    syncSwitches(); syncSub(); renderScene();
+  }
+
+  /* ══════════ 场景渲染 ══════════ */
+  function shade(hex, amt){
+    var n = parseInt(hex.slice(1),16), r=(n>>16)&255, g=(n>>8)&255, b=n&255;
+    if (amt >= 0){ r+=(255-r)*amt; g+=(255-g)*amt; b+=(255-b)*amt; }
+    else { r*=(1+amt); g*=(1+amt); b*=(1+amt); }
+    return 'rgb('+(r|0)+','+(g|0)+','+(b|0)+')';
+  }
+  function P(x,y,z){ return {x:x,y:y,z:z}; }
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function poly(pts, fill, stroke, extra){
+    var s = '', ok = true, q;
+    for (var i=0;i<pts.length;i++){ q = project(pts[i]); if(!q){ ok=false; break; } s += q.x.toFixed(1)+','+q.y.toFixed(1)+' '; }
+    if (!ok) return '';
+    return '<polygon points="'+s.trim()+'" fill="'+fill+'"' + (stroke?' stroke="'+stroke+'" stroke-width="1"':'') + (extra||'') + '/>';
+  }
+
+  /* 轨道是否可见：用「轨道」工具时必然可见；其余工具下由 ⚙️「显示 → 巡航轨道」决定。
+     ★ 显示 ≠ 编辑：只有 tool === 'track' 才能拖动/选中航点（避免"能看见就能误改"）。 */
+  function trackVisible(){ return S.tool === 'track' || S.showTrack; }
+
+  function renderScene(){
+    var parts = ['<g pointer-events="none">'], i, j;
+    /* 地面 + 两墙 */
+    parts.push(poly([P(-ROOM.hx,0,-ROOM.hz),P(ROOM.hx,0,-ROOM.hz),P(ROOM.hx,0,ROOM.hz),P(-ROOM.hx,0,ROOM.hz)],'rgba(120,140,200,.13)','rgba(150,170,230,.35)'));
+    parts.push(poly([P(-ROOM.hx,0,-ROOM.hz),P(ROOM.hx,0,-ROOM.hz),P(ROOM.hx,ROOM.h,-ROOM.hz),P(-ROOM.hx,ROOM.h,-ROOM.hz)],'rgba(120,140,200,.09)','rgba(150,170,230,.22)'));
+    parts.push(poly([P(-ROOM.hx,0,-ROOM.hz),P(-ROOM.hx,0,ROOM.hz),P(-ROOM.hx,ROOM.h,ROOM.hz),P(-ROOM.hx,ROOM.h,-ROOM.hz)],'rgba(120,140,200,.07)','rgba(150,170,230,.20)'));
+
+    /* 网格 */
+    if (S.grid){
+      var cell = S.gridCell==='auto' ? 1 : parseFloat(S.gridCell), L = [];
+      var gx, gz, a, b;
+      for (gx = -ROOM.hx; gx <= ROOM.hx + 1e-6; gx += cell){
+        a = project(P(gx,0,-ROOM.hz)); b = project(P(gx,0,ROOM.hz));
+        if (a&&b) L.push('<line x1="'+a.x.toFixed(1)+'" y1="'+a.y.toFixed(1)+'" x2="'+b.x.toFixed(1)+'" y2="'+b.y.toFixed(1)+'"/>');
+      }
+      for (gz = -ROOM.hz; gz <= ROOM.hz + 1e-6; gz += cell){
+        a = project(P(-ROOM.hx,0,gz)); b = project(P(ROOM.hx,0,gz));
+        if (a&&b) L.push('<line x1="'+a.x.toFixed(1)+'" y1="'+a.y.toFixed(1)+'" x2="'+b.x.toFixed(1)+'" y2="'+b.y.toFixed(1)+'"/>');
+      }
+      parts.push('<g stroke="rgba(122,144,255,.55)" stroke-width="1" opacity=".8">'+L.join('')+'</g>');
+    }
+
+    /* 坐标轴 */
+    if (S.axes){
+      var O = project(P(0,0,0));
+      if (O){
+        var ax = [['#e5484d',P(2.6,0,0),'X'],['#30a46c',P(0,2.2,0),'Y'],['#5aa9e6',P(0,0,2.6),'Z']];
+        for (i=0;i<3;i++){
+          var e = project(ax[i][1]); if (!e) continue;
+          parts.push('<line x1="'+O.x.toFixed(1)+'" y1="'+O.y.toFixed(1)+'" x2="'+e.x.toFixed(1)+'" y2="'+e.y.toFixed(1)+'" stroke="'+ax[i][0]+'" stroke-width="2" stroke-linecap="round" opacity=".9"/>');
+          parts.push('<text x="'+e.x.toFixed(1)+'" y="'+(e.y-5).toFixed(1)+'" fill="'+ax[i][0]+'" font-size="11" text-anchor="middle">'+ax[i][2]+'</text>');
+        }
+      }
+    }
+
+    /* ★ 装饰层到此结束（pointer-events:none）；命中层紧随其后，商品/航点再叠在其上 */
+    parts.push('</g>');
+    parts.push('<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="transparent" data-kind="floor"/>');
+
+    /* 商品盒（画家算法） */
+    var faces = [];
+    for (i=0;i<S.instances.length;i++){
+      var it = S.instances[i];
+      var hw = it.w/2, hd = it.d/2, r = it.rot*Math.PI/180, cr = Math.cos(r), sr = Math.sin(r);
+      var mk = function(lx,ly,lz){ return P(it.x + lx*cr - lz*sr, ly, it.z + lx*sr + lz*cr); };
+      var A=mk(-hw,0,-hd), B=mk(hw,0,-hd), C=mk(hw,0,hd), D=mk(-hw,0,hd);
+      var A2=mk(-hw,it.h,-hd), B2=mk(hw,it.h,-hd), C2=mk(hw,it.h,hd), D2=mk(-hw,it.h,hd);
+      var sel = it.id === S.selId;
+      var quads = [
+        [[A2,B2,C2,D2], shade(it.color,.17)],
+        [[A,D,C,B],     shade(it.color,-.30)],
+        [[A,B,B2,A2],   shade(it.color,-.17)],
+        [[B,C,C2,B2],   it.color],
+        [[C,D,D2,C2],   shade(it.color,-.17)],
+        [[D,A,A2,D2],   shade(it.color,-.17)]
+      ];
+      for (j=0;j<quads.length;j++){
+        var qq = quads[j][0], s = 0, ok = true, pr;
+        for (var m=0;m<4;m++){ pr = project(qq[m]); if(!pr){ ok=false; break; } s += pr.d; }
+        if (!ok) continue;
+        faces.push({ d:s/4, pts:qq, fill:quads[j][1], sel:sel, id:it.id });
+      }
+    }
+    faces.sort(function(a,b){ return b.d - a.d; });
+    for (i=0;i<faces.length;i++){
+      parts.push(poly(faces[i].pts, faces[i].fill, faces[i].sel ? '#667eea' : 'rgba(0,0,0,.20)',
+        ' data-kind="item" data-id="'+faces[i].id+'" style="cursor:pointer"'));
+    }
+
+    /* 选中 → 三轴 gizmo */
+    if (S.selId){
+      var si = findInst(S.selId);
+      if (si){
+        var o = project(P(si.x, si.h+0.02, si.z));
+        if (o){
+          parts.push('<g pointer-events="none">');
+          var ad = [['#e5484d',P(si.x+1.2,si.h,si.z)],['#30a46c',P(si.x,si.h+1.2,si.z)],['#5aa9e6',P(si.x,si.h,si.z+1.2)]];
+          for (j=0;j<3;j++){
+            var e2 = project(ad[j][1]); if (!e2) continue;
+            parts.push('<line x1="'+o.x.toFixed(1)+'" y1="'+o.y.toFixed(1)+'" x2="'+e2.x.toFixed(1)+'" y2="'+e2.y.toFixed(1)+'" stroke="'+ad[j][0]+'" stroke-width="2.4" stroke-linecap="round"/>');
+            parts.push('<circle cx="'+e2.x.toFixed(1)+'" cy="'+e2.y.toFixed(1)+'" r="4.5" fill="'+ad[j][0]+'"/>');
+          }
+          parts.push('<circle cx="'+o.x.toFixed(1)+'" cy="'+o.y.toFixed(1)+'" r="4" fill="#fff" stroke="#667eea" stroke-width="2"/>');
+          parts.push('</g>');
+        }
+      }
+    }
+
+    /* 巡航轨道 */
+    if (trackVisible()){
+      var wps = S.waypoints;
+      if (wps.length >= 2){
+        var line = '', okAll = true, q2;
+        for (i=0;i<wps.length;i++){ q2 = project(P(wps[i].x,wps[i].y,wps[i].z)); if(!q2){ okAll=false; break; } line += q2.x.toFixed(1)+','+q2.y.toFixed(1)+' '; }
+        if (okAll){
+          parts.push('<polygon points="'+line.trim()+'" fill="none" stroke="rgba(155,89,255,.30)" stroke-width="7" stroke-linejoin="round"/>');
+          parts.push('<polygon points="'+line.trim()+'" fill="none" stroke="#a06bff" stroke-width="2" stroke-dasharray="6 5" stroke-linejoin="round"/>');
+        }
+      }
+      for (i=0;i<wps.length;i++){
+        var w = wps[i], wp = project(P(w.x,w.y,w.z)); if (!wp) continue;
+        var on = S.selWp === w.id;
+        parts.push('<g data-kind="wp" data-id="'+w.id+'" style="cursor:grab">'
+          + '<circle cx="'+wp.x.toFixed(1)+'" cy="'+wp.y.toFixed(1)+'" r="'+(on?15:12)+'" fill="'+(on?'#e8833a':'#7a52d6')+'" stroke="#fff" stroke-width="1.6"/>'
+          + '<text x="'+wp.x.toFixed(1)+'" y="'+(wp.y+4).toFixed(1)+'" fill="#fff" font-size="11" font-weight="700" text-anchor="middle">'+w.n+'</text></g>');
+      }
+    }
+
+    /* 落点标记 */
+    if (S.pendingDrop){
+      var dp = project(P(S.pendingDrop.x, S.pendingDrop.y, S.pendingDrop.z));
+      if (dp){
+        parts.push('<g pointer-events="none">');
+        parts.push('<ellipse cx="'+dp.x.toFixed(1)+'" cy="'+dp.y.toFixed(1)+'" rx="20" ry="8" fill="none" stroke="#36cfc9" stroke-width="2" opacity=".9"/>');
+        parts.push('<line x1="'+dp.x.toFixed(1)+'" y1="'+(dp.y-16).toFixed(1)+'" x2="'+dp.x.toFixed(1)+'" y2="'+dp.y.toFixed(1)+'" stroke="#36cfc9" stroke-width="2"/>');
+        parts.push('<circle cx="'+dp.x.toFixed(1)+'" cy="'+(dp.y-16).toFixed(1)+'" r="7" fill="#36cfc9" stroke="#fff" stroke-width="1.6"/>');
+        parts.push('</g>');
+      }
+    }
+
+    /* 热点 / 标注（billboard，不接管点击） */
+    parts.push('<g pointer-events="none">');
+    for (i=0;i<S.instances.length;i++){
+      var t = S.instances[i], tp = project(P(t.x, t.h+0.1, t.z)); if (!tp) continue;
+      if (S.hotspots && t.hs != null){
+        parts.push('<g><line x1="'+tp.x.toFixed(1)+'" y1="'+(tp.y-10).toFixed(1)+'" x2="'+tp.x.toFixed(1)+'" y2="'+tp.y.toFixed(1)+'" stroke="#667eea" stroke-width="1.6"/>'
+          + '<circle cx="'+tp.x.toFixed(1)+'" cy="'+(tp.y-22).toFixed(1)+'" r="12" fill="#667eea" stroke="#fff" stroke-width="1.6"/>'
+          + '<text x="'+tp.x.toFixed(1)+'" y="'+((tp.y-22)+4).toFixed(1)+'" fill="#fff" font-size="11" font-weight="700" text-anchor="middle">'+t.hs+'</text></g>');
+      }
+      if (S.notes && t.note){
+        var fs = S.noteStyle==='label' ? 11 : 12;
+        var bw = Math.max(48, t.note.length * fs * 0.64 + 16), bh = 22;
+        var bx = tp.x - bw/2, by = tp.y - 64;
+        if (S.noteStyle === 'pin'){
+          parts.push('<g><path d="M'+tp.x+' '+(tp.y-8)+' L'+(tp.x-8)+' '+(tp.y-22)+' L'+(tp.x+8)+' '+(tp.y-22)+' Z" fill="#e8833a"/>'
+            + '<circle cx="'+tp.x+'" cy="'+(tp.y-30)+'" r="10" fill="#e8833a" stroke="#fff" stroke-width="1.6"/></g>');
+        } else {
+          parts.push('<g><rect x="'+bx.toFixed(1)+'" y="'+by.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+bh+'" rx="'+(S.noteStyle==='label'?4:11)+'" fill="#e8833a" opacity=".95"/>'
+            + '<path d="M'+(tp.x-5)+' '+(by+bh)+' L'+tp.x+' '+(by+bh+8)+' L'+(tp.x+5)+' '+(by+bh)+' Z" fill="#e8833a" opacity=".95"/>'
+            + '<text x="'+tp.x.toFixed(1)+'" y="'+(by+15).toFixed(1)+'" fill="#fff" font-size="'+fs+'" text-anchor="middle">'+esc(t.note)+'</text></g>');
+        }
+      }
+    }
+    parts.push('</g>');
+
+    document.getElementById('scene').innerHTML = parts.join('');
+    renderHud();
+  }
+
+  function renderHud(){
+    var el = document.getElementById('hud');
+    el.innerHTML = 'X <b>'+S.cam.yaw.toFixed(2)+'</b> · 俯角 <b>'+(S.cam.pitch*180/Math.PI).toFixed(0)+'°</b> · 距 <b>'+S.cam.dist.toFixed(1)+'m</b>'
+      + (S.locked ? ' · <b>已锁定</b>' : ' · 拖空白处转镜头 / 滚轮缩放');
+  }
+
+  /* ══════════ 交互 ══════════ */
+  function findInst(id){ for (var i=0;i<S.instances.length;i++) if (S.instances[i].id===id) return S.instances[i]; return null; }
+  function findWp(id){ for (var i=0;i<S.waypoints.length;i++) if (S.waypoints[i].id===id) return S.waypoints[i]; return null; }
+  function snapped(v){ var st = parseFloat(S.step)||0.5; return S.snap ? Math.round(v/st)*st : v; }
+  function pt(e){ var r = document.getElementById('scene').getBoundingClientRect(); return { x:e.clientX-r.left, y:e.clientY-r.top }; }
+  function nextHs(){ var m = 0; for (var i=0;i<S.instances.length;i++) if (S.instances[i].hs != null) m = Math.max(m, S.instances[i].hs); return m+1; }
+  var drag = null;
+
+  function onDown(e){
+    /* ★ 画布内浮层（模式提示条 / 视角轨 / HUD）不参与画布点击，避免"点按钮顺手落了热点" */
+    if (e.target.closest && (e.target.closest('.modehint') || e.target.closest('.hud'))) return;
+    var p = pt(e), el = e.target.closest ? e.target.closest('[data-kind]') : null;
+    var kind = el ? el.getAttribute('data-kind') : 'floor';
+    var st = document.getElementById('stage');
+
+    if (kind === 'wp' && S.tool === 'track'){
+      var w = findWp(el.getAttribute('data-id'));
+      drag = { type:'wp', w:w, from:unproject(p.x,p.y), ox:w.x, oz:w.z, oy:w.y, sy0:p.y, shift:!!e.shiftKey, moved:false };
+      S.selWp = w.id; pushHistory(); st.classList.add('cursor-grabbing'); renderAll();
+      e.preventDefault(); return;
+    }
+
+    if (kind === 'item'){
+      var it = findInst(el.getAttribute('data-id'));
+      if (S.tool === 'drop-hotspot'){
+        pushHistory(); it.hs = S.hsAuto ? nextHs() : (parseInt(S.hsStart,10)||1);
+        toast('已锚定编号热点 '+it.hs+'「'+it.name+'」','ok'); renderAll(); return;
+      }
+      if (S.tool === 'drop-note'){
+        pushHistory();
+        var txt = window.prompt('标注文字：', it.note || '说明文字');
+        if (txt){ it.note = txt; toast('已添加标注「'+txt+'」','ok'); if (!S.noteChain) setTool('select'); }
+        else undoStack.pop(), syncHistory();
+        renderAll(); return;
+      }
+      if (S.tool === 'select'){
+        S.selId = it.id; S.selWp = null;
+        drag = { type:'item', it:it, from:unproject(p.x,p.y), ox:it.x, oz:it.z, orot:it.rot,
+                 w0:it.w, h0:it.h, d0:it.d, sx0:p.x, sy0:p.y, moved:false };
+        pushHistory(); renderAll(); e.preventDefault(); return;
+      }
+    }
+
+    /* 空白 */
+    if (S.tool === 'drop-instance'){
+      var g = unproject(p.x,p.y);
+      if (!g){ toast('视角太平了，先把镜头抬起来再落点','warn'); return; }
+      pushHistory();
+      S.pendingDrop = { x:+g.x.toFixed(2), y:0, z:+g.z.toFixed(2) };
+      toast('落点已设定 ('+S.pendingDrop.x+', '+S.pendingDrop.z+') → 点左栏「添加商品」','ok');
+      if (S.returnAfterDrop) setTool('select'); else renderAll();
+      return;
+    }
+    if (!S.locked){
+      drag = { type:'orbit', sx0:p.x, sy0:p.y, yaw0:S.cam.yaw, pitch0:S.cam.pitch, moved:false };
+      st.classList.add('cursor-grabbing');
+      e.preventDefault();
+    } else {
+      toast('俯瞰已锁定：点左缘「俯瞰」解锁','warn');
+    }
+  }
+
+  function onMove(e){
+    if (!drag) return;
+    var p = pt(e);
+    if (drag.type === 'orbit'){
+      var dx = p.x-drag.sx0, dy = p.y-drag.sy0;
+      if (Math.abs(dx)+Math.abs(dy) > 3) drag.moved = true;
+      var k = S.sens==='low' ? 0.35 : S.sens==='mid' ? 0.65 : 1;
+      S.cam.yaw   = drag.yaw0 + dx*0.008*k;
+      S.cam.pitch = Math.max(0.10, Math.min(1.50, drag.pitch0 + dy*0.006*k));
+      renderScene(); return;
+    }
+    if (drag.type === 'item'){
+      drag.moved = true;
+      var it = drag.it;
+      if (S.transform === 'translate'){
+        var g = unproject(p.x,p.y);
+        if (g && drag.from){
+          it.x = +snapped(drag.ox + (g.x-drag.from.x)).toFixed(3);
+          it.z = +snapped(drag.oz + (g.z-drag.from.z)).toFixed(3);
+        }
+      } else if (S.transform === 'rotate'){
+        var a = parseFloat(S.snapAngle)||0, rot = drag.orot + (p.x-drag.sx0)*0.6;
+        if (a > 0) rot = Math.round(rot/a)*a;
+        it.rot = +(((rot%360)+360)%360).toFixed(1);
+      } else {
+        var sc = Math.max(0.3, Math.min(2.6, 1 + (drag.sy0-p.y)/90));
+        it.w = +(drag.w0*sc).toFixed(3); it.h = +(drag.h0*sc).toFixed(3); it.d = +(drag.d0*sc).toFixed(3);
+      }
+      renderScene(); renderProps(); return;
+    }
+    if (drag.type === 'wp'){
+      drag.moved = true;
+      var w = drag.w;
+      if (drag.shift){
+        w.y = +Math.max(0.3, Math.min(6, drag.oy + (drag.sy0-p.y)*0.012)).toFixed(3);
+      } else {
+        var gw = unproject(p.x,p.y);
+        if (gw && drag.from){
+          w.x = +snapped(drag.ox + (gw.x-drag.from.x)).toFixed(3);
+          w.z = +snapped(drag.oz + (gw.z-drag.from.z)).toFixed(3);
+        }
+      }
+      renderScene(); return;
+    }
+  }
+
+  function onUp(){
+    if (!drag) return;
+    var d = drag; drag = null;
+    document.getElementById('stage').classList.remove('cursor-grabbing');
+    if (!d.moved){ undoStack.pop(); syncHistory(); }
+    else if (d.type === 'wp') toast('航点 '+d.w.n+' → X '+d.w.x+' · Z '+d.w.z+' · 高 '+d.w.y+'m','ok');
+    else if (d.type === 'item') toast('「'+d.it.name+'」已更新','ok');
+    renderAll();
+  }
+
+  /* ══════════ 子栏 ══════════ */
+  var subEl = document.getElementById('tbSub'), bodyEl = document.getElementById('subBody');
+  var optBtn = document.getElementById('optBtn');
+
+  /* ★★ 选项栏的默认展开态「由当前主工具决定」——
+     · true  = 该工具的参数高频，切过来直接展开
+     · false = 低频（设一次就不动），切过来整条收起，画布拿满高度
+     收起 = display:none = 零高度、无缝，不留任何残留细条。 */
+  var SUB_DEF  = { 'select':true, 'drop-instance':true, 'drop-hotspot':false, 'drop-note':false, 'track':true };
+  var SUB_OPEN = Object.assign({}, SUB_DEF);   // 同时记住用户在该上下文的手动切换
+  var lastCtx  = null;
+  /* ★ 选项栏永远只跟"当前唯一激活的工具"走 —— tool 是唯一真源，不再有第二层覆盖 */
+  function ctxKey(){ return S.tool; }
+  function applyCtxDefault(){
+    var k = ctxKey();
+    if (k !== lastCtx){ lastCtx = k; SUB_OPEN[k] = SUB_DEF[k]; }
+  }
+
+  function spec(){
+    /* ★ 唯一真源：选项栏 == 当前激活工具的选项。切工具必然换内容，不存在第二层覆盖。 */
+    if (S.tool === 'track') return { mode:true, items:[
+      {k:'tgl', icon:'overlook', text:'俯瞰', on:S.topView, act:'topView', tip:'俯瞰锁定', desc:'俯视整条轨道 + 固定底模视角；网格与坐标轴自动开启'},
+      {k:'seg', label:'视角', opts:[['顶','top'],['前','front'],['左','left'],['右','right']], v:S.viewName, act:'view'},
+      {k:'sep'},
+      {k:'chip', tone:'ok', text:'航点 '+S.waypoints.length},
+      {k:'btn', icon:'cam', tip:'添加当前视角', desc:'把当前机位记录为新航点', act:'wpAdd'},
+      {k:'btn', icon:'trash', tip:'删除选中航点', desc:S.selWp ? '移除高亮的航点' : '先在画布点选一个航点', act:'wpDel'},
+      {k:'hint', text:'拖编号标记调水平 · Shift+拖调高度 · 单击选中'}
+    ]};
+    if (S.tool === 'drop-instance') return { items:[
+      {k:'chip', tone:S.pendingDrop?'ok':'warn', text:S.pendingDrop ? ('落点 ('+S.pendingDrop.x+', '+S.pendingDrop.z+')') : '未选落点'},
+      {k:'btn', icon:'clear', text:'清除落点', tip:'清除落点', desc:'取消已选落点，新增商品回到自动落位', act:'dropClear'},
+      {k:'sep'},
+      {k:'seg', label:'落到', opts:[['表面','surface'],['地面','ground']], v:S.landing, act:'landing'},
+      {k:'tgl', text:'落完回到选择', on:S.returnAfterDrop, key:'returnAfterDrop', tip:'落完回到选择', desc:'避免连续误落'},
+      {k:'hint', text:'点画布确定落点 → 左栏「添加商品」'}
+    ]};
+    if (S.tool === 'drop-hotspot') return { items:[
+      {k:'seg', label:'起始编号', opts:[['1','1'],['续号','auto'],['两位','pad']], v:S.hsStart, act:'hsStart'},
+      {k:'tgl', text:'自动递增', on:S.hsAuto, key:'hsAuto', tip:'自动递增', desc:'每落一个热点编号自动 +1'},
+      {k:'btn', icon:'trash', text:'清除全部热点', tip:'清除全部热点', desc:'移除全部编号热点', act:'hsClear'},
+      {k:'hint', text:'点商品即可锚定编号热点'}
+    ]};
+    if (S.tool === 'drop-note') return { items:[
+      {k:'seg', label:'样式', opts:[['气泡','bubble'],['标签','label'],['图钉','pin']], v:S.noteStyle, act:'noteStyle'},
+      {k:'seg', label:'字号', opts:[['小','s'],['中','m'],['大','l']], v:S.noteFont, act:'noteFont'},
+      {k:'tgl', text:'连续落点', on:S.noteChain, key:'noteChain', tip:'连续落点', desc:'落完不退出，可连续添加'},
+      {k:'btn', icon:'trash', text:'清除本商品标注', tip:'清除本商品标注', desc:'移除当前选中商品的标注', act:'noteClear'},
+      {k:'hint', text:'点商品添加说明标注'}
+    ]};
+    var tfName = {translate:'移动',rotate:'旋转',scale:'缩放'}[S.transform];
+    return { items:[
+      {k:'seg', label:'变换', icon:true, opts:[['移动','translate','move'],['旋转','rotate','rotate'],['缩放','scale','scale']], v:S.transform, act:'transform'},
+      {k:'sep'},
+      {k:'seg', label:'坐标系', opts:[['世界','world'],['局部','local']], v:S.space, act:'space'},
+      {k:'tgl', icon:'magnet', on:S.snap, key:'snap', tip:'吸附', desc:'拖动时吸附到网格与角度'},
+      {k:'seg', label:'角度', opts:[['15°','15'],['45°','45'],['关','off']], v:S.snapAngle, act:'snapAngle'},
+      {k:'sep'},
+      {k:'seg', label:'步进', opts:[['0.1','0.1'],['0.5','0.5'],['1m','1'],['5m','5']], v:S.step, act:'step'},
+      {k:'btn', icon:'reset', tip:'重置该变换', desc:'把选中商品的'+tfName+'恢复为初始', act:'tfReset'},
+      {k:'hint', text:'点画布选商品 → 拖动即为'+tfName+'（'+(S.selId?'已选 '+(findInst(S.selId)||{}).name:'未选')+'）'}
+    ]};
+  }
+
+  function syncSub(){
+    var sp = spec(), has = !!(sp.items && sp.items.length);
+    var key = ctxKey(), open = has && (SUB_OPEN[key] !== false);
+
+    /* 无子项 → 整条不复存在；收起 → 同样整条不复存在（零高度、无缝） */
+    subEl.classList.toggle('is-hidden', !has);
+    subEl.classList.toggle('is-collapsed', !open);
+
+    /* 主栏「选项」开关：无子项则隐藏；有被收起的选项时用强调色描边提示 */
+    optBtn.style.display = has ? '' : 'none';
+    optBtn.setAttribute('aria-expanded', String(open));
+    optBtn.classList.toggle('has-hidden', has && !open);
+    optBtn.setAttribute('data-desc', has
+      ? (open ? '收起当前工具的选项栏（收起后不占任何高度）'
+              : '当前工具还有 ' + sp.items.length + ' 个选项被收起 —— 点此展开')
+      : '当前工具没有可选项');
+
+    var out = '', i, j;
+    for (i=0;i<sp.items.length;i++){
+      var it = sp.items[i];
+      if (it.k === 'sep'){ out += '<span class="tdiv"></span>'; continue; }
+      if (it.k === 'hint'){ out += '<span class="hintline">'+esc(it.text)+'</span>'; continue; }
+      if (it.k === 'chip'){ out += '<span class="chip '+(it.tone||'')+'">'+esc(it.text)+'</span>'; continue; }
+      var ta = ' data-tip="'+esc(it.tip||it.text||'')+'"'+(it.desc?' data-desc="'+esc(it.desc)+'"':'');
+      if (it.k === 'seg'){
+        out += '<span class="seg-label">'+esc(it.label)+'</span><span class="seg" data-act="'+it.act+'">';
+        for (j=0;j<it.opts.length;j++){
+          var o = it.opts[j];
+          out += '<button type="button" data-v="'+esc(o[1])+'" class="'+(o[1]===it.v?'is-active':'')+'">'
+               + (it.icon && I[o[2]] ? I[o[2]] : '') + esc(o[0]) + '</button>';
+        }
+        out += '</span>'; continue;
+      }
+      if (it.text){
+        out += '<button type="button" class="xbtn"'+ta+(it.k==='tgl'?' aria-pressed="'+(it.on?'true':'false')+'"':'')
+             + (it.act?' data-act="'+it.act+'"':'') + (it.key?' data-key2="'+it.key+'"':'') + '>'
+             + (it.icon?I[it.icon]:'')+'<span>'+esc(it.text)+'</span></button>';
+      } else {
+        out += '<button type="button" class="ib sm"'+ta+(it.key?' data-key2="'+it.key+'"':'')+(it.act?' data-act="'+it.act+'"':'')+'>'+(I[it.icon]||'')+'</button>';
+      }
+    }
+    bodyEl.innerHTML = out;
+    bindTips(bodyEl);
+  }
+
+  function onSubClick(e){
+    var seg = e.target.closest('.seg'), btn = e.target.closest('button');
+    if (!btn) return;
+    if (seg){
+      var act = seg.getAttribute('data-act'), v = btn.getAttribute('data-v');
+      if (!act) return;
+      applySub(act, v);
+      for (var i=0;i<seg.children.length;i++) seg.children[i].classList.remove('is-active');
+      btn.classList.add('is-active');
+      return;
+    }
+    var key2 = btn.getAttribute('data-key2');
+    if (key2){
+      S[key2] = !S[key2];
+      if (key2 === 'snap') toast('吸附 ' + (S.snap?'开':'关'));
+      renderAll(); return;
+    }
+    var a = btn.getAttribute('data-act');
+    if (a) applySub(a, null);
+  }
+
+  function applySub(act, v){
+    switch(act){
+      case 'transform': S.transform = v; toast('变换方式：'+({translate:'移动',rotate:'旋转',scale:'缩放'}[v])); renderAll(); break;
+      case 'space':     S.space = v; toast('坐标系：'+(v==='world'?'世界':'局部')); break;
+      case 'snapAngle': S.snapAngle = v; break;
+      case 'step':      S.step = v; break;
+      case 'landing':   S.landing = v; break;
+      case 'hsStart':   S.hsStart = v; break;
+      case 'noteStyle': S.noteStyle = v; break;
+      case 'noteFont':  S.noteFont = v; break;
+      case 'view':      setView(v); break;
+      case 'topView':   toggleTopView(); break;
+      case 'dropClear': S.pendingDrop = null; toast('落点已清除'); renderAll(); break;
+      case 'hsClear':   pushHistory(); for (var i=0;i<S.instances.length;i++) S.instances[i].hs = null; toast('已清除全部热点','ok'); renderAll(); break;
+      case 'noteClear':
+        if (!S.selId){ toast('先在画布选中一个商品','warn'); return; }
+        pushHistory(); findInst(S.selId).note = null; toast('已清除该商品标注','ok'); renderAll(); break;
+      case 'tfReset':
+        if (!S.selId){ toast('先在画布选中一个商品','warn'); return; }
+        pushHistory();
+        var it = findInst(S.selId);
+        if (S.transform==='translate'){ it.x = 0; it.z = 0; }
+        else if (S.transform==='rotate') it.rot = 0;
+        else { it.w = 0.9; it.h = 0.9; it.d = 0.9; }
+        toast('已重置「'+it.name+'」的'+({translate:'位置',rotate:'旋转',scale:'缩放'}[S.transform]),'ok'); renderAll(); break;
+      case 'wpAdd':
+        pushHistory();
+        var nx = Math.max(-ROOM.hx, Math.min(ROOM.hx, -S.cam.yaw*2.4));
+        S.waypoints.push({ id:'w'+Date.now().toString(36), n:S.waypoints.length+1, x:+nx.toFixed(2), y:1.5, z:+(-S.cam.pitch*6).toFixed(2) });
+        toast('已添加航点 ' + S.waypoints.length + '（当前视角）','ok'); renderAll(); break;
+      case 'wpDel':
+        if (!S.selWp){ toast('先在画布点选一个航点','warn'); return; }
+        pushHistory();
+        var n = findWp(S.selWp).n;
+        S.waypoints = S.waypoints.filter(function(w){ return w.id !== S.selWp; });
+        S.waypoints.forEach(function(w,i){ w.n = i+1; });
+        S.selWp = null; toast('已删除航点 '+n,'ok'); renderAll(); break;
+    }
+  }
+
+  /* ══════════ 左/右栏 ══════════ */
+  function renderList(){
+    var el = document.getElementById('itemList'), out = '';
+    for (var i=0;i<S.instances.length;i++){
+      var it = S.instances[i];
+      out += '<div class="item'+(it.id===S.selId?' is-active':'')+'" data-sel="'+it.id+'">'
+           + '<span class="sw2" style="background:'+it.color+'"></span><span class="nm">'+esc(it.name)+'</span>'
+           + (it.hs!=null?'<span class="cnt" style="color:var(--sub)">'+it.hs+'</span>':'') + '</div>';
+    }
+    el.innerHTML = out || '<div class="empty">暂无商品</div>';
+    document.getElementById('listCnt').textContent = '('+S.instances.length+')';
+    document.getElementById('addBtn').disabled = S.tool === 'drop-instance' && !S.pendingDrop;
+  }
+
+  function renderProps(){
+    var el = document.getElementById('propBody'), it = S.selId ? findInst(S.selId) : null;
+    if (!it){ el.innerHTML = '<div class="empty">未选中<br>点画布上的商品</div>'; return; }
+    var tf = S.transform;
+    el.innerHTML =
+      '<div class="prop"><span class="k">名称</span><span class="v">'+esc(it.name)+'</span></div>'
++ '<div class="prop'+(tf==='translate'?' is-hot':'')+'"><span class="k">X</span><span class="v">'+it.x.toFixed(2)+'</span></div>'
++ '<div class="prop'+(tf==='translate'?' is-hot':'')+'"><span class="k">Z</span><span class="v">'+it.z.toFixed(2)+'</span></div>'
++ '<div class="prop'+(tf==='rotate'?' is-hot':'')+'"><span class="k">旋转</span><span class="v">'+it.rot.toFixed(1)+'°</span></div>'
++ '<div class="prop'+(tf==='scale'?' is-hot':'')+'"><span class="k">尺寸</span><span class="v">'+it.w.toFixed(2)+'×'+it.h.toFixed(2)+'×'+it.d.toFixed(2)+'</span></div>'
++ '<div class="prop"><span class="k">热点</span><span class="v">'+(it.hs==null?'—':it.hs)+'</span></div>'
++ '<div class="prop"><span class="k">标注</span><span class="v">'+(it.note?esc(it.note):'—')+'</span></div>'
++ '<button class="minibtn" data-act="snapGround">↧ 贴到地面</button>'
++ '<button class="minibtn" data-act="delItem">🗑 删除该商品</button>';
+  }
+
+  function setTool(t){
+    /* ★ 离开「轨道」工具 → 复位只属于它的临时态（俯瞰锁定 / 选中航点） */
+    if (t !== 'track'){ S.topView = false; S.locked = false; S.selWp = null; }
+    S.tool = t;
+    var btns = document.querySelectorAll('[data-radio="tool"] [data-radio-value]');
+    for (var i=0;i<btns.length;i++) btns[i].setAttribute('aria-pressed', String(btns[i].getAttribute('data-radio-value')===t));
+    document.getElementById('stage').classList.toggle('cursor-cross', t === 'drop-instance' || t === 'drop-hotspot' || t === 'drop-note');
+    applyCtxDefault();          // ★ 切工具 → 套用该工具在 SUB_DEF 里的选项栏默认态
+    renderAll();
+  }
+  function syncMeta(){
+    document.getElementById('metaCnt').textContent = S.instances.length;
+    document.getElementById('metaWp').textContent = S.waypoints.length;
+    document.getElementById('sceneInfo').textContent = '底模 大佛寺空间 · 商品 '+S.instances.length+' · 航点 '+S.waypoints.length;
+  }
+  function syncSwitches(){
+    var m = { grid:S.grid, axes:S.axes, hotspots:S.hotspots, notes:S.notes, showTrack:S.showTrack };
+    var ws = document.querySelectorAll('[data-sw]');
+    for (var i=0;i<ws.length;i++){
+      var k = ws[i].getAttribute('data-sw');
+      ws[i].setAttribute('aria-checked', String(!!m[k]));
+    }
+  }
+  function syncSegs(){
+    var map = { gridCell:S.gridCell, sens:S.sens };
+    var gs = document.querySelectorAll('[data-seg]');
+    for (var i=0;i<gs.length;i++){
+      var k = gs[i].getAttribute('data-seg'), btns = gs[i].querySelectorAll('button');
+      for (var j=0;j<btns.length;j++) btns[j].classList.toggle('is-active', btns[j].getAttribute('data-v')===map[k]);
+    }
+  }
+
+  function renderAll(){
+    syncSub(); renderScene(); renderList(); renderProps(); syncMeta(); syncHistory();
+  }
+
+  /* ══════════ 主栏 / 设置 / 消息 ══════════ */
+  function toast(msg, kind){
+    var box = document.getElementById('toasts'), d = document.createElement('div');
+    d.className = 'toast' + (kind ? ' '+kind : '');
+    d.innerHTML = '<span class="dot"></span><span>'+esc(msg)+'</span>';
+    box.appendChild(d);
+    setTimeout(function(){ d.style.opacity = '0'; d.style.transition = 'opacity .25s'; setTimeout(function(){ d.remove(); }, 260); }, 2000);
+  }
+
+  var tip = document.getElementById('tip');
+  function showTip(el){
+    var t = el.getAttribute('data-tip'); if(!t) return;
+    var k = el.getAttribute('data-key'), d = el.getAttribute('data-desc');
+    tip.innerHTML = '<b>'+esc(t)+'</b>'+(k?'<span class="k">'+esc(k)+'</span>':'')+(d?'<span class="d">'+esc(d)+'</span>':'');
+    tip.classList.add('show');
+    var r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = Math.min(Math.max(8, r.left + r.width/2 - tw/2), window.innerWidth - tw - 8);
+    var top = r.bottom + 8;
+    if (top + th > window.innerHeight - 8) top = r.top - th - 8;
+    tip.style.left = left+'px'; tip.style.top = top+'px';
+  }
+  function hideTip(){ tip.classList.remove('show'); }
+  function bindTips(root){
+    root.querySelectorAll('[data-tip]').forEach(function(el){
+      if (el.__b) return; el.__b = true;
+      el.addEventListener('mouseenter', function(){ showTip(el); });
+      el.addEventListener('mouseleave', hideTip);
+      el.addEventListener('focus', function(){ showTip(el); });
+      el.addEventListener('blur', hideTip);
+    });
+  }
+
+  function closeAll(){ document.getElementById('camMenu').classList.remove('show'); document.getElementById('gearSheet').classList.remove('show'); }
+
+  /* ══════════ 绑定 ══════════ */
+  var stageEl = document.getElementById('stage');
+  stageEl.addEventListener('pointerdown', function(e){ if (e.button !== 0) return; onDown(e); });
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  stageEl.addEventListener('wheel', function(e){ e.preventDefault();
+    S.cam.dist = Math.max(3.5, Math.min(34, S.cam.dist * (1 + (e.deltaY>0?0.09:-0.09))));
+    renderScene();
+  }, { passive:false });
+  stageEl.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+
+  bodyEl.addEventListener('click', onSubClick);
+  /* 主栏「选项」开关：切换当前上下文的选项栏；收起 = 整条消失（零高度） */
+  optBtn.addEventListener('click', function(){
+    var k = ctxKey();
+    SUB_OPEN[k] = !(SUB_OPEN[k] !== false);
+    hideTip();
+    syncSub();
+    toast(SUB_OPEN[k] ? '已展开选项栏' : '已收起选项栏（不占高度）');
+  });
+
+  var btns = document.querySelectorAll('[data-radio="tool"] [data-radio-value]');
+  for (var bi=0; bi<btns.length; bi++){
+    (function(b){ b.addEventListener('click', function(){ setTool(b.getAttribute('data-radio-value')); }); })(btns[bi]);
+  }
+  setTool('select');
+
+  document.getElementById('undoBtn').addEventListener('click', undo);
+  document.getElementById('redoBtn').addEventListener('click', redo);
+
+  var camBtn = document.getElementById('camBtn'), camMenu = document.getElementById('camMenu'), gotoCam = document.getElementById('gotoCam');
+  camBtn.addEventListener('click', function(e){
+    e.stopPropagation();
+    if (!S.camSaved){
+      S.camSaved = { yaw:S.cam.yaw, pitch:S.cam.pitch, dist:S.cam.dist };
+      gotoCam.disabled = false;
+      camBtn.setAttribute('data-desc','已记录机位：点击＝回到该机位');
+      toast('已记录默认机位','ok');
+      return;
+    }
+    camMenu.classList.toggle('show');
+  });
+  camMenu.addEventListener('click', function(e){ e.stopPropagation(); if (e.target.closest('button')) camMenu.classList.remove('show'); });
+  gotoCam.disabled = true;
+
+  document.getElementById('gearBtn').addEventListener('click', function(e){
+    e.stopPropagation();
+    document.getElementById('gearSheet').classList.toggle('show');
+  });
+  document.getElementById('gearSheet').addEventListener('click', function(e){ e.stopPropagation(); });
+  document.addEventListener('click', closeAll);
+
+  document.addEventListener('click', function(e){
+    var sw = e.target.closest('[data-sw]');
+    if (sw){
+      var k = sw.getAttribute('data-sw');
+      S[k] = !S[k];
+      if (k === 'grid' && S.topView && !S.grid){ /* 允许手动关 */ }
+      syncSwitches(); renderScene();
+      toast({grid:'地面网格',axes:'坐标轴',hotspots:'编号热点',notes:'说明标注',showTrack:'巡航轨道'}[k] + (S[k]?' 显示':' 隐藏'));
+      return;
+    }
+    var seg = e.target.closest('#gearSheet .seg');
+    if (seg && e.target.closest('button')){
+      var key = seg.getAttribute('data-seg'), v = e.target.closest('button').getAttribute('data-v');
+      S[key] = v; syncSegs();
+      if (key === 'gridCell'){ renderScene(); toast('网格单元：'+(v==='auto'?'自动':v+'m')); }
+      else toast('编辑态相机灵敏度：'+({low:'慢',mid:'中',high:'快'}[v]));
+      return;
+    }
+    var row = e.target.closest('#gearSheet .row[data-act]');
+    if (row){
+      var a = row.getAttribute('data-act');
+      if (a === 'manifest') toast('场景清单（SceneManifest v3）已生成 · 可复制');
+      if (a === 'cover')    toast('已用当前画面截取封面（演示）','ok');
+      if (a === 'health')   toast('发布体检：8 项 · 素材 4 / 热点 3 / 航点 '+S.waypoints.length,'ok');
+      if (a === 'keys')     toast('V/I/H/N 工具 · 1/2/3 变换 · Ctrl+Z/⇧Ctrl+Z · Ctrl+S 发布 · Esc 取消');
+      closeAll();
+      return;
+    }
+    var act = e.target.closest('[data-act]:not([data-radio-value]):not(.vb)');
+    if (act){
+      var an = act.getAttribute('data-act');
+      if (an === 'camSave'){ S.camSaved = { yaw:S.cam.yaw, pitch:S.cam.pitch, dist:S.cam.dist }; gotoCam.disabled = false; toast('已记录默认机位','ok'); }
+      if (an === 'camGoto'){ if (!S.camSaved){ toast('尚未记录机位','warn'); return; } flyTo(S.camSaved); toast('回到默认机位'); }
+      if (an === 'camReset'){ flyAngles(DEF.yaw, DEF.pitch, DEF.dist); toast('已重置到初始视角'); }
+      if (an === 'snapGround'){ pushHistory(); var i2 = findInst(S.selId); toast('「'+i2.name+'」已贴到地面 (y=0)','ok'); renderAll(); }
+      if (an === 'delItem'){ pushHistory(); var nm = findInst(S.selId).name;
+        S.instances = S.instances.filter(function(x){ return x.id !== S.selId; }); S.selId = null;
+        toast('已删除「'+nm+'」','ok'); renderAll(); }
+      return;
+    }
+  });
+
+  document.getElementById('itemList').addEventListener('click', function(e){
+    var d = e.target.closest('[data-sel]');
+    if (d){ S.selId = d.getAttribute('data-sel'); S.selWp = null; renderAll(); }
+  });
+
+  document.getElementById('addBtn').addEventListener('click', function(){
+    if (S.tool === 'drop-instance' && !S.pendingDrop){ toast('先用「落点」在画布上点一个位置','warn'); return; }
+    pushHistory();
+    var p = S.pendingDrop;
+    if (!p){
+      var a = (S.instances.length % 4) * 2.2 - 3.3;
+      p = { x:+a.toFixed(2), z:+((Math.floor(S.instances.length/4))*2.4 - 1.6).toFixed(2), y:0 };
+    }
+    S.seq++;
+    var inst = { id:'i'+S.seq, name:NAMES[S.seq % NAMES.length], x:p.x, z:p.z, w:0.9, h:0.9, d:0.9,
+      color:'#5fbf9a', rot:0, hs:null, note:null };
+    S.instances.push(inst);
+    S.pendingDrop = null; S.selId = inst.id;
+    toast('已添加「'+inst.name+'」' + (p.y!==undefined && p.x!==0 ? '，落在指定落点' : ''),'ok');
+    renderAll();
+  });
+
+  document.getElementById('previewBtn').addEventListener('click', function(){ toast('已打开前台预览（演示）'); });
+  document.getElementById('publishBtn').addEventListener('click', function(){
+    var b = this; if (b.disabled) return;
+    b.disabled = true; b.querySelector('span').textContent = '发布中…';
+    setTimeout(function(){
+      b.disabled = false; b.querySelector('span').textContent = '发布';
+      S.published = true;
+      toast('发布成功：前台已可访问（演示）','ok');
+    }, 850);
+  });
+  document.getElementById('themeBtn').addEventListener('click', function(){ document.body.classList.toggle('dark'); hideTip(); requestAnimationFrame(renderScene); });
+  document.getElementById('resetAll').addEventListener('click', function(){ S = fresh(); undoStack.length = 0; redoStack.length = 0;
+    lastCtx = null; SUB_OPEN = Object.assign({}, SUB_DEF);
+    syncSwitches(); syncSegs(); setTool('select'); toast('演示已重置'); });
+
+  document.querySelectorAll('.tab[data-canvas]').forEach(function(t){
+    t.addEventListener('click', function(){
+      if (t.getAttribute('data-canvas') === 'new'){ toast('新建画板（演示）'); return; }
+      document.querySelectorAll('.tab').forEach(function(x){ x.classList.remove('is-active'); });
+      t.classList.add('is-active');
+      document.getElementById('metaRoom').textContent = t.textContent;
+      toast('已切换到画板「'+t.textContent+'」');
+    });
+  });
+
+  document.getElementById('modehintClear').addEventListener('click', function(e){
+    e.stopPropagation(); S.pendingDrop = null; toast('落点已清除'); renderAll();
+  });
+
+  window.addEventListener('keydown', function(e){
+    var tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    if (e.ctrlKey || e.metaKey){
+      if (e.key === 'z' && !e.shiftKey){ e.preventDefault(); undo(); }
+      else if ((e.key === 'z' && e.shiftKey) || e.key === 'y'){ e.preventDefault(); redo(); }
+      else if (e.key === 's'){ e.preventDefault(); document.getElementById('publishBtn').click(); }
+      return;
+    }
+    var m = { v:'select', i:'drop-instance', h:'drop-hotspot', n:'drop-note', t:'track' }[e.key.toLowerCase()];
+    if (m){ setTool(m); return; }
+    var t = { '1':'translate', '2':'rotate', '3':'scale' }[e.key];
+    if (t && S.tool === 'select'){ S.transform = t; toast('变换方式：'+({translate:'移动',rotate:'旋转',scale:'缩放'}[t])); renderAll(); return; }
+    if (e.key === 'Escape'){ hideTip(); closeAll(); if (S.pendingDrop){ S.pendingDrop = null; renderAll(); } else { setTool('select'); S.selId = null; renderAll(); } }
+  });
+
+  /* 模式提示条 —— 同样只由「当前激活工具」决定（单一真源，取消第二层覆盖） */
+  var HINTS = {
+    'drop-instance': '落点：点画布确定新商品落点（点桌面就站桌面）',
+    'drop-hotspot':  '落编号热点：点商品即可锚定编号',
+    'drop-note':     '落子标注：点商品添加说明标注',
+    'track':         '轨道：拖编号航点调水平 · Shift+拖调高度 · 单击选中'
+  };
+  var origRenderAll = renderAll;
+  renderAll = function(){
+    origRenderAll();
+    var mh = document.getElementById('modehint'), txt = document.getElementById('modehintText');
+    var clr = document.getElementById('modehintClear');
+    var msg = HINTS[S.tool];
+    mh.style.display = msg ? 'flex' : 'none';
+    if (msg) txt.textContent = msg;
+    clr.style.display = (S.tool === 'drop-instance' && S.pendingDrop) ? 'inline-flex' : 'none';
+  };
+
+  /* 初始化 */
+  measure();
+  bindTips(document);
+  syncSwitches(); syncSegs();
+  renderAll();
+  window.addEventListener('resize', function(){ measure(); renderScene(); });
+  new ResizeObserver(function(){ measure(); renderScene(); }).observe(document.getElementById('stage'));
+  setTimeout(function(){ toast('可拖动空白处转镜头 · 滚轮缩放','ok'); }, 500);
+})();
+</script>
+</body>
+</html>

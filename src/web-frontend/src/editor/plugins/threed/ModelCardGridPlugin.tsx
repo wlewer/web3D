@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Types =====
 
@@ -185,7 +186,7 @@ export const ModelCardGridPlugin: IComponentPlugin = {
   category: ComponentCategory.THREE_D_BUSINESS,
   version: '1.0.0',
   icon: '🗂️',
-  description: 'CSS Grid展示多个3D模型缩略图卡片',
+  description: tf('CSS Grid展示多个3D模型缩略图卡片'),
 
   renderer: ModelCardGridRenderer as React.FC<Record<string, unknown>>,
 

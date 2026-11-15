@@ -1,0 +1,32 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 1100, height: 720 } });
+await p.goto("http://localhost:5173/webgpu-splat-demo.html?wgTiles=" + encodeURIComponent("/vrlab-tiles/euro-living/webgpu-tiles.json"), { waitUntil: "domcontentloaded", timeout: 120000 });
+await p.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 120000, polling: 300 });
+await sleep(6000);
+const near = await p.evaluate(() => window.__wgStats);
+const px1 = await p.evaluate(() => window.__splatCountPixels(4));
+// 推远：模拟"远处 ⇒ 降档"
+const far = await p.evaluate(async () => {
+  const eye = [1.35, 1.51, 4.59], tgt = [4.49, 1.51, -1.72];
+  const z = [eye[0]-tgt[0], eye[1]-tgt[1], eye[2]-tgt[2]];
+  const zl = Math.hypot(...z); const zn = z.map(v=>v/zl);
+  const x = [1*zn[2]-0*zn[1], 0*zn[0]-0*zn[2], 0*zn[1]-1*zn[0]];
+  const up=[0,1,0];
+  const rx = [up[1]*zn[2]-up[2]*zn[1], up[2]*zn[0]-up[0]*zn[2], up[0]*zn[1]-up[1]*zn[0]];
+  const rl = Math.hypot(...rx)||1; const rn = rx.map(v=>v/rl);
+  const uy = [zn[1]*rn[2]-zn[2]*rn[1], zn[2]*rn[0]-zn[0]*rn[2], zn[0]*rn[1]-zn[1]*rn[0]];
+  const eyeFar = [eye[0]+ (eye[0]-tgt[0])*2.5, eye[1]+ (eye[1]-tgt[1])*2.5, eye[2]+ (eye[2]-tgt[2])*2.5];
+  const focal = 720/(2*Math.tan((75*Math.PI/180)/2));
+  return await window.__wgApply({ eye: eyeFar, right: rn, up: uy, fwd: [-zn[0],-zn[1],-zn[2]], focal });
+});
+await sleep(3000);
+const px2 = await p.evaluate(() => window.__splatCountPixels(4));
+const d = await p.evaluate(() => window.__splatDemo);
+console.log("近距:", JSON.stringify(near), "非清屏", (px1.ratio*100).toFixed(1)+"%");
+console.log("远距:", JSON.stringify(far), "非清屏", (px2.ratio*100).toFixed(1)+"%", "fps", d?.fps);
+await p.screenshot({ path: "test-artifacts/webgpu-wgtiles.png" });
+await b.close();

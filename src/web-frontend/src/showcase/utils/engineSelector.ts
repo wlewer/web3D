@@ -16,18 +16,24 @@ export type EngineSelectorInput = {
   ignoreTransform?: boolean;
 };
 
-const VALID_ENGINES: EngineType[] = ['spark', 'aholo', 'playcanvas', 'mkkellogg', 'threepipe', 'iframe'];
+const VALID_ENGINES: EngineType[] = ['spark', 'aholo', 'threepipe', 'iframe'];
 
 /**
  * 从 URL 查询参数读取用户指定的引擎
  * 例如：?engine=spark、?engine=threepipe
+ *
+ * 兼容旧链接：playcanvas 与 iframe 同底，mkkellogg 已下架且 Spark 可覆盖其场景，
+ * 因此映射到当前有效引擎，避免旧链接失效。
  */
 export function getEngineFromUrl(): EngineType | null {
   try {
     const url = new URL(window.location.href);
     const engine = url.searchParams.get('engine');
     if (!engine) return null;
-    const normalized = engine.trim().toLowerCase() as EngineType;
+    const raw = engine.trim().toLowerCase();
+    if (raw === 'playcanvas') return 'iframe';
+    if (raw === 'mkkellogg') return 'spark';
+    const normalized = raw as EngineType;
     if (VALID_ENGINES.includes(normalized)) return normalized;
     console.warn(`[engineSelector] 未知引擎参数: ${engine}，忽略`);
     return null;
@@ -113,14 +119,17 @@ export function selectEngineForModel(input: EngineSelectorInput): EngineType {
       // GLB 使用 Threepipe（已修复灯光），无 Spark 时回退 threepipe
       return 'threepipe';
     case 'obj':
-    case 'stl':
       return 'threepipe';
+    case 'stl':
+      // threepipe 没有内置 STLLoader，Spark  traditionalLoader 支持 STL
+      return 'spark';
     case 'spz':
-    case 'ply':
     case 'splat':
     case 'ksplat':
     case 'rad':
-      return 'spark';
+    case 'ply':
+      // 3DGS 族 + PLY 优先 iframe/SuperSplat（原生支持、坐标系正确、规避 Spark 硬编码旋转倒立）
+      return 'iframe';
     case 'fbx':
       return 'threepipe';
     default:
@@ -130,8 +139,9 @@ export function selectEngineForModel(input: EngineSelectorInput): EngineType {
   // 6. 根据 URL 扩展名兜底
   const ext = getUrlExtension(input.modelUrl);
   if (ext === 'glb' || ext === 'gltf') return 'threepipe';
-  if (ext === 'obj' || ext === 'stl') return 'threepipe';
-  if (ext === 'spz' || ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'rad') return 'spark';
+  if (ext === 'obj') return 'threepipe';
+  if (ext === 'stl') return 'spark';
+  if (ext === 'spz' || ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'rad') return 'iframe';
   if (ext === 'json') return 'iframe';
 
   // 7. 默认使用 Spark 兜底（对 3DGS 场景最友好）

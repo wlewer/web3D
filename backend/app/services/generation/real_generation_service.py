@@ -8,14 +8,10 @@ Real 3D Generation Service using open-source models
 3. InstantMesh (Tencent ARC) - 精细网格
 4. SF3D (Stability AI) - 平衡方案
 """
-import asyncio
 import time
-import shutil
 from pathlib import Path
 from typing import Optional, Dict, Any
 import logging
-import subprocess
-import os
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@ Web3D - 高斯溅射 PLY 降采样服务
 输出仍为标准 3DGS PLY 格式，可直接用 SparkRenderer/SuperSplat 渲染
 """
 import os, struct, math, re
-from typing import Dict, Any, List, Optional
+from typing import Dict, Optional
 
 PLY_3DGS_HEADER_FMT = """ply
 format binary_little_endian 1.0

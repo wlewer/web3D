@@ -4,8 +4,10 @@
  */
 import React from 'react';
 import type { TemplateComponentProps } from '../../../types/template';
+import { useTranslation } from '../../../i18n';
 
 export const HomeButtons: React.FC<TemplateComponentProps> = ({ config }) => {
+  const { t } = useTranslation();
   const props = (config.props || {}) as Record<string, unknown>;
   const buttons = (props.buttons as Array<{ label: string; route: string; icon?: string }>) || [];
 
@@ -30,8 +32,8 @@ export const HomeButtons: React.FC<TemplateComponentProps> = ({ config }) => {
     >
       {buttons.length === 0 ? (
         <>
-          <HomeButton icon="🖼️" label="模型画廊" onClick={() => navigate('/gallery')} />
-          <HomeButton icon="📤" label="上传模型" onClick={() => navigate('/upload')} />
+          <HomeButton icon="🖼️" label={t.home.modelGallery} onClick={() => navigate('/gallery')} />
+          <HomeButton icon="📤" label={t.home.uploadModel} onClick={() => navigate('/upload')} />
         </>
       ) : (
         buttons.map((btn, i) => (

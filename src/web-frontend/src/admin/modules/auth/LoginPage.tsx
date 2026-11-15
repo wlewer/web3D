@@ -3,9 +3,11 @@
  */
 
 import React from 'react';
-import { Form, Input, Button, Card, Typography, message } from 'antd';
+import { Form, Input, Button, Card, Typography } from 'antd';
+import { message } from '@/shared/message';
 import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { authProvider } from '../../core/providers/authProvider';
+import { tf } from '@/i18n/dict';
 
 const { Title, Text } = Typography;
 
@@ -19,6 +21,14 @@ const LoginPage: React.FC = () => {
   const [form] = Form.useForm();
   const [loading, setLoading] = React.useState(false);
 
+  // 开发环境自动预填 admin 凭证，避免被浏览器密码管理器污染（如 deepseek-chat）
+  // import.meta.env.DEV 仅在 `npm run dev` 下为 true，生产构建自动为 false
+  React.useEffect(() => {
+    if (import.meta.env.DEV) {
+      form.setFieldsValue({ username: 'admin', password: 'Admin123456' });
+    }
+  }, [form]);
+
   const onFinish = async (values: LoginFormValues) => {
     setLoading(true);
     try {
@@ -28,7 +38,7 @@ const LoginPage: React.FC = () => {
       });
 
       if (result.success) {
-        message.success('登录成功');
+        message.success(tf('登录成功'));
         // 使用 window.location 强制刷新页面
         setTimeout(() => {
           window.location.href = '/admin/';
@@ -39,7 +49,7 @@ const LoginPage: React.FC = () => {
       }
     } catch (error) {
       console.error('Login error:', error);
-      message.error('登录失败，请检查后端服务');
+      message.error(tf('登录失败，请检查后端服务'));
     } finally {
       setLoading(false);
     }
@@ -54,17 +64,17 @@ const LoginPage: React.FC = () => {
       });
 
       if (result.success) {
-        message.success('快速登录成功（开发者模式）');
+        message.success(tf('快速登录成功（开发者模式）'));
         // 直接跳转到后台页面
         setTimeout(() => {
           window.location.href = '/admin/';
         }, 500);
       } else {
-        message.error('快速登录失败，请检查后端服务');
+        message.error(tf('快速登录失败，请检查后端服务'));
       }
     } catch (error) {
       console.error('Login error:', error);
-      message.error('快速登录失败，请检查后端服务');
+      message.error(tf('快速登录失败，请检查后端服务'));
     } finally {
       setLoading(false);
     }
@@ -92,7 +102,7 @@ const LoginPage: React.FC = () => {
           <Title level={2} style={{ margin: 0, color: '#667eea' }}>
             Web3D Admin
           </Title>
-          <Text type="secondary">管理后台登录</Text>
+          <Text type="secondary">{tf('管理后台登录')}</Text>
         </div>
 
         <Form
@@ -104,21 +114,21 @@ const LoginPage: React.FC = () => {
         >
           <Form.Item
             name="username"
-            rules={[{ required: true, message: '请输入用户名' }]}
+            rules={[{ required: true, message: tf('请输入用户名') }]}
           >
             <Input
               prefix={<UserOutlined />}
-              placeholder="用户名"
+              placeholder={tf('用户名')}
             />
           </Form.Item>
 
           <Form.Item
             name="password"
-            rules={[{ required: true, message: '请输入密码' }]}
+            rules={[{ required: true, message: tf('请输入密码') }]}
           >
             <Input.Password
               prefix={<LockOutlined />}
-              placeholder="密码"
+              placeholder={tf('密码')}
             />
           </Form.Item>
 

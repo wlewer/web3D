@@ -3,7 +3,6 @@ PLY 贡献度排序器：按"距中心距离 + 不透明度 × 尺度"重新排�
 使 SOG 生成时文件前半部分包含视觉贡献最大的区域
 """
 import struct
-import tempfile
 from pathlib import Path
 from loguru import logger
 

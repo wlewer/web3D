@@ -1,0 +1,41 @@
+{
+  "A1-none": {
+    "backing": {
+      "w": 1080,
+      "h": 540
+    },
+    "css": {
+      "w": 1080,
+      "h": 540
+    },
+    "sharpness": 1.687,
+    "saturation": 0.4625,
+    "meanLum": 40.2
+  },
+  "A2-aces": {
+    "backing": {
+      "w": 1080,
+      "h": 540
+    },
+    "css": {
+      "w": 1080,
+      "h": 540
+    },
+    "sharpness": 1.687,
+    "saturation": 0.4625,
+    "meanLum": 40.2
+  },
+  "B-viewer26": {
+    "backing": {
+      "w": 1080,
+      "h": 540
+    },
+    "css": {
+      "w": 1080,
+      "h": 540
+    },
+    "sharpness": 3.753,
+    "saturation": 0.0486,
+    "meanLum": 12.2
+  }
+}

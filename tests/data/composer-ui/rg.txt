@@ -1,0 +1,16 @@
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73
+Call log:
+[2m  - navigating to "http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73", waiting until "domcontentloaded"[22m
+
+    at D:\HBuilderProjects\web3D\tests\verify-room-gizmo.mjs:29:12 {
+  log: [
+    '  - navigating to "http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73", waiting until "domcontentloaded"'
+  ],
+  name: 'Error'
+}
+
+Node.js v22.22.2

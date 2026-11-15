@@ -11,12 +11,16 @@
 
 import type { EngineAdapter, DeviceTier } from '../types/showcase';
 import type { ModelTransformParams } from '../../types/render-config';
+import { IframeProgressiveOverlay } from './iframeProgressiveOverlay';
+import { SplatFileType } from '@sparkjsdev/spark';
 
 // postMessage 消息类型
 interface ViewerMessage {
   type: string;
   content?: string | object;
   value?: unknown;
+  /** 额外负载（如 modelTransform） */
+  payload?: Record<string, any>;
 }
 
 // iframe 加载状态回调
@@ -26,11 +30,13 @@ export class IframeEngineAdapter implements EngineAdapter {
   private viewerHtml: string;
   private iframe: HTMLIFrameElement | null = null;
   private container: HTMLElement | null = null;
-  private disposed: boolean = false;
   private _fps: number = 0;
   private _isReady: boolean = false;
   private loadCallbacks: Set<LoadCallback> = new Set();
   private iframeLoadTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  // ★ 四层颗粒点云预览层（iframe 引擎零侵入，复用 Spark 同内核；仅 .ply/.splat 启用）
+  private overlay: IframeProgressiveOverlay | null = null;
 
   // iframe Ready 状态
   private iframeReady: boolean = false;
@@ -39,6 +45,11 @@ export class IframeEngineAdapter implements EngineAdapter {
   // captureFrame 相关（防止内存泄漏）
   private activeCaptureTimeout: ReturnType<typeof setTimeout> | null = null;
   private activeCaptureHandler: ((event: MessageEvent) => void) | null = null;
+
+  // ★ auto-fit（frame）相关：模型加载完成后自动居中到视口，对齐 PC 后台预览效果
+  private frameAttempts = 0;
+  private frameTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private readonly FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
 
   get fps(): number { return this._fps; }
   get isReady(): boolean { return this._isReady; }
@@ -51,7 +62,6 @@ export class IframeEngineAdapter implements EngineAdapter {
     if (this.iframe) throw new Error('IframeEngineAdapter 已 mount');
 
     this.container = container;
-    this.disposed = false;
     this.iframeReady = false;
     this._isReady = false;
 
@@ -116,6 +126,18 @@ export class IframeEngineAdapter implements EngineAdapter {
         return;
       }
 
+      // ★ 字符串协议（viewer26 原生）：加载完成后自动 frame 居中模型
+      //   与 PC 后台 ModelPreviewModal 行为一致，解决 SPZ 在窄画布下缩在角落的问题
+      if (event.data === 'viewer-loaded' || event.data === 'viewer:first-frame') {
+        this.iframeReady = true;
+        this._isReady = true;
+        this.loadCallbacks.forEach((cb) => cb(true));
+        // ★ 交棒：viewer26 首帧到达 → 交叉淡出粒子预览层，露出引擎真实渲染
+        this.overlay?.revealToIframe();
+        this.autoFrame();
+        return;
+      }
+
       const msg = event.data as ViewerMessage;
       if (!msg || typeof msg !== 'object') return;
 
@@ -132,6 +154,13 @@ export class IframeEngineAdapter implements EngineAdapter {
         case 'viewer:loaded':
           this._isReady = true;
           this.loadCallbacks.forEach((cb) => cb(true));
+          this.autoFrame();
+          break;
+
+        case 'viewer:first-frame':
+          // ★ 交棒：viewer26 首帧到达 → 交叉淡出粒子预览层
+          this.overlay?.revealToIframe();
+          this.autoFrame();
           break;
 
         case 'viewer:error':
@@ -154,11 +183,27 @@ export class IframeEngineAdapter implements EngineAdapter {
     window.addEventListener('message', this.messageHandler);
   }
 
-  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal }): Promise<void> {
+  async loadModel(url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; onStage?: (msg: string) => void }): Promise<void> {
     const signal = options?.signal;
     const modelTransform = options?.modelTransform;
+    const onStage = options?.onStage;
     if (!this.iframe) {
       throw new Error('IframeEngineAdapter 未 mount');
+    }
+
+    // ★ 四层颗粒点云预览（与 Spark 同内核，对 viewer26 引擎零侵入）：
+    //   仅对 .ply/.splat 高斯族启用；流式（sog/octree/meta.json）交给 viewer26 原生流式 + poster 渐变。
+    //   overlay 内核会先于 iframe 首帧给出剪影，等 viewer26 首帧到达再交叉淡出交棒。
+    const isGaussianPreview = /\.(ply|splat)(?:$|\?)/i.test(url);
+    if (isGaussianPreview && this.container) {
+      // ★ 每次加载新起一个 overlay：旧实例立即释放（切模型不残留旧粒子/WebGL 上下文），
+      //   且规避「首帧交棒后 overlay 自毁、复用死实例无预览」的问题
+      this.overlay?.dispose();
+      this.overlay = new IframeProgressiveOverlay();
+      this.overlay.mount(this.container);
+      // .splat 必须显式 fileType（同 Spark 内核兜底推断规则），.ply 留空让内核自识别
+      const fileType = /\.splat$/i.test(url) ? (SplatFileType.SPLAT as never) : undefined;
+      void this.overlay.run(url, { modelTransform, signal, fileType, onStage });
     }
 
     // 监听 abort：发送取消消息到 iframe
@@ -212,6 +257,31 @@ export class IframeEngineAdapter implements EngineAdapter {
       type: 'viewer:mode',
       content: mode,
     });
+  }
+
+  /**
+   * ★ 模型加载完成后自动居中（frame 命令）
+   *   递增延迟重试 5 次，确保不同大小/流式加载的模型都能精确框选到视口中心。
+   *   对齐 PC 后台 ModelPreviewModal 的 sendFrame 逻辑。
+   */
+  private autoFrame(): void {
+    this.frameAttempts = 0;
+    if (this.frameTimeoutId) {
+      clearTimeout(this.frameTimeoutId);
+      this.frameTimeoutId = null;
+    }
+    const send = () => {
+      this.frameAttempts++;
+      try {
+        this.iframe?.contentWindow?.postMessage('frame', '*');
+      } catch (e) {
+        console.warn('[IframeEngineAdapter] autoFrame postMessage 失败:', e);
+      }
+      if (this.frameAttempts < this.FRAME_DELAYS.length) {
+        this.frameTimeoutId = setTimeout(send, this.FRAME_DELAYS[this.frameAttempts - 1]);
+      }
+    };
+    send();
   }
 
   /**
@@ -319,12 +389,23 @@ export class IframeEngineAdapter implements EngineAdapter {
         content: { width: w, height: h },
       });
     }
+    // ★ 预览层同步尺寸（粒子与引擎同画布，避免错位）
+    this.overlay?.resize(w, h);
   }
 
   unmount(): void {
-    this.disposed = true;
     this.stopLoop();
     this.cleanupCapture();
+
+    // ★ 释放四层预览层（WebGL 上下文 + 粒子骨架）
+    this.overlay?.dispose();
+    this.overlay = null;
+
+    // 清理 auto-frame 重试定时器
+    if (this.frameTimeoutId) {
+      clearTimeout(this.frameTimeoutId);
+      this.frameTimeoutId = null;
+    }
 
     // 移除消息监听
     if (this.messageHandler) {

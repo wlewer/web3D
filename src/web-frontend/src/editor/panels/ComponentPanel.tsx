@@ -17,6 +17,7 @@ import { ComponentRegistry } from '../core/ComponentRegistry';
 import type { ComponentCategory } from '../types/plugin';
 import type { IComponentPlugin } from '../types/plugin';
 import type { DragItem } from '../types/dnd';
+import { tf } from '@/i18n/dict';
 
 const { Panel } = Collapse;
 
@@ -141,7 +142,7 @@ export const ComponentPanel: React.FC<ComponentPanelProps> = ({
         onSearch={handleSearch}
         hasResults={hasResults}
         value={searchQuery}
-        placeholder="搜索组件名称或描述..."
+        placeholder={tf('搜索组件名称或描述...')}
       />
 
       {/* 分类筛选 */}
@@ -205,7 +206,7 @@ export const ComponentPanel: React.FC<ComponentPanelProps> = ({
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
                 <Space direction="vertical" size={4} align="center">
-                  <span style={{ color: '#8c8c8c' }}>未找到匹配的组件</span>
+                  <span style={{ color: '#8c8c8c' }}>{tf('未找到匹配的组件')}</span>
                   <span style={{ fontSize: 12, color: '#bfbfbf' }}>
                     尝试更换关键词或切换分类
                   </span>

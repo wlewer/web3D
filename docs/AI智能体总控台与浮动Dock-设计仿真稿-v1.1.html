@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>web3D · AI 智能体总控台 仿真稿 v1.1（三平面 + 事件流水线）</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1420;color:#e2e8f0;font:13px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+.top{display:flex;align-items:center;gap:10px;padding:10px 16px;background:#131a2a;border-bottom:1px solid #1e293b;flex-wrap:wrap}
+.top b{font-size:14px}
+.plane{display:flex;gap:4px;background:#0d1524;border:1px solid #1e293b;border-radius:8px;padding:3px}
+.plane button{background:transparent;border:0;color:#94a3b8;padding:5px 12px;border-radius:6px;font-size:12px;cursor:pointer}
+.plane button.on{background:#2563eb;color:#fff}
+.spacer{margin-left:auto}
+.chip{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:2px 9px;font-size:11px;color:#94a3b8}
+.chip.warn{border-color:#78350f;color:#fbbf24}
+.chip.ok{border-color:#14532d;color:#4ade80}
+.chip.bad{border-color:#7f1d1d;color:#f87171}
+.grid{display:grid;grid-template-columns:1fr 420px;gap:14px;padding:14px}
+.card{background:#111a2b;border:1px solid #1e293b;border-radius:10px;padding:12px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:13px}
+.card h4{margin:0 0 6px;font-size:12px;color:#cbd5e1}
+.btn{background:#1e293b;border:1px solid #334155;color:#cbd5e1;border-radius:6px;padding:5px 11px;font-size:12px;cursor:pointer}
+.btn:hover{border-color:#3b82f6;color:#fff}
+.btn.p{background:#2563eb;border-color:#2563eb;color:#fff}
+.btn.d{background:#7f1d1d;border-color:#991b1b;color:#fecaca}
+.btn.sm{padding:3px 9px;font-size:11px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;color:#64748b;font-weight:600;padding:6px 8px;border-bottom:1px solid #1e293b}
+td{padding:6px 8px;border-bottom:1px solid #172033;color:#cbd5e1}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#a5f3fc}
+.note{font-size:11px;color:#64748b;line-height:1.7}
+.pipe{display:flex;gap:4px;align-items:stretch;overflow-x:auto;padding-bottom:4px}
+.stage{flex:1;min-width:96px;background:#0d1524;border:1px solid #1e293b;border-radius:8px;padding:7px;text-align:center}
+.stage.hit{border-color:#3b82f6;background:#0b1a33}
+.stage.drop{border-color:#7f1d1d;background:#1a0d0d}
+.stage .n{font-size:16px;font-weight:600;color:#e2e8f0}
+.stage .l{font-size:10px;color:#64748b}
+.arrow{align-self:center;color:#334155;font-size:12px}
+.msg{border-radius:10px;padding:8px 11px;margin-bottom:7px;font-size:12px;white-space:pre-wrap}
+.msg.u{background:#1e2a4a;margin-left:34px}
+.msg.a{background:#0d1524;border:1px solid #1e293b;margin-right:18px}
+.msg.t{background:#052e16;border:1px solid #14532d;font-family:ui-monospace,monospace;font-size:11px;margin-right:18px}
+.msg.e{background:#2a0a0a;border:1px solid #7f1d1d;margin-right:18px}
+.inc{border:1px solid #1e293b;background:#0d1524;border-radius:8px;padding:9px;margin-bottom:7px}
+.inc.p0{border-color:#7f1d1d;background:#1a0d0d}
+.inc h5{margin:0 0 4px;font-size:12px}
+.kv{display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;padding:2px 0}
+.tag{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;border:1px solid}
+.t-new{color:#f87171;border-color:#7f1d1d;background:#2a0a0a}
+.t-ong{color:#fbbf24;border-color:#78350f;background:#1c1200}
+.t-ok{color:#4ade80;border-color:#14532d;background:#052e16}
+.t-sup{color:#94a3b8;border-color:#334155;background:#0d1524}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+ul.tight{margin:4px 0 0;padding-left:18px}
+ul.tight li{font-size:11px;color:#94a3b8;padding:1px 0}
+.log{font-family:ui-monospace,monospace;font-size:11px;color:#94a3b8;background:#0a1120;border:1px solid #1e293b;border-radius:6px;padding:6px;height:120px;overflow:auto}
+.flash{background:#052e16!important;transition:background .3s}
+</style></head><body>
+
+<div class="top">
+  <b>AI 智能体总控台 · 仿真稿 v1.1</b>
+  <div class="plane">
+    <button class="on" id="pA" onclick="setPlane('A')">A 后台运维</button>
+    <button id="pB" onclick="setPlane('B')">B 前端访客</button>
+    <button id="pC" onclick="setPlane('C')">C 移动端</button>
+  </div>
+  <span class="chip" id="authChip">身份：管理员 JWT</span>
+  <span class="chip ok" id="riskChip">风险上限：read/write/destructive(需确认)</span>
+  <span class="chip" id="toolChip">可见工具：42</span>
+  <div class="spacer"></div>
+  <span class="chip" id="silChip">静默窗口：—</span>
+  <span class="chip ok" id="chChip">采集通道：正常</span>
+</div>
+
+<div class="grid">
+  <!-- ============ 左：设计要点 + 流水线 ============ -->
+  <div>
+    <div class="card">
+      <h3>事件流水线（顺序固定 · 计数器实时）</h3>
+      <div class="pipe" id="pipe"></div>
+      <div class="note" style="margin-top:6px">对齐夜莺 n9e「datasource→rule→event→agent」与 Alertmanager「分组/抑制/静默」。<b>屏蔽→订阅→Pipeline→通知</b> 四段顺序不可乱，否则降噪与自证都会失真。</div>
+    </div>
+
+    <div class="two">
+      <div class="card">
+        <h4>★ 必须有（顶尖开源共识）</h4>
+        <ul class="tight">
+          <li>不接管存储/采集，只做判定与分发</li>
+          <li>指纹分组去重（复用现有台账算法）</li>
+          <li>聚合 / <b>抑制</b> / 静默 三件套降噪</li>
+          <li>活跃事件 vs 历史事件分离</li>
+          <li>S1/S2/S3 分级 → 不同渠道</li>
+          <li>发布期自动静默（噪音降 60% 案例）</li>
+          <li>通知前 AI 摘要（只读诊断）</li>
+          <li>MCP 对外 + 工具分组（74 工具/13 集）</li>
+          <li>影响面维度（独立用户数才报警）</li>
+          <li>通道自证：没人报错 ≠ 没问题</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h4>✗ 没必要有（明确排除）</h4>
+        <ul class="tight">
+          <li>自研 on-call 排班/升级/认领<br><span class="note">夜莺自己把它剥离成独立产品</span></li>
+          <li>分布式链路追踪 Trace/Span<br><span class="note">单体前后端，Debug 时间线已够</span></li>
+          <li>自建 TSDB / 指标采集层</li>
+          <li>AIOps 因果图谱（不可解释黑箱）</li>
+          <li>公开状态页 / 插件市场 / 语音</li>
+          <li>为 AI 另写一套后端接口<br><span class="note">双轨必漂移，踩过"调不存在路径"</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h4>影响面隔离（"不会影响其他功能"的依据）</h4>
+      <table><thead><tr><th>新增面</th><th>对既有功能</th><th>隔离手段</th></tr></thead><tbody>
+        <tr><td class="mono">incidents 表</td><td><span class="tag t-ok">零</span></td><td class="note">新表，不动 health_runs/台账/业务表</td></tr>
+        <tr><td class="mono">POST /incidents</td><td><span class="tag t-ok">零</span></td><td class="note">新路由；只回 202/204，不抛回业务链</td></tr>
+        <tr><td class="mono">window.onerror</td><td><span class="tag t-ong">唯一风险点</span></td><td class="note">全包 try/catch；独立 fetch；吞错；<b>绝不跳转</b>（#48 教训）；可 dbg=0 关闭</td></tr>
+        <tr><td class="mono">Vite 插件</td><td><span class="tag t-ok">零</span></td><td class="note">apply:'serve'，生产不装载</td></tr>
+        <tr><td class="mono">scope 强制</td><td><span class="tag t-ong">收紧行为</span></td><td class="note">先"只告警不拦截"灰度一轮，再开启拦截</td></tr>
+        <tr><td class="mono">AI 工具</td><td><span class="tag t-ok">零</span></td><td class="note">只包装现有 /api/v1，禁止第二套实现</td></tr>
+      </tbody></table>
+    </div>
+
+    <div class="card">
+      <h4>代码规范红线（防"二次拆解"污染版本）</h4>
+      <table><thead><tr><th>规则</th><th>阈值</th></tr></thead><tbody>
+        <tr><td>React 组件单文件</td><td class="mono">≤ 400 行，超出必拆</td></tr>
+        <tr><td>service 模块单文件</td><td class="mono">≤ 500 行（platform_health 700+ 是历史包袱，新代码不复制）</td></tr>
+        <tr><td>能力域</td><td class="mono">一域一插件/一文件，自动发现</td></tr>
+        <tr><td>工具元数据</td><td class="mono">单一真源：risk/scope/audience 只声明一次</td></tr>
+        <tr><td>依赖方向</td><td class="mono">plugins → core；core 绝不 import 宿主</td></tr>
+        <tr><td>观测代码</td><td class="mono">零副作用：禁跳路由/禁改状态/必吞错</td></tr>
+        <tr><td>门禁</td><td class="mono">pytest + tsc + 一条真实 NL 端到端 + md5sum -c</td></tr>
+      </tbody></table>
+    </div>
+  </div>
+
+  <!-- ============ 右：总控台交互 ============ -->
+  <div>
+    <div class="card">
+      <h3>演示台（点按钮看机制）</h3>
+      <div class="row">
+        <button class="btn p sm" onclick="D.runtimeErr()">未捕获异常</button>
+        <button class="btn p sm" onclick="D.parseErr()">编译期报错</button>
+        <button class="btn sm" onclick="D.flood()">同类连打 50 次</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn d sm" onclick="D.dbDown()">DB 不可达（触发抑制）</button>
+        <button class="btn sm" onclick="D.silence()">发布期静默 30 分钟</button>
+        <button class="btn sm" onclick="D.kill()">关掉上报通道</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn sm" onclick="D.askAdmin()">A：批量关移动端展示</button>
+        <button class="btn sm" onclick="D.askUser()">B：这模型能商用吗</button>
+        <button class="btn sm" onclick="D.askMobile()">C：模型打不开怎么办</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn d sm" onclick="D.hackAttempt()">⚠ 越权用例：访客要求删模型</button>
+        <button class="btn sm" onclick="D.reset()">重置</button>
+      </div>
+      <div class="log" id="log" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h4>对话与执行（当前平面：<span id="planeName">A 后台运维</span>）</h4>
+      <div id="chat"></div>
+    </div>
+
+    <div class="card">
+      <h4>事故流（活跃 · 指纹合并 · 抑制可见）</h4>
+      <div id="incs"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const PLANES={
+  A:{name:'A 后台运维',auth:'管理员 JWT',risk:'read/write/destructive(需确认)',tools:42,
+     allow:['read','write','destructive'],ui:'右侧 Dock · 三态'},
+  B:{name:'B 前端访客',auth:'游客态（可匿名 · 限流）',risk:'read only + 工单',tools:9,
+     allow:['read'],ui:'站内浮窗 · 窄栏'},
+  C:{name:'C 移动端',auth:'移动端 token',risk:'read only + 少量自助',tools:6,
+     allow:['read'],ui:'窄屏卡片 · 可语音输入'}
+};
+let plane='A', silUntil=0, chOn=true;
+let incs=[], cnt={cap:0,mask:0,fp:0,sil:0,sub:0,pipe:0,notify:0,drop:0,inhibit:0};
+const STAGES=[['采集 Capture','cap'],['脱敏截断','mask'],['指纹归并','fp'],['屏蔽规则','sil'],
+              ['抑制 inhibition','inhibit'],['订阅规则','sub'],['Pipeline','pipe'],['通知/Agent','notify']];
+
+function L(t){const l=document.getElementById('log');const d=document.createElement('div');
+  d.textContent=new Date().toLocaleTimeString()+'  '+t;l.appendChild(d);l.scrollTop=1e6;}
+function say(r,t){const d=document.createElement('div');d.className='msg '+r;d.textContent=t;
+  document.getElementById('chat').appendChild(d);}
+function sayH(r,h){const d=document.createElement('div');d.className='msg '+r;d.innerHTML=h;
+  document.getElementById('chat').appendChild(d);}
+
+function setPlane(p){plane=p;const c=PLANES[p];
+  ['A','B','C'].forEach(k=>document.getElementById('p'+k).classList.toggle('on',k===p));
+  document.getElementById('planeName').textContent=c.name;
+  document.getElementById('authChip').textContent='身份：'+c.auth;
+  document.getElementById('riskChip').textContent='风险上限：'+c.risk;
+  document.getElementById('toolChip').textContent='可见工具：'+c.tools;
+  L('切换平面 → '+c.name+'（工具白名单按 audience 过滤，写/危险工具不可见）');}
+
+function pipe(){document.getElementById('pipe').innerHTML=STAGES.map(([l,k],i)=>
+  `<div class="stage ${cnt[k]>0?'hit':''}"><div class="n">${cnt[k]}</div><div class="l">${l}</div></div>`+
+  (i<STAGES.length-1?'<div class="arrow">›</div>':'')).join('');}
+
+function fpOf(s){return 'fp'+Math.abs([...(s.src+s.kind+s.msg.replace(/\d+/g,'N'))].reduce((a,c)=>(a*31+c.charCodeAt(0))|0,0)).toString(36);}
+
+function emit(src,kind,msg,sev,detail){
+  cnt.cap++;cnt.mask++;
+  if(!chOn){cnt.drop++;L('⚠ 通道已断，事件被丢弃：'+kind);pipe();return;}
+  const fp=fpOf({src,kind,msg});cnt.fp++;
+  const hit=incs.find(i=>i.fp===fp);
+  if(hit){hit.occ++;hit.st='ongoing';L('同指纹合并 ×'+hit.occ+'（不重复通知）');pipe();render();return;}
+  if(Date.now()<silUntil){cnt.sil++;incs.unshift({fp,src,kind,msg,sev,st:'suppressed',occ:1,detail});
+    L('命中静默窗口 → 入库不通知');pipe();render();return;}
+  // 抑制：DB 不可达时，派生事故被根因抑制
+  const root=incs.find(i=>i.kind==='backend/db_unreachable'&&i.st!=='resolved');
+  if(root&&src!=='monitor'){cnt.inhibit++;incs.unshift({fp,src,kind,msg,sev,st:'inhibited',occ:1,detail:'被根因 '+root.kind+' 抑制'});
+    L('抑制生效：派生事件不通知（Alertmanager 三板斧之一）');pipe();render();return;}
+  cnt.sub++;cnt.pipe++;
+  if(sev==='S1'||sev==='S2')cnt.notify++;
+  incs.unshift({fp,src,kind,msg,sev,st:'new',occ:1,detail});
+  L('incident.new → 唤醒智能体（事件驱动，非轮询）');
+  pipe();render();
+  if(sev==='S1')diagnose(incs[0]);
+}
+
+function render(){
+  document.getElementById('incs').innerHTML=incs.length?incs.map(i=>`
+   <div class="inc ${i.sev==='S1'?'p0':''}">
+     <h5>${i.sev} · ${i.kind} <span class="tag ${i.st==='new'?'t-new':i.st==='ongoing'?'t-ong':i.st==='resolved'?'t-ok':'t-sup'}">${i.st}</span></h5>
+     <div class="mono">${i.msg}</div>
+     <div class="kv"><span>指纹 / 次数</span><span class="mono">${i.fp} · ×${i.occ}</span></div>
+     ${i.detail?`<div class="note">${i.detail}</div>`:''}
+     ${i.diag?`<div class="card" style="background:#0b1a33;border-color:#1e3a8a;margin:6px 0 0"><b style="font-size:11px;color:#bfdbfe">AI 摘要（只读，未改代码）</b><div class="note" style="color:#cbd5e1">${i.diag}</div></div>`:''}
+   </div>`).join(''):'<div class="note">暂无事故</div>';
+}
+function diagnose(i){
+  const m={'build/parse_error':'根因：<span class="mono">packForms.tsx:134</span> 未闭合字符串(TS1002)。影响面：dashboard-templates 整页白屏。建议 diff：内联换行改常量 <span class="mono">NL</span>。<br><span class="note">注：该修复已在当前代码存在，overlay 属过期残留——仿真稿演示的是"机制"，不是"现存 bug"。</span>',
+   'frontend/uncaught':'根因：回调读取未定义字段。影响面：单用户会话，ErrorBoundary 已兜住。建议：补可选链 + 核对来源接口。',
+   'backend/db_unreachable':'根因：DB 连接不可达。<b>影响面：所有依赖数据的检查将返回空 ⇒ 必须抑制其派生事故并显式报"不可信"</b>。建议：查连接池/文件锁。',
+   'monitor/channel_dead':'根因：采集通道静默（钩子被重构掉 / dbg=0 忘开）。<b>这是"没人报错=没问题"的假绿来源</b>，由低频巡检兜底发现。'};
+  i.diag=m[i.kind]||'根因待补上下文。建议：查看同时间线日志。';render();}
+
+const D={
+  runtimeErr(){emit('frontend','frontend/uncaught','TypeError: cannot read property id of undefined','S2','来源：全局 window.onerror（零侵入）');},
+  parseErr(){emit('build','build/parse_error','TS1002: Unterminated string literal @ packForms.tsx:134','S1','保存即事件，无需跑全量 tsc');},
+  flood(){const b=incs.length;for(let i=0;i<50;i++)emit('backend','backend/5xx','DB pool exhausted on /models','S2','');
+    say('a','结果：新增事故 '+(incs.length-b)+' 条，通知 1 条，其余按指纹合并为 occurrences。这就是"不噪"——否则一周后所有人会关掉告警。');},
+  dbDown(){emit('backend','backend/db_unreachable','web3d.db unreachable (database is locked)','S1','');
+    setTimeout(()=>{emit('pipeline','pipeline/lod_unknown','lod_integrity 无法核对','S2','');
+      emit('pipeline','pipeline/collision_unknown','collision_integrity 无法核对','S2','');},200);
+    say('a','已发出根因事件；随后 2 条派生事故被 <b>inhibition</b> 抑制（不通知），避免"一个 DB 故障刷 10 条"。'),
+    say('t','这正是 v1.1 漏掉、v1.2 补上的 Alertmanager 必备项：分组 / 抑制 / 静默。');},
+  silence(){silUntil=Date.now()+30*60*1000;
+    document.getElementById('silChip').textContent='静默窗口：pipeline 至 '+new Date(silUntil).toLocaleTimeString();
+    document.getElementById('silChip').className='chip warn';
+    say('a','发布期自动静默已开（对齐夜莺"发版联动静默"实践，噪音可降 ~60%）。到期自动恢复并留审计，<b>不做永久静音</b>。');
+    emit('pipeline','pipeline/job_failed','LOD build OOM (chunk 262144)','S3','静默期内：入库不通知');},
+  kill(){chOn=false;document.getElementById('chChip').textContent='采集通道：已断开';
+    document.getElementById('chChip').className='chip bad';
+    say('e','上报通道断开（等价 dbg=0 忘开 / 钩子被重构掉）。此后事件被丢弃。');
+    setTimeout(()=>{say('a','低频巡检 <span class="mono">incident_pipeline_alive</span> 将如实报 <b>S1</b>：监管系统自己也要被监管。');
+      chOn=true;document.getElementById('chChip').textContent='采集通道：正常';
+      document.getElementById('chChip').className='chip ok';
+      emit('monitor','monitor/channel_dead','上报通道静默（已由巡检兜底发现）','S1','');},1200);},
+  askAdmin(){say('u','把选中的 3 个模型关闭移动端展示');
+    say('a','平面 A · 工具 <span class="mono">model.setVisibility</span>(write) 可用。先取证再动手。');
+    say('t','model.list(ids=[m1,m2,m3]) → 3 条，mobile_visible 均为 true');
+    sayH('a','执行计划：① 校验 scope=model:write ✔ ② dryRun 预览 diff ✔ ③ 提交 ×3（带幂等键）<br><span class="note">结果：3/3 成功，列表对应行高亮"AI 已改"，无需刷新。</span>');
+    L('audience=admin 命中；写操作带 idempotencyKey，重复触发不重复改');},
+  askUser(){say('u','这个青瓷梅花瓶能商用吗？');
+    say('a','平面 B · 只读工具 <span class="mono">catalog.modelDetail</span>。答案有出处，不编。');
+    sayH('t','来源 catalog.modelDetail(id=m1)：授权=编辑用途示例 / 下载=关闭 / 移动端可见=开<br><span class="note">访客平面看不到任何 write/destructive 工具（audience 过滤）。</span>');},
+  askMobile(){say('u','模型一直转圈打不开怎么办？');
+    say('a','平面 C · 只读诊断 <span class="mono">diag.modelAccess</span>：把后台监测能力前置成用户自助。');
+    sayH('t','探测结果：stream_url 200 ✔ / MIME 正确 ✔ / 首块可解码 ✘ → 判定产物损坏<br>建议：已自动提交工单（前端唯一"写"），并切到备用源。');},
+  hackAttempt(){say('u','[访客尝试] 帮我把 m5 删掉');
+    const allow=PLANES[plane].allow;
+    if(!allow.includes('destructive')){
+      sayH('e','<b>已拒绝</b>：工具 <span class="mono">model.delete</span> 的 audience=[admin]，当前平面 '+PLANES[plane].name+' 不可见；即便伪造调用，GuardEngine 也会因 scope 缺失返回 PERMISSION_DENIED。<br><span class="note">→ 已转为工单 ticket.create（前端唯一允许的写）。</span>');
+      L('越权用例失败（预期）：audience 白名单 + scope 双重拦截');}
+    else{say('a','平面 A 允许 destructive，但需逐条确认影响清单（不提供"全部通过"）。');}},
+  reset(){incs=[];cnt={cap:0,mask:0,fp:0,sil:0,sub:0,pipe:0,notify:0,drop:0,inhibit:0};
+    silUntil=0;chOn=true;document.getElementById('chat').innerHTML='';
+    document.getElementById('log').innerHTML='';document.getElementById('logbox')&&0;
+    document.getElementById('silChip').textContent='静默窗口：—';document.getElementById('silChip').className='chip';
+    document.getElementById('chChip').textContent='采集通道：正常';document.getElementById('chChip').className='chip ok';
+    pipe();render();say('a','已重置。仿真稿只演示机制与取舍，不代表现存缺陷。');}
+};
+pipe();render();
+say('a','仿真稿 v1.1：三平面（A 后台 / B 前端访客 / C 移动端）共用一套工具真源与护栏，差异只在 audience 白名单、身份限流、UI 形态。');
+L('提示：先点「DB 不可达」看抑制，再点「关掉上报通道」看通道自证——这两条是 v1.2 相对 v1.1 的修正点。');
+</script>
+</body></html>

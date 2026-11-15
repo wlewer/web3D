@@ -5,6 +5,7 @@
 /* ─── 导入设计令牌 ─── */
 @import './styles/design-tokens.css';
 @import './styles/global-enhancements.css';
+@import './styles/twin-tokens.css';
 
 * {
   margin: 0;
@@ -16,6 +17,10 @@ html, body, #root {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  /* 覆盖 index.css 模板残留：全宽、左对齐，避免 Admin 窄栏居中/文字居中 */
+  max-width: 100%;
+  margin: 0;
+  text-align: left;
 }
 
 body {
@@ -81,6 +86,17 @@ body {
   font-size: 18px;
   font-weight: var(--weight-bold);
   color: white;
+  box-shadow: 0 0 16px rgba(59, 130, 246, 0.3);
+  flex-shrink: 0;
+}
+
+.app-nav-logo-img {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px;
   box-shadow: 0 0 16px rgba(59, 130, 246, 0.3);
   flex-shrink: 0;
 }
@@ -353,4 +369,55 @@ body {
   height: 100%;
   color: var(--text-secondary);
   font-size: var(--text-md);
+}
+
+/* AI 助手：思考中三点动画（仅视觉，不影响逻辑） */
+/* AI 助手 Markdown 排版：浏览器默认 p/ul 的 1em 外边距把回答撑出大片空白（实测截图），这里收敛 */
+.md-body p { margin: 0 0 8px; }
+.md-body > *:last-child { margin-bottom: 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 14px 0 8px; font-weight: 600; line-height: 1.4; color: #0f172a; }
+.md-body h1 { font-size: 20px; }
+.md-body h2 { font-size: 17px; }
+.md-body h3 { font-size: 15px; }
+.md-body h4 { font-size: 14px; }
+.md-body ul, .md-body ol { margin: 4px 0 10px; padding-left: 22px; }
+.md-body li { margin: 3px 0; }
+.md-body li > p { margin: 0; }
+.md-body blockquote { margin: 10px 0; padding: 6px 12px; border-left: 3px solid #c7d2fe; border-radius: 0 6px 6px 0; background: #f8fafc; color: #475569; }
+.md-body code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+.md-body pre { margin: 10px 0; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; overflow-x: auto; }
+.md-body pre code { background: none; padding: 0; font-size: 12.5px; }
+.md-body hr { border: none; border-top: 1px solid #e2e8f0; margin: 12px 0; }
+.md-body img { max-width: 100%; border-radius: 8px; }
+.md-body > p:first-child { margin-top: 0; }
+
+.ai-thinking { color: #94a3b8; font-size: 13px; }
+.ai-thinking span { animation: ai-thinking-dot 1.2s infinite; display: inline-block; }
+.ai-thinking span:nth-child(2) { animation-delay: .2s; }
+.ai-thinking span:nth-child(3) { animation-delay: .4s; }
+@keyframes ai-thinking-dot { 0%, 60%, 100% { opacity: .25; } 30% { opacity: 1; } }
+
+/* 仪表盘时间线/列表的细滚动条（参考设计稿：窄轨、圆角、悬停加深） */
+.slim-scroll { scrollbar-width: thin; scrollbar-color: rgba(99, 102, 241, .35) transparent; }
+.slim-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.slim-scroll::-webkit-scrollbar-track { background: transparent; }
+.slim-scroll::-webkit-scrollbar-thumb { background: rgba(99, 102, 241, .32); border-radius: 3px; }
+.slim-scroll::-webkit-scrollbar-thumb:hover { background: rgba(79, 70, 229, .6); }
+
+/* 卡片标题副文案：手机上隐藏（否则被右侧操作按钮挤成半个字，如"点日期添加"→"点E"） */
+@media (max-width: 576px) {
+  .card-hint-xs { display: none !important; }
+}
+
+/* 后台内容区滚动条（html/body 固定不滚，唯一滚动容器是 .ant-layout-content）：
+   常显细轨，避免用户看不出"还能往下"；悬停加深。 */
+.admin-content-scroll { scrollbar-width: thin; scrollbar-color: rgba(99, 102, 241, .45) rgba(0, 0, 0, .04); scrollbar-gutter: stable; }
+.admin-content-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
+.admin-content-scroll::-webkit-scrollbar-track { background: rgba(0, 0, 0, .03); border-radius: 6px; }
+.admin-content-scroll::-webkit-scrollbar-thumb { background: rgba(99, 102, 241, .38); border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
+.admin-content-scroll::-webkit-scrollbar-thumb:hover { background: rgba(79, 70, 229, .65); background-clip: content-box; }
+
+/* 仪表盘顶部：窄屏先收趋势点，把宽度让给「前(入口)/中(指标)/后(操作)」同一行 */
+@media (max-width: 1560px) {
+  .dash-trend { display: none !important; }
 }

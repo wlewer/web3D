@@ -3,3 +3,4 @@
  */
 
 export { Week2ComponentsTest } from './Week2ComponentsTest';
+export { AnnotationEditorDemo } from './AnnotationEditorDemo';

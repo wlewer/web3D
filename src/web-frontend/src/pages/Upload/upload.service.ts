@@ -1,5 +1,6 @@
 // 上传服务 (Mock API)
 import { type UploadRequest, type UploadResponse } from './upload.types';
+import { getT } from '../../i18n';
 
 // 模拟上传延迟
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -16,12 +17,12 @@ export async function uploadImages(_request: UploadRequest): Promise<UploadRespo
     return {
       success: true,
       modelId: `model_${Date.now()}`,
-      message: '上传成功，模型正在处理中...',
+      message: getT().upload.successProcessing,
     };
   } else {
     return {
       success: false,
-      message: '上传失败，请重试',
+      message: getT().upload.errorUploadFailed,
     };
   }
 }
@@ -31,15 +32,15 @@ export function validateImage(file: File): { valid: boolean; error?: string } {
   const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
   
   if (!validTypes.includes(file.type)) {
-    return { valid: false, error: '不支持的图片格式，请使用 JPG、PNG 或 WebP' };
+    return { valid: false, error: getT().upload.imageFormatError };
   }
   
   if (file.size > 50 * 1024 * 1024) { // 50MB
-    return { valid: false, error: '图片大小不能超过 50MB' };
+    return { valid: false, error: getT().upload.imageTooLarge };
   }
   
   if (file.size < 100 * 1024) { // 100KB
-    return { valid: false, error: '图片大小不能小于 100KB' };
+    return { valid: false, error: getT().upload.imageTooSmall };
   }
   
   return { valid: true };

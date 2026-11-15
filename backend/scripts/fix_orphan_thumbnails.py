@@ -14,7 +14,7 @@ import sqlite3
 import os
 import sys
 
-DB_PATH = 'web3d_test.db'
+DB_PATH = 'web3d.db'
 COVERS_DIR = 'static/covers'
 
 # 改到 backend 目录

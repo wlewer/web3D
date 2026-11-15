@@ -81,11 +81,14 @@ export interface OrbitMode {
 export interface OrbitPreset {
   id: string;
   name: string;
+  nameEn: string;
   description: string;
+  descriptionEn: string;
   modeId: string;
   params: Record<string, any>;
   duration: number;
   tags: string[];    // 如 ['product', 'portrait', 'architecture']
+  tagsEn?: string[];
 }
 
 // ========== 控制器事件 ==========

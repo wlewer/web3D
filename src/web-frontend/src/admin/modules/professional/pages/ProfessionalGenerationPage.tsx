@@ -8,9 +8,10 @@
  * 4. 高质量真实3D生成效果
  */
 
-import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Button, Alert, Spin, Drawer, Tag, Popover, message, Modal } from 'antd';
-import { getApiBase } from '../../../../utils/apiConfig';
+import React, { useState, useRef, useEffect, Suspense } from 'react';
+import { Upload, Button, Alert, Spin, Progress, Drawer, Tag, Popover, Modal } from 'antd';
+import { message } from '@/shared/message';
+import { buildApiUrl } from '../../../../utils/apiConfig';
 import {
   CloudUploadOutlined,
   PlayCircleOutlined,
@@ -23,8 +24,72 @@ import {
   CloseOutlined,
 } from '@ant-design/icons';
 import { Canvas } from '@react-three/fiber';
-import { OrbitControls, useGLTF } from '@react-three/drei';
+import { OrbitControls, useGLTF, useProgress } from '@react-three/drei';
 import * as THREE from 'three';
+import { tf } from '@/i18n/dict';
+
+// ==================== 3D 模型生成持久化 ====================
+const GENERATION_TASK_KEY = 'professional_generation_task';
+
+interface GenerationTaskState {
+  /** 任务唯一标识（腾讯混元用 uid，其他引擎用 task_id） */
+  taskId: string | null;
+  /** 当前选中的模型 ID */
+  modelId: string;
+  /** 上传的图片 URL（base64 或远程 URL） */
+  imageUrl: string | null;
+  /** 当前状态：idle / generating / success / error */
+  status: 'idle' | 'generating' | 'success' | 'error';
+  /** 生成的模型下载/预览 URL */
+  generatedUrl: string | null;
+  /** 状态文本（如"正在生成3D模型..."） */
+  statusText: string;
+  /** 错误信息 */
+  errorMessage: string | null;
+  /** 开始时间戳（用于恢复时计算已耗时） */
+  startedAt: number | null;
+  /** 记录时间戳（用于判断数据新鲜度） */
+  savedAt: number;
+}
+
+/** 持久化任务状态到 localStorage */
+function persistGenerationTask(state: Partial<GenerationTaskState>) {
+  try {
+    const existing = getGenerationTask();
+    const merged: GenerationTaskState = {
+      taskId: state.taskId ?? existing?.taskId ?? null,
+      modelId: state.modelId ?? existing?.modelId ?? '',
+      imageUrl: state.imageUrl ?? existing?.imageUrl ?? null,
+      status: state.status ?? existing?.status ?? 'idle',
+      generatedUrl: state.generatedUrl ?? existing?.generatedUrl ?? null,
+      statusText: state.statusText ?? existing?.statusText ?? '',
+      errorMessage: state.errorMessage ?? existing?.errorMessage ?? null,
+      startedAt: state.startedAt ?? existing?.startedAt ?? null,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(GENERATION_TASK_KEY, JSON.stringify(merged));
+  } catch { /* 静默 */ }
+}
+
+/** 从 localStorage 读取生成任务状态 */
+function getGenerationTask(): GenerationTaskState | null {
+  try {
+    const raw = localStorage.getItem(GENERATION_TASK_KEY);
+    if (!raw) return null;
+    const parsed: GenerationTaskState = JSON.parse(raw);
+    // 超过 2 小时的数据视为过期，不恢复
+    if (Date.now() - parsed.savedAt > 2 * 60 * 60 * 1000) {
+      localStorage.removeItem(GENERATION_TASK_KEY);
+      return null;
+    }
+    return parsed;
+  } catch { return null; }
+}
+
+/** 清除持久化的生成任务 */
+function clearGenerationTask() {
+  try { localStorage.removeItem(GENERATION_TASK_KEY); } catch { /* 静默 */ }
+}
 
 // 官方示例图片列表
 const ALL_EXAMPLE_IMAGES = [
@@ -65,19 +130,19 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud',
     icon: '🎯',
-    label: 'hy-3d-3.0 标准版',
+    label: tf('hy-3d-3.0 标准版'),
     desc: '平衡质量与速度，推荐日常使用',
     version: 'hy-3d-3.0',
     badges: [
-      { text: '推荐', color: 'green' },
-      { text: '云端', color: 'blue' },
+      { text: tf('推荐'), color: 'green' },
+      { text: tf('云端'), color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 10,
     estimatedTime: '30-60秒',
     tokenCost: '~50,000 Tokens/次',
     details: {
-      title: '🎯 hy-3d-3.0 标准版 (腾讯混元3D)',
+      title: tf('🎯 hy-3d-3.0 标准版 (腾讯混元3D)'),
       mainUse: '日常3D生成与快速迭代',
       scenarios: ['✅ 电商产品展示', '✅ 游戏道具原型', '✅ 室内设计预览', '✅ 教育3D素材'],
       features: ['⚡ 速度：30-60秒', '🎨 质量：高(95分)', '💾 格式：GLB/OBJ', '☁️ 云端API无需GPU'],
@@ -87,19 +152,19 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud-pro',
     icon: '✨',
-    label: 'hy-3d-3.1 专业版',
+    label: tf('hy-3d-3.1 专业版'),
     desc: '最高质量，适合精细模型',
     version: 'hy-3d-3.1',
     badges: [
-      { text: '高质量', color: 'gold' },
-      { text: '云端', color: 'blue' },
+      { text: tf('高质量'), color: 'gold' },
+      { text: tf('云端'), color: 'blue' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 20,
     estimatedTime: '60-120秒',
     tokenCost: '~100,000 Tokens/次',
     details: {
-      title: '✨ hy-3d-3.1 专业版 (腾讯混元3D)',
+      title: tf('✨ hy-3d-3.1 专业版 (腾讯混元3D)'),
       mainUse: '高质量精细化3D模型',
       scenarios: ['✅ 影视级角色', '✅ 工业设计', '✅ 建筑可视化', '✅ 3D打印'],
       features: ['⚡ 速度：60-120秒', '🎨 质量：极高(98分)', '💾 格式：GLB/OBJ/FBX', '✨ 纹理：4K高清'],
@@ -109,12 +174,12 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   {
     id: 'hunyuan3d-cloud-express',
     icon: '⚡',
-    label: 'HY-3D-Express 极速版',
+    label: tf('HY-3D-Express 极速版'),
     desc: '国际站 - 极速生成',
     version: 'HY-3D-Express',
     badges: [
-      { text: '极速', color: 'cyan' },
-      { text: '国际站', color: 'purple' },
+      { text: tf('极速'), color: 'cyan' },
+      { text: tf('国际站'), color: 'purple' },
     ],
     endpoint: '/api/v1/experimental/huggingface/upload',
     costPerUse: 1,
@@ -123,7 +188,7 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
     disabled: false,
     disableReason: '',
     details: {
-      title: '⚡ HY-3D-Express 极速版 (腾讯混元3D国际站)',
+      title: tf('⚡ HY-3D-Express 极速版 (腾讯混元3D国际站)'),
       mainUse: '快速原型验证与批量生成',
       scenarios: ['✅ 快速验证', '✅ 批量生成', '✅ AR/VR预览', '✅ 社交媒体'],
       features: ['⚡ 速度：10-20秒', '🎨 质量：中(85分)', '💾 格式：GLB', '🌐 国际站'],
@@ -132,124 +197,248 @@ const PROFESSIONAL_MODELS: ProfessionalModel[] = [
   },
 ];
 
-// 3D模型预览组件
+// 3D模型预览组件（修复 race condition：生成成功但文件未立即可下载）
 const ModelPreview: React.FC<{ url: string }> = ({ url }) => {
-  const [isModelLoaded, setIsModelLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // 阶段：checking（URL 预检，解决 404 race）/ loading（GLB 下载解析）/ error（失败）
+  const [phase, setPhase] = useState<'checking' | 'loading' | 'error'>('checking');
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [checkProgress, setCheckProgress] = useState(0);
+  const MAX_AUTO_RETRIES = 10;
+  const CHECK_INTERVAL_MS = 1200;
 
-  const GLBModel: React.FC<{ url: string }> = ({ url }) => {
-    try {
-      const gltf = useGLTF(url);
-      
-      useEffect(() => {
-        if (gltf && gltf.scene) {
-          setIsModelLoaded(true);
-          setLoadError(null);
-          console.log('[ModelPreview] Model loaded successfully:', url);
+  // 阶段1：URL 预检（HEAD 请求探测文件是否就绪）
+  // 后端 GLB 文件写完到静态服务可访问之间有秒级延迟，
+  // 没有这层预检就会立刻触发 useGLTF 404 → 显示「加载失败」。
+  useEffect(() => {
+    let cancelled = false;
+    let attempt = 0;
+
+    const checkUrl = async () => {
+      while (attempt < MAX_AUTO_RETRIES && !cancelled) {
+        try {
+          // 改用 GET Range[0-0]：HEAD 在很多 StaticFiles/CDN 场景下不稳，
+          // GET Range 既能验证可访问（拿 0 字节不浪费流量），也能穿透代理层。
+          // 接受 200/206/416（服务器响应了即代表文件就绪）。
+          const resp = await fetch(url, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            cache: 'no-store',
+          });
+          if (resp.ok || resp.status === 206 || resp.status === 416) {
+            if (!cancelled) setPhase('loading');
+            return;
+          }
+          // 真正的 4xx 错误：打印出来便于排查
+          if (resp.status >= 400 && resp.status < 500) {
+            console.warn(`[ModelPreview] 资源未就绪 status=${resp.status} url=${url}`);
+          }
+        } catch (e) {
+          // 网络错误继续重试（最后一轮打印，便于排查）
+          if (attempt === MAX_AUTO_RETRIES - 1) {
+            console.error(`[ModelPreview] 探测失败 url=${url}`, e);
+          }
         }
-      }, [gltf]);
-
-      if (!gltf || !gltf.scene) {
-        return null;
+        attempt++;
+        if (!cancelled) {
+          setCheckProgress(Math.round((attempt / MAX_AUTO_RETRIES) * 100));
+        }
+        await new Promise((r) => setTimeout(r, CHECK_INTERVAL_MS));
       }
+      if (!cancelled) {
+        setPhase('error');
+        setErrorMsg('模型文件准备超时（生成已完成但下载链接未就绪）');
+      }
+    };
+    checkUrl();
+    return () => {
+      cancelled = true;
+    };
+  }, [url, retryNonce]);
 
-      // 计算模型的包围盒和中心点
-      const box = new THREE.Box3().setFromObject(gltf.scene);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z);
-      const scale = maxDim > 0 ? 2 / maxDim : 1;
-
-      // 克隆场景并调整位置和缩放
-      const clonedScene = gltf.scene.clone();
-      clonedScene.position.sub(center);
-      clonedScene.scale.setScalar(scale);
-
-      return <primitive object={clonedScene} />;
-    } catch (error) {
-      console.error('[ModelPreview] Failed to load model:', error);
-      setLoadError('模型加载失败');
-      return null;
-    }
+  const handleRetry = () => {
+    setPhase('checking');
+    setErrorMsg('');
+    setCheckProgress(0);
+    setRetryNonce((n) => n + 1);
   };
 
-  return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      {/* 加载中提示 */}
-      {!isModelLoaded && !loadError && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: 'rgba(255, 255, 255, 0.9)',
-          zIndex: 10,
-          borderRadius: 8
-        }}>
-          <Spin size="large" />
-          <div style={{ marginTop: 16, color: '#666', fontSize: 14 }}>
-            正在加载3D模型...
-          </div>
-        </div>
-      )}
-      
-      {/* 加载错误提示 */}
-      {loadError && (
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
+  // 阶段1：URL 预检中
+  if (phase === 'checking') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           background: 'rgba(255, 255, 255, 0.95)',
-          zIndex: 10,
-          borderRadius: 8
-        }}>
-          <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
-          <div style={{ color: '#ff4d4f', fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
-            {loadError}
-          </div>
-          <div style={{ color: '#999', fontSize: 13 }}>
-            请检查网络连接或稍后重试
-          </div>
+          borderRadius: 8,
+          padding: 24,
+        }}
+      >
+        <Spin size="large" />
+        <div style={{ marginTop: 16, color: '#333', fontSize: 14, fontWeight: 500 }}>
+          正在从腾讯混元云下载模型到本地服务器...
         </div>
-      )}
-      
-      {/* 3D画布 */}
-      <Canvas 
-        camera={{ position: [0, 0, 3], fov: 50 }} 
+        <div style={{ marginTop: 6, color: '#999', fontSize: 12, textAlign: 'center' }}>
+          高清晰度模型（150 万面）首次加载 15-30MB，预计 5-15 秒
+        </div>
+        <div style={{ marginTop: 20, width: 260 }}>
+          <Progress percent={checkProgress} size="small" status="active" />
+        </div>
+      </div>
+    );
+  }
+
+  // 阶段3：失败
+  if (phase === 'error') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'rgba(255, 255, 255, 0.95)',
+          borderRadius: 8,
+          padding: 24,
+        }}
+      >
+        <div style={{ fontSize: 48, marginBottom: 16 }}>⚠️</div>
+        <div style={{ color: '#ff4d4f', fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
+          {errorMsg}
+        </div>
+        <div style={{ color: '#999', fontSize: 13, marginBottom: 16, textAlign: 'center' }}>
+          云端文件已生成，但后端到浏览器的链路暂未就绪。可重试或稍等几秒。
+        </div>
+        <Button type="primary" onClick={handleRetry}>
+          重试
+        </Button>
+      </div>
+    );
+  }
+
+  // 阶段2：URL 已就绪，进入 GLB 下载与渲染
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <Canvas
+        camera={{ position: [0, 0, 3], fov: 50 }}
         style={{ width: '100%', height: '100%' }}
         gl={{ antialias: true, preserveDrawingBuffer: false }}
         onError={(error) => {
           console.error('[Canvas] WebGL error:', error);
-          setLoadError('WebGL渲染失败');
+          setPhase('error');
+          setErrorMsg('WebGL 渲染失败');
         }}
       >
         <ambientLight intensity={0.6} />
         <directionalLight position={[10, 10, 5]} intensity={1} />
         <directionalLight position={[-10, -10, -5]} intensity={0.3} />
         <pointLight position={[0, 5, 0]} intensity={0.5} />
-        <OrbitControls 
-          autoRotate 
-          enableDamping 
+        <OrbitControls
+          autoRotate
+          enableDamping
           dampingFactor={0.05}
           minDistance={0.5}
           maxDistance={10}
         />
-        <GLBModel url={url} />
+        <Suspense fallback={null}>
+          <GLBModel url={url} />
+        </Suspense>
       </Canvas>
+      {/* drei 内置进度显示 GLB 下载百分比 */}
+      <GlbProgressOverlay />
     </div>
   );
 };
+
+// 子组件：useGLTF 是 React Hook，必须在顶层无条件调用，不能 try/catch
+const GLBModel: React.FC<{ url: string }> = ({ url }) => {
+  const gltf = useGLTF(url);
+  if (!gltf || !gltf.scene) return null;
+
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const scale = maxDim > 0 ? 2 / maxDim : 1;
+
+  const clonedScene = gltf.scene.clone();
+  clonedScene.position.sub(center);
+  clonedScene.scale.setScalar(scale);
+  return <primitive object={clonedScene} />;
+};
+
+// 显示 GLB 下载进度（drei useProgress）
+const GlbProgressOverlay: React.FC = () => {
+  const { progress, active } = useProgress();
+  if (!active) return null;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 12,
+        left: 12,
+        right: 12,
+        padding: '8px 14px',
+        background: 'rgba(0, 0, 0, 0.7)',
+        color: '#fff',
+        borderRadius: 6,
+        fontSize: 12,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        pointerEvents: 'none',
+      }}
+    >
+      <Spin size="small" />
+      <div style={{ flex: 1 }}>
+        正在下载 GLB 模型 · {progress.toFixed(0)}%
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 解析 estimatedTime 字符串（"30-60秒" / "60-120秒" / "10-20秒"）
+ * 返回预估时长的中间值（秒）
+ */
+function parseEstimatedSeconds(estimatedTime: string): number {
+  const match = estimatedTime.match(/(\d+)\s*[-~]\s*(\d+)/);
+  if (!match) {
+    // 兼容 "30秒" 这种单值情况
+    const single = estimatedTime.match(/(\d+)/);
+    return single ? parseInt(single[1], 10) : 60;
+  }
+  // 取范围中位数，更贴近用户预期
+  return Math.round((parseInt(match[1], 10) + parseInt(match[2], 10)) / 2);
+}
+
+/** 把秒数格式化为「X秒」或「M分SS秒」 */
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}秒`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return s === 0 ? `${m}分` : `${m}分${s}秒`;
+}
+
+function checkImageResolution(file: File, callback: (width: number, height: number) => void) {
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = () => {
+    callback(img.naturalWidth, img.naturalHeight);
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+}
 
 export const ProfessionalGenerationPage: React.FC = () => {
   const [currentModel, setCurrentModel] = useState<string>('hunyuan3d-cloud');
@@ -260,16 +449,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
   // ---- 多视角图片状态 ----
   const [imageMode, setImageMode] = useState<'single' | 'multi'>('single');
   const MAIN_VIEWS = [
-    { key: 'front', label: '正面视图', required: true, desc: '主图（正面）' },
-    { key: 'back', label: '背面视图', required: false, desc: '背面' },
-    { key: 'left', label: '左侧视图', required: false, desc: '左侧' },
-    { key: 'right', label: '右侧视图', required: false, desc: '右侧' },
+    { key: 'front', label: tf('正面视图'), required: true, desc: '主图（正面）' },
+    { key: 'back', label: tf('背面视图'), required: false, desc: '背面' },
+    { key: 'left', label: tf('左侧视图'), required: false, desc: '左侧' },
+    { key: 'right', label: tf('右侧视图'), required: false, desc: '右侧' },
   ] as const;
   const EXTRA_VIEWS = [
-    { key: 'top', label: '顶视图', required: false, desc: '顶视图（仅3.1版支持）' },
-    { key: 'bottom', label: '底视图', required: false, desc: '底视图（仅3.1版支持）' },
-    { key: 'left_front', label: '左前45°', required: false, desc: '左前45°视图（仅3.1版支持）' },
-    { key: 'right_front', label: '右前45°', required: false, desc: '右前45°视图（仅3.1版支持）' },
+    { key: 'top', label: tf('顶视图'), required: false, desc: '顶视图（仅3.1版支持）' },
+    { key: 'bottom', label: tf('底视图'), required: false, desc: '底视图（仅3.1版支持）' },
+    { key: 'left_front', label: tf('左前45°'), required: false, desc: '左前45°视图（仅3.1版支持）' },
+    { key: 'right_front', label: tf('右前45°'), required: false, desc: '右前45°视图（仅3.1版支持）' },
   ] as const;
   const [multiViewFiles, setMultiViewFiles] = useState<Record<string, File | null>>({
     front: null, back: null, left: null, right: null,
@@ -284,11 +473,17 @@ export const ProfessionalGenerationPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);             // 已用秒数（每秒自增）
+  const [estimatedTotalSec, setEstimatedTotalSec] = useState(0); // 模型预计总耗时（秒）
   const [generatedUrl, setGeneratedUrl] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
+  const [imageSizeWarning, setImageSizeWarning] = useState<string>(''); // 分辨率超限警告
   const uploadRef = useRef<any>(null);
   const pollTimerRef = useRef<any>(null);
+  const elapsedTimerRef = useRef<any>(null);                   // 已用时长计时器
+  const startTimeRef = useRef<number>(0);                       // 任务开始时间戳
+  const currentTaskIdRef = useRef<string | null>(null);         // ★ 当前生成任务ID（持久化恢复用）
   
   // 使用统计 - 从后端API获取（额度由腾讯云API直接管理）
   const [usedQuota, setUsedQuota] = useState<number>(0);
@@ -296,6 +491,61 @@ export const ProfessionalGenerationPage: React.FC = () => {
   
   // 示例图片抽屉
   const [examplesDrawerVisible, setExamplesDrawerVisible] = useState(false);
+
+  // ==================== 生成任务持久化（自动保存 + 刷新恢复） ====================
+  
+  /** 核心状态变化时自动持久化 */
+  useEffect(() => {
+    if (loading || generatedUrl || error) {
+      persistGenerationTask({
+        taskId: currentTaskIdRef.current,
+        modelId: currentModel,
+        imageUrl: previewImage || null,
+        status: loading ? 'generating' : (generatedUrl ? 'success' : (error ? 'error' : 'idle')),
+        generatedUrl: generatedUrl || null,
+        statusText,
+        errorMessage: error || null,
+        startedAt: startTimeRef.current || null,
+      });
+    }
+  }, [loading, generatedUrl, error, currentModel, previewImage, statusText]);
+
+  /** 页面加载时恢复进行中的任务（刷新后自动重连轮询） */
+  useEffect(() => {
+    const saved = getGenerationTask();
+    if (!saved || saved.status === 'idle' || saved.status === 'success') return;
+
+    // 恢复 UI 状态
+    setCurrentModel(saved.modelId);
+    if (saved.imageUrl) setPreviewImage(saved.imageUrl);
+    if (saved.statusText) setStatusText(saved.statusText);
+    if (saved.errorMessage) setError(saved.errorMessage);
+    setLoading(saved.status === 'generating');
+    setGeneratedUrl(saved.generatedUrl || '');
+    
+    if (saved.startedAt) {
+      startTimeRef.current = saved.startedAt;
+      // 恢复已耗时
+      const elapsedSoFar = Math.floor((Date.now() - saved.startedAt) / 1000);
+      setElapsedSec(elapsedSoFar);
+      // 重启计时器
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSec(prev => prev + 1);
+      }, 1000);
+    }
+
+    // 如果任务仍在进行中，重新启动轮询
+    if (saved.taskId && saved.status === 'generating') {
+      currentTaskIdRef.current = saved.taskId;
+      
+      // 根据模型类型选择对应的轮询函数
+      if (['hunyuan3d-cloud', 'hunyuan3d-pro', 'hunyuan3d-express'].includes(saved.modelId)) {
+        pollTaskStatus(saved.taskId);       // 腾讯混元轮询
+      } else {
+        pollGenerationStatus(saved.taskId); // 其他引擎轮询
+      }
+    }
+  }, []); // 仅组件挂载时执行一次
 
   // ==================== 模型API配置状态（动态获取） ====================
   const [modelApiStatus, setModelApiStatus] = useState<Record<string, {
@@ -312,7 +562,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
   const fetchModelApiStatus = async () => {
     try {
       const token = localStorage.getItem('access_token');
-      const response = await fetch(`${getApiBase()}/api/v1/settings/available-models`, {
+      const response = await fetch(buildApiUrl('/api/v1/settings/available-models'), {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {},
       });
       if (response.ok) {
@@ -399,7 +649,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
         return;
       }
       
-      const response = await fetch(`${getApiBase()}/api/v1/quota/balance`, {
+      const response = await fetch(buildApiUrl('/api/v1/quota/balance'), {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -408,7 +658,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
       // 处理401未授权错误
       if (response.status === 401) {
         console.warn('Token expired or invalid, user needs to login');
-        message.warning('登录已过期，请重新登录');
+        message.warning(tf('登录已过期，请重新登录'));
         // 清除无效token
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
@@ -442,7 +692,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
     // 检查是否停用的模型
     const selectedModel = PROFESSIONAL_MODELS.find(m => m.id === modelId);
     if (selectedModel?.disabled) {
-      message.warning('该模型版本即将开放，敬请期待！');
+      message.warning(tf('该模型版本即将开放，敬请期待！'));
       return;
     }
     setCurrentModel(modelId);
@@ -459,18 +709,33 @@ export const ProfessionalGenerationPage: React.FC = () => {
         setPreviewImage(event.target?.result as string);
       };
       reader.readAsDataURL(file);
+
+      // 检测图片分辨率，超过腾讯混元3D限制（5000px）时给出提示
+      setImageSizeWarning('');
+      checkImageResolution(file, (w: number, h: number) => {
+        if (w > 5000 || h > 5000) {
+          setImageSizeWarning(
+            `⚠️ 您上传的图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
+            tf('系统将自动等比缩放后处理，不影响图片内容。') +
+            tf('建议使用单边不超过 5000px 的图片以获得最佳生成效果。')
+          );
+        }
+      });
       
       // 选择图片后隐藏上传区域
       setShowUploadArea(false);
     } else {
       setSelectedFile(null);
       setPreviewImage('');
+      setImageSizeWarning('');
       // 清除图片后显示上传区域
       setShowUploadArea(true);
     }
     setGeneratedUrl('');
     setError('');
     setSuccess('');
+    // ★ 用户更换图片时清除持久化任务
+    clearGenerationTask();
   };
 
   // ---- 多视角图片上传处理 ----
@@ -495,6 +760,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
           }
         };
         reader.readAsDataURL(file);
+        
+        // 多视角图片也检测分辨率
+        checkImageResolution(file, (w: number, h: number) => {
+          if (w > 5000 || h > 5000) {
+            setImageSizeWarning(
+              `⚠️ 「${viewKey}」视图图片分辨率为 ${w}x${h}，其中一边超过腾讯混元3D API 上限 5000px。` +
+              tf('系统将自动等比缩放后处理。')
+            );
+          }
+        });
       }
     };
     input.click();
@@ -569,6 +844,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
     setGeneratedUrl('');
     setError('');
     setSuccess('');
+    setElapsedSec(0);
+    // 启动已用时长计时器（每秒自增，与轮询器解耦）
+    startTimeRef.current = Date.now();
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startTimeRef.current) / 1000));
+    }, 1000);
+    // 设置模型预估总耗时（用于显示 "已用 X秒 / 预估 Y秒"）
+    setEstimatedTotalSec(parseEstimatedSeconds(model.estimatedTime));
 
     try {
       const formData = new FormData();
@@ -598,7 +882,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
       const endpoint = model.endpoint || '/api/v1/experimental/huggingface/upload';
       console.log('[Generation] Using endpoint:', endpoint, 'for model:', model.id);
 
-      const response = await fetch(`${getApiBase()}${endpoint}`, {
+      const response = await fetch(buildApiUrl(endpoint), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
@@ -608,7 +892,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       // 处理401未授权错误
       if (response.status === 401) {
-        message.warning('登录已过期，请重新登录');
+        message.warning(tf('登录已过期，请重新登录'));
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
         setTimeout(() => {
@@ -634,6 +918,8 @@ export const ProfessionalGenerationPage: React.FC = () => {
       if (!taskId) {
         throw new Error('服务端未返回任务ID');
       }
+      // ★ 保存 taskId 到 ref，供持久化使用
+      currentTaskIdRef.current = taskId;
       setSuccess('任务已提交，正在生成3D模型...');
       
       // 不再前端扣费，额度由云端API直接管理
@@ -654,25 +940,30 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
   const pollTaskStatus = (taskId: string) => {
     setStatusText('正在生成3D模型...');
-    
+
     let retryCount = 0;
-    const maxRetries = 180; // 最多重试180次（3分钟）
-    
+    const maxRetries = 180; // 5秒/次 × 180 = 15分钟（覆盖后端 5-10 分钟 + 网络延迟）
+
     pollTimerRef.current = setInterval(async () => {
       try {
         retryCount++;
-        
+
         if (retryCount > maxRetries) {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          setError('生成超时，请稍后重试');
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setError(`生成超时（已等待 ${formatElapsed(totalElapsed)}），请稍后重试`);
           setLoading(false);
           return;
         }
         
-        const response = await fetch(`${getApiBase()}/api/v1/experimental/task/${taskId}`, {
+        const response = await fetch(buildApiUrl(`/api/v1/experimental/task/${taskId}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
@@ -684,7 +975,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          message.warning('登录已过期，请重新登录');
+          message.warning(tf('登录已过期，请重新登录'));
           localStorage.removeItem('access_token');
           localStorage.removeItem('refresh_token');
           setTimeout(() => {
@@ -704,10 +995,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
         if (taskStatus.progress !== undefined) {
           setProgress(taskStatus.progress);
         }
-        
-        // 更新状态消息
+
+        // 实时更新状态消息 + 已用时间（让用户清楚看到到底用了多久）
+        const currentElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        const elapsedText = formatElapsed(currentElapsed);
+        const estimatedText = estimatedTotalSec > 0 ? ` / 预估 ${formatElapsed(estimatedTotalSec)}` : '';
         if (taskStatus.message) {
-          setStatusText(taskStatus.message);
+          setStatusText(`${taskStatus.message}  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        } else {
+          setStatusText(`正在生成3D模型  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
         }
         
         // 检查是否完成
@@ -716,14 +1012,21 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setProgress(100);
-          setStatusText('生成完成！');
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
           // 构建下载URL
-          const modelUrl = `${getApiBase()}/api/v1/experimental/download/${taskId}`;
+          const modelUrl = buildApiUrl(`/api/v1/experimental/download/${taskId}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
+          // ★ 持久化成功状态
+          persistGenerationTask({ status: 'success', generatedUrl: modelUrl, statusText: `生成完成！耗时 ${formatElapsed(totalElapsed)}` });
           
           console.log('[ProfessionalGeneration] Model generated successfully:', modelUrl);
         }
@@ -734,12 +1037,18 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError(`生成失败：${taskStatus.message || '未知错误'}`);
           setLoading(false);
+          // ★ 持久化失败状态
+          persistGenerationTask({ status: 'error', errorMessage: `生成失败：${taskStatus.message || '未知错误'}` });
         }
       } catch (err: any) {
         console.error('[ProfessionalGeneration] Poll error:', err);
-        
+
         // 如果是网络错误，继续重试
         if (retryCount < maxRetries) {
           console.log(`[ProfessionalGeneration] Retry ${retryCount}/${maxRetries}`);
@@ -748,11 +1057,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError('获取状态失败：' + (err.message || '未知错误'));
           setLoading(false);
         }
       }
-    }, 2000); // 每2秒轮询一次，减少服务器压力
+    }, 5000); // 每5秒轮询一次（与后端轮询节奏对齐，大幅减少服务器压力）
   };
 
   // ==================== Generation API 轮询（用于 sf3d/triposr/instantmesh/trellis2/gamba/tongyi3d） ====================
@@ -771,49 +1084,74 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          setError('生成超时，请稍后重试');
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setError(`生成超时（已等待 ${formatElapsed(totalElapsed)}），请稍后重试`);
           setLoading(false);
           return;
         }
-        
-        const response = await fetch(`${getApiBase()}/api/v1/generation/status/${uid}`, {
+
+        const response = await fetch(buildApiUrl(`/api/v1/generation/status/${uid}`), {
           headers: {
             'Authorization': `Bearer ${localStorage.getItem('access_token')}`,
           },
         });
-        
+
         if (response.status === 401) {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
-          message.warning('登录已过期，请重新登录');
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
+          message.warning(tf('登录已过期，请重新登录'));
           localStorage.removeItem('access_token');
           localStorage.removeItem('refresh_token');
           setTimeout(() => { window.location.href = '/admin/login'; }, 2000);
           setLoading(false);
           return;
         }
-        
+
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        
+
         const genStatus = await response.json();
-        
+
         if (genStatus.progress !== undefined) setProgress(genStatus.progress);
-        if (genStatus.message) setStatusText(genStatus.message);
+
+        // 实时更新状态消息 + 已用时间
+        const currentElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+        const elapsedText = formatElapsed(currentElapsed);
+        const estimatedText = estimatedTotalSec > 0 ? ` / 预估 ${formatElapsed(estimatedTotalSec)}` : '';
+        if (genStatus.message) {
+          setStatusText(`${genStatus.message}  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        } else {
+          setStatusText(`正在生成3D模型  ·  ⏱️ 已用 ${elapsedText}${estimatedText}`);
+        }
         
         if (genStatus.status === 'completed') {
           if (pollTimerRef.current) {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setProgress(100);
-          setStatusText('生成完成！');
+          const totalElapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
+          setStatusText(`生成完成！耗时 ${formatElapsed(totalElapsed)}`);
           
-          const modelUrl = `${getApiBase()}/api/v1/generation/download/${uid}`;
+          const modelUrl = buildApiUrl(`/api/v1/generation/download/${uid}`);
           setGeneratedUrl(modelUrl);
           setSuccess('🎉 3D模型生成成功！');
           setLoading(false);
+          // ★ 持久化成功状态（其他引擎）
+          persistGenerationTask({ status: 'success', generatedUrl: modelUrl, statusText: `生成完成！耗时 ${formatElapsed(totalElapsed)}` });
         }
         
         if (genStatus.status === 'failed') {
@@ -821,8 +1159,14 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError(`生成失败：${genStatus.message || '未知错误'}`);
           setLoading(false);
+          // ★ 持久化失败状态（其他引擎）
+          persistGenerationTask({ status: 'error', errorMessage: `生成失败：${genStatus.message || '未知错误'}` });
         }
       } catch (err: any) {
         if (retryCount >= maxRetries) {
@@ -830,11 +1174,15 @@ export const ProfessionalGenerationPage: React.FC = () => {
             clearInterval(pollTimerRef.current);
             pollTimerRef.current = null;
           }
+          if (elapsedTimerRef.current) {
+            clearInterval(elapsedTimerRef.current);
+            elapsedTimerRef.current = null;
+          }
           setError('获取状态失败：' + (err.message || '未知错误'));
           setLoading(false);
         }
       }
-    }, 2000);
+    }, 5000); // 每5秒轮询一次（与后端轮询节奏对齐，大幅减少服务器压力）
   };
 
   const handleDownload = () => {
@@ -857,6 +1205,20 @@ export const ProfessionalGenerationPage: React.FC = () => {
     }
   }, [success]);
 
+  // 组件卸载时清理所有计时器，避免内存泄漏
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const currentModelConfig = PROFESSIONAL_MODELS.find(m => m.id === currentModel);
 
   return (
@@ -865,11 +1227,11 @@ export const ProfessionalGenerationPage: React.FC = () => {
       <div style={styles.quotaBar}>
         <div style={styles.quotaInfo}>
           <SafetyCertificateOutlined style={{ fontSize: 20, color: '#1677ff', marginRight: 8 }} />
-          <span style={{ fontWeight: 700, fontSize: 15, marginRight: 20, color: '#1a1a1a' }}>腾讯混元3D 官方API</span>
+          <span style={{ fontWeight: 700, fontSize: 15, marginRight: 20, color: '#1a1a1a' }}>{tf('腾讯混元3D 官方API')}</span>
           
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Tag color="blue" icon={<ThunderboltOutlined />} style={{ fontSize: 12 }}>腾讯云官方</Tag>
-            <Tag color="green" icon={<SafetyCertificateOutlined />} style={{ fontSize: 12 }}>真实效果</Tag>
+            <Tag color="blue" icon={<ThunderboltOutlined />} style={{ fontSize: 12 }}>{tf('腾讯云官方')}</Tag>
+            <Tag color="green" icon={<SafetyCertificateOutlined />} style={{ fontSize: 12 }}>{tf('真实效果')}</Tag>
             
             {/* 官方指引链接 */}
             <div style={{ borderLeft: '1px solid #d9d9d9', paddingLeft: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -879,7 +1241,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D产品首页"
+                title={tf('混元3D产品首页')}
               >
                 产品介绍
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -889,7 +1251,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#fa8c16', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="前往腾讯云控制台获取 SecretId/SecretKey"
+                title={tf('前往腾讯云控制台获取 SecretId/SecretKey')}
               >
                 获取密钥
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#fa8c16"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -899,7 +1261,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D API开发文档"
+                title={tf('混元3D API开发文档')}
               >
                 API文档
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -909,7 +1271,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#1677ff', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 500 }}
-                title="混元3D快速入门指南"
+                title={tf('混元3D快速入门指南')}
               >
                 快速入门
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#1677ff"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -919,7 +1281,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 target="_blank"
                 rel="noopener noreferrer"
                 style={{ fontSize: 12, color: '#52c41a', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 2, fontWeight: 600 }}
-                title="在本系统中配置API密钥"
+                title={tf('在本系统中配置API密钥')}
               >
                 配置密钥
                 <svg viewBox="0 0 1024 1024" width="12" height="12" fill="#52c41a"><path d="M853.333333 469.333333H300.8L533.333333 236.8c16-16 16-42.666667 0-59.733333-16-16-42.666667-16-59.733333 0L183.466667 467.2c-8.533333 8.533333-12.8 19.2-12.8 29.866667s4.266667 21.333333 12.8 29.866666l290.133333 290.133334c8.533333 8.533333 19.2 12.8 29.866667 12.8s21.333333-4.266667 29.866666-12.8c16-16 16-42.666667 0-59.733334l-232.533333-232.533333H853.333333c23.466667 0 42.666667-19.2 42.666667-42.666667s-19.2-42.666667-42.666667-42.666666z" transform="rotate(-45 512 497)"/></svg>
@@ -930,11 +1292,11 @@ export const ProfessionalGenerationPage: React.FC = () => {
         
         <div style={styles.quotaStats}>
           <div style={{ ...styles.quotaItem, background: 'rgba(22, 119, 255, 0.06)', padding: '4px 12px', borderRadius: 6 }}>
-            <span style={{ ...styles.quotaLabel, color: '#1677ff' }}>本月已使用：</span>
+            <span style={{ ...styles.quotaLabel, color: '#1677ff' }}>{tf('本月已使用：')}</span>
             <span style={{ ...styles.quotaValue, color: '#1677ff' }}>{usedQuota} 次</span>
           </div>
           <div style={styles.quotaItem}>
-            <Tag color="blue" icon={<SafetyCertificateOutlined />} style={{ fontSize: 11 }}>由腾讯云API直接计费</Tag>
+            <Tag color="blue" icon={<SafetyCertificateOutlined />} style={{ fontSize: 11 }}>{tf('由腾讯云API直接计费')}</Tag>
           </div>
         </div>
       </div>
@@ -950,7 +1312,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
               <div
                 onClick={() => setHelpExpanded(true)}
                 style={styles.helpIconFloat}
-                title="腾讯混元3D API 配置指引"
+                title={tf('腾讯混元3D API 配置指引')}
               >
                 <QuestionCircleOutlined style={{ fontSize: 20, color: '#fff' }} />
               </div>
@@ -980,7 +1342,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>1</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>登录</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('登录')}</span>
                         <a href="https://console.cloud.tencent.com/hunyuan3d" target="_blank" rel="noopener noreferrer"
                            style={{ fontSize: 12, color: '#1677ff', fontWeight: 600, textDecoration: 'none' }}>
                           腾讯混元3D控制台 →
@@ -988,7 +1350,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>2</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>开通混元3D服务，前往</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('开通混元3D服务，前往')}</span>
                         <a href="https://console.cloud.tencent.com/cam/capi" target="_blank" rel="noopener noreferrer"
                            style={{ fontSize: 12, color: '#fa8c16', fontWeight: 600, textDecoration: 'none' }}>
                           密钥管理页面 →
@@ -996,7 +1358,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>3</span>
-                        <span style={{ fontSize: 12, color: '#555' }}>获取 SecretId + SecretKey</span>
+                        <span style={{ fontSize: 12, color: '#555' }}>{tf('获取 SecretId + SecretKey')}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span style={styles.guideNumber}>4</span>
@@ -1163,6 +1525,16 @@ export const ProfessionalGenerationPage: React.FC = () => {
           {success && (
             <Alert message={success} type="success" showIcon style={{ marginBottom: 8 }} />
           )}
+          {imageSizeWarning && (
+            <Alert 
+              message={imageSizeWarning} 
+              type="warning" 
+              showIcon 
+              closable 
+              onClose={() => setImageSizeWarning('')}
+              style={{ marginBottom: 8 }} 
+            />
+          )}
 
           {/* ---- 图片上传区域 ---- */}
           {showUploadArea ? (
@@ -1221,7 +1593,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
               {imageMode === 'single' ? (
                 <>
-                  <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>上传图片：</div>
+                  <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>{tf('上传图片：')}</div>
                   <Upload
                     ref={uploadRef}
                     listType="picture-card"
@@ -1234,7 +1606,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                   >
                     <div>
                       <CloudUploadOutlined />
-                      <div style={{ marginTop: 8 }}>拖拽图片到此处，或点击上传</div>
+                      <div style={{ marginTop: 8 }}>{tf('拖拽图片到此处，或点击上传')}</div>
                     </div>
                   </Upload>
                 </>
@@ -1386,7 +1758,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                     lineHeight: 1.5,
                   }}>
                     上传多个视角图片可获得更好的3D重建效果。
-                    <span style={{ color: '#ff4d4f' }}>正面视图是必需的</span>。
+                    <span style={{ color: '#ff4d4f' }}>{tf('正面视图是必需的')}</span>。
                     建议同时上传左/右/背面视图以获得最佳效果。
                   </div>
                 </>
@@ -1527,7 +1899,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                               <PictureOutlined style={{ fontSize: 22, color: '#bbb' }} />
                               <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>{v.label}</div>
                               {v.required && <span style={{ color: '#ff4d4f', fontSize: 11 }}>（必填）</span>}
-                              <div style={{ fontSize: 10, color: '#667eea', marginTop: 2 }}>点击上传</div>
+                              <div style={{ fontSize: 10, color: '#667eea', marginTop: 2 }}>{tf('点击上传')}</div>
                             </div>
                           )}
                           <div style={{
@@ -1621,6 +1993,29 @@ export const ProfessionalGenerationPage: React.FC = () => {
                 </div>
               </div>
               <div style={styles.statusText}>{statusText}</div>
+              {/* 时间统计：实时显示已用时长，让用户清楚知道到底用了多少时间 */}
+              <div style={{
+                marginTop: 6,
+                fontSize: 12,
+                color: '#666',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}>
+                <span style={{ color: estimatedTotalSec > 0 && elapsedSec > estimatedTotalSec ? '#fa541c' : '#666' }}>
+                  ⏱️ 已用 {formatElapsed(elapsedSec)}
+                </span>
+                <span style={{ color: '#999' }}>
+                  {estimatedTotalSec > 0 && (
+                    <>预估 {formatElapsed(estimatedTotalSec)}</>
+                  )}
+                  {estimatedTotalSec > 0 && elapsedSec > estimatedTotalSec && (
+                    <span style={{ color: '#fa541c', marginLeft: 8 }}>
+                      ⚠️ 已超出预估时间
+                    </span>
+                  )}
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -1672,7 +2067,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       {/* 示例图片抽屉 */}
       <Drawer
-        title="🖼️ 示例图片库"
+        title={tf('🖼️ 示例图片库')}
         placement="right"
         width={800}
         onClose={() => setExamplesDrawerVisible(false)}
@@ -1710,7 +2105,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
 
       {/* 更多视角弹框 */}
       <Modal
-        title="📐 更多视角图片上传"
+        title={tf('📐 更多视角图片上传')}
         open={extraViewsModalVisible}
         onCancel={() => setExtraViewsModalVisible(false)}
         footer={[
@@ -1719,7 +2114,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           </Button>,
         ]}
         width={500}
-        destroyOnClose
+        destroyOnHidden
       >
         <div style={{
           fontSize: 13,
@@ -1732,7 +2127,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
           lineHeight: 1.6,
         }}>
           上传更多视角图片可获得更精准的3D重建效果。
-          <span style={{ color: '#ff4d4f' }}>以下视角仅专业版3.1支持</span>。
+          <span style={{ color: '#ff4d4f' }}>{tf('以下视角仅专业版3.1支持')}</span>。
           选填，上传越多视图，模型细节越精确。
         </div>
         <div style={{
@@ -1818,7 +2213,7 @@ export const ProfessionalGenerationPage: React.FC = () => {
                   <div style={{ textAlign: 'center', padding: 4 }}>
                     <PictureOutlined style={{ fontSize: 22, color: '#bbb' }} />
                     <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>{v.label}</div>
-                    <div style={{ fontSize: 10, color: '#999', marginTop: 2 }}>选填</div>
+                    <div style={{ fontSize: 10, color: '#999', marginTop: 2 }}>{tf('选填')}</div>
                   </div>
                 )}
                 <div style={{

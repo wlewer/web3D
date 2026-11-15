@@ -1,0 +1,48 @@
+---
+name: showcase闭环唯一标准探针（全局强制）
+description: 所有 showcase 网格/弹窗/机位/像素/时序/缓存/LOD 取景问题的验证只准跑 node tests/probe.mjs；禁另写 ad-hoc 探针、禁改探针口径造假绿、改 mods 必 bump _cb 缓存串。
+type: project
+---
+
+# 全局标准探针调用规范（P1 · 所有 agent 强制共用）
+
+> 单一真源：`tests/probe.mjs`（已合并旧 probe-closed-loop / probe-timeline-1017 / probe-verify-fix 全部能力，旧探针在 `tests/_archive/`）。
+> 本文件是跨 agent 交接契约：任何 agent 接到 showcase 渲染/加载/机位/缓存问题，**第一步就是跑这支探针**，不许现写新探针。
+
+## 一、唯一入口（调用技术）
+
+```bash
+node tests/probe.mjs 模型名1 模型名2      # 指定模型（推荐先跑 1-2 个代表模型）
+node tests/probe.mjs --all               # 全量模型
+node tests/probe.mjs --cache2            # 追加「同模型二次打开」缓存/速度验证
+node tests/probe.mjs --list              # 列出可用模型名
+```
+
+- 前置：前端 dev(5173) 与后端(8000) 在线；依赖 playwright/pngjs 已在根 package.json。
+- 产物：控制台 G1/G2 + C1~C6 判读 + 总 verdict；截图留档 `tests/data/closed-loop/<模型名>/`（禁落根目录）。
+
+## 二、判读表（结论怎么下）
+
+| 检查 | 健康 | 异常含义 |
+|:---|:---|:---|
+| G1 | 预览 src 8s 稳定 | src 中途变化=仍有兜底迟到 reload（黑卡根因） |
+| G2/C1 | 无坏 `camera=` | 存在=坏保存镜头被透传（应被自洽校验拦截） |
+| C2 机位比 r=d/halfLen | **1.2~4** | r>8 萎缩（先查 sceneBound 是否虚胖，**病常在盒子不在机位**）；r<0.35 内部碎片 |
+| C3 像素 litRatio/bboxFrac | bboxFrac 高=占满画面 | **headless 仅相对参考**（WebGL2 回落画面糊），帧级画质真机定论 |
+| C4 时序 | 视觉让位(fadeStart)贴近内容下限、撤位时 count>0 | 撤位时 count=0 ⇒ 黑屏；⚠️ posterGone(DOM卸载) 会被父页被解码饿死的定时器拖后数秒，**用户感知以 fadeStart 为准**（引擎内联淡出=合成器驱动，卡在首内容上屏那一刻，提前=黑屏） |
+| C5 缓存 | 无重复请求 | **判重必须按完整 URL**（LOD 瓦片是节点前缀路径 `3_0/means_l.webp`，按文件名折叠必误报「双倍下载」）；LOD 唯一瓦片几十个=八叉树渐进加载正常 |
+| C5 cache2 | 二次首数据更快 | 速度以时序差为准（fromCache 标记对磁盘缓存不可靠，命中=0 不代表没缓存） |
+| C6 LOD 取证 | sbHalf=紧凑化后值 | sbHalf 巨大=sceneBound 虚胖（LOD compact化未生效） |
+
+## 三、红线（违反=返工）
+
+1. **禁另写 ad-hoc 探针**：新验证需求 → 扩展 probe.mjs（保持单脚本单次运行，见 210 规则）；废弃探针归档 `tests/_archive/`。
+2. **禁改探针口径造假绿**：放宽阈值/删判据=违规；修真问题让判据自然转绿。
+3. **改 `backend/static/supersplat-viewer26/` 下 mods/vendor/index.html 后，必须 bump 对应 `_cb=YYYYMMDDx` 缓存串再复跑**，否则验证的是浏览器缓存的旧代码。
+4. **m19 boot 期「⛔ unknown(no-patch)」是假红**（m14 注入前时序误报）：以 ~3.3s「四层链路可生效 ✅」为准。
+5. 验证操作遵守 210 规则：合并单脚本、禁连环审批、禁长链高危命令。
+
+## 四、已知修复基线（2026-10-18）
+
+- LOD「萎缩一团」已修：`m10-renderer.js` 统一紧凑化（`octree.nodeBoundsMinMax` P85×1.15 稳健半径，CameraManager 构造前生效，customAabb 两分支全覆盖），叁月陶艺 halfLen 258.83→171.19、r 1.42→1.30。
+- 「双倍下载」系探针误报（basename 折叠节点前缀路径），已改按完整 URL 判重；cache2 实测二次打开 1217ms→82ms（缓存生效）。

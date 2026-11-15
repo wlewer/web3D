@@ -1,0 +1,124 @@
+/* 探针技术库页面样式（浅色 AntD，与 ui-architecture 同风格） */
+.pt-page {
+  padding: 16px 20px 24px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.pt-head {
+  margin-bottom: 8px;
+}
+
+.pt-head__icon {
+  font-size: 26px;
+  color: #1677ff;
+}
+
+.pt-tabs {
+  margin-top: 4px;
+}
+
+.pt-body {
+  margin-top: 8px;
+}
+
+.pt-subtitle {
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.pt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.pt-card {
+  border-radius: 10px;
+  border: 1px solid #eceff5;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+.pt-summary {
+  margin-bottom: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.pt-points {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  color: rgba(0, 0, 0, 0.72);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.pt-points li {
+  margin-bottom: 3px;
+}
+
+.pt-code {
+  background: #0d1117;
+  border-radius: 8px;
+  padding: 8px 10px 10px;
+  overflow: hidden;
+}
+
+.pt-code__bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.pt-code__lang {
+  font-size: 11px;
+  letter-spacing: 0.4px;
+}
+
+.pt-code__copy {
+  border: 0;
+  background: rgba(255, 255, 255, 0.1);
+  color: #c9d1d9;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pt-code__copy:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.pt-code pre {
+  margin: 0;
+  overflow-x: auto;
+}
+
+.pt-code code {
+  color: #e6edf3;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.pt-source {
+  margin-top: 8px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.pt-usage {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.62);
+  line-height: 1.6;
+}
+
+.pt-gh {
+  color: rgba(0, 0, 0, 0.4);
+  font-size: 14px;
+}
+

@@ -72,7 +72,6 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
   onClick,
   onDoubleClick,
   onInteraction,
-  onScreenshot,
   className = '',
 }: UniversalGaussianCardV3Props, ref) => {
   const viewerRef = useRef<Base3DViewerRef>(null);
@@ -81,6 +80,11 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
 
   useImperativeHandle(ref, () => ({
     getModel: () => viewerRef.current?.getModel() || null,
+    getScene: () => viewerRef.current?.getScene?.() || null,
+    getSplatHost: () => viewerRef.current?.getSplatHost?.() || null,
+    getCamera: () => viewerRef.current?.getCamera?.() || null,
+    getModelScale: () => viewerRef.current?.getModelScale?.() ?? 1,
+    pickPoint: (x: number, y: number) => viewerRef.current?.pickPoint?.(x, y) || null,
     getStats: () => viewerRef.current?.getStats() || { pointCount: 0, loaded: false, loading: true, progress: 0, fps: 0 },
     reload: () => viewerRef.current?.reload(),
     toggleAutoRotate: () => viewerRef.current?.toggleAutoRotate(),
@@ -92,6 +96,8 @@ export const UniversalGaussianCardV3 = forwardRef<Base3DViewerRef, UniversalGaus
     startOrbit: (d) => viewerRef.current?.startOrbit(d),
     stopOrbit: () => viewerRef.current?.stopOrbit(),
     getOrbitController: () => viewerRef.current?.getOrbitController() || null,
+    setCameraMode: (mode: 'orbit' | 'fly' | 'walk') => viewerRef.current?.setCameraMode(mode),
+    getCameraMode: () => viewerRef.current?.getCameraMode() || 'orbit',
   }), []);
 
   const handleLoadComplete = useCallback(() => {

@@ -1,0 +1,7 @@
+{
+  "before": 1,
+  "afterDup": 2,
+  "afterDel": 1,
+  "afterUndo": 2,
+  "errs": []
+}

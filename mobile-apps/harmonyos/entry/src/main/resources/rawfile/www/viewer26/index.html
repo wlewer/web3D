@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>SuperSplat Viewer26 (Mobile)</title>
+        <meta charset="utf-8" />
+        <base href="">
+        <link rel="manifest" href="./manifest.json">
+        <link rel="stylesheet" href="./index.css">
+        <link rel="shortcut icon" href="#">
+        <meta name="description" content="SuperSplat viewer26 with mobile shell (returns/progress/snapshot/error fallback)." />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+
+        <!-- ★ 手机端外壳 CSS：返回按钮 / 进度条 / 快照按钮 / 错误兜底 + 强制隐藏官方编辑器 UI -->
+        <style>
+            :root {
+                --safe-t: env(safe-area-inset-top, 0px);
+                --safe-b: env(safe-area-inset-bottom, 0px);
+                --safe-l: env(safe-area-inset-left, 0px);
+                --safe-r: env(safe-area-inset-right, 0px);
+            }
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #05080f; color: #fff;
+                font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-tap-highlight-color: transparent; }
+
+            /* ★ 强制隐藏官方编辑器 UI（基于 SuperSplat v2.32.3 真实 DOM ID/类名） */
+            #menu, #menu-bar, #menu-bar-options,
+            #mode-toggle, .centers-mode,
+            #status-bar, .status-bar-toggle, .status-bar-stats, .status-bar-stat,
+            #bottom-toolbar, #right-toolbar,
+            #scene-panel, #settings-panel, #color-panel, #data-panel,
+            #top-container, #dialog, #header, #text,
+            #publish-settings-dialog, #image-settings-dialog, #video-settings-dialog, #shortcuts-popup,
+            #camera-info-overlay, #app-label,
+            .select-toolbar, .bottom-toolbar-button, .bottom-toolbar-tool, .bottom-toolbar-toggle,
+            .bottom-toolbar-separator, .right-toolbar-toggle, .right-toolbar-button, .right-toolbar-separator,
+            .pcui-panel, .panel, [class*="settings-dialog"], [class*="blocks-shortcuts"],
+            .tooltips, .tooltips-content {
+                display: none !important; visibility: hidden !important; pointer-events: none !important;
+            }
+            /* 隐藏右上角 XYZ gizmo（view-cube），保留 canvas 主体 */
+            #view-cube-container { display: none !important; visibility: hidden !important; pointer-events: none !important; }
+            /* 画布全屏 */
+            #canvas, canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+            /* ─── 返回按钮 ─── */
+            .m-back {
+                position: absolute; top: calc(12px + var(--safe-t)); left: calc(12px + var(--safe-l));
+                z-index: 100; display: inline-flex; align-items: center; gap: 4px;
+                padding: 9px 14px; border-radius: 999px; background: rgba(10,16,28,.82);
+                color: #fff; text-decoration: none; font-size: 13px; font-weight: 700;
+                border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(8px);
+                box-shadow: 0 2px 8px rgba(0,0,0,.35); cursor: pointer;
+            }
+            .m-back:active { transform: scale(0.95); }
+
+            /* ─── 进度条 ─── */
+            .m-progress {
+                position: absolute; left: 50%; top: calc(72px + var(--safe-t)); transform: translateX(-50%);
+                z-index: 100; display: flex; flex-direction: column; align-items: center; gap: 8px;
+                width: 70%; max-width: 320px; pointer-events: none; transition: opacity .3s;
+            }
+            .m-progress.hide { opacity: 0; }
+            .m-bar-track { width: 100%; height: 6px; background: rgba(255,255,255,.12); border-radius: 999px; overflow: hidden; }
+            .m-bar-fill { height: 100%; width: 0%; border-radius: 999px;
+                background: linear-gradient(90deg, #38bdf8, #a855f7); transition: width .2s ease; }
+            .m-text { font-size: 12px; color: #cbd5e1; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+
+            /* ─── 引擎徽章 ─── */
+            .m-badge {
+                position: absolute; top: calc(14px + var(--safe-t)); right: calc(14px + var(--safe-r));
+                z-index: 100; padding: 5px 11px; border-radius: 999px;
+                background: rgba(10,16,28,.8); color: #7dd3fc; font-size: 11px; font-weight: 700;
+                border: 1px solid rgba(125,211,252,.3); backdrop-filter: blur(6px);
+            }
+
+            /* ─── 快照按钮 ─── */
+            .m-snap {
+                position: absolute; right: calc(14px + var(--safe-r)); bottom: calc(22px + var(--safe-b));
+                z-index: 100; display: inline-flex; align-items: center; gap: 5px;
+                padding: 10px 14px; border-radius: 999px; border: 1px solid rgba(120,160,255,.35);
+                background: rgba(12,20,38,.82); color: #e8eefc; font: 600 13px/1 inherit;
+                backdrop-filter: blur(8px); box-shadow: 0 4px 14px rgba(0,0,0,.4);
+                cursor: pointer; touch-action: manipulation;
+            }
+            .m-snap:active { transform: scale(0.95); }
+            .m-snap svg { width: 16px; height: 16px; fill: currentColor; }
+            .m-toast {
+                position: absolute; left: 50%; bottom: calc(78px + var(--safe-b));
+                transform: translateX(-50%) translateY(12px); z-index: 101;
+                padding: 8px 14px; border-radius: 999px; opacity: 0; pointer-events: none;
+                transition: all .25s ease; background: rgba(20,30,50,.92); color: #fff;
+                font: 600 12px/1.4 inherit; border: 1px solid rgba(120,160,255,.25);
+            }
+            .m-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+            /* ─── 错误兜底 ─── */
+            .m-error {
+                position: absolute; inset: 0; z-index: 200; display: none;
+                flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+                background: rgba(5,8,15,.94); backdrop-filter: blur(8px); padding: 24px; text-align: center;
+            }
+            .m-error.show { display: flex; }
+            .m-error-title { font-size: 16px; font-weight: 700; color: #fca5a5; }
+            .m-error-text { font-size: 13px; color: #cbd5e1; max-width: 320px; line-height: 1.5; }
+            .m-error-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+            .m-btn {
+                padding: 10px 18px; border-radius: 999px; cursor: pointer; font: 600 13px/1 inherit;
+                border: 1px solid rgba(255,255,255,.18);
+            }
+            .m-btn-primary { background: #38bdf8; color: #05080f; border-color: #38bdf8; }
+            .m-btn-secondary { background: rgba(255,255,255,.08); color: #fff; }
+            .m-btn:active { transform: scale(0.95); }
+
+            /* 引擎标签徽章（顶部）— viewer26 + 格式标签 */
+            .m-badges {
+                position: absolute; top: calc(14px + var(--safe-t)); right: calc(14px + var(--safe-r));
+                z-index: 100; display: flex; gap: 6px;
+            }
+            .m-badges > span { padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+                background: rgba(10,16,28,.8); backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.14); }
+            .m-badges > .engine { color: #7dd3fc; border-color: rgba(125,211,252,.3); }
+            .m-badges > .fmt { color: #fbbf24; border-color: rgba(251,191,36,.3); }
+        </style>
+
+        <!-- Service worker -->
+        <script>
+            const sw = navigator.serviceWorker;
+            if (sw) {
+                sw.register('./sw.js')
+                    .then(reg => console.log('service worker registered', reg))
+                    .catch(err => console.log('failed to register service worker', err));
+            }
+        </script>
+    </head>
+
+    <body>
+        <!-- 官方 SuperSplat 模块脚本 -->
+        <script type="module" src="./index.js"></script>
+
+        <!-- ★ 手机端桥接外壳：返回 / 进度 / 快照 / 错误兜底 -->
+        <a class="m-back" href="index.html" id="mBack">‹ 模型库</a>
+
+        <div class="m-badges" id="mBadges">
+            <span class="engine" id="mEngine">Viewer26</span>
+            <span class="fmt" id="mFmt">FORMAT</span>
+        </div>
+
+        <div class="m-progress" id="mProgress">
+            <div class="m-bar-track"><div class="m-bar-fill" id="mBar"></div></div>
+            <span class="m-text" id="mText">加载模型中…</span>
+        </div>
+
+        <button class="m-snap" id="mSnap" aria-label="快照">
+            <svg viewBox="0 0 24 24"><path d="M9 3L7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.17L15 3H9zm3 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>
+            <span>快照</span>
+        </button>
+
+        <div class="m-toast" id="mToast">已保存</div>
+
+        <div class="m-error" id="mError">
+            <div class="m-error-title" id="mErrTitle">加载失败</div>
+            <div class="m-error-text" id="mErrText">Viewer26 在该设备渲染此模型失败，可能为 swiftshader/低端 GPU 不兼容 SPZ 高斯泼溅。</div>
+            <div class="m-error-actions">
+                <button class="m-btn m-btn-primary" id="mBtnSpark">用 Spark 引擎重试</button>
+                <button class="m-btn m-btn-secondary" id="mBtnBack">返回模型库</button>
+            </div>
+        </div>
+
+        <script>
+        /**
+         * ★ viewer26 手机端桥接壳（2026-08-12）
+         * 监听官方渲染状态、检测超时、自动降级到 Spark、提供返回与拍照。
+         * 由于新版 SuperSplat 官方无 postMessage 自定义协议，本壳用"WebGL readPixels 非黑像素比例"判定首帧。
+         */
+        (function () {
+            'use strict';
+
+            /* 不再限制仅触摸设备启用外壳；桌面浏览器预览也应显示移动壳并隐藏编辑器 UI */
+
+            // ─── URL 解析 ───
+            var url = new URL(location.href);
+            var contentUrl = url.searchParams.get('content') || '';
+            var fmt = (function () {
+                var s = contentUrl.toLowerCase();
+                if (s.endsWith('.spz')) return 'SPZ';
+                if (s.endsWith('.splat')) return 'Splat';
+                if (s.endsWith('.ply')) return 'PLY';
+                if (s.endsWith('.ksplat')) return 'KSPLAT';
+                if (s.endsWith('.rad')) return 'RAD';
+                if (s.includes('meta.json')) return '流式';
+                return 'FORMAT';
+            })();
+            document.getElementById('mFmt').textContent = fmt;
+
+            // ─── DOM ───
+            var progress = document.getElementById('mProgress');
+            var bar = document.getElementById('mBar');
+            var text = document.getElementById('mText');
+            var snapBtn = document.getElementById('mSnap');
+            var toast = document.getElementById('mToast');
+            var errorEl = document.getElementById('mError');
+            var errText = document.getElementById('mErrText');
+            var btnSpark = document.getElementById('mBtnSpark');
+            var btnBack = document.getElementById('mBtnBack');
+
+            function t(key, fallback) {
+                try { if (window.MobileI18n && window.MobileI18n.get) return window.MobileI18n.get('viewer.' + key, fallback); } catch (e) {}
+                return fallback || key;
+            }
+            text.textContent = t('loadingModel', '加载模型中…');
+            errText.textContent = t('loadTimeout', 'Viewer26 在该设备渲染此模型失败，可能为软渲染/低端 GPU 不兼容。建议使用 Spark 引擎重试。');
+
+            // ─── 进度轮询（无法读 WebGL 像素时显示 indeterminate）───
+            var progressStart = Date.now();
+            var progressTimer = setInterval(function () {
+                var elapsed = Date.now() - progressStart;
+                if (elapsed > 18000) {
+                    // 18s 看门狗：可能 swiftshader/低端机渲染不出
+                    text.textContent = t('renderTimeout', '渲染超时');
+                    clearInterval(progressTimer);
+                    showError();
+                    return;
+                }
+                // 简单渐进进度（5s 30% / 10s 60% / 15s 85%）
+                var pct = Math.min(85, Math.floor(elapsed / 18000 * 90));
+                bar.style.width = pct + '%';
+            }, 200);
+
+            // ─── 渲染成功检测：WebGL readPixels 非黑像素比例 ───
+            var firstFrame = false;
+            var checkTimer = setInterval(function () {
+                var cv = document.querySelector('canvas');
+                if (!cv) return;
+                var ctx = cv.getContext('webgl2') || cv.getContext('webgl');
+                if (!ctx) return;
+                try {
+                    var pix = new Uint8Array(4 * 100);
+                    ctx.readPixels(Math.floor(cv.width/2), Math.floor(cv.height/2), 10, 10, ctx.RGBA, ctx.UNSIGNED_BYTE, pix);
+                    var nonBlack = 0;
+                    for (var i = 0; i < pix.length; i += 4) if (pix[i] > 12 || pix[i+1] > 12 || pix[i+2] > 12) nonBlack++;
+                    if (nonBlack > 3) {
+                        // 检测到模型像素
+                        if (!firstFrame) {
+                            firstFrame = true;
+                            bar.style.width = '100%';
+                            text.textContent = t('ready', '已就绪');
+                            setTimeout(function () { progress.classList.add('hide'); }, 600);
+                            clearInterval(progressTimer);
+                        }
+                        // 持续监测：如果像素又全部变黑（如加载失败），仍可能后续恢复
+                    }
+                } catch (e) { /* readPixels 失败（如 canvas 已 dispose）忽略 */ }
+            }, 500);
+
+            // ─── 快照按钮 ───
+            snapBtn.addEventListener('click', function () {
+                var cv = document.querySelector('canvas');
+                if (!cv) return;
+                try {
+                    var dataUrl = cv.toDataURL('image/png');
+                    var a = document.createElement('a');
+                    a.href = dataUrl;
+                    a.download = 'web3d-snap-' + Date.now() + '.png';
+                    document.body.appendChild(a); a.click(); a.remove();
+                    toast.textContent = t('snapshotSaved', '已保存');
+                    toast.classList.add('show');
+                    setTimeout(function () { toast.classList.remove('show'); }, 1500);
+                } catch (e) {
+                    toast.textContent = t('snapshotFailed', '快照失败');
+                    toast.classList.add('show');
+                    setTimeout(function () { toast.classList.remove('show'); }, 1500);
+                }
+            });
+
+            // ─── 错误兜底 ───
+            function showError() {
+                errorEl.classList.add('show');
+                clearInterval(checkTimer);
+            }
+            btnBack.addEventListener('click', function () { location.href = 'index.html'; });
+            btnSpark.addEventListener('click', function () {
+                // 跳 spark-viewer.html 并把同一 content 传过去
+                var u = new URL('../spark-viewer.html', location.href);
+                // 透传所有 query 参数
+                url.searchParams.forEach(function (v, k) { u.searchParams.set(k, v); });
+                u.searchParams.set('fallback', 'viewer26');
+                location.href = u.toString();
+            });
+
+            // 28s 后仍未检测到像素 → 主动展示错误兜底（防 swiftshader 假死）
+            setTimeout(function () {
+                if (!firstFrame) {
+                    text.textContent = t('renderTimeout', '渲染超时');
+                    showError();
+                }
+            }, 28000);
+        })();
+        </script>
+        <!-- ★ 引擎切换条：复刻官网 showcase 顶部引擎切换（iframe / Spark / PlayCanvas / Threepipe） -->
+        <script src="../engine-core.js"></script>
+        <script src="../engine-switcher.js"></script>
+        <script>initEngineSwitcher();</script>
+    </body>
+</html>

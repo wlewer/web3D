@@ -42,6 +42,7 @@ import type { PageSchema, ComponentNode } from './types/page-schema';
 
 // API
 import { axiosInstance } from '@/admin/core/providers';
+import { tf } from '@/i18n/dict';
 
 /** 自动保存间隔（ms） */
 const AUTO_SAVE_DELAY = 3000;
@@ -235,7 +236,7 @@ export const EditorApp: React.FC = () => {
       >
         <Result
           status="error"
-          title="加载失败"
+          title={tf('加载失败')}
           subTitle={error}
           extra={[
             <Button key="retry" type="primary" onClick={() => window.location.reload()}>

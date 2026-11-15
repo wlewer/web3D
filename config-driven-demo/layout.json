@@ -1,0 +1,23 @@
+{
+  "pageId": "home",
+  "theme": { "primary": "#185FA5" },
+  "blocks": [
+    {
+      "type": "hero",
+      "props": {
+        "title": "欢迎使用可配置站点",
+        "subtitle": "布局由后台 schema 驱动，改配置即变。",
+        "btn": "立即体验"
+      }
+    },
+    {
+      "type": "grid",
+      "props": { "columns": { "desktop": 3, "tablet": 2, "mobile": 1 } },
+      "children": [
+        { "type": "card", "props": { "title": "模块 A", "desc": "可后台配置内容" } },
+        { "type": "card", "props": { "title": "模块 B", "desc": "响应式自动折行" } },
+        { "type": "card", "props": { "title": "模块 C", "desc": "手机端变单列" } }
+      ]
+    }
+  ]
+}

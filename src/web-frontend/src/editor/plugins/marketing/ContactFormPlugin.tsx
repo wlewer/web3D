@@ -5,6 +5,7 @@
 import React, { useState } from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Types =====
 
@@ -21,14 +22,14 @@ const FIELD_LABELS: Record<FormField, string> = {
   name: '姓名',
   email: '邮箱',
   phone: '电话',
-  message: '消息',
+  message: tf('消息'),
 };
 
 const FIELD_PLACEHOLDERS: Record<FormField, string> = {
   name: '请输入姓名',
   email: '请输入邮箱地址',
   phone: '请输入电话号码',
-  message: '请输入消息内容',
+  message: tf('请输入消息内容'),
 };
 
 // ===== Renderer =====
@@ -110,7 +111,7 @@ const ContactFormRenderer: React.FC<ContactFormRendererProps> = ({
         {...passThrough}
       >
         <div style={{ fontSize: 48, marginBottom: 16 }}>✓</div>
-        <div style={{ fontSize: 18, fontWeight: 500 }}>提交成功！</div>
+        <div style={{ fontSize: 18, fontWeight: 500 }}>{tf('提交成功！')}</div>
         <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.5)', marginTop: 8 }}>
           感谢您的联系，我们会尽快回复。
         </div>
@@ -229,7 +230,7 @@ export const ContactFormPlugin: IComponentPlugin = {
   category: ComponentCategory.MARKETING,
   version: '1.0.0',
   icon: '📋',
-  description: '联系表单，包含姓名/邮箱/电话/消息字段',
+  description: tf('联系表单，包含姓名/邮箱/电话/消息字段'),
 
   renderer: ContactFormRenderer as React.FC<Record<string, unknown>>,
 

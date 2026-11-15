@@ -1,0 +1,322 @@
+/* ==================== ShareModal · 分享作品弹窗样式 ==================== */
+
+.share-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* ★ 2026-09-23 用户定稿：分享弹窗**不加蒙板**（原 rgba(0,0,0,.55) + blur 会把背后的
+     展厅/画廊压黑一层，分享是「顺手动作」不应打断浏览）。遮罩层仍保留：只承担
+     「点击空白处关闭」的命中区域，视觉全透明。 */
+  background: transparent;
+  animation: share-fade-in .18s ease-out;
+}
+
+@keyframes share-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.share-modal {
+  width: min(620px, 92vw);
+  max-width: 620px;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.25),
+    0 0 0 1px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
+  animation: share-slide-up .25s cubic-bezier(.16, 1, .3, 1);
+}
+
+@keyframes share-slide-up {
+  from { transform: translateY(24px) scale(0.97); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* ---- 标题栏 ---- */
+.share-modal-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 20px 24px 12px;
+  border-bottom: 1px solid #f0f0f5;
+}
+
+.share-modal-header h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: #1a1a2e;
+  flex: 1;
+}
+
+.share-modal-subtitle {
+  font-size: 13px;
+  color: #8a8fa3;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.share-modal-close {
+  background: none;
+  border: none;
+  font-size: 18px;
+  cursor: pointer;
+  color: #b0b5c4;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: all .15s;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.share-modal-close:hover {
+  background: #f5f5fa;
+  color: #333;
+}
+
+/* ---- 主体：左右分栏 ---- */
+.share-modal-body {
+  display: flex;
+  gap: 28px;
+  padding: 22px 24px 24px;
+}
+
+/* ===== 左侧：二维码 ===== */
+.share-modal-qrcode {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.share-modal-qrcode-card {
+  background: #fff;
+  border: 2px solid #eef0f5;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.share-modal-qrcode-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #9aa0b5;
+  text-align: center;
+}
+
+/* ===== 右侧：链接 + 嵌入代码 ===== */
+.share-modal-links {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.share-modal-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #333;
+  margin-bottom: 4px;
+}
+
+/* 输入行：input + 复制按钮 */
+.share-modal-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.share-modal-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+  border: 1.5px solid #dde1ea;
+  border-radius: 8px;
+  outline: none;
+  color: #444;
+  background: #fafbfc;
+  transition: border-color .15s;
+  font-family: inherit;
+}
+
+.share-modal-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .12);
+}
+
+.share-modal-copy-btn {
+  flex: 0 0 auto;
+  padding: 0 14px;
+  font-size: 15px;
+  border: 1.5px solid #dde1ea;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  transition: all .15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  color: #666;
+}
+
+.share-modal-copy-btn:hover {
+  border-color: #3b82f6;
+  color: #3b82f6;
+  background: #f0f7ff;
+}
+
+.share-modal-copy-btn.copied {
+  border-color: #16a34a;
+  color: #16a34a;
+  background: #f0fdf4;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 嵌入代码块 */
+.share-modal-code-block {
+  position: relative;
+  border: 1.5px solid #dde1ea;
+  border-radius: 8px;
+  background: #f8f9fb;
+  overflow: hidden;
+}
+
+.share-modal-pre {
+  margin: 0;
+  padding: 10px 52px 10px 12px;
+  font-size: 12px;
+  font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  color: #4a5568;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.5;
+  max-height: 100px;
+  overflow-y: auto;
+}
+
+.share-modal-code-block .share-modal-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  min-width: auto;
+}
+
+/* ---- 按钮 ---- */
+.share-modal-btn {
+  padding: 8px 18px;
+  font-size: 13px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all .15s;
+  font-weight: 500;
+  font-family: inherit;
+}
+
+.share-modal-btn--secondary {
+  background: #f5f6fa;
+  color: #555;
+  border: 1.5px solid #e2e5ef;
+}
+
+.share-modal-btn--secondary:hover {
+  background: #eceef4;
+  border-color: #d0d4e0;
+}
+
+/* ---- 发布状态警告 ---- */
+.share-modal-warn {
+  margin: 0 24px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+}
+
+/* ---- 暗色主题适配 ---- */
+@media (prefers-color-scheme: dark) {
+  .share-modal {
+    background: #1c1f2e;
+    box-shadow:
+      0 20px 60px rgba(0, 0, 0, 0.5),
+      0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  .share-modal-header {
+    border-bottom-color: rgba(255, 255, 255, 0.07);
+  }
+
+  .share-modal-header h3 { color: #e8ecf4; }
+  .share-modal-subtitle { color: #7a8099; }
+
+  .share-modal-close { color: #6a7089; }
+  .share-modal-close:hover { background: rgba(255,255,255,.06); color: #c0c5d4; }
+
+  .share-modal-qrcode-card {
+    background: #fff; /* 二维码保持白底黑码，扫码识别率最高 */
+  }
+
+  .share-modal-label { color: #c8cce4; }
+
+  .share-modal-input {
+    background: #141621;
+    border-color: rgba(255,255,255,.1);
+    color: #c8cce4;
+  }
+  .share-modal-input:focus {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, .15);
+  }
+
+  .share-modal-copy-btn {
+    background: transparent;
+    border-color: rgba(255,255,255,.1);
+    color: #8a90a9;
+  }
+  .share-modal-copy-btn:hover {
+    border-color: #3b82f6;
+    color: #8fd3ff;
+    background: rgba(59,130,246,.1);
+  }
+
+  .share-modal-code-block {
+    background: #12141c;
+    border-color: rgba(255,255,255,.08);
+  }
+  .share-modal-pre { color: #9aa3bf; }
+
+  .share-modal-btn--secondary {
+    background: rgba(255,255,255,.05);
+    color: #a0a8c0;
+    border-color: rgba(255,255,255,.1);
+  }
+  .share-modal-btn--secondary:hover {
+    background: rgba(255,255,255,.09);
+  }
+
+  .share-modal-warn {
+    color: #fcd34d;
+    background: rgba(146, 64, 14, .2);
+    border-color: rgba(252, 211, 77, .35);
+  }
+}

@@ -1,0 +1,1 @@
+export { knowledgePlugin } from './KnowledgePlugin';

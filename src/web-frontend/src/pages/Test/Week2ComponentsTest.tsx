@@ -1,9 +1,9 @@
 /**
  * Week2ComponentsTest - V3 组件效果预览
- * 
+ *
  * 专注展示 UniversalGaussianCardV3 在不同布局模式下的装饰效果
  * 支持模型切换、装饰控制、参数调节、镜头操作
- * 
+ *
  * @version 3.0.0
  */
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
@@ -11,7 +11,9 @@ import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCa
 import type { Base3DViewerRef, LayoutMode } from '../../components/3d/Base3DViewer';
 import type { CameraConfig } from '../../components/3d/engines/CameraManager';
 import type { ProductLabel } from '../../components/3d/engines/SceneDecoration';
+import { useTranslation } from '../../i18n';
 import './Week2ComponentsTest.css';
+import { tf } from '@/i18n/dict';
 
 // ==================== 测试数据 ====================
 
@@ -28,8 +30,8 @@ const TEST_MODELS = [
     // 静态 SPZ 与数据库版本同源，需默认翻转校正
     modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
-      { id: 'p1', name: '生态研究', nameEn: 'Ecology Research', description: '用于昆虫生态研究与教学', descriptionEn: 'For insect ecology research and education', color: '#22c55e', position: [-2, 1, 0] },
-      { id: 'p2', name: '艺术摄影', nameEn: 'Art Photography', description: '高精度3D艺术品展示', descriptionEn: 'High-precision 3D art showcase', color: '#f97316', position: [2, 1, 0] },
+      { id: 'p1', name: '生态研究', nameEn: 'Ecology Research', description: tf('用于昆虫生态研究与教学'), descriptionEn: 'For insect ecology research and education', color: '#22c55e', position: [-2, 1, 0] },
+      { id: 'p2', name: '艺术摄影', nameEn: 'Art Photography', description: tf('高精度3D艺术品展示'), descriptionEn: 'High-precision 3D art showcase', color: '#f97316', position: [2, 1, 0] },
     ]
   },
   {
@@ -43,7 +45,7 @@ const TEST_MODELS = [
     categoryEn: 'Pet',
     modelTransform: { rotation: [Math.PI, 0, 0], position: [0, 0, 0], scale: 1 },
     products: [
-      { id: 'p1', name: '宠物医疗', nameEn: 'Pet Healthcare', description: '宠物健康检测3D参考模型', descriptionEn: 'Pet health check 3D reference model', color: '#ec4899', position: [0, 0.8, 0] },
+      { id: 'p1', name: '宠物医疗', nameEn: 'Pet Healthcare', description: tf('宠物健康检测3D参考模型'), descriptionEn: 'Pet health check 3D reference model', color: '#ec4899', position: [0, 0.8, 0] },
     ]
   },
   {
@@ -98,8 +100,8 @@ const TEST_MODELS = [
 ];
 
 const DEFAULT_PRODUCTS: { id: string; name: string; nameEn: string; description: string; descriptionEn: string; color: string; position: [number, number, number] }[] = [
-  { id: 'p1', name: '基础研究', nameEn: 'Basic Research', description: '3D模型科研数据分析与可视化', descriptionEn: '3D model scientific data analysis', color: '#22c55e', position: [-2, 1, 0] },
-  { id: 'p2', name: '商业展示', nameEn: 'Commercial Display', description: '高精度3D商业产品展示方案', descriptionEn: 'High-precision 3D commercial display', color: '#f97316', position: [2, 1, 0] },
+  { id: 'p1', name: '基础研究', nameEn: 'Basic Research', description: tf('3D模型科研数据分析与可视化'), descriptionEn: '3D model scientific data analysis', color: '#22c55e', position: [-2, 1, 0] },
+  { id: 'p2', name: '商业展示', nameEn: 'Commercial Display', description: tf('高精度3D商业产品展示方案'), descriptionEn: 'High-precision 3D commercial display', color: '#f97316', position: [2, 1, 0] },
 ];
 
 const MODEL_COLORS = ['#0f0f23', '#1a0f2e', '#0a1628', '#1c1c1c', '#2d1b4e', '#0d2137'];
@@ -122,6 +124,9 @@ function saveParams(partial: Record<string, any>) {
 // ==================== 页面组件 ====================
 
 export function Week2ComponentsTest() {
+  const { t, language, setLanguage } = useTranslation();
+  const isZh = language === 'zh-CN';
+
   // Refs
   const v3Ref = useRef<Base3DViewerRef>(null);
   const detailViewerRef = useRef<Base3DViewerRef>(null);
@@ -143,7 +148,6 @@ export function Week2ComponentsTest() {
   const [showStats, setShowStats] = useState(saved.showStats !== undefined ? saved.showStats : true);
   const [autoRotate, setAutoRotate] = useState(saved.autoRotate !== undefined ? saved.autoRotate : true);
   const [margin, setMargin] = useState(saved.margin !== undefined ? saved.margin : 2.8);
-  const [lang, setLang] = useState<'zh-CN' | 'en-US'>(saved.lang || 'zh-CN');
   const [bgIdx, setBgIdx] = useState(saved.bgIdx !== undefined ? saved.bgIdx : 0);
   const [particleSize, setParticleSize] = useState(saved.particleSize !== undefined ? saved.particleSize : 0.05);
   const [autoRotateSpeed, setAutoRotateSpeed] = useState(saved.autoRotateSpeed !== undefined ? saved.autoRotateSpeed : 1.0);
@@ -184,10 +188,10 @@ export function Week2ComponentsTest() {
     saveParams({
       layout, modelId: model.id,
       particles, platform, labels, showTitle, showStats,
-      autoRotate, margin, lang, bgIdx,
+      autoRotate, margin, bgIdx,
       particleSize, autoRotateSpeed, fov, orbitEnabled, orbitSpeed, orbitHeightFactor, orbitCenterYOffset,
     });
-  }, [layout, model.id, particles, platform, labels, showTitle, showStats, autoRotate, margin, lang, bgIdx, particleSize, autoRotateSpeed, fov, orbitEnabled, orbitSpeed, orbitHeightFactor, orbitCenterYOffset]);
+  }, [layout, model.id, particles, platform, labels, showTitle, showStats, autoRotate, margin, bgIdx, particleSize, autoRotateSpeed, fov, orbitEnabled, orbitSpeed, orbitHeightFactor, orbitCenterYOffset]);
 
   // 左侧控制标签（装饰/参数/镜头）
   const [controlTab, setControlTab] = useState<'deco' | 'params' | 'camera'>('deco');
@@ -210,8 +214,8 @@ export function Week2ComponentsTest() {
     localStorage.setItem('cam-v3', JSON.stringify(c));
     setSavedCamConfig(c);  // ★ 同时更新状态引用
     setTargetY(c.target[1]);
-    setCamMsg(`✅ 已保存 (pos:${c.position.map(v=>v.toFixed(1)).join(',')}  target:${c.target.map(v=>v.toFixed(1)).join(',')})`);
-  }, []);
+    setCamMsg(`${t.week2.camSaved} (pos:${c.position.map(v=>v.toFixed(1)).join(',')}  target:${c.target.map(v=>v.toFixed(1)).join(',')})`);
+  }, [t]);
 
   const loadCam = useCallback(() => {
     const raw = localStorage.getItem('cam-v3');
@@ -220,19 +224,19 @@ export function Week2ComponentsTest() {
       setSavedCamConfig({ ...config });  // ★ 创建新对象确保引用变化触发useEffect
       setTargetY(config.target[1]);
       setOrbitEnabled(false);  // ★ 停止环绕
-      setCamMsg('✅ 已加载（平滑过渡）');
+      setCamMsg(t.week2.camLoaded);
     } else {
-      setCamMsg('⚠️ 无保存配置');
+      setCamMsg(t.week2.noCam);
     }
-  }, []);
+  }, [t]);
 
   const resetCam = useCallback(() => {
     v3Ref.current?.resetCamera();
     setSavedCamConfig(null);  // ★ 清除自定义配置，让 smartFit 恢复默认视角
     setTargetY(0);
     setOrbitEnabled(false);
-    setCamMsg('🔄 已重置');
-  }, []);
+    setCamMsg(t.week2.camReset);
+  }, [t]);
 
   // ★ 用户交互：暂停轮播5秒
   const handleInteraction = useCallback(() => {
@@ -255,8 +259,8 @@ export function Week2ComponentsTest() {
       setPendingSwitch(null);
     }
     track('模型加载完成');
-    setCamMsg('✅ V3加载完成');
-  }, [pendingSwitch, track]);
+    setCamMsg(`${t.week2.camSaved.replace('✅', '✅ V3')}加载完成`);
+  }, [pendingSwitch, track, t]);
 
   // ★ 模型加载失败：重置轮播状态防止卡死
   const handleV3Error = useCallback(() => {
@@ -291,13 +295,13 @@ export function Week2ComponentsTest() {
       if (isHeroLoading) return;
       const currentIdx = TEST_MODELS.findIndex(m => m.id === model.id);
       const nextIdx = (currentIdx + 1) % TEST_MODELS.length;
-      
+
       if (orbitEnabled) {
         // ★ 环绕进行中：标记待切换，等环绕周期完成
         setPendingSwitch(TEST_MODELS[nextIdx].id);
         return;
       }
-      
+
       setModel(TEST_MODELS[nextIdx]);
       setSavedCamConfig(null);  // 切换模型时清除自定义相机配置
       setIsHeroLoading(true);
@@ -333,12 +337,12 @@ export function Week2ComponentsTest() {
       <header className="w2t-header">
         <div className="w2t-header-left">
           <span className="w2t-logo">✨</span>
-          <h1>V3 效果预览</h1>
+          <h1>{t.week2.title}</h1>
         </div>
         <nav className="w2t-tabs">
           {(['featured', 'grid', 'gallery', 'compact', 'modal'] as LayoutMode[]).map(l => (
             <button key={l} className={`w2t-tab ${layout === l ? 'active' : ''}`} onClick={() => setLayout(l)}>
-              {l === 'featured' ? '📺 首页' : l === 'grid' ? '🔲 网格' : l === 'gallery' ? '🖼️ 画廊' : l === 'compact' ? '📦 紧凑' : '💬 弹框'}
+              {l === 'featured' ? t.week2.tabHome : l === 'grid' ? t.week2.tabGrid : l === 'gallery' ? t.week2.tabGallery : l === 'compact' ? t.week2.tabCompact : t.week2.tabModal}
             </button>
           ))}
         </nav>
@@ -353,13 +357,13 @@ export function Week2ComponentsTest() {
           <section className="w2t-panel">
             <div className="w2t-control-tabs">
               <button className={`w2t-ctl-tab ${controlTab === 'deco' ? 'active' : ''}`} onClick={() => setControlTab('deco')}>
-                🎨 装饰控制
+                {t.week2.deco}
               </button>
               <button className={`w2t-ctl-tab ${controlTab === 'params' ? 'active' : ''}`} onClick={() => setControlTab('params')}>
-                ⚙️ 参数调节
+                {t.week2.params}
               </button>
               <button className={`w2t-ctl-tab ${controlTab === 'camera' ? 'active' : ''}`} onClick={() => setControlTab('camera')}>
-                📷 镜头
+                {t.week2.camera}
               </button>
             </div>
 
@@ -367,11 +371,11 @@ export function Week2ComponentsTest() {
             {controlTab === 'deco' && (
               <div className="w2t-switch-group" style={{ marginTop: 10 }}>
                 {[
-                  { k:'particles', l:lang === 'zh-CN' ? '✨ 粒子背景' : '✨ Particles', v:particles, s:(v: boolean) => setParticles(v) },
-                  { k:'platform', l:lang === 'zh-CN' ? '◻️ 展示台' : '◻️ Platform', v:platform, s:(v: boolean) => setPlatform(v) },
-                  { k:'labels', l:lang === 'zh-CN' ? '🏷️ 产品标签' : '🏷️ Labels', v:labels, s:(v: boolean) => setLabels(v) },
-                  { k:'title', l:lang === 'zh-CN' ? '📝 标题叠加' : '📝 Title Overlay', v:showTitle, s:(v: boolean) => setShowTitle(v) },
-                  { k:'stats', l:lang === 'zh-CN' ? '📊 统计信息' : '📊 Stats', v:showStats, s:(v: boolean) => setShowStats(v) },
+                  { k:'particles', l:t.week2.particles, v:particles, s:(v: boolean) => setParticles(v) },
+                  { k:'platform', l:t.week2.platform, v:platform, s:(v: boolean) => setPlatform(v) },
+                  { k:'labels', l:t.week2.labels, v:labels, s:(v: boolean) => setLabels(v) },
+                  { k:'title', l:t.week2.titleOverlay, v:showTitle, s:(v: boolean) => setShowTitle(v) },
+                  { k:'stats', l:t.week2.stats, v:showStats, s:(v: boolean) => setShowStats(v) },
                 ].map(({k,l,v,s}) => (
                   <label key={k} className="w2t-switch">
                     <input type="checkbox" checked={v} onChange={e => s(e.target.checked)} />
@@ -380,9 +384,9 @@ export function Week2ComponentsTest() {
                   </label>
                 ))}
                 <div className="w2t-param-row" style={{ marginTop: 8 }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-dim)' }}>🌐 语言</label>
-                  <button className="w2t-btn-sm" onClick={() => setLang(lang === 'zh-CN' ? 'en-US' : 'zh-CN')}>
-                    {lang === 'zh-CN' ? '中文' : 'English'}
+                  <label style={{ fontSize: 12, color: 'var(--text-dim)' }}>{t.week2.language}</label>
+                  <button className="w2t-btn-sm" onClick={() => setLanguage(isZh ? 'en-US' : 'zh-CN')}>
+                    {isZh ? t.week2.langEn : t.week2.langZh}
                   </button>
                 </div>
               </div>
@@ -392,17 +396,17 @@ export function Week2ComponentsTest() {
             {controlTab === 'params' && (
               <div className="w2t-params" style={{ marginTop: 10 }}>
                 <div className="w2t-param-row">
-                  <label>自动旋转</label>
+                  <label>{t.week2.autoRotate}</label>
                   <button className={`w2t-btn-sm ${autoRotate ? 'on' : ''}`} onClick={() => setAutoRotate(!autoRotate)}>
-                    {autoRotate ? 'ON' : 'OFF'}
+                    {autoRotate ? t.week2.on : t.week2.off}
                   </button>
                 </div>
                 <div className="w2t-param-row">
-                  <label>{lang === 'zh-CN' ? '相机距离' : 'Camera Margin'}: {margin.toFixed(1)}</label>
+                  <label>{`${t.week2.cameraMargin}: ${margin.toFixed(1)}`}</label>
                   <input type="range" min="1" max="6" step="0.1" value={margin} onChange={e => setMargin(parseFloat(e.target.value))} />
                 </div>
                 <div className="w2t-param-row">
-                  <label>背景色</label>
+                  <label>{t.week2.bgColor}</label>
                   <div className="w2t-color-group">
                     {MODEL_COLORS.map((c,i) => (
                       <button key={c} className={`w2t-color-dot ${bgIdx === i ? 'active' : ''}`} style={{background: c}} onClick={() => setBgIdx(i)} />
@@ -410,7 +414,7 @@ export function Week2ComponentsTest() {
                   </div>
                 </div>
                 <div className="w2t-param-row">
-                  <label>{lang === 'zh-CN' ? '粒子大小' : 'Particle Size'}: {particleSize.toFixed(2)}</label>
+                  <label>{`${t.week2.particleSize}: ${particleSize.toFixed(2)}`}</label>
                   <input type="range" min="0.05" max="2.0" step="0.05" value={particleSize} onChange={e => setParticleSize(parseFloat(e.target.value))} />
                 </div>
               </div>
@@ -421,11 +425,11 @@ export function Week2ComponentsTest() {
               <div style={{ marginTop: 10 }}>
                 <div className="w2t-params">
                   <div className="w2t-param-row">
-                    <label>{lang === 'zh-CN' ? '旋转速度' : 'Rotate Speed'}: {autoRotateSpeed.toFixed(1)}x</label>
+                    <label>{`${t.week2.rotateSpeed}: ${autoRotateSpeed.toFixed(1)}x`}</label>
                     <input type="range" min="0.2" max="5.0" step="0.1" value={autoRotateSpeed} onChange={e => setAutoRotateSpeed(parseFloat(e.target.value))} />
                   </div>
                   <div className="w2t-param-row">
-                    <label>{lang === 'zh-CN' ? '视野角度' : 'FOV'}: {fov}°</label>
+                    <label>{`${t.week2.fov}: ${fov}°`}</label>
                     <input type="range" min="10" max="90" step="1" value={fov} onChange={e => setFov(parseFloat(e.target.value))} />
                     <div className="w2t-fov-presets">
                       {[30, 50, 70, 90].map(p => (
@@ -436,7 +440,7 @@ export function Week2ComponentsTest() {
                     </div>
                   </div>
                   <div className="w2t-param-row">
-                    <label>{lang === 'zh-CN' ? '观察点高度' : 'Target Y'}: {targetY.toFixed(1)}</label>
+                    <label>{`${t.week2.targetY}: ${targetY.toFixed(1)}`}</label>
                     <input type="range" min="-3" max="5" step="0.1" value={targetY} onChange={e => {
                       const ny = parseFloat(e.target.value);
                       setTargetY(ny);
@@ -450,19 +454,19 @@ export function Week2ComponentsTest() {
                   </div>
                 </div>
                 <div className="w2t-cam-ops" style={{ marginTop: 10 }}>
-                  {[{l:'💾 保存', fn:saveCam},
-                   {l:'📂 加载', fn:loadCam},
-                   {l:'🔄 重置', fn:resetCam},
+                  {[{l:t.week2.save, fn:saveCam},
+                   {l:t.week2.load, fn:loadCam},
+                   {l:t.week2.reset, fn:resetCam},
                   ].map(({l,fn}) => (
                     <button key={l} className="w2t-cam-btn" onClick={fn}>{l}</button>
                   ))}
                   <span className="w2t-cam-ops-sep" />
                   {[
-                    {l:'正面', pos:[0,0,6] as [number,number,number]},
-                    {l:'背面', pos:[0,0,-6]},
-                    {l:'左侧', pos:[-6,0,0]},
-                    {l:'右侧', pos:[6,0,0]},
-                    {l:'俯视', pos:[0,5,0.01]},
+                    {l:t.week2.front, pos:[0,0,6] as [number,number,number]},
+                    {l:t.week2.back, pos:[0,0,-6]},
+                    {l:t.week2.left, pos:[-6,0,0]},
+                    {l:t.week2.right, pos:[6,0,0]},
+                    {l:t.week2.top, pos:[0,5,0.01]},
                   ].map(({l,pos}) => (
                     <button key={l} className="w2t-cam-btn" onClick={() => {
                       if (!v3Ref.current) return;
@@ -480,23 +484,23 @@ export function Week2ComponentsTest() {
                   ))}
                   <span className="w2t-cam-ops-sep" />
                   <button className={`w2t-cam-btn ${orbitEnabled ? 'on' : ''}`} onClick={() => setOrbitEnabled(!orbitEnabled)}>
-                    {orbitEnabled ? '⏹ 停止环绕' : '🔄 环绕'}
+                    {orbitEnabled ? t.week2.stopOrbit : t.week2.orbit}
                   </button>
                   {orbitEnabled && (
                     <div className="w2t-param-row" style={{ marginTop: 8 }}>
-                      <label>{lang === 'zh-CN' ? '环绕速度' : 'Orbit Speed'}: {orbitSpeed.toFixed(1)}x</label>
+                      <label>{`${t.week2.orbitSpeed}: ${orbitSpeed.toFixed(1)}x`}</label>
                       <input type="range" min="0.5" max="3.0" step="0.1" value={orbitSpeed} onChange={e => setOrbitSpeed(parseFloat(e.target.value))} />
                     </div>
                   )}
                   {orbitEnabled && (
                     <div className="w2t-param-row" style={{ marginTop: 8 }}>
-                      <label>{lang === 'zh-CN' ? '环绕高低' : 'Orbit Height'}: {orbitHeightFactor.toFixed(1)}x</label>
+                      <label>{`${t.week2.orbitHeight}: ${orbitHeightFactor.toFixed(1)}x`}</label>
                       <input type="range" min="0.5" max="3.0" step="0.1" value={orbitHeightFactor} onChange={e => setOrbitHeightFactor(parseFloat(e.target.value))} />
                     </div>
                   )}
                   {orbitEnabled && (
                     <div className="w2t-param-row" style={{ marginTop: 8 }}>
-                      <label>{lang === 'zh-CN' ? '中心高度' : 'Center Y'}: {orbitCenterYOffset.toFixed(1)}</label>
+                      <label>{`${t.week2.centerY}: ${orbitCenterYOffset.toFixed(1)}`}</label>
                       <input type="range" min="-2.0" max="2.0" step="0.1" value={orbitCenterYOffset} onChange={e => setOrbitCenterYOffset(parseFloat(e.target.value))} />
                     </div>
                   )}
@@ -508,11 +512,11 @@ export function Week2ComponentsTest() {
 
           {/* 事件追踪（调试用，默认隐藏） */}
           <section className="w2t-panel w2t-panel-results" style={{ display: 'none' }}>
-            <h3>📊 事件追踪</h3>
+            <h3>{t.week2.eventTrack}</h3>
             <div className="w2t-results-grid">
               {events.length === 0 ? (
                 <div className="w2t-result-item" style={{ gridColumn: '1 / -1', justifyContent: 'center', opacity: 0.5 }}>
-                  <span>暂无事件</span>
+                  <span>{t.week2.noEvents}</span>
                 </div>
               ) : (
                 events.slice(-10).reverse().map((ev, i) => (
@@ -539,7 +543,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
-                        modelTransform={m.modelTransform}
+                        modelTransform={m.modelTransform as any}
                         layout="compact"
                         autoCenter={true}
                         margin={1.8}
@@ -551,14 +555,14 @@ export function Week2ComponentsTest() {
                         showPlatform={false}
                         showLabels={false}
                         showTitle={true}
-                        title={`${m.icon} ${m.name}`}
-                        subtitle={`${m.format} · ${m.category}`}
+                        title={`${m.icon} ${isZh ? m.name : (m.nameEn || m.name)}`}
+                        subtitle={`${m.format} · ${isZh ? m.category : (m.categoryEn || m.category)}`}
                         showStats={showStats}
-                        onLoadComplete={() => track(`加载成功: ${m.name}`)}
-                        onError={() => track(`❌ 加载失败: ${m.name}`)}
+                        onLoadComplete={() => track(`${t.week2.loadOk}: ${m.name}`)}
+                        onError={() => track(`${t.week2.loadFail}: ${m.name}`)}
                       />
                       <button className="w2t-card-detail-overlay" onClick={e => { e.stopPropagation(); setDetailModel(m); setDetailLayout('featured'); }}>
-                        🔍 查看详情
+                        {t.week2.viewDetails}
                       </button>
                     </div>
                   </div>
@@ -573,7 +577,7 @@ export function Week2ComponentsTest() {
                     <div className="w2t-card-3d" onClick={e => e.stopPropagation()}>
                       <UniversalGaussianCardV3
                         modelUrl={m.url}
-                        modelTransform={m.modelTransform}
+                        modelTransform={m.modelTransform as any}
                         layout="compact"
                         autoCenter={true}
                         margin={2.0}
@@ -585,14 +589,14 @@ export function Week2ComponentsTest() {
                         showPlatform={false}
                         showLabels={false}
                         showTitle={true}
-                        title={`${m.icon} ${m.name}`}
-                        subtitle={`${m.format} · ${m.category}`}
+                        title={`${m.icon} ${isZh ? m.name : (m.nameEn || m.name)}`}
+                        subtitle={`${m.format} · ${isZh ? m.category : (m.categoryEn || m.category)}`}
                         showStats={showStats}
-                        onLoadComplete={() => track(`加载成功: ${m.name}`)}
-                        onError={() => track(`❌ 加载失败: ${m.name}`)}
+                        onLoadComplete={() => track(`${t.week2.loadOk}: ${m.name}`)}
+                        onError={() => track(`${t.week2.loadFail}: ${m.name}`)}
                       />
                       <button className="w2t-card-detail-overlay" onClick={e => { e.stopPropagation(); setDetailModel(m); setDetailLayout('gallery'); }}>
-                        🔍 查看详情
+                        {t.week2.viewDetails}
                       </button>
                     </div>
                   </div>
@@ -604,7 +608,7 @@ export function Week2ComponentsTest() {
               <UniversalGaussianCardV3
                 ref={v3Ref}
                 modelUrl={model.url}
-                modelTransform={model.modelTransform}
+                modelTransform={model.modelTransform as any}
                 layout={layout}
                 autoCenter={true}
                 margin={margin}
@@ -617,11 +621,11 @@ export function Week2ComponentsTest() {
                 showPlatform={platform}
                 showLabels={labels}
                 products={model.products.length > 0 ? (model.products as ProductLabel[]) : DEFAULT_PRODUCTS}
-                language={lang}
+                language={language}
                 particleSize={particleSize}
                 showTitle={showTitle}
-                title={lang === 'zh-CN' ? `✨ ${model.name}` : `✨ ${model.name === '蓝色大闪蝶' ? 'Blue Morpho' : model.name === '可爱猫咪' ? 'Cute Cat' : 'Hunyuan Model'}`}
-                subtitle={lang === 'zh-CN' ? `V3 组件 · ${model.format} 格式 · ${layout} 布局` : `V3 Component · ${model.format} · ${layout}`}
+                title={`✨ ${isZh ? model.name : (model.nameEn || model.name)}`}
+                subtitle={isZh ? `V3 组件 · ${model.format} 格式 · ${layout} 布局` : `V3 Component · ${model.format} · ${layout}`}
                 showStats={showStats}
                 orbitEnabled={orbitEnabled}
                 orbitDuration={Math.round(12000 / orbitSpeed)}
@@ -638,7 +642,7 @@ export function Week2ComponentsTest() {
                 onInteraction={handleInteraction}
                 onScreenshot={() => track('截图事件')}
               />
-              
+
               {/* ★ 首页布局：顶部轮播控制 - 仿首页样式 */}
               {layout === 'featured' && (
                 <div className="w2t-carousel-indicators">
@@ -655,7 +659,7 @@ export function Week2ComponentsTest() {
                             setSavedCamConfig(null);
                           }
                         }}
-                        title={`${m.icon} ${m.name}`}
+                        title={`${m.icon} ${isZh ? m.name : (m.nameEn || m.name)}`}
                       />
                     ))}
                   </div>
@@ -664,7 +668,7 @@ export function Week2ComponentsTest() {
                   <button
                     className={`w2t-carousel-autobtn ${autoPlay ? 'on' : ''}`}
                     onClick={(e) => { e.stopPropagation(); setAutoPlay(!autoPlay); }}
-                    title={autoPlay ? (lang === 'zh-CN' ? '暂停轮播' : 'Pause Carousel') : (lang === 'zh-CN' ? '开始轮播' : 'Start Carousel')}
+                    title={autoPlay ? t.week2.pauseCarousel : t.week2.startCarousel}
                   >
                     {autoPlay ? '⏸' : '▶️'}
                   </button>
@@ -685,9 +689,9 @@ export function Week2ComponentsTest() {
 
             {/* 模型名称 */}
             <div className="w2t-modal-header">
-              <h2>{detailModel.icon} {detailModel.name}</h2>
+              <h2>{`${detailModel.icon} ${isZh ? detailModel.name : (detailModel.nameEn || detailModel.name)}`}</h2>
               <span className="w2t-modal-subtitle">
-                {detailModel.format} · {lang === 'zh-CN' ? detailModel.category : detailModel.category === '自然' ? 'Nature' : detailModel.category === '宠物' ? 'Pet' : 'Indoor'}
+                {detailModel.format} · {isZh ? detailModel.category : (detailModel.categoryEn || detailModel.category)}
               </span>
             </div>
 
@@ -708,17 +712,17 @@ export function Week2ComponentsTest() {
                 showPlatform={true}
                 showLabels={detailModel.products.length > 0}
                 products={detailModel.products.length > 0 ? (detailModel.products as ProductLabel[]) : undefined}
-                language={lang}
+                language={language}
                 particleSize={particleSize}
                 showTitle={true}
-                title={detailModel.name}
-                subtitle={`${detailModel.format} · 详情预览`}
+                title={isZh ? detailModel.name : (detailModel.nameEn || detailModel.name)}
+                subtitle={`${detailModel.format} · ${t.week2.detailPreview}`}
                 showStats={true}
                 onScreenshot={(dataUrl) => {
                   track('截图事件');
                   const a = document.createElement('a');
                   a.href = dataUrl;
-                  a.download = `${detailModel.name}-${Date.now()}.png`;
+                  a.download = `${isZh ? detailModel.name : (detailModel.nameEn || detailModel.name)}-${Date.now()}.png`;
                   a.click();
                 }}
               />
@@ -728,11 +732,11 @@ export function Week2ComponentsTest() {
             <div className="w2t-modal-footer">
               <div className="w2t-modal-tags">
                 <span className="w2t-tag tag-format">{detailModel.format}</span>
-                <span className="w2t-tag tag-category">{detailModel.category}</span>
+                <span className="w2t-tag tag-category">{isZh ? detailModel.category : (detailModel.categoryEn || detailModel.category)}</span>
                 <span className="w2t-tag tag-layout">{detailLayout}</span>
               </div>
               <div className="w2t-modal-hint">
-                🖱️ {lang === 'zh-CN' ? '点击拖拽旋转 · 滚轮缩放' : 'Drag to rotate · Scroll to zoom'}
+                {t.week2.dragHint}
               </div>
             </div>
           </div>

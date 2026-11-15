@@ -10,31 +10,13 @@
  * - 健康检查 + 重试机制
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  Card,
-  Input,
-  Button,
-  Space,
-  Tag,
-  Alert,
-  Typography,
-  Table,
-  message,
-  Progress,
-  Popconfirm,
-  Modal,
-  Descriptions,
-  Tooltip,
-  Empty,
-  Row,
-  Col,
-  Popover,
-} from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
+import { Input, Button, Space, Tag, Typography, theme, Progress, Popconfirm, Modal, Descriptions, Tooltip, Empty, Popover, Segmented, Select } from 'antd';
+import { message } from '@/shared/message';
 import {
   DownloadOutlined,
   DeleteOutlined,
   EyeOutlined,
-  ReloadOutlined,
   CloudDownloadOutlined,
   SearchOutlined,
   LinkOutlined,
@@ -51,18 +33,19 @@ import {
 } from '@ant-design/icons';
 import { supersplatApi, type SuperSplatTask } from './api';
 import { UnifiedSplatPreview } from '@/components/3d/UnifiedSplatPreview';
+import { tf } from '@/i18n/dict';
 
 const { Title, Text } = Typography;
 
 // 状态配置
 const statusConfig: Record<string, { color: string; icon: React.ReactNode; label: string }> = {
-  pending: { color: 'default', icon: <ClockCircleOutlined />, label: '等待中' },
-  downloading: { color: 'processing', icon: <LoadingOutlined />, label: '下载中' },
-  downloaded: { color: 'blue', icon: <DownloadOutlined />, label: '已下载' },
-  converting: { color: 'processing', icon: <LoadingOutlined />, label: '转换中' },
-  completed: { color: 'success', icon: <CheckCircleOutlined />, label: '已完成' },
-  partial: { color: 'warning', icon: <WarningOutlined />, label: '部分完成' },
-  failed: { color: 'error', icon: <CloseCircleOutlined />, label: '失败' },
+  pending: { color: 'default', icon: <ClockCircleOutlined />, label: tf('等待中') },
+  downloading: { color: 'processing', icon: <LoadingOutlined />, label: tf('下载中') },
+  downloaded: { color: 'blue', icon: <DownloadOutlined />, label: tf('已下载') },
+  converting: { color: 'processing', icon: <LoadingOutlined />, label: tf('转换中') },
+  completed: { color: 'success', icon: <CheckCircleOutlined />, label: tf('已完成') },
+  partial: { color: 'warning', icon: <WarningOutlined />, label: tf('部分完成') },
+  failed: { color: 'error', icon: <CloseCircleOutlined />, label: tf('失败') },
 };
 
 /** 判断任务是否卡住：active 状态超过 90 秒无变化视为卡住 */
@@ -74,11 +57,36 @@ const isTaskStuck = (task: SuperSplatTask): boolean => {
   return elapsed > 90_000; // 90 秒
 };
 
-// 从任意 superspl.at URL 提取 model_id
-// 当前只支持 SuperSplat (superspl.at) 平台的模型
-function parseModelId(input: string): { modelId: string; version: number } {
+// ★ FastAPI 422 的 detail 是校验错误对象数组 [{type,loc,msg,...}]，直接丢给
+//   message.error() 会把对象当 React child 渲染 ⇒ 整个通知组件崩溃白屏。
+//   统一先序列化成可读文案（2026-10-14）。
+function apiErrMsg(err: any, fallback: string): string {
+  const d = err?.response?.data?.detail;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d)) {
+    return d
+      .map((e: any) => (e?.msg ? `${(e.loc || []).join('.')}: ${e.msg}` : JSON.stringify(e)))
+      .join('；');
+  }
+  if (d && typeof d === 'object') return d.msg || JSON.stringify(d);
+  return fallback;
+}
+
+// 从任意模型链接/ID 提取 model_id
+// platform 决定解析规则：supersplat 仅认十六进制ID与 superspl.at；explorerglobal 认知天下模型ID/链接
+function parseModelId(input: string, platform: string = 'supersplat'): { modelId: string; version: number } {
   const trimmed = input.trim();
   if (!trimmed) return { modelId: '', version: 1 };
+
+  if (platform === 'explorerglobal') {
+    // 知天下链接：3d.explorerglobal.cn/model/{id}
+    const egUrl = trimmed.match(/3d\.explorerglobal\.cn\/(?:model|models)\/([a-zA-Z0-9_-]+)/i);
+    if (egUrl) return { modelId: egUrl[1], version: 1 };
+    // 知天下纯模型ID（base62，如 4xd0d792）
+    if (/^[a-zA-Z0-9_-]{4,40}$/.test(trimmed)) return { modelId: trimmed, version: 1 };
+    return { modelId: '', version: 1 };
+  }
+
   // 纯 ID: 30269d18, 85dd3c91
   if (/^[a-f0-9]{6,32}$/i.test(trimmed)) {
     return { modelId: trimmed, version: 1 };
@@ -109,8 +117,6 @@ const SupersplatDownloadPage: React.FC = () => {
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [errorModalOpen, setErrorModalOpen] = useState(false);
   const [errorDetail, setErrorDetail] = useState<{ modelId: string; message: string; detail: string } | null>(null);
-  const [healthStatus, setHealthStatus] = useState<{ healthy: boolean; checks: Record<string, any> } | null>(null);
-  const [healthChecking, setHealthChecking] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const [previewModel, setPreviewModel] = useState<SuperSplatTask | null>(null);
@@ -120,16 +126,29 @@ const SupersplatDownloadPage: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editRemark, setEditRemark] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const { token } = theme.useToken();
+  // ★ 来源平台（2026-10-12 多平台下载）：supersplat=原 SuperSplat CDN；explorerglobal=知天下
+  const [platform, setPlatform] = useState<string>('supersplat');
+  // ★ 版本选择器（2026-10-14 多版本灵活回退）：0=自动探测（推荐），1~8=指定优先版本（探测失败再回退）
+  const [version, setVersion] = useState<number>(0);
   const pollingRef = useRef<NodeJS.Timeout | null>(null);
 
   // 加载任务列表
+  // 连续失败计数：单次网络抖动/后端重启窗口不打扰，连续 2 次以上才提示
+  const fetchFailCount = useRef(0);
   const fetchTasks = useCallback(async () => {
     try {
       const res = await supersplatApi.getTasks({ page, page_size: pageSize });
       setTasks(res.data.items);
       setTotal(res.data.total);
+      fetchFailCount.current = 0;
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '加载任务列表失败');
+      // ★ 轮询失败节流（2026-10-12）：2 秒一次轮询，后端重启窗口会连错十几次 ⇒ 狂弹「加载任务列表失败」。
+      //   连续失败 ≥2 次才弹，成功即清零；单次抖动静默重试。
+      fetchFailCount.current += 1;
+      if (fetchFailCount.current >= 2) {
+        message.error(apiErrMsg(err, '加载任务列表失败'));
+      }
     }
   }, [page, pageSize]);
 
@@ -156,19 +175,6 @@ const SupersplatDownloadPage: React.FC = () => {
     };
   }, [tasks, fetchTasks]);
 
-  // 健康检查
-  const handleHealthCheck = async () => {
-    setHealthChecking(true);
-    try {
-      const res = await supersplatApi.healthCheck();
-      setHealthStatus(res.data);
-    } catch (err) {
-      message.error('健康检查失败');
-    } finally {
-      setHealthChecking(false);
-    }
-  };
-
   // 显示错误详情
   const showErrorDetail = (record: SuperSplatTask) => {
     setErrorDetail({
@@ -186,7 +192,7 @@ const SupersplatDownloadPage: React.FC = () => {
       message.success(res.data.message || '重试任务已提交');
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '重试失败');
+      message.error(apiErrMsg(err, '重试失败'));
     }
   };
 
@@ -203,7 +209,7 @@ const SupersplatDownloadPage: React.FC = () => {
       }
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '转换请求失败');
+      message.error(apiErrMsg(err, '转换请求失败'));
     } finally {
       setConvertingId(null);
     }
@@ -213,14 +219,14 @@ const SupersplatDownloadPage: React.FC = () => {
   const handleImport = async (modelId: string) => {
     try {
       const res = await supersplatApi.importToModelList(modelId);
-      if (res.data.already_imported) {
+      if ((res.data as any).already_imported) {
         message.info(res.data.message || '该模型已导入');
       } else {
         message.success(res.data.message || '已导入到模型管理');
       }
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '导入失败');
+      message.error(apiErrMsg(err, '导入失败'));
     }
   };
 
@@ -228,7 +234,7 @@ const SupersplatDownloadPage: React.FC = () => {
   const handleCopy = (text: string, label: string) => {
     navigator.clipboard.writeText(text).then(
       () => message.success(`${label} 已复制`),
-      () => message.error('复制失败'),
+      () => message.error(tf('复制失败')),
     );
   };
 
@@ -255,11 +261,11 @@ const SupersplatDownloadPage: React.FC = () => {
         title: editTitle || undefined,
         remark: editRemark || undefined,
       });
-      message.success('已更新');
+      message.success(tf('已更新'));
       setEditModalOpen(false);
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '保存失败');
+      message.error(apiErrMsg(err, '保存失败'));
     } finally {
       setEditSaving(false);
     }
@@ -269,21 +275,28 @@ const SupersplatDownloadPage: React.FC = () => {
   const resolveModelId = async (): Promise<{ modelId: string; version: number; previewData?: any }> => {
     const trimmed = inputValue.trim();
     if (!trimmed) {
-      message.warning('请输入模型ID或链接');
-      return { modelId: '', version: 1 };
+      message.warning(tf('请输入模型ID或链接'));
+      return { modelId: '', version: 0 };
     }
     // 先客户端快速匹配
-    const parsed = parseModelId(trimmed);
+    const parsed = parseModelId(trimmed, platform);
     if (parsed.modelId) {
-      return parsed;
+      // UI 指定了版本（>0）则优先使用（后端会回退），否则交给后端自动探测
+      return { modelId: parsed.modelId, version: version > 0 ? version : 0 };
     }
     // 客户端匹配失败 → 后端抓取解析
     try {
       const res = await supersplatApi.resolveUrl(trimmed);
-      return { modelId: res.data.model_id, version: res.data.version || 1, previewData: res.data };
+      const detected = res.data.version || 0;
+      // UI 指定版本优先；否则用后端解析到的真实版本（已做页面/HTML 探测）
+      return {
+        modelId: res.data.model_id,
+        version: version > 0 ? version : detected,
+        previewData: res.data,
+      };
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '无法识别此链接，请检查格式');
-      return { modelId: '', version: 1 };
+      message.error(apiErrMsg(err, '无法识别此链接，请检查格式'));
+      return { modelId: '', version: 0 };
     }
   };
 
@@ -301,11 +314,11 @@ const SupersplatDownloadPage: React.FC = () => {
         return;
       }
 
-      const res = await supersplatApi.previewModel(modelId, version);
+      const res = await supersplatApi.previewModel(modelId, version, platform);
       setPreview(res.data);
       setPreviewModalOpen(true);
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '无法获取模型信息');
+      message.error(apiErrMsg(err, '无法获取模型信息'));
     } finally {
       setPreviewing(false);
     }
@@ -318,13 +331,13 @@ const SupersplatDownloadPage: React.FC = () => {
       // 若尚未解析，先自动解析
       let ids = batchIds;
       if (ids.length === 0 && inputValue.trim()) {
-        ids = inputValue
-          .split(/[\n,;，；]+/)
-          .map((s) => parseModelId(s.trim()).modelId)
-          .filter(Boolean);
+      ids = inputValue
+            .split(/[\n,;，；]+/)
+            .map((s) => parseModelId(s.trim(), platform).modelId)
+            .filter(Boolean);
       }
       if (ids.length === 0) {
-        message.warning('请至少输入一个有效的模型ID');
+        message.warning(tf('请至少输入一个有效的模型ID'));
         return;
       }
       setLoading(true);
@@ -332,7 +345,7 @@ const SupersplatDownloadPage: React.FC = () => {
       let fail = 0;
       for (const modelId of ids) {
         try {
-          await supersplatApi.startDownload(modelId, 1, modelId);
+          await supersplatApi.startDownload(modelId, version, modelId, platform);
           success++;
         } catch {
           fail++;
@@ -352,13 +365,13 @@ const SupersplatDownloadPage: React.FC = () => {
       const { modelId, version } = await resolveModelId();
       if (!modelId) { setLoading(false); return; }
 
-      const res = await supersplatApi.startDownload(modelId, version);
+      const res = await supersplatApi.startDownload(modelId, version, undefined, platform);
       message.success(res.data.message);
       setInputValue('');
       setPreviewModalOpen(false);
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '提交下载任务失败');
+      message.error(apiErrMsg(err, '提交下载任务失败'));
     } finally {
       setLoading(false);
     }
@@ -375,7 +388,7 @@ const SupersplatDownloadPage: React.FC = () => {
     const validIds: string[] = [];
     const invalidInputs: string[] = [];
     for (const item of rawIds) {
-      const parsed = parseModelId(item);
+      const parsed = parseModelId(item, platform);
       if (parsed.modelId) {
         validIds.push(parsed.modelId);
       } else {
@@ -387,7 +400,7 @@ const SupersplatDownloadPage: React.FC = () => {
     if (validIds.length > 0) {
       message.success(`解析到 ${validIds.length} 个有效模型ID${invalidInputs.length > 0 ? `，${invalidInputs.length} 个无效已忽略` : ''}`);
     } else {
-      message.warning('未解析到有效的模型ID，请检查输入格式');
+      message.warning(tf('未解析到有效的模型ID，请检查输入格式'));
     }
   };
 
@@ -395,38 +408,41 @@ const SupersplatDownloadPage: React.FC = () => {
   const handleDelete = async (modelId: string) => {
     try {
       await supersplatApi.deleteModel(modelId);
-      message.success('已删除');
+      message.success(tf('已删除'));
       fetchTasks();
     } catch (err: any) {
-      message.error(err?.response?.data?.detail || '删除失败');
+      message.error(apiErrMsg(err, '删除失败'));
     }
   };
 
   // 表格列定义 — 列宽经过平衡，避免压缩导致文字换行浪费高度
   const columns = [
     {
-      title: '模型',
+      title: tf('模型'),
       dataIndex: 'title',
       key: 'title',
       width: 220,
       ellipsis: true,
       render: (text: string, record: SuperSplatTask) => (
         <Space size={4}>
-          <Text strong ellipsis style={{ maxWidth: 160 }}>{text || record.model_id}</Text>
-          <Tooltip title="复制模型ID">
+          {record.platform === 'explorerglobal' && (
+            <Tag color="purple" style={{ marginRight: 0, fontSize: 11, lineHeight: '18px' }}>{tf('知天下')}</Tag>
+          )}
+          <Text strong ellipsis style={{ maxWidth: 140 }}>{text || record.model_id}</Text>
+          <Tooltip title={tf('复制模型ID')}>
             <Button
               type="text"
               size="small"
               icon={<CopyOutlined />}
               onClick={(e) => { e.stopPropagation(); handleCopy(record.model_id, '模型ID'); }}
-              style={{ color: '#8c8c8c' }}
+              style={{ color: token.colorTextTertiary }}
             />
           </Tooltip>
         </Space>
       ),
     },
     {
-      title: '状态',
+      title: tf('状态'),
       dataIndex: 'status',
       key: 'status',
       width: 110,
@@ -441,7 +457,7 @@ const SupersplatDownloadPage: React.FC = () => {
       },
     },
     {
-      title: '进度',
+      title: tf('进度'),
       dataIndex: 'progress',
       key: 'progress',
       width: 220,
@@ -461,7 +477,7 @@ const SupersplatDownloadPage: React.FC = () => {
       ),
     },
     {
-      title: '信息',
+      title: tf('信息'),
       key: 'info',
       width: 170,
       render: (_: any, record: SuperSplatTask) => (
@@ -491,7 +507,7 @@ const SupersplatDownloadPage: React.FC = () => {
       ),
     },
     {
-      title: '文件路径',
+      title: tf('文件路径'),
       key: 'file_path',
       width: 300,
       ellipsis: true,
@@ -504,18 +520,18 @@ const SupersplatDownloadPage: React.FC = () => {
         const relPly = toRelative(record.ply_path);
         const relDir = toRelative(record.output_dir);
 
-        // 有 PLY 文件路径 → 显示完整路径
+        // 有 PLY 文件路径 → 显示完整路径（点击进预览 + 可复制）
         if (relPly) {
           return (
             <Tooltip title={record.ply_path || ''}>
-              <Text
-                style={{ fontSize: 12, fontFamily: 'Consolas, monospace' }}
-                copyable={{ text: record.ply_path! }}
-                code
-                ellipsis
+              <a
+                onClick={() => handle3DPreview(record)}
+                style={{ fontSize: 12, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
               >
                 {relPly}
-              </Text>
+              </a>
             </Tooltip>
           );
         }
@@ -524,9 +540,18 @@ const SupersplatDownloadPage: React.FC = () => {
         if (record.status === 'downloaded' && relDir) {
           return (
             <Space direction="vertical" size={2}>
-              <Text style={{ fontSize: 11, fontFamily: 'Consolas, monospace' }} type="secondary" ellipsis>
-                {relDir}
-              </Text>
+              <Tooltip title={record.output_dir || ''}>
+                {/* ★ 点击路径 = 打开 3D 预览（与操作列眼睛同功能；Web 沙箱无法打开服务器本地目录，
+                    直接进预览才是可用入口；复制用 Text.copyable 已提供） */}
+                <a
+                  onClick={() => handle3DPreview(record)}
+                  style={{ fontSize: 11, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                  onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                  onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
+                >
+                  {relDir}
+                </a>
+              </Tooltip>
               <Button
                 type="primary"
                 size="small"
@@ -541,14 +566,19 @@ const SupersplatDownloadPage: React.FC = () => {
           );
         }
 
-        // 没有 PLY，但有输出目录
+        // 没有 PLY，但有输出目录（含知天下 .sog 单文件：点路径直接进预览）
         if (relDir) {
           return (
             <Space direction="vertical" size={0}>
               <Tooltip title={record.output_dir || ''}>
-                <Text style={{ fontSize: 11, fontFamily: 'Consolas, monospace' }} ellipsis>
+                <a
+                  onClick={() => handle3DPreview(record)}
+                  style={{ fontSize: 11, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
+                  onMouseEnter={e => { e.currentTarget.style.textDecoration = 'underline'; }}
+                  onMouseLeave={e => { e.currentTarget.style.textDecoration = 'none'; }}
+                >
                   {relDir}
-                </Text>
+                </a>
               </Tooltip>
               <Text type="secondary" style={{ fontSize: 11 }}>
                 {record.status === 'partial' ? '⚠ 转换失败，可重试' : '分片已下载'}
@@ -561,14 +591,14 @@ const SupersplatDownloadPage: React.FC = () => {
       },
     },
     {
-      title: '时间',
+      title: tf('时间'),
       dataIndex: 'created_at',
       key: 'created_at',
       width: 150,
       render: (t: string) => t ? new Date(t).toLocaleString('zh-CN') : '-',
     },
     {
-      title: '操作',
+      title: tf('操作'),
       key: 'actions',
       width: 210,
       fixed: 'right' as const,
@@ -582,30 +612,34 @@ const SupersplatDownloadPage: React.FC = () => {
                   size="small"
                   icon={<CheckCircleOutlined />}
                   onClick={() => !record.imported && handleImport(record.model_id)}
-                  style={{ color: record.imported ? '#8c8c8c' : '#1677ff' }}
+                  style={{ color: record.imported ? token.colorTextTertiary : token.colorPrimary }}
                 />
               </Tooltip>
-              <Tooltip title="3D 本地预览">
+              <Tooltip title={tf('3D 本地预览')}>
                 <Button
                   type="link"
                   size="small"
                   icon={<EyeOutlined />}
                   onClick={() => handle3DPreview(record)}
-                  style={{ color: '#52c41a' }}
+                  style={{ color: token.colorSuccess }}
                 />
               </Tooltip>
-              <Tooltip title="在 SuperSplat 官网查看">
+              <Tooltip title={record.platform === 'explorerglobal' ? '在知天下查看' : '在 SuperSplat 官网查看'}>
                 <Button
                   type="link"
                   size="small"
                   icon={<LinkOutlined />}
-                  onClick={() => window.open(`https://superspl.at/s?id=${record.model_id}`, '_blank')}
+                  onClick={() => window.open(
+                    record.platform === 'explorerglobal'
+                      ? `https://3d.explorerglobal.cn/model/${record.model_id}`
+                      : `https://superspl.at/s?id=${record.model_id}`,
+                    '_blank')}
                 />
               </Tooltip>
             </>
           )}
           {record.status === 'failed' && (
-            <Tooltip title="查看错误详情">
+            <Tooltip title={tf('查看错误详情')}>
               <Button
                 type="link"
                 size="small"
@@ -622,11 +656,11 @@ const SupersplatDownloadPage: React.FC = () => {
                 size="small"
                 icon={<RedoOutlined />}
                 onClick={() => handleRetry(record.model_id)}
-                style={isTaskStuck(record) ? { color: '#fa8c16' } : undefined}
+                style={isTaskStuck(record) ? { color: token.colorWarning } : undefined}
               />
             </Tooltip>
           )}
-          <Tooltip title="编辑">
+          <Tooltip title={tf('编辑')}>
             <Button
               type="link"
               size="small"
@@ -636,7 +670,7 @@ const SupersplatDownloadPage: React.FC = () => {
           </Tooltip>
           {/* 所有状态都显示删除按钮 */}
           <Popconfirm
-            title="确定删除此模型？删除将移除数据库记录和已下载文件。"
+            title={tf('确定删除此模型？删除将移除数据库记录和已下载文件。')}
             onConfirm={() => handleDelete(record.model_id)}
             okText="删除"
             cancelText="取消"
@@ -650,14 +684,53 @@ const SupersplatDownloadPage: React.FC = () => {
 
   return (
     <div style={{ padding: '0 0 24px 0' }}>
-      {/* 标题栏 - 精简 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <Space size={8} align="center">
+      {/* 标题栏 - 卡片化：立体背景 + 切换按钮置前（2026-10-14 用户反馈） */}
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+        marginBottom: 10, padding: '8px 12px',
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        borderRadius: 8,
+        boxShadow: token.boxShadowTertiary,
+      }}>
+          <Segmented
+            value={platform}
+            onChange={(v) => setPlatform(v as string)}
+            options={[
+              { label: 'SuperSplat', value: 'supersplat' },
+              { label: tf('知天下'), value: 'explorerglobal' },
+            ]}
+          />
+          <Tooltip title={tf('默认「自动探测」会按页面/HTML 与 CDN 探测真实版本（v1~v8 任意可用），指定版本优先、探测失败再自动回退。知天下平台无需选择版本。')}>
+            <Select
+              size="middle"
+              value={version}
+              disabled={platform === 'explorerglobal'}
+              onChange={(v) => setVersion(v as number)}
+              style={{ width: 150 }}
+              options={[
+                { label: tf('版本：自动探测'), value: 0 },
+                { label: 'v1', value: 1 },
+                { label: 'v2', value: 2 },
+                { label: 'v3', value: 3 },
+                { label: 'v4', value: 4 },
+                { label: 'v5', value: 5 },
+                { label: 'v6', value: 6 },
+                { label: 'v7', value: 7 },
+                { label: 'v8', value: 8 },
+              ]}
+            />
+          </Tooltip>
           <Title level={5} style={{ margin: 0 }}>
-            <CloudDownloadOutlined /> SuperSplat 模型抓取
+            <CloudDownloadOutlined /> 3DGS 模型抓取（多平台）
           </Title>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {platform === 'explorerglobal'
+              ? '知天下模型为 SOG 单文件，下载后可直接以 SOG 格式入库（无需转码）'
+              : 'SuperSplat CDN 模型（meta.json / webp 流式，支持 LOD 八叉树）'}
+          </Text>
           <Popover
-            title="处理逻辑说明"
+            title={tf('处理逻辑说明')}
             trigger="click"
             placement="bottomLeft"
             overlayStyle={{ maxWidth: 480 }}
@@ -666,8 +739,9 @@ const SupersplatDownloadPage: React.FC = () => {
                 <div style={{ marginBottom: 12 }}>
                   <Text strong>🔄 处理流程</Text>
                   <div style={{ paddingLeft: 16, marginTop: 4 }}>
-                    <Text>输入模型ID → CDN下载 <Text code>meta.json</Text> + <Text code>.webp</Text> 分片</Text><br />
-                    <Text>→ <Text code>splat-transform</Text> 本地解码 → 标准 <Text code>output.ply</Text></Text>
+                    <Text>{tf('输入模型ID → CDN下载')} <Text code>meta.json</Text> + <Text code>.webp</Text> {tf('分片')}</Text><br />
+                    <Text>→ <Text code>splat-transform</Text> {tf('本地解码 → 标准')} <Text code>output.ply</Text></Text><br />
+                    <Text type="secondary">★ 新版 LOD 八叉树模型（根目录仅 <Text code>lod-meta.json</Text>）已支持，自动识别并按瓦片下载</Text>
                   </div>
                 </div>
 
@@ -675,20 +749,20 @@ const SupersplatDownloadPage: React.FC = () => {
                   <Text strong>📦 压缩原理（3D高斯泼溅）</Text>
                   <div style={{ paddingLeft: 16, marginTop: 4 }}>
                     <Text>SuperSplat 使用 WebP 码书量化技术存储高斯参数：</Text><br />
-                    <Text style={{ color: '#52c41a' }}>• sh0</Text>：基色（0阶球谐），所有角度一致的底色<br />
-                    <Text style={{ color: '#faad14' }}>• shN</Text>：高阶球谐，视角相关的颜色/光照变化<br />
-                    <Text>压缩比约 20 倍（如 132MB → 2.64GB PLY）</Text>
+                    <Text style={{ color: token.colorSuccess }}>• sh0</Text>：基色（0阶球谐），所有角度一致的底色<br />
+                    <Text style={{ color: token.colorWarning }}>• shN</Text>：高阶球谐，视角相关的颜色/光照变化<br />
+                    <Text>{tf('压缩比约 20 倍（如 132MB → 2.64GB PLY）')}</Text>
                   </div>
                 </div>
 
                 <div style={{ marginBottom: 12 }}>
-                  <Text strong style={{ color: '#ff4d4f' }}>⚠ 关键文件（部分模型需要）</Text>
+                  <Text strong style={{ color: token.colorError }}>⚠ 关键文件（部分模型需要）</Text>
                   <div style={{ paddingLeft: 16, marginTop: 4 }}>
-                    <Text code style={{ color: '#ff4d4f' }}>shN_centroids.webp</Text>
+                    <Text code style={{ color: token.colorError }}>shN_centroids.webp</Text>
                     <Text style={{ marginLeft: 8 }}>→ 高阶球谐的码书索引</Text><br />
-                    <Text code style={{ color: '#ff4d4f' }}>shN_labels.webp</Text>
+                    <Text code style={{ color: token.colorError }}>shN_labels.webp</Text>
                     <Text style={{ marginLeft: 8 }}>→ 高阶球谐的码书标签</Text><br />
-                    <div style={{ marginTop: 4, padding: '4px 8px', background: '#fff2f0', borderRadius: 4, border: '1px solid #ffccc7' }}>
+                    <div style={{ marginTop: 4, padding: '4px 8px', background: token.colorErrorBg, borderRadius: 4, border: `1px solid ${token.colorErrorBorder}` }}>
                       <Text style={{ fontSize: 12 }}>
                         meta.json 声明了 shN 字段但 CDN 返回 404 时，<Text code>splat-transform</Text> 读取文件失败 → PLY 转换失败（非代码 Bug，属于上游数据缺失）
                       </Text>
@@ -696,8 +770,8 @@ const SupersplatDownloadPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div style={{ marginTop: 12, padding: '4px 8px', background: '#f6ffed', borderRadius: 4 }}>
-                  <Text style={{ fontSize: 12, color: '#389e0d' }}>
+                <div style={{ marginTop: 12, padding: '4px 8px', background: token.colorSuccessBg, borderRadius: 4 }}>
+                  <Text style={{ fontSize: 12, color: token.colorSuccess }}>
                     💡 提示：无需 shN 的模型 PLY 转换成功率 100%
                   </Text>
                 </div>
@@ -708,27 +782,50 @@ const SupersplatDownloadPage: React.FC = () => {
               type="text"
               size="small"
               icon={<QuestionCircleOutlined />}
-              style={{ color: '#1677ff', fontSize: 16 }}
+              style={{ color: token.colorPrimary, fontSize: 16, marginLeft: 'auto' }}
             />
           </Popover>
-        </Space>
-        <Space size="small">
-          <Button size="small" icon={<ReloadOutlined />} onClick={fetchTasks}>
-            刷新
-          </Button>
-        </Space>
-      </div>
+        </div>
 
-      {/* 输入区域 */}
-      <Card size="small" style={{ marginBottom: 16 }}>
-        <Row gutter={[8, 8]} align="middle">
-          <Col flex="auto">
-            <Space.Compact style={{ width: '100%' }}>
+      {/* 批量解析结果（输入行已并入下方表格工具条，与「设置列」同一行，省两行空间） */}
+      {batchMode && batchIds.length > 0 && (
+        <div style={{ marginBottom: 8, padding: '4px 8px', background: '#fafafa', borderRadius: 4, maxHeight: 80, overflow: 'auto' }}>
+          <Text type="secondary" style={{ fontSize: 12 }}>{batchIds.length} 个待下载: </Text>
+          {batchIds.map((id, i) => (
+            <Tag key={i} closable onClose={() => setBatchIds(batchIds.filter((_, j) => j !== i))} style={{ marginBottom: 2 }}>
+              {id.length > 20 ? id.slice(0, 20) + '...' : id}
+            </Tag>
+          ))}
+        </div>
+      )}
+
+      {/* 任务列表 */}
+      <UnifiedTable
+        storageKey="admin_supersplat_download"
+        size="small"
+        columns={columns}
+        dataSource={tasks}
+        rowKey="id"
+        scroll={{ x: 1330, y: 'calc(100vh - 330px)' }}
+        pagination={{
+          current: page,
+          total,
+          pageSize,
+          pageSizeOptions: ['10', '20', '50'],
+          showSizeChanger: true,
+          onChange: (p, ps) => { setPage(p); setPageSize(ps); },
+          showTotal: (t) => `共 ${t} 条`,
+        }}
+        toolbar={
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+            <Space.Compact style={{ flex: 1, minWidth: 0 }}>
               <Input
                 size="large"
                 placeholder={batchMode
                   ? "批量模式：每行一个 ID 或 链接，或用逗号/分号分隔"
-                  : "输入 superspl.at 模型ID 或链接，如 30269d18 或 https://superspl.at/s?id=30269d18"}
+                  : platform === 'explorerglobal'
+                    ? "输入知天下模型ID 或链接，如 4xd0d792 或 https://3d.explorerglobal.cn/model/4xd0d792"
+                    : "输入 superspl.at 模型ID 或链接，如 30269d18 或 https://superspl.at/s?id=30269d18"}
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onPressEnter={batchMode ? handleBatchInput : handlePreview}
@@ -753,7 +850,7 @@ const SupersplatDownloadPage: React.FC = () => {
                     icon={<DownloadOutlined />}
                     onClick={handleDownload}
                     loading={loading}
-                    style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                    style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
                   >
                     下载
                   </Button>
@@ -770,15 +867,13 @@ const SupersplatDownloadPage: React.FC = () => {
                     icon={<DownloadOutlined />}
                     onClick={handleDownload}
                     loading={loading}
-                    style={{ background: '#52c41a', borderColor: '#52c41a' }}
+                    style={{ background: token.colorSuccess, borderColor: token.colorSuccess }}
                   >
                     批量下载 ({batchIds.length})
                   </Button>
                 </>
               )}
             </Space.Compact>
-          </Col>
-          <Col>
             <Tooltip title={batchMode ? '切换为单任务模式' : '切换为批量下载模式'}>
               <Button
                 size="large"
@@ -788,57 +883,14 @@ const SupersplatDownloadPage: React.FC = () => {
                 {batchMode ? '批量模式' : '单任务'}
               </Button>
             </Tooltip>
-          </Col>
-        </Row>
-        {batchMode && batchIds.length > 0 && (
-          <div style={{ marginTop: 8, padding: '4px 8px', background: '#fafafa', borderRadius: 4, maxHeight: 80, overflow: 'auto' }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>{batchIds.length} 个待下载: </Text>
-            {batchIds.map((id, i) => (
-              <Tag key={i} closable onClose={() => setBatchIds(batchIds.filter((_, j) => j !== i))} style={{ marginBottom: 2 }}>
-                {id.length > 20 ? id.slice(0, 20) + '...' : id}
-              </Tag>
-            ))}
           </div>
-        )}
-      </Card>
-
-      {/* 域名支持提示 */}
-      <Alert
-        message="当前仅支持 SuperSplat (superspl.at) 平台的模型抓取与转换。支持纯ID、/s/xxx 短链接、/scene/xxx 详情页、?id=xxx 查询参数等多种输入格式。"
-        type="info"
-        showIcon
-        closable
-        style={{ marginBottom: 12, fontSize: 12 }}
+        }
+        emptyText={<Empty description={tf('暂无下载记录，输入模型ID开始抓取')} />}
       />
-
-      {/* 任务列表 */}
-      <Card
-        size="small"
-        styles={{ body: { overflow: 'visible', padding: 12 } }}
-      >
-        <Table
-          columns={columns}
-          dataSource={tasks}
-          rowKey="id"
-          size="small"
-          scroll={{ x: 1330, y: 'calc(100vh - 420px)' }}
-          pagination={{
-            current: page,
-            total,
-            pageSize,
-            pageSizeOptions: ['10', '20', '50'],
-            showSizeChanger: true,
-            onChange: (p, ps) => { setPage(p); setPageSize(ps); },
-            showTotal: (t) => `共 ${t} 条`,
-            style: { marginBottom: 0 },
-          }}
-          locale={{ emptyText: <Empty description="暂无下载记录，输入模型ID开始抓取" /> }}
-        />
-      </Card>
 
       {/* 预览弹窗 */}
       <Modal
-        title="模型预览"
+        title={tf('模型预览')}
         open={previewModalOpen}
         onCancel={() => setPreviewModalOpen(false)}
         onOk={handleDownload}
@@ -860,37 +912,63 @@ const SupersplatDownloadPage: React.FC = () => {
               )}
             </div>
             <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label="模型ID">
+              <Descriptions.Item label={tf('模型ID')}>
                 <Space size={4}>
                   <Text copyable={{ text: preview.model_id }}>{preview.model_id}</Text>
                 </Space>
               </Descriptions.Item>
-              <Descriptions.Item label="格式版本">
+              {preview.title ? (
+                <Descriptions.Item label={tf('模型名称')}>{preview.title}</Descriptions.Item>
+              ) : null}
+              {preview.platform ? (
+                <Descriptions.Item label={tf('来源平台')}>
+                  {preview.platform === 'explorerglobal' ? '知天下' : 'SuperSplat'}
+                </Descriptions.Item>
+              ) : null}
+              {preview.formats && preview.formats.length > 0 ? (
+                <Descriptions.Item label={tf('可用格式')}>
+                  <Space size={4} wrap>
+                    {preview.formats.map((f: string) => (
+                      <Tag key={f} style={{ marginRight: 0 }}>{f}</Tag>
+                    ))}
+                  </Space>
+                </Descriptions.Item>
+              ) : null}
+              <Descriptions.Item label={tf('格式版本')}>
                 {preview.version ? `v${preview.version}` : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="高斯点数">
+              <Descriptions.Item label={tf('数据格式')}>
+                {preview.format_kind === 'lod'
+                  ? <Tag color="geekblue" style={{ marginRight: 0 }}>LOD 八叉树流式</Tag>
+                  : preview.format_kind === 'sog'
+                    ? <Tag color="purple" style={{ marginRight: 0 }}>{tf('知天下 SOG 单文件')}</Tag>
+                    : <Tag style={{ marginRight: 0 }}>{tf('标准流式')}</Tag>}
+              </Descriptions.Item>
+              <Descriptions.Item label={tf('高斯点数')}>
                 {preview.gaussian_count != null ? `${(preview.gaussian_count / 10000).toFixed(1)}万` : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="生成工具">{preview.generator || '-'}</Descriptions.Item>
+              <Descriptions.Item label={tf('生成工具')}>{preview.generator || '-'}</Descriptions.Item>
               {preview.bounds?.min && preview.bounds?.max ? (
                 <>
-                  <Descriptions.Item label="包围盒 X">
+                  <Descriptions.Item label={tf('包围盒 X')}>
                     [{preview.bounds.min[0].toFixed(2)}, {preview.bounds.max[0].toFixed(2)}]
                   </Descriptions.Item>
-                  <Descriptions.Item label="包围盒 Y">
+                  <Descriptions.Item label={tf('包围盒 Y')}>
                     [{preview.bounds.min[1].toFixed(2)}, {preview.bounds.max[1].toFixed(2)}]
                   </Descriptions.Item>
-                  <Descriptions.Item label="包围盒 Z">
+                  <Descriptions.Item label={tf('包围盒 Z')}>
                     [{preview.bounds.min[2].toFixed(2)}, {preview.bounds.max[2].toFixed(2)}]
                   </Descriptions.Item>
                 </>
               ) : (
-                <Descriptions.Item label="包围盒" span={2}>-</Descriptions.Item>
+                <Descriptions.Item label={tf('包围盒')} span={2}>-</Descriptions.Item>
               )}
-              <Descriptions.Item label="预估大小">
+              <Descriptions.Item label={tf('预估大小')}>
                 {preview.gaussian_count != null
                   ? `~${Math.max(5, Math.round(preview.gaussian_count / 10000 * 0.15))}MB`
-                  : '-'}
+                  : preview.splat_size_mb
+                    ? `~${Math.round(preview.splat_size_mb)}MB`
+                    : '-'}
               </Descriptions.Item>
             </Descriptions>
           </>
@@ -909,7 +987,7 @@ const SupersplatDownloadPage: React.FC = () => {
 
       {/* 错误详情弹窗 */}
       <Modal
-        title="下载失败详情"
+        title={tf('下载失败详情')}
         open={errorModalOpen}
         onCancel={() => setErrorModalOpen(false)}
         footer={[
@@ -918,17 +996,17 @@ const SupersplatDownloadPage: React.FC = () => {
           }}>
             重试下载
           </Button>,
-          <Button key="close" onClick={() => setErrorModalOpen(false)}>关闭</Button>,
+          <Button key="close" onClick={() => setErrorModalOpen(false)}>{tf('关闭')}</Button>,
         ]}
         width={560}
       >
         {errorDetail && (
           <Descriptions column={1} size="small" bordered>
-            <Descriptions.Item label="模型ID">{errorDetail.modelId}</Descriptions.Item>
-            <Descriptions.Item label="错误信息">
+            <Descriptions.Item label={tf('模型ID')}>{errorDetail.modelId}</Descriptions.Item>
+            <Descriptions.Item label={tf('错误信息')}>
               <Text type="danger">{errorDetail.message}</Text>
             </Descriptions.Item>
-            <Descriptions.Item label="详细日志">
+            <Descriptions.Item label={tf('详细日志')}>
               <pre style={{ fontSize: 12, maxHeight: 200, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 }}>
                 {errorDetail.detail}
               </pre>
@@ -939,7 +1017,7 @@ const SupersplatDownloadPage: React.FC = () => {
 
       {/* 编辑弹窗 */}
       <Modal
-        title="编辑模型信息"
+        title={tf('编辑模型信息')}
         open={editModalOpen}
         onCancel={() => setEditModalOpen(false)}
         onOk={handleSaveEdit}
@@ -951,22 +1029,22 @@ const SupersplatDownloadPage: React.FC = () => {
         {editingTask && (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             <div>
-              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>模型ID</Text>
+              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>{tf('模型ID')}</Text>
               <Text code copyable style={{ fontSize: 13 }}>{editingTask.model_id}</Text>
             </div>
             <div>
-              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>标题</Text>
+              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>{tf('标题')}</Text>
               <Input
-                placeholder="自定义标题"
+                placeholder={tf('自定义标题')}
                 value={editTitle}
                 onChange={(e) => setEditTitle(e.target.value)}
                 maxLength={256}
               />
             </div>
             <div>
-              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>备注</Text>
+              <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>{tf('备注')}</Text>
               <Input.TextArea
-                placeholder="添加备注信息..."
+                placeholder={tf('添加备注信息...')}
                 value={editRemark}
                 onChange={(e) => setEditRemark(e.target.value)}
                 maxLength={512}
@@ -975,18 +1053,18 @@ const SupersplatDownloadPage: React.FC = () => {
               />
             </div>
             <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label="状态">
+              <Descriptions.Item label={tf('状态')}>
                 <Tag color={statusConfig[editingTask.status]?.color}>
                   {statusConfig[editingTask.status]?.icon} {statusConfig[editingTask.status]?.label}
                 </Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="高斯点">
+              <Descriptions.Item label={tf('高斯点')}>
                 {editingTask.gaussian_count ? `${(editingTask.gaussian_count / 10000).toFixed(1)}万` : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="PLY大小">
+              <Descriptions.Item label={tf('PLY大小')}>
                 {editingTask.ply_size ? `${editingTask.ply_size}MB` : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="分片">
+              <Descriptions.Item label={tf('分片')}>
                 {editingTask.downloaded_files ?? '-'}
               </Descriptions.Item>
             </Descriptions>

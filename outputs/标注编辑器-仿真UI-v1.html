@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D 空间标注编辑器 · 仿真 UI v1（设计原型）</title>
+<style>
+  :root {
+    --bg: #0d0f15;
+    --bg-2: #12141c;
+    --panel: #171a24;
+    --panel-2: #1d2130;
+    --border: rgba(255,255,255,0.08);
+    --text: #e6e9f2;
+    --text-dim: #8a90a3;
+    --primary: #3b82f6;
+    --primary-dim: rgba(59,130,246,0.15);
+    --danger: #ef4444;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --radius: 8px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI','Microsoft YaHei',sans-serif; }
+  body { background:var(--bg); color:var(--text); overflow:hidden; height:100vh; display:flex; flex-direction:column; }
+
+  /* ===== 顶部工具栏 ===== */
+  .topbar { display:flex; align-items:center; gap:6px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--border); flex-shrink:0; }
+  .topbar .brand { font-weight:700; font-size:14px; margin-right:10px; display:flex; align-items:center; gap:6px; }
+  .brand .dot { width:10px; height:10px; border-radius:3px; background:var(--primary); box-shadow:0 0 8px var(--primary); }
+  .tool { padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; color:var(--text-dim); border:1px solid transparent; user-select:none; display:flex; align-items:center; gap:5px; transition:all .15s; }
+  .tool:hover { background:var(--bg-2); color:var(--text); }
+  .tool.active { background:var(--primary-dim); color:var(--primary); border-color:var(--primary); font-weight:600; }
+  .tool.sep { width:1px; height:20px; background:var(--border); margin:0 6px; padding:0; cursor:default; }
+  .spacer { flex:1; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:20px; background:var(--bg-2); color:var(--text-dim); }
+  .btn { padding:6px 14px; border-radius:6px; cursor:pointer; font-size:12px; border:1px solid var(--border); background:var(--bg-2); color:var(--text); transition:all .15s; }
+  .btn:hover { border-color:var(--primary); color:var(--primary); }
+  .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+  .btn.primary:hover { filter:brightness(1.1); color:#fff; }
+  .btn.ghost { background:transparent; }
+
+  /* ===== 主体三栏 ===== */
+  .main { flex:1; display:flex; overflow:hidden; }
+  .col-left { width:200px; background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; }
+  .col-mid { flex:1; position:relative; background:radial-gradient(ellipse at center, #1a2030 0%, #0c0e15 75%); overflow:hidden; }
+  .col-right { width:320px; background:var(--panel); border-left:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; }
+
+  /* ===== 左侧：模型库 ===== */
+  .side-title { padding:10px 12px 6px; font-size:11px; text-transform:uppercase; color:var(--text-dim); letter-spacing:1px; display:flex; justify-content:space-between; align-items:center; }
+  .side-title .add { cursor:pointer; color:var(--primary); font-size:14px; }
+  .model-item { padding:8px 12px; cursor:pointer; display:flex; align-items:center; gap:8px; font-size:12px; border-left:2px solid transparent; }
+  .model-item:hover { background:var(--bg-2); }
+  .model-item.active { background:var(--primary-dim); border-left-color:var(--primary); color:var(--primary); }
+  .model-item .m-icon { width:26px; height:26px; border-radius:6px; background:var(--panel-2); display:flex; align-items:center; justify-content:center; font-size:12px; flex-shrink:0; }
+  .model-item .m-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model-item .m-count { font-size:10px; color:var(--text-dim); }
+
+  /* ===== 中央：3D 画布 ===== */
+  .canvas-hint { position:absolute; bottom:56px; left:50%; transform:translateX(-50%); background:rgba(20,24,36,0.92); border:1px solid var(--border); padding:8px 16px; border-radius:20px; font-size:12px; color:var(--text-dim); display:flex; align-items:center; gap:8px; z-index:5; animation:pulseHint 2.4s infinite; }
+  @keyframes pulseHint { 0%,100%{opacity:.85} 50%{opacity:1} }
+  .canvas-hint .key { background:var(--panel-2); padding:1px 6px; border-radius:4px; font-size:10px; color:var(--text); }
+  /* 模拟 3D 模型（塔楼剪影） */
+  .mock-model { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:300px; height:420px; opacity:.85; filter:drop-shadow(0 0 30px rgba(59,130,246,.25)); }
+  .mock-model .b1 { position:absolute; bottom:0; left:50%; transform:translateX(-50%); width:200px; height:220px; background:linear-gradient(160deg,#2a3350,#1a2138); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .mock-model .b2 { position:absolute; bottom:220px; left:50%; transform:translateX(-50%); width:130px; height:120px; background:linear-gradient(160deg,#323d5f,#202843); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .mock-model .b3 { position:absolute; bottom:340px; left:50%; transform:translateX(-50%); width:80px; height:80px; background:linear-gradient(160deg,#3a4670,#252e4e); border:1px solid var(--border); border-radius:4px 4px 0 0; }
+  .mock-model .window { position:absolute; background:rgba(59,130,246,.28); border-radius:2px; }
+  /* 标注 pin（绝对定位模拟 3D 投影） */
+  .pin { position:absolute; width:32px; height:32px; transform:translate(-50%,-50%); cursor:pointer; z-index:4; transition:opacity .2s; }
+  .pin .ico { width:32px; height:32px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:14px; color:#fff; box-shadow:0 2px 10px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.15); position:relative; }
+  .pin .tail { position:absolute; top:30px; left:50%; transform:translateX(-50%); width:2px; height:10px; background:currentColor; opacity:.6; }
+  .pin .num { position:absolute; top:-8px; right:-8px; width:16px; height:16px; border-radius:50%; background:var(--panel-2); border:1px solid var(--border); font-size:9px; display:flex; align-items:center; justify-content:center; color:var(--text); }
+  .pin:hover .ico { transform:scale(1.15); }
+  .pin.selected .ico { box-shadow:0 0 0 3px var(--primary), 0 2px 10px rgba(0,0,0,.5); }
+  /* 弹窗信息卡 */
+  .popup-card { position:absolute; background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); padding:10px 12px; width:200px; z-index:6; box-shadow:0 8px 30px rgba(0,0,0,.5); animation:fadeUp .2s ease; }
+  @keyframes fadeUp { from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none} }
+  .popup-card .pc-title { font-size:13px; font-weight:700; margin-bottom:4px; display:flex; align-items:center; gap:6px; }
+  .popup-card .pc-title .tag { font-size:9px; padding:1px 5px; border-radius:3px; background:var(--primary-dim); color:var(--primary); }
+  .popup-card .pc-desc { font-size:11px; color:var(--text-dim); line-height:1.5; }
+  .popup-card .pc-img { width:100%; height:60px; border-radius:4px; margin:6px 0; background:var(--bg-2); display:flex; align-items:center; justify-content:center; font-size:20px; }
+  .popup-card .pc-links { margin-top:6px; display:flex; gap:6px; }
+  .popup-card .pc-links a { font-size:10px; color:var(--primary); text-decoration:none; }
+  .popup-card .pc-actions { display:flex; gap:6px; margin-top:8px; padding-top:8px; border-top:1px solid var(--border); }
+  .popup-card .pc-actions .btn { padding:3px 10px; font-size:10px; }
+  .arrow { position:absolute; top:-8px; left:16px; width:14px; height:14px; background:var(--panel); border-left:1px solid var(--border); border-top:1px solid var(--border); transform:rotate(45deg); }
+
+  /* ===== 右侧：列表 + 属性 ===== */
+  .panel-tabs { display:flex; border-bottom:1px solid var(--border); flex-shrink:0; }
+  .panel-tab { flex:1; text-align:center; padding:9px 0; font-size:12px; color:var(--text-dim); cursor:pointer; border-bottom:2px solid transparent; }
+  .panel-tab.active { color:var(--primary); border-bottom-color:var(--primary); font-weight:600; }
+  .list-area { flex:1; overflow-y:auto; padding:6px 0; }
+  .ann-item { display:flex; align-items:center; gap:8px; padding:8px 12px; cursor:pointer; border-left:2px solid transparent; font-size:12px; }
+  .ann-item:hover { background:var(--bg-2); }
+  .ann-item.active { background:var(--primary-dim); border-left-color:var(--primary); }
+  .ann-item .a-ico { width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:11px; color:#fff; flex-shrink:0; }
+  .ann-item .a-info { flex:1; min-width:0; }
+  .ann-item .a-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ann-item .a-meta { font-size:10px; color:var(--text-dim); }
+  .ann-item .a-actions { display:flex; gap:4px; opacity:0; transition:opacity .15s; }
+  .ann-item:hover .a-actions { opacity:1; }
+  .ann-item .a-btn { width:22px; height:22px; border-radius:4px; border:none; background:var(--panel-2); color:var(--text-dim); cursor:pointer; font-size:10px; }
+  .ann-item .a-btn:hover { color:var(--text); background:var(--panel-2); }
+  .ann-item .a-btn.del:hover { color:var(--danger); }
+
+  /* 属性表单 */
+  .props { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field label { font-size:11px; color:var(--text-dim); }
+  .field input, .field textarea, .field select { background:var(--bg-2); border:1px solid var(--border); border-radius:5px; padding:6px 8px; font-size:12px; color:var(--text); outline:none; }
+  .field input:focus, .field textarea:focus { border-color:var(--primary); }
+  .field-row { display:flex; gap:8px; }
+  .field-row .field { flex:1; }
+  .color-dot { display:inline-flex; align-items:center; gap:6px; }
+  .color-dot input[type=color] { width:28px; height:24px; border:none; padding:0; background:none; cursor:pointer; }
+
+  /* ===== 底部状态栏 ===== */
+  .statusbar { display:flex; align-items:center; gap:16px; padding:6px 14px; background:var(--panel); border-top:1px solid var(--border); font-size:11px; color:var(--text-dim); flex-shrink:0; }
+  .statusbar .ok { color:var(--success); }
+  .statusbar .warn { color:var(--warning); }
+  .statusbar .right { margin-left:auto; display:flex; gap:14px; }
+
+  /* ===== 中央模态 ===== */
+  .modal-mask { position:fixed; inset:0; background:rgba(5,8,14,.72); backdrop-filter:blur(3px); z-index:100; display:none; align-items:center; justify-content:center; }
+  .modal-mask.open { display:flex; }
+  .modal { width:460px; max-height:88vh; overflow-y:auto; background:var(--panel); border:1px solid var(--border); border-radius:12px; box-shadow:0 20px 60px rgba(0,0,0,.6); animation:fadeUp .25s ease; }
+  .modal-head { padding:16px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; }
+  .modal-head .m-title { font-size:15px; font-weight:700; }
+  .modal-head .m-sub { font-size:11px; color:var(--text-dim); margin-top:3px; }
+  .modal-head .close { margin-left:auto; width:26px; height:26px; border-radius:6px; border:none; background:var(--bg-2); color:var(--text-dim); cursor:pointer; font-size:13px; }
+  .modal-head .close:hover { color:var(--text); }
+  .modal-body { padding:18px 20px; display:flex; flex-direction:column; gap:12px; }
+  .modal-foot { padding:14px 20px; border-top:1px solid var(--border); display:flex; justify-content:flex-end; gap:10px; }
+  .media-zone { border:1.5px dashed var(--border); border-radius:8px; padding:18px; text-align:center; color:var(--text-dim); font-size:12px; cursor:pointer; transition:all .15s; background:var(--bg-2); }
+  .media-zone:hover { border-color:var(--primary); color:var(--primary); }
+  .media-zone .big { font-size:26px; display:block; margin-bottom:6px; }
+  .media-zone.uploading { border-color:var(--success); }
+  .media-zone.uploading::after { content:'上传中…'; display:block; margin-top:6px; color:var(--success); font-size:11px; }
+  .media-zone.done { border-style:solid; border-color:var(--success); }
+  .err-msg { font-size:11px; color:var(--danger); display:none; }
+  .err-msg.show { display:block; }
+  .checkbox-row { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-dim); }
+  .checkbox-row input { accent-color:var(--primary); }
+
+  /* 教学浮条 */
+  .tutorial { position:fixed; bottom:60px; left:50%; transform:translateX(-50%); background:var(--panel-2); border:1px solid var(--primary); color:var(--text); padding:10px 18px; border-radius:10px; font-size:12px; z-index:80; display:none; align-items:center; gap:10px; box-shadow:0 8px 30px rgba(0,0,0,.5); }
+  .tutorial.show { display:flex; }
+  .tutorial .btn { padding:4px 10px; font-size:11px; }
+  .scroll::-webkit-scrollbar { width:6px; }
+  .scroll::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+  .scroll::-webkit-scrollbar-track { background:transparent; }
+</style>
+</head>
+<body>
+
+<!-- ===== 顶部工具栏 ===== -->
+<div class="topbar">
+  <div class="brand"><span class="dot"></span>空间标注编辑器</div>
+  <div class="tool active" data-tool="select">↖ 选择</div>
+  <div class="tool" data-tool="pin" onclick="openModal()">📍 标注</div>
+  <div class="tool" data-tool="text">T 文字</div>
+  <div class="tool" data-tool="measure">📏 测量</div>
+  <div class="tool" data-tool="shape">⬛ 形状</div>
+  <div class="tool" data-tool="layer">▤ 图层</div>
+  <div class="tool sep"></div>
+  <div class="tool">↩ 撤销</div>
+  <div class="tool">↪ 重做</div>
+  <div class="tool sep"></div>
+  <div class="tool">📥 导入</div>
+  <div class="tool">📤 导出</div>
+  <div class="spacer"></div>
+  <span class="badge">模型：塔楼.glb</span>
+  <button class="btn ghost" onclick="toggleEditMode()" id="editModeBtn">✏️ 编辑模式</button>
+  <button class="btn primary" onclick="showSaveToast()">💾 保存</button>
+</div>
+
+<!-- ===== 主体三栏 ===== -->
+<div class="main">
+  <!-- 左：模型库 -->
+  <div class="col-left">
+    <div class="side-title">模型库 <span class="add" title="添加模型">＋</span></div>
+    <div class="model-item active"><span class="m-icon">🏢</span><span class="m-name">塔楼.glb</span><span class="m-count">4</span></div>
+    <div class="model-item"><span class="m-icon">🏭</span><span class="m-name">园区.spz</span><span class="m-count">0</span></div>
+    <div class="model-item"><span class="m-icon">🏬</span><span class="m-name">商场.glb</span><span class="m-count">2</span></div>
+    <div style="flex:1"></div>
+    <div style="padding:10px;font-size:10px;color:var(--text-dim)">仿真 UI v1 · 设计原型</div>
+  </div>
+
+  <!-- 中：3D 画布 -->
+  <div class="col-mid" id="canvas">
+    <div class="mock-model">
+      <div class="b1"></div>
+      <div class="b2"></div>
+      <div class="b3"></div>
+    </div>
+    <!-- 预置标注（模拟已加载） -->
+    <div class="pin" data-id="1" style="left:47%;top:42%" onclick="selectPin(this)">
+      <span class="num">1</span>
+      <span class="ico" style="background:#3b82f6">🏷️</span><span class="tail"></span>
+    </div>
+    <div class="pin" data-id="2" style="left:56%;top:48%" onclick="selectPin(this)">
+      <span class="num">2</span>
+      <span class="ico" style="background:#22c55e">📊</span><span class="tail"></span>
+    </div>
+    <div class="pin" data-id="3" style="left:50%;top:28%" onclick="selectPin(this)">
+      <span class="num">3</span>
+      <span class="ico" style="background:#f59e0b">⚠️</span><span class="tail"></span>
+    </div>
+    <!-- 信息卡（选中后显示） -->
+    <div class="popup-card" id="popupCard" style="display:none; left:56%; top:30%;">
+      <div class="arrow"></div>
+      <div class="pc-title">温度监测点 <span class="tag">device</span></div>
+      <div class="pc-img">🌡️</div>
+      <div class="pc-desc">楼层 3F · 实时温度 24.6°C · 湿度 52%</div>
+      <div class="pc-links"><a href="#">查看详情 →</a></div>
+      <div class="pc-actions">
+        <button class="btn ghost" onclick="closePopup()">关闭</button>
+        <button class="btn" onclick="openModal()">✏️ 编辑</button>
+        <button class="btn" style="color:var(--danger)" onclick="deletePin()">🗑 删除</button>
+      </div>
+    </div>
+    <div class="canvas-hint">🖱️ <span class="key">编辑模式</span> 点击模型表面开始标注 · 滚轮缩放 · 拖拽旋转</div>
+  </div>
+
+  <!-- 右：列表 + 属性 -->
+  <div class="col-right">
+    <div class="panel-tabs">
+      <div class="panel-tab active" data-tab="list" onclick="switchTab('list')">标注列表</div>
+      <div class="panel-tab" data-tab="props" onclick="switchTab('props')">属性</div>
+    </div>
+    <div id="tab-list" class="list-area scroll">
+      <div class="ann-item active" onclick="selectFromList(this,1)"><span class="a-ico" style="background:#3b82f6">🏷️</span><div class="a-info"><div class="a-title">北门入口</div><div class="a-meta">pin · 1F</div></div><div class="a-actions"><button class="a-btn" title="定位">◎</button><button class="a-btn del" title="删除">×</button></div></div>
+      <div class="ann-item" onclick="selectFromList(this,2)"><span class="a-ico" style="background:#22c55e">📊</span><div class="a-info"><div class="a-title">能耗看板</div><div class="a-meta">pin · binding</div></div><div class="a-actions"><button class="a-btn" title="定位">◎</button><button class="a-btn del" title="删除">×</button></div></div>
+      <div class="ann-item" onclick="selectFromList(this,3)"><span class="a-ico" style="background:#f59e0b">⚠️</span><div class="a-info"><div class="a-title">设备告警</div><div class="a-meta">pin · 3F · LOD</div></div><div class="a-actions"><button class="a-btn" title="定位">◎</button><button class="a-btn del" title="删除">×</button></div></div>
+    </div>
+    <div id="tab-props" class="props" style="display:none">
+      <div class="field"><label>标题</label><input value="北门入口" oninput="markDirty()"></div>
+      <div class="field"><label>描述</label><textarea rows="3" oninput="markDirty()">园区主入口，连接地铁 3 号线</textarea></div>
+      <div class="field-row">
+        <div class="field"><label>类型</label><select><option>pin 点标注</option><option>rect 区域框</option><option>text 文字</option><option>measure 测量</option></select></div>
+        <div class="field"><label>层级</label><select><option>park 园区</option><option>building 楼栋</option><option selected>floor 楼层</option><option>device 设备</option></select></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>颜色</label><div class="color-dot"><input type="color" value="#3b82f6"><span style="font-size:11px;color:var(--text-dim)">#3b82f6</span></div></div>
+        <div class="field"><label>图标</label><input value="🏷️"></div>
+      </div>
+      <div class="field"><label>超链接 URL</label><input placeholder="https://..." oninput="markDirty()"></div>
+      <div class="field"><label>超链接命名</label><input placeholder="查看详情" oninput="markDirty()"></div>
+      <div class="field"><label>媒体</label><div class="media-zone done" style="padding:10px"><span style="font-size:18px">🖼️</span> 入口实景图.jpg · 已上传</div></div>
+      <div class="field-row">
+        <div class="field"><label>LOD 近距</label><input type="number" value="0" placeholder="不限"></div>
+        <div class="field"><label>LOD 远距</label><input type="number" value="12" placeholder="不限"></div>
+      </div>
+      <div class="checkbox-row"><input type="checkbox" checked> 可见</div>
+      <div class="checkbox-row"><input type="checkbox"> 锁定</div>
+      <div class="checkbox-row"><input type="checkbox" checked> 数据绑定 binding</div>
+      <div style="display:flex;gap:8px;margin-top:4px">
+        <button class="btn primary" style="flex:1" onclick="showSaveToast()">保存修改</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 底部状态栏 ===== -->
+<div class="statusbar">
+  <span id="editStatus" class="warn">● 当前：查看模式</span>
+  <span>标注 <b id="annCount">4</b> 项</span>
+  <span>模型：塔楼.glb</span>
+  <div class="right">
+    <span id="saveState">上次保存：2 分钟前</span>
+    <span>⚙ 引擎：threepipe</span>
+  </div>
+</div>
+
+<!-- ===== 教学浮条 ===== -->
+<div class="tutorial" id="tutorial">
+  👋 点击模型表面放置标注点 · 右键取消
+  <button class="btn" onclick="dismissTutorial()">知道了</button>
+</div>
+
+<!-- ===== 中央模态 ===== -->
+<div class="modal-mask" id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <div class="m-title">📍 新建标注</div>
+        <div class="m-sub">命中坐标 (0.62, 0.18, 0.35) · 模型局部坐标</div>
+      </div>
+      <button class="close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><label>标题 *</label><input id="f-title" placeholder="请输入标注标题" oninput="clearErr()"></div>
+      <div class="field"><label>详情</label><textarea id="f-desc" rows="3" placeholder="补充描述信息"></textarea></div>
+      <div class="field"><label>媒体上传（图片 / 视频 · 推荐 1920×1080 · ≤50MB）</label>
+        <div class="media-zone" id="mediaZone" onclick="simulateUpload()">
+          <span class="big">＋</span>点击上传 或 拖拽文件到此处
+        </div>
+        <div class="err-msg" id="mediaErr">⚠️ 文件大小超过 50MB 限制</div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>超链接 URL</label><input id="f-url" placeholder="https://..." oninput="clearErr()"></div>
+        <div class="field"><label>超链接命名</label><input id="f-urlname" placeholder="查看详情"></div>
+      </div>
+      <div class="err-msg" id="formErr">⚠️ 标题不能为空</div>
+      <div class="checkbox-row"><input type="checkbox" id="f-confirm"> 我已确认标注位置与信息无误</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="closeModal()">取消</button>
+      <button class="btn primary" onclick="confirmAdd()">✓ 确认添加标注</button>
+    </div>
+  </div>
+</div>
+
+<!-- 保存提示 Toast -->
+<div style="position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:200;display:none" id="toast">
+  <div style="background:var(--success);color:#fff;padding:8px 20px;border-radius:8px;font-size:12px;box-shadow:0 4px 16px rgba(34,197,94,.4)">✅ 已保存到 model_annotations 表（结构化存储）</div>
+</div>
+
+<script>
+let editMode = false;
+let pinSeq = 4;
+let dirty = false;
+
+function setTool(t){ document.querySelectorAll('.tool').forEach(el=>el.classList.remove('active')); document.querySelector('[data-tool="'+t+'"]').classList.add('active'); }
+document.querySelectorAll('.tool[data-tool]').forEach(el=>el.addEventListener('click',()=>setTool(el.dataset.tool)));
+
+function toggleEditMode(){
+  editMode = !editMode;
+  const btn = document.getElementById('editModeBtn');
+  const st = document.getElementById('editStatus');
+  btn.textContent = editMode ? '✏️ 退出编辑' : '✏️ 编辑模式';
+  btn.style.borderColor = editMode ? 'var(--success)' : '';
+  btn.style.color = editMode ? 'var(--success)' : '';
+  st.textContent = editMode ? '● 当前：编辑模式（点击模型添加标注）' : '● 当前：查看模式';
+  st.style.color = editMode ? 'var(--success)' : 'var(--warning)';
+  if(editMode){
+    // 首次进入显示教学浮条
+    if(!sessionStorage.getItem('hint-shown')){ document.getElementById('tutorial').classList.add('show'); }
+  } else { document.getElementById('tutorial').classList.remove('show'); }
+}
+function dismissTutorial(){ document.getElementById('tutorial').classList.remove('show'); sessionStorage.setItem('hint-shown','1'); }
+
+// 中央模态
+function openModal(){ if(!editMode){ toggleEditMode(); } document.getElementById('modal').classList.add('open'); markDirty(); }
+function closeModal(){ document.getElementById('modal').classList.remove('open'); resetMedia(); }
+function clearErr(){ document.getElementById('formErr').classList.remove('show'); }
+function simulateUpload(){
+  const z = document.getElementById('mediaZone');
+  if(z.classList.contains('done')) return;
+  z.classList.add('uploading');
+  setTimeout(()=>{ z.classList.remove('uploading'); z.classList.add('done'); z.innerHTML='🖼️ 实景图.png · 1.2MB · 1920×1080 <span style="margin-left:8px;font-size:10px">✕ 移除</span>'; },900);
+}
+function resetMedia(){ const z=document.getElementById('mediaZone'); z.classList.remove('uploading','done'); z.innerHTML='<span class="big">＋</span>点击上传 或 拖拽文件到此处'; }
+function confirmAdd(){
+  const title = document.getElementById('f-title').value.trim();
+  if(!title){ document.getElementById('formErr').classList.add('show'); return; }
+  closeModal(); addPinToCanvas(title); showToast('📍 标注已添加 · ' + title);
+}
+function addPinToCanvas(title){
+  const colors=['#3b82f6','#22c55e','#f59e0b','#ef4444','#a78bfa'];
+  const icos=['🏷️','📊','⚠️','🔧','📌'];
+  const n = pinSeq++;
+  const x = 38 + Math.random()*24, y = 30 + Math.random()*25;
+  const c = colors[n%colors.length], i = icos[n%icos.length];
+  const pin = document.createElement('div');
+  pin.className='pin'; pin.dataset.id=n;
+  pin.style.cssText='left:'+x+'%;top:'+y+'%';
+  pin.innerHTML='<span class="num">'+n+'</span><span class="ico" style="background:'+c+'">'+i+'</span><span class="tail"></span>';
+  pin.onclick=()=>selectPin(pin);
+  document.getElementById('canvas').appendChild(pin);
+  // 列表同步
+  const list = document.getElementById('tab-list');
+  const item = document.createElement('div');
+  item.className='ann-item'; item.onclick=()=>selectFromList(item,n);
+  item.innerHTML='<span class="a-ico" style="background:'+c+'">'+i+'</span><div class="a-info"><div class="a-title">'+title+'</div><div class="a-meta">pin · 新建</div></div><div class="a-actions"><button class="a-btn">◎</button><button class="a-btn del">×</button></div>';
+  list.insertBefore(item, list.firstChild);
+  document.getElementById('annCount').textContent = document.querySelectorAll('.ann-item').length;
+}
+function selectPin(el){
+  document.querySelectorAll('.pin').forEach(p=>p.classList.remove('selected'));
+  el.classList.add('selected');
+  const pc = document.getElementById('popupCard');
+  pc.style.display='block';
+  const r = el.getBoundingClientRect(), cr = document.getElementById('canvas').getBoundingClientRect();
+  pc.style.left = (el.offsetLeft + 40) + 'px';
+  pc.style.top  = (el.offsetTop - 30) + 'px';
+}
+function closePopup(){ document.getElementById('popupCard').style.display='none'; }
+function deletePin(){
+  document.querySelector('.pin.selected')?.remove();
+  const list=document.getElementById('tab-list'); if(list.firstChild) list.firstChild.remove();
+  closePopup();
+  document.getElementById('annCount').textContent = document.querySelectorAll('.ann-item').length;
+  showToast('🗑 标注已删除（软删 deleted_at）');
+}
+function selectFromList(item, id){
+  document.querySelectorAll('.ann-item').forEach(el=>el.classList.remove('active'));
+  item.classList.add('active');
+  const pin = document.querySelector('.pin[data-id="'+id+'"]');
+  if(pin) selectPin(pin);
+  switchTab('props');
+}
+
+// Tab 切换
+function switchTab(t){
+  document.querySelectorAll('.panel-tab').forEach(el=>el.classList.remove('active'));
+  document.querySelector('[data-tab="'+t+'"]').classList.add('active');
+  document.getElementById('tab-list').style.display = t==='list'?'':'none';
+  document.getElementById('tab-props').style.display = t==='props'?'':'none';
+}
+function markDirty(){ dirty=true; document.getElementById('saveState').textContent='● 有未保存修改'; document.getElementById('saveState').style.color='var(--warning)'; }
+function showSaveToast(msg){
+  const t=document.getElementById('toast');
+  if(msg){ t.querySelector('div').textContent='✅ '+msg; }
+  t.style.display='block';
+  setTimeout(()=>{ t.style.display='none'; },2000);
+  dirty=false; document.getElementById('saveState').textContent='上次保存：刚刚';
+  document.getElementById('saveState').style.color='';
+}
+function showSaveToast_(){ showSaveToast('已保存到 model_annotations 表（结构化存储）'); }
+</script>
+</body>
+</html>

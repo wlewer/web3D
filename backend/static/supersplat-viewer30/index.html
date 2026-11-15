@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <title>SuperSplat Viewer</title>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+        />
+        <base href="" />
+        <link rel="stylesheet" href="./index.css" />
+
+        <!--
+            The viewer fills whatever contains it. In the standalone document that is the page,
+            so make the page fill the viewport. This lives here rather than in index.css because
+            a host page linking the stylesheet must not have its own body restyled.
+        -->
+        <style>
+            html,
+            body {
+                height: 100%;
+                margin: 0;
+                overflow: hidden;
+            }
+        </style>
+
+        <!--
+            Single injection seam. `renderViewerHtml` replaces the contents of this block to
+            supply asset urls and inline settings, so anything generating a page around the
+            viewer goes through that function rather than pattern-matching this document.
+            Left as `null` for the standalone case.
+        -->
+        <script type="application/json" id="sse-bootstrap">
+            null
+        </script>
+
+        <script type="module">
+            const createImage = (url) => {
+                const img = new Image();
+                img.src = url;
+                return img;
+            };
+
+            const url = new URL(location.href);
+
+            // Embedder-supplied defaults. URL params take precedence over the asset urls below,
+            // so an embed can still be overridden per-instance (e.g. `?skybox=` to preview a
+            // different sky). Inline `settings` is the exception: it wins over `?settings=`, so a
+            // published experience cannot be repointed at someone else's settings file.
+            const bootstrap = JSON.parse(document.getElementById('sse-bootstrap').textContent) ?? {};
+
+            const posterUrl = url.searchParams.get('poster') ?? bootstrap.posterUrl ?? null;
+            const skyboxUrl = url.searchParams.get('skybox') ?? bootstrap.skyboxUrl ?? null;
+            const collisionUrl =
+                url.searchParams.get('collision') ?? url.searchParams.get('voxel') ?? bootstrap.collisionUrl ?? null;
+            const settingsUrl = url.searchParams.get('settings') ?? bootstrap.settingsUrl ?? './settings.json';
+            const contentUrl = url.searchParams.get('content') ?? bootstrap.contentUrl ?? './scene.compressed.ply';
+            // the bootstrap's alone: a url param would let a link run any wasm in this origin
+            const gsafDecoderUrl = bootstrap.gsafDecoderUrl ?? null;
+
+            // Names the bootstrap's contentUrl when the url itself has no usable name (a data:
+            // uri, say) — the splat format is chosen by the name's extension. Ignored when a
+            // ?content= override replaces the url it describes.
+            const contentFilename = url.searchParams.has('content') ? null : (bootstrap.contentFilename ?? null);
+
+            const renderer = url.searchParams.has('webgl') ? 'webgl' : 'webgpu';
+
+            const budgetParam = url.searchParams.get('budget');
+            const budget = budgetParam !== null ? Number(budgetParam) : undefined;
+
+            // The engine's octree parser fetches lod-meta.json itself and ignores a prefetched
+            // response, so starting one here would download the metadata twice. Every other splat
+            // parser consumes it, so they keep the head start. `isPrefetchable` in src/index.ts
+            // applies the same rule for embedders that do not pass `contents`.
+            const contentName = contentFilename ?? new URL(contentUrl, location.href).pathname.split('/').pop() ?? '';
+            const prefetchContent = contentName.toLowerCase() !== 'lod-meta.json';
+
+            // createViewer's options, minus the container and the settings. The poster image and
+            // the content fetch start here, before the module bundle has arrived.
+            const sseOptions = {
+                contentUrl,
+                contentFilename,
+                posterUrl,
+                skyboxUrl,
+                collisionUrl,
+                gsafDecoderUrl,
+                poster: posterUrl && createImage(posterUrl),
+                contents: prefetchContent ? fetch(contentUrl) : undefined,
+                ui: !url.searchParams.has('noui'),
+                reticle: url.searchParams.has('reticle'),
+                noanim: url.searchParams.has('noanim'),
+                nofx: url.searchParams.has('nofx'),
+                hpr: url.searchParams.has('hpr')
+                    ? ['', '1', 'true', 'enable'].includes(url.searchParams.get('hpr'))
+                    : undefined,
+                ministats: url.searchParams.has('ministats'),
+                colorize: url.searchParams.has('colorize'),
+                renderer,
+                aa: url.searchParams.has('aa'),
+                stochastic: url.searchParams.has('stochastic')
+                    ? url.searchParams.get('stochastic') === 'mobile'
+                        ? 'mobile'
+                        : url.searchParams.get('stochastic') === 'off'
+                          ? 'off'
+                          : true
+                    : false,
+                splatSource: url.searchParams.get('splatSource') ?? undefined,
+                variant: url.searchParams.get('variant') ?? undefined,
+                budget,
+                framesInFlight: url.searchParams.has('fif') ? Number(url.searchParams.get('fif')) : undefined,
+                heatmap: url.searchParams.has('heatmap'),
+                fullload: url.searchParams.has('fullload'),
+                vr: url.searchParams.has('vr'),
+                debug: url.searchParams.has('debug'),
+                lang: url.searchParams.get('lang'),
+                // the standalone document is the one place the window.* hooks belong
+                exposeGlobals: true
+            };
+
+            window.sse = {
+                options: sseOptions,
+                settings: bootstrap.settings ?? fetch(settingsUrl).then((response) => response.json())
+            };
+        </script>
+    </head>
+    <body>
+        <!-- Application Script（★ 自研桥：保留官方 ViewerHandle 并接父子页协议） -->
+        <script type="module">
+            import { createViewer } from './index.js';
+
+            const { options, settings } = window.sse;
+            const url = new URL(location.href);
+            const post = (msg) => {
+                try { if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*'); } catch (e) {}
+            };
+
+            const viewer = await createViewer({ container: document.body, settings, ...options });
+            // ★ 官方 ViewerHandle 暴露给探针/适配（state/events/captureFrame/frameScene/...）
+            window.__viewer30 = viewer;
+            window.__viewer = viewer;
+
+            // ---------- 1) 揭幕/进度：把官方 state 映射成父页协议 ----------
+            post({ type: 'viewer:progress', progress: 0 });
+            let announced = false;
+            const announceLoaded = () => {
+                if (announced) return;
+                announced = true;
+                post({ type: 'viewer-loaded' });
+                post('viewer-loaded');
+                post({ type: 'viewer:first-frame' });
+                post({ type: 'viewer:ready' });
+                // 首个完整帧后再补一次，兼容父页 500ms 起的递增 frame 重试
+                setTimeout(() => post({ type: 'viewer:ready' }), 600);
+            };
+            if (viewer.state.loaded) announceLoaded();
+            viewer.events.on('loaded:changed', (v) => { if (v) announceLoaded(); });
+            viewer.events.on('progress:changed', (v) => post({ type: 'viewer:progress', progress: Math.round(v) }));
+
+            // ---------- 2) 相机三模式：官方 state.cameraMode 可写 ----------
+            viewer.events.on('cameraMode:changed', (mode) => {
+                post({ type: 'wb:camera-mode', mode, walkAllowed: !!viewer.state.walkAllowed });
+            });
+            window.addEventListener('message', (e) => {
+                const d = e.data || {};
+                const t = d.type || d;
+                try {
+                    if (t === 'wb:get-camera-mode') {
+                        post({ type: 'wb:camera-mode', mode: viewer.state.cameraMode, walkAllowed: !!viewer.state.walkAllowed });
+                    } else if (t === 'wb:set-camera-mode') {
+                        const m = (d.content && d.content.mode) || d.mode;
+                        if (m === 'orbit' || m === 'fly') viewer.state.cameraMode = m;
+                        else if (m === 'walk') { if (viewer.state.walkAllowed) viewer.toggleWalk(); }
+                    } else if (t === 'frame') {
+                        if (viewer.state.loaded) viewer.frameScene();
+                    } else if (t === 'camera:subscribe') {
+                        /* 标注订阅：官方热点自带 UI，这里仅确认通道 */
+                    }
+                } catch (err) { /* 单条消息失败不影响渲染 */ }
+            });
+
+            // ---------- 3) modelTransform / ?camera= ----------
+            const applyTransform = () => {
+                const raw = url.searchParams.get('modelTransform');
+                if (!raw) return false;
+                let t = null; try { t = JSON.parse(raw); } catch (e) { return false; }
+                if (!t || !Array.isArray(t.rotation)) return false;
+                const comps = viewer.app.root.findComponents('gsplat');
+                if (!comps.length) return false;
+                const ent = comps[0].entity;
+                const R2D = 180 / Math.PI;
+                ent.setLocalEulerAngles(t.rotation[0] * R2D, t.rotation[1] * R2D, t.rotation[2] * R2D);
+                if (Array.isArray(t.position)) ent.setLocalPosition(t.position[0], t.position[1], t.position[2]);
+                if (t.scale !== undefined) {
+                    const s = t.scale;
+                    if (Array.isArray(s)) ent.setLocalScale(s[0], s[1], s[2]); else ent.setLocalScale(s, s, s);
+                }
+                return true;
+            };
+            const applyCamera = () => {
+                const raw = url.searchParams.get('camera');
+                if (!raw) return false;
+                let c = null; try { c = JSON.parse(raw); } catch (e) { return false; }
+                const camComp = viewer.app.root.findComponents('camera')[0];
+                if (!c || !camComp) return false;
+                const ent = camComp.entity;
+                try {
+                    if (Array.isArray(c.position)) ent.setPosition(c.position[0], c.position[1], c.position[2]);
+                    if (Array.isArray(c.angles)) ent.setEulerAngles(c.angles[0], c.angles[1], c.angles[2]);
+                    if (camComp.camera && Number.isFinite(c.fov)) camComp.camera.fov = c.fov;
+                } catch (e) { return false; }
+                return true;
+            };
+            const applyOnLoad = () => {
+                const hadT = applyTransform();
+                const hadC = applyCamera();
+                if (hadT || hadC) post({ type: 'viewer:applied', transform: hadT, camera: hadC });
+            };
+            if (viewer.state.loaded) applyOnLoad();
+            else viewer.events.on('loaded:changed', (v) => { if (v) setTimeout(applyOnLoad, 120); });
+
+            // ---------- 4) 探针/截图口径：暴露位姿（保持与 viewer26 __wbCam 同形） ----------
+            window.__wbCam = () => {
+                try {
+                    const camComp = viewer.app.root.findComponents('camera')[0];
+                    const e = camComp.entity;
+                    const p = e.getPosition(); const a = e.getEulerAngles();
+                    return { p: [p.x, p.y, p.z], a: [a.x, a.y, a.z], d: 0, mode: viewer.state.cameraMode };
+                } catch (err) { return null; }
+            };
+            // 首帧兜底：官方 loaded 之外再确认 canvas 有内容
+            setTimeout(() => { if (viewer.state.loaded) announceLoaded(); }, 1500);
+        </script>
+    </body>
+</html>

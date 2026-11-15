@@ -1,0 +1,29 @@
+canvas 出现 = false
+  ⚠ canvas 未出现，页面状态 = {"modal":true,"canvases":0,"body":"Web3D\n首页\n模型画廊\n3D 展厅\n官网模型\n3D-SOG\n空间展厅\n调控模型组件\n编辑器\n标注编辑器\n🌐\nEN\n📡 58 流式\n·\n📦 42 静态\n·\n共 100 个\n全部 (100)\n📡 流式 (58)\n📦 静态 (42)\nscene\n建筑风光\n艺术\n其他\n自然风景\n交通工具\n美食\n动物\n人物角色\n工业\n⚡ SPARK\nPLY\n2026国庆 New\nSTREAM\n⚡ SPARK\nSTREAMING\n2026国庆\nSTREAM\n⚡ SPARK\nSTREAMING\n西红柿首富\nSTREAM\n⚡ SPARK\nSTREAMING\n演播室\nSTREAM\n⚡ SPARK\nSTREAMIN"}
+
+── Phase steady（8s 运行期）错误数 = 0 ──
+  round#1: canvas=1 ✕=true｜错误 1｜守卫吞 1｜["Worker terminate@906ms"]
+      [unhandledrejection] (Error) Worker terminate
+         Error: Worker terminate |     at _SplatWorker.dispose (http://127.0.0.1:5173/.vite-cache/deps/@sparkjsdev_spark.js?v=9e93d09f:8473:66) |     at _SparkRenderer.dispose (http://127.0.0.1:5173/.vite-cache/deps/@sparkjsdev_spark.js?v=9e93d09f:11982:20) |     at SparkEngineAdapter.unmount (http://127.0.0.1:5173/src/showcase
+      guard: [warning] [sparkTeardownGuard] 已安装 unhandledrejection 监听（仅 Spark 卸载后宽限期内生效）
+  round#2: canvas=0 ✕=true｜错误 0｜守卫吞 0｜null
+  round#3: canvas=1 ✕=true｜错误 0｜守卫吞 0｜null
+      guard: [warning] [sparkTeardownGuard] 已安装 unhandledrejection 监听（仅 Spark 卸载后宽限期内生效）
+  round#4: canvas=0 ✕=true｜错误 0｜守卫吞 0｜null
+
+── Phase unmount（加载中途卸载 ×4 轮，观察 8s/轮） ──
+  各轮 canvas/✕ 见上；合计错误 1 条
+  页面内错误数 = 1
+    [unhandledrejection] (Error) Worker terminate
+        Error: Worker terminate |     at _SplatWorker.dispose (http://127.0.0.1:5173/.vite-cache/deps/@sparkjsdev_spark.js?v=9e93d09f:8473:66) |     at _SparkRenderer.dispose (http://127.0.0.1:5173/.vite-cache/deps/@sparkjsdev_spark.js?v=9e93d09f:11982:20) |     at SparkEngineAdapter.unmount (http://127.0.0.1:5173/src/showcase/engine/SparkEngineAdapter.ts?t=1790904531159:472:27) |     at EngineManager.unmount (http://127.0.0.1:5173/src/showcase/engine/EngineManager.ts?t=1790904531159:327:24) |     at http://127.0.0.1:5173/src/showcase/pages/ShowcasePage.tsx?t=1790904531159:355:8 |     at safelyCallDes
+  ★ 守卫统计 __wbSparkTeardown = {"swallowed":1,"lastMessage":"Worker terminate","recent":["Worker terminate@906ms"]}
+  ★ 守卫决策链:
+      [warning] [sparkTeardownGuard] 已安装 unhandledrejection 监听（仅 Spark 卸载后宽限期内生效）
+      [warning] [sparkTeardownGuard] 已安装 unhandledrejection 监听（仅 Spark 卸载后宽限期内生效）
+
+════ 判定 ════
+  稳态错误 = 0  → ✅ 运行期干净（两类错误只出在卸载窗口）
+  卸载期被守卫吞掉 = 1 条（页面内标记 guarded=1 条），仍外泄 = 0 条
+  → ✅ 修复生效：卸载期噪音已精准吞掉并留痕，无外泄
+
+日志已写入: D:\HBuilderProjects\web3D\src\web-frontend\scripts\.logs\spark-decay.log

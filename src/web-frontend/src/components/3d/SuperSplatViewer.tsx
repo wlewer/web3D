@@ -1,6 +1,7 @@
 // SuperSplat Viewer 组件 - 基于 PlayCanvas
 import { useEffect, useRef } from 'react';
 import './SuperSplatViewer.css';
+import { tf } from '@/i18n/dict';
 
 interface SuperSplatViewerProps {
   /** 场景文件URL (.ply, .splat, .sog格式) */
@@ -120,28 +121,28 @@ export const SUPER_SPLAT_SCENES = [
   {
     id: 'butterfly',
     name: '🦋 Blue Morpho Butterfly',
-    description: 'Natural specimen - 蝴蝶标本',
+    description: tf('Natural specimen - 蝴蝶标本'),
     sceneUrl: 'https://sparkjs.dev/assets/splats/butterfly.spz',
     color: '#667eea',
   },
   {
     id: 'cat',
     name: '🐱 Cute Cat',
-    description: 'Real-world object - 可爱猫咪',
+    description: tf('Real-world object - 可爱猫咪'),
     sceneUrl: '/models/cat.spz', // 使用本地文件
     color: '#f97316',
   },
   {
     id: 'robot',
     name: '🤖 Robot Head',
-    description: 'Sci-fi object - 科技机器人',
+    description: tf('Sci-fi object - 科技机器人'),
     sceneUrl: 'https://sparkjs.dev/assets/splats/robot-head.spz',
     color: '#06b6d4',
   },
   {
     id: 'penguin',
     name: '🐧 Adélie Penguin',
-    description: 'Wildlife specimen - 企鹅标本',
+    description: tf('Wildlife specimen - 企鹅标本'),
     sceneUrl: 'https://sparkjs.dev/assets/splats/penguin.spz',
     color: '#1e293b',
   },

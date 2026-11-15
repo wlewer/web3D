@@ -1,18 +1,14 @@
 /**
  * 渲染参数配置 - RenderConfig
  *
- * 统一描述首页3D模型渲染的全局默认值 + 单模型覆盖参数。
+ * 统一描述首页3D模型渲染的单模型覆盖参数。
  *
  * ⚠️ 数据源说明：
- *   - 全局默认值以【后端数据库】为唯一数据源 (homepage_settings, key='render_defaults')
- *   - 后端首次读取时自动创建默认配置 (BUILTIN_RENDER_DEFAULTS in settings.py)
  *   - 单模型覆盖存于 Model3D.metadata_json.renderConfig
- *   - 本文件 DEFAULT_RENDER_CONFIG 仅作为后端 API 完全不可用时的极端兜底
+ *   - 本文件 DEFAULT_RENDER_CONFIG 作为内置默认值（模型未配置时继承）
  *
  * 合并优先级（逐层覆盖）：
- *   DEFAULT_RENDER_CONFIG(兜底) → 数据库 render_defaults(动态) → metadata_json.renderConfig(模型级)
- *
- * 后台管理 → 渲染控制 页面可动态调整所有参数，实时生效。
+ *   DEFAULT_RENDER_CONFIG(内置默认) → metadata_json.renderConfig(模型级覆盖)
  *
  * @version 1.1.0
  */
@@ -74,6 +70,60 @@ export interface DecorationConfigParams {
   language?: 'zh-CN' | 'en-US';
 }
 
+/**
+ * 引擎 Viewer 参数（强类型 · 第 22 轮增强）
+ *
+ * 分为两组：
+ *   - renderParams：渲染质量/性能（iframe 类引擎，原 8 个开关）
+ *   - controlParams：操控/相机参数（Spark/Base3DViewer 类引擎，新增）
+ *
+ * 后台引擎管理 → 属性页签 → entry_params JSON → 此类型。
+ */
+export interface ViewerParams {
+  // ===== 渲染质量 / 性能（原 8 个，iframe 类引擎） =====
+  /** Splat 预算上限（百万），数值越大越清晰 */
+  budget?: number;
+  /** 性能模式：降分辨率变模糊（移动端/低端 GPU） */
+  performanceMode?: boolean;
+  /** 强制 WebGL（避免 WebGPU 倒立） */
+  forceWebgl?: boolean;
+  /** 抗锯齿 AA */
+  antialias?: boolean;
+  /** 锁定最高 LOD（静态更清晰） */
+  locklod?: boolean;
+  /** 隐藏 UI 工具栏（noui） */
+  hideUi?: boolean;
+  /** 关闭相机动画（noanim） */
+  disableAnimation?: boolean;
+  /** 首帧全加载（fullload） */
+  fullLoad?: boolean;
+
+  // ===== 操控 / 相机参数（第 22 轮新增 · Spark/Base3DViewer） =====
+  /** 视场角 FOV (10-120, 默认 50) */
+  fov?: number;
+  /** 自动旋转速度倍率 (0.2-5.0, 默认 1.0) */
+  autoRotateSpeed?: number;
+  /** 轨道阻尼系数 (0-0.3, 默认 0.05) */
+  dampingFactor?: number;
+  /** 飞行模式 WASD 移动速度 (0.5-20, 默认 2.0) */
+  flySpeed?: number;
+  /** 步行模式 WASD 移动速度 (0.5-20, 默认 3.0) */
+  walkSpeed?: number;
+  /** 飞行/步行翻滚灵敏度 (0.001-0.02, 默认 0.005) */
+  rollSpeed?: number;
+  /** 鼠标旋转灵敏度 (0.2-3.0, 默认 1.0) */
+  rotateSpeed?: number;
+  /** 鼠标缩放灵敏度 (0.2-3.0, 默认 1.0) */
+  zoomSpeed?: number;
+  /** 显示相机模式工具栏（轨道/飞行/步行切换按钮） */
+  showCameraToolbar?: boolean;
+  /** 启用键盘快捷键（1/2/3 切换模式 + WASD 操控） */
+  enableKeyboard?: boolean;
+}
+
+/** 兼容旧代码：引擎 viewer 参数别名（弱类型兜底） */
+export type ViewerParamsLegacy = Record<string, any>;
+
 // ==================== 视觉 ====================
 
 export interface VisualConfigParams {
@@ -111,6 +161,10 @@ export interface RenderConfig {
   visual?: VisualConfigParams;
   /** 模型变换（修正坐标系、方向、缩放） */
   modelTransform?: ModelTransformParams;
+  /** 引擎级清晰度/性能参数（全局默认配置使用） */
+  viewerParams?: Record<string, any>;
+  /** 引擎专属参数（viewer26 全局默认配置使用） */
+  viewer26?: Record<string, any>;
 }
 
 // ==================== 组件兜底默认值（仅在 API 不可用时生效） ====================
@@ -154,6 +208,29 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
     position: [0, 0, 0],
     scale: 1,
   },
+  viewerParams: {
+    // 渲染质量（iframe 类引擎）
+    budget: 8,
+    performanceMode: false,
+    forceWebgl: true,
+    antialias: false,
+    locklod: false,
+    hideUi: false,
+    disableAnimation: false,
+    fullLoad: false,
+    // 操控/相机（Spark/Base3DViewer · 第 22 轮新增）
+    fov: 50,
+    autoRotateSpeed: 1.0,
+    dampingFactor: 0.05,
+    flySpeed: 2.0,
+    walkSpeed: 3.0,
+    rollSpeed: 0.005,
+    rotateSpeed: 1.0,
+    zoomSpeed: 1.0,
+    showCameraToolbar: false,
+    enableKeyboard: true,
+  },
+  viewer26: {},
 };
 
 // ==================== 合并工具 ====================
@@ -161,7 +238,7 @@ export const DEFAULT_RENDER_CONFIG: Required<RenderConfig> = {
 /**
  * 深度合并两个对象（仅合并存在的 key）
  */
-function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial<T>[]): T {
+export function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial<T>[]): T {
   const result = { ...target };
   for (const source of sources) {
     if (!source) continue;
@@ -186,17 +263,17 @@ function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial
 }
 
 /**
- * 合并全局默认 + 单模型覆盖 → 最终生效配置
+ * 合并内置默认值 + 单模型覆盖 → 最终生效配置
  *
- * @param globalDefaults  全局默认配置（来自 API）
- * @param modelOverrides  单模型覆盖配置（来自 metadata_json）
+ * 不再使用全局默认值层（已在后台移除），模型不配置时直接继承内置 DEFAULT_RENDER_CONFIG。
+ *
+ * @param modelOverrides  单模型覆盖配置（来自 metadata_json.renderConfig）
  * @returns 合并后的完整 RenderConfig
  */
 export function mergeRenderConfig(
-  globalDefaults: RenderConfig | null,
   modelOverrides: RenderConfig | null,
 ): RenderConfig {
-  return deepMerge(DEFAULT_RENDER_CONFIG, globalDefaults ?? {}, modelOverrides ?? {});
+  return deepMerge(DEFAULT_RENDER_CONFIG, modelOverrides ?? {});
 }
 
 // ==================== 映射到 Base3DViewer Props ====================
@@ -221,6 +298,19 @@ export function toViewerProps(config: RenderConfig): Partial<Base3DViewerProps> 
     if (camera.autoRotateSpeed !== undefined) props.autoRotateSpeed = camera.autoRotateSpeed;
     if (camera.margin !== undefined) props.margin = camera.margin;
     if (camera.autoCenter !== undefined) props.autoCenter = camera.autoCenter;
+
+    // ★ 第 22 轮：操控参数从 viewerParams 映射
+    const vp = config.viewerParams;
+    if (vp) {
+      if (vp.dampingFactor !== undefined) (props as any).dampingFactor = vp.dampingFactor;
+      if (vp.flySpeed !== undefined) (props as any).flySpeed = vp.flySpeed;
+      if (vp.walkSpeed !== undefined) (props as any).walkSpeed = vp.walkSpeed;
+      if (vp.rollSpeed !== undefined) (props as any).rollSpeed = vp.rollSpeed;
+      if (vp.rotateSpeed !== undefined) (props as any).rotateSpeed = vp.rotateSpeed;
+      if (vp.zoomSpeed !== undefined) (props as any).zoomSpeed = vp.zoomSpeed;
+      if (vp.showCameraToolbar !== undefined) (props as any).showCameraToolbar = vp.showCameraToolbar;
+      if (vp.enableKeyboard !== undefined) (props as any).enableKeyboard = vp.enableKeyboard;
+    }
 
     // 精确镜头
     if (camera.position && camera.target) {

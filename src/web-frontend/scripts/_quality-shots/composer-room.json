@@ -1,0 +1,107 @@
+{
+  "snap": {
+    "ok": true,
+    "top": [
+      "AmbientLight",
+      "DirectionalLight",
+      "DirectionalLight",
+      "DirectionalLight",
+      "HemisphereLight",
+      "Mesh",
+      "Points"
+    ],
+    "objs": [
+      {
+        "depth": 1,
+        "type": "AmbientLight",
+        "name": "",
+        "pos": "0.000,0.000,0.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "DirectionalLight",
+        "name": "",
+        "pos": "5.000,8.000,5.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "DirectionalLight",
+        "name": "",
+        "pos": "-3.000,-2.000,-3.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "DirectionalLight",
+        "name": "",
+        "pos": "0.000,10.000,0.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "HemisphereLight",
+        "name": "",
+        "pos": "0.000,1.000,0.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "Mesh",
+        "name": "",
+        "pos": "0.000,0.000,0.000",
+        "rot": "0.000,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      },
+      {
+        "depth": 1,
+        "type": "Points",
+        "name": "",
+        "pos": "0.000,0.000,0.000",
+        "rot": "3.142,0.000,0.000",
+        "scl": "1.000,1.000,1.000",
+        "visible": true,
+        "parent": "Scene"
+      }
+    ]
+  },
+  "errors": [
+    "Warning: [antd: InputNumber] `addonAfter` is deprecated. Please use `Space.Compact` instead."
+  ],
+  "logs": [
+    "[log] [Base3DViewer] 模型 http://localhost:8000/static-models/converted/2026%E5%9B%BD%E5%BA%86/meta.json 格式为 streaming，使用数据库 modelTransform {rotation: Array(3), position: Array(3), scale: 1}",
+    "[log] [Base3DViewer] 模型 http://localhost:8000/static-models/converted/2026%E5%9B%BD%E5%BA%86/meta.json 格式为 streaming，使用数据库 modelTransform {rotation: Array(3), position: Array(3), scale: 1}",
+    "[log] [Orbit/Restore] ⏳ 模型未加载完成，跳过恢复",
+    "[log] 🗑️ Base3DViewer资源已清理",
+    "[log] 🗑️ Base3DViewer资源已释放",
+    "[log] [Orbit/Restore] ⏳ 模型未加载完成，跳过恢复",
+    "[log] 🎨 Base3DViewer场景初始化完成",
+    "[log] 📥 开始加载新模型: http://localhost:8000/static-models/converted/2026%E5%9B%BD%E5%BA%86/meta.json",
+    "[log] [Orbit/ModelLoad] 🎯 捕获模型加载前环绕状态: isActive=false",
+    "[log] 🔒 加载开始：禁用控制器",
+    "[log] 🌊 [ModelLoader] isStreaming=true，走 PCSOGS 流式加载: http://localhost:8000/static-models/converted/2026%E5%9B%BD%E5%BA%86/meta.json",
+    "[log] ⏳ 加载中且URL未变，继续等待",
+    "[log] ⚡ 骨架先行：点云已上屏（边下边充实）",
+    "[log] 🎯 骨架早取景完成（相机动画飞向轮廓）",
+    "[warning] ⚠️ Splat模型加载超时: http://localhost:8000/static-models/converted/2026%E5%9B%BD%E5%BA%86/meta.json"
+  ],
+  "fps": 0.6666666666666666
+}

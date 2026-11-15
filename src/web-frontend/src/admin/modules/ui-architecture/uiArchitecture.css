@@ -1,0 +1,329 @@
+/* ==========================================================================
+   UI 架构库（后台）· 页面样式
+   --------------------------------------------------------------------------
+   ★ 本文件不写死任何颜色：全部取 UIArchitecturePage.tsx 注入的 --uia-* 变量，
+     而这些变量来自 theme.useToken() ⇒ light/dark 自动跟随，本身即为规范示范。
+   ★ 与「模板库」(.tpl-lib-page) 保持同一套白面板容器规格，视觉不另起一套。
+   ========================================================================== */
+
+.uia-page {
+  padding: 12px 20px 28px;
+  background: var(--uia-surface);
+  border: 1px solid var(--uia-border);
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(20, 35, 60, .05);
+  color: var(--uia-text);
+}
+
+/* ---------- 页头（v1.2：左侧元信息 / 右侧动作，一组 flex 两端对齐） ---------- */
+/* 极简元信息行：标题 + 版本 + 技术栈 + 说明图标，共约 30px，不再独占一栏 */
+.uia-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: nowrap;
+  padding-bottom: 4px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--uia-border);
+}
+/* 页头右侧：筛选（下拉） + 动作（按钮）同排，两者用竖线分组 */
+.uia-header-controls {
+  display: flex; align-items: center; gap: 10px;
+  flex: 0 0 auto; min-width: 0;
+}
+.uia-header-left {
+  display: flex; align-items: center; gap: 10px;
+  min-width: 0; flex: 0 1 auto; flex-wrap: nowrap;
+}
+.uia-header-info { color: var(--uia-text-sub); font-size: 13px; cursor: help; }
+
+/* ---------- 页头动作区（v1.2：只是一组按钮，不再是灰底筛选面板） ---------- */
+/* 旧版「终端视角 Segmented」独占一整行且与页签同为高亮胶囊 ⇒ 两排看着像两级页签。
+   现在筛选降级为带边框下拉（TerminalFilter），动作按钮回归页头右侧，一页只留一排主导航。 */
+.uia-toolbar { display: flex; align-items: center; flex: 0 0 auto; }
+.uia-toolbar .ant-space { display: flex; align-items: center; }
+
+/* 筛选器：白底 + 边框 + 下拉箭头，形态与胶囊页签明显不同；右侧竖线做视觉分组 */
+.uia-terminal-filter {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding-right: 10px; margin-right: 0;
+  border-right: 1px solid var(--uia-border);
+  white-space: nowrap;
+}
+.uia-filter-icon { color: var(--uia-primary); font-size: 13px; }
+.uia-filter-label { font-size: 12px; color: var(--uia-text-sub); }
+.uia-terminal-select { min-width: 132px; }
+.uia-terminal-select .ant-select-selector { background: var(--uia-surface) !important; }
+.uia-matrix-wrap .uia-section-title:first-child { margin-top: 0; }
+
+/* 全局快捷抽屉宽 420px，5 个终端视角要全部显示完整，不能被 antd 省略号截断 */
+.uia-drawer-seg { width: 100%; }
+.uia-drawer-seg .ant-segmented-group { display: flex; }
+.uia-drawer-seg .ant-segmented-item { flex: 1 1 auto; min-width: 0; padding: 3px 4px; }
+.uia-drawer-seg .ant-segmented-item-label {
+  min-width: 0; padding: 0 2px; font-size: 12px;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+
+/* ---------- 顶层页签：与模板库一致的胶囊分段 ---------- */
+/* nav / nav-wrap 放开 overflow：页签多时允许换行撑高，不再被裁切遮住下方列表 */
+.uia-tabs .ant-tabs-nav { margin-bottom: 8px; overflow: visible; }
+.uia-tabs .ant-tabs-nav-wrap { overflow: visible; min-width: 0; }
+.uia-tabs .ant-tabs-nav .ant-tabs-extra-content { display: flex; align-items: center; flex: 0 0 auto; }
+.uia-tabs .ant-tabs-nav::before { border-bottom: 0; }
+.uia-tabs .ant-tabs-ink-bar { display: none; }
+.uia-tabs .ant-tabs-nav-list {
+  background: var(--uia-hover);
+  padding: 4px;
+  border-radius: 12px;
+  gap: 4px;
+  border: 1px solid var(--uia-border);
+  flex-wrap: wrap;
+}
+.uia-tabs .ant-tabs-tab {
+  /* v1.2：9 个页签必须容得下一整行；收紧左右内边距，不再换行成「上下两排」 */
+  padding: 8px 12px !important;
+  margin: 0 !important;
+  border-radius: 9px;
+  font-size: 14px;
+  transition: background .16s, color .16s;
+}
+.uia-tabs .ant-tabs-tab + .ant-tabs-tab { margin-left: 0 !important; }
+.uia-tabs .ant-tabs-tab:hover:not(.ant-tabs-tab-active) { background: var(--uia-surface); }
+.uia-tabs .ant-tabs-tab-active {
+  background: var(--uia-primary);
+  box-shadow: 0 6px 16px rgba(102, 126, 234, .28);
+}
+.uia-tabs .ant-tabs-tab-btn { display: flex; align-items: center; gap: 6px; }
+.uia-tabs .ant-tabs-tab-active .ant-tabs-tab-btn,
+.uia-tabs .ant-tabs-tab-active .ant-tabs-tab-btn .anticon { color: #fff !important; }
+
+/* ---------- 区块标题 ---------- */
+.uia-section-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--uia-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.uia-section-title:first-child { margin-top: 8px; }
+.uia-section-extra { font-size: 12px; font-weight: 400; color: var(--uia-text-sub); }
+
+.uia-group { margin-bottom: 20px; }
+.uia-group-label { margin-bottom: 10px; }
+
+/* ---------- 通用卡片 ---------- */
+.uia-card {
+  height: 100%;
+  border: 1px solid var(--uia-border);
+  border-radius: var(--uia-radius);
+}
+.uia-card .ant-card-head {
+  border-bottom: 1px solid var(--uia-border);
+  font-size: 14px;
+  min-height: 44px;
+}
+.uia-card .ant-card-head-title { display: flex; align-items: center; gap: 6px; }
+
+/* ---------- 图标化轻提示（替代全宽 Alert 横幅，不挤占网格） ---------- */
+.uia-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin: 6px 0 4px;
+  padding: 3px 10px;
+  border-left: 2px solid var(--uia-primary);
+  border-radius: 0 6px 6px 0;
+  background: var(--uia-hover);
+}
+.uia-hint-warning { border-left-color: var(--uia-warning); }
+.uia-hint-icon { flex: 0 0 auto; color: var(--uia-primary); font-size: 13px; }
+.uia-hint-warning .uia-hint-icon { color: var(--uia-warning); }
+.uia-hint-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px !important;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uia-hint-more { flex: 0 0 auto; color: var(--uia-text-sub); cursor: help; }
+.uia-hint-tip { max-width: 340px; white-space: normal; font-size: 12px; line-height: 1.7; }
+
+/* 页签条右侧的视角说明：只占图标 + 一行小字，完整说明收进 Tooltip */
+.uia-tab-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 2px;
+  color: var(--uia-text-sub);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: help;
+}
+/* 说明只占一个 ⓘ 图标，不跟 9 个页签抢宽度；全文（含「已筛出 N / 总数 页」）在 Tooltip */
+.uia-tab-extra-text { display: none; }
+.uia-tab-extra .anticon { color: var(--uia-primary); }
+
+/* ---------- 选型决策卡 ---------- */
+.uia-decision-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uia-decision-topic { font-size: 13px; color: var(--uia-text-sub); }
+.uia-decision-conclusion { margin: 10px 0 8px; font-size: 15px; font-weight: 600; line-height: 1.5; }
+.uia-decision-reason {
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12px; line-height: 1.65;
+}
+
+/* ---------- 技术栈卡 ---------- */
+.uia-tech-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uia-tech-name { font-size: 14px; font-weight: 600; }
+.uia-tech-role { margin: 8px 0 6px; font-size: 12px; line-height: 1.6; }
+.uia-tech-source {
+  display: block;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+/* ---------- 分层调用链卡 ---------- */
+.uia-layer-head { display: flex; align-items: center; gap: 8px; }
+.uia-layer-no {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 8px;
+  background: var(--uia-primary); color: #fff; font-size: 12px; font-weight: 700;
+}
+.uia-layer-name { font-size: 14px; font-weight: 600; }
+.uia-layer-file {
+  margin: 10px 0 6px; font-size: 11px; color: var(--uia-primary);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-layer-duty { font-size: 12px; line-height: 1.6; }
+.uia-layer-calls { margin-top: 8px; font-size: 11px; color: var(--uia-text-sub); }
+
+/* ---------- 设计 Token 卡 ---------- */
+.uia-token-card {
+  height: 100%;
+  padding: 12px;
+  border: 1px solid var(--uia-border);
+  border-radius: var(--uia-radius);
+  background: var(--uia-surface);
+}
+.uia-swatch {
+  display: block; width: 100%; height: 34px; margin-bottom: 10px;
+  border: 1px solid var(--uia-border); border-radius: 6px;
+}
+.uia-token-name {
+  font-size: 11px; color: var(--uia-text-sub);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-token-value { margin-top: 3px; font-size: 14px; font-weight: 600; }
+.uia-token-note {
+  margin-top: 4px; font-size: 11px; color: var(--uia-text-sub);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- 组件样板区 ---------- */
+.uia-segmented-wrap { overflow-x: auto; margin-bottom: 14px; padding-bottom: 4px; }
+.uia-seg-label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.uia-spec-summary { font-size: 13px; line-height: 1.7; margin-bottom: 12px; }
+.uia-rule-list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.9; }
+.uia-rule-list li { margin-bottom: 4px; }
+.uia-preview { min-height: 120px; }
+
+.uia-code {
+  margin: 0;
+  padding: 16px 18px;
+  max-height: 420px;
+  overflow: auto;
+  background: var(--uia-hover);
+  color: var(--uia-text);
+  border-radius: 0 0 var(--uia-radius) var(--uia-radius);
+  font-family: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* ---------- 反例表 / 文件索引 ---------- */
+.uia-bad {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--uia-hover);
+  color: var(--uia-error);
+  font-size: 12px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+.uia-file-label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.uia-file-path {
+  margin: 6px 0; font-size: 11px; color: var(--uia-primary);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- 本系统架构页签（v1.1）：终端卡 / 技术卡 / 链路卡 ---------- */
+/* 全部取 --uia-* Token，light/dark 自动跟随；不写死颜色、不加全宽横幅 */
+.uia-sys-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.uia-sys-name, .uia-sys-tech-name {
+  min-width: 0; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-sys-name { font-size: 14px; }
+.uia-sys-tech-name { font-size: 13px; }
+.uia-sys-kind { margin: 6px 0 8px; font-size: 11px; color: var(--uia-primary); }
+.uia-sys-line { display: flex; gap: 6px; margin-bottom: 5px; font-size: 12px; line-height: 1.55; }
+.uia-sys-label { flex: 0 0 auto; padding-top: 1px; font-size: 11px; color: var(--uia-text-sub); }
+.uia-sys-entry, .uia-sys-source {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.uia-sys-entry { margin-top: 8px; font-size: 11px; color: var(--uia-primary); }
+.uia-sys-source { font-size: 10.5px; color: var(--uia-text-sub); }
+.uia-sys-note {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  margin-top: 8px; overflow: hidden;
+  font-size: 11px !important; line-height: 1.6;
+}
+.uia-sys-role { min-height: 34px; margin: 8px 0 6px; font-size: 11.5px; line-height: 1.55; }
+.uia-sys-terms {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; margin-top: 8px; font-size: 11px;
+}
+.uia-sys-group-count { margin-left: 8px; font-size: 12px; color: var(--uia-text-sub); }
+.uia-sys-flow-name { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; font-weight: 600; }
+.uia-sys-flow-path {
+  display: block; padding: 8px 10px; border-radius: 6px;
+  background: var(--uia-hover); color: var(--uia-primary);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 11px; line-height: 1.7; white-space: normal; word-break: break-word;
+}
+
+@media (max-width: 991px) {
+  /* 窄屏筛选器只留下拉框本身，给 9 个页签腾出宽度 */
+  .uia-filter-label { display: none; }
+  .uia-terminal-select { min-width: 112px; }
+  .uia-header-left .ant-tag { display: none; }
+  .uia-header-left .uia-header-info { display: none; }
+}
+@media (max-width: 767px) {
+  .uia-page { padding: 14px 12px 24px; }
+  .uia-tabs .ant-tabs-tab { padding: 7px 12px !important; font-size: 13px; }
+}
+
+/* v1.2 · 2026-11-14 · 单行导航布局：筛选器降级为下拉、动作按钮归页头右侧。
+   本文件是全局样式（非 CSS Module），由 UIArchitecturePage 与 UiSpecQuickAccess 共同引入。 */

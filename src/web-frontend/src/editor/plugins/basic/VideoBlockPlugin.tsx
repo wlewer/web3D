@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Helpers =====
 
@@ -179,7 +180,7 @@ export const VideoBlockPlugin: IComponentPlugin = {
   category: ComponentCategory.BASIC_UI,
   version: '1.0.0',
   icon: '🎬',
-  description: '视频区块，支持本地视频/YouTube/Bilibili嵌入',
+  description: tf('视频区块，支持本地视频/YouTube/Bilibili嵌入'),
 
   renderer: VideoBlockRenderer as React.FC<Record<string, unknown>>,
 

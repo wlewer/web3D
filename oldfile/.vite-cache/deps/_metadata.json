@@ -1,0 +1,386 @@
+{
+  "hash": "331aca47",
+  "configHash": "4e1b39f6",
+  "lockfileHash": "3990a587",
+  "browserHash": "c008dfc5",
+  "optimized": {
+    "@ant-design/icons": {
+      "src": "../../../../node_modules/@ant-design/icons/es/index.js",
+      "file": "@ant-design_icons.js",
+      "fileHash": "f3d8ff2a",
+      "needsInterop": false
+    },
+    "@playcanvas/splat-transform": {
+      "src": "../../../../node_modules/@playcanvas/splat-transform/dist/index.mjs",
+      "file": "@playcanvas_splat-transform.js",
+      "fileHash": "fa20d540",
+      "needsInterop": false
+    },
+    "@react-three/drei": {
+      "src": "../../../../node_modules/@react-three/drei/index.js",
+      "file": "@react-three_drei.js",
+      "fileHash": "3727738b",
+      "needsInterop": false
+    },
+    "@react-three/fiber": {
+      "src": "../../../../node_modules/@react-three/fiber/dist/react-three-fiber.esm.js",
+      "file": "@react-three_fiber.js",
+      "fileHash": "6b2cbf53",
+      "needsInterop": false
+    },
+    "@refinedev/core": {
+      "src": "../../../../node_modules/@refinedev/core/dist/index.mjs",
+      "file": "@refinedev_core.js",
+      "fileHash": "8f4eee98",
+      "needsInterop": false
+    },
+    "@sparkjsdev/spark": {
+      "src": "../../../../node_modules/@sparkjsdev/spark/dist/spark.module.js",
+      "file": "@sparkjsdev_spark.js",
+      "fileHash": "8eb88ebe",
+      "needsInterop": false
+    },
+    "@tanstack/react-query": {
+      "src": "../../../../node_modules/@tanstack/react-query/build/lib/index.mjs",
+      "file": "@tanstack_react-query.js",
+      "fileHash": "8b36b54f",
+      "needsInterop": false
+    },
+    "@threepipe/plugin-tweakpane-editor": {
+      "src": "../../../../node_modules/@threepipe/plugin-tweakpane-editor/dist/index.mjs",
+      "file": "@threepipe_plugin-tweakpane-editor.js",
+      "fileHash": "23f86606",
+      "needsInterop": false
+    },
+    "@threepipe/plugin-tweakpane": {
+      "src": "../../../../node_modules/@threepipe/plugin-tweakpane/dist/index.mjs",
+      "file": "@threepipe_plugin-tweakpane.js",
+      "fileHash": "7607787a",
+      "needsInterop": false
+    },
+    "@tweenjs/tween.js": {
+      "src": "../../../../node_modules/@tweenjs/tween.js/dist/tween.esm.js",
+      "file": "@tweenjs_tween__js.js",
+      "fileHash": "2c1375d2",
+      "needsInterop": false
+    },
+    "antd": {
+      "src": "../../../../node_modules/antd/es/index.js",
+      "file": "antd.js",
+      "fileHash": "fe0364be",
+      "needsInterop": false
+    },
+    "antd/locale/en_US": {
+      "src": "../../../../node_modules/antd/locale/en_US.js",
+      "file": "antd_locale_en_US.js",
+      "fileHash": "939ca36d",
+      "needsInterop": true
+    },
+    "antd/locale/zh_CN": {
+      "src": "../../../../node_modules/antd/locale/zh_CN.js",
+      "file": "antd_locale_zh_CN.js",
+      "fileHash": "9cbdfcbf",
+      "needsInterop": true
+    },
+    "axios": {
+      "src": "../../../../node_modules/axios/index.js",
+      "file": "axios.js",
+      "fileHash": "73679401",
+      "needsInterop": false
+    },
+    "dayjs": {
+      "src": "../../../../node_modules/dayjs/dayjs.min.js",
+      "file": "dayjs.js",
+      "fileHash": "1ffb7b8c",
+      "needsInterop": true
+    },
+    "dayjs/plugin/relativeTime": {
+      "src": "../../../../node_modules/dayjs/plugin/relativeTime.js",
+      "file": "dayjs_plugin_relativeTime.js",
+      "fileHash": "06ee6a86",
+      "needsInterop": true
+    },
+    "echarts": {
+      "src": "../../../../node_modules/echarts/index.js",
+      "file": "echarts.js",
+      "fileHash": "4cf4d0b6",
+      "needsInterop": false
+    },
+    "jszip": {
+      "src": "../../../../node_modules/jszip/dist/jszip.min.js",
+      "file": "jszip.js",
+      "fileHash": "34cd398d",
+      "needsInterop": true
+    },
+    "playcanvas": {
+      "src": "../../../../node_modules/playcanvas/build/playcanvas.dbg/src/index.js",
+      "file": "playcanvas.js",
+      "fileHash": "3e9c9e34",
+      "needsInterop": false
+    },
+    "react-dnd-html5-backend": {
+      "src": "../../../../node_modules/react-dnd-html5-backend/dist/index.js",
+      "file": "react-dnd-html5-backend.js",
+      "fileHash": "23ea5725",
+      "needsInterop": false
+    },
+    "react-dnd": {
+      "src": "../../../../node_modules/react-dnd/dist/index.js",
+      "file": "react-dnd.js",
+      "fileHash": "c9de19ed",
+      "needsInterop": false
+    },
+    "react-dom": {
+      "src": "../../../../node_modules/react-dom/index.js",
+      "file": "react-dom.js",
+      "fileHash": "c04ee8a9",
+      "needsInterop": true
+    },
+    "react-dom/client": {
+      "src": "../../../../node_modules/react-dom/client.js",
+      "file": "react-dom_client.js",
+      "fileHash": "d201dc07",
+      "needsInterop": true
+    },
+    "react-markdown": {
+      "src": "../../../../node_modules/react-markdown/src/react-markdown.js",
+      "file": "react-markdown.js",
+      "fileHash": "dd57a204",
+      "needsInterop": true
+    },
+    "react-router-dom": {
+      "src": "../../../../node_modules/react-router-dom/dist/index.mjs",
+      "file": "react-router-dom.js",
+      "fileHash": "96de9498",
+      "needsInterop": false
+    },
+    "react": {
+      "src": "../../../../node_modules/react/index.js",
+      "file": "react.js",
+      "fileHash": "df812c51",
+      "needsInterop": true
+    },
+    "react/jsx-dev-runtime": {
+      "src": "../../../../node_modules/react/jsx-dev-runtime.js",
+      "file": "react_jsx-dev-runtime.js",
+      "fileHash": "d1207b2e",
+      "needsInterop": true
+    },
+    "react/jsx-runtime": {
+      "src": "../../../../node_modules/react/jsx-runtime.js",
+      "file": "react_jsx-runtime.js",
+      "fileHash": "2604efbc",
+      "needsInterop": true
+    },
+    "rehype-highlight": {
+      "src": "../../../../node_modules/rehype-highlight/index.js",
+      "file": "rehype-highlight.js",
+      "fileHash": "496da174",
+      "needsInterop": false
+    },
+    "remark-gfm": {
+      "src": "../../../../node_modules/remark-gfm/index.js",
+      "file": "remark-gfm.js",
+      "fileHash": "88590135",
+      "needsInterop": true
+    },
+    "three": {
+      "src": "../../../../node_modules/three/build/three.module.js",
+      "file": "three.js",
+      "fileHash": "a3a7c1b4",
+      "needsInterop": false
+    },
+    "three/addons/controls/OrbitControls.js": {
+      "src": "../../../../node_modules/three/examples/jsm/controls/OrbitControls.js",
+      "file": "three_addons_controls_OrbitControls__js.js",
+      "fileHash": "99b2187b",
+      "needsInterop": false
+    },
+    "three/addons/loaders/DRACOLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/DRACOLoader.js",
+      "file": "three_addons_loaders_DRACOLoader__js.js",
+      "fileHash": "fdae6e87",
+      "needsInterop": false
+    },
+    "three/addons/loaders/GLTFLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/GLTFLoader.js",
+      "file": "three_addons_loaders_GLTFLoader__js.js",
+      "fileHash": "48a1f486",
+      "needsInterop": false
+    },
+    "three/addons/loaders/MTLLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/MTLLoader.js",
+      "file": "three_addons_loaders_MTLLoader__js.js",
+      "fileHash": "25a44b88",
+      "needsInterop": false
+    },
+    "three/addons/loaders/OBJLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/OBJLoader.js",
+      "file": "three_addons_loaders_OBJLoader__js.js",
+      "fileHash": "6573ac4c",
+      "needsInterop": false
+    },
+    "three/addons/loaders/STLLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/STLLoader.js",
+      "file": "three_addons_loaders_STLLoader__js.js",
+      "fileHash": "24db8c2e",
+      "needsInterop": false
+    },
+    "three/addons/postprocessing/EffectComposer.js": {
+      "src": "../../../../node_modules/three/examples/jsm/postprocessing/EffectComposer.js",
+      "file": "three_addons_postprocessing_EffectComposer__js.js",
+      "fileHash": "83b8e87d",
+      "needsInterop": false
+    },
+    "three/addons/postprocessing/OutputPass.js": {
+      "src": "../../../../node_modules/three/examples/jsm/postprocessing/OutputPass.js",
+      "file": "three_addons_postprocessing_OutputPass__js.js",
+      "fileHash": "41ac8160",
+      "needsInterop": false
+    },
+    "three/addons/postprocessing/RenderPass.js": {
+      "src": "../../../../node_modules/three/examples/jsm/postprocessing/RenderPass.js",
+      "file": "three_addons_postprocessing_RenderPass__js.js",
+      "fileHash": "b40c1d6e",
+      "needsInterop": false
+    },
+    "three/addons/postprocessing/UnrealBloomPass.js": {
+      "src": "../../../../node_modules/three/examples/jsm/postprocessing/UnrealBloomPass.js",
+      "file": "three_addons_postprocessing_UnrealBloomPass__js.js",
+      "fileHash": "77f7f4b6",
+      "needsInterop": false
+    },
+    "three/examples/jsm/controls/FlyControls.js": {
+      "src": "../../../../node_modules/three/examples/jsm/controls/FlyControls.js",
+      "file": "three_examples_jsm_controls_FlyControls__js.js",
+      "fileHash": "59a8c867",
+      "needsInterop": false
+    },
+    "three/examples/jsm/controls/OrbitControls.js": {
+      "src": "../../../../node_modules/three/examples/jsm/controls/OrbitControls.js",
+      "file": "three_examples_jsm_controls_OrbitControls__js.js",
+      "fileHash": "a38b80a6",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/GLTFLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/GLTFLoader.js",
+      "file": "three_examples_jsm_loaders_GLTFLoader__js.js",
+      "fileHash": "7a0dea13",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/MTLLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/MTLLoader.js",
+      "file": "three_examples_jsm_loaders_MTLLoader__js.js",
+      "fileHash": "bc8ef1b2",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/OBJLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/OBJLoader.js",
+      "file": "three_examples_jsm_loaders_OBJLoader__js.js",
+      "fileHash": "b7413ca3",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/PLYLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/PLYLoader.js",
+      "file": "three_examples_jsm_loaders_PLYLoader__js.js",
+      "fileHash": "1818c6b9",
+      "needsInterop": false
+    },
+    "three/examples/jsm/loaders/STLLoader.js": {
+      "src": "../../../../node_modules/three/examples/jsm/loaders/STLLoader.js",
+      "file": "three_examples_jsm_loaders_STLLoader__js.js",
+      "fileHash": "0beacf95",
+      "needsInterop": false
+    },
+    "threepipe": {
+      "src": "../../../../node_modules/threepipe/dist/index.mjs",
+      "file": "threepipe.js",
+      "fileHash": "0d43acac",
+      "needsInterop": false
+    },
+    "zustand": {
+      "src": "../../../../node_modules/zustand/esm/index.mjs",
+      "file": "zustand.js",
+      "fileHash": "60cbb11b",
+      "needsInterop": false
+    }
+  },
+  "chunks": {
+    "CopyShader-vT5RnGfi": {
+      "file": "CopyShader-vT5RnGfi.js",
+      "isDynamicEntry": false
+    },
+    "GLTFLoader-CFPPmIey": {
+      "file": "GLTFLoader-CFPPmIey.js",
+      "isDynamicEntry": false
+    },
+    "Pass-D1miWsXi": {
+      "file": "Pass-D1miWsXi.js",
+      "isDynamicEntry": false
+    },
+    "browser-external_module-CGZzmvq-": {
+      "file": "browser-external_module-CGZzmvq-.js",
+      "isDynamicEntry": true
+    },
+    "chunk-YKewjYmz": {
+      "file": "chunk-YKewjYmz.js",
+      "isDynamicEntry": false
+    },
+    "common-DkkEW_6i": {
+      "file": "common-DkkEW_6i.js",
+      "isDynamicEntry": false
+    },
+    "extends-CPKVP4cC": {
+      "file": "extends-CPKVP4cC.js",
+      "isDynamicEntry": false
+    },
+    "hls-BLNwIzKe": {
+      "file": "hls-BLNwIzKe.js",
+      "isDynamicEntry": false
+    },
+    "lib-BzVr_cXX": {
+      "file": "lib-BzVr_cXX.js",
+      "isDynamicEntry": false
+    },
+    "objectSpread2-YCVbRhvn": {
+      "file": "objectSpread2-YCVbRhvn.js",
+      "isDynamicEntry": false
+    },
+    "prop-types-CBfPVQ5p": {
+      "file": "prop-types-CBfPVQ5p.js",
+      "isDynamicEntry": false
+    },
+    "react-dom-C9TsHkEy": {
+      "file": "react-dom-C9TsHkEy.js",
+      "isDynamicEntry": false
+    },
+    "react-three-fiber.esm-B3OlnME6": {
+      "file": "react-three-fiber.esm-B3OlnME6.js",
+      "isDynamicEntry": false
+    },
+    "ref-D36G1HS0": {
+      "file": "ref-D36G1HS0.js",
+      "isDynamicEntry": false
+    },
+    "shim-CjsWaRQ_": {
+      "file": "shim-CjsWaRQ_.js",
+      "isDynamicEntry": false
+    },
+    "src-BUgs48Ii": {
+      "file": "src-BUgs48Ii.js",
+      "isDynamicEntry": false
+    },
+    "three.module-BohjwL2s": {
+      "file": "three.module-BohjwL2s.js",
+      "isDynamicEntry": false
+    },
+    "unist-util-visit-parents-BPHHVsVs": {
+      "file": "unist-util-visit-parents-BPHHVsVs.js",
+      "isDynamicEntry": false
+    },
+    "vision_bundle-CC0b8UpV": {
+      "file": "vision_bundle-CC0b8UpV.js",
+      "isDynamicEntry": true
+    }
+  }
+}

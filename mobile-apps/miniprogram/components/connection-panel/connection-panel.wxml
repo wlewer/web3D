@@ -1,0 +1,99 @@
+<view class="conn-overlay {{show ? 'show' : ''}}" bindtap="close">
+  <view class="conn-panel {{show ? 'show' : ''}}" catchtap="noop">
+    <view class="panel-handle">
+      <view class="handle-bar"></view>
+    </view>
+
+    <view class="panel-header">
+      <text class="panel-title">服务器连接</text>
+      <view class="panel-close" bindtap="close">
+        <text class="close-icon">✕</text>
+      </view>
+    </view>
+
+    <!-- 环境 -->
+    <view class="section-block">
+      <view class="section-label-row">
+        <text class="section-icon">🧭</text>
+        <text class="section-label">运行环境</text>
+      </view>
+      <view class="env-row">
+        <text class="env-badge env-{{envVersion}}">{{envLabel}}</text>
+        <text class="env-api text-xs text-muted">{{currentApi}}</text>
+      </view>
+      <view class="warn-row" wx:if="{{isPlaceholder}}">
+        <text class="warn-text">⚠️ 生产地址仍是占位符（REPLACE-ME），发布前必须在 utils/config.js 改成真实 https 域名</text>
+      </view>
+      <view class="warn-row" wx:if="{{envVersion !== 'develop'}}">
+        <text class="warn-text">⚠️ 非开发版：web-view 的域名必须已在小程序后台登记为「业务域名」，且必须是 https</text>
+      </view>
+    </view>
+
+    <view class="divider"></view>
+
+    <!-- API 地址 -->
+    <view class="section-block">
+      <view class="section-label-row">
+        <text class="section-icon">🔗</text>
+        <text class="section-label">API 地址</text>
+      </view>
+      <input
+        class="conn-input"
+        value="{{apiInput}}"
+        placeholder="例如 http://192.168.1.10:8000"
+        placeholder-class="conn-input-ph"
+        bindinput="onInput"
+        confirm-type="done"
+      />
+      <view class="conn-actions">
+        <view class="conn-btn conn-btn-ghost" bindtap="onReset">恢复默认</view>
+        <view class="conn-btn conn-btn-ghost" bindtap="onTest">测试连接</view>
+        <view class="conn-btn conn-btn-primary" bindtap="onSave">保存</view>
+      </view>
+      <view class="test-row" wx:if="{{testText}}">
+        <text class="test-text {{testOk ? 'ok' : 'bad'}}">{{testText}}</text>
+      </view>
+      <view class="hint-row">
+        <text class="hint-text">真机调试：填电脑局域网 IP（开发者工具「真机调试」面板可查看）</text>
+      </view>
+    </view>
+
+    <view class="divider"></view>
+
+    <!-- 渲染引擎 -->
+    <view class="section-block">
+      <view class="section-label-row">
+        <text class="section-icon">🧬</text>
+        <text class="section-label">渲染引擎</text>
+      </view>
+      <view class="engine-list">
+        <view
+          class="engine-item {{engine === 'v26' ? 'active' : ''}}"
+          data-engine="v26"
+          bindtap="onEngineSelect"
+        >
+          <view class="engine-left">
+            <text class="engine-name">Viewer26（推荐）</text>
+            <text class="engine-desc text-xs text-muted">四层微尘渐进 · m26 移动端画质治理</text>
+          </view>
+          <view class="engine-check" wx:if="{{engine === 'v26'}}"><text class="check-mark">✓</text></view>
+        </view>
+        <view
+          class="engine-item {{engine === 'legacy' ? 'active' : ''}}"
+          data-engine="legacy"
+          bindtap="onEngineSelect"
+        >
+          <view class="engine-left">
+            <text class="engine-name">旧版引擎（逃生）</text>
+            <text class="engine-desc text-xs text-muted">仅在 Viewer26 异常时临时回退</text>
+          </view>
+          <view class="engine-check" wx:if="{{engine === 'legacy'}}"><text class="check-mark">✓</text></view>
+        </view>
+      </view>
+    </view>
+
+    <view class="hint-row">
+      <text class="hint-text">引擎切换对下次打开的查看器生效</text>
+    </view>
+  </view>
+</view>

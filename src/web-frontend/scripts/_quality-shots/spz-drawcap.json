@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "stages": [
+    "⚡ SPZ 骨架就绪：20.6 万点（视口已接）",
+    "⚡ 轮廓剪影 20.6 万点已上屏（完整轮廓独占 1.4s）",
+    "✅ 轮廓骨架完整（实测完整度 91.8% ≥ 80% · 像素覆盖 98.8% 保持颗粒）",
+    "🎨 纹理浮现：颗粒收细（0.9s）…",
+    "✅ 纹理完成 → 真高斯泼溅接续",
+    "🌊 L4 路径【numSplats 水位渐现】：20623 → 206232（2.6s 逐层浮现）"
+  ],
+  "cov": {
+    "kind": "ply",
+    "skelCov": 0.8224,
+    "pixCov": 0.6502,
+    "availableCov": 1,
+    "map": "     ##   ##    \n    ########    \n    ########    \n    ########    \n    ########    \n     #######    \n     ######     \n    ########    \n    ########    \n ############## \n ############## \n ############## \n ############## \n  ############  \n   ###########  \n   ##########   \n",
+    "silPx": 260625,
+    "dotPx": 1.3,
+    "drawnPts": 206232
+  },
+  "drawRange": 123573,
+  "parsed": 206232,
+  "total": 206232,
+  "covHit": false,
+  "truncated": true,
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}

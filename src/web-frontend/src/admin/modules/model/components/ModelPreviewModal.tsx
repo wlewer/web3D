@@ -11,13 +11,14 @@ const FRAME_DELAYS = [500, 1500, 3000, 5000, 8000];
  *      GLB/GLTF/PLY/SPZ/Splat 等多格式支持
  *   3. 自动居中镜头，标注流式标签
  */
-import React, { useRef, useEffect, useState, useMemo, useCallback } from 'react';
-import { Modal, Tag, Button, message, Tooltip } from 'antd';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
+import { Modal, Tag, Button } from 'antd';
+import { message } from '@/shared/message';
 import { DownloadOutlined, LoadingOutlined, EyeOutlined } from '@ant-design/icons';
 import { UniversalGaussianCardV2 } from '@/components/3d/UniversalGaussianCardV2';
 import { modelApi } from '@/admin/modules/model/api';
-
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
+import { tf } from '@/i18n/dict';
 
 // 将后端文件路径转换为浏览器可访问的URL
 const resolveModelUrl = (url?: string): string => {
@@ -51,7 +52,9 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   useEffect(() => {
     if (visible && model?.id && !fetchRef.current) {
       fetchRef.current = true;
-      modelApi.getById(model.id).then(res => setFullModelData(res.data)).catch(() => {});
+      // 失败留痕：拿不到 metadataJson 时预览信息会缺项，静默会让排查无从下手
+      modelApi.getById(model.id).then(res => setFullModelData(res.data))
+        .catch((err) => console.warn('获取模型完整数据失败（预览将缺少 metadataJson）:', err));
     }
     if (!visible) {
       fetchRef.current = false;
@@ -73,7 +76,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
   const streamUrl = effectiveModel.streamUrl || effectiveModel.stream_url || '';
   const hasStreaming = !!(effectiveModel.hasStreaming || streamUrl);
   const format = (effectiveModel.format || '').toLowerCase();
-  const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj'];
+  const supportedFormats = ['glb', 'gltf', 'ply', 'splat', 'spz', 'stl', 'obj', 'sog'];
 
   // ★ 读取模型变换参数（用于修复倒立模型）
   //    axios 拦截器自动 snake_case → camelCase，所以后端 metadata_json 在前端是 metadataJson
@@ -83,18 +86,27 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     return rc.modelTransform || null;
   }, [effectiveModel]);
 
+  // ★ 动态解析渲染引擎：默认使用全局 stable 的 iframe 引擎（后台可配置/绑定），
+  //   不再硬编码 supersplat-viewer26，确保「引擎版本/菜单渲染引擎绑定」真正生效
+  const { base: resolvedViewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
+
   // 流式 Viewer URL 构建（PlayCanvas，最佳 GSplat 渲染）
   const streamViewerUrl = useMemo(() => {
     if (!streamUrl && !modelUrl) return '';
     // 如果已有 streamUrl 直接用，否则自动从 modelUrl 推断 meta.json
     const contentUrl = streamUrl || modelUrl.replace(/\/[^/]+\.(ply|spz|splat)$/, '/meta.json');
-    let url = `${VIEWER_BASE}?content=${encodeURIComponent(contentUrl)}&ministats=true`;
+    // ★ Hook 已返回含入口的完整路径；仍在解析时（base 为空）不构造，交给上层 loading 守卫
+    const base = resolvedViewerBase;
+    if (!base) return '';
+    // ★ 2026-11-08：不再加 `&ministats=true` —— 预览弹窗左下角那堆 Splats/Frame/GPU/VRAM 对用户无用，
+    //   且会压住画面；按需渲染不依赖它（无 ministats 时只在相机变化/流式新数据时出帧）。
+    let url = `${base}?content=${encodeURIComponent(contentUrl)}`;
     // ★ 传入 modelTransform（用于修正方向/位置/缩放）
     if (modelTransform) {
       url += `&modelTransform=${encodeURIComponent(JSON.stringify(modelTransform))}`;
     }
     return url;
-  }, [streamUrl, modelUrl, modelTransform]);
+  }, [streamUrl, modelUrl, modelTransform, resolvedViewerBase]);
 
   // 流式加载完成后自动居中镜头（递增延迟 frame，确保不同大小的模型都能准确定位）
   useEffect(() => {
@@ -133,7 +145,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
       a.href = streamUrl || modelUrl;
       a.download = model.name || 'model';
       a.click();
-      message.success('开始下载');
+      message.success(tf('开始下载'));
     }
   };
 
@@ -143,13 +155,14 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <span>🎨 3D模型预览</span>
       <Tag color="blue">{model.format?.toUpperCase() || '未知'}</Tag>
-      {hasStreaming && <Tag color="purple" icon={<EyeOutlined />}>流式渲染</Tag>}
-      {model.status === 'approved' && <Tag color="green">已审核</Tag>}
+      {hasStreaming && <Tag color="purple" icon={<EyeOutlined />}>{tf('流式渲染')}</Tag>}
+      {model.status === 'approved' && <Tag color="green">{tf('已审核')}</Tag>}
     </div>
   );
 
   // 流式格式 + 支持 → 使用 PlayCanvas Viewer
-  const showStreaming = hasStreaming && streamViewerUrl;
+  // ★ 引擎 base 解析完成前（viewerLoading）显示 loading 骨架，避免首帧回退 URL 再换源导致的重加载闪烁
+  const showStreaming = hasStreaming && streamViewerUrl && !viewerLoading;
 
   return (
     <Modal
@@ -171,26 +184,25 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
         gap: '6px 16px', fontSize: 13,
       }}>
         <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          <strong>模型名称：</strong>{model.name}
+          <strong>{tf('模型名称：')}</strong>{model.name}
         </div>
-        <div><strong>文件大小：</strong>{formatFileSize(model.fileSize)}</div>
-        <div><strong>分类：</strong>{model.category === 'other' ? '其他' : model.category}</div>
-        <div><strong>创建时间：</strong>{new Date(model.createdAt).toLocaleString('zh-CN')}</div>
+        <div><strong>{tf('文件大小：')}</strong>{formatFileSize(model.fileSize)}</div>
+        <div><strong>{tf('分类：')}</strong>{model.category === 'other' ? '其他' : model.category}</div>
+        <div><strong>{tf('创建时间：')}</strong>{new Date(model.createdAt).toLocaleString('zh-CN')}</div>
       </div>
 
-      {hasStreaming && (
-        <div style={{
-          marginBottom: 10, padding: '6px 12px', fontSize: 12,
-          background: 'linear-gradient(135deg, #667eea10, #764ba210)',
-          borderRadius: 6, border: '1px solid rgba(102,126,234,0.15)',
-          color: 'rgba(255,255,255,0.65)',
-        }}>
-          🚀 <b>流式渲染模式</b>：渐进式 LOD 加载，首帧极速呈现，体验更佳
-        </div>
-      )}
-
       {/* ===== 3D 预览区域 ===== */}
-      {showStreaming ? (
+      {viewerLoading && hasStreaming ? (
+        /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
+        <div style={{
+          width: '100%', height: 480, background: '#0a0a14', borderRadius: 8,
+          display: 'flex', flexDirection: 'column', gap: 12,
+          alignItems: 'center', justifyContent: 'center', color: '#888',
+        }}>
+          <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
+          <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
+        </div>
+      ) : showStreaming ? (
         <div style={{
           width: '100%', height: 480, background: '#000', borderRadius: 8,
           overflow: 'hidden', position: 'relative',
@@ -203,7 +215,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
               background: '#0a0a14', color: '#888',
             }}>
               <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
-              <span style={{ fontSize: 13 }}>流式加载中（渐进式 LOD）...</span>
+              <span style={{ fontSize: 13 }}>{tf('流式加载中（渐进式 LOD）...')}</span>
             </div>
           )}
           <iframe
@@ -212,15 +224,6 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             allow="xr-spatial-tracking; fullscreen"
           />
-          <div style={{
-            position: 'absolute', bottom: 10, right: 10, zIndex: 10,
-            background: 'rgba(0,0,0,0.7)', color: '#fff',
-            padding: '6px 10px', borderRadius: 4, fontSize: 11,
-            pointerEvents: 'none',
-          }}>
-            🖱️ 拖拽旋转 · 滚轮缩放 · 右键平移
-            {viewerReady && <span style={{ marginLeft: 8, color: '#52c41a' }}>● 流式</span>}
-          </div>
         </div>
       ) : modelUrl && supportedFormats.includes(format) ? (
         /* 无流式 → 回退 Three.js 渲染 */
@@ -235,15 +238,6 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
             autoCenter={true}
             modelTransform={modelTransform || undefined}
           />
-          <div style={{
-            position: 'absolute', bottom: 10, right: 10,
-            background: 'rgba(0,0,0,0.7)', color: '#fff',
-            padding: '6px 12px', borderRadius: 4, fontSize: 12,
-            pointerEvents: 'none', zIndex: 10,
-          }}>
-            🖱️ 拖拽旋转 · 滚轮缩放 · 右键平移
-            <span style={{ marginLeft: 8, color: '#faad14' }}>● 标准渲染</span>
-          </div>
         </div>
       ) : modelUrl ? (
         <div style={{
@@ -266,7 +260,7 @@ export const ModelPreviewModal: React.FC<ModelPreviewModalProps> = ({
           flexDirection: 'column', gap: 16,
         }}>
           <div style={{ fontSize: 64 }}>❌</div>
-          <div style={{ fontSize: 16, color: '#666' }}>模型文件地址无效</div>
+          <div style={{ fontSize: 16, color: '#666' }}>{tf('模型文件地址无效')}</div>
         </div>
       )}
     </Modal>

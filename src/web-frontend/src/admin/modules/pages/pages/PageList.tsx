@@ -9,18 +9,8 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import {
-  Table,
-  Button,
-  Space,
-  Tag,
-  Popconfirm,
-  message,
-  Input,
-  Modal,
-  Form,
-  Card,
-} from 'antd';
+import { Button, Space, Tag, Popconfirm, Input, Modal, Form, Card } from 'antd';
+import { message } from '@/shared/message';
 import {
   PlusOutlined,
   EditOutlined,
@@ -30,20 +20,18 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import type { TableColumnsType } from 'antd';
+import UnifiedTable from '@/admin/components/UnifiedTable';
 import { pageApi } from '../api';
 import type { IPage, PageStatus } from '../types';
+import { tf } from '@/i18n/dict';
 
 /** 状态映射 */
 const statusMap: Record<PageStatus, { color: string; text: string }> = {
-  draft: { color: 'gold', text: '草稿' },
-  published: { color: 'green', text: '已发布' },
-  archived: { color: 'default', text: '已归档' },
+  draft: { color: 'gold', text: tf('草稿') },
+  published: { color: 'green', text: tf('已发布') },
+  archived: { color: 'default', text: tf('已归档') },
 };
 
-/**
- * PageList - 页面列表页
- */
 const PageList: React.FC = () => {
   const navigate = useNavigate();
 
@@ -61,7 +49,7 @@ const PageList: React.FC = () => {
       setPages(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       console.error('获取页面列表失败:', error);
-      message.error('获取页面列表失败');
+      message.error(tf('获取页面列表失败'));
     } finally {
       setLoading(false);
     }
@@ -81,19 +69,16 @@ const PageList: React.FC = () => {
       });
 
       const newPage = response.data;
-      message.success('页面创建成功');
+      message.success(tf('页面创建成功'));
       setCreateModalVisible(false);
       createForm.resetFields();
-
-      // 跳转到编辑器
       navigate(`/editor/${newPage.id}`);
     } catch (error: unknown) {
       if (error && typeof error === 'object' && 'errorFields' in error) {
-        // 表单验证错误，不显示消息
         return;
       }
       console.error('创建页面失败:', error);
-      message.error('创建页面失败');
+      message.error(tf('创建页面失败'));
     }
   }, [createForm, navigate]);
 
@@ -110,11 +95,11 @@ const PageList: React.FC = () => {
     async (pageId: string) => {
       try {
         await pageApi.publish(pageId);
-        message.success('页面已发布');
+        message.success(tf('页面已发布'));
         fetchPages();
       } catch (error) {
         console.error('发布失败:', error);
-        message.error('发布失败');
+        message.error(tf('发布失败'));
       }
     },
     [fetchPages],
@@ -125,11 +110,11 @@ const PageList: React.FC = () => {
     async (pageId: string) => {
       try {
         await pageApi.delete(pageId);
-        message.success('页面已删除');
+        message.success(tf('页面已删除'));
         fetchPages();
       } catch (error) {
         console.error('删除失败:', error);
-        message.error('删除失败');
+        message.error(tf('删除失败'));
       }
     },
     [fetchPages],
@@ -145,11 +130,11 @@ const PageList: React.FC = () => {
     : pages;
 
   // 表格列配置
-  const columns: TableColumnsType<IPage> = [
+  const columns = [
     {
-      title: '页面标题',
-      dataIndex: 'title',
       key: 'title',
+      title: tf('页面标题'),
+      dataIndex: 'title',
       render: (title: string, record: IPage) => (
         <Button type="link" onClick={() => handleEdit(record.id)} style={{ padding: 0 }}>
           {title}
@@ -157,9 +142,9 @@ const PageList: React.FC = () => {
       ),
     },
     {
+      key: 'slug',
       title: 'Slug',
       dataIndex: 'slug',
-      key: 'slug',
       width: 180,
       render: (slug: string) => (
         <span style={{ fontFamily: 'monospace', fontSize: 12, color: '#8c8c8c' }}>
@@ -168,9 +153,9 @@ const PageList: React.FC = () => {
       ),
     },
     {
-      title: '状态',
-      dataIndex: 'status',
       key: 'status',
+      title: tf('状态'),
+      dataIndex: 'status',
       width: 100,
       render: (status: PageStatus) => {
         const map = statusMap[status] || { color: 'default', text: status };
@@ -178,26 +163,24 @@ const PageList: React.FC = () => {
       },
     },
     {
-      title: '创建时间',
-      dataIndex: 'created_at',
       key: 'created_at',
+      title: tf('创建时间'),
+      dataIndex: 'created_at',
       width: 180,
-      render: (date: string) =>
-        date ? new Date(date).toLocaleString('zh-CN') : '-',
+      render: (date: string) => (date ? new Date(date).toLocaleString('zh-CN') : '-'),
     },
     {
-      title: '更新时间',
-      dataIndex: 'updated_at',
       key: 'updated_at',
+      title: tf('更新时间'),
+      dataIndex: 'updated_at',
       width: 180,
-      render: (date: string) =>
-        date ? new Date(date).toLocaleString('zh-CN') : '-',
+      render: (date: string) => (date ? new Date(date).toLocaleString('zh-CN') : '-'),
     },
     {
-      title: '操作',
       key: 'actions',
+      title: tf('操作'),
       width: 220,
-      render: (_, record: IPage) => (
+      render: (_: unknown, record: IPage) => (
         <Space size={4}>
           <Button
             type="link"
@@ -218,8 +201,8 @@ const PageList: React.FC = () => {
             </Button>
           )}
           <Popconfirm
-            title="确定删除此页面？"
-            description="删除后不可恢复"
+            title={tf('确定删除此页面？')}
+            description={tf('删除后不可恢复')}
             onConfirm={() => handleDelete(record.id)}
             okText="确定"
             cancelText="取消"
@@ -235,46 +218,48 @@ const PageList: React.FC = () => {
 
   return (
     <div>
-      <Card
-        title="页面管理"
-        extra={
-          <Space>
+      <Card styles={{ body: { padding: 0 } }}>
+        <UnifiedTable<IPage>
+          storageKey="admin_page_list"
+          rowKey="id"
+          columns={columns}
+          dataSource={filteredPages}
+          loading={loading}
+          pagination={{
+            pageSize: 20,
+            showTotal: (total) => `共 ${total} 个页面`,
+          }}
+          toolbar={(
             <Input
-              placeholder="搜索页面标题或Slug..."
+              placeholder={tf('搜索页面标题或Slug...')}
               prefix={<SearchOutlined />}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               style={{ width: 240 }}
               allowClear
             />
-            <Button icon={<ReloadOutlined />} onClick={fetchPages}>
-              刷新
-            </Button>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              onClick={() => setCreateModalVisible(true)}
-            >
-              新建页面
-            </Button>
-          </Space>
-        }
-      >
-        <Table
-          columns={columns}
-          dataSource={filteredPages}
-          rowKey="id"
-          loading={loading}
-          pagination={{
-            pageSize: 20,
-            showTotal: (total) => `共 ${total} 个页面`,
-          }}
+          )}
+          actions={(
+            <Space>
+              <Button icon={<ReloadOutlined />} onClick={fetchPages}>
+                刷新
+              </Button>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setCreateModalVisible(true)}
+              >
+                新建页面
+              </Button>
+            </Space>
+          )}
+          emptyText="暂无页面"
         />
       </Card>
 
       {/* 新建页面弹窗 */}
       <Modal
-        title="新建页面"
+        title={tf('新建页面')}
         open={createModalVisible}
         onOk={handleCreate}
         onCancel={() => {
@@ -287,10 +272,10 @@ const PageList: React.FC = () => {
         <Form form={createForm} layout="vertical">
           <Form.Item
             name="title"
-            label="页面标题"
-            rules={[{ required: true, message: '请输入页面标题' }]}
+            label={tf('页面标题')}
+            rules={[{ required: true, message: tf('请输入页面标题') }]}
           >
-            <Input placeholder="例如：产品展示页" />
+            <Input placeholder={tf('例如：产品展示页')} />
           </Form.Item>
           <Form.Item
             name="slug"
@@ -298,11 +283,11 @@ const PageList: React.FC = () => {
             rules={[
               {
                 pattern: /^[a-z0-9-]*$/,
-                message: 'Slug只能包含小写字母、数字和连字符',
+                message: tf('Slug只能包含小写字母、数字和连字符'),
               },
             ]}
           >
-            <Input placeholder="例如：product-showcase（留空自动生成）" />
+            <Input placeholder={tf('例如：product-showcase（留空自动生成）')} />
           </Form.Item>
         </Form>
       </Modal>

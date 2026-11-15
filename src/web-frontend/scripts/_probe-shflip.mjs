@@ -1,0 +1,15 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 1000, height: 640 } });
+await p.goto(`http://localhost:5173/webgpu-splat-demo.html?bundle=${encodeURIComponent("/vrlab-assets/euro-living/webgpu-bundle.bin")}&sh=1`, { waitUntil: "domcontentloaded", timeout: 120000 });
+await p.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 120000, polling: 300 });
+await sleep(8000);
+const px = await p.evaluate(() => window.__splatCountPixels(4));
+const sh = await p.evaluate(() => window.__splatSharpness(4));
+const d = await p.evaluate(() => window.__splatDemo);
+console.log(`sh=1(符号翻转): fps=${d?.fps} 平均亮度=${px.meanLuma} 锐利度=${sh.grad} 非清屏=${(px.ratio*100).toFixed(1)}%`);
+await p.screenshot({ path: "test-artifacts/webgpu-sh-flip.png" });
+await b.close();

@@ -3,8 +3,7 @@ Web3D Backend - LOD减面服务
 LOD Generator: generate multi-level LOD models via quadric decimation
 """
 import os
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List, Optional, Dict, Any
 from loguru import logger
 

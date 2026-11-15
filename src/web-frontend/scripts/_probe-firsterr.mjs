@@ -1,0 +1,13 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 800, height: 500 } });
+const msgs = [];
+p.on("console", m => msgs.push(m.type()+": "+m.text()));
+await p.goto(`http://localhost:5173/gpu-lab?wgTiles=${encodeURIComponent("/vrlab-tiles/euro-living/webgpu-tiles.json")}&cam=1.35,1.51,4.59,4.49,1.51,-1.72&fov=75&dpr=1`, { waitUntil: "domcontentloaded", timeout: 120000 });
+await sleep(8000);
+const bad = msgs.filter(m => /error|invalid|Invalid/i.test(m) && !/404/.test(m)).slice(0, 4);
+console.log(bad.join("\n---\n").slice(0, 1800));
+await b.close();

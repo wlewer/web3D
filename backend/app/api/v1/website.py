@@ -5,13 +5,14 @@ Website Template System API endpoints:
   /api/v1/website-templates   - 模板 CRUD + 插槽管理
   /api/v1/components          - 注册组件列表（只读）
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
-from sqlalchemy import select, func, text, delete as sa_delete
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request, Response
+from sqlalchemy import select, func, delete as sa_delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from typing import Optional, List
 import math
 import uuid
+from datetime import datetime
 
 from app.database import get_db
 from app.models.user import User
@@ -28,6 +29,8 @@ from app.schemas.website_template import (
     NavMenuUpdate,
     NavMenuResponse,
     NavMenuListResponse,
+    NavMenuFlatResponse,
+    NavMenuFlatListResponse,
     NavMenuBatchSortRequest,
     TemplateCreate,
     TemplateUpdate,
@@ -40,6 +43,8 @@ from app.schemas.website_template import (
     SlotBatchUpdateRequest,
     ComponentResponse,
     ComponentListResponse,
+    ComponentCreate,
+    ComponentUpdate,
 )
 from app.dependencies import get_current_user, get_optional_current_user, require_role
 from app.config import settings
@@ -59,60 +64,87 @@ nav_router = APIRouter(prefix="/nav-menus", tags=["导航菜单"])
 
 @nav_router.get("", response_model=NavMenuListResponse)
 async def list_nav_menus(
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_current_user),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin | mobile"),
     include_hidden: bool = Query(False, description="是否包含隐藏菜单"),
 ):
-    """获取导航菜单（树形结构）前台无需认证，后台管理需要认证"""
+    """获取导航菜单（树形结构）前台无需认证，后台管理需要认证
+    ★ 强制 no-store：菜单是动态数据（管理后台增删改频繁），
+      绝不允许浏览器/中间层缓存，否则会出现「改了数据库但侧边栏还是旧的」的诡异问题。
+    """
+    # FastAPI 自动注入 Response 对象，设置禁止缓存头
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     try:
-        root_stmt = select(NavMenu).where(NavMenu.parent_id.is_(None))
-        if not include_hidden:
-            root_stmt = root_stmt.where(NavMenu.is_visible == True)
-        root_stmt = root_stmt.order_by(NavMenu.sort_order)
-        root_result = await db.execute(root_stmt)
-        root_menus = root_result.scalars().all()
+        # ★ 2026-11-11：原实现每个节点一次查询（N+1），9 根菜单要 2.4s。改为**一次取全量**再内存建树。
+        #   行为保持：根节点按 is_visible 过滤；子节点不过滤可见性（与旧实现一致）；排序按 sort_order。
+        all_stmt = select(NavMenu).order_by(NavMenu.sort_order)
+        if scope:
+            all_stmt = all_stmt.where(NavMenu.scope == scope)
+        all_menus = (await db.execute(all_stmt)).scalars().all()
+        by_parent: dict = {}
+        for m in all_menus:
+            by_parent.setdefault(m.parent_id, []).append(m)
+        root_menus = [m for m in by_parent.get(None, []) if include_hidden or m.is_visible]
+        logger.info(f"[nav-menus] scope={scope} include_hidden={include_hidden} root_menus={len(root_menus)} all={len(all_menus)}")
 
-        async def build_tree(menu: NavMenu) -> dict:
-            data = NavMenuResponse.model_validate(menu).model_dump()
-            child_result = await db.execute(
-                select(NavMenu).where(NavMenu.parent_id == menu.id).order_by(NavMenu.sort_order)
-            )
-            children = child_result.scalars().all()
+        def _orm_to_dict(menu: NavMenu) -> dict:
+            """将 NavMenu ORM 对象转为普通 dict（仅列字段，不含关系）。
+            避免 Pydantic from_attributes 触发 ORM children 关系懒加载异常。"""
+            d = {}
+            for c in NavMenu.__table__.columns:
+                val = getattr(menu, c.key)
+                # datetime → ISO 字符串（JSON 可序列化）
+                if isinstance(val, datetime):
+                    val = val.isoformat()
+                d[c.key] = val
+            return d
+
+        def build_tree(menu: NavMenu) -> dict:
+            data = _orm_to_dict(menu)
+            children = by_parent.get(menu.id, [])
             if children:
-                data['children'] = [await build_tree(c) for c in children]
+                data['children'] = [build_tree(c) for c in children]
             return data
 
-        result = []
-        for m in root_menus:
-            result.append(await build_tree(m))
+        result = [build_tree(m) for m in root_menus]
 
         total_result = await db.execute(select(func.count()).select_from(NavMenu))
         total = total_result.scalar()
 
         return NavMenuListResponse(data=result, total=total)
     except Exception as e:
-        logger.error(f"Failed to list nav menus: {str(e)}")
+        import traceback
+        logger.error(f"Failed to list nav menus: {str(e)}\n{traceback.format_exc()}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                             detail=f"Failed to list nav menus: {str(e)}")
 
 
-@nav_router.get("/flat", response_model=NavMenuListResponse)
+@nav_router.get("/flat", response_model=NavMenuFlatListResponse)
 async def list_nav_menus_flat(
     db: AsyncSession = Depends(get_db),
+    scope: Optional[str] = Query(None, description="菜单作用域: website | admin | mobile"),
     include_hidden: bool = Query(False),
 ):
-    """获取导航菜单（平铺列表，供 admin 表格使用）"""
+    """获取导航菜单（平铺列表，供 admin 表格使用）
+    ★ 关键(2026-08-05)：使用 NavMenuFlatResponse（无 children 字段）避免 Pydantic
+      报 "children Input should be a valid list" 错误。树状结构请用 GET / 。
+    """
     try:
         stmt = select(NavMenu).order_by(NavMenu.parent_id.asc(), NavMenu.sort_order.asc())
+        if scope:
+            stmt = stmt.where(NavMenu.scope == scope)
         if not include_hidden:
             stmt = stmt.where(NavMenu.is_visible == True)
         result = await db.execute(stmt)
         menus = result.scalars().all()
         total = len(menus)
-        return NavMenuListResponse(
-            data=[NavMenuResponse.model_validate(m) for m in menus],
-            total=total,
-        )
+        # ★ 直接用 NavMenuFlatResponse 校验（无 children 字段），ORM model_validate 自动映射字段
+        flat_data = [NavMenuFlatResponse.model_validate(m) for m in menus]
+        return NavMenuFlatListResponse(data=flat_data, total=total)
     except Exception as e:
         logger.error(f"Failed to list nav menus flat: {str(e)}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -129,7 +161,29 @@ async def get_nav_menu(menu_id: str, db: AsyncSession = Depends(get_db)):
     return NavMenuResponse.model_validate(menu)
 
 
-@nav_router.post("", response_model=NavMenuResponse, status_code=status.HTTP_201_CREATED)
+def _sync_menu_debug_flag(debug_scope: Optional[str], debug_enabled: bool, menu_route: str = '') -> None:
+    """#47 菜单 ↔ Debug 日志关联控制：菜单上勾了哪个功能域，就把那个 scope 的开关同步过去。
+
+    单一真源仍是 `services/debug_log` 的开关表——本函数只是给它加一个**菜单侧的入口**，
+    不新建第二套开关（否则两处状态迟早分叉，就是本轮 /debug/push 401 那类"看起来对、
+    实际没生效"的老路）。未知 scope 直接忽略并留一行日志：菜单可以比代码先建，
+    但绝不能因为建了个不存在的功能域就把全局日志关掉。
+    """
+    try:
+        from app.services.debug_log import SCOPES, set_flags
+        if not debug_scope:
+            return
+        if debug_scope not in SCOPES:
+            logger.warning(f"[nav-menu] debug_scope='{debug_scope}' 不在功能域注册表 {sorted(SCOPES)} 内，"
+                           f"跳过同步（route={menu_route}）；先在 debug_log.SCOPES 登记该功能域")
+            return
+        set_flags(scope=debug_scope, enabled=bool(debug_enabled))
+        logger.info(f"[nav-menu] Debug 开关已同步：scope={debug_scope} enabled={bool(debug_enabled)} route={menu_route}")
+    except Exception as e:  # noqa: BLE001 —— 关联控制失败不影响菜单本身落库
+        logger.warning(f"[nav-menu] Debug 开关同步失败（不影响菜单保存）: {e}")
+
+
+@nav_router.post("", response_model=NavMenuFlatResponse, status_code=status.HTTP_201_CREATED)
 async def create_nav_menu(
     menu_data: NavMenuCreate,
     db: AsyncSession = Depends(get_db),
@@ -137,21 +191,56 @@ async def create_nav_menu(
 ):
     """创建导航菜单项（管理员/编辑）"""
     try:
-        result = await db.execute(select(NavMenu).where(NavMenu.route == menu_data.route))
+        # ★ 路由标准化：去首尾空格 + 统一小写（SQLite unique 对大小写不敏感）
+        route_normalized = menu_data.route.strip().lower()
+        result = await db.execute(
+            select(NavMenu).where(func.lower(NavMenu.route) == route_normalized)
+        )
         existing = result.scalar_one_or_none()
         if existing:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail=f"Route '{menu_data.route}' already exists")
+                                detail=f"Route '{menu_data.route}' already exists (conflicts with existing: '{existing.route}')")
 
+        # ★ 租户继承（2026-08-19 修复）：不设置 tenant_id 会导致新建菜单
+        #   被 tenant_filter.py 的 do_orm_execute 自动过滤掉（表现为「侧边栏不显示」）
+        #   优先级：父级菜单租户 > 当前用户租户 > None
+        tenant_id: Optional[str] = None
+        if menu_data.parent_id:
+            parent_result = await db.execute(
+                select(NavMenu).where(NavMenu.id == menu_data.parent_id)
+            )
+            parent_menu = parent_result.scalar_one_or_none()
+            if parent_menu and parent_menu.tenant_id:
+                tenant_id = parent_menu.tenant_id
+        if tenant_id is None:
+            tenant_id = getattr(current_user, "tenant_id", None)
+
+        # ★ SQLAlchemy JSON 列直接接收 dict/list；手动 json.dumps 会导致
+        # SQLite 下双重序列化，进而引发 refresh 失败/读取解析异常。
         menu = NavMenu(
             id=str(uuid.uuid4()),
+            tenant_id=tenant_id,
             parent_id=menu_data.parent_id,
             label=menu_data.label,
             icon=menu_data.icon,
-            route=menu_data.route,
+            route=route_normalized,  # ★ 存储标准化后的路由
             page_title=menu_data.page_title,
             template_id=menu_data.template_id,
             page_component=menu_data.page_component,
+            # 后台动态管控扩展字段
+            scope=menu_data.scope,
+            menu_type=menu_data.menu_type,
+            component_key=menu_data.component_key,
+            perms=menu_data.perms,
+            redirect=menu_data.redirect,
+            terminal=menu_data.terminal,
+            is_hidden=menu_data.is_hidden,
+            always_show=menu_data.always_show,
+            keep_alive=menu_data.keep_alive,
+            show_badge=menu_data.show_badge,
+            route_params=menu_data.route_params or {},
+            debug_scope=menu_data.debug_scope,
+            debug_enabled=bool(menu_data.debug_enabled),
             sort_order=menu_data.sort_order,
             is_visible=menu_data.is_visible,
             auth_required=menu_data.auth_required,
@@ -159,9 +248,16 @@ async def create_nav_menu(
         )
         db.add(menu)
         await db.commit()
-        await db.refresh(menu)
+        # ★ 不调用 db.refresh：asyncio + aiosqlite 下 refresh JSON 列偶发
+        # "Could not refresh instance" 异常（SQLAlchemy 已知问题），
+        # 直接以内存对象构造响应即可，默认值由响应序列化兜底。
         logger.info(f"NavMenu created: {menu.id} by {current_user.username}")
-        return NavMenuResponse.model_validate(menu)
+        # ★ #47：新建入口即可自带日志开关（官网/后台任一菜单都一样，不必再改代码加 scope）
+        _sync_menu_debug_flag(menu.debug_scope, menu.debug_enabled, menu.route)
+        # ★ 用 Flat 响应：NavMenuResponse 含 children (relationship)，
+        # 在 async session 外 model_validate 会触发懒加载 -> MissingGreenlet 500。
+        # Flat 响应不含 children，且前端只关心 success，无需树结构。
+        return NavMenuFlatResponse.model_validate(menu)
     except HTTPException:
         raise
     except Exception as e:
@@ -171,7 +267,7 @@ async def create_nav_menu(
                             detail=f"Failed to create nav menu: {str(e)}")
 
 
-@nav_router.put("/{menu_id}", response_model=NavMenuResponse)
+@nav_router.put("/{menu_id}", response_model=NavMenuFlatResponse)
 async def update_nav_menu(
     menu_id: str,
     menu_data: NavMenuUpdate,
@@ -185,29 +281,84 @@ async def update_nav_menu(
         if not menu:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nav menu not found")
 
-        update_data = menu_data.dict(exclude_unset=True)
+        update_data = menu_data.model_dump(exclude_unset=True)
+
+        # ★ 父级合法性校验：防止循环引用（父级不能是自己或自己的子孙）+ 跨 scope 关联
+        if 'parent_id' in update_data:
+            new_parent = update_data['parent_id']
+            if new_parent:
+                if new_parent == menu_id:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="父级菜单不能是自身")
+                # 收集当前菜单的所有子孙 id
+                desc_result = await db.execute(select(NavMenu.parent_id, NavMenu.id))
+                all_menus = desc_result.all()
+                children_map: dict = {}
+                for pid, mid in all_menus:
+                    children_map.setdefault(pid, []).append(mid)
+                # BFS 收集子孙
+                descendants: set = set()
+                queue = [menu_id]
+                while queue:
+                    cur = queue.pop()
+                    for child in children_map.get(cur, []):
+                        if child not in descendants:
+                            descendants.add(child)
+                            queue.append(child)
+                if new_parent in descendants:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="父级菜单不能是自身的子菜单（会导致循环引用）")
+                # 跨 scope 校验
+                parent_result = await db.execute(select(NavMenu).where(NavMenu.id == new_parent))
+                parent_menu = parent_result.scalar_one_or_none()
+                if not parent_menu:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                        detail="父级菜单不存在")
+                if parent_menu.scope != menu.scope:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                                        detail="不能将菜单关联到不同作用域（scope）的父级下")
 
         if 'route' in update_data and update_data['route'] != menu.route:
-            route_result = await db.execute(select(NavMenu).where(NavMenu.route == update_data['route']))
+            route_normalized = update_data['route'].strip().lower()
+            route_result = await db.execute(
+                select(NavMenu).where(func.lower(NavMenu.route) == route_normalized)
+            )
             existing = route_result.scalar_one_or_none()
-            if existing:
+            if existing and existing.id != menu_id:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                                     detail=f"Route '{update_data['route']}' already exists")
+            update_data['route'] = route_normalized
+
+        # ★ SQLAlchemy JSON 列直接接收 dict/list；不要手动 json.dumps，否则
+        # SQLite 下会出现双重序列化，导致读取时解析失败。
+        for json_field in ('label', 'config', 'route_params'):
+            if json_field in update_data and update_data[json_field] is None:
+                update_data[json_field] = None
 
         for field, value in update_data.items():
             setattr(menu, field, value)
 
         await db.commit()
-        await db.refresh(menu)
+        # ★ 2026-08-19 修复：显式 refresh `updated_at`，避免 Pydantic 序列化时触发懒加载
+        # （commit 后 session 状态变化，访问 onupdate 列会触发 MissingGreenlet 错误 → 500）
+        try:
+            await db.refresh(menu, attribute_names=['updated_at'])
+        except Exception:
+            # refresh 失败不应阻断返回；updated_at 兜底用 datetime.now()
+            menu.updated_at = datetime.utcnow()
         logger.info(f"NavMenu updated: {menu_id} by {current_user.username}")
-        return NavMenuResponse.model_validate(menu)
+        # ★ #47：改菜单上的日志开关 = 改该功能域的 Debug 开关（同一真源，不另建一套）
+        _sync_menu_debug_flag(getattr(menu, 'debug_scope', None), getattr(menu, 'debug_enabled', False), menu.route)
+        # ★ 2026-08-11 修复：用 FlatResponse 避免访问 children relationship 触发 lazy load（async 上下文崩溃）
+        return NavMenuFlatResponse.model_validate(menu)
     except HTTPException:
         raise
     except Exception as e:
         await db.rollback()
-        logger.error(f"Failed to update nav menu: {str(e)}")
+        # ★ 2026-08-11 修复：str(e) 含 {} 会导致 f-string 二次解析崩溃，改用 % 格式化
+        logger.error("Failed to update nav menu: %s", str(e), exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail=f"Failed to update nav menu: {str(e)}")
+                            detail="Failed to update nav menu: " + str(e))
 
 
 @nav_router.delete("/{menu_id}")
@@ -280,7 +431,22 @@ async def list_templates(
     status_filter: Optional[str] = Query(None, alias="status"),
     layout_type: Optional[str] = None,
 ):
-    """获取模板列表（分页+筛选）"""
+    """获取模板列表（分页+筛选）
+    ★ 使用 _orm_to_dict 手动序列化 ORM 对象，避免 Pydantic model_validate 触发
+      creator/slots/nav_menus 等关系的懒加载异常（MissingGreenlet → 500）。
+    """
+    def _template_to_dict(t) -> dict:
+        """将 WebsiteTemplate ORM 对象转为普通 dict（仅列字段，不含关系）。"""
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(t, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        # slots 在列表接口中不加载（避免 N+1 查询），设为空列表
+        d['slots'] = []
+        return d
+
     try:
         conditions = []
         if name:
@@ -302,13 +468,14 @@ async def list_templates(
         total = count_result.scalar()
 
         offset = (page - 1) * page_size
-        stmt = select(WebsiteTemplate).options(selectinload(WebsiteTemplate.slots)).where(*conditions).order_by(WebsiteTemplate.updated_at.desc()).offset(offset).limit(page_size)
+        stmt = select(WebsiteTemplate).where(*conditions).order_by(WebsiteTemplate.updated_at.desc()).offset(offset).limit(page_size)
         result = await db.execute(stmt)
         templates = result.scalars().all()
         total_pages = math.ceil(total / page_size) if total > 0 else 0
 
+        # 使用手动序列化避免关系懒加载
         return TemplateListResponse(
-            data=[TemplateResponse.model_validate(t) for t in templates],
+            data=[_template_to_dict(t) for t in templates],
             total=total,
             page=page,
             page_size=page_size,
@@ -328,7 +495,15 @@ async def get_template(template_id: str, db: AsyncSession = Depends(get_db)):
         template = result.scalar_one_or_none()
         if not template:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化避免关系懒加载
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:
@@ -362,10 +537,16 @@ async def create_template(
         db.add(template)
         await db.commit()
         await db.refresh(template)
-        # 显式设置空插槽列表，避免懒加载触发 MissingGreenlet
-        template.slots = []
         logger.info(f"WebsiteTemplate created: {template.id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = []
+        return TemplateResponse(**d)
     except Exception as e:
         await db.rollback()
         logger.error(f"Failed to create template: {str(e)}")
@@ -394,7 +575,15 @@ async def update_template(
         await db.commit()
         await db.refresh(template)
         logger.info(f"WebsiteTemplate updated: {template_id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:
@@ -456,7 +645,15 @@ async def publish_template(
         await db.commit()
         await db.refresh(template)
         logger.info(f"WebsiteTemplate published: {template_id} by {current_user.username}")
-        return TemplateResponse.model_validate(template)
+        # 手动序列化
+        d = {}
+        for c in WebsiteTemplate.__table__.columns:
+            val = getattr(template, c.key, None)
+            if isinstance(val, datetime):
+                val = val.isoformat()
+            d[c.key] = val
+        d['slots'] = [SlotResponse.model_validate(s) for s in template.slots] if template.slots else []
+        return TemplateResponse(**d)
     except HTTPException:
         raise
     except Exception as e:
@@ -683,6 +880,122 @@ async def list_components(
                             detail=f"Failed to list components: {str(e)}")
 
 
+@component_router.post("", response_model=ComponentResponse)
+async def create_component(
+    payload: ComponentCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """创建新的注册组件（后台动态扩展组件库）"""
+    try:
+        # 检查 component_type 是否已存在
+        existing = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.component_type == payload.component_type)
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"组件类型 '{payload.component_type}' 已存在",
+            )
+
+        component = RegisteredComponent(
+            id=str(uuid.uuid4()),
+            component_type=payload.component_type,
+            display_name=payload.display_name,
+            description=payload.description,
+            icon=payload.icon,
+            category=payload.category,
+            prop_schema=payload.prop_schema,
+            is_builtin=False,
+            is_active=payload.is_active,
+        )
+        db.add(component)
+        await db.commit()
+        await db.refresh(component)
+        return ComponentResponse.model_validate(component)
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to create component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to create component: {str(e)}")
+
+
+@component_router.put("/{component_id}", response_model=ComponentResponse)
+async def update_component(
+    component_id: str,
+    payload: ComponentUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """更新注册组件元信息（内置组件只允许改 is_active，避免破坏系统组件）"""
+    try:
+        result = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.id == component_id)
+        )
+        component = result.scalar_one_or_none()
+        if not component:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Component not found")
+
+        update_dict = payload.model_dump(exclude_unset=True)
+        # 内置组件禁止修改元信息，仅允许开关激活状态
+        if component.is_builtin:
+            allowed = {k: v for k, v in update_dict.items() if k == "is_active"}
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="内置组件仅允许修改激活状态",
+                )
+            update_dict = allowed
+
+        for key, value in update_dict.items():
+            setattr(component, key, value)
+
+        await db.commit()
+        await db.refresh(component)
+        return ComponentResponse.model_validate(component)
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to update component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to update component: {str(e)}")
+
+
+@component_router.delete("/{component_id}")
+async def delete_component(
+    component_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """删除注册组件（仅允许删除非内置组件）"""
+    try:
+        result = await db.execute(
+            select(RegisteredComponent).where(RegisteredComponent.id == component_id)
+        )
+        component = result.scalar_one_or_none()
+        if not component:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="Component not found")
+        if component.is_builtin:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="内置组件不允许删除")
+
+        await db.delete(component)
+        await db.commit()
+        return {"message": "组件已删除"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        await db.rollback()
+        logger.error(f"Failed to delete component: {str(e)}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail=f"Failed to delete component: {str(e)}")
+
+
 # ===================================================================
 #  Public - 公开接口（无需认证）
 # ===================================================================
@@ -701,21 +1014,16 @@ async def get_public_tenant_config(
     """
     tenant_id = getattr(request.state, "tenant_id", None)
 
-    if not tenant_id:
-        return {
-            "tenant_id": None,
-            "site_title": settings.APP_NAME,
-            "site_description": None,
-            "logo_url": None,
-            "favicon_url": None,
-            "theme_config": None,
-        }
-
-    result = await db.execute(
-        select(Tenant, TenantConfig)
-        .outerjoin(TenantConfig, Tenant.id == TenantConfig.tenant_id)
-        .where(Tenant.id == tenant_id)
+    # 构造查询：如果请求携带 tenant_id 则精确匹配；否则 fallback 到第一个 active tenant
+    query = select(Tenant, TenantConfig).outerjoin(
+        TenantConfig, Tenant.id == TenantConfig.tenant_id
     )
+    if tenant_id:
+        query = query.where(Tenant.id == tenant_id)
+    else:
+        query = query.where(Tenant.status == "active").order_by(Tenant.created_at)
+
+    result = await db.execute(query)
     row = result.first()
     if not row:
         return {

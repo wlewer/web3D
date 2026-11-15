@@ -1,0 +1,2 @@
+src/web-frontend/src/components/3d/engines/ModelLoader.ts(336,22): error TS2339: Property 'disposeNow' does not exist on type 'never'.
+src/web-frontend/src/pages/Test/SparkLodDemo.tsx(338,81): error TS2304: Cannot find name 'prog'.

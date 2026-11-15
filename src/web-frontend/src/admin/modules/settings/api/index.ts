@@ -22,6 +22,11 @@ rawAxios.interceptors.request.use((config) => {
   return config;
 });
 
+export interface ApiKeyItemOption {
+  label: string;
+  value: string;
+}
+
 export interface ApiKeyItem {
   id: string;
   category: string;
@@ -31,6 +36,10 @@ export interface ApiKeyItem {
   description: string;
   placeholder?: string;
   isSecret?: boolean;
+  /** 后端驱动的动态输入类型：secret / bool / enum / url / text（单一真源） */
+  inputType?: 'secret' | 'bool' | 'enum' | 'url' | 'text';
+  /** enum 类型的候选项 */
+  options?: ApiKeyItemOption[];
   sortOrder: number;
   isActive: boolean;
   source: 'db' | 'env' | 'none';
@@ -76,10 +85,21 @@ export interface EndpointsResponse {
   updatedAt: string | null;
 }
 
+/** AI 参数顾问连通测试结果（后端不返回 Key） */
+export interface AiLlmTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  enabled?: boolean;
+  status?: number;
+  latency_ms?: number;
+  error?: string;
+  retryable?: boolean;
+}
+
 export const settingsApi = {
   /**
-   * 获取所有 API 密钥配置
-   */
+   * 获取所有 API 密钥配置   */
   getApiKeys: () => {
     return axiosInstance.get<ApiKeysResponse>('/settings/api-keys');
   },
@@ -104,21 +124,48 @@ export const settingsApi = {
   },
 
   /**
-   * 获取所有服务端点配置
+   * 测试「AI 大模型参数顾问」配置（按库里已保存的配置真发 1 token）
+   * 注意：只探 /models 会误判（Key 有效但模型未开通），所以后端直接打 chat。
    */
-  getEndpoints: () => {
+  testAiLlmConfig: () => {
+    return axiosInstance.post<AiLlmTestResult>('/settings/api-keys/ai-llm/test', {});
+  },
+
+  /**
+   * 获取服务端点配置（后端API地址等）
+   */
+  getServiceEndpoints: () => {
     return axiosInstance.get<EndpointsResponse>('/settings/service-endpoints');
   },
 
   /**
-   * 批量更新服务端点配置
+   * 保存服务端点配置（仅传需要更新的 key/value）
    */
-  batchUpdateEndpoints: (items: EndpointUpdatePayload[]) => {
-    return axiosInstance.put<{ message: string; items: EndpointItem[] }>(
+  saveServiceEndpoints: (items: EndpointUpdatePayload[]) => {
+    return axiosInstance.put<{ message: string; items: { key: string; value: string }[] }>(
       '/settings/service-endpoints',
       { items },
     );
   },
+
+  /** 获取全局渲染默认配置 */
+  getRenderDefaults: () => {
+    return axiosInstance.get<{ value: any }>('/settings/render-defaults');
+  },
+
+  /** 保存全局渲染默认配置 */
+  saveRenderDefaults: (value: any) => {
+    return axiosInstance.put<{ message: string }>('/settings/render-defaults', { value });
+  },
+
+  /** ★ 编辑器外观：画布背景配色盘（公开读 / 管理员写） */
+  getEditorAppearance: () => {
+    return axiosInstance.get<{ value: { version?: number; defaultId: string; backgrounds: { id: string; label: string; color: string }[] } }>('/settings/editor-appearance');
+  },
+  saveEditorAppearance: (value: { defaultId: string; backgrounds: { id: string; label: string; color: string }[] }) => {
+    return axiosInstance.put<{ message?: string }>('/settings/editor-appearance', { value });
+  },
+
 };
 
 // ========== SuperSplat 模型下载 ==========
@@ -131,6 +178,8 @@ export interface SuperSplatTask {
   status: string;
   progress: number;
   message: string | null;
+  /** 元数据格式：standard=meta.json / lod=lod-meta.json（LOD 八叉树） */
+  format_kind?: 'standard' | 'lod' | null;
   gaussian_count: number | null;
   compressed_size: number | null;
   ply_size: number | null;
@@ -140,6 +189,8 @@ export interface SuperSplatTask {
   downloaded_files: number | null;
   imported: boolean;
   imported_model_id: string | null;
+  /** 来源平台：supersplat / explorerglobal */
+  platform?: string;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -154,6 +205,8 @@ export interface SuperSplatTaskListResponse {
 export interface SuperSplatPreview {
   model_id: string;
   version: number;
+  /** 元数据格式：standard=meta.json 标准流式 / lod=lod-meta.json LOD 八叉树流式 / sog=知天下单文件 */
+  format_kind?: 'standard' | 'lod' | 'sog';
   gaussian_count: number;
   generator: string;
   bounds: {
@@ -161,14 +214,19 @@ export interface SuperSplatPreview {
     max: number[];
   };
   preview_url: string;
+  /** 知天下平台扩展字段 */
+  platform?: string;
+  title?: string;
+  formats?: string[];
+  splat_size_mb?: number;
 }
 
 export const supersplatApi = {
-  /** 提交下载任务 */
-  startDownload: (modelId: string, version = 1, title?: string) =>
+  /** 提交下载任务；version=0 表示自动探测（推荐），1/2/3 指定优先版本 */
+  startDownload: (modelId: string, version = 0, title?: string, platform = 'supersplat') =>
     rawAxios.post<{ task: SuperSplatTask; message: string }>(
       '/settings/supersplat/download',
-      { model_id: modelId, version, title },
+      { model_id: modelId, version, title, platform },
     ),
 
   /** 获取任务列表 */
@@ -193,11 +251,12 @@ export const supersplatApi = {
       `/settings/supersplat/retry/${modelId}`,
     ),
 
-  /** 预览模型信息 */
-  previewModel: (modelId: string, version = 1) =>
+  /** 预览模型信息；version=0 表示自动探测（推荐），1/2/3 指定优先版本 */
+  previewModel: (modelId: string, version = 0, platform = 'supersplat') =>
     rawAxios.post<SuperSplatPreview>('/settings/supersplat/preview', {
       model_id: modelId,
       version,
+      platform,
     }),
 
   /** 从任意链接/ID 解析模型（含预览信息） */
@@ -234,3 +293,35 @@ export const supersplatApi = {
 };
 
 export default settingsApi;
+
+// ========== 数据库迁移（SQLite -> PostgreSQL） ==========
+
+export interface MigrateTableResult {
+  table: string;
+  status: 'ok' | 'skipped_no_source' | 'read_error' | 'write_error' | 'truncate_skip';
+  rows: number;
+  error?: string;
+}
+
+export interface MigrateResponse {
+  source: string;
+  target: string;
+  mode: string;
+  totalRows: number;
+  total_rows?: number;
+  tables: MigrateTableResult[];
+}
+
+export const dbMigrateApi = {
+  /** 迁移开发机 SQLite 全量数据到目标 PostgreSQL */
+  migrateSqliteToPg: (payload: {
+    sqlite_path?: string;
+    pg_url?: string;
+    mode?: 'upsert' | 'overwrite';
+    tables?: string[];
+  }) => axiosInstance.post<MigrateResponse>('/system/db/migrate/sqlite-to-pg', payload),
+
+  /** 迁移前预览（表与行数） */
+  previewMigration: (payload: { sqlite_path?: string; pg_url?: string }) =>
+    axiosInstance.post('/system/db/migrate/preview', payload),
+};

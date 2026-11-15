@@ -1,0 +1,1958 @@
+/**
+ * 场景编排器样式 —— 三栏同构前台展厅，浅色管理端主题
+ * 主色 #667eea（项目主色），发丝线统一 #e8eaf0
+ *
+ * @date 2026-09-11
+ */
+
+.sc-root {
+  --sc-primary: #667eea;
+  --sc-line: #e8eaf0;
+  --sc-bg: #f5f6fa;
+  --sc-text: #1f2333;
+  /* WCAG AA：5.68:1 on #fff / 5.26:1 on #f5f6fa（旧 #8c8c8c 仅 3.36/3.11） */
+  --sc-text-sub: #5f6778;
+  display: flex;
+  flex-direction: column;
+  /* ★ 编排器已加入 AdminLayout 全屏路由白名单（FullscreenContent fixed 铺满，无 Header/padding）
+       → 高度直接吃满容器；旧的 calc(100vh - 88px) 是给「Header 64 + padding 24」留的，已不需要 */
+  height: 100%;
+  min-height: 560px;
+  background: var(--sc-bg);
+  color: var(--sc-text);
+}
+.sc-sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* ── 单行紧凑工具栏（合并原顶栏+画布工具条） ── */
+.sc-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: #fff;
+  border-bottom: 1px solid var(--sc-line);
+  flex: 0 0 auto;
+}
+.sc-toolbar__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  min-height: 40px;
+}
+/* ★ 选项栏：按当前工具出现的第二行上下文控件。
+   ★ 行高恒定：min-height 必须与「有控件时」的自然高度一致（实测内容行 41px = 控件 29 + padding 12），
+     否则空行 36 / 内容行 41 → 切工具时画布高度跳 5px（用户实测闪烁）。 */
+.sc-toolbar__options {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px 7px;
+  border-top: 1px solid var(--sc-line);
+  background: #fafbfe;
+  flex-wrap: wrap;
+  min-height: 41px;
+  box-sizing: border-box;
+}
+.sc-toolbar__options.is-collapsed {
+  border-top-color: transparent;
+}
+/* 选项栏控件：分组 / 组标签 / 组内分隔 / 状态 chip */
+.sc-toolbar__optgroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.sc-toolbar__optlabel {
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+}
+/* ★ 展签大小（数值直输，2026-09-21）：标签 + 窄 InputNumber，与选项栏其他控件同高 */
+.sc-opt-size { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.sc-opt-size__label { font-size: 11.5px; color: var(--sc-text-sub); }
+.sc-toolbar__optdiv {
+  width: 1px;
+  height: 16px;
+  background: var(--sc-line);
+  margin: 0 3px;
+  flex: 0 0 auto;
+}
+.sc-toolbar__chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  border: 1px solid var(--sc-line);
+  background: #f5f6fa;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__chip.is-ok {
+  color: var(--sc-primary);
+  border-color: rgba(102, 126, 234, .35);
+  background: rgba(102, 126, 234, .10);
+}
+.sc-toolbar__chip.is-warn {
+  color: #ff7a45;
+  border-color: rgba(255, 122, 69, .4);
+  background: rgba(255, 122, 69, .10);
+}
+/* 主栏只读 meta：底模 · 商品 · 航点（信息不占按钮位） */
+.sc-toolbar__spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+/* 自动保存状态：安静但常驻，编辑后不再靠猜 */
+.sc-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 0 6px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-save-state__dot { width: 6px; height: 6px; border-radius: 50%; background: #52c41a; }
+.sc-save-state.is-warn .sc-save-state__dot { background: #faad14; }
+.sc-save-state.is-error { color: #cf1322; }
+.sc-save-state.is-error .sc-save-state__dot { background: #ff4d4f; }
+.sc-save-state--button {
+  border: 1px solid #ffa39e;
+  border-radius: 999px;
+  background: #fff1f0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11.5px;
+}
+.sc-save-state--button:hover { background: #ffe7e6; }
+.sc-save-state--button:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
+.sc-publish-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #52c41a;
+  vertical-align: 1px;
+}
+.sc-publish-dot.is-blocked { background: #ff4d4f; }
+.sc-publish-dot.is-risk { background: #fa8c16; }
+.sc-publish-dot.is-todo { background: #faad14; }
+.sc-toolbar__meta {
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__meta b {
+  color: var(--sc-text);
+  font-weight: 600;
+}
+/* 主栏「选项」开关：有被收起的选项时橙色描边提示（安静但有指向） */
+.sc-toolbar__optbtn.has-hidden {
+  color: #ff7a45;
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 69, .55);
+  border-radius: 6px;
+}
+/* ⚙️ 设置抽屉分组 */
+.sc-set__hd {
+  margin: 16px 0 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sc-line);
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.sc-set__hd:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+.sc-set__row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 0;
+  font-size: 12.5px;
+}
+.sc-set__row--col {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.sc-set__icon {
+  width: 18px;
+  text-align: center;
+  color: var(--sc-text-sub);
+  flex: 0 0 auto;
+}
+.sc-set__lb {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.4;
+}
+/* 标签单行不换行（超出省略）；说明统一收进 ⓘ 气泡，避免长文案把抽屉撑高（2026-10-25） */
+.sc-set__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-set__hint {
+  flex: 0 0 auto;
+  color: var(--sc-text-sub);
+  font-size: 12px;
+  cursor: help;
+  opacity: .7;
+}
+.sc-set__hint:hover { opacity: 1; color: #1677ff; }
+/* 竖排行（如相机灵敏度）：标签占满一行、不参与 flex 拉伸 */
+.sc-set__row--col .sc-set__lb { flex: 0 0 auto; width: 100%; }
+.sc-set__info {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  line-height: 1.6;
+}
+.sc-set__keys {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  line-height: 2;
+}
+.sc-set__keys b {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sc-text);
+}
+.sc-toolbar__optmeta {
+  font-size: 12px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__optmeta b { color: var(--sc-text); }
+.sc-toolbar__setnote {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sc-text-sub);
+}
+.sc-toolbar__left {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sc-toolbar__scene {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-text);
+  white-space: nowrap;
+}
+.sc-toolbar__count {
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__center {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  justify-content: center;
+}
+.sc-toolbar__sep {
+  width: 1px;
+  height: 18px;
+  background: var(--sc-line);
+  flex: 0 0 auto;
+}
+/* ★ 主工具组：对齐 v1.2 原型——纯图标方钮 + 激活主色描边 */
+.sc-toolbar__tools .ant-segmented-item-label {
+  min-width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sc-toolbar__tools .ant-segmented-item-selected {
+  box-shadow: inset 0 0 0 1px var(--sc-primary);
+  border-radius: 6px;
+}
+.sc-toolbar__tools .ant-segmented-item-selected .ant-segmented-item-icon {
+  color: var(--sc-primary);
+}
+/* ★ 轨道工具：与「编辑场景内容」分组用分隔线区分；图标橙色强调（镜头轨迹 ≠ 场景内容） */
+.sc-toolbar__main .ant-segmented-item:last-child {
+  margin-left: 13px;
+  position: relative;
+}
+.sc-toolbar__main .ant-segmented-item:last-child::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 18px;
+  background: var(--sc-line);
+}
+.sc-toolbar__main .ant-segmented-item:last-child .ant-segmented-item-icon {
+  color: #ff7a45;
+}
+/* ★ 变换模式按钮组：次级控件，比主 Segmented 弱 */
+.sc-toolbar__transform {
+  display: flex;
+  gap: 2px;
+  background: #f5f6fa;
+  border-radius: 6px;
+  padding: 2px;
+}
+.sc-toolbar__tbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--sc-text-sub);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all .15s;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.sc-toolbar__tbtn:hover { color: var(--sc-text); background: rgba(102, 126, 234, .08); }
+.sc-toolbar__tbtn.is-active {
+  color: #fff;
+  background: var(--sc-primary);
+  box-shadow: 0 1px 4px rgba(102, 126, 234, .3);
+}
+.sc-toolbar__selhint {
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+}
+.sc-toolbar__right {
+  flex: 0 0 auto;
+}
+
+.sc-body {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  min-height: 0;
+}
+
+/* 载入遮罩包裹层：必须撑满剩余高度，否则三栏布局会塌成 0 */
+.sc-spinwrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sc-spinwrap > .ant-spin-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sc-col {
+  background: #fff;
+  border: 1px solid var(--sc-line);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 宽度由 JSX inline style 覆盖（用户可拖拽，持久化在 editorPrefs），此处仅作兜底 */
+.sc-col--left { flex: 0 0 250px; width: 250px; flex-direction: row; }
+.sc-col--center { flex: 1 1 auto; min-width: 0; container-type: inline-size; container-name: canvas; }
+.sc-col--right { flex: 0 0 280px; width: 280px; flex-direction: row; }
+
+/* ★ 面板宽度拖拽手柄（2026-10-28）：6px 命中区，常态隐形、悬停显色；
+   拖拽期间 body.is-resizing-panel 全局禁选中 + 光标锁定，避免拖到画布上误选 3D 对象。 */
+.sc-col__resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 6;
+  background: transparent;
+  transition: background .15s;
+}
+.sc-col__resizer--l { right: -3px; }
+.sc-col__resizer--r { left: -3px; }
+.sc-col__resizer:hover,
+.sc-col__resizer:active { background: var(--sc-accent, #4b6bfb); }
+.sc-col { position: relative; }
+body.is-resizing-panel { cursor: col-resize !important; user-select: none !important; }
+body.is-resizing-panel * { cursor: col-resize !important; }
+
+/* ★ 左右面板折叠：面板保持挂载（display:none 不丢状态），宽度让给画布。
+   折叠后只剩 24px 竖条手柄（满足最小点击目标），点手柄展开。Base3DViewer 的 ResizeObserver 会自适应画布尺寸。
+   ★ aside 用横向 flex（body | 手柄），手柄 align-items:center → 箭头垂直居中（用户要求）。 */
+.sc-col__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+/* ★ 2026-10-28 闭环实测修复：右栏内容溢出时**被硬截断且无滚动条**——
+   选中商品后「细节标注」整块落在面板下边缘之外，作者看不到、也不知道下面还有内容
+   （实测 note-item 落在 y=894/952/1010，面板底边 892）。
+   左栏自带 .sc-panel（overflow-y:auto）滚动容器，故只放开右栏，避免双滚动条。 */
+.sc-col--right .sc-col__body {
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 细滚动条：不抢内容宽度（右栏仅 260~280px） */
+  scrollbar-width: thin;
+}
+.sc-col--right .sc-col__body::-webkit-scrollbar { width: 6px; }
+.sc-col--right .sc-col__body::-webkit-scrollbar-thumb {
+  background: #d3d8e6;
+  border-radius: 3px;
+}
+.sc-col--right .sc-col__body::-webkit-scrollbar-thumb:hover { background: #b9c3f0; }
+.sc-col--right .sc-col__body::-webkit-scrollbar-track { background: transparent; }
+.sc-col__tab {
+  flex: 0 0 24px;
+  width: 24px;
+  align-self: stretch;
+  border: none;
+  background: #fafbfe;
+  color: var(--sc-text-sub);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 11px;
+  transition: background .15s, color .15s;
+}
+.sc-col__tab:hover { color: var(--sc-primary); background: rgba(102, 126, 234, .10); }
+.sc-col--left .sc-col__tab { border-left: 1px dashed var(--sc-line); }
+.sc-col--right .sc-col__tab { border-right: 1px dashed var(--sc-line); }
+.sc-col--left.is-collapsed { flex: 0 0 24px; width: 24px; }
+.sc-col--right.is-collapsed { flex: 0 0 24px; width: 24px; }
+.sc-col.is-collapsed .sc-col__body { display: none; }
+.sc-col.is-collapsed .sc-col__tab { border-left-color: transparent; border-right-color: transparent; }
+
+/* ── 面板通用 ── */
+.sc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
+
+/* ★ 2026-10-28 闭环实测：右栏「选中商品 → 细节标注」实测内容高 1334 / 可视 801，
+   超出 533px 却**看不出还能往下滚**（默认滚动条太细、内容到下边缘戛然而止），
+   作者以为标注丢了。补两件事：
+   ① 细滚动条常显（不抢 260px 的栏宽）；
+   ② 底部渐隐阴影提示「下面还有」——纯 CSS（local/scroll 双层背景），滚到底自动消失。 */
+.sc-panel { scrollbar-width: thin; }
+.sc-panel::-webkit-scrollbar { width: 6px; }
+.sc-panel::-webkit-scrollbar-thumb { background: #d0d5e2; border-radius: 3px; }
+.sc-panel::-webkit-scrollbar-thumb:hover { background: #b9c3f0; }
+.sc-panel::-webkit-scrollbar-track { background: transparent; }
+/*   双层背景（Lea Verou 滚动阴影）：local 遮罩随内容滚，滚到底时把 scroll 阴影盖住 → 提示自动消失。
+     遮罩必须用**面板实底色**（#fff）才盖得住阴影。 */
+.sc-col--right .sc-panel {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0), #fff 70%),
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, .14), rgba(0, 0, 0, 0));
+  background-repeat: no-repeat, no-repeat;
+  background-position: bottom, bottom;
+  background-size: 100% 20px, 100% 9px;
+  background-attachment: local, scroll;
+}
+
+/* 右栏顶部页签（实例属性 / 运营信息）：紧凑、贴顶、内容随面板滚动 */
+.sc-panel__tabs { padding: 4px 4px 0; }
+.sc-panel__tabs > .ant-tabs-nav { position: sticky; top: 0; z-index: 2; background: #fff; margin: 0 0 6px; }
+.sc-panel__tabs > .ant-tabs-nav .ant-tabs-tab { padding: 6px 2px; font-size: 13px; }
+.sc-panel__tabs > .ant-tabs-content-holder { padding: 0 12px 10px; }
+
+.sc-panel__section { padding: 10px 12px; border-bottom: 1px solid var(--sc-line); }
+.sc-panel__section--grow { flex: 1 1 auto; min-height: 0; overflow-y: auto; border-bottom: none; }
+
+/* ── 检查器分组标题（S3.7 面板检查器布局规范化）：内容/摆放/数据/操作 四段 ──
+   虚线分隔 + 小号加宽字距，让「一群字段」变成「有序的组」，长说明一律进 Tooltip 不占行 */
+.sc-insp__head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.sc-insp__group {
+  margin: 12px 0 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--sc-line);
+  font-size: 11px;
+  font-weight: 600;
+  color: #5b6472;
+  letter-spacing: 3px;
+}
+.sc-panel__section > .sc-insp__group:first-child { margin-top: 0; border-top: none; padding-top: 0; }
+
+.sc-panel__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.sc-panel__title > .ant-btn:last-child { margin-left: auto; }
+
+.sc-hint { font-size: 12px; color: var(--sc-text-sub); line-height: 1.6; }
+
+/* ── 巡航面板（右栏「自动巡航」页签，2026-09-17 布局规范化）──
+   规范：① 参数行**一律复用全模块统一的 .sc-field**（label 52px + 控件 + InputNumber 88px），
+          与左栏「位置与朝向」X/Y/Z 同一观感；禁止再自造第二套行布局；
+        ② 带单位的参数统一用 UnitNumber 组件（InputNumber.addonAfter 在 antd 5.29 已废弃，S1-10 / R5）；
+        ③ 读数（全程约… / 对应速度）下沉为 .sc-hint 提示行，不挤进参数行；
+        ④ 列表（航点 / 环绕顺序）复用 .sc-note-item + .sc-note 虚线行，与「细节标注」同构；
+        ⑤ 任何长说明一律收进 <Tooltip> + .sc-help「?」，面板内只留读数与警示。 */
+.sc-cruise__sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  margin: 12px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--sc-line);
+  letter-spacing: 0.3px;
+}
+/* 开关 / 按钮行：仅横向排列容器，字号间距与 .sc-field 对齐 */
+.sc-cruise__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.sc-cruise__sw {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+/* 总开关条（启用巡航 ｜ 循环播放）：浅底成组，与下方「巡航方式」按钮组拉开层级，
+   修 2026-09-17 用户反馈「开关和模式按钮挤成一团、分不清哪是哪」。 */
+.sc-cruise__switchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+}
+.sc-cruise__switchbar__sep { width: 1px; height: 14px; background: var(--sc-line); }
+/* 「巡航方式」Segmented：紧贴分节标题、与下方说明留 6px */
+.sc-cruise__sub + .ant-segmented { margin-bottom: 6px; }
+/* 选项列表（航点 / 环绕顺序）：限高内滚——列表再长也不把面板下方分节顶出可视区。
+   高度取 320px（约 12 行）：常规航点数量不必滚，超长列表才滚，且滚动条常显提示还有内容 */
+.sc-cruise__list {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: #fff;
+  scrollbar-width: thin;
+}
+.sc-cruise__list::-webkit-scrollbar { width: 6px; }
+.sc-cruise__list::-webkit-scrollbar-thumb { background: #d0d5e2; border-radius: 3px; }
+.sc-cruise__list .sc-note-item:last-child { border-bottom: none; }
+.sc-cruise__list .sc-note { padding: 2px 6px; }
+/* ── 航点轮播（2026-09-17 用户反馈：「整列铺开把底部信息全顶没了」）──
+   一次只显示一个航点卡（高度恒定 ≈ 1 行），左右箭头 / ←→ 键 / 触屏滑动切换；
+   面板高度不再随航点数量增长，「走完轨道后」与轨道几何提示永远留在可视区。 */
+.sc-cruise__viewport {
+  position: relative;          /* 让 slide 的 offsetLeft 以视口为参照，便于精确滚动 */
+  display: flex;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;       /* 轮播不露出横向滚动条：靠箭头/滑动切换 */
+  -ms-overflow-style: none;
+  border-radius: 6px;
+}
+.sc-cruise__viewport::-webkit-scrollbar { display: none; }
+.sc-cruise__viewport:focus-visible { outline: 2px solid rgba(102, 126, 234, .45); outline-offset: 1px; }
+.sc-cruise__slide {
+  flex: 0 0 100%;              /* 一屏一格：无缝隙对齐，滚动位 = 下标 × 视口宽 */
+  min-width: 0;
+  padding: 0 2px;
+  box-sizing: border-box;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;    /* 快速滑动也不跳过中间航点 */
+}
+.sc-cruise__slide .sc-note {
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 2px 6px;
+}
+.sc-cruise__slide.is-sel .sc-note { border-color: rgba(102, 126, 234, .5); background: rgba(102, 126, 234, .05); }
+/* 分页器（「航点（n）」标题右侧：‹ 02/12 ›）：与行尾操作组同尺寸，不额外占高 */
+.sc-cruise__pager { margin-left: auto; display: flex; align-items: center; gap: 0; }
+.sc-cruise__pager .ant-btn { width: 22px; min-width: 22px; height: 22px; padding: 0; font-size: 11px; }
+.sc-cruise__pager-num {
+  min-width: 46px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+/* 模式说明等次级一行文案（比正文小一号、更淡） */
+.sc-cruise__meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  margin-bottom: 2px;
+}
+
+/* 就地提示（轨道几何警示等）：单行摘要 + 悬停 Tooltip 看全文，替代大块 Alert 占版面 */
+.sc-cruise__notes { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.sc-cruise__note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sc-cruise__note--warn { color: #d46b08; }
+.sc-cruise__note-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 帮助标识：统一外观，悬停变主色（把长提示从面板正文里请出去） */
+.sc-help {
+  color: var(--sc-text-sub);
+  cursor: help;
+  font-size: 11px;
+  opacity: 0.85;
+  transition: color 0.15s, opacity 0.15s;
+  white-space: nowrap;
+}
+.sc-help:hover { color: var(--sc-primary); opacity: 1; }
+
+/* 数据面板页签样式已随组件移除（2026-09-18 用户判定不达标 → 撤下，待真 3D 版重做） */
+
+/* 左栏「已指定落点」确认条（青色 = 与画布落点标记同色，形成视觉呼应） */
+.sc-pendingdrop {
+  margin: -2px 0 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(54, 207, 201, .14);
+  color: #08979c;
+  font-size: 12px;
+}
+
+/* ── 空间底模卡 ── */
+.sc-roomcard {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  background: #fafbff;
+}
+.sc-roomcard__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-roomcard__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
+.sc-roomcard--empty {
+  width: 100%;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  color: var(--sc-primary);
+  border-style: dashed;
+  cursor: pointer;
+  padding: 16px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.sc-roomcard--empty:hover { background: #f2f4ff; }
+
+/* ★ 2026-10-25「已纠正朝向」低调表态：不再用 primary 蓝底按钮（用户认定"代表不了啥"），
+   改为图标右下角一个小绿勾，既保留状态可读、又不抢视觉。 */
+.sc-btn--fixed-orient {
+  position: relative;
+}
+.sc-btn--fixed-orient::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #52c41a;
+  box-shadow: 0 0 0 1px #fff;
+}
+
+.sc-roomcard__thumb {
+  width: 54px;
+  height: 54px;
+  border-radius: 6px;
+  background: #eef1f8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #9aa3bd;
+  font-size: 22px;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.sc-roomcard__thumb img { width: 100%; height: 100%; object-fit: cover; }
+/* 底模卡片：可点击选中（默认态），选中时高亮——与实例卡片视觉语言一致 */
+.sc-roomcard { cursor: pointer; transition: border-color .15s, background .15s; }
+.sc-roomcard.is-active {
+  border-color: var(--sc-primary);
+  background: #f2f4ff;
+  box-shadow: 0 0 0 2px rgba(102, 126, 234, .12);
+}
+
+/* 默认机位信息块 */
+.sc-campose { font-size: 12px; color: var(--sc-text-sub); }
+.sc-campose__row { display: flex; gap: 6px; align-items: baseline; }
+.sc-campose__label { color: var(--sc-text-sub); }
+.sc-campose__val { font-family: ui-monospace, Menlo, Consolas, monospace; color: #2b3350; }
+.sc-campose__ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+}
+/* 默认 280px 右栏：记录机位独占一行，回到/清除各半行；不再把「清除」裁到视口外 */
+.sc-campose__ops .sc-campose__ops-primary { flex: 1 1 100%; }
+.sc-campose__ops .ant-btn:not(.sc-campose__ops-primary) { flex: 1 1 calc(50% - 3px); min-width: 0; }
+
+/* ── 机位快照（2026-10-28 闭环实测新增）─────────────────────────────
+   记录机位时同帧截取的缩略图；未记录/截图失败时给占位，避免右栏塌成一条缝 */
+.sc-camsnap {
+  padding: 10px 12px;
+  border: 1px dashed var(--sc-border, #d9dde8);
+  border-radius: 6px;
+  background: #fafbff;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sc-text-sub);
+  text-align: center;
+}
+.sc-camsnap--empty { min-height: 56px; display: flex; align-items: center; justify-content: center; }
+
+/* 快捷视角按钮组：4 枚等宽，排在 .sc-field 行内不折行 */
+.sc-vantages {
+  display: flex;
+  gap: 4px;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+.sc-vantages .ant-btn { flex: 1 1 0; min-width: 0; padding: 0 2px; font-size: 12px; }
+
+/* 场景概览统计网格：2 列 × N 行，数值在上、名称在下（数值是主角） */
+.sc-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.sc-stats__cell {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f5f7fd;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.sc-stats__cell.is-dim { background: #fafbfc; }
+.sc-stats__v {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2b3350;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-stats__cell.is-dim .sc-stats__v { color: #b3b9cc; font-weight: 500; }
+.sc-stats__k { font-size: 11px; color: var(--sc-text-sub); }
+
+/* 体检建议列表（折叠内） */
+.sc-issue-list { margin: 0; padding-left: 18px; font-size: 12px; color: #6b7590; line-height: 1.8; }
+
+/* 右栏折叠标题的「前台效果」副标签 + 流程提示（业务语言，去内部代号） */
+.sc-sub-label {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--sc-text-sub);
+}
+.sc-flow-hint {
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f5f7fd;
+  color: #667;
+}
+
+/* ── 场景体检（HealthIssues）── 内容缺口按商品聚合，每行可一键直达填写 ── */
+/* 发布状态胶囊：真 button（可 Tab/Enter），语义与 publishGate 同源 */
+.sc-publish-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sc-publish-pill__arrow { font-size: 10px; }
+.sc-publish-pill.is-blocked { color: #a8071a; background: #fff1f0; border-color: #ffa39e; }
+.sc-publish-pill.is-risk { color: #ad4e00; background: #fff7e6; border-color: #ffd591; }
+.sc-publish-pill.is-todo { color: #874d00; background: #fffbe6; border-color: #ffe58f; }
+.sc-publish-pill.is-ok { color: #237804; background: #f6ffed; border-color: #b7eb8f; }
+.sc-publish-pill:hover { filter: brightness(.97); }
+.sc-publish-pill:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
+
+.sc-health { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.sc-health__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sc-text);
+}
+.sc-health__sub { font-size: 11px; font-weight: 400; color: var(--sc-text-sub); margin-left: auto; }
+.sc-health__group {
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+.sc-health__group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: #f7f8fc;
+  border-bottom: 1px solid var(--sc-line);
+}
+.sc-health__alias { font-size: 13px; font-weight: 600; color: #2b3350; }
+.sc-health__count { font-size: 11px; color: var(--sc-text-sub); }
+.sc-health__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px dashed #eef0f6;
+}
+.sc-health__item:last-child { border-bottom: none; }
+.sc-health__text { flex: 1 1 auto; min-width: 0; font-size: 12px; color: #6b7590; line-height: 1.5; }
+/* 阻断项行内的「去修复」与内容缺口项内「去填写」按钮 */
+.sc-health__row { display: flex; align-items: center; gap: 8px; }
+.sc-health__row > span:first-child { flex: 1 1 auto; }
+.sc-roomcard__meta { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+.sc-roomcard__badge {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #eef1f8;
+  color: #5b6bb0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+  line-height: 16px;
+}
+.sc-roomcard__ops { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.sc-btn--room-locked { color: var(--sc-text-sub); }
+.sc-btn--room-unlocked { color: #d46b08; }
+.sc-roomcard__name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 实例清单 ── */
+.sc-instlist { display: flex; flex-direction: column; gap: 6px; }
+
+.sc-institem {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  transition: border-color .15s, background .15s;
+}
+.sc-institem:hover { border-color: #b9c3f0; background: #fafbff; }
+.sc-institem.is-active { border-color: var(--sc-primary); background: #f2f4ff; box-shadow: 0 0 0 2px rgba(102, 126, 234, .12); }
+.sc-institem__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-institem__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: -2px; }
+
+.sc-institem__seq {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--sc-primary);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.sc-institem__thumb {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #eef1f8;
+  color: #6b7fd7;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sc-institem__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-institem__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.sc-institem__name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-institem__meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sc-institem__meta .is-ok { color: #52c41a; }
+.sc-institem__meta .is-warn { color: #fa8c16; font-weight: 600; }
+.sc-institem__meta-dot { color: var(--sc-line); }
+/* ★ 2026-10-28 闭环实测：左栏 230px 时，4 个操作按钮常驻把商品名挤到只剩 25px
+   （「彩虹蝴蝶」只能显示「彩…」）。改为**悬停/选中才浮出**：平时名称占满整行。 */
+.sc-institem__ops {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  border-radius: 6px;
+  /* 左侧渐隐遮罩，避免按钮直接压在文字上显得脏 */
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), var(--sc-opsbg, #fff) 22%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+.sc-institem:hover { --sc-opsbg: #fafbff; }
+.sc-institem.is-active { --sc-opsbg: #f2f4ff; }
+.sc-institem:hover .sc-institem__ops,
+.sc-institem.is-active .sc-institem__ops { opacity: 1; pointer-events: auto; }
+
+/* ── 左栏场景对象清单（内容面板 / 航点，Outliner v1） ── */
+.sc-objectlist__search { margin-bottom: 6px; }
+.sc-objectlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 224px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.sc-objectlist--waypoints { max-height: 132px; }
+.sc-objectlist__empty {
+  display: block;
+  padding: 6px 2px;
+  color: var(--sc-text-sub);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.sc-objitem {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.sc-objitem:hover { background: #f7f8fd; }
+.sc-objitem.is-active { background: #f2f4ff; border-color: rgba(102, 126, 234, .28); }
+.sc-objitem__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sc-objitem__main:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: -2px; }
+.sc-objitem__icon {
+  width: 18px;
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7fd7;
+  font-size: 13px;
+}
+.sc-objitem__body { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.sc-objitem__name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sc-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-objitem__meta {
+  margin-top: 1px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.sc-objitem__missing { color: #cf1322; display: inline-flex; align-items: center; gap: 2px; }
+.sc-objitem__ops { flex: 0 0 auto; display: flex; align-items: center; opacity: .72; }
+.sc-objitem:hover .sc-objitem__ops,
+.sc-objitem.is-active .sc-objitem__ops,
+.sc-objitem:focus-within .sc-objitem__ops { opacity: 1; }
+.sc-objitem__ops .ant-btn { width: 24px; min-width: 24px; height: 24px; padding: 0; }
+.sc-objitem__main--waypoint {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.sc-objitem__main--waypoint.is-active { background: #f2f4ff; border-color: rgba(102, 126, 234, .28); }
+
+/* ── 中栏画布 ── */
+.sc-stage { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.sc-stage--empty { align-items: center; justify-content: center; height: 100%; }
+
+/* ── TransformControls Gizmo 样式覆盖 ── */
+/* 确保 Gizmo 渲染在热点/标注之上、UI 之下。
+   ★ 2026-09-19 修复：本文件是**普通 CSS**，原 `:global(.gizmo-lines)` 是 CSS Modules 语法，
+   伪类非法 → 整条规则被构建器丢弃（vite build lightningcss 告警），层级覆盖从未生效；
+   改为普通后代选择器。 */
+.sc-stage__viewport .gizmo-lines {
+  z-index: 10;
+}
+
+.sc-stage__viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #111425;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.sc-stage__viewport > *:first-child { height: 100%; }
+
+/* ★ 2026-10-29 落点工具「转头/滚轮全死」的根因（取证 tests/_droptool_nav_probe.mjs）：
+   .sc-stage__crosshair 那层 `inset:0` 铺满视口、又没写 pointer-events:none ⇒ 它是 pointerdown/wheel
+   的第一命中，而 OrbitControls 绑在 renderer.domElement（画布）上 —— 手势被它吃掉，相机永远收不到。
+   实测对比：落点工具 elementFromPoint = `div.sc-stage__crosshair`（rotate/zoom 位移恒 0），
+   同一像素在选择工具 = `canvas`（dAzimuth -0.733、dDist -7.01）；而 enabled/enableRotate/enableZoom
+   三个开关在落点工具里全是 true —— 「相机被禁」是假象，「手势被挡」才是真相。
+   那层唯一作用是十字光标（无任何可视内容），故删除，光标改由视口自身承担。 */
+.sc-stage__viewport--drop,
+.sc-stage__viewport--drop canvas { cursor: crosshair; }
+
+/* ★ 航点拖拽光标（轨道编辑态）：悬停航点=可抓取，拖拽中=抓取中。
+   必须带上 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
+.sc-stage__viewport.is-wp-hover,
+.sc-stage__viewport.is-wp-hover canvas { cursor: grab !important; }
+.sc-stage__viewport.is-wp-drag,
+.sc-stage__viewport.is-wp-drag canvas { cursor: grabbing !important; }
+
+/* ★ Alt 直拖光标（Blender 式：按住 Alt = 抓取，拖拽中 = 抓取中）。
+   必须带 canvas 后代——3D 画布自身会设 cursor，父级样式盖不住它。 */
+.sc-stage__viewport.is-alt-held,
+.sc-stage__viewport.is-alt-held canvas { cursor: grab !important; }
+.sc-stage__viewport.is-alt-drag,
+.sc-stage__viewport.is-alt-drag canvas { cursor: grabbing !important; }
+
+/* ★ Alt 直拖 HUD 角标（屏幕平面 / 沿地面）——反馈当前拖拽模式，避免"拖了却不知道按了什么" */
+.sc-stage__drag-badge {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: none;
+  padding: 6px 16px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  background: rgba(76, 201, 240, .2);
+  border: 1px solid rgba(76, 201, 240, .6);
+  color: #bfeaff;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+/* 落点模式的操作提示条 */
+.sc-stage__modehint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: rgba(102, 126, 234, .92);
+  /* ★ 提示条只是文字，不该挡住起于它下方的转头/滚轮手势（同 crosshair 一类错误，面积小些）；
+     里面真正要点的是「清除落点」按钮，单独放行。 */
+  pointer-events: none;
+  color: #fff;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .25);
+}
+
+/* 落点模式下「清除落点」按钮（内嵌于提示条右侧） */
+.sc-stage__cleardrop {
+  margin-left: 10px;
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 255, 255, .7);
+  border-radius: 4px;
+  background: transparent;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background .15s;
+  /* 提示条整体放行（不挡相机手势），只有这颗按钮重新接管点击 */
+  pointer-events: auto;
+}
+.sc-stage__cleardrop:hover { background: rgba(255, 255, 255, .18); }
+/* 独立浮层版（不依赖 modehint，任意工具可见）：底部居中偏上，避开右下角环绕/飞行模式组 */
+.sc-stage__cleardrop--float {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  margin-left: 0;
+  z-index: 22;
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, .75);
+  border-radius: 6px;
+  background: rgba(20, 24, 40, .85);
+  color: #fff;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35);
+  white-space: nowrap;
+}
+
+/* 编号不在编辑器模型上渲染：左栏/发布数据仍保留编号字段。 */
+
+/* ★ 相机模式切换（环绕 / 飞行）——画布右上角常驻，避开底部变换 HUD */
+.sc-cammode {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 21;
+  display: flex;
+  gap: 6px;
+}
+.sc-cammode__btn {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid #3a3f5a;
+  background: rgba(20, 24, 40, .85);
+  color: #cdd3f0;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.4;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.sc-cammode__btn:hover { border-color: #5a6288; background: rgba(32, 38, 60, .9); }
+.sc-cammode__btn.is-active {
+  border-color: #7ea6ff;
+  background: rgba(58, 82, 148, .92);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 错误浮层出现在画布下方（工具条已移到顶栏，无需再避让悬浮条） */
+.sc-stage__alerts { padding: 6px 10px; display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
+
+/* ── 右栏字段 ── */
+.sc-field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.sc-field > label { flex: 0 0 52px; font-size: 12px; color: var(--sc-text-sub); }
+.sc-field .ant-slider { flex: 1 1 auto; margin: 4px 0; }
+.sc-field .ant-input-number { flex: 0 0 88px; width: 88px; }
+/* ★ 铺满行（2026-09-21 用户定稿：有输入框就不要滑条）——标签一栏 + 输入框一栏 */
+.sc-field .ant-input-number.sc-field__grow { flex: 1 1 auto; width: 100%; }
+/* ★ XYZ 网格（2026-09-21 用户定稿）：表头行（X Y Z）+ 三格输入行——
+    替代三行全宽输入（太浪费空间）；表头上色与轴一致 */
+.sc-xyz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 6px; margin-bottom: 8px; }
+.sc-xyz__h { text-align: center; font-size: 11px; font-weight: 600; line-height: 18px; }
+.sc-xyz .ant-input-number { width: 100%; }
+/* ★ 实例头（2026-09-21）：标题 + 编号状态 + 源模型格式并一行，不再折成三行 */
+.sc-inst-head { display: flex; align-items: center; gap: 6px; }
+.sc-inst-head .ant-input { flex: 1 1 auto; min-width: 0; }
+.sc-inst-head__fmt {
+  flex: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  border: 1px solid var(--sc-line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  cursor: help;
+}
+/* ── 「数值 + 单位」统一入口 UnitNumber（S1-10 / R5，替代已废弃的 InputNumber.addonAfter）──
+   观感对齐旧 addonAfter：输入框右圆角削平 + 灰底单位盒贴右；单位盒宽随文案自适应。
+   默认定宽槽位：与纯数字行宽度一致（内层输入仍 88px，巡航「环绕距离 m」「每件停留 ms」「漫游速度 m/s」）；
+   --grow 档：单位框随行拉伸（标注「大小 m」、看板「剔除距离」），替代旧 addonAfter + width:100%。 */
+.sc-unit-num { display: inline-flex; align-items: stretch; flex: 0 0 auto; }
+.sc-unit-num > .ant-input-number { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.sc-unit-num__unit {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--sc-text-sub, rgba(0, 0, 0, 0.65));
+  background: rgba(0, 0, 0, 0.04);
+  border: 1px solid var(--sc-line, #d9d9d9);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+}
+.sc-unit-num--grow { flex: 1 1 auto; min-width: 0; width: 100%; }
+.sc-unit-num--grow > .ant-input-number { flex: 1 1 auto; width: 100%; }
+.sc-field--stack { display: block; }
+.sc-field--stack > label { display: block; margin-bottom: 4px; }
+
+/* ── 右栏旋转三轴紧凑行（一格一轴，与画布面板同构） ── */
+.sc-rot3 {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  min-width: 0;
+}
+.sc-rot3__cell {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 3px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+  border-radius: 5px;
+  min-width: 0;
+}
+.sc-rot3__axis { font-size: 10px; font-weight: 700; flex-shrink: 0; }
+.sc-rot3__cell .ant-input-number {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+}
+.sc-rot3__cell .ant-input-number-input { padding: 0; }
+
+.sc-anchor {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: #f5f6fa;
+  border: 1px solid var(--sc-line);
+  border-radius: 6px;
+  padding: 3px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ★ 右栏折叠面板（2026-09-21 用户圈空隙）：压掉 AntD 默认 16px 上下内边距——
+    「位置与朝向」头部与内容之间、「前台编号」头部与坐标条之间的空带都源于它 */
+.sc-panel .ant-collapse-content > .ant-collapse-content-box,
+.sc-panel__tabs .ant-collapse-content > .ant-collapse-content-box {
+  padding: 4px 0 8px;
+}
+
+.sc-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-bottom: 1px dashed var(--sc-line);
+  font-size: 12px;
+}
+.sc-note__title { flex: 1 1 auto; font-weight: 600; }
+/* ★ 子标注标题内联编辑框：无边框近似纯文本，hover 显示下划线提示可改 */
+.sc-note__title-input {
+  flex: 1 1 auto;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.sc-note__title-input:hover,
+.sc-note__title-input:focus {
+  background: rgba(102, 126, 234, 0.08);
+  box-shadow: inset 0 -1px 0 var(--sc-primary, #667eea);
+}
+.sc-note__anchor { color: var(--sc-text-sub); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+/* ★ 锚点元信息行（2026-09-21）：单行小字，不再与标题/按钮挤一行被挤断成三行 */
+.sc-note__meta {
+  padding: 0 8px 4px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* ★ 行首序号：巡航「航点 / 环绕顺序」复用 .sc-note 行式时的序号位（与 .sc-note__anchor 同字体） */
+.sc-note__idx {
+  flex: 0 0 auto;
+  min-width: 22px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--sc-primary, #667eea);
+}
+/* ★ 行尾操作组（巡航「航点 / 环绕顺序」共用）：靠右对齐、图标位等宽 22px、
+   间距归零——修 2026-09-17 用户反馈「底部图标散乱、挤住标题看不全」。 */
+.sc-note__ops {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-left: auto;
+}
+.sc-note__ops .ant-btn {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 12px;
+}
+/* 行 hover 高亮：长列表里定位当前操作行 */
+.sc-note-item:hover { background: rgba(102, 126, 234, 0.05); }
+/* ★ 子标注内容编辑（正文 + 配图）：前台「标注内容卡」的数据源 */
+.sc-note-item { border-bottom: 1px dashed var(--sc-line); }
+.sc-note-item .sc-note { border-bottom: none; }
+.sc-note-item .sc-note .ant-btn.is-on { color: var(--sc-primary, #667eea); background: rgba(102, 126, 234, 0.08); }
+.sc-note-editor {
+  padding: 4px 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* ★ 展签编辑器（2026-09-21 定稿）：行式布局 = 标签一栏 + 参数一栏，一行一事上下排，
+    与「摆放」区同构 —— 窄右栏里杜绝控件跨行/挤行 */
+.sc-note-editor__row { display: flex; align-items: flex-start; gap: 8px; }
+.sc-note-editor__label {
+  flex: none;
+  width: 34px;
+  padding-top: 4px;
+  font-size: 11.5px;
+  color: var(--sc-text-sub);
+  text-align: right;
+}
+.sc-note-editor__grow { flex: 1 1 auto; min-width: 0; }
+.sc-note-editor__row .ant-segmented { flex: 1 1 auto; }
+.sc-note-editor__row .ant-input-number { width: 100%; }
+.sc-note-editor__form .ant-segmented-item-label { min-height: 22px; line-height: 22px; padding: 0 8px; }
+.sc-note-editor__img { display: flex; align-items: center; gap: 8px; }
+
+/* ★ 面板检查器外链警示（2026-09-21）：琥珀色细字一行，不弹窗打断编辑流 */
+.sc-panel__warn {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #e8a33d;
+  background: rgba(232, 163, 61, 0.08);
+  border: 1px solid rgba(232, 163, 61, 0.25);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.sc-note-editor__thumb {
+  position: relative;
+  width: 96px;
+  height: 60px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--sc-line);
+}
+.sc-note-editor__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-note-editor__rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.sc-note-editor__rm:hover { background: rgba(200, 40, 40, 0.85); }
+
+/* ── 变换 HUD（画布底部居中 · 单行：位置 X/Y/Z · 旋转 X/Y/Z · 缩放 S · 贴地）── */
+.sc-transform-panel {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  padding: 3px 8px;
+  background: rgba(17, 20, 37, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+.sc-transform-panel__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.sc-transform-panel__glabel {
+  font-size: 11px;
+  color: #9aa3c7;
+  margin: 0 2px 0 4px;
+  flex-shrink: 0;
+}
+.sc-transform-panel__divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.16);
+  margin: 0 5px;
+  flex-shrink: 0;
+}
+.sc-transform-panel__cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.sc-transform-panel__cell .ant-input-number {
+  width: 52px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  font-size: 11px;
+  color: #e8ebfa;
+}
+.sc-transform-panel__cell .ant-input-number-input { height: 20px; padding: 0 3px; color: #e8ebfa; }
+/* 只读数值（海报/展签世界坐标回显）：与可编辑档同宽同色，肉眼不觉得是另一种控件 */
+.sc-transform-panel__cell .sc-transform-panel__ro {
+  width: 52px;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 3px;
+  font-size: 11px;
+  color: #e8ebfa;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sc-transform-panel__axis-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 14px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.sc-transform-panel__axis-label--x { background: rgba(255, 107, 107, 0.25); color: #ff8787; }
+.sc-transform-panel__axis-label--y { background: rgba(81, 207, 102, 0.25); color: #69db7c; }
+.sc-transform-panel__axis-label--z { background: rgba(51, 154, 240, 0.25); color: #74c0fc; }
+.sc-transform-panel__axis-label--s { background: rgba(252, 196, 25, 0.25); color: #fcc419; }
+.sc-transform-panel__ground,
+.sc-transform-panel__focus {
+  flex: 0 0 auto;
+  height: 18px;
+  margin-left: 2px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: rgba(102, 126, 234, 0.28);
+  color: #c3cbff;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 18px;
+}
+.sc-transform-panel__focus { background: rgba(255, 255, 255, 0.13); color: #eef0ff; }
+.sc-transform-panel__ground:hover,
+.sc-transform-panel__focus:hover { background: rgba(102, 126, 234, 0.5); color: #fff; }
+
+/* HUD 以画布为容器自适应：≤760px 自然换成 2~3 行；≤420px 收窄输入，仍不越界。
+   （相机模式按钮已移右上角，不再与 HUD 抢底部空间。） */
+@container canvas (max-width: 760px) {
+  .sc-transform-panel {
+    max-width: calc(100% - 16px);
+    bottom: 8px;
+    padding: 3px 6px;
+  }
+}
+@container canvas (max-width: 420px) {
+  .sc-transform-panel {
+    max-width: calc(100% - 8px);
+    gap: 2px 4px;
+  }
+  .sc-transform-panel__glabel { display: none; }
+  .sc-transform-panel__divider { margin: 0 1px; }
+  .sc-transform-panel__cell .ant-input-number { width: 38px; }
+  .sc-transform-panel__axis-label { width: 10px; }
+}
+
+.sc-issues { max-height: 320px; overflow-y: auto; }
+
+.sc-picker__ph {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  background: #eef1f8;
+  color: #6b7fd7;
+  font-size: 11px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── 模型选择：双列海报网格（2026-09-13 用户反馈单列太浪费空间）── */
+
+/* 格式筹码（2026-10-28 实测新增）：模型库 200+ 条时按格式缩小范围 */
+.sc-picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.sc-picker__chip {
+  padding: 2px 9px;
+  border: 1px solid #e6e9f2;
+  border-radius: 999px;
+  background: #fff;
+  color: #6b7590;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.sc-picker__chip:hover { border-color: var(--sc-primary); color: var(--sc-primary); }
+.sc-picker__chip.is-on {
+  border-color: var(--sc-primary);
+  background: var(--sc-primary);
+  color: #fff;
+}
+.sc-picker__chipn { opacity: .65; font-size: 11px; margin-left: 2px; }
+.sc-picker__chip.is-on .sc-picker__chipn { opacity: .85; }
+
+.sc-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+.sc-picker__card {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid #e6e9f2;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.sc-picker__card:hover {
+  border-color: var(--sc-primary);
+  box-shadow: 0 4px 14px rgba(102, 126, 234, .18);
+  transform: translateY(-1px);
+}
+.sc-picker__thumb {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: #10131c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.sc-picker__thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-picker__thumb .sc-picker__ph {
+  width: auto;
+  height: auto;
+  background: transparent;
+  color: #8b94b3;
+  font-size: 13px;
+}
+.sc-picker__badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(16, 19, 28, .72);
+  color: #dfe4f5;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .3px;
+}
+/* 「流式」标记（json+webp / meta.json 渐进加载）——与格式徽标分列左右两角 */
+.sc-picker__badge--stream {
+  left: auto;
+  right: 6px;
+  background: rgba(45, 122, 245, .86);
+  color: #fff;
+}
+.sc-picker__meta { padding: 7px 9px 9px; }
+.sc-picker__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #232a45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-picker__file {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #949cb4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sc-manifest {
+  max-height: 52vh;
+  overflow: auto;
+  background: #0f1322;
+  color: #d7dcf5;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* 保存态条：只在「有未同步改动 / 保存失败 / 本地暂存」时出现，避免常驻噪音 */
+.sc-savebar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 12px;
+  background: #fffbe6;
+  border-bottom: 1px solid #ffe58f;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.sc-savebar__msg {
+  flex: 1;
+  min-width: 0;
+  color: #8c6d1f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 画板标签栏（§14：槽位 ≤3 / 状态点 / 关闭与删除菜单）── */
+.sc-canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.sc-canvas-tab {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sc-line);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.sc-canvas-tab.is-active {
+  border-color: var(--sc-primary, #667eea);
+  box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.12);
+}
+.sc-canvas-tab__main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 3px 4px 3px 8px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--sc-text, #2b2925);
+}
+.sc-canvas-tab__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.sc-canvas-tab__dot.is-dirty { background: #faad14; }
+.sc-canvas-tab__dot.is-published { background: #52c41a; }
+.sc-canvas-tab__dot.is-draft { background: #bfbfbf; }
+.sc-canvas-tab__name {
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.sc-canvas-tab__badge {
+  margin: 0;
+  font-size: 10px;
+  line-height: 16px;
+  padding-inline: 5px;
+}
+.sc-canvas-tab__more {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0 6px;
+  color: #9a9a9a;
+  font-size: 11px;
+  line-height: 26px;
+}
+.sc-canvas-tab__more:hover {
+  background: #f4f5fb;
+  color: var(--sc-primary, #667eea);
+}
+/* 双击 tab 就地改名：输入框与 tab 视觉齐平（无边框突兀感） */
+.sc-canvas-tab__rename {
+  width: 116px;
+  margin: 2px;
+}
+
+/* 中窄屏优先保证工具/发布入口；保存态仍在 title 与 tab 点中可读 */
+@media (max-width: 1200px) {
+  /* ★ 原来是 display:none —— 用户会以为"保存坏了/没保存"，是典型的"藏起来解决不了的
+     认知问题"。压缩成只留状态点（颜色仍表达 已保存/保存中/失败），文字交给 aria-label。 */
+  .sc-save-state { display: inline-flex; }
+  .sc-save-state__label { display: none; }
+}
+
+/* ── 载入骨架屏（2026-11-07 M6）─────────────────────────────────────────
+   原来只有一个居中 Spin + 一行字，画布/左栏/右栏全是空的，看不出"在加载什么"。
+   改成三栏骨架块 + 微光，让等待有形状。 */
+.sc-skeleton {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  background: var(--sc-bg, #f5f6fa);
+}
+.sc-skeleton__col { display: flex; flex-direction: column; gap: 8px; }
+.sc-skeleton__col--left { flex: 0 0 250px; }
+.sc-skeleton__col--mid { flex: 1 1 auto; }
+.sc-skeleton__col--right { flex: 0 0 280px; }
+.sc-skeleton__bar {
+  border-radius: 6px;
+  background: linear-gradient(90deg, #e9ebf2 25%, #f3f4f8 37%, #e9ebf2 63%);
+  background-size: 400% 100%;
+  animation: sc-skeleton-shine 1.4s ease-in-out infinite;
+}
+.sc-skeleton__bar--tall { flex: 1 1 auto; }
+@media (prefers-reduced-motion: reduce) {
+  .sc-skeleton__bar { animation: none; background: #e9ebf2; }
+}
+
+/* 窄桌面/平板：工具栏允许换行，禁止按钮被压出可视区 */
+@media (max-width: 1100px) {
+  .sc-root { min-height: 480px; }
+  .sc-toolbar__main {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 6px 8px;
+  }
+  .sc-toolbar__spacer { flex-basis: 100%; height: 0; }
+  .sc-toolbar__options { padding-inline: 10px; }
+}
+
+/* 尊重系统降低动效偏好（CSS 层；3D 飞行/相机动画仍由用户显式触发） */
+@media (prefers-reduced-motion: reduce) {
+  .sc-root *,
+  .sc-root *::before,
+  .sc-root *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+/* ── 右栏页签宽度（2026-11-07 M4）─────────────────────────────────────────
+   新增第 5 个页签（空间）后，默认 padding+margin 把第一个页签「机位」挤进
+   antd 的「…」溢出菜单 —— 机位是主入口，被藏起来等于功能消失（实测截图确认）。
+   这里只收紧右栏页签的内外边距与字号，不改 antd 其它地方。 */
+.sc-col--right .ant-tabs-tab {
+  padding: 6px 5px !important;
+  font-size: 12px !important;
+  margin: 0 !important;
+}
+.sc-col--right .ant-tabs-tab + .ant-tabs-tab { margin-left: 4px !important; }
+.sc-col--right .ant-tabs-nav-list { flex-wrap: nowrap; }
+
+
+/* ── UI 收口（2026-11-07 M6）─────────────────────────────────────────────
+   ① 焦点环：原来只有 6 个选择器有，键盘用户基本看不到自己在哪。
+      用 :focus-visible 统一（不干扰鼠标点击的视觉）。
+   ② 减动效分级：全局一刀切 !important 会连"颜色/位移"一起干掉（用户会觉得界面坏了）；
+      这里只关脉冲/入场/渐晕这类装饰性动效，保留状态切换的颜色与位移。 */
+.sc-root :is(button, [role='tab'], input, textarea, .sc-objitem__main, .ant-segmented-item):focus-visible {
+  outline: 2px solid var(--sc-primary, #667eea);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.sc-root .ant-btn:focus-visible,
+.sc-root .ant-switch:focus-visible { outline-offset: 3px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-root *,
+  .sc-root *::before,
+  .sc-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  /* ★ 特意保留：颜色/背景/边框的过渡仍走 0.12s —— 状态变化没有反馈反而更难用 */
+  .sc-root .sc-objitem__main,
+  .sc-root .ant-switch,
+  .sc-root .ant-tabs-tab {
+    transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease !important;
+  }
+}
+
+@keyframes sc-skeleton-shine {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0 0; }
+}
+
+/* ★ 2026-11-12 内存自保占位：标签在后台超过 60s 释放 3D 画布（整场高斯底模 ~1.2GB），
+   切回前台自动重挂。样式保持编辑器同一套浅色/冷灰，不新造视觉语言。 */
+.sc-canvas-suspended {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background: repeating-linear-gradient(45deg, #fafafa, #fafafa 12px, #f5f5f5 12px, #f5f5f5 24px);
+  border-radius: 10px;
+}
+.sc-canvas-suspended__title { font-size: 14px; font-weight: 600; color: #595959; }
+.sc-canvas-suspended__hint { font-size: 12px; color: #8c8c8c; max-width: 420px; line-height: 1.7; }
+.sc-canvas-suspended__btn {
+  height: 28px; padding: 0 14px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #d9d9d9; background: #fff; color: #434343; font-size: 12px;
+}
+.sc-canvas-suspended__btn:hover { border-color: #6366f1; color: #4f46e5; }

@@ -5,6 +5,7 @@
 import React, { useState } from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -105,7 +106,7 @@ const ImageBlockEditor: React.FC<ImageBlockEditorProps> = ({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <label style={{ fontSize: 12, fontWeight: 500, color: '#666' }}>图片URL</label>
+        <label style={{ fontSize: 12, fontWeight: 500, color: '#666' }}>{tf('图片URL')}</label>
         <input
           type="text"
           value={src}
@@ -120,7 +121,7 @@ const ImageBlockEditor: React.FC<ImageBlockEditorProps> = ({
           type="text"
           value={alt}
           onChange={(e) => onConfigChange?.('alt', e.target.value)}
-          placeholder="图片描述"
+          placeholder={tf('图片描述')}
           style={inputStyle}
         />
       </div>
@@ -136,7 +137,7 @@ export const ImageBlockPlugin: IComponentPlugin = {
   category: ComponentCategory.BASIC_UI,
   version: '1.0.0',
   icon: '🖼️',
-  description: '图片区块，支持懒加载和object-fit适配',
+  description: tf('图片区块，支持懒加载和object-fit适配'),
 
   renderer: ImageBlockRenderer as React.FC<Record<string, unknown>>,
   editor: ImageBlockEditor as React.FC<Record<string, unknown>>,

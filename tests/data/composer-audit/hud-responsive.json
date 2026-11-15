@@ -1,0 +1,194 @@
+{
+  "1680x950": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 878,
+      "h": 852,
+      "right": 1384,
+      "bottom": 942
+    },
+    "hud": {
+      "x": 614,
+      "y": 895,
+      "w": 661,
+      "h": 34,
+      "right": 1276,
+      "bottom": 929
+    },
+    "cam": {
+      "x": 1261,
+      "y": 899,
+      "w": 110,
+      "h": 30,
+      "right": 1371,
+      "bottom": 929
+    },
+    "hudOverCenter": false,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  },
+  "1440x900": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 638,
+      "h": 802,
+      "right": 1144,
+      "bottom": 892
+    },
+    "hud": {
+      "x": 494,
+      "y": 845,
+      "w": 661,
+      "h": 34,
+      "right": 1156,
+      "bottom": 879
+    },
+    "cam": {
+      "x": 1021,
+      "y": 849,
+      "w": 110,
+      "h": 30,
+      "right": 1131,
+      "bottom": 879
+    },
+    "hudOverCenter": true,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  },
+  "1366x768": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 564,
+      "h": 670,
+      "right": 1070,
+      "bottom": 760
+    },
+    "hud": {
+      "x": 457,
+      "y": 713,
+      "w": 661,
+      "h": 34,
+      "right": 1119,
+      "bottom": 747
+    },
+    "cam": {
+      "x": 947,
+      "y": 717,
+      "w": 110,
+      "h": 30,
+      "right": 1057,
+      "bottom": 747
+    },
+    "hudOverCenter": true,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  },
+  "1280x800": {
+    "center": {
+      "x": 506,
+      "y": 90,
+      "w": 478,
+      "h": 702,
+      "right": 984,
+      "bottom": 792
+    },
+    "hud": {
+      "x": 414,
+      "y": 745,
+      "w": 661,
+      "h": 34,
+      "right": 1076,
+      "bottom": 779
+    },
+    "cam": {
+      "x": 861,
+      "y": 749,
+      "w": 110,
+      "h": 30,
+      "right": 971,
+      "bottom": 779
+    },
+    "hudOverCenter": true,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  },
+  "1180x800": {
+    "center": {
+      "x": 506,
+      "y": 117,
+      "w": 378,
+      "h": 675,
+      "right": 884,
+      "bottom": 792
+    },
+    "hud": {
+      "x": 364,
+      "y": 745,
+      "w": 661,
+      "h": 34,
+      "right": 1026,
+      "bottom": 779
+    },
+    "cam": {
+      "x": 761,
+      "y": 749,
+      "w": 110,
+      "h": 30,
+      "right": 871,
+      "bottom": 779
+    },
+    "hudOverCenter": true,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  },
+  "1024x768": {
+    "center": {
+      "x": 506,
+      "y": 128,
+      "w": 222,
+      "h": 632,
+      "right": 728,
+      "bottom": 760
+    },
+    "hud": {
+      "x": 286,
+      "y": 713,
+      "w": 661,
+      "h": 34,
+      "right": 948,
+      "bottom": 747
+    },
+    "cam": {
+      "x": 605,
+      "y": 717,
+      "w": 110,
+      "h": 30,
+      "right": 715,
+      "bottom": 747
+    },
+    "hudOverCenter": true,
+    "hudCamOverlap": true,
+    "hudScroll": {
+      "sw": 659,
+      "cw": 659
+    }
+  }
+}

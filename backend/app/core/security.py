@@ -6,6 +6,16 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import JWTError, jwt
+# ★ 2026-11-13：bcrypt>=4.1 移除了 __about__，passlib 1.7.4 读版本时会抛 AttributeError
+#   （uvicorn.log 会出现 Traceback，且每次登录都刷）。补一个只读兼容属性，避免降级依赖。
+try:  # pragma: no cover - 依赖环境探测
+    import bcrypt as _bcrypt
+    if not hasattr(_bcrypt, "__about__"):
+        import types as _types
+        _bcrypt.__about__ = _types.SimpleNamespace(
+            __version__=getattr(_bcrypt, "__version__", "4.1.2"))
+except Exception:  # noqa: BLE001
+    pass
 from passlib.context import CryptContext
 from fastapi import HTTPException, status
 from loguru import logger

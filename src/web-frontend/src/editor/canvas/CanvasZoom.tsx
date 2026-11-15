@@ -11,6 +11,7 @@
 import React, { useCallback, useMemo } from 'react';
 import { useEditorStore } from '../store/editorStore';
 import { EventBus } from '../core/EventBus';
+import { tf } from '@/i18n/dict';
 
 /** CanvasZoom属性 */
 export interface CanvasZoomProps {
@@ -105,7 +106,7 @@ export const CanvasZoom: React.FC<CanvasZoomProps> = ({
       <button
         style={btnStyle}
         onClick={handleZoomOut}
-        title="缩小"
+        title={tf('缩小')}
         onMouseEnter={(e) => {
           (e.currentTarget as HTMLButtonElement).style.backgroundColor = '#f1f5f9';
           (e.currentTarget as HTMLButtonElement).style.color = '#1e293b';
@@ -130,7 +131,7 @@ export const CanvasZoom: React.FC<CanvasZoomProps> = ({
           textAlign: 'center',
         }}
         onClick={handleReset}
-        title="重置到100%"
+        title={tf('重置到100%')}
       >
         {zoomPercent}
       </button>
@@ -139,7 +140,7 @@ export const CanvasZoom: React.FC<CanvasZoomProps> = ({
       <button
         style={btnStyle}
         onClick={handleZoomIn}
-        title="放大"
+        title={tf('放大')}
         onMouseEnter={(e) => {
           (e.currentTarget as HTMLButtonElement).style.backgroundColor = '#f1f5f9';
           (e.currentTarget as HTMLButtonElement).style.color = '#1e293b';
@@ -169,7 +170,7 @@ export const CanvasZoom: React.FC<CanvasZoomProps> = ({
           fontSize: 12,
         }}
         onClick={handleFitToScreen}
-        title="适应屏幕"
+        title={tf('适应屏幕')}
         onMouseEnter={(e) => {
           (e.currentTarget as HTMLButtonElement).style.backgroundColor = '#f1f5f9';
           (e.currentTarget as HTMLButtonElement).style.color = '#1e293b';

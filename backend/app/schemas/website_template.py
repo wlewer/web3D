@@ -51,6 +51,21 @@ class NavMenuCreate(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: str = Field('website', description="website(官网) | admin(后台)")
+    menu_type: int = Field(1, description="0=目录 1=菜单 2=按钮")
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = Field('web', description="web | app")
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    # #47 菜单 ↔ Debug 日志关联：创建/更新菜单即把该 scope 的开关同步过去（单一真源仍在 debug_log）
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -58,8 +73,9 @@ class NavMenuCreate(BaseModel):
 
     @validator('route')
     def route_must_start_with_slash(cls, v):
+        v = v.strip()
         if not v.startswith('/'):
-            raise ValueError('route 必须以 / 开头')
+            v = '/' + v  # ★ 自动补全 /，不再报错
         return v
 
 
@@ -72,6 +88,18 @@ class NavMenuUpdate(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: Optional[str] = None
+    menu_type: Optional[int] = None
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: Optional[str] = None
+    is_hidden: Optional[bool] = None
+    always_show: Optional[bool] = None
+    keep_alive: Optional[bool] = None
+    show_badge: Optional[bool] = None
+    route_params: Optional[Dict[str, Any]] = None
     sort_order: Optional[int] = None
     is_visible: Optional[bool] = None
     auth_required: Optional[bool] = None
@@ -79,8 +107,10 @@ class NavMenuUpdate(BaseModel):
 
     @validator('route')
     def route_must_start_with_slash(cls, v):
-        if v is not None and not v.startswith('/'):
-            raise ValueError('route 必须以 / 开头')
+        if v is not None:
+            v = v.strip()
+            if not v.startswith('/'):
+                v = '/' + v  # ★ 自动补全 /，不再报错
         return v
 
 
@@ -94,6 +124,20 @@ class NavMenuResponse(BaseModel):
     page_title: Optional[str] = None
     template_id: Optional[str] = None
     page_component: Optional[str] = None
+    # 后台动态管控扩展字段
+    scope: str = 'website'
+    menu_type: int = 1
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = 'web'
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = None
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
     sort_order: int = 0
     is_visible: bool = True
     auth_required: bool = False
@@ -107,6 +151,53 @@ class NavMenuResponse(BaseModel):
 
     _parse_label = validator('label', pre=True, allow_reuse=True)(parse_json_field)
     _parse_config = validator('config', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_route_params = validator('route_params', pre=True, allow_reuse=True)(parse_json_field)
+
+
+class NavMenuFlatResponse(BaseModel):
+    """导航菜单项平铺响应（不含 children 树，供 admin 表格使用）"""
+    id: str
+    parent_id: Optional[str] = None
+    label: Dict[str, Any]
+    icon: Optional[str] = None
+    route: str
+    page_title: Optional[str] = None
+    template_id: Optional[str] = None
+    page_component: Optional[str] = None
+    scope: str = 'website'
+    menu_type: int = 1
+    component_key: Optional[str] = None
+    perms: Optional[str] = None
+    redirect: Optional[str] = None
+    terminal: str = 'web'
+    is_hidden: bool = False
+    always_show: bool = False
+    keep_alive: bool = False
+    show_badge: bool = False
+    route_params: Optional[Dict[str, Any]] = None
+    debug_scope: Optional[str] = None
+    debug_enabled: bool = False
+    sort_order: int = 0
+    is_visible: bool = True
+    auth_required: bool = False
+    config: Optional[Dict[str, Any]] = None
+    # ★ 注意：没有 children 字段！flat 接口不应返回 children
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+    # ★ 2026-08-11 修复：从数据库读取时 label/config/route_params 可能是 JSON 字符串，需自动解析
+    _parse_label = validator('label', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_config = validator('config', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_route_params = validator('route_params', pre=True, allow_reuse=True)(parse_json_field)
+
+
+class NavMenuFlatListResponse(BaseModel):
+    """导航菜单平铺列表响应"""
+    data: List[NavMenuFlatResponse]
+    total: int
 
 
 class NavMenuListResponse(BaseModel):
@@ -218,6 +309,8 @@ class TemplateUpdate(BaseModel):
     theme_config: Optional[Dict[str, Any]] = None
     meta_info: Optional[Dict[str, Any]] = None
     is_default: Optional[bool] = None
+    # 阶段 6：渲染引擎轻量引用 {engine_key, version}（仅列 stable 才有意义，但后端不强制校验，由前端下拉限定）
+    render_engine: Optional[Dict[str, Any]] = None
 
     @validator('status')
     def validate_status(cls, v):
@@ -240,6 +333,7 @@ class TemplateResponse(BaseModel):
     layout_config: Dict[str, Any] = {}
     theme_config: Optional[Dict[str, Any]] = None
     meta_info: Optional[Dict[str, Any]] = None
+    render_engine: Optional[Dict[str, Any]] = None
     created_by: str
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -269,6 +363,28 @@ class TemplatePublishRequest(BaseModel):
 
 
 # ==================== RegisteredComponent Schemas ====================
+
+class ComponentCreate(BaseModel):
+    """创建注册组件"""
+    component_type: str
+    display_name: str
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    category: str
+    prop_schema: Dict[str, Any] = {}
+    is_builtin: bool = False
+    is_active: bool = True
+
+
+class ComponentUpdate(BaseModel):
+    """更新注册组件（允许修改元信息，不可改 component_type 以免破坏插槽引用）"""
+    display_name: Optional[str] = None
+    description: Optional[str] = None
+    icon: Optional[str] = None
+    category: Optional[str] = None
+    prop_schema: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
 
 class ComponentResponse(BaseModel):
     """注册组件响应"""

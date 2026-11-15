@@ -1,0 +1,403 @@
+/* ==========================================================================
+   模板库（后台）· 标签页与四类卡片样式
+   —— 目标：标签页大气、可点；四类模板各有自己的"长相"，不再是同一个灰卡片
+   ========================================================================== */
+
+/* ★ 2026-11-10（用户：页签与列表没有背景轮廓，灰底很不好看）：
+   整页收进一张白色面板（描边 + 圆角 + 轻阴影），页签条/筛选条/卡片网格都落在这块面上，
+   不再直接贴在后台灰色底上。 */
+.tpl-lib-page {
+  padding: 18px 22px 32px;
+  background: #fff;
+  border: 1px solid #e8edf5;
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(20, 35, 60, .05);
+}
+
+/* ---------- 顶层页签：胶囊分段（图标+名称+计数），点哪一目了然 ---------- */
+.tpl-lib-page .ant-tabs-nav { margin-bottom: 18px; }
+.tpl-lib-page .ant-tabs-nav::before { border-bottom: 0; }
+.tpl-lib-page .ant-tabs-ink-bar { display: none; }
+.tpl-lib-page .ant-tabs-nav-list {
+  background: #f6f8fc; padding: 4px; border-radius: 12px; gap: 4px;
+  border: 1px solid #e4eaf4;
+}
+.tpl-lib-page .ant-tabs-tab {
+  padding: 9px 18px !important; margin: 0 !important;
+  border-radius: 9px; font-size: 14px; transition: background .16s, color .16s;
+}
+.tpl-lib-page .ant-tabs-tab + .ant-tabs-tab { margin-left: 0 !important; }
+.tpl-lib-page .ant-tabs-tab:hover:not(.ant-tabs-tab-active) { background: #fff; }
+.tpl-lib-page .ant-tabs-tab-active {
+  background: linear-gradient(135deg, #3b82f6, #5b8cff);
+  box-shadow: 0 6px 16px rgba(59, 130, 246, .28);
+}
+.tpl-lib-page .ant-tabs-tab .ant-tabs-tab-btn { display: flex; align-items: center; gap: 8px; }
+.tpl-lib-page .ant-tabs-tab-active .ant-tabs-tab-btn,
+.tpl-lib-page .ant-tabs-tab-active .ant-tabs-tab-btn .anticon { color: #fff !important; }
+.tpl-lib-page .tpl-tab-count {
+  min-width: 22px; height: 18px; padding: 0 6px; border-radius: 9px;
+  background: #e2e8f2; color: #5a6b85; font-size: 11px; line-height: 18px; text-align: center;
+}
+.tpl-lib-page .ant-tabs-tab-active .tpl-tab-count { background: rgba(255, 255, 255, .26); color: #fff; }
+
+/* ---------- 分类 chips（原有 Segmented 的兜底美化） ---------- */
+.tpl-lib-page .ant-segmented {
+  background: #f6f8fc; padding: 4px; border-radius: 10px; border: 1px solid #e4eaf4;
+}
+.tpl-lib-page .ant-segmented-item { border-radius: 8px; }
+
+/* ---------- 统一卡片规格（2026-11-09）：四类同一套"满铺媒体 + 图上叠字" ---------- */
+.tpl-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.tpl-packs[data-kind='poster'] .tpl-grid,
+.tpl-packs[data-kind='video'] .tpl-grid,
+.tpl-packs[data-kind='screen'] .tpl-grid,
+.tpl-packs[data-kind='sign'] .tpl-grid,
+.tpl-packs[data-kind='card'] .tpl-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+
+.tpl-packs__bar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.tpl-packs__hint { color: #96a2b6; }
+
+.tpl-card {
+  position: relative; aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden;
+  background: #0b1120; border: 1px solid #e6ebf3; box-shadow: 0 2px 10px rgba(20, 35, 60, .06);
+  transition: transform .18s, box-shadow .18s, border-color .18s;
+}
+.tpl-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(20, 45, 90, .16); border-color: #b9cdf0; }
+.tpl-card.is-off { opacity: .7; }
+.tpl-card__cover { position: absolute; inset: 0; }
+.tpl-card__cover > * { width: 100%; height: 100%; }
+.tpl-card__veil {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(0deg, rgba(6, 10, 18, .9) 0%, rgba(6, 10, 18, .55) 36%, rgba(6, 10, 18, 0) 64%);
+}
+.tpl-card__meta { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 14px; color: #fff; pointer-events: none; }
+.tpl-card__name { font-size: 14px; font-weight: 650; color: #fff; text-shadow: 0 1px 6px rgba(0, 0, 0, .5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpl-card__tags { margin-top: 6px; }
+.tpl-card__tags .ant-tag {
+  background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .22);
+  color: #fff; margin-inline-end: 4px; backdrop-filter: blur(2px);
+}
+.tpl-card__desc {
+  margin-top: 2px; font-size: 12px; color: rgba(255, 255, 255, .8);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* ★ 说明默认收起（卡面只留 名称+标签），hover 才展开 —— 尽量减少对媒体/牌面的遮挡 */
+  max-height: 0; opacity: 0; transition: max-height .16s, opacity .16s, margin-top .16s;
+}
+.tpl-card:hover .tpl-card__desc { max-height: 20px; opacity: 1; margin-top: 6px; }
+.tpl-card__acts { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; opacity: .92; }
+.tpl-card:hover .tpl-card__acts { opacity: 1; }
+.tpl-card__btn.ant-btn {
+  background: rgba(10, 14, 22, .55); border-color: rgba(255, 255, 255, .22); color: #fff; backdrop-filter: blur(4px);
+}
+.tpl-card__btn.ant-btn:hover { color: #fff !important; border-color: #fff !important; background: rgba(10, 14, 22, .78) !important; }
+.tpl-card__off { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(8, 12, 18, .55); color: #fff; letter-spacing: 1px; font-size: 12px; pointer-events: none; }
+
+/* 满铺媒体（PackPreview fill 模式）：图片/视频帧/展签牌面/iframe 都按 cover 填满 */
+.tpl-cover { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.tpl-cover__bg { position: absolute; inset: 0; }
+.tpl-cover img,
+.tpl-cover video,
+.tpl-cover canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+.tpl-cover iframe { border: 0; }
+.tpl-cover__ph { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #93a2b8; font-size: 12px; }
+
+/* 视频播放按钮（列表卡片 + 抽屉预览共用）：居中圆形，hover 变蓝；播放中降透明度，移入可暂停 */
+.tpl-cover__play {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 46px; height: 46px; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, .5);
+  background: rgba(8, 12, 20, .55); color: #fff; font-size: 26px; line-height: 1;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+  z-index: 4; transition: background .16s, transform .16s, opacity .16s;
+}
+.tpl-cover__play:hover { background: rgba(59, 130, 246, .88); transform: translate(-50%, -50%) scale(1.06); }
+.tpl-cover__play.is-playing { opacity: .45; }
+.tpl-cover__play.is-playing:hover { opacity: 1; }
+
+/* ---------- 抽屉：可拖宽 + 左预览右事实 + 两列表单 + 固定底栏 ---------- */
+.tpl-drawer { position: relative; display: flex; flex-direction: column; min-height: 100%; background: #fff; }
+.tpl-drawer__resizer { position: absolute; left: 0; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 5; }
+.tpl-drawer__resizer:hover { background: linear-gradient(90deg, rgba(64, 120, 220, .2), rgba(64, 120, 220, 0)); }
+.tpl-drawer__hd {
+  display: grid; grid-template-columns: minmax(280px, 1.05fr) 1fr; gap: 16px;
+  padding: 16px 20px; border-bottom: 1px solid #eef2f7; align-items: center;
+}
+.tpl-drawer__preview {
+  aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden; background: #0b1120;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); max-height: 300px;
+}
+.tpl-drawer__facts { min-width: 0; }
+.tpl-drawer__k { font-size: 12px; color: #8a94a6; }
+.tpl-drawer__v { font-size: 16px; font-weight: 650; color: #1c2430; margin-top: 4px; }
+.tpl-drawer__tags { margin-top: 8px; }
+.tpl-drawer__tip { margin-top: 10px; font-size: 12px; color: #96a2b6; line-height: 1.6; }
+.tpl-drawer__bd { padding: 16px 20px 24px; }
+.tpl-drawer__ft { display: flex; align-items: center; gap: 10px; padding: 10px 20px; }
+.tpl-drawer__ft-hint { font-size: 12px; color: #96a2b6; }
+
+/* 表单两列：宽字段（参数行/正文/来源/槽位）跨列 */
+.tpl-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 2px 18px; align-items: start; }
+.tpl-field { min-width: 0; margin-bottom: 12px; }
+.tpl-field__label { margin-bottom: 6px; color: #3b4a60; font-size: 12.5px; }
+.tpl-field__hint { font-size: 12px; color: #8a94a6; margin-top: 4px; line-height: 1.5; }
+
+/* 视频来源行：一行一来源，浅底描边块（此前裸行看不出"这是列表的一条"） */
+.tpl-src-row {
+  display: flex; gap: 8px; align-items: center;
+  padding: 6px 8px; margin-bottom: 6px;
+  background: #f7f9fc; border: 1px solid #e8edf5; border-radius: 8px;
+}
+.tpl-src-row__primary { min-width: 76px; text-align: center; margin: 0; }
+.tpl-src-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+/* 表单里的 Segmented（视频类型/声音策略）给浅底描边，白底抽屉里不再"白上加白" */
+.tpl-form .ant-segmented { background: #f7f9fc; padding: 3px; border: 1px solid #e8edf5; border-radius: 8px; }
+.tpl-form .ant-segmented-item-selected { box-shadow: 0 1px 3px rgba(20, 35, 60, .12); }
+
+@media (max-width: 720px) {
+  .tpl-drawer__hd { grid-template-columns: 1fr; }
+  .tpl-drawer__preview { max-height: 220px; }
+}
+
+@media (max-width: 900px) {
+  .tpl-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .tpl-lib-page { padding: 14px 12px 32px; }
+}
+
+/* 标题旁的信息点（说明收进 tooltip，首屏不再占一行文案） */
+.tpl-lib-page__info {
+  width: 16px; height: 16px; margin-left: 8px; border-radius: 50%;
+  border: 1px solid #c9d5e6; color: #8a94a6; font-size: 11px; font-style: italic;
+  display: inline-flex; align-items: center; justify-content: center; cursor: help; user-select: none;
+  align-self: center;
+}
+.tpl-lib-page__info:hover { color: #3f6fd8; border-color: #9db8e8; }
+
+/* 展签卡片：牌面按 93% 缩放并上移，给底部"名称/标签"叠层留出净空区，
+   既保持满铺观感，又不遮住牌面最后一行参数（内容可核账） */
+.tpl-packs[data-kind='sign'] .tpl-card__cover canvas {
+  transform: translateY(-7%) scale(.93);
+  transform-origin: center center;
+}
+
+/* ==========================================================================
+   2026-11-10 标签卡预览 + 版式设计器
+   —— 标签卡预览吃与浮层卡同一套 --ov-* 变量（panelLayout.layoutCssVars），
+      预览/3D 浮层同源；版式设计器只编辑白名单令牌，不写 HTML/CSS。
+   ========================================================================== */
+.tpl-mini-card {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 78%; max-height: 86%; display: flex; flex-direction: column;
+  padding: 10px 12px; gap: 6px;
+  background: var(--ov-bg, linear-gradient(180deg, #12203a, #0b1120));
+  color: var(--ov-fg, #e6edf8);
+  border: 1px solid var(--ov-accent, #2f4a73);
+  border-radius: var(--ov-radius, 7px);
+  text-align: var(--ov-align, left);
+  box-sizing: border-box; overflow: hidden;
+}
+.tpl-mini-card__hd { display: flex; align-items: center; gap: 8px; padding-bottom: 5px; border-bottom: 1px solid var(--ov-accent, #2f4a73); }
+.tpl-mini-card__t { font-size: 13px; font-weight: 700; color: var(--ov-accent, #8ecbff); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpl-mini-card__k { margin-left: auto; font-size: 10px; opacity: .7; flex: none; }
+.tpl-mini-card__bd { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow: hidden; }
+.tpl-mini-card__row { display: flex; gap: 8px; font-size: 11px; }
+.tpl-mini-card__row > span { opacity: .75; }
+.tpl-mini-card__row > b { margin-left: auto; font-weight: 600; }
+.tpl-mini-card__tx { font-size: 11px; opacity: .85; line-height: 1.5; }
+
+/* 版式设计器 */
+/* ==========================================================================
+   版式设计器 v2（2026-11-10 用户："布局设计这里优化美化。这样太乱了"）
+   旧版是 5 行横排塞满 9 个控件（圆角/对齐/字号/3 个开关/参数行/分隔线/页脚），
+   在 760px 抽屉里换行错位、看不出分组。改为「分组卡 + 标签在上控件在下」。
+   ========================================================================== */
+.tpl-layout-field__hd { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.tpl-layout__reset {
+  height: 26px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #e3e9f3; background: #fff; color: #5a6b85; font-size: 12px;
+}
+.tpl-layout__reset:hover { color: #1c2430; border-color: #c9d6ea; }
+.tpl-layout {
+  display: grid; gap: 14px;
+  padding: 14px; border: 1px solid #e8edf5; border-radius: 12px; background: #f8fafd;
+}
+.tpl-layout__sec { display: grid; gap: 7px; min-width: 0; }
+.tpl-layout__cap { font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #8a94a6; }
+.tpl-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 10px 14px; }
+.tpl-opt { display: grid; gap: 5px; min-width: 0; }
+.tpl-opt__lb { font-size: 12px; color: #5a6b85; }
+.tpl-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 8px; }
+.tpl-swatch {
+  position: relative; display: flex; align-items: center; gap: 8px;
+  padding: 6px 9px; border: 1px solid #e6ecf5; border-radius: 9px; background: #fff; cursor: pointer;
+}
+.tpl-swatch:hover { border-color: #bfd3f3; box-shadow: 0 2px 8px rgba(59, 130, 246, .10); }
+.tpl-swatch input[type='color'] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.tpl-swatch i { flex: none; width: 20px; height: 20px; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14); }
+.tpl-swatch__k { font-size: 12px; color: #3b4a60; }
+.tpl-swatch__v { margin-left: auto; font-size: 11px; color: #96a2b6; font-variant-numeric: tabular-nums; }
+.tpl-toggle {
+  height: 28px; padding: 0 12px; border-radius: 999px; cursor: pointer; font-size: 12px;
+  border: 1px solid #dfe6f2; background: #fff; color: #8a94a6;
+}
+.tpl-toggle[aria-pressed='true'] { color: #1c2430; border-color: #bfd3f3; background: #eef4ff; }
+
+/* 海报版式叠字（标题条/页脚；与 3D 贴片 drawBareMedia 同语义） */
+.tpl-poster-cap {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 18px 14px 10px;
+  background: linear-gradient(0deg, rgba(4, 8, 14, .82), rgba(4, 8, 14, 0));
+  border-bottom: 4px solid var(--ov-accent, transparent);
+  color: var(--ov-fg, #f4f8ff);
+  text-align: var(--ov-align, left);
+}
+.tpl-poster-cap.is-center { align-items: center; }
+.tpl-poster-cap b { font-size: 14px; color: var(--ov-fg, #f4f8ff); }
+.tpl-poster-cap span { font-size: 11px; color: var(--ov-accent, #c9d6ea); }
+
+/* ==========================================================================
+   2026-11-10 抽屉：页签化 + 预览收进图标按钮（不再拉到底 / 不再占半屏）
+   ========================================================================== */
+.tpl-drawer__hd {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 20px; border-bottom: 1px solid #eef2f7;
+}
+.tpl-drawer__facts { flex: 1 1 auto; min-width: 0; }
+.tpl-drawer__v { margin-top: 2px; }
+
+/* 页签行：sticky，切页签只换表单分组 */
+.tpl-drawer__tabs {
+  position: sticky; top: 0; z-index: 6;
+  display: flex; gap: 6px; padding: 8px 20px;
+  background: rgba(255, 255, 255, .92);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  border-bottom: 1px solid #eef2f7;
+}
+.tpl-drawer__tab {
+  height: 30px; padding: 0 14px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #e3e9f3; background: #f6f8fc;
+  color: #5a6b85; font-size: 12.5px;
+}
+.tpl-drawer__tab:hover { color: #1c2430; border-color: #c9d6ea; }
+.tpl-drawer__tab[aria-selected='true'] {
+  color: #fff; background: #3b82f6; border-color: #3b82f6;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, .28);
+}
+
+/* 表单按页签过滤（字段未分组时默认"基本"，不会被误藏） */
+.tpl-form[data-form-tab='basic'] [data-form-tab]:not([data-form-tab='basic']),
+.tpl-form[data-form-tab='content'] [data-form-tab]:not([data-form-tab='content']),
+.tpl-form[data-form-tab='layout'] [data-form-tab]:not([data-form-tab='layout']) { display: none; }
+
+/* 预览按钮 + 悬停浮层 */
+.tpl-preview-wrap { position: relative; flex: none; }
+.tpl-preview-btn { height: 30px; }
+.tpl-preview-pop {
+  position: absolute; right: 0; top: 38px; z-index: 30;
+  width: min(360px, 52vw);
+  opacity: 0; visibility: hidden; transform: translateY(-4px);
+  transition: opacity .14s, transform .14s, visibility .14s;
+  pointer-events: none;
+}
+.tpl-preview-wrap:hover .tpl-preview-pop,
+.tpl-preview-wrap:focus-within .tpl-preview-pop,
+.tpl-preview-wrap.is-open .tpl-preview-pop { opacity: 1; visibility: visible; transform: none; pointer-events: auto; }
+.tpl-preview-pop__box {
+  aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden;
+  border: 1px solid #dbe4f1; box-shadow: 0 18px 44px rgba(20, 35, 60, .22);
+  background: #0b1120;
+}
+.tpl-drawer__bd { padding-top: 10px; }
+
+/* 版式预设：胶囊按钮可换行（原先 Segmented 4 项在 760px 抽屉里会被裁掉） */
+.tpl-layout__chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.tpl-chip {
+  height: 28px; padding: 0 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid #dfe6f2; background: #fff; color: #5a6b85; font-size: 12px;
+  white-space: nowrap;
+}
+.tpl-chip:hover { color: #1c2430; border-color: #b9cdf0; }
+.tpl-chip[aria-pressed='true'] {
+  color: #fff; background: #3b82f6; border-color: #3b82f6;
+  box-shadow: 0 4px 10px rgba(59, 130, 246, .25);
+}
+
+/* 抽屉两栏：左常显预览（粘性）· 右页签表单 —— 有空间就把效果直接摆出来，不再靠悬停 */
+.tpl-drawer__main {
+  display: grid; grid-template-columns: minmax(240px, 300px) 1fr;
+  gap: 16px; padding: 12px 20px 20px; align-items: start;
+}
+.tpl-drawer__side { position: sticky; top: 56px; align-self: start; }
+.tpl-drawer__side-box {
+  width: 100%; aspect-ratio: 16 / 10; border-radius: 12px; overflow: hidden;
+  border: 1px solid #dbe4f1; box-shadow: 0 10px 26px rgba(20, 35, 60, .12);
+  background: #0b1120;
+}
+.tpl-drawer__side-hint { margin-top: 8px; font-size: 11px; color: #96a2b6; line-height: 1.5; }
+.tpl-drawer__main-form { min-width: 0; }
+.tpl-drawer__main .tpl-drawer__tabs { position: sticky; top: 0; margin: 0 -4px 4px; }
+.tpl-drawer__main .tpl-drawer__bd { padding: 6px 2px 8px; }
+@media (max-width: 760px) {
+  .tpl-drawer__main { grid-template-columns: 1fr; }
+  .tpl-drawer__side { position: static; }
+  .tpl-drawer__side-box { max-width: 360px; }
+}
+
+/* ==========================================================================
+   2026-11-10 v2 抽屉头部：flex 图左 / 文案右（用户："放上面左右布局"）
+   ========================================================================== */
+.tpl-drawer__hd { display: flex; align-items: flex-start; gap: 16px; padding: 14px 20px 10px; }
+.tpl-drawer__hd .tpl-drawer__side-box {
+  flex: none; width: 280px; aspect-ratio: 16 / 10;
+}
+.tpl-drawer__hd .tpl-drawer__facts { padding-top: 2px; }
+.tpl-drawer__hd .tpl-drawer__tip { margin-top: 8px; }
+.tpl-drawer__tabs { top: 0; }
+@media (max-width: 760px) {
+  .tpl-drawer__hd { flex-direction: column; }
+  .tpl-drawer__hd .tpl-drawer__side-box { width: 100%; max-width: 360px; }
+}
+
+/* 卡片预览内容更紧凑：240×104 的真实比例下也不裁最后一行 */
+.tpl-mini-card { padding: 8px 10px; gap: 4px; }
+.tpl-mini-card__hd { padding-bottom: 4px; }
+.tpl-mini-card__t { font-size: 12px; }
+.tpl-mini-card__k { font-size: 9px; }
+.tpl-mini-card__row { font-size: 10.5px; }
+.tpl-mini-card__tx { font-size: 10.5px; }
+
+/* 分型选择（卡类型/牌面变体/视频类型）一栏放下，不省略不换行 */
+.tpl-form .ant-segmented { width: 100%; }
+.tpl-form .ant-segmented-group { display: flex; }
+.tpl-form .ant-segmented-item { min-width: 0; }
+.tpl-form .ant-segmented-item-label {
+  padding: 0 4px !important; font-size: 12px;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+
+/* 卡片底部：标题与标签同一行（不再上下两行/错位），说明仍只在 hover 出现 */
+/* 海报空态：按版式给出案例骨架（竖/横/方 三种比例一眼可分） */
+.tpl-poster-sk { position: absolute; inset: 0; display: grid; place-items: center; background: #0a0e15; }
+.tpl-poster-sk__frame {
+  position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
+  padding: 12px; border: 1px dashed rgba(59, 130, 246, .55); border-radius: 8px;
+  background: linear-gradient(160deg, rgba(59,130,246,.16), rgba(10,14,21,.2));
+}
+.tpl-poster-sk[data-variant='portrait'] .tpl-poster-sk__frame { width: 38%; aspect-ratio: 3 / 4; }
+.tpl-poster-sk[data-variant='landscape'] .tpl-poster-sk__frame { width: 72%; aspect-ratio: 16 / 9; }
+.tpl-poster-sk[data-variant='square'] .tpl-poster-sk__frame { width: 52%; aspect-ratio: 1; }
+.tpl-poster-sk__t { font-size: 13px; font-weight: 700; color: #dbeafe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpl-poster-sk__l { height: 5px; width: 100%; border-radius: 3px; background: rgba(219, 234, 254, .35); }
+.tpl-poster-sk__l.is-short { width: 62%; }
+.tpl-poster-sk__tag {
+  position: absolute; left: 10px; top: 10px; padding: 1px 7px; border-radius: 6px;
+  background: rgba(59, 130, 246, .85); color: #fff; font-size: 10px;
+}
+
+
+/* 参数行排法扩展：上下两行 */
+.tpl-mini-card[data-rows='stack'] .tpl-mini-card__row { flex-direction: column; gap: 0; }
+.tpl-mini-card[data-rows='stack'] .tpl-mini-card__row > b { margin-left: 0; }

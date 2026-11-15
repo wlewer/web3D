@@ -8,8 +8,8 @@ GPU 内存池管理：固定页表 + LRU 淘汰 + 预算分配
 """
 import time
 import threading
-from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, Optional
 from loguru import logger
 
 

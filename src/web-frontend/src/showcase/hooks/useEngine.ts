@@ -23,7 +23,7 @@ interface UseEngineOptions {
 interface UseEngineResult {
   isReady: boolean;
   fps: number;
-  loadModel: (url: string, options?: { modelTransform?: ModelTransformParams }) => Promise<void>;
+  loadModel: (url: string, options?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; progressive?: boolean; onStage?: (msg: string) => void }) => Promise<void>;
   setPerformanceTier: (tier: DeviceTier) => void;
 }
 
@@ -83,7 +83,7 @@ export function useEngine(options: UseEngineOptions): UseEngineResult {
     })();
   }, [modelUrl, autoStart, modelTransform]);
 
-  const loadModel = useCallback(async (url: string, opts?: { modelTransform?: ModelTransformParams }) => {
+  const loadModel = useCallback(async (url: string, opts?: { modelTransform?: ModelTransformParams; signal?: AbortSignal; progressive?: boolean; onStage?: (msg: string) => void }) => {
     if (!adapterRef.current) return;
     await adapterRef.current.loadModel(url, opts);
   }, []);

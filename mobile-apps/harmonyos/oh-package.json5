@@ -1,0 +1,9 @@
+{
+  "name": "web3d-viewer-harmonyos",
+  "version": "1.0.0",
+  "description": "Web3D Viewer 鸿蒙薄壳（ArkTS + <Web> 加载共享 H5）",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

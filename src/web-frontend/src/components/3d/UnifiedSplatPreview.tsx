@@ -12,12 +12,16 @@
  *   'mode:walk'     → 步行模式
  */
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Modal, Button, Tooltip, Space, Tag, message } from 'antd';
+import { Modal, Button, Tooltip, Space, Tag } from 'antd';
+import { message } from '@/shared/message';
 import {
   ExpandOutlined, CompressOutlined, ReloadOutlined, DownloadOutlined,
   CopyOutlined, CheckCircleOutlined, InfoCircleOutlined, EyeOutlined,
-  CloudDownloadOutlined,
+  CloudDownloadOutlined, LoadingOutlined,
 } from '@ant-design/icons';
+import { useResolvedViewerBase } from '@/core/template/useResolvedViewerBase';
+import { useTranslation, getLanguage } from '../../i18n';
+import { tf } from '@/i18n/dict';
 
 // ====== 路径解析 ======
 const resolvePlyUrl = (plyPath?: string | null): string => {
@@ -34,14 +38,14 @@ const getPlyUrl = (plyPath?: string | null, outputDir?: string | null): string =
   if (outputDir) return resolvePlyUrl(outputDir + '/output.ply');
   return '';
 };
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
-
 // ====== Props ======
 export interface SplatModelInfo {
   model_id: string; title?: string | null; gaussian_count?: number | null;
   compressed_size?: number | null; ply_size?: number | null;
   ply_path?: string | null; output_dir?: string | null;
   downloaded_files?: number | null; imported?: boolean;
+  /** 元数据格式：lod ⇒ lod-meta.json；sog ⇒ model.sog 单文件（引擎 SogBundleParser 原生支持）；splat ⇒ model.splat；缺省/standard ⇒ meta.json */
+  format_kind?: 'standard' | 'lod' | 'sog' | 'splat' | null;
 }
 interface UnifiedSplatPreviewProps {
   visible: boolean; model: SplatModelInfo | null;
@@ -52,7 +56,7 @@ interface UnifiedSplatPreviewProps {
 // ====== 工具函数 ======
 const fmtNum = (n?: number | null) => {
   if (!n && n !== 0) return '-';
-  return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n.toLocaleString();
+  return n >= 10000 ? `${(n / 10000).toFixed(1)}${getLanguage() === 'zh-CN' ? '万' : 'M'}` : n.toLocaleString();
 };
 const fmtSize = (mb?: number | null) => {
   if (!mb) return '-';
@@ -89,6 +93,7 @@ const injectCSS = () => {
 export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   visible, model, onClose, onImport,
 }) => {
+  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -97,22 +102,50 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
   const [showRipple, setShowRipple] = useState(false);
   const [clickPos, setClickPos] = useState<{ x: number; y: number } | null>(null);
   const [cameraMode, setCameraMode] = useState<'orbit' | 'fly' | 'walk'>('orbit');
+  const [loadFailed, setLoadFailed] = useState(false);   // ★ 引擎 25s 未就绪 ⇒ 加载失败兜底
   const mousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rippleTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const loadTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // 注入 CSS 动画
   useEffect(() => { injectCSS(); }, []);
+
+  // ★ 动态解析渲染引擎（默认全局 stable 的 iframe 引擎），后台可改/绑定，避免硬编码 viewer26
+  const { base: resolvedViewerBase, loading: viewerLoading } = useResolvedViewerBase('iframe');
 
   const plyUrl = useMemo(() => getPlyUrl(model?.ply_path, model?.output_dir), [model]);
   const hasPly = !!model?.ply_path;
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
-    // 流式加载：自动切换到 meta.json（如果存在）
-    const streamUrl = plyUrl.replace('/output.ply', '/meta.json');
-    // 不传 fullload=1，让 viewer 使用默认 LOD 流式加载（渐进式）
-    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&ministats=true`;
-  }, [plyUrl]);
+    // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
+    if (!resolvedViewerBase) return '';
+    // ★ 2026-10-14 本地预览"半加载"根治（实证 c2b21388）：
+    //   不带 fullload=1 时 m10-renderer 的 applyPerfSettings 根本不执行 ⇒
+    //   ① splatBudget 不设置 ⇒ 引擎默认 100万钳制（285万点模型只渲 35%）；
+    //   ② LOD 流式还把 lodRangeMin=Max=lodLevels-1 锁单层（285万=190万L0+95万L1，
+    //      只出 190万=67%）。两条路径都"半加载"。fullload=1 ⇒ 全层级 + splatBudget 生效；
+    //   ③ budget=16 ⇒ 上限 1600万点，覆盖大模型。
+    //   ④ 已转换 output.ply 的任务直连 PLY（全量点数、与任务行"285.3万点"一致），
+    //     无 PLY（下载中/未转换）才回退 lod-meta/meta 流式渐进加载。
+    const q = 'ministats=true&fullload=1&budget=16';
+    if (hasPly) {
+      return `${resolvedViewerBase}?content=${encodeURIComponent(plyUrl)}&${q}`;
+    }
+    // 流式加载：按任务格式选择入口文件
+    //   ★ LOD 八叉树模型根目录只有 lod-meta.json，硬拼 meta.json 会 404；
+    //   ★ 知天下 .sog 单文件（format_kind='sog'，如 6l77zegl/model.sog 68MB）由引擎
+    //     SogBundleParser 原生解析，直连即可，无需转换 PLY；
+    //   ★ .splat（format_kind='splat'）由引擎 SplatParser 原生支持；
+    //   format_kind 由后端 to_dict 下发，旧数据缺省走 meta.json。
+    //   ⚠️ .spz 不在此列：viewer26 的 GSplatHandler 无 spz parser，会兜底进 PlyParser 报错。
+    const streamFile = model?.format_kind === 'lod' ? '/lod-meta.json'
+      : model?.format_kind === 'sog' ? '/model.sog'
+      : model?.format_kind === 'splat' ? '/model.splat'
+      : '/meta.json';
+    const streamUrl = plyUrl.replace('/output.ply', streamFile);
+    return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
+  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
@@ -157,8 +190,10 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     const handler = (event: MessageEvent) => {
       const data = event.data;
       if (typeof data !== 'string') return;
-      // viewer-loaded → 自动居中
+      // viewer-loaded → 自动居中 + 清除加载失败计时（引擎已就绪）
       if (data === 'viewer-loaded') {
+        if (loadTimerRef.current) { clearTimeout(loadTimerRef.current); loadTimerRef.current = null; }
+        setLoadFailed(false);
         frameAttempts = 0;
         const sendFrame = () => {
           frameAttempts++;
@@ -210,6 +245,18 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     };
   }, [triggerRipple, showRippleAtNormalized, postMsg]);
 
+  // ★ 加载失败兜底（2026-10-23）：iframe 挂载且引擎 base 解析完成后 25s 内未收到
+  //   'viewer-loaded'（引擎就绪）⇒ 入口文件 404/不完整/格式不受支持（如 .spz 兜底 ply
+  //   解析失败、partial 下载缺分片），显示明确失败 UI + 重试/官网入口，杜绝无限黑屏。
+  //   依赖 refreshKey：重试 → key 变 → iframe 重挂载 → 本 effect 重跑重新计时。
+  useEffect(() => {
+    if (!viewerUrl || viewerLoading) return;
+    setLoadFailed(false);
+    if (loadTimerRef.current) clearTimeout(loadTimerRef.current);
+    loadTimerRef.current = setTimeout(() => setLoadFailed(true), 25000);
+    return () => { if (loadTimerRef.current) clearTimeout(loadTimerRef.current); };
+  }, [viewerUrl, viewerLoading, refreshKey]);
+
   // 全屏
   const handleFullscreen = useCallback(() => {
     if (!containerRef.current) return;
@@ -229,26 +276,17 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     if (plyUrl && model) {
       const a = document.createElement('a');
       a.href = plyUrl; a.download = `${model.model_id}.ply`; a.click();
-      message.success('开始下载 PLY 文件');
+      message.success(t.viewer.startDownload);
     }
   }, [plyUrl, model]);
   const handleCopyId = useCallback(() => {
-    if (model) { navigator.clipboard.writeText(model.model_id); message.success('模型ID已复制'); }
+    if (model) { navigator.clipboard.writeText(model.model_id); message.success(t.viewer.copyIdCopied); }
   }, [model]);
   const handleImport = useCallback(async () => {
     if (!model || !onImport) return;
     setImportLoading(true);
     try { await onImport(model.model_id); } finally { setImportLoading(false); }
   }, [model, onImport]);
-
-  // Frame/Reset — 这些按钮已从 React 层移除，保留 postMessage 能力供外部调用
-  const handleFrame = useCallback(() => {
-    postMsg('frame');
-    triggerRipple();
-  }, [postMsg, triggerRipple]);
-  const handleReset = useCallback(() => {
-    postMsg('resetCamera');
-  }, [postMsg]);
 
   // ====== 涟漪模式颜色（必须在上层 return 之前声明，不能放在 if(!model) 之后） ======
   const rippleColors = useMemo(() => {
@@ -281,9 +319,9 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       title={
         <Space size={8}>
           <EyeOutlined />
-          <span>3D 高斯泼溅预览</span>
+          <span>{t.viewer.previewTitle}</span>
           <Tag color="blue" style={{ cursor: 'pointer' }} onClick={handleCopyId}>{model.model_id}</Tag>
-          {model.gaussian_count ? <Tag color="purple">{fmtNum(model.gaussian_count)} 点</Tag> : null}
+          {model.gaussian_count ? <Tag color="purple">{fmtNum(model.gaussian_count)} {getLanguage() === 'zh-CN' ? '点' : 'Points'}</Tag> : null}
           {model.ply_size ? <Tag>{fmtSize(model.ply_size)}</Tag> : null}
         </Space>
       }
@@ -296,26 +334,53 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
         <Space>
           {hasPly && (
             <>
-              <Button icon={<ReloadOutlined />} onClick={handleRefresh}>刷新</Button>
-              <Button icon={<DownloadOutlined />} onClick={handleDownload}>下载 PLY</Button>
+              <Button icon={<ReloadOutlined />} onClick={handleRefresh}>{t.viewer.refresh}</Button>
+              <Button icon={<DownloadOutlined />} onClick={handleDownload}>{t.viewer.downloadPly}</Button>
               {onImport && !model.imported && (
                 <Button type="primary" icon={<CheckCircleOutlined />} onClick={handleImport} loading={importLoading}>
-                  导入管理
+                  {t.viewer.importManage}
                 </Button>
               )}
-              {model.imported && <Tag color="success" icon={<CheckCircleOutlined />}>已导入管理</Tag>}
+              {model.imported && <Tag color="success" icon={<CheckCircleOutlined />}>{t.viewer.importedTag}</Tag>}
             </>
           )}
           <Button icon={<CloudDownloadOutlined />}
             onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
-            官网查看
+            {t.viewer.viewOfficial}
           </Button>
         </Space>
       }
       destroyOnHidden maskClosable={false}
     >
       <div ref={containerRef} style={{ width: '100%', height: '100%', background: '#000', borderRadius: '0 0 8px 8px', overflow: 'hidden', position: 'relative' }}>
-        {hasPly && viewerUrl ? (
+        {viewerLoading && viewerUrl ? (
+          /* 引擎 base 解析中：显示 loading 骨架，避免首帧误入 Three.js 分支 / 闪烁 */
+          <div style={{
+            position: 'absolute', inset: 0, zIndex: 10,
+            display: 'flex', flexDirection: 'column', gap: 12,
+            alignItems: 'center', justifyContent: 'center', color: '#888',
+          }}>
+            <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
+            <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
+          </div>
+        ) : loadFailed ? (
+          /* ★ 加载失败兜底：入口文件不可达/不完整/格式不支持（.spz 等）——明确告知 + 重试，不黑屏 */
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
+            <div style={{ fontSize: 48 }}>⚠️</div>
+            <div style={{ fontSize: 16, color: '#fbbf24' }}>{t.viewer.loadFailed}</div>
+            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>{t.viewer.loadFailedHint}</div>
+            <Space>
+              <Button type="primary" icon={<ReloadOutlined />}
+                onClick={() => { setLoadFailed(false); setRefreshKey(k => k + 1); }}>
+                {t.viewer.retry}
+              </Button>
+              <Button icon={<InfoCircleOutlined />}
+                onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
+                {t.viewer.viewOfficial}
+              </Button>
+            </Space>
+          </div>
+        ) : viewerUrl ? (
           <>
             {/* ===== PlayCanvas Viewer iframe ===== */}
             <iframe
@@ -368,12 +433,12 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               gap: 4, padding: '3px 6px', background: 'rgba(0,0,0,0.6)', borderRadius: 8,
               backdropFilter: 'blur(12px)', zIndex: 100,
             }}>
-              <Tooltip title="复制模型ID"><Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyId} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.copyId}><Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyId} style={{ color: '#ccc' }} /></Tooltip>
               <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.15)' }} />
-              <Tooltip title="刷新"><Button type="text" size="small" icon={<ReloadOutlined />} onClick={handleRefresh} style={{ color: '#ccc' }} /></Tooltip>
-              <Tooltip title="下载 PLY"><Button type="text" size="small" icon={<DownloadOutlined />} onClick={handleDownload} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.refresh}><Button type="text" size="small" icon={<ReloadOutlined />} onClick={handleRefresh} style={{ color: '#ccc' }} /></Tooltip>
+              <Tooltip title={t.viewer.downloadPly}><Button type="text" size="small" icon={<DownloadOutlined />} onClick={handleDownload} style={{ color: '#ccc' }} /></Tooltip>
               <div style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.15)' }} />
-              <Tooltip title={isFullscreen ? '退出全屏' : '全屏'}>
+              <Tooltip title={isFullscreen ? t.viewer.exitFullscreen : t.viewer.enterFullscreen}>
                 <Button type="text" size="small" icon={isFullscreen ? <CompressOutlined /> : <ExpandOutlined />} onClick={handleFullscreen} style={{ color: '#ccc' }} />
               </Tooltip>
             </div>
@@ -384,19 +449,19 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               background: 'rgba(0,0,0,0.5)', borderRadius: 6, backdropFilter: 'blur(6px)',
               zIndex: 100, fontSize: 11, color: '#aaa', lineHeight: 1.5, pointerEvents: 'none',
             }}>
-              {model.gaussian_count && <div>高斯点: {fmtNum(model.gaussian_count)}</div>}
-              {model.compressed_size && <div>压缩: {fmtSize(model.compressed_size)}</div>}
+              {model.gaussian_count && <div>{t.viewer.gaussianPoints}: {fmtNum(model.gaussian_count)}</div>}
+              {model.compressed_size && <div>{t.viewer.compressed}: {fmtSize(model.compressed_size)}</div>}
               {model.ply_size && <div>PLY: {fmtSize(model.ply_size)}</div>}
             </div>
           </>
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
             <div style={{ fontSize: 48 }}>📦</div>
-            <div style={{ fontSize: 16, color: '#ccc' }}>PLY 文件暂不可用</div>
-            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>需要先下载并转换模型为 PLY 格式。</div>
+            <div style={{ fontSize: 16, color: '#ccc' }}>{t.viewer.plyUnavailable}</div>
+            <div style={{ fontSize: 13, color: '#999', maxWidth: 400, textAlign: 'center' }}>{t.viewer.plyUnavailableHint}</div>
             <Button type="primary" icon={<InfoCircleOutlined />}
               onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
-              在 SuperSplat 官网查看
+              {t.viewer.viewOfficial}
             </Button>
           </div>
         )}

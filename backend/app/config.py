@@ -4,7 +4,52 @@ Application configuration management
 """
 from pydantic_settings import BaseSettings
 from typing import List
-import os
+from pathlib import Path
+
+# ============================================================
+# Unified resource paths (single source of truth, established 2026-08-10)
+# All model/upload/workspace authoritative origins.
+# backend/app/config.py __file__ hierarchy:
+#   config.py -> app/ -> backend/ -> web3D(project root)
+#   parents[0]=app/  parents[1]=backend/  parents[2]=web3D/
+#   So PROJECT_ROOT = __file__.resolve().parents[2]
+#
+# Docker container detection:
+#   In Docker, code lives at /app/app/config.py (Dockerfile.train COPY . /app/).
+#   parents[2] would resolve to "/" (container root), which is WRONG.
+#   Compose mounts: ./uploads->/app/uploads, ./models->/app/models, ./logs->/app/logs
+#   When running inside Docker, _PROJECT_ROOT must be /app instead.
+# ============================================================
+_CONFIG_FILE = Path(__file__).resolve()
+_IS_DOCKER = (_CONFIG_FILE.parts[:3] == ('/', 'app', 'app')) or Path('/.dockerenv').exists()
+
+if _IS_DOCKER:
+    # Docker: code at /app/app/config.py, project root = /app
+    _PROJECT_ROOT = Path('/app')
+else:
+    # Local dev: config.py -> app/ -> backend/ -> web3D/
+    _PROJECT_ROOT = _CONFIG_FILE.parents[2]
+
+BACKEND_DIR = _PROJECT_ROOT / "backend"
+# 模型终态库唯一真源：web3D/models/
+MODELS_DIR = _PROJECT_ROOT / "models"
+OPENSLAT_DIR = MODELS_DIR / "opensplat"          # OpenSplat 训练/续训最终产物 + _work_*
+CONVERTED_DIR = MODELS_DIR / "converted"         # 转换后模型 (webp/sog/ply + meta.json)
+SUPERSPLAT_DIR = MODELS_DIR / "supersplat"       # SuperSplat 下载模型
+GENERATED_DIR = MODELS_DIR / "generated"         # AI 生成最终模型 (glb 等)
+# 临时上传/中间产物（非终态库）：web3D/backend/uploads/
+UPLOAD_ROOT = BACKEND_DIR / "uploads"
+GEN_UPLOAD_DIR = UPLOAD_ROOT / "generation"
+MEDIA_UPLOAD_DIR = UPLOAD_ROOT / "media"
+EXPERIMENTAL_UPLOAD_DIR = UPLOAD_ROOT / "experimental"
+# 静态资源（前端构建 + viewer 引擎）：web3D/backend/static/
+STATIC_DIR = BACKEND_DIR / "static"
+# 后端运行日志唯一真源：web3D/backend/logs/（启动脚本 uvicorn/node 必须写入此处）
+LOGS_DIR = BACKEND_DIR / "logs"
+# OpenSplat 训练/续训日志 + 运行时快照(.runtime.json) + 历史任务(tasks_meta.json)
+# 唯一真源：web3D/backend/logs/opensplat/（2026-08-10 迁移自 models/opensplat/_logs/，
+# 与统一日志真源 backend/logs/ 保持一致；原 models/opensplat/_logs/ 仅保留作回退/核对）
+OPENSLAT_LOGS_DIR = LOGS_DIR / "opensplat"
 
 
 class Settings(BaseSettings):
@@ -14,6 +59,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "Web3D Platform"
     APP_VERSION: str = "1.0.0"
     DEBUG: bool = True
+    # ★ 2026-11-13：SQL echo 与 DEBUG 解耦。DEBUG 打开时逐条打印 SQL 会把
+    #   uvicorn.log 撑到数 MB/小时，且在高频轮询下明显拖慢请求；需要看 SQL 时设 SQL_ECHO=true。
+    SQL_ECHO: bool = False
     ENVIRONMENT: str = "development"
     
     # ==================== 服务器配置 ====================
@@ -23,11 +71,21 @@ class Settings(BaseSettings):
     
     # ==================== 数据库配置 ====================
     # 开发环境使用SQLite（无需配置）
-    DATABASE_URL: str = "sqlite+aiosqlite:///./web3d_test.db"
+    # 旧值 "./web3d.db" 相对 backend 启动目录；改为基于 PROJECT_ROOT/backend 的绝对路径，行为不变。
+    DATABASE_URL: str = f"sqlite+aiosqlite:///{BACKEND_DIR / 'web3d.db'}"
     # 生产环境使用PostgreSQL
     # DATABASE_URL: str = "postgresql://web3d_user:web3d_password_2025@localhost:5432/web3d"
     DATABASE_POOL_SIZE: int = 20
     DATABASE_MAX_OVERFLOW: int = 10
+
+    # ==================== 数据源端点安全（SSRF 防护）====================
+    # 逗号分隔域名白名单：命中则跳过「私网/保留地址」拒绝（用于确实要连内网
+    # 私有化数据源的部署场景）。默认空 = 全量走安全校验。
+    DATASOURCE_ENDPOINT_ALLOWLIST: str = ""
+
+    # ==================== 时序指标保留策略 ====================
+    # metric_series 保留天数（超过则可由清理端点/定时任务清除；防无限增长）
+    METRIC_SERIES_RETENTION_DAYS: int = 30
     
     # ==================== Redis配置 ====================
     # 开发环境禁用Redis（可选）
@@ -98,14 +156,25 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = "noreply@web3d.com"
     
     # ==================== CORS配置 ====================
+    # 开发期默认白名单（localhost 系列）。生产环境务必通过环境变量覆盖：
+    #   CORS_ORIGINS  → 逗号分隔的完整来源列表（如 https://app.your-domain.com）
+    #   CORS_EXTRA_ORIGINS → 在默认白名单基础上追加的来源（逗号分隔），不破坏开发默认值
     CORS_ORIGINS: List[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
         "http://localhost:5174",
         "http://localhost:5175",
         "http://localhost:5176",
-        "http://localhost:8080"
+        "http://localhost:8080",  # 手机端静态预览服务 (mobile-apps/capacitor-app, npm run serve)
+        "https://localhost",   # Capacitor Android WebView (androidScheme=https)
+        "http://localhost",    # Capacitor Android WebView (androidScheme=http) / 部分 WebView
+        "capacitor://localhost",  # Capacitor iOS 默认 scheme（防御性保留）
     ]
+    CORS_EXTRA_ORIGINS: List[str] = []  # 生产追加来源（env: CORS_EXTRA_ORIGINS=https://a,https://b）
+
+    # ==================== 前端地址（供后端返回/重定向使用，生产必配） ====================
+    # 管理后台前端地址。默认开发期 localhost:5173。生产通过 env: FRONTEND_URL=https://app.your-domain.com
+    FRONTEND_URL: str = "http://localhost:5173"
     
     # ==================== 限流配置 ====================
     RATE_LIMIT_PER_HOUR_UNAUTHENTICATED: int = 10000
@@ -132,9 +201,23 @@ class Settings(BaseSettings):
     TRIPROSR_TARGET_FACES: int = 5000  # CPU建议5000面，GPU可以10000+
     
     # 文件存储路径
-    UPLOAD_DIR: str = "./uploads"
-    GENERATION_OUTPUT_DIR: str = "./uploads/generation"
-    MODEL_CACHE_DIR: str = "./cache/models"
+    # 旧值 "./uploads" 等相对路径依赖 backend 启动目录，易因工作目录变化找不到文件。
+    # 已统一为基于 PROJECT_ROOT 的绝对路径（见文件顶部常量）。
+    UPLOAD_DIR: str = str(UPLOAD_ROOT)
+    GENERATION_OUTPUT_DIR: str = str(GEN_UPLOAD_DIR)
+    MODEL_CACHE_DIR: str = str(BACKEND_DIR / "cache" / "models")
+
+    # ─── 统一资源目录（绝对路径，供 service 层直接引用，替代散落 parent.parent）───
+    PROJECT_ROOT: str = str(_PROJECT_ROOT)
+    MODELS_DIR: str = str(MODELS_DIR)
+    OPENSLAT_DIR: str = str(OPENSLAT_DIR)
+    CONVERTED_DIR: str = str(CONVERTED_DIR)
+    SUPERSPLAT_DIR: str = str(SUPERSPLAT_DIR)
+    GENERATED_DIR: str = str(GENERATED_DIR)
+    # 日志唯一真源（启动脚本 uvicorn/node 日志落点，禁止写 backend 根或 web3D 根）
+    LOGS_DIR: str = str(LOGS_DIR)
+    # OpenSplat 训练/续训日志 + 运行时快照 + 历史任务（统一落 backend/logs/opensplat）
+    OPENSLAT_LOGS_DIR: str = str(OPENSLAT_LOGS_DIR)
     
     # ==================== 腾讯混元3D云端API配置 ====================
     # 运行模式：mock=模拟模式（开发测试），cloud=云端模式（生产环境）
@@ -155,6 +238,35 @@ class Settings(BaseSettings):
     TONGYI3D_MODEL: str = "tongyi-3d-v1" # 通义3D模型版本
     TONGYI3D_ENDPOINT: str = "dashscope.aliyuncs.com"  # DashScope API 端点
     TONGYI3D_ENABLED: bool = False       # 是否启用通义3D
+
+    # ==================== AI LLM 大模型配置（AI 参数顾问）====================
+    # 统一开关：启用后 AI 智能层可调用大模型做参数调优（默认规则策略仍作兜底）
+    AI_LLM_ENABLED: bool = True
+    # 默认供应商：aliyun / deepseek
+    AI_LLM_PROVIDER: str = "aliyun"
+
+    # 阿里百炼（专属业务空间，OpenAI 兼容协议）
+    AI_ALIYUN_API_KEY: str = ""
+    AI_ALIYUN_BASE_URL: str = "https://ws-s87tynyoreq1ewv6.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    AI_ALIYUN_MODEL: str = "qwen-plus"
+
+    # DeepSeek（OpenAI 兼容协议）
+    AI_DEEPSEEK_API_KEY: str = ""
+    AI_DEEPSEEK_BASE_URL: str = "https://api.deepseek.com/v1"
+    AI_DEEPSEEK_MODEL: str = "deepseek-chat"
+
+    # img2threejs 视觉大模型（图像转 3D 代码的核心「大脑」）
+    # 需要支持图像输入的多模态模型（纯文本模型 deepseek-chat / qwen-plus 不支持看图）。
+    # 阿里百炼的 qwen-vl-max / qwen2-vl-72b-instruct 等；OpenAI 的 gpt-4o / gpt-4o-mini。
+    # 本地无需 GPU：大模型推理在云服务端完成，forge 确定性脚本跑在 CPU。
+    AI_IMG2THREEJS_MODEL: str = "qwen-vl-max"
+    # 视觉模型供应商：aliyun / openai（复用对应 base_url + api_key）
+    AI_IMG2THREEJS_PROVIDER: str = "aliyun"
+
+    # ==================== LLM 模型配置加密（AI 助手模型 Key Fernet）====================
+    # 必须固定写入 .env（LLM_KEY_ENCRYPTION_KEY=...），否则 crypto 用进程内随机 key，
+    # 重启后所有已存密文（llm_model_configs.api_key_enc）无法解密（P0 铁律，v0.2.18 教训）。
+    LLM_KEY_ENCRYPTION_KEY: str = ""
 
     # ==================== TRELLIS.2 配置 ====================
     TRELLIS2_HF_TOKEN: str = ""          # HuggingFace API Token
@@ -185,7 +297,13 @@ class Settings(BaseSettings):
     TRIPOSR_ENABLED: bool = False        # 是否启用 TripoSR
 
     # ==================== Node.js 转换服务配置 ====================
-    NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址
+    # 🔴 微服务目录：services/splat-convert-service/（原名 backend-node/ 已重命名删除）
+    #    前端【不】直接调用此地址，全部经 Python 后端 model_convert.py → splat_client.py 中转
+    NODE_SERVICE_URL: str = "http://localhost:3001"  # splat-transform Node.js 服务地址（GPU 加速格式转换）
+
+    # ==================== 前端动态发现后端地址 ====================
+    # 部署时可在 .env 或环境变量设置，前端 bootstrap 会优先读取此值作为 api_base_url
+    API_BASE_URL: str = ""
     
     class Config:
         env_file = ".env"

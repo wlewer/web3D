@@ -11,6 +11,7 @@ import { useTranslation } from '../../i18n';
 import { LeftOutlined, RightOutlined, DownloadOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { Modal } from 'antd';
 import './OfficialSuperSplatEditor.css';
+import { tf } from '@/i18n/dict';
 
 // 3D模型数据结构
 interface Model3D {
@@ -28,8 +29,8 @@ interface Model3D {
 const MODELS_3D: Model3D[] = [
   {
     id: 'model-1',
-    title: '🎨 混元3D生成作品 #1',
-    description: '使用腾讯混元3D大模型生成的专业3D模型，支持实时交互查看',
+    title: tf('🎨 混元3D生成作品 #1'),
+    description: tf('使用腾讯混元3D大模型生成的专业3D模型，支持实时交互查看'),
     modelPath: '/models/1.glb',
     tags: ['混元3D', 'GLB', 'AI生成'],
     createdAt: '2026-04-18',

@@ -1,0 +1,575 @@
+/* ============================================
+   overlay —— 屏幕空间悬浮层（DOM 卡）样式
+   ============================================
+   ★ 视觉真源是 twin-tokens.css（提升自 canvas 贴片 panelSurfaceRenderer.ts:913-943），
+     这里**不出现裸色值**，否则 DOM 与贴片又会长成两套语言（本仓已有四套并行的前科）。
+   ★ 内核只写 transform / opacity / display / class（见 kernel.ts 的 write()）：
+     所以尺寸、圆角、显隐折叠全在这里，别在 JS 里改样式。
+   ============================================ */
+
+/* 落位工具下（编辑器 drop-*）：整层不接收指针 —— 点击必须落到画布上放新内容 */
+.ov[data-interactive='0'] .ov-card,
+.ov[data-interactive='0'] .ov-web { pointer-events: none !important; }
+
+/* 容器：pointer-events:none 让手势穿过卡间空隙命中 canvas；
+   contain 只到 layout style —— 加 paint 会把出屏贴边卡的引线裁掉（引线在容器外沿）。 */
+.ov {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: layout style;
+  z-index: var(--twin-z-card);
+  font-family: var(--twin-font-sans);
+}
+
+.ov__node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* 节点本身不吃指针（贴边/折叠时盒外沿会挡画布）；可交互的是卡根 */
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* 折叠档：只留标题条（避让在拥挤时的退让，见 declutter.ts 的档位语义） */
+.ov__node.ov--collapsed .ov-card {
+  height: var(--ov-collapsed-h, 36px);
+}
+.ov__node.ov--collapsed .ov-card__body {
+  display: none;
+}
+
+/* 相机背后 / 被挡：内核已降透明度，这里补**虚线框**——"还在但让位"要说得出来 */
+.ov__node.ov--behind .ov-card,
+.ov__node.ov--occluded .ov-card {
+  border-style: dashed;
+}
+
+/* ─── 引线层（出屏贴边时连回设备）─── */
+.ov-leads {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: var(--twin-z-lead);
+}
+.ov-leads path {
+  fill: none;
+  stroke: var(--twin-accent);
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  opacity: .9;
+}
+/* 锚点圆点（L 形引线落点）：与卡片描边同色，稳定小圆 */
+.ov-leads .ov-lead-dot { fill: var(--twin-accent); stroke: none; }
+
+/* ─── 卡根：切角深蓝底 + 1px 青边 + 角标括号 ─── */
+.ov-card {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  color: var(--twin-ink);
+  font-size: 12px;
+  background: linear-gradient(180deg, var(--twin-bg-0), var(--twin-bg-1));
+  border: 1px solid var(--twin-line);
+  border-radius: var(--twin-radius-2);
+  box-shadow: var(--twin-elev-2);
+  animation: var(--twin-anim-enter);
+}
+/* 角标括号：一对对角（左上 / 右下）——贴片画四角，DOM 用两个伪元素取对角，
+   四角要 4 个节点 ×240 卡 = 近千个元素，不值。 */
+.ov-card::before,
+.ov-card::after {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  border: 2px solid var(--twin-accent);
+}
+.ov-card::before { top: -1px; left: -1px; border-right: 0; border-bottom: 0; border-top-left-radius: var(--twin-radius-2); }
+.ov-card::after { bottom: -1px; right: -1px; border-left: 0; border-top: 0; border-bottom-right-radius: var(--twin-radius-2); }
+
+/* 焦点环：贴片面板零键盘通路（审查项 #14），DOM 这一路必须能 Tab 到并看清 */
+.ov-card:focus-visible {
+  outline: 2px solid var(--twin-accent);
+  outline-offset: 2px;
+}
+
+.ov-card__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--twin-space-2);
+  padding: var(--twin-space-1) var(--twin-space-2);
+  background: linear-gradient(90deg, rgba(var(--twin-accent-rgb), 0.16), rgba(var(--twin-accent-rgb), 0));
+  border-bottom: 1px solid var(--twin-line-soft);
+}
+.ov-card__title {
+  min-width: 0;
+  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ov-pill {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 10px;
+  color: var(--twin-accent);
+  border: 1px solid var(--twin-line);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ov-card__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  /* ★ 必须在 body 上再兜一层裁剪：卡根虽有 overflow:hidden，但 body 是 flex 容器，
+     子项 min-content 撑高时仍会把内容画到卡片下沿之外（台架实测：KPI 第二行"3m/s"
+     直接露在卡外）。这一行是"内容永不越界"的硬保证。 */
+  overflow: hidden;
+  padding: var(--twin-space-2);
+  display: flex;
+  flex-direction: column;
+}
+.ov-empty {
+  margin: auto;
+  color: var(--twin-ink-sub);
+  font-size: 11px;
+}
+
+/* HUD 里的通用小按钮（翻页 / 步骤）：真 <button>，键盘可达 */
+.ov-btn {
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--twin-ink);
+  background: transparent;
+  border: 1px solid var(--twin-line);
+  border-radius: var(--twin-radius-1);
+  cursor: pointer;
+  transition: border-color var(--twin-dur-1) var(--twin-ease), color var(--twin-dur-1) var(--twin-ease);
+}
+.ov-btn:hover:not(:disabled) { border-color: var(--twin-line-strong); color: var(--twin-accent); }
+.ov-btn:focus-visible { outline: 2px solid var(--twin-accent); outline-offset: 1px; }
+.ov-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* ─── text / reminder / alert ─── */
+.ov-text,
+.ov-reminder__body,
+.ov-alert__body {
+  margin: 0;
+  line-height: 1.5;
+  white-space: pre-line;
+}
+.ov-reminder {
+  display: flex;
+  gap: var(--twin-space-2);
+  align-items: flex-start;
+}
+.ov-reminder__icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--twin-live);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.ov-card--reminder { border-color: rgba(var(--twin-live-rgb), 0.45); }
+.ov-card--reminder .ov-card__head { background: linear-gradient(90deg, rgba(var(--twin-live-rgb), 0.16), rgba(var(--twin-live-rgb), 0)); }
+
+.ov-alert {
+  position: relative;
+  display: flex;
+  gap: var(--twin-space-2);
+  align-items: flex-start;
+}
+/* 进入告警的红色径向渐晕：纯 CSS，明确**不进 WebGL 录制**（DOM 卡本来就不在画布里） */
+.ov-alert::before {
+  content: '';
+  position: absolute;
+  inset: calc(var(--twin-space-2) * -1);
+  pointer-events: none;
+  background: radial-gradient(circle at 20% 50%, rgba(var(--twin-fault-rgb), 0.28), rgba(var(--twin-fault-rgb), 0) 70%);
+  animation: var(--twin-anim-vignette);
+}
+.ov-alert__icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--twin-fault);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+/* 告警永远压在最上：z 阶要加在**节点**上（卡根所在层被节点的 transform 封成独立层叠上下文） */
+.ov__node[data-kind='alert'] { z-index: var(--twin-z-alert); }
+.ov-card--alert {
+  border-color: rgba(var(--twin-fault-rgb), 0.6);
+  box-shadow: var(--twin-elev-3);
+}
+.ov-card--alert::before,
+.ov-card--alert::after { border-color: var(--twin-fault); }
+.ov-card--alert .ov-card__head { background: linear-gradient(90deg, rgba(var(--twin-fault-rgb), 0.2), rgba(var(--twin-fault-rgb), 0)); }
+
+/* ─── gauge 圆牌 ─── */
+.ov-gauge {
+  position: relative;
+  /* ★ 圆牌必须是**正方形**并且居中：原来用 flex:1 撑满卡片，环就变成椭圆，
+     读数也会压在环上（台架实测 "38.50℃" 直接骑在弧线上、首字被吃掉）。 */
+  aspect-ratio: 1;
+  width: min(100%, 76px);
+  max-height: 100%;
+  margin: auto;
+  display: grid;
+  place-items: center;
+}
+.ov-gauge__ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ov-gauge__track {
+  fill: none;
+  stroke: var(--twin-line-soft);
+  stroke-width: 3;
+}
+.ov-gauge__arc {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--twin-dur-2) var(--twin-ease), stroke var(--twin-dur-2) var(--twin-ease);
+}
+.ov-gauge--live .ov-gauge__arc { stroke: var(--twin-live); }
+.ov-gauge--warn .ov-gauge__arc { stroke: var(--twin-demo); }
+.ov-gauge--fault .ov-gauge__arc { stroke: var(--twin-fault); }
+.ov-gauge__read {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+  /* ★ 13px 是根据"环内净宽 ≈ 2R − 2×描边 ≈ 60px"反推的上限：
+     15px 时 "38.50" 就已经顶到环上（台架截图可见首字被弧线吃掉）。 */
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  max-width: calc(100% - 8px);
+  white-space: nowrap;
+  color: var(--twin-ink-num);
+}
+.ov-gauge__unit { font-size: 10px; font-style: normal; color: var(--twin-ink-sub); }
+.ov-gauge--warn .ov-gauge__read { color: var(--twin-demo); }
+.ov-gauge--fault .ov-gauge__read { color: var(--twin-fault); }
+
+/* ─── kpi ─── */
+.ov-kpi { display: flex; flex-direction: column; gap: var(--twin-space-2); }
+.ov-kpi__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--twin-space-1) var(--twin-space-2);
+  background: var(--twin-bg-2);
+  border: 1px solid var(--twin-line-soft);
+  border-radius: var(--twin-radius-1);
+}
+.ov-kpi__label { font-size: 11px; color: var(--twin-ink-sub); }
+.ov-kpi__read {
+  font-size: var(--twin-num-lg);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--twin-ink-num);
+}
+.ov-kpi__unit { font-size: 12px; font-style: normal; color: var(--twin-ink-sub); margin-left: 2px; }
+.ov-kpi__rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ov-kpi__rows li { display: flex; justify-content: space-between; gap: var(--twin-space-2); }
+.ov-kpi__sub-label { font-size: 11px; color: var(--twin-ink-sub); }
+.ov-kpi__sub-value { font-size: var(--twin-num-sm); font-weight: 600; color: var(--twin-ink); line-height: 1.2; }
+
+/* ─── entity ─── */
+.ov-entity {
+  margin: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ov-entity__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--twin-space-2);
+  padding: 2px 0;
+  border-bottom: 1px dashed var(--twin-line-soft);
+}
+.ov-entity__row dt { color: var(--twin-ink-sub); font-size: 11px; }
+.ov-entity__row dd { margin: 0; font-size: 12px; font-weight: 600; color: var(--twin-ink); }
+
+/* ─── table ── */
+.ov-table { display: flex; flex-direction: column; gap: var(--twin-space-1); min-height: 0; flex: 1; }
+.ov-tabs { display: flex; gap: var(--twin-space-1); border-bottom: 1px solid var(--twin-line-soft); }
+.ov-tabs__item {
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--twin-ink-sub);
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--twin-radius-1) var(--twin-radius-1) 0 0;
+  cursor: pointer;
+  transition: color var(--twin-dur-1) var(--twin-ease), border-color var(--twin-dur-1) var(--twin-ease);
+}
+.ov-tabs__item:hover { color: var(--twin-ink); }
+.ov-tabs__item:focus-visible { outline: 2px solid var(--twin-accent); outline-offset: 1px; }
+.ov-tabs__item.is-on {
+  color: var(--twin-accent);
+  background: var(--twin-bg-2);
+  border-color: var(--twin-line);
+}
+.ov-table__scroll { flex: 1; min-height: 0; overflow: hidden; }
+.ov-table__el { width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed; }
+.ov-table__el th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--twin-ink-sub);
+  padding: 2px var(--twin-space-1);
+  border-bottom: 1px solid var(--twin-line);
+  white-space: nowrap;
+}
+.ov-table__el td {
+  padding: 3px var(--twin-space-1);
+  border-bottom: 1px dashed var(--twin-line-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ov-table__el tbody tr:nth-child(even) { background: var(--twin-bg-2); }
+.ov-chip {
+  display: inline-block;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 15px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.ov-chip--normal { color: var(--twin-live); }
+.ov-chip--warn { color: var(--twin-demo); }
+.ov-chip--fault { color: var(--twin-fault); }
+.ov-chip--done { color: var(--twin-accent); }
+.ov-pager { display: flex; align-items: center; justify-content: center; gap: var(--twin-space-2); }
+.ov-pager__at { font-size: 11px; color: var(--twin-ink-sub); }
+
+/* ─── sop ─── */
+.ov-sop { display: flex; flex-direction: column; gap: var(--twin-space-2); min-height: 0; flex: 1; }
+.ov-sop__steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--twin-space-1);
+}
+.ov-sop__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--twin-ink-sub);
+  background: transparent;
+  border: 1px solid var(--twin-line-soft);
+  border-radius: var(--twin-radius-1);
+  cursor: pointer;
+  transition: color var(--twin-dur-1) var(--twin-ease), border-color var(--twin-dur-1) var(--twin-ease);
+}
+.ov-sop__step:hover { color: var(--twin-ink); }
+.ov-sop__step:focus-visible { outline: 2px solid var(--twin-accent); outline-offset: 1px; }
+.ov-sop__step.is-current { color: var(--twin-accent); border-color: var(--twin-line); background: var(--twin-bg-2); }
+.ov-sop__seq {
+  display: inline-block;
+  min-width: 14px;
+  font-size: 10px;
+  text-align: center;
+  color: var(--twin-ink-num);
+}
+.ov-sop__name { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-sop__pane { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+.ov-sop__img {
+  max-width: 100%;
+  max-height: 96px;
+  object-fit: contain;
+  border: 1px solid var(--twin-line-soft);
+  border-radius: var(--twin-radius-1);
+}
+.ov-sop__text { margin: 0; font-size: 11px; line-height: 1.5; white-space: pre-line; }
+.ov-sop__pager { display: flex; align-items: center; justify-content: space-between; gap: var(--twin-space-2); }
+.ov-sop__at { font-size: 11px; color: var(--twin-ink-sub); }
+
+/* ─── 动效关键帧（只在 twin-tokens 的 --twin-anim-* 里被引用；降级由令牌侧统一关）─── */
+@keyframes ov-card-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ov-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes ov-vignette {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+
+/* 网页面板（component='web'）：整块 iframe，指针事件全交还给网页 */
+/* ★ 2026-11-12 实测修复：网页面板不走 CardShell，没有这一行会**继承 .ov 的 pointer-events:none**
+   ⇒ iframe 里的按钮点不动（elementFromPoint 命中 canvas），"空间里操控浏览器"直接失效。
+   与 .ov-card 同档：整块可交互。 */
+.ov-web { position: relative; width: 100%; height: 100%; background: #0b1120; border-radius: 6px; overflow: hidden; pointer-events: auto; }
+.ov-web__frame { width: 100%; height: 100%; border: 0; display: block; background: #0b1120; }
+.ov-web__open {
+  position: absolute; right: 6px; top: 6px; width: 20px; height: 20px;
+  display: grid; place-items: center; border-radius: 5px; text-decoration: none;
+  background: rgba(10, 14, 20, .72); color: #cfe0f5; font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, .16); opacity: 0; transition: opacity .15s;
+}
+.ov-web:hover .ov-web__open { opacity: 1; }
+
+/* ==========================================================================
+   2026-11-10 自定义版式（模板库 → 展签/标签卡）：白名单令牌映射成 CSS 变量
+   只覆盖配色/圆角/对齐；结构（标题条/正文行）仍由卡片注册表固定，
+   —— 与 Canvas2D 展签渲染同源（showroom/panelLayout.ts），不做第二套排版。
+   ========================================================================== */
+.ov-card--themed {
+  background: var(--ov-bg, linear-gradient(180deg, var(--twin-bg-0), var(--twin-bg-1)));
+  color: var(--ov-fg, var(--twin-ink));
+  border-color: var(--ov-accent, var(--twin-line));
+  border-radius: var(--ov-radius, var(--twin-radius-2));
+  text-align: var(--ov-align, left);
+}
+.ov-card--themed .ov-card__head {
+  border-bottom-color: var(--ov-accent, var(--twin-line));
+}
+.ov-card--themed .ov-card__title { color: var(--ov-accent, inherit); }
+.ov-card--themed.ov-card--alert { border-color: var(--ov-accent, #ef4444); }
+
+/* 参数行上下排（版式扩展令牌） */
+.ov-card[data-rows='stack'] .ov-rows,
+.ov-card[data-rows='stack'] .ov-kv { flex-direction: column; align-items: flex-start; gap: 0; }
+
+/* 版式扩展：参数行上下排（标签卡浮层） */
+.ov-card[data-rows='stack'] .ov-entity__row,
+.ov-card[data-rows='stack'] .ov-kpi__rows li {
+  flex-direction: column; align-items: flex-start; gap: 0;
+}
+
+/* ── 编辑器选中卡片（2026-11-13）：卡面外描边，让"点中了谁"在画布上可见 ──
+   展厅不传 selectedId ⇒ 这条规则永不命中，线上零变化。 */
+.ov__node[data-selected='1'] .ov-card {
+  outline: 2px solid var(--twin-accent, #38bdf8);
+  outline-offset: 2px;
+  box-shadow: var(--twin-elev-2), 0 0 0 4px color-mix(in srgb, var(--twin-accent, #38bdf8) 22%, transparent);
+}
+
+/* ── 编辑器卡片拖动（2026-11-13）：可拖光标 + 拖拽中提亮；展厅不传回调 ⇒ 规则不命中 ── */
+.ov[data-draggable='1'] .ov-card { cursor: grab; }
+.ov__node[data-dragging='1'] .ov-card {
+  cursor: grabbing;
+  outline: 2px dashed var(--twin-accent, #38bdf8);
+  outline-offset: 2px;
+  transition: none;
+}
+/* 拖拽中隐藏就地操作条（由 DOM 直设 data-dragging，不再走 React 渲染） */
+.ov__node[data-dragging='1'] .ov-actions { display: none; }
+
+/* ── 卡片右下角改尺寸手柄（2026-11-13）：悬停/选中/拖拽中显现；展厅不传回调 ⇒ 不渲染 ── */
+.ov-card__resize {
+  position: absolute;
+  right: -5px; bottom: -5px;
+  width: 12px; height: 12px;
+  border-radius: 3px;
+  background: var(--twin-accent, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, .35);
+  opacity: 0;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  transition: opacity .12s ease;
+  z-index: 2;
+}
+.ov__node:hover .ov-card__resize,
+.ov__node[data-selected='1'] .ov-card__resize,
+.ov__node[data-resizing='1'] .ov-card__resize { opacity: 1; }
+.ov__node[data-resizing='1'] .ov-card { outline: 2px solid var(--twin-accent, #38bdf8); outline-offset: 2px; }
+
+/* ── 选中卡的上方操作条（2026-11-13）：编辑内容/复制/删除/对准；只在编辑器渲染 ── */
+.ov-actions {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  gap: 0;
+  padding: 2px;
+  border-radius: 7px 7px 0 0;
+  background: var(--twin-bg-0, #0f172a);
+  border: 1px solid var(--twin-line, rgba(255,255,255,.16));
+  border-bottom: 0;
+  box-shadow: 0 -6px 16px rgba(0,0,0,.28);
+  pointer-events: auto;
+}
+.ov-actions button {
+  position: relative;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--twin-ink, #e2e8f0);
+  cursor: pointer;
+}
+.ov-actions button::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(2, 6, 23, .92);
+  border: 1px solid rgba(148, 163, 184, .25);
+  color: #e2e8f0; font-size: 10px; line-height: 1.2; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity .1s ease;
+}
+.ov-actions button:hover::after { opacity: 1; }
+.ov-actions button:hover { background: rgba(255,255,255,.10); }
+.ov-actions button[data-danger='1']:hover { background: rgba(239,68,68,.22); color: #fecaca; }
+
+/* ── 编辑器浮层悬停提示（2026-11-13）：只在编辑器渲染（展厅不传回调） ── */
+.ov-card__hint {
+  position: absolute;
+  left: 6px; bottom: 4px;
+  font-size: 10px; line-height: 1;
+  color: var(--twin-ink, #cbd5e1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+  white-space: nowrap;
+}
+.ov__node:hover .ov-card__hint { opacity: .78; }

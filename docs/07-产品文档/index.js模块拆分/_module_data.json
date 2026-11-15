@@ -1,0 +1,238 @@
+[
+ {
+  "id": "M01",
+  "name": "输入源与基础控制器",
+  "level": "L1 基础能力层",
+  "start": 78331,
+  "end": 78914,
+  "lines": 584,
+  "desc": "gsplat 引擎库的底层输入抽象：输入帧/输入源/输入消费者三类基类 + 多点触控/键鼠/手柄三类输入源 + 基础轨道(orbit)控制器；App 为引擎应用容器。",
+  "dep": "L0 引擎内核（Vec2/Quat/math 等全局符号）",
+  "used_by": "M05 相机控制器、M08 导航交互",
+  "dev": "无",
+  "decls": [
+   "InputFrame",
+   "InputSource",
+   "InputConsumer",
+   "MultiTouchSource",
+   "KeyboardMouseSource",
+   "GamepadSource",
+   "App"
+  ],
+  "decl_total": 7
+ },
+ {
+  "id": "M02",
+  "name": "碰撞系统",
+  "level": "L1 基础能力层",
+  "start": 78915,
+  "end": 80485,
+  "lines": 1571,
+  "desc": "模型碰撞检测子系统：网格碰撞(MeshCollision)与体素碰撞(VoxelCollision)两种实现，内含 BVH 构建、射线/三角形求交、体素采样与距离场求解等算法；供行走模式与碰撞可视化使用。",
+  "dep": "L0 引擎内核",
+  "used_by": "M05 相机控制器、M09 调试可视化",
+  "dev": "无",
+  "decls": [
+   "resolveIterative",
+   "computeTriangleBounds",
+   "buildBVH",
+   "rayAABB",
+   "rayTriangle",
+   "sphereAABBOverlap",
+   "closestPointOnTriangle",
+   "closestPointOnSegment",
+   "closestSegmentTriangle",
+   "MeshCollision",
+   "scoreSurfaceCandidate",
+   "popcount",
+   "VoxelCollision",
+   "FlippedVoxelCollision"
+  ],
+  "decl_total": 14
+ },
+ {
+  "id": "M03",
+  "name": "界面UI与本地化",
+  "level": "L1 基础能力层",
+  "start": 80486,
+  "end": 82109,
+  "lines": 1624,
+  "desc": "浏览器 UI 层：9 种语言词典与本地化、设置迁移(V1→V2)、提示气泡 Tooltip、虚拟摇杆、标注导航、加载海报、整体 UI 初始化（加载条/按钮/帮助弹窗等）。",
+  "dep": "L0 引擎内核；M04 标注（initAnnotationNav 注入）",
+  "used_by": "所有需要界面反馈的模块",
+  "dev": "★ 加载条 100% 兜底隐藏（81678）",
+  "decls": [
+   "Tooltip"
+  ],
+  "decl_total": 1
+ },
+ {
+  "id": "M04",
+  "name": "标注系统",
+  "level": "L2 核心功能层",
+  "start": 82110,
+  "end": 82871,
+  "lines": 762,
+  "desc": "3D 标注实体与集合管理：Annotation 脚本实体（hotspot 圆点 + tooltip）、Annotations 集合（增删改查/同步），以及相机 8 字/环绕动画轨迹生成。标注是核心 3D 可视化，noui 模式也照常渲染。",
+  "dep": "L0 引擎内核",
+  "used_by": "M03 UI、M10 Viewer、M12 协议(annotation:sync)",
+  "dev": "无（初始化策略见 M10 ★88741）",
+  "decls": [
+   "Annotation",
+   "Annotations"
+  ],
+  "decl_total": 2
+ },
+ {
+  "id": "M05",
+  "name": "相机控制器与动画",
+  "level": "L2 核心功能层",
+  "start": 82872,
+  "end": 84480,
+  "lines": 1609,
+  "desc": "相机运动控制层：环绕/飞行/行走三种控制器实现与切换、相机动画（CubicSpline 样条/关键帧）、球体移动器（碰撞感知移动）、出生点搜索、角度阻尼等数学工具。",
+  "dep": "L0；M02 碰撞",
+  "used_by": "M06 相机管理、M08 导航交互",
+  "dev": "无",
+  "decls": [
+   "CubicSpline",
+   "AnimCursor",
+   "AnimState",
+   "AnimController",
+   "Camera",
+   "SpawnState",
+   "SphereMover",
+   "FlyController",
+   "ProgressTracker",
+   "FlySource",
+   "OrbitController",
+   "WalkController",
+   "WalkSource"
+  ],
+  "decl_total": 13
+ },
+ {
+  "id": "M06",
+  "name": "相机管理与镜头捕获",
+  "level": "L2 核心功能层",
+  "start": 84481,
+  "end": 84960,
+  "lines": 480,
+  "desc": "相机管理器（初始化/重置/适应场景）与画面捕获：截图（含降采样 shader）、相机状态导出(captureCameraState)与还原(restoreCameraState)——兼容引擎 snapshot 简写 / 完整 captureCameraState / 前端 CameraConfig 三种格式。",
+  "dep": "L0；M05 Camera 等",
+  "used_by": "M10 Viewer、M12 协议(save/load-camera)",
+  "dev": "★ 相机三种格式识别与还原（84501）",
+  "decls": [
+   "CameraManager",
+   "Capture"
+  ],
+  "decl_total": 2
+ },
+ {
+  "id": "M07",
+  "name": "调试面板",
+  "level": "L2 核心功能层",
+  "start": 84961,
+  "end": 85296,
+  "lines": 336,
+  "desc": "开发者调试面板：?debug 参数或 Ctrl+Shift+D 唤起，注入 DOM 与样式，展示/编辑场景与相机调试信息。",
+  "dep": "L0；M06 CameraManager",
+  "used_by": "仅开发期使用",
+  "dev": "无",
+  "decls": [
+   "DebugPanel"
+  ],
+  "decl_total": 1
+ },
+ {
+  "id": "M08",
+  "name": "导航交互与输入设备",
+  "level": "L2 核心功能层",
+  "start": 85297,
+  "end": 86470,
+  "lines": 1174,
+  "desc": "交互层：输入模式追踪（触屏/桌面）、模式快捷键、导航交互（点击行走/拖动环顾/双击聚焦）、指针锁定管理，以及手柄/键鼠/触屏/触控板四类输入设备驱动与输入控制器总装。",
+  "dep": "L0；M05；M06；M09 Picker",
+  "used_by": "M10 Viewer",
+  "dev": "无",
+  "decls": [
+   "InputModeTracker",
+   "ModeShortcuts",
+   "NavInteraction",
+   "PointerLockManager",
+   "GamepadDevice",
+   "KeyboardMouseDevice",
+   "TouchDevice",
+   "TrackpadDevice",
+   "InputController"
+  ],
+  "decl_total": 9
+ },
+ {
+  "id": "M09",
+  "name": "拾取与调试可视化",
+  "level": "L2 核心功能层",
+  "start": 86471,
+  "end": 88370,
+  "lines": 1900,
+  "desc": "鼠标拾取子系统与调试可视化：拾取深度着色器补丁(pickDepth)、Picker 拾取器（点击/实时 hover 回传世界坐标）、导航光标(NavCursor)、网格/体素碰撞调试叠加层。",
+  "dep": "L0；M02 碰撞；M05",
+  "used_by": "M08 导航、M12 协议(pick)",
+  "dev": "无",
+  "decls": [
+   "MeshDebugOverlay",
+   "CursorRing",
+   "NavCursor",
+   "Picker",
+   "VoxelDebugOverlay"
+  ],
+  "decl_total": 5
+ },
+ {
+  "id": "M10",
+  "name": "渲染后处理与主查看器",
+  "level": "L3 查看器主体层",
+  "start": 88371,
+  "end": 88919,
+  "lines": 549,
+  "desc": "渲染后处理设置（渲染器/色调映射/后效开关）与 Viewer 主类：负责加载 GS 模型、装配碰撞/标注/拾取/输入/相机等全部子系统、性能预算、LOD 策略、加载流程与首帧事件。",
+  "dep": "L0；M02~M09 全部核心模块",
+  "used_by": "M12 主入口",
+  "dev": "★ LOD 锁定、保存镜头应用、性能预算（88741~88764）",
+  "decls": [
+   "Viewer"
+  ],
+  "decl_total": 1
+ },
+ {
+  "id": "M11",
+  "name": "XR扩展",
+  "level": "L3 查看器主体层",
+  "start": 88920,
+  "end": 89875,
+  "lines": 956,
+  "desc": "AR/VR 扩展：XR 控制器可视化（手柄模型）、XR 导航（瞬移/抓取）、初始化入口。",
+  "dep": "L0 引擎 XR 系统",
+  "used_by": "M12 主入口(可选)",
+  "dev": "无",
+  "decls": [
+   "XrControllers",
+   "XrNavigation"
+  ],
+  "decl_total": 2
+ },
+ {
+  "id": "M12",
+  "name": "主入口与消息协议",
+  "level": "L4 入口层",
+  "start": 89876,
+  "end": 90976,
+  "lines": 1101,
+  "desc": "应用入口与 iframe 通信协议层（用户业务核心）：loadGsplat 加载、skybox 加载、createApp 创建应用、initCanvas 初始化画布、main 主流程，以及全部 postMessage 命令分发与状态广播。",
+  "dep": "全部模块",
+  "used_by": "HTML 页面（export main）",
+  "dev": "★★ 大量业务消息处理（89926~90759）：相机状态广播/拾取/背景/装饰/媒体标注/焦点/坐标转换等",
+  "decls": [],
+  "decl_total": 0
+ }
+]

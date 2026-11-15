@@ -1,0 +1,65 @@
+---
+description: 根目录清洁度强制规则 - 禁止测试/临时文件放根目录
+alwaysApply: true
+---
+
+# 根目录清洁度强制规则 (P0 - 最高优先级)
+
+> **版本**: v1.1
+> **创建日期**: 2026-08-09
+> **优先级**: P0 (高于其他规范)
+> **自动加载**: 是
+
+---
+
+## 一、核心铁律
+
+**根目录只放「项目级核心配置文件 + 顶层说明文档」。**
+
+任何以下内容 **禁止出现在根目录**，必须放入对应子目录：
+
+| 禁止类型 | 错误示例 | 正确位置 |
+|:---|:---|:---|
+| 测试数据库 | `web3d_test.db`, `*_test.db`, `*.db` | `backend/` 或 `tests/data/` |
+| 命令误写空文件 | `nul`, `$null`, `NUL` | **立即删除**（不应存在） |
+| 临时冒烟测试脚本 | `run_banana_smoke.bat`, `test-*.bat` | `tests/` 或 `scripts/` |
+| 临时转换/检查脚本 | `_conv.mjs`, `_check_black.py`, `_batchconv.mjs` | `tests/` 或 `scripts/` |
+| 临时 JSON/数据 | `_check.json`, `_t.json`, `_tmp_showcase.json` | `tests/` 或 `backend/` |
+| 临时模型 | `_burger.ply`, `*.ply`, `*.glb` | `models/` 或 `backend/models/` |
+| 运行日志 | `*.log`, `backend-run.log`, `frontend.log` | `logs/` |
+| 临时 YAML | `before-rotate.yaml` | `configs/` 或 `backend/` |
+
+## 二、AI / 脚本操作红线
+
+```
+🔴 任何操作后自检（每次对话结束前必做）：
+├── 禁止在根目录创建 *.db / nul / $null / *_test.db
+├── 禁止在根目录创建 run_*_smoke.bat / test-*.bat / _*.mjs / _*.py
+├── 临时验证脚本必须放 tests/ 或 scripts/ 子目录
+├── 命令重定向必须用 `> nul`（带空格）或 `> /dev/null`
+│      ⚠️ 禁止 `>nul`（无空格）会生成名为 nul 的垃圾文件
+└── 若根目录多出非白名单文件 → 立即移走或删除
+```
+
+## 三、根目录白名单（仅这些允许存在）
+
+**配置类 (≤10)**：`package.json` `go.mod` `go.sum` `.gitignore` `.env.example` `LICENSE`
+**文档类 (≤10)**：`README.md` `README.en.md` `CHANGELOG.md` `CONTRIBUTING.md` `FAQ.md` `PROJECT_DELIVERY_CHECKLIST.md`
+**目录类**：`src/` `public/` `docs/` `configs/` `scripts/` `tests/` `logs/` `backups/` `.codebuddy/` `.workbuddy/`
+
+> 凡不在白名单中的根目录文件 = 违规，必须处理。
+
+## 四、执行机制
+
+1. **创建文件前**：先问自己「这个文件属于根目录白名单吗？」不是 → 放子目录。
+2. **每次对话结束前**：扫描根目录，发现 `nul`/`$null`/`*_test.db`/`run_*_smoke.bat`/`_*.mjs`/`*.log` 等 → 移走或删除。
+3. **历史垃圾清理**：发现上述违规文件，主动提醒用户并协助清理（移入对应子目录或删除）。
+
+## 五、参考文档
+
+- 完整规范：`docs/09-规范标准/根目录规范.md` (v1.1)
+- 备份脚本：`scripts/backup-project.bat`（已排除模型/图片/日志等）
+
+---
+
+**执行规则**: 本规则优先级最高。每次创建文件、运行命令、结束对话前，必须检查根目录清洁度。

@@ -1,0 +1,38 @@
+{
+  "idle": {
+    "label": "idle",
+    "raf": 31.518529577901052,
+    "stats": {
+      "total": 95,
+      "skipped": 68,
+      "reasons": {
+        "cammove": 26,
+        "skip": 68,
+        "fallback1s": 1
+      },
+      "tween": {
+        "playing": true,
+        "complete": false,
+        "dur": 2500,
+        "t": -1
+      }
+    }
+  },
+  "moving": {
+    "label": "drag",
+    "raf": 8.218515832823735,
+    "stats": {
+      "total": 18,
+      "skipped": 0,
+      "reasons": {
+        "cammove": 18
+      },
+      "tween": {
+        "playing": true,
+        "complete": false,
+        "dur": 2500,
+        "t": -1
+      }
+    }
+  }
+}

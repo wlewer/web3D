@@ -1,0 +1,16 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized"] });
+const p = await b.newPage({ viewport: { width: 1000, height: 640 } });
+const q = `tiles=${encodeURIComponent("/vrlab-tiles/layers2/tiles-manifest.json")}&stream=1&streamInit=64&vr=1&lod=0&cull=1&occ=1&occm=hiz&pose=0,0.35,1.6,0,0,-1.5&fov=75&t=odbg${Date.now()}`;
+await p.goto(`http://localhost:5173/vr-lab?${q}`, { waitUntil: "domcontentloaded", timeout: 90000 });
+await p.waitForFunction(() => { const l = window.__vrLab; if (!l) return false; if ((l.meshes?.length ?? 0) === 0) return false; const c = l.contentStats?.(); return !!c && c.std > 6; }, undefined, { timeout: 120000, polling: 250 });
+await p.evaluate(() => window.__vrLab.setOrbit(false));
+await sleep(3000);
+const a = await p.evaluate(() => window.__vrLab.occlusion());
+await sleep(1500);
+const bb = await p.evaluate(() => window.__vrLab.occlusion());
+console.log(JSON.stringify({ first: a, second: bb }, null, 2));
+await b.close();

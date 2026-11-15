@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>web3D · AI 智能体总控台与浮动 Dock · 设计仿真稿 v1.0</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0f1420; color:#e2e8f0; font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif; }
+  .wrap { display:flex; height:100vh; }
+
+  /* ---------- 左：模拟后台页面 ---------- */
+  .app { flex:1; display:flex; flex-direction:column; min-width:0; border-right:1px solid #1e293b; }
+  .appbar { height:46px; display:flex; align-items:center; gap:10px; padding:0 16px; background:#131a2a; border-bottom:1px solid #1e293b; }
+  .appbar b { font-size:13px; }
+  .crumb { color:#64748b; font-size:12px; }
+  .ctxbar { margin-left:auto; display:flex; gap:6px; align-items:center; }
+  .chip { background:#1e293b; border:1px solid #334155; border-radius:12px; padding:2px 9px; font-size:11px; color:#94a3b8; }
+  .chip.on { border-color:#3b82f6; color:#bfdbfe; background:#13203a; }
+  .body { flex:1; overflow:auto; padding:14px 16px; }
+  .toolbar { display:flex; gap:8px; align-items:center; margin-bottom:10px; }
+  .btn { background:#1e293b; border:1px solid #334155; color:#cbd5e1; border-radius:6px; padding:5px 11px; font-size:12px; cursor:pointer; }
+  .btn:hover { border-color:#3b82f6; color:#fff; }
+  .btn.primary { background:#2563eb; border-color:#2563eb; color:#fff; }
+  .btn.danger { background:#7f1d1d; border-color:#991b1b; color:#fecaca; }
+  .btn.sm { padding:3px 8px; font-size:11px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th { text-align:left; color:#64748b; font-weight:600; padding:7px 8px; border-bottom:1px solid #1e293b; background:#131a2a; position:sticky; top:0; }
+  td { padding:7px 8px; border-bottom:1px solid #172033; color:#cbd5e1; }
+  tr.sel td { background:#13203a; }
+  tr.flash td { background:#052e16; transition:background .25s; }
+  .tag { display:inline-block; padding:1px 7px; border-radius:4px; font-size:11px; border:1px solid; }
+  .t-ok { color:#4ade80; border-color:#14532d; background:#052e16; }
+  .t-warn { color:#fbbf24; border-color:#78350f; background:#1c1200; }
+  .t-err { color:#f87171; border-color:#7f1d1d; background:#2a0a0a; }
+  .t-info{ color:#60a5fa; border-color:#1e3a8a; background:#0b1a33; }
+  .t-mut { color:#64748b; border-color:#334155; }
+  .aid { font-size:10px; color:#38bdf8; margin-left:6px; }
+
+  /* ---------- 右：浮动 AI Dock ---------- */
+  .dock { width:430px; display:flex; flex-direction:column; background:#111a2b; }
+  .dock-head { height:46px; display:flex; align-items:center; gap:8px; padding:0 12px; border-bottom:1px solid #1e293b; background:#131a2a; }
+  .dock-head b { font-size:13px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#22c55e; box-shadow:0 0 6px #22c55e; }
+  .dot.bad { background:#ef4444; box-shadow:0 0 6px #ef4444; }
+  .tabs { display:flex; border-bottom:1px solid #1e293b; }
+  .tab { flex:1; padding:9px 0; text-align:center; font-size:12px; color:#64748b; cursor:pointer; border-bottom:2px solid transparent; }
+  .tab.on { color:#fff; border-bottom-color:#3b82f6; }
+  .tab .badge { display:inline-block; min-width:16px; padding:0 4px; border-radius:8px; background:#dc2626; color:#fff; font-size:10px; margin-left:3px; }
+  .pane { flex:1; overflow:auto; padding:12px; }
+  .sec { font-size:11px; color:#64748b; text-transform:uppercase; letter-spacing:.5px; margin:12px 0 6px; }
+  .card { background:#0d1524; border:1px solid #1e293b; border-radius:8px; padding:10px; margin-bottom:8px; }
+  .card.p0 { border-color:#7f1d1d; background:#1a0d0d; }
+  .card h4 { margin:0 0 6px; font-size:12px; color:#e2e8f0; }
+  .kv { display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; padding:2px 0; }
+  .mono { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:#a5f3fc; }
+  .msg { border-radius:10px; padding:8px 11px; margin-bottom:8px; font-size:12px; white-space:pre-wrap; }
+  .msg.u { background:#1e2a4a; margin-left:36px; }
+  .msg.a { background:#0d1524; border:1px solid #1e293b; margin-right:20px; }
+  .msg.t { background:#052e16; border:1px solid #14532d; font-family:ui-monospace,monospace; font-size:11px; margin-right:20px; }
+  .msg.e { background:#2a0a0a; border:1px solid #7f1d1d; margin-right:20px; }
+  .steps { list-style:none; margin:6px 0 0; padding:0; }
+  .steps li { display:flex; gap:7px; align-items:center; padding:4px 0; font-size:11px; color:#94a3b8; border-top:1px dashed #1e293b; }
+  .steps li:first-child { border-top:0; }
+  .st { width:14px; height:14px; border-radius:50%; border:1px solid #334155; flex:none; display:flex; align-items:center; justify-content:center; font-size:9px; }
+  .st.done { background:#16a34a; border-color:#16a34a; color:#fff; }
+  .st.run { border-color:#3b82f6; color:#3b82f6; }
+  .foot { border-top:1px solid #1e293b; padding:10px 12px; background:#131a2a; }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  textarea { width:100%; background:#0d1524; border:1px solid #334155; color:#e2e8f0; border-radius:8px; padding:8px; font:12px system-ui; resize:none; height:52px; }
+  .scen { border:1px dashed #334155; border-radius:8px; padding:9px; margin-bottom:10px; }
+  .scen p { margin:0 0 7px; font-size:11px; color:#94a3b8; }
+  .log { font-family:ui-monospace,monospace; font-size:11px; color:#94a3b8; max-height:150px; overflow:auto; background:#0a1120; border:1px solid #1e293b; border-radius:6px; padding:7px; }
+  .log div { padding:1px 0; }
+  .note { font-size:11px; color:#64748b; line-height:1.7; }
+  .float { position:fixed; right:452px; bottom:22px; width:46px; height:46px; border-radius:50%; background:#2563eb; color:#fff; display:flex; align-items:center; justify-content:center; font-size:18px; cursor:pointer; box-shadow:0 6px 18px rgba(37,99,235,.45); }
+  .float .rd { position:absolute; top:-2px; right:-2px; width:12px; height:12px; border-radius:50%; background:#ef4444; border:2px solid #0f1420; display:none; }
+  .float .rd.on { display:block; }
+  h3.grp { font-size:12px; color:#cbd5e1; margin:14px 0 6px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ============ 左：真实后台页面（模型管理） ============ -->
+  <div class="app">
+    <div class="appbar">
+      <b>模型管理</b><span class="crumb">/admin/models · 筛选=待审 · 已选 3 行</span>
+      <div class="ctxbar">
+        <span class="chip on" id="ctxChip">上下文已注入 AI</span>
+        <span class="chip">租户 default</span>
+      </div>
+    </div>
+    <div class="body">
+      <div class="toolbar">
+        <button class="btn sm" onclick="pickAll()">全选待审</button>
+        <button class="btn sm" onclick="Scenario.manual()">手动逐个改（对照）</button>
+        <span class="note">← 这里演示"人点界面" vs "AI 直接调接口"的差异</span>
+      </div>
+      <table>
+        <thead><tr><th style="width:34px"></th><th>模型</th><th>状态</th><th>格式</th><th>首页</th><th>移动端</th><th>碰撞</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ============ 右：浮动 AI Dock ============ -->
+  <div class="dock">
+    <div class="dock-head">
+      <span class="dot" id="pipelineDot"></span><b>AI 智能体总控台</b>
+      <span class="crumb" id="modeTag">侧栏态 · 不离开当前页</span>
+    </div>
+    <div class="tabs">
+      <div class="tab on" data-t="chat" onclick="tab('chat')">对话执行</div>
+      <div class="tab" data-t="inc" onclick="tab('inc')">事故<span class="badge hidden" id="incBadge">0</span></div>
+      <div class="tab" data-t="auto" onclick="tab('auto')">自动化</div>
+    </div>
+
+    <!-- 对话执行 -->
+    <div class="pane" id="pane-chat">
+      <div class="scen">
+        <p><b>演示场景</b>（点一个即模拟真实链路；右侧为智能体应给出的反应）</p>
+        <div class="row">
+          <button class="btn sm primary" onclick="Scenario.runTask()">AI 改选中的 3 个模型</button>
+          <button class="btn sm danger" onclick="Scenario.del()">AI 删除模型（危险）</button>
+          <button class="btn sm" onclick="Scenario.parseErr()">触发编译期报错</button>
+          <button class="btn sm" onclick="Scenario.runtimeErr()">触发未捕获异常</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button class="btn sm" onclick="Scenario.flood()">同一异常连打 50 次</button>
+          <button class="btn sm" onclick="Scenario.silence()">静默 pipeline 30 分钟</button>
+          <button class="btn sm" onclick="Scenario.killChannel()">关掉上报通道</button>
+          <button class="btn sm" onclick="Scenario.ask()">问：系统现在怎么样</button>
+        </div>
+      </div>
+      <div id="chat"></div>
+    </div>
+
+    <!-- 事故总控台 -->
+    <div class="pane hidden" id="pane-inc">
+      <div class="card">
+        <h4>监管通道自证</h4>
+        <div class="kv"><span>采集端钩子</span><span id="chHook" class="tag t-ok">已接入</span></div>
+        <div class="kv"><span>上报端点</span><span id="chSink" class="tag t-ok">健康</span></div>
+        <div class="kv"><span>今日事件量</span><span id="chCount" class="mono">0</span></div>
+        <div class="kv"><span>静默窗口</span><span id="chSilence" class="mono">—</span></div>
+        <div class="note" style="margin-top:6px">通道若静默（钩子被重构掉 / dbg=0 忘开），低频巡检会报 high —— 防止"没人报错=没问题"。</div>
+      </div>
+      <div class="sec">事故流（事件驱动 · 指纹合并）</div>
+      <div id="incList"></div>
+    </div>
+
+    <!-- 自动化 -->
+    <div class="pane hidden" id="pane-auto">
+      <div class="card">
+        <h4>把一次满意执行沉淀为自动化</h4>
+        <div class="note">当前会话的多步执行可保存为周期任务；失败自动进事故流并告警。</div>
+        <div id="autoList" style="margin-top:8px"></div>
+        <button class="btn sm" onclick="Scenario.saveAuto()" style="margin-top:6px">保存为定时任务</button>
+      </div>
+      <div class="card">
+        <h4>低频巡检（兜底，不做主路径）</h4>
+        <div class="kv"><span>间隔</span><span class="mono">30 分钟</span></div>
+        <div class="kv"><span>职责</span><span class="mono">产物一致性 / 死信 / 通道自证</span></div>
+        <div class="kv"><span>上轮耗时</span><span class="mono">1.5s · 19 项</span></div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <div id="confirmBox"></div>
+      <textarea id="inp" placeholder="用自然语言描述要做什么，例如：把选中的这几个模型关闭移动端展示"></textarea>
+      <div class="row" style="margin-top:7px">
+        <button class="btn primary sm" onclick="Scenario.freeSend()">发送</button>
+        <button class="btn sm" onclick="Scenario.stop()">停止</button>
+        <span class="note">上下文自动带入 · 写操作先取证再动手 · 危险操作需确认</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="float" onclick="tab('chat')" title="浮动入口（三态：球/侧栏/接管）">AI<span class="rd" id="floatDot"></span></div>
+
+<script>
+/* ================= 数据 ================= */
+const MODELS = [
+  { id:'m1', name:'青瓷·梅花瓶', st:'待审', fmt:'sog', home:true,  mob:true,  col:'有', sel:true },
+  { id:'m2', name:'南宋官窑·盘', st:'待审', fmt:'spz', home:false, mob:true,  col:'无', sel:true },
+  { id:'m3', name:'哥窑·冰裂纹杯', st:'待审', fmt:'lod', home:true,  mob:true,  col:'有', sel:true },
+  { id:'m4', name:'龙泉·剑', st:'已发布', fmt:'sog', home:true,  mob:false, col:'有', sel:false },
+  { id:'m5', name:'白鹇·标本', st:'待审', fmt:'ply', home:false, mob:true,  col:'无', sel:false },
+];
+let incidents = [];
+let eventTotal = 0, channelOn = true, silenceUntil = 0, flash = new Set();
+
+/* ================= 左表渲染 ================= */
+function renderTable() {
+  document.getElementById('tbody').innerHTML = MODELS.map(m => `
+    <tr class="${m.sel?'sel':''} ${flash.has(m.id)?'flash':''}">
+      <td>${m.sel?'☑':'☐'}</td>
+      <td>${m.name}${flash.has(m.id)?'<span class="aid">AI 已改</span>':''}</td>
+      <td><span class="tag ${m.st==='待审'?'t-warn':'t-ok'}">${m.st}</span></td>
+      <td class="mono">${m.fmt}</td>
+      <td>${m.home?'是':'否'}</td>
+      <td><span class="tag ${m.mob?'t-info':'t-mut'}">${m.mob?'展示':'隐藏'}</span></td>
+      <td>${m.col}</td>
+    </tr>`).join('');
+}
+function pickAll(){ MODELS.forEach(m=>{ if(m.st==='待审') m.sel=true; }); renderTable(); log('已选中 '+MODELS.filter(m=>m.sel).length+' 行'); }
+
+/* ================= 聊天 / 日志 ================= */
+function say(role, text){ const d=document.createElement('div'); d.className='msg '+role; d.textContent=text; document.getElementById('chat').appendChild(d); document.getElementById('chat').parentElement.scrollTop=1e6; }
+function log(t){ const l=document.getElementById('logbox')||mkLog(); const d=document.createElement('div'); d.textContent=new Date().toLocaleTimeString()+'  '+t; l.appendChild(d); l.scrollTop=1e6; }
+function mkLog(){ const d=document.createElement('div'); d.className='log'; d.id='logbox'; document.getElementById('incList').prepend(d); return d; }
+
+/* ================= 事故入库（指纹合并 + 静默 + 分级） ================= */
+function fpOf(src,kind,msg){ return (src+'|'+kind+'|'+msg.replace(/\d+/g,'N')).hashCode(); }
+String.prototype.hashCode=function(){let h=0;for(let i=0;i<this.length;i++){h=(h*31+this.charCodeAt(i))|0}return 'fp'+Math.abs(h).toString(36)};
+
+function pushIncident(src, kind, msg, sev, detail){
+  eventTotal++; document.getElementById('chCount').textContent = eventTotal;
+  if (!channelOn){ log('⚠ 事件被丢弃（上报通道已关闭）：'+kind); return; }
+  if (Date.now() < silenceUntil && src === 'pipeline'){ log('已进入静默窗口，不通知：'+kind); return; }
+  const fp = fpOf(src,kind,msg);
+  const hit = incidents.find(i=>i.fp===fp);
+  if (hit){
+    hit.occ++; hit.last = new Date().toLocaleTimeString();
+    log('同指纹合并 occurrences='+hit.occ+'（不重复通知）');
+    renderInc(); return;
+  }
+  incidents.unshift({ fp, src, kind, msg, sev, occ:1, first:new Date().toLocaleTimeString(),
+                      last:new Date().toLocaleTimeString(), detail, st:'new', notified:false });
+  const n = incidents.filter(i=>i.st==='new').length;
+  const b=document.getElementById('incBadge'); b.textContent=n; b.classList.remove('hidden');
+  document.getElementById('floatDot').classList.add('on');
+  log('incident.new 已推送给智能体（事件驱动，非轮询）');
+  renderInc();
+  if (sev==='P0') diagnose(incidents[0]);
+}
+
+function renderInc(){
+  document.getElementById('incList').innerHTML = document.getElementById('logbox').outerHTML + incidents.map(i=>`
+    <div class="card ${i.sev==='P0'?'p0':''}">
+      <h4>${i.sev} · ${i.kind} <span class="tag ${i.st==='new'?'t-err':i.st==='ongoing'?'t-warn':'t-ok'}" style="margin-left:6px">${i.st}</span></h4>
+      <div class="mono" style="margin-bottom:5px">${i.msg}</div>
+      <div class="kv"><span>来源</span><span class="mono">${i.src}</span></div>
+      <div class="kv"><span>指纹</span><span class="mono">${i.fp}</span></div>
+      <div class="kv"><span>次数 / 首次 / 最近</span><span class="mono">×${i.occ} · ${i.first} · ${i.last}</span></div>
+      ${i.detail?`<div class="note" style="margin-top:6px">${i.detail}</div>`:''}
+      ${i.diag?`<div class="card" style="margin-top:8px;background:#0b1a33;border-color:#1e3a8a">
+        <h4 style="color:#bfdbfe">智能体诊断（只读，未改代码）</h4>
+        <div class="note" style="color:#cbd5e1">${i.diag}</div></div>`:''}
+      <div class="row" style="margin-top:8px">
+        <button class="btn sm" onclick="diagnose(incidents.find(x=>x.fp==='${i.fp}'))">诊断</button>
+        <button class="btn sm" onclick="silenceOne('${i.fp}')">静默 30 分钟</button>
+        <button class="btn sm" onclick="resolve('${i.fp}')">标记已恢复</button>
+      </div>
+    </div>`).join('');
+}
+function diagnose(i){
+  const map = {
+    'build/parse_error': '根因假设：<span class="mono">packForms.tsx:134</span> 存在未闭合字符串（TS1002）。影响面：dashboard-templates 页面整块白屏，构建中断。建议 diff：把内联换行符改为常量 <span class="mono">NL</span>（该修复已在当前代码出现，故 overlay 为过期残留）。',
+    'frontend/uncaught': '根因假设：事件回调里读取了未定义字段。影响面：仅当前用户会话，页面未崩溃（ErrorBoundary 已兜住）。建议：补可选链 + 该字段来源接口核对。',
+    'backend/5xx': '根因假设：下游 DB 连接池耗尽。影响面：模型列表接口，约 3% 请求。建议：查连接池配置 + 是否有未释放会话。',
+    'pipeline/job_failed': '根因假设：splat-transform 内存不足被杀。影响面：该模型 LOD 未完成，前端仍走原始源。建议：降 chunk 或加内存守卫，勿自动重跑（有建造进程护栏）。'
+  };
+  i.diag = map[i.kind] || '根因假设：待补充上下文。影响面：单点。建议：查看关联时间线日志。';
+  renderInc(); tab('inc');
+}
+function silenceOne(fp){ const i=incidents.find(x=>x.fp===fp); if(i){ i.st='resolved'; renderInc(); } }
+function resolve(fp){ const i=incidents.find(x=>x.fp===fp); if(i){ i.st='resolved'; renderInc(); } }
+
+/* ================= 通道自证 ================= */
+function setChannel(on){
+  channelOn = on;
+  document.getElementById('chHook').className = 'tag '+(on?'t-ok':'t-err');
+  document.getElementById('chHook').textContent = on?'已接入':'已断开';
+  document.getElementById('pipelineDot').className = 'dot'+(on?'':' bad');
+}
+
+/* ================= 危险确认（无"全选通过"） ================= */
+function askConfirm(title, lines, onOk){
+  const box = document.getElementById('confirmBox');
+  box.innerHTML = `<div class="card p0">
+    <h4>需要确认 · 危险操作</h4>
+    <div class="note" style="color:#fecaca">${title}</div>
+    <ul style="margin:6px 0;padding-left:18px">${lines.map(l=>`<li class="note" style="color:#fca5a5">${l}</li>`).join('')}</ul>
+    <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ck"> 我已知悉上述影响面（逐条列出，不提供"全部通过"）</label>
+    <div class="row" style="margin-top:8px">
+      <button class="btn danger sm" id="okBtn" disabled onclick="if(document.getElementById('ck').checked){${onOk}}">确认执行</button>
+      <button class="btn sm" onclick="document.getElementById('confirmBox').innerHTML=''">取消</button>
+    </div></div>`;
+  document.getElementById('ck').onchange = e => document.getElementById('okBtn').disabled = !e.target.checked;
+}
+
+/* ================= 场景 ================= */
+const Scenario = {
+  runTask(){
+    tab('chat');
+    const sel = MODELS.filter(m=>m.sel);
+    say('u','把选中的这几个模型关闭移动端展示');
+    say('a','收到。当前上下文：/admin/models · 筛选=待审 · 已选 '+sel.length+' 行。我先取证再动手。');
+    say('t','model.list(ids=['+sel.map(s=>s.id).join(',')+']) → '+sel.length+' 条，字段 mobile_visible 当前均为 true');
+    const ul = document.createElement('div'); ul.className='card';
+    ul.innerHTML = '<h4>执行计划（3 步）</h4><ul class="steps">'+
+      ['校验权限 scope=model:write','逐条 dryRun 预览 diff','提交 model.setVisibility(false) ×'+sel.length]
+        .map(s=>'<li><span class="st run">•</span>'+s+'</li>').join('')+'</ul>';
+    document.getElementById('chat').appendChild(ul);
+    setTimeout(()=>{
+      sel.forEach(m=>{ m.mob=false; flash.add(m.id); });
+      renderTable(); setMode('接管态 · 结果已就地回填');
+      ul.querySelectorAll('.st').forEach(s=>{ s.className='st done'; s.textContent='✓'; });
+      say('a','已完成：'+sel.map(s=>s.name).join('、')+' 的移动端展示已关闭。左侧对应行已高亮，无需刷新。');
+      say('t','model.setVisibility → 3/3 ok · 幂等键已写入（重复触发不重复改）');
+      setTimeout(()=>sel.forEach(m=>flash.delete(m.id)), 2600);
+    }, 900);
+  },
+  del(){
+    tab('chat');
+    say('u','把待审里那个"白鹇·标本"删掉');
+    say('a','这是 destructive 操作。我先查影响面，不会直接执行。');
+    say('t','model.get(id=m5) + scene.listRefs(m5) → 被 1 个场景引用：青瓷展厅·东墙');
+    setTimeout(()=>askConfirm('将删除 1 个模型，并影响 1 个场景引用',
+      ['模型：白鹇·标本（.ply · 4.1MB · 已发布缩略图 1 张）',
+       '场景引用：青瓷展厅·东墙（删除后该位置为空，需人工补位）',
+       '不可自动回滚（产物文件将保留 7 天）'],
+      "log('已确认 → model.delete(id=m5)');document.getElementById('confirmBox').innerHTML='';say('a','已删除，场景引用已置空并标记待补位。');"), 400);
+  },
+  parseErr(){
+    tab('chat');
+    say('u','（开发保存了 packForms.tsx，构建报错）');
+    setTimeout(()=>{
+      pushIncident('build','build/parse_error','TS1002: Unterminated string literal @ packForms.tsx:134','P0',
+        '编译期错误：无需跑全量 tsc，保存即事件上报');
+      say('e','构建失败已自动进事故流（P0）→ 智能体被 incident.new 唤醒，正在诊断');
+    }, 300);
+  },
+  runtimeErr(){
+    tab('chat');
+    pushIncident('frontend','frontend/uncaught','TypeError: cannot read property id of undefined','P1',
+      '来源：全局 window.onerror（零侵入捕获，非手工埋点）');
+    say('e','未捕获异常已进事故流（P1）');
+  },
+  flood(){
+    tab('chat');
+    say('u','模拟同一异常被连打 50 次（网络抖动/循环触发）');
+    const before = incidents.length;
+    for(let i=0;i<50;i++) pushIncident('backend','backend/5xx','DB pool exhausted on /models','P0','');
+    say('a','结果：事故条目 '+(incidents.length-before)+' 条，通知 1 条，其余按指纹合并为 occurrences。这就是"不噪"，否则一周后所有人会关掉告警。');
+  },
+  silence(){
+    silenceUntil = Date.now() + 30*60*1000;
+    document.getElementById('chSilence').textContent = 'pipeline 静默至 '+new Date(silenceUntil).toLocaleTimeString();
+    say('a','已开启 pipeline 域静默窗口（30 分钟，到期自动恢复并留审计）。期间重建导致的产物缺失不再打扰，但事件仍入库计数。');
+    pushIncident('pipeline','pipeline/job_failed','LOD build OOM (chunk 262144)','P2','静默期内：入库不通知');
+  },
+  killChannel(){
+    setChannel(false);
+    say('e','上报通道已断开（等价 ?dbg=0 忘开 / 钩子被重构掉）。此后事件被丢弃。');
+    setTimeout(()=>{
+      say('a','低频巡检将在下一轮如实报 <b>high</b>：incident_pipeline_alive —— 监管系统自己也要被监管，否则"没人报错"会被当成"没问题"。');
+      log('巡检判定：工作时段连续 N 分钟零事件且零心跳 → high（假绿防护）');
+      pushIncident('monitor','monitor/channel_dead','上报通道静默（采集端或端点不可用）','P0','由低频巡检兜底发现');
+      setChannel(true);
+    }, 1400);
+  },
+  ask(){
+    tab('chat');
+    say('u','系统现在怎么样？');
+    say('t','health.checks() → 只读取证，不编数据');
+    setTimeout(()=>say('a','总体 <b>黄 · 降级</b>：19 项检查全执行（1.5s），0 高危 / 2 中危（碰撞行走不达标）/ 6 低危（已决策不开放行走的说明）。数据来源：health.checks 实时结果，非缓存。'), 500);
+  },
+  saveAuto(){
+    const d=document.createElement('div'); d.className='card';
+    d.innerHTML='<h4>模型批量下架移动端展示 · 每日 09:00</h4><div class="note">由本次会话执行沉淀；失败自动进事故流并告警。</div>';
+    document.getElementById('autoList').appendChild(d);
+    say('a','已沉淀为自动化任务（一次满意执行 → 周期任务），与监测闭环打通。');
+  },
+  stop(){ say('a','已停止当前计划（未提交的步骤不再执行，已提交的可逐条回退）。'); },
+  freeSend(){
+    const v=document.getElementById('inp').value.trim(); if(!v) return;
+    document.getElementById('inp').value='';
+    say('u',v);
+    setTimeout(()=>say('a','（仿真稿）真实实现里：先按域路由工具 → 只读取证 → 给计划 → 执行/确认。此处仅演示交互形态。'),400);
+  }
+};
+
+/* ================= 通用 ================= */
+function tab(t){ document.querySelectorAll('.tab').forEach(e=>e.classList.toggle('on', e.dataset.t===t));
+  ['chat','inc','auto'].forEach(p=>document.getElementById('pane-'+p).classList.toggle('hidden', p!==t)); }
+function setMode(m){ document.getElementById('modeTag').textContent = m; }
+function clearFlash(){ renderTable(); }
+
+/* ================= 初始化 ================= */
+renderTable();
+say('a','仿真稿：浮动 AI Dock（三态）+ 事件驱动事故总控台。点上方任一演示场景即可看到对应机制。');
+log('总控台就绪：采集钩子=全局 window.onerror / unhandledrejection / ErrorBoundary / Vite transform / 后端 exception_handler');
+</script>
+</body>
+</html>

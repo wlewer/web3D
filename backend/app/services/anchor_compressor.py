@@ -16,14 +16,9 @@ Anchor-based 3DGS 压缩引擎
 
 import struct
 import os
-import math
 import json
 import time
-import tempfile
-import subprocess
-import shutil
-from pathlib import Path
-from typing import List, Tuple, Optional, Dict, Any
+from typing import List, Tuple, Dict, Any
 
 # ============================================================
 # PLY 读取（复用现有的 3DGS PLY 格式解析）

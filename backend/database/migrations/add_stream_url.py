@@ -15,7 +15,6 @@ backend_dir = Path(__file__).resolve().parent.parent.parent
 
 # 查找数据库文件
 db_candidates = [
-    backend_dir / "web3d_test.db",
     backend_dir / "web3d.db",
     backend_dir / "database" / "web3d.db",
 ]

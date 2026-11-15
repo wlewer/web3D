@@ -1,0 +1,45 @@
+{
+  "pinDiag": {
+    "count": 3,
+    "items": [
+      {
+        "text": "02",
+        "x": 956,
+        "y": 544,
+        "w": 20,
+        "inViewport": true
+      },
+      {
+        "text": "03",
+        "x": 925,
+        "y": 546,
+        "w": 20,
+        "inViewport": true
+      },
+      {
+        "text": "04",
+        "x": 928,
+        "y": 549,
+        "w": 20,
+        "inViewport": true
+      }
+    ]
+  },
+  "pin01": true,
+  "before": [
+    "19.867",
+    "-52.756",
+    "-18.592"
+  ],
+  "afterPlain": {
+    "err": "no-xyz-grid",
+    "rightText": "发布\n1 项需处理\n机位已记录\n介绍\n展示\n自动巡航\n位置\n65.14, -45.92, 31.78\n记录机位\n回到机位\n视角速度\n慢\n中\n快"
+  },
+  "plainDragUnmoved": null,
+  "afterAlt": {
+    "err": "no-xyz-grid",
+    "rightText": "发布\n1 项需处理\n机位已记录\n介绍\n展示\n自动巡航\n位置\n65.14, -45.92, 31.78\n记录机位\n回到机位\n视角速度\n慢\n中\n快"
+  },
+  "altDragMoved": null,
+  "verdict": "FAIL Alt+拖拽未生效（需真机复核）"
+}

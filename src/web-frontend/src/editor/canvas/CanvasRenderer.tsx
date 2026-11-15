@@ -12,12 +12,12 @@ import React, { useCallback, useMemo } from 'react';
 import { useDrag } from 'react-dnd';
 import { useEditorStore } from '../store/editorStore';
 import { ComponentRegistry } from '../core/ComponentRegistry';
-import type { ComponentNode } from '../types/page-schema';
 import type { DragItem } from '../types/dnd';
 import { COMPONENT_DND_TYPE } from './DropZone';
 import { DropZone } from './DropZone';
 import { SelectionOverlay } from './SelectionOverlay';
 import { HoverHighlight } from './HoverHighlight';
+import { tf } from '@/i18n/dict';
 
 /** CanvasRenderer属性 */
 export interface CanvasRendererProps {
@@ -84,7 +84,6 @@ const RenderedNode: React.FC<RenderedNodeProps> = ({
   const selectNode = useEditorStore((s) => s.selectNode);
   const setHoveredNode = useEditorStore((s) => s.setHoveredNode);
   const clearSelection = useEditorStore((s) => s.clearSelection);
-  const moveComponent = useEditorStore((s) => s.moveComponent);
 
   const isSelected = selectedNodeIds.includes(nodeId);
 
@@ -275,7 +274,7 @@ const EmptyCanvasHint: React.FC = () => (
     }}
   >
     <div style={{ fontSize: 48, opacity: 0.3 }}>📦</div>
-    <div>从左侧组件面板拖拽组件到此处</div>
+    <div>{tf('从左侧组件面板拖拽组件到此处')}</div>
     <div style={{ fontSize: 12, color: '#cbd5e1' }}>
       或双击组件面板项快速添加
     </div>

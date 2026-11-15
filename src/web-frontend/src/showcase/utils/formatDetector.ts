@@ -68,13 +68,17 @@ export function detectModelFormat(url: string = '', format?: string): ModelForma
   const lower = url.toLowerCase();
   const fmt = (format || '').toLowerCase();
 
+  // 2026-08-16：后端存储为 streaming 的 meta.json+webp 渐进式资源，优先按 format 识别
+  if (fmt === 'streaming') return 'streaming';
+
   if (lower.endsWith('.ksplat') || fmt === 'ksplat') return 'ksplat';
   if (lower.endsWith('.rad') || lower.includes('.rad') || fmt === 'rad') return 'rad';
   if (lower.endsWith('.splat') || lower.includes('.splat') || fmt === 'splat') return 'splat';
   if (lower.endsWith('.spz') || lower.includes('.spz') || fmt === 'spz') return 'spz';
+  if (lower.endsWith('.sog') || lower.includes('.sog') || fmt === 'sog') return 'sog';
   if (lower.endsWith('.ply') || lower.includes('.ply') || fmt === 'ply') return 'ply';
   if (lower.endsWith('.glb') || fmt === 'glb') return 'glb';
-  if (lower.endsWith('.gltf') || fmt === 'gltf') return 'gltf';
+  if (lower.endsWith('.gltf') || fmt === 'gltf') return 'glb';
   if (lower.endsWith('.obj') || fmt === 'obj') return 'obj';
   if (lower.endsWith('.stl') || fmt === 'stl') return 'stl';
   return 'unknown';
@@ -92,6 +96,8 @@ export function getFormatLabel(fmt: ModelFormat): string {
     splat: 'Splat',
     ksplat: 'KSPLAT',
     rad: 'RAD',
+    sog: 'SOG',
+    streaming: 'STREAMING',
     glb: 'GLB',
     gltf: 'GLTF',
     obj: 'OBJ',
@@ -111,6 +117,8 @@ export function getFormatColor(fmt: ModelFormat): string {
     splat: 'rgba(236,72,153,0.9)',    // 粉色
     ksplat: 'rgba(34,211,238,0.9)',   // 青色
     rad: 'rgba(16,185,129,0.9)',      // 绿色
+    sog: 'rgba(245,158,11,0.9)',      // 琥珀色（SOG 专属）
+    streaming: 'rgba(16,185,129,0.9)', // 绿色（流式渐进加载）
     glb: 'rgba(249,115,22,0.9)',      // 橙色
     gltf: 'rgba(249,115,22,0.9)',     // 橙色
     obj: 'rgba(234,179,8,0.9)',       // 黄色
@@ -129,7 +137,7 @@ export function isValidModelUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   const lower = url.toLowerCase();
   if (lower.includes('meta.json') || lower.endsWith('.json')) return false;
-  return /\.(ply|spz|splat|ksplat|rad|glb|gltf|obj|stl)(\?.*)?$/i.test(lower);
+  return /\.(ply|spz|splat|ksplat|rad|sog|glb|gltf|obj|stl)(\?.*)?$/i.test(lower);
 }
 
 // ─── URL 解析（核心修复）───────────────────────────────────
@@ -168,52 +176,80 @@ const ENGINE_STRATEGY = {
  * 为模型选择最佳渲染引擎（智能策略 v2.0）
  *
  * 策略（优先级从高到低）：
- *   1. 设备能力优先：
- *      - High 设备：优先 Spark + 后处理
- *      - Medium 设备：平衡性能
- *      - Low 设备：优先 iframe
- *   
- *   2. 格式专用引擎：
- *      - KSPLAT/RAD → mkkellogg（专用压缩格式）
- *      - SPZ/SPLAT → playcanvas（SuperSplat 原生支持）
- *   
- *   3. 文件大小策略：
- *      - >500MB → iframe（稳定性优先）
- *      - >100MB PLY → playcanvas（流式渲染稳定）
- *      - ≤100MB PLY → spark（流式 LOD + 后处理）
- *   
- *   4. 传统 3D 格式：
- *      - GLB/GLTF/OBJ/STL → threepipe（支持最全面）
- *   
+ *   1. 压缩/流式格式：KSPLAT/RAD/SOG/streaming → iframe（MKelloGG 已下架，SuperSplat 支持）
+ *   2. SuperSplat 原生格式：SPZ/SPLAT → iframe（原生支持、坐标系正确，规避 Spark 硬编码旋转倒立）
+ *   3. PLY → iframe（SuperSplat/PlayCanvas 官方推荐的 Web 交付与编辑路径，大文件内存更友好）
+ *   4. 传统 3D 格式：GLB/GLTF/OBJ/FBX → threepipe；STL → Spark（threepipe 无 STLLoader）
  *   5. 默认 → iframe（兼容性最好）
+ *   注：用户仍可在引擎按钮手动切换到 Spark（含后处理）做对比，自动推断仅决定默认项。
  */
+/**
+ * ★ 格式→引擎硬性映射表（2026-08-25 重构）
+ *
+ * 设计原则：
+ *   - 某些格式只能由特定引擎渲染（技术限制），不允许菜单绑定覆盖
+ *   - 某些格式两种引擎都能渲染，但默认推荐一个（可被覆盖）
+ *   - 菜单绑定只对「双引擎兼容」格式生效
+ */
+export const FORMAT_ENGINE_RULES: Record<ModelFormat, {
+  /** 唯一能渲染此格式的引擎（undefined = 多引擎可用） */
+  required?: EngineType;
+  /** 默认推荐引擎（当 required 未设置时） */
+  default: EngineType;
+  /** 是否允许菜单绑定覆盖 default */
+  overridable: boolean;
+}> = {
+  // ── 只能走 iframe 的格式 ──
+  sog:        { required: 'iframe', default: 'iframe', overridable: false },  // SogBundleParser 仅 SuperSplat
+  streaming:  { required: 'iframe', default: 'iframe', overridable: false },  // meta.json+webp 渐进加载
+  ksplat:     { required: 'iframe', default: 'iframe', overridable: false },  // MKelloGG 已下架
+  rad:        { required: 'iframe', default: 'iframe', overridable: false },
+
+  // ── 3DGS 原生格式：默认 iframe（SuperSplat/PlayCanvas 色彩还原最优）──
+  //   注：Spark 对 .splat/.spz 的 SH 球谐系数处理不如 PlayCanvas 完善，
+  //   实测色彩过曝泛白（ACESFilmic toneMapping + 无 gamma 校正）。
+  //   用户仍可通过引擎按钮手动切换到 Spark 做对比。
+  spz:        { default: 'iframe',   overridable: false },
+  splat:      { default: 'iframe',   overridable: false },
+
+  // ── 双引擎兼容（允许菜单绑定覆盖）──
+  ply: {
+    default: 'spark',
+    overridable: true,
+    // PLY 大文件策略在 selectBestEngine 中动态判断
+  },
+  glb:        { default: 'threepipe', overridable: true },
+  gltf:       { default: 'threepipe', overridable: true },
+  obj:        { default: 'threepipe', overridable: true },
+  stl:        { default: 'spark',     overridable: true },
+  unknown:    { default: 'iframe',    overridable: false },
+};
+
 export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier?: DeviceTier): EngineType {
-  // 1. 压缩格式专用引擎
-  if (fmt === 'ksplat' || fmt === 'rad') return 'mkkellogg';
+  const rule = FORMAT_ENGINE_RULES[fmt];
 
-  // 2. SuperSplat 原生格式
-  if (fmt === 'spz' || fmt === 'splat') return 'playcanvas';
+  // ★ 硬性规则：如果格式规定了唯一引擎，直接返回，不接受任何覆盖
+  if (rule?.required) {
+    return rule.required;
+  }
 
-  // 3. PLY 文件大小策略
+  // ── PLY 特殊逻辑：按文件大小动态选择 ──
   if (fmt === 'ply') {
-    // 超大文件强制 iframe
     if (fileSize && fileSize > ENGINE_STRATEGY.HUGE_FILE_THRESHOLD) return 'iframe';
-    // 大文件使用 playcanvas
-    if (fileSize && fileSize > ENGINE_STRATEGY.LARGE_FILE_THRESHOLD) return 'playcanvas';
-    // 中小文件根据设备选择
-    if (deviceTier === 'high') return 'spark'; // 高端设备用 Spark + 后处理
-    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
-    return 'spark'; // 默认用 Spark
+    if (fileSize && fileSize > ENGINE_STRATEGY.LARGE_FILE_THRESHOLD) return 'iframe';
+    if (deviceTier === 'low') return 'iframe';
+    return 'spark';
   }
 
-  // 4. 传统 3D 格式 → Threepipe
-  if (['glb', 'gltf', 'obj', 'stl'].includes(fmt)) {
-    if (deviceTier === 'low') return 'iframe'; // 低端设备用 iframe
-    return 'threepipe';
-  }
+  // ── 其他格式：返回 rule.default ──
+  return rule?.default ?? 'spark';
+}
 
-  // 5. 未知格式默认 iframe
-  return 'iframe';
+/**
+ * 判断某格式是否允许被菜单绑定覆盖默认引擎选择
+ */
+export function isFormatOverridable(fmt: ModelFormat): boolean {
+  return FORMAT_ENGINE_RULES[fmt]?.overridable ?? false;
 }
 
 /**
@@ -221,12 +257,13 @@ export function selectBestEngine(fmt: ModelFormat, fileSize?: number, deviceTier
  */
 export function getEnginePriority(engine: EngineType): number {
   const priorities: Record<EngineType, number> = {
-    spark: 1,      // 最高优先级（最佳平衡）
-    threepipe: 2,   // 第二优先级（最通用）
-    mkkellogg: 3,   // 压缩格式专用
-    playcanvas: 4,  // SuperSplat 专用
+    spark: 1,       // 最高优先级（最佳平衡）
+    threepipe: 2,   // 第二优先级（传统网格）
     iframe: 5,      // 最后回退（兼容性最好）
     aholo: 6,       // 实验性
+    // 已下架引擎：保留 key 避免 TS 报错，但实际 UI/自动推断不再使用
+    mkkellogg: 99,
+    playcanvas: 99,
   };
   return priorities[engine] ?? 99;
 }
@@ -243,41 +280,27 @@ export interface EngineOption {
   tier: DeviceTier[]; // 推荐的设备等级
 }
 
+// ★ 前台展示/自动推断只用这 3 个引擎：
+//   - iframe: SuperSplat/PlayCanvas 预构建 viewer（3DGS 族格式最全）
+//   - spark: 3DGS + 传统网格
+//   - threepipe: 传统网格通用；threepipe 没有内置 PLY/Splat/STL/KSPLAT 加载器，不写进 formats 避免误导
 export const ENGINE_OPTIONS: EngineOption[] = [
   {
     id: 'spark',
     label: 'Spark',
     icon: '⚡',
     desc: '流式 LOD + 后处理（推荐）',
-    formats: ['PLY', 'GLB', 'OBJ', 'STL', 'GLTF'],
+    formats: ['PLY', 'SPZ', 'Splat', 'KSPLAT', 'GLB', 'OBJ', 'GLTF'],
     recommended: ['ply'],
-    tier: ['high', 'medium'],
-  },
-  {
-    id: 'playcanvas',
-    label: 'PlayCanvas',
-    icon: '🎮',
-    desc: 'SuperSplat 高画质渲染',
-    formats: ['PLY', 'SPZ', 'Splat'],
-    recommended: ['ply', 'spz', 'splat'],
-    tier: ['high', 'medium', 'low'],
-  },
-  {
-    id: 'mkkellogg',
-    label: 'MKelloGG',
-    icon: '🧊',
-    desc: 'KSPLAT/RAD 压缩格式',
-    formats: ['KSPLAT', 'RAD'],
-    recommended: ['ksplat', 'rad'],
     tier: ['high', 'medium'],
   },
   {
     id: 'threepipe',
     label: 'Threepipe',
     icon: '🔧',
-    desc: '多格式通用引擎',
-    formats: ['GLB', 'OBJ', 'STL', 'PLY', 'Splat'],
-    recommended: ['glb', 'gltf', 'obj', 'stl'],
+    desc: '多格式通用引擎（传统网格）',
+    formats: ['GLB', 'GLTF', 'OBJ', 'FBX', 'DRACO', 'ZIP'],
+    recommended: ['glb', 'gltf', 'obj', 'fbx'],
     tier: ['high', 'medium'],
   },
   {
@@ -285,7 +308,7 @@ export const ENGINE_OPTIONS: EngineOption[] = [
     label: 'iframe',
     icon: '🖼️',
     desc: '独立 Viewer（兼容性最好）',
-    formats: ['PLY', 'SPZ', 'Splat', 'GLB', 'OBJ'],
+    formats: ['PLY', 'SPZ', 'Splat', 'SOG', 'KSPLAT'],
     recommended: [],
     tier: ['low', 'medium', 'high'],
   },

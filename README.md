@@ -1,6 +1,19 @@
-# Web3D 平台 - 3D 模型生成与管理平台
+# Web3D 平台 - 3D 模型生成与管理平台（含离线部署与数据库规范手册）
 
 > [English](README.en.md) | 中文
+>
+> 适用版本：v0.3+ ｜ 最后更新：2026-11-15
+> 本文档含：项目简介与商业概览（对外部分）+ **开发库 / 生产库的关系、"同步"语义、数据完整性保障、一键部署闭环、数据库规范**（对内部分），
+> 避免以后再出现"找错库 / 表遗漏 / 数据缺失"的问题。
+
+> ## 🏆 里程碑（2026-10-11）：LOD 转换 GPU 通道稳定化闭环打通
+> 房子结构图（264MB/117万高斯）GPU 组装 4 连挂（DEVICE_HUNG）后一次通过：
+> `13m13s · 10/10 分块 · 48.64MB · 4 档流式 LOD`。根因 = Windows TDR 掐死 k-means GPU 长计算，
+> 修正 = `TdrDelay/TdrDdiDelay=20` + 重启；配套修复：sqlite 幂等记账、morton 预排序、粗档失败复用、
+> 残缺产物清理、GPU 遥测。**完整闭环逻辑见
+> [docs/03-技术文档/LOD转换GPU通道稳定化-闭环复盘-v1.0.md](docs/03-技术文档/LOD转换GPU通道稳定化-闭环复盘-v1.0.md)**。
+
+---
 
 ## 📋 项目简介
 
@@ -37,131 +50,85 @@ Web3D 是一个全栈 3D 模型生成与管理平台，集成多种 AI 3D 生成
 
 ---
 
-## 🎮 在线演示
+## 📸 后台界面预览（每个菜单一张真实截图）
 
-### 👉 [3D 模型展示](https://wlewer.github.io/web3D/showcase.html)
+> 31 个菜单页 / 11 个分组，1440×900 实拍（admin 登录），每页配一句作用说明，方便直接在 Gitee 上浏览功能。
+> **完整目录：[后台菜单界面预览 v1.0](docs/04-开发文档/后台菜单界面预览-v1.0.md)**
 
-**展示特性**：
-- ✅ 6 个精选模型，星空粒子背景
-- ✅ 画布占满卡片，内嵌详情按钮
-- ✅ 拖拽旋转，滚轮缩放
-- ✅ 全屏预览模式
+| 分组 | 菜单（截图见上方文档） |
+|:--|:--|
+| 总览 / 模型管理 | 仪表盘、模型列表、官网模型属性、展厅场景编排、标注编辑器、3D空间编辑 |
+| 引擎 / 生成 | 引擎中心、模板库、3D生成、3D官方模型、ThreepipeEdit、SuperSplatEdit、img2threejs |
+| 高斯 / 模型工具 | 本地高斯生成、视频抽帧图、SuperSplat 抓取、模型转换格式、流式加载测试 |
+| 手机端 / AI | 手机端管理、AI智能助手、API模型、执行日志、会话记忆、AI 工具 |
+| 任务 / 运维 / 系统 | 定时任务、一键打包、数据库字典、平台健康、临时产物清理、导航菜单、API 密钥 |
 
-> 💡 **提示**: 部署后请将链接中的 `yourusername` 替换为您的 GitHub 用户名
+<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="仪表盘" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="模型列表" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/26-ops.png" alt="运维管理" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/28-settings-platform-health.png" alt="平台健康" width="49%" />
 
----
-
-## ✨ 核心功能
-
-### 🎨 3D 渲染与展示
-| 功能 | 说明 |
-|:---|:---|
-| **SPZ 渐进式渲染** | 支持 3D Gaussian Splatting SPZ 格式，边下载边渲染，首帧极速呈现 |
-| **自适应相机** | 根据模型包围盒自动选择最佳视角，扁平/盘状模型自动俯视，避免倒立 |
-| **多格式兼容** | 支持 glTF/GLB / SPZ / PLY / STL / OBJ / FBX 等多种 3D 格式 |
-| **智能居中引擎** | 自动计算模型包围盒，自适应相机距离，无需手动调参 |
-| **5 种环绕模式** | 自动环绕、手动拖拽、缩放、平移、预设视角切换 |
-| **产品标签系统** | 3D 场景内标签标注，后台可配置标签数量与内容 |
-
-### 🤖 AI 3D 生成引擎
-| 引擎 | 模式 | 状态 | 说明 |
-|:---|:---|:---|:---|
-| **腾讯混元 3D** | 云端 API（标准版/专业版/极速版） | ✅ 生产可用 | 国产高精度 3D 生成 |
-| **TRELLIS.2** | 云端 GPU 推理 | ✅ 生产可用 | Microsoft 结构化 3D 生成 |
-| **Gamba** | 云端 GPU 推理 | ✅ 生产可用 | 单图 → 3DGS 高质量重建 |
-| **阿里通义 3D** | 云端 API | ✅ 生产可用 | Alibaba 3D 生成，多版本支持 |
-| **TripoSR** | CPU 程序化生成 / GPU 推理 | ⚠️ CPU 降级可用 | Stability AI 快速 3D 重建 |
-| **ImageToSTL** | CPU 图片浮雕生成 | ✅ 可用 | 图片 → 3D 浮雕 STL |
-| **SF3D** | GPU 模式（Mock 就绪） | 🚧 待部署 | 高保真单图 3D 重建 |
-| **InstantMesh** | GPU 模式（Mock 就绪） | 🚧 待部署 | 多视图稀疏重建 |
-
-### 🔄 模型格式转换
-| 功能 | 说明 |
-|:---|:---|
-| **多格式互转** | GLB / GLTF / FBX / OBJ / PLY / STL / SPZ / SOG 等格式双向转换 |
-| **流式格式导出** | 将模型转换为 **meta.json + .webp** 流式格式，支持渐进式加载 |
-| **3DGS 压缩** | SPZ / SOG（Arcana 3D 压缩格式）、compressed.ply 高斯泼溅压缩 |
-| **自动化流水线** | 一键批量转换：源格式检测 → 中间处理 → 流式导出 → 导入模型库 |
-| **LOD 构建** | 自动构建多级细节模型（Level of Detail） |
-| **模型分析** | 自动分析顶点数、面数、文件大小等指标 |
-| **锚点排序** | 按着色贡献度排序高斯溅射点，优化渲染性能 |
-| **查看器设置生成** | 自动生成最优预览器配置，确保展示效果 |
-
-### 🌊 流式格式（Streaming Format）
-| 特性 | 说明 |
-|:---|:---|
-| **渐进式加载** | 模型先低分辨率呈现，随数据下载逐级清晰，首帧极速展示 |
-| **文件结构** | `meta.json`（元数据 + 纹理清单）+ 多张 `.webp` 渐进纹理 |
-| **🎬 专属标识** | 管理后台全链路 `🎬 流式` 标签，显著区分本地生成流式模型 |
-| **自动入库** | 流式格式生成后一键导入模型库，自动批准，无需人工审核 |
-| **PlayCanvas 渲染** | 基于 SuperSplat 引擎的流式查看器，支持完整 3D 交互 |
-
-### 🏗️ 官网模板引擎
-| 功能 | 说明 |
-|:---|:---|
-| **页面模板系统** | 可视化编辑页面布局，支持全页/区块/组件三种模板类型 |
-| **Slot 插槽机制** | 每个模板内含多个插槽，可独立配置组件类型和参数 |
-| **导航菜单管理** | 树形菜单编辑，支持多级菜单、绑定模板、批量排序 |
-| **组件注册表** | 内置 9 个注册组件，支持动态加载和懒加载 |
-| **双模渲染** | 模板模式（动态渲染）与遗留组件模式（硬编码页面）无缝切换 |
-
-### 🛠️ 后台管理系统
-| 模块 | 功能 |
-|:---|:---|
-| **仪表盘** | 系统状态概览，统计数据 |
-| **模型管理** | 模型列表、上传、编辑、删除、审核、预览 |
-| **AI 专业生成** | 多引擎切换、参数调节、生成历史、双厂商配置体系（腾讯混元 / 阿里通义） |
-| **模型格式转换** | 多格式互转、流式格式导出、3DGS 压缩、LOD 构建、批量自动化 |
-| **模板管理** | 模板 CRUD、插槽管理、发布/归档 |
-| **导航菜单** | 菜单树编辑、模板绑定、排序、可见性控制 |
-| **系统设置** | 运行模式切换、Generator 服务端点配置、API 密钥管理、生成额度控制 |
-| **流式测试** | 流式格式播放测试、渐进式加载验证 |
-
-### 🌐 前台页面
-| 页面 | 说明 |
-|:---|:---|
-| **首页** | 3D 模型轮播展示，Hero 区域，功能入口 |
-| **模型画廊** | 模型卡片网格展示，分类筛选，搜索 |
-| **3D 车间** | 沉浸式 3D 场景展示 |
-| **模型上传** | 文件上传与 AI 3D 生成入口 |
-| **用户登录** | JWT 认证登录 |
-| **图书查看器/画廊** | 电子书阅读体验 |
-| **Spark 编辑器** | 3D 场景在线编辑 |
+> 界面改动后刷新截图：`node scripts/capture-menu-preview.mjs && node scripts/build-menu-preview-md.mjs`
+> （脚本会逐页检查"加载失败/404/空白"并标异常；隐藏菜单不收录）
 
 ---
 
-## 🏗️ 技术栈
+## 一、核心概念：开发库 ≠ 生产库，是「同步」不是「迁移替换」
 
-### 前端技术栈
+| 环境 | 数据库 | 路径 | 用途 |
+|------|--------|------|------|
+| **开发环境** | SQLite | `backend/web3d.db` | 本地快速开发、写代码、改表结构。**这是最全的开发库**（35 张表）。 |
+| **生产环境** | PostgreSQL | 容器 `web3d-postgres`（库名 `web3d`） | 客户部署后实际运行、持久化、高性能读写。 |
 
-| 层级 | 技术选型 |
-|:---|:---|
-| **框架** | React 18 + TypeScript 5 + Vite 5 |
-| **UI 组件** | Ant Design 5 + @ant-design/icons |
-| **3D 渲染** | Three.js (0.180) + threepipe + @react-three/fiber + @react-three/drei |
-| **3DGS 渲染** | PlayCanvas + SuperSplat + @playcanvas/splat-transform |
-| **后台框架** | Refine (4.x) + @refinedev/antd |
-| **状态管理** | Zustand 5 |
-| **动画引擎** | @tweenjs/tween.js |
-| **HTTP 请求** | Axios |
-| **路由** | react-router-dom v7 |
-| **数据获取** | @tanstack/react-query |
-| **国际化** | 内置中英文 i18n |
+**关键认知（务必遵守，避免语义混淆）：**
 
-### 后端技术栈
+1. **不是"把 SQLite 迁移走、以后不用了"**。SQLite 是「开发态」数据源，PostgreSQL 是「运行态」数据库，二者长期并存。
+2. 我们把开发库里的**初始化种子数据**（账号、模型、模板、配置等）**同步（sync）**到生产库，让客户拿到的系统「开箱即用」。
+3. 生产库运行后产生的**业务数据**（用户上传、训练任务、操作日志等）**只存在 PostgreSQL**，不会回写 SQLite。
+4. 用户升级后端镜像后，生产库数据保留（数据卷持久化），不会被覆盖。
 
-| 层级 | 技术选型 |
-|:---|:---|
-| **Web 框架** | FastAPI (0.109) |
-| **ASGI 服务器** | Uvicorn (0.27) |
-| **ORM** | SQLAlchemy 2.0 (异步) |
-| **数据库** | SQLite (开发) / PostgreSQL (生产) |
-| **数据库迁移** | Alembic |
-| **认证** | JWT (python-jose) + bcrypt (passlib) |
-| **数据验证** | Pydantic 2 + pydantic-settings |
-| **云 SDK** | 腾讯云官方 SDK (tencentcloud-sdk-python) |
-| **日志** | Loguru |
-| **3D 处理** | Trimesh + numpy + Pillow + OpenCV |
+> ⚠️ **历史坑**：曾误用 `backend/database/web3d.db`（68KB 空壳）作为开发库，已删除。
+> 唯一正确的开发库是 **`backend/web3d.db`**。
+
+---
+
+## 二、数据库规范（硬性要求，避免遗漏）
+
+### 2.1 ORM 表：必须在 `models/__init__.py` 显式导入
+
+**根因教训**：`app/models/template.py`（`scene_templates`/`template_versions`）和
+`app/models/llm_model.py`（`llm_model_configs`）的类**从未被 import 到 `Base.metadata`**，
+导致这些表没注册进 ORM → PostgreSQL 启动不建表 → 数据缺失。
+
+**规则：**
+- 新增模型文件后，**必须**在 `app/models/__init__.py` 加一行 `from app.models.xxx import ...`。
+- 该文件顶部已写明此要求。CI / 启动脚本都应能感知遗漏（见 2.4）。
+- 启动时的 `schema_sync` 会 `create_all()`，自动把注册过的 ORM 表建齐。
+
+### 2.2 非 ORM 表：必须写建表脚本放 `database/migrations/`
+
+有些表（如 `opensplat_tasks`、`schema_dict`、`nav_menu_settings`、`nav_menu_versions`）
+由**独立 raw-DDL 脚本**创建，不走 ORM。
+
+**规则：**
+- 这类表必须在 `database/migrations/*.py` 里写 `CREATE TABLE IF NOT EXISTS ...`。
+- `schema_sync` 会**自动扫描** `database/migrations/*.py` 提取建表语句并 `CREATE TABLE IF NOT EXISTS`，
+  **无需手工登记清单**——新增表只要写了脚本就会被自动发现。
+- 绝对不要把非 ORM 表的手工清单写死在代码里（这是上一个版本遗漏 `llm_model_configs` 等表的原因）。
+
+### 2.3 枚举值变更：约束会自动对齐，无需手动改 PG
+
+ORM 模型的 `SQLEnum` 列若新增取值（如 `models_3d.format` 新增 `streaming`/`sog`），
+旧 PostgreSQL 的 `CHECK` 约束会过期 → 插入新值报 `CheckViolation` → **整表同步静默失败**。
+
+**保障：** `schema_sync` 第 4 步会从 ORM 的 `SQLEnum` 取值**自动推导并重建 CHECK 约束**，
+缺值自动补齐，彻底消除此问题。
+
+### 2.4 防遗漏三道防线
+
+| 防线 | 机制 | 覆盖 |
+|------|------|------|
+| 编译期 | `models/__init__.py` 全量导入 | ORM 表注册 |
+| 启动期 | `schema_sync`（create_all + 加列 + 自动发现非 ORM 表 + 约束对齐） | 表/列/约束结构 |
+| 启动期 | `AutoSeed`（后台同步 `seed/web3d.db` 种子数据） | 初始数据行 |
 
 ---
 
@@ -270,251 +237,104 @@ web3D/
 
 ---
 
-## 🚀 快速开始
+## 三、数据完整性验证（交付前必做）
 
-### 环境要求
-
-- **Node.js** >= 18
-- **Python** >= 3.11
-- **npm** >= 9
-
-### 一键启动（推荐）
+SQLite 源（`backend/web3d.db`）与 PostgreSQL 目标对比：
 
 ```bash
-# Windows
-start.bat
+# 表数
+sqlite3 backend/web3d.db "SELECT count(*) FROM sqlite_master WHERE type='table';"
+docker exec web3d-postgres psql -U web3d_user -d web3d -c \
+  "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';"
 
-# Mac/Linux
-./start.sh
+# 行数（逐表）
+# SQLite
+python -c "import sqlite3; c=sqlite3.connect('backend/web3d.db'); ..."
+# PostgreSQL
+docker exec web3d-postgres psql -U web3d_user -d web3d -c \
+  "SELECT table_name, (xpath(...)) FROM ...;"
 ```
 
-### 手动启动
-
-#### 1. 启动后端
-
-```bash
-cd backend
-
-# 创建虚拟环境（首次）
-python -m venv .venv
-# 或使用项目统一虚拟环境
-# python -m venv ../../.venv312
-
-# 激活虚拟环境
-# Windows: .venv\Scripts\activate
-# Mac/Linux: source .venv/bin/activate
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 启动服务
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-
-后端服务默认运行在 **http://localhost:8000**，API 文档访问 **http://localhost:8000/docs**
-
-#### 2. 启动前端
-
-```bash
-cd src/web-frontend
-
-# 安装依赖（首次）
-npm install
-
-# 启动开发服务器
-npm run dev
-
-# 启动后台管理（可选）
-npm run dev:admin
-```
-
-前端开发服务器默认运行在 **http://localhost:5173**
+**验收标准：**
+- PG 表数 = SQLite 表数 − 1（减去 `alembic_version`，该表仅开发态用，生产不需要）
+- PG 总行数 ≈ SQLite 总行数（差值为 `users` 重复键跳过的几条，正常）
+- 重点表必须有数据：`models_3d`(132)、`opensplat_tasks`(51)、`schema_dict`(34)、`llm_model_configs`(≥2)
 
 ---
 
-## 🔧 配置说明
+## 四、一键部署闭环（客户操作）
 
-### 环境变量（`backend/.env`）
-
-| 变量 | 默认值 | 说明 |
-|:---|:---|:---|
-| `HOST` | `0.0.0.0` | 后端监听地址 |
-| `PORT` | `8000` | 后端端口 |
-| `DEBUG` | `true` | 调试模式 |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./web3d_test.db` | 数据库连接 |
-| `SECRET_KEY` | `your-secret-key` | JWT 签名密钥 |
-| `HUNYUAN3D_MODE` | `mock` | 混元 3D 模式（mock/cloud） |
-| `GENERATION_MODE` | `mock` | 生成模式（mock/cpu/gpu） |
-
-### 生成模式切换
-
-在 `backend/.env` 中配置：
-
-```ini
-# Mock 模式（默认，无需 GPU，用于开发测试）
-GENERATION_MODE=mock
-HUNYUAN3D_MODE=mock
-
-# 云端模式（调用腾讯混元 3D API，需要 SecretId/SecretKey）
-GENERATION_MODE=mock
-HUNYUAN3D_MODE=cloud
-# VERSION_LIST=hy-3d-3.0,hy-3d-3.1,HY-3D-Express
-```
-
----
-
-## 🎯 API 概览
-
-### 模型管理
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `GET /api/v1/models` | 模型列表（分页） | 可选 |
-| `POST /api/v1/models` | 创建模型 | 需要 |
-| `PUT /api/v1/models/{id}` | 更新模型 | 需要 |
-| `DELETE /api/v1/models/{id}` | 删除模型 | 需要 |
-| `POST /api/v1/models/import` | 导入模型到模型库（支持流式格式） | 需要 |
-
-### AI 3D 生成
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `POST /api/v1/generate` | AI 3D 生成（多引擎） | 需要 |
-| `GET /api/v1/generate/tasks` | 生成任务列表 | 需要 |
-| `GET /api/v1/generate/history` | 生成历史记录 | 需要 |
-
-### 模型格式转换
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `POST /api/v1/model-convert/start` | 启动格式转换任务 | 需要 |
-| `GET /api/v1/model-convert/status/{task_id}` | 查询转换状态 | 需要 |
-| `GET /api/v1/model-convert/history` | 转换历史记录 | 需要 |
-| `POST /api/v1/model-convert/streaming` | 导出流式格式 | 需要 |
-| `POST /api/v1/model-convert/compress` | 3DGS 压缩 | 需要 |
-| `POST /api/v1/model-convert/build-lod` | 构建 LOD | 需要 |
-| `GET /api/v1/model-convert/formats` | 支持格式列表 | 否 |
-
-### 模板 & 导航
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `GET /api/v1/nav-menus/flat` | 导航菜单平铺列表 | 否 |
-| `GET /api/v1/nav-menus` | 导航菜单树形结构 | 可选 |
-| `GET /api/v1/website-templates` | 模板列表 | 可选 |
-| `GET /api/v1/website-templates/{id}` | 模板详情（含插槽） | 否 |
-| `POST /api/v1/website-templates` | 创建模板 | 需要 |
-| `PUT /api/v1/website-templates/{id}` | 更新模板 | 需要 |
-| `DELETE /api/v1/website-templates/{id}` | 删除模板 | 需要 |
-| `POST /api/v1/website-templates/{id}/publish` | 发布模板 | 需要 |
-| `GET /api/v1/website-templates/{id}/slots` | 模板插槽列表 | 否 |
-| `POST /api/v1/website-templates/{id}/slots` | 添加插槽 | 需要 |
-| `GET /api/v1/components` | 注册组件列表 | 否 |
-
-### 用户 & 认证
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `POST /api/v1/auth/login` | 用户登录 | 否 |
-| `POST /api/v1/auth/register` | 用户注册 | 否 |
-| `GET /api/v1/users` | 用户列表 | 需要 |
-| `GET /api/v1/users/me` | 当前用户信息 | 需要 |
-
-### 系统 & 设置
-| 端点 | 说明 | 认证 |
-|:---|:---|:---:|
-| `GET /health` | 健康检查 | 否 |
-| `GET /api/v1/settings` | 系统设置 | 需要 |
-| `PUT /api/v1/settings/endpoint` | 配置生成端点 | 需要 |
-| `PUT /api/v1/settings/mode` | 切换运行模式 | 需要 |
-| `GET /api/v1/quota` | 查询生成额度 | 需要 |
-
----
-
-## 🏗️ 官网模板引擎架构
+### 4.1 交付包结构（`release-offline/`）
 
 ```
-导航菜单管理（后台）
-    │
-    ▼
-NavMenu (树形结构)
-    ├── template_id ────→ WebsiteTemplate（页面模板）
-    │                         ├── layout_config（区块结构定义）
-    │                         ├── theme_config（CSS 变量）
-    │                         └── slots[]（组件插槽）
-    │                               ├── slot_key（插槽标识）
-    │                               ├── component_type（组件类型）
-    │                               └── component_config（组件参数）
-    │
-    └── page_component ──→ Legacy Page（传统硬编码页面）
-
-前端渲染链路：
-    TemplateProvider（加载模板数据）
-        ↓
-    TemplateRenderer（解析 layout_config 区块结构）
-        ↓
-    ComponentRegistry（按 component_type 查找注册组件）
-        ↓
-    内置组件 / 动态懒加载页面
+release-offline/
+├── deploy.bat                    # 客户一键部署脚本（Windows）
+├── backend/
+│   ├── docker-compose.offline.yml
+│   ├── images/                  # 离线镜像 tar（已导出，含全部修复）
+│   │   ├── web3d-backend.offline.tar
+│   │   ├── web3d-nginx.offline.tar
+│   │   ├── postgres-16-alpine.tar
+│   │   ├── redis-7-alpine.tar
+│   │   ├── minio-latest.tar
+│   │   ├── node-current-alpine.tar   # web3d-convert 构建用
+│   │   └── web3d-convert.offline.tar
+│   └── seed/web3d.db            # 开发种子数据（同步到 PG 的源）
+└── src/web-frontend/dist/       # 前端静态产物（nginx 挂载）
 ```
 
+### 4.2 客户部署步骤
+
+```bat
+cd release-offline\backend
+deploy.bat --reload      # 加载镜像 + 启动全部容器 + 自检
+```
+
+- `--reload`：检测到已加载镜像有指纹变化则跳过 `docker load`，直接重启。
+- 自检：自动 `curl http://localhost:8000/health` 与 `http://localhost/` 验证前后端。
+- 等待 ≤ 90 秒，看到「全部就绪」即部署成功。
+
+### 4.3 访问地址
+
+- 前端首页：`http://<服务器IP>/`
+- 登录页：`http://<服务器IP>/login.html`
+- 后端 API：`http://<服务器IP>/api/v1/...`（nginx 已正确代理，不再剥离 `/api` 前缀）
+
+### 4.4 手动备用部署（deploy.bat 异常时）
+
+若 `deploy.bat` 启动后仅打印几行 `[DEBUG]` 就停在 `Press any key to continue`（无 `[ERROR]`、无 `loading offline images`），说明该 bat 在本机被写入了隐藏字符/BOM，batch 解析器跳过了中间逻辑。此时**不要反复重试 bat**，直接用等价手动命令：
+
+```bat
+cd /d release-offline\backend
+for %f in (images\*.tar) do docker load -i "%f"
+docker compose -f docker-compose.offline.yml up -d
+```
+
+- 第 1 行加载 `images/` 下全部镜像 tar，等价于 deploy.bat 的镜像加载段。
+- 第 2 行 `docker compose up -d` 启动全部容器，等价于 deploy.bat 的启动段。
+
+**镜像变成 `<none>:<none>` 的补救**：`docker load` 后某镜像在 Docker Desktop 显示为 `<none>:<none>`（如 `web3d-backend` 变悬空），`docker compose` 会因找不到 `image: web3d-backend:offline` 这个 tag 而失败。手动补回 tag：
+
+```bat
+docker tag 8801dc348400 web3d-backend:offline   # 把 <镜像ID> 换成实际 Image ID
+```
+
+全部跑通后清理悬空/旧镜像释放空间：`docker image prune -f`。
+
+> 排查前提：先确认 `release-offline\backend\images\*.tar` 已完整解压（应 10 个 tar）。手动命令绕过一切 bat 判断逻辑，是最终兜底方案。
+
 ---
 
-## 🤝 社区与支持
+## 五、排错速查
 
-我们暂时没有公开的 GitHub Discussions 社区，但仍欢迎你通过以下渠道获取帮助、反馈问题或了解项目最新进展。
-
-### 反馈问题
-
-- 遇到 bug 或功能建议？请通过 [GitHub Issues](https://github.com/wlewer/web3D/issues) 提交，附上复现步骤和环境信息。
-- 商务合作或私有化部署咨询，请通过企业微信小助手联系。
-
-### 联系我们
-
-| 企业微信小助手 | 微信公众号 |
-|:---|:---|
-| 扫码添加小助手，加入技术交流群 | 扫码关注公众号，获取产品动态与教程 |
-| ![企业微信小助手](docs/mobile-ui-designs/企业微信.png) | ![微信公众号](docs/mobile-ui-designs/企业公众号.jpg) |
-
-> 💡 **提示**：企业微信小助手工作时间会定期处理入群申请，请备注“Web3D 技术交流”。
-
----
-
-## 📜 License
-
-MIT License
-
----
-
-## 🚀 近期更新
-
-### 2026-07-29 — 镜头坐标可视化 + 后台模块精简 + 渲染升级
-- **新增**：模型编辑界面（变换参数 Tab）新增「📷 镜头坐标」卡片，直接展示 Showcase 截图保存的相机数据；兼容 viewer26 球坐标格式 `{p, a, d, f, ap, at, cm}`（位置 / 球坐标角 α·β·γ / 距离 / fov / 模式 / 动画）与标准笛卡尔格式 `{position, target, zoom}`
-- **新增**：详情页 `parseCameraParams` 同步支持球坐标，自动反算注视点，镜头数据完整呈现
-- **优化**：模型编辑 / 预览弹框 `metadataJson` 读写 bug 修复，相机恢复更精准
-- **重构**：删除后台「用户管理」「租户管理」两个模块（含路由与侧边栏菜单），后台更聚焦核心功能
-- **升级**：viewer26 升级至 PlayCanvas v1.28.0 + LOD 渐进式渲染支持，移除硬编码 Z-180，统一由数据库 `modelTransform` 控制模型方向
-- **优化**：Showcase / 画廊 / 模型转换 / 引擎动态控制（后端 `render-defaults.engines`）等多处体验与稳定性提升
-- **变更文件**：`ModelList.tsx`、`ModelDetail.tsx`、`AdminLayout.tsx`、`App.tsx`、`models.py` 等 108 个文件
-
-### 2026-07-19 — 流式格式 + 自适应相机 + 文档完善
-- **新增**：模型格式转换全功能 — 多格式互转、流式格式导出（meta.json + .webp）、3DGS 压缩、LOD 构建、批量自动化
-- **新增**：流式格式全链路支持 — 后端自动检测、`🎬 流式` 专属视觉标识、一键导入模型库、自动批准
-- **新增**：SPZ/Splat 预览自适应相机 — 根据模型包围盒自动选择最佳视角，盘状模型自动俯视，彻底解决倒立/侧躺问题
-- **优化**：数据库 schema 扩展，新增 `stream_url`、`metadata_json` 等流式格式字段
-- **完善**：README.md 全面更新，补充 8 大功能模块、完整 API 分类文档、细化项目结构
-- **变更文件**：`models.py`、`model_convert.py`、`ModelConvertPage.tsx`、`UniversalGaussianCardV2.tsx` 等 28 个文件
-
-### 2026-07-18 — 双引擎生成体系 + 动态配置
-- **新增**：TRELLIS.2（Microsoft 结构化 3D 生成）和 Gamba（单图 → 3DGS 重建）云端推理后端
-- **新增**：阿里通义 3D 云端 API 集成，双厂商（腾讯混元 / 阿里通义）生成配置体系
-- **新增**：Aholo Viewer 完整集成，支持多视角 3DGS 浏览
-- **新增**：动态 IP / 多后端配置体系，支持环境变量和 UI 界面双重配置
-- **优化**：WebGPU 自动检测与引擎智能切换，Aholo 专用模式 20%（WebGPU 可用）/ PlayCanvas 降级 80%
-
-### 2026-07-03 — 海报截图保存修复 (v5)
-- **修复**：viewer 端截图保存为 1x1 灰图的问题 — PlayCanvas `preserveDrawingBuffer` 导致的空白 canvas 已通过 `frameend` 同步截图 + `isSolidColorDataURL` 启发式检测彻底解决
-- **新增**：纯色图自动重试机制（8次/1s），canvas 尺寸校验，详细 console.log 调试日志
-- **新增**：`fix_orphan_thumbnails.py` 清理脚本，修复 13 条黑图/灰图死链记录
-
-### 2026-06-02 — 分页缓存修复
-- **修复**：彻底移除 `loadedCache`，切换分页时卡片全新挂载无缓存污染
-- **修复**：`finalSrc` useMemo 稳定 iframe 不重载 + camera restore 重试 8 次
+| 现象 | 原因 | 处理 |
+|------|------|------|
+| 前端所有 `/api/*` 报 404 | nginx `proxy_pass` 末尾多写 `/` 剥离了前缀 | 确认 `location /api/ { proxy_pass http://backend_api; }`（无尾斜杠） |
+| 登录/查询 500 `column X does not exist` | 表结构漂移，旧表缺列 | `schema_sync` 自动加列；如仍缺，查是否漏导入 ORM |
+| 整表数据为 0 但 SQLite 有 | CHECK 约束过期 / 非 ORM 表未建 | 启动日志有 `[SchemaSync]` 行；确认 `database/migrations` 有建表脚本 |
+| 某张表"relation does not exist" | 非 ORM 表漏写建表脚本 | 在 `database/migrations/` 补 `CREATE TABLE IF NOT EXISTS` |
+| 升级镜像后旧数据没了 | 误删了 postgres 数据卷 | 不要删 `web3d-postgres` 的数据卷；`docker compose down` 不删卷 |
+| `deploy.bat` 卡在 `Press any key`、无 `[ERROR]` 无 `loading` | bat 文件隐藏字符/BOM 致解析异常 | 改用 4.4 手动命令；或 `findstr /n pause deploy.bat` 确认是否仅 1 个 pause |
 
 ---
 
@@ -565,4 +385,79 @@ MIT License
 
 ---
 
-*最后更新：2026-08-17*
+## 六、给开发的 checklist（每次改表/加表后）
+
+- [ ] 新模型在 `models/__init__.py` 已导入
+- [ ] 非 ORM 表已在 `database/migrations/*.py` 写 `CREATE TABLE IF NOT EXISTS`
+- [ ] 本地 `docker compose up` 启动无 `[SchemaSync] skip` 报错
+- [ ] 改了枚举值无需手动动 PG（约束自动对齐）
+- [ ] 交付前跑一遍「三、数据完整性验证」
+- [ ] 重新 `docker save` 镜像并替换 `release-offline/backend/images/` 下的 tar
+
+---
+
+## 七、后端增量打包与本地替换（只改后端代码时）
+
+> 只改了后端代码（如修客户崩溃 / 加接口），**不要重新打前端 / nginx / convert / 7 个基础镜像**，
+> 用下面的增量流程只更新后端镜像，避免重复打包。
+
+### 7.1 `build-backend-only.bat`（只打后端，互不干扰）
+
+该脚本独立运行，**不调用** `build-offline.bat`，只做 4 件事：
+
+1. 确保底座镜像已加载（训练版 `web3d-opensplat:cpu`，否则 `python:3.12-slim`）—— 本地已存在则跳过（幂等）。
+2. 构建 `web3d-backend:offline`（与完整打包同一份 Dockerfile）。
+3. **仅导出 `web3d-backend.offline.tar`，整体覆盖** `release-offline\backend\images\` 下的同名文件。
+4. 顺手复制最新交付配置（`docker-compose.offline.yml` / `database/` / `nginx/` / `deploy.bat` / `deploy.sh`），便宜无重建。
+
+其余 7 个基础镜像 tar（`minio` / `nginx-1.25` / `node` / `postgres-16` / `python-3.12` / `redis` / `opensplat`）+ `web3d-nginx` / `web3d-convert` 两个业务 tar **完全不重建、不覆盖**。
+
+### 7.2 本地把 docker 的 backend 镜像换成新的（两步）
+
+`deploy.bat` 本身**不构建**镜像，只 `docker load` tar + `docker compose up -d`。要本地替换运行中的 backend 容器，顺序是：
+
+```bat
+build-backend-only.bat            # 1) 从源码构建后端镜像 → 覆盖 web3d-backend.offline.tar
+cd release-offline\backend
+deploy.bat                        # 2) load 新 tar（指纹变化自动 reload）+ 重建 backend 容器
+```
+
+- 只跑 `deploy.bat`（没先 build）会 load **旧 tar**，backend 不变。
+- `deploy.bat` 对未变化的 tar 按 `manifest.json` 的 SHA256 指纹跳过 `docker load`，重跑**不重复加载**那 7 个基础镜像。
+- 客户侧同理：拿到新 `web3d-backend.offline.tar` → 覆盖同名文件 → `deploy.bat --stop` → `deploy.bat`。
+
+### 7.3 铁律
+
+- 离线镜像 tar 文件名固定，`docker save -o` 整体覆盖，不会生成带序号的副本（如 `web3d-backend (1).tar`）。
+- 改后端代码后：**本地先 `build-backend-only` + `deploy` 验证跑通，再发给客户**（客户零配置，只需覆盖 tar + `deploy.bat`）。
+- 升级后端镜像后生产数据卷保留，不会被覆盖（`docker compose down` 不删卷）。
+
+---
+
+## 🤝 社区与支持
+
+我们暂时没有公开的 GitHub Discussions 社区，但仍欢迎你通过以下渠道获取帮助、反馈问题或了解项目最新进展。
+
+### 反馈问题
+
+- 遇到 bug 或功能建议？请通过 [GitHub Issues](https://github.com/wlewer/web3D/issues) 提交，附上复现步骤和环境信息。
+- 商务合作或私有化部署咨询，请通过企业微信小助手联系。
+
+### 联系我们
+
+| 企业微信小助手 | 微信公众号 |
+|:---|:---|
+| 扫码添加小助手，加入技术交流群 | 扫码关注公众号，获取产品动态与教程 |
+| ![企业微信小助手](docs/mobile-ui-designs/企业微信.png) | ![微信公众号](docs/mobile-ui-designs/企业公众号.jpg) |
+
+> 💡 **提示**：企业微信小助手工作时间会定期处理入群申请，请备注“Web3D 技术交流”。
+
+---
+
+## 📜 License
+
+MIT License
+
+---
+
+*最后更新：2026-11-15*

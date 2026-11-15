@@ -22,6 +22,7 @@ import { LayoutEditor } from './LayoutEditor';
 import { ResponsiveConfig } from './ResponsiveConfig';
 import { useEditorStore } from '../store/editorStore';
 import { ComponentRegistry } from '../core/ComponentRegistry';
+import { tf } from '@/i18n/dict';
 
 /** PropertyPanel 组件属性 */
 export interface PropertyPanelProps {
@@ -64,10 +65,10 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({ className }) => {
       {
         key: 'props',
         label: (
-          <Tooltip title="组件属性">
+          <Tooltip title={tf('组件属性')}>
             <Space size={4}>
               <SettingOutlined />
-              <span>属性</span>
+              <span>{tf('属性')}</span>
             </Space>
           </Tooltip>
         ),
@@ -76,10 +77,10 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({ className }) => {
       {
         key: 'styles',
         label: (
-          <Tooltip title="样式编辑">
+          <Tooltip title={tf('样式编辑')}>
             <Space size={4}>
               <BgColorsOutlined />
-              <span>样式</span>
+              <span>{tf('样式')}</span>
             </Space>
           </Tooltip>
         ),
@@ -88,10 +89,10 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({ className }) => {
       {
         key: 'layout',
         label: (
-          <Tooltip title="布局设置">
+          <Tooltip title={tf('布局设置')}>
             <Space size={4}>
               <LayoutOutlined />
-              <span>布局</span>
+              <span>{tf('布局')}</span>
             </Space>
           </Tooltip>
         ),
@@ -100,10 +101,10 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({ className }) => {
       {
         key: 'responsive',
         label: (
-          <Tooltip title="响应式配置">
+          <Tooltip title={tf('响应式配置')}>
             <Space size={4}>
               <ThunderboltOutlined />
-              <span>响应式</span>
+              <span>{tf('响应式')}</span>
             </Space>
           </Tooltip>
         ),
@@ -121,7 +122,7 @@ export const PropertyPanel: React.FC<PropertyPanelProps> = ({ className }) => {
           description={
             <Space direction="vertical" size={8} align="center">
               <EyeOutlined style={{ fontSize: 32, color: '#d9d9d9' }} />
-              <span style={{ color: '#8c8c8c' }}>请在画布中选择一个组件</span>
+              <span style={{ color: '#8c8c8c' }}>{tf('请在画布中选择一个组件')}</span>
               <span style={{ fontSize: 12, color: '#bfbfbf' }}>
                 选中后即可编辑其属性和样式
               </span>

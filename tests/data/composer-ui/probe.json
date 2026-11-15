@@ -1,0 +1,44 @@
+{
+  "probe": {
+    "url": "http://localhost:5173/admin/scene-composer?scene=7e461ffb-c992-4e8c-8c59-30e98dadfc73",
+    "canvases": 1,
+    "canvasVisible": true,
+    "hasScRoot": true,
+    "leftPanel": true,
+    "rightPanel": true,
+    "buttons": [
+      "巨石阵实例 1",
+      "▾",
+      "机位",
+      "预览",
+      "发布",
+      "设置",
+      "重置该变换",
+      "添加商品",
+      "环绕",
+      "飞行",
+      "01",
+      "记录机位",
+      "回到机位",
+      "清除",
+      "俯视",
+      "正视",
+      "左侧",
+      "右侧"
+    ],
+    "leftText": "空间底模\n建造设计\nPLY\n商品实例\n1\n添加商品\n01\n彩虹蝴蝶\n3 处标注",
+    "rightText": "发布\n4 项需处理 ▸\n机位●\n介绍\n展示\n巡航\n机位快照\nPreview\n位置\n34.44, 14.12, -6.87\n记录机位\n回到机位\n清除\n快捷视角\n俯视\n正视\n左侧\n右侧\n默认机位决定观众打开展厅时的第一眼视角；不记录则由引擎自动取景。\n摆好画面 → 记录机位；想换角度就重新记录一次（覆盖），或清除回到自动取景。\n视角速度\n慢\n中\n快"
+  },
+  "timeline": [
+    "goto: 1610ms",
+    "sc-root: 89ms",
+    "data-ready: 20ms",
+    "click 底模项: FAIL 8536ms → locator.click: Timeout 8000ms exceeded.",
+    "click 商品实例: FAIL 8344ms → locator.click: Timeout 8000ms exceeded.",
+    "canvas click: OK 14405ms → ok",
+    "toolbar 落点工具: FAIL 8004ms → locator.click: Timeout 8000ms exceeded."
+  ],
+  "errors": [
+    "❌ Splat model load error: AbortError: 加载已中止（切换模型）"
+  ]
+}

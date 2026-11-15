@@ -1,0 +1,17 @@
+{
+  "post-none": {
+    "sharpness": 0.777,
+    "saturation": 0.3249,
+    "meanLum": 11.9
+  },
+  "post-aces": {
+    "sharpness": 0.935,
+    "saturation": 0.4911,
+    "meanLum": 2.3
+  },
+  "post-sharp": {
+    "sharpness": 1.298,
+    "saturation": 0.4924,
+    "meanLum": 2.3
+  }
+}

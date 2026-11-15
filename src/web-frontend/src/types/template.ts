@@ -35,6 +35,22 @@ export interface NavMenuListResponse {
   total: number;
 }
 
+// ===== 菜单级引擎版本选配（OK 渲染引擎插件化方案 §3.9.6）=====
+// NavMenuItem.config.render_engine 承载菜单级引擎版本选配，向后兼容（旧菜单无此字段）。
+// ★ 字段保持 snake_case：渲染链路（templateService / resolveViewer / TemplateRenderer 等）用原生 fetch，
+//   不经过 axios interceptor，数据是 snake_case。只有 AdminMenuManagement 用 axiosInstance（转 camel），
+//   它在取值处用 as 断言 + 兼容处理（见该文件 openEdit）。
+//   引擎类型用字符串，避免与 showcase 模块循环依赖；取值与后端 render_engines.engine_key 对齐。
+export type NavEngineKey = string;
+export interface NavEngineConfig {
+  /** 引擎类型（spark/iframe/playcanvas...），与后端 render_engines.engine_key 对齐 */
+  engine_key: NavEngineKey;
+  /** 指定版本；缺省/null = 用后台全局 stable */
+  version?: string;
+  /** 显式 viewer 路径（相对路径 /app/...）；缺省由 resolveViewer 解析 */
+  viewer_path?: string;
+}
+
 // ===== 模板定义 =====
 
 export interface TemplateSection {
@@ -77,6 +93,8 @@ export interface WebsiteTemplate {
   created_by: string;
   created_at: string | null;
   updated_at: string | null;
+  /** 阶段 6：模板级渲染引擎轻量引用 {engine_key, version}（优先级低于菜单、高于全局 stable） */
+  render_engine?: { engine_key: string; version?: string; viewer_path?: string } | null;
   slots?: TemplateSlot[] | null;
 }
 
@@ -157,6 +175,8 @@ export interface PageContext {
   query: Record<string, string>;
   language: string;
   user: unknown | null;
+  /** 阶段 6：模板级渲染引擎（来自 website_templates.render_engine），供 slot 组件调用 resolveViewer 时透传 */
+  templateEngine?: NavEngineConfig | null;
 }
 
 // ===== ARenderProps：模板组件统一 Props =====

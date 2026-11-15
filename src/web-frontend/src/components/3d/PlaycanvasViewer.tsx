@@ -7,9 +7,24 @@
  * @version 2.0.0
  */
 import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
+import { getEngineBase } from '../../utils/apiConfig';
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
-const DEFAULT_SETTINGS = '/app/supersplat-viewer26/settings.json';
+// ★ 直连后端(:8000 / 或后台配置的 api_base_url)，绕过 Vite 代理（大模型文件走代理慢 ~11 倍）
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+function getViewerBase(customBase?: string): string {
+  // ★ 2026-08-11：若传入后台绑定引擎解析出的真实 viewer 路径（/app/...），优先使用；否则默认 viewer26
+  if (customBase && customBase.startsWith('/app/')) {
+    return `${getEngineBase()}${customBase}`;
+  }
+  return `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+}
+function getDefaultSettings(customBase?: string): string {
+  if (customBase && customBase.startsWith('/app/')) {
+    const dir = customBase.slice(0, customBase.lastIndexOf('/'));
+    return `${getEngineBase()}${dir}/settings.json`;
+  }
+  return `${getEngineBase()}/app/supersplat-viewer26/settings.json`;
+}
 
 export interface PlaycanvasViewerProps {
   /** 模型文件 URL (.ply, .splat, .spz, meta.json) */
@@ -42,6 +57,17 @@ export interface PlaycanvasViewerProps {
   onCameraSaved?: (data: CameraSavedData) => void;
   /** 缩略图截取回调（viewer 返回 base64 data URL） */
   onThumbnailCaptured?: (dataUrl: string) => void;
+  /**
+   * ★ 2026-08-11 打通：后台菜单绑定引擎解析出的真实 viewer 路径（相对路径 /app/...）。
+   *   传入后浏览器实际加载该引擎（而非硬编码 viewer26），彻底打通"绑定即生效"。
+   *   缺省 = 默认 viewer26（行为与改动前一致）。
+   */
+  viewerBase?: string;
+  /**
+   * ★ 2026-08-11：覆盖 viewer26 左上角 "SuperSplat" 品牌文字为引擎可读名称（如 Viewer26、SOG 实验引擎）。
+   *   通过 ?brand= URL 参数传给 viewer26，viewer26 初始化完成后替换 #viewerBranding span 文字。
+   */
+  brand?: string;
 }
 
 export interface PlaycanvasViewerRef {
@@ -80,6 +106,8 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   onReady,
   onCameraSaved,
   onThumbnailCaptured,
+  viewerBase,
+  brand,
 }, ref) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const srcRef = useRef('');
@@ -115,12 +143,14 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   const viewerSrc = (() => {
     const p = new URLSearchParams();
     p.set('content', modelUrl);
-    p.set('settings', settingsUrl || DEFAULT_SETTINGS);
+    p.set('settings', settingsUrl || getDefaultSettings(viewerBase));
     if (posterUrl) p.set('poster', posterUrl);
     if (hideUI) p.set('noui', '1');
     if (pauseAnim) p.set('noanim', '1');
     if (showStats) p.set('ministats', '1');
     if (forceWebGL) p.set('webgl', '1');
+    // ★ 2026-08-11：传入 brand 参数覆盖 viewer26 左上角 SuperSplat 文字
+    if (brand) p.set('brand', brand);
     if (initialCamera) {
       p.set('camera', initialCamera);
     } else if (cameraMode) {
@@ -128,7 +158,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     }
     if (skyboxUrl) p.set('skybox', skyboxUrl);
     if (collisionUrl) p.set('collision', collisionUrl);
-    const url = `${VIEWER_BASE}?${p.toString()}`;
+    const url = `${getViewerBase(viewerBase)}?${p.toString()}`;
     srcRef.current = url;
     return url;
   })();
@@ -203,7 +233,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
 
   // ★ wheel 事件转发：当用户在容器上滚轮时，聚焦 iframe 使事件传递到 viewer
   // 解决“滚轮缩放经常失灵”的问题
-  const handleWheel = useCallback((e: React.WheelEvent) => {
+  const handleWheel = useCallback(() => {
     focusIframe();
   }, [focusIframe]);
 

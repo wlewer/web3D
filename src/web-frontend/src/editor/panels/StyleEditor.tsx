@@ -27,6 +27,7 @@ import {
 } from '@ant-design/icons';
 import { ColorPicker } from './ColorPicker';
 import { useEditorStore } from '../store/editorStore';
+import { tf } from '@/i18n/dict';
 
 
 /** CSS 单位 */
@@ -121,10 +122,10 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
   // 圆角值
   const radiusValues = useMemo(() => {
     const corners = [
-      { key: 'borderTopLeftRadius', label: '左上' },
-      { key: 'borderTopRightRadius', label: '右上' },
-      { key: 'borderBottomLeftRadius', label: '左下' },
-      { key: 'borderBottomRightRadius', label: '右下' },
+      { key: 'borderTopLeftRadius', label: tf('左上') },
+      { key: 'borderTopRightRadius', label: tf('右上') },
+      { key: 'borderBottomLeftRadius', label: tf('左下') },
+      { key: 'borderBottomRightRadius', label: tf('右下') },
     ];
     return corners.map((c) => ({
       ...c,
@@ -199,7 +200,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
       </Divider>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Row align="middle">
-          <Col span={6}><span style={{ fontSize: 12 }}>背景色</span></Col>
+          <Col span={6}><span style={{ fontSize: 12 }}>{tf('背景色')}</span></Col>
           <Col span={18}>
             <ColorPicker
               value={String(styles.backgroundColor ?? '')}
@@ -209,7 +210,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
           </Col>
         </Row>
         <Row align="middle">
-          <Col span={6}><span style={{ fontSize: 12 }}>文字色</span></Col>
+          <Col span={6}><span style={{ fontSize: 12 }}>{tf('文字色')}</span></Col>
           <Col span={18}>
             <ColorPicker
               value={String(styles.color ?? '')}
@@ -226,21 +227,21 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
       </Divider>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <Row align="middle">
-          <Col span={8}><span style={{ fontSize: 12 }}>字体大小</span></Col>
+          <Col span={8}><span style={{ fontSize: 12 }}>{tf('字体大小')}</span></Col>
           <Col span={16}>
             <InputNumber
               min={8}
               max={120}
               value={fontSize}
               onChange={(v) => updateStyle({ fontSize: v !== null ? `${v}px` : undefined })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
           </Col>
         </Row>
         <Row align="middle">
-          <Col span={8}><span style={{ fontSize: 12 }}>行高</span></Col>
+          <Col span={8}><span style={{ fontSize: 12 }}>{tf('行高')}</span></Col>
           <Col span={16}>
             <InputNumber
               min={0.5}
@@ -254,7 +255,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
           </Col>
         </Row>
         <Row align="middle">
-          <Col span={8}><span style={{ fontSize: 12 }}>字重</span></Col>
+          <Col span={8}><span style={{ fontSize: 12 }}>{tf('字重')}</span></Col>
           <Col span={16}>
             <Slider
               min={100}
@@ -297,7 +298,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
                   borderBottomRightRadius: undefined,
                 });
               }}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -322,7 +323,7 @@ export const StyleEditor: React.FC<StyleEditorProps> = ({ nodeId }) => {
                       borderRadius: undefined,
                     });
                   }}
-                  addonAfter="px"
+                  suffix="px"
                   size="small"
                   style={{ width: '100%' }}
                 />
@@ -387,7 +388,7 @@ const BoxModelEditor: React.FC<BoxModelEditorProps> = ({
           const val = v !== null ? `${v}px` : undefined;
           onChange({ [prefix]: val });
         }}
-        addonAfter="px"
+        suffix="px"
         size="small"
         style={{ width: '100%' }}
       />
@@ -416,7 +417,7 @@ const BoxModelEditor: React.FC<BoxModelEditorProps> = ({
                   [prefix]: undefined,
                 });
               }}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -472,7 +473,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
             <InputNumber
               value={x}
               onChange={(v) => updateShadow({ x: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -484,7 +485,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
             <InputNumber
               value={y}
               onChange={(v) => updateShadow({ y: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -492,12 +493,12 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
         </Col>
         <Col span={12}>
           <Space size={4} direction="vertical" style={{ width: '100%' }}>
-            <span style={{ fontSize: 11, color: '#8c8c8c' }}>模糊</span>
+            <span style={{ fontSize: 11, color: '#8c8c8c' }}>{tf('模糊')}</span>
             <InputNumber
               min={0}
               value={blur}
               onChange={(v) => updateShadow({ blur: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -505,11 +506,11 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
         </Col>
         <Col span={12}>
           <Space size={4} direction="vertical" style={{ width: '100%' }}>
-            <span style={{ fontSize: 11, color: '#8c8c8c' }}>扩散</span>
+            <span style={{ fontSize: 11, color: '#8c8c8c' }}>{tf('扩散')}</span>
             <InputNumber
               value={spread}
               onChange={(v) => updateShadow({ spread: v ?? 0 })}
-              addonAfter="px"
+              suffix="px"
               size="small"
               style={{ width: '100%' }}
             />
@@ -519,7 +520,7 @@ const BoxShadowEditor: React.FC<BoxShadowEditorProps> = ({ value, onChange }) =>
       <ColorPicker
         value={color}
         onChange={(c) => updateShadow({ color: c })}
-        label="阴影颜色"
+        label={tf('阴影颜色')}
       />
     </Space>
   );

@@ -1,0 +1,17 @@
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const pw = require("C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const b = await pw.chromium.launch({ channel: "chrome", headless: false, args: ["--start-maximized", "--enable-unsafe-webgpu"] });
+const p = await b.newPage({ viewport: { width: 900, height: 560 } });
+const logs = [];
+p.on("console", m => logs.push(m.text().slice(0,200)));
+await p.goto(`http://localhost:5173/gpu-lab?bundle=${encodeURIComponent("/vrlab-assets/euro-living/webgpu-bundle.bin")}`, { waitUntil: "domcontentloaded", timeout: 120000 });
+await p.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 120000, polling: 300 });
+await sleep(6000);
+const px = await p.evaluate(() => window.__splatCountPixels(4));
+const info = await p.evaluate(() => ({ sh1: window.__sh1Info, n: window.__splatDemo?.n }));
+console.log("默认渲染: 亮度=", px.meanLuma, "绘制率=", (px.ratio*100).toFixed(1)+"%");
+console.log("sh1Info:", JSON.stringify(info.sh1)?.slice(0,200), "| n=", info.n);
+console.log("logs:", logs.filter(l=>/gpulab|sh1/i.test(l)).slice(0,2));
+await b.close();

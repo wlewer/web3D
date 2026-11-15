@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Viewer Bridge (官方 1.29 兼容层)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #060614; overflow: hidden; }
+  iframe { border: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<!--
+  viewer-next-bridge —— 官方 supersplat 1.29 的**兼容层**
+  ===========================================================================
+  为什么需要：官方 1.29 只认 content / settings / poster 等少量参数，
+  不支持我们旧内核 viewer26 的这几个参数：
+    · camera=<JSON>          —— 模型库保存的机位
+    · modelTransform=<JSON>  —— 模型方向/缩放校正（不应用会倒立/偏斜）
+    · wb=1                   —— 四层渐进（官方无此能力，忽略即可）
+    · budget 之外的移动端策略
+
+  本页做法：把这些参数**翻译成官方能吃的 settings**（内存里生成 JSON，
+  用 Blob URL 传给官方 viewer 的 ?settings=），从而：
+    ① 机位 100% 一致（同一套 position/angles/distance→target 换算）
+    ② modelTransform 自动补偿（旋转/缩放/平移预乘到相机）
+    ③ 仍保留官方原生流式 + 我们加的 poster 海报占位/守卫
+    ④ 官方不认的参数自动丢弃，不会报错
+
+  用法（与 viewer26 完全同参）：
+    /app/viewer-next-bridge/index.html?content=<URL>&camera=<JSON>&modelTransform=<JSON>&poster=<URL>&budget=2
+-->
+<iframe id="host" allow="fullscreen; xr-spatial-tracking" allowfullscreen></iframe>
+<script>
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var content = q.get('content') || '';
+  var poster = q.get('poster') || '';
+  var budget = q.get('budget') || '';
+  var noui = q.get('noui');
+  var noanim = q.get('noanim');
+
+  function num(v, d) { var n = Number(v); return Number.isFinite(n) ? n : d; }
+
+  /** 旧内核机位 → 官方 settings.cameras[0].initial */
+  function buildCamera() {
+    var cam = null;
+    try { cam = JSON.parse(q.get('camera') || 'null'); } catch (e) { cam = null; }
+    if (!cam) {
+      // 也接受直接传 settings（已是官方格式）
+      try {
+        var s = JSON.parse(q.get('settingsInline') || 'null');
+        if (s && s.cameras && s.cameras[0]) return s.cameras[0].initial;
+      } catch (e2) { /* ignore */ }
+      return null;
+    }
+    var p = cam.position;
+    if (!p || p.length < 3) return null;
+    var eye = [num(p[0], 0), num(p[1], 0), num(p[2], 0)];
+    var target = null;
+    if (cam.target && cam.target.length >= 3) {
+      target = [num(cam.target[0], 0), num(cam.target[1], 0), num(cam.target[2], 0)];
+    } else if (cam.angles && cam.angles.length >= 2) {
+      // angles = [pitch(度), yaw(度), roll(度)]，与 viewer26 同口径
+      var D = Math.PI / 180;
+      var pitch = num(cam.angles[0], 0) * D;
+      var yaw = num(cam.angles[1], 0) * D;
+      var fwd = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+      var dist = num(cam.distance, 1) || 1;
+      target = [eye[0] + fwd[0] * dist, eye[1] + fwd[1] * dist, eye[2] + fwd[2] * dist];
+    }
+    if (!target) return null;
+    return { position: eye, target: target, fov: num(cam.fov, 50) };
+  }
+
+  /** modelTransform 补偿：把模型的旋转/缩放/平移预乘到相机上（官方不应用该变换） */
+  function applyModelTransform(initial) {
+    var mt = null;
+    try { mt = JSON.parse(q.get('modelTransform') || 'null'); } catch (e) { mt = null; }
+    if (!initial || !mt) return initial;
+    var rot = mt.rotation;
+    if (!Array.isArray(rot) || rot.length < 3) return initial;
+    if (!rot.some(function (v) { return Math.abs(num(v, 0)) > 1e-6; })) return initial;
+    var rx = num(rot[0], 0), ry = num(rot[1], 0), rz = num(rot[2], 0);
+    var cx = Math.cos(rx), sx = Math.sin(rx);
+    var cy = Math.cos(ry), sy = Math.sin(ry);
+    var cz = Math.cos(rz), sz = Math.sin(rz);
+    // R = Rz * Ry * Rx
+    var R = [
+      [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+      [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+      [-sy, cy * sx, cy * cx],
+    ];
+    var sc = num(mt.scale, 1) || 1;
+    var off = Array.isArray(mt.position) ? mt.position : [0, 0, 0];
+    function toWorld(v) {
+      var x = num(v[0], 0) * sc, y = num(v[1], 0) * sc, z = num(v[2], 0) * sc;
+      return [
+        R[0][0] * x + R[0][1] * y + R[0][2] * z + num(off[0], 0),
+        R[1][0] * x + R[1][1] * y + R[1][2] * z + num(off[1], 0),
+        R[2][0] * x + R[2][1] * y + R[2][2] * z + num(off[2], 0),
+      ];
+    }
+    return {
+      position: toWorld(initial.position),
+      target: toWorld(initial.target),
+      fov: initial.fov,
+    };
+  }
+
+  function buildSettingsUrl() {
+    var initial = applyModelTransform(buildCamera());
+    var settings = {
+      version: 2,
+      tonemapping: 'aces',
+      highPrecisionRendering: false,
+      background: { color: [0, 0, 0] },
+      postEffectSettings: {
+        sharpness: { enabled: true, amount: 0.3 },
+        bloom: { enabled: true, intensity: 0.2, blurLevel: 2 },
+        grading: { enabled: false, brightness: 0, contrast: 1, saturation: 1, tint: [1, 1, 1] },
+        vignette: { enabled: true, intensity: 0.15, inner: 0.3, outer: 0.75, curvature: 1 },
+        fringing: { enabled: false, intensity: 0.5 },
+      },
+      animTracks: [],
+      cameras: initial ? [{ initial: { position: initial.position, target: initial.target, fov: initial.fov } }] : [],
+      annotations: [],
+      startMode: 'default',
+    };
+    try {
+      return URL.createObjectURL(new Blob([JSON.stringify(settings)], { type: 'application/json' }));
+    } catch (e) { return null; }
+  }
+
+  var settingsUrl = buildSettingsUrl();
+  var parts = ['content=' + encodeURIComponent(content)];
+  if (settingsUrl) parts.push('settings=' + encodeURIComponent(settingsUrl));
+  if (poster) parts.push('poster=' + encodeURIComponent(poster));
+  if (budget) parts.push('budget=' + encodeURIComponent(budget));
+  if (noui != null) parts.push('noui=' + encodeURIComponent(noui));
+  if (noanim != null) parts.push('noanim=' + encodeURIComponent(noanim));
+  parts.push('posterguard=1');   // 加载期海报守卫（不露黑洞）
+
+  var target = './../supersplat-viewer-next/index.html?' + parts.join('&');
+  var frame = document.getElementById('host');
+  frame.src = target;
+
+  // 调试/排查入口
+  window.__wbBridge = {
+    engine: 'supersplat-next-bridge',
+    hasCamera: !!buildCamera(),
+    hasModelTransform: !!q.get('modelTransform'),
+    settingsUrl: settingsUrl,
+    target: target,
+  };
+})();
+</script>
+</body>
+</html>

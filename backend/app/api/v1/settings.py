@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Any, Dict, List, Optional
+import re
 from datetime import datetime
 
 from app.database import get_db
@@ -24,6 +25,87 @@ VALID_API_CATEGORIES = {d["category"] for d in API_KEY_DEFINITIONS}
 RENDER_DEFAULTS_KEY = "render_defaults"
 CAROUSEL_CONFIG_KEY = "carousel_config"
 GALLERY_LAYOUT_KEY = "layout_presets"
+MODEL_PROTECTION_KEY = "model_protection"
+# 模型防护默认配置：
+# - allow_download: 是否允许下载/导出官网模型（控制前端下载按钮 + 后端 /download 接口）
+# - allow_hotlink:  是否允许跨站引用模型静态资源（防盗链）。False=仅同源可引用。
+#   注：nginx 防盗链为运维层硬防护（见 backend/nginx/nginx.conf），此字段作为应用层开关与前端展示依据。
+BUILTIN_MODEL_PROTECTION = {
+    "allow_download": True,
+    "allow_hotlink": False,
+}
+
+# LOD / Streamed SOG 转换参数（后台动态可调，与 render_defaults 并列、互不干扰）
+# 设计原则：默认值 == 现有脚本行为，不开开关时产物与今天完全一致（零影响）。
+# - scale_split_enabled: 规模分流开关。官方建议 <100万 Gaussian 用单文件 .sog（靠体积快开），
+#                        ≥100万 才生成分级 Streamed SOG。默认 False = 保持现状（一律 3 级 LOD）。
+# - min_lod_splats:      分流阈值（源 PLY 顶点数）。仅在 scale_split_enabled=True 时生效。
+# - chunk_count:         每块约 N*1024 个 Gaussian。官方 CLI 默认 512；现有脚本 256（默认保持）。
+# - chunk_extent:        每块世界尺寸（米）。官方 CLI 默认 16，与现有脚本一致。
+# - lod_ratios:          LOD 各级点数比例（默认 0.05 / 0.25 / 0.6 / 1.0：最粗 5% 作 L1 剪影，
+#                        达标≤1.5s；0.25/0.6 为渐进中档，1.0 为全量。大模型靠 5% 兜底首帧）。
+# - iterations:          SH 迭代次数（官方 CLI 默认 10；实测 1 快一个数量级且观感无损，故默认 1，
+#                          UI 抽屉可在 1-10 动态调整）。
+# - timeout_sec:         单次 CLI 步骤超时秒数（默认 7200。★ 2026-10-11 实录标定：GPU(auto) 组装
+#                          264MB/117万点 = 795s，967MB 线性推算 ≈50min，7200 留足余量；上限 86400
+#                          供极端场景过夜）。
+# - lod_chunk_min:       官方 --lod-chunk-min，单个分块低于该高斯数(K)即不再按尺寸切分，默认 8。
+# - gpu_mode:            设备选择：'auto'(默认，自适应探测硬件 GPU，无则干净回退 CPU) / 'cpu'
+#                          (强制 WARP 软渲染，仅排障用) / 或数字适配器索引(如 '0')。注意：官方 -g
+#                          只接受「索引|cpu」，'auto' 由本配置语义翻译为自适应探测，绝不直接传给
+#                          CLI（否则 CLI 报错）。★ 2026-10-11 实录：Iris Xe 核显 GPU(auto) 组装
+#                          13m13s 一次通过（TdrDelay=20 修正后），GPU 通道为本机稳定快车道。
+BUILTIN_LOD_CONVERT_DEFAULTS = {
+    "version": 1,
+    "scale_split_enabled": False,
+    "min_lod_splats": 1_000_000,
+    # ★ 2026-11-03（#62）定版默认：chunk_count=512K 为**每块点数上限**（≥1200 万点的超大模型
+    #   会在构建时自适应收紧到约 20 万点/块，见"尺寸特殊通道"）；extent=8m 切得更细；
+    #   keep_intermediates=True 让重试只重跑组装。仅影响切块粒度/复用，画质不变。
+    "chunk_count": 512,
+    "chunk_extent": 8,
+    "lod_ratios": [0.05, 0.25, 0.6, 1.0],
+    "iterations": 1,
+    "timeout_sec": 7200,
+    "lod_chunk_min": 8,
+    # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
+    #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
+    #   TdrDelay/TdrDdiDelay=20 + 重启整机（已固化，见 docs/03-技术文档/
+    #   LOD转换GPU通道稳定化-闭环复盘-v1.0.md）。'auto' 经 --list-gpus 探测到
+    #   Iris Xe 返回索引 0，走 GPU 快转。旧默认 'cpu'(WARP) 大模型小时级，仅排障用。
+    "gpu_mode": "auto",
+    # - webp_effort: 官方 --webp-effort <0-9>：无损 WebP 压缩强度（仅影响体积，不影响画质）。
+    #                LOD 逐块 webp 栅格化为官方 GPU-only 特性；CPU/WARP 模式下调低可显著加速（代价略大体积）。
+    "webp_effort": 4,
+    # - keep_intermediates: 成功后是否保留 _lod_tmp 里的中间 PLY（归一化 + Morton 预排序 + 各粗档）。
+    #                默认 False = 现状（成功即整目录删除）。True 时下次重建直接跳过「SOG→PLY→Morton→抽稀」
+    #                这些 CPU 慢步（1449 万点实测约 35 分钟），只需重跑 GPU 组装那一步；
+    #                代价是磁盘占用按模型规模增长（丽水世界摄影量级约 8GB，中间产物是源点数的 float32 PLY）。
+    #                复用判定本就是按「文件存在 + 头部点数相符」走的（失败路径已在用），本开关只是让
+    #                成功路径也享受同一份复用，不改变任何产物内容。
+    "keep_intermediates": True,
+    # ★ 2026-11-04（用户诉求）：分块档位模板（面板页签二选一）
+    #   safe   = 本机稳定/自动降档：64K/块、extent 2m、min 8K（本机 Intel 核显实测跑通；默认）
+    #   official = 质量优先/官方：512K/块、extent 16m、min 8K（官方 --help 默认；块少、体积小，需好 GPU）
+    #   自定义（面板直接改 chunk_count/extent/min）时置为 custom，后端不再套模板。
+    "chunk_profile": "safe",
+}
+LOD_CONVERT_KEY = "lod_convert_defaults"
+
+# 关键数值的合法区间（防止脏配置把转换任务打挂）
+_LOD_INT_RANGES = {
+    "min_lod_splats": (1, 100_000_000),
+    "chunk_count": (16, 4096),
+    "iterations": (1, 10),
+    # ★ 上限 86400（2026-10-11 修正注释）：此前注释断言「WARP 是本机唯一稳定组装通道、
+    #   D3D12 从未成功」——已被当日实录推翻：TdrDelay=20 修正后 GPU(auto) 组装
+    #   13m13s 一次通过。上限保留 24h 仅作极端场景兜底，默认 7200 覆盖 967MB 级。
+    "timeout_sec": (60, 86400),
+    "lod_chunk_min": (1, 1024),
+}
+# gpu_mode 白名单：'auto' / 'cpu' / 数字索引（0,1,2...）
+_LOD_GPU_MODE_RE = re.compile(r"^(auto|cpu|\d+)$")
+
 
 # 后端维护的全局渲染默认值（唯一数据源）
 # 前端硬编码 DEFAULT_RENDER_CONFIG 仅作为API不可用时的最终兜底
@@ -168,6 +250,162 @@ async def _load_render_defaults(db: AsyncSession) -> dict:
         setting.updated_at = datetime.utcnow()
         db.add(setting)
         await db.commit()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 手机端 4 层显形偏好（2026-10-05）
+#   存「上次选了哪个图案 + 每个图案用了多少次 + 旋钮/混合值」。
+#   为什么要落库而不是只放 localStorage：清缓存/换设备会让计数归零、排序回到原样，
+#   而排序正是"把最好用的效果推到最前"的关键，丢了就等于白做。
+#   口径与 m24 面板的 `wb:fxpref` 一一对应（引擎侧唯一真源）。
+#
+#   ★ 复用 HomepageSettings(key-value, JSON) 而不是新建表：
+#     这类"用户偏好"本质是 KV，字段会随前端演进而增删（今天 4 个字段，
+#     明天可能加"图案过渡时长"），独立表就得跟着一套 migration 走；
+#     放 KV 里加字段只是 value 变宽，零迁移。
+FX_PREF_KEY = "wb_fx_pref"
+
+# 允许写入的字段白名单 + 取值上限：这是**客户端可写**的公开接口，
+# 不做钳制就等于任何人往里塞任意 JSON（也容易被脏数据撑爆）。
+_FX_PREF_MAX_LAST_LEN = 64
+_FX_PREF_MAX_USAGE = 10_000          # 单个模板的累计次数上限
+_FX_PREF_MAX_ENTRIES = 64# 模板/旋钮条目数上限
+_FX_PREF_MAX_KEY_LEN = 64
+_FX_PREF_MAX_NESTED = 32             # knobs 每个模板的旋钮数上限
+
+
+def _sanitize_fx_pref(raw: Any) -> Dict[str, Any]:
+    """把客户端 payload 收敛成一个安全形状。
+
+    设计原则：**宁可丢字段，绝不把脏数据写进库**。
+    丢一个字段的代价只是"这处偏好回到默认"，而存进脏数据的代价是
+    面板下次加载直接崩（用户连模板列表都打不开）。
+    """
+    src = raw if isinstance(raw, dict) else {}
+    out: Dict[str, Any] = {"last": "", "usage": {}, "mix": {}, "knobs": {}}
+
+    last = src.get("last")
+    if isinstance(last, str) and 0 < len(last) <= _FX_PREF_MAX_LAST_LEN:
+        out["last"] = last
+
+    usage = src.get("usage")
+    if isinstance(usage, dict):
+        items = list(usage.items())[:_FX_PREF_MAX_ENTRIES]
+        for k, v in items:
+            if not isinstance(k, str) or not k or len(k) > _FX_PREF_MAX_KEY_LEN:
+                continue
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                continue
+            if n < 0:
+                continue
+            out["usage"][k] = min(n, _FX_PREF_MAX_USAGE)
+
+    mix = src.get("mix")
+    if isinstance(mix, dict):
+        sec = mix.get("secondary")
+        if isinstance(sec, str) and len(sec) <= _FX_PREF_MAX_KEY_LEN:
+            out["mix"]["secondary"] = sec
+        try:
+            w = float(mix.get("weight"))
+            if 0.0 <= w <= 1.0:
+                out["mix"]["weight"] = w
+        except (TypeError, ValueError):
+            pass
+
+    knobs = src.get("knobs")
+    if isinstance(knobs, dict):
+        for tpl, kv in list(knobs.items())[:_FX_PREF_MAX_ENTRIES]:
+            if not isinstance(tpl, str) or not tpl or len(tpl) > _FX_PREF_MAX_KEY_LEN:
+                continue
+            if not isinstance(kv, dict):
+                continue
+            clean: Dict[str, float] = {}
+            for k, v in list(kv.items())[:_FX_PREF_MAX_NESTED]:
+                if not isinstance(k, str) or not k or len(k) > _FX_PREF_MAX_KEY_LEN:
+                    continue
+                try:
+                    f = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if f == f and f not in (float("inf"), float("-inf")):   # 拒 NaN/Inf
+                    clean[k] = f
+            if clean:
+                out["knobs"][tpl] = clean
+
+    return out
+
+
+@router.get("/wb-fx-pref")
+async def get_wb_fx_pref(db: AsyncSession = Depends(get_db)):
+    """取手机端显形偏好（未设置过 ⇒ 返回空形状，前端据此走默认值）
+
+    无需登录：这是纯观感偏好，且 App 可能未登录；真正的"跨设备"由登录态决定。
+    """
+    try:
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == FX_PREF_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            return {"key": FX_PREF_KEY, "value": _sanitize_fx_pref({}), "exists": False}
+        # ★ 读出来也过一次钳制：库里可能是旧版本写入的宽结构，
+        #   而前端只认四个字段 ⇒ 不钳制会让前端读到意料之外的键。
+        return {"key": FX_PREF_KEY, "value": _sanitize_fx_pref(setting.value), "exists": True}
+    except Exception as e:
+        logger.error(f"Failed to get wb fx pref: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get wb fx pref: {str(e)}"
+        )
+
+
+@router.put("/wb-fx-pref")
+async def update_wb_fx_pref(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+):
+    """写入手机端显形偏好
+
+    Body: {"last":..., "usage":{...}, "mix":{...}, "knobs":{...}}  （或 {"value": {...}}）
+    与 m24 面板的 localStorage 形状**同物同名**，不做二次包装（少一层映射 = 少一处可能跑偏）。
+    """
+    try:
+        value = body.get("value") if isinstance(body.get("value"), dict) else body
+        value = _sanitize_fx_pref(value)
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == FX_PREF_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=FX_PREF_KEY, value=value)
+            db.add(setting)
+        else:
+            # ★ 计数取**最大**而不是直接覆盖：多设备（手机 App + 桌面 H5）
+            #   先后 PUT 时，后到的请求不该把另一端已累加的次数抹回 0。
+            #   面板每点一次就 PUT 一次，纯覆盖在多端交替使用下会出现"计数来回跳"。
+            prev_usage = (setting.value or {}).get("usage") if isinstance(setting.value, dict) else None
+            if isinstance(prev_usage, dict):
+                merged = dict(prev_usage)
+                for k, v in (value.get("usage") or {}).items():
+                    merged[k] = min(int(prev_usage.get(k) or 0) + int(v), _FX_PREF_MAX_USAGE)
+                value["usage"] = merged
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+
+        await db.commit()
+        await db.refresh(setting)
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update wb fx pref: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update wb fx pref: {str(e)}"
+        )
         await db.refresh(setting)
     return value
 
@@ -244,6 +482,226 @@ async def update_render_defaults(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update render defaults: {str(e)}"
+        )
+
+
+# ══════════════════════════════════════════════════════════════════════
+# 手机端 APK 打包配置（2026-10-26，用户定稿）
+#   运维在 admin「手机端管理 → 打包配置」维护 env/apiBase/webBase/版本号；
+#   打包脚本（mobile-apps/build-apk.mjs）打 APK 前拉取本配置写入
+#   www/app-config.json —— 手机端环境由打包固化（打包即定死），App 内零配置调整。
+#   ★ 复用 HomepageSettings(key-value JSON)，零迁移（与 render-defaults 同模式）。
+MOBILE_BUILD_KEY = "wb_mobile_build_config"
+
+_MOBILE_BUILD_DEFAULT = {
+    "env": "dev",           # dev=开发（连本地后端） / prod=生产（客户服务器域名）
+    "apiBase": "",          # 生产后端根地址，如 https://api.example.com
+    "webBase": "",          # 网页端根地址（可选）
+    "buildVersion": "",     # SW 版本串（如 20261026a），留空则打包脚本自动用日期
+    "note": "",             # 备注
+}
+
+
+@router.get("/mobile-build-config")
+async def get_mobile_build_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """读取手机端 APK 打包配置（admin）。GET /api/v1/settings/mobile-build-config"""
+    result = await db.execute(select(HomepageSettings).where(HomepageSettings.key == MOBILE_BUILD_KEY))
+    setting = result.scalar_one_or_none()
+    value = dict(_MOBILE_BUILD_DEFAULT)
+    if setting and setting.value:
+        value.update({k: v for k, v in setting.value.items() if k in _MOBILE_BUILD_DEFAULT})
+    return {"key": MOBILE_BUILD_KEY, "value": value}
+
+
+@router.put("/mobile-build-config")
+async def update_mobile_build_config(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """写入手机端 APK 打包配置（admin）。Body: {"value": {...}}"""
+    value = dict(_MOBILE_BUILD_DEFAULT)
+    incoming = body.get("value") or {}
+    for k in _MOBILE_BUILD_DEFAULT:
+        if k in incoming:
+            v = incoming[k]
+            # ★ None/空 → 空串（str(None) 会变成字面量 "None" 污染配置）
+            value[k] = ('' if v is None else str(v).strip()) if not isinstance(v, (dict, list)) else v
+    # 校验：env 枚举 / URL 格式 / prod 必填 apiBase
+    if value["env"] not in ("dev", "prod"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="env 只能为 dev / prod")
+    for _k in ("apiBase", "webBase"):
+        if value[_k] and not re.match(r"^https?://", value[_k]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"{_k} 必须是 http(s):// 开头的完整地址")
+    if value["env"] == "prod" and not value["apiBase"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="生产环境（prod）必须填写 apiBase（客户服务器域名）")
+    result = await db.execute(select(HomepageSettings).where(HomepageSettings.key == MOBILE_BUILD_KEY))
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(key=MOBILE_BUILD_KEY, value=value)
+        db.add(setting)
+    else:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+    await db.commit()
+    logger.info(f"mobile build config updated by {current_user.username}: env={value['env']}")
+    return {"key": MOBILE_BUILD_KEY, "value": value}
+
+
+def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
+    """补齐缺失字段 + 钳制非法值：脏配置只回退默认，绝不让转换任务崩溃"""
+    out = dict(BUILTIN_LOD_CONVERT_DEFAULTS)
+    out.update(value or {})
+
+    out["scale_split_enabled"] = bool(out.get("scale_split_enabled", False))
+    out["keep_intermediates"] = bool(out.get("keep_intermediates", False))
+
+    for key, (lo, hi) in _LOD_INT_RANGES.items():
+        try:
+            v = int(out.get(key))
+        except (TypeError, ValueError):
+            v = BUILTIN_LOD_CONVERT_DEFAULTS[key]
+        # 非正数视为脏值 → 回退默认；正数越界 → 钳制到合法区间
+        out[key] = BUILTIN_LOD_CONVERT_DEFAULTS[key] if v <= 0 else max(lo, min(hi, v))
+
+    # 官方 CLI 用 parseInteger 解析 --lod-chunk-extent，小数无意义，统一取整
+    try:
+        ext = int(round(float(out.get("chunk_extent"))))
+        if ext <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        ext = int(BUILTIN_LOD_CONVERT_DEFAULTS["chunk_extent"])
+    out["chunk_extent"] = ext
+
+    # LOD 比例：至少 2 级，每项 0 < r <= 1
+    clean: List[float] = []
+    ratios = out.get("lod_ratios")
+    if isinstance(ratios, (list, tuple)):
+        for r in ratios:
+            try:
+                f = float(r)
+            except (TypeError, ValueError):
+                continue
+            if 0 < f <= 1:
+                clean.append(f)
+    out["lod_ratios"] = clean if len(clean) >= 2 else list(BUILTIN_LOD_CONVERT_DEFAULTS["lod_ratios"])
+
+    # gpu_mode：白名单 'auto' / 'cpu' / 数字索引；非法值回退默认（避免把非法串传给官方 CLI）
+    raw_gpu = out.get("gpu_mode")
+    if not isinstance(raw_gpu, str) or not _LOD_GPU_MODE_RE.match(raw_gpu):
+        out["gpu_mode"] = BUILTIN_LOD_CONVERT_DEFAULTS["gpu_mode"]
+    else:
+        out["gpu_mode"] = raw_gpu
+
+    # ★ 2026-11-04：分块档位模板白名单（safe/official/custom）；非法值回退 safe
+    raw_prof = str(out.get("chunk_profile") or "").lower()
+    out["chunk_profile"] = raw_prof if raw_prof in ("safe", "official", "custom") \
+        else BUILTIN_LOD_CONVERT_DEFAULTS["chunk_profile"]
+
+    return out
+
+
+async def _load_lod_convert_defaults(db: AsyncSession) -> Dict[str, Any]:
+    """读取 LOD 转换配置：首次自动建默认记录，缺字段自动补齐（向前/向后兼容）"""
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == LOD_CONVERT_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(
+            key=LOD_CONVERT_KEY,
+            value=dict(BUILTIN_LOD_CONVERT_DEFAULTS),
+        )
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+        return dict(setting.value or BUILTIN_LOD_CONVERT_DEFAULTS)
+
+    value = _sanitize_lod_convert(setting.value or {})
+    if (setting.value or {}) != value:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    return value
+
+
+@router.get("/lod-convert-defaults")
+async def get_lod_convert_defaults(
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    获取 LOD / Streamed SOG 转换参数（后台动态可调）
+    Get LOD conversion defaults
+
+    与 render-defaults 共用 HomepageSettings 存储，但使用独立 key，两者互不影响。
+    """
+    try:
+        value = await _load_lod_convert_defaults(db)
+        return {"key": LOD_CONVERT_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get lod convert defaults: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get lod convert defaults: {str(e)}",
+        )
+
+
+@router.put("/lod-convert-defaults")
+async def update_lod_convert_defaults(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    更新 LOD / Streamed SOG 转换参数（管理员）
+    Update LOD conversion defaults (admin only)
+
+    Body: {"value": {"scale_split_enabled": bool, "min_lod_splats": int,
+                     "chunk_count": int, "chunk_extent": float,
+                     "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int,
+                     "lod_chunk_min": int, "webp_effort": int, "gpu_mode": "auto"|"cpu"|"<索引>",
+                     "keep_intermediates": bool}}
+
+    非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
+    gpu_mode 仅接受 auto/cpu/数字索引，非法值回退 auto（绝不把非法串传给官方 CLI）。
+    """
+    try:
+        raw = body.get("value")
+        if raw is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body",
+            )
+        value = _sanitize_lod_convert(raw)
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == LOD_CONVERT_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=LOD_CONVERT_KEY, value=value)
+            db.add(setting)
+        else:
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"LOD convert defaults updated by {current_user.username}: {value}")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update lod convert defaults: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update lod convert defaults: {str(e)}",
         )
 
 
@@ -414,6 +872,12 @@ async def get_api_keys(
 
         # 2. 清理数据库中已废弃、不在当前定义列表中的配置项
         valid_keys = {(d["category"], d["config_key"]) for d in API_KEY_DEFINITIONS}
+        defn_map = {(d["category"], d["config_key"]): d for d in API_KEY_DEFINITIONS}
+        secret_keys = {
+            d["config_key"]
+            for d in API_KEY_DEFINITIONS
+            if d.get("input_type") == "secret"
+        }
         result = await db.execute(select(ApiKeyConfig))
         all_configs = result.scalars().all()
         removed = 0
@@ -450,9 +914,11 @@ async def get_api_keys(
                 "id": cfg.id,
                 "category": cfg.category,
                 "config_key": cfg.config_key,
-                "value": _mask_value(cfg.value) if cfg.value else "",
-                "label": cfg.label,
+                "value": (_mask_value(cfg.value) if (cfg.value and cfg.config_key in secret_keys) else (cfg.value or "")),
+                "label": (defn_map.get((cfg.category, cfg.config_key)) or {}).get("label", cfg.label),
                 "description": cfg.description,
+                "input_type": (defn_map.get((cfg.category, cfg.config_key)) or {}).get("input_type", "text"),
+                "options": (defn_map.get((cfg.category, cfg.config_key)) or {}).get("options"),
                 "sort_order": cfg.sort_order,
                 "is_active": cfg.is_active,
                 "source": source,
@@ -463,9 +929,7 @@ async def get_api_keys(
         categories: Dict[str, Dict[str, Any]] = {}
         category_labels = {
             "hunyuan3d": "腾讯混元3D",
-            "minio": "MinIO 对象存储",
-            "oauth": "OAuth2 登录",
-            "smtp": "邮件服务",
+            "ai_llm": "AI 大模型参数顾问",
         }
         category_model_hint = {
             "hunyuan3d": "对应模型：Hunyuan3D-Standard / Hunyuan3D-Pro / Hunyuan3D-Express",
@@ -533,6 +997,14 @@ async def batch_update_api_keys(
 
         # 重新从数据库加载密钥覆盖到缓存
         await model_versions.load_db_secrets()
+
+        # 刷新 LLM 管理器（DB 动态配置生效，无需重启）
+        try:
+            from app.services.llm.llm_client import get_llm_manager
+            await get_llm_manager().refresh(db)
+            logger.info("[LLM] API Key 配置已更新，LLM 管理器已刷新")
+        except Exception as _e:
+            logger.warning(f"[LLM] 刷新管理器失败: {_e}")
 
         await db.commit()
 
@@ -609,6 +1081,70 @@ async def sync_api_key_definitions(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to sync API key definitions: {str(e)}"
         )
+
+
+@router.post("/api-keys/ai-llm/test", summary="测试 AI 参数顾问配置（用已保存配置真发 1 token）")
+async def test_ai_llm_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """验证「AI 大模型参数顾问」这套配置**到底能不能用**。
+
+    为什么必须打 chat 而不是只探 /models：本次实测就遇到过
+    `/models` 返回 200（Key 有效）但目标模型 `403 AccessDenied.Unpurchased`（该业务空间未开通该模型），
+    只看 /models 会给出"配置没问题"的假结论。
+
+    只读：不改库、不返回 Key（错误体统一走 `_readable_error` 脱敏）。
+    """
+    import time as _t
+
+    import aiohttp
+
+    # 与对话链路共用同一套「可读错误 / 可重试」尺子
+    from app.api.v1.llm_models import _is_retryable, _readable_error
+    from app.services.llm.config_loader import load_llm_config
+
+    cfg = await load_llm_config(db)
+    provider = (cfg.provider or "aliyun").strip().lower()
+    if provider == "deepseek":
+        base, key, model = cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.deepseek_model
+    else:
+        provider = "aliyun"
+        base, key, model = cfg.aliyun_base_url, cfg.aliyun_api_key, cfg.aliyun_model
+
+    out = {"provider": provider, "model": model or "", "enabled": bool(cfg.enabled)}
+    base = (base or "").strip().rstrip("/")
+    if not base or not model:
+        return {**out, "ok": False, "retryable": False, "error": "端点或模型未配置"}
+    if not key:
+        return {**out, "ok": False, "retryable": False, "error": "未配置 API Key"}
+
+    t0 = _t.perf_counter()
+    # 30s：推理型模型（如 deepseek-v4.1-flash）单次可能要十几秒，15s 会误报超时
+    timeout = aiohttp.ClientTimeout(total=30)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.post(
+                f"{base}/chat/completions",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1},
+            ) as r:
+                status = r.status
+                body = await r.text()
+        latency = int((_t.perf_counter() - t0) * 1000)
+        if status == 200:
+            return {**out, "ok": True, "status": status, "latency_ms": latency, "retryable": False}
+        return {**out, "ok": False, "status": status, "latency_ms": latency,
+                "error": _readable_error(body), "retryable": _is_retryable(status)}
+    except Exception as e:  # noqa: BLE001 —— 网络异常也归一成可读结果，绝不 500
+        latency = int((_t.perf_counter() - t0) * 1000)
+        name = type(e).__name__
+        if "Timeout" in name:
+            return {**out, "ok": False, "latency_ms": latency, "retryable": True,
+                    "error": f"{name}：连接超时（30s 无响应）"}
+        return {**out, "ok": False, "latency_ms": latency, "retryable": True,
+                "error": f"{name}：{str(e)[:160]}"}
+
 
 
 # ==================== 画廊布局配置接口 ====================
@@ -709,6 +1245,7 @@ SERVICE_ENDPOINTS_DEFAULTS = {
     "minio_endpoint": "http://localhost:9000",
     "hunyuan3d_endpoint": "",
     "node_service_endpoint": "http://localhost:3001",
+    "share_base_url": "",  # ★ 分享链接基础地址（二维码/嵌入代码用，手机扫码可访问的域名或IP:端口）
 }
 
 SERVICE_ENDPOINTS_LABELS = {
@@ -717,6 +1254,7 @@ SERVICE_ENDPOINTS_LABELS = {
     "minio_endpoint": "MinIO对象存储端点",
     "hunyuan3d_endpoint": "腾讯混元3D端点",
     "node_service_endpoint": "Node.js 转换服务",
+    "share_base_url": "分享链接基础地址",
 }
 
 SERVICE_ENDPOINTS_PLACEHOLDERS = {
@@ -725,6 +1263,7 @@ SERVICE_ENDPOINTS_PLACEHOLDERS = {
     "minio_endpoint": "例如: http://minio.your-domain.com:9000",
     "hunyuan3d_endpoint": "例如: https://hunyuan3d.tencentcloudapi.com",
     "node_service_endpoint": "例如: http://localhost:3001",
+    "share_base_url": "例如: https://www.your-domain.com（手机扫码可访问的地址）",
 }
 
 
@@ -772,6 +1311,7 @@ async def get_service_endpoints(
             "minio_endpoint": getattr(app_settings, 'MINIO_ENDPOINT', 'http://localhost:9000'),
             "hunyuan3d_endpoint": getattr(app_settings, 'HUNYUAN3D_ENDPOINT', ''),
             "node_service_endpoint": getattr(app_settings, 'NODE_SERVICE_URL', 'http://localhost:3001'),
+            "share_base_url": getattr(app_settings, 'SHARE_BASE_URL', ''),
         }
 
         items = []
@@ -799,6 +1339,36 @@ async def get_service_endpoints(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to get service endpoints: {str(e)}"
         )
+
+
+@router.get("/service-endpoints/public")
+async def get_service_endpoints_public(db: AsyncSession = Depends(get_db)):
+    """
+    公开只读端点：仅暴露 api_base_url 和 share_base_url，供前端启动时动态发现。
+    无需认证（前端 bootstrap 尚未登录即可调用，且走同源 Nginx 反代）。
+    不做任何密钥/内部端点泄露，仅返回前端渲染所需的主机前缀和分享基础地址。
+    """
+    try:
+        from app.config import settings as app_settings
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == SERVICE_ENDPOINTS_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        stored_values = setting.value if setting else {}
+
+        env_api_base = getattr(app_settings, 'API_BASE_URL', '') or ''
+        api_base_url = (stored_values.get('api_base_url') or env_api_base or '').strip()
+
+        # ★ 分享链接基础地址（二维码/嵌入代码用）
+        env_share_base = getattr(app_settings, 'SHARE_BASE_URL', '') or ''
+        share_base_url = (stored_values.get('share_base_url') or env_share_base or '').strip()
+
+        return {"api_base_url": api_base_url, "share_base_url": share_base_url}
+    except Exception as e:
+        logger.error(f"Failed to get public service endpoint: {str(e)}")
+        # 失败时静默返回空，前端回退到同源默认
+        return {"api_base_url": ""}
 
 
 @router.put("/service-endpoints")
@@ -910,6 +1480,232 @@ async def test_service_endpoint(
     except Exception as e:
         logger.error(f"Endpoint test failed for {body.key}: {str(e)}")
         return {"key": body.key, "status": "error", "message": f"测试失败: {str(e)}"}
+
+
+# ==================== 模型防护配置接口 ====================
+
+
+async def _load_model_protection(db: AsyncSession) -> dict:
+    """读取模型防护配置（缺则创建默认），并补全缺失字段"""
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == MODEL_PROTECTION_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(key=MODEL_PROTECTION_KEY, value=BUILTIN_MODEL_PROTECTION)
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    value = dict(BUILTIN_MODEL_PROTECTION)
+    if isinstance(setting.value, dict):
+        value.update(setting.value)
+    return value
+
+
+@router.get("/model-protection")
+async def get_model_protection(db: AsyncSession = Depends(get_db)):
+    """
+    获取模型防护配置（是否允许下载/导出、是否允许跨站引用）
+    无需认证，前端展示下载按钮与防盗链提示时使用
+    """
+    try:
+        value = await _load_model_protection(db)
+        return {"key": MODEL_PROTECTION_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get model protection: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get model protection: {str(e)}"
+        )
+
+
+@router.put("/model-protection")
+async def update_model_protection(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """
+    更新模型防护配置（管理员）
+    Body: {"value": {"allow_download": true, "allow_hotlink": false}}
+
+    - allow_download: 是否允许下载/导出官网模型（控制前端下载按钮 + 后端 /download 接口）
+    - allow_hotlink:  是否允许跨站引用模型静态资源（配合 nginx 防盗链使用）
+    """
+    try:
+        value = body.get("value")
+        if value is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body"
+            )
+        merged = dict(BUILTIN_MODEL_PROTECTION)
+        merged.update({k: v for k, v in value.items() if k in BUILTIN_MODEL_PROTECTION})
+
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == MODEL_PROTECTION_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=MODEL_PROTECTION_KEY, value=merged)
+            db.add(setting)
+        else:
+            setting.value = merged
+            setting.updated_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"Model protection updated by {current_user.username}: {merged}")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update model protection: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update model protection: {str(e)}"
+        )
+
+
+# ==================== 编辑器外观（背景配色盘）接口 ====================
+# ★ 2026-11-10（用户诉求）：3D 空间编辑器的画布背景色由**后台动态控制**——
+#   内置黑白，可再加 7 色（共 9），用户在前端设置里挑自己喜欢的。
+#   存储复用 HomepageSettings(KV)，零迁移；前端按 id 选色，色值以后台为准。
+EDITOR_APPEARANCE_KEY = "editor_appearance"
+BUILTIN_EDITOR_APPEARANCE = {
+    "version": 1,
+    # ★ 2026-11-10（用户：纯黑底没做透明统一）：默认改为「透明」——
+    #   画布 alpha=0，底下是编辑器内统一渐变，面板玻璃与画布同底色，不再出现一块纯黑。
+    "defaultId": "transparent",
+    "backgrounds": [
+        {"id": "transparent", "label": "透明（统一）", "color": "#0b1120", "transparent": True},
+        {"id": "ink", "label": "曜石黑", "color": "#0b1120"},
+        {"id": "paper", "label": "宣纸白", "color": "#f5f6f8"},
+        {"id": "navy", "label": "深海蓝", "color": "#0d2137"},
+        {"id": "forest", "label": "墨玉绿", "color": "#0f2419"},
+        {"id": "plum", "label": "暮色紫", "color": "#1a1326"},
+        {"id": "slate", "label": "雾灰", "color": "#e8eaf0"},
+        {"id": "sand", "label": "暖砂", "color": "#f3ead9"},
+        {"id": "sky", "label": "天青", "color": "#dceef6"},
+        {"id": "cocoa", "label": "深褐", "color": "#241a14"},
+    ],
+}
+
+_APPEARANCE_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_APPEARANCE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+
+
+def _sanitize_editor_appearance(raw: Any) -> Dict[str, Any]:
+    """收敛配置：非法 id/色值直接丢弃；至少保留内置黑白。
+
+    「宁可丢一项，绝不把坏色值写库」——前端把色值直接塞进 THREE.Color，
+    坏值会造成整个画布异常，代价远大于丢掉一个自定义色。
+    """
+    src = raw if isinstance(raw, dict) else {}
+    items: List[Dict[str, Any]] = []
+    seen = set()
+    for it in (src.get("backgrounds") or [])[:16]:
+        if not isinstance(it, dict):
+            continue
+        bid = str(it.get("id") or "").strip()
+        color = str(it.get("color") or "").strip()
+        if not _APPEARANCE_ID_RE.match(bid) or bid in seen:
+            continue
+        if not _APPEARANCE_COLOR_RE.match(color):
+            continue
+        label = str(it.get("label") or bid).strip()[:16] or bid
+        entry: Dict[str, Any] = {"id": bid, "label": label, "color": color}
+        if it.get("transparent") is True:
+            entry["transparent"] = True
+        seen.add(bid)
+        items.append(entry)
+    if not items:
+        items = [dict(x) for x in BUILTIN_EDITOR_APPEARANCE["backgrounds"]]
+    default_id = str(src.get("defaultId") or "").strip()
+    if default_id not in {x["id"] for x in items}:
+        default_id = items[0]["id"]
+    return {"version": 1, "defaultId": default_id, "backgrounds": items}
+
+
+async def _load_editor_appearance(db: AsyncSession) -> Dict[str, Any]:
+    result = await db.execute(
+        select(HomepageSettings).where(HomepageSettings.key == EDITOR_APPEARANCE_KEY)
+    )
+    setting = result.scalar_one_or_none()
+    if setting is None:
+        setting = HomepageSettings(
+            key=EDITOR_APPEARANCE_KEY,
+            value=dict(BUILTIN_EDITOR_APPEARANCE),
+        )
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+        return _sanitize_editor_appearance(setting.value)
+    value = _sanitize_editor_appearance(setting.value or {})
+    # ★ 2026-11-10 迁移：老配置没有「透明」项 → 补到首位并把默认改过来（用户点名黑底要统一）
+    if not any(b.get("id") == "transparent" for b in value.get("backgrounds", [])):
+        value["backgrounds"].insert(0, {"id": "transparent", "label": "透明（统一）", "color": "#0b1120", "transparent": True})
+        if value.get("defaultId") == "ink":
+            value["defaultId"] = "transparent"
+    if (setting.value or {}) != value:
+        setting.value = value
+        setting.updated_at = datetime.utcnow()
+        db.add(setting)
+        await db.commit()
+        await db.refresh(setting)
+    return value
+
+
+@router.get("/editor-appearance")
+async def get_editor_appearance(db: AsyncSession = Depends(get_db)):
+    """读取编辑器背景配色盘（公开只读：编辑器/移动端都要用，无需登录）。"""
+    try:
+        value = await _load_editor_appearance(db)
+        return {"key": EDITOR_APPEARANCE_KEY, "value": value}
+    except Exception as e:
+        logger.error(f"Failed to get editor appearance: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get editor appearance: {str(e)}",
+        )
+
+
+@router.put("/editor-appearance")
+async def update_editor_appearance(
+    body: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """更新编辑器背景配色盘（管理员）。Body: {"value": {"defaultId": "ink", "backgrounds": [...]}}"""
+    try:
+        raw = body.get("value")
+        if raw is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing 'value' field in request body",
+            )
+        value = _sanitize_editor_appearance(raw)
+        result = await db.execute(
+            select(HomepageSettings).where(HomepageSettings.key == EDITOR_APPEARANCE_KEY)
+        )
+        setting = result.scalar_one_or_none()
+        if setting is None:
+            setting = HomepageSettings(key=EDITOR_APPEARANCE_KEY, value=value)
+            db.add(setting)
+        else:
+            setting.value = value
+            setting.updated_at = datetime.utcnow()
+        await db.commit()
+        await db.refresh(setting)
+        logger.info(f"Editor appearance updated by {current_user.username}: {len(value['backgrounds'])} colors")
+        return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update editor appearance: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update editor appearance: {str(e)}",
+        )
 
 
 # ==================== 可用生成模型接口 ====================

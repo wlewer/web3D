@@ -10,13 +10,26 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from '../../i18n';
 import { CATEGORY_LABELS, fetchGalleryLayouts, DEFAULT_LAYOUTS } from '../Gallery/gallery.api';
 import type { GalleryModelItem, LayoutConfig } from '../Gallery/gallery.api';
-import { UniversalGaussianCardV3 } from '../../components/3d/UniversalGaussianCardV3';
+import { getEngineBase } from '../../utils/apiConfig';
+import { resolveViewer } from '../../core/template/resolveViewer';
 import './SuperSplatGalleryPage.css';
 
 const CATS_ALL = 'all';
-const PAGE_SIZE = 8;
 
-const VIEWER_BASE = '/app/supersplat-viewer26/index.html';
+// ★ 内置兜底 viewer 路径（仅 resolveViewer 失败时使用，与方案 §3.9.4 内置兜底一致）
+const FALLBACK_VIEWER = () => `${getEngineBase()}/app/supersplat-viewer26/index.html`;
+
+// ★ 走统一版本层 resolveViewer（OK 渲染引擎插件化方案 §3.9.4/§3.12.1）：
+//   后台 promotion 引擎后，本工具页也随全局 stable 切换，避免硬编码内置路径导致的版本偏离。
+//   运行时解析，避免顶层求值早于 bootstrap 异步写入 localStorage。
+async function getViewerBase(): Promise<string> {
+  try {
+    const res = await resolveViewer({ engineType: 'iframe' });
+    return res.viewerPath;
+  } catch {
+    return FALLBACK_VIEWER();
+  }
+}
 
 /** 画廊流式模型卡片 - 支持 CSS 全屏展开预览 */
 const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: { 
@@ -38,11 +51,20 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
     try { return JSON.stringify(cameraParams); } catch { return null; }
   }, [cameraParams]);
 
-  // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams，永不改变
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const finalSrc = useMemo(() => {
+  // ★ 稳定 iframe src：捕获首次 mount 时的 cameraParams 与 viewer 路径，永不改变
+  // ★ 异步解析 viewer 路径（resolveViewer 全局 stable），保持首次挂载后 src 稳定
+  const [finalSrc, setFinalSrc] = useState<string>('');
+  useEffect(() => {
+    let cancelled = false;
     const cam = safeCameraParam;
-    return `${VIEWER_BASE}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`;
+    getViewerBase().then((base) => {
+      if (cancelled) return;
+      setFinalSrc(
+        `${base}?content=${encodeURIComponent(streamUrl)}&noui=false&autoplay=true${cam ? `&camera=${encodeURIComponent(cam)}` : ''}&webgl=1`
+      );
+    }).catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ★ 同步 camRef：cameraParams 或 cameraData 变化时 ref 立即更新
@@ -89,7 +111,7 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
 
   return (
     <div className={`sg-card-3d-preview ${expanded ? 'sg-expanded' : ''}`}>
-      {!iframeError && (
+      {!iframeError && finalSrc && (
         <div
           className="sg-card-iframe"
           style={{
@@ -104,6 +126,11 @@ const Hover3DPreviewCard = ({ streamUrl, name, cameraParams, expanded }: {
             allow="xr-spatial-tracking"
             onError={handleIframeError}
           />
+          <span className="sg-card-gs-badge">3DGS</span>
+        </div>
+      )}
+      {!iframeError && !finalSrc && (
+        <div className="sg-card-poster sg-card-poster-fallback">
           <span className="sg-card-gs-badge">3DGS</span>
         </div>
       )}
@@ -127,12 +154,14 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
   thumbnailUrl?: string;
   expanded: boolean;
 }) => {
+  const { t } = useTranslation();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [isHovering, setIsHovering] = useState(false);
   const [shouldShowIframe, setShouldShowIframe] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [is3DReady, setIs3DReady] = useState(false);
   const [posterError, setPosterError] = useState(false);
+  const viewerBaseRef = useRef<string | null>(null);
   const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const posterFadeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -152,12 +181,26 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
     };
   }, []);
 
-  const handleMouseEnter = useCallback(() => {
+  // ★ 确保 viewer 路径已解析（resolveViewer 全局 stable），返回已解析或内置兜底
+  const ensureViewerBase = useCallback(async (): Promise<string> => {
+    if (viewerBaseRef.current === null) {
+      try {
+        viewerBaseRef.current = await getViewerBase();
+      } catch {
+        viewerBaseRef.current = FALLBACK_VIEWER();
+      }
+    }
+    return viewerBaseRef.current;
+  }, []);
+
+  const handleMouseEnter = useCallback(async () => {
     setIsHovering(true);
     if (hideTimeoutRef.current) {
       clearTimeout(hideTimeoutRef.current);
       hideTimeoutRef.current = null;
     }
+    // ★ 首次进入时确保 viewer 路径已解析（await 后再决定渲染，避免首 hover 走硬编码兜底）
+    await ensureViewerBase();
     if (!hasLoaded) {
       loadTimeoutRef.current = setTimeout(() => {
         setShouldShowIframe(true);
@@ -167,7 +210,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
       setShouldShowIframe(true);
       setIs3DReady(true);
     }
-  }, [hasLoaded]);
+  }, [hasLoaded, ensureViewerBase]);
 
   const handleMouseLeave = useCallback(() => {
     setIsHovering(false);
@@ -234,7 +277,7 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
         >
           <iframe
             ref={iframeRef}
-            src={`${VIEWER_BASE}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
+            src={`${(viewerBaseRef.current || FALLBACK_VIEWER())}?content=${encodeURIComponent(modelUrl)}&noui=true&autoplay=true&webgl=1`}
             style={{ width: '100%', height: '100%', border: 'none', display: 'block' }}
             title={name}
             allow="xr-spatial-tracking"
@@ -252,42 +295,19 @@ const Hover3DModelCard = ({ modelUrl, modelFormat, name, thumbnailUrl, expanded 
           transition: 'opacity 0.2s ease',
         }}
       >
-        <span>🔄 加载中...</span>
+        <span>🔄 {t.supersplatGallery.loading}</span>
       </div>
     </div>
   );
 };
 
 /** 格式化相对时间 */
-const formatRelativeTime = (dateStr: string, lang: 'zh-CN' | 'en-US'): string => {
-  if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (lang === 'zh-CN') {
-    if (diffDays === 0) return '今天';
-    if (diffDays === 1) return '昨天';
-    if (diffDays < 7) return `${diffDays}天前`;
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)}周前`;
-    if (diffDays < 365) return `${Math.floor(diffDays / 30)}个月前`;
-    return `${Math.floor(diffDays / 365)}年前`;
-  } else {
-    if (diffDays === 0) return 'Today';
-    if (diffDays === 1) return 'Yesterday';
-    if (diffDays < 7) return `${diffDays} days ago`;
-    if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
-    if (diffDays < 365) return `${Math.floor(diffDays / 30)} months ago`;
-    return `${Math.floor(diffDays / 365)} years ago`;
-  }
-};
-
 interface SuperSplatGalleryPageProps {
   layoutKey?: string;
 }
 
 export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps) {
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const [models, setModels] = useState<GalleryModelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -297,7 +317,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
   const [page, setPage] = useState(0);
   const [previewModel, setPreviewModel] = useState<GalleryModelItem | null>(null);
   const [isLiked, setIsLiked] = useState(false);
-  const [viewCount, setViewCount] = useState(0);
+  const [viewCount] = useState(0);
   const [savingThumb, setSavingThumb] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
@@ -382,10 +402,10 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
       }
       // ★ 刷新列表使新镜头持久化到 UI，并触发 camRef 同步
       await refreshModels();
-      setSaveMsg('✅ 截图+镜头已保存');
+      setSaveMsg(t.supersplatGallery.snapshotSaved);
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (e: any) {
-      setSaveMsg('❌ 保存失败: ' + (e.message || '未知错误'));
+      setSaveMsg(t.supersplatGallery.saveFailed + (e.message ? ': ' + e.message : ': ' + t.supersplatGallery.unknownError));
       setTimeout(() => setSaveMsg(null), 3000);
     } finally {
       setSavingThumb(false);
@@ -574,7 +594,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                     className="sg-card-detail-btn"
                     onClick={(e) => { e.stopPropagation(); setPreviewModel(model); }}
                   >
-                    🔍 查看详情
+                    🔍 {t.supersplatGallery.viewDetails}
                   </button>
                 )}
               </div>
@@ -594,7 +614,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                 👁️ {viewCount > 0 ? viewCount : '—'}
               </span>
               <button className="sg-modal-like-btn" onClick={() => setIsLiked(!isLiked)} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:'pointer',background:isLiked?'rgba(239,68,68,0.2)':'rgba(255,255,255,0.1)',color:isLiked?'#ef4444':'rgba(255,255,255,0.7)',border:isLiked?'1px solid rgba(239,68,68,0.4)':'1px solid rgba(255,255,255,0.1)',transition:'all 0.2s'}}>
-                {isLiked ? '❤️' : ''} {isLiked ? '已点赞' : '点赞'}
+                {isLiked ? '❤️ ' : ''}{isLiked ? t.supersplatGallery.liked : t.supersplatGallery.like}
               </button>
               {saveMsg && (
                 <span style={{fontSize:12,color:saveMsg.includes('✅')?'#4ade80':'#f87171',marginRight:8}}>{saveMsg}</span>
@@ -622,7 +642,7 @@ export function SuperSplatGalleryPage({ layoutKey }: SuperSplatGalleryPageProps)
                   }
                 }
               }} disabled={savingThumb} style={{display:'flex',alignItems:'center',gap:4,padding:'4px 12px',borderRadius:6,fontSize:13,cursor:savingThumb?'wait':'pointer',background:'rgba(59,130,246,0.2)',color:'rgba(255,255,255,0.8)',border:'1px solid rgba(59,130,246,0.3)',transition:'all 0.2s',opacity:savingThumb?0.6:1}}>
-                {savingThumb ? '⏳' : '📷'} {savingThumb ? '保存中...' : '保存截图'}
+                {savingThumb ? '⏳' : '📷'} {savingThumb ? t.supersplatGallery.savingScreenshot : t.supersplatGallery.saveScreenshot}
               </button>
               <button className="sg-modal-close-btn" onClick={closePreview} style={{width:28,height:28,borderRadius:6,border:'none',background:'rgba(255,255,255,0.1)',color:'rgba(255,255,255,0.7)',fontSize:16,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',transition:'all 0.2s'}}>
                 ✕

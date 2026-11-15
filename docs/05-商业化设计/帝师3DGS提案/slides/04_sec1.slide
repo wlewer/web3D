@@ -1,0 +1,79 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    position: 'relative',
+    overflow: 'hidden',
+    background: '#0F172A',
+  }}>
+    <Box style={{
+      position: 'absolute',
+      top: -200,
+      right: -200,
+      width: 800,
+      height: 800,
+      borderRadius: '50%',
+      background: 'radial-gradient(circle, rgba(59,130,246,0.18) 0%, transparent 70%)',
+      zIndex: 0,
+    }} />
+    <Box style={{
+      position: 'absolute',
+      bottom: -160,
+      left: -160,
+      width: 600,
+      height: 600,
+      borderRadius: '50%',
+      background: 'radial-gradient(circle, rgba(6,182,212,0.12) 0%, transparent 70%)',
+      zIndex: 0,
+    }} />
+    <Box style={{
+      position: 'relative',
+      zIndex: 1,
+      width: '100%',
+      height: '100%',
+      padding: '56px 80px 32px 80px',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+    }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 48 }}>
+        <Text style={{
+          fontSize: 130,
+          fontWeight: 'bold',
+          color: 'rgba(245,158,11,0.18)',
+          lineHeight: 1,
+        }}>01</Text>
+        <Box style={{ flexDirection: 'column', gap: 12 }}>
+          <Text style={{ fontSize: 16, color: '#94A3B8', letterSpacing: 4, textTransform: 'uppercase' }}>Chapter One</Text>
+          <Text style={{ fontSize: 52, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.2 }}>机会与价值定位</Text>
+          <Text style={{ fontSize: 20, color: '#94A3B8' }}>先讲清楚「值多少」，再谈技术怎么实现</Text>
+          <Box style={{ width: 120, height: 5, background: 'linear-gradient(90deg, #3B82F6 0%, #06B6D4 100%)', borderRadius: 3 }} />
+        </Box>
+      </Box>
+      <Box style={{
+        padding: 26,
+        background: 'rgba(255,255,255,0.04)',
+        borderRadius: 12,
+        borderLeft: '4px solid #F59E0B',
+        flexDirection: 'row',
+        gap: 32,
+      }}>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>01 差异化护城河</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>同质化内容泛滥时，3DGS 帮帝师重新拉开一个身位。</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>02 停留即收益</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>观众从「看播」变「逛播」，停留时长直接转化为打赏与转化。</Text>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#F59E0B' }}>03 技术已可商用</Text>
+          <Text style={{ fontSize: 17, color: '#94A3B8', lineHeight: 1.5 }}>交付即可上线，帝师方不承担任何技术研发风险。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+        <Text style={{ fontSize: 14, color: '#64748B' }}>04 / 17</Text>
+      </Box>
+    </Box>
+  </Box>
+</Slide>

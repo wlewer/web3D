@@ -1,0 +1,57 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>外景素材库：一次拍摄，三重价值</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 40, height: 500 }}>
+      <Box style={{ width: 660, height: 500, borderRadius: 16, overflow: 'hidden' }}>
+        <Image src="assets/asset_scene.png" style={{ width: 660, height: 500, objectFit: 'cover' }} />
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'column', justifyContent: 'space-between' }}>
+        <Box>
+          <Text style={{ fontSize: 18, color: '#94A3B8', letterSpacing: 3 }}>重点模块</Text>
+          <Text style={{ fontSize: 26, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.3, marginTop: 8 }}>把每一次外景拍摄<br />变成可持续的技术资产</Text>
+          <Box style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
+            <Text style={{ fontSize: 14, color: '#F8FAFC', background: 'rgba(59,130,246,0.2)', padding: '5px 12px', borderRadius: 12 }}>文化地标</Text>
+            <Text style={{ fontSize: 14, color: '#F8FAFC', background: 'rgba(6,182,212,0.2)', padding: '5px 12px', borderRadius: 12 }}>风水宝地</Text>
+            <Text style={{ fontSize: 14, color: '#F8FAFC', background: 'rgba(245,158,11,0.2)', padding: '5px 12px', borderRadius: 12 }}>商业地标</Text>
+            <Text style={{ fontSize: 14, color: '#F8FAFC', background: 'rgba(59,130,246,0.2)', padding: '5px 12px', borderRadius: 12 }}>自然景观</Text>
+          </Box>
+        </Box>
+        <Box style={{
+          padding: 20,
+          background: '#1E293B',
+          borderRadius: 12,
+          borderLeft: '4px solid #F59E0B',
+          flexDirection: 'column',
+          gap: 10,
+        }}>
+          <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B' }}>沉淀与复用闭环</Text>
+          <Text style={{ fontSize: 16, color: '#F8FAFC' }}>外景实拍 → openSplat 训练</Text>
+          <Text style={{ fontSize: 16, color: '#F8FAFC' }}>↓</Text>
+          <Text style={{ fontSize: 16, color: '#F8FAFC' }}>SPZ / PLY / SPLT 资产入库</Text>
+          <Text style={{ fontSize: 16, color: '#F8FAFC' }}>↓</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8' }}>直播背景 · Demo 作品集 · 可售 3D 资产</Text>
+        </Box>
+        <Box style={{ flexDirection: 'column', gap: 8 }}>
+          <Text style={{ fontSize: 16, color: '#F8FAFC' }}><span style={{ color: '#F59E0B', fontWeight: 'bold' }}>一举三得：</span>Demo 燃料 + 可售资产 + 技术口碑</Text>
+          <Text style={{ fontSize: 16, color: '#94A3B8' }}>每个外景案例都是公开作品集，反向吸引文旅 / 地产 / 品牌 ToB 客户。</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>12 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

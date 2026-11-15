@@ -4,8 +4,10 @@
  */
 import React from 'react';
 import type { TemplateComponentProps } from '../../../types/template';
+import { useTranslation } from '../../../i18n';
 
 export const ImageBlock: React.FC<TemplateComponentProps> = ({ config }) => {
+  const { t } = useTranslation();
   const props = (config.props || {}) as Record<string, unknown>;
   const src = (props.src as string) || '';
   const alt = (props.alt as string) || '';
@@ -24,7 +26,7 @@ export const ImageBlock: React.FC<TemplateComponentProps> = ({ config }) => {
         alignItems: 'center',
         justifyContent: 'center',
       }}>
-        [图片区块 - 请在后台配置图片地址]
+        {t.template.imageBlockPlaceholder}
       </div>
     );
   }

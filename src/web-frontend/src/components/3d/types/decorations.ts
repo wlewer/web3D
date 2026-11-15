@@ -15,6 +15,7 @@
  */
 
 import type { DecorationConfig, ProductLabel } from '../engines/SceneDecoration';
+import type { Language } from '@/i18n';
 
 // ==================== 统一装饰控制协议 ====================
 
@@ -30,7 +31,7 @@ export interface DecorationControlProps {
   /** 标签数据 */
   products?: ProductLabel[];
   /** 语言 */
-  language?: 'zh-CN' | 'en-US';
+  language?: Language;
   /** 粒子大小（默认 0.3，范围 0.05~2.0） */
   particleSize?: number;
 }
@@ -71,15 +72,15 @@ export function buildDecorationConfig(
     platform: {
       enabled: effectiveShowPlatform,
     },
-    labels: (showLabels && products.length > 0)
+    labels: (showLabels !== false && products.length > 0)
       ? {
           enabled: true,
-          products: products.map(p => ({
-            id: p.id,
-            name: p.name,
-            nameEn: p.nameEn || p.name,
-            description: p.description,
-            descriptionEn: p.descriptionEn || p.description,
+          products: products.map((p, index) => ({
+            id: p.id || `label-${index}`,
+            name: p.name || p.nameZh || '',
+            nameEn: p.nameEn || p.nameZh || p.name || '',
+            description: p.description || '',
+            descriptionEn: p.descriptionEn || p.description || '',
             position: p.position || [0, 0, 0],
             color: p.color || '#667eea',
           })),

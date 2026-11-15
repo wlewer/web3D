@@ -102,7 +102,7 @@ export const GaussianCard = memo(function GaussianCard({
   const loadingTimedOutRef = useRef(false);
 
   // 语言判断（用于产品标签多语言）
-  const { language } = useTranslation();
+  const { language, t } = useTranslation();
   const isZh = useMemo(() => language === 'zh-CN', [language]);
 
   // ── 状态 ──
@@ -589,7 +589,7 @@ export const GaussianCard = memo(function GaussianCard({
       // 超时保护：25秒
       const timeout = setTimeout(() => {
         loadingTimedOutRef.current = true;
-        setError('模型加载超时');
+        setError(t.viewer.loadingTimeout);
         setLoading(false);
         createPlaceholder();
       }, 25000);
@@ -658,7 +658,7 @@ export const GaussianCard = memo(function GaussianCard({
         loadModel();
         animate();
       } else {
-        setError('3D 场景初始化失败');
+        setError(t.viewer.initFailed);
         setLoading(false);
       }
     }, 100);

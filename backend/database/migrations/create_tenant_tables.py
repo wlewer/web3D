@@ -23,9 +23,8 @@ def create_tenant_tables():
     """创建tenants和tenant_configs表，并为users表添加tenant_id列"""
     try:
         # 查找SQLite数据库路径（优先使用app配置中的数据库）
-        # 配置默认指向 ./web3d_test.db
+        # 配置默认指向 ./web3d.db
         db_candidates = [
-            backend_dir / "web3d_test.db",
             backend_dir / "web3d.db",
             backend_dir / "database" / "web3d.db",
         ]

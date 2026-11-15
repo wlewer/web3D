@@ -1,0 +1,55 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#F59E0B', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>真实作品案例（实拍重建 Demo）</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 40, height: 500 }}>
+      <Box style={{ width: 616, height: 467, borderRadius: 12, overflow: 'hidden', justifyContent: 'center' }}>
+        <Image src="assets/case_realwork.png" style={{ width: 616, height: 467, objectFit: 'contain' }} />
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'column', justifyContent: 'space-between' }}>
+        <Box>
+          <Text style={{ fontSize: 18, color: '#94A3B8', letterSpacing: 3 }}>已落地案例</Text>
+          <Text style={{ fontSize: 28, fontWeight: 'bold', color: '#F8FAFC', lineHeight: 1.3, marginTop: 10 }}>实拍场景<br />自由视角漫游</Text>
+        </Box>
+        <Box style={{ flexDirection: 'column', gap: 14, marginTop: 16 }}>
+          <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', marginTop: 8 }} />
+            <Text style={{ fontSize: 17, color: '#F8FAFC', lineHeight: 1.5 }}>真实场景多视角采集 → 3DGS 训练重建 → 可自由旋转 / 缩放漫游</Text>
+          </Box>
+          <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#06B6D4', marginTop: 8 }} />
+            <Text style={{ fontSize: 17, color: '#F8FAFC', lineHeight: 1.5 }}>点云级细节还原，真实光影与材质质感可见，非概念演示</Text>
+          </Box>
+          <Box style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+            <Box style={{ width: 8, height: 8, borderRadius: '50%', background: '#F59E0B', marginTop: 8 }} />
+            <Text style={{ fontSize: 17, color: '#F8FAFC', lineHeight: 1.5 }}>已在 Web 端与移动端流畅播放，支持高 / 中 / 低设备分级渲染</Text>
+          </Box>
+        </Box>
+        <Box style={{
+          marginTop: 16,
+          padding: 16,
+          background: 'rgba(245,158,11,0.12)',
+          borderRadius: 8,
+          borderLeft: '4px solid #F59E0B',
+        }}>
+          <Text style={{ fontSize: 18, color: '#F59E0B', fontWeight: 600, lineHeight: 1.4 }}>真实 Demo 比技术参数更有说服力——这就是我们能给帝师复刻的效果。</Text>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>13 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

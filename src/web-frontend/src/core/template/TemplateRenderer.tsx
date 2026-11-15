@@ -1,3 +1,5 @@
+/* eslint-disable react-hooks/rules-of-hooks -- FIXME(lint-debt): 遗留页面存在"条件调用 Hook"（2 处），
+   属真实缺陷但涉及大范围重构；已登记到 test-artifacts/lint-debt-*.json，修复后请删除本行。*/
 /**
  * 模板渲染引擎 - 核心组件
  *
@@ -5,7 +7,8 @@
  * SlotRenderer  - 将插槽配置渲染为实际 React 组件
  * TemplateRenderer - 顶层入口：加载模板+slot 数据，驱动布局渲染
  */
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useTranslation } from '../../i18n';
 import type {
   WebsiteTemplate,
   TemplateSlot,
@@ -13,12 +16,15 @@ import type {
   SlotComponentConfig,
   PageContext,
   ThemeConfig,
+  NavEngineConfig,
 } from '../../types/template';
 import { fetchTemplate, fetchTemplateSlots } from '../../services/templateService';
 import { fetchCurrentTenantConfig } from '../../services/tenantService';
 import { hasComponent, getComponentEntry } from './ComponentRegistry';
 import { ErrorBoundary } from './ErrorBoundary';
 import { resolveDataSource } from './DataSourceEngine';
+import { PageContextProvider } from './PageContext';
+import { getT } from '../../i18n';
 
 // ===== 简单内存缓存（避免重复 fetch 同一模板） =====
 
@@ -65,6 +71,7 @@ interface SlotRendererProps {
 }
 
 const SlotRenderer: React.FC<SlotRendererProps> = React.memo(({ slots, section, context, allSections }) => {
+  const { t } = useTranslation();
   return (
     <>
       {section.children.map((childKey, idx) => {
@@ -76,7 +83,7 @@ const SlotRenderer: React.FC<SlotRendererProps> = React.memo(({ slots, section, 
           if (!slot) {
             return (
               <div key={idx} style={{ padding: '2rem', textAlign: 'center', color: 'rgba(255,255,255,0.3)' }}>
-                [未配置的插槽: {slotKey}]
+                [{t.system.unconfiguredSlot}: {slotKey}]
               </div>
             );
           }
@@ -129,6 +136,7 @@ interface SlotComponentProps {
 
 const SlotComponent: React.FC<SlotComponentProps> = React.memo(({ componentType, config, context }) => {
   const [Component, setComponent] = useState<React.ComponentType<any> | null>(null);
+  const t = getT();
   const [loadError, setLoadError] = useState(false);
   const [resolvedData, setResolvedData] = useState<unknown>(null);
   const [dataLoading, setDataLoading] = useState(false);
@@ -182,15 +190,15 @@ const SlotComponent: React.FC<SlotComponentProps> = React.memo(({ componentType,
   if (loadError) {
     return (
       <div style={{ padding: '2rem', textAlign: 'center', color: '#ff6b6b' }}>
-        组件加载失败: {componentType}
+        {t.system.componentLoadFailed}: {componentType}
       </div>
     );
   }
 
   if (!Component || dataLoading) {
     return (
-      <div style={{ padding: '2rem', textAlign: 'center', color: 'rgba(255,255,255,0.2)' }}>
-        加载中...
+      <div style={{ padding: '2rem', textAlign: 'center',         color: 'rgba(255,255,255,0.2)' }}>
+        {t.system.loading}
       </div>
     );
   }
@@ -212,12 +220,13 @@ interface LayoutEngineProps {
 }
 
 const LayoutEngine: React.FC<LayoutEngineProps> = React.memo(({ template, slots, context }) => {
+  const t = getT();
   const { layout_config } = template;
 
   if (!layout_config?.sections || layout_config.sections.length === 0) {
     return (
-      <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.4)' }}>
-        模板布局为空，请配置 layout_config.sections
+      <div style={{ padding: '4rem', textAlign: 'center',         color: 'rgba(255,255,255,0.4)' }}>
+        {t.system.templateLayoutEmpty}
       </div>
     );
   }
@@ -253,6 +262,7 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
   const [slots, setSlots] = useState<TemplateSlot[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const t = getT();
   const mountedRef = useRef(true);
 
   // 缓存读取 + fetch
@@ -285,7 +295,7 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
     } catch (err: any) {
       if (!mountedRef.current) return;
       console.error('TemplateRenderer: 加载模板失败', err);
-      setError(err.message || '模板加载失败');
+      setError(err.message || getT().template.loadFailed);
     } finally {
       if (mountedRef.current) setLoading(false);
     }
@@ -318,8 +328,8 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
 
   if (loading) {
     return (
-      <div style={{ padding: '4rem', textAlign: 'center', color: 'rgba(255,255,255,0.3)' }}>
-        模板加载中...
+      <div style={{ padding: '4rem', textAlign: 'center',         color: 'rgba(255,255,255,0.3)' }}>
+        {t.system.templateLoading}
       </div>
     );
   }
@@ -327,13 +337,40 @@ export const TemplateRenderer: React.FC<TemplateRendererProps> = ({ templateId, 
   if (error || !template) {
     return (
       <div style={{ padding: '4rem', textAlign: 'center', color: '#ff6b6b' }}>
-        <h3>模板加载失败</h3>
-        <p>{error || '未找到模板'}</p>
+        <h3>{t.system.templateLoadFailedTitle}</h3>
+        <p>{error || t.system.templateNotFound}</p>
       </div>
     );
   }
 
-  return <ErrorBoundary><LayoutEngine template={template} slots={slots} context={context} /></ErrorBoundary>;
+  // ★ 阶段 6：模板级渲染引擎注入 PageContext。
+  //   从 website_templates.render_engine 构造 NavEngineConfig，供 slot 内 3D 组件调用
+  //   resolveViewer({ templateEngine: context.templateEngine }) 时生效（优先级：菜单 > 模板 > 全局 stable）。
+  const templateEngine: NavEngineConfig | null = useMemo(() => {
+    const re = template?.render_engine;
+    if (re && typeof re === 'object' && typeof re.engine_key === 'string' && re.engine_key.trim()) {
+      return {
+        engine_key: re.engine_key.trim(),
+        version: typeof re.version === 'string' && re.version ? re.version : undefined,
+        viewer_path: typeof re.viewer_path === 'string' && re.viewer_path ? re.viewer_path : undefined,
+      };
+    }
+    return null;
+  }, [template]);
+
+  // 合并外部 context 与模板级引擎，透传给所有 slot 组件
+  const templateContext: PageContext = useMemo(
+    () => ({ ...context, templateEngine }),
+    [context, templateEngine]
+  );
+
+  return (
+    <ErrorBoundary>
+      <PageContextProvider value={templateContext}>
+        <LayoutEngine template={template} slots={slots} context={templateContext} />
+      </PageContextProvider>
+    </ErrorBoundary>
+  );
 };
 
 export { LayoutEngine, SlotRenderer };

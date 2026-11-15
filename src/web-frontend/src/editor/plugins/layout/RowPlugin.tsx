@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Renderer =====
 
@@ -66,7 +67,7 @@ export const RowPlugin: IComponentPlugin = {
   category: ComponentCategory.LAYOUT,
   version: '1.0.0',
   icon: '↔️',
-  description: '水平Flex行容器，用于横向排列子组件',
+  description: tf('水平Flex行容器，用于横向排列子组件'),
 
   renderer: RowRenderer as React.FC<Record<string, unknown>>,
 

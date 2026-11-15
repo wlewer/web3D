@@ -7,28 +7,18 @@ echo   Web3D Backend 快速启动
 echo ========================================
 echo.
 
-REM 检查Python
-python --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [错误] 未检测到Python，请先安装Python 3.8+
+REM 检查Python（统一使用项目虚拟环境 .venv312，避免误用系统其他 Python 版本）
+if not exist "..\.venv312\Scripts\python.exe" (
+    echo [错误] 未找到项目虚拟环境 .venv312\Scripts\python.exe
+    echo   请先运行根目录的「启动本地开发.bat」创建虚拟环境并安装依赖
     pause
     exit /b 1
 )
-echo [✓] Python已安装
+echo [✓] 项目虚拟环境 .venv312 已就绪
 
-REM 检查虚拟环境
-if not exist "venv" (
-    echo [提示] 创建虚拟环境...
-    python -m venv venv
-)
-
-REM 激活虚拟环境
-echo [提示] 激活虚拟环境...
-call venv\Scripts\activate.bat
-
-REM 安装依赖
+REM 安装依赖（用虚拟环境内的 pip，不依赖 PATH 中的 python）
 echo [提示] 检查并安装依赖...
-pip install -r requirements.txt -q
+"..\.venv312\Scripts\pip.exe" install -r requirements.txt -q
 
 REM 检查.env文件
 if not exist ".env" (
@@ -64,4 +54,4 @@ echo.
 echo 按 Ctrl+C 停止服务器
 echo.
 
-python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+"..\.venv312\Scripts\python.exe" -m uvicorn app.main:app --host 0.0.0.0 --port 8000

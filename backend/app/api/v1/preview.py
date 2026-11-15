@@ -3,7 +3,7 @@ Web3D - 模型预览数据 API
 GET /api/v1/models/{id}/preview → 轻量点云数据
 GET /api/v1/models/{id}/lightweight-viewer → SuperSplat viewer URL（完整高斯渲染）
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.database import get_db
@@ -12,7 +12,7 @@ from app.services import preview_service
 from app.services import downsample_service
 from app.services import sog_service
 from loguru import logger
-import os, threading
+import os
 
 router = APIRouter(tags=["模型预览"])
 
@@ -66,6 +66,13 @@ async def get_model_preview(
         )
 
 
+# ★ 2026-10-11：viewer 引擎从 /app/supersplat-viewer/ 升级到 /app/supersplat-viewer26/
+#   并补上 &wb=1。理由（与小程序 utils/viewer.js 同源，避免两处事实不一致）：
+#     1) 旧引擎是 2026-08 版本，无四层微尘渐进、无 m26 移动端画质治理；
+#     2) viewer26 的 index.html 里 window.__wbM14 默认 **false**，只有 URL 带 ?wb=1
+#        才打开四层（backend/static/supersplat-viewer26/index.html:46）；
+#        不带 wb=1 就只是"换了壳"，观感和旧引擎一模一样。
+#   当前唯一消费方是微信小程序（mobile-apps/miniprogram/services/model.js）。
 @router.get("/models/{model_id}/lightweight-viewer")
 async def get_lightweight_viewer(
     model_id: str,
@@ -92,8 +99,8 @@ async def get_lightweight_viewer(
         # ===== SPZ 格式：直接指向源文件 =====
         if fmt == 'spz':
             viewer_url = (
-                f"/app/supersplat-viewer/index.html"
-                f"?content={model.model_url}&webgl"
+                f"/app/supersplat-viewer26/index.html"
+                f"?content={model.model_url}&webgl&wb=1"
             )
             return {
                 'ok': True,
@@ -111,8 +118,8 @@ async def get_lightweight_viewer(
             meta_url = sog_service.get_meta_json_url(model.model_url)
             if meta_url:
                 viewer_url = (
-                    f"/app/supersplat-viewer/index.html"
-                    f"?content={meta_url}&webgl"
+                    f"/app/supersplat-viewer26/index.html"
+                    f"?content={meta_url}&webgl&wb=1"
                 )
                 return {
                     'ok': True,
@@ -141,8 +148,8 @@ async def get_lightweight_viewer(
             preview_name = os.path.basename(preview_path) if preview_path else ''
 
             viewer_url = (
-                f"/app/supersplat-viewer/index.html"
-                f"?content=/static/previews/{preview_name}&webgl"
+                f"/app/supersplat-viewer26/index.html"
+                f"?content=/static/previews/{preview_name}&webgl&wb=1"
             )
 
             return {

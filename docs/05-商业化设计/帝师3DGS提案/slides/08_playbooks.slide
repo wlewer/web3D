@@ -1,0 +1,77 @@
+<Slide>
+  <Box style={{
+    width: '1280px',
+    height: '720px',
+    background: '#0F172A',
+    padding: '20px 64px 20px 64px',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+  }}>
+    <Box style={{ height: 100, justifyContent: 'center', flexDirection: 'column' }}>
+      <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+        <Box style={{ width: 6, height: 36, background: '#06B6D4', borderRadius: 3 }} />
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#F8FAFC' }}>7 大交互玩法</Text>
+      </Box>
+    </Box>
+    <Box style={{ flexDirection: 'row', gap: 36, height: 500 }}>
+      <Box style={{
+        width: 360,
+        height: 500,
+        padding: 32,
+        borderRadius: 16,
+        background: 'linear-gradient(135deg, #06B6D4 0%, #3B82F6 100%)',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+      }}>
+        <Box>
+          <Text style={{ fontSize: 18, color: 'rgba(255,255,255,0.75)' }}>粉丝交互设计</Text>
+          <Text style={{ fontSize: 36, fontWeight: 'bold', color: '#FFFFFF', lineHeight: 1.2, marginTop: 16 }}>围绕<br />「在场感」<br />设计</Text>
+        </Box>
+        <Box style={{ padding: 16, background: 'rgba(255,255,255,0.15)', borderRadius: 8 }}>
+          <Text style={{ fontSize: 18, color: '#FFFFFF', lineHeight: 1.4 }}>所有功能都让观众觉得自己在场，技术服务于参与感，而非炫技。</Text>
+        </Box>
+      </Box>
+      <Box style={{ flex: 1, height: 500, flexDirection: 'row', gap: 24 }}>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 12 }}>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #3B82F6' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>01 自由视角看货</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>360° 旋转查看佛珠纹理、摆件细节 → 停留时长↑</Text>
+          </Box>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #06B6D4' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>02 商品热点锚定</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>点击 3D 模型 hotspot 弹出商品卡片 → 转化路径缩短</Text>
+          </Box>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #F59E0B' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>03 弹幕空间化</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>弹幕锚定到 3D 空间位置 → 互动率 ↑，直播间热度 ↑</Text>
+          </Box>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #3B82F6' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>04 投票控镜</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>观众投票决定下一视角 / 外景点 → 参与感↑</Text>
+          </Box>
+        </Box>
+        <Box style={{ flex: 1, flexDirection: 'column', gap: 12 }}>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #06B6D4' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>05 数字分身联动</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>帝师 3D 分身走动讲解 → IP 曝光翻倍，多场景同时开播</Text>
+          </Box>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #F59E0B' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>06 空间化礼物特效</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>打赏触发 3D 粒子 / 光效 → 打赏仪式感↑</Text>
+          </Box>
+          <Box style={{ padding: 12, background: '#1E293B', borderRadius: 8, borderLeft: '3px solid #3B82F6' }}>
+            <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#F59E0B' }}>07 多人同场</Text>
+            <Text style={{ fontSize: 15, color: '#94A3B8', marginTop: 4 }}>观众 avatar 进入同一 3D 直播间 → 从看播变逛播</Text>
+          </Box>
+          <Box style={{ padding: 12, background: 'rgba(245,158,11,0.12)', borderRadius: 8, border: '1px solid rgba(245,158,11,0.3)' }}>
+            <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#F59E0B', textAlign: 'center' }}>核心目标：让观众「在场」</Text>
+          </Box>
+        </Box>
+      </Box>
+    </Box>
+    <Box style={{ height: 60, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>帝师 × 3DGS 合作方案</Text>
+      <Text style={{ fontSize: 14, color: '#64748B' }}>08 / 17</Text>
+    </Box>
+  </Box>
+</Slide>

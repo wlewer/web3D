@@ -1,0 +1,58 @@
+{
+  "$schema": "viewer-bridge-config/v1",
+  "engineKey": "supersplat-next",
+  "displayName": "官方 supersplat 1.29（LOD 流式）",
+  "version": "v1.29.0",
+  "viewerPath": "/app/supersplat-viewer-next/index.html",
+  "notes": "官方内核适配层。官方升级时：新建同结构目录（如 supersplat-next-130）+ 改本文件，product 侧只改灰度指向，不改业务代码。",
+
+  "capabilities": {
+    "camera": { "native": false, "via": "settings", "note": "官方不认 ?camera=，由本层翻译成 settings.cameras[0].initial" },
+    "modelTransform": { "native": false, "via": "cameraCompensation", "note": "把模型变换预乘到相机（官方不应用该变换）" },
+    "poster": { "native": true, "via": "query", "note": "?poster= 官方原生支持（加载期模糊占位）" },
+    "posterGuard": { "native": false, "via": "injectedScript", "note": "加载未完成不撤海报，避免黑洞" },
+    "budget": { "native": true, "via": "query", "note": "?budget=<百万高斯>" },
+    "fourLayerProgressive": { "native": false, "via": "none", "note": "L1→L4 为 viewer26 私有；官方用原生流式，无此能力" },
+    "spz": { "native": false, "via": "experimentalBridge", "note": "官方无 .spz 解析器；靠 spz-bridge.js（实验）" },
+    "cameraProxyProtocol": { "native": false, "via": "none", "note": "官方不接受 viewer26 的 camera:subscribe 私有消息；交互交给内核自身" }
+  },
+
+  "paramMap": {
+    "content": { "to": "content", "type": "url", "passThrough": true },
+    "poster": { "to": "poster", "type": "url", "passThrough": true },
+    "budget": { "to": "budget", "type": "number", "passThrough": true },
+    "noui": { "to": "noui", "type": "bool", "passThrough": true },
+    "noanim": { "to": "noanim", "type": "bool", "passThrough": true },
+    "camera": { "to": "settings.cameras[0].initial", "type": "cameraJson", "passThrough": false },
+    "modelTransform": { "to": "settings (premultiplied)", "type": "transformJson", "passThrough": false },
+    "settings": { "to": "settings", "type": "url", "passThrough": true },
+    "wb": { "to": null, "type": "ignored", "passThrough": false }
+  },
+
+  "alwaysInject": { "posterguard": 1 },
+
+  "fallback": {
+    "onMissingParser": "/app/supersplat-viewer26/index.html",
+    "onLoadTimeoutMs": 25000,
+    "note": "官方打不开（如 .spz 且桥接失败）时，父页可回退 viewer26"
+  },
+
+  "defaults": {
+    "settings": {
+      "version": 2,
+      "tonemapping": "aces",
+      "highPrecisionRendering": false,
+      "background": { "color": [0, 0, 0] },
+      "postEffectSettings": {
+        "sharpness": { "enabled": true, "amount": 0.3 },
+        "bloom": { "enabled": true, "intensity": 0.2, "blurLevel": 2 },
+        "grading": { "enabled": false, "brightness": 0, "contrast": 1, "saturation": 1, "tint": [1, 1, 1] },
+        "vignette": { "enabled": true, "intensity": 0.15, "inner": 0.3, "outer": 0.75, "curvature": 1 },
+        "fringing": { "enabled": false, "intensity": 0.5 }
+      },
+      "animTracks": [],
+      "annotations": [],
+      "startMode": "default"
+    }
+  }
+}

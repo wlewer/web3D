@@ -5,6 +5,7 @@
 import React from 'react';
 import type { IComponentPlugin } from '../../types/plugin';
 import { ComponentCategory } from '../../types/plugin';
+import { tf } from '@/i18n/dict';
 
 // ===== Style Variants =====
 
@@ -127,12 +128,12 @@ export const ButtonBlockPlugin: IComponentPlugin = {
   category: ComponentCategory.BASIC_UI,
   version: '1.0.0',
   icon: '🔘',
-  description: '按钮组件，支持primary/secondary/outline/ghost/link多种样式变体',
+  description: tf('按钮组件，支持primary/secondary/outline/ghost/link多种样式变体'),
 
   renderer: ButtonBlockRenderer as React.FC<Record<string, unknown>>,
 
   defaultConfig: {
-    text: '按钮',
+    text: tf('按钮'),
     variant: 'primary',
     size: 'medium',
     link: '',
