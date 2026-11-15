@@ -58,10 +58,16 @@ export interface CaptureViewportHandle {
   setRigActive: (index: number) => void;
   /** 4D 采集完成：整圈机位全部标成「已拍」 */
   setRigAllDone: () => void;
-  /** 诊断：当前画布上摆了多机位阵列没有、共几台、正在出帧的是第几台、闪烁灯是否开启 */
-  getRigVizInfo: () => { cams: number; active: number; blink: boolean };
+  /** 诊断：画布机位台数 / 正在出帧序号 / 闪烁灯 / 俯仰层数（ring=1，dome≥2） */
+  getRigVizInfo: () => { cams: number; active: number; blink: boolean; tiers: number };
   /** ★ 4D 录制中：每台机位的蓝色光点闪烁（呼吸灯），直观看到「哪几台在录、哪台正在出帧」 */
   setRigBlink: (on: boolean) => void;
+  /**
+   * ★ 4D 预览专用：全体固定机位同时呼吸闪烁，**不轮转高亮、不移动任何相机**。
+   * 与 3D 预览（单机绕行）彻底区分：预览里有"一台亮着的相机在逐层走"就是错的
+   * （用户实测："还是一个镜头从下到上环绕每一层"）。
+   */
+  setRigPreview: (on: boolean) => void;
   /** 第三人称执行层：把轨迹机位投影到「观察相机」的归一化屏幕坐标（0~1） */
   projectTrajectory: () => {
     points: { x: number; y: number; visible: boolean }[];
@@ -403,6 +409,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
+  /** 画布阵列的俯仰层数（ring=1 / dome≥2）：诊断用，验证「平面/球面切换画布真的变了」 */
+  const rigTiersRef = useRef(0);
   /** 整圈已拍完（闪烁结束后据此恢复"已拍"态而不是待拍态） */
   const rigDoneRef = useRef(false);
   /** ★ 机位闪烁灯开关：录制/预览时每台相机整机呼吸闪烁（一眼看出「每台都在各自位置录」） */
@@ -861,8 +869,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         const action = actionRef.current;
         if (mixer && action) {
           const dur = action.getClip().duration;
-          // 时间轴长于 clip 时按 clip 循环取模；setTime 内部会把 action.time 归零再推进 t，天然确定性
-          mixer.setTime(dur > 0 ? tSec % dur : tSec);
+          // ★ 时间轴长于 clip 时**钳制在末姿态**，不取模循环：
+          //   tSec % dur 会在循环边界让模型从末帧瞬间跳回首帧（用户实测"录制 4D 模型跳动"），
+          //   那种硬切写进素材就是无法解释的瞬移。播完保持末姿态是诚实且可复现的行为。
+          //   setTime 内部会把 action.time 归零再推进 t，天然确定性。
+          mixer.setTime(dur > 0 ? Math.min(Math.max(tSec, 0), dur) : tSec);
         }
       } else if (cfg.source === 'procedural') {
         applyProceduralAt(tSec);
@@ -1035,6 +1046,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         }
       }
       rigMarkersRef.current = markers;
+      rigTiersRef.current = new Set(cams.map((c) => c.pose.elevationDeg)).size;
       vizPosesRef.current = cams.map((c) => c.pose);
       vizProgressRef.current = null;
       // 4D 没有「绕行采集相机」这台对象，置空避免 setTrajectoryProgress 误移动它
@@ -1053,7 +1065,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       rigMarkersRef.current.forEach((m) => m.setState('done'));
     },
     getRigVizInfo() {
-      return { cams: rigMarkersRef.current.length, active: rigActiveRef.current, blink: rigBlinkRef.current };
+      return {
+        cams: rigMarkersRef.current.length,
+        active: rigActiveRef.current,
+        blink: rigBlinkRef.current,
+        tiers: rigTiersRef.current,
+      };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */
     setRigBlink(on: boolean) {
@@ -1062,6 +1079,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         rigMarkersRef.current.forEach((m, i) => {
           m.restore(rigDoneRef.current ? 'done' : i === rigActiveRef.current ? 'active' : 'idle');
         });
+      }
+    },
+    /** 4D 预览：所有相机同时闪、无"当前机位"高亮轮转（高亮轮转只在真实录制里有意义） */
+    setRigPreview(on: boolean) {
+      rigBlinkRef.current = on;
+      if (on) {
+        rigActiveRef.current = -1;   // -1 = 没有任何一台是"唯一亮着"的
+        rigDoneRef.current = false;
+        rigMarkersRef.current.forEach((m) => m.setState('idle'));
+      } else {
+        rigMarkersRef.current.forEach((m) => m.restore('idle'));
       }
     },
     projectTrajectory() {

@@ -472,10 +472,26 @@
   z-index: 5;
 }
 .oc-frames-rail { display: flex; flex-direction: column; gap: 8px; }
-.oc-frames-rail-title {
-  font-size: 11px; color: #8fa3b8; letter-spacing: 1.5px;
-  text-align: center; line-height: 16px;
+/* ★ 图标化终态：只留 ZIP / MP4 两个纯图标（文案/计数/「固定在右侧」提示都是浪费——用户定调） */
+.oc-frames-rail.is-icons { gap: 6px; }
+.oc-frames-rail-icon {
+  width: 34px; height: 34px; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 16px; cursor: pointer;
+  color: #cfe2ff; background: rgba(47, 129, 247, 0.16);
+  border: 1px solid rgba(47, 129, 247, 0.45);
 }
+.oc-frames-rail-icon:hover:not(:disabled) { background: rgba(47, 129, 247, 0.3); color: #fff; }
+.oc-frames-rail-icon:disabled { opacity: 0.4; cursor: not-allowed; }
+.oc-frames-rail-icon.is-video {
+  color: #ffd08a; background: rgba(255, 181, 71, 0.14);
+  border-color: rgba(255, 181, 71, 0.42);
+}
+.oc-frames-rail-icon.is-video:hover:not(:disabled) { background: rgba(255, 181, 71, 0.28); color: #ffe4b8; }
+/* 旧文案元素（保留类名防外部引用，内容已移除） */
+.oc-frames-rail-title,
+.oc-frames-rail-meta,
+.oc-frames-rail-hint { display: none; }
 .oc-frames-rail-item { width: 100%; }
 .oc-frames-rail-btn {
   height: 38px; padding: 0 4px;
@@ -489,12 +505,23 @@
 .oc-frames-rail-btn.is-video:hover:not(:disabled) {
   background: rgba(47, 129, 247, 0.24); color: #fff;
 }
-.oc-frames-rail-meta {
-  font-size: 11px; color: #9fb0c0; text-align: center;
-  padding-top: 7px; border-top: 1px solid rgba(120, 160, 220, 0.14);
-  font-variant-numeric: tabular-nums;
+
+/* ★ 抽屉两页签：帧列表 / 按机位导出（消除「清单+网格」上下堆叠的错乱感） */
+.oc-drawer-tabs {
+  display: flex; gap: 4px; margin-bottom: 10px;
+  padding: 2px; border-radius: 9px;
+  background: rgba(120, 160, 220, 0.08);
 }
-.oc-frames-rail-hint { font-size: 10px; color: #6b7a8a; text-align: center; line-height: 13px; }
+.oc-drawer-tab {
+  flex: 1; padding: 5px 0; border-radius: 7px;
+  font-size: 11.5px; font-weight: 600; cursor: pointer;
+  color: #9fb0c0; background: transparent; border: none;
+}
+.oc-drawer-tab:hover:not(.is-active) { color: #d5dde6; }
+.oc-drawer-tab.is-active {
+  color: #fff; background: #2f81f7;
+  box-shadow: 0 1px 4px rgba(47, 129, 247, 0.4);
+}
 
 /* ===== 录制设置弹框（对齐 dx.gl 深色参数面板） ===== */
 .oc-rec-wrap .ant-modal-content {
@@ -653,6 +680,14 @@
 .oc-rec-hint-q { font-size: 13px; color: #5d6b7a; cursor: help; }
 .oc-rec-hint-q:hover { color: #4da3ff; }
 .oc-rec-hint-q.is-warn { color: #ffb547; }
+/* ★ 估算文字 + ⓘ 绑成一个 nowrap 组：ⓘ 永不单独跨行（用户实测反馈）。
+   文字过长时在组内省略，ⓘ 恒定可见 */
+.oc-est-text {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; max-width: 100%; overflow: hidden;
+}
+.oc-est-text .oc-est-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-est-text .oc-rec-hint-q { flex: 0 0 auto; }
 /* 标题栏移除后页签贴顶：压缩 body 顶部留白 */
 .oc-rec-wrap .ant-modal-header { display: none; }
 .oc-rec-wrap .ant-modal-body { padding-top: 14px; }

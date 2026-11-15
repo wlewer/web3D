@@ -275,6 +275,20 @@ function RigPanel({
               {RIG_DURATION_OPTIONS.map((s) => (
                 <Pill key={s} active={rig.durationSec === s} onClick={() => setRig((p) => ({ ...p, durationSec: s }))}>{s}s</Pill>
               ))}
+              {/* ★ 自由时长（用户定调）：档位外的时长直接输——长表演（如 34.88s 的舞蹈 clip）
+                  不再被 8s 卡死；1~600s（10 分钟）。超出帧上限会自动截断时刻并有 ⓘ 提示 */}
+              <InputNumber
+                size="small"
+                min={1}
+                max={600}
+                value={rig.durationSec}
+                onChange={(v) => {
+                  const n = Number(v ?? 0);
+                  if (Number.isFinite(n) && n >= 1 && n <= 600) setRig((p) => ({ ...p, durationSec: n }));
+                }}
+                title={t('rig.durationHint')}
+                style={{ width: 58 }}
+              />
             </div>
           </Cell>
           <Cell label={t('rig.timeline')}>
@@ -348,7 +362,7 @@ function RigPanel({
         )}
       </div>
 
-      {/* 估算条里顺带放「导出方式」：不额外占一行，720p 下仍然一屏排完、不出现滚动条 */}
+      {/* 估算条里顺带放「导出方式」+ ⓘ 提示：单行排完，ⓘ 绝不跨行（用户实测反馈） */}
       <div className={'oc-rec-est' + (heavy ? ' is-heavy' : '')}>
         <span className="oc-est-pills">
           <Pill active={exportMode === 'merged'} onClick={() => setExportMode('merged')}>{t('rig.exportMerged')}</Pill>
@@ -366,29 +380,29 @@ function RigPanel({
           )}
         </span>
         <span className="oc-est-text">
-          {exportMode === 'perCamera'
-            ? t('rig.perCamEst', { cams: plan.cams, moments: plan.moments })
-            : t('rig.total', { cams: plan.cams, moments: plan.moments, frames: plan.frames })}
-          {' · '}{t('rec.memory', { v: memText })}
+          <span className="oc-est-msg">
+            {exportMode === 'perCamera'
+              ? t('rig.perCamEst', { cams: plan.cams, moments: plan.moments })
+              : t('rig.total', { cams: plan.cams, moments: plan.moments, frames: plan.frames })}
+            {' · '}{t('rec.memory', { v: memText })}
+          </span>
+          {/* 边界提示收进 ⓘ（悬停显示全文）：与估算文字绑死在一个 nowrap 组里，永不单独跨行 */}
+          <Tooltip
+            title={plan.truncated
+              ? t('rig.truncated', { n: RIG_MAX_FRAMES })
+              : exportMode === 'perCamera'
+                ? t('rig.perCamHint')
+                : motion.source === 'procedural'
+                  ? t('rig.procHint')
+                  : motion.source === 'skeletal'
+                    ? t('rig.skeletalHint')
+                    : t('rig.staticWarn')}
+            placement="topRight"
+          >
+            <InfoCircleOutlined className={'oc-rec-hint-q is-inline' + (plan.truncated ? ' is-warn' : '')} />
+          </Tooltip>
         </span>
       </div>
-      {/* 边界提示收进 ⓘ 图标（悬停显示全文）——整行文字浪费空间（用户实测反馈） */}
-      <Tooltip
-        title={plan.truncated
-          ? t('rig.truncated', { n: RIG_MAX_FRAMES })
-          : exportMode === 'perCamera'
-            ? t('rig.perCamHint')
-            : motion.source === 'procedural'
-              ? t('rig.procHint')
-              : motion.source === 'skeletal'
-                ? t('rig.skeletalHint')
-                : t('rig.staticWarn')}
-        placement="right"
-      >
-        <InfoCircleOutlined
-          className={'oc-rec-hint-q' + (plan.truncated ? ' is-warn' : '')}
-        />
-      </Tooltip>
     </>
   );
 }
@@ -573,11 +587,15 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               </div>
 
               <div className={'oc-rec-est' + (height >= 2160 ? ' is-heavy' : '')}>
-                {t('rec.est', { n: estFrames, w: dims.w, h: dims.h })} · ≈{estTimeText} · {t('rec.memory', { v: memText })}
+                <span className="oc-est-text">
+                  <span className="oc-est-msg">
+                    {t('rec.est', { n: estFrames, w: dims.w, h: dims.h })} · ≈{estTimeText} · {t('rec.memory', { v: memText })}
+                  </span>
+                  <Tooltip title={height >= 2160 ? `${t('rec.heavyHint')} ` : (output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint'))} placement="topRight">
+                    <InfoCircleOutlined className="oc-rec-hint-q is-inline" />
+                  </Tooltip>
+                </span>
               </div>
-              <Tooltip title={height >= 2160 ? `${t('rec.heavyHint')} ` : (output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint'))} placement="right">
-                <InfoCircleOutlined className="oc-rec-hint-q" />
-              </Tooltip>
             </>
           ) : (
             <RigPanel rig={rig} setRig={setRig} motion={motion} setMotion={setMotion}
