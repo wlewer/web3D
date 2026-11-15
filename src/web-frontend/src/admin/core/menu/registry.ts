@@ -34,6 +34,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/settings/streaming-test': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.StreamingTestPage }))),
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
+  // [HONGYANG] 宏阳独立模块：模型环绕录制抽帧（与 video-imgs 同级，零官方耦合）
+  '/admin/media/orbit-capture': React.lazy(() => import('../../modules/hongyang/orbit-capture/OrbitCapturePage').then(m => ({ default: m.OrbitCapturePage }))),
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
@@ -89,6 +91,8 @@ export const componentKeyToRoute: Record<string, string> = {
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
   VideoToImgsPage: '/admin/media/video-imgs',
+  // [HONGYANG] 宏阳模块入口 key（后端 nav_menus 可挂此 component_key）
+  OrbitCapture: '/admin/media/orbit-capture',
   MobileManagement: '/admin/mobile',
   DashboardTemplates: '/admin/dashboard-templates',
   UIArchitecture: '/admin/ui-architecture',

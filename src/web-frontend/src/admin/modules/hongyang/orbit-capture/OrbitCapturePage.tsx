@@ -1,0 +1,1001 @@
+// 环绕录制抽帧 · 主页面（HONGYANG 独立模块，零官方改动）
+// 布局：世界网格视口(中) + 左栏图标条 + 右面板(对应左侧按钮) + 顶画幅胶囊 + 底录制条 + 抽帧列表抽屉。
+// ★ 交互定调：录制弹框只保存参数；底栏最左第一个「开始录制」是唯一开拍入口。
+// ★ 视觉定调：第三人称视角 —— 观察相机不动、模型居中静止，蓝色采集相机绕模型球面执行抽帧；
+//   黄色=计划机位/轨迹环，蓝色=已执行抽帧，当前执行机位亮蓝。
+// ★ 取景定调：抽帧时按「行业采集规范」自动取景（首帧实测覆盖率 → 反推距离），并逐帧质检。
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { message } from 'antd';
+import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
+import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments } from './core/trajectory';
+import {
+  runCapture, runRigCapture, releaseFrames, aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES, type CaptureSignal,
+} from './core/extractor';
+import { buildDatasetZip, buildRigCameraZip, buildRigDatasetZip, buildRigPerCameraZips, datasetFilename } from './core/zip';
+import { triggerDownload } from './core/download';
+import { buildQualityReport, reportSummary } from './core/quality';
+import { buildVideoFromFrames, detectVideoSupport } from './core/video';
+import type { CaptureViewportHandle } from './CaptureViewport';
+import { CaptureViewport } from './CaptureViewport';
+import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
+import { RightPanel } from './Panels';
+import { FramesDrawer } from './FramesDrawer';
+import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
+import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES } from './core/rig';
+import type { MotionClip, MotionSettings } from './core/motion';
+import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
+import { useOrbitT } from './i18n';
+import './OrbitCapturePage.css';
+
+/** ★ 默认轨迹 = 「行业标准」预设：±45° 四层、层间 30°、每圈 24 张（重叠 ≈81%），约 80 帧。
+ *  依据公开采集规范（每圈 18~36 张、重叠 ≥70%、层间 30~45°），详见 DESIGN.md §16。 */
+const DEFAULT_TRAJ: TrajectoryConfig = {
+  mode: 'spherical',
+  bandGapDeg: 30,
+  samplesPerRing: 24,
+  elevationMinDeg: -45,
+  elevationMaxDeg: 45,
+  fibonacciCount: 200,
+  radiusScale: 1, // ★ 语义：全貌安全距离 × 系数（1.0 = 刚好全貌入镜）
+  azimuthSpanDeg: 360, // 360 = 整圈 / 180 = 半圈
+};
+
+const DEFAULT_OPTIONS: CaptureOptions = {
+  background: '#000000',
+  hideGridOnCapture: true,
+  lighting: { ambient: 1, key: 1 },
+  aspect: '16:9',
+  captureHeight: 720,
+  fovDeg: 50,
+};
+
+/** 未打开过录制设置弹框时的默认参数：直接点「开始录制」也能跑完整链路 */
+const DEFAULT_REC: RecSettings = {
+  mode: '3dgs',
+  output: 'frames',
+  height: DEFAULT_OPTIONS.captureHeight,
+  aspect: DEFAULT_OPTIONS.aspect,
+  format: 'png',
+  fps: 30,
+  video: false,
+  transparent: false,
+  rig: defaultRig(),
+  motion: defaultMotion(),
+  exportMode: 'perCamera',
+  camVideo: false,
+};
+
+const FOV_DEG = 50;
+
+export function OrbitCapturePage() {
+  const t = useOrbitT();
+  const viewportRef = useRef<CaptureViewportHandle>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<CaptureSignal>({ cancelled: false, paused: false, limitHit: false });
+  const progressStartedAtRef = useRef(0);
+  /** 抽帧开始瞬间的轨迹配置快照：打包时写进 metadata，避免抽帧后改参数导致素材与配置不符 */
+  const captureTrajRef = useRef<TrajectoryConfig | null>(null);
+  /** 最近 8 帧的完成时间戳：ETA 用滑动平均，避免冷启动首帧把剩余时间放大到几十分钟 */
+  const frameTimesRef = useRef<number[]>([]);
+  /** ★ 弹框保存下来的参数：只有底栏「开始录制」会读它，弹框本身绝不触发抽帧 */
+  const recSettingsRef = useRef<RecSettings>(DEFAULT_REC);
+
+  const [tab, setTab] = useState<TabKey>('model');
+  const [modelKind, setModelKind] = useState<ModelKind>('gaussian');
+  const [modelUrl, setModelUrl] = useState('');
+  const [modelLoading, setModelLoading] = useState(false);
+  const [currentModelLabel, setCurrentModelLabel] = useState('');
+  const [modelLoaded, setModelLoaded] = useState(false);
+
+  const [traj, setTraj] = useState<TrajectoryConfig>(DEFAULT_TRAJ);
+  const [options, setOptionsState] = useState<CaptureOptions>(DEFAULT_OPTIONS);
+  const [gridOn, setGridOn] = useState(true);
+
+  const [previewing, setPreviewing] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0, startedAt: 0, el: 0, az: 0 });
+  const [frames, setFrames] = useState<CapturedFrame[]>([]);
+  /** 帧的权威引用：替换批次时先 revoke 上一批缩略图 objectURL，避免 4K 批次内存泄漏 */
+  const framesRef = useRef<CapturedFrame[]>([]);
+  const replaceFrames = useCallback((next: CapturedFrame[]) => {
+    releaseFrames(framesRef.current);
+    framesRef.current = next;
+    setFrames(next);
+  }, []);
+  useEffect(() => () => releaseFrames(framesRef.current), []);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [packaging, setPackaging] = useState(false);
+  const [videoing, setVideoing] = useState(false);
+  const videoSupport = useMemo(() => detectVideoSupport(), []);
+  const [recModalOpen, setRecModalOpen] = useState(false);
+  /** 上次保存的录制模式：4D 时轨迹可视化改为「固定机位点」，且不显示环绕执行层 */
+  const [recMode, setRecMode] = useState<RecMode>('3dgs');
+  /** 保存一次 4D 配置 +1：rig 存在 ref 里，靠它触发轨迹/机位可视化重建 */
+  const [rigVer, setRigVer] = useState(0);
+  /** 当前模型解析出的 glTF 动画片段（0 段 = 没有骨骼动画，4D 只能走程序化） */
+  const [motions, setMotions] = useState<MotionClip[]>([]);
+  const [transformMode, setTransformMode] = useState<'none' | 'rotate' | 'translate'>('none');
+  const [boundsVer, setBoundsVer] = useState(0);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  /** 第三人称执行层投影：录制中观察相机可拖拽，按 80ms 节流跟随相机刷新 */
+  const [execProj, setExecProj] = useState<ReturnType<CaptureViewportHandle['projectTrajectory']> | null>(null);
+  /**
+   * ★ 模型自转（顶栏按钮，默认关）。
+   * 用途：手表表针、局部动态这类「主体几乎不动」的资产，开自转后模型绕 Y 轴转起来，
+   * 4D 的时间维度就真实存在了。实现上直接复用「程序化」动态来源（spin 0.125 圈/s），
+   * 所以导出的 metadata 会诚实地写 motion_source: procedural —— 不冒充真实拍摄的运动。
+   */
+  const [autoSpin, setAutoSpin] = useState(false);
+  /** 开自转前的动态来源（关掉时恢复）：通常是骨骼 clip 或 static */
+  const savedMotionRef = useRef<MotionSettings | null>(null);
+
+  const estFrames = useMemo(() => estimateFrameCount(traj), [traj]);
+  /**
+   * 底栏显示的总数必须跟「当前要执行的那件事」一致：
+   *   3DGS = 环绕轨迹帧数；4D = 机位 × 时刻。否则 24 台 × 20 时刻的配置会显示 0/80，看着就不对。
+   */
+  const plannedFrames = useMemo(
+    () => (recMode === '4dgs' ? rigMomentPlan(recSettingsRef.current.rig).frames : estFrames),
+    [recMode, estFrames, rigVer],
+  );
+
+  useEffect(() => { setProgress((p) => ({ ...p, total: plannedFrames })); }, [plannedFrames]);
+  useEffect(() => { if (viewportRef.current) viewportRef.current.setGridVisible(gridOn); }, [gridOn]);
+  // 灯光强度同步（画质面板滑杆/预设 → 视口三件套灯光）
+  useEffect(() => {
+    const l = options.lighting ?? { ambient: 1, key: 1 };
+    viewportRef.current?.setLighting(l.ambient, l.key);
+  }, [options.lighting]);
+
+  // 模型加载后 / 轨迹变化时刷新「俯仰带」可视化
+  // ★ 轨迹点与真实拍摄机位一致：按 FOV + 当前画幅套用全貌安全距离（竖幅自动更远）
+  // ★ 4D 模式：可视化的是「固定机位阵列」，与环绕轨迹是两回事，绝不能混画
+  useEffect(() => {
+    const vp = viewportRef.current;
+    const b = vp?.getBounds();
+    if (!vp || !b || !modelLoaded) { vp?.clearTrajectoryViz(); return; }
+    const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
+    if (recMode === '4dgs') {
+      // ★ 4D 画的是「固定阵列」：N 台相机全部摆出来并固定，不是环绕轨迹 + 一台飞行相机
+      const cams = rigPoseList(recSettingsRef.current.rig, b, dist);
+      vp.showRigViz(cams);
+      return;
+    }
+    const poses = planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist));
+    vp.showTrajectoryViz(poses, ringSegments(b, traj, dist));
+  }, [traj, modelLoaded, boundsVer, options.aspect, options.fovDeg, recMode, rigVer]);
+
+  const onModelLoaded = useCallback(() => {
+    setModelLoading(false);
+    setModelLoaded(true);
+    setCurrentModelLabel((u) => u || t('model.none'));
+    message.success(t('msg.modelLoaded'));
+  }, [t]);
+
+  const onError = useCallback((msg: string) => {
+    setModelLoading(false);
+    message.error(`${t('msg.modelLoadFail')}: ${msg}`);
+  }, [t]);
+
+  // 按扩展名自动纠正模型类型：.spz/.splat 一定是高斯，.glb/.gltf/.obj 一定是网格（.ply 有歧义，尊重用户选择）
+  const detectKind = useCallback((u: string, k: ModelKind): ModelKind => {
+    const lower = u.toLowerCase();
+    if (lower.endsWith('.spz') || lower.endsWith('.splat')) return 'gaussian';
+    if (lower.endsWith('.glb') || lower.endsWith('.gltf') || lower.endsWith('.obj')) return 'mesh';
+    return k;
+  }, []);
+
+  const loadByUrl = useCallback(async () => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    if (!modelUrl.trim()) { message.warning(t('msg.noModel')); return; }
+    const effKind = detectKind(modelUrl.trim(), modelKind);
+    setModelKind(effKind);
+    setModelLoading(true);
+    setCurrentModelLabel(modelUrl.split('/').pop() || modelUrl);
+    setModelLoaded(false);
+    await viewportRef.current?.loadModel(modelUrl.trim(), effKind, modelUrl.trim());
+  }, [modelUrl, modelKind, detectKind, t, recording]);
+
+  const loadByFile = useCallback(async (file: File) => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    const url = URL.createObjectURL(file);
+    const effKind = detectKind(file.name, modelKind);
+    setModelKind(effKind);
+    setModelLoading(true);
+    setCurrentModelLabel(file.name);
+    setModelLoaded(false);
+    await viewportRef.current?.loadModel(url, effKind, file.name);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }, [modelKind, detectKind, t, recording]);
+
+  const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }) => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    if (!m.modelUrl) { message.warning(t('msg.noModel')); return; }
+    const effKind = detectKind(m.modelUrl, modelKind);
+    setModelKind(effKind);
+    setModelUrl(m.modelUrl);
+    setModelLoading(true);
+    setCurrentModelLabel(m.name);
+    setModelLoaded(false);
+    await viewportRef.current?.loadModel(m.modelUrl, effKind, m.modelUrl || m.name);
+  }, [modelKind, detectKind, t, recording]);
+
+  /** 打包元数据：把内参/背景/相机距离 + 抽帧当时的完整轨迹配置写入，保证素材可精确复现 */
+  const datasetOpts = useCallback((o: CaptureOptions) => {
+    const b = viewportRef.current?.getBounds();
+    const snapshot = captureTrajRef.current ?? traj;
+    return {
+      modelUrl: currentModelLabel || 'model',
+      fovDeg: o.fovDeg ?? FOV_DEG,
+      fps: o.fps ?? 30,
+      aspect: o.aspect,
+      format: o.format ?? ('png' as const),
+      background: o.background,
+      transparent: o.transparent,
+      trajectoryMode: snapshot.mode,
+      trajectory: { ...snapshot },
+      radiusM: b ? orbitDistance(b, snapshot, o.fovDeg ?? FOV_DEG, aspectNum(o.aspect)) : undefined,
+    };
+  }, [currentModelLabel, traj]);
+
+  /**
+   * ★ 4D 多机位逐时刻抽帧（真正的时间维度采集）
+   *
+   * 与 3DGS 的根本差别：
+   *   - 相机是**固定阵列**（rig 配置），不沿环绕轨迹跑；
+   *   - 时间维度来自动态来源（骨骼动画 / 程序化），每个时刻先 seekMotion(t) 再拍满所有机位；
+   *   - 产物是一整个 4D 数据集 ZIP（images/cam_xx/ + poses/ + times.txt），不是单条环绕视频。
+   */
+  const startRigCapture = useCallback(async (rec: RecSettings) => {
+    if (recording) return;
+    const vp = viewportRef.current;
+    if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
+    const b = vp.getBounds();
+    if (!b) { message.error(t('msg.noModel')); return; }
+
+    const effOpts: CaptureOptions = {
+      ...options, aspect: rec.aspect, captureHeight: rec.height,
+      format: rec.format, fps: rec.rig.timelineFps, transparent: rec.transparent && rec.format === 'png',
+    };
+    const plan = rigMomentPlan(rec.rig);
+    const dist = orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
+    const times = momentTimes(plan.moments, rec.rig.timelineFps);
+    const cameras = rigPoseList(rec.rig, b, dist);
+    if (cameras.length === 0) { message.warning(t('msg.noModel')); return; }
+
+    cancelRef.current = { cancelled: false, paused: false, limitHit: false };
+    captureTrajRef.current = { ...traj };
+    progressStartedAtRef.current = Date.now();
+    frameTimesRef.current = [];
+    setRecording(true);
+    setPaused(false);
+    replaceFrames([]);
+    setProgress({ done: 0, total: plan.frames, startedAt: progressStartedAtRef.current, el: 0, az: 0 });
+    setTransformMode('none');
+    vp.setTransformMode('none');
+    setPanelCollapsed(true);
+    vp.setInteractive(true);
+    vp.setSuspended(true);
+    vp.stopPreview();
+    setPreviewing(false);
+    // ★ 应用动态来源后才允许出帧：否则每个时刻画面都一样，等于生产假 4D 素材
+    vp.setMotion(rec.motion);
+    // ★ 机位闪烁灯：录制中每台固定相机呼吸闪烁，直观看到整组阵列都「在录」
+    vp.setRigBlink(true);
+
+    let captured: CapturedFrame[] = [];
+    try {
+      captured = await runRigCapture({
+        viewport: vp,
+        cameras,
+        times,
+        options: effOpts,
+        signal: cancelRef.current,
+        // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先，否则会被算法覆盖
+        autoFrame: traj.radiusScale === 1,
+        // 自动取景：首帧实测覆盖率偏离行业区间 → 整圈同比例推拉 + 重拍首帧
+        onRetarget: (info) => message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) })),
+        onProgress: (done, total, info) => {
+          const arr = frameTimesRef.current;
+          arr.push(Date.now());
+          if (arr.length > 9) arr.shift();
+          // ★ 阵列里「亮蓝的那台」就是此刻正在出帧的机位：24 台同屏也能一眼看出进度
+          vp.setRigActive(info.camIndex);
+          setProgress({
+            done, total, startedAt: progressStartedAtRef.current,
+            el: info.pose.elevationDeg, az: info.pose.azimuthDeg,
+          });
+        },
+      });
+    } catch (e) {
+      message.error(`${t('msg.rigCaptureFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      vp.setSuspended(false);
+      vp.setInteractive(true);
+      vp.setRigBlink(false); // 灯停闪，恢复静态状态色
+      vp.resetMotion(); // 画面回到动态起点，不留随机帧
+      setRecording(false);
+      setPaused(false);
+    }
+    replaceFrames(captured);
+    if (cancelRef.current.limitHit) message.warning(t('msg.frameLimit', { n: RIG_MAX_FRAMES }));
+    if (cancelRef.current.cancelled) {
+      message.warning(t('msg.cancelled', { n: captured.length }));
+      return;
+    }
+    if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    // ★ 抽帧完成立刻给出取景质检结论（覆盖 / 触边 / 模糊 / 合格率），不用等下载 ZIP
+    const report = buildQualityReport(captured);
+    const qa = reportSummary(report);
+    message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
+      cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
+    })}`);
+    // ★ 4D 致命项：同一机位各时刻几乎没变化 = 没有时间维度，这份包不能拿去训练
+    if (report.temporal?.staticScene) message.warning(t('msg.temporalStatic'));
+
+    // 采完一轮：整圈机位标成「已拍」（画布上一眼看到这组阵列都执行过了）
+    vp.setRigAllDone();
+
+    /** 合并包 / 每机位包共用的元数据（保证两条导出路径的目录契约完全一致） */
+    const zipOpts = {
+      modelUrl: currentModelLabel || 'model',
+      fovDeg: effOpts.fovDeg ?? FOV_DEG,
+      fps: rec.rig.timelineFps,
+      aspect: rec.aspect,
+      format: rec.format,
+      background: effOpts.background,
+      transparent: effOpts.transparent,
+      radiusM: dist,
+      rig: rec.rig,
+      motion: rec.motion,
+      clips: motions,
+      moments: plan.moments,
+      times,
+    };
+
+    // ★ 导出：合并数据集包 / 每台相机一个独立包（逐视角训练、逐视角校验都更方便）
+    setPackaging(true);
+    try {
+      if (rec.exportMode === 'perCamera') {
+        const packs = await buildRigPerCameraZips(captured, zipOpts, (i, n, id) => {
+          // 24 台逐个打包会有几十秒，必须让用户看到「第几台、还剩几台」
+          message.loading({ content: t('msg.perCamPacking', { i, n, id }), key: 'percam', duration: 0 });
+        });
+        message.destroy('percam');
+        message.success(t('msg.perCamDone', { n: packs.length }));
+      } else {
+        await buildRigDatasetZip(captured, zipOpts);
+        message.success(t('msg.rigDone'));
+      }
+
+      // 可选：每台机位再合成一个视频（逐台 MediaRecorder，耗时 ≈ 机位数 × 单机位时长）
+      if (rec.exportMode === 'perCamera' && rec.camVideo) {
+        if (!videoSupport.supported) message.warning(t('msg.videoUnsupported'));
+        else {
+          setVideoing(true);
+          const ids = [...new Set(captured.map((f) => f.camId ?? 'cam_00'))];
+          for (const id of ids) {
+            const own = captured
+              .filter((f) => (f.camId ?? 'cam_00') === id)
+              .sort((a, b2) => (a.moment ?? 0) - (b2.moment ?? 0));
+            const r = await buildVideoFromFrames(own, {
+              fps: rec.rig.timelineFps,
+              modelUrl: `${currentModelLabel || 'model'}-${id}`,
+              noDownload: true,
+            });
+            triggerDownload(r.blob, datasetFilename(`${currentModelLabel || 'model'}-${id}`, r.ext, '4d'));
+            await new Promise((resolve) => setTimeout(resolve, 260));
+          }
+          setVideoing(false);
+        }
+      }
+    } catch (e) {
+      message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPackaging(false);
+      setVideoing(false);
+    }
+  }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported]);
+
+  const startCapture = useCallback(async (override?: Partial<CaptureOptions>, rec?: RecSettings) => {
+    if (recording) return; // 防重复启动
+    const vp = viewportRef.current;
+    if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
+    const b = vp.getBounds();
+    if (!b) { message.error(t('msg.noModel')); return; }
+    const effOpts: CaptureOptions = { ...options, ...override };
+    const autoZip = rec?.output === 'dataset';
+    const autoVideo = !!rec?.video;
+    cancelRef.current = { cancelled: false, paused: false, limitHit: false };
+    captureTrajRef.current = { ...traj }; // ★ 冻结本次采集的轨迹参数，供 ZIP 元数据精确复现
+    progressStartedAtRef.current = Date.now();
+    frameTimesRef.current = [];
+    setRecording(true);
+    setPaused(false);
+    replaceFrames([]);
+    setProgress({ done: 0, total: estFrames, startedAt: progressStartedAtRef.current, el: 0, az: 0 });
+    // 录制前收起变换手柄（手柄本身拍摄时也会隐藏，这里一并复位交互状态）
+    setTransformMode('none');
+    vp.setTransformMode('none');
+    // ★ 开拍只自动收起右面板；世界坐标系面板（网格/轨迹环/取景框/顶胶囊）保持录制前效果。
+    setPanelCollapsed(true);
+    // ★ 观察镜头始终可自由拖拽/缩放：animate 挂起排队但仍 controls.update()；
+    //   captureFrame 每帧末尾同步把观察视角画回主 canvas → 画面不闪、模型不自转。
+    vp.setInteractive(true);
+    vp.setSuspended(true);
+    vp.setTrajectoryProgress(0);
+    vp.stopPreview();
+    setPreviewing(false);
+    // ★ 3DGS 必须是「静止场景」：带骨骼动画的 glTF 载入后是实时播放的，
+    //   这里显式冻结到静止姿态，否则每一帧的模型姿态都不同 → 静态环绕素材直接废掉。
+    vp.setMotion({ ...recSettingsRef.current.motion, source: 'static' });
+
+    let captured: CapturedFrame[] = [];
+    try {
+      captured = await runCapture({
+        viewport: vp,
+        bounds: b,
+        config: traj,
+        options: effOpts,
+        signal: cancelRef.current,
+        // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先
+        autoFrame: traj.radiusScale === 1,
+        // 自动取景：首帧实测覆盖率偏离 15~75% → 按面积反比修正距离 + 重拍首帧
+        onRetarget: (info) => message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) })),
+        onProgress: (done, total, pose) => {
+          const times = frameTimesRef.current;
+          times.push(Date.now());
+          if (times.length > 9) times.shift();
+          setProgress({
+            done, total, startedAt: progressStartedAtRef.current,
+            el: pose?.elevationDeg ?? 0, az: pose?.azimuthDeg ?? 0,
+          });
+          vp.setTrajectoryProgress(done); // 蓝色已执行机位 + 采集相机跟随
+        },
+      });
+    } catch (e) {
+      message.error(`${t('msg.captureFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      // 无论成功/失败/取消，都必须恢复交互与渲染，否则页面会「卡死」
+      vp.setSuspended(false);
+      vp.setInteractive(true);
+      // 恢复「抽帧前」的动态效果：用户开了自转就回到自转，没开就回到载入即演示的 clip。
+      // （不能写死 preferredMotion：否则自转按钮亮着、画面却在播 clip，状态与所见不一致）
+      if (autoSpin) vp.setMotion(recSettingsRef.current.motion);
+      else if (motions.length > 0) vp.setMotion(preferredMotion(motions));
+      setRecording(false);
+      setPaused(false);
+    }
+    replaceFrames(captured);
+    if (cancelRef.current.limitHit) message.warning(t('msg.frameLimit', { n: MAX_FRAMES }));
+    if (cancelRef.current.cancelled) {
+      message.warning(t('msg.cancelled', { n: captured.length }));
+      return; // 取消时不自动产出，避免拿半套数据误当完整数据集
+    }
+    if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    const qa = reportSummary(buildQualityReport(captured));
+    message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
+      cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
+    })}`);
+
+    // 数据集模式：抽帧完成后自动打包 ZIP（帧图 + 完整 metadata + COLMAP sparse + 质检报告）
+    if (autoZip) {
+      setPackaging(true);
+      try {
+        await buildDatasetZip(captured, datasetOpts(effOpts));
+        message.success(t('output.done'));
+      } catch (e) {
+        message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        setPackaging(false);
+      }
+    }
+    // 视频模式：离线按 fps 合成紧凑视频（不占抽帧时间，时长 = 帧数/fps）
+    if (autoVideo) {
+      if (!videoSupport.supported) message.warning(t('msg.videoUnsupported'));
+      else {
+        setVideoing(true);
+        try {
+          const r = await buildVideoFromFrames(captured, {
+            fps: effOpts.fps ?? 30,
+            modelUrl: currentModelLabel || 'model',
+          });
+          message.success(`${t('output.videoDone')}: ${r.ext.toUpperCase()} · ${r.durationSec}s`);
+        } catch (e) {
+          message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+          setVideoing(false);
+        }
+      }
+    }
+  }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin]);
+
+  const stopCapture = useCallback(() => {
+    cancelRef.current.cancelled = true;
+    cancelRef.current.paused = false;
+  }, []);
+
+  /** 暂停 / 续抽：抽帧循环在帧间等待，不中断相机轨迹与帧序号 */
+  const togglePause = useCallback(() => {
+    const next = !cancelRef.current.paused;
+    cancelRef.current.paused = next;
+    setPaused(next);
+    if (!next) frameTimesRef.current = [Date.now()];
+  }, []);
+
+  /** ★ 唯一开拍入口：底栏最左第一个按钮。按弹框保存的参数（或默认参数）执行 */
+  const toggleRecord = useCallback(() => {
+    if (recording) { stopCapture(); return; }
+    const s = recSettingsRef.current;
+    // ── 4D 护栏：时间维度必须真实存在，否则会产出「N 台相机拍同一张静止图」的假 4D ──
+    if (s.mode === '4dgs') {
+      if (s.motion.source === 'static') { message.warning(t('msg.motionStatic')); return; }
+      if (s.motion.source === 'skeletal' && motions.length === 0) { message.warning(t('msg.motionNoClip')); return; }
+      if (s.motion.source === 'procedural' && !motionIsDynamic(s.motion)) { message.warning(t('msg.motionZero')); return; }
+      void startRigCapture(s);
+      return;
+    }
+    const override: Partial<CaptureOptions> = {
+      aspect: s.aspect, captureHeight: s.height, format: s.format, fps: s.fps, transparent: s.transparent,
+    };
+    void startCapture(override, s);
+  }, [recording, stopCapture, startCapture, startRigCapture, t, motions.length]);
+
+  /** 齿轮：只打开参数弹框，绝不开始录制 */
+  const openSettings = useCallback(() => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    setRecModalOpen(true);
+  }, [recording, t]);
+
+  /**
+   * ★ 自转开关：开 = 把动态来源切到「程序化 · 0.125 圈/s」（模型立刻转起来，4D 可直接拍）；
+   *   关 = 恢复开自转前的来源（骨骼 clip / static）。
+   * 录制弹框的动态来源页会同步显示为「程序」，两边看到的是同一份配置，不会打架。
+   */
+  const toggleAutoSpin = useCallback(() => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    const cur = recSettingsRef.current;
+    if (!autoSpin) {
+      savedMotionRef.current = cur.motion;
+      const spinMotion: MotionSettings = {
+        source: 'procedural',
+        clipIndex: cur.motion.clipIndex,
+        spinTurnsPerSec: 0.125, // 4s 半圈：训练侧能分离运动与视差的最稳妥档
+        bobAmpRatio: 0,
+        bobHz: 0.5,
+      };
+      recSettingsRef.current = { ...cur, motion: spinMotion };
+      viewportRef.current?.setMotion(spinMotion);
+      setAutoSpin(true);
+      message.info(t('msg.spinOn'));
+    } else {
+      const restore = savedMotionRef.current ?? defaultMotion();
+      recSettingsRef.current = { ...cur, motion: restore };
+      viewportRef.current?.setMotion(restore);
+      setAutoSpin(false);
+      message.info(t('msg.spinOff'));
+    }
+  }, [autoSpin, recording, t]);
+
+  /** ★ 弹框保存：写入参数快照 + 同步全局选项，关闭弹框后等待用户点「开始录制」 */
+  const onRecSave = useCallback((s: RecSettings) => {
+    recSettingsRef.current = s;
+    setOptionsState((prev) => ({
+      ...prev,
+      aspect: s.aspect, captureHeight: s.height, format: s.format, fps: s.fps, transparent: s.transparent,
+    }));
+    setRecModalOpen(false);
+    setRecMode(s.mode);
+    setRigVer((v) => v + 1);
+    if (s.mode === '4dgs') {
+      viewportRef.current?.setMotion(s.motion);
+      message.success(`${t('msg.rigSaved')} · ${rigSummary(s.rig, t)}`);
+    } else {
+      viewportRef.current?.setMotion({ ...s.motion, source: 'static' });
+      message.success(t('msg.settingsSaved'));
+    }
+  }, [t]);
+
+  const togglePreview = useCallback(() => {
+    if (recording) return; // 预览会移动采集相机，绝不能和抽帧并行
+    const vp = viewportRef.current;
+    const b = vp?.getBounds();
+    if (!vp || !b) { message.warning(t('msg.noModel')); return; }
+    if (previewing) {
+      vp.stopPreview();
+      // 4D 预览结束：熄灭阵列闪烁灯（与录制共用同一组呼吸灯）
+      if (recMode === '4dgs') vp.setRigBlink(false);
+      setPreviewing(false);
+    } else {
+      // ★ 预览与真实抽帧同一套机位距离；第三人称：观察相机不动，只让蓝色采集相机绕模型飞
+      const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
+      if (recMode === '4dgs') {
+        // ★ 4D 预览 ≠ 3D 预览：相机是固定的，没有"一台相机绕圈飞"的语义。
+        //   演示方式 = 每台机位在各自位置呼吸闪烁 + 依次点亮"下一个出帧"的那台，
+        //   直观传达"N 台相机同时各拍各的"（用户实测定调：闪烁蓝灯标识）。
+        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, dist));
+        vp.setRigBlink(true);
+        vp.playPreview(rigPoseList(recSettingsRef.current.rig, b, dist).map((x) => x.pose), 4);
+      } else {
+        vp.playPreview(planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist)), 12);
+      }
+      setPreviewing(true);
+    }
+  }, [previewing, traj, options.fovDeg, options.aspect, t, recording, recMode]);
+
+  const downloadZip = useCallback(async () => {
+    if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
+    setPackaging(true);
+    try {
+      await buildDatasetZip(framesRef.current, datasetOpts(options));
+      message.success(t('output.done'));
+    } catch (e) {
+      message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPackaging(false);
+    }
+  }, [options, datasetOpts, t]);
+
+  /** 输出面板：对已抽帧随时补做视频（与录制弹框的「同时生成视频」等价） */
+  const downloadVideo = useCallback(async () => {
+    if (videoing) return;
+    if (!videoSupport.supported) { message.warning(t('msg.videoUnsupported')); return; }
+    if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
+    setVideoing(true);
+    try {
+      const r = await buildVideoFromFrames(framesRef.current, {
+        fps: options.fps ?? 30,
+        modelUrl: currentModelLabel || 'model',
+      });
+      message.success(`${t('output.videoDone')}: ${r.ext.toUpperCase()} · ${r.durationSec}s`);
+    } catch (e) {
+      message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setVideoing(false);
+    }
+  }, [options.fps, currentModelLabel, t, videoing, videoSupport.supported]);
+
+  /**
+   * ★ 抽屉里「按机位导出」：每台相机一个独立素材包。
+   * 用户的原话是「每个相机都是一个独立的素材 zip 或者视频」，所以除了采集完成时的批量导出，
+   * 这里允许随时挑某一台单独拿 —— 例如只重导机位 3，或先拿一台试训。
+   */
+  const exportCamZip = useCallback(async (camId: string) => {
+    const vp = viewportRef.current;
+    const s = recSettingsRef.current;
+    if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
+    setPackaging(true);
+    try {
+      const r = await buildRigCameraZip(framesRef.current, {
+        modelUrl: currentModelLabel || 'model',
+        fovDeg: options.fovDeg ?? FOV_DEG,
+        fps: s.rig.timelineFps,
+        aspect: s.aspect,
+        format: s.format,
+        background: options.background,
+        transparent: options.transparent,
+        radiusM: vp?.getBounds()
+          ? orbitDistance(vp.getBounds()!, traj, options.fovDeg ?? FOV_DEG, aspectNum(s.aspect))
+          : undefined,
+        rig: s.rig,
+        motion: s.motion,
+        clips: motions,
+        moments: 0, // 由 buildRigCameraZip 按该机位实际帧数覆盖
+        times: [],
+      }, camId);
+      message.success(t('msg.camZipDone', { id: camId }) + ` · ${humanBytes(r.size)}`);
+    } catch (e) {
+      message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPackaging(false);
+    }
+  }, [currentModelLabel, options, traj, motions, t]);
+
+  const exportCamVideo = useCallback(async (camId: string) => {
+    if (!videoSupport.supported) { message.warning(t('msg.videoUnsupported')); return; }
+    const owns = framesRef.current
+      .filter((f) => (f.camId ?? 'cam_00') === camId)
+      .sort((a, b) => (a.moment ?? 0) - (b.moment ?? 0));
+    if (owns.length === 0) { message.warning(t('drawer.empty')); return; }
+    setVideoing(true);
+    try {
+      const r = await buildVideoFromFrames(owns, {
+        fps: recSettingsRef.current.rig.timelineFps,
+        modelUrl: `${currentModelLabel || 'model'}-${camId}`,
+        noDownload: true,
+      });
+      triggerDownload(r.blob, datasetFilename(`${currentModelLabel || 'model'}-${camId}`, r.ext, '4d'));
+      message.success(t('msg.camVideoDone', { id: camId }));
+    } catch (e) {
+      message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setVideoing(false);
+    }
+  }, [videoSupport.supported, currentModelLabel, t]);
+
+  /** 剩余时间：按最近 8 帧的滑动平均外推（冷启动首帧/暂停不会污染估算） */  const etaSec = useMemo(() => {
+    if (!recording || progress.done < 2 || !progress.startedAt) return 0;
+    const t = frameTimesRef.current;
+    if (t.length < 3) return 0;
+    const avgSec = (t[t.length - 1] - t[0]) / (t.length - 1) / 1000;
+    if (!isFinite(avgSec) || avgSec <= 0) return 0;
+    return Math.max(0, Math.round(avgSec * (progress.total - progress.done)));
+  }, [recording, progress]);
+
+  /** 当前配置下的内存估算（录制弹框与输出面板共用） */
+  const memoryEstimate = useMemo(() => {
+    const d = aspectDims(options.aspect, options.captureHeight);
+    return humanBytes(estimateFrameBytes(d.w, d.h, Math.min(estFrames, MAX_FRAMES)));
+  }, [options.aspect, options.captureHeight, estFrames]);
+
+  /** 「第三人称执行层」：把轨迹机位投影到观察相机的屏幕坐标（80ms 节流 + 指纹去重） */
+  useEffect(() => {
+    if (!recording || recMode !== '3dgs') { setExecProj(null); return; }
+    let raf = 0;
+    let last = 0;
+    let prevKey = '';
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - last < 80) return;
+      last = now;
+      const p = viewportRef.current?.projectTrajectory() ?? null;
+      const key = p
+        ? `${p.center?.x.toFixed(4)}|${p.center?.y.toFixed(4)}|${p.points[0]?.x.toFixed(4)}|${p.points[0]?.y.toFixed(4)}|${p.points.length}`
+        : '';
+      if (key !== prevKey) { prevKey = key; setExecProj(p); }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [recording, recMode]);
+  const execCur = execProj && progress.done > 0 && execProj.points.length > 0
+    ? execProj.points[Math.min(progress.done - 1, execProj.points.length - 1)]
+    : null;
+
+  const onFullscreen = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen();
+    else el.requestFullscreen?.();
+  }, []);
+
+  // ★ 录制中所有参数写入口统一守卫（代码层兜底，UI 另有 .is-recording 锁定样式）
+  const setOptions = useCallback((o: Partial<CaptureOptions>) => {
+    if (recording) return;
+    setOptionsState((s) => ({ ...s, ...o }));
+  }, [recording]);
+  const setTrajSafe = useCallback((c: TrajectoryConfig) => {
+    if (recording) return;
+    setTraj(c);
+  }, [recording]);
+  const setModelKindSafe = useCallback((k: ModelKind) => {
+    if (recording) return;
+    setModelKind(k);
+  }, [recording]);
+  const changeTab = useCallback((k: TabKey) => { if (!recording) setTab(k); }, [recording]);
+  const changeGrid = useCallback((v: boolean) => { if (!recording) setGridOn(v); }, [recording]);
+  const onFit = useCallback(() => { if (!recording) viewportRef.current?.fitCamera(); }, [recording]);
+  const onResetTransform = useCallback(() => {
+    if (!recording) viewportRef.current?.resetModelTransform();
+  }, [recording]);
+
+  /** 切换旋转/移动工具（再点一次收起）；录制开始前自动收起 */
+  const applyTransformMode = useCallback((m: 'none' | 'rotate' | 'translate') => {
+    if (recording) return;
+    const next = transformMode === m ? 'none' : m;
+    setTransformMode(next);
+    viewportRef.current?.setTransformMode(next);
+  }, [transformMode, recording]);
+
+  const onBoundsChanged = useCallback(() => setBoundsVer((v) => v + 1), []);
+  const onModelKindDetected = useCallback((k: ModelKind) => setModelKind(k), []);
+  /** 视口解析出 glTF 动画片段 → 记下，决定 4D 能否走骨骼动画（0 段则只能程序化） */
+  const onMotionsDetected = useCallback((clips: MotionClip[]) => {
+    setMotions(clips);
+    // ★ 载入带骨骼动画的 glTF 后立刻实时播放第一段 clip：
+    //   用户能一眼确认「这个资产真的会动」，而不是等到 4D 抽帧才发现选错文件。
+    //   3DGS 出帧前会被强制切回 static（见 startCapture），不会污染静态素材。
+    if (clips.length > 0) viewportRef.current?.setMotion(preferredMotion(clips));
+  }, []);
+  const frameAspect = useMemo(() => aspectNum(options.aspect), [options.aspect]);
+
+  /** 4D 阵列摘要（轨迹面板提示条用）：机位布局 + 台数 + 帧数；保存 4D 配置 / 切模式后刷新 */
+  const rigBrief = useMemo(() => {
+    const rig = recSettingsRef.current.rig;
+    const plan = rigMomentPlan(rig);
+    return { layout: rig.layout, cams: plan.cams, frames: plan.frames };
+  }, [recMode, rigVer]);
+
+  /**
+   * ★「平面 / 球面」与 4D 阵列的双向映射：4D 模式下轨迹面板切采集方式，
+   * 直接改 4D 阵列形状（平面 → 环形单圈；球面 → 半球多层）并立即重建画布可视化。
+   * 不做映射的话，用户切了面板画布不动，又会问"切换后怎么没变化"。
+   * 3DGS 模式此回调不传，方式切换走原本的轨迹语义。
+   */
+  const setRigLayoutStyle = useCallback((style: 'plane' | 'sphere') => {
+    const cur = recSettingsRef.current;
+    const layout: 'ring' | 'dome' = style === 'plane' ? 'ring' : 'dome';
+    if (cur.rig.layout === layout) return;
+    const rig: typeof cur.rig = {
+      ...cur.rig,
+      layout,
+      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg),
+    };
+    recSettingsRef.current = { ...cur, rig };
+    setRigVer((v) => v + 1);
+    message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
+  }, [t]);
+
+  /**
+   * 诊断钩子：URL 带 ?ocdebug=1 或 localStorage.ocdebug=1 时，把视口句柄挂到 window，
+   * 供自动化回归读取「画布上到底摆了几台机位、正在拍第几台」等真实状态。
+   * 用 localStorage 是因为登录跳转可能丢掉 URL 参数；每次 effect 都检查（modelLoaded/rigVer 变化会重跑）。
+   * 正常访问不触发，不污染生产环境。
+   */
+  useEffect(() => {
+    const dbg = new URLSearchParams(window.location.search).has('ocdebug')
+      || window.localStorage.getItem('ocdebug') === '1';
+    if (!dbg) return;
+    (window as unknown as { __ocViewport?: CaptureViewportHandle }).__ocViewport = viewportRef.current ?? undefined;
+  }, [modelLoaded, rigVer, recMode]);
+
+  return (
+    <div className={'oc-root' + (recording ? ' is-recording' : '')}>
+      {/* 顶部画幅胶囊 */}
+      <TopCapsule
+        aspect={options.aspect}
+        onAspect={(a: AspectRatio) => setOptions({ aspect: a })}
+        gridOn={gridOn}
+        onGrid={changeGrid}
+        onFit={onFit}
+        onFullscreen={onFullscreen}
+        spinOn={autoSpin}
+        onSpinToggle={toggleAutoSpin}
+        t={t}
+      />
+
+      {/* 左栏图标条 */}
+      <LeftRail active={tab} onChange={changeTab} t={t} locked={recording} />
+
+      {/* 中央舞台（含世界网格视口 + 画幅比例） */}
+      <div className="oc-stage" ref={stageRef}>
+        <div className="oc-viewport-wrap">
+          <CaptureViewport
+            ref={viewportRef}
+            options={options}
+            onModelLoaded={onModelLoaded}
+            onModelKindDetected={onModelKindDetected}
+            onMotionsDetected={onMotionsDetected}
+            onError={onError}
+            onBoundsChanged={onBoundsChanged}
+            modelKindLabel={modelKind === 'gaussian' ? t('model.gaussian') : t('model.mesh')}
+            modelLabel={currentModelLabel}
+            emptyTitle={t('model.none')}
+            emptyHint={t('model.hint')}
+            loadingText={t('model.loading')}
+            frameAspect={frameAspect}
+            t={t}
+          />
+          {/* ★ 第三人称执行层：录制中观察相机可拖拽，投影按 80ms 跟随刷新；
+              4D 记录的是「时刻 × 机位」矩阵，环行进度点对它没有意义，故只在 3DGS 显示。 */}
+          {recording && recMode === '3dgs' && execProj && (
+            <div className="oc-exec-layer">
+              {execProj.center && execCur && execCur.visible && (
+                <svg className="oc-exec-links" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <line
+                    x1={execCur.x * 100} y1={execCur.y * 100}
+                    x2={execProj.center.x * 100} y2={execProj.center.y * 100}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </svg>
+              )}
+              {execProj.points.map((p, i) => p.visible && (
+                <span
+                  key={i}
+                  className={'oc-exec-dot' + (i < progress.done ? ' is-done' : '')}
+                  style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
+                />
+              ))}
+              {execProj.center && (
+                <span className="oc-exec-center" style={{ left: `${execProj.center.x * 100}%`, top: `${execProj.center.y * 100}%` }} />
+              )}
+              {execCur && execCur.visible && (
+                <span className="oc-exec-cam" style={{ left: `${execCur.x * 100}%`, top: `${execCur.y * 100}%` }}>
+                  <i className="oc-exec-cam-pulse" />
+                  <i className="oc-exec-cam-body" />
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 右面板（对应左侧按钮） */}
+      <RightPanel
+        tab={tab}
+        locked={recording}
+        collapsed={panelCollapsed}
+        onToggleCollapse={() => setPanelCollapsed((v) => !v)}
+        t={t}
+        modelKind={modelKind}
+        setModelKind={setModelKindSafe}
+        modelUrl={modelUrl}
+        setModelUrl={setModelUrl}
+        modelLoading={modelLoading}
+        modelLoaded={modelLoaded}
+        currentModelLabel={currentModelLabel}
+        motions={motions}
+        onLoadUrl={loadByUrl}
+        onUpload={loadByFile}
+        onPickModel={loadFromLibrary}
+        transformMode={transformMode}
+        onTransformMode={applyTransformMode}
+        onResetTransform={onResetTransform}
+        traj={traj}
+        setTraj={setTrajSafe}
+        recMode={recMode}
+        rigBrief={rigBrief}
+        onOpenSettings={openSettings}
+        onStyleChange={setRigLayoutStyle}
+        options={options}
+        setOptions={setOptions}
+        onDownloadZip={downloadZip}
+        packaging={packaging}
+        framesCount={frames.length}
+        memoryEstimate={memoryEstimate}
+        videoSupport={videoSupport}
+        videoing={videoing}
+        onDownloadVideo={downloadVideo}
+      />
+
+      {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}
+      <BottomBar
+        mode={traj.mode}
+        previewing={previewing}
+        onPreviewToggle={togglePreview}
+        recording={recording}
+        onRecordToggle={toggleRecord}
+        onOpenSettings={openSettings}
+        paused={paused}
+        onPauseToggle={togglePause}
+        done={progress.done}
+        total={progress.total}
+        etaSec={etaSec}
+        el={progress.el}
+        az={progress.az}
+        onOpenFrames={() => setDrawerOpen(true)}
+        t={t}
+      />
+
+      {/* 抽帧列表抽屉 */}
+      <FramesDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        frames={frames}
+        packaging={packaging}
+        videoing={videoing}
+        videoSupport={videoSupport}
+        onDownloadZip={downloadZip}
+        onDownloadVideo={downloadVideo}
+        onExportCamZip={exportCamZip}
+        onExportCamVideo={exportCamVideo}
+        t={t}
+      />
+
+      {/* 录制设置弹框：只保存参数，不触发抽帧 */}
+      <RecordModal
+        open={recModalOpen}
+        estFrames={estFrames}
+        options={options}
+        initial={recSettingsRef.current}
+        videoSupport={videoSupport}
+        motions={motions}
+        onClose={() => setRecModalOpen(false)}
+        onSave={onRecSave}
+        t={t}
+      />
+    </div>
+  );
+}
+
+export default OrbitCapturePage;

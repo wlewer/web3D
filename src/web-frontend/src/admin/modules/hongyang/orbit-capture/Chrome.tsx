@@ -1,0 +1,220 @@
+// 环绕采集界面外壳：左栏（图标条）/ 顶胶囊（画幅+网格+全屏）/ 底栏（开始录制+设置+预览+环绕+暂停+列表）。
+// 风格对齐官方 dx.gl：深色视口 + 浮动圆角胶囊 + 图标为主 + 悬浮提示。
+// ★ 交互定调：底栏最左第一个「开始录制」才是唯一开拍入口；齿轮只开参数弹框（保存，不录制）。
+import type { ReactNode } from 'react';
+import { Tooltip } from 'antd';
+import {
+  AimOutlined, BgColorsOutlined, BoxPlotOutlined, DownloadOutlined,
+  FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined, GlobalOutlined,
+  Loading3QuartersOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, StopFilled,
+  SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
+} from '@ant-design/icons';
+import type { AspectRatio, TrajectoryMode } from './core/types';
+
+export type TabKey = 'model' | 'trajectory' | 'quality' | 'output';
+
+interface IconBtnProps {
+  active?: boolean;
+  title: string;
+  onClick?: () => void;
+  children: ReactNode;
+}
+function IconBtn({ active, title, onClick, children, disabled }: IconBtnProps & { disabled?: boolean }) {
+  return (
+    <Tooltip title={title} placement="right">
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        className="oc-iconbtn"
+        style={{ borderColor: active ? '#e5484d' : 'transparent', color: active ? '#e5484d' : '#c7d0da' }}
+      >
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
+export function LeftRail({ active, onChange, t, locked }: { active: TabKey; onChange: (k: TabKey) => void; t: (k: string) => string; locked?: boolean }) {
+  const items: { key: TabKey; icon: ReactNode; label: string }[] = [
+    { key: 'model', icon: <BoxPlotOutlined />, label: t('rail.model') },
+    { key: 'trajectory', icon: <AimOutlined />, label: t('rail.trajectory') },
+    { key: 'quality', icon: <BgColorsOutlined />, label: t('rail.quality') },
+    { key: 'output', icon: <DownloadOutlined />, label: t('rail.output') },
+  ];
+  return (
+    <div className="oc-leftrail">
+      {items.map((it) => (
+        <IconBtn key={it.key} active={active === it.key} disabled={locked}
+          title={locked ? `${it.label} · ${t('msg.locked')}` : it.label} onClick={() => onChange(it.key)}>
+          {it.icon}
+        </IconBtn>
+      ))}
+    </div>
+  );
+}
+
+export function TopCapsule(props: {
+  aspect: AspectRatio;
+  onAspect: (a: AspectRatio) => void;
+  gridOn: boolean;
+  onGrid: (v: boolean) => void;
+  onFit: () => void;
+  onFullscreen: () => void;
+  /** 模型自转（程序化动态来源）：默认关；针对表针这类局部动态资产 */
+  spinOn: boolean;
+  onSpinToggle: () => void;
+  t: (k: string) => string;
+}) {
+  const { aspect, onAspect, gridOn, onGrid, onFit, onFullscreen, spinOn, onSpinToggle, t } = props;
+  return (
+    <div className="oc-topcap">
+      <div className="oc-cap-group">
+        {(['16:9', '1:1', '9:16'] as AspectRatio[]).map((a) => (
+          <button
+            key={a}
+            type="button"
+            className="oc-cap-pill"
+            style={{ background: aspect === a ? '#2a3340' : 'transparent', color: aspect === a ? '#fff' : '#9fb0c0' }}
+            onClick={() => onAspect(a)}
+          >
+            {a}
+          </button>
+        ))}
+      </div>
+      <div className="oc-cap-sep" />
+      <Tooltip title={t('top.fit')}>
+        <button type="button" className="oc-cap-icon" style={{ color: '#9fb0c0' }} onClick={onFit}>
+          <AimOutlined />
+        </button>
+      </Tooltip>
+      <Tooltip title={t('top.grid')}>
+        <button
+          type="button"
+          className="oc-cap-icon"
+          style={{ color: gridOn ? '#4da3ff' : '#9fb0c0' }}
+          onClick={() => onGrid(!gridOn)}
+        >
+          <BorderOutlined />
+        </button>
+      </Tooltip>
+      <Tooltip title={t('top.spin')}>
+        <button
+          type="button"
+          className="oc-cap-icon"
+          style={{ color: spinOn ? '#4da3ff' : '#9fb0c0' }}
+          onClick={onSpinToggle}
+        >
+          <RedoOutlined />
+        </button>
+      </Tooltip>
+      <Tooltip title={t('top.fullscreen')}>
+        <button type="button" className="oc-cap-icon" style={{ color: '#9fb0c0' }} onClick={onFullscreen}>
+          <FullscreenOutlined />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
+
+export function BottomBar(props: {
+  /** 当前采集方式（只读展示；选择入口在轨迹面板） */
+  mode: TrajectoryMode;
+  previewing: boolean;
+  onPreviewToggle: () => void;
+  recording: boolean;
+  /** ★ 唯一开拍入口：底栏最左第一个按钮 */
+  onRecordToggle: () => void;
+  /** 仅打开录制参数弹框（保存，不录制） */
+  onOpenSettings: () => void;
+  paused: boolean;
+  onPauseToggle: () => void;
+  done: number;
+  total: number;
+  etaSec: number;
+  el: number;
+  az: number;
+  onOpenFrames: () => void;
+  t: (k: string) => string;
+}) {
+  const {
+    mode, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
+    paused, onPauseToggle, done, total, etaSec, el, az, onOpenFrames, t,
+  } = props;
+  const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+  const etaText = etaSec >= 60 ? `${Math.floor(etaSec / 60)}m${etaSec % 60}s` : `${etaSec}s`;
+  return (
+    <div className="oc-bottombar">
+      {/* 抽帧执行进度条：蓝色 = 已执行的抽帧，贴在底栏顶边 */}
+      {recording && <div className="oc-bb-progress" style={{ width: `${pct}%` }} />}
+
+      {/* ① 最左第一个：开始录制 / 停止（唯一触发抽帧的按钮）。
+          ★ 图标化（用户定调）：红色实心带圈圆点 / 红色实心停止，名称悬停显示 —— 与底栏其他图标统一 */}
+      <Tooltip title={recording ? t('bar.stop') : t('bar.record')}>
+        <button
+          type="button"
+          className={'oc-bb-start' + (recording ? ' is-recording' : '')}
+          title={recording ? t('bar.stop') : t('bar.record')}
+          onClick={onRecordToggle}
+        >
+          {recording ? <StopFilled /> : <span className="oc-bb-dot" />}
+        </button>
+      </Tooltip>
+
+      {/* ② 录制设置：只保存参数，绝不自动开拍 */}
+      <Tooltip title={t('bar.settings')}>
+        <button type="button" className="oc-bb-btn" onClick={onOpenSettings} style={{ color: '#c7d0da' }}>
+          <SettingOutlined />
+        </button>
+      </Tooltip>
+      <div className="oc-bb-sep" />
+
+      {/* ③ 预览轨迹：第三人称观察不动，蓝色采集相机绕行 */}
+      <Tooltip title={previewing ? t('bar.previewStop') : t('bar.preview')}>
+        <button type="button" className="oc-bb-btn" onClick={onPreviewToggle} style={{ color: previewing ? '#4da3ff' : '#c7d0da' }}>
+          {previewing ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+        </button>
+      </Tooltip>
+      <div className="oc-cap-group">
+        {/*
+         * ★ 只读展示当前采集方式（不做第二套开关）：
+         *   模式的唯一选择入口在右侧「轨迹」面板（平面环绕 / 球面环绕 + 分布），
+         *   底栏提供两个可点 pill 会造成"同一选择两处改、枚举还不一致"的混乱（用户实测反馈）。
+         *   ★ 图标语义：球面 = 网格球体；平面 = 单圈环线（hover 显示完整名称）。
+         */}
+        <Tooltip title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}>
+          <span
+            className="oc-cap-icon"
+            title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
+            style={{ color: '#c7d0da', cursor: 'default', fontSize: 15 }}
+          >
+            {mode === 'horizontal' ? <Loading3QuartersOutlined /> : <GlobalOutlined />}
+          </span>
+        </Tooltip>
+      </div>
+      <div className="oc-bb-sep" />
+
+      {/* ④ 暂停 / 继续：带圈图标，语义明确不与预览/开始混淆 */}
+      {recording && (
+        <Tooltip title={paused ? t('bar.resume') : t('bar.pause')}>
+          <button type="button" className="oc-bb-btn oc-bb-pause" onClick={onPauseToggle} style={{ color: paused ? '#4da3ff' : '#c7d0da' }}>
+            {paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}
+          </button>
+        </Tooltip>
+      )}
+      <span className="oc-bb-count">{done}/{total}</span>
+      {recording && (
+        <span className="oc-bb-meta">
+          {t('bar.eta')} {etaText} · EL {el.toFixed(0)}° · AZ {az.toFixed(0)}°{paused ? ` · ${t('bar.paused')}` : ''}
+        </span>
+      )}
+      {/* ⑤ 抽帧列表：列表图标（不用 ExpandOutlined 那种放大窗口的观感） */}
+      <Tooltip title={t('bar.frames')}>
+        <button type="button" className="oc-bb-btn" onClick={onOpenFrames} style={{ color: '#c7d0da' }}>
+          <UnorderedListOutlined />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}

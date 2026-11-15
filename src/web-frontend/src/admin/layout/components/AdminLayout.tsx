@@ -39,7 +39,11 @@ function isFullscreenRoute(pathname: string): boolean {
  * 需要「撑满内容区」的普通路由：保留后台 Header/侧栏层级，但去掉 Content 的 24px 内边距，
  * 让 iframe/编辑器贴边铺满（用户 2026-11-09：编辑器要撑满整个，别太小不好操控）。
  */
-const FLUSH_ROUTES: string[] = ['/admin/spatial-composer'];
+const FLUSH_ROUTES: string[] = [
+  '/admin/spatial-composer',
+  // [HONGYANG] 模型环绕录制：沉浸式取景页，隐藏顶栏、Content 贴边铺满（与 spatial-composer 同款诉求）
+  '/admin/media/orbit-capture',
+];
 function isFlushRoute(pathname: string): boolean {
   return FLUSH_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));
 }
