@@ -203,7 +203,7 @@ const zh: Dict = {
   // ── 录制设置页签 + 4D 阵列配置 ──
   'rec.tab3d': '3DGS', 'rec.tab3dSub': '静态环绕',
   'rec.tab4d': '4DGS', 'rec.tab4dSub': '多机位时序',
-  'rig.facts': '4D = 一个时刻 × N 台固定相机；相机固定、逐帧同步、逐机位标定。机位 2~128 台自由输入（4dv.ai 实体棚 70~100 台）；虚拟阵列同步误差为 0，但浏览器内存有限：总帧数超 320 会标红，超 480 自动截断时刻。',
+  'rig.facts': '4D = 一个时刻 × N 台固定相机；相机固定、逐帧同步、逐机位标定。机位 2~128 台自由输入（4dv.ai 实体棚 70~100 台）。球体（半球）最低建议 8 台 = 2 层 × 4 台（底层仰视 -15° + 上层俯视）；4 台以下底部空洞、遮挡死角大，研究级 18~31 台。虚拟阵列同步误差为 0，但浏览器内存有限：总帧数超 320 标红、超 480 自动截断时刻。',
   'rig.layout': '阵列布局', 'rig.layoutRing': '环形', 'rig.layoutDome': '半球',
   'rig.count': '机位数', 'rig.elev': '俯仰角', 'rig.bandGap': '带间距',
   'rig.duration': '时长', 'rig.timelineFps': '时间轴帧率',
@@ -369,7 +369,7 @@ const en: Dict = {
   'msg.rigCaptureFail': '4D capture failed',
   'rec.tab3d': '3DGS', 'rec.tab3dSub': 'Static orbit',
   'rec.tab4d': '4DGS', 'rec.tab4dSub': 'Multi-cam timeline',
-  'rig.facts': '4D = one moment × N fixed cameras; fixed, frame-synced, per-camera calibrated. Cameras are free-input 2–128 (real rigs like 4dv.ai use 70–100); the virtual rig has zero sync error, but browser memory is limited: >320 frames turns the estimate red, >480 moments are truncated.',
+  'rig.facts': '4D = one moment × N fixed cameras; fixed, frame-synced, per-camera calibrated. Cameras are free-input 2–128 (real rigs like 4dv.ai use 70–100). Dome minimum recommendation: 8 cameras = 2 tiers × 4 (bottom ring looking up at -15°, upper ring looking down); below 4 the bottom is hollow with large blind spots; research-grade is 18–31. The virtual rig has zero sync error, but browser memory is limited: >320 frames turns the estimate red, >480 moments are truncated.',
   'rig.layout': 'Rig layout', 'rig.layoutRing': 'Ring', 'rig.layoutDome': 'Dome',
   'rig.count': 'Cameras', 'rig.elev': 'Elevation', 'rig.bandGap': 'Band gap',
   'rig.duration': 'Duration', 'rig.timelineFps': 'Timeline fps',

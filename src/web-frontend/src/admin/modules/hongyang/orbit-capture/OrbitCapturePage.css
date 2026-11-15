@@ -644,6 +644,14 @@
 }
 /* ★ nowrap：参数行高度恒定（一旦换行，两列网格会出现高低不齐，视觉立刻变乱） */
 .oc-rec-pills { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
+/* 机位数：两行三列数字网格（4/8/12 上行、16/24/自定义下行）——比一行五枚 + 换行输入框更整齐 */
+.oc-count-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.oc-count-grid .oc-rec-pill { width: 100%; text-align: center; }
+.oc-count-grid .oc-count-custom { width: 100% !important; }
+/* 事实约束 "?" 图标（section title 旁） */
+.oc-rec-section-title { display: flex; align-items: center; gap: 5px; }
+.oc-rec-facts-q { font-size: 11px; color: #5d6b7a; cursor: help; }
+.oc-rec-facts-q:hover { color: #ffb547; }
 .oc-rec-switch { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .oc-rec-sub {
   font-size: 10.5px; color: #6b7a8a;

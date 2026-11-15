@@ -14,8 +14,8 @@
 //         ② 机位清单内嵌但只在清单自身滚动；
 //         ③ 兜底仍隐藏滚动条（scrollbar-width:none），极端小屏可滚但视觉上永远干净。
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Switch, InputNumber, Select } from 'antd';
-import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
+import { Modal, Switch, InputNumber, Select, Tooltip } from 'antd';
+import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import type { AspectRatio, CaptureOptions } from './core/types';
 import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/extractor';
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
@@ -160,9 +160,13 @@ function RigPanel({
   return (
     <>
       <div className="oc-rec-section">
-        <div className="oc-rec-section-title">{t('rig.section')}</div>
-        {/* 事实约束：一句话说清 4D 的硬要求（单行省略，完整文案在 title 里，省下的高度留给机位清单） */}
-        <div className="oc-rec-facts" title={t('rig.facts')}>{t('rig.facts')}</div>
+        {/* 事实约束收进 "?" 图标（悬停显示全文）——大段文字占一整行太浪费（用户实测反馈） */}
+        <div className="oc-rec-section-title">
+          {t('rig.section')}
+          <Tooltip title={t('rig.facts')} placement="right">
+            <QuestionCircleOutlined className="oc-rec-facts-q" />
+          </Tooltip>
+        </div>
         <div className="oc-rec-grid">
           {/* ① 动态来源：4D 的时间维度由谁提供 */}
           <Cell label={t('rig.motion')}>
@@ -231,11 +235,12 @@ function RigPanel({
             </div>
           </Cell>
           <Cell label={t('rig.count')}>
-            <div className="oc-rec-pills">
+            {/* ★ 两行三列数字网格（用户定调：输入框一列、数字一列上下两行）：
+                4/8/12 上行、16/24 + 自由输入下行；球体最低建议 8 台（写在 facts 提示里） */}
+            <div className="oc-count-grid">
               {RIG_COUNT_OPTIONS.map((n) => (
                 <Pill key={n} active={rig.cameraCount === n} onClick={() => rebuild(rig.layout, n)}>{n}</Pill>
               ))}
-              {/* ★ 自由输入（对齐 4dv.ai 70~100 台实体阵列）：档位外的台数直接输，不弹档 */}
               <InputNumber
                 size="small"
                 min={2}
@@ -245,7 +250,7 @@ function RigPanel({
                   const n = Number(v ?? 0);
                   if (Number.isFinite(n) && n >= 2 && n <= 128) rebuild(rig.layout, n);
                 }}
-                style={{ width: 62 }}
+                className="oc-count-custom"
               />
             </div>
           </Cell>
