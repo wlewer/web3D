@@ -6,11 +6,11 @@ import {
 import {
   LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
   ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
-  DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined,
+  DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined, ExpandOutlined,
 } from '@ant-design/icons';
 import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
 import type { MotionClip } from './core/motion';
-import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS } from './core/trajectory';
+import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS, effectiveBandGap, effectiveTiers } from './core/trajectory';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
 import type { TabKey } from './Chrome';
@@ -33,8 +33,8 @@ interface PanelProps {
   /** 从模型库点选一个模型直接加载 */
   onPickModel: (m: LibModel) => void;
   // 变换工具（旋转/移动/复位）
-  transformMode: 'none' | 'rotate' | 'translate';
-  onTransformMode: (m: 'none' | 'rotate' | 'translate') => void;
+  transformMode: 'none' | 'rotate' | 'translate' | 'scale';
+  onTransformMode: (m: 'none' | 'rotate' | 'translate' | 'scale') => void;
   onResetTransform: () => void;
   // 轨迹
   traj: TrajectoryConfig;
@@ -202,6 +202,13 @@ function ModelPanel(p: PanelProps) {
               >
                 {p.t('model.move')}
               </Button>
+              <Button
+                type={p.transformMode === 'scale' ? 'primary' : 'default'}
+                icon={<ExpandOutlined />}
+                onClick={() => p.onTransformMode('scale')}
+              >
+                {p.t('model.scale')}
+              </Button>
               <Button icon={<UndoOutlined />} onClick={p.onResetTransform}>
                 {p.t('model.reset')}
               </Button>
@@ -304,18 +311,42 @@ function TrajectoryPanel(p: PanelProps) {
 
       {traj.mode === 'spherical' && (
         <>
-          <Field label={t('traj.bandGap')} hint={t('traj.bandHint')}>
+          {/* ★ 球体层数：一等参数（自动 / 2~12 层）。显式层数时层俯仰均分，
+                层距变成派生量 → 只留一个可编辑真源，避免与俯仰范围互相打架。 */}
+          <Field label={t('traj.tierCount')} hint={t('traj.tierHint')}>
             <div style={{ display: 'flex', gap: 8 }}>
               <Select
-                value={traj.bandGapDeg}
+                value={traj.tierCount}
                 style={{ flex: 1 }}
-                onChange={(v) => setTraj({ ...traj, bandGapDeg: v })}
-                options={[5, 10, 15, 20, 30, 45, 60].map((d) => ({ label: `${d}°`, value: d }))}
+                onChange={(v) => setTraj({ ...traj, tierCount: Number(v) })}
+                options={[0, 2, 3, 4, 5, 6, 8].map((n) => ({
+                  label: n === 0 ? t('traj.tierAuto') : `${n} ${t('traj.tierUnit')}`, value: n,
+                }))}
               />
-              <InputNumber min={5} max={90} step={1} value={traj.bandGapDeg} title={t('traj.custom')}
-                style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, bandGapDeg: v ?? 30 })} />
+              <InputNumber min={0} max={12} step={1} value={traj.tierCount} title={t('traj.tierCustom')}
+                style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, tierCount: Number(v ?? 0) })} />
             </div>
           </Field>
+          {traj.tierCount > 0 ? (
+            <Field label={t('traj.bandGap')} hint={t('traj.bandGapDerived')}>
+              <div className="oc-field-readonly">
+                {effectiveBandGap(traj).toFixed(1)}° · {effectiveTiers(traj)} {t('traj.tierUnit')} · {t('traj.bandGapDerived')}
+              </div>
+            </Field>
+          ) : (
+            <Field label={t('traj.bandGap')} hint={t('traj.bandHint')}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Select
+                  value={traj.bandGapDeg}
+                  style={{ flex: 1 }}
+                  onChange={(v) => setTraj({ ...traj, bandGapDeg: v })}
+                  options={[5, 10, 15, 20, 30, 45, 60].map((d) => ({ label: `${d}°`, value: d }))}
+                />
+                <InputNumber min={5} max={90} step={1} value={traj.bandGapDeg} title={t('traj.custom')}
+                  style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, bandGapDeg: v ?? 30 })} />
+              </div>
+            </Field>
+          )}
           <Field label={t('traj.samples')}>
             <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
               onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />

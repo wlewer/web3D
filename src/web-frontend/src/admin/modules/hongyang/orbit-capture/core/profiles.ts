@@ -1,0 +1,288 @@
+// ───────────────────────── 模型档案库（HONGYANG）─────────────────────────
+//
+// 目标（用户定调）：「一个模型对应一个列表行」，主列表把这个模型用过的录制参数
+// 一览无余；点进去是该模型的海报/帧网格，详情是整个参数快照 + 一键套用。
+// 下次给同一模型取景时，不用重新试参数 —— 这就是「参数可复现」的 UI 落点。
+//
+// 数据源不是新造的：录制开始瞬间页面已冻结 traj / options / rec（与导出 ZIP 的
+// metadata.json 同源），这里只把它按 modelKey 归集成一份本地索引。
+//
+// 存储分层（与 core/session.ts 完全隔离，避免 IndexedDB 版本号互相打架）：
+//   ① 索引（参数快照 + 决策摘要 + 采集记录元数据）→ localStorage  oc.profiles.v1
+//   ② 海报 / 帧网格缩略图（压缩 JPEG dataURL）→ IndexedDB  oc-profiles-v1 / assets
+//
+// 全部容错：任何一步失败都静默降级，绝不阻塞录制主链路。
+
+import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
+
+/** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
+export interface OcProfileSnapshot {
+  traj?: TrajectoryConfig;
+  options?: CaptureOptions;
+  /** RecSettings（不 import .tsx 组件，避免反向依赖；结构由页面原样写入/还原） */
+  rec?: Record<string, unknown>;
+  recMode?: '3dgs' | '4dgs';
+  gridOn?: boolean;
+  /** 取景时的模型包围球半径，供「层高 ≈ X m」只读核对 */
+  boundsRadius?: number;
+  /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
+  rigRadiusM?: number;
+}
+
+/** 主列表决策级摘要：只放 6 个能决定「怎么取景」的字段，全量留给详情（去冗余） */
+export interface OcProfileSummary {
+  mode: '3dgs' | '4dgs';
+  /** 3D = 轨迹模式；4D = 阵列布局 */
+  trajMode: string;
+  /** 球体层数（3D effectiveTiers / 4D domeTierCount） */
+  tiers: number;
+  /** 层距（度） */
+  gapDeg: number;
+  /** 3D = 每圈采样；4D = 机位数 */
+  cameras: number;
+  /** 灯光 ambient/key/rim */
+  lighting: string;
+  /** 质检合格率 0~1 */
+  passRate: number;
+  /** 最近一次采集帧数 */
+  frames: number;
+}
+
+export interface OcProfileRun {
+  at: number;
+  mode: '3dgs' | '4dgs';
+  frames: number;
+  passRate: number;
+  /** 该次采集的帧网格（≤8 张 96px JPEG dataURL）在 IndexedDB 的 key */
+  galleryKey?: string;
+}
+
+export interface OcProfile {
+  v: 1;
+  /** = modelKey 的稳定字符串（同一模型多次采集只更新这一条） */
+  id: string;
+  modelKey: string;
+  name: string;
+  kind: ModelKind;
+  hint?: string;
+  url?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** 最新海报（IndexedDB key）；无海报时用官方 thumbnailUrl 兜底 */
+  posterKey?: string;
+  thumbnailUrl?: string;
+  /** 历次采集，最新在前，最多 12 条 */
+  runs: OcProfileRun[];
+  summary: OcProfileSummary;
+  snapshot: OcProfileSnapshot;
+}
+
+export interface ProfileInput {
+  modelKey: string;
+  name: string;
+  kind: ModelKind;
+  hint?: string;
+  url?: string;
+  thumbnailUrl?: string;
+  snapshot: OcProfileSnapshot;
+  summary: OcProfileSummary;
+  frames: number;
+  passRate: number;
+  /** 首帧压缩后的海报 dataURL */
+  poster?: string;
+  /** 帧网格缩略图 dataURL（最多 8 张） */
+  gallery?: string[];
+}
+
+const KEY = 'oc.profiles.v1';
+const DB_NAME = 'oc-profiles-v1';
+const STORE = 'assets';
+/** 单模型最多保留 12 次采集；档案总数上限 40（按最近更新淘汰） */
+const MAX_RUNS = 12;
+const MAX_PROFILES = 40;
+/** 网格缩略图最多 8 张，避免 IndexedDB 被长录制撑爆 */
+export const MAX_GALLERY = 8;
+
+export function loadProfiles(): OcProfile[] {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw) as OcProfile[];
+    return Array.isArray(list) ? list.filter((p) => p?.v === 1 && !!p.id) : [];
+  } catch { return []; }
+}
+
+function persist(list: OcProfile[]): void {
+  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 容量满 / 隐私模式：静默 */ }
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' });
+    };
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+
+/** 写入一张海报 / 一组帧网格；key 由调用方给定 */
+export async function putAsset(key: string, data: string | string[]): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((res, rej) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put({ key, data });
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+  } catch { /* 图片缓存失败不影响档案文字信息 */ }
+}
+
+export async function getAssets(keys: string[]): Promise<Record<string, string | string[]>> {
+  const out: Record<string, string | string[]> = {};
+  try {
+    const db = await openDb();
+    for (const key of keys) {
+      if (!key) continue;
+      const rec = await new Promise<{ key: string; data: string | string[] } | undefined>((res, rej) => {
+        const tx = db.transaction(STORE, 'readonly');
+        const r = tx.objectStore(STORE).get(key);
+        r.onsuccess = () => res(r.result as { key: string; data: string | string[] } | undefined);
+        r.onerror = () => rej(r.error);
+      });
+      if (rec) out[key] = rec.data;
+    }
+    db.close();
+  } catch { /* 读不到图就显示占位 */ }
+  return out;
+}
+
+async function dropAssets(keys: string[]): Promise<void> {
+  if (!keys.length) return;
+  try {
+    const db = await openDb();
+    await new Promise<void>((res) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      for (const k of keys) tx.objectStore(STORE).delete(k);
+      tx.oncomplete = () => res();
+      tx.onerror = () => res();
+    });
+    db.close();
+  } catch { /* 无害 */ }
+}
+
+/**
+ * 把一张 objectURL 缩略图压成 JPEG dataURL。
+ * ★ 海报 640px（点击放大后仍清晰）/ 网格 224px，单张约 10~40KB，40 个模型也在几 MB 内。
+ */
+export function makeThumb(src: string, width = 640): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, width / Math.max(1, img.naturalWidth));
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const cv = document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        const ctx = cv.getContext('2d');
+        if (!ctx) { reject(new Error('no 2d context')); return; }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(cv.toDataURL('image/jpeg', 0.82));
+      } catch (e) { reject(e); }
+    };
+    img.onerror = () => reject(new Error('thumb decode failed'));
+    img.src = src;
+  });
+}
+
+/**
+ * 录制完成后写档案：同 modelKey 只更新一条，保留 createdAt；
+ * 采集记录最新在前，超出 MAX_RUNS 的旧记录连同图片一起清掉。
+ */
+export function upsertProfile(input: ProfileInput): OcProfile {
+  const now = Date.now();
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === input.modelKey);
+  const prev = idx >= 0 ? list[idx] : null;
+  const id = input.modelKey;
+  const posterKey = input.poster ? `poster:${id}:${now}` : prev?.posterKey;
+  const galleryKey = input.gallery?.length ? `gallery:${id}:${now}` : undefined;
+
+  const run: OcProfileRun = {
+    at: now,
+    mode: input.summary.mode,
+    frames: input.frames,
+    passRate: input.passRate,
+    galleryKey,
+  };
+  const runs = [run, ...(prev?.runs ?? [])].slice(0, MAX_RUNS);
+  const dropped = (prev?.runs ?? []).slice(MAX_RUNS - 1)
+    .map((r) => r.galleryKey).filter((k): k is string => !!k);
+  if (prev?.posterKey && posterKey !== prev.posterKey) dropped.push(prev.posterKey);
+
+  const profile: OcProfile = {
+    v: 1,
+    id,
+    modelKey: input.modelKey,
+    name: input.name || prev?.name || '',
+    kind: input.kind,
+    hint: input.hint ?? prev?.hint,
+    url: input.url ?? prev?.url,
+    createdAt: prev?.createdAt ?? now,
+    updatedAt: now,
+    posterKey,
+    thumbnailUrl: input.thumbnailUrl ?? prev?.thumbnailUrl,
+    runs,
+    summary: input.summary,
+    snapshot: input.snapshot,
+  };
+
+  if (idx >= 0) list[idx] = profile;
+  else list.unshift(profile);
+  const trimmed = list.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROFILES);
+  // 被淘汰档案的图片顺手回收
+  const evicted = list.slice(MAX_PROFILES).flatMap((p) => [
+    ...(p.posterKey ? [p.posterKey] : []),
+    ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
+  ]);
+  persist(trimmed);
+
+  // 图片写入是异步旁路：失败只丢海报，不影响档案文字
+  if (input.poster && posterKey) void putAsset(posterKey, input.poster);
+  if (input.gallery?.length && galleryKey) void putAsset(galleryKey, input.gallery.slice(0, MAX_GALLERY));
+  if (dropped.length || evicted.length) void dropAssets([...dropped, ...evicted]);
+  return profile;
+}
+
+export function removeProfile(id: string): OcProfile[] {
+  const list = loadProfiles();
+  const target = list.find((p) => p.id === id);
+  const rest = list.filter((p) => p.id !== id);
+  persist(rest);
+  if (target) {
+    void dropAssets([
+      ...(target.posterKey ? [target.posterKey] : []),
+      ...target.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
+    ]);
+  }
+  return rest;
+}
+
+/** 详情只读核对：物理层高（米）= 阵列半径 × (sin 上层俯仰 − sin 下层俯仰) */
+export function physicalTierHeight(snapshot: OcProfileSnapshot, gapDeg: number): number | null {
+  const r = snapshot.rigRadiusM;
+  if (!r || !isFinite(r) || r <= 0 || !isFinite(gapDeg) || gapDeg <= 0) return null;
+  return r * Math.sin((gapDeg * Math.PI) / 180);
+}
+
+export function fmtTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}

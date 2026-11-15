@@ -21,7 +21,8 @@ import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/e
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
 import {
   buildRigCameras, defaultRig, nextRigCamera, RIG_COUNT_OPTIONS, RIG_DURATION_OPTIONS,
-  RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, rigMomentPlan,
+  RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS,
+  domeTierCount, domeTierGap, rigMomentPlan,
 } from './core/rig';
 import type { MotionClip, MotionSettings, MotionSource } from './core/motion';
 import { defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS, preferredMotion } from './core/motion';
@@ -65,7 +66,9 @@ const QUALITIES: { key: string; tKey: string; height: number }[] = [
 const ASPECTS: AspectRatio[] = ['16:9', '1:1', '9:16'];
 const FPS_OPTIONS = [25, 30, 50, 60];
 const ELEV_OPTIONS = [0, 15, 30, 45];
-const GAP_OPTIONS = [15, 30, 45];
+/** dome 顶层俯仰档位（45 行业预设 / 60 采集指南上限 / 75 虚拟资产极点） */
+const TOP_ELEV: number[] = [...RIG_TOP_ELEV_OPTIONS];
+const TIER_OPTIONS: number[] = [...RIG_TIER_OPTIONS];
 
 interface Props {
   open: boolean;
@@ -139,7 +142,10 @@ function RigPanel({
   const rebuild = (layout: RigLayout, count: number) => {
     setRig((prev) => ({
       ...prev, layout, cameraCount: count,
-      cameras: buildRigCameras(layout, count, prev.elevationDeg, prev.bandGapDeg),
+      cameras: buildRigCameras(
+        layout, count, prev.elevationDeg, prev.bandGapDeg,
+        prev.tierCount, prev.elevationMaxDeg,
+      ),
     }));
   };
   const patchCam = (id: string, patch: Partial<RigCamera>) => {
@@ -255,15 +261,34 @@ function RigPanel({
               />
             </div>
           </Cell>
-          <Cell label={rig.layout === 'ring' ? t('rig.elev') : t('rig.bandGap')}>
+          {/* ★ 球体层数：显式一等参数（自动 / 2 / 3 / 4 / 5），与 3DGS 轨迹 tierCount 同一口径 */}
+          {rig.layout === 'dome' && (
+            <Cell label={t('rig.tierCount')}>
+              <div className="oc-rec-pills">
+                {TIER_OPTIONS.map((v) => (
+                  <Pill key={v} active={(rig.tierCount ?? 0) === v}
+                    onClick={() => setRig((p) => ({
+                      ...p, tierCount: v,
+                      cameras: buildRigCameras(
+                        'dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, v, p.elevationMaxDeg,
+                      ),
+                    }))}>
+                    {v === 0 ? t('rig.tierAuto') : v}
+                  </Pill>
+                ))}
+              </div>
+            </Cell>
+          )}
+          {/* ★ 顶层俯仰：45=行业预设 / 60=采集指南上限 / 75=虚拟资产极点；旧实现会算到 85° 导致顶层圈塌缩 */}
+          <Cell label={rig.layout === 'ring' ? t('rig.elev') : t('rig.topElev')}>
             <div className="oc-rec-pills">
-              {(rig.layout === 'ring' ? ELEV_OPTIONS : GAP_OPTIONS).map((v) => (
+              {(rig.layout === 'ring' ? ELEV_OPTIONS : TOP_ELEV).map((v) => (
                 <Pill
                   key={v}
-                  active={(rig.layout === 'ring' ? rig.elevationDeg : rig.bandGapDeg) === v}
+                  active={(rig.layout === 'ring' ? rig.elevationDeg : (rig.elevationMaxDeg ?? 45)) === v}
                   onClick={() => setRig((p) => (p.layout === 'ring'
                     ? { ...p, elevationDeg: v, cameras: buildRigCameras('ring', p.cameraCount, v, p.bandGapDeg) }
-                    : { ...p, bandGapDeg: v, cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, v) }))}
+                    : { ...p, elevationMaxDeg: v, cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, p.tierCount, v) }))}
                 >
                   {v}°
                 </Pill>
@@ -324,6 +349,20 @@ function RigPanel({
             {expanded ? <DownOutlined /> : <RightOutlined />}
             {t('rig.camList', { n: plan.cams, total: rig.cameras.length })}
           </button>
+          {/* ★ 层数 / 层距只读一览：层距是层数与俯仰范围的派生量，不开放编辑（避免双真源） */}
+          {rig.layout === 'dome' && (
+            <Tooltip title={t('rig.tierGapHint')} placement="top">
+              <span className="oc-rig-tier-badge">
+                {t('rig.tierInfo', {
+                  n: domeTierCount(rig.cameraCount, rig.tierCount),
+                  g: domeTierGap(
+                    rig.cameraCount, rig.elevationDeg, rig.bandGapDeg,
+                    rig.tierCount, rig.elevationMaxDeg,
+                  ).toFixed(0),
+                })}
+              </span>
+            </Tooltip>
+          )}
           <button type="button" className="oc-rig-add" onClick={addCam}>
             <PlusOutlined /> {t('rig.addCam')}
           </button>

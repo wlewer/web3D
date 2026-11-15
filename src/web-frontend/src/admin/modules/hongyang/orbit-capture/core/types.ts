@@ -48,6 +48,12 @@ export interface TrajectoryConfig {
   radiusScale: number;
   /** 方位覆盖范围（度）：360 = 整圈，180 = 半圈（水平/球面模式生效） */
   azimuthSpanDeg: number;
+  /**
+   * ★ 显式层数：0 = 自动（由 bandGapDeg 与俯仰范围推导）；2~12 = 固定层数，
+   * 此时层俯仰在 [elevationMinDeg, elevationMaxDeg] 上均分，bandGapDeg 降为只读派生值。
+   * 让「这个模型需要球体多少层」变成一等参数（3DGS 与 4DGS 同一口径）。
+   */
+  tierCount: number;
 }
 
 /** 单帧捕获结果 */

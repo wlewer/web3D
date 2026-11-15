@@ -1,0 +1,351 @@
+// 模型档案库（HONGYANG 独立模块）
+//
+// 三级视图，全部收在抽帧抽屉的第三个页签里：
+//   L1 列表     一行 = 一个模型：海报 / 名称 / 创建时间 / 6 个决策级摘要 / 详情·套用按钮
+//   L2 海报网格 点行进入：该模型历次采集的帧网格（每次采集一组缩略图）
+//   L3 详情     完整参数快照，字段名与导出 ZIP 的 metadata.json 同名，可直接核对
+//
+// ★ 去冗余：主列表只放「怎么取景」的 6 个决策字段，全量参数只在详情展开一次。
+// ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
+//   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
+import { useEffect, useMemo, useState } from 'react';
+import { Image } from 'antd';
+import {
+  ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
+  CheckOutlined, DatabaseOutlined,
+} from '@ant-design/icons';
+import {
+  loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
+  type OcProfile,
+} from './core/profiles';
+import { effectiveTiers, effectiveBandGap } from './core/trajectory';
+
+type View = 'list' | 'gallery' | 'detail';
+type Row = [string, unknown];
+
+interface Props {
+  t: (k: string, vars?: Record<string, string | number>) => string;
+  /** 当前画布模型 key：列表中高亮，一眼看出「正在拍的是哪一个」 */
+  activeModelKey?: string;
+  /** 页面录制完成后递增，触发档案重载 */
+  refreshToken?: number;
+  /** 一键套用：把完整参数快照交回页面还原 */
+  onApply: (p: OcProfile) => void;
+}
+
+function fmt(v: unknown): string {
+  if (v === undefined || v === null || v === '') return '—';
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+function pick(obj: unknown, key: string): unknown {
+  return obj && typeof obj === 'object' ? (obj as Record<string, unknown>)[key] : undefined;
+}
+function nested(obj: unknown, ...keys: string[]): unknown {
+  let cur = obj;
+  for (const k of keys) cur = pick(cur, k);
+  return cur;
+}
+
+/** 详细参数中文标签：键与 metadata.json 同名（灰色小字保留在界面上供对照） */
+const LABELS: Record<string, string> = {
+  recMode: '采集模式', createdAt: '创建时间', updatedAt: '更新时间', captures: '采集次数',
+  frames: '帧数', passRate: '合格率', tiers: '层数', tierGapDeg: '层间距(°)',
+  physicalTierHeightM: '物理层高(m)', rigRadiusM: '阵列半径(m)',
+  background: '背景色', hideGridOnCapture: '出帧时隐藏网格', 'lighting.ambient': '环境光',
+  'lighting.key': '主光强度', 'lighting.rim': '轮廓光', aspect: '画幅', captureHeight: '出帧高度(px)',
+  format: '图片格式', fovDeg: '视场角(°)', transparent: '透明背景',
+  'rec.aspect': '录制画幅', 'rec.height': '录制高度(px)', 'rec.fps': '录制帧率', 'rec.video': '同时录制视频',
+  mode: '轨迹模式', tierCount: '层数设定(0=自动)', effectiveTiers: '实际层数', bandGapDeg: '层间距设定(°)',
+  effectiveBandGap: '实际层间距(°)', samplesPerRing: '每圈采样数', elevationMinDeg: '最低俯仰(°)',
+  elevationMaxDeg: '俯仰上限(°)', azimuthSpanDeg: '方位覆盖(°)', fibonacciCount: '斐波那契点数', radiusScale: '距离系数',
+  layout: '阵列布局', cameraCount: '机位数', cameras: '机位总数', elevationDeg: '基准俯仰(°)',
+  camerasLength: '机位总数', radiusOverride: '半径覆盖(m)',
+  durationSec: '时长(s)', timelineFps: '时间轴帧率', sync: '多机位同步', 'motion.source': '动态来源',
+  'motion.clipIndex': '动画片段序号', exportMode: '导出方式', camVideo: '逐机位视频',
+  cover: '覆盖率目标', edgeTouch: '触边阈值', blurLaplacianVar: '清晰度阈值',
+  'heightFill (human)': '人形高度填充', temporal: '时间维度（4D）',
+};
+
+/** 取值中文化：布尔/枚举一律翻成中文，其余走 fmt */
+const ZH_VALS: Record<string, string> = {
+  spherical: '球面环绕', ring: '平面环绕', fibonacci: '斐波那契', dome: '半球阵列',
+  '3dgs': '3DGS 静态', '4dgs': '4DGS 时序', skeletal: '骨骼动画', procedural: '程序化',
+  static: '静态', zip: 'ZIP 数据集', perCam: '按机位分包',
+};
+function zhVal(v: unknown): string {
+  if (typeof v === 'boolean') return v ? '是' : '否';
+  if (typeof v === 'string') return ZH_VALS[v] ?? v;
+  return fmt(v);
+}
+
+function KV({ k, v }: { k: string; v: unknown }) {
+  return (
+    <div className="oc-assets-kv">
+      <span>{LABELS[k] ?? k}<i>{k}</i></span>
+      <b>{zhVal(v)}</b>
+    </div>
+  );
+}
+
+function Section({ title, rows }: { title: string; rows: Row[] }) {
+  return (
+    <div className="oc-assets-section">
+      <div className="oc-assets-section-title">{title}</div>
+      <div className="oc-assets-kv-grid">
+        {rows.map(([k, v]) => <KV key={k} k={k} v={v} />)}
+      </div>
+    </div>
+  );
+}
+
+export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props) {
+  // ★ hook 顺序铁律：全部 hook 先于任何条件 return，避免「Rendered more hooks」
+  const [profiles, setProfiles] = useState<OcProfile[]>([]);
+  const [assets, setAssets] = useState<Record<string, string | string[]>>({});
+  const [view, setView] = useState<View>('list');
+  const [selectedId, setSelectedId] = useState('');
+
+  useEffect(() => {
+    const list = loadProfiles();
+    setProfiles(list);
+    const keys = list.flatMap((p) => [
+      ...(p.posterKey ? [p.posterKey] : []),
+      ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
+    ]);
+    void getAssets(keys).then(setAssets);
+  }, [refreshToken]);
+
+  const selected = useMemo(
+    () => profiles.find((p) => p.id === selectedId) ?? null,
+    [profiles, selectedId],
+  );
+
+  const posterOf = (p: OcProfile): string => {
+    const a = p.posterKey ? assets[p.posterKey] : undefined;
+    return typeof a === 'string' ? a : (p.thumbnailUrl || '');
+  };
+  const galleryOf = (key?: string): string[] => {
+    const a = key ? assets[key] : undefined;
+    return Array.isArray(a) ? a : [];
+  };
+
+  // ── L1 主列表：一行一模型，参数一览 ──
+  if (view === 'list' || !selected) {
+    return (
+      <div className="oc-assets">
+        <div className="oc-assets-head">
+          <span className="oc-assets-title"><DatabaseOutlined /> {t('assets.title')}</span>
+          <span className="oc-assets-count">{profiles.length}</span>
+        </div>
+        <div className="oc-assets-sub">{t('assets.sub')}</div>
+        {profiles.length === 0 ? (
+          <div className="oc-assets-empty">{t('assets.empty')}</div>
+        ) : (
+          <div className="oc-assets-list">
+            {profiles.map((p) => {
+              const poster = posterOf(p);
+              return (
+                <div key={p.id}
+                  className={'oc-assets-row' + (p.id === activeModelKey ? ' is-active' : '')}
+                  title={t('assets.posterHint')}
+                  onClick={() => { setSelectedId(p.id); setView('gallery'); }}>
+                  <div className="oc-assets-poster">
+                    {poster ? <img src={poster} alt="" /> : <PictureOutlined />}
+                  </div>
+                  <div className="oc-assets-main">
+                    <div className="oc-assets-name">
+                      {p.name || t('assets.untitled')}
+                      <span className={'oc-assets-mode' + (p.summary.mode === '4dgs' ? ' is-4d' : '')}>
+                        {p.summary.mode === '4dgs' ? t('assets.mode4d') : t('assets.mode3d')}
+                      </span>
+                    </div>
+                    <div className="oc-assets-meta">
+                      {t('assets.created', { v: fmtTime(p.createdAt) })}
+                      {' · '}{t('assets.captures', { n: p.runs.length })}
+                      {' · '}{t('assets.frames', { n: p.summary.frames })}
+                    </div>
+                    <div className="oc-assets-summary">
+                      <span>{zhVal(p.summary.trajMode)}</span>
+                      <span>{p.summary.tiers} {t('traj.tierUnit')}</span>
+                      <span>{p.summary.gapDeg.toFixed(0)}°</span>
+                      <span>{p.summary.cameras}</span>
+                      <span>{p.summary.lighting}</span>
+                      <span className={p.summary.passRate >= 0.98 ? 'is-ok' : 'is-warn'}>
+                        {t('assets.pass', { v: Math.round(p.summary.passRate * 100) })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="oc-assets-ops">
+                    <button type="button" title={t('assets.detail')}
+                      onClick={(e) => { e.stopPropagation(); setSelectedId(p.id); setView('detail'); }}>
+                      <SettingOutlined />
+                    </button>
+                    <button type="button" className="is-apply" title={t('assets.apply')}
+                      onClick={(e) => { e.stopPropagation(); onApply(p); }}>
+                      <CheckOutlined />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ── L2 海报 / 帧网格 ──
+  if (view === 'gallery') {
+    const poster = posterOf(selected);
+    return (
+      <div className="oc-assets">
+        <div className="oc-assets-nav">
+          <button type="button" className="oc-assets-back" onClick={() => setView('list')}>
+            <ArrowLeftOutlined /> {t('assets.back')}
+          </button>
+          <span className="oc-assets-nav-title">{selected.name}</span>
+          <button type="button" className="oc-assets-goto" onClick={() => setView('detail')}>
+            <SettingOutlined /> {t('assets.detail')}
+          </button>
+        </div>
+        <div className="oc-assets-hero">
+          {poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <PictureOutlined />}
+        </div>
+        {selected.runs.length === 0 ? (
+          <div className="oc-assets-empty">{t('assets.noRuns')}</div>
+        ) : selected.runs.map((r) => {
+          const g = galleryOf(r.galleryKey);
+          return (
+            <div className="oc-assets-run" key={`${r.at}-${r.galleryKey || ''}`}>
+              <div className="oc-assets-run-head">
+                <span>{fmtTime(r.at)}</span>
+                <span>{t('assets.frames', { n: r.frames })}</span>
+                <span>{t('assets.pass', { v: Math.round(r.passRate * 100) })}</span>
+              </div>
+              <div className="oc-assets-grid">
+                {g.length
+                  ? g.map((src, i) => (
+                    // ★ 点击放大：antd Image 自带预览浮层（缩放/旋转），640/224px 新数据放大不再糊
+                    <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null }}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  ))
+                  : (poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <span>{t('assets.noPoster')}</span>)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // ── L3 完整参数详情（字段名与 metadata.json 对齐）──
+  const s = selected.snapshot;
+  const traj = s.traj;
+  const opt = s.options;
+  const rec = (s.rec ?? {}) as unknown;
+  const rig = pick(rec, 'rig');
+  const motion = pick(rec, 'motion');
+  const cams = nested(rig, 'cameras');
+  const tierH = physicalTierHeight(s, selected.summary.gapDeg);
+
+  const runRows: Row[] = [
+    ['recMode', s.recMode],
+    ['createdAt', fmtTime(selected.createdAt)],
+    ['updatedAt', fmtTime(selected.updatedAt)],
+    ['captures', selected.runs.length],
+    ['frames', selected.summary.frames],
+    ['passRate', `${Math.round(selected.summary.passRate * 100)}%`],
+    ['tiers', selected.summary.tiers],
+    ['tierGapDeg', +selected.summary.gapDeg.toFixed(1)],
+    ['physicalTierHeightM', tierH === null ? '—' : +tierH.toFixed(2)],
+    ['rigRadiusM', s.rigRadiusM ?? '—'],
+  ];
+  const lightRows: Row[] = [
+    ['background', opt?.background],
+    ['hideGridOnCapture', opt?.hideGridOnCapture],
+    ['lighting.ambient', nested(opt, 'lighting', 'ambient')],
+    ['lighting.key', nested(opt, 'lighting', 'key')],
+    ['lighting.rim', nested(opt, 'lighting', 'rim')],
+    ['aspect', opt?.aspect],
+    ['captureHeight', opt?.captureHeight],
+    ['format', opt?.format],
+    ['fovDeg', opt?.fovDeg],
+    ['transparent', opt?.transparent],
+    ['rec.aspect', pick(rec, 'aspect')],
+    ['rec.height', pick(rec, 'height')],
+    ['rec.fps', pick(rec, 'fps')],
+    ['rec.video', pick(rec, 'video')],
+  ];
+  const trajRows: Row[] = [
+    ['mode', traj?.mode],
+    ['tierCount', traj?.tierCount],
+    ['effectiveTiers', traj ? effectiveTiers(traj) : undefined],
+    ['bandGapDeg', traj?.bandGapDeg],
+    ['effectiveBandGap', traj ? +effectiveBandGap(traj).toFixed(1) : undefined],
+    ['samplesPerRing', traj?.samplesPerRing],
+    ['elevationMinDeg', traj?.elevationMinDeg],
+    ['elevationMaxDeg', traj?.elevationMaxDeg],
+    ['azimuthSpanDeg', traj?.azimuthSpanDeg],
+    ['fibonacciCount', traj?.fibonacciCount],
+    ['radiusScale', traj?.radiusScale],
+  ];
+  const rigRows: Row[] = [
+    ['layout', nested(rig, 'layout')],
+    ['cameraCount', nested(rig, 'cameraCount')],
+    ['tierCount', nested(rig, 'tierCount')],
+    ['elevationDeg', nested(rig, 'elevationDeg')],
+    ['elevationMaxDeg', nested(rig, 'elevationMaxDeg')],
+    ['bandGapDeg', nested(rig, 'bandGapDeg')],
+    ['camerasLength', Array.isArray(cams) ? cams.length : undefined],
+    ['radiusOverride', nested(rig, 'radiusOverride')],
+    ['durationSec', nested(rig, 'durationSec')],
+    ['timelineFps', nested(rig, 'timelineFps')],
+    ['sync', nested(rig, 'sync')],
+    ['motion.source', nested(motion, 'source')],
+    ['motion.clipIndex', nested(motion, 'clipIndex')],
+    ['exportMode', pick(rec, 'exportMode')],
+    ['camVideo', pick(rec, 'camVideo')],
+  ];
+  const qaRows: Row[] = [
+    ['cover', '15% ~ 75%'],
+    ['edgeTouch', '≤ 1.5%'],
+    ['blurLaplacianVar', '拉普拉斯方差 ≥ 30'],
+    ['heightFill (human)', '80% ~ 85%'],
+    ['temporal', '静止画面 = 不合格（4D）'],
+  ];
+
+  return (
+    <div className="oc-assets">
+      <div className="oc-assets-nav">
+        <button type="button" className="oc-assets-back" onClick={() => setView('list')}>
+          <ArrowLeftOutlined /> {t('assets.back')}
+        </button>
+        <span className="oc-assets-nav-title">{selected.name}</span>
+        <span className="oc-assets-nav-ops">
+          <button type="button" className="oc-assets-apply" onClick={() => onApply(selected)}>
+            <CheckOutlined /> {t('assets.apply')}
+          </button>
+          <button type="button" className="oc-assets-del" title={t('assets.delete')}
+            onClick={() => {
+              removeProfile(selected.id);
+              setProfiles(loadProfiles());
+              setSelectedId('');
+              setView('list');
+            }}>
+            <DeleteOutlined />
+          </button>
+        </span>
+      </div>
+      <div className="oc-assets-detail-hint">{t('assets.detailHint')}</div>
+      <Section title={t('assets.groupRun')} rows={runRows} />
+      <Section title={t('assets.groupLight')} rows={lightRows} />
+      <Section title={t('assets.group3d')} rows={trajRows} />
+      <Section title={t('assets.group4d')} rows={rigRows} />
+      <Section title={t('assets.groupQA')} rows={qaRows} />
+    </div>
+  );
+}

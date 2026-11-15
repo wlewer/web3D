@@ -347,14 +347,24 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
 }
 
 /** 一行摘要文案（toast / 抽屉徽标用）：覆盖 17.3~31.2% · 触边 0 帧 · 模糊 0 帧 */
-export function reportSummary(r: QualityReport): { cover: string; edge: number; blur: number; dark: number; pass: number } {
+export function reportSummary(r: QualityReport): {
+  cover: string; edge: number; blur: number; dark: number; pass: number;
+  /** ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」 */
+  top: { key: string; count: number } | null;
+} {
   const cnt = (k: string) => r.failed.filter((f) => f.reasons.includes(k)).length;
+  let top: { key: string; count: number } | null = null;
+  for (const k of ['cover-small', 'cover-large', 'edge-cut', 'blur', 'dark'] as const) {
+    const c = cnt(k);
+    if (c > (top?.count ?? 0)) top = { key: k, count: c };
+  }
   return {
     cover: `${(r.coverMin * 100).toFixed(1)}~${(r.coverMax * 100).toFixed(1)}%`,
     edge: cnt('edge-cut'),
     blur: cnt('blur'),
     dark: cnt('dark'),
     pass: r.passRate,
+    top,
   };
 }
 

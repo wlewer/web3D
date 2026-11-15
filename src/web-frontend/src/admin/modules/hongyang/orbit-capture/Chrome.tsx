@@ -8,7 +8,7 @@ import {
   FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined, GlobalOutlined,
   Loading3QuartersOutlined,
   PauseCircleOutlined, PlayCircleOutlined, StopFilled,
-  SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
+  RadarChartOutlined, SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
 } from '@ant-design/icons';
 import type { AspectRatio, TrajectoryMode } from './core/types';
 
@@ -65,9 +65,12 @@ export function TopCapsule(props: {
   /** 模型自转（程序化动态来源）：默认关；针对表针这类局部动态资产 */
   spinOn: boolean;
   onSpinToggle: () => void;
+  /** ★ 红外感应：点击画布机位查看其拍摄范围（视锥高亮），核对取景覆盖是否全面 */
+  irOn: boolean;
+  onIrToggle: () => void;
   t: (k: string) => string;
 }) {
-  const { aspect, onAspect, gridOn, onGrid, onFit, onFullscreen, spinOn, onSpinToggle, t } = props;
+  const { aspect, onAspect, gridOn, onGrid, onFit, onFullscreen, spinOn, onSpinToggle, irOn, onIrToggle, t } = props;
   return (
     <div className="oc-topcap">
       <div className="oc-cap-group">
@@ -107,6 +110,17 @@ export function TopCapsule(props: {
           onClick={onSpinToggle}
         >
           <RedoOutlined />
+        </button>
+      </Tooltip>
+      {/* ★ 红外感应：琥珀橙点亮 = 可点击机位查看拍摄范围；与蓝色预览/红色录制语义区分 */}
+      <Tooltip title={t('top.ir')}>
+        <button
+          type="button"
+          className="oc-cap-icon"
+          style={{ color: irOn ? '#ff8c1a' : '#9fb0c0' }}
+          onClick={onIrToggle}
+        >
+          <RadarChartOutlined />
         </button>
       </Tooltip>
       <Tooltip title={t('top.fullscreen')}>

@@ -41,10 +41,21 @@ export interface RigSettings {
   layout: RigLayout;
   /** 目标机位数（生成阵列时使用；允许随后手工增删） */
   cameraCount: number;
-  /** ring：整圈统一俯仰；dome：从最低带开始的俯仰 */
+  /** ring：整圈统一俯仰；dome：底层仰视环的俯仰（取绝对值，实际为 -elevationDeg） */
   elevationDeg: number;
-  /** dome：相邻俯仰带的角度差 */
+  /** dome 自动模式下的层距参考（度）；显式 tierCount>0 时层俯仰改为均分，此值仅作记录 */
   bandGapDeg: number;
+  /**
+   * ★ 显式层数：0/缺省 = 自动（ceil(机位数/8)，封顶 5 层）；2~8 = 固定层数。
+   * 这是「这个模型球体要几层」的一等参数，与 3DGS 轨迹的 tierCount 同一口径。
+   */
+  tierCount?: number;
+  /**
+   * ★ dome 最高层俯仰（度）：默认 45，可选 60（行业建议上限）/75（虚拟资产拍极点）。
+   * 旧实现会算到 85°，此时纬圈半径 cos85°≈0.09 —— 20 多台相机挤成一个点，
+   * 视角高度冗余且远超 XGRIDS 采集指南的 ±60° 上限。这是「4D 顶层没有圈」的根因。
+   */
+  elevationMaxDeg?: number;
   /** 时间轴时长（秒）：决定需要多少个时刻 */
   durationSec: number;
   /** 时间轴采样帧率：时刻数 ≈ durationSec × timelineFps */
@@ -70,6 +81,10 @@ export const RIG_COUNT_OPTIONS = [4, 8, 12, 16, 24] as const;
 export const RIG_DURATION_OPTIONS = [2, 4, 8] as const;
 /** 时间轴帧率：4D 数据集常见 10~15fps（30fps 只在短时长时用，否则帧数炸内存） */
 export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 30] as const;
+/** 层数档位：0 = 自动（跟随机位数，封顶 5）；显式 2~5 覆盖绝大多数 dome 形态 */
+export const RIG_TIER_OPTIONS = [0, 2, 3, 4, 5] as const;
+/** 顶层俯仰档位：45 = 行业预设；60 = 采集指南建议上限；75 = 虚拟资产拍极点 */
+export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
 export const RIG_LAYOUT_OPTIONS: { key: RigLayout; label: 'ring' | 'dome' }[] = [
   { key: 'ring', label: 'ring' },
   { key: 'dome', label: 'dome' },
@@ -85,16 +100,81 @@ export const RIG_MAX_FRAMES = 480;
 
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/** dome 实际层数：显式优先；自动 = ceil(n/8) 封顶 5；每层至少留 2 台才能成环 */
+export function domeTierCount(count: number, tierOverride = 0): number {
+  const n = Math.max(1, Math.round(count));
+  const auto = Math.max(1, Math.min(Math.ceil(n / 8), 5));
+  const t = Math.round(Number(tierOverride) || 0);
+  const want = t > 0 ? Math.min(8, t) : auto;
+  return Math.max(1, Math.min(want, Math.max(1, Math.floor(n / 2))));
+}
+
+/** dome 层俯仰（度）：在 [low, high] 上均分 tiers 层 */
+export function domeTierElevations(low: number, high: number, tiers: number): number[] {
+  const n = Math.max(1, Math.round(tiers));
+  if (n === 1) return [Math.round((low + high) / 2)];
+  return Array.from({ length: n }, (_, r) =>
+    Math.round(low + (r / (n - 1)) * (high - low)));
+}
+
+/**
+ * ★ 每层机位配额：按球面面积权重 cos(俯仰) 分配，最大余数法保证总数恰好 = n、每层 ≥2。
+ * 3DGS 的 spherical 轨迹早就用 cos 缩放每圈采样（±75° 层只排 9 张）；
+ * 4D 旧实现每层固定 ceil(n/层数) 台，导致高纬层过采样 —— 这是顶层挤成一团的根因。
+ */
+export function domeTierQuota(n: number, elevs: number[]): number[] {
+  const m = Math.max(1, elevs.length);
+  const w = elevs.map((e) => Math.max(0.2, Math.cos((e * Math.PI) / 180)));
+  const sum = w.reduce((a, b) => a + b, 0) || 1;
+  const raw = w.map((x) => (n * x) / sum);
+  const q = raw.map((x) => Math.max(2, Math.floor(x)));
+  const order = raw.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac);
+  let diff = n - q.reduce((a, b) => a + b, 0);
+  let k = 0;
+  while (diff > 0 && k < n * 4) {
+    q[order[k % m].i]++;
+    diff--;
+    k++;
+  }
+  while (diff < 0) {
+    const cand = q.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).find((x) => x.v > 2);
+    if (!cand) break;
+    q[cand.i]--;
+    diff++;
+  }
+  return q;
+}
+
+/** dome 实际层距（度）：供 UI 只读显示，避免「层数」与「层距」两个可编辑量形成双真源 */
+export function domeTierGap(
+  count: number, elevationDeg: number, bandGapDeg: number,
+  tierOverride = 0, elevationMaxDeg = 45,
+): number {
+  const tiers = domeTierCount(count, tierOverride);
+  if (tiers <= 1) return 0;
+  const low = -Math.abs(elevationDeg || 15);
+  const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
+  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
+  const high = isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
+  return (high - low) / (tiers - 1);
+}
 
 /**
  * 按布局生成一组均匀分布的固定机位。
- * ring：整圈等分；dome：整圈等分后按 bandGapDeg 逐层降/升俯仰，层内方位错开半格避免同轴。
+ * ring：整圈等分；dome：多层球状，层俯仰均分、层内方位错开半格、每层台数按 cos 权重分配。
+ *
+ * 兼容旧调用：buildRigCameras('dome', n, 15, 30) 仍得到 -15/15（12 台）与
+ * -15/15/45（24 台）；新增第 5/6 参数控制显式层数与顶层俯仰上限。
  */
 export function buildRigCameras(
   layout: RigLayout,
   count: number,
   elevationDeg: number,
-  bandGapDeg: number,
+  bandGapDeg = 30,
+  tierOverride = 0,
+  elevationMaxDeg = 45,
 ): RigCamera[] {
   const n = Math.max(1, Math.round(count));
   const out: RigCamera[] = [];
@@ -110,29 +190,50 @@ export function buildRigCameras(
     }
     return out;
   }
+
   // dome：多层球状阵列。
-  // ★ 均匀分层：层数封顶 5 层（行业 dome 的合理极限），大机位数靠**加宽每层**消化：
-  //   12→6+6、24→8+8+8、100→20×5 层（对齐 4dv.ai/OBSBOT 的 70~100 台实体阵列形态）。
-  // ★ 底层含**负俯仰（仰视环）**：真实 4D 摄影棚的底层相机接近地面、微仰视，
+  // ★ 底层保留**负俯仰（仰视环）**：真实 4D 摄影棚的底层相机接近地面、微仰视，
   //   用于拍摄物体底面/下半身——没有这层，重建出的 4D 模型底部是空洞。
-  //   层俯仰 = -elevationDeg + bandGap × r：12 台（elev15/gap30）→ -15°/15°，
-  //   24 台 → -15°/15°/45°，100 台 → -15°/15°/45°/75°/85°（封顶防"贴脸俯拍"）。
-  const rings = Math.max(1, Math.min(Math.ceil(n / 8), 5));
-  const perRing = Math.ceil(n / rings);
+  // ★ 顶层俯仰封顶（默认 45°，可选 60/75）：纬圈半径 = R·cos(俯仰)，
+  //   85° 时只剩 9%，20+ 台相机会挤成一个点且视角冗余；行业采集指南上限 ±60°。
+  // ★ 自动模式用 bandGapDeg 推导顶层（保持 -15/15、-15/15/45 的历史默认形态）；
+  //   显式层数时直接在 [底层, 顶层] 上均分，层距变成只读派生量。
+  const low = -Math.abs(elevationDeg || 15);
+  const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
+  const tiers = domeTierCount(n, tierOverride);
+  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
+  const high = tiers <= 1
+    ? cap
+    : isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
+  const elevs = domeTierElevations(low, high, tiers);
+  const quota = domeTierQuota(n, elevs);
+
   let idx = 0;
-  for (let r = 0; r < rings; r++) {
-    const elev = -elevationDeg + bandGapDeg * r;
-    const count = Math.min(perRing, n - idx); // 最后一层可能不满员
-    const offset = (360 / perRing / 2) * r; // 层间错开半格
-    for (let i = 0; i < count; i++, idx++) {
+  for (let r = 0; r < tiers; r++) {
+    const elev = clamp(elevs[r], -89, 85);
+    const c = Math.min(quota[r], n - idx);
+    if (c <= 0) break;
+    const offset = (360 / c / 2) * r; // 层间错开半格，避免同轴
+    for (let i = 0; i < c; i++, idx++) {
       out.push({
         id: `cam_${pad2(idx)}`,
-        azimuthDeg: Math.round((360 / count) * i + offset) % 360,
-        elevationDeg: Math.round(Math.max(-89, Math.min(elev, 85))),
+        azimuthDeg: Math.round((360 / c) * i + offset) % 360,
+        elevationDeg: Math.round(elev),
         distanceScale: 1,
         enabled: true,
       });
     }
+  }
+  // 防御性补齐：配额算法理论上恰好等于 n，异常输入时也不允许少机位
+  while (idx < n) {
+    out.push({
+      id: `cam_${pad2(idx)}`,
+      azimuthDeg: Math.round((360 / n) * idx),
+      elevationDeg: clamp(elevs[tiers - 1], -89, 85),
+      distanceScale: 1,
+      enabled: true,
+    });
+    idx++;
   }
   return out;
 }
@@ -212,21 +313,25 @@ export function rigPoseList(
 }
 
 /**
- * 默认 4D 配置：**半球 12 台（6+6 两层）+ 2s @ 10fps = 240 帧**。
+ * 默认 4D 配置：**半球 12 台（2 层 · -15°/15°）+ 2s @ 10fps = 240 帧**。
  * 为什么默认 dome 而不是 ring：4D 的核心价值是"多视角"，单层 ring 在预览里只是一个圈，
- * 用户无法直观确认阵列覆盖；两层球状（低层平视 + 高层俯视）才是 4D 行业阵列的标准形态，
+ * 用户无法直观确认阵列覆盖；两层球状（低层仰视 + 高层平/俯视）才是 4D 行业阵列的标准形态，
  * 且 12 台是接近研究级的最小实用规模（4DGaussians 社区下限 4~6 台）。
  */
 export function defaultRig(): RigSettings {
   const count = 12;
+  const tierCount = 0;
+  const elevationMaxDeg = 45;
   return {
     layout: 'dome',
     cameraCount: count,
     elevationDeg: 15,
     bandGapDeg: 30,
+    tierCount,
+    elevationMaxDeg,
     durationSec: 2,
     timelineFps: 10,
-    cameras: buildRigCameras('dome', count, 15, 30),
+    cameras: buildRigCameras('dome', count, 15, 30, tierCount, elevationMaxDeg),
     sync: 'virtual',
   };
 }

@@ -17,7 +17,7 @@ import type { MotionClip, MotionSettings } from './core/motion';
 import { proceduralAt } from './core/motion';
 import { captureDistance } from './core/trajectory';
 
-export type TransformMode = 'none' | 'rotate' | 'translate';
+export type TransformMode = 'none' | 'rotate' | 'translate' | 'scale';
 
 export interface CaptureViewportHandle {
   /** sourceName：原始文件名/URL（blob: 链接无扩展名时用于类型判定） */
@@ -58,8 +58,8 @@ export interface CaptureViewportHandle {
   setRigActive: (index: number) => void;
   /** 4D 采集完成：整圈机位全部标成「已拍」 */
   setRigAllDone: () => void;
-  /** 诊断：机位台数 / 当前序号 / 闪烁灯 / 俯仰层数 / 红色尾灯数 / 蓝色视框数 */
-  getRigVizInfo: () => { cams: number; active: number; blink: boolean; tiers: number; redTails: number; blueFrames: number };
+  /** 诊断：机位台数 / 当前序号 / 闪烁灯 / 俯仰层数 / 红色尾灯数 / 蓝色视框数 / 红外感应状态 */
+  getRigVizInfo: () => { cams: number; active: number; blink: boolean; tiers: number; rings: number; redTails: number; blueFrames: number; irOn: boolean; irShown: boolean };
   /** ★ 4D 录制中：每台机位的蓝色光点闪烁（呼吸灯），直观看到「哪几台在录、哪台正在出帧」 */
   setRigBlink: (on: boolean) => void;
   /**
@@ -68,6 +68,11 @@ export interface CaptureViewportHandle {
    * （用户实测："还是一个镜头从下到上环绕每一层"）。
    */
   setRigPreview: (on: boolean) => void;
+  /**
+   * ★ 红外感应：开启后点击画布里的机位标记 → 高亮该机位的视锥与拍摄覆盖区，
+   * 直接看到「这台相机到底对准哪里、能拍到多大范围」；点空白处取消，关闭即清除。
+   */
+  setIrMode: (on: boolean) => void;
   /** 第三人称执行层：把轨迹机位投影到「观察相机」的归一化屏幕坐标（0~1） */
   projectTrajectory: () => {
     points: { x: number; y: number; visible: boolean }[];
@@ -130,6 +135,14 @@ const VIZ_BLUE_BRIGHT = 0x8ecbff;
  */
 const VIZ_REC_RED = 0xff4d4f;
 const VIZ_REC_RED_HOT = 0xffb3b5;
+/**
+ * ★ 红外感应高亮：琥珀橙。选它而不是蓝色的理由：蓝色已被「执行/待拍」占用，
+ *   红色是「录制中」——点击查看拍摄范围属于「计划检视」，与计划轨迹的琥珀黄同族但更饱和。
+ */
+const VIZ_IR = 0xff8c1a;
+/** 红外感应视锥的视野口径：与默认出帧 FOV/画幅一致，看到的锥体 ≈ 真实取景范围 */
+const IR_FOV = 50;
+const IR_ASPECT = 16 / 9;
 /** 程序化自转轴（Y-up）与复用四元数（每帧不新建对象，避免 GC 抖动） */
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const SPIN_Q = new THREE.Quaternion();
@@ -422,6 +435,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const rigActiveRef = useRef(-1);
   /** 画布阵列的俯仰层数（ring=1 / dome≥2）：诊断用，验证「平面/球面切换画布真的变了」 */
   const rigTiersRef = useRef(0);
+  /** 画布实际画出的分层几何圆条数：诊断用，验证「顶层也有圈」（旧实现顶层会跳过） */
+  const rigRingsRef = useRef(0);
   /** 整圈已拍完（闪烁结束后据此恢复"已拍"态而不是待拍态） */
   const rigDoneRef = useRef(false);
   /** ★ 机位闪烁灯开关：录制/预览时每台相机整机呼吸闪烁（一眼看出「每台都在各自位置录」） */
@@ -433,6 +448,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const renderingLockRef = useRef(false); // 帧同步锁：防 spark.update() 异步堆积耗尽累加器池（SparkViewer 同款防护）
   const sparkQueueRef = useRef<Promise<void>>(Promise.resolve()); // Spark 渲染串行队列（animate 与 captureFrame 共用）
   const suspendRef = useRef(false); // 抽帧挂起：实时渲染让位给 captureFrame
+  // ★ 离屏出帧（修复「录制时屏幕被拍照闪烁遮挡」）：出帧画面画进 RT，可见 canvas 全程只画观察相机
+  const captureRTRef = useRef<THREE.WebGLRenderTarget | null>(null);
+  const capture2DRef = useRef<HTMLCanvasElement | null>(null);
+  // ★ 红外感应：拾取开关 + 高亮视锥组 + 机位 group 索引（点击标记 → 反查位姿画视锥）
+  const irModeRef = useRef(false);
+  const irGroupRef = useRef<THREE.Group | null>(null);
+  const rigMarkerGroupsRef = useRef<THREE.Group[]>([]);
   // ★ 视口内部真实状态：加载中 spinner 据此渲染（不依赖页面 state 跨组件同步）
   const [modelBusy, setModelBusy] = useState(false);
   const tcRef = useRef<TransformControls | null>(null); // 旋转/移动变换手柄（官方编辑器同款）
@@ -440,6 +462,142 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const initTransformRef = useRef<{ pos: THREE.Vector3; quat: THREE.Quaternion; scale: THREE.Vector3 } | null>(null); // 加载时初始姿态（供复位）
   // 输出画幅取景框：按输出宽高比在视口内画最大内接矩形（DOM 浮层，不进帧图）
   const [guideSize, setGuideSize] = useState<{ w: number; h: number } | null>(null);
+
+  /** ★ 红外感应：清除当前高亮视锥（点空白 / 关闭模式 / 重建阵列时调用） */
+  const clearRigFrustum = (): void => {
+    const scene = sceneRef.current;
+    if (irGroupRef.current && scene) {
+      disposeVizGroup(scene, irGroupRef.current);
+      irGroupRef.current = null;
+    }
+  };
+
+  /**
+   * ★ 红外感应：高亮第 idx 台机位的实际拍摄范围（真实焦距清晰区口径）。
+   * 相机对焦在模型上 → 只有模型所在深度范围「清晰」（亮琥珀锥段 = 模型包围球进入/离开视轴深度之间），
+   * 模型前后的锥段是失焦模糊区（淡琥珀、低透明度），一眼分辨「拍得到」和「拍得清楚」。
+   * FOV 50° / 16:9 与默认出帧口径一致；挂独立组，出帧时隐藏不污染素材。
+   */
+  const showRigFrustum = (idx: number): void => {
+    const scene = sceneRef.current;
+    const pose = vizPosesRef.current[idx];
+    if (!scene || !pose) return;
+    clearRigFrustum();
+    const P = new THREE.Vector3(...pose.position);
+    const dir = new THREE.Vector3(...pose.target).sub(P).normalize();
+    const up0 = Math.abs(dir.y) > 0.95 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+    const right = new THREE.Vector3().crossVectors(dir, up0).normalize();
+    const trueUp = new THREE.Vector3().crossVectors(right, dir).normalize();
+    // 视轴与模型包围球求交 → 清晰深度范围 [nearD, farD]（对焦中心 = 模型中心在视轴上的投影）
+    const b = boundsRef.current;
+    const radius = Math.max(0.05, b?.radius ?? 1);
+    const center = b ? new THREE.Vector3(b.center[0], b.center[1], b.center[2]) : new THREE.Vector3(...pose.target);
+    const toC = center.clone().sub(P);
+    const tAxis = Math.max(0.05, toC.dot(dir));
+    const perp2 = Math.max(0, toC.lengthSq() - tAxis * tAxis);
+    const halfChord = Math.sqrt(Math.max(0, radius * radius - perp2));
+    // 包围球整体在视轴侧面时退化为极小段：退回 ±30% 半径，保证仍有可读的清晰区
+    const nearD = halfChord > radius * 0.05 ? Math.max(0.02, tAxis - halfChord) : Math.max(0.02, tAxis - radius * 0.3);
+    const farD = halfChord > radius * 0.05 ? tAxis + halfChord : tAxis + radius * 0.3;
+    const blurNear = Math.max(0.01, nearD - radius * 0.8); // 近端失焦模糊区
+    const blurFar = farD + radius * 1.5; // 远端失焦模糊区（模型之后打到远处）
+
+    /** 距相机 d 处的成像矩形四角（FOV/画幅恒定 → 矩形随距离线性放大） */
+    const rectAt = (d: number): THREE.Vector3[] => {
+      const c = P.clone().add(dir.clone().multiplyScalar(d));
+      const halfH = Math.tan((IR_FOV * Math.PI) / 360) * d;
+      const halfW = halfH * IR_ASPECT;
+      return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) =>
+        c.clone()
+          .add(right.clone().multiplyScalar(sx * halfW))
+          .add(trueUp.clone().multiplyScalar(sy * halfH)));
+    };
+    const nearC = rectAt(nearD);
+    const farC = rectAt(farD);
+    const bFarC = rectAt(blurFar);
+    const bNearC = rectAt(blurNear);
+    const group = new THREE.Group();
+
+    // ① 清晰区（亮）：4 条视线到清晰区近框 + 近/远两个成像框 + 侧棱
+    const sharp: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const n = nearC[i];
+      const f = farC[i];
+      sharp.push(P.x, P.y, P.z, n.x, n.y, n.z);
+      sharp.push(n.x, n.y, n.z, f.x, f.y, f.z);
+    }
+    for (const quad of [nearC, farC]) {
+      for (let i = 0; i < 4; i++) {
+        const a = quad[i];
+        const c = quad[(i + 1) % 4];
+        sharp.push(a.x, a.y, a.z, c.x, c.y, c.z);
+      }
+    }
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.Float32BufferAttribute(sharp, 3));
+    group.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.9 })));
+
+    // ② 清晰区侧面（亮，4 个四边形）：模型所在深度带真正「被拍到」的体感
+    const sharpTri: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const n1 = nearC[i];
+      const n2 = nearC[(i + 1) % 4];
+      const f1 = farC[i];
+      const f2 = farC[(i + 1) % 4];
+      sharpTri.push(n1.x, n1.y, n1.z, n2.x, n2.y, n2.z, f2.x, f2.y, f2.z);
+      sharpTri.push(n1.x, n1.y, n1.z, f2.x, f2.y, f2.z, f1.x, f1.y, f1.z);
+    }
+    const stg = new THREE.BufferGeometry();
+    stg.setAttribute('position', new THREE.Float32BufferAttribute(sharpTri, 3));
+    group.add(new THREE.Mesh(stg, new THREE.MeshBasicMaterial({
+      color: VIZ_IR, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false,
+    })));
+
+    // ③ 模糊区（淡）：模型前后的锥段继续延伸但明显降透明度 —— 「拍得到但拍不清」
+    const faint: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const n = bNearC[i];
+      const s = nearC[i];
+      const f = farC[i];
+      const x = bFarC[i];
+      faint.push(P.x, P.y, P.z, n.x, n.y, n.z); // 相机 → 近模糊框
+      faint.push(n.x, n.y, n.z, s.x, s.y, s.z); // 近模糊框 → 清晰近框
+      faint.push(f.x, f.y, f.z, x.x, x.y, x.z); // 清晰远框 → 远模糊框
+      faint.push(P.x, P.y, P.z, x.x, x.y, x.z); // 相机 → 远模糊框（模糊区外缘视线）
+    }
+    for (const quad of [bNearC, bFarC]) {
+      for (let i = 0; i < 4; i++) {
+        const a = quad[i];
+        const c = quad[(i + 1) % 4];
+        faint.push(a.x, a.y, a.z, c.x, c.y, c.z);
+      }
+    }
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(faint, 3));
+    group.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.22 })));
+    const blurTri: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const a = bFarC[i];
+      const c = bFarC[(i + 1) % 4];
+      blurTri.push(P.x, P.y, P.z, a.x, a.y, a.z, c.x, c.y, c.z);
+    }
+    const btg = new THREE.BufferGeometry();
+    btg.setAttribute('position', new THREE.Float32BufferAttribute(blurTri, 3));
+    group.add(new THREE.Mesh(btg, new THREE.MeshBasicMaterial({
+      color: VIZ_IR, transparent: true, opacity: 0.045, side: THREE.DoubleSide, depthWrite: false,
+    })));
+
+    // ④ 选中机位的高亮圈：琥珀橙线框球套在标记外，一眼锁定「正在检视哪一台」
+    const ring = new THREE.Mesh(
+      new THREE.SphereGeometry(Math.max(0.05, (boundsRef.current?.radius ?? 1) * 0.06), 12, 10),
+      new THREE.MeshBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.55, wireframe: true, depthWrite: false }),
+    );
+    ring.position.copy(P);
+    group.add(ring);
+    group.traverse((o) => { o.renderOrder = 4; });
+    irGroupRef.current = group;
+    scene.add(group);
+  };
 
   // —— 初始化场景（仅一次）——
   useEffect(() => {
@@ -600,9 +758,38 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     });
     ro.observe(container);
 
+    // ★ 红外感应拾取：IR 开启时点击机位标记 → 高亮该机位的拍摄视锥；点空白取消。
+    //   「按下/抬起位移 <6px」视为点击（拖拽旋转视角不触发），与 OrbitControls 互不打扰。
+    const raycaster = new THREE.Raycaster();
+    let irDownX = 0;
+    let irDownY = 0;
+    const onIrPointerDown = (e: PointerEvent) => { irDownX = e.clientX; irDownY = e.clientY; };
+    const onIrPointerUp = (e: PointerEvent) => {
+      if (!irModeRef.current) return;
+      if (Math.hypot(e.clientX - irDownX, e.clientY - irDownY) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const targets = rigMarkerGroupsRef.current;
+      if (targets.length === 0) return;
+      const hits = raycaster.intersectObjects(targets, true);
+      let obj: THREE.Object3D | null = hits.length > 0 ? hits[0].object : null;
+      while (obj && !targets.includes(obj as THREE.Group)) obj = obj.parent;
+      const idx = obj ? targets.indexOf(obj as THREE.Group) : -1;
+      if (idx >= 0) showRigFrustum(idx);
+      else clearRigFrustum();
+    };
+    renderer.domElement.addEventListener('pointerdown', onIrPointerDown);
+    renderer.domElement.addEventListener('pointerup', onIrPointerUp);
+
     return () => {
       cancelAnimationFrame(rafRef.current);
       ro.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onIrPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onIrPointerUp);
       tcRef.current?.detach();
       tcRef.current?.dispose();
       controls.dispose();
@@ -911,7 +1098,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         return;
       }
       tc.attach(m as THREE.Object3D);
-      tc.setMode(mode === 'rotate' ? 'rotate' : 'translate');
+      tc.setMode(mode === 'rotate' ? 'rotate' : mode === 'scale' ? 'scale' : 'translate');
       if (tcHelperRef.current) tcHelperRef.current.visible = true;
     },
     resetModelTransform() {
@@ -1004,6 +1191,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       // 当前执行机位：蓝色采集相机跟着走（不动观察相机 → 模型始终居中静止）
       moveRigTo(n > 0 ? vizPosesRef.current[n - 1] : undefined);
     },
+    /** ★ 红外感应模式开关：开启后画布可点击机位查看拍摄范围；关闭时清除高亮 */
+    setIrMode(on: boolean) {
+      irModeRef.current = on;
+      if (!on) clearRigFrustum();
+    },
     /**
      * ★ 4D 阵列：N 台相机全部摆出来、全部固定。
      * 环线只是「它们属于同一个刚性阵列」的视觉提示，不代表相机在移动。
@@ -1017,16 +1209,24 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型
       const size = Math.max(0.012, radius * 0.05);
       const markers: { setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void; colors: () => { tail: number; frame: number } }[] = [];
+      const markerGroups: THREE.Group[] = []; // ★ 红外感应拾取目标：group 顺序 = vizPoses 顺序
       for (const c of cams) {
         const m = makeRigMarker(size);
         m.group.position.set(c.pose.position[0], c.pose.position[1], c.pose.position[2]);
         m.group.lookAt(new THREE.Vector3(...c.pose.target));
         group.add(m.group);
+        markerGroups.push(m.group);
         markers.push({ setState: m.setState, blink: m.blink, restore: m.restore, colors: m.colors });
       }
-      // ★ 分层环线：按俯仰角分组，每层画一条闭合圆环（层间不连）——
+      rigMarkerGroupsRef.current = markerGroups;
+      clearRigFrustum(); // 阵列重建（改机位/切换布局）后旧视锥已失效，立即清掉
+      // ★ 分层环线（几何圆）：按俯仰带画 72 段平滑闭合圆，与 3D ringSegments 同口径。
+      //   旧实现拿「机位坐标」连折线，且 layer.length<3 直接跳过 → 顶层不满员时圈线整条消失；
+      //   高俯仰层纬圈半径本就 = R·cos(el)，折线更看不出，用户反馈「4D 顶层没有圈」。
+      //   改成几何圆后每层必有圈：机位再少也画（不足 3 台用更淡的线），层间不连。
       //   ring 单层 = 一个圈；dome 多层 = 球体骨架，一眼看出"这是球面阵列不是平面圈"。
-      if (cams.length >= 3) {
+      rigRingsRef.current = 0;
+      if (cams.length >= 2) {
         const layers = new Map<number, { camId: string; pose: CameraPose }[]>();
         for (const c of cams) {
           const key = c.pose.elevationDeg;
@@ -1035,26 +1235,31 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           layers.set(key, arr);
         }
         let li = 0;
-        for (const [, layer] of layers) {
-          if (layer.length < 3) continue; // 每层至少 3 台才能看出"环"
-          const sorted = [...layer].sort((a, b) => a.pose.azimuthDeg - b.pose.azimuthDeg);
-          const arr = new Float32Array((sorted.length + 1) * 3);
-          sorted.forEach((c, i) => {
-            arr[i * 3] = c.pose.position[0];
-            arr[i * 3 + 1] = c.pose.position[1];
-            arr[i * 3 + 2] = c.pose.position[2];
-          });
-          const first = sorted[0].pose.position;
-          arr[sorted.length * 3] = first[0];
-          arr[sorted.length * 3 + 1] = first[1];
-          arr[sorted.length * 3 + 2] = first[2];
+        for (const [elevDeg, layer] of layers) {
+          const probe = layer[0].pose;
+          const [tx, ty, tz] = probe.target;
+          const [px, py, pz] = probe.position;
+          const dist = Math.hypot(px - tx, py - ty, pz - tz) || radius * 2.4;
+          const el = (elevDeg * Math.PI) / 180;
+          const horiz = Math.cos(el) * dist;
+          const y = Math.sin(el) * dist;
+          const segCount = 72;
+          const arr = new Float32Array((segCount + 1) * 3);
+          for (let a = 0; a <= segCount; a++) {
+            const az = (a / segCount) * Math.PI * 2;
+            arr[a * 3] = tx + horiz * Math.cos(az);
+            arr[a * 3 + 1] = ty + y;
+            arr[a * 3 + 2] = tz + horiz * Math.sin(az);
+          }
           const lg = new THREE.BufferGeometry();
           lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
           group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({
-            color: VIZ_BLUE, transparent: true, opacity: 0.14 + 0.04 * li,
+            color: VIZ_BLUE, transparent: true,
+            opacity: layer.length < 3 ? 0.1 : 0.14 + 0.04 * li,
           })));
           li++;
         }
+        rigRingsRef.current = li;
       }
       rigMarkersRef.current = markers;
       rigTiersRef.current = new Set(cams.map((c) => c.pose.elevationDeg)).size;
@@ -1082,8 +1287,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         active: rigActiveRef.current,
         blink: rigBlinkRef.current,
         tiers: rigTiersRef.current,
+        rings: rigRingsRef.current,
         redTails: cols.filter((c) => c.tail === VIZ_REC_RED || c.tail === VIZ_REC_RED_HOT).length,
         blueFrames: cols.filter((c) => c.frame === VIZ_BLUE || c.frame === VIZ_BLUE_BRIGHT).length,
+        irOn: irModeRef.current,
+        irShown: irGroupRef.current !== null,
       };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */
@@ -1119,6 +1327,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       vizPosesRef.current = [];
       rigRef.current = null;
       rigMarkersRef.current = [];
+      rigMarkerGroupsRef.current = [];
+      clearRigFrustum();
     },
     setInteractive(v: boolean) {
       if (controlsRef.current) controlsRef.current.enabled = v;
@@ -1172,10 +1382,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const prevClearColor = new THREE.Color();
       r.getClearColor(prevClearColor);
       const prevClearAlpha = r.getClearAlpha();
+      // 离屏渲染后可见 canvas 分辨率不再被改动，这里只留屏幕尺寸兜底与清屏色还原
       const prevSize = new THREE.Vector2();
       r.getSize(prevSize);
-      const prevAspect = cam.aspect;
-      const prevPixelRatio = r.getPixelRatio();
       // 透明背景只对 PNG 有意义（JPEG 无 alpha 通道）
       const transparent = !!opts.transparent && opts.format !== 'jpeg';
 
@@ -1198,8 +1407,6 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         cam.fov = opts.fov ?? 50;
         cam.aspect = targetW / targetH;
         cam.updateProjectionMatrix();
-        r.setPixelRatio(1);
-        r.setSize(targetW, targetH, false);
       }
 
       cam.position.set(...pose.position);
@@ -1207,35 +1414,66 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       cam.lookAt(new THREE.Vector3(...pose.target));
       cam.updateProjectionMatrix();
 
-      if (modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current) {
-        // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）
-        const runOnce = () => {
+      // ★ 红外感应视锥属于「检视辅助」，不属于素材：出帧瞬间隐藏
+      const restoreIr = irGroupRef.current ? irGroupRef.current.visible : false;
+      if (irGroupRef.current) irGroupRef.current.visible = false;
+
+      // ★ 离屏渲染（根治「录制时屏幕被拍照闪烁遮挡」）：
+      //   旧实现把共享可见 canvas 临时改成出帧分辨率、渲染采集视角再还原 —— 每帧屏幕都会
+      //   闪一下出帧相机的画面，录制中用户根本没法拖拽观察模型轨迹（用户实测反馈）。
+      //   现在把出帧画面画进 WebGLRenderTarget（离屏），readRenderTargetPixels 读回像素，
+      //   在独立 2D canvas 上合成 Blob；可见 canvas 全程只画观察相机 → 录制中可自由拖拽、零闪烁。
+      const w = targetW ?? prevSize.x;
+      const h = targetH ?? prevSize.y;
+      let rt = captureRTRef.current;
+      if (rt && (rt.width !== w || rt.height !== h)) { rt.dispose(); rt = null; captureRTRef.current = null; }
+      if (!rt) {
+        rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true });
+        rt.texture.colorSpace = r.outputColorSpace; // 与可见 canvas 同色域，Blob 观感一致
+        captureRTRef.current = rt;
+      }
+      const useSpark = modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current;
+      const renderToRT = () => {
+        r.setRenderTarget(rt!);
+        if (useSpark) {
           const sp = sparkRef.current!;
           return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
-        };
-        sparkQueueRef.current = sparkQueueRef.current.then(runOnce, runOnce);
-        await sparkQueueRef.current;
-      } else {
+        }
         r.render(sc, cam);
-      }
+        return Promise.resolve();
+      };
+      // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）
+      sparkQueueRef.current = sparkQueueRef.current.then(renderToRT, renderToRT);
+      await sparkQueueRef.current;
+      r.setRenderTarget(null);
 
-      // ★ 直接 toBlob：PNG/JPEG 本身就是压缩格式，避免 dataURL base64 再复制一份并二次解码
+      // 读回像素（WebGL 帧缓冲行序自下而上 → 翻转成自上而下）并在独立 2D canvas 合成
+      const buf = new Uint8Array(w * h * 4);
+      r.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+      if (!capture2DRef.current) capture2DRef.current = document.createElement('canvas');
+      const c2d = capture2DRef.current;
+      if (c2d.width !== w || c2d.height !== h) { c2d.width = w; c2d.height = h; }
+      const ctx2d = c2d.getContext('2d');
+      if (!ctx2d) throw new Error('capture 2d context failed');
+      const img = ctx2d.createImageData(w, h);
+      const dst = img.data;
+      for (let y = 0; y < h; y++) {
+        const srcRow = (h - 1 - y) * w * 4;
+        dst.set(buf.subarray(srcRow, srcRow + w * 4), y * w * 4);
+      }
+      ctx2d.putImageData(img, 0, 0);
+
+      // ★ PNG/JPEG 本身就是压缩格式，避免 dataURL base64 再复制一份并二次解码
       const mime = transparent || opts.format !== 'jpeg' ? 'image/png' : 'image/jpeg';
       const blob = await new Promise<Blob>((resolve, reject) => {
-        r.domElement.toBlob(
+        c2d.toBlob(
           (b) => (b ? resolve(b) : reject(new Error('canvas.toBlob failed'))),
           mime,
           mime === 'image/jpeg' ? 0.92 : undefined,
         );
       });
 
-      // 还原实时视口尺寸与背景（观察相机 aspect 由 ResizeObserver 独立维护，无需还原）
-      if (targetW && targetH) {
-        cam.aspect = prevAspect;
-        cam.updateProjectionMatrix();
-        r.setPixelRatio(prevPixelRatio);
-        r.setSize(prevSize.x, prevSize.y, false);
-      }
+      // 还原场景可见性与背景（离屏渲染不改可见 canvas 尺寸，无需还原分辨率）
       sc.background = new THREE.Color(restoreBg);
       r.setClearColor(prevClearColor, prevClearAlpha);
       if (opts.hideGrid && gridRef.current) gridRef.current.visible = restoreGrid;
@@ -1243,6 +1481,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (opts.hideGrid && axisZRef.current) axisZRef.current.visible = restoreGrid;
       if (vizRef.current) vizRef.current.visible = restoreViz;
       if (tcHelperRef.current) tcHelperRef.current.visible = restoreGizmo;
+      if (irGroupRef.current) irGroupRef.current.visible = restoreIr;
 
       // ★ 关键：把「世界坐标系观察视角」同步画回主 canvas 后才返回。
       //   若只排出帧相机画面，屏幕会跟着采集机位走 → 看起来像模型在自转 / 界面闪烁。
