@@ -935,3 +935,25 @@ README.txt                                          范围 + 目录 + motion_sou
 - **真 bug 根因**：会话恢复用 IndexedDB 字节构造 blob: URL（无扩展名），loadModel 第三参传展示名 Butterfly → .spz 字节掉进 PLYLoader 解析为空；React.StrictMode 双跑 effect → 两条重复 toast。
 - **修复**：① OcSessionModel 加 hint（原始 URL/文件名带扩展名），三种加载路径写入、恢复时传入，兼容旧会话（hint ?? url ?? name）；② loadModel 扩展名硬证据优先于 kind：.spz/.splat 恒高斯、.glb/.gltf/.obj 恒网格，其余 .ply 读文件头；③ restoreStartedRef 防二次加载；④ 错误 toast 去重（同消息 4s）+ 后台恢复失败静默。
 - 验收：_probe_session 10/10 PASS（含「无 PLY toast」「空态无文字」）、tsc -b 0 错误；dev-one 已推送 53a6f76。
+
+---
+
+## 22. 机位录制灯 · 面板/画布去冗余（2026-11-15 21:50）
+
+### 22.1 只在相机尾部长方形闪红灯
+用户定调：「只在摄像机尾部长方形闪烁灯光，其他前面保持蓝色，这样好区别」，并询问闪烁颜色。
+
+- 采用 **红色 `#ff4d4f`**（当前出帧台亮红 `#ffb3b5` 常亮）：与底栏红圈录制按钮同语义（录制中=红），不与「蓝色=执行抽帧」的轨迹语义撞色；换色只需改 `VIZ_REC_RED / VIZ_REC_RED_HOT` 两个常量。
+- 实现：`makeRigMarker` 拆为「尾部机身 Box（灯）」与「前面视锥线框 + 光点（恒蓝）」；`blink(k, active)` 只改尾灯色/透明度，`applyBlue(st)` 只管前面蓝系深浅；`setState` 在录制中每帧被调用也**不碰尾灯**（否则红灯被刷回蓝）；`restore` 关灯后尾灯回静态蓝。
+- 诊断 `getRigVizInfo` 增 `redTails / blueFrames`，实测预览中 12/12 尾灯红、12/12 视框蓝，关闭后 0 红、12 蓝。
+
+### 22.2 右面板去划线
+- 删除带左侧竖线的「无骨骼动画…」状态条与加载说明条（`oc-motion-badge` 整行 / `oc-load-note`），信息收进当前模型行行尾的「?」图标：Tooltip 显示全文，内部保留 `.oc-sr-only` 语义文本供无障碍与回归探针识别 clip 数（`has-clip` 类保留）。
+- 当前模型行改纯文本一行，去掉背景/边框/圆角；面板纵向再省两行。
+
+### 22.3 视口左上角清理
+- 移除两个常驻胶囊：`oc-model-tag`（模型标签）与 `oc-viz-legend`（第三人称图例）——模型名在右面板、图标语义在悬停提示里，画布只留模型与机位阵列；对应 props 与 `modelPresent` state 一并清理。
+- 回归断言同步：A 模型标签改读 `.oc-current-value`、M0 改为「图例已移除且预览仍生效」、session/timing 探针同步；`_probe.mjs` 登录循环加导航容错（快速登录跳转会撞 evaluate）。
+
+### 22.4 验收
+`_probe_ui_tidy` 9/9、`_probe_light` 5/5、`_probe_session` 10/10、tsc -b 0 错误；全量 61 项回归后台复核；`dev-one` 已推送（22a6046）。
