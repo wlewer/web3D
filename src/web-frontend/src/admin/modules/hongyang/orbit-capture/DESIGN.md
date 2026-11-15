@@ -866,3 +866,36 @@ README.txt                                          范围 + 目录 + motion_sou
 **⑦ 远期记一笔**：可微世界模型（SuperMimic）+ RL——我们的虚拟舞台渲染管线天然可微，可作机器人在虚拟舞台学动作的 RL 环境；SLAM 心灵地图、大规模空间记忆属机器人侧，暂不涉及。
 
 **行动项**：P2 舞台模式增补「多数字人同台」（A2O 是女团多人，当前单模型是硬缺口）；新增「稀疏视角素材模式」（只启用 4/6/8 台出一份数据集）；P4 增补「4DGS 紧凑导出（TB → 100MB 级）」；Agent 工具注册列入选题。
+
+---
+
+## 19. 提交规范（外部开发者功能提交与合并规范 v2.0 · 2026-11-15 起生效）
+
+**权威文档**：`docs/09-规范标准/外部开发者功能提交与合并规范.md`（官方 v2.0）；工作区留档 `D:\APP-WEB\web3D\.workbuddy\docs\`。**今后所有 gitee 提交一律按此规范执行。**
+
+### 19.1 本模块对照 v2.0 的合规状态
+
+| 规范要求 | 本模块状态 |
+|:--|:--|
+| 模块自包含（modules/hongyang/orbit-capture/） | ✅ 全部 22+ 文件 |
+| 白名单接线点 + [AUTHOR] 注释 | ✅ registry.ts 2 行 + AdminLayout.tsx 1 行 |
+| 零新增依赖 | ✅ three/antd/jszip/@sparkjsdev/spark 均为现有依赖 |
+| 提交信息 `feat(<模块>): <一句话> [HONGYANG]` | ✅ 全部提交一致 |
+| PR 制（推分支必须开 PR 到 dev） | ⏳ 分支已推，PR 由维护者评审节奏定 |
+| 菜单 seed migration（幂等） | ✅ `backend/database/migrations/seed_hongyang_orbit_capture.py`（本地两遍幂等验证通过） |
+| `tsc -b` + `npm run build` | ✅ 均通过 |
+| 禁止 .db/业务数据/日志/probe 入库 | ✅ 提交清单仅模块代码 + seed 脚本 |
+
+### 19.2 提交清单（本模块实际入库范围）
+
+- `src/web-frontend/src/admin/modules/hongyang/**` — 模块全部代码 + DESIGN.md
+- `src/web-frontend/src/admin/core/menu/registry.ts` — 2 行 [HONGYANG]
+- `src/web-frontend/src/admin/layout/components/AdminLayout.tsx` — 1 行 [HONGYANG]
+- `backend/database/migrations/seed_hongyang_orbit_capture.py` — 菜单 seed（幂等，route 已存在则跳过）
+
+### 19.3 今后提交纪律（摘要）
+
+1. 分支 `dev-<功能名>`，从最新 dev 切出，提交前 rebase；推完**必须开 PR 到 dev**（按 2.2 模板：功能/接线点/依赖/数据库/自测/已知问题）。
+2. 系统文件只碰白名单三处，每处 [AUTHOR] 注释；禁区（渲染内核/碰撞/认证/数据库层/hooks/CI）改了不予合并。
+3. 新增菜单必须带幂等 seed 脚本（backend/database/migrations/seed_<标识>_<功能>.py）；禁止 .db/业务数据/日志/临时脚本入库。
+4. 提交前自检：tsc -b + npm run build + git diff --stat 确认目录外仅白名单改动。
