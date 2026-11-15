@@ -81,10 +81,10 @@ export interface CaptureOptions {
   /** 捕获时是否隐藏世界网格（保证背景干净） */
   hideGridOnCapture: boolean;
   /**
-   * 灯光强度：环境光 / 主光（各 0~2，补光随主光比例）。
+   * 灯光强度：环境光 / 主光（各 0~2，补光随主光比例）；rim = 轮廓光（三点布光第三盏）。
    * 默认 1/1 = 历史行为（0.7/1.1）；「明亮」预设约 1.5/1.8，深色模型在黑底上不再一片暗。
    */
-  lighting?: { ambient: number; key: number };
+  lighting?: { ambient: number; key: number; rim?: number };
   /** 输出画幅 */
   aspect: AspectRatio;
   /** 每帧像素高度（宽度由画幅推导） */

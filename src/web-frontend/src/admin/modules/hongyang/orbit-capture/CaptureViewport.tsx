@@ -40,10 +40,10 @@ export interface CaptureViewportHandle {
   resetModelTransform: () => void;
   setGridVisible: (v: boolean) => void;
   setBackground: (color: string) => void;
-  /** 灯光强度调节：环境光 / 主光各 0~2（画质面板控制） */
-  setLighting: (ambient: number, key: number) => void;
+  /** 灯光强度调节：环境光 / 主光各 0~2（画质面板控制）；rim = 轮廓光 */
+  setLighting: (ambient: number, key: number, rim?: number) => void;
   /** 诊断：当前灯光强度 */
-  getLighting: () => { ambient: number; key: number };
+  getLighting: () => { ambient: number; key: number; rim: number };
   /** 轨迹穹顶可视化：机位点 + 俯仰带圈线（rings 由 ringSegments 生成，与真实机位同半径） */
   showTrajectoryViz: (poses: CameraPose[], rings?: [number, number, number][][]) => void;
   /** 已拍机位高亮：前 done 个点标成蓝色，并把蓝色采集相机移到当前执行机位 */
@@ -399,6 +399,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const ambientRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
+  /** 轮廓光（三点布光第三盏）：默认 0（不启用），三点布光预设拉起 */
+  const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
   /** 整圈已拍完（闪烁结束后据此恢复"已拍"态而不是待拍态） */
@@ -470,6 +472,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     fill.position.set(-4, -2, -4);
     fillLightRef.current = fill;
     scene.add(fill);
+    // ★ 轮廓光（rim）：从模型背后勾边——影视三点布光的第三盏灯，
+    //   把主体从背景里"剥"出来，深色模型在黑底上的轮廓清晰度靠它。
+    const rim = new THREE.DirectionalLight(0xdfe8ff, 0);
+    rim.position.set(-3, 5, -6);
+    rimLightRef.current = rim;
+    scene.add(rim);
 
     // 世界坐标面板（借鉴官方 SuperSplat 编辑器观感）：暗色中性灰细网格 + 红 X 轴 / 蓝 Z 轴贯穿原点
     const grid = new THREE.GridHelper(40, 40, 0x3d434c, 0x282d34);
@@ -904,16 +912,18 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     setBackground(color: string) {
       if (sceneRef.current) sceneRef.current.background = new THREE.Color(color);
     },
-    /** 灯光强度：ambient/key 各 0~2（画质面板滑杆与预设共用） */
-    setLighting(ambient: number, key: number) {
+    /** 灯光强度：ambient/key 各 0~2（画质面板滑杆与预设共用）；rim = 轮廓光（三点布光） */
+    setLighting(ambient: number, key: number, rim?: number) {
       if (ambientRef.current) ambientRef.current.intensity = ambient;
       if (keyLightRef.current) keyLightRef.current.intensity = key;
       if (fillLightRef.current) fillLightRef.current.intensity = key * 0.36; // 补光随主光比例走
+      if (rimLightRef.current) rimLightRef.current.intensity = rim ?? 0;
     },
     /** 诊断：当前灯光强度 */
     getLighting: () => ({
       ambient: +(ambientRef.current?.intensity ?? 0).toFixed(2),
       key: +(keyLightRef.current?.intensity ?? 0).toFixed(2),
+      rim: +(rimLightRef.current?.intensity ?? 0).toFixed(2),
     }),
     showTrajectoryViz(poses: CameraPose[], rings?: [number, number, number][][]) {
       const scene = sceneRef.current;

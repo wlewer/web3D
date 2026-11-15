@@ -354,15 +354,18 @@ function TrajectoryPanel(p: PanelProps) {
 
 function QualityPanel(p: PanelProps) {
   const { options, setOptions, t } = p;
-  // 灯光：环境光/主光各 0~2；预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8」。
-  // 深色模型 + 纯黑背景 default 确实偏暗（用户实测），明亮档一键解决。
+  // 灯光：环境光/主光各 0~2 + 轮廓光（三点布光）。
+  // 预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8 · 三点布光=0.5/1.4 + 轮廓 1.2」。
+  // 三点布光 = 主光强 + 补光弱 + 背后轮廓光勾边：深色模型在黑底上轮廓立现。
   const l = options.lighting ?? { ambient: 1, key: 1 };
-  const presets: { label: string; ambient: number; key: number }[] = [
+  const presets: { label: string; ambient: number; key: number; rim?: number }[] = [
     { label: t('light.dim'), ambient: 0.5, key: 0.6 },
     { label: t('light.std'), ambient: 1, key: 1 },
     { label: t('light.bright'), ambient: 1.5, key: 1.8 },
+    { label: t('light.three'), ambient: 0.5, key: 1.4, rim: 1.2 },
   ];
-  const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05 && Math.abs(x.key - l.key) < 0.05);
+  const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05
+    && Math.abs(x.key - l.key) < 0.05 && Math.abs((x.rim ?? 0) - (l.rim ?? 0)) < 0.05);
   return (
     <div className="oc-panel-body">
       <Field label={t('quality.background')} hint={t('quality.clean')}>
@@ -392,7 +395,8 @@ function QualityPanel(p: PanelProps) {
               key={x.label}
               type="button"
               className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
-              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key } })}
+              title={x.rim ? t('light.threeHint') : ''}
+              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}
             >
               {x.label}
             </button>

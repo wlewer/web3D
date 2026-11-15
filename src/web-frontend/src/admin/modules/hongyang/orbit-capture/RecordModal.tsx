@@ -284,6 +284,22 @@ function RigPanel({
               ))}
             </div>
           </Cell>
+          {/* ★ 阵列半径手动设定（舞台模式）：填米数则机位固定在该半径球面（忽略包围球推导） */}
+          <Cell label={t('rig.radiusOv')}>
+            <div className="oc-rec-pills">
+              <Pill active={!(rig.radiusOverride && rig.radiusOverride > 0)}
+                onClick={() => setRig((p) => ({ ...p, radiusOverride: 0 }))}>{t('rig.radiusAuto')}</Pill>
+              <InputNumber
+                size="small"
+                min={3}
+                max={80}
+                value={rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : undefined}
+                placeholder={t('rig.radiusAuto')}
+                onChange={(v) => setRig((p) => ({ ...p, radiusOverride: Number(v ?? 0) }))}
+                className="oc-count-custom"
+              />
+            </div>
+          </Cell>
         </div>
       </div>
 

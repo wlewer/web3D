@@ -142,10 +142,10 @@ export function OrbitCapturePage() {
 
   useEffect(() => { setProgress((p) => ({ ...p, total: plannedFrames })); }, [plannedFrames]);
   useEffect(() => { if (viewportRef.current) viewportRef.current.setGridVisible(gridOn); }, [gridOn]);
-  // 灯光强度同步（画质面板滑杆/预设 → 视口三件套灯光）
+  // 灯光强度同步（画质面板滑杆/预设 → 视口灯光组，含三点布光轮廓光）
   useEffect(() => {
     const l = options.lighting ?? { ambient: 1, key: 1 };
-    viewportRef.current?.setLighting(l.ambient, l.key);
+    viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
   }, [options.lighting]);
 
   // 模型加载后 / 轨迹变化时刷新「俯仰带」可视化
@@ -158,6 +158,10 @@ export function OrbitCapturePage() {
     const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
     if (recMode === '4dgs') {
       // ★ 4D 画的是「固定阵列」：N 台相机全部摆出来并固定，不是环绕轨迹 + 一台飞行相机
+      // 阵列半径：舞台模式手动米数优先
+      const dist = recSettingsRef.current.rig.radiusOverride && recSettingsRef.current.rig.radiusOverride > 0
+        ? recSettingsRef.current.rig.radiusOverride
+        : orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
       const cams = rigPoseList(recSettingsRef.current.rig, b, dist);
       vp.showRigViz(cams);
       return;
@@ -259,7 +263,10 @@ export function OrbitCapturePage() {
       format: rec.format, fps: rec.rig.timelineFps, transparent: rec.transparent && rec.format === 'png',
     };
     const plan = rigMomentPlan(rec.rig);
-    const dist = orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
+    // ★ 阵列半径：舞台模式填了米数则直接用（机位固定在该半径球面），否则按包围球推导
+    const dist = rec.rig.radiusOverride && rec.rig.radiusOverride > 0
+      ? rec.rig.radiusOverride
+      : orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
     const times = momentTimes(plan.moments, rec.rig.timelineFps);
     const cameras = rigPoseList(rec.rig, b, dist);
     if (cameras.length === 0) { message.warning(t('msg.noModel')); return; }
@@ -614,9 +621,12 @@ export function OrbitCapturePage() {
         // ★ 4D 预览 ≠ 3D 预览：相机是固定的，没有"一台相机绕圈飞"的语义。
         //   演示方式 = 每台机位在各自位置呼吸闪烁 + 依次点亮"下一个出帧"的那台，
         //   直观传达"N 台相机同时各拍各的"（用户实测定调：闪烁蓝灯标识）。
-        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, dist));
+        const rigDist = recSettingsRef.current.rig.radiusOverride && recSettingsRef.current.rig.radiusOverride > 0
+          ? recSettingsRef.current.rig.radiusOverride
+          : dist;
+        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, rigDist));
         vp.setRigBlink(true);
-        vp.playPreview(rigPoseList(recSettingsRef.current.rig, b, dist).map((x) => x.pose), 4);
+        vp.playPreview(rigPoseList(recSettingsRef.current.rig, b, rigDist).map((x) => x.pose), 4);
       } else {
         vp.playPreview(planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist)), 12);
       }

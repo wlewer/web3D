@@ -950,7 +950,7 @@
 .oc-radius-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
 
 /* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
-.oc-light-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+.oc-light-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }
 .oc-light-preset {
   padding: 4px 0; border-radius: 7px; cursor: pointer;
   font-size: 11px; font-weight: 600;
