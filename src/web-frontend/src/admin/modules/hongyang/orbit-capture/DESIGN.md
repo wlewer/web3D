@@ -795,11 +795,11 @@ README.txt                                          范围 + 目录 + motion_sou
 
 **修正（`core/rig.ts` + `CaptureViewport.showRigViz`）**：
 - dome 改**均匀分层**：层数 = ceil(n/8)，层内 = ceil(n/层数) → 12→6+6、16→8+8、24→8+8+8；层间方位错开半格保留。
-- 默认 4D 配置改为 **dome 12 台（15°/45° 两层）+ 2s@10fps = 240 帧**：打开即是球状（4D 行业阵列的标准形态：低层平视 + 高层俯视）。
+- 默认 4D 配置改为 **dome 12 台（−15°/15° 两层）+ 2s@10fps = 240 帧**：打开即是球状（底层仰视环 + 上层平视）。**★ 勘误（§23.8）**：本节旧稿误写「15°/45°」，代码 `elev = -elevationDeg + bandGap·r` 实为 −15°/15°；§23 起又把顶层俯仰封顶 45°、每层台数改按 cos 配额。
 - 环线**按俯仰层分组**绘制（每层一条闭合圆环，层间不连）→ 球体骨架；ring 仍单圈（语义不变）。
 - 弹框文案明确：环形=单圈水平环绕；半球=多层俯仰球状阵列。
 
-**实测（`_probe_dome.mjs` 7/7 PASS）**：12→{15:6,45:6}、24→{15:8,45:8,75:8}、ring 单层、默认 12 台画布 12 相机、底栏 0/240、24 台画布 24 相机（截图 `dome-array-24.png` 三层球状清晰）。已追加提交 dev-one（33d00db）。
+**实测（`_probe_dome.mjs` 7/7 PASS）**：12→{−15:6, 15:6}、24→{−15:8, 15:8, 45:8}、ring 单层、默认 12 台画布 12 相机、底栏 0/240、24 台画布 24 相机（截图 `dome-array-24.png` 三层球状清晰）。已追加提交 dev-one（33d00db）。**★ 本节数值为 §23 改造前的旧口径**：改造后 24 台为 9/9/6、100 台为 22/22/21/19/16，顶层不再出现 75°/85°，详见 §23.4。
 
 ---
 
@@ -957,3 +957,162 @@ README.txt                                          范围 + 目录 + motion_sou
 
 ### 22.4 验收
 `_probe_ui_tidy` 9/9、`_probe_light` 5/5、`_probe_session` 10/10、tsc -b 0 错误；全量 61 项回归后台复核；`dev-one` 已推送（22a6046）。
+
+---
+
+## 23. 层级参数一等化 · 4D 顶层去塌缩 · 模型档案库（2026-11-15 22:10）
+
+> **触发**：用户看「抽帧列表（共 0 帧）」空态提出两点：① 抽屉应做成「一个模型一行」的档案库，录制参数一览、点进去是海报网格、详情是全量参数；② 相机有距离系数但缺「层级」（球体几层 / 层高间距），并追问「重要性如何、行业标准怎样、3D 与 4D 球体为何不同、4D 顶层没圈」。明确要求**先验证分析，再决定要不要提升参数**。
+
+### 23.1 先纠概念：抽帧抽屉 ≠ 模型库
+
+`FramesDrawer` 原本只是**本次录制的产物抽屉**（`frames[]` 内存态，刷新即丢，固定 `width={420}`），所以 0 帧时整块 420px 只有一行提示。用户要的是**跨会话的模型档案**，两者不是同一层东西：
+
+| 层 | 内容 | 落点 |
+|:--|:--|:--|
+| L1 模型档案 | 一行一模型：海报 / 名称 / 创建时间 / 6 个决策级摘要 | 抽屉第三页签，持久 |
+| L2 海报网格 | 点行进入：该模型历次采集的帧网格 | `AssetLibrary` 内二级视图 |
+| L3 参数详情 | 完整快照（灯光 / 3D 轨迹 / 4D 阵列 / 画质 / 质检标准）+ 一键套用 | `AssetLibrary` 内三级视图 |
+| 本次采集 | 原有帧列表 / 按机位导出 + ZIP/MP4 图标条 | 原样保留 |
+
+**★ 数据源不是新造的**：导出 ZIP 的 `metadata.json` 早已包含完整 `trajectory / rig / camera / capture` 快照，页面开拍瞬间也已冻结 `captureTrajRef`；缺的只是「按模型归集 + 存进 UI 可查的索引」。因此这是把已有数据搬进界面，不是造新数据。
+**★ 去冗余**：用户同时要「主列表一览无余」和「详情全参数」，两处都放全量会重复。L1 只放 6 个决策字段（模式 / 轨迹 / 层数 / 层距 / 规模 / 灯光 / 合格率），全量只在 L3 展开一次。L3 字段名保留代码名（`bandGapDeg`、`radiusScale`…），QA 可直接对照 `metadata.json`。
+
+### 23.2 行业口径核对（本轮重新检索，2026-11-15）
+
+| 参数 | 行业区间 | 出处 |
+|:--|:--|:--|
+| 每圈张数 / 步进 | 18~36 张（10°~20° 一张） | §16.1 已记录（Polyvia3D / 中文实践） |
+| 重叠率 | 同环 70~80%、环间 60~70%，核心 ≥70% | ARGO / PlayCanvas 采集指南；Pix4D；XGRIDS Lixel 采集指南（60~80%） |
+| 俯仰分层 | **至少 3 圈**（低 / 中 / 高）；实物 3 层 ±45° | ARGO「at least three rings」；Omniris「Three altitudes minimum」 |
+| 层间距 | 30°~45°；5 层加密 ≈22.5° | §16.1 |
+| **俯仰上限** | **−60°~+60°，避免正上/正下** | XGRIDS《General Capture Principles·Camera Orientation Pitch Angle Limit》 |
+| 每表面可见方向 | ≥3 个不同视角方向 | XGRIDS / Omniris |
+| 4D 机位 | 研究数据集 18~31 台；4DV.ai + OBSBOT（NAB 2026）约 60~70 台 4K PTZ，可扩 200+ | Radiance Fields、CineD、OBSBOT 新闻稿 |
+| 4D 布点重点 | **同步 + 固定 + 逐帧时间对齐**；4DV 用 PTZ 按 3D ROI（人脸优先）分配机位，**不是几何等分球层** | CineD 对 4DV.ai 创始人访谈 |
+
+### 23.3 「层级」参数的结论：层数做，层高米数不做
+
+**改动前核对**：3D 有 `bandGapDeg`（层距 5~90°）、`elevationMin/Max`、`samplesPerRing`、`radiusScale`，**层数 = ⌊(max−min)/gap⌋+1 隐式派生**；4D 有 `bandGapDeg`（15/30/45°）与 `radiusOverride`，**层数 = ceil(n/8) 封顶 5，完全由机位数锁死，用户改不了**。所以「层数」确是真缺口。
+
+| 项 | 结论 | 理由 |
+|:--|:--|:--|
+| **层数显式化（3D+4D）** | **做，P1** | 同样机位数，3 层与 5 层覆盖形态完全不同；改完层距自动派生，metadata 可横向比对 |
+| **层距只读派生** | **做** | 层数与层距只留一个可编辑真源，避免两个滑块互相打架 |
+| **顶层俯仰上限（45/60/75）** | **做** | 默认 45° 对齐 3D 行业预设；60° 是采集指南上限；75° 仅虚拟资产拍极点时主动选 |
+| **层高（米）可编辑** | **不做（现阶段）** | Δh = R·(sin e₂ − sin e₁) 是半径与角度的**派生量**，独立可编辑会和「距离系数 / radiusOverride」形成**双真源**；DESIGN §18.3 已把「阵列半径 + 层高手动设定」归入 **P2 舞台模式（10~50m 场景）**，那时才有意义 |
+| 只读显示「层高 ≈ X m」 | 做（顺手） | 给「核对标准」用，不引入第二个真源；`physicalTierHeight()` 只算不写 |
+
+### 23.4 「4D 顶层没有圈」：验证属实，两个真缺陷
+
+按旧 `rig.ts` 公式复现纬圈半径比（= cos 俯仰）：
+
+| 机位 | 旧分层俯仰 | 旧各层纬圈半径比 | 旧顶层机位 |
+|:--|:--|:--|:--|
+| 12 | −15° / 15° | 0.97 / 0.97 | 6 |
+| 24 | −15°/15°/45° | 0.97 / 0.97 / 0.71 | 8 |
+| 32 | 再上 75° | … / **0.26** | 8 |
+| 64~128 | 再上 **85°** | … / **0.09** | **12~26 台** |
+
+**根因 1（几何 + 过采样）**：`elev = -15 + 30r` 钳到 85°，纬圈半径只剩底层 9%，20+ 台相机挤成一个点；且 85° 远超行业 ±60°。3DGS 的 `spherical` 早就用 `scaledSamples()` 按 cos 缩放每圈采样（±75° 层只排 9 张），**4D 旧实现每层固定 `ceil(n/层数)` 台，没有这套缩放** —— 这就是"顶层没圈"的真相，不是渲染漏画。
+**根因 2（圈线算法）**：`showRigViz` 原来拿**机位坐标连折线**，且 `layer.length < 3` 直接 `continue`；顶层不满员时圈线整条消失。3D 的 `ringSegments` 画的是 72 段平滑几何圆，永远在。
+
+**修法**：① `RigSettings` 增 `tierCount`（0=自动 / 2~8）与 `elevationMaxDeg`（默认 45，可选 60/75）；② `domeTierElevations` 在 `[−elevationDeg, elevationMaxDeg]` 均分；③ `domeTierQuota` 按 `cos(俯仰)` 面积权重配台（最大余数法，总数守恒、每层 ≥2）；④ 自动模式仍用 `bandGapDeg` 推顶层，**保持 12→−15/15、24→−15/15/45 的历史默认形态**；⑤ `showRigViz` 改画 72 段几何圆，机位 <3 台也画淡圈；⑥ `ringSegments` / `planTrajectory` / `estimateFrameCount` 共用 `tierElevations()`，出帧位姿、帧数估算、画布圈线、metadata 四者口径一致。
+
+**新算法复现（本机数值验证，全部守恒）**：
+
+| 机位 | 新分层俯仰 | 各层台数（cos 配额） | 最小纬圈半径比 |
+|:--|:--|:--|:--|
+| 12 | −15 / 15 | 6 / 6 | 0.97 |
+| 24 | −15 / 15 / 45 | 9 / 9 / 6 | 0.71 |
+| 32 | −15 / 5 / 25 / 45 | 9 / 9 / 8 / 6 | 0.71 |
+| 100 | −15 / 0 / 15 / 30 / 45 | 22 / 22 / 21 / 19 / 16 | 0.71 |
+| 100（显式 5 层 · 顶 60°） | −15 / 4 / 22 / 41 / 60 | 23 / 24 / 23 / 18 / 12 | 0.50 |
+| 100（显式 5 层 · 顶 75°） | −15 / 8 / 30 / 52 / 75 | 26 / 27 / 23 / 17 / 7 | 0.26（主动选，机位自动减到 7 台） |
+
+### 23.5 3D 球体 vs 4D 球体：本来就该不同，但口径要统一
+
+| | 3D 球体 | 4D 球体 |
+|:--|:--|:--|
+| 语义 | 一台相机**依次走过**的轨迹点（时间序列） | 同一时刻**并存**的 N 台实体相机（刚性阵列） |
+| 层数 | 显式 `tierCount` 优先，否则俯仰范围/层距推，可 4~6 层 | 显式 `tierCount` 优先，否则 `ceil(n/8)` 封顶 5 |
+| 每层台数 | `scaledSamples()` 按 cos 缩放（±75° 只 9 张） | 本轮起 `domeTierQuota()` 同样按 cos 缩放 |
+| 圈线 | `ringSegments` 每层 72 段几何圆 | 本轮起 `showRigViz` 同样画 72 段几何圆 |
+| 默认俯仰 | ±45° 对称 4 层（行业预设） | −15°~45°（底层仰视环 + 顶层俯视），上限可切 60/75 |
+
+差异是设计使然（不是 bug）；但**层距 / 层数 / 俯仰口径必须统一**，否则导出的 metadata 无法横向比对。本轮已收敛到同一套 `tierCount + effectiveBandGap()`。
+
+### 23.6 落地清单（文件级）
+
+| 文件 | 改动 |
+|:--|:--|
+| `core/rig.ts` | `tierCount` / `elevationMaxDeg`；`domeTierCount` / `domeTierElevations` / `domeTierQuota` / `domeTierGap`；`buildRigCameras` 兼容旧签名 + 新增两参；`defaultRig` 带新字段 |
+| `core/types.ts` | `TrajectoryConfig.tierCount`（`normalizeTraj()` 兼容旧会话） |
+| `core/trajectory.ts` | `effectiveTiers` / `effectiveBandGap` / `tierElevations` / `normalizeTraj`；三处规划器统一走新口径；预设 patch 带 `tierCount: 0`，`matchPreset` 显式层数时不匹配 |
+| `CaptureViewport.tsx` | `showRigViz` 分层环线改几何圆（<3 台也画淡圈） |
+| `RecordModal.tsx` | 4D 增「球体层数」胶囊 + 「顶层俯仰」；机位清单头只读显示「N 层 · 层距 X°」；`rebuild` 传新参数 |
+| `Panels.tsx` | 3D 增「球体层数」；显式层数时层距降为只读派生显示 |
+| `i18n.ts` | 中英文补 `traj.tier* / rig.tier* / drawer.tabAssets / assets.*` |
+
+### 23.7 模型档案库数据契约
+
+- `core/profiles.ts`：`OcProfile`（`id=modelKey` / `createdAt` / `updatedAt` / `runs[]` 最多 12 次 / `summary` 决策摘要 / `snapshot` 完整参数快照）。
+- **存储隔离**：索引（文字+参数）走 `localStorage: oc.profiles.v1`；海报 240px / 网格 96px JPEG 走**独立** IndexedDB `oc-profiles-v1 / assets`。**不复用 `oc-cache-v1`**，否则与 `session.ts` 的 `indexedDB.open(name, 1)` 版本号冲突会抛 `VersionError`。
+- `upsertProfile()` 同模型只更新一条、保留 `createdAt`，超出 12 次/40 个档案时回收旧图片；`removeProfile()` 同步清图。
+- 页面接线：开拍瞬间冻结 `captureConfigRef`（与 `metadata.json` 同源，不用录制后被改动的状态）；3D/4D 录制成功各调 `void writeProfile(captured, mode)`；`applyProfile()` 一键套用并写回 `saveSession`。
+- 抽屉：新增第三页签「模型档案」（0 帧也能进，空态不再空白）；左边缘拖拽手柄 `pointer capture`，宽度 360~760 记在 `oc.drawer.width`；档案页隐藏无关的 ZIP/MP4 图标条并撤掉右侧留白。
+
+### 23.8 文档漂移修正（§17.8）
+
+§17.8 写「12→{15:6, 45:6}、默认 15°/45° 两层」，但 `rig.ts` 实际为 `elev = -elevationDeg + bandGap·r` → **−15° / +15°**（代码注释一直是对的，文档是旧稿）。本轮统一为 −15°/15°，并进一步把顶层俯仰封顶 45°、每层台数按 cos 配额。
+
+### 23.9 验收
+
+- TypeScript：`tsc -b --force` 本模块 **0 错误**（其余 21 条为官方既有测试文件报错，与本模块无关）。
+- 生产构建：`npm run build` ✓ built in 27.22s（仅既有 `INEFFECTIVE_DYNAMIC_IMPORT` 警告）。
+- 数值复现：12/24/32/64/100/128 台**总机位守恒 = n**、最大俯仰 ≤75°、显式 60° 顶层仍有 12 台且纬圈半径比 0.50。
+- 浏览器回归：见本文件追加的回归记录（§23.10）。
+
+### 23.10 回归补记（dome 重算法 + 探针断言更新）
+
+- `_probe_dome.mjs` 更新为 §23 新口径后 **16/16 PASS**：12→{−15:6, 15:6}、24→{−15:9, 15:9, 45:6}（cos 配额）、100/128 台顶层封顶 45°、显式 5 层 + 顶层 60° 生效、画布 12 台 = 2 条几何圆 / 24 台 = 3 条（**顶层有圈**，`getRigVizInfo().rings` 直接可验）。
+
+## §24 红外感应 + 离屏出帧 + 合格率主因（2026-11-15 夜）
+
+### 24.1 红外感应（用户诉求：「点击这个角度点能看到这个镜头拍到哪里实际」）
+
+- **入口**：顶胶囊新增琥珀橙雷达图标（`RadarChartOutlined`），点亮后进入红外感应模式；与蓝色预览 / 红色录制语义区分。
+- **交互**：模式开启后点击画布里的 4D 机位标记 → 以琥珀橙高亮该机位的**真实拍摄视锥**（FOV 50° / 16:9，与默认出帧口径一致）：4 条视线 + 4 边框 + 半透明锥面 + 机位高亮圈。点空白处取消，关闭图标清除。
+- **实现**：`CaptureViewport` 新增 `setIrMode(on)`；拾取用 pointerdown/up 位移 <6px 判定「点击」（拖拽旋转视角不触发），Raycaster 命中 `rigMarkerGroupsRef` 反查机位索引；视锥挂在独立组 `irGroupRef`，**出帧瞬间自动隐藏**，不污染素材。`getRigVizInfo()` 新增 `irOn / irShown` 供回归。
+
+### 24.2 离屏出帧（根治「录制时屏幕被拍照闪烁遮挡」）
+
+- **根因**：旧 `captureFrame` 把共享可见 canvas 临时 `setSize` 成出帧分辨率、渲染采集视角再还原——每帧屏幕都闪一下出帧相机的画面，录制中用户没法拖拽观察模型轨迹。
+- **修复**：出帧画面画进 `WebGLRenderTarget`（分辨率=出帧配置，`texture.colorSpace` 与可见 canvas 同色域），`readRenderTargetPixels` 读回像素、行序翻转后在**独立 2D canvas** 上合成 Blob；可见 canvas 全程只画观察相机 → **录制中可自由拖拽、零闪烁**。RT 按尺寸缓存复用；Spark 高斯路径同样走 RT（先 `spark.update` 再渲染入 RT）。
+- **验收**：`_probe_ir_capture.mjs` 7/7 PASS——网格/高斯双路径出帧均 1280×720、blob 非空、**可见 canvas 尺寸前后不变**。
+
+### 24.3 合格率主因（用户诉求：「这里提升的合格率问题」）
+
+- `reportSummary()` 新增 `top`：不合格帧中**数量最多的原因**（cover-small / cover-large / edge-cut / blur / dark）。
+- 采集完成 toast 与抽屉质检条直接显示「主因：主体偏小 → 建议减小距离系数拉近相机 ×N」，合格率不再是干巴巴的数字；`i18n` 新增 `qa.main` / `qa.r.*` 双语。
+
+### 24.4 验收与回归
+
+- `tsc -b --force` 本模块 **0 错误**；`npm run build` ✓ built in 18.10s。
+- 浏览器回归：`_probe_ir_capture` **7/7**、`_probe_dome` **16/16**、`_probe_drawer` **7/7**（断言更新为三页签：帧列表/模型档案/按机位导出）、`_probe_session` **10/10**（恢复提示 toast 已捕获确认）；全量 `_probe.mjs` 在录制执行（M3）、暂停恢复（L2）、录制中拖拽（O）、抽屉（N）等关键段 PASS（视频导出段受沙箱跨轮杀进程限制未跑完，本轮未触碰 video.ts）。
+- **待办**：dev-one 提交（本轮改动：`CaptureViewport.tsx` / `Chrome.tsx` / `OrbitCapturePage.tsx` / `FramesDrawer.tsx` / `core/quality.ts` / `i18n.ts` / `DESIGN.md`）——历史临时克隆已清理，需重新克隆 `dev-one` 后按 v2.0 规范追加提交。
+
+### 24.5 红外视锥升级「真实焦距清晰区」+ 缩放工具（2026-11-16 凌晨）
+
+- **用户诉求**：红外感应应显示真实对焦清晰范围（避免把模糊区画成清晰）；模型需要 缩放 工具（旋转/移动已有）。
+- **清晰区分段**：`showRigFrustum` 重写——视轴与模型包围球求交得清晰深度带 [nearD, farD]（对焦中心=模型中心投影深度，弦半长=√(r²−垂直距²)）；亮琥珀锥段只画清晰带（侧面四边形 opacity 0.18 + 近/远成像框 + 视线），模型前后的锥段降为淡琥珀（线 0.22 / 面 0.045）表示失焦模糊区。包围球整体在视轴侧面时退化保护 ±30% 半径。
+- **缩放工具**：`TransformMode` 增 `'scale'`，`tc.setMode('scale')`；Panels 变换按钮组 = 旋转/移动/缩放/复位（ExpandOutlined）。拖拽结束仍走 recomputeBounds → 轨迹中心/包围球/自动取景全部跟随新尺度。
+- **镜头远近自动调节的口径答复**：远近 = 距离系数 + 自动取景（已有）；缩放模型后再点自动取景即按新尺度重排；红外视锥实时反映当前包围球，缩放后点击机位立即看到新清晰带。
+- **验收**：`_probe_ir_capture` 7/7 PASS（IR 交互 4 项 + 离屏出帧 3 项），PAGE_ERRORS=0；截图 `ir-frustum.png` 视觉确认亮区包模型、淡区延伸远处；`tsc` 本模块 0 错；`npm run build` ✓ 18.16s。
+
+### 24.6 抽屉空态 + 档案中文化 + 海报高清（2026-11-16）
+
+- **空抽屉优化**：0 帧时右侧 ZIP/MP4 悬浮条不再渲染（`footer={hasFrames ? rail : undefined}`）；空态紧凑化 + 新增「查看模型档案 →」一键跳转，空白区有出路。
+- **详细参数中文优先**（用户定调「中文优先默认，英文键对照就行」）：`AssetLibrary` 增 `LABELS` 中文标签表（50+ 字段）+ `ZH_VALS` 枚举翻译（spherical→球面环绕、true→是…）；KV 呈现为「中文 主 + 灰色英文键 对照 metadata.json + 值（布尔/枚举也中文化）」；QA 阈值行全部中文。CSS：中文标签亮色 10.5px、英文键暗灰 9px mono。
+- **海报/网格高清 + 点击放大**（用户：「点击海报预览放大不然模糊不清」）：海报从**原图 PNG blob** 直接重采 640px JPEG(q0.82)（旧链路 240px 放大必糊），网格 224px；画廊与主图改 antd `Image` 自带预览（点击放大/缩放/旋转）。旧档案里已存的 240px 海报仍糊，**下次采集该模型时自动重写为 640px**。
+- **验收**：`_probe_assets_ui` 5/5 PASS（空态无浮条/跳档案入口/列表行/中文标签/英文键保留）；`_probe_drawer` 7/7、`tsc` 0 错、`npm run build` ✓ 16.27s；截图 `drawer-empty-tidy.png` / `assets-detail-zh.png`。
