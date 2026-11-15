@@ -149,11 +149,18 @@ export function BottomBar(props: {
       {/* 抽帧执行进度条：蓝色 = 已执行的抽帧，贴在底栏顶边 */}
       {recording && <div className="oc-bb-progress" style={{ width: `${pct}%` }} />}
 
-      {/* ① 最左第一个：开始录制 / 停止（唯一触发抽帧的按钮） */}
-      <button type="button" className={'oc-bb-start' + (recording ? ' is-recording' : '')} onClick={onRecordToggle}>
-        {recording ? <StopFilled /> : <span className="oc-bb-dot" />}
-        {recording ? t('bar.stop') : t('bar.record')}
-      </button>
+      {/* ① 最左第一个：开始录制 / 停止（唯一触发抽帧的按钮）。
+          ★ 图标化（用户定调）：红色实心带圈圆点 / 红色实心停止，名称悬停显示 —— 与底栏其他图标统一 */}
+      <Tooltip title={recording ? t('bar.stop') : t('bar.record')}>
+        <button
+          type="button"
+          className={'oc-bb-start' + (recording ? ' is-recording' : '')}
+          title={recording ? t('bar.stop') : t('bar.record')}
+          onClick={onRecordToggle}
+        >
+          {recording ? <StopFilled /> : <span className="oc-bb-dot" />}
+        </button>
+      </Tooltip>
 
       {/* ② 录制设置：只保存参数，绝不自动开拍 */}
       <Tooltip title={t('bar.settings')}>

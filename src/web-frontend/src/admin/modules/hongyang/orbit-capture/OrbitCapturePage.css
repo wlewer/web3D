@@ -124,20 +124,20 @@
 .oc-bb-btn:hover { background: rgba(77, 163, 255, 0.12); color: #fff !important; }
 /* ① 底栏最左第一个：唯一开拍入口（红色 = 开始录制 / 停止） */
 .oc-bb-start {
-  display: inline-flex; align-items: center; gap: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
   border: 1.5px solid #e5484d;
   border-radius: 999px;
-  padding: 6px 15px;
-  font-size: 13px; cursor: pointer; font-weight: 600;
+  padding: 7px 13px;
+  cursor: pointer;
   white-space: nowrap;
   background: rgba(229, 72, 77, 0.12); color: #ff9a9d;
   transition: background 0.15s ease, color 0.15s ease;
 }
 .oc-bb-start:hover { background: rgba(229, 72, 77, 0.26); color: #fff; }
 .oc-bb-start.is-recording { background: #e5484d; color: #fff; }
-.oc-bb-start .anticon { font-size: 14px; }
+.oc-bb-start .anticon { font-size: 15px; }
 .oc-bb-dot {
-  width: 10px; height: 10px; border-radius: 50%;
+  width: 12px; height: 12px; border-radius: 50%;
   background: #e5484d; box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.22);
 }
 .oc-bb-count { font-size: 12px; color: #9fb0c0; min-width: 52px; text-align: center; }
