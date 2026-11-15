@@ -178,8 +178,15 @@ export function OrbitCapturePage() {
     message.success(t('msg.modelLoaded'));
   }, [t]);
 
+  /** 同一条加载错误在 4 秒内只弹一次（StrictMode/HMR/重复点击会叠加成一排 toast） */
+  const lastErrorRef = useRef({ msg: '', at: 0 });
   const onError = useCallback((msg: string) => {
     setModelLoading(false);
+    const now = Date.now();
+    // 会话恢复是后台行为：失败就静默回到空状态，不弹「模型加载失败」吓用户
+    if (restoringRef.current) return;
+    if (lastErrorRef.current.msg === msg && now - lastErrorRef.current.at < 4000) return;
+    lastErrorRef.current = { msg, at: now };
     message.error(`${t('msg.modelLoadFail')}: ${msg}`);
   }, [t]);
 
@@ -202,7 +209,7 @@ export function OrbitCapturePage() {
     setModelLoaded(false);
     await viewportRef.current?.loadModel(u, effKind, u);
     if (viewportRef.current?.hasModel()) {
-      sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u };
+      sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
       void (async () => {
         try {
           const r = await fetch(u);
@@ -226,7 +233,7 @@ export function OrbitCapturePage() {
     // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
     if (viewportRef.current?.hasModel()) {
       const key = fileCacheKey(file.name, file.size);
-      sessionModelRef.current = { key, name: file.name, kind: effKind };
+      sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
       void (async () => {
         try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch { /* noop */ }
         persistSession();
@@ -247,7 +254,7 @@ export function OrbitCapturePage() {
     // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
     //   刷新/断网后从本地缓存直接恢复，不再重新选模型
     if (viewportRef.current?.hasModel()) {
-      sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl };
+      sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
       void (async () => {
         try {
           const r = await fetch(m.modelUrl);
@@ -278,7 +285,11 @@ export function OrbitCapturePage() {
   }, [persistSession]);
 
   // ★ 挂载时恢复会话：参数直接回填，模型优先走 IndexedDB 字节缓存（断网也能恢复）
+  const restoreStartedRef = useRef(false);   // React.StrictMode 会双跑 effect，防止加载两次
+  const restoringRef = useRef(false);        // 恢复期间的错误不弹 toast（用户没主动操作）
   useEffect(() => {
+    if (restoreStartedRef.current) return;
+    restoreStartedRef.current = true;
     const s = loadSession();
     if (!s) return;
     try {
@@ -291,6 +302,7 @@ export function OrbitCapturePage() {
     const m = s.model;
     if (!m) return;
     sessionModelRef.current = m;
+    restoringRef.current = true;
     void (async () => {
       setModelLoading(true);
       setModelLoaded(false);
@@ -304,10 +316,13 @@ export function OrbitCapturePage() {
           url = URL.createObjectURL(new Blob([cached.buf], { type: 'application/octet-stream' }));
         }
         if (!url) { setModelLoading(false); return; }
-        await viewportRef.current?.loadModel(url, m.kind, m.name);
+        // ★ 第三参必须传带扩展名的原始 hint：blob URL 没有后缀，
+        //   传展示名（Butterfly）会让 .spz 字节掉进 PLYLoader → 「PLY 解析为空」报错
+        await viewportRef.current?.loadModel(url, m.kind, m.hint ?? m.url ?? m.name);
         if (!viewportRef.current?.hasModel()) return;
         message.info(t('msg.sessionRestored'));
       } catch { /* 恢复失败按空状态走，不打断使用 */ }
+      finally { restoringRef.current = false; }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -975,8 +990,6 @@ export function OrbitCapturePage() {
             onBoundsChanged={onBoundsChanged}
             modelKindLabel={modelKind === 'gaussian' ? t('model.gaussian') : t('model.mesh')}
             modelLabel={currentModelLabel}
-            emptyTitle={t('model.none')}
-            emptyHint={t('model.hint')}
             loadingText={t('model.loading')}
             frameAspect={frameAspect}
             t={t}

@@ -354,6 +354,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 旧空态文案样式保留但不渲染：画布中央保持干净（用户定调「不用提示这些」） */
 .oc-empty-hint {
   position: absolute;
   inset: 0;
@@ -369,6 +370,19 @@
 }
 .oc-empty-title { font-size: 15px; color: #6b7a8a; letter-spacing: 0.5px; }
 .oc-empty-sub { font-size: 11px; color: #4a5868; line-height: 1.6; }
+/* 加载中：画布中央只留一个呼吸小点，不再有大段文字（悬停显示「模型加载中…」） */
+.oc-load-dot {
+  position: absolute; left: 50%; top: 50%; z-index: 10;
+  width: 12px; height: 12px; margin: -6px 0 0 -6px;
+  border-radius: 50%; background: #4da3ff;
+  box-shadow: 0 0 0 6px rgba(77, 163, 255, 0.14);
+  animation: oc-load-pulse 1.1s ease-in-out infinite;
+  pointer-events: auto;
+}
+@keyframes oc-load-pulse {
+  0%, 100% { transform: scale(0.75); opacity: 0.45; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
 
 /* ===== 输出画幅取景框（框外淡遮罩，所见即所得；DOM 浮层不进帧图） ===== */
 .oc-frame-guide {

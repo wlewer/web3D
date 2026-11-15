@@ -19,6 +19,12 @@ export interface OcSessionModel {
   /** 展示名（面板标签 / 视口 hint） */
   name: string;
   kind: 'mesh' | 'gaussian';
+  /**
+   * ★ 原始文件名/URL（带扩展名）：恢复时 blob URL 没有扩展名，
+   * 视口必须靠它判定 .spz/.glb/.ply 走哪条解析管线；
+   * 缺了它 .spz 缓存会被 PLYLoader 当成 PLY 解析出空几何（实测报错）。
+   */
+  hint?: string;
   /** 原始 URL（字节缓存未命中时在线兜底；本地文件没有） */
   url?: string;
 }

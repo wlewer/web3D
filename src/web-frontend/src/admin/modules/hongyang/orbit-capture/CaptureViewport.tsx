@@ -111,11 +111,7 @@ interface Props {
   modelKindLabel?: string;
   /** 当前模型名 */
   modelLabel?: string;
-  /** 空状态主标题 */
-  emptyTitle?: string;
-  /** 空状态副提示 */
-  emptyHint?: string;
-  /** 加载中提示文案 */
+  /** 加载中提示文案：仅作 spinner 的悬停标题，画布中央不再出现任何说明文字 */
   loadingText?: string;
   /** 输出画幅宽高比（用于视口内取景安全框，DOM 浮层不进帧） */
   frameAspect?: number;
@@ -362,7 +358,7 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
   return finalize(new THREE.Box3().setFromObject(obj as THREE.Object3D));
 }
 
-export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, modelKindLabel, modelLabel, emptyTitle, emptyHint, loadingText, frameAspect, t }, ref) {
+export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, modelKindLabel, modelLabel, loadingText, frameAspect, t }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -756,9 +752,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         // 否则用户选「网格」加载高斯 PLY 会走 PLYLoader → 空几何/报错，模型一片空白。
         const hint = (sourceName || url).toLowerCase();
         const knownMesh = /\.(glb|gltf|obj)(\?|#|$)/i.test(hint);
+        const knownSplat = /\.(spz|splat)(\?|#|$)/i.test(hint);
         let isGauss = kind === 'gaussian';
-        if (!isGauss && !knownMesh && await isGaussianPly(url)) isGauss = true;
-        if (kind === undefined && /\.(spz|splat)(\?|#|$)/i.test(hint)) isGauss = true;
+        // ★ 扩展名是硬证据，优先于用户可能选错的类型（也优先于会话快照里的旧 kind）：
+        //   .spz 被标成 mesh 会掉进 PLYLoader → 「解析为空」报错；.glb 被标成 gaussian 会喂给 SplatMesh 失败。
+        if (knownSplat) isGauss = true;
+        else if (knownMesh) isGauss = false;
+        else if (!isGauss && await isGaussianPly(url)) isGauss = true; // .ply 二义性：读文件头判定
         const isMesh = !isGauss;
 
         modelIsGaussianRef.current = isGauss;
@@ -1297,18 +1297,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           <span className="oc-viz-legend-item"><i className="oc-viz-swatch is-blue" />{t?.('guide.legendBlue') ?? 'Captured'}</span>
         </div>
       )}
-      {/* 空状态提示：仅在「无模型且不在加载中」时显示，加载完成后自动消失 */}
-      {!modelPresent && !modelBusy && (
-        <div className="oc-empty-hint">
-          <div className="oc-empty-title">{emptyTitle}</div>
-          <div className="oc-empty-sub">{emptyHint}</div>
-        </div>
-      )}
-      {modelBusy && (
-        <div className="oc-empty-hint">
-          <div className="oc-empty-title">{loadingText || 'Loading…'}</div>
-        </div>
-      )}
+      {/*
+       * ★ 画布中央不再显示「尚未加载 / 支持 .glb…」这类常驻说明文字（用户定调）：
+       *   右面板模型库已经能说明一切，加载成功后视口内本来就有模型标识（oc-model-tag）。
+       *   空态 = 干净画布；加载中只留一个小旋转点（悬停才有文字）。
+       */}
+      {modelBusy && <div className="oc-load-dot" title={loadingText} />}
     </div>
   );
 });
