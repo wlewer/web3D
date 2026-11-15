@@ -945,6 +945,22 @@ def create_application() -> FastAPI:
         except Exception as e:
             logger.warning(f"Failed to seed admin user: {e}")
 
+        # 4.1 自动灌入后台菜单种子（nav_menus 为空时）
+        #    新开发者拉仓库启动即拥有完整后台侧栏，无需手动执行 migrations/seed_*.py。
+        #    各脚本自带幂等检查（scope='admin' 已有数据则跳过），失败不致命。
+        #    backend/database 不是 Python 包，按文件路径加载。
+        try:
+            import importlib.util
+            from pathlib import Path as _P
+            _migrations = _P(__file__).resolve().parent.parent / "database" / "migrations"
+            for _seed_file in ("seed_admin_menus.py", "seed_ai_admin_menu.py"):
+                _spec = importlib.util.spec_from_file_location(_seed_file[:-3], _migrations / _seed_file)
+                _mod = importlib.util.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                await _mod.seed()
+        except Exception as e:
+            logger.warning(f"Failed to seed admin menus: {e}")
+
         # 5. 可选：开箱即用数据自同步（AUTO_MIGRATE_SEED）
         #    部署时若挂载了开发机导出的 seed SQLite（如 /app/seed/web3d.db），
         #    且本服务目标库为 PostgreSQL，则在后台自动把开发数据同步进客户库，
