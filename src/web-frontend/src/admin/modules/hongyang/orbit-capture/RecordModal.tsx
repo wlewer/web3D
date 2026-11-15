@@ -15,7 +15,7 @@
 //         ③ 兜底仍隐藏滚动条（scrollbar-width:none），极端小屏可滚但视觉上永远干净。
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Switch, InputNumber, Select, Tooltip } from 'antd';
-import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined } from '@ant-design/icons';
+import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import type { AspectRatio, CaptureOptions } from './core/types';
 import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/extractor';
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
@@ -203,7 +203,8 @@ function RigPanel({
                   {MOTION_SPIN_OPTIONS.map((v) => (
                     <Pill key={v} active={motion.spinTurnsPerSec === v}
                       onClick={() => setMotion((p) => ({ ...p, spinTurnsPerSec: v }))}>
-                      {v === 0 ? t('rig.off') : `${v}/s`}
+                      {/* ★ 文案不带 "/s"（label 已标注单位）——否则 4 档在半列宽里放不下会跨行（用户实测） */}
+                      {v === 0 ? t('rig.off') : `${v}`}
                     </Pill>
                   ))}
                 </div>
@@ -355,9 +356,9 @@ function RigPanel({
           {' · '}{t('rec.memory', { v: memText })}
         </span>
       </div>
-      {/* 边界提示：截断 / 动态来源性质（底部教学行已按用户要求移除——按钮自解释，省一行） */}
-      <div className="oc-rec-hint">
-        {plan.truncated
+      {/* 边界提示收进 ⓘ 图标（悬停显示全文）——整行文字浪费空间（用户实测反馈） */}
+      <Tooltip
+        title={plan.truncated
           ? t('rig.truncated', { n: RIG_MAX_FRAMES })
           : exportMode === 'perCamera'
             ? t('rig.perCamHint')
@@ -366,7 +367,12 @@ function RigPanel({
               : motion.source === 'skeletal'
                 ? t('rig.skeletalHint')
                 : t('rig.staticWarn')}
-      </div>
+        placement="right"
+      >
+        <InfoCircleOutlined
+          className={'oc-rec-hint-q' + (plan.truncated ? ' is-warn' : '')}
+        />
+      </Tooltip>
     </>
   );
 }
@@ -445,7 +451,9 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
         width={560}
         wrapClassName="oc-rec-wrap"
         maskClosable
-        title={t('rec.title')}
+        // ★ 顶部「录制设置」标题栏去掉（用户实测：浪费一整行）——页签直接顶到最上面，
+        //   关闭 X 仍保留；各页签/按钮的语义已自解释
+        title={undefined}
         // ★ 关闭过渡动画：视口持续 WebGL 渲染时，antd 的 zoom/淡入动画依赖 rAF 推进，
         //   会卡在中间帧 —— 表现为弹框一直"抖"、按钮位置不稳定（真人也会点飘）。
         //   工具型面板不需要动效，直接瞬时出现最稳。
@@ -477,40 +485,48 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
             </button>
           </div>
 
-          {/* 画质与输出：两个页签共用（4D 也是同一套出帧参数） */}
+          {/* 画质与输出：两个页签共用（4D 也是同一套出帧参数）。
+              ★ 一行三组内联（去独立 label 列，用户实测"质量/格式那栏浪费"）：
+                质量 | 画幅 | 格式 各带一个 10px 小标题与 pills 同行，挤不进自动换行 */}
           <div className="oc-rec-section">
             <div className="oc-rec-section-title">{t('rec.sectionQuality')}</div>
-            <div className="oc-rec-grid">
-              <Cell label={t('rec.quality')}>
+            <div className="oc-quality-inline">
+              <div className="oc-q-group">
+                <span className="oc-q-label">{t('rec.quality')}</span>
                 <div className="oc-rec-pills">
                   {QUALITIES.map((q) => (
                     <Pill key={q.key} active={height === q.height} onClick={() => setHeight(q.height)}>{t(q.tKey)}</Pill>
                   ))}
                 </div>
-              </Cell>
-              <Cell label={t('rec.aspect')}>
+              </div>
+              <div className="oc-q-group">
+                <span className="oc-q-label">{t('rec.aspect')}</span>
                 <div className="oc-rec-pills">
                   {ASPECTS.map((a) => (
                     <Pill key={a} active={aspect === a} onClick={() => setAspect(a)}>{a}</Pill>
                   ))}
                 </div>
-              </Cell>
-              <Cell label={t('rec.format')}>
+              </div>
+              <div className="oc-q-group">
+                <span className="oc-q-label">{t('rec.format')}</span>
                 <div className="oc-rec-pills">
                   <Pill active={format === 'png'} onClick={() => setFormat('png')}>PNG</Pill>
                   <Pill active={format === 'jpeg'} onClick={() => setFormat('jpeg')}>JPEG</Pill>
                 </div>
-              </Cell>
-              {/* 输出只在 3DGS 有意义；4D 的产出由「N 台 × 时刻」决定 */}
-              {mode === '3dgs' && (
-                <Cell label={t('rec.output')}>
+              </div>
+            </div>
+            {/* 输出只在 3DGS 有意义；4D 的产出由「N 台 × 时刻」决定 */}
+            {mode === '3dgs' && (
+              <div className="oc-quality-inline">
+                <div className="oc-q-group">
+                  <span className="oc-q-label">{t('rec.output')}</span>
                   <div className="oc-rec-pills">
                     <Pill active={output === 'frames'} onClick={() => setOutput('frames')}>{t('rec.frames')}</Pill>
                     <Pill active={output === 'dataset'} onClick={() => setOutput('dataset')}>{t('rec.dataset')}</Pill>
                   </div>
-                </Cell>
-              )}
-            </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {mode === '3dgs' ? (
@@ -543,10 +559,9 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               <div className={'oc-rec-est' + (height >= 2160 ? ' is-heavy' : '')}>
                 {t('rec.est', { n: estFrames, w: dims.w, h: dims.h })} · ≈{estTimeText} · {t('rec.memory', { v: memText })}
               </div>
-              <div className="oc-rec-hint">
-                {height >= 2160 ? `${t('rec.heavyHint')} ` : ''}
-                {output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint')}
-              </div>
+              <Tooltip title={height >= 2160 ? `${t('rec.heavyHint')} ` : (output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint'))} placement="right">
+                <InfoCircleOutlined className="oc-rec-hint-q" />
+              </Tooltip>
             </>
           ) : (
             <RigPanel rig={rig} setRig={setRig} motion={motion} setMotion={setMotion}
@@ -559,7 +574,8 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
           <div className="oc-rec-actions">
             <button type="button" className="oc-rec-cancel" onClick={onClose}>{t('common.cancel')}</button>
             <button type="button" className="oc-rec-start" onClick={submit}>
-              <SaveOutlined /> {mode === '4dgs' ? t('rig.save') : t('rec.save')}
+              {/* ★ 两个页签统一「保存设置」（用户定调：底部保存按钮统一） */}
+              <SaveOutlined /> {t('rec.save')}
             </button>
           </div>
         </div>

@@ -209,7 +209,7 @@ const zh: Dict = {
   'rig.duration': '时长', 'rig.timelineFps': '时间轴帧率',
   // ── 动态来源（4D 的时间维度）──
   'rig.motion': '动态来源', 'rig.motionStatic': '静态', 'rig.motionSkeletal': '骨骼', 'rig.motionProc': '程序',
-  'rig.clip': '动画片段', 'rig.noClip': '无 clip', 'rig.spin': '自转', 'rig.bob': '浮动', 'rig.off': '关',
+  'rig.clip': '动画片段', 'rig.noClip': '无 clip', 'rig.spin': '自转 (圈/s)', 'rig.bob': '浮动', 'rig.off': '关',
   'rig.staticWarn': '静态没有时间维度：4D 请选「骨骼」或「程序」',
   'rig.procHint': '程序化运动由引擎按公式生成（不是真实拍摄），导出会写 motion_source: procedural',
   'rig.skeletalHint': '骨骼动画来自 glTF 的 animations/skins，逐时刻确定性采样，导出写 motion_source: skeletal',

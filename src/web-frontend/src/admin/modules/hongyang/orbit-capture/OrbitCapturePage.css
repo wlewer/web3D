@@ -644,6 +644,19 @@
 }
 /* ★ nowrap：参数行高度恒定（一旦换行，两列网格会出现高低不齐，视觉立刻变乱） */
 .oc-rec-pills { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
+/* ===== 弹框紧凑化（用户实测反馈：标题栏/独立 label/整行 hint 都浪费空间）===== */
+/* 质量 | 画幅 | 格式 一行三组内联（10px 小标题与 pills 同行） */
+.oc-quality-inline { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.oc-q-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.oc-q-label { font-size: 10px; color: #7d8b99; white-space: nowrap; }
+/* hint 行改 ⓘ 图标（全文悬停） */
+.oc-rec-hint-q { font-size: 13px; color: #5d6b7a; cursor: help; }
+.oc-rec-hint-q:hover { color: #4da3ff; }
+.oc-rec-hint-q.is-warn { color: #ffb547; }
+/* 标题栏移除后页签贴顶：压缩 body 顶部留白 */
+.oc-rec-wrap .ant-modal-header { display: none; }
+.oc-rec-wrap .ant-modal-body { padding-top: 14px; }
+
 /* 机位数：两行三列数字网格（4/8/12 上行、16/24/自定义下行）——比一行五枚 + 换行输入框更整齐 */
 .oc-count-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .oc-count-grid .oc-rec-pill { width: 100%; text-align: center; }
