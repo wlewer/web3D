@@ -250,6 +250,7 @@ colmap/        可选打包为 COLMAP 目录(images/ + masks/ + sparse/) 一键�
 
 **第十轮之前仍未实现的部分已在 §11 补齐**。
 - **素材侧仍未实现（真实待办）**：素材质检（Laplacian 去模糊 / 空白帧剔除 / 位姿去重 / 覆盖度报告）、`masks/` 透明前景导出、抽帧历史落库、模型库分页与上传入库。
+  > **📌 历史状态注记（§39 补）**：以上为第十轮（2026-11-14）当时的待办，后续已变化——**素材质检已落地**（`core/quality.ts` 四维指标 + `quality_report.json`）；**抽帧历史落库已落地**（`profiles.ts` 的 `runs`）；**`masks/` 独立目录经 §36 反审查判定不做**（透明 PNG alpha 已覆盖同等信息，4DGaussians/EasyVolcap 官方契约不消费）；模型库分页由官方库桥接提供。看当前状态以 GUIDE.md §3 功能清单为准。
 - **明确不做（训练侧，不是待办）**：COLMAP 稀疏点重建 / SfM 特征提取匹配、3DGS / NeRF 训练与优化、模型评估与结果回灌、8K 展示向离线合成。`points3D.txt` 恒为空是**设计决定**，不是功能缺失。
 
 ## 11. 实现补记（2026-11-14 · P0 三项 + 体验收口）
@@ -338,7 +339,7 @@ colmap/        可选打包为 COLMAP 目录(images/ + masks/ + sparse/) 一键�
 | 弹框「保存设置」 | 只写 `RecSettings` 快照 + 同步 `options`，然后关闭 | ❌ 不得调用 `startCapture()` |
 | 右面板 / 顶胶囊 | 高级参数 | 录制中锁定 |
 
-弹框保存的 7 项参数（`output/height/aspect/format/fps/video/transparent`）存于 `recSettingsRef`；再次打开弹框用 `initial` 回填，避免「保存后重开全变默认值」。从未打开弹框直接点「开始录制」使用 `DEFAULT_REC`（frames / 720p / 16:9 / PNG / 30fps）。
+弹框保存的 7 项参数（`output/height/aspect/format/fps/video/transparent`）存于 `recSettingsRef`；再次打开弹框用 `initial` 回填，避免「保存后重开全变默认值」。从未打开弹框直接点「开始录制」使用 `DEFAULT_REC`（frames / **1080p**（§38 由 720p 上调）/ 16:9 / PNG / 30fps；`height` 实际引用 `DEFAULT_OPTIONS.captureHeight`）。
 
 ### 13.2 图标语义（不许像「放大窗口」）
 
@@ -1508,7 +1509,7 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 ### 36.2 反审查揪出的 2 处真实缺陷（已修）
 
 1. **ZIP 虚假声明（真 bug）**：`core/zip.ts` 的 3D metadata `capture.note` 与 README 明写「Quality filtering (Laplacian blur / pose overlap) and masks/ are not computed in this build」/「模糊 / 空白帧质检与 masks/ 尚未实现」——但同包内 `quality_report.json` 由 `buildQualityReport()` 真实生成（zip.ts:492/583/736/738），含逐帧 Laplacian 清晰度、覆盖、触边、4D 时间维度指纹校验。属**对外虚假陈述**，用户拿到包会误以为没质检。已改为真实描述 + 说明 alpha 在透明 PNG 中（无独立 masks/ 目录）。4D 版 note 表述准确，未动。
-2. **文档漂移（会误导后续开发重复造轮子）**：GUIDE.md §4/§5 仍将 P0-1 人形取景判据、P0-2 三点布光标为「○ 待补」，但代码已落地——`quality.ts:198` tallAsset 豁免 + `extractor.ts:98` autoFrameStep、`CaptureViewport.tsx:716` rim 真实光源 + `Panels.tsx:371` 三档预设 + 档案持久化。已纠偏为 ✅ 已完成，并把 §5.0 的 V2 mask 输出、P1-2 同步改为「已砍/降级」。
+2. **文档漂移（会误导后续开发重复造轮子）**：GUIDE.md §4/§5 仍将 P0-1 人形取景判据、P0-2 三点布光标为「○ 待补」，但代码已落地——`quality.ts` 的 `isTallAsset` 豁免 + `extractor.ts` 的 `autoFrameStep`、`CaptureViewport.tsx` 中 `rimLightRef` 对应的真实 DirectionalLight + `Panels.tsx` 三档预设 + 档案持久化。已纠偏为 ✅ 已完成，并把 §5.0 的 V2 mask 输出、P1-2 同步改为「已砍/降级」。（§39 补：行号引用改为标识引用，避免随代码改动漂移）
 
 ### 36.3 从反审查提炼的通用纪律（写入判定规则 §12.2 补充）
 
@@ -1587,9 +1588,51 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 ### 38.4 验收
 新增 `_probe_quality.mjs`（Playwright + SwiftShader 实测）：**7/7 PASS**。
 关键证据：hook `renderbufferStorageMultisample` 真实观测到出帧时 `calls 0→2 / maxSamples=4`（MSAA 生效）；默认 height=1080；三档 SD/高清/4K 存在；captureFrame 出 PNG blob 成功（8094 bytes）；页面无错误。
-`tsc` 本模块 0 错（全量 21 错为官方主线既有）。探针基线 132 → 139。
+`tsc` 本模块 0 错（全量 21 错为官方主线既有）。
+新增 `_probe_quality_pixels.mjs`（像素级深度验证）：**6/6 PASS**——纯色帧 36864 像素全部精确 = #3c78d8、`distinctColors=1`（PNG 真无损、无 tone mapping 扭曲）；场景帧 1795 个中间灰阶 + 87 色（抗锯齿过渡确实存在）；MSAA 下渲染管线正常。
+**探针基线以 §7 分项求和为准 = 151**（§39 校正：早期演进记录 119→132→139 存在累加误差，分项表才是可验证真值）。
 
 ### 38.5 通用纪律
 1. **离屏出帧画质要对齐观察画布**：观察画布开了抗锯齿，出帧 RT 也必须开，否则「所见≠所得」。
 2. **训练素材画质只增不减**：默认取上沿（1080p 无损抗锯齿），任何自动化逻辑不得静默降低分辨率/切有损格式。
 3. **友商"效果"先过训练价值关**：展示渲染的炫酷效果对 3DGS 训练多是污染，只借抗锯齿/无损这类真正提升素材质量的能力。
+
+---
+
+## §39 像素级画质验证 + 代码质量达标审查（2026-11-16 夜）
+
+**触发**：用户要求「PNG 无损 + 抗锯齿好好解决好，做好后分析代码质量是否达标」。两路并行：像素级实测验证画质 + 全模块工程达标度审查。
+
+### 39.1 像素级画质验证（_probe_quality_pixels 6/6）
+| 断言 | 硬证据 | 结论 |
+|:--|:--|:--|
+| PNG 真无损 | 纯色帧 36864/36864 像素精确 = #3c78d8（corner=[60,120,216]），distinctColors=1 | ✅ 零压缩伪影 |
+| 无 tone mapping 扭曲 | 输入色值与输出像素值逐字节相等（r180 默认 NoToneMapping）| ✅ 线性可控 |
+| 抗锯齿真生效 | 场景帧 midTone=1795、distinctColors=87（灰阶过渡存在）| ✅ 非硬边 |
+| MSAA 不破坏 spark | 渲染管线工作、sparkFailed=false | ✅ 高斯/网格均正常 |
+
+**结论**：画质链路（readRenderTargetPixels → 行翻转 → putImageData → toBlob('png')）全程无损，无需再改代码。
+
+### 39.2 代码质量达标审查（两路并行深挖 + 逐条核实）
+一张达标度表（8 项）：错误处理基本达标 / 资源释放基本达标 / **状态一致性达标** / 类型安全基本达标 / 可测试性基本达标 / 持久化健壮性基本达标 / 文档同步基本达标 / 超大组件因命令句柄设计而可控。**总评：工程纪律显著高于平均水平，距生产级主要差在测试资产未入库（历史纪律限制）与持久化运行时校验。**
+
+### 39.3 本轮修复（审查发现→逐条核实→真问题动手）
+| # | 真问题 | 修复 |
+|:--|:--|:--|
+| 1 | 会话恢复构造的 blob URL 从不 revoke（泄漏 5~60MB 模型字节）| `OrbitCapturePage.tsx` 恢复 IIFE 加 `blobUrl` + finally 延迟 5s revoke（覆盖成功/失败/早退三分支）|
+| 2 | 换模型失败时旧 `boundsRef` 未清 → `hasModel()=false` 却 `getBounds()` 有旧值 | `CaptureViewport.tsx` loadModel catch 清 `boundsRef/vizPoses/rigMarkers/rigMarkerGroups` + `clearRigFrustum()` |
+| 3 | `loadSession()` 只校验 `v===1`，损坏的 `captureHeight` 会流到 aspectDims → RT 尺寸 NaN → 出帧失败 | `core/session.ts` 新增 `sanitizeSession()`：captureHeight(256~4096)/fovDeg(0~180) 非法则丢弃该字段、traj/rec 非对象则丢弃；部分损坏仍恢复其余参数 |
+| 4 | 文档失真：探针合计写 139 但分项求和 145（+本轮新探针 =151）；DESIGN §10 历史待办未注记已实现；DEFAULT_REC 720p 过期；rim 光源行号漂移 | GUIDE 探针表统一按分项求和 **151** + 加 quality_pixels 行；DESIGN §10 加历史状态注记、341 行改 1080p、§38 演进链补正 |
+
+**排除的误报**：审查报"MSAA 注释里'WebGL1/2 类型联合'理由不成立"——经核实 r180 的 getContext 返回 WebGL2RenderingContext，注释措辞确有过时，但代码用 0x8d57 字面量本身安全无害，仅属注释准确性，不作为 bug 修复（保留字面量写法以兼容未来类型定义变化）。
+
+### 39.4 验收
+`_probe_quality_pixels` 6/6 PASS（像素级硬证据见 39.1）；`_probe_qafix2_core` 9/9 PASS（会话结构校验，含 4 种损坏值场景）；画质探针回归 7/7；`tsc` 本模块 0 错；build 通过。探针基线统一校正为 **160**（22 行分项实测求和，取代历史累加的 139）。
+> **验证口径说明（诚实标注）**：修复 #1（blob URL revoke）与 #2（boundsRef 清理）属异常/恢复路径，构造稳定触发条件成本高，本轮以**逐行代码审查 + tsc + 主链路探针回归**确认（未写独立探针）。二者不改变正常路径行为，风险可控；后续若需要可补专门探针。
+
+### 39.5 通用纪律补充
+1. **像素级验证优于参数级断言**：画质改动不能只断言"参数设了 samples=4"，要解码 PNG 逐像素比对（无损）+ 统计灰阶过渡（抗锯齿）——所见即所得要眼见为实。
+2. **blob URL 必须成对 revoke**：凡 createObjectURL 处，成功/失败/早退所有分支都要覆盖释放；会话恢复路径最易遗漏。
+3. **失败路径要清全部关联状态**：dispose 对象后，指向它的 bounds/marker/引用都要清，否则留下"半活"状态。
+4. **持久化恢复要字段级校验**：只校验版本号不够，关键数值字段非法要丢弃回退默认，否则脏数据沿链路放大成 NaN。
+5. **探针基线以分项求和为唯一真值**：演进过程中的累加记录会漂移，定期按分项表重算校正。
