@@ -1417,3 +1417,20 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 
 ### 31.6 验收（`_probe_fix5.mjs` 6/6 PASS；`_probe_vizset` 回归 6/6；基线 106→**112 断言**）
 S1 标星落库 → S2 标星置顶排序 → S3 套用连模型加载（hasModel）→ S4 红外顶层机位 irIdx=7 一一对应 → S5 点空白清除 → S6 全程模型不消失 + pageErrors=0。`tsc` 0 错、`build` ✓ 30.6s。
+
+## §32 底栏「平面/球面」双图标快捷切换（2026-11-16）
+
+**用户定调**：底栏那个「球面环绕」地球图标是只读展示，想换模式必须跑去右侧轨迹面板——不如直接**球体与平面两个图标并排，点击即切换**。采纳。
+
+### 32.1 设计要点（不重蹈旧 pill 翻车）
+- **同源纪律**：底栏与右侧轨迹面板读写**同一个状态**——3DGS 写 `traj.mode`（fibonacci 归为球面族显示）、4DGS 写阵列形状（ring→平面 / dome→球面），与 `TrajectoryPanel` 的 Segmented 行为逐字对齐。旧 pill 翻车根因是**独立枚举**两处改，不是双入口本身；本次复用同一回调天然一致。
+- **录制锁定**：`onCapModeChange` 首行 `if (recording) return`（与 setTrajSafe/setOptions 同一守卫纪律），按钮 `disabled={recording}`。
+- 交互语义：当前项蓝色（#4da3ff）+ 底衬 + `.is-active`；非当前项灰态 hover 提亮；tooltip 完整名称。
+
+### 32.2 实现
+- `Chrome.tsx`：BottomBar props `mode` → `capMode + onCapModeChange`；单个只读 span → 两个 `.oc-cap-icon` button（环形=Loading3QuartersOutlined / 地球=GlobalOutlined）；移除不再使用的 `TrajectoryMode` 导入。
+- `OrbitCapturePage.tsx`：`capMode` 派生值 + `onCapModeChange`（4D 分支走 `setRigLayoutStyle`，3D 分支 `setTrajSafe({...traj, mode})`）。
+- `OrbitCapturePage.css`：`.oc-cap-icon.is-active` 蓝底衬 / `:disabled` 压暗禁 hover。
+
+### 32.3 验收（`_probe_capicon.mjs` 6/6；`_probe_trajui.mjs` 断言升级后 6/6）
+A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「平面环绕」同步（同源证明）→ A3 点地球回切 → A4 4D 点环形 toast「切换为环形」+ 面板同步 → A5 4D 点地球 toast「半球」→ A6 页面不崩。`_probe_trajui` T1 旧断言「底栏只读无 button」已过时，升级为「双图标可点 + is-active 与面板同值」。探针坑：spherical 下面板有 3 个选中 Segmented（模式/分布/方位），断言要用"存在"不能用"第一个"；antd message 存留期 ~3s，连续动作读 toast 要取**最后一条**匹配。

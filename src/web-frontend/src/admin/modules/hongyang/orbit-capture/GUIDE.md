@@ -234,7 +234,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_vizset` | 6 | 显示设置面板：标记大小 6×/改色真实重绘/持久化/恢复默认/不崩 |
 | `_probe_vizline` | 6 | 线宽调控（Line2 fatLines>0）+ 紧凑布局（单行 7 项）+ 保存 3D 参数动态模型不冻结 |
 | `_probe_fix5` | 6 | 模型消失自愈（全程 hasModel）+ 红外 irIdx 一一对应/空白清除 + 优质标签落库/置顶 + 套用连模型加载 |
-| **合计** | **112** | 全绿 = 基线达标 |
+| `_probe_capicon` | 6 | 底栏平面/球面双图标快捷切换：is-active 换位/面板同源同步/4D 写阵列形状（toast 环形↔半球）/不崩 |
+| **合计** | **118** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 
@@ -247,6 +248,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 6. PowerShell `Select-String -Context` 行号易误导 → 改带行号打印核对后再手术。
 7. **Raycaster 阈值坑**：`params.Line.threshold` 默认 1 世界单位——机位标记的 LineSegments 会变成 1 单位粗的「可点管」，点上层命中下层（红外错位根因）。标记线框必须 `raycast=()=>{}` 禁用，拾取只靠 Mesh + 隐形球，阈值钳 0.001。
 8. **spark 失败必须可自愈**：禁止把 spark 失败做成永久闩锁（普通 renderer 画不出 splat → 模型隐身）。口径 = 连续 8 帧失败才降级 + 降级期每 2s 重试 + loadModel 重置（§31.1）。
+9. **面板 Segmented 断言用「存在」不用「第一个」**：spherical 态轨迹面板有 3 个选中项（模式/分布/方位），`querySelector` 首个不一定是模式项（§32.3）。
+10. **antd message 存留 ~3s**：连续动作读 toast 必须取**最后一条**匹配（`filter().pop()`），否则读到上一动作的 toast。
 
 ---
 
