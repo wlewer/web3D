@@ -16,6 +16,7 @@ import type { CameraPose, CaptureOptions, ModelBounds, ModelKind } from './core/
 import type { MotionClip, MotionSettings } from './core/motion';
 import { proceduralAt } from './core/motion';
 import { captureDistance } from './core/trajectory';
+import { ocSoft } from './core/diagnostics';
 
 export type TransformMode = 'none' | 'rotate' | 'translate' | 'scale';
 
@@ -739,7 +740,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
             const sp = sparkRef.current!;
             return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
           })
-          .catch(() => { sparkFailedRef.current = true; })
+          .catch((e) => { sparkFailedRef.current = true; ocSoft('viewport', 'spark init/update（降级普通渲染）', e); })
           .finally(() => { renderingLockRef.current = false; });
       } else {
         r.render(sc, cam);

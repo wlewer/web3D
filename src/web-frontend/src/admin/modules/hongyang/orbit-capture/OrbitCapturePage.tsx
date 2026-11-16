@@ -30,6 +30,7 @@ import {
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
 } from './core/profiles';
 import { useOrbitT } from './i18n';
+import { ocFail, ocSoft } from './core/diagnostics';
 import './OrbitCapturePage.css';
 
 /** ★ 默认轨迹 = 「行业标准」预设：±45° 四层、层间 30°、每圈 24 张（重叠 ≈81%），约 80 帧。
@@ -195,9 +196,11 @@ export function OrbitCapturePage() {
   const lastErrorRef = useRef({ msg: '', at: 0 });
   const onError = useCallback((msg: string) => {
     setModelLoading(false);
+    // ★ 统一异常平台：模型加载失败必须留痕（restore 是预期降级记 soft，用户主动加载是真故障记 fail）
+    if (restoringRef.current) { ocSoft('model-load', 'session restore loadModel', new Error(msg)); return; }
+    ocFail('model-load', 'loadModel', new Error(msg));
     const now = Date.now();
     // 会话恢复是后台行为：失败就静默回到空状态，不弹「模型加载失败」吓用户
-    if (restoringRef.current) return;
     if (lastErrorRef.current.msg === msg && now - lastErrorRef.current.at < 4000) return;
     lastErrorRef.current = { msg, at: now };
     message.error(`${t('msg.modelLoadFail')}: ${msg}`);
@@ -227,7 +230,7 @@ export function OrbitCapturePage() {
         try {
           const r = await fetch(u);
           await cacheModelBytes(u, u.split('/').pop() || u, await r.arrayBuffer());
-        } catch { /* 恢复时在线兜底 */ }
+        } catch (e) { ocSoft('session', 'cacheModelBytes(url)', e); /* 恢复时在线兜底 */ }
         persistSession();
       })();
     }
@@ -248,7 +251,7 @@ export function OrbitCapturePage() {
       const key = fileCacheKey(file.name, file.size);
       sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
       void (async () => {
-        try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch { /* noop */ }
+        try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
         persistSession();
       })();
     }
@@ -273,7 +276,7 @@ export function OrbitCapturePage() {
           const r = await fetch(m.modelUrl);
           const buf = await r.arrayBuffer();
           await cacheModelBytes(m.modelUrl, m.name, buf);
-        } catch { /* 拉不到字节就只存引用，恢复时在线兜底 */ }
+        } catch (e) { ocSoft('session', 'cacheModelBytes(picker)', e); /* 拉不到字节就只存引用，恢复时在线兜底 */ }
         persistSession();
       })();
     }
@@ -311,7 +314,7 @@ export function OrbitCapturePage() {
       if (s.rec) recSettingsRef.current = s.rec as RecSettings;
       if (s.recMode) setRecMode(s.recMode);
       if (s.gridOn === false) setGridOn(false);
-    } catch { /* 快照损坏按默认走 */ }
+    } catch (e) { ocSoft('session', 'restore apply snapshot', e); /* 快照损坏按默认走 */ }
     const m = s.model;
     if (!m) return;
     sessionModelRef.current = m;
@@ -334,7 +337,7 @@ export function OrbitCapturePage() {
         await viewportRef.current?.loadModel(url, m.kind, m.hint ?? m.url ?? m.name);
         if (!viewportRef.current?.hasModel()) return;
         message.info(t('msg.sessionRestored'));
-      } catch { /* 恢复失败按空状态走，不打断使用 */ }
+      } catch (e) { ocSoft('session', 'restore loadModel', e); /* 恢复失败按空状态走，不打断使用 */ }
       finally { restoringRef.current = false; }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -391,7 +394,7 @@ export function OrbitCapturePage() {
       // ★ 海报/网格直接从**原图 PNG blob** 重采（640px 海报放大仍清晰；会话里的 160px 缩略图只够列表显示）
       let poster = '';
       const posterSrc = URL.createObjectURL(list[0].blob);
-      try { poster = await makeThumb(posterSrc, 640); } catch { /* 压图失败只丢海报 */ } finally { URL.revokeObjectURL(posterSrc); }
+      try { poster = await makeThumb(posterSrc, 640); } catch (e) { ocSoft('profiles', 'makeThumb poster', e); /* 压图失败只丢海报 */ } finally { URL.revokeObjectURL(posterSrc); }
       const step = Math.max(1, Math.floor(list.length / MAX_GALLERY));
       const picks = Array.from(
         { length: Math.min(MAX_GALLERY, list.length) },
@@ -400,7 +403,7 @@ export function OrbitCapturePage() {
       const gallery = (await Promise.all(
         picks.map(async (f) => {
           const u = URL.createObjectURL(f.blob);
-          try { return await makeThumb(u, 224); } catch { return ''; } finally { URL.revokeObjectURL(u); }
+          try { return await makeThumb(u, 224); } catch (e) { ocSoft('profiles', 'makeThumb gallery', e); return ''; } finally { URL.revokeObjectURL(u); }
         }),
       )).filter(Boolean);
       upsertProfile({
@@ -417,7 +420,7 @@ export function OrbitCapturePage() {
         gallery,
       });
       setProfileToken((v) => v + 1);
-    } catch { /* 建档失败绝不阻塞录制 / 导出主链路 */ }
+    } catch (e) { ocSoft('profiles', 'writeProfile', e); /* 建档失败绝不阻塞录制 / 导出主链路 */ }
   }, [traj]);
 
   /** ★ 档案库「一键套用」：把该模型的完整参数快照还原到当前编辑态并写回会话 */
@@ -526,6 +529,7 @@ export function OrbitCapturePage() {
         },
       });
     } catch (e) {
+      ocFail('capture', 'runRigCapture(4D)', e);
       message.error(`${t('msg.rigCaptureFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       vp.setSuspended(false);
@@ -610,6 +614,7 @@ export function OrbitCapturePage() {
         }
       }
     } catch (e) {
+      ocFail('package', '4D auto export', e);
       message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setPackaging(false);
@@ -685,6 +690,7 @@ export function OrbitCapturePage() {
         },
       });
     } catch (e) {
+      ocFail('capture', 'runCapture(3D)', e);
       message.error(`${t('msg.captureFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       // 无论成功/失败/取消，都必须恢复交互与渲染，否则页面会「卡死」
@@ -718,6 +724,7 @@ export function OrbitCapturePage() {
         await buildDatasetZip(captured, datasetOpts(effOpts));
         message.success(t('output.done'));
       } catch (e) {
+        ocFail('package', 'buildDatasetZip(3D auto)', e);
         message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         setPackaging(false);
@@ -735,6 +742,7 @@ export function OrbitCapturePage() {
           });
           message.success(`${t('output.videoDone')}: ${r.ext.toUpperCase()} · ${r.durationSec}s`);
         } catch (e) {
+          ocFail('package', 'buildVideoFromFrames(3D auto)', e);
           message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
           setVideoing(false);
@@ -869,6 +877,7 @@ export function OrbitCapturePage() {
       await buildDatasetZip(framesRef.current, datasetOpts(options));
       message.success(t('output.done'));
     } catch (e) {
+      ocFail('package', 'downloadZip', e);
       message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setPackaging(false);
@@ -888,6 +897,7 @@ export function OrbitCapturePage() {
       });
       message.success(`${t('output.videoDone')}: ${r.ext.toUpperCase()} · ${r.durationSec}s`);
     } catch (e) {
+      ocFail('package', 'downloadVideo', e);
       message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setVideoing(false);
@@ -924,6 +934,7 @@ export function OrbitCapturePage() {
       }, camId);
       message.success(t('msg.camZipDone', { id: camId }) + ` · ${humanBytes(r.size)}`);
     } catch (e) {
+      ocFail('package', 'exportCamZip', e);
       message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setPackaging(false);
@@ -946,6 +957,7 @@ export function OrbitCapturePage() {
       triggerDownload(r.blob, datasetFilename(`${currentModelLabel || 'model'}-${camId}`, r.ext, '4d'));
       message.success(t('msg.camVideoDone', { id: camId }));
     } catch (e) {
+      ocFail('package', 'exportCamVideo', e);
       message.error(`${t('msg.videoFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setVideoing(false);

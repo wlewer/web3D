@@ -12,8 +12,10 @@
 //   ② 海报 / 帧网格缩略图（压缩 JPEG dataURL）→ IndexedDB  oc-profiles-v1 / assets
 //
 // 全部容错：任何一步失败都静默降级，绝不阻塞录制主链路。
+// ★ 降级也要留痕：失败统一经官方 errorReporter 上报（soft 级），否则"档案为什么没了"永远成谜。
 
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
+import { ocSoft } from './diagnostics';
 
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
@@ -109,11 +111,11 @@ export function loadProfiles(): OcProfile[] {
     if (!raw) return [];
     const list = JSON.parse(raw) as OcProfile[];
     return Array.isArray(list) ? list.filter((p) => p?.v === 1 && !!p.id) : [];
-  } catch { return []; }
+  } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
 }
 
 function persist(list: OcProfile[]): void {
-  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 容量满 / 隐私模式：静默 */ }
+  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { ocSoft('profiles', 'persist(localStorage)', e); /* 容量满 / 隐私模式：降级 */ }
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -139,7 +141,7 @@ export async function putAsset(key: string, data: string | string[]): Promise<vo
       tx.onerror = () => rej(tx.error);
     });
     db.close();
-  } catch { /* 图片缓存失败不影响档案文字信息 */ }
+  } catch (e) { ocSoft('profiles', 'putAsset(IndexedDB 海报/网格)', e); /* 图片缓存失败不影响档案文字信息 */ }
 }
 
 export async function getAssets(keys: string[]): Promise<Record<string, string | string[]>> {
@@ -157,7 +159,7 @@ export async function getAssets(keys: string[]): Promise<Record<string, string |
       if (rec) out[key] = rec.data;
     }
     db.close();
-  } catch { /* 读不到图就显示占位 */ }
+  } catch (e) { ocSoft('profiles', 'getAssets(读海报/网格)', e); /* 读不到图就显示占位 */ }
   return out;
 }
 
@@ -172,7 +174,7 @@ async function dropAssets(keys: string[]): Promise<void> {
       tx.onerror = () => res();
     });
     db.close();
-  } catch { /* 无害 */ }
+  } catch (e) { ocSoft('profiles', 'dropAssets(清理旧图)', e); /* 无害 */ }
 }
 
 /**

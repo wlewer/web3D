@@ -11,6 +11,9 @@
 //      刷新后直接从本地字节出图，不再依赖外网/后端在线）
 //
 // 全部容错：任何一步失败都静默降级为「无会话」，绝不阻塞正常使用。
+// ★ 降级也要留痕：失败统一经官方 errorReporter 上报（soft 级），否则"会话为什么没了"永远成谜。
+
+import { ocSoft } from './diagnostics';
 
 /** 会话里保存的模型引用：key 是字节缓存的索引 */
 export interface OcSessionModel {
@@ -45,7 +48,7 @@ const SESSION_KEY = 'oc.session.v1';
 export function saveSession(s: Omit<OcSession, 'v' | 'savedAt'>): void {
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify({ ...s, v: 1, savedAt: Date.now() }));
-  } catch { /* 隐私模式 / 容量满：静默 */ }
+  } catch (e) { ocSoft('session', 'saveSession(localStorage)', e); /* 隐私模式 / 容量满：降级 */ }
 }
 
 export function loadSession(): OcSession | null {
@@ -54,7 +57,7 @@ export function loadSession(): OcSession | null {
     if (!raw) return null;
     const s = JSON.parse(raw) as OcSession;
     return s?.v === 1 ? s : null;
-  } catch { return null; }
+  } catch (e) { ocSoft('session', 'loadSession(JSON解析)', e); return null; }
 }
 
 // ── 模型字节缓存（IndexedDB）──
@@ -94,7 +97,7 @@ export async function cacheModelBytes(key: string, name: string, buf: ArrayBuffe
     });
     db.close();
     void pruneCache();
-  } catch { /* 缓存失败不影响功能：恢复时走 URL 在线兜底 */ }
+  } catch (e) { ocSoft('session', 'cacheModelBytes(IndexedDB)', e); /* 缓存失败不影响功能 */ }
 }
 
 export async function getCachedModel(key: string): Promise<CachedModel | null> {
@@ -108,7 +111,7 @@ export async function getCachedModel(key: string): Promise<CachedModel | null> {
     });
     db.close();
     return rec ?? null;
-  } catch { return null; }
+  } catch (e) { ocSoft('session', 'getCachedModel', e); return null; }
 }
 
 export async function pruneCache(maxBytes = MAX_CACHE_BYTES): Promise<void> {
@@ -134,7 +137,7 @@ export async function pruneCache(maxBytes = MAX_CACHE_BYTES): Promise<void> {
       total -= m.buf.byteLength;
     }
     db.close();
-  } catch { /* 淘汰失败无害 */ }
+  } catch (e) { ocSoft('session', 'pruneCache', e); /* 淘汰失败无害 */ }
 }
 
 /** 本地文件 → 稳定缓存 key（同名同大小的文件视为同一份） */

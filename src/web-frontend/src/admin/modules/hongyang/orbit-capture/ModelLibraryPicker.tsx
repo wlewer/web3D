@@ -17,6 +17,7 @@ import { Input, Segmented, Spin } from 'antd';
 import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset } from './core/gltfAssets';
+import { ocSoft } from './core/diagnostics';
 
 export interface LibModel {
   id: string;
@@ -74,6 +75,8 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
       const allow = animated ? ANIMATABLE : LOADABLE;
       setItems((res.data?.data ?? []).filter((m) => allow.has((m.format || '').toLowerCase())));
     } catch (e) {
+      // axios 拦截器已按 kind=api 报过原始 HTTP 错；这里补一条带模块域的上下文（soft：UI 有 err 态兜底）
+      ocSoft('picker', 'fetchList', e);
       setErr(e instanceof Error ? e.message : String(e));
       setItems([]);
     } finally {
