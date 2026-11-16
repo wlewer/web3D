@@ -13,7 +13,7 @@
  *       ② 库内 glTF：本站模型库里已有的 .glb/.gltf
  */
 import { useEffect, useRef, useState } from 'react';
-import { Input, Segmented, Spin } from 'antd';
+import { Input, Segmented, Spin, message } from 'antd';
 import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset } from './core/gltfAssets';
@@ -49,6 +49,8 @@ function fmtSize(bytes: number): string {
 const LOADABLE = new Set(['glb', 'gltf', 'obj', 'ply', 'splat', 'spz']);
 /** 能承载 glTF 动画（animations/skins）的格式 */
 const ANIMATABLE = new Set(['glb', 'gltf']);
+/** §46：本地导入 accept 只收 glTF 动效格式；accept 非强制校验，onChange 必须正则挡住坏文件 */
+const LOCAL_IMPORT_RE = /\.(glb|gltf)$/i;
 
 /** 开源案例 → 统一成 LibModel，复用同一条加载链路（页面不用区分来源） */
 function assetToModel(a: GltfAsset): LibModel {
@@ -121,7 +123,9 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
               style={{ display: 'none' }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) onImport(f);
+                // §46：accept 只是对话框过滤器，必须显式校验格式（可切「所有文件」选到 .txt）
+                if (f && LOCAL_IMPORT_RE.test(f.name)) onImport(f);
+                else if (f) message.warning(t('hub.badFormat'));
                 e.currentTarget.value = '';
               }}
             />

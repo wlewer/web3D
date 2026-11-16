@@ -1277,6 +1277,7 @@ export function OrbitCapturePage() {
             onModelKindDetected={onModelKindDetected}
             onMotionsDetected={onMotionsDetected}
             onError={onError}
+            onTransformLost={() => setTransformMode('none')}
             onBoundsChanged={onBoundsChanged}
             loadingText={t('model.loading')}
             frameAspect={frameAspect}

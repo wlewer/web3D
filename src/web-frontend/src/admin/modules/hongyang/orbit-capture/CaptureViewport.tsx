@@ -122,6 +122,8 @@ interface Props {
   /** 模型解析出的 glTF 动画片段（无动画回调空数组）→ 页面据此判断能否做 4D 骨骼动画素材 */
   onMotionsDetected?: (clips: MotionClip[]) => void;
   onError?: (msg: string) => void;
+  /** ★ §46：模型加载失败/被换掉导致变换工具目标丢失 → 页面复位工具按钮 state（防幽灵手柄/反向点击） */
+  onTransformLost?: () => void;
   /** 拖拽变换结束（松手）后回调：包围球已重算，页面借此刷新轨迹可视化 */
   onBoundsChanged?: () => void;
   // —— 视口内浮层文案（由页面注入，视口按内部真实状态渲染）——
@@ -442,7 +444,7 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
   return finalize(new THREE.Box3().setFromObject(obj as THREE.Object3D));
 }
 
-export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, loadingText, frameAspect, t }, ref) {
+export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onTransformLost, onBoundsChanged, loadingText, frameAspect, t }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -966,7 +968,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       window.removeEventListener('keydown', onKeyShift);
       window.removeEventListener('keyup', onKeyShift);
       controls.dispose();
-      if (modelRef.current) try { (modelRef.current as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
+      // ★ §46：与换模型路径统一走 disposeModelObject（mesh 的 geometry/material/纹理也释放，不再只 dispose?.()）
+      if (modelRef.current) disposeModelObject(modelRef.current);
+      modelRef.current = null;
       sparkRef.current = null;
       renderer.dispose();
       scene.clear();
@@ -1110,6 +1114,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       // ★ §44 竞态令牌：并发换模型时，旧请求 await 回来后令牌已变 → 丢弃它，防止多个模型叠加重叠
       const token = ++loadTokenRef.current;
       setModelBusy(true);
+      /** ★ §46：try 外持有本次加载对象引用——computeObjectBounds 抛错时 catch 要 dispose 它，防止坏模型残留 */
+      let pendingLoaded: THREE.Object3D | SplatMesh | null = null;
       try {
         if (modelRef.current) {
           // ★ §37 真 bug：换模型必须先 detach 变换手柄，否则 tc.object 仍指向即将 dispose 的
@@ -1156,6 +1162,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           if (/\.(spz)(\?|#|$)/i.test(hint)) splat.quaternion.set(1, 0, 0, 0); // SPZ Y-up 翻转（SparkViewer 已验证范式）
           spark.add(splat);
           loaded = splat;
+          pendingLoaded = splat; // §46：尽早登记，后续任何抛错 catch 都能释放
         } else if (isMesh) {
           let obj: THREE.Object3D;
           if (/\.(glb|gltf)(\?|#|$)/i.test(hint)) {
@@ -1175,6 +1182,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           }
           scene.add(obj);
           loaded = obj;
+          pendingLoaded = obj; // §46：尽早登记
         } else {
           throw new Error(t?.('msg.unsupported') ?? 'Unsupported model type');
         }
@@ -1225,6 +1233,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       } catch (e) {
         // ★ §44：过期请求（用户已换别的模型）抛错就静默忽略，别清状态/报错干扰新请求
         if (token !== loadTokenRef.current) return false;
+        // ★ §46 真 bug：computeObjectBounds 抛错时 modelRef 已指向坏对象（1189），
+        //   必须 dispose + 置 null，否则 hasModel()=true 而 getBounds()=null，坏模型残留场景。
+        if (pendingLoaded) {
+          disposeModelObject(pendingLoaded);
+          pendingLoaded = null;
+        }
+        if (modelRef.current) { modelRef.current = null; }
         // ★ §39 真 bug：新模型加载失败时旧模型已在 1084-1093 被 dispose，但 boundsRef 仍指向旧包围球
         //   → hasModel()=false 却 getBounds() 有值，视口内部状态不自洽。显式清空 + 清可视化引用。
         boundsRef.current = null;
@@ -1232,6 +1247,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         rigMarkersRef.current = [];
         rigMarkerGroupsRef.current = [];
         clearRigFrustum();
+        // ★ §46：变换工具目标已丢失 → 视口侧收起手柄 + 通知页面复位按钮 state（防幽灵手柄/反向点击）
+        if (transformModeRef.current !== 'none') {
+          tcRef.current?.detach();
+          if (tcHelperRef.current) tcHelperRef.current.visible = false;
+          transformModeRef.current = 'none';
+          onTransformLost?.();
+        }
         setModelBusy(false);
         onError?.(e instanceof Error ? e.message : String(e));
         return false;
@@ -1800,7 +1822,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         previewTimerRef.current = null;
       }
     },
-  }), [options.background, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, t, frameAspect]);
+  }), [options.background, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onTransformLost, onBoundsChanged, t, frameAspect]);
 
   return (
     <div ref={containerRef} style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}>
