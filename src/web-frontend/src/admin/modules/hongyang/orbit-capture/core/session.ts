@@ -51,12 +51,32 @@ export function saveSession(s: Omit<OcSession, 'v' | 'savedAt'>): void {
   } catch (e) { ocSoft('session', 'saveSession(localStorage)', e); /* 隐私模式 / 容量满：降级 */ }
 }
 
+/**
+ * ★ §39 结构校验：旧实现只查 v===1，损坏的数值字段（如 captureHeight=NaN 经 JSON 变 null、
+ *   或字符串）会流到 aspectDims → RT 尺寸 NaN → 出帧失败。这里做字段级 normalize：
+ *   关键数值非法则丢弃该字段（使用方回退默认），对象字段非 object 则丢弃。
+ *   不引入依赖、不拒绝整个会话——部分损坏仍能恢复其余参数。
+ */
+function sanitizeSession(s: OcSession): OcSession {
+  if (s.options && typeof s.options === 'object') {
+    const o = s.options as Record<string, unknown>;
+    const h = o.captureHeight;
+    if (typeof h !== 'number' || !Number.isFinite(h) || h < 256 || h > 4096) delete o.captureHeight;
+    const fov = o.fovDeg;
+    if (typeof fov !== 'number' || !Number.isFinite(fov) || fov <= 0 || fov >= 180) delete o.fovDeg;
+  }
+  if (s.traj && typeof s.traj !== 'object') delete s.traj;
+  if (s.rec && typeof s.rec !== 'object') delete s.rec;
+  return s;
+}
+
 export function loadSession(): OcSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw) as OcSession;
-    return s?.v === 1 ? s : null;
+    if (!s || s.v !== 1 || typeof s !== 'object') return null;
+    return sanitizeSession(s);
   } catch (e) { ocSoft('session', 'loadSession(JSON解析)', e); return null; }
 }
 

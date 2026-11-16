@@ -1180,6 +1180,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         setModelBusy(false);
         onModelLoaded?.();
       } catch (e) {
+        // ★ §39 真 bug：新模型加载失败时旧模型已在 1084-1093 被 dispose，但 boundsRef 仍指向旧包围球
+        //   → hasModel()=false 却 getBounds() 有值，视口内部状态不自洽。显式清空 + 清可视化引用。
+        boundsRef.current = null;
+        vizPosesRef.current = [];
+        rigMarkersRef.current = [];
+        rigMarkerGroupsRef.current = [];
+        clearRigFrustum();
         setModelBusy(false);
         onError?.(e instanceof Error ? e.message : String(e));
       }

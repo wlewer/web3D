@@ -67,8 +67,8 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
   if (!support.supported) throw new VideoUnsupportedError();
 
   const fps = Math.max(1, Math.min(120, opts.fps ?? 30));
-  const srcW = frames[0].width || 1280;
-  const srcH = frames[0].height || 720;
+  const srcW = frames[0].width || 1920;
+  const srcH = frames[0].height || 1080; // §39 兜底口径随 §38 默认 1080p 上调（正常路径由 frame.height 填充）
   const maxW = opts.maxWidth ?? 1920;
   const scale = Math.min(1, maxW / srcW);
   // 编码器要求偶数宽高

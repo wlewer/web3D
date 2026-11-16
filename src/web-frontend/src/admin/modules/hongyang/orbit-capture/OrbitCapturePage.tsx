@@ -357,12 +357,14 @@ export function OrbitCapturePage() {
       setModelLoaded(false);
       setCurrentModelLabel(m.name);
       setModelKind(m.kind);
+      let blobUrl: string | null = null;
       try {
         const cached = await getCachedModel(m.key);
         let url = m.url ?? '';
         if (cached) {
           // 从本地字节构造 blob：断网/后端不在线也能恢复
           url = URL.createObjectURL(new Blob([cached.buf], { type: 'application/octet-stream' }));
+          blobUrl = url;
         }
         if (!url) { setModelLoading(false); return; }
         // ★ 第三参必须传带扩展名的原始 hint：blob URL 没有后缀，
@@ -371,7 +373,12 @@ export function OrbitCapturePage() {
         if (!viewportRef.current?.hasModel()) return;
         message.info(t('msg.sessionRestored'));
       } catch (e) { ocSoft('session', 'restore loadModel', e); /* 恢复失败按空状态走，不打断使用 */ }
-      finally { restoringRef.current = false; }
+      finally {
+        // ★ §39 真 bug：会话恢复构造的 blob URL 原从未 revoke（泄漏一个完整模型 5~60MB）。
+        //   与 loadByFile 同款延迟释放（给 three loader 异步读取留时间），成功/失败/早退都覆盖。
+        if (blobUrl) setTimeout(() => URL.revokeObjectURL(blobUrl!), 5000);
+        restoringRef.current = false;
+      }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
