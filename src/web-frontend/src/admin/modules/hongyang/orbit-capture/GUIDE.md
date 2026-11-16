@@ -74,7 +74,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 > 每项标注：入口 → 实现要点 → 验收探针 → 成熟度（★顶尖 / ●达标 / ○待补）。
 
 ### 3.1 模型加载与官方模型库桥接 ●
-- 入口：左栏图标面板 → 模型选择。
+- 入口：左栏图标面板 → 模型选择；**画布拖拽导入**（§28）：模型文件直接拖进中央舞台，悬停虚线浮层提示，drop 复用 `loadByFile` 全链路。
 - 要点：桥接官方 ModelLibrary；glTF/GLB/OBJ/STL/SPZ/PLY/SPLT 经 three.js loader 汇入；包围球估计供轨迹/QA/IR 共用。
 - 坑：不对称小模型（如 Butterfly）包围球估计偏大 → 默认取景偏远（§16.6 已记录，P0-3 待修）。
 
@@ -219,7 +219,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_ui_tidy` | 9 | UI 收纳/图标化/录制灯 |
 | `_probe_transforms` | 15 | transforms.json（3D）/transforms_train.json（4D）NeRF 契约（camera_angle_x/正交/c2w/file_path/time） |
 | `_probe_diag` | 6 | 统一异常平台接入：真实触发模型加载失败 → 拦截 POST /api/v1/system/errors/report → payload 带 component=orbit-capture/model-load + 上报后页面不崩 |
-| **合计** | **89** | 全绿 = 基线达标 |
+| `_probe_drop` | 5 | 画布拖拽导入：悬停浮层/移出消失/drop 走 loadByFile/失败经统一上报/页面不崩 |
+| **合计** | **94** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 

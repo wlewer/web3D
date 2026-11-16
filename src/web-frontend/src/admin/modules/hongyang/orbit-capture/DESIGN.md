@@ -1315,3 +1315,15 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 - `tsc` hongyang 0 错；`npm run build` ✓ 21.3s。基线断言 83 → **89**。
 
 **维护纪律（新增代码必守）**：任何新 try/catch 必须二选一接 `ocFail` / `ocSoft`；**禁止新增静默吞错**（cleanup 类除外）。
+
+---
+
+## §28 画布拖拽导入（2026-11-16）
+
+**需求（用户定调）**：画布没有模型时，直接把模型文件拖进来就能导入——省去「选页签 → 点上传 → 选文件」多步操作。
+
+- **落点**：`.oc-stage` 挂 onDragOver/onDragLeave/onDrop；拖文件悬停显示 `.oc-drop-overlay` 虚线高亮浮层（pointer-events:none，drop 落舞台；移出/松手即消失，空态画布保持干净——延续「空态=干净画布」铁律）。
+- **链路复用**：drop → 扩展名校验（`OC_MODEL_FILE_RE` = glb/gltf/obj/ply/spz/splat，与手动上传 accept 一致）→ `loadByFile()` 全链路（类型识别/会话字节缓存/恢复/异常上报零改动）。不支持类型 toast 提示；录制中沿用锁定提示。
+- **i18n**：`model.dropTitle/dropHint`、`msg.dropUnsupported` 双语。
+- **验收**（`_probe_drop.mjs` 5/5 PASS）：悬停浮层出现 → 移出消失 → drop 进入加载态 → 非法字节失败经统一异常上报（component=orbit-capture/model-load）→ 页面不崩。tsc 0 错、build ✓ 19.6s。
+- **提交**：`01b476a` feat 已推 dev-one。
