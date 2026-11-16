@@ -123,7 +123,9 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/profiles.ts`：`OcProfile`（整套录制参数快照）localStorage 索引 + IndexedDB posters store。
 - 海报：从原图 PNG blob 直采 640px JPEG（高清，点击 antd Image 预览放大）；网格缩略 224px。
 - UI：三级视图（列表一行一模型 / 海报画廊 / 参数详情）；KV 行 = 中文主键 + 灰英文键对照 + 值（`ZH_VALS` 枚举翻译，§24.6）；详情「一键套用」回填全部参数。
-- 探针：`_probe_assets_ui` 5 断言。
+- **优质标签**（§31.3）：`starred/starredAt` + `sortProfiles` 标星置顶；重采集不丢标（upsert 继承 prev.starred）——这是 Auto-Pilot「按历史最佳参数自动填」的数据来源。
+- **一键套用 = 模型+参数一体**（§31.4）：modelKey 不一致且档案有 url → 连模型一起加载（复用 loadFromLibrary）+ 自动 fitCamera。
+- 探针：`_probe_assets_ui` 5 断言 + `_probe_fix5` S1~S3。
 
 ### 3.11 会话持久化 ●
 - `core/session.ts`：刷新/断网后恢复模型选择与参数（类型判定修复见 §21）。
@@ -231,7 +233,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_drop` | 5 | 画布拖拽导入：悬停浮层/移出消失/drop 走 loadByFile/失败经统一上报/页面不崩 |
 | `_probe_vizset` | 6 | 显示设置面板：标记大小 6×/改色真实重绘/持久化/恢复默认/不崩 |
 | `_probe_vizline` | 6 | 线宽调控（Line2 fatLines>0）+ 紧凑布局（单行 7 项）+ 保存 3D 参数动态模型不冻结 |
-| **合计** | **106** | 全绿 = 基线达标 |
+| `_probe_fix5` | 6 | 模型消失自愈（全程 hasModel）+ 红外 irIdx 一一对应/空白清除 + 优质标签落库/置顶 + 套用连模型加载 |
+| **合计** | **112** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 
@@ -242,6 +245,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 4. `.oc-lib-item` 隐藏实例 → 需 `visible=true` + 先展开左栏面板（`.oc-leftrail .oc-iconbtn[0]`）才可点击。
 5. QA 口径断言写法：`(frames % 20 === 0 && frames >= 20) && cams >= 1`——兼容合并包与每机位独立包两种产物。
 6. PowerShell `Select-String -Context` 行号易误导 → 改带行号打印核对后再手术。
+7. **Raycaster 阈值坑**：`params.Line.threshold` 默认 1 世界单位——机位标记的 LineSegments 会变成 1 单位粗的「可点管」，点上层命中下层（红外错位根因）。标记线框必须 `raycast=()=>{}` 禁用，拾取只靠 Mesh + 隐形球，阈值钳 0.001。
+8. **spark 失败必须可自愈**：禁止把 spark 失败做成永久闩锁（普通 renderer 画不出 splat → 模型隐身）。口径 = 连续 8 帧失败才降级 + 降级期每 2s 重试 + loadModel 重置（§31.1）。
 
 ---
 
