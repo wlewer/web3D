@@ -763,6 +763,33 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         onBoundsChanged?.();
       }
     });
+    // ★ 缩放等比例约束（用户反馈：自由缩放容易拖乱比例）。
+    //   Shift = 锁等比，是设计/3D 工具最通行惯例（PS/Figma/Blender）；松开 Shift 恢复单轴自由缩放。
+    //   实现：按下时记起始 scale + 拖拽轴，拖拽中按该轴变化比对三轴同步，防止 XY 手柄单独拉扁。
+    let shiftDown = false;
+    let scaleStart: THREE.Vector3 | null = null;
+    let scaleAxis = '';
+    const onKeyShift = (e: KeyboardEvent) => { if (e.key === 'Shift') shiftDown = e.type === 'keydown'; };
+    window.addEventListener('keydown', onKeyShift);
+    window.addEventListener('keyup', onKeyShift);
+    tc.addEventListener('mouseDown', () => {
+      if (tc.mode === 'scale' && tc.object) {
+        scaleStart = tc.object.scale.clone();
+        scaleAxis = tc.axis || '';
+      }
+    });
+    tc.addEventListener('mouseUp', () => { scaleStart = null; scaleAxis = ''; });
+    tc.addEventListener('objectChange', () => {
+      if (tc.mode !== 'scale' || !shiftDown || !scaleStart || !tc.object) return;
+      const o = tc.object;
+      const s = o.scale;
+      // 变化比取自被拖拽的轴（含平面手柄 XY/XZ/YZ 时的主轴）；轴信息缺失则不干预
+      let ratio = NaN;
+      if (scaleAxis.includes('X')) ratio = s.x / scaleStart.x;
+      else if (scaleAxis.includes('Y')) ratio = s.y / scaleStart.y;
+      else if (scaleAxis.includes('Z')) ratio = s.z / scaleStart.z;
+      if (Number.isFinite(ratio)) s.set(scaleStart.x * ratio, scaleStart.y * ratio, scaleStart.z * ratio);
+    });
     const tcHelper = typeof (tc as unknown as { getHelper?: () => THREE.Object3D }).getHelper === 'function'
       ? (tc as unknown as { getHelper: () => THREE.Object3D }).getHelper()
       : (tc as unknown as THREE.Object3D);
@@ -771,6 +798,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     scene.add(tcHelper);
     tcRef.current = tc;
     tcHelperRef.current = tcHelper;
+    (window as unknown as { __ocTc?: TransformControls }).__ocTc = tc; // 探针/诊断：变换手柄句柄（仅调试）
 
     const animate = () => {
       rafRef.current = requestAnimationFrame(animate);
@@ -890,6 +918,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       renderer.domElement.removeEventListener('pointerup', onIrPointerUp);
       tcRef.current?.detach();
       tcRef.current?.dispose();
+      (window as unknown as { __ocTc?: TransformControls | null }).__ocTc = null;
+      window.removeEventListener('keydown', onKeyShift);
+      window.removeEventListener('keyup', onKeyShift);
       controls.dispose();
       if (modelRef.current) try { (modelRef.current as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
       sparkRef.current = null;

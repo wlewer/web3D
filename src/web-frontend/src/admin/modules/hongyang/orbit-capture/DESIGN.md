@@ -1460,3 +1460,10 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 
 ### 33.4 验收
 `tsc` 本模块 0 错（21 个存量错误全在官方 scene-composer/3d-annotations 模块，与本次无关）+ `build` ✓ 21.4s。探针：`_probe_capicon` 6/6 + `_probe_trajui` 6/6 + `_probe_drawer` 7/7 + `_probe_vizset` 6/6 + `_probe_fix5` 6/6 = **31/31 全绿**。基线维持 118 断言（本轮以回归为主，未新增探针）。
+
+## §34 缩放 Shift 等比例约束（2026-11-16）
+**诉求**：缩放手柄单轴拖拽容易把模型拉变形，需要按键锁等比。
+**选型**：**Shift** = 锁等比，设计/3D 工具最通行惯例（PS/Figma/Illustrator/Sketch 全一致；Blender 缩放默认即等比、单轴才按轴键）——用户零学习成本。Ctrl/Alt 均已被浏览器与 OrbitControls 占用语义，不用。
+**实现**（`CaptureViewport.tsx` mount effect）：window keydown/keyup 跟踪 Shift；tc `mouseDown` 记起始 scale + 拖拽轴（`tc.axis` 含平面手柄 XY/XZ/YZ 主轴判定），`objectChange` 中 mode==='scale' && Shift 时按该轴变化比 `ratio = s.axis/start.axis` 对三轴 `set(start_i × ratio)` 同步；`mouseUp` 清状态。真实拖拽路径同构（TransformControls 先写非等比再派发 objectChange，本约束随后纠正）；ratio 非有限值不干预；负 scale（镜像）天然兼容。
+**配套**：`model.transformHint` 双语补「缩放时按住 Shift = 等比例不变形」；`window.__ocTc` 调试句柄（探针用，cleanup 置 null）。
+**验收**：`_probe_shiftscale` 6/6（T1 缩放模式挂载 / T2 无 Shift 自由不被干预 / T3 Shift X→[2,2,2] / T4 Shift Y→[1.5,1.5,1.5] / T5 松开恢复自由 / T6 零报错）+ `_probe_vizline` 回归 6/6；tsc 本模块 0 错。真实键盘 Shift + TransformControls 合成事件（mouseDown→改 scale→objectChange）与真实拖拽同构验证。
