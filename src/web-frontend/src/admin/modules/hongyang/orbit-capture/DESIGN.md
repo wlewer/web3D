@@ -1520,3 +1520,40 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 
 ### 36.4 验收
 纯文档/文案改动，无 UI 行为变更；`tsc -b` 验证 0 错。探针基线保持 119 断言（无功能增减）。
+
+---
+
+## §37 全模块 QA 代码审查 · 真 bug 修复（2026-11-16 傍晚）
+
+**触发**：用户要求「再好好分析审查是否有雪中送炭的技术提升 + 是否有功能 bug 待修」。三路并行深挖（页面状态层 / 视口核心 / core 逻辑层）→ 27 条候选逐条亲自读码核实 → **排除误报 1 条、确认并修复真 bug 9 处**。核心结论：本轮无「新功能」可加（§36 已证行业热点多为鸡肋），真正雪中送炭的是**把已存在代码的正确性漏洞补上**。
+
+### 37.1 排除的误报（体现逐条核实纪律）
+- ~~TransformControls dragging-changed 无条件写 `controls.enabled` 覆盖录制锁~~：全仓 grep 确认 `setInteractive(false)` **从未被调用**（4 处调用全是 true，录制中观察相机本就要能拖拽），场景不成立，不改。
+
+### 37.2 确认并修复的真 bug（9 处）
+
+| # | 文件 | 真 bug | 修复 |
+|:--|:--|:--|:--|
+| 1 | CaptureViewport | `captureFrame` 无 try/finally，异常时 7 处场景共享状态（背景/清屏色/grid/axis/viz/gizmo/IR 可见性 + RT 绑定）无法还原 → 黑屏/模型消失 | 封装幂等 `restoreScene()`，正常路径提前还原供观察重绘，`finally` 兜底；restoreIr 声明移出 try 外 |
+| 2 | OrbitCapturePage | `applyProfile` 是全模块唯一无录制守卫的写入口 → 录制中套用改参数却换不了模型、假成功 | 加 `if(recording){message.warning(msg.locked);return}` + 依赖数组补 recording |
+| 3 | OrbitCapturePage | `writeProfile` 读实时 `recSettingsRef.current.rig` 而非冻结 `snap.rec.rig`，与自身「只读冻结快照」注释矛盾 → 档案摘要与素材不符 | 改读 `snap.rec?.rig` 优先 |
+| 4 | CaptureViewport | `playPreview` 无单飞/无 timer 句柄/卸载不停 → 重复调用多条并行链、卸载后永久循环 | 加 `previewTimerRef` + 重复调用先 clearTimeout + 卸载清理 |
+| 5 | CaptureViewport | 卸载时 `captureRTRef`（离屏 RT 显存）、viz/IR 组 geometry/material、vizLineMats 未释放 | 卸载清理补 `rt.dispose()` + `disposeVizGroup(scene, viz/ir)` + 数组清空 |
+| 6 | CaptureViewport | `loadModel` 换模型未 detach TransformControls → 幽灵手柄操作已 dispose 旧对象；切 3D 轨迹未清 4D IR/标记组引用 → Raycaster 命中幽灵对象画错视锥 | loadModel 先 `tc.detach()`、新模型加载后按当前模式内联重 attach；showTrajectoryViz 补清 `rigMarkerGroupsRef` + `clearRigFrustum()` |
+| 7 | trajectory.ts | `estimateFrameCount` 水平模式硬编码 `el=0`，与 `planTrajectory` 的实际俯仰中值不一致 → UI 预览帧数≠实际出帧 | 改用同一俯仰中值公式 |
+| 8 | quality.ts | `histo()` 当值恰等于 hi（俯仰 90°/方位 360°）凭空新建越界分箱 `90~120`/`360~390` | 钳到 `[lo, hi-step/1000]`（不用 EPSILON，浮点下无效）|
+| 9 | extractor.ts + quality.ts | `autoFrameStep`(hf≥0.55 不查长宽比) 与 `frameVerdict`(hf≥0.6 且 bboxH/bboxW>2) 人形判据矛盾 → 自校说合格、质检说 cover-small | 抽 `isTallAsset()` 单一真源，两处共用；autoFrameStep 参数补 bbox 字段 |
+
+### 37.3 验收
+- 新增 `_probe_qafix_core.mjs`（esbuild 内存 bundle core 纯函数，node 直跑）：**7/7 PASS**（帧数一致/对称回归/俯仰无越界箱/方位无越界箱/人形判据不误放行/cover-small 判定/高瘦资产两处均合格）。
+- 新增 `_probe_qafix_ui.mjs`（Playwright + SwiftShader 浏览器实测）：**6/6 PASS**（模型加载/进录制态/录制中套用方式不变+locked 提示/停止后套用正常变为多层/页面无新错误）。
+- `tsc` 本模块 0 错（全量 21 错均为官方主线既有测试文件问题，与本次无关；过程中修复 restoreIr 作用域 + setTransformMode 调用 2 处自身引入错误）。
+- 探针基线 119 → 132（新增 13 断言，无淘汰）。
+
+### 37.4 通用纪律补充
+1. **异常路径必须与正常路径同等对待**：凡临时修改共享状态（场景/RT/全局可见性），先写幂等 restore，再 try/finally 兜底。
+2. **「冻结快照」必须全程只读快照**：异步写作期间不能读实时 ref，否则产物与快照漂移（writeProfile 教训）。
+3. **自递归定时器必须有单飞 + 句柄 + 卸载清理**：否则并行链 + 卸载后永久循环。
+4. **互斥状态切换要清「两组引用」**：只清主引用、遗留幽灵引用（已 dispose 对象仍被 Raycaster 命中）是隐蔽 bug 源。
+5. **同一判据抽单一真源函数**：两处各写一份阈值（autoFrameStep/frameVerdict）必然漂移。
+6. **候选 bug 必须逐条读码核实**：代理/静态分析会误报（本次 1 条），核实成本远低于误改回归成本。
