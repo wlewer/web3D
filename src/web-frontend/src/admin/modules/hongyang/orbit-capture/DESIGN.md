@@ -1353,3 +1353,28 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 
 ### 29.4 验收（`_probe_vizset.mjs` 6/6 PASS）
 显示面板结构（2 滑杆+3 色板+恢复钮）→ 标记大小 6×同步 → 改绿真实重绘（frameColor 绿变体）→ localStorage 持久化 → 恢复默认（2×+默认蓝）→ 页面不崩。tsc 0 错、build ✓ 29.5s。
+
+---
+
+## §30 线宽调控 + 显示面板紧凑化 + 动态模型不冻结（2026-11-16）
+
+**需求（用户三项实测反馈）**：① 环绕线的粗细需动态调控；② 显示面板每项跨行太占空间——布局紧凑化不要跨行；③ 4D 调好参数切到 3D 保存后，动态模型僵在半空——3D 状态必须静止吗？
+
+### 30.1 结论先行（③ 的答案）
+**3D「静止」只在真正开拍瞬间需要**（3DGS 静态环绕要求帧间主体姿态一致），参数保存 ≠ 开拍。旧实现 `onRecSave` 保存 3D 参数即 `setMotion({source:'static'})` 属过度防御，预览动画被误杀。修复：保存 3D 参数不再碰视口 motion，主动恢复骨骼 clip 播放；开拍冻结保留在 `startCapture`（抽完 finally 恢复）。
+
+### 30.2 环绕线粗细（lineWidth）
+- `vizSettings.lineWidth`（0.5~8px，默认 2）：计划轨迹连线 / 俯仰带圈线 / 4D 分层圈线统一走新 `buildVizLine()`。
+- **WebGL 铁律**：LineBasicMaterial.lineWidth 主流平台恒 1px（规格如此）——真粗线必须 three Line2/LineMaterial（屏幕像素宽）。
+- ≤1.3px 退回 LineBasic（视觉等价省着色器）；>1.3px Line2，材质登记 `vizLineMatsRef`，**ResizeObserver 里同步 `mat.resolution`**（否则窗口变化粗线错位/消失）；重建可视化时清空登记表。
+- 诊断：`getRigVizInfo()` 增 `lineW` / `fatLines`（Line2 材质数）。
+
+### 30.3 显示面板紧凑布局
+- 新 `.oc-disp-row`：标签(+?图标)居左、控件居右、每项一行，行间细分隔线；滑杆 128px + 数值读数；ColorPicker small 无箭头；Switch small。
+- 7 行全部单行（实测 maxH 30px），面板不再滚动溢出。
+
+### 30.4 验收（`_probe_vizline` 6/6 PASS；`_probe_vizset` 回归 6/6 PASS；基线 100→**106 断言**）
+- M1 保存 3D 参数后 motionSource 保持 skeletal（旧实现为 static = bug 复现位）；
+- L1 紧凑行 7 行 / maxH 30 / 滑杆标签同行 / 无旧 Field 结构；
+- L2 lineW=5 且 fatLines=5（真粗线生效）；L3 持久化；L4 恢复默认（2px）。
+- `tsc` hongyang 0 错、`npm run build` ✓ 22.69s。

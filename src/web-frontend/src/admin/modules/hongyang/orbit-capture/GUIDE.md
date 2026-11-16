@@ -140,12 +140,14 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - **纪律**：新增任何 try/catch 必须二选一接 `ocFail`/`ocSoft`，**禁止新增静默吞错**（dispose/cleanup 类真无害除外）。
 - 探针：`_probe_diag` 6 断言（真实触发失败 → 拦截上报请求 → 断言 payload）。
 
-### 3.14 显示设置面板 ★（DESIGN.md §29）
-- `core/vizSettings.ts`：markerScale（默认 **2×**）/pointSize（默认 **0.12**）/blinkOn/colorIdle/colorDone/colorIr，localStorage `oc.viz.v1` 持久化。
-- UI：左栏第 5 个「显示」页签 → DisplayPanel（2 Slider + 1 Switch + 3 ColorPicker + 恢复默认）；改动即时生效 + 持久化。
+### 3.14 显示设置面板 ★（DESIGN.md §29/§30）
+- `core/vizSettings.ts`：markerScale（默认 **2×**）/pointSize（默认 **0.12**）/**lineWidth（默认 2px）**/blinkOn/colorIdle/colorDone/colorIr，localStorage `oc.viz.v1` 持久化。
+- UI：左栏第 5 个「显示」页签 → DisplayPanel；**布局铁律（§30.3）：标签居左控件居右每项一行不跨行**（`.oc-disp-row`）；改动即时生效 + 持久化。
 - 视口全参数化：`setVizSettings()` 注入 → makeRigMarker/makeCaptureRig/showTrajectoryViz/showRigFrustum 取值绘制；录制尾灯红色语义固定不改色。
+- **环绕线粗细（§30.2）**：WebGL LineBasic 恒 1px，真粗线走 Line2/LineMaterial（`buildVizLine` 统一入口，≤1.3px 退回 LineBasic）；Line2 材质必须登记 `vizLineMatsRef` 并在 **ResizeObserver 同步 `mat.resolution`**、重建可视化时清空。
 - **Effect 顺序铁律**：`setVizSettings` 注入 effect 必须声明在可视化重建 effect **之前**（否则重建读到旧设置——探针 V3 实测抓过）。
-- 探针：`_probe_vizset` 6 断言。
+- **动态模型播放铁律（§30.1）**：3D「静止」只在开拍瞬间（`startCapture` 显式 static，finally 恢复）；**保存 3D 参数绝不冻结画布动画**。
+- 探针：`_probe_vizset` 6 断言 + `_probe_vizline` 6 断言（线宽/紧凑布局/动态模型不冻结）。
 
 ---
 
@@ -228,7 +230,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_diag` | 6 | 统一异常平台接入：真实触发模型加载失败 → 拦截 POST /api/v1/system/errors/report → payload 带 component=orbit-capture/model-load + 上报后页面不崩 |
 | `_probe_drop` | 5 | 画布拖拽导入：悬停浮层/移出消失/drop 走 loadByFile/失败经统一上报/页面不崩 |
 | `_probe_vizset` | 6 | 显示设置面板：标记大小 6×/改色真实重绘/持久化/恢复默认/不崩 |
-| **合计** | **100** | 全绿 = 基线达标 |
+| `_probe_vizline` | 6 | 线宽调控（Line2 fatLines>0）+ 紧凑布局（单行 7 项）+ 保存 3D 参数动态模型不冻结 |
+| **合计** | **106** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 
