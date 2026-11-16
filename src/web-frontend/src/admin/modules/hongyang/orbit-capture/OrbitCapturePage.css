@@ -23,6 +23,29 @@
   background: #0d1117;
 }
 
+/* ===== 画布拖拽导入浮层：只在拖文件悬停期间显示（pointer-events:none，drop/离开即消失） ===== */
+.oc-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 16, 26, 0.58);
+  border: 2px dashed rgba(96, 168, 255, 0.9);
+  pointer-events: none; /* 关键：让 drop 事件落到舞台本身，浮层只做视觉提示 */
+}
+.oc-drop-card {
+  text-align: center;
+  padding: 20px 38px;
+  border-radius: 12px;
+  background: rgba(16, 26, 44, 0.88);
+  border: 1px solid rgba(96, 168, 255, 0.45);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+.oc-drop-title { color: #dbe8ff; font-size: 20px; font-weight: 600; letter-spacing: 0.5px; }
+.oc-drop-hint { color: #8fb4e8; font-size: 12px; margin-top: 8px; }
+
 /* ===== 左栏图标条 ===== */
 .oc-leftrail {
   position: absolute;

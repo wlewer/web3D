@@ -33,6 +33,9 @@ import { useOrbitT } from './i18n';
 import { ocFail, ocSoft } from './core/diagnostics';
 import './OrbitCapturePage.css';
 
+/** 视口可渲染的模型文件扩展名（与手动上传 accept 一致；.ply 有歧义，尊重用户类型选择再自动纠正） */
+const OC_MODEL_FILE_RE = /\.(glb|gltf|obj|ply|spz|splat)$/i;
+
 /** ★ 默认轨迹 = 「行业标准」预设：±45° 四层、层间 30°、每圈 24 张（重叠 ≈81%），约 80 帧。
  *  依据公开采集规范（每圈 18~36 张、重叠 ≥70%、层间 30~45°），详见 DESIGN.md §16。 */
 const DEFAULT_TRAJ: TrajectoryConfig = {
@@ -256,6 +259,17 @@ export function OrbitCapturePage() {
       })();
     }
   }, [modelKind, detectKind, t, recording]);
+
+  // ★ 画布拖拽导入：模型文件直接拖到中央舞台即加载（空画布最省事——不用点菜单选页签再上传）。
+  //   与「上传本地文件」完全同一链路：类型识别 / 会话缓存 / 异常上报全复用，录制中沿用锁定提示。
+  const [dropOver, setDropOver] = useState(false);
+  const importDroppedFile = useCallback((f: File) => {
+    if (!OC_MODEL_FILE_RE.test(f.name)) {
+      message.warning(t('msg.dropUnsupported', { name: f.name }));
+      return;
+    }
+    void loadByFile(f);
+  }, [loadByFile, t]);
 
   const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }) => {
     if (recording) { message.warning(t('msg.locked')); return; }
@@ -1110,8 +1124,28 @@ export function OrbitCapturePage() {
       {/* 左栏图标条 */}
       <LeftRail active={tab} onChange={changeTab} t={t} locked={recording} />
 
-      {/* 中央舞台（含世界网格视口 + 画幅比例） */}
-      <div className="oc-stage" ref={stageRef}>
+      {/* 中央舞台（含世界网格视口 + 画幅比例）；★ 支持模型文件直接拖进来导入 */}
+      <div
+        className="oc-stage"
+        ref={stageRef}
+        onDragOver={(e) => {
+          if (![...e.dataTransfer.types].includes('Files')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          setDropOver(true);
+        }}
+        onDragLeave={(e) => {
+          // 子元素间穿梭会连环触发 leave：relatedTarget 还在舞台内就不隐藏
+          if (stageRef.current && e.relatedTarget instanceof Node && stageRef.current.contains(e.relatedTarget)) return;
+          setDropOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDropOver(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) importDroppedFile(f);
+        }}
+      >
         <div className="oc-viewport-wrap">
           <CaptureViewport
             ref={viewportRef}
@@ -1157,6 +1191,15 @@ export function OrbitCapturePage() {
             </div>
           )}
         </div>
+        {/* ★ 拖拽悬停浮层：只在拖文件进舞台期间显示（pointer-events:none，松手/移出即消失） */}
+        {dropOver && (
+          <div className="oc-drop-overlay">
+            <div className="oc-drop-card">
+              <div className="oc-drop-title">{t('model.dropTitle')}</div>
+              <div className="oc-drop-hint">{t('model.dropHint')}</div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 右面板（对应左侧按钮） */}
