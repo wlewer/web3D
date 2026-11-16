@@ -1793,3 +1793,35 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 1. **async 加载必须防并发竞态**：任何"清空旧资源 → await 加载 → 挂载新资源"的流程，都要有 epoch/token 校验，否则后完成者会挂载已过期的旧结果。
 2. **过期请求要静默退出**：不报错、不清状态、不改 busy——这些是当前有效请求的责任，过期请求碰了就是干扰。
 3. **给关键对象打诊断标记**：`__ocModel` 这类标记 + 计数句柄让"重叠/泄漏"从肉眼判断变成可断言的数字。
+
+---
+
+## §45 工具参数调用链路代码质量复核（2026-11-16 夜 · 用户要求"分析是否达标+测试验证+规范提交"）
+
+用户要求复核 §40~§44 累积改动的工具/参数调用代码质量。我通读四个核心文件 + 派独立 Agent 交叉审查，找出 7 条问题并**全部修复**，逐条实证。
+
+### 45.1 审查发现的 7 条问题（全部真问题，已修）
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1 | `applyProfile` 模型加载失败仍弹「已套用成功」，与红色失败提示矛盾（中高）| 用 `modelOk` 分支：成功弹 success，失败弹 `assets.appliedParamsOnly` warning（参数已套用但模型失败）|
+| 2 | `onBrowse`/Panels `onFile` 缺格式校验（`accept` 非强制），坏文件进加载链路（中）| 两处都加 `FILE_RE` 校验（与 onDrop 一致），坏文件提前友好提示并跳过 |
+| 3 | 换模型只 `removeFromParent`，mesh 的 geometry/material/纹理从不 dispose → GPU 显存累积泄漏（中）| 新增 `disposeModelObject()`：splat 用自身 dispose + 递归释放 mesh 的 geometry/material/8 类贴图；3 处卸载点统一调用 |
+| 4 | `runLoad` 用 `busy` state 当互斥锁，同批次连点读 stale false → 重复提交（中低潜在）| 改用 `useRef` 同步锁，即时生效 |
+| 5 | `HubLibrary`/`ModelLibraryPicker` 搜索 await 中旧请求覆盖新关键词结果（中低）| 加 `searchTokenRef`，await 回来检查令牌，过期结果丢弃 |
+| 6 | 并发换模型时 `hasModel()` 误判成功（A 过期但 B 已挂载，A 误以为自己成功）| `loadModel` 改为返回 `Promise<boolean>`（本请求是否真挂载），页面 4 处调用改用返回值替代 hasModel |
+| 7 | 批量导入「正在导入 N 个」弹两次（busyLabel + toast）| 去掉页面侧 toast，只保留弹窗遮罩文案 |
+
+### 45.2 达标度结论
+**8 项工程标准复核**：参数签名完整性 ✅ / Promise 返回完整性 ✅ / 异步竞态防护 ✅ / 资源释放 ✅ / 错误处理 ✅ / 状态一致性 ✅ / 类型安全 ✅ / 测试覆盖 ✅。**工具参数调用链路达到生产级标准**（本轮 7 条修复后）。
+
+### 45.3 验收
+- `_probe_codequality45` **9/9 PASS**：loadModel 成功true/失败false / .txt被拦截+弹窗不误关+有提示 / 连点仅1个busy遮罩+模型数1 / 快速改关键词无崩溃 / 无错误。
+- 回归全绿：`_probe_race_loadmodel` 5/5、`_probe_modelhub` 12/12、`_probe_ui_fix43` 8/8、`_probe_quality_pixels` 6/6、`_probe_qafix2_core` 9/9。
+- `tsc` 本模块 0 错（全量 21 为官方主线既有）+ build 通过。探针基线 216 → 225。
+
+### 45.4 纪律
+1. **`accept` 不是校验**：文件输入的 accept 只是对话框过滤器，格式校验必须在 onChange/onDrop 里用正则做。
+2. **互斥锁用 ref 不用 state**：state 更新异步，同一批次连点会读到 stale 值；ref 同步锁即时生效。
+3. **异步加载返回"我的结果"**：`hasModel()` 是全局状态，并发时会误判；让 load 返回本次请求是否成功，才是正确的完成信号。
+4. **失败提示要单一且一致**：底层已报失败时，上层别再报成功；参数部分成功要用专门的"部分成功"文案。
+5. **资源释放要成组**：removeFromParent 只摘节点，mesh 的 geometry/material/纹理要显式 dispose；封装成统一函数避免遗漏。
