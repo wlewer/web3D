@@ -1764,3 +1764,32 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 1. **异步操作必须回传完成信号**：UI 要"完成后关闭/更新"，回调不能是 void——返回 Promise<结果> 让调用方掌控时序。
 2. **任何 >300ms 的点击都要有 loading 反馈**：遮罩/spinner 让"系统正在处理"可见，是消除卡住感的最廉价手段。
 3. **紧凑的极限是"元素自身即容器"**：卡片能省则省到海报自身承载所有信息（图+名称+操作），别套多层容器。
+
+---
+
+## §44 换模型并发竞态 —— 模型重叠真 bug（2026-11-16 夜 · 用户截图反馈）
+
+用户截图反馈"模型替换有多个重叠"。截图分析：橙色方块点是三层轨迹机位可视化（正常），但换模型确有**并发竞态**会导致多个模型叠加。
+
+### 44.1 根因（实证）
+`loadModel` 是 async，内部多次 await（`isGaussianPly` 读文件头 / `GLTFLoader.loadAsync` / `splat.initialized`）。若用户在 await 未完成时又换一次模型：
+- A 开始 → dispose 旧模型 → 置 null → 挂起在 await
+- B 开始 → modelRef 已是 null → 不清理 → 挂起
+- A 恢复 → `scene.add(A)` + `modelRef=A`
+- B 恢复 → `scene.add(B)` + `modelRef=B`
+- **结果：A、B 都在场景里 → 两个模型重叠**，modelRef 只指一个，旧的无从清理。
+
+### 44.2 修法（加载令牌 token）
+- `loadTokenRef` 计数器，每次 loadModel 开头 `token = ++loadTokenRef.current`。
+- 三个 await 之后（文件头、模型加载完成、catch）检查 `token !== loadTokenRef.current`：过期请求**丢弃刚加载的对象**（未 add 到场景，直接 dispose + removeFromParent）、不报错、不清状态、不关 busy（都由当前有效请求负责）。
+- 给加载对象打 `userData.__ocModel` 标记，新增 `getModelCount()` 诊断句柄数场景里模型对象数（正常 0/1，>1 即重叠）。
+
+### 44.3 验收（含对照实验铁证）
+`_probe_race_loadmodel` **5/5 PASS**：用 Playwright route 把第一个模型响应延迟 2.5s 强制制造并发重叠窗口：
+- 单次加载 count=1；并发两次 count=**1**（不重叠）；连续三次 count=1；hasModel 与 count 一致；无错误。
+- **对照实验**：临时把令牌检查改成 `if(false && ...)` 禁用，同样探针 C2 立刻得到 **count=2**（复现重叠）——证明 bug 真实、探针有效、修复确实起作用。实验后已完整恢复并复验 5/5。
+
+### 44.4 纪律
+1. **async 加载必须防并发竞态**：任何"清空旧资源 → await 加载 → 挂载新资源"的流程，都要有 epoch/token 校验，否则后完成者会挂载已过期的旧结果。
+2. **过期请求要静默退出**：不报错、不清状态、不改 busy——这些是当前有效请求的责任，过期请求碰了就是干扰。
+3. **给关键对象打诊断标记**：`__ocModel` 这类标记 + 计数句柄让"重叠/泄漏"从肉眼判断变成可断言的数字。
