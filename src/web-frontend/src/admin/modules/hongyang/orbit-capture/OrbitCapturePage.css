@@ -369,7 +369,7 @@
   50% { transform: scale(1.15); opacity: 1; }
 }
 
-/* ===== 输出画幅取景框（框外淡遮罩，所见即所得；DOM 浮层不进帧图） ===== */
+/* ===== 输出画幅取景框（只留虚线框，框外不再加暗遮罩——用户反馈灰暗边影响视线；DOM 浮层不进帧图） ===== */
 .oc-frame-guide {
   position: absolute;
   left: 50%;
@@ -379,7 +379,6 @@
   pointer-events: none;
   border: 1px dashed rgba(120, 180, 255, 0.55);
   border-radius: 2px;
-  box-shadow: 0 0 0 9999px rgba(4, 7, 12, 0.26);
   box-sizing: border-box;
 }
 /* ===== 录制中互斥锁：只禁用「会改参数」的按钮，世界坐标系面板保持录制前效果 =====

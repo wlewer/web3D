@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import {
-  AimOutlined, BgColorsOutlined, BoxPlotOutlined, DownloadOutlined,
+  AimOutlined, BgColorsOutlined, BoxPlotOutlined, DatabaseOutlined, DownloadOutlined,
   FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined, GlobalOutlined,
   Loading3QuartersOutlined,
   PauseCircleOutlined, PlayCircleOutlined, StopFilled,
@@ -135,12 +135,14 @@ export function TopCapsule(props: {
 
 export function BottomBar(props: {
   /**
-   * ★ 采集方式快捷切换（用户定调：球体/平面两个图标直接点，不用跑去右侧面板）：
-   *   与右侧「轨迹」面板读写同一个状态源 —— 3DGS=traj.mode / 4DGS=阵列形状，
-   *   不存在"两处改、枚举不一致"（旧 pill 翻车的根因是独立枚举，不是双入口本身）。
+   * ★ 环绕方式三态快捷切换（§35：平面/多层/全包裹三个图标直接点，不用跑去右侧面板）：
+   *   与右侧「轨迹」面板读写同一个真源 —— 3DGS=wayOfTraj(traj) / 4DGS=wayFromLayout(阵列形状)，
+   *   切换走同一 applyWay，不存在"两处改、枚举不一致"。
    */
-  capMode: 'horizontal' | 'spherical';
-  onCapModeChange: (m: 'horizontal' | 'spherical') => void;
+  capMode: 'plane' | 'layered' | 'full';
+  onWayChange: (w: 'plane' | 'layered' | 'full') => void;
+  /** 4D 模式只有 平面/全包裹 两种阵列形状，隐藏「多层环绕」 */
+  showLayered: boolean;
   previewing: boolean;
   onPreviewToggle: () => void;
   recording: boolean;
@@ -161,15 +163,19 @@ export function BottomBar(props: {
   t: (k: string) => string;
 }) {
   const {
-    capMode, onCapModeChange, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
+    capMode, onWayChange, showLayered, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
     paused, onPauseToggle, done, total, etaSec, el, az, momentText, onOpenFrames, t,
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
   const etaText = etaSec >= 60 ? `${Math.floor(etaSec / 60)}m${etaSec % 60}s` : `${etaSec}s`;
   // Tooltip 与原生 title 共用同一文案（title 兼作探针可读属性，勿删）
   const recordTip = recording ? t('bar.stop') : t('bar.record');
-  const planeTip = t('traj.horizontal');
-  const globeTip = t('traj.spherical');
+  // 三态方式图标文案（与轨迹面板三按钮逐字同源）
+  const wayTips: Record<string, string> = {
+    plane: t('traj.wayPlane'),
+    layered: t('traj.wayLayered'),
+    full: t('traj.wayFull'),
+  };
   return (
     <div className="oc-bottombar">
       {/* 抽帧执行进度条：蓝色 = 已执行的抽帧，贴在底栏顶边 */}
@@ -203,35 +209,26 @@ export function BottomBar(props: {
         </button>
       </Tooltip>
       <div className="oc-cap-group">
-        {/*
-         * ★ 采集方式快捷切换：两个图标直接点（环形=平面环绕 / 地球=球面环绕）。
-         *   当前项蓝色高亮 + 底衬，另一项灰态 hover 提亮；录制中禁点（参数统一锁定）。
-         *   状态源与右侧轨迹面板完全同源（3DGS=traj.mode / 4DGS=阵列形状），两处永远一致。
-         */}
-        <Tooltip title={planeTip}>
-          <button
-            type="button"
-            className={'oc-cap-icon' + (capMode === 'horizontal' ? ' is-active' : '')}
-            title={planeTip}
-            disabled={recording}
-            style={{ color: capMode === 'horizontal' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
-            onClick={() => onCapModeChange('horizontal')}
-          >
-            <Loading3QuartersOutlined />
-          </button>
-        </Tooltip>
-        <Tooltip title={globeTip}>
-          <button
-            type="button"
-            className={'oc-cap-icon' + (capMode === 'spherical' ? ' is-active' : '')}
-            title={globeTip}
-            disabled={recording}
-            style={{ color: capMode === 'spherical' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
-            onClick={() => onCapModeChange('spherical')}
-          >
-            <GlobalOutlined />
-          </button>
-        </Tooltip>
+        {([
+          { key: 'plane', icon: <Loading3QuartersOutlined /> },
+          { key: 'layered', icon: <DatabaseOutlined /> },
+          { key: 'full', icon: <GlobalOutlined /> },
+        ] as { key: 'plane' | 'layered' | 'full'; icon: ReactNode }[])
+          .filter((w) => w.key !== 'layered' || showLayered)
+          .map((w) => (
+            <Tooltip key={w.key} title={wayTips[w.key]}>
+              <button
+                type="button"
+                className={'oc-cap-icon' + (capMode === w.key ? ' is-active' : '')}
+                title={wayTips[w.key]}
+                disabled={recording}
+                style={{ color: capMode === w.key ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
+                onClick={() => onWayChange(w.key)}
+              >
+                {w.icon}
+              </button>
+            </Tooltip>
+          ))}
       </div>
       <div className="oc-bb-sep" />
 

@@ -1,13 +1,22 @@
 // 轨迹规划器：根据模型包围信息与配置，生成相机位姿序列。
 // 这是本模块差异化于 dx.gl 的核心：球面环绕带间距（俯仰 10/15/30° 可调）。
-import type { CameraPose, ModelBounds, TrajectoryConfig, TrajectoryMode } from './types';
+import type { CameraPose, ModelBounds, TrajectoryConfig } from './types';
 
-/** 底栏快捷切换用的二值采集方式显示模式（§32/§33） */
-export type SimpleCapMode = 'horizontal' | 'spherical';
+/** 环绕方式（一行三按钮 §35）：plane=平面环绕(单圈) / layered=多层环绕(行业标准) / full=全包裹(含顶部) */
+export type TrajWayKey = 'plane' | 'layered' | 'full';
 
-/** traj.mode → 二值显示模式：fibonacci（斐波那契）属于球面族，归为 spherical */
-export function capModeFromTraj(mode: TrajectoryMode): SimpleCapMode {
-  return mode === 'horizontal' ? 'horizontal' : 'spherical';
+/** traj.mode(遗留 fibonacci) / 4D 阵列形状 → 三态方式（页面/面板/底栏共用，防漂移） */
+export function wayOfTraj(cfg: TrajectoryConfig): TrajWayKey {
+  if (cfg.mode === 'horizontal') return 'plane';
+  if (cfg.mode === 'fibonacci') return 'full'; // 遗留模式归入全包裹族（UI 已不提供入口）
+  // 球面分层：俯仰拉满 ±70° 以上视为全包裹（顶部有覆盖），否则是多层环绕
+  return cfg.elevationMinDeg <= -70 && cfg.elevationMaxDeg >= 70 ? 'full' : 'layered';
+}
+
+/** 点击方式按钮 = 切模式 + 套用该方式的推荐参数（吸收原「采集预设」职能，一处真源） */
+export function applyWay(cfg: TrajectoryConfig, way: TrajWayKey): TrajectoryConfig {
+  const w = TRAJ_WAYS.find((x) => x.key === way);
+  return w ? { ...cfg, ...w.patch } : cfg;
 }
 
 const DEG2RAD = Math.PI / 180;
@@ -218,63 +227,53 @@ export function ringSegments(bounds: ModelBounds, cfg: TrajectoryConfig, dist = 
   return rings;
 }
 
-// ───────────────────────── 采集预设（对齐公开采集规范）─────────────────────────
+// ───────────────────── 环绕方式（三选一，吸收原采集预设 §35）─────────────────────
+//
+// 用户定调：原来的「采集预设(3) + 采集方式(2) + 分布方式(2)」本质就是三种采集方式，
+// 合并为一行三个按钮，点击 = 切换方式 + 套用推荐参数。命名用「意图词」保证识别度：
+//   平面环绕（单圈转台 · 快） / 多层环绕（行业标准 · 分层俯仰） / 全包裹（含顶部完整球面）。
 //
 // 参数依据（详见 DESIGN.md §16）：
 //  - 每圈 18~36 张（步进 10°~20°），相邻重叠 ≥70%（COLMAP 每个特征要出现在 3~5 张里）；
 //  - 主体占画面 15%~75%：太小 → 特征少；贴满 → 没有背景可供匹配，容易漂；
 //  - 层间 30°~45°：实物常见三层（眼平 / 45° 俯视 / 膝高仰视），虚拟资产可做到 ±75° 全球面。
-//
-// 本模块的重叠率估算：16:9 + vfov 50° → hfov ≈ 79°；每圈 N 张时步进 360/N，
-// 重叠 ≈ 1 - (360/N)/79 → N=18 ≈75%、N=24 ≈81%、N=36 ≈87%。
-export type TrajPresetKey = 'industry' | 'full' | 'draft';
-
-export interface TrajPreset {
-  key: TrajPresetKey;
+export interface TrajWay {
+  key: TrajWayKey;
   /** i18n key */
   labelKey: string;
   /** i18n key */
   descKey: string;
-  patch: Pick<
-    TrajectoryConfig,
-    'mode' | 'elevationMinDeg' | 'elevationMaxDeg' | 'bandGapDeg' | 'samplesPerRing' | 'azimuthSpanDeg' | 'tierCount'
+  patch: Partial<
+    Pick<
+      TrajectoryConfig,
+      'mode' | 'elevationMinDeg' | 'elevationMaxDeg' | 'bandGapDeg' | 'samplesPerRing' | 'azimuthSpanDeg' | 'tierCount'
+    >
   >;
 }
 
-export const TRAJ_PRESETS: TrajPreset[] = [
+export const TRAJ_WAYS: TrajWay[] = [
   {
-    key: 'industry',
-    labelKey: 'traj.presetIndustry',
-    descKey: 'traj.presetIndustryDesc',
-    // 行业对标：±45° 四层、层间 30°、每圈 24 张（15° 步进，重叠 ≈81%）→ 约 80 帧
+    key: 'plane',
+    labelKey: 'traj.wayPlane',
+    descKey: 'traj.wayPlaneDesc',
+    // 平面环绕：单圈转台 · 每圈 36 张（重叠 ≈87%）→ 36 帧，快速验证与平坦主体首选
+    patch: { mode: 'horizontal', samplesPerRing: 36, azimuthSpanDeg: 360 },
+  },
+  {
+    key: 'layered',
+    labelKey: 'traj.wayLayered',
+    descKey: 'traj.wayLayeredDesc',
+    // 多层环绕（行业标准）：±45° 四层、层间 30°、每圈 24 张（重叠 ≈81%）→ 约 80 帧
     patch: { mode: 'spherical', elevationMinDeg: -45, elevationMaxDeg: 45, bandGapDeg: 30, samplesPerRing: 24, azimuthSpanDeg: 360, tierCount: 0 },
   },
   {
     key: 'full',
-    labelKey: 'traj.presetFull',
-    descKey: 'traj.presetFullDesc',
-    // 全球面：±75° 六层、每圈 36 张 → 约 138 帧（虚拟资产无地面遮挡，可拍满两极）
+    labelKey: 'traj.wayFull',
+    descKey: 'traj.wayFullDesc',
+    // 全包裹：±75° 六层、每圈 36 张 → 约 138 帧（虚拟资产无地面遮挡，顶部也有覆盖）
     patch: { mode: 'spherical', elevationMinDeg: -75, elevationMaxDeg: 75, bandGapDeg: 30, samplesPerRing: 36, azimuthSpanDeg: 360, tierCount: 0 },
   },
-  {
-    key: 'draft',
-    labelKey: 'traj.presetDraft',
-    descKey: 'traj.presetDraftDesc',
-    // 草稿：±20° 双层、每圈 12 张 → 约 21 帧，只用于快速验证机位/取景，不用于正式训练
-    patch: { mode: 'spherical', elevationMinDeg: -20, elevationMaxDeg: 20, bandGapDeg: 40, samplesPerRing: 12, azimuthSpanDeg: 360, tierCount: 0 },
-  },
 ];
-
-/** 当前配置是否与某个预设一致（UI 高亮用）：显式层数时不匹配任何预设 */
-export function matchPreset(cfg: TrajectoryConfig, p: TrajPreset): boolean {
-  return Number(cfg.tierCount) === 0
-    && cfg.mode === p.patch.mode
-    && cfg.elevationMinDeg === p.patch.elevationMinDeg
-    && cfg.elevationMaxDeg === p.patch.elevationMaxDeg
-    && cfg.bandGapDeg === p.patch.bandGapDeg
-    && cfg.samplesPerRing === p.patch.samplesPerRing
-    && cfg.azimuthSpanDeg === p.patch.azimuthSpanDeg;
-}
 
 /** 单环重叠率（行业口径：相邻两张画面重叠的面积占比，≥70% 才算合格采集） */
 export function ringOverlap(samplesPerRing: number, fovDeg = 50, aspect = 16 / 9): number {

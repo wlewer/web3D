@@ -234,10 +234,11 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_vizset` | 6 | 显示设置面板：标记大小 6×/改色真实重绘/持久化/恢复默认/不崩 |
 | `_probe_vizline` | 6 | 线宽调控（Line2 fatLines>0）+ 紧凑布局（单行 7 项）+ 保存 3D 参数动态模型不冻结 |
 | `_probe_fix5` | 6 | 模型消失自愈（全程 hasModel）+ 红外 irIdx 一一对应/空白清除 + 优质标签落库/置顶 + 套用连模型加载 |
-| `_probe_capicon` | 6 | 底栏平面/球面双图标快捷切换：is-active 换位/面板同源同步/4D 写阵列形状（toast 环形↔半球）/不崩 |
-| **合计** | **118** | 全绿 = 基线达标 |
+| `_probe_shiftscale` | 6 | 缩放 Shift 等比例约束：无 Shift 自由 / Shift X→[2,2,2] / Shift Y→[1.5,1.5,1.5] / 松开恢复 / 零报错 |
+| `_probe_way3` | 7 | 环绕方式三选一（§35）：三按钮/旧预设与分布方式消失/底栏三图标同源/平面 36·多层 80·全包裹 138/全包裹隐藏俯仰范围/4D 两按钮 toast 环形半球/取景框无暗遮罩 |
+| **合计** | **119** | 全绿 = 基线达标 |
 
-辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
+辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
 **运行环境坑（必读，防重踩）**：
 1. SwiftShader ~5.3s/帧 → 80 帧全链路 ≈570s，**必须 `run_in_background` + TaskOutput 轮询**（600s 命令上限会掐死前台探针）。

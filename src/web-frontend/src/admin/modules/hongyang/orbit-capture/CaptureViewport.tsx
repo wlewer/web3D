@@ -1439,6 +1439,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         fatLines: vizLineMatsRef.current.length,
         // ★ 动态模型诊断：motionSource ≠ static 即动画在播（探针验证「保存 3D 参数不再冻结」）
         motionSource: motionRef.current.source,
+        // ★ spark 健康诊断（§35 模型消失排查）：闩锁状态 + 连败计数 —— 巡检/探针可直接观测
+        sparkFailed: sparkFailedRef.current,
+        sparkFailCount: sparkFailCountRef.current,
       };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */
@@ -1557,15 +1560,29 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         rt.texture.colorSpace = r.outputColorSpace; // 与可见 canvas 同色域，Blob 观感一致
         captureRTRef.current = rt;
       }
-      const useSpark = modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current;
+      // ★ spark 出帧必真试 + 逐帧自愈（§35 模型消失根因修复）：
+      //   录制中 animate 被挂起（suspendRef），animate 里的「每 2s 重试」永不运行；
+      //   旧实现 useSpark 只信闩锁 → 开拍前偶发 8 连败被闩锁后，整段录制 splat 全程隐身
+      //   （网格/轨迹环是普通 Mesh 照常显示，用户看到的就是"模型又自动消失了"）。
+      //   改为：出帧每帧真试 spark，成功即清闩锁/计数；失败计数留痕并当帧回退普通渲染。
+      const sparkAlive = modelIsGaussianRef.current && !!sparkRef.current;
       const renderToRT = () => {
         r.setRenderTarget(rt!);
-        if (useSpark) {
-          const sp = sparkRef.current!;
-          return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
+        if (!sparkAlive) {
+          r.render(sc, cam);
+          return Promise.resolve();
         }
-        r.render(sc, cam);
-        return Promise.resolve();
+        const sp = sparkRef.current!;
+        return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam))
+          .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
+          .catch((e) => {
+            sparkFailCountRef.current += 1;
+            if (sparkFailCountRef.current >= 8 && !sparkFailedRef.current) {
+              sparkFailedRef.current = true;
+              ocSoft('viewport', 'spark 出帧连续失败（当帧回退普通渲染，出帧路径逐帧自愈）', e);
+            }
+            r.render(sc, cam); // 当帧回退：普通渲染画不出 splat，但场景其余（网格/机位）可见
+          });
       };
       // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）
       sparkQueueRef.current = sparkQueueRef.current.then(renderToRT, renderToRT);
@@ -1615,9 +1632,20 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const observeCam = cameraRef.current;
       const sp = sparkRef.current;
       if (observeCam && r && sc) {
-        if (modelIsGaussianRef.current && sp && !sparkFailedRef.current) {
-          const drawLive = () => sp.update({ scene: sc, camera: observeCam }).then(() => sp.render(sc, observeCam));
-          sparkQueueRef.current = sparkQueueRef.current.then(drawLive, drawLive).catch(() => { /* 保持队列可用 */ });
+        if (modelIsGaussianRef.current && sp) {
+          // ★ 观察重绘同样逐帧真试 spark（录制中唯一的实时画面来源，失败/成功都自愈并留痕）
+          const drawLive = () =>
+            sp.update({ scene: sc, camera: observeCam }).then(() => sp.render(sc, observeCam))
+              .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
+              .catch((e) => {
+                sparkFailCountRef.current += 1;
+                if (sparkFailCountRef.current >= 8 && !sparkFailedRef.current) {
+                  sparkFailedRef.current = true;
+                  ocSoft('viewport', 'spark 观察重绘连续失败（录制期间逐帧自愈重试）', e);
+                }
+                r.render(sc, observeCam);
+              });
+          sparkQueueRef.current = sparkQueueRef.current.then(drawLive, drawLive);
           await sparkQueueRef.current;
         } else {
           r.render(sc, observeCam);

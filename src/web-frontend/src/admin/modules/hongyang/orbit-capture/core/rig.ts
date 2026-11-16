@@ -22,9 +22,9 @@ import type { CameraPose, ModelBounds } from './types';
 /** 阵列布局：ring = 水平单圈；dome = 多层半球（带俯仰带间距） */
 export type RigLayout = 'ring' | 'dome';
 
-/** 4D 阵列形状 → 二值采集方式显示模式（与 trajectory.capModeFromTraj 配对，页面/面板共用防漂移 §33） */
-export function capModeFromLayout(layout: RigLayout): 'horizontal' | 'spherical' {
-  return layout === 'ring' ? 'horizontal' : 'spherical';
+/** 4D 阵列形状 → 三态环绕方式（4D 只有两种：ring=平面环绕 / dome=全包裹半球；与 trajectory.wayOfTraj 配对 §35） */
+export function wayFromLayout(layout: RigLayout): 'plane' | 'full' {
+  return layout === 'ring' ? 'plane' : 'full';
 }
 
 /** 阵列中的一台相机（固定机位） */

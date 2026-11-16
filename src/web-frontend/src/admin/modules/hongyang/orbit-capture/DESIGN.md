@@ -1467,3 +1467,24 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 **实现**（`CaptureViewport.tsx` mount effect）：window keydown/keyup 跟踪 Shift；tc `mouseDown` 记起始 scale + 拖拽轴（`tc.axis` 含平面手柄 XY/XZ/YZ 主轴判定），`objectChange` 中 mode==='scale' && Shift 时按该轴变化比 `ratio = s.axis/start.axis` 对三轴 `set(start_i × ratio)` 同步；`mouseUp` 清状态。真实拖拽路径同构（TransformControls 先写非等比再派发 objectChange，本约束随后纠正）；ratio 非有限值不干预；负 scale（镜像）天然兼容。
 **配套**：`model.transformHint` 双语补「缩放时按住 Shift = 等比例不变形」；`window.__ocTc` 调试句柄（探针用，cleanup 置 null）。
 **验收**：`_probe_shiftscale` 6/6（T1 缩放模式挂载 / T2 无 Shift 自由不被干预 / T3 Shift X→[2,2,2] / T4 Shift Y→[1.5,1.5,1.5] / T5 松开恢复自由 / T6 零报错）+ `_probe_vizline` 回归 6/6；tsc 本模块 0 错。真实键盘 Shift + TransformControls 合成事件（mouseDown→改 scale→objectChange）与真实拖拽同构验证。
+
+## §35 五项实测反馈：取景框去暗遮罩 + 模型消失第二根因 + 环绕方式三选一（2026-11-16）
+
+**用户五张截图反馈**：①两侧灰暗半透明边框影响视线 ②录制中(0/480)模型又消失「好几次了」 ③轨迹面板应直接三个按钮：平面环绕/三维环绕/球体环绕 ④球体应该就一种包裹、顶部也要有 ⑤操控太多易混淆、包裹没体现出来。用户追问命名识别度 → 定为**意图词**：平面环绕 / 多层环绕 / 全包裹。
+
+### 35.1 取景框去暗遮罩（截图①）
+`.oc-frame-guide` 用 `box-shadow: 0 0 0 9999px rgba(4,7,12,.26)` 画框外暗遮罩 = 视口两侧灰暗条。**删除 box-shadow**，保留虚线框（范围感知仍在，视线不再被压暗）。探针断言 computed boxShadow === 'none'。
+
+### 35.2 模型消失第二根因（截图②，真 bug）
+§31 只修了 animate 循环的自愈，但**录制中 `suspendRef` 让 animate 直接 return** ——「每 2s 重试」永不运行；而 `captureFrame` 的 `useSpark` 只信 `sparkFailedRef` 闩锁。开拍前偶发 8 连败被闩锁后：出帧与观察重绘全程走普通 renderer（画不出 splat）→ **整段录制模型隐身**，网格/轨迹环是普通 Mesh 照常显示，正是截图②现象。
+**修复（出帧路径逐帧自愈）**：`captureFrame` 的 renderToRT 与帧末观察重绘改为**每帧真试 spark**——成功即清闩锁+计数归零；失败计数留痕（≥8 设闩锁 + ocSoft）并当帧回退普通渲染。录制中每帧本身就是自愈重试节奏，瞬态故障自动恢复。`getRigVizInfo` 新增 `sparkFailed/sparkFailCount` 诊断出口（巡检/探针可观测）。
+
+### 35.3 环绕方式三选一（截图③④⑤，信息架构重构）
+**命名定稿（意图词 > 几何词）**：`平面环绕`（单圈转台·快）/ `多层环绕`（行业标准·分层俯仰）/ `全包裹`（含顶部完整球面）。「三维环绕」太抽象（什么都是 3D）、「球体环绕」像在说一个球体；「全包裹」一词已在原预设里被用户自己使用。
+**结构**：原「采集预设(3) + 采集方式(2) + 分布方式(2)」= 用户点破「其实就三种方式」→ 合并为**一行三个按钮**，点击 = 切模式 + 套用推荐参数（吸收预设职能），角标显示该方式帧数（36/80/138）。core 新真源：`TRAJ_WAYS` + `wayOfTraj`（plane/layered/full 三态，球面俯仰 ±70° 以上归全包裹）+ `applyWay`；4D 映射 `wayFromLayout`（ring→平面 / dome→全包裹）。旧 `TRAJ_PRESETS/matchPreset/capModeFromTraj/SimpleCapMode` 全部删除；fibonacci 降为遗留兼容（UI 无入口，wayOfTraj 归全包裹族）。
+**字段按方式显隐**（减少操控）：平面 = 每圈采样；多层 = 层数/带距/每圈采样/俯仰范围；全包裹 = 层数/带距/每圈采样（**俯仰范围隐藏**——固定 ±75° 顶部必须有线，不开放改小）；方位范围/距离系数全局。
+**底栏**：三图标（环形/DatabaseOutlined 叠层/地球）与面板三按钮同真源；4D 只显示 平面/全包裹 两图标。
+**i18n**：新增 traj.way/wayHint/wayPlane(+Desc)/wayLayered(+Desc)/wayFull(+Desc) 双语；删除 preset*/mode/modeHint/dist*/horizontal/spherical/fibCount/fibHint 及遗留 quality.white|black|gray(en)；AssetLibrary 取值中文化同步新命名。
+
+### 35.4 验收
+`tsc` 本模块 0 错 + `build` ✓ 30.7s。`_probe_way3` 新探针 **7/7**（三按钮/底栏同源/36·80·138 帧/全包裹隐藏俯仰/4D 两按钮 toast/无暗遮罩/零报错）；回归 vizset 6/6 + drawer 7/7 + fix5 6/6。`_probe_capicon`/`_probe_trajui` 淘汰（断言被 way3 全覆盖）。基线 **119 断言**。

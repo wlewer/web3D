@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
-import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, capModeFromTraj } from './core/trajectory';
+import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, wayOfTraj, applyWay, type TrajWayKey } from './core/trajectory';
 import {
   runCapture, runRigCapture, releaseFrames, aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES, type CaptureSignal,
 } from './core/extractor';
@@ -21,7 +21,7 @@ import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
-import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras, capModeFromLayout } from './core/rig';
+import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
 import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
@@ -1136,21 +1136,20 @@ export function OrbitCapturePage() {
   }, [t, persistSession, recording]);
 
   /**
-   * ★ 底栏「平面/球面」快捷切换（用户定调：两个图标直接点，不用去右侧面板）：
-   *   显示值与写入目标和轨迹面板完全同源 —— 3DGS 写 traj.mode（fibonacci 归为球面族显示）、
-   *   4DGS 写阵列形状（ring→平面 / dome→球面），与 TrajectoryPanel 的 Segmented 行为逐字对齐。
-   *   录制中统一守卫禁写，与 setTrajSafe 同一纪律。
+   * ★ 环绕方式三态（§35）：面板三按钮与底栏三图标读写同一真源。
+   *   3DGS：traj 配置归入 plane/layered/full（wayOfTraj）；4DGS：阵列形状映射 plane/full。
+   *   切换 = applyWay（切模式 + 套用推荐参数）；录制中统一守卫禁写。
    */
   const capMode = recMode === '4dgs'
-    ? capModeFromLayout(rigBrief.layout)
-    : capModeFromTraj(traj.mode);
-  const onCapModeChange = useCallback((m: 'horizontal' | 'spherical') => {
+    ? wayFromLayout(rigBrief.layout)
+    : wayOfTraj(traj);
+  const onWayChange = useCallback((w: TrajWayKey) => {
     if (recording) return;
     if (recMode === '4dgs') {
-      setRigLayoutStyle(m === 'horizontal' ? 'plane' : 'sphere');
+      setRigLayoutStyle(w === 'plane' ? 'plane' : 'sphere');
       return;
     }
-    setTrajSafe({ ...traj, mode: m });
+    setTrajSafe(applyWay(traj, w));
   }, [recording, recMode, traj, setTrajSafe, setRigLayoutStyle]);
 
   /**
@@ -1307,7 +1306,8 @@ export function OrbitCapturePage() {
       {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}
       <BottomBar
         capMode={capMode}
-        onCapModeChange={onCapModeChange}
+        onWayChange={onWayChange}
+        showLayered={recMode !== '4dgs'}
         previewing={previewing}
         onPreviewToggle={togglePreview}
         recording={recording}

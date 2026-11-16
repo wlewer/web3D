@@ -74,7 +74,7 @@ const LABELS: Record<string, string> = {
 
 /** 取值中文化：布尔/枚举一律翻成中文，其余走 fmt */
 const ZH_VALS: Record<string, string> = {
-  spherical: '球面环绕', ring: '平面环绕', fibonacci: '斐波那契', dome: '半球阵列',
+  spherical: '多层环绕', ring: '平面环绕', fibonacci: '全包裹（点阵·旧）', dome: '全包裹半球', horizontal: '平面环绕',
   '3dgs': '3DGS 静态', '4dgs': '4DGS 时序', skeletal: '骨骼动画', procedural: '程序化',
   static: '静态', zip: 'ZIP 数据集', perCam: '按机位分包',
 };

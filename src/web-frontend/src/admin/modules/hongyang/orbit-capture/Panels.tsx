@@ -8,10 +8,10 @@ import {
   ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
   DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined, ExpandOutlined,
 } from '@ant-design/icons';
-import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
-import { capModeFromTraj } from './core/trajectory';
+import type { CaptureOptions, ModelKind, TrajectoryConfig } from './core/types';
 import type { MotionClip } from './core/motion';
-import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS, effectiveBandGap, effectiveTiers } from './core/trajectory';
+import { estimateFrameCount, aspectNum, ringOverlap, TRAJ_WAYS, applyWay, wayOfTraj, effectiveBandGap, effectiveTiers } from './core/trajectory';
+import { wayFromLayout } from './core/rig';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
 import type { TabKey } from './Chrome';
@@ -232,79 +232,44 @@ function ModelPanel(p: PanelProps) {
 function TrajectoryPanel(p: PanelProps) {
   const { traj, setTraj, t } = p;
   const est = estimateFrameCount(traj);
+  const way = wayOfTraj(traj); // 当前归入哪种方式（三按钮高亮）
   // 行业口径：每圈相邻画面的重叠率（≥70% 才算合格采集）
   const overlap = Math.round(ringOverlap(traj.samplesPerRing, p.options.fovDeg ?? 50, aspectNum(p.options.aspect)) * 100);
+  const is4D = p.recMode === '4dgs';
   return (
     <div className="oc-panel-body">
       {/*
-       * 4D 模式说明（已移除大提示条）：「平面/球面」与阵列形状做了双向映射后，
-       * 混淆根源已根治，不再占用面板空间（用户实测反馈：提示条没用还遮住底部）。
-       * 4D 模式下：方式 Segmented 的选中态跟随阵列、切换直接改阵列形状。
+       * ★ 环绕方式（§35 重构）：原「采集预设(3) + 采集方式(2) + 分布方式(2)」本质是三种采集方式，
+       *   合并为一行三个按钮：平面环绕 / 多层环绕 / 全包裹。点击 = 切换方式 + 套用推荐参数，
+       *   帧数角标即该方式默认规模。下方只保留当前方式需要的参数，杜绝混淆。
+       *   ★ 4D 模式：只有 平面环绕(环形单圈) / 全包裹(半球多层) 两种，直接映射阵列形状。
        */}
-      {/* ★ 采集预设：把「行业标准」摊到第一行，避免用户自己乱调出不可训的参数 */}
-      <Field label={t('traj.preset')} hint={t('traj.presetHint')}>
+      <Field label={t('traj.way')} hint={t('traj.wayHint')}>
         <div className="oc-preset-row">
-          {TRAJ_PRESETS.map((pr) => {
-            const cfg = { ...traj, ...pr.patch };
-            const on = matchPreset(traj, pr);
+          {TRAJ_WAYS.filter((w) => !is4D || w.key !== 'layered').map((w) => {
+            const on = is4D ? wayFromLayout(p.rigBrief.layout) === w.key : way === w.key;
+            const frames = is4D ? null : estimateFrameCount(applyWay(traj, w.key));
             return (
               <button
-                key={pr.key}
+                key={w.key}
                 type="button"
                 className={'oc-preset' + (on ? ' is-active' : '')}
-                title={t(pr.descKey)}
-                onClick={() => setTraj(cfg)}
+                title={t(w.descKey)}
+                onClick={() => {
+                  if (is4D) {
+                    p.onStyleChange?.(w.key === 'plane' ? 'plane' : 'sphere');
+                    return;
+                  }
+                  setTraj(applyWay(traj, w.key));
+                }}
               >
-                <span className="oc-preset-name">{t(pr.labelKey)}</span>
-                <span className="oc-preset-frames">{estimateFrameCount(cfg)}</span>
+                <span className="oc-preset-name">{t(w.labelKey)}</span>
+                {frames !== null && <span className="oc-preset-frames">{frames}</span>}
               </button>
             );
           })}
         </div>
       </Field>
-
-      {/*
-       * ★ 采集方式：面板完整入口（带分布/俯仰带等子参数）；底栏另有两个图标快捷切换（§32）。
-       *   两处读写同一状态源（3DGS=traj.mode / 4DGS=阵列形状），多入口单真源，永不失同步。
-       *   命名对齐用户语言：平面环绕（转台式单圈）/ 球面环绕（多层俯仰覆盖球面）。
-       *   旧第三项「球面均匀」（斐波那契点阵）降级为球面环绕下的「分布」子选项，
-       *   避免 3 项并列造成选择困难 —— 先决定"平面还是球体"，再决定"怎么分布"。
-       *   ★ 4D 模式：此选择直接映射阵列形状（平面 → 环形单圈 / 球面 → 半球多层），
-       *     画布立即跟随 —— 4D 没有相机运动，"平面/球面"就是阵列形状本身。
-       */}
-      <Field label={t('traj.mode')} hint={t('traj.modeHint')}>
-        <Segmented
-          block
-          value={p.recMode === '4dgs'
-            ? (p.rigBrief.layout === 'ring' ? 'horizontal' : 'spherical')
-            : capModeFromTraj(traj.mode)}
-          onChange={(v) => {
-            if (p.recMode === '4dgs') {
-              p.onStyleChange?.(v === 'horizontal' ? 'plane' : 'sphere');
-              return;
-            }
-            setTraj({ ...traj, mode: v as TrajectoryMode });
-          }}
-          options={[
-            { label: t('traj.horizontal'), value: 'horizontal' },
-            { label: t('traj.spherical'), value: 'spherical' },
-          ]}
-        />
-      </Field>
-
-      {traj.mode !== 'horizontal' && (
-        <Field label={t('traj.dist')} hint={t('traj.distHint')}>
-          <Segmented
-            block
-            value={traj.mode}
-            onChange={(v) => setTraj({ ...traj, mode: v as TrajectoryMode })}
-            options={[
-              { label: t('traj.distLayered'), value: 'spherical' },
-              { label: t('traj.distUniform'), value: 'fibonacci' },
-            ]}
-          />
-        </Field>
-      )}
 
       <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
         <Segmented
@@ -356,21 +321,25 @@ function TrajectoryPanel(p: PanelProps) {
             <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
               onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />
           </Field>
-          <Field label={t('traj.elevation')}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <InputNumber min={-90} max={90} value={traj.elevationMinDeg} style={{ width: '50%' }}
-                onChange={(v) => setTraj({ ...traj, elevationMinDeg: v ?? -75 })} />
-              <InputNumber min={-90} max={90} value={traj.elevationMaxDeg} style={{ width: '50%' }}
-                onChange={(v) => setTraj({ ...traj, elevationMaxDeg: v ?? 75 })} />
-            </div>
-          </Field>
+          {/* 俯仰范围只给「多层环绕」调（全包裹固定 ±75° 全球面，顶部必须有线，不开放改小） */}
+          {way === 'layered' && (
+            <Field label={t('traj.elevation')}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <InputNumber min={-90} max={90} value={traj.elevationMinDeg} style={{ width: '50%' }}
+                  onChange={(v) => setTraj({ ...traj, elevationMinDeg: v ?? -75 })} />
+                <InputNumber min={-90} max={90} value={traj.elevationMaxDeg} style={{ width: '50%' }}
+                  onChange={(v) => setTraj({ ...traj, elevationMaxDeg: v ?? 75 })} />
+              </div>
+            </Field>
+          )}
         </>
       )}
 
-      {traj.mode === 'fibonacci' && (
-        <Field label={t('traj.fibCount')} hint={t('traj.fibHint')}>
-          <InputNumber min={8} max={2000} value={traj.fibonacciCount} style={{ width: '100%' }}
-            onChange={(v) => setTraj({ ...traj, fibonacciCount: v ?? 200 })} />
+      {/* 平面环绕：只有每圈采样一个专属参数（水平单圈没有层概念） */}
+      {traj.mode === 'horizontal' && (
+        <Field label={t('traj.samples')}>
+          <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
+            onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />
         </Field>
       )}
 
