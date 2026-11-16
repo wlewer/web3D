@@ -11,7 +11,7 @@
 
 1. **先读边界**：DESIGN.md **§12**（范围边界：只做「训练前素材生产」，不做训练/SfM/评估）+ **§13**（视觉语义铁律：黄/蓝二色、第三人称视角、开拍入口唯一）。任何新功能先过 §12.2 判定规则，不通过就不做。
 2. **再读地图**：本文档 §2（文件地图）+ §3（功能清单）。
-3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **203 断言**，按 §7 表分项求和；含 §37~§42 新增探针），再动手改代码。
+3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **211 断言**，按 §7 表分项求和；含 §37~§43 新增探针），再动手改代码。
 4. **改完验收**：新功能必须带探针实测（不允许「应该没问题」），通过后更新 DESIGN.md 补记 + 按本文档 §8 提交。
 
 **三条铁律（违反即返工）**：
@@ -227,7 +227,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 三页签：帧列表 / 模型档案（AssetLibrary）/ 按机位导出。可拖拽宽。
 - `locked` prop：录制中禁 ZIP/MP4/按机位导出（§33，打包会争抢 spark 队列）；但**档案浏览与套用入口不受 locked 禁**（套用由 `applyProfile` 自己的 recording 守卫拦截，§37）。
 
-**⑦-b 模型中心弹窗 ModelHubModal**（`ModelHubModal.tsx`，§40/§42）：从④ model 面板的「打开模型中心」入口唤起，无模型时首启自动弹。四个页签 = 上传（拖拽/Browse）/ 模型库（官方库三列网格）/ 批量链接（多行 URL）/ 工作区（本地档案）。**库/档案卡片：海报即按钮，中央 ➕ 点击直接添加/套用（无底部文字按钮）；无 Modal 标题行，页签自解释**。纯 UI 外壳，零加载逻辑——全部回调到页面（loadByFile/loadFromLibrary/importUrls/applyProfile）。录制中 locked。
+**⑦-b 模型中心弹窗 ModelHubModal**（`ModelHubModal.tsx`，§40/§42）：从④ model 面板的「打开模型中心」入口唤起，无模型时首启自动弹。四个页签 = 上传（拖拽/Browse）/ 模型库（官方库三列网格）/ 批量链接（多行 URL）/ 工作区（本地档案）。**库/档案卡片：无边框海报即按钮（gap 5px），中央 ➕ 点击直接添加/套用，名称叠海报底部渐变遮罩；无 Modal 标题行，页签自解释**。纯 UI 外壳，零加载逻辑——全部回调到页面（loadByFile/loadFromLibrary/importUrls/applyProfile，均返回 `Promise<boolean>`）。**点击加载即显示 busy 遮罩，成功后弹窗自动关闭**（§43）；录制中 locked。
 
 **⑧ 状态源与守卫总纪律**（接手改代码前必读）
 - **所有参数写入口必须 `if (recording) return`**（豁免：全屏、抽屉只读浏览）。§37 曾抓到 `applyProfile` 是唯一漏网入口。
@@ -254,7 +254,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
 - 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
 
-**✅ 探针基线**：203 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
+**✅ 探针基线**：211 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`/`_probe_ui_fix43`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
 
 ---
 
@@ -353,7 +353,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_hub_autostart` | 7 | §40 首启引导+透明框：首启自动弹/宽660/半透明+blur毛玻璃/关闭不再弹/有缓存模型恢复不打扰/无错误 |
 | `_probe_ui_fix41` | 9 | §41 三处UI修复：恢复无重复toast/录制弹框垂直居中不遮胶囊/模型中心宽560+拖拽区189紧凑/无错误 |
 | `_probe_ui_fix42` | 8 | §42 卡片精简：无标题行/关闭X可见/三列网格/海报即button+中央➕/无底部添加按钮/点海报真实加载/无错误 |
-| **合计** | **203** | 全绿 = 基线达标（按上方 28 行分项实测求和）|
+| `_probe_ui_fix43` | 8 | §43 卡片无边框+反馈闭环：gap5px/无card容器/名称叠海报absolute/加载busy遮罩/成功后自动关弹窗/本地上传同样关/无错误 |
+| **合计** | **211** | 全绿 = 基线达标（按上方 29 行分项实测求和）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
@@ -405,6 +406,6 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - [ ] 读 DESIGN.md §12（边界）+ §13（视觉语义）+ §15.5（ZIP 契约）
 - [ ] 读本文档 §2 文件地图 + §3 功能细节
 - [ ] 启动前端 dev server，人工过一遍：加载模型 → 3D 采集 → 4D 采集 → IR 点击 → 抽屉 → 档案库 → ZIP 导出
-- [ ] 跑活跃探针确认 203 断言全绿（§7 表，按分项求和）
+- [ ] 跑活跃探针确认 211 断言全绿（§7 表，按分项求和）
 - [ ] 新功能先过 §1 判定规则 → 设计写进 DESIGN.md 新小节 → 编码 → 写探针实测 → `tsc -b` + `npm run build` → feat/docs 分离提交 → PR
 - [ ] 改 ZIP 契约字段时同步 §15.5 表格与 `_probe_qa` 断言
