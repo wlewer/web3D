@@ -1636,3 +1636,41 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 3. **失败路径要清全部关联状态**：dispose 对象后，指向它的 bounds/marker/引用都要清，否则留下"半活"状态。
 4. **持久化恢复要字段级校验**：只校验版本号不够，关键数值字段非法要丢弃回退默认，否则脏数据沿链路放大成 NaN。
 5. **探针基线以分项求和为唯一真值**：演进过程中的累加记录会漂移，定期按分项表重算校正。
+
+---
+
+## §40 模型中心弹窗 · 四页签统一入口（2026-11-16 夜）
+
+**触发**：用户给出 dx.gl studio 的 5 张上传页签截图（`docs/01-需求文档/Background/`），要求「把这上传弄上去，很有用，必须先有模型，上传拖拽链接等都做好」。用户诉求精准——**"先有模型"是录制前的第一步**，此前模型入口分散在右栏三个页签（库/动态/手动），缺一个统一、清晰的入口。
+
+### 40.1 设计决策（先审查再动手）
+- **照搬 vs 借鉴**：dx.gl 四页签（UPLOAD/LIBRARY/IMPORT/WORKSPACES）信息架构确实优秀，采纳；但其格式标注含 **FBX/STL/USDZ**（依赖服务端转换），我们视口只有 GLTFLoader/OBJLoader/PLYLoader + spark，**只标真实支持的 GLB/GLTF/OBJ/PLY/SPZ/SPLAT**——不虚假标注（§12 素材链路不得伪造）。
+- **零加载逻辑重复**：新组件只调用页面已有回调（loadByFile/loadFromLibrary/importUrls/applyProfile），自己是纯 UI 外壳。
+- **录制守卫**：弹窗内所有加载入口受 `locked` 禁用 + 回调层 recording 守卫双保险。
+
+### 40.2 四页签实现（ModelHubModal.tsx，自包含新文件）
+| 页签 | 实现 | 复用的能力 |
+|:--|:--|:--|
+| UPLOAD 上传 | 大拖拽区（dragover/drop）+ Browse files（multiple）+ 格式校验 + 部分跳过提示 | `loadByFile`（类型识别/会话字节缓存/异常上报）|
+| LIBRARY 模型库 | 搜索框 + 官方模型库海报网格 + Add 按钮 | `axiosInstance.get('/models/')`（只读复用官方 API）+ `loadFromLibrary` |
+| IMPORT 批量链接 | 多行文本框 + 逐行正则过滤（只收 http(s)）+ 串行导入 | 新增 `importUrls`（逐行走 loadFromLibrary，最后一个成为当前模型）|
+| WORKSPACES 工作区 | 本地档案库网格（海报 IndexedDB + thumbnailUrl 兜底）+ 一键套用 | `loadProfiles`/`getAssets` + `applyProfile` |
+
+**接线**：RightPanel 加 `onOpenModelHub` prop，model 面板顶部加醒目入口按钮「打开模型中心」；页面装配弹窗与 `hubOpen` state。
+
+### 40.3 关键正确性设计
+- **批量 URL 串行而非并行**：视口一次只挂一个模型，并行会互相覆盖 + spark 累加器池冲突；逐个 loadFromLibrary，成功计数，末尾汇总 toast。
+- **拖拽格式校验**：FILE_RE 常量统一（与 OC_MODEL_FILE_RE 一致），不支持文件跳过并提示数量，不静默丢弃。
+- **destroyOnClose**：弹窗关闭即销毁，WORKSPACES 每次打开重新读档案库（拿到最新采集结果）。
+
+### 40.4 验收（3 个新探针，共 19 断言全绿）
+- `_probe_modelhub` **12/12**：入口按钮/四页签/默认上传页/拖拽区+真实格式标注(无FBX/STL/USDZ)/批量链接输入框+空输入提示/模型库页/工作区页/录制态/页面无错误。
+- `_probe_modelhub_import` **4/4**：多行 URL 解析+非法行过滤、**真实加载模型**、导入后文本框清空、无错误。
+- `_probe_modelhub_upload` **3/3**：本地 GLB 经 Browse files 真实加载、模型名更新、无错误。
+- `tsc` 本模块 0 错（全量 21 错为官方主线既有）。探针基线 160 → 179。
+
+### 40.5 通用纪律
+1. **「先有 X」类需求要做统一入口**：能力分散在多个页签时，用户认知负担高；一个清晰的模态中心收敛入口，体验提升立竿见影。
+2. **友商格式清单不可照搬**：服务端转换能力（FBX/STL/USDZ）我们没有就不标，标注必须与视口真实 loader 一致。
+3. **批量操作串行化**：共享单一资源的批量动作（视口/渲染队列）必须串行，末尾汇总结果。
+4. **弹窗是纯 UI 外壳**：加载/校验/持久化全部复用页面既有回调，新组件零业务逻辑重复。
