@@ -104,12 +104,3 @@ export interface CaptureOptions {
   /** 透明背景（仅 PNG 生效）：alpha 通道为 0，供 masks 抠图 / 合成使用 */
   transparent?: boolean;
 }
-
-/** 抽帧状态 */
-export interface CaptureProgress {
-  active: boolean;
-  done: number;
-  total: number;
-  stage: 'idle' | 'loading-model' | 'capturing' | 'packaging' | 'done' | 'error';
-  message?: string;
-}

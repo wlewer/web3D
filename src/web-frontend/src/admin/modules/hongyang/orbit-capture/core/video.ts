@@ -53,7 +53,7 @@ export interface VideoResult {
 
 export class VideoUnsupportedError extends Error {
   constructor() {
-    super('当前浏览器不支持 MediaRecorder / canvas.captureStream（建议使用 Chromium 或 Edge）');
+    super('当前浏览器不支持 MediaRecorder / canvas.captureStream（建议使用 Chromium 或 Edge / Browser lacks MediaRecorder / canvas.captureStream — use Chromium or Edge）');
     this.name = 'VideoUnsupportedError';
   }
 }
@@ -62,7 +62,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0,
 
 /** 由帧序列合成视频并触发下载 */
 export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoOptions = {}): Promise<VideoResult> {
-  if (frames.length === 0) throw new Error('没有可合成的帧');
+  if (frames.length === 0) throw new Error('没有可合成的帧 / No frames to encode');
   const support = detectVideoSupport();
   if (!support.supported) throw new VideoUnsupportedError();
 
@@ -119,12 +119,12 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
       resolve();
     };
     stopTimer = setTimeout(() => {
-      encodeError = '编码器收尾超时（已保留可用片段）';
+      encodeError = '编码器收尾超时 / Encoder finalize timeout';
       resolve();
     }, 8000);
   });
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-  recorder.onerror = () => { encodeError = 'MediaRecorder 编码异常'; };
+  recorder.onerror = () => { encodeError = 'MediaRecorder 编码异常 / MediaRecorder encoding error'; };
   recorder.start();
   // ★ 编码器就绪缓冲：start() 后立刻 requestFrame 在部分 Chromium 上会被丢弃
   await sleep(120);
@@ -162,7 +162,7 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
 
   const blob = new Blob(chunks, { type: support.mime });
   if (blob.size === 0) {
-    throw new Error(encodeError || '视频编码失败：浏览器未产出任何数据（可尝试切换 PNG 格式或降低分辨率）');
+    throw new Error(encodeError || '视频编码失败：浏览器未产出任何数据（可尝试切换 PNG 格式或降低分辨率）/ Video encoding failed: no data produced (try PNG format or lower resolution)');
   }
   const filename = datasetFilename(opts.modelUrl ?? 'model', support.ext);
   if (!opts.noDownload) triggerDownload(blob, filename);

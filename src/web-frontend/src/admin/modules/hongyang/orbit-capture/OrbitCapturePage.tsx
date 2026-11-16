@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
-import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj } from './core/trajectory';
+import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, capModeFromTraj } from './core/trajectory';
 import {
   runCapture, runRigCapture, releaseFrames, aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES, type CaptureSignal,
 } from './core/extractor';
@@ -21,7 +21,7 @@ import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
-import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras } from './core/rig';
+import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras, capModeFromLayout } from './core/rig';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
 import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
@@ -157,15 +157,16 @@ export function OrbitCapturePage() {
 
   useEffect(() => { setProgress((p) => ({ ...p, total: plannedFrames })); }, [plannedFrames]);
   useEffect(() => { if (viewportRef.current) viewportRef.current.setGridVisible(gridOn); }, [gridOn]);
-  /** ★ 红外感应：开启后点画布里的机位 → 高亮该机位拍摄视锥（核对取景覆盖是否全面） */
+  /** ★ 红外感应：开启后点画布里的机位 → 高亮该机位拍摄视锥（核对取景覆盖是否全面）。录制中锁定 */
   const [irOn, setIrOn] = useState(false);
-  const toggleIr = () => setIrOn((v) => !v);
+  const toggleIr = useCallback(() => { if (!recording) setIrOn((v) => !v); }, [recording]);
   useEffect(() => { viewportRef.current?.setIrMode(irOn); }, [irOn]);
-  // ★ 画布可视化设置（显示面板）：机位标记大小/轨迹点大小/呼吸闪烁/三色语义
+  // ★ 画布可视化设置（显示面板）：机位标记大小/轨迹点大小/呼吸闪烁/三色语义。录制中锁定（重建可视化会与抽帧争抢）
   const [viz, setViz] = useState<OcVizSettings>(() => loadVizSettings());
   const changeViz = useCallback((patch: Partial<OcVizSettings>) => {
+    if (recording) return;
     setViz((v) => ({ ...DEFAULT_VIZ_SETTINGS, ...v, ...patch }));
-  }, []);
+  }, [recording]);
   // 灯光强度同步（画质面板滑杆/预设 → 视口灯光组，含三点布光轮廓光）
   useEffect(() => {
     const l = options.lighting ?? { ambient: 1, key: 1 };
@@ -804,6 +805,16 @@ export function OrbitCapturePage() {
     if (!next) frameTimesRef.current = [Date.now()];
   }, []);
 
+  /** ★ 顶胶囊改画幅：options 与录制快照双写。开拍 override 取 recSettingsRef——只写 options
+   *   会导致「顶胶囊改了画幅、实际按旧画幅出帧」的双真源漂移（§33 修复）。弹框保存（onRecSave）
+   *   与底栏/面板采集方式同源同理：多入口、单真源、入口处双写。 */
+  const changeAspect = useCallback((a: AspectRatio) => {
+    if (recording) return;
+    setOptionsState((s) => ({ ...s, aspect: a }));
+    recSettingsRef.current = { ...recSettingsRef.current, aspect: a };
+    setTimeout(persistSession, 0);
+  }, [recording, persistSession]);
+
   /** ★ 唯一开拍入口：底栏最左第一个按钮。按弹框保存的参数（或默认参数）执行 */
   const toggleRecord = useCallback(() => {
     if (recording) { stopCapture(); return; }
@@ -1052,7 +1063,8 @@ export function OrbitCapturePage() {
     else el.requestFullscreen?.();
   }, []);
 
-  // ★ 录制中所有参数写入口统一守卫（代码层兜底，UI 另有 .is-recording 锁定样式）
+  // ★ 录制中参数写入口统一守卫（代码层兜底 + UI 层 .is-recording 锁定样式双保险）。
+  //   豁免（不改采集参数、只读或纯视口行为）：onFullscreen（全屏）、抽屉查看（只读浏览）。
   const setOptions = useCallback((o: Partial<CaptureOptions>) => {
     if (recording) return;
     setOptionsState((s) => ({ ...s, ...o }));
@@ -1065,6 +1077,8 @@ export function OrbitCapturePage() {
     if (recording) return;
     setModelKind(k);
   }, [recording]);
+  /** 手动 URL 输入框的写入（录制中锁定——加载模型会与抽帧争抢渲染） */
+  const setModelUrlSafe = useCallback((u: string) => { if (!recording) setModelUrl(u); }, [recording]);
   const changeTab = useCallback((k: TabKey) => { if (!recording) setTab(k); }, [recording]);
   const changeGrid = useCallback((v: boolean) => { if (!recording) setGridOn(v); }, [recording]);
   const onFit = useCallback(() => { if (!recording) viewportRef.current?.fitCamera(); }, [recording]);
@@ -1106,6 +1120,7 @@ export function OrbitCapturePage() {
    * 3DGS 模式此回调不传，方式切换走原本的轨迹语义。
    */
   const setRigLayoutStyle = useCallback((style: 'plane' | 'sphere') => {
+    if (recording) return; // ★ 录制中统一守卫（§33 补齐：此前只靠 CSS 锁兜底）
     const cur = recSettingsRef.current;
     const layout: 'ring' | 'dome' = style === 'plane' ? 'ring' : 'dome';
     if (cur.rig.layout === layout) return;
@@ -1118,7 +1133,7 @@ export function OrbitCapturePage() {
     setRigVer((v) => v + 1);
     setTimeout(persistSession, 0); // 阵列形状也是会话参数，刷新后必须保留
     message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
-  }, [t, persistSession]);
+  }, [t, persistSession, recording]);
 
   /**
    * ★ 底栏「平面/球面」快捷切换（用户定调：两个图标直接点，不用去右侧面板）：
@@ -1126,9 +1141,9 @@ export function OrbitCapturePage() {
    *   4DGS 写阵列形状（ring→平面 / dome→球面），与 TrajectoryPanel 的 Segmented 行为逐字对齐。
    *   录制中统一守卫禁写，与 setTrajSafe 同一纪律。
    */
-  const capMode: 'horizontal' | 'spherical' = recMode === '4dgs'
-    ? (rigBrief.layout === 'ring' ? 'horizontal' : 'spherical')
-    : (traj.mode === 'fibonacci' ? 'spherical' : traj.mode);
+  const capMode = recMode === '4dgs'
+    ? capModeFromLayout(rigBrief.layout)
+    : capModeFromTraj(traj.mode);
   const onCapModeChange = useCallback((m: 'horizontal' | 'spherical') => {
     if (recording) return;
     if (recMode === '4dgs') {
@@ -1156,7 +1171,7 @@ export function OrbitCapturePage() {
       {/* 顶部画幅胶囊 */}
       <TopCapsule
         aspect={options.aspect}
-        onAspect={(a: AspectRatio) => setOptions({ aspect: a })}
+        onAspect={changeAspect}
         gridOn={gridOn}
         onGrid={changeGrid}
         onFit={onFit}
@@ -1259,7 +1274,7 @@ export function OrbitCapturePage() {
         modelKind={modelKind}
         setModelKind={setModelKindSafe}
         modelUrl={modelUrl}
-        setModelUrl={setModelUrl}
+        setModelUrl={setModelUrlSafe}
         modelLoading={modelLoading}
         modelLoaded={modelLoaded}
         currentModelLabel={currentModelLabel}
@@ -1317,6 +1332,7 @@ export function OrbitCapturePage() {
         frames={frames}
         packaging={packaging}
         videoing={videoing}
+        locked={recording}
         videoSupport={videoSupport}
         onDownloadZip={downloadZip}
         onDownloadVideo={downloadVideo}

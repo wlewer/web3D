@@ -9,6 +9,7 @@ import {
   DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined, ExpandOutlined,
 } from '@ant-design/icons';
 import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
+import { capModeFromTraj } from './core/trajectory';
 import type { MotionClip } from './core/motion';
 import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS, effectiveBandGap, effectiveTiers } from './core/trajectory';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
@@ -67,10 +68,10 @@ interface PanelProps {
   onChangeViz: (v: Partial<OcVizSettings>) => void;
 }
 
-const BG_PRESETS: { key: string; color: string; label: string }[] = [
-  { key: 'white', color: '#ffffff', label: '白' },
-  { key: 'black', color: '#000000', label: '黑' },
-  { key: 'gray', color: '#9aa7b5', label: '灰' },
+const BG_PRESETS: { key: string; color: string }[] = [
+  { key: 'white', color: '#ffffff' },
+  { key: 'black', color: '#000000' },
+  { key: 'gray', color: '#9aa7b5' },
 ];
 
 /**
@@ -240,7 +241,6 @@ function TrajectoryPanel(p: PanelProps) {
        * 混淆根源已根治，不再占用面板空间（用户实测反馈：提示条没用还遮住底部）。
        * 4D 模式下：方式 Segmented 的选中态跟随阵列、切换直接改阵列形状。
        */}
-      <div className={p.recMode === '4dgs' ? undefined : undefined}>
       {/* ★ 采集预设：把「行业标准」摊到第一行，避免用户自己乱调出不可训的参数 */}
       <Field label={t('traj.preset')} hint={t('traj.presetHint')}>
         <div className="oc-preset-row">
@@ -264,7 +264,8 @@ function TrajectoryPanel(p: PanelProps) {
       </Field>
 
       {/*
-       * ★ 采集方式：唯一的选择入口（底栏的同名项只作只读展示，不再提供第二套开关）。
+       * ★ 采集方式：面板完整入口（带分布/俯仰带等子参数）；底栏另有两个图标快捷切换（§32）。
+       *   两处读写同一状态源（3DGS=traj.mode / 4DGS=阵列形状），多入口单真源，永不失同步。
        *   命名对齐用户语言：平面环绕（转台式单圈）/ 球面环绕（多层俯仰覆盖球面）。
        *   旧第三项「球面均匀」（斐波那契点阵）降级为球面环绕下的「分布」子选项，
        *   避免 3 项并列造成选择困难 —— 先决定"平面还是球体"，再决定"怎么分布"。
@@ -276,7 +277,7 @@ function TrajectoryPanel(p: PanelProps) {
           block
           value={p.recMode === '4dgs'
             ? (p.rigBrief.layout === 'ring' ? 'horizontal' : 'spherical')
-            : (traj.mode === 'fibonacci' ? 'spherical' : traj.mode)}
+            : capModeFromTraj(traj.mode)}
           onChange={(v) => {
             if (p.recMode === '4dgs') {
               p.onStyleChange?.(v === 'horizontal' ? 'plane' : 'sphere');
@@ -388,7 +389,6 @@ function TrajectoryPanel(p: PanelProps) {
         {t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b>
       </div>
       <div className="oc-field-hint">{t('qa.hint')}</div>
-      </div>
     </div>
   );
 }
@@ -399,11 +399,11 @@ function QualityPanel(p: PanelProps) {
   // 预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8 · 三点布光=0.5/1.4 + 轮廓 1.2」。
   // 三点布光 = 主光强 + 补光弱 + 背后轮廓光勾边：深色模型在黑底上轮廓立现。
   const l = options.lighting ?? { ambient: 1, key: 1 };
-  const presets: { label: string; ambient: number; key: number; rim?: number }[] = [
-    { label: t('light.dim'), ambient: 0.5, key: 0.6 },
-    { label: t('light.std'), ambient: 1, key: 1 },
-    { label: t('light.bright'), ambient: 1.5, key: 1.8 },
-    { label: t('light.three'), ambient: 0.5, key: 1.4, rim: 1.2 },
+  const presets: { label: string; hint: string; ambient: number; key: number; rim?: number }[] = [
+    { label: t('light.dim'), hint: t('light.dimHint'), ambient: 0.5, key: 0.6 },
+    { label: t('light.std'), hint: t('light.stdHint'), ambient: 1, key: 1 },
+    { label: t('light.bright'), hint: t('light.brightHint'), ambient: 1.5, key: 1.8 },
+    { label: t('light.three'), hint: t('light.threeHint'), ambient: 0.5, key: 1.4, rim: 1.2 },
   ];
   const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05
     && Math.abs(x.key - l.key) < 0.05 && Math.abs((x.rim ?? 0) - (l.rim ?? 0)) < 0.05);
@@ -436,7 +436,7 @@ function QualityPanel(p: PanelProps) {
               key={x.label}
               type="button"
               className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
-              title={x.rim ? t('light.threeHint') : ''}
+              title={x.hint}
               onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}
             >
               {x.label}
@@ -480,12 +480,12 @@ function OutputPanel(p: PanelProps) {
     <div className="oc-panel-body">
       <div className="oc-current-row">
         <span className="oc-current-label">{t('output.framesReady')}</span>
-        <span className="oc-current-value">{framesCount} 帧 · 预计 ≈{memoryEstimate}</span>
+        <span className="oc-current-value">{framesCount} {t('traj.framesUnit')} · {t('rec.memory', { v: memoryEstimate })}</span>
       </div>
       <Field label={t('output.resolution')} hint={t('output.resHint')}>
         <div className="oc-res-badge">{res.w} × {res.h} px</div>
       </Field>
-      {/* 画幅只由顶部胶囊统一控制（避免同一参数两处入口），此处仅显示联动结果 */}
+      {/* 画幅入口：顶胶囊快捷切换 + 录制弹框 pills，双写同一真源（§33）；此处显示联动结果 */}
       <Field label={t('output.height')}>
         <InputNumber min={256} max={4096} step={64} value={options.captureHeight} style={{ width: '100%' }}
           onChange={(v) => setOptions({ captureHeight: v ?? 720 })} />

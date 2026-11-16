@@ -65,8 +65,6 @@ export interface RunCaptureArgs {
   bounds: ModelBounds;
   config: TrajectoryConfig;
   options: CaptureOptions;
-  /** 由页面「自动取景」实测出的距离覆盖值（area-based auto-frame）；不给则用 orbitDistance */
-  distOverride?: number;
   /** 自动取景：首帧实测覆盖率偏离行业区间时，按面积反比修正距离并重拍首帧（默认开启） */
   autoFrame?: boolean;
   /** 修正回调（页面出 toast，说明"实测 x% → 已把距离修正到 y%"） */
@@ -113,15 +111,13 @@ export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?
 
 /** 执行完整抽帧流程，返回帧列表（按序号）。 */
 export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]> {
-  const { viewport, bounds, config, options, onProgress, signal, distOverride, onRetarget } = args;
+  const { viewport, bounds, config, options, onProgress, signal, onRetarget } = args;
   const autoFrame = args.autoFrame !== false;
   const poses0 = planTrajectory(bounds, config);
   const out = aspectDims(options.aspect, options.captureHeight);
   // ★ 全貌安全距离 × 用户距离系数（竖幅 9:16 视野最窄 → 自动拉最远；滑杆 >1 再拉远）
   const fov = options.fovDeg ?? 50;
-  const safeDist = orbitDistance(bounds, config, fov, aspectNum(options.aspect));
-  // 自动取景优先：页面用实测覆盖率反推的距离，比几何包围球更贴近「主体是否够大」
-  const useDist = distOverride && isFinite(distOverride) && distOverride > 0 ? distOverride : safeDist;
+  const useDist = orbitDistance(bounds, config, fov, aspectNum(options.aspect));
   let poses = isFinite(useDist) && useDist > 0 ? poses0.map((p) => scalePoseDistance(p, useDist)) : poses0;
   const total = Math.min(poses.length, MAX_FRAMES);
   if (poses.length > MAX_FRAMES && signal) signal.limitHit = true;

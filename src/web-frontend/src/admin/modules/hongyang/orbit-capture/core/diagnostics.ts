@@ -59,27 +59,3 @@ export function ocSoft(area: OcArea, where: string, err: unknown): void {
     /* ignore */
   }
 }
-
-/**
- * 异步边界守卫：执行 run，失败时上报后把异常继续抛出（调用方已有 message.error 等 UI 反馈时用）。
- */
-export async function ocGuardReThrow<T>(area: OcArea, where: string, run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (e) {
-    ocFail(area, where, e);
-    throw e;
-  }
-}
-
-/**
- * 异步边界守卫：执行 run，失败时上报后吞掉、返回 fallback（预期可降级的路径用）。
- */
-export async function ocGuardSoft<T>(area: OcArea, where: string, run: () => Promise<T>, fallback: T): Promise<T> {
-  try {
-    return await run();
-  } catch (e) {
-    ocSoft(area, where, e);
-    return fallback;
-  }
-}

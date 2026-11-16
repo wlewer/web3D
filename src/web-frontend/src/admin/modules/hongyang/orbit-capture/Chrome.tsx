@@ -166,6 +166,10 @@ export function BottomBar(props: {
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
   const etaText = etaSec >= 60 ? `${Math.floor(etaSec / 60)}m${etaSec % 60}s` : `${etaSec}s`;
+  // Tooltip 与原生 title 共用同一文案（title 兼作探针可读属性，勿删）
+  const recordTip = recording ? t('bar.stop') : t('bar.record');
+  const planeTip = t('traj.horizontal');
+  const globeTip = t('traj.spherical');
   return (
     <div className="oc-bottombar">
       {/* 抽帧执行进度条：蓝色 = 已执行的抽帧，贴在底栏顶边 */}
@@ -173,11 +177,11 @@ export function BottomBar(props: {
 
       {/* ① 最左第一个：开始录制 / 停止（唯一触发抽帧的按钮）。
           ★ 图标化（用户定调）：红色实心带圈圆点 / 红色实心停止，名称悬停显示 —— 与底栏其他图标统一 */}
-      <Tooltip title={recording ? t('bar.stop') : t('bar.record')}>
+      <Tooltip title={recordTip}>
         <button
           type="button"
           className={'oc-bb-start' + (recording ? ' is-recording' : '')}
-          title={recording ? t('bar.stop') : t('bar.record')}
+          title={recordTip}
           onClick={onRecordToggle}
         >
           {recording ? <StopFilled /> : <span className="oc-bb-dot" />}
@@ -204,11 +208,11 @@ export function BottomBar(props: {
          *   当前项蓝色高亮 + 底衬，另一项灰态 hover 提亮；录制中禁点（参数统一锁定）。
          *   状态源与右侧轨迹面板完全同源（3DGS=traj.mode / 4DGS=阵列形状），两处永远一致。
          */}
-        <Tooltip title={t('traj.horizontal')}>
+        <Tooltip title={planeTip}>
           <button
             type="button"
             className={'oc-cap-icon' + (capMode === 'horizontal' ? ' is-active' : '')}
-            title={t('traj.horizontal')}
+            title={planeTip}
             disabled={recording}
             style={{ color: capMode === 'horizontal' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
             onClick={() => onCapModeChange('horizontal')}
@@ -216,11 +220,11 @@ export function BottomBar(props: {
             <Loading3QuartersOutlined />
           </button>
         </Tooltip>
-        <Tooltip title={t('traj.spherical')}>
+        <Tooltip title={globeTip}>
           <button
             type="button"
             className={'oc-cap-icon' + (capMode === 'spherical' ? ' is-active' : '')}
-            title={t('traj.spherical')}
+            title={globeTip}
             disabled={recording}
             style={{ color: capMode === 'spherical' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
             onClick={() => onCapModeChange('spherical')}

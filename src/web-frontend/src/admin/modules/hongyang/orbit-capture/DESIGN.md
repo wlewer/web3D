@@ -1434,3 +1434,29 @@ S1 标星落库 → S2 标星置顶排序 → S3 套用连模型加载（hasMode
 
 ### 32.3 验收（`_probe_capicon.mjs` 6/6；`_probe_trajui.mjs` 断言升级后 6/6）
 A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「平面环绕」同步（同源证明）→ A3 点地球回切 → A4 4D 点环形 toast「切换为环形」+ 面板同步 → A5 4D 点地球 toast「半球」→ A6 页面不崩。`_probe_trajui` T1 旧断言「底栏只读无 button」已过时，升级为「双图标可点 + is-active 与面板同值」。探针坑：spherical 下面板有 3 个选中 Segmented（模式/分布/方位），断言要用"存在"不能用"第一个"；antd message 存留期 ~3s，连续动作读 toast 要取**最后一条**匹配。
+
+## §33 代码质量全面审查 + 修复（2026-11-16）
+
+**背景**：用户要求全面分析代码质量、找出不合理设计。探索代理全扫 + 逐条人工核验，按高/中/低分诊后全部修复。
+
+### 33.1 高严重度（4 项，全部核实为真）
+1. **画幅双真源语义漂移（真 bug）**：开拍 override 取 `recSettingsRef.aspect`，顶胶囊改画幅只写 `options` 不回写快照 → 顶胶囊改完再开拍，实际按旧画幅出帧（预览与成片不一致，唯一会产出"与所见不符素材"的问题）。修：新增 `changeAspect`（options + recSettingsRef 双写 + persistSession），多入口单真源、入口处双写纪律。
+2. **`setRigLayoutStyle` 缺录制守卫**：直接改阵列却无 `if (recording) return`，只靠 CSS 锁兜底。修：补守卫。同时补齐 `changeViz`/`toggleIr`/`setModelUrlSafe`（此前 setModelUrl 直传 setter）——「统一守卫」注释重新为真，并注明豁免清单（onFullscreen 全屏、抽屉只读浏览）。
+3. **质检报告每渲染重算**：`FramesDrawer` 的 `buildQualityReport`（逐机位指纹两两比对）未 memo，抽屉拖宽 pointermove 频率全量重算。修：`useMemo([frames])`。
+4. **注释谎言**：`Panels.tsx`「唯一的选择入口（底栏只读展示）」与「画幅只由顶胶囊控制」均已过时——§32 双图标 + 本轮画幅双写后与现实相反。修：改述现状。
+
+### 33.2 中严重度
+- **Tooltip/title 双写**：底栏录制键 + 平面/球面图标抽 `recordTip/planeTip/globeTip` 常量复用（title 兼作探针可读属性，保留）。
+- **录制中抽屉导出锁定**：`FramesDrawer` 新增 `locked` prop（录制中禁 ZIP/MP4/按机位导出）——打包会与抽帧争抢 spark 串行队列。
+- **`isGaussianPly` 裸吞补 `ocSoft`**：header 拉取失败会静默走错解析管线（.ply 高斯被当网格）。
+- **capMode 推导收敛**：`core/trajectory.ts` 新增 `capModeFromTraj` + `core/rig.ts` 新增 `capModeFromLayout`，页面与面板共用，消除两处逐字重复。
+- **i18n 补口**：`{n} 帧 · 预计`（Panels 483）改用 `traj.framesUnit` + `rec.memory`；`{c.count} 帧` 改用 `assets.frames`；video.ts 5 处错误消息双语化；`traj.presetIndustryDesc` 84→80 帧（实际公式 17+23+23+17=80）。
+
+### 33.3 死代码大扫除（全部先全仓 grep 核验零引用再删）
+- **死导出**：`ocGuardReThrow/ocGuardSoft`（diagnostics）、`framingRisk`（quality）、`motionSourceLabel/motionSummary`（motion）、`RIG_LAYOUT_OPTIONS/rigTotalFrames`（rig）、`RunCaptureArgs.distOverride` 死参数+死分支、`CaptureProgress`（types）、句柄方法 `getMotions/setBackground/setStageClean/refreshFreeze/snapshot/dispose`（dispose 冗余——unmount cleanup 已 cancel RAF；探针在用的 getLighting/getRigVizInfo/hasModel/projectTrajectory/setIrMode 全保留）。
+- **死 CSS 20 组**：`.oc-current-model/.oc-section-label/.oc-empty-*/.oc-frames-rail-title|meta|hint|item|btn/.oc-viz-legend*/.oc-model-tag/.oc-load-note/.oc-rig-note*/.oc-dim`（逐个 tsx 引用数=0 核验；`.oc-cap-pill` 不是死代码——顶栏画幅在用）。
+- **死 i18n 词条 23 个**（zh+en 双语同删）：guide.thirdPerson/legendAmber/legendBlue、bar.orbit、model.sample、traj.rigModeNote/openRig、quality.white/black/gray、output.packaging、msg.autoFrameProbe、drawer.downloadAll/downloading/export/zipBtn/mp4Btn/pinnedHint、assets.updated、msg.recStart/recStop/estFrames/none。
+- **杂项**：Panels 恒 undefined 的包裹 div 删除；`.oc-rec-hint-q.is-inline` 未定义修饰类移除；`rec.heavyHint` 尾随空格；BG_PRESETS 死 label 字段；灯光预设 4 按钮补齐悬停说明（新增 light.dimHint/stdHint/brightHint 双语）。
+
+### 33.4 验收
+`tsc` 本模块 0 错（21 个存量错误全在官方 scene-composer/3d-annotations 模块，与本次无关）+ `build` ✓ 21.4s。探针：`_probe_capicon` 6/6 + `_probe_trajui` 6/6 + `_probe_drawer` 7/7 + `_probe_vizset` 6/6 + `_probe_fix5` 6/6 = **31/31 全绿**。基线维持 118 断言（本轮以回归为主，未新增探针）。

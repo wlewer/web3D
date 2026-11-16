@@ -438,7 +438,7 @@ function RigPanel({
                     : t('rig.staticWarn')}
             placement="topRight"
           >
-            <InfoCircleOutlined className={'oc-rec-hint-q is-inline' + (plan.truncated ? ' is-warn' : '')} />
+            <InfoCircleOutlined className={'oc-rec-hint-q' + (plan.truncated ? ' is-warn' : '')} />
           </Tooltip>
         </span>
       </div>
@@ -630,8 +630,8 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                   <span className="oc-est-msg">
                     {t('rec.est', { n: estFrames, w: dims.w, h: dims.h })} · ≈{estTimeText} · {t('rec.memory', { v: memText })}
                   </span>
-                  <Tooltip title={height >= 2160 ? `${t('rec.heavyHint')} ` : (output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint'))} placement="topRight">
-                    <InfoCircleOutlined className="oc-rec-hint-q is-inline" />
+                  <Tooltip title={height >= 2160 ? t('rec.heavyHint') : (output === 'dataset' ? t('rec.datasetHint') : t('rec.fpsHint'))} placement="topRight">
+                    <InfoCircleOutlined className="oc-rec-hint-q" />
                   </Tooltip>
                 </span>
               </div>

@@ -37,13 +37,15 @@ interface Props {
   onApplyProfile?: (p: OcProfile) => void;
   /** ★ 优质标签开关：标星档案列表置顶（素材标准 / 训练效果好） */
   onToggleStar?: (id: string, starred: boolean) => void;
+  /** ★ 录制中锁定导出：打包/视频合成会与抽帧争抢 spark 串行队列（§33） */
+  locked?: boolean;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
 export function FramesDrawer({
   open, onClose, frames, packaging, videoing, videoSupport,
   onDownloadZip, onDownloadVideo, onExportCamZip, onExportCamVideo,
-  activeModelKey, profileToken, onApplyProfile, onToggleStar, t,
+  activeModelKey, profileToken, onApplyProfile, onToggleStar, locked, t,
 }: Props) {
   // ★ hook 顺序铁律：所有 hook 必须在任何提前 return 之前调用完毕。
   //   否则 open false→true 时 hook 数量变化 → React「Rendered more hooks」→ 抽屉整个不渲染。
@@ -57,8 +59,9 @@ export function FramesDrawer({
   const widthRef = useRef(drawerWidth);
   const dragRef = useRef<{ x: number; w: number } | null>(null);
   const hasFrames = frames.length > 0;
-  // ★ 取景质检：每帧的覆盖/触边/清晰度在出帧时已算好，这里只做汇总展示（不再重算像素）
-  const report = hasFrames ? buildQualityReport(frames) : null;
+  // ★ 取景质检：每帧的覆盖/触边/清晰度在出帧时已算好，这里只做汇总展示（不再重算像素）。
+  //   必须 memo：抽屉拖拽调宽以 pointermove 频率重渲染，不 memo 会全量重算指纹比对（§33 修复）
+  const report = useMemo(() => (hasFrames ? buildQualityReport(frames) : null), [frames]);
   const qs = report && report.analyzed > 0 ? reportSummary(report) : null;
   // ★ 4D 帧带 camId → 按机位分组，每台相机可以单独导出成自己的素材包/视频
   const camGroups = useMemo(() => {
@@ -89,13 +92,13 @@ export function FramesDrawer({
   const rail = (
     <div className="oc-frames-rail is-icons">
       <Tooltip title={zipTip} placement="left">
-        <button type="button" className="oc-frames-rail-icon" disabled={!hasFrames || packaging}
+        <button type="button" className="oc-frames-rail-icon" disabled={!hasFrames || packaging || locked}
           onClick={onDownloadZip}>
           <FileZipOutlined />
         </button>
       </Tooltip>
       <Tooltip title={videoTip} placement="left">
-        <button type="button" className="oc-frames-rail-icon is-video" disabled={!hasFrames || videoing || !videoSupport.supported}
+        <button type="button" className="oc-frames-rail-icon is-video" disabled={!hasFrames || videoing || !videoSupport.supported || locked}
           onClick={onDownloadVideo}>
           <VideoCameraOutlined />
         </button>
@@ -213,17 +216,17 @@ export function FramesDrawer({
             {camGroups.map((c) => (
               <div className="oc-cam-export-row" key={c.camId}>
                 <span className="oc-cam-export-id">{c.camId}</span>
-                <span className="oc-cam-export-n">{c.count} 帧</span>
+                <span className="oc-cam-export-n">{t('assets.frames', { n: c.count })}</span>
                 <div className="oc-cam-export-btns">
                   {onExportCamZip && (
-                    <button type="button" className="oc-cam-export-btn" disabled={packaging}
+                    <button type="button" className="oc-cam-export-btn" disabled={packaging || locked}
                       onClick={() => onExportCamZip(c.camId)}>
                       {t('drawer.camZip')}
                     </button>
                   )}
                   {onExportCamVideo && (
                     <button type="button" className="oc-cam-export-btn is-video"
-                      disabled={videoing || !videoSupport.supported}
+                      disabled={videoing || !videoSupport.supported || locked}
                       title={videoSupport.supported ? videoSupport.label : t('msg.videoUnsupported')}
                       onClick={() => onExportCamVideo(c.camId)}>
                       {t('drawer.camVideo')}

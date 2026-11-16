@@ -44,8 +44,6 @@ export interface CaptureViewportHandle {
   getBounds: () => ModelBounds | null;
   fitCamera: () => void;
   // ── 4D 动态来源（骨骼动画 / 程序化）──
-  /** 当前模型里解析出的 glTF 动画片段（无动画返回空数组） */
-  getMotions: () => MotionClip[];
   /** 应用动态来源：骨骼动画切 clip 并归零；程序化按公式摆位；静态回落到加载姿态 */
   setMotion: (m: MotionSettings) => void;
   /** ★ 确定性 seek：把动态场景精确推到 t 秒（4D 出帧时每个时刻调用一次） */
@@ -57,7 +55,6 @@ export interface CaptureViewportHandle {
   /** 复位模型到加载时的位置/姿态（纠正倒立等误操作） */
   resetModelTransform: () => void;
   setGridVisible: (v: boolean) => void;
-  setBackground: (color: string) => void;
   /** 灯光强度调节：环境光 / 主光各 0~2（画质面板控制）；rim = 轮廓光 */
   setLighting: (ambient: number, key: number, rim?: number) => void;
   /** 诊断：当前灯光强度 */
@@ -104,12 +101,6 @@ export interface CaptureViewportHandle {
   setSuspended: (v: boolean) => void;
   /** 诊断/回归：观察相机是否可交互 + 当前位置（验证录制期间第三人称仍可自由拖拽） */
   getViewState: () => { enabled: boolean; position: [number, number, number] };
-  /** 录制中隐藏 3D 舞台杂项（网格 / 轴线 / 黄色轨迹环），画面只留模型 + 蓝色执行层 */
-  setStageClean: (v: boolean) => void;
-  /** 用户主动拖拽观察镜头后同步重绘一帧并返回快照（不排 spark 队列，不引入闪烁/自转） */
-  refreshFreeze: () => string;
-  /** 截取当前主视口画面（录制开始时生成冻结快照） */
-  snapshot: () => string;
   /** 抽一帧：用独立出帧相机渲染，直接返回 Blob（不走 base64 dataURL） */
   captureFrame: (pose: CameraPose, opts: {
     background?: string; hideGrid?: boolean; width?: number; height?: number;
@@ -118,7 +109,6 @@ export interface CaptureViewportHandle {
   /** 第三人称预览：观察相机不动，只让蓝色采集相机沿轨迹绕模型飞 */
   playPreview: (poses: CameraPose[], fps?: number) => void;
   stopPreview: () => void;
-  dispose: () => void;
 }
 
 interface Props {
@@ -372,7 +362,9 @@ function makeRigMarker(size: number, frontHex?: string): {
     const text = new TextDecoder('latin1').decode(buf);
     const h = text.toLowerCase();
     return h.includes('ply') && (h.includes('scale_0') || h.includes('rot_0') || h.includes('f_dc_0') || h.includes('opacity'));
-  } catch {
+  } catch (e) {
+    // ★ 不裸吞（§33）：header 拉取失败会静默走错解析管线（.ply 高斯被当网格），必须留痕
+    ocSoft('viewport', 'isGaussianPly', e instanceof Error ? e : new Error(String(e)));
     return false;
   }
 }
@@ -1139,11 +1131,6 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     hasModel: () => !!modelRef.current,
     getBounds: () => boundsRef.current,
     fitCamera,
-    getMotions: () => clipsRef.current.map((c, i) => ({
-      index: i,
-      name: c.name || `clip_${i}`,
-      durationSec: Number.isFinite(c.duration) ? c.duration : 0,
-    })),
     setMotion(m: MotionSettings) {
       motionRef.current = m;
       motionTimeRef.current = 0;
@@ -1227,9 +1214,6 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (gridRef.current) gridRef.current.visible = v;
       if (axisXRef.current) axisXRef.current.visible = v;
       if (axisZRef.current) axisZRef.current.visible = v;
-    },
-    setBackground(color: string) {
-      if (sceneRef.current) sceneRef.current.background = new THREE.Color(color);
     },
     /** 灯光强度：ambient/key 各 0~2（画质面板滑杆与预设共用）；rim = 轮廓光（三点布光） */
     setLighting(ambient: number, key: number, rim?: number) {
@@ -1479,28 +1463,6 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           : [0, 0, 0] as [number, number, number],
       };
     },
-    setStageClean(v: boolean) {
-      if (gridRef.current) gridRef.current.visible = !v;
-      if (axisXRef.current) axisXRef.current.visible = !v;
-      if (axisZRef.current) axisZRef.current.visible = !v;
-      if (vizRef.current) vizRef.current.visible = !v;
-      if (v && tcHelperRef.current) tcHelperRef.current.visible = false;
-    },
-    refreshFreeze() {
-      const cam = cameraRef.current;
-      const r = rendererRef.current;
-      const sc = sceneRef.current;
-      if (!cam || !r || !sc) return '';
-      const sp = sparkRef.current;
-      // 只在用户主动拖拽结束时同步画一次：不排 spark 队列、不与抽帧争抢，也不让模型自转。
-      if (modelIsGaussianRef.current && sp && !sparkFailedRef.current) sp.render(sc, cam);
-      else r.render(sc, cam);
-      return r.domElement.toDataURL('image/png');
-    },
-    snapshot() {
-      const c = rendererRef.current?.domElement;
-      return c ? c.toDataURL('image/png') : '';
-    },
     async captureFrame(pose: CameraPose, opts): Promise<Blob> {
       // ★ 只用出帧相机；观察相机（第三人称）完全不受影响
       const cam = captureCameraRef.current;
@@ -1651,11 +1613,6 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     stopPreview() {
       // 不碰 controls.enabled：录制前的互斥锁由页面 setInteractive(false) 负责，这里恢复会破坏互斥
       previewStopRef.current = true;
-    },
-    dispose() {
-      previewStopRef.current = true;
-      suspendRef.current = false;
-      cancelAnimationFrame(rafRef.current);
     },
   }), [options.background, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, t, frameAspect]);
 

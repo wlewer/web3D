@@ -1,6 +1,14 @@
 // 轨迹规划器：根据模型包围信息与配置，生成相机位姿序列。
 // 这是本模块差异化于 dx.gl 的核心：球面环绕带间距（俯仰 10/15/30° 可调）。
-import type { CameraPose, ModelBounds, TrajectoryConfig } from './types';
+import type { CameraPose, ModelBounds, TrajectoryConfig, TrajectoryMode } from './types';
+
+/** 底栏快捷切换用的二值采集方式显示模式（§32/§33） */
+export type SimpleCapMode = 'horizontal' | 'spherical';
+
+/** traj.mode → 二值显示模式：fibonacci（斐波那契）属于球面族，归为 spherical */
+export function capModeFromTraj(mode: TrajectoryMode): SimpleCapMode {
+  return mode === 'horizontal' ? 'horizontal' : 'spherical';
+}
 
 const DEG2RAD = Math.PI / 180;
 

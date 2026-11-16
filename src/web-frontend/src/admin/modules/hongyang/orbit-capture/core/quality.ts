@@ -13,7 +13,7 @@
 //   brightness   平均亮度。过暗（<0.05）几乎等同于空帧。
 //
 // 计算在缩略图尺度（宽 192）上做：20k 像素量级，单帧 ~2ms，不会拖慢出帧。
-import type { CapturedFrame, ModelBounds, CameraPose } from './types';
+import type { CapturedFrame, CameraPose } from './types';
 
 export interface FrameQuality {
   /** 前景像素占比 0~1 */
@@ -366,15 +366,4 @@ export function reportSummary(r: QualityReport): {
     pass: r.passRate,
     top,
   };
-}
-
-/** 模型包围球是否可能“贴边”：仅用于轨迹预览阶段的静态推断（真正判定仍以出帧质检为准） */
-export function framingRisk(bounds: ModelBounds, dist: number, fovDeg: number, aspect: number): string {
-  const vHalf = (fovDeg * Math.PI) / 360;
-  const hHalf = Math.atan(Math.tan(vHalf) * aspect);
-  const half = Math.min(vHalf, hHalf);
-  const need = bounds.radius / Math.sin(half);
-  if (dist < need * 0.98) return 'too-close';
-  if (dist > need * 2.5) return 'too-far';
-  return 'ok';
 }

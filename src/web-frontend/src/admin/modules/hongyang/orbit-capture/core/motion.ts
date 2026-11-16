@@ -73,11 +73,6 @@ export function motionIsDynamic(m: MotionSettings): boolean {
   return false;
 }
 
-/** 写入 metadata 的 motion_source 标记（训练侧据此区分真实运动 / 程序运动） */
-export function motionSourceLabel(m: MotionSettings): string {
-  return m.source;
-}
-
 /** 程序化运动在一个时刻 t 的根节点变换（纯函数，便于单测与文档复现） */
 export function proceduralAt(tSec: number, m: MotionSettings, radius: number): {
   spinRad: number;
@@ -93,14 +88,4 @@ export function momentTimes(moments: number, timelineFps: number): number[] {
   const n = Math.max(1, Math.round(moments));
   const fps = timelineFps > 0 ? timelineFps : 15;
   return Array.from({ length: n }, (_, i) => +(i / fps).toFixed(6));
-}
-
-/** 单行摘要（弹框/提示用）：把「来源 + 关键参数」说清楚，避免用户以为程序化 = 真实拍摄 */
-export function motionSummary(m: MotionSettings, clips: MotionClip[]): string {
-  if (m.source === 'static') return 'static';
-  if (m.source === 'skeletal') {
-    const c = clips[Math.min(Math.max(0, m.clipIndex), Math.max(0, clips.length - 1))];
-    return c ? `skeletal · ${c.name} (${c.durationSec.toFixed(2)}s)` : 'skeletal · no clip';
-  }
-  return `procedural · spin ${m.spinTurnsPerSec}/s · bob ${(m.bobAmpRatio * 100).toFixed(0)}%`;
 }

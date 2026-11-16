@@ -246,7 +246,6 @@
   border: 2px solid #3a4655;
   cursor: pointer;
 }
-.oc-current-model { font-size: 12px; color: #8fa0b0; word-break: break-all; }
 
 /* 当前模型状态行（面板置顶：标签左、值右，一目了然） */
 /* 当前模型：纯文本一行，无边框无底色（用户定调「划线的没必要体现出来」） */
@@ -268,13 +267,6 @@
   display: flex;
   align-items: center;
   gap: 6px;
-}
-/* 面板分组标题（比 Divider 更有结构感） */
-.oc-section-label {
-  font-size: 11px;
-  color: #6b7a8a;
-  letter-spacing: 1px;
-  margin-top: 2px;
 }
 /* 自定义背景取色器与预设色块对齐 */
 .oc-bg-picker .ant-color-picker-trigger {
@@ -362,40 +354,7 @@
   border: 1px solid rgba(120, 160, 220, 0.28);
 }
 
-/* ===== 视口内浮层（模型标签 + 空状态提示） ===== */
-.oc-model-tag {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  z-index: 15;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(20, 27, 36, 0.72);
-  border: 1px solid rgba(120, 160, 220, 0.2);
-  font-size: 11px;
-  color: #cfe2ff;
-  backdrop-filter: blur(6px);
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 旧空态文案样式保留但不渲染：画布中央保持干净（用户定调「不用提示这些」） */
-.oc-empty-hint {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  pointer-events: none;
-  text-align: center;
-  padding: 0 12%;
-}
-.oc-empty-title { font-size: 15px; color: #6b7a8a; letter-spacing: 0.5px; }
-.oc-empty-sub { font-size: 11px; color: #4a5868; line-height: 1.6; }
+/* ===== 视口内浮层 ===== */
 /* 加载中：画布中央只留一个呼吸小点，不再有大段文字（悬停显示「模型加载中…」） */
 .oc-load-dot {
   position: absolute; left: 50%; top: 50%; z-index: 10;
@@ -528,23 +487,6 @@
   border-color: rgba(255, 181, 71, 0.42);
 }
 .oc-frames-rail-icon.is-video:hover:not(:disabled) { background: rgba(255, 181, 71, 0.28); color: #ffe4b8; }
-/* 旧文案元素（保留类名防外部引用，内容已移除） */
-.oc-frames-rail-title,
-.oc-frames-rail-meta,
-.oc-frames-rail-hint { display: none; }
-.oc-frames-rail-item { width: 100%; }
-.oc-frames-rail-btn {
-  height: 38px; padding: 0 4px;
-  border-radius: 9px; font-size: 12px; white-space: nowrap;
-}
-.oc-frames-rail-btn.is-video {
-  background: rgba(47, 129, 247, 0.14);
-  border-color: rgba(47, 129, 247, 0.42);
-  color: #cfe2ff;
-}
-.oc-frames-rail-btn.is-video:hover:not(:disabled) {
-  background: rgba(47, 129, 247, 0.24); color: #fff;
-}
 
 /* ★ 抽屉两页签：帧列表 / 按机位导出（消除「清单+网格」上下堆叠的错乱感） */
 .oc-drawer-tabs {
@@ -824,24 +766,6 @@
   border-radius: 0 6px 6px 0;
 }
 
-/* ===== 第三人称视角图例（黄=计划机位 / 蓝=已执行抽帧） ===== */
-.oc-viz-legend {
-  /* 左上：右上会被 z-index 20 的右面板完全遮住；模型标签占 top:12，图例顺延到 top:44 */
-  position: absolute; left: 12px; top: 44px; z-index: 9;
-  display: flex; align-items: center; gap: 10px;
-  padding: 5px 10px; border-radius: 999px;
-  background: rgba(20, 27, 36, 0.72);
-  backdrop-filter: blur(6px);
-  border: 1px solid rgba(120, 160, 220, 0.2);
-  font-size: 10px; color: #9fb0c0;
-  pointer-events: none; white-space: nowrap;
-}
-.oc-viz-legend-title { color: #cfe2ff; font-weight: 600; }
-.oc-viz-legend-item { display: inline-flex; align-items: center; gap: 4px; }
-.oc-viz-swatch { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.oc-viz-swatch.is-amber { background: #ffb547; }
-.oc-viz-swatch.is-blue { background: #2f81f7; box-shadow: 0 0 5px #2f81f7; }
-
 /* ===== 录制冻结画面上的「第三人称执行层」 =====
    观察相机不动 → 模型居中静止；蓝色采集相机沿投影机位绕行，逐个把黄点亮成蓝点。
    z-index 6 > 冻结快照 5，保证抽帧期间仍能看到蓝色执行动画。 */
@@ -999,34 +923,10 @@
 
 /* 数字人类别色条（与骨骼/形变/节点/道具区分） */
 .oc-lib-chip.is-human { border-left-color: rgba(56, 189, 248, 0.85); }
-/* 模型加载中的解释文案（外网大模型慢是正常的，别让用户以为卡死） */
-.oc-load-note {
-  font-size: 10.5px; line-height: 1.45; color: #8fa0b0;
-  padding: 5px 9px; border-radius: 6px;
-  background: rgba(120, 160, 220, 0.08);
-  border-left: 2px solid rgba(120, 160, 220, 0.45);
-}
 
 /* 质检条里「时间维度」的正负判定色（4D 假素材必须一眼看出来） */
 .oc-qa-bar .oc-qa-ok { color: #8fe0b0; font-weight: 600; }
 .oc-qa-bar .oc-qa-bad { color: #ff9b9b; font-weight: 700; }
-
-/* ===== 4D 模式下的轨迹面板提示（环绕轨迹 ≠ 4D 阵列，两套体系必须说清）===== */
-.oc-rig-note {
-  margin-bottom: 10px; padding: 8px 10px; border-radius: 8px;
-  background: rgba(255, 181, 71, 0.09);
-  border: 1px solid rgba(255, 181, 71, 0.32);
-}
-.oc-rig-note-text { font-size: 10.5px; line-height: 1.5; color: #ffcb8a; }
-.oc-rig-note-btn {
-  margin-top: 5px; padding: 2px 10px; border-radius: 6px; cursor: pointer;
-  font-size: 10.5px; font-weight: 600;
-  color: #ffd08a; background: rgba(255, 181, 71, 0.16);
-  border: 1px solid rgba(255, 181, 71, 0.4);
-}
-.oc-rig-note-btn:hover { background: rgba(255, 181, 71, 0.28); border-color: #ffb547; }
-/* 4D 模式下轨迹参数淡显：能看能改（切回 3DGS 仍生效），但明确"现在不是主战场" */
-.oc-dim { opacity: 0.55; }
 
 /* ===== Field 提示图标化（防拥挤）：hint 收进 "?" 图标，悬停显示全文 ===== */
 .oc-field-label { display: flex; align-items: center; gap: 5px; }

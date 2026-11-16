@@ -22,6 +22,11 @@ import type { CameraPose, ModelBounds } from './types';
 /** 阵列布局：ring = 水平单圈；dome = 多层半球（带俯仰带间距） */
 export type RigLayout = 'ring' | 'dome';
 
+/** 4D 阵列形状 → 二值采集方式显示模式（与 trajectory.capModeFromTraj 配对，页面/面板共用防漂移 §33） */
+export function capModeFromLayout(layout: RigLayout): 'horizontal' | 'spherical' {
+  return layout === 'ring' ? 'horizontal' : 'spherical';
+}
+
 /** 阵列中的一台相机（固定机位） */
 export interface RigCamera {
   /** 机位标识，同时作为导出目录名（cam_00 / cam_01 …） */
@@ -85,10 +90,6 @@ export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 30] as const;
 export const RIG_TIER_OPTIONS = [0, 2, 3, 4, 5] as const;
 /** 顶层俯仰档位：45 = 行业预设；60 = 采集指南建议上限；75 = 虚拟资产拍极点 */
 export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
-export const RIG_LAYOUT_OPTIONS: { key: RigLayout; label: 'ring' | 'dome' }[] = [
-  { key: 'ring', label: 'ring' },
-  { key: 'dome', label: 'dome' },
-];
 
 /**
  * 4D 单次出帧硬上限。
@@ -278,11 +279,6 @@ export function rigMomentPlan(rig: RigSettings): {
   const maxMoments = Math.max(1, Math.floor(RIG_MAX_FRAMES / cams));
   const moments = Math.min(want, maxMoments);
   return { cams, moments, frames: cams * moments, truncated: moments < want };
-}
-
-/** 4D 素材总帧数 = 启用机位数 × 时刻数（截断前口径，仅用于展示原始配置规模） */
-export function rigTotalFrames(rig: RigSettings): number {
-  return Math.max(1, rigEnabledCameras(rig).length) * rigMomentCount(rig);
 }
 
 /**
