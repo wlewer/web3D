@@ -14,6 +14,7 @@ import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS, 
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
 import type { TabKey } from './Chrome';
+import { DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 
 interface PanelProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
@@ -61,6 +62,9 @@ interface PanelProps {
   videoSupport: { supported: boolean; label: string };
   videoing: boolean;
   onDownloadVideo: () => void;
+  // 显示（画布可视化设置）
+  viz: OcVizSettings;
+  onChangeViz: (v: Partial<OcVizSettings>) => void;
 }
 
 const BG_PRESETS: { key: string; color: string; label: string }[] = [
@@ -504,6 +508,56 @@ function OutputPanel(p: PanelProps) {
   );
 }
 
+/**
+ * 显示面板：画布可视化物理参数统一控制（用户定调：机位标记太小看不出轮廓、
+ * 红外不知道点哪——大小/颜色/动作集中在一个面板，所见即所得）。
+ * 改动即时生效（页面把 viz 注入视口并重建可视化），localStorage 持久化。
+ */
+function DisplayPanel(p: PanelProps) {
+  const v = p.viz;
+  const colorRow = (label: string, key: keyof OcVizSettings, hint: string) => (
+    <Field label={label} hint={hint}>
+      <ColorPicker
+        value={v[key] as string}
+        showText
+        onChange={(c) => p.onChangeViz({ [key]: c.toHexString() } as Partial<OcVizSettings>)}
+      />
+    </Field>
+  );
+  return (
+    <div>
+      <Field label={p.t('display.markerSize')} hint={p.t('display.markerSizeHint')}>
+        <Slider
+          min={0.5} max={6} step={0.1}
+          value={v.markerScale}
+          onChange={(n) => p.onChangeViz({ markerScale: n })}
+        />
+      </Field>
+      <Field label={p.t('display.pointSize')} hint={p.t('display.pointSizeHint')}>
+        <Slider
+          min={0.02} max={0.4} step={0.01}
+          value={v.pointSize}
+          onChange={(n) => p.onChangeViz({ pointSize: n })}
+        />
+      </Field>
+      <Field label={p.t('display.blink')} hint={p.t('display.blinkHint')}>
+        <Switch checked={v.blinkOn} onChange={(on) => p.onChangeViz({ blinkOn: on })} />
+      </Field>
+      {colorRow(p.t('display.colorIdle'), 'colorIdle', p.t('display.colorIdleHint'))}
+      {colorRow(p.t('display.colorDone'), 'colorDone', p.t('display.colorDoneHint'))}
+      {colorRow(p.t('display.colorIr'), 'colorIr', p.t('display.colorIrHint'))}
+      <div className="oc-field-hint">{p.t('display.hint')}</div>
+      <Button
+        icon={<UndoOutlined />}
+        onClick={() => p.onChangeViz({ ...DEFAULT_VIZ_SETTINGS })}
+        style={{ marginTop: 10 }}
+      >
+        {p.t('display.reset')}
+      </Button>
+    </div>
+  );
+}
+
 export function RightPanel(props: PanelProps & {
   tab: TabKey;
   locked?: boolean;
@@ -512,7 +566,8 @@ export function RightPanel(props: PanelProps & {
 }) {
   const { tab, t, locked, collapsed, onToggleCollapse } = props;
   const titleMap: Record<TabKey, string> = {
-    model: t('model.title'), trajectory: t('traj.title'), quality: t('quality.title'), output: t('output.title'),
+    model: t('model.title'), trajectory: t('traj.title'), quality: t('quality.title'),
+    output: t('output.title'), display: t('display.title'),
   };
 
   // ★ 收缩态：右侧窄胶囊，只占 36px，露出更多视口；录制中也可用（不改任何参数）
@@ -541,6 +596,7 @@ export function RightPanel(props: PanelProps & {
       {tab === 'trajectory' && <TrajectoryPanel {...props} />}
       {tab === 'quality' && <QualityPanel {...props} />}
       {tab === 'output' && <OutputPanel {...props} />}
+      {tab === 'display' && <DisplayPanel {...props} />}
     </div>
   );
 }

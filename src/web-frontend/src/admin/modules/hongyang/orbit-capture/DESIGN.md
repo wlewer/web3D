@@ -1327,3 +1327,29 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 - **i18n**：`model.dropTitle/dropHint`、`msg.dropUnsupported` 双语。
 - **验收**（`_probe_drop.mjs` 5/5 PASS）：悬停浮层出现 → 移出消失 → drop 进入加载态 → 非法字节失败经统一异常上报（component=orbit-capture/model-load）→ 页面不崩。tsc 0 错、build ✓ 19.6s。
 - **提交**：`01b476a` feat 已推 dev-one。
+
+---
+
+## §29 显示设置面板——画布可视化物理参数统一控制（2026-11-16）
+
+**需求（用户定调）**：球体环绕与每圈机位标记太小——看不出轮廓、红外感应不知道点哪；需要一个设置按钮把颜色/大小/动作等物理参数统一可控。
+
+### 29.1 设置项（`core/vizSettings.ts`，localStorage `oc.viz.v1` 持久化 + normalize 容错）
+| 项 | 范围 | 默认 | 说明 |
+|:--|:--|:--|:--|
+| markerScale | 0.5~6 | **2**（旧 1× 用户实测太小） | 机位标记/采集相机/IR 选中圈整体缩放 |
+| pointSize | 0.02~0.4 | **0.12**（旧 0.06 大场景里像像素点） | 3D 轨迹采样点直径（世界单位） |
+| blinkOn | 开关 | 开 | 录制呼吸闪烁（动作；false = 尾灯常亮） |
+| colorIdle / colorDone / colorIr | hex | 琥珀 / 蓝 / 橙 | 待拍轨迹色 / 已执行色 / 红外色 |
+- **语义铁律不动**：录制尾灯红色不开放改色；黄=计划、蓝=执行、橙=红外、红=录制语义保留（只是色相可调）。
+
+### 29.2 接入实现
+- 新页签「显示」（LeftRail 第 5 个 EyeOutlined 图标）→ DisplayPanel：2 Slider + 1 Switch + 3 ColorPicker + 恢复默认。
+- 视口：`setVizSettings()` 注入 vizSetRef；makeRigMarker/makeCaptureRig/showTrajectoryViz/showRigFrustum 全部参数化取色取尺寸；blink 门控 `vizSetRef.blinkOn`；getRigVizInfo 增 `markerScale`/`frameColor` 诊断字段（探针钩子）。
+- 设置改动 → 页面 viz state → effect 注入 + localStorage 持久化 → 可视化重建 effect（deps 含 viz）自动重画。
+
+### 29.3 闭环抓到的真 bug（已修）
+**Effect 声明顺序陷阱**：注入 effect 原排在可视化重建 effect 之后——同一轮 commit 内 effect 按声明顺序执行，`showRigViz` 读 vizSetRef 时拿到**上一轮旧设置**（探针 V3 实测：改绿后标记仍旧蓝）。修复：注入 effect 移到重建 effect 之前并注释铁律。
+
+### 29.4 验收（`_probe_vizset.mjs` 6/6 PASS）
+显示面板结构（2 滑杆+3 色板+恢复钮）→ 标记大小 6×同步 → 改绿真实重绘（frameColor 绿变体）→ localStorage 持久化 → 恢复默认（2×+默认蓝）→ 页面不崩。tsc 0 错、build ✓ 29.5s。

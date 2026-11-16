@@ -17,6 +17,20 @@ import type { MotionClip, MotionSettings } from './core/motion';
 import { proceduralAt } from './core/motion';
 import { captureDistance } from './core/trajectory';
 import { ocSoft } from './core/diagnostics';
+import { loadVizSettings, type OcVizSettings } from './core/vizSettings';
+
+/** 设置里的 hex 字符串 → THREE.Color（容错：解析不出回退默认色） */
+function vizColor(hex: string, fallback: number): THREE.Color {
+  const c = new THREE.Color(fallback);
+  try { c.set(hex); } catch { /* 回退 */ }
+  return c;
+}
+/** 同色系亮变体：active/高亮态用（旧 VIZ_BLUE_BRIGHT 的参数化版） */
+function brighten(c: THREE.Color, amount = 0.28): THREE.Color {
+  const o = c.clone();
+  o.offsetHSL(0, 0, amount);
+  return o;
+}
 
 export type TransformMode = 'none' | 'rotate' | 'translate' | 'scale';
 
@@ -74,6 +88,8 @@ export interface CaptureViewportHandle {
    * 直接看到「这台相机到底对准哪里、能拍到多大范围」；点空白处取消，关闭即清除。
    */
   setIrMode: (on: boolean) => void;
+  /** ★ 可视化设置注入（显示面板统一控制：标记大小/轨迹点大小/呼吸闪烁/三色语义） */
+  setVizSettings: (s: OcVizSettings) => void;
   /** 第三人称执行层：把轨迹机位投影到「观察相机」的归一化屏幕坐标（0~1） */
   projectTrajectory: () => {
     points: { x: number; y: number; visible: boolean }[];
@@ -166,18 +182,20 @@ function disposeVizGroup(scene: THREE.Scene | null, group: THREE.Group | null): 
  * 仅用于第三人称观察，不参与任何出帧渲染；随当前执行机位绕模型运动。
  * Object3D.lookAt() 让本地 +Z 指向目标，因此镜头/视锥统一放在 +Z 侧。
  */
-function makeCaptureRig(radius: number): THREE.Group {
-  const s = Math.max(0.04, radius * 0.075);
+function makeCaptureRig(radius: number, markerScale = 1, frontHex?: string): THREE.Group {
+  const s = Math.max(0.04, radius * 0.075) * Math.max(0.5, markerScale);
+  const front = frontHex ? vizColor(frontHex, VIZ_BLUE) : new THREE.Color(VIZ_BLUE);
+  const bright = frontHex ? brighten(front) : new THREE.Color(VIZ_BLUE_BRIGHT);
   const g = new THREE.Group();
   const body = new THREE.Mesh(
     new THREE.BoxGeometry(s * 1.3, s * 0.95, s * 1.5),
-    new THREE.MeshBasicMaterial({ color: VIZ_BLUE }),
+    new THREE.MeshBasicMaterial({ color: front }),
   );
   body.position.z = -s * 0.35;
   g.add(body);
   const lens = new THREE.Mesh(
     new THREE.CylinderGeometry(s * 0.42, s * 0.5, s * 0.6, 12),
-    new THREE.MeshBasicMaterial({ color: VIZ_BLUE_BRIGHT }),
+    new THREE.MeshBasicMaterial({ color: bright }),
   );
   lens.rotation.x = Math.PI / 2; // 圆柱默认沿 Y，转成沿 Z（镜头朝 +Z 指向模型）
   lens.position.z = s * 0.68;
@@ -198,12 +216,12 @@ function makeCaptureRig(radius: number): THREE.Group {
   }
   const fg = new THREE.BufferGeometry();
   fg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
-  g.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: VIZ_BLUE_BRIGHT, transparent: true, opacity: 0.6 })));
+  g.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: bright, transparent: true, opacity: 0.6 })));
 
   // 执行光点：当前正在抽帧的机位始终带一个亮蓝光球
   const core = new THREE.Mesh(
     new THREE.SphereGeometry(s * 0.3, 12, 10),
-    new THREE.MeshBasicMaterial({ color: VIZ_BLUE_BRIGHT }),
+    new THREE.MeshBasicMaterial({ color: bright }),
   );
   core.position.z = s * 1.02;
   g.add(core);
@@ -225,7 +243,7 @@ type RigMarkerState = 'idle' | 'active' | 'done';
  * 朝向：机身本地 +Z 指向模型中心（由 showRigViz 里的 lookAt 设置），
  * 因此视锥统一往 +Z 张开 —— 一眼能看出「这台相机朝哪拍、拍多大范围」。
  */
-function makeRigMarker(size: number): {
+function makeRigMarker(size: number, frontHex?: string): {
   group: THREE.Group;
   setState: (s: RigMarkerState) => void;
   /** 闪烁通道：录制/预览时由 animate 逐帧驱动整机呼吸（body/frame/core 三件套） */
@@ -237,7 +255,10 @@ function makeRigMarker(size: number): {
 } {
   const s = Math.max(0.02, size);
   const g = new THREE.Group();
-  const bodyMat = new THREE.MeshBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.5 });
+  // ★ 颜色可调（vizSettings.colorDone）：设置缺省走原蓝；active 恒为同色亮变体
+  const front = frontHex ? vizColor(frontHex, VIZ_BLUE) : new THREE.Color(VIZ_BLUE);
+  const bright = frontHex ? brighten(front) : new THREE.Color(VIZ_BLUE_BRIGHT);
+  const bodyMat = new THREE.MeshBasicMaterial({ color: front, transparent: true, opacity: 0.5 });
   const body = new THREE.Mesh(new THREE.BoxGeometry(s * 1.2, s * 0.9, s * 1.4), bodyMat);
   g.add(body);
 
@@ -258,27 +279,27 @@ function makeRigMarker(size: number): {
   }
   const fg = new THREE.BufferGeometry();
   fg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
-  const frameMat = new THREE.LineBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.38 });
+  const frameMat = new THREE.LineBasicMaterial({ color: front, transparent: true, opacity: 0.38 });
   g.add(new THREE.LineSegments(fg, frameMat));
 
-  const coreMat = new THREE.MeshBasicMaterial({ color: VIZ_BLUE, transparent: true, opacity: 0.45 });
+  const coreMat = new THREE.MeshBasicMaterial({ color: front, transparent: true, opacity: 0.45 });
   const core = new THREE.Mesh(new THREE.SphereGeometry(s * 0.26, 10, 8), coreMat);
   core.position.z = s * 0.95;
   g.add(core);
   g.traverse((o) => { o.renderOrder = 3; });
 
   const applyBlue = (st: RigMarkerState): void => {
-    // 只管「前面」：视锥线框 + 前部光点，恒为蓝系（深浅表示待拍/已拍/当前）
-    const col = st === 'active' ? VIZ_BLUE_BRIGHT : VIZ_BLUE;
-    frameMat.color.setHex(col);
+    // 只管「前面」：视锥线框 + 前部光点，恒为「已执行色」系（深浅表示待拍/已拍/当前）
+    const col = st === 'active' ? bright : front;
+    frameMat.color.copy(col);
     frameMat.opacity = st === 'active' ? 0.95 : st === 'done' ? 0.66 : 0.34;
-    coreMat.color.setHex(st === 'active' ? 0xffffff : col);
+    coreMat.color.copy(st === 'active' ? new THREE.Color(0xffffff) : col);
     coreMat.opacity = st === 'idle' ? 0.4 : 1;
     g.scale.setScalar(st === 'active' ? 1.45 : 1);
   };
   /** 尾部矩形灯恢复静态蓝（不录制时不留红灯） */
   const tailBlue = (): void => {
-    bodyMat.color.setHex(VIZ_BLUE);
+    bodyMat.color.copy(front);
     bodyMat.opacity = 0.5;
   };
   const setState = (st: RigMarkerState): void => {
@@ -456,6 +477,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const irModeRef = useRef(false);
   const irGroupRef = useRef<THREE.Group | null>(null);
   const rigMarkerGroupsRef = useRef<THREE.Group[]>([]);
+  // ★ 可视化设置（显示面板可调）：标记大小/轨迹点大小/呼吸闪烁/三色语义。页面注入，绘制函数读 ref。
+  const vizSetRef = useRef<OcVizSettings>(loadVizSettings());
   // ★ 视口内部真实状态：加载中 spinner 据此渲染（不依赖页面 state 跨组件同步）
   const [modelBusy, setModelBusy] = useState(false);
   const tcRef = useRef<TransformControls | null>(null); // 旋转/移动变换手柄（官方编辑器同款）
@@ -484,6 +507,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     const pose = vizPosesRef.current[idx];
     if (!scene || !pose) return;
     clearRigFrustum();
+    const irCol = vizColor(vizSetRef.current.colorIr, VIZ_IR); // 红外色可调（显示面板）
     const P = new THREE.Vector3(...pose.position);
     const dir = new THREE.Vector3(...pose.target).sub(P).normalize();
     const up0 = Math.abs(dir.y) > 0.95 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
@@ -536,7 +560,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     }
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.Float32BufferAttribute(sharp, 3));
-    group.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.9 })));
+    group.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: irCol, transparent: true, opacity: 0.9 })));
 
     // ② 清晰区侧面（亮，4 个四边形）：模型所在深度带真正「被拍到」的体感
     const sharpTri: number[] = [];
@@ -551,7 +575,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     const stg = new THREE.BufferGeometry();
     stg.setAttribute('position', new THREE.Float32BufferAttribute(sharpTri, 3));
     group.add(new THREE.Mesh(stg, new THREE.MeshBasicMaterial({
-      color: VIZ_IR, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false,
+      color: irCol, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false,
     })));
 
     // ③ 模糊区（淡）：模型前后的锥段继续延伸但明显降透明度 —— 「拍得到但拍不清」
@@ -575,7 +599,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     }
     const fg = new THREE.BufferGeometry();
     fg.setAttribute('position', new THREE.Float32BufferAttribute(faint, 3));
-    group.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.22 })));
+    group.add(new THREE.LineSegments(fg, new THREE.LineBasicMaterial({ color: irCol, transparent: true, opacity: 0.22 })));
     const blurTri: number[] = [];
     for (let i = 0; i < 4; i++) {
       const a = bFarC[i];
@@ -585,13 +609,14 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     const btg = new THREE.BufferGeometry();
     btg.setAttribute('position', new THREE.Float32BufferAttribute(blurTri, 3));
     group.add(new THREE.Mesh(btg, new THREE.MeshBasicMaterial({
-      color: VIZ_IR, transparent: true, opacity: 0.045, side: THREE.DoubleSide, depthWrite: false,
+      color: irCol, transparent: true, opacity: 0.045, side: THREE.DoubleSide, depthWrite: false,
     })));
 
-    // ④ 选中机位的高亮圈：琥珀橙线框球套在标记外，一眼锁定「正在检视哪一台」
+    // ④ 选中机位的高亮圈：红外色线框球套在标记外，一眼锁定「正在检视哪一台」
+    //    尺寸随 markerScale 同步放大（标记放大后旧圈会小于标记，套不住）
     const ring = new THREE.Mesh(
-      new THREE.SphereGeometry(Math.max(0.05, (boundsRef.current?.radius ?? 1) * 0.06), 12, 10),
-      new THREE.MeshBasicMaterial({ color: VIZ_IR, transparent: true, opacity: 0.55, wireframe: true, depthWrite: false }),
+      new THREE.SphereGeometry(Math.max(0.05, (boundsRef.current?.radius ?? 1) * 0.06) * vizSetRef.current.markerScale, 12, 10),
+      new THREE.MeshBasicMaterial({ color: irCol, transparent: true, opacity: 0.55, wireframe: true, depthWrite: false }),
     );
     ring.position.copy(P);
     group.add(ring);
@@ -712,7 +737,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       rafRef.current = requestAnimationFrame(animate);
       // ★ 4D 机位录制灯：录制/预览中每台相机的**尾部矩形**按各自相位呼吸变红，
       //   前面视锥线框与光点恒蓝；当前正在出帧那台尾灯常亮亮红。
-      if (rigBlinkRef.current && rigMarkersRef.current.length > 0) {
+      if (rigBlinkRef.current && vizSetRef.current.blinkOn && rigMarkersRef.current.length > 0) {
         const now = performance.now() / 1000;
         rigMarkersRef.current.forEach((m, i) => {
           m.blink(0.5 + 0.5 * Math.sin(now * 2.8 + i * 0.9), i === rigActiveRef.current);
@@ -1149,32 +1174,34 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       });
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(pts, 3));
-      // 黄色 = 计划机位（尚未执行）
-      group.add(new THREE.Points(g, new THREE.PointsMaterial({ color: VIZ_AMBER, size: 0.06, sizeAttenuation: true })));
+      // 黄色 = 计划机位（尚未执行）；点径与颜色由显示面板统一控制
+      const vs = vizSetRef.current;
+      const idleCol = vizColor(vs.colorIdle, VIZ_AMBER);
+      group.add(new THREE.Points(g, new THREE.PointsMaterial({ color: idleCol, size: vs.pointSize, sizeAttenuation: true })));
       const lineGeo = new THREE.BufferGeometry();
       lineGeo.setAttribute('position', new THREE.BufferAttribute(pts.slice(), 3));
-      group.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: VIZ_AMBER, transparent: true, opacity: 0.18 })));
+      group.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: idleCol, transparent: true, opacity: 0.18 })));
 
-      // 俯仰带圈线（穹顶骨架）：同为黄色系，避免把「计划轨迹」误读成蓝色执行
+      // 俯仰带圈线（穹顶骨架）：同为「待拍色」系，避免把「计划轨迹」误读成蓝色执行
       for (const ring of rings ?? []) {
         if (ring.length < 2) continue;
         const arr = new Float32Array(ring.length * 3);
         ring.forEach((p, i) => { arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2]; });
         const rg = new THREE.BufferGeometry();
         rg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-        group.add(new THREE.Line(rg, new THREE.LineBasicMaterial({ color: VIZ_AMBER, transparent: true, opacity: 0.1 })));
+        group.add(new THREE.Line(rg, new THREE.LineBasicMaterial({ color: idleCol, transparent: true, opacity: 0.1 })));
       }
 
-      // 蓝色 = 已执行抽帧：drawRange 随进度增长，叠加在黄色计划点上
+      // 蓝色 = 已执行抽帧：drawRange 随进度增长，叠加在黄色计划点上（点径 = 采样点 × 1.1 保持比例感）
       const pg = new THREE.BufferGeometry();
       pg.setAttribute('position', new THREE.BufferAttribute(pts.slice(), 3));
       pg.setDrawRange(0, 0);
-      const progress = new THREE.Points(pg, new THREE.PointsMaterial({ color: VIZ_BLUE, size: 0.13, sizeAttenuation: true }));
+      const progress = new THREE.Points(pg, new THREE.PointsMaterial({ color: vizColor(vs.colorDone, VIZ_BLUE), size: vs.pointSize * 1.1, sizeAttenuation: true }));
       group.add(progress);
       vizProgressRef.current = progress;
 
       // ★ 蓝色采集相机：第三人称视角里绕模型飞的那台「正在拍照的相机」
-      const rig = makeCaptureRig(boundsRef.current?.radius ?? 1);
+      const rig = makeCaptureRig(boundsRef.current?.radius ?? 1, vs.markerScale, vs.colorDone);
       group.add(rig);
       rigRef.current = rig;
 
@@ -1197,6 +1224,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       irModeRef.current = on;
       if (!on) clearRigFrustum();
     },
+    /** ★ 可视化设置注入（显示面板改动时调用；随后的 showRigViz/showTrajectoryViz 按新值绘制） */
+    setVizSettings(s: OcVizSettings) {
+      const prev = vizSetRef.current;
+      vizSetRef.current = s;
+      // 呼吸闪烁被关掉时立即恢复静态状态色（否则尾灯停在上一帧呼吸色）
+      if (prev.blinkOn && !s.blinkOn && rigBlinkRef.current) {
+        rigMarkersRef.current.forEach((m, i) => {
+          m.restore(rigDoneRef.current ? 'done' : i === rigActiveRef.current ? 'active' : 'idle');
+        });
+      }
+    },
     /**
      * ★ 4D 阵列：N 台相机全部摆出来、全部固定。
      * 环线只是「它们属于同一个刚性阵列」的视觉提示，不代表相机在移动。
@@ -1207,12 +1245,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       disposeVizGroup(scene, vizRef.current);
       const group = new THREE.Group();
       const radius = boundsRef.current?.radius ?? 1;
-      // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型
-      const size = Math.max(0.012, radius * 0.05);
+      const vs = vizSetRef.current;
+      // 标记尺寸跟着模型半径走：大模型的小相机在远处根本看不见，小模型的大相机会糊住模型。
+      // ★ markerScale 由显示面板统一控制（默认 2×——用户反馈 1× 时看不出轮廓、红外点不着）。
+      const size = Math.max(0.012, radius * 0.05) * vs.markerScale;
+      const frontHex = vs.colorDone;
       const markers: { setState: (s: RigMarkerState) => void; blink: (k: number, active: boolean) => void; restore: (s: RigMarkerState) => void; colors: () => { tail: number; frame: number } }[] = [];
       const markerGroups: THREE.Group[] = []; // ★ 红外感应拾取目标：group 顺序 = vizPoses 顺序
       for (const c of cams) {
-        const m = makeRigMarker(size);
+        const m = makeRigMarker(size, frontHex);
         m.group.position.set(c.pose.position[0], c.pose.position[1], c.pose.position[2]);
         m.group.lookAt(new THREE.Vector3(...c.pose.target));
         group.add(m.group);
@@ -1255,7 +1296,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           const lg = new THREE.BufferGeometry();
           lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
           group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({
-            color: VIZ_BLUE, transparent: true,
+            color: vizColor(vs.colorDone, VIZ_BLUE), transparent: true,
             opacity: layer.length < 3 ? 0.1 : 0.14 + 0.04 * li,
           })));
           li++;
@@ -1283,6 +1324,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     },
     getRigVizInfo() {
       const cols = rigMarkersRef.current.map((m) => m.colors());
+      const first = cols[0];
       return {
         cams: rigMarkersRef.current.length,
         active: rigActiveRef.current,
@@ -1293,6 +1335,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         blueFrames: cols.filter((c) => c.frame === VIZ_BLUE || c.frame === VIZ_BLUE_BRIGHT).length,
         irOn: irModeRef.current,
         irShown: irGroupRef.current !== null,
+        // ★ 显示设置诊断：标记缩放 + 首台标记前面色（探针验证大小/颜色改动真实生效）
+        markerScale: vizSetRef.current.markerScale,
+        frameColor: first ? '#' + first.frame.toString(16).padStart(6, '0') : null,
       };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */

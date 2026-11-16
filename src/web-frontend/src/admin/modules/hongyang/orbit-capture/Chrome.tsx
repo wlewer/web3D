@@ -12,7 +12,7 @@ import {
 } from '@ant-design/icons';
 import type { AspectRatio, TrajectoryMode } from './core/types';
 
-export type TabKey = 'model' | 'trajectory' | 'quality' | 'output';
+export type TabKey = 'model' | 'trajectory' | 'quality' | 'output' | 'display';
 
 interface IconBtnProps {
   active?: boolean;
@@ -42,6 +42,7 @@ export function LeftRail({ active, onChange, t, locked }: { active: TabKey; onCh
     { key: 'trajectory', icon: <AimOutlined />, label: t('rail.trajectory') },
     { key: 'quality', icon: <BgColorsOutlined />, label: t('rail.quality') },
     { key: 'output', icon: <DownloadOutlined />, label: t('rail.output') },
+    { key: 'display', icon: <EyeOutlined />, label: t('rail.display') },
   ];
   return (
     <div className="oc-leftrail">

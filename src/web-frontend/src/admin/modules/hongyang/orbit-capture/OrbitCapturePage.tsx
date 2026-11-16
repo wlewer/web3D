@@ -25,6 +25,7 @@ import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RI
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
 import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
+import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import {
   upsertProfile, makeThumb, MAX_GALLERY,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
@@ -160,11 +161,25 @@ export function OrbitCapturePage() {
   const [irOn, setIrOn] = useState(false);
   const toggleIr = () => setIrOn((v) => !v);
   useEffect(() => { viewportRef.current?.setIrMode(irOn); }, [irOn]);
+  // ★ 画布可视化设置（显示面板）：机位标记大小/轨迹点大小/呼吸闪烁/三色语义
+  const [viz, setViz] = useState<OcVizSettings>(() => loadVizSettings());
+  const changeViz = useCallback((patch: Partial<OcVizSettings>) => {
+    setViz((v) => ({ ...DEFAULT_VIZ_SETTINGS, ...v, ...patch }));
+  }, []);
   // 灯光强度同步（画质面板滑杆/预设 → 视口灯光组，含三点布光轮廓光）
   useEffect(() => {
     const l = options.lighting ?? { ambient: 1, key: 1 };
     viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
   }, [options.lighting]);
+
+  // ★ 可视化设置：变化即注入视口 + localStorage 持久化（下次打开保持）。
+  //   ★ 必须声明在可视化重建 effect **之前**：同一轮 commit 内 effect 按声明顺序执行，
+  //     showRigViz/showTrajectoryViz 读的是视口内部 vizSetRef——注入若排在重建后，
+  //     重建会拿到上一轮的旧设置（探针 V3 实测抓到：改色后标记仍旧色）。
+  useEffect(() => {
+    viewportRef.current?.setVizSettings(viz);
+    saveVizSettings(viz);
+  }, [viz, modelLoaded]);
 
   // 模型加载后 / 轨迹变化时刷新「俯仰带」可视化
   // ★ 轨迹点与真实拍摄机位一致：按 FOV + 当前画幅套用全貌安全距离（竖幅自动更远）
@@ -186,7 +201,7 @@ export function OrbitCapturePage() {
     }
     const poses = planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist));
     vp.showTrajectoryViz(poses, ringSegments(b, traj, dist));
-  }, [traj, modelLoaded, boundsVer, options.aspect, options.fovDeg, recMode, rigVer]);
+  }, [traj, modelLoaded, boundsVer, options.aspect, options.fovDeg, recMode, rigVer, viz]);
 
   const onModelLoaded = useCallback(() => {
     setModelLoading(false);
@@ -1238,6 +1253,8 @@ export function OrbitCapturePage() {
         videoSupport={videoSupport}
         videoing={videoing}
         onDownloadVideo={downloadVideo}
+        viz={viz}
+        onChangeViz={changeViz}
       />
 
       {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}
