@@ -1,7 +1,8 @@
 # 环绕录制抽帧模块 · 核心维护与开发指南（GUIDE）
 
 > **本文档目的**：给下一个接手维护/开发的 Agent 或工程师一份「一张地图」——模块是什么、每个功能怎么实现、哪些已达商业顶尖级、还差什么、下一步做什么、怎么验收、怎么提交。
-> **配套权威文档**：`DESIGN.md`（§0~§24 全程设计留档，按时间序）。本文档是横切视角的导航与路线图，细节出处一律指向 DESIGN.md 对应章节。
+> **配套权威文档**：`DESIGN.md`（§0~§37 全程设计留档，按时间序；含 §32 底栏图标 / §33 代码质量审查 / §34 Shift 等比 / §35 环绕三方式 / §36 行业反审查 / §37 QA 真 bug 修复）。本文档是横切视角的导航与路线图，细节出处一律指向 DESIGN.md 对应章节。
+> **🎯 找界面控件在哪 / 某个按钮干什么 / 状态源在哪 → 直接看 §3.15「界面分区详解」（接手开发必读）**。
 > **最后更新**：2026-11-16 傍晚 · §37 全模块 QA 代码审查与真 bug 修复后状态（提交号见 dev-one 最新；权威细节在 DESIGN.md §36/§37）。
 
 ---
@@ -38,31 +39,33 @@
 
 ```
 src/web-frontend/src/admin/modules/hongyang/orbit-capture/
-├── OrbitCapturePage.tsx   页面装配 + 全局状态中枢（59KB）
-├── CaptureViewport.tsx    three.js 视口：场景/相机/机位可视化/IR/变换/离屏出帧（77KB，最大最核心）
-├── Chrome.tsx             顶栏工具条 + 底栏录制条（图标化，录制灯）
-├── Panels.tsx             右侧参数面板（轨迹/层高/仰角/质检展示）
+├── OrbitCapturePage.tsx   页面装配 + 全局状态中枢（65.6KB）★ 所有状态/守卫/接线在这
+├── CaptureViewport.tsx    three.js 视口：场景/相机/可视化/IR/变换/离屏出帧（89.4KB，最大最核心）
+├── Chrome.tsx             顶栏工具条 + 底栏录制条（图标化；底栏环绕方式三图标 §35）
+├── Panels.tsx             右栏参数面板（轨迹三方式/层高/俯仰/灯光/质检展示/显示设置）
 ├── RecordModal.tsx        录制设置弹框（3D/4D 页签，布局铁律 §14.7）
 ├── FramesDrawer.tsx       抽帧抽屉：三页签（帧列表/模型档案/按机位导出）+ 拖拽宽
-├── AssetLibrary.tsx       模型档案库三级视图（列表/画廊/详情+一键套用）
+├── AssetLibrary.tsx       模型档案库三级视图（列表/画廊/详情+一键套用/标星）
 ├── ModelLibraryPicker.tsx 官方模型库选择器桥接
-├── i18n.ts                中英双语字典（中文优先，~37KB）
-├── OrbitCapturePage.css   全部样式（52KB）
-├── DESIGN.md              设计留档（权威）
-├── GUIDE.md               本文档
+├── i18n.ts                中英双语字典（中文优先，37.1KB）
+├── OrbitCapturePage.css   全部样式（49.8KB）
+├── DESIGN.md              设计留档（权威，§0~§37）
+├── GUIDE.md               本文档（§3.15 界面分区详解 = 接手必读）
 └── core/                  纯逻辑层（全部可单测）
-    ├── types.ts           全模块类型定义
-    ├── trajectory.ts      3D 环绕轨迹规划（三档行业预设 §16.2）
-    ├── rig.ts             4D dome 机位阵列（分层余数法配额/圈线/IR 信息）
-    ├── extractor.ts       出帧管线（时刻外层×机位内层确定性循环 §15.4）
-    ├── quality.ts         质检（覆盖/触边/清晰/曝光 → 指标+主因+建议）
-    ├── zip.ts             ZIP 契约（合并包/每机位独立包/COLMAP/metadata）
-    ├── video.ts           每机位 MP4（WebCodecs）
-    ├── motion.ts          程序化动态来源
-    ├── gltfAssets.ts      开源骨骼动画资产库（§15.3）
-    ├── profiles.ts        模型档案库存储（localStorage 索引 + IndexedDB 海报）
-    ├── session.ts         会话持久化（刷新/断网恢复）
-    └── download.ts        下载工具
+    ├── types.ts           全模块类型定义（4.0KB）
+    ├── trajectory.ts      3D 环绕规划：TRAJ_WAYS 三方式/wayOfTraj/applyWay（§35，13.0KB）
+    ├── rig.ts             4D dome 阵列：分层余数法配额/圈线/wayFromLayout（14.7KB）
+    ├── extractor.ts       出帧管线（时刻外层×机位内层确定性循环 §15.4；16.7KB）
+    ├── quality.ts         质检（覆盖/触边/清晰/亮度 + 主因 + isTallAsset 单一真源；17.9KB）
+    ├── zip.ts             ZIP 契约（合并包/每机位独立包/COLMAP/metadata；34.7KB）
+    ├── video.ts           每机位 MP4（WebCodecs；7.3KB）
+    ├── motion.ts          程序化动态来源（5.0KB）
+    ├── gltfAssets.ts      开源骨骼动画资产库（§15.3；6.0KB）
+    ├── profiles.ts        档案库存储（localStorage 索引 + IndexedDB 海报；12.0KB）
+    ├── session.ts         会话持久化（刷新/断网恢复；5.4KB）
+    ├── vizSettings.ts     显示设置（标记大小/点径/线宽/三色；3.5KB）
+    ├── diagnostics.ts     统一异常上报（ocFail/ocSoft；2.7KB）
+    └── download.ts        下载工具（0.5KB）
 ```
 
 **接线点（白名单，仅 3 处）**：`registry.ts` 2 行 + `AdminLayout.tsx` FLUSH_ROUTES 1 行（均带 `[HONGYANG]`）+ `backend/database/migrations/seed_hongyang_orbit_capture.py`（幂等菜单 seed）。
@@ -76,12 +79,14 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ### 3.1 模型加载与官方模型库桥接 ●
 - 入口：左栏图标面板 → 模型选择；**画布拖拽导入**（§28）：模型文件直接拖进中央舞台，悬停虚线浮层提示，drop 复用 `loadByFile` 全链路。
 - 要点：桥接官方 ModelLibrary；glTF/GLB/OBJ/STL/SPZ/PLY/SPLT 经 three.js loader 汇入；包围球估计供轨迹/QA/IR 共用。
-- 坑：不对称小模型（如 Butterfly）包围球估计偏大 → 默认取景偏远（§16.6 已记录，P0-3 待修）。
+- 已知问题：不对称小模型（如 Butterfly）包围球估计偏大 → 默认取景偏远（§16.6 实测覆盖 6~37%）。属 §5 backlog 的 P0-3/Auto-Pilot 取景自校范畴，尚未收口；QA 按设计报警属正常行为。
 
-### 3.2 3DGS 静态环绕 ●
-- 预设：`core/trajectory.ts → TRAJ_PRESETS` 三档（快/标准/精拍），参数对标行业采集区间（§16.1/§16.2 有出处）。
-- 自动取景：距离系数 × 包围球半径；`distanceK` 可调。
-- 探针：`_probe_qa`（12 断言含 ZIP 链路）。
+### 3.2 3DGS 静态环绕 · 方式三选一 ●（§35 重构）
+- **三种环绕方式（唯一选择口径）**：`平面环绕`（单圈 36 帧·快）/ `多层环绕`（±45° 四层 80 帧·行业标配）/ `全包裹`（±75° 六层 138 帧·含顶部）。用户定调的**意图词命名**，取代旧「预设/采集方式/分布方式」三层控件。
+- 单一真源：`core/trajectory.ts → TRAJ_WAYS`（三方式 patch 参数）+ `wayOfTraj(cfg)` 判定（俯仰 ±70° 以上归全包裹）+ `applyWay(cfg, key)` 切换。**旧 `TRAJ_PRESETS/matchPreset/capModeFromTraj/SimpleCapMode` 已全部删除**——不要再引用。
+- 字段按方式显隐：平面仅每圈采样；多层含层数/带距/俯仰；全包裹隐藏俯仰范围（固定 ±75° 保证顶部有覆盖）。参数对标行业采集区间（§16.1/§16.2 有出处）。
+- 自动取景：距离系数（radiusScale）× 包围球半径；§37 已修面板帧数预览与实际出帧同源。
+- 探针：`_probe_way3` 7 断言（三按钮/36·80·138 帧/全包裹隐藏俯仰）+ `_probe_qa`（12 断言含 ZIP 链路）。
 
 ### 3.3 4D 多机位 dome 阵列 ★（商业顶尖级）
 - `core/rig.ts`：层数显式化（`tierCount` 0=自动 / `elevationMaxDeg` 默认 45°）；每层按 cos(仰角) 面积配额、最大余数法守恒总数；2~128 台；仰视环。
@@ -102,7 +107,10 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 
 ### 3.6 模型变换工具 ●
 - 顶栏 TransformMode：`none / rotate / translate / scale`（缩放 §24.5 补），`tc.setMode` 分发；配合镜头远近自动调节。
+- **Shift 锁等比（§34）**：缩放时按住 Shift → 三轴等比不变形（PS/Figma 通行惯例）；实现在 CaptureViewport mount effect 的 `mouseDown/objectChange/mouseUp` 状态机；`window.__ocTc` 调试句柄供探针用。
 - 交互与官方编辑器 gizmo 语义一致，但不复用其代码（自包含纪律）。
+- §37 已修：换模型先 `tc.detach()` 再按当前模式重 attach（否则幽灵手柄）。
+- 探针：`_probe_shiftscale` 6 断言。
 
 ### 3.7 离屏出帧 · 录制零闪烁 ★（商业顶尖级）
 - `CaptureViewport.captureFrame`：`WebGLRenderTarget` + `readRenderTargetPixels` + 独立 2D canvas 翻转合成 Blob——**捕获与可见画布完全解耦**。
@@ -112,7 +120,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ### 3.8 质检系统 ★
 - 指标（§16.4）：画面覆盖面积、触边（edge-cut）、清晰度（blur）、曝光（dark）→ 每帧四维评分。
 - `reportSummary().top`：合格率主因诊断（cover-small / cover-large / edge-cut / blur / dark）+ 中文整改建议（拉远相机/缩模型/调光）——不是只给数字，而是给「下一步动作」。
-- 已知口径问题：面积覆盖判据对人形/薄片资产天然偏低 → P0-1 待升级（§5）。
+- **人形判据已落地（§36 纠偏，原「待升级」已过时）**：`isTallAsset()`（bboxH/bboxW>2 且高度填充≥0.6）为**单一真源**，`frameVerdict` 与 `autoFrameStep` 共用——高瘦资产按高度填充而非面积判定，不误杀。4D 另有时间维度指纹校验（`temporal.staticScene`，抓「每个时刻同一张图」）。
+- 报告随 ZIP 以 `quality_report.json` 输出（§36 已修 metadata/README 曾虚假声明"未实现"的问题）。
 
 ### 3.9 导出契约 ●
 - ZIP（§15.5/§6.5/§26.5）：合并包 + 每机位独立包两种；内含 `COLMAP images.txt/cameras.txt`、**`transforms.json`（3D）/ `transforms_train.json`（4D，NeRF/nerfstudio/4DGaussians 兼容，camera→world 4x4 + 归一化 time）**、`metadata.json`（位姿真值/fx/fy/时刻/motion_source）、帧 PNG、每机位 MP4。
@@ -134,6 +143,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ### 3.12 视觉语义系统 ●（用户终审级铁律，§13）
 - 黄=采集/机位语义，蓝=观察/交互语义，**绝不混色**；IR 感应用琥珀橙。
 - 录制灯：只在相机尾部长方形闪红灯（§22.1）；底栏全面图标化，开拍按钮 `.oc-bb-start` 用 `is-recording` class 判态。
+- **底栏环绕方式三图标（§35）**：环形（平面）/ 叠层（多层）/ 地球（全包裹），`.oc-cap-icon.is-active` 蓝态；4D 只显两图标。与右栏三按钮同真源。
 - 第三人称视角：观察相机看「相机阵列拍模型」（★ 核心视觉规则 §13.3）。
 
 ### 3.13 统一异常上报 ★（DESIGN.md §27）
@@ -153,6 +163,94 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 
 ---
 
+### 3.15 界面分区详解 ★（接手开发必读 · 控件→文件→状态源对照）
+
+> 本节回答三个问题：**某控件在哪个文件渲染 / 它读写哪个状态源 / 改动时要同步哪里**。所有状态中枢在 `OrbitCapturePage.tsx`，所有渲染句柄在 `CaptureViewport.tsx`（通过 `viewportRef.current?.xxx()` 命令式调用）。
+
+**整体布局**（`OrbitCapturePage.tsx` 装配，样式全在 `OrbitCapturePage.css`）：
+```
+┌─────────────────────────────────────────────────────┐
+│ TopCapsule 顶栏胶囊（Chrome.tsx）                     │
+│  [16:9|1:1|9:16] │ 取景 网格 自转 红外 全屏           │
+├──────┬──────────────────────────────┬───────────────┤
+│Left  │  CaptureViewport 中央 3D 视口 │ RightPanel    │
+│Rail  │  (CaptureViewport.tsx)        │ (Panels.tsx)  │
+│5图标 │  canvas + 取景框浮层            │ 随 left tab   │
+│(模型/│  + 拖拽导入浮层                 │ 切换内容      │
+│轨迹/ │                               │               │
+│质检/ │                               │               │
+│输出/ │                               │               │
+│显示) │                               │               │
+├──────┴──────────────────────────────┴───────────────┤
+│ BottomBar 底栏（Chrome.tsx）                          │
+│  ●开拍 │⚙设置 │▶预览 │[平面|多层|全包裹]│暂停│≡列表    │
+└─────────────────────────────────────────────────────┘
+   + RecordModal 录制设置弹框 / FramesDrawer 右侧抽帧抽屉（覆盖层）
+```
+
+**① 左栏 LeftRail**（`.oc-leftrail`，`Chrome.tsx:39-57`）
+- 5 个图标按钮 `TabKey = model | trajectory | quality | output | display`，决定右栏显示哪个面板。
+- 状态源：`OrbitCapturePage` 的 `tab` state。**录制中 `locked` 禁用**（`LeftRail locked` prop）。
+
+**② 顶栏 TopCapsule**（`.oc-topcap`，`Chrome.tsx:59-134`）
+- 画幅三胶囊 `16:9/1:1/9:16`（`.oc-cap-pill`）→ `onAspect` → 页面 `changeAspect`（**双写** options + recSettingsRef，§33 画幅漂移修复）。
+- 图标按钮（均 `.oc-cap-icon`）：取景 `onFit` / 网格 `onGrid` / 自转 `onSpinToggle` / 红外 `onIrToggle` / 全屏 `onFullscreen`。
+- 红外开关 → `irOn`，开启后点画布机位高亮视锥（见 3.5）；录制中锁定。
+
+**③ 中央视口 CaptureViewport**（`CaptureViewport.tsx`，命令式句柄）
+- 可见 canvas 全程画**观察相机**（第三人称）；离屏 RT 出帧（3.7）。
+- 句柄方法（`viewportRef.current`）：`loadModel / setGridVisible / fitCamera / showTrajectoryViz / showRigViz / setIrMode / captureFrame / setTransformMode / setSuspended / setInteractive / setMotion / seekMotion / playPreview / stopPreview / getViewState / getRigVizInfo / getLighting / hasModel / getBounds / projectTrajectory` 等。
+- 调试句柄（探针用）：`window.__ocViewport`（页面装配）、`window.__ocTc`（变换手柄，§34）。
+- 画布拖拽导入（§28）：drop → `loadByFile`。
+
+**④ 右栏面板 Panels**（`Panels.tsx`，按左栏 tab 切换）
+- model：模型来源（官方库/上传/URL）+ 模型变换三按钮（旋转/移动/缩放，§3.6）。
+- trajectory：**环绕方式三按钮**（平面/多层/全包裹，`TRAJ_WAYS`）+ 按方式显隐的参数；3D 用 `applyWay`，4D 用 `setRigLayoutStyle`。
+- quality：灯光三档预设（默认/明亮/三点布光，ambient/key/rim）+ 质检摘要展示。
+- output：导出设置 + ZIP/MP4 下载入口。
+- display：显示设置面板（§3.14）。
+
+**⑤ 底栏 BottomBar**（`Chrome.tsx:136+`，`.oc-bottombar`）
+- **唯一开拍入口**：最左 `.oc-bb-start`（设置弹框齿轮只保存不录制，§13.1）。录制中变停止键，`is-recording` class 判态。
+- 环绕方式三图标 `.oc-cap-icon`（平面=环形 / 多层=DatabaseOutlined / 全包裹=GlobalOutlined），`is-active` 蓝态；与右栏三按钮同真源（§35）。**4D 只显两图标**（无多层）。
+- 暂停 / 列表（打开 FramesDrawer）。
+
+**⑥ 录制设置弹框 RecordModal**（`RecordModal.tsx`）
+- 3D/4D 页签；4D 配机位数量/层数/时间轴 FPS/动态来源；布局铁律 §14.7。
+- 保存写 `recSettingsRef.current`（不触发录制）。透明背景开关（PNG alpha）在此 + output 面板。
+
+**⑦ 抽帧抽屉 FramesDrawer**（`FramesDrawer.tsx`）
+- 三页签：帧列表 / 模型档案（AssetLibrary）/ 按机位导出。可拖拽宽。
+- `locked` prop：录制中禁 ZIP/MP4/按机位导出（§33，打包会争抢 spark 队列）；但**档案浏览与套用入口不受 locked 禁**（套用由 `applyProfile` 自己的 recording 守卫拦截，§37）。
+
+**⑧ 状态源与守卫总纪律**（接手改代码前必读）
+- **所有参数写入口必须 `if (recording) return`**（豁免：全屏、抽屉只读浏览）。§37 曾抓到 `applyProfile` 是唯一漏网入口。
+- **同一语义单真源**：画幅（options+ref 双写）、环绕方式（`wayOfTraj`/`wayFromLayout` 派生）、人形判据（`isTallAsset`）、冻结快照（写档案只读 `captureConfigRef`，不读实时 ref）。
+- **异常路径**：captureFrame 有幂等 `restoreScene()` + try/finally（§37）；新增临时改场景状态的代码必须照此办理。
+- 持久化：会话 `core/session.ts`（localStorage）、档案 `core/profiles.ts`（localStorage 索引 + IndexedDB 海报）、显示设置 `oc.viz.v1`。
+
+### 3.16 近期变更速查（§32~§37 · 接手前先看这里）
+
+| 轮次 | 主题 | 对开发者的关键影响 |
+|:--|:--|:--|
+| §32 | 底栏双图标快捷切换 | 底栏从只读展示变可点切换；后被 §35 三图标取代（本轮 capicon/trajui 探针已淘汰）|
+| §33 | 代码质量全面审查 | 画幅改 `changeAspect` 双写；录制守卫补齐；死代码删除（见下方"已删除 API 清单"）|
+| §34 | Shift 锁等比缩放 | 缩放实现在 CaptureViewport mount effect；`window.__ocTc` 调试句柄 |
+| §35 | 环绕方式三选一 | **信息架构重构**：三按钮取代旧三层控件；`TRAJ_WAYS` 取代 `TRAJ_PRESETS`；取景框暗遮罩删除；spark 出帧逐帧自愈 |
+| §36 | 行业建议反审查 | 行业热点 4 项建议全砍（热力图/dHash/曝光三段/mask 目录）；修 ZIP 虚假声明 + 文档漂移；P0-1 人形判据、P0-2 三点布光已落地 |
+| §37 | 全模块 QA 真 bug 修复 | 9 处真 bug 修复：captureFrame try/finally、applyProfile 录制守卫、写档案冻结快照、预览链泄漏、RT/viz 资源释放、换模型手柄重挂、IR 幽灵引用、帧数预览漂移、人形判据单一真源 |
+
+**⛔ 已删除 API 清单（旧文档/call 若引用会编译失败，勿再使用）**：
+- `core/trajectory.ts`：`TRAJ_PRESETS` / `TRAJPresetKey` / `matchPreset` / `capModeFromTraj` / `SimpleCapMode` / `distOverride` 参数 → 用 `TRAJ_WAYS` / `wayOfTraj` / `applyWay`。
+- `core/rig.ts`：`capModeFromLayout` / `RIG_LAYOUT_OPTIONS` / `rigTotalFrames` → 用 `wayFromLayout`。
+- `core/diagnostics.ts`：`ocGuardReThrow` / `ocGuardSoft` → 用 `ocFail` / `ocSoft`。
+- `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
+- 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
+
+**✅ 探针基线**：132 断言（§37 后）。新增 `_probe_qafix_core`（纯函数，node 直跑）+ `_probe_qafix_ui`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
+
+---
+
 ## §4 成熟度评级：哪些已达商业顶尖级
 
 **对标对象**：4dv.ai（4D 实体棚）、Polycam/Luma 桌面采集、SuperSplat/PlayCanvas。
@@ -164,11 +262,11 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | 红外感应真实焦距清晰区 | ★ 顶尖 | 视锥×包围球求交的「清晰/失焦」分段可视化，属自研首创交互 |
 | 质检主因诊断 | ★ 顶尖 | 不止给指标，还给主因+可执行整改建议 |
 | 模型档案库（海报高清/中英对照/一键套用） | ★ 顶尖 | 中文优先 KV 对照 + 640px 海报直采，产品化程度高 |
-| 3D 环绕三档预设（参数有出处） | ● 达标 | 行业区间对齐，但取景判据待人形专用升级 |
+| 3D 环绕三方式（平面/多层/全包裹，参数有出处） | ● 达标 | §35 信息架构重构：意图词命名 + 一行三按钮 + 字段按方式显隐；行业区间对齐，人形取景判据已落地（§36）|
 | 导出契约（COLMAP/metadata/视频） | ● 达标 | 字段完整可喂下游；缺深度/mask 与流式大容量导出 |
 | 动态来源 | ● 达标 | 骨骼+程序化覆盖主流；缺物理模拟与多 clip 拼接 |
 | 灯光 | ● 达标（2026-11-16 纠偏） | **三点布光已落地**：ambient/key/rim 三灯（CaptureViewport.tsx:716 rim 真实光源）+ 三档预设（Panels.tsx:371，`light.three` 0.5/1.4/1.2）+ 档案持久化；HDR 环境贴图**暂缓**——下游 4DGaussians/EasyVolcap 官方契约不消费 HDR，单套素材内光照必须恒定（§36 反审查）|
-| 取景判据 | ● 达标（2026-11-16 纠偏） | **人形判据已落地**：`quality.ts:198` 的 `tallAsset` 豁免（heightFill≥0.6 且 bboxH/bboxW>2 时不按面积误杀）+ `autoFrameStep`（extractor.ts:98）；GUIDE 旧版标「待补」属文档漂移（§36 反审查）|
+| 取景判据 | ● 达标（2026-11-16 纠偏） | **人形判据已落地**：`quality.ts` 的 `isTallAsset()` 单一真源（heightFill≥0.6 且 bboxH/bboxW>2 时不按面积误杀），`frameVerdict` 与 `autoFrameStep` 共用（§37 收敛）；GUIDE 旧版标「待补」属文档漂移（§36 反审查）|
 | 大规模帧管理 | ○ 待补 | 全驻内存，万帧级会爆（§18.1 #6）|
 
 ---
