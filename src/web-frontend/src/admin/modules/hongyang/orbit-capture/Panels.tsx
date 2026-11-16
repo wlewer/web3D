@@ -6,11 +6,11 @@ import {
 import {
   LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
   ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
-  DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined,
+  DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined, ExpandOutlined,
 } from '@ant-design/icons';
 import type { CaptureOptions, ModelKind, TrajectoryConfig, TrajectoryMode } from './core/types';
 import type { MotionClip } from './core/motion';
-import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS } from './core/trajectory';
+import { estimateFrameCount, aspectNum, matchPreset, ringOverlap, TRAJ_PRESETS, effectiveBandGap, effectiveTiers } from './core/trajectory';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
 import type { TabKey } from './Chrome';
@@ -33,8 +33,8 @@ interface PanelProps {
   /** 从模型库点选一个模型直接加载 */
   onPickModel: (m: LibModel) => void;
   // 变换工具（旋转/移动/复位）
-  transformMode: 'none' | 'rotate' | 'translate';
-  onTransformMode: (m: 'none' | 'rotate' | 'translate') => void;
+  transformMode: 'none' | 'rotate' | 'translate' | 'scale';
+  onTransformMode: (m: 'none' | 'rotate' | 'translate' | 'scale') => void;
   onResetTransform: () => void;
   // 轨迹
   traj: TrajectoryConfig;
@@ -106,23 +106,29 @@ function ModelPanel(p: PanelProps) {
   const picking = !p.modelLoaded || p.modelLoading || choosing;
   return (
     <div className="oc-panel-body">
-      {/* ① 当前模型状态（两种态都置顶，一眼看到加载结果） */}
+      {/* ① 当前模型状态：纯文本一行，无边框/划线（用户定调：面板空间别浪费） */}
       <div className="oc-current-row">
         <span className="oc-current-label">{p.t('model.current')}</span>
         <span className="oc-current-value">
           {p.modelLoading ? <><LoadingOutlined /> {p.t('model.loading')}</> : (p.currentModelLabel || p.t('model.none'))}
         </span>
+        {/* ② 骨骼动画状态收进「?」图标（悬停显示全文）；保留 has-clip 类供回归识别 */}
+        {!picking && (
+          <Tooltip
+            title={p.motions.length ? p.t('model.clipsFound', { n: p.motions.length }) : p.t('model.clipsNone')}
+            placement="left"
+          >
+            <span className={'oc-motion-badge is-icon' + (p.motions.length ? ' has-clip' : '')}>
+              <QuestionCircleOutlined />
+              {/* 视觉隐藏但保留文本：无障碍语义 + 回归探针识别「已识别 N 段 clip」 */}
+              <span className="oc-sr-only">
+                {p.motions.length ? p.t('model.clipsFound', { n: p.motions.length }) : p.t('model.clipsNone')}
+              </span>
+            </span>
+          </Tooltip>
+        )}
       </div>
-      {/* ② 骨骼动画状态：直接告诉用户「这个模型能不能做 4D 骨骼动画素材」 */}
-      {!picking && (
-        <div className={'oc-motion-badge' + (p.motions.length ? ' has-clip' : '')}>
-          {p.motions.length
-            ? p.t('model.clipsFound', { n: p.motions.length })
-            : p.t('model.clipsNone')}
-        </div>
-      )}
-      {/* 加载久了的解释：外网大模型（数字人 glb 常见 10~40MB）确实会慢，别让用户以为卡死 */}
-      {p.modelLoading && <div className="oc-load-note">{p.t('model.slowHint')}</div>}
+      {/* 旧的整行状态条 / 加载说明条已移除：带划线的提示不必常驻（用户实测定调） */}
 
       {picking ? (
         <>
@@ -195,6 +201,13 @@ function ModelPanel(p: PanelProps) {
                 onClick={() => p.onTransformMode('translate')}
               >
                 {p.t('model.move')}
+              </Button>
+              <Button
+                type={p.transformMode === 'scale' ? 'primary' : 'default'}
+                icon={<ExpandOutlined />}
+                onClick={() => p.onTransformMode('scale')}
+              >
+                {p.t('model.scale')}
               </Button>
               <Button icon={<UndoOutlined />} onClick={p.onResetTransform}>
                 {p.t('model.reset')}
@@ -298,18 +311,42 @@ function TrajectoryPanel(p: PanelProps) {
 
       {traj.mode === 'spherical' && (
         <>
-          <Field label={t('traj.bandGap')} hint={t('traj.bandHint')}>
+          {/* ★ 球体层数：一等参数（自动 / 2~12 层）。显式层数时层俯仰均分，
+                层距变成派生量 → 只留一个可编辑真源，避免与俯仰范围互相打架。 */}
+          <Field label={t('traj.tierCount')} hint={t('traj.tierHint')}>
             <div style={{ display: 'flex', gap: 8 }}>
               <Select
-                value={traj.bandGapDeg}
+                value={traj.tierCount}
                 style={{ flex: 1 }}
-                onChange={(v) => setTraj({ ...traj, bandGapDeg: v })}
-                options={[5, 10, 15, 20, 30, 45, 60].map((d) => ({ label: `${d}°`, value: d }))}
+                onChange={(v) => setTraj({ ...traj, tierCount: Number(v) })}
+                options={[0, 2, 3, 4, 5, 6, 8].map((n) => ({
+                  label: n === 0 ? t('traj.tierAuto') : `${n} ${t('traj.tierUnit')}`, value: n,
+                }))}
               />
-              <InputNumber min={5} max={90} step={1} value={traj.bandGapDeg} title={t('traj.custom')}
-                style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, bandGapDeg: v ?? 30 })} />
+              <InputNumber min={0} max={12} step={1} value={traj.tierCount} title={t('traj.tierCustom')}
+                style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, tierCount: Number(v ?? 0) })} />
             </div>
           </Field>
+          {traj.tierCount > 0 ? (
+            <Field label={t('traj.bandGap')} hint={t('traj.bandGapDerived')}>
+              <div className="oc-field-readonly">
+                {effectiveBandGap(traj).toFixed(1)}° · {effectiveTiers(traj)} {t('traj.tierUnit')} · {t('traj.bandGapDerived')}
+              </div>
+            </Field>
+          ) : (
+            <Field label={t('traj.bandGap')} hint={t('traj.bandHint')}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Select
+                  value={traj.bandGapDeg}
+                  style={{ flex: 1 }}
+                  onChange={(v) => setTraj({ ...traj, bandGapDeg: v })}
+                  options={[5, 10, 15, 20, 30, 45, 60].map((d) => ({ label: `${d}°`, value: d }))}
+                />
+                <InputNumber min={5} max={90} step={1} value={traj.bandGapDeg} title={t('traj.custom')}
+                  style={{ width: 78 }} onChange={(v) => setTraj({ ...traj, bandGapDeg: v ?? 30 })} />
+              </div>
+            </Field>
+          )}
           <Field label={t('traj.samples')}>
             <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
               onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />
@@ -354,15 +391,18 @@ function TrajectoryPanel(p: PanelProps) {
 
 function QualityPanel(p: PanelProps) {
   const { options, setOptions, t } = p;
-  // 灯光：环境光/主光各 0~2；预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8」。
-  // 深色模型 + 纯黑背景 default 确实偏暗（用户实测），明亮档一键解决。
+  // 灯光：环境光/主光各 0~2 + 轮廓光（三点布光）。
+  // 预设「暗=0.5/0.6 · 标准=1/1 · 明亮=1.5/1.8 · 三点布光=0.5/1.4 + 轮廓 1.2」。
+  // 三点布光 = 主光强 + 补光弱 + 背后轮廓光勾边：深色模型在黑底上轮廓立现。
   const l = options.lighting ?? { ambient: 1, key: 1 };
-  const presets: { label: string; ambient: number; key: number }[] = [
+  const presets: { label: string; ambient: number; key: number; rim?: number }[] = [
     { label: t('light.dim'), ambient: 0.5, key: 0.6 },
     { label: t('light.std'), ambient: 1, key: 1 },
     { label: t('light.bright'), ambient: 1.5, key: 1.8 },
+    { label: t('light.three'), ambient: 0.5, key: 1.4, rim: 1.2 },
   ];
-  const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05 && Math.abs(x.key - l.key) < 0.05);
+  const nearPreset = presets.find((x) => Math.abs(x.ambient - l.ambient) < 0.05
+    && Math.abs(x.key - l.key) < 0.05 && Math.abs((x.rim ?? 0) - (l.rim ?? 0)) < 0.05);
   return (
     <div className="oc-panel-body">
       <Field label={t('quality.background')} hint={t('quality.clean')}>
@@ -392,7 +432,8 @@ function QualityPanel(p: PanelProps) {
               key={x.label}
               type="button"
               className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
-              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key } })}
+              title={x.rim ? t('light.threeHint') : ''}
+              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}
             >
               {x.label}
             </button>

@@ -48,6 +48,12 @@ export interface TrajectoryConfig {
   radiusScale: number;
   /** 方位覆盖范围（度）：360 = 整圈，180 = 半圈（水平/球面模式生效） */
   azimuthSpanDeg: number;
+  /**
+   * ★ 显式层数：0 = 自动（由 bandGapDeg 与俯仰范围推导）；2~12 = 固定层数，
+   * 此时层俯仰在 [elevationMinDeg, elevationMaxDeg] 上均分，bandGapDeg 降为只读派生值。
+   * 让「这个模型需要球体多少层」变成一等参数（3DGS 与 4DGS 同一口径）。
+   */
+  tierCount: number;
 }
 
 /** 单帧捕获结果 */
@@ -81,10 +87,10 @@ export interface CaptureOptions {
   /** 捕获时是否隐藏世界网格（保证背景干净） */
   hideGridOnCapture: boolean;
   /**
-   * 灯光强度：环境光 / 主光（各 0~2，补光随主光比例）。
+   * 灯光强度：环境光 / 主光（各 0~2，补光随主光比例）；rim = 轮廓光（三点布光第三盏）。
    * 默认 1/1 = 历史行为（0.7/1.1）；「明亮」预设约 1.5/1.8，深色模型在黑底上不再一片暗。
    */
-  lighting?: { ambient: number; key: number };
+  lighting?: { ambient: number; key: number; rim?: number };
   /** 输出画幅 */
   aspect: AspectRatio;
   /** 每帧像素高度（宽度由画幅推导） */

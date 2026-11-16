@@ -8,8 +8,8 @@ const DEG2RAD = Math.PI / 180;
  * 生成完整相机位姿序列。
  *
  * - horizontal：固定俯仰（取 elevationMin/Max 的中值，默认 0°），绕 Y 轴均匀扫一圈。
- * - spherical：从 elevationMin 到 elevationMax，按 bandGapDeg 切分俯仰圈；
- *              每圈按 samplesPerRing 均匀取方位角。圈数 = floor((max-min)/gap)+1。
+ * - spherical：从 elevationMin 到 elevationMax 均分 tierCount 层俯仰圈；
+ *              每圈按 samplesPerRing 均匀取方位角（按 cos 俯仰缩放密度）。
  * - fibonacci：在球面上均匀撒 fibonacciCount 个点（无空洞，适合 NeRF/3DGS 训练）。
  *
  * 默认 bandGapDeg=30、samplesPerRing=36、elevation -75~75 → 6 圈；
@@ -47,13 +47,8 @@ export function planTrajectory(bounds: ModelBounds, cfg: TrajectoryConfig): Came
       });
     }
   } else {
-    // spherical：按带间距切分俯仰圈
-    // ★ 变量名必须用 spanEl：若复用外层的 span（方位跨度）会被遮蔽，
-    //   导致采样数按 150/360 缩水、方位只扫 0~150°，与 estimateFrameCount 不一致。
-    const spanEl = cfg.elevationMaxDeg - cfg.elevationMinDeg;
-    const rings = Math.max(1, Math.floor(spanEl / cfg.bandGapDeg) + 1);
-    for (let r = 0; r < rings; r++) {
-      const elDeg = cfg.elevationMinDeg + (rings === 1 ? 0 : (r / (rings - 1)) * spanEl);
+    // spherical：★ 层数由 effectiveTiers 统一决定（显式 tierCount 优先，否则按层间距推）
+    for (const elDeg of tierElevations(cfg)) {
       const el = elDeg * DEG2RAD;
       // 高纬度圈稍减采样，保持单位面积密度大致均匀（cos 缩放）；半圈时按跨度等比减少
       const ringSamples = scaledSamples(cfg.samplesPerRing, el, span);
@@ -68,6 +63,42 @@ export function azimuthSpan(cfg: TrajectoryConfig): number {
   const s = Number(cfg.azimuthSpanDeg);
   if (!isFinite(s) || s <= 0) return 360;
   return Math.max(30, Math.min(360, s));
+}
+
+/** 兼容旧会话 / 旧档案：缺 tierCount 的历史配置一律补 0（自动模式） */
+export function normalizeTraj(c: TrajectoryConfig): TrajectoryConfig {
+  return { ...c, tierCount: Number(c.tierCount) || 0 };
+}
+
+/**
+ * ★ 实际层数（单一真源）：显式 tierCount 优先；0 = 自动按俯仰范围 / 层间距推导。
+ * planTrajectory / estimateFrameCount / ringSegments / 4D dome 走同一口径，
+ * 保证「出帧位姿」「帧数估算」「画布圈线」「metadata 快照」四者不打架。
+ * 「层数」与「层间距」只保留一个可编辑量：显式层数时层距降级为只读派生值。
+ */
+export function effectiveTiers(cfg: TrajectoryConfig): number {
+  const t = Math.round(Number(cfg.tierCount) || 0);
+  if (t > 0) return Math.max(1, Math.min(12, t));
+  if (cfg.mode === 'horizontal') return 1;
+  if (cfg.mode === 'fibonacci') return 0;
+  const spanEl = cfg.elevationMaxDeg - cfg.elevationMinDeg;
+  return Math.max(1, Math.floor(spanEl / Math.max(1, cfg.bandGapDeg)) + 1);
+}
+
+/** 实际层间距（度）：显式层数时由俯仰范围均分推导，供 UI 只读显示 */
+export function effectiveBandGap(cfg: TrajectoryConfig): number {
+  const n = effectiveTiers(cfg);
+  if (cfg.mode === 'fibonacci' || n <= 1) return cfg.bandGapDeg;
+  return Math.abs(cfg.elevationMaxDeg - cfg.elevationMinDeg) / (n - 1);
+}
+
+/** 每层俯仰角列表（度）：球面 / 水平模式共用；fibonacci 无层概念返回空 */
+export function tierElevations(cfg: TrajectoryConfig): number[] {
+  if (cfg.mode === 'fibonacci') return [];
+  const n = effectiveTiers(cfg);
+  const lo = cfg.elevationMinDeg, hi = cfg.elevationMaxDeg;
+  if (n <= 1) return [(lo + hi) / 2];
+  return Array.from({ length: n }, (_, r) => lo + (r / (n - 1)) * (hi - lo));
 }
 
 function scaledSamples(base: number, elRad: number, span: number): number {
@@ -99,21 +130,16 @@ function pushRing(
 
 /**
  * 仅计算总帧数（不生成位姿），用于 UI 实时预览。
- * 与 planTrajectory 的球面圈数公式保持一致。
+ * 与 planTrajectory 的球面层数 / 采样公式保持完全一致。
  */
 export function estimateFrameCount(cfg: TrajectoryConfig): number {
   const span = azimuthSpan(cfg);
   if (cfg.mode === 'horizontal') return scaledSamples(cfg.samplesPerRing, 0, span);
   if (cfg.mode === 'fibonacci') return Math.max(8, cfg.fibonacciCount);
-  const spanEl = cfg.elevationMaxDeg - cfg.elevationMinDeg;
-  const rings = Math.max(1, Math.floor(spanEl / cfg.bandGapDeg) + 1);
-  let total = 0;
-  for (let r = 0; r < rings; r++) {
-    const elDeg = cfg.elevationMinDeg + (rings === 1 ? 0 : (r / (rings - 1)) * spanEl);
+  return tierElevations(cfg).reduce((total, elDeg) => {
     const el = elDeg * DEG2RAD;
-    total += scaledSamples(cfg.samplesPerRing, el, span);
-  }
-  return total;
+    return total + scaledSamples(cfg.samplesPerRing, el, span);
+  }, 0);
 }
 
 /** 画幅 → 数值宽高比（用于 FOV 安全距离计算） */export function aspectNum(a: '16:9' | '1:1' | '9:16'): number {
@@ -167,11 +193,9 @@ export function ringSegments(bounds: ModelBounds, cfg: TrajectoryConfig, dist = 
   const [cx, cy, cz] = center;
   const rings: [number, number, number][][] = [];
   if (cfg.mode === 'spherical') {
-    const spanEl = cfg.elevationMaxDeg - cfg.elevationMinDeg;
-    const n = Math.max(1, Math.floor(spanEl / cfg.bandGapDeg) + 1);
     const span = azimuthSpan(cfg);
-    for (let r = 0; r < n; r++) {
-      const elDeg = cfg.elevationMinDeg + (n === 1 ? 0 : (r / (n - 1)) * spanEl);
+    // ★ 与 planTrajectory 同一个 tierElevations：显式层数时圈线跟着变，顶层永远画得出
+    for (const elDeg of tierElevations(cfg)) {
       const el = elDeg * DEG2RAD;
       const seg: [number, number, number][] = [];
       const count = 72;
@@ -205,7 +229,7 @@ export interface TrajPreset {
   descKey: string;
   patch: Pick<
     TrajectoryConfig,
-    'mode' | 'elevationMinDeg' | 'elevationMaxDeg' | 'bandGapDeg' | 'samplesPerRing' | 'azimuthSpanDeg'
+    'mode' | 'elevationMinDeg' | 'elevationMaxDeg' | 'bandGapDeg' | 'samplesPerRing' | 'azimuthSpanDeg' | 'tierCount'
   >;
 }
 
@@ -214,28 +238,29 @@ export const TRAJ_PRESETS: TrajPreset[] = [
     key: 'industry',
     labelKey: 'traj.presetIndustry',
     descKey: 'traj.presetIndustryDesc',
-    // 行业对标：±45° 四层、层间 30°、每圈 24 张（15° 步进，重叠 ≈81%）→ 约 84 帧
-    patch: { mode: 'spherical', elevationMinDeg: -45, elevationMaxDeg: 45, bandGapDeg: 30, samplesPerRing: 24, azimuthSpanDeg: 360 },
+    // 行业对标：±45° 四层、层间 30°、每圈 24 张（15° 步进，重叠 ≈81%）→ 约 80 帧
+    patch: { mode: 'spherical', elevationMinDeg: -45, elevationMaxDeg: 45, bandGapDeg: 30, samplesPerRing: 24, azimuthSpanDeg: 360, tierCount: 0 },
   },
   {
     key: 'full',
     labelKey: 'traj.presetFull',
     descKey: 'traj.presetFullDesc',
     // 全球面：±75° 六层、每圈 36 张 → 约 138 帧（虚拟资产无地面遮挡，可拍满两极）
-    patch: { mode: 'spherical', elevationMinDeg: -75, elevationMaxDeg: 75, bandGapDeg: 30, samplesPerRing: 36, azimuthSpanDeg: 360 },
+    patch: { mode: 'spherical', elevationMinDeg: -75, elevationMaxDeg: 75, bandGapDeg: 30, samplesPerRing: 36, azimuthSpanDeg: 360, tierCount: 0 },
   },
   {
     key: 'draft',
     labelKey: 'traj.presetDraft',
     descKey: 'traj.presetDraftDesc',
     // 草稿：±20° 双层、每圈 12 张 → 约 21 帧，只用于快速验证机位/取景，不用于正式训练
-    patch: { mode: 'spherical', elevationMinDeg: -20, elevationMaxDeg: 20, bandGapDeg: 40, samplesPerRing: 12, azimuthSpanDeg: 360 },
+    patch: { mode: 'spherical', elevationMinDeg: -20, elevationMaxDeg: 20, bandGapDeg: 40, samplesPerRing: 12, azimuthSpanDeg: 360, tierCount: 0 },
   },
 ];
 
-/** 当前配置是否与某个预设一致（UI 高亮用） */
+/** 当前配置是否与某个预设一致（UI 高亮用）：显式层数时不匹配任何预设 */
 export function matchPreset(cfg: TrajectoryConfig, p: TrajPreset): boolean {
-  return cfg.mode === p.patch.mode
+  return Number(cfg.tierCount) === 0
+    && cfg.mode === p.patch.mode
     && cfg.elevationMinDeg === p.patch.elevationMinDeg
     && cfg.elevationMaxDeg === p.patch.elevationMaxDeg
     && cfg.bandGapDeg === p.patch.bandGapDeg

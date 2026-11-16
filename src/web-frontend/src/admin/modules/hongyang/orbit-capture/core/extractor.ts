@@ -97,8 +97,13 @@ const AUTO_MIN_ACCEPT = 0.1;
  *   ★ 优先级 2：覆盖率落进行业区间
  * 只看覆盖率会出问题——被裁掉一半的画面，覆盖率照样能到 40%。
  */
-export function autoFrameStep(q: { cover: number; edgeTouch: number }): { factor: number; done: boolean } {
+export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?: number }): { factor: number; done: boolean } {
   if (q.edgeTouch > QUALITY.edgeMax) return { factor: AUTO_STEP_MAX, done: false };
+  // ★ 高瘦资产（人形）豁免：高度填充 55~95% 且不裁切 → 视为取景合格。
+  //   人形行业口径是「包围框高度填充 80~85%」，面积覆盖天然低于 15%，
+  //   继续按面积拉近会把模型顶到贴脸（P1 取景判据升级）。
+  const hf = q.heightFill ?? 0;
+  if (hf >= 0.55 && hf <= 0.95 && q.cover >= 0.06) return { factor: 1, done: true };
   if (q.cover > AUTO_OK_MAX) return { factor: AUTO_STEP_MAX, done: false };
   if (q.cover < AUTO_OK_MIN) {
     return { factor: Math.min(AUTO_STEP_MAX, Math.max(AUTO_STEP_MIN, Math.sqrt(Math.max(q.cover, 0.004) / AUTO_TARGET_COVER))), done: false };

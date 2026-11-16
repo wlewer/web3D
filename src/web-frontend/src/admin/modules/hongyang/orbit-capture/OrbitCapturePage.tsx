@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { message } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
-import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments } from './core/trajectory';
+import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj } from './core/trajectory';
 import {
   runCapture, runRigCapture, releaseFrames, aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES, type CaptureSignal,
 } from './core/extractor';
@@ -21,9 +21,14 @@ import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
-import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES } from './core/rig';
+import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras } from './core/rig';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
+import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
+import {
+  upsertProfile, makeThumb, MAX_GALLERY,
+  type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
+} from './core/profiles';
 import { useOrbitT } from './i18n';
 import './OrbitCapturePage.css';
 
@@ -38,6 +43,7 @@ const DEFAULT_TRAJ: TrajectoryConfig = {
   fibonacciCount: 200,
   radiusScale: 1, // ★ 语义：全貌安全距离 × 系数（1.0 = 刚好全貌入镜）
   azimuthSpanDeg: 360, // 360 = 整圈 / 180 = 半圈
+  tierCount: 0, // 0 = 按层间距自动推导层数；用户可在轨迹面板改成显式 2~12 层
 };
 
 const DEFAULT_OPTIONS: CaptureOptions = {
@@ -75,6 +81,10 @@ export function OrbitCapturePage() {
   const progressStartedAtRef = useRef(0);
   /** 抽帧开始瞬间的轨迹配置快照：打包时写进 metadata，避免抽帧后改参数导致素材与配置不符 */
   const captureTrajRef = useRef<TrajectoryConfig | null>(null);
+  /** ★ 开拍瞬间冻结的完整配置：档案库与 metadata.json 用同一份，避免录制后改参数导致对不上 */
+  const captureConfigRef = useRef<OcProfileSnapshot | null>(null);
+  /** 档案库重载令牌：每次录制完成 +1，抽屉里的档案列表立刻刷新 */
+  const [profileToken, setProfileToken] = useState(0);
   /** 最近 8 帧的完成时间戳：ETA 用滑动平均，避免冷启动首帧把剩余时间放大到几十分钟 */
   const frameTimesRef = useRef<number[]>([]);
   /** ★ 弹框保存下来的参数：只有底栏「开始录制」会读它，弹框本身绝不触发抽帧 */
@@ -94,7 +104,7 @@ export function OrbitCapturePage() {
   const [previewing, setPreviewing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [progress, setProgress] = useState({ done: 0, total: 0, startedAt: 0, el: 0, az: 0 });
+  const [progress, setProgress] = useState({ done: 0, total: 0, startedAt: 0, el: 0, az: 0, moment: 0, moments: 0 });
   const [frames, setFrames] = useState<CapturedFrame[]>([]);
   /** 帧的权威引用：替换批次时先 revoke 上一批缩略图 objectURL，避免 4K 批次内存泄漏 */
   const framesRef = useRef<CapturedFrame[]>([]);
@@ -115,7 +125,7 @@ export function OrbitCapturePage() {
   const [rigVer, setRigVer] = useState(0);
   /** 当前模型解析出的 glTF 动画片段（0 段 = 没有骨骼动画，4D 只能走程序化） */
   const [motions, setMotions] = useState<MotionClip[]>([]);
-  const [transformMode, setTransformMode] = useState<'none' | 'rotate' | 'translate'>('none');
+  const [transformMode, setTransformMode] = useState<'none' | 'rotate' | 'translate' | 'scale'>('none');
   const [boundsVer, setBoundsVer] = useState(0);
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   /** 第三人称执行层投影：录制中观察相机可拖拽，按 80ms 节流跟随相机刷新 */
@@ -142,10 +152,14 @@ export function OrbitCapturePage() {
 
   useEffect(() => { setProgress((p) => ({ ...p, total: plannedFrames })); }, [plannedFrames]);
   useEffect(() => { if (viewportRef.current) viewportRef.current.setGridVisible(gridOn); }, [gridOn]);
-  // 灯光强度同步（画质面板滑杆/预设 → 视口三件套灯光）
+  /** ★ 红外感应：开启后点画布里的机位 → 高亮该机位拍摄视锥（核对取景覆盖是否全面） */
+  const [irOn, setIrOn] = useState(false);
+  const toggleIr = () => setIrOn((v) => !v);
+  useEffect(() => { viewportRef.current?.setIrMode(irOn); }, [irOn]);
+  // 灯光强度同步（画质面板滑杆/预设 → 视口灯光组，含三点布光轮廓光）
   useEffect(() => {
     const l = options.lighting ?? { ambient: 1, key: 1 };
-    viewportRef.current?.setLighting(l.ambient, l.key);
+    viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
   }, [options.lighting]);
 
   // 模型加载后 / 轨迹变化时刷新「俯仰带」可视化
@@ -158,6 +172,10 @@ export function OrbitCapturePage() {
     const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
     if (recMode === '4dgs') {
       // ★ 4D 画的是「固定阵列」：N 台相机全部摆出来并固定，不是环绕轨迹 + 一台飞行相机
+      // 阵列半径：舞台模式手动米数优先
+      const dist = recSettingsRef.current.rig.radiusOverride && recSettingsRef.current.rig.radiusOverride > 0
+        ? recSettingsRef.current.rig.radiusOverride
+        : orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
       const cams = rigPoseList(recSettingsRef.current.rig, b, dist);
       vp.showRigViz(cams);
       return;
@@ -173,8 +191,15 @@ export function OrbitCapturePage() {
     message.success(t('msg.modelLoaded'));
   }, [t]);
 
+  /** 同一条加载错误在 4 秒内只弹一次（StrictMode/HMR/重复点击会叠加成一排 toast） */
+  const lastErrorRef = useRef({ msg: '', at: 0 });
   const onError = useCallback((msg: string) => {
     setModelLoading(false);
+    const now = Date.now();
+    // 会话恢复是后台行为：失败就静默回到空状态，不弹「模型加载失败」吓用户
+    if (restoringRef.current) return;
+    if (lastErrorRef.current.msg === msg && now - lastErrorRef.current.at < 4000) return;
+    lastErrorRef.current = { msg, at: now };
     message.error(`${t('msg.modelLoadFail')}: ${msg}`);
   }, [t]);
 
@@ -189,12 +214,23 @@ export function OrbitCapturePage() {
   const loadByUrl = useCallback(async () => {
     if (recording) { message.warning(t('msg.locked')); return; }
     if (!modelUrl.trim()) { message.warning(t('msg.noModel')); return; }
-    const effKind = detectKind(modelUrl.trim(), modelKind);
+    const u = modelUrl.trim();
+    const effKind = detectKind(u, modelKind);
     setModelKind(effKind);
     setModelLoading(true);
-    setCurrentModelLabel(modelUrl.split('/').pop() || modelUrl);
+    setCurrentModelLabel(u.split('/').pop() || u);
     setModelLoaded(false);
-    await viewportRef.current?.loadModel(modelUrl.trim(), effKind, modelUrl.trim());
+    await viewportRef.current?.loadModel(u, effKind, u);
+    if (viewportRef.current?.hasModel()) {
+      sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
+      void (async () => {
+        try {
+          const r = await fetch(u);
+          await cacheModelBytes(u, u.split('/').pop() || u, await r.arrayBuffer());
+        } catch { /* 恢复时在线兜底 */ }
+        persistSession();
+      })();
+    }
   }, [modelUrl, modelKind, detectKind, t, recording]);
 
   const loadByFile = useCallback(async (file: File) => {
@@ -207,6 +243,15 @@ export function OrbitCapturePage() {
     setModelLoaded(false);
     await viewportRef.current?.loadModel(url, effKind, file.name);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
+    // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
+    if (viewportRef.current?.hasModel()) {
+      const key = fileCacheKey(file.name, file.size);
+      sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
+      void (async () => {
+        try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch { /* noop */ }
+        persistSession();
+      })();
+    }
   }, [modelKind, detectKind, t, recording]);
 
   const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }) => {
@@ -219,7 +264,81 @@ export function OrbitCapturePage() {
     setCurrentModelLabel(m.name);
     setModelLoaded(false);
     await viewportRef.current?.loadModel(m.modelUrl, effKind, m.modelUrl || m.name);
+    // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
+    //   刷新/断网后从本地缓存直接恢复，不再重新选模型
+    if (viewportRef.current?.hasModel()) {
+      sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
+      void (async () => {
+        try {
+          const r = await fetch(m.modelUrl);
+          const buf = await r.arrayBuffer();
+          await cacheModelBytes(m.modelUrl, m.name, buf);
+        } catch { /* 拉不到字节就只存引用，恢复时在线兜底 */ }
+        persistSession();
+      })();
+    }
   }, [modelKind, detectKind, t, recording]);
+
+  // ── 会话持久化（参数 localStorage + 模型字节 IndexedDB，见 core/session.ts）──
+  const sessionModelRef = useRef<OcSessionModel | null>(null);
+  const persistSession = useCallback(() => {
+    saveSession({
+      model: sessionModelRef.current ?? undefined,
+      options,
+      traj,
+      rec: recSettingsRef.current,
+      recMode,
+      gridOn,
+    });
+  }, [options, traj, recMode, gridOn]);
+  // 参数变化自动保存（防抖 400ms；rec 配置由保存弹框时显式调用）
+  useEffect(() => {
+    const h = setTimeout(persistSession, 400);
+    return () => clearTimeout(h);
+  }, [persistSession]);
+
+  // ★ 挂载时恢复会话：参数直接回填，模型优先走 IndexedDB 字节缓存（断网也能恢复）
+  const restoreStartedRef = useRef(false);   // React.StrictMode 会双跑 effect，防止加载两次
+  const restoringRef = useRef(false);        // 恢复期间的错误不弹 toast（用户没主动操作）
+  useEffect(() => {
+    if (restoreStartedRef.current) return;
+    restoreStartedRef.current = true;
+    const s = loadSession();
+    if (!s) return;
+    try {
+      if (s.options) setOptionsState(s.options as CaptureOptions);
+      if (s.traj) setTraj(normalizeTraj(s.traj as TrajectoryConfig));
+      if (s.rec) recSettingsRef.current = s.rec as RecSettings;
+      if (s.recMode) setRecMode(s.recMode);
+      if (s.gridOn === false) setGridOn(false);
+    } catch { /* 快照损坏按默认走 */ }
+    const m = s.model;
+    if (!m) return;
+    sessionModelRef.current = m;
+    restoringRef.current = true;
+    void (async () => {
+      setModelLoading(true);
+      setModelLoaded(false);
+      setCurrentModelLabel(m.name);
+      setModelKind(m.kind);
+      try {
+        const cached = await getCachedModel(m.key);
+        let url = m.url ?? '';
+        if (cached) {
+          // 从本地字节构造 blob：断网/后端不在线也能恢复
+          url = URL.createObjectURL(new Blob([cached.buf], { type: 'application/octet-stream' }));
+        }
+        if (!url) { setModelLoading(false); return; }
+        // ★ 第三参必须传带扩展名的原始 hint：blob URL 没有后缀，
+        //   传展示名（Butterfly）会让 .spz 字节掉进 PLYLoader → 「PLY 解析为空」报错
+        await viewportRef.current?.loadModel(url, m.kind, m.hint ?? m.url ?? m.name);
+        if (!viewportRef.current?.hasModel()) return;
+        message.info(t('msg.sessionRestored'));
+      } catch { /* 恢复失败按空状态走，不打断使用 */ }
+      finally { restoringRef.current = false; }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /** 打包元数据：把内参/背景/相机距离 + 抽帧当时的完整轨迹配置写入，保证素材可精确复现 */
   const datasetOpts = useCallback((o: CaptureOptions) => {
@@ -238,6 +357,88 @@ export function OrbitCapturePage() {
       radiusM: b ? orbitDistance(b, snapshot, o.fovDeg ?? FOV_DEG, aspectNum(o.aspect)) : undefined,
     };
   }, [currentModelLabel, traj]);
+
+  /**
+   * ★ 录制完成 → 写模型档案（一行一模型）。
+   * 与导出 ZIP 的 metadata.json 同源：一律读开拍瞬间冻结的 captureConfigRef，
+   * 绝不读录制后被用户改动过的状态，否则「档案参数」与「实际素材」会对不上。
+   * 海报 = 首帧压缩 JPEG；网格 = 均匀抽 8 张（4D 时能覆盖不同机位而非同一台的连续时刻）。
+   */
+  const writeProfile = useCallback(async (list: CapturedFrame[], mode: '3dgs' | '4dgs') => {
+    const snap = captureConfigRef.current;
+    const model = sessionModelRef.current;
+    if (!snap || !model || list.length === 0) return;
+    try {
+      const report = buildQualityReport(list);
+      const rig = recSettingsRef.current.rig;
+      const trajCfg = snap.traj ?? traj;
+      const is4d = mode === '4dgs';
+      const lighting = snap.options?.lighting;
+      const summary: OcProfileSummary = {
+        mode,
+        trajMode: is4d ? rig.layout : trajCfg.mode,
+        tiers: is4d ? domeTierCount(rig.cameraCount, rig.tierCount) : effectiveTiers(trajCfg),
+        gapDeg: is4d
+          ? domeTierGap(rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg)
+          : effectiveBandGap(trajCfg),
+        cameras: is4d ? rigEnabledCameras(rig).length : trajCfg.samplesPerRing,
+        lighting: lighting
+          ? `${(lighting.ambient ?? 1).toFixed(1)}/${(lighting.key ?? 1).toFixed(1)}${lighting.rim ? `/${lighting.rim.toFixed(1)}` : ''}`
+          : '1.0/1.0',
+        passRate: report.passRate,
+        frames: list.length,
+      };
+      // ★ 海报/网格直接从**原图 PNG blob** 重采（640px 海报放大仍清晰；会话里的 160px 缩略图只够列表显示）
+      let poster = '';
+      const posterSrc = URL.createObjectURL(list[0].blob);
+      try { poster = await makeThumb(posterSrc, 640); } catch { /* 压图失败只丢海报 */ } finally { URL.revokeObjectURL(posterSrc); }
+      const step = Math.max(1, Math.floor(list.length / MAX_GALLERY));
+      const picks = Array.from(
+        { length: Math.min(MAX_GALLERY, list.length) },
+        (_, i) => list[i * step],
+      ).filter(Boolean);
+      const gallery = (await Promise.all(
+        picks.map(async (f) => {
+          const u = URL.createObjectURL(f.blob);
+          try { return await makeThumb(u, 224); } catch { return ''; } finally { URL.revokeObjectURL(u); }
+        }),
+      )).filter(Boolean);
+      upsertProfile({
+        modelKey: model.key,
+        name: model.name,
+        kind: model.kind,
+        hint: model.hint,
+        url: model.url,
+        snapshot: snap,
+        summary,
+        frames: list.length,
+        passRate: report.passRate,
+        poster: poster || undefined,
+        gallery,
+      });
+      setProfileToken((v) => v + 1);
+    } catch { /* 建档失败绝不阻塞录制 / 导出主链路 */ }
+  }, [traj]);
+
+  /** ★ 档案库「一键套用」：把该模型的完整参数快照还原到当前编辑态并写回会话 */
+  const applyProfile = useCallback((p: OcProfile) => {
+    const s = p.snapshot;
+    if (s.traj) setTraj(normalizeTraj(s.traj));
+    if (s.options) setOptionsState(s.options);
+    if (s.rec) recSettingsRef.current = s.rec as unknown as RecSettings;
+    if (s.recMode) setRecMode(s.recMode);
+    if (typeof s.gridOn === 'boolean') setGridOn(s.gridOn);
+    setRigVer((v) => v + 1); // 重画 3D 轨迹环 / 4D 阵列
+    saveSession({
+      model: sessionModelRef.current ?? undefined,
+      options: s.options,
+      traj: s.traj,
+      rec: s.rec,
+      recMode: s.recMode,
+      gridOn: s.gridOn,
+    });
+    message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
+  }, [t]);
 
   /**
    * ★ 4D 多机位逐时刻抽帧（真正的时间维度采集）
@@ -259,19 +460,32 @@ export function OrbitCapturePage() {
       format: rec.format, fps: rec.rig.timelineFps, transparent: rec.transparent && rec.format === 'png',
     };
     const plan = rigMomentPlan(rec.rig);
-    const dist = orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
+    // ★ 阵列半径：舞台模式填了米数则直接用（机位固定在该半径球面），否则按包围球推导
+    const dist = rec.rig.radiusOverride && rec.rig.radiusOverride > 0
+      ? rec.rig.radiusOverride
+      : orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
     const times = momentTimes(plan.moments, rec.rig.timelineFps);
     const cameras = rigPoseList(rec.rig, b, dist);
     if (cameras.length === 0) { message.warning(t('msg.noModel')); return; }
 
     cancelRef.current = { cancelled: false, paused: false, limitHit: false };
     captureTrajRef.current = { ...traj };
+    // ★ 冻结本次 4D 采集的全部配置（供模型档案与 metadata.json 复现同一套参数）
+    captureConfigRef.current = {
+      traj: { ...traj },
+      options: { ...effOpts, lighting: options.lighting ? { ...options.lighting } : undefined },
+      rec: JSON.parse(JSON.stringify(rec)) as Record<string, unknown>,
+      recMode: '4dgs',
+      gridOn,
+      boundsRadius: b.radius,
+      rigRadiusM: dist,
+    };
     progressStartedAtRef.current = Date.now();
     frameTimesRef.current = [];
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
-    setProgress({ done: 0, total: plan.frames, startedAt: progressStartedAtRef.current, el: 0, az: 0 });
+    setProgress({ done: 0, total: plan.frames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: plan.moments });
     setTransformMode('none');
     vp.setTransformMode('none');
     setPanelCollapsed(true);
@@ -305,6 +519,9 @@ export function OrbitCapturePage() {
           setProgress({
             done, total, startedAt: progressStartedAtRef.current,
             el: info.pose.elevationDeg, az: info.pose.azimuthDeg,
+            // ★ 4D 录制中把「当前时刻」显式显示出来：主画布上模型姿态随时刻变化是
+            //   时间推进（真 4D 的必要条件），不是"模型乱跳"（用户实测反馈）
+            moment: info.moment + 1, moments: plan.moments,
           });
         },
       });
@@ -325,12 +542,14 @@ export function OrbitCapturePage() {
       return;
     }
     if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
+    void writeProfile(captured, '4dgs');
     // ★ 抽帧完成立刻给出取景质检结论（覆盖 / 触边 / 模糊 / 合格率），不用等下载 ZIP
     const report = buildQualityReport(captured);
     const qa = reportSummary(report);
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
-    })}`);
+    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
     // ★ 4D 致命项：同一机位各时刻几乎没变化 = 没有时间维度，这份包不能拿去训练
     if (report.temporal?.staticScene) message.warning(t('msg.temporalStatic'));
 
@@ -396,7 +615,7 @@ export function OrbitCapturePage() {
       setPackaging(false);
       setVideoing(false);
     }
-  }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported]);
+  }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported, writeProfile, recMode, gridOn]);
 
   const startCapture = useCallback(async (override?: Partial<CaptureOptions>, rec?: RecSettings) => {
     if (recording) return; // 防重复启动
@@ -409,12 +628,22 @@ export function OrbitCapturePage() {
     const autoVideo = !!rec?.video;
     cancelRef.current = { cancelled: false, paused: false, limitHit: false };
     captureTrajRef.current = { ...traj }; // ★ 冻结本次采集的轨迹参数，供 ZIP 元数据精确复现
+    // ★ 冻结本次 3D 采集的全部配置（供模型档案与 metadata.json 复现同一套参数）
+    captureConfigRef.current = {
+      traj: { ...traj },
+      options: { ...effOpts, lighting: options.lighting ? { ...options.lighting } : undefined },
+      rec: JSON.parse(JSON.stringify(recSettingsRef.current)) as Record<string, unknown>,
+      recMode: rec?.mode ?? recMode,
+      gridOn,
+      boundsRadius: b.radius,
+      rigRadiusM: orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(effOpts.aspect)),
+    };
     progressStartedAtRef.current = Date.now();
     frameTimesRef.current = [];
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
-    setProgress({ done: 0, total: estFrames, startedAt: progressStartedAtRef.current, el: 0, az: 0 });
+    setProgress({ done: 0, total: estFrames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: 0 });
     // 录制前收起变换手柄（手柄本身拍摄时也会隐藏，这里一并复位交互状态）
     setTransformMode('none');
     vp.setTransformMode('none');
@@ -450,6 +679,7 @@ export function OrbitCapturePage() {
           setProgress({
             done, total, startedAt: progressStartedAtRef.current,
             el: pose?.elevationDeg ?? 0, az: pose?.azimuthDeg ?? 0,
+            moment: 0, moments: 0,
           });
           vp.setTrajectoryProgress(done); // 蓝色已执行机位 + 采集相机跟随
         },
@@ -474,10 +704,12 @@ export function OrbitCapturePage() {
       return; // 取消时不自动产出，避免拿半套数据误当完整数据集
     }
     if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
+    void writeProfile(captured, '3dgs');
     const qa = reportSummary(buildQualityReport(captured));
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
-    })}`);
+    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
 
     // 数据集模式：抽帧完成后自动打包 ZIP（帧图 + 完整 metadata + COLMAP sparse + 质检报告）
     if (autoZip) {
@@ -509,7 +741,7 @@ export function OrbitCapturePage() {
         }
       }
     }
-  }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin]);
+  }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin, writeProfile, recMode, gridOn]);
 
   const stopCapture = useCallback(() => {
     cancelRef.current.cancelled = true;
@@ -568,15 +800,17 @@ export function OrbitCapturePage() {
       recSettingsRef.current = { ...cur, motion: spinMotion };
       viewportRef.current?.setMotion(spinMotion);
       setAutoSpin(true);
+      setTimeout(persistSession, 0); // 自转开关也写进会话（rec 在 ref 里）
       message.info(t('msg.spinOn'));
     } else {
       const restore = savedMotionRef.current ?? defaultMotion();
       recSettingsRef.current = { ...cur, motion: restore };
       viewportRef.current?.setMotion(restore);
       setAutoSpin(false);
+      setTimeout(persistSession, 0);
       message.info(t('msg.spinOff'));
     }
-  }, [autoSpin, recording, t]);
+  }, [autoSpin, recording, t, persistSession]);
 
   /** ★ 弹框保存：写入参数快照 + 同步全局选项，关闭弹框后等待用户点「开始录制」 */
   const onRecSave = useCallback((s: RecSettings) => {
@@ -588,6 +822,8 @@ export function OrbitCapturePage() {
     setRecModalOpen(false);
     setRecMode(s.mode);
     setRigVer((v) => v + 1);
+    // rec 配置存在 ref 里（不走 React 状态），必须显式落盘才能被恢复
+    setTimeout(persistSession, 0);
     if (s.mode === '4dgs') {
       viewportRef.current?.setMotion(s.motion);
       message.success(`${t('msg.rigSaved')} · ${rigSummary(s.rig, t)}`);
@@ -595,7 +831,7 @@ export function OrbitCapturePage() {
       viewportRef.current?.setMotion({ ...s.motion, source: 'static' });
       message.success(t('msg.settingsSaved'));
     }
-  }, [t]);
+  }, [t, persistSession]);
 
   const togglePreview = useCallback(() => {
     if (recording) return; // 预览会移动采集相机，绝不能和抽帧并行
@@ -604,20 +840,22 @@ export function OrbitCapturePage() {
     if (!vp || !b) { message.warning(t('msg.noModel')); return; }
     if (previewing) {
       vp.stopPreview();
-      // 4D 预览结束：熄灭阵列闪烁灯（与录制共用同一组呼吸灯）
-      if (recMode === '4dgs') vp.setRigBlink(false);
+      // 4D 预览结束：全体机位停止闪烁（真实录制里的逐台高亮不受影响）
+      if (recMode === '4dgs') vp.setRigPreview(false);
       setPreviewing(false);
     } else {
-      // ★ 预览与真实抽帧同一套机位距离；第三人称：观察相机不动，只让蓝色采集相机绕模型飞
-      const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
       if (recMode === '4dgs') {
-        // ★ 4D 预览 ≠ 3D 预览：相机是固定的，没有"一台相机绕圈飞"的语义。
-        //   演示方式 = 每台机位在各自位置呼吸闪烁 + 依次点亮"下一个出帧"的那台，
-        //   直观传达"N 台相机同时各拍各的"（用户实测定调：闪烁蓝灯标识）。
-        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, dist));
-        vp.setRigBlink(true);
-        vp.playPreview(rigPoseList(recSettingsRef.current.rig, b, dist).map((x) => x.pose), 4);
+        // ★ 4D 预览 = 固定阵列全体同时呼吸闪烁，**没有任何相机移动、也没有"当前机位"轮转高亮**。
+        //   此前仍调用 playPreview(poses) 逐台点亮，观感就是"一台相机从下到上绕每一层"（用户实测），
+        //   那是 3D 单机绕行语义，必须彻底去掉：轮转高亮只在真实录制中有意义。
+        const rigDist = recSettingsRef.current.rig.radiusOverride && recSettingsRef.current.rig.radiusOverride > 0
+          ? recSettingsRef.current.rig.radiusOverride
+          : orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
+        vp.showRigViz(rigPoseList(recSettingsRef.current.rig, b, rigDist));
+        vp.setRigPreview(true);
       } else {
+        // 3D 预览：第三人称——观察相机不动，只让蓝色采集相机沿轨迹绕模型飞
+        const dist = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
         vp.playPreview(planTrajectory(b, traj).map((p) => scalePoseDistance(p, dist)), 12);
       }
       setPreviewing(true);
@@ -779,8 +1017,8 @@ export function OrbitCapturePage() {
     if (!recording) viewportRef.current?.resetModelTransform();
   }, [recording]);
 
-  /** 切换旋转/移动工具（再点一次收起）；录制开始前自动收起 */
-  const applyTransformMode = useCallback((m: 'none' | 'rotate' | 'translate') => {
+  /** 切换旋转/移动/缩放工具（再点一次收起）；录制开始前自动收起 */
+  const applyTransformMode = useCallback((m: 'none' | 'rotate' | 'translate' | 'scale') => {
     if (recording) return;
     const next = transformMode === m ? 'none' : m;
     setTransformMode(next);
@@ -823,8 +1061,9 @@ export function OrbitCapturePage() {
     };
     recSettingsRef.current = { ...cur, rig };
     setRigVer((v) => v + 1);
+    setTimeout(persistSession, 0); // 阵列形状也是会话参数，刷新后必须保留
     message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
-  }, [t]);
+  }, [t, persistSession]);
 
   /**
    * 诊断钩子：URL 带 ?ocdebug=1 或 localStorage.ocdebug=1 时，把视口句柄挂到 window，
@@ -851,6 +1090,8 @@ export function OrbitCapturePage() {
         onFullscreen={onFullscreen}
         spinOn={autoSpin}
         onSpinToggle={toggleAutoSpin}
+        irOn={irOn}
+        onIrToggle={toggleIr}
         t={t}
       />
 
@@ -868,10 +1109,6 @@ export function OrbitCapturePage() {
             onMotionsDetected={onMotionsDetected}
             onError={onError}
             onBoundsChanged={onBoundsChanged}
-            modelKindLabel={modelKind === 'gaussian' ? t('model.gaussian') : t('model.mesh')}
-            modelLabel={currentModelLabel}
-            emptyTitle={t('model.none')}
-            emptyHint={t('model.hint')}
             loadingText={t('model.loading')}
             frameAspect={frameAspect}
             t={t}
@@ -963,6 +1200,7 @@ export function OrbitCapturePage() {
         etaSec={etaSec}
         el={progress.el}
         az={progress.az}
+        momentText={progress.moments > 0 ? t('bar.moment', { m: progress.moment, n: progress.moments }) : ''}
         onOpenFrames={() => setDrawerOpen(true)}
         t={t}
       />
@@ -979,6 +1217,9 @@ export function OrbitCapturePage() {
         onDownloadVideo={downloadVideo}
         onExportCamZip={exportCamZip}
         onExportCamVideo={exportCamVideo}
+        activeModelKey={sessionModelRef.current?.key}
+        profileToken={profileToken}
+        onApplyProfile={applyProfile}
         t={t}
       />
 

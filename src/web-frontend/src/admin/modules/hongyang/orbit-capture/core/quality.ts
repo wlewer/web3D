@@ -30,6 +30,15 @@ export interface FrameQuality {
    * 那种包喂给训练侧等于纯噪声，必须有指标能查出来。
    */
   fingerprint?: number[];
+  /**
+   * ★ 前景包围框（人形取景判据）：
+   * heightFill = 前景包围框高度 / 画面高度——人形/高瘦资产的行业口径是
+   * 「包围框高度填充 80~85%」，面积覆盖率（cover）对高瘦资产天然偏低会误杀，
+   * 因此高瘦资产（bbox 长宽比 > 2 且 heightFill 达标）豁免 cover-small。
+   */
+  bboxW?: number;
+  bboxH?: number;
+  heightFill?: number;
 }
 
 /** 指纹网格尺寸（16×9 = 144 点：够分辨表针/手臂这类中尺度运动，内存 240 帧 ≈ 140KB） */
@@ -139,6 +148,22 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
   const mean = n ? sum / n : 0;
   const blurVar = n ? Math.max(0, sum2 / n - mean * mean) * 10000 : 0; // 缩放到易读量级
 
+  // ★ 前景包围框（人形判据）：fg mask 的最小外接矩形 → 高度填充率
+  let minX = w, maxX = -1, minY = h, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!fg[y * w + x]) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  const hasBbox = maxX >= minX && maxY >= minY;
+  const bboxW = hasBbox ? maxX - minX + 1 : 0;
+  const bboxH = hasBbox ? maxY - minY + 1 : 0;
+  const heightFill = hasBbox ? +(bboxH / h).toFixed(4) : 0;
+
   // 16×9 灰度指纹：给「同机位跨时刻是否真的在变」用（降采样后按块平均）
   const fp: number[] = [];
   for (let by = 0; by < FP_H; by++) {
@@ -158,6 +183,9 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
     edgeTouch: +(edgeTotal ? edgeFg / edgeTotal : 0).toFixed(4),
     brightness: +(brightSum / (w * h)).toFixed(4),
     blurVar: +blurVar.toFixed(1),
+    bboxW,
+    bboxH,
+    heightFill,
     fingerprint: fp,
   };
 }
@@ -165,7 +193,10 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
 /** 单帧是否合格（并给出不合格原因，便于 UI 直接说人话） */
 export function frameVerdict(q: FrameQuality): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
-  if (q.cover < QUALITY.coverMin) reasons.push('cover-small');
+  // ★ 高瘦资产豁免：包围框长宽比 > 2 且高度填充 ≥ 60% 的人形/高瘦主体，
+  //   面积覆盖率天然低于 15%（人形行业口径是高度填充 80~85%，不是面积）——不误杀。
+  const tallAsset = (q.heightFill ?? 0) >= 0.6 && (q.bboxH ?? 0) > 0 && (q.bboxH ?? 0) / Math.max(1, q.bboxW ?? 1) > 2;
+  if (q.cover < QUALITY.coverMin && !tallAsset) reasons.push('cover-small');
   if (q.cover > QUALITY.coverMax) reasons.push('cover-large');
   if (q.edgeTouch > QUALITY.edgeMax) reasons.push('edge-cut');
   if (q.blurVar < QUALITY.blurMin) reasons.push('blur');
@@ -316,14 +347,24 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
 }
 
 /** 一行摘要文案（toast / 抽屉徽标用）：覆盖 17.3~31.2% · 触边 0 帧 · 模糊 0 帧 */
-export function reportSummary(r: QualityReport): { cover: string; edge: number; blur: number; dark: number; pass: number } {
+export function reportSummary(r: QualityReport): {
+  cover: string; edge: number; blur: number; dark: number; pass: number;
+  /** ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」 */
+  top: { key: string; count: number } | null;
+} {
   const cnt = (k: string) => r.failed.filter((f) => f.reasons.includes(k)).length;
+  let top: { key: string; count: number } | null = null;
+  for (const k of ['cover-small', 'cover-large', 'edge-cut', 'blur', 'dark'] as const) {
+    const c = cnt(k);
+    if (c > (top?.count ?? 0)) top = { key: k, count: c };
+  }
   return {
     cover: `${(r.coverMin * 100).toFixed(1)}~${(r.coverMax * 100).toFixed(1)}%`,
     edge: cnt('edge-cut'),
     blur: cnt('blur'),
     dark: cnt('dark'),
     pass: r.passRate,
+    top,
   };
 }
 
