@@ -115,9 +115,9 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 已知口径问题：面积覆盖判据对人形/薄片资产天然偏低 → P0-1 待升级（§5）。
 
 ### 3.9 导出契约 ●
-- ZIP（§15.5/§6.5）：合并包 + 每机位独立包两种；内含 `COLMAP images.txt/cameras.txt`、`metadata.json`（位姿真值/fx/fy/时刻/motion_source）、帧 PNG、每机位 MP4。
-- 契约稳定：下游 4DGaussians/EasyVolcap 直接可喂。改字段必须同步 §15.5 表格。
-- 探针：`_probe_qa` 尾段 + `_probe_human`（H5 兼容两种包）。
+- ZIP（§15.5/§6.5/§26.5）：合并包 + 每机位独立包两种；内含 `COLMAP images.txt/cameras.txt`、**`transforms.json`（3D）/ `transforms_train.json`（4D，NeRF/nerfstudio/4DGaussians 兼容，camera→world 4x4 + 归一化 time）**、`metadata.json`（位姿真值/fx/fy/时刻/motion_source）、帧 PNG、每机位 MP4。
+- 契约稳定：下游 4DGaussians/EasyVolcap 直接可喂。改字段必须同步 §15.5 表格与 `_probe_transforms`。
+- 探针：`_probe_qa` 尾段 + `_probe_human`（H5 兼容两种包）+ `_probe_transforms`（15 断言）。
 
 ### 3.10 模型档案库 ★
 - `core/profiles.ts`：`OcProfile`（整套录制参数快照）localStorage 索引 + IndexedDB posters store。
@@ -211,7 +211,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_stylemap` | 4 | 视觉语义（黄蓝二分等） |
 | `_probe_preview4d` | 5 | 4D 预览语义 |
 | `_probe_ui_tidy` | 9 | UI 收纳/图标化/录制灯 |
-| **合计** | **68** | 全绿 = 基线达标 |
+| `_probe_transforms` | 15 | transforms.json（3D）/transforms_train.json（4D）NeRF 契约（camera_angle_x/正交/c2w/file_path/time） |
+| **合计** | **83** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 

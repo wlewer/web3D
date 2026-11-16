@@ -1258,3 +1258,25 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 3. **V2 再好**：自动布光 + **mask 输出**（本节③④合并）+ 自动置地
 4. **V3 再优**：回放器/流式写盘/深度正则（深度依赖①的实证结果决定做不做）
 5. **V4 顶尖**：舞台自动化 + Agent 命令总线
+
+### 26.5 V1.5-② transforms.json 落地补记（2026-11-16 上午 · 闭环验收通过）
+
+**范围**：§26.3 优先级第 2 项（零成本契约补齐）；第 1 项（4DGaussians 真训练实证）需外部 GPU 环境单列。
+
+**实现**（`core/zip.ts`，+~90 行，零新依赖）：
+1. `poseToC2W(pose)` 新增纯函数：与 `poseToColmap` 同源基向量（x 右/y 上/z 背后，OpenGL=Blender 约定），camera→world 4x4，两种格式位姿**严格同源**；
+2. 3D 静态包新增 `transforms.json`（`buildStaticTransforms`）；4D 多机位包新增 `transforms_train.json`（`buildRigTransforms`，含归一化 `time`∈[0,1] + `time_sec` + `cam_id`，合并包与每机位独立包共用 `buildRigZipBlob` 自动同享）；
+3. `camera_angle_x` = 垂直 FOV 弧度（NeRF 约定 focal=0.5·H/tan(x/2)，README 已注明）；`file_path` 无扩展名（NeRF 系 loader 自行追加后缀）；两个 README 的目录清单与 Notes 同步更新。
+
+**闭环验收（`_probe_transforms.mjs` · 15 断言全绿 · PAGE_ERRORS=0）**：
+- 3D（X Bot 草稿 22 帧）：camera_angle_x 与 fovDeg×π/180 **误差 0**；frames=frameCount=images=22；矩阵 4x4 末行 [0,0,0,1]；旋转块正交归一（R'R≈I ≤1e-4）；c2w 平移列 = metadata 逐帧 position（≤1e-4）；file_path 无扩展名且 `images/<path>.png` 全部真实存在。
+- 4D（X Bot 2 台 × 20 时刻合并包 40 帧）：frames=frameCount=images=40；唯一时刻数=20=moment_count；time∈[0,1]；cam_id 数=2=camera_count；固定机位 c2w 平移=rig.cameras[].position（≤1e-4）；dataset_type=4dgs_multicam。
+- `tsc` hongyang 0 错；`npm run build` ✓ 23.07s。
+
+**探针调试坑（记档防再踩）**：
+1. **4D 静态闸门拦截是正确行为**：Butterfly（静态 SPZ）走 4D 会被「4D 需要动态来源」拦住——前两轮探针误把它当 bug，浪费两轮；4D 探针必须用骨骼模型（X Bot 链路已验证）。
+2. **`.oc-rec-start` 是「保存并关闭」不是开拍**（toast=「采集配置已保存」）；真正开拍 = 底栏最左 `.oc-bb-start`（i18n msg.settingsSaved 已写明）。探针漏点这一步导致「永远停在 0/40」。
+3. 4D 弹框的导出方式默认可能为「每机位独立」，多下载有竞态——探针强制点「合并数据集」pill。
+4. `SKIP3D=1` 环境变量支持跳过 3D 阶段（3D 契约回归守护仍以全量轮为准）。
+
+**遗留**：§26.3 第 1 项（4DGaussians 真训练实证）待外部 GPU 环境；第 3 项 mask 输出 → V2。
