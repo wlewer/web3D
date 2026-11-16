@@ -134,6 +134,12 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 录制灯：只在相机尾部长方形闪红灯（§22.1）；底栏全面图标化，开拍按钮 `.oc-bb-start` 用 `is-recording` class 判态。
 - 第三人称视角：观察相机看「相机阵列拍模型」（★ 核心视觉规则 §13.3）。
 
+### 3.13 统一异常上报 ★（DESIGN.md §27）
+- **官方底座**：`@/core/errors/errorReporter`（全局 error/unhandledrejection 采集）→ `POST /api/v1/system/errors/report` → 后端指纹聚合入库 → 总控台巡检面板可见。**零官方文件改动，只 import。**
+- **模块接入层**：`core/diagnostics.ts`——`ocFail`（真故障：加载失败/采集中断/打包失败）与 `ocSoft`（预期降级：缓存满/海报压缩失败/恢复走兜底），component 统一 `orbit-capture/<域>`（model-load/capture/package/session/profiles/viewport/picker），message 带 `[OC·域]` 前缀。
+- **纪律**：新增任何 try/catch 必须二选一接 `ocFail`/`ocSoft`，**禁止新增静默吞错**（dispose/cleanup 类真无害除外）。
+- 探针：`_probe_diag` 6 断言（真实触发失败 → 拦截上报请求 → 断言 payload）。
+
 ---
 
 ## §4 成熟度评级：哪些已达商业顶尖级
@@ -212,7 +218,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_preview4d` | 5 | 4D 预览语义 |
 | `_probe_ui_tidy` | 9 | UI 收纳/图标化/录制灯 |
 | `_probe_transforms` | 15 | transforms.json（3D）/transforms_train.json（4D）NeRF 契约（camera_angle_x/正交/c2w/file_path/time） |
-| **合计** | **83** | 全绿 = 基线达标 |
+| `_probe_diag` | 6 | 统一异常平台接入：真实触发模型加载失败 → 拦截 POST /api/v1/system/errors/report → payload 带 component=orbit-capture/model-load + 上报后页面不崩 |
+| **合计** | **89** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）。
 

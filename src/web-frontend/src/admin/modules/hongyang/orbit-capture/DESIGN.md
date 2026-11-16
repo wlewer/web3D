@@ -1280,3 +1280,38 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 4. `SKIP3D=1` 环境变量支持跳过 3D 阶段（3D 契约回归守护仍以全量轮为准）。
 
 **遗留**：§26.3 第 1 项（4DGaussians 真训练实证）待外部 GPU 环境；第 3 项 mask 输出 → V2。
+
+---
+
+## §27 统一异常上报接入（errorReporter · 2026-11-16）
+
+**需求（用户定调）**：后台有自动巡检界面（总控台「全局感知」），所有开发的功能必须自己把异常信息抛到里面——操作功能出问题时，日志里能看到错在哪。只按官方使用的功能接入，不自建通道。
+
+### 27.1 官方底座（只 import，零官方文件改动）
+- `@/core/errors/errorReporter`：全局 error / unhandledrejection / resource 采集（main.tsx 安装）+ axios 层 api/perf 上报（admin/core/providers/axios.ts）。
+- 通道：`POST /api/v1/system/errors/report` → 后端按指纹聚合、脱敏入库 → 巡检面板 / `error.recent` 工具可见。
+- 官方纪律（继承）：绝不阻塞业务、同指纹 60s 去重、只报摘要（message 500 / stack 1200 字符）、卸载 sendBeacon 兜底。
+
+### 27.2 模块接入层 `core/diagnostics.ts`
+| API | 语义 | 用途 |
+|:--|:--|:--|
+| `ocFail(area, where, err)` | 真故障 | 必须进台账：加载失败 / 采集中断 / 打包失败 / 导出失败 |
+| `ocSoft(area, where, err)` | 预期降级 | 同样进台账但 message 带「降级」：缓存满 / 海报压缩失败 / 恢复走兜底 |
+| `ocGuardReThrow / ocGuardSoft` | 包装器 | async 边界统一「上报 + 抛/吞」语义（备用） |
+
+- component 统一 `orbit-capture/<域>`：model-load / capture / package / session / profiles / viewport / picker。
+- message 带 `[OC·域] where: 原因` 前缀 → 指纹聚合后同域同类自然归并，巡检面板按 component 过滤即得本模块全部异常。
+
+### 27.3 接线清单（24 处，全部真 catch 点）
+- **fail（9 处真故障）**：3D runCapture / 4D runRigCapture 中断；3D 自动 ZIP / 自动视频；4D 自动导出；downloadZip / downloadVideo / exportCamZip / exportCamVideo。
+- **fail（1 处）**：用户主动加载模型失败（viewport onError 唯一收口，去重弹窗逻辑保留）。
+- **soft（14 处降级）**：模型字节缓存 ×3（url/picker/file）；会话恢复 ×2（快照损坏/loadModel）；档案库 ×5（poster/gallery/writeProfile/loadProfiles/persist/putAsset/getAssets/dropAssets）；session save/load/prune ×4；picker fetchList（axios 拦截器已报原始 HTTP 错，此处补模块域上下文）；viewport spark 初始化失败（降级普通渲染）。
+- **明确不报（真无害）**：dispose/cleanup、reader.cancel、MediaRecorder stop、抽屉宽度偏好、PLY header 探测失败（返回 false 走默认判定）。
+
+### 27.4 闭环验收（`_probe_diag.mjs` · 6/6 PASS）
+1. 真实触发模型加载失败（不可达 URL）→ 捕获到 `POST /api/v1/system/errors/report`；
+2. payload：kind=error、message=`[OC·model-load] loadModel: Failed to fetch`、component=`orbit-capture/model-load`、route=`/admin/media/orbit-capture`；
+3. 上报后 `.oc-root` 存活、PAGE_ERRORS=0（上报绝不阻塞业务）。
+- `tsc` hongyang 0 错；`npm run build` ✓ 21.3s。基线断言 83 → **89**。
+
+**维护纪律（新增代码必守）**：任何新 try/catch 必须二选一接 `ocFail` / `ocSoft`；**禁止新增静默吞错**（cleanup 类除外）。
