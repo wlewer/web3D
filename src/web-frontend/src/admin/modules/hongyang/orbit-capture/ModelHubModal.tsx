@@ -66,16 +66,19 @@ export function ModelHubModal(props: ModelHubProps) {
   /** §43 加载中态：点击后立即显示遮罩（防"提交后卡住"感），成功后自动关弹窗 */
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
+  /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
+  const busyRef = useRef(false);
 
   // ★ §43：每次打开回到上传页（避免停留在上次页签）；录制中也强制 upload 页只浏览
   useEffect(() => { if (open) setTab('upload'); }, [open]);
   // 弹窗关闭时复位 busy（destroyOnClose 下组件会重建，此处兜底）
-  useEffect(() => { if (!open) setBusy(false); }, [open]);
+  useEffect(() => { if (!open) { busyRef.current = false; setBusy(false); } }, [open]);
 
   /** 统一的加载包装：显示 loading → await 结果 → 成功则关弹窗，失败保持打开 */
   const runLoad = useCallback(async (label: string, task: () => Promise<boolean>) => {
     if (locked) { message.warning(t('hub.locked')); return; }
-    if (busy) return; // 防重复提交
+    if (busyRef.current) return; // ★ §45：ref 同步锁，即时生效，杜绝 stale 闭包重复提交
+    busyRef.current = true;
     setBusyLabel(label);
     setBusy(true);
     try {
@@ -85,9 +88,10 @@ export function ModelHubModal(props: ModelHubProps) {
       ocSoft('picker', 'hub.runLoad', e);
       message.error(t('hub.loadFailGeneral'));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }, [locked, busy, onClose, t]);
+  }, [locked, onClose, t]);
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -111,9 +115,13 @@ export function ModelHubModal(props: ModelHubProps) {
     e.target.value = '';
     if (locked) { message.warning(t('hub.locked')); return; }
     if (!files.length) return;
+    // ★ §45：accept 只是对话框过滤器非强制校验（用户可切「所有文件」）→ 与 onDrop 同款 FILE_RE 校验
+    const ok = files.filter((f) => FILE_RE.test(f.name));
+    if (!ok.length) { message.warning(t('hub.badFormat')); return; }
+    if (ok.length < files.length) message.warning(t('hub.someSkipped', { n: files.length - ok.length }));
     void runLoad(t('hub.loadingModel'), async () => {
       let allOk = true;
-      for (const f of files) { const r = await onUploadFile(f); if (!r) allOk = false; }
+      for (const f of ok) { const r = await onUploadFile(f); if (!r) allOk = false; }
       return allOk;
     });
   };
@@ -236,8 +244,11 @@ function HubLibrary({ t, activeName, locked, onPick }: {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** ★ §45：搜索令牌——await 中的旧请求返回后不得覆盖新关键词的结果 */
+  const searchTokenRef = useRef(0);
 
   useEffect(() => {
+    const token = ++searchTokenRef.current;
     clearTimeout(timerRef.current);
     timerRef.current = setTimeout(async () => {
       setLoading(true); setErr('');
@@ -245,12 +256,14 @@ function HubLibrary({ t, activeName, locked, onPick }: {
         const res = await axiosInstance.get<{ data: LibItem[] }>('/models/', {
           params: { page: 1, page_size: 50, ...(keyword.trim() ? { name: keyword.trim() } : {}) },
         });
+        if (token !== searchTokenRef.current) return; // 已过期（用户又改了关键词），丢弃旧结果
         setItems((res.data?.data ?? []).filter((m) => LOADABLE.has((m.format || '').toLowerCase())));
       } catch (e) {
+        if (token !== searchTokenRef.current) return;
         ocSoft('picker', 'hub.fetchList', e);
         setErr(e instanceof Error ? e.message : String(e));
         setItems([]);
-      } finally { setLoading(false); }
+      } finally { if (token === searchTokenRef.current) setLoading(false); }
     }, 300);
     return () => clearTimeout(timerRef.current);
   }, [keyword]);

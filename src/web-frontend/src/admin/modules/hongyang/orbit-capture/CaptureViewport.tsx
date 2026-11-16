@@ -39,7 +39,8 @@ export type TransformMode = 'none' | 'rotate' | 'translate' | 'scale';
 
 export interface CaptureViewportHandle {
   /** sourceName：原始文件名/URL（blob: 链接无扩展名时用于类型判定） */
-  loadModel: (url: string, kind?: ModelKind, sourceName?: string) => Promise<void>;
+  /** 返回是否真的把本次模型挂载成功（过期/失败返回 false；§45 用返回值替代 hasModel 避免并发误判） */
+  loadModel: (url: string, kind?: ModelKind, sourceName?: string) => Promise<boolean>;
   hasModel: () => boolean;
   /** ★ §44 诊断：当前场景里实际挂载的模型对象数（正常应为 0 或 1；>1 = 换模型残留重叠） */
   getModelCount: () => number;
@@ -170,6 +171,31 @@ function disposeVizGroup(scene: THREE.Scene | null, group: THREE.Group | null): 
     if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
     else mat?.dispose?.();
   });
+}
+
+/**
+ * ★ §45：彻底释放模型对象（mesh 的 geometry/material/texture + splat 的 dispose）。
+ *   THREE.Mesh/Group 没有 dispose()，仅 removeFromParent 会漏掉 GPU buffer → 反复换模型累积显存。
+ *   SplatMesh 有自己的 dispose()，优先调用。
+ */
+function disposeModelObject(obj: THREE.Object3D | SplatMesh): void {
+  // SplatMesh / 自定义加载器可能提供 dispose
+  try { (obj as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
+  // 网格模型：递归释放 geometry + material + 纹理（贴图也在材质属性里）
+  (obj as THREE.Object3D).traverse?.((o) => {
+    const mesh = o as THREE.Mesh;
+    mesh.geometry?.dispose?.();
+    const mats = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    const list = Array.isArray(mats) ? mats : mats ? [mats] : [];
+    list.forEach((m) => {
+      // 常见贴图槽统一释放，避免纹理泄漏
+      const withMaps = m as unknown as Record<string, THREE.Texture | undefined>;
+      ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'envMap']
+        .forEach((k) => { withMaps[k]?.dispose?.(); });
+      m.dispose?.();
+    });
+  });
+  (obj as THREE.Object3D).removeFromParent();
 }
 
 /**
@@ -1080,7 +1106,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     async loadModel(url: string, kind?: ModelKind, sourceName?: string) {
       const scene = sceneRef.current;
       const spark = sparkRef.current;
-      if (!scene || !spark) return;
+      if (!scene || !spark) return false;
       // ★ §44 竞态令牌：并发换模型时，旧请求 await 回来后令牌已变 → 丢弃它，防止多个模型叠加重叠
       const token = ++loadTokenRef.current;
       setModelBusy(true);
@@ -1094,9 +1120,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           mixerRef.current = null;
           actionRef.current = null;
           clipsRef.current = [];
-          try { (modelRef.current as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
-          // splat 挂在 spark（scene 子对象）之下，scene.remove 无效 → 用 removeFromParent
-          (modelRef.current as THREE.Object3D).removeFromParent();
+          // ★ §45：splat 挂 spark 下、mesh 挂 scene 下，统一用 disposeModelObject 释放 + 摘除（含 geometry/material/纹理）
+          disposeModelObject(modelRef.current);
           modelRef.current = null;
         }
         // ★ 类型判定（修复：.ply 二义性 + blob: URL 无扩展名 → 旧探测只在 kind===undefined 时才跑，等于死代码）
@@ -1112,7 +1137,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         else if (knownMesh) isGauss = false;
         else if (!isGauss && await isGaussianPly(url)) isGauss = true; // .ply 二义性：读文件头判定
         // §44：涉文件头读取的 await 后检查令牌，过期就别再往下加载
-        if (token !== loadTokenRef.current) return;
+        if (token !== loadTokenRef.current) return false;
         const isMesh = !isGauss;
 
         modelIsGaussianRef.current = isGauss;
@@ -1154,11 +1179,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           throw new Error(t?.('msg.unsupported') ?? 'Unsupported model type');
         }
         // ★ §44 竞态核心检查：await 加载期间用户又换了模型 → 本结果已过期。
-        //   丢弃刚加载的对象（还没 add 到场景，直接 dispose 即可），绝不挂载 → 杜绝多个模型重叠。
+        //   此时对象可能已 add 到场景（1142/1152），必须彻底 dispose + 摘除，绝不残留 → 杜绝重叠 + 显存泄漏。
         if (token !== loadTokenRef.current) {
-          try { (loaded as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
-          if (isMesh) { (loaded as THREE.Object3D).removeFromParent(); }
-          return;
+          disposeModelObject(loaded);
+          return false;
         }
         // 打标记：诊断用（getModelCount 数场景里 __ocModel 对象数，正常 0/1）
         (loaded as THREE.Object3D).userData[MODEL_TAG] = true;
@@ -1197,9 +1221,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         fitCamera();
         setModelBusy(false);
         onModelLoaded?.();
+        return true; // §45：本请求确实挂载成功（供调用方替代 hasModel 判定）
       } catch (e) {
         // ★ §44：过期请求（用户已换别的模型）抛错就静默忽略，别清状态/报错干扰新请求
-        if (token !== loadTokenRef.current) return;
+        if (token !== loadTokenRef.current) return false;
         // ★ §39 真 bug：新模型加载失败时旧模型已在 1084-1093 被 dispose，但 boundsRef 仍指向旧包围球
         //   → hasModel()=false 却 getBounds() 有值，视口内部状态不自洽。显式清空 + 清可视化引用。
         boundsRef.current = null;
@@ -1209,6 +1234,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         clearRigFrustum();
         setModelBusy(false);
         onError?.(e instanceof Error ? e.message : String(e));
+        return false;
       }
     },
     hasModel: () => !!modelRef.current,

@@ -252,8 +252,8 @@ export function OrbitCapturePage() {
     setModelLoading(true);
     setCurrentModelLabel(u.split('/').pop() || u);
     setModelLoaded(false);
-    await viewportRef.current?.loadModel(u, effKind, u);
-    if (viewportRef.current?.hasModel()) {
+    const ok = await viewportRef.current?.loadModel(u, effKind, u) ?? false;
+    if (ok) {
       sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
       void (async () => {
         try {
@@ -273,10 +273,9 @@ export function OrbitCapturePage() {
     setModelLoading(true);
     setCurrentModelLabel(file.name);
     setModelLoaded(false);
-    await viewportRef.current?.loadModel(url, effKind, file.name);
+    const ok = await viewportRef.current?.loadModel(url, effKind, file.name) ?? false;
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
-    const ok = !!viewportRef.current?.hasModel();
     if (ok) {
       const key = fileCacheKey(file.name, file.size);
       sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
@@ -308,10 +307,9 @@ export function OrbitCapturePage() {
     setModelLoading(true);
     setCurrentModelLabel(m.name);
     setModelLoaded(false);
-    await viewportRef.current?.loadModel(m.modelUrl, effKind, m.modelUrl || m.name);
+    const ok = await viewportRef.current?.loadModel(m.modelUrl, effKind, m.modelUrl || m.name) ?? false;
     // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
     //   刷新/断网后从本地缓存直接恢复，不再重新选模型
-    const ok = !!viewportRef.current?.hasModel();
     if (ok) {
       sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
       void (async () => {
@@ -334,7 +332,7 @@ export function OrbitCapturePage() {
   const importUrls = useCallback(async (urls: string[]): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     if (!urls.length) return false;
-    message.info(t('hub.importing', { n: urls.length }));
+    // ★ §45：不再弹「正在导入 N 个」——弹窗 busy 遮罩已显示同样文案，避免重复提示
     let ok = 0;
     for (const u of urls) {
       const name = u.split('/').pop() || u;
@@ -415,8 +413,8 @@ export function OrbitCapturePage() {
         if (!url) { setModelLoading(false); return; }
         // ★ 第三参必须传带扩展名的原始 hint：blob URL 没有后缀，
         //   传展示名（Butterfly）会让 .spz 字节掉进 PLYLoader → 「PLY 解析为空」报错
-        await viewportRef.current?.loadModel(url, m.kind, m.hint ?? m.url ?? m.name);
-        if (!viewportRef.current?.hasModel()) return;
+        const ok = await viewportRef.current?.loadModel(url, m.kind, m.hint ?? m.url ?? m.name) ?? false;
+        if (!ok) return;
         message.info(t('msg.sessionRestored'));
       } catch (e) { ocSoft('session', 'restore loadModel', e); /* 恢复失败按空状态走，不打断使用 */ }
       finally {
@@ -542,7 +540,9 @@ export function OrbitCapturePage() {
       modelOk = await loadFromLibrary({ modelUrl: p.url, name: p.name });
     }
     viewportRef.current?.fitCamera(); // 换完模型自动取景：轨迹球完整入画
-    message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
+    // ★ §45：参数已套用但模型加载失败 → 不能弹「已套用成功」（与红色失败提示矛盾）
+    if (modelOk) message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
+    else message.warning(t('assets.appliedParamsOnly', { v: p.name || t('assets.untitled') }));
     return modelOk; // §43：模型加载失败时保持弹窗打开，让用户可见
   }, [t, loadFromLibrary, recording]);
 

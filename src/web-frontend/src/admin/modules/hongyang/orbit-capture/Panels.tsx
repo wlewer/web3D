@@ -1,7 +1,7 @@
 // 右面板：点左侧哪个按钮，显示对应布局框（模型 / 轨迹 / 画质 / 输出）。
 import { useEffect, useState, type ChangeEvent } from 'react';
 import {
-  Button, Divider, Input, InputNumber, Segmented, Select, Slider, Switch, ColorPicker, Tooltip,
+  Button, Divider, Input, InputNumber, Segmented, Select, Slider, Switch, ColorPicker, Tooltip, message,
 } from 'antd';
 import {
   LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
@@ -98,10 +98,16 @@ function Field({ label, children, hint }: { label: string; children: React.React
   );
 }
 
+/** §45：上传格式校验（与页面 OC_MODEL_FILE_RE / 弹窗 FILE_RE 一致；accept 非强制校验） */
+const MODEL_FILE_RE = /\.(glb|gltf|obj|ply|spz|splat)$/i;
+
 function ModelPanel(p: PanelProps) {
   const onFile = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
-    if (f) p.onUpload(f);
+    e.target.value = '';
+    if (!f) return;
+    if (!MODEL_FILE_RE.test(f.name)) { message.warning(p.t('hub.badFormat')); return; }
+    void p.onUpload(f);
   };
   // 两态切换：选择态（模型库 + 手动加载）⇄ 调整态（模型调整）。
   // 加载中跟随选择态；「更换模型」回到选择态；新模型加载完成自动回到调整态。

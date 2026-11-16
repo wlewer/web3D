@@ -63,24 +63,29 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
   /** animated 模式下的来源：开源案例 / 库内 glTF（一次只渲染一个列表，杜绝双滚动条） */
   const [source, setSource] = useState<'assets' | 'local'>('assets');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** ★ §45：搜索令牌——await 中的旧请求返回后不得覆盖新关键词结果 */
+  const searchTokenRef = useRef(0);
   const animated = mode === 'animated';
 
   const fetchList = async (name: string) => {
+    const token = ++searchTokenRef.current;
     setLoading(true);
     setErr('');
     try {
       const res = await axiosInstance.get<{ data: LibModel[]; total: number }>('/models/', {
         params: { page: 1, page_size: 50, ...(name.trim() ? { name: name.trim() } : {}) },
       });
+      if (token !== searchTokenRef.current) return; // 过期结果丢弃
       const allow = animated ? ANIMATABLE : LOADABLE;
       setItems((res.data?.data ?? []).filter((m) => allow.has((m.format || '').toLowerCase())));
     } catch (e) {
+      if (token !== searchTokenRef.current) return;
       // axios 拦截器已按 kind=api 报过原始 HTTP 错；这里补一条带模块域的上下文（soft：UI 有 err 态兜底）
       ocSoft('picker', 'fetchList', e);
       setErr(e instanceof Error ? e.message : String(e));
       setItems([]);
     } finally {
-      setLoading(false);
+      if (token === searchTokenRef.current) setLoading(false);
     }
   };
 
