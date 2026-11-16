@@ -21,6 +21,7 @@ import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
+import { ModelHubModal } from './ModelHubModal';
 import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './core/motion';
@@ -99,6 +100,8 @@ export function OrbitCapturePage() {
   const recSettingsRef = useRef<RecSettings>(DEFAULT_REC);
 
   const [tab, setTab] = useState<TabKey>('model');
+  /** ★ §40 模型中心弹窗开关（四页签：上传/模型库/批量导入/工作区档案）*/
+  const [hubOpen, setHubOpen] = useState(false);
   const [modelKind, setModelKind] = useState<ModelKind>('gaussian');
   const [modelUrl, setModelUrl] = useState('');
   const [modelLoading, setModelLoading] = useState(false);
@@ -314,6 +317,25 @@ export function OrbitCapturePage() {
       })();
     }
   }, [modelKind, detectKind, t, recording]);
+
+  /**
+   * ★ §40 批量 URL 导入（模型中心 IMPORT 页签）：多行 URL 串行加载。
+   *   串行而非并行——视口一次只能挂一个模型，并行会互相覆盖且 spark 累加器池冲突；
+   *   逐个走 loadFromLibrary（复用类型识别/会话缓存/异常上报全链路），最后一个成为当前模型。
+   */
+  const importUrls = useCallback(async (urls: string[]) => {
+    if (recording) { message.warning(t('msg.locked')); return; }
+    if (!urls.length) return;
+    message.info(t('hub.importing', { n: urls.length }));
+    let ok = 0;
+    for (const u of urls) {
+      const name = u.split('/').pop() || u;
+      await loadFromLibrary({ modelUrl: u, name });
+      if (viewportRef.current?.hasModel()) ok++;
+    }
+    if (ok > 0) message.success(t('hub.importDone', { ok, n: urls.length }));
+    else message.warning(t('hub.importFail'));
+  }, [loadFromLibrary, t, recording]);
 
   // ── 会话持久化（参数 localStorage + 模型字节 IndexedDB，见 core/session.ts）──
   const sessionModelRef = useRef<OcSessionModel | null>(null);
@@ -1297,6 +1319,7 @@ export function OrbitCapturePage() {
         onLoadUrl={loadByUrl}
         onUpload={loadByFile}
         onPickModel={loadFromLibrary}
+        onOpenModelHub={() => setHubOpen(true)}
         transformMode={transformMode}
         onTransformMode={applyTransformMode}
         onResetTransform={onResetTransform}
@@ -1317,6 +1340,19 @@ export function OrbitCapturePage() {
         onDownloadVideo={downloadVideo}
         viz={viz}
         onChangeViz={changeViz}
+      />
+
+      {/* ★ §40 模型中心弹窗：上传/模型库/批量导入/工作区档案，四页签统一入口 */}
+      <ModelHubModal
+        open={hubOpen}
+        onClose={() => setHubOpen(false)}
+        t={t}
+        activeName={currentModelLabel}
+        locked={recording}
+        onUploadFile={loadByFile}
+        onPickModel={loadFromLibrary}
+        onImportUrls={(urls) => void importUrls(urls)}
+        onApplyProfile={applyProfile}
       />
 
       {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}

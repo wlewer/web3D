@@ -7,6 +7,7 @@ import {
   LinkOutlined, UploadOutlined, LoadingOutlined, DownloadOutlined,
   ReloadOutlined, DragOutlined, UndoOutlined, SwapOutlined, PlayCircleOutlined,
   DoubleLeftOutlined, DoubleRightOutlined, QuestionCircleOutlined, ExpandOutlined,
+  CloudUploadOutlined,
 } from '@ant-design/icons';
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './core/types';
 import type { MotionClip } from './core/motion';
@@ -34,6 +35,8 @@ interface PanelProps {
   onUpload: (file: File) => void;
   /** 从模型库点选一个模型直接加载 */
   onPickModel: (m: LibModel) => void;
+  /** ★ §40 打开模型中心弹窗（上传/模型库/批量导入/工作区档案） */
+  onOpenModelHub: () => void;
   // 变换工具（旋转/移动/复位）
   transformMode: 'none' | 'rotate' | 'translate' | 'scale';
   onTransformMode: (m: 'none' | 'rotate' | 'translate' | 'scale') => void;
@@ -111,6 +114,10 @@ function ModelPanel(p: PanelProps) {
   const picking = !p.modelLoaded || p.modelLoading || choosing;
   return (
     <div className="oc-panel-body">
+      {/* ★ §40 模型中心统一入口：上传/模型库/批量导入/工作区档案，一处搞定「先有模型」 */}
+      <button type="button" className="oc-hub-entry" onClick={p.onOpenModelHub}>
+        <CloudUploadOutlined /> {p.t('hub.open')}
+      </button>
       {/* ① 当前模型状态：纯文本一行，无边框/划线（用户定调：面板空间别浪费） */}
       <div className="oc-current-row">
         <span className="oc-current-label">{p.t('model.current')}</span>
