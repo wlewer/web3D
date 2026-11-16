@@ -297,7 +297,7 @@ function toMeta(frames: CapturedFrame[], opts: DatasetOptions): DatasetMeta {
       trajectory: opts.trajectory ? { ...opts.trajectory } : null,
       coordinate_system: 'three.js right-handed Y-up; COLMAP q/t are world->camera',
       blur_laplacian_var: null,
-      note: 'Material-side dataset only: no SfM/3DGS training. Quality filtering (Laplacian blur / pose overlap) and masks/ are not computed in this build.',
+      note: 'Material-side dataset only: no SfM/3DGS training. Per-frame framing QA (coverage / edge / Laplacian blur / brightness) IS computed and shipped in quality_report.json; foreground alpha is embedded in transparent PNG frames when camera.has_alpha_mask=true (no separate masks/ directory).',
     },
     frames: frames.map((f, i) => {
       const p: CameraPose = f.pose;
@@ -786,7 +786,7 @@ export async function buildDatasetZip(
       '    file_path 无扩展名（loader 自行追加 .png）；transform_matrix 为 camera→world。',
       '  - 完整轨迹参数见 metadata.capture.trajectory，可据此精确复现同一批素材。',
       '  - 取景质检见 quality_report.json：主体占画面 15~75%、无触边裁切、Laplacian 方差达阈值为合格。',
-      '  - 模糊 / 空白帧质检与 masks/ 尚未实现，见 metadata.capture.note。',
+      '  - 前景 alpha 在透明 PNG 帧中（metadata.camera.has_alpha_mask=true），本包不单独输出 masks/ 目录；下游如需二值 mask 可从 alpha 通道直接提取。',
       '',
       '—— 宏阳科技 HONGYANG 独立模块，与官方开源主线零耦合 ——',
     ].join('\n'),
