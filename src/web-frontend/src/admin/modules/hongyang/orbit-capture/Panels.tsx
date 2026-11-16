@@ -512,37 +512,53 @@ function OutputPanel(p: PanelProps) {
  * 显示面板：画布可视化物理参数统一控制（用户定调：机位标记太小看不出轮廓、
  * 红外不知道点哪——大小/颜色/动作集中在一个面板，所见即所得）。
  * 改动即时生效（页面把 viz 注入视口并重建可视化），localStorage 持久化。
+ * ★ 布局铁律（用户实测反馈）：标签居左、控件居右，每项一行不跨行——
+ *   旧版 Field 上下结构把面板撑出一屏，信息密度太低。
  */
 function DisplayPanel(p: PanelProps) {
   const v = p.viz;
-  const colorRow = (label: string, key: keyof OcVizSettings, hint: string) => (
-    <Field label={label} hint={hint}>
-      <ColorPicker
-        value={v[key] as string}
-        showText
-        onChange={(c) => p.onChangeViz({ [key]: c.toHexString() } as Partial<OcVizSettings>)}
-      />
-    </Field>
+  /** 紧凑行：label(左) + "?"提示 + 控件(右)，同一行 */
+  const Row = (label: string, hint: string, ctrl: React.ReactNode) => (
+    <div className="oc-disp-row">
+      <span className="oc-disp-label">
+        {label}
+        {hint && (
+          <Tooltip title={hint} placement="right">
+            <QuestionCircleOutlined className="oc-field-q" />
+          </Tooltip>
+        )}
+      </span>
+      <span className="oc-disp-ctrl">{ctrl}</span>
+    </div>
   );
+  const slider = (min: number, max: number, step: number, key: 'markerScale' | 'pointSize' | 'lineWidth', fmt: (n: number) => string) => (
+    <>
+      <Slider
+        min={min} max={max} step={step} style={{ width: 128, margin: '0 8px 0 0' }}
+        value={v[key]}
+        onChange={(n) => p.onChangeViz({ [key]: n } as Partial<OcVizSettings>)}
+      />
+      <span className="oc-disp-val">{fmt(v[key])}</span>
+    </>
+  );
+  const colorRow = (label: string, key: 'colorIdle' | 'colorDone' | 'colorIr', hint: string) =>
+    Row(
+      label,
+      hint,
+      <ColorPicker
+        value={v[key]}
+        showText
+        size="small"
+        arrow={false}
+        onChange={(c) => p.onChangeViz({ [key]: c.toHexString() } as Partial<OcVizSettings>)}
+      />,
+    );
   return (
     <div>
-      <Field label={p.t('display.markerSize')} hint={p.t('display.markerSizeHint')}>
-        <Slider
-          min={0.5} max={6} step={0.1}
-          value={v.markerScale}
-          onChange={(n) => p.onChangeViz({ markerScale: n })}
-        />
-      </Field>
-      <Field label={p.t('display.pointSize')} hint={p.t('display.pointSizeHint')}>
-        <Slider
-          min={0.02} max={0.4} step={0.01}
-          value={v.pointSize}
-          onChange={(n) => p.onChangeViz({ pointSize: n })}
-        />
-      </Field>
-      <Field label={p.t('display.blink')} hint={p.t('display.blinkHint')}>
-        <Switch checked={v.blinkOn} onChange={(on) => p.onChangeViz({ blinkOn: on })} />
-      </Field>
+      {Row(p.t('display.markerSize'), p.t('display.markerSizeHint'), slider(0.5, 6, 0.1, 'markerScale', (n) => `${n.toFixed(1)}×`))}
+      {Row(p.t('display.lineWidth'), p.t('display.lineWidthHint'), slider(0.5, 8, 0.5, 'lineWidth', (n) => `${n}px`))}
+      {Row(p.t('display.pointSize'), p.t('display.pointSizeHint'), slider(0.02, 0.4, 0.01, 'pointSize', (n) => n.toFixed(2)))}
+      {Row(p.t('display.blink'), p.t('display.blinkHint'), <Switch size="small" checked={v.blinkOn} onChange={(on) => p.onChangeViz({ blinkOn: on })} />)}
       {colorRow(p.t('display.colorIdle'), 'colorIdle', p.t('display.colorIdleHint'))}
       {colorRow(p.t('display.colorDone'), 'colorDone', p.t('display.colorDoneHint'))}
       {colorRow(p.t('display.colorIr'), 'colorIr', p.t('display.colorIrHint'))}

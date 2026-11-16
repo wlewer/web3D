@@ -865,10 +865,13 @@ export function OrbitCapturePage() {
       viewportRef.current?.setMotion(s.motion);
       message.success(`${t('msg.rigSaved')} · ${rigSummary(s.rig, t)}`);
     } else {
-      viewportRef.current?.setMotion({ ...s.motion, source: 'static' });
+      // ★ 3D 保存绝不冻结画布动画：静止只发生在真正开拍瞬间（startCapture 显式切 static，
+      //   抽完在 finally 里恢复）。之前「保存即冻结」是过度防御——用户只是改个分辨率/画幅，
+      //   动态模型就僵在半空，预览全废（用户实测反馈）。这里主动恢复骨骼 clip 播放。
+      if (!autoSpin && motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
       message.success(t('msg.settingsSaved'));
     }
-  }, [t, persistSession]);
+  }, [t, persistSession, autoSpin, motions]);
 
   const togglePreview = useCallback(() => {
     if (recording) return; // 预览会移动采集相机，绝不能和抽帧并行

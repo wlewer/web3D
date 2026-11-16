@@ -8,6 +8,9 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
@@ -479,6 +482,29 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const rigMarkerGroupsRef = useRef<THREE.Group[]>([]);
   // ★ 可视化设置（显示面板可调）：标记大小/轨迹点大小/呼吸闪烁/三色语义。页面注入，绘制函数读 ref。
   const vizSetRef = useRef<OcVizSettings>(loadVizSettings());
+  /** Line2 粗线材质登记表：窗口 resize 时同步 resolution（否则粗线会拉伸/消失），重建可视化时清空 */
+  const vizLineMatsRef = useRef<LineMaterial[]>([]);
+  /**
+   * ★ 环绕线构建器（统一入口）：粗细由显示面板 lineWidth 控制。
+   * WebGL 的 LineBasicMaterial.lineWidth 在主流平台恒为 1px（规格如此，不是 bug），
+   * 所以「真粗线」必须走 three 的 Line2/LineMaterial（屏幕像素宽）；
+   * lineWidth ≤ 1.3 时退回 LineBasic 省一条着色器开销，视觉等价。
+   */
+  const buildVizLine = (positions: Float32Array, color: THREE.Color | number, opacity: number): THREE.Object3D => {
+    const w = vizSetRef.current.lineWidth;
+    if (w <= 1.3) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      return new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+    }
+    const geo = new LineGeometry();
+    geo.setPositions(Array.from(positions));
+    const mat = new LineMaterial({ color, transparent: true, opacity, linewidth: w });
+    const el = rendererRef.current?.domElement;
+    mat.resolution.set(el?.clientWidth ?? 1280, el?.clientHeight ?? 720);
+    vizLineMatsRef.current.push(mat);
+    return new Line2(geo, mat);
+  };
   // ★ 视口内部真实状态：加载中 spinner 据此渲染（不依赖页面 state 跨组件同步）
   const [modelBusy, setModelBusy] = useState(false);
   const tcRef = useRef<TransformControls | null>(null); // 旋转/移动变换手柄（官方编辑器同款）
@@ -780,6 +806,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         cameraRef.current.aspect = w / h;
         cameraRef.current.updateProjectionMatrix();
         rendererRef.current.setSize(w, h);
+        // ★ Line2 粗线材质按屏幕像素取宽：尺寸变了必须同步 resolution，否则粗线错位/消失
+        for (const m of vizLineMatsRef.current) m.resolution.set(w, h);
       }
     });
     ro.observe(container);
@@ -1163,8 +1191,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     showTrajectoryViz(poses: CameraPose[], rings?: [number, number, number][][]) {
       const scene = sceneRef.current;
       if (!scene) return;
-      // 先清旧对象（含 GPU 资源），避免反复改轨迹时几何体泄漏
+      // 先清旧对象（含 GPU 资源），避免反复改轨迹时几何体泄漏；粗线材质登记表同步清空
       disposeVizGroup(scene, vizRef.current);
+      vizLineMatsRef.current = [];
       const group = new THREE.Group();
       const pts = new Float32Array(poses.length * 3);
       poses.forEach((p, i) => {
@@ -1178,18 +1207,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const vs = vizSetRef.current;
       const idleCol = vizColor(vs.colorIdle, VIZ_AMBER);
       group.add(new THREE.Points(g, new THREE.PointsMaterial({ color: idleCol, size: vs.pointSize, sizeAttenuation: true })));
-      const lineGeo = new THREE.BufferGeometry();
-      lineGeo.setAttribute('position', new THREE.BufferAttribute(pts.slice(), 3));
-      group.add(new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: idleCol, transparent: true, opacity: 0.18 })));
+      // 计划轨迹连线：粗细由显示面板「环绕线粗细」控制（Line2 真粗线）
+      group.add(buildVizLine(pts.slice(), idleCol, 0.18));
 
       // 俯仰带圈线（穹顶骨架）：同为「待拍色」系，避免把「计划轨迹」误读成蓝色执行
       for (const ring of rings ?? []) {
         if (ring.length < 2) continue;
         const arr = new Float32Array(ring.length * 3);
         ring.forEach((p, i) => { arr[i * 3] = p[0]; arr[i * 3 + 1] = p[1]; arr[i * 3 + 2] = p[2]; });
-        const rg = new THREE.BufferGeometry();
-        rg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-        group.add(new THREE.Line(rg, new THREE.LineBasicMaterial({ color: idleCol, transparent: true, opacity: 0.1 })));
+        group.add(buildVizLine(arr, idleCol, 0.1));
       }
 
       // 蓝色 = 已执行抽帧：drawRange 随进度增长，叠加在黄色计划点上（点径 = 采样点 × 1.1 保持比例感）
@@ -1243,6 +1269,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const scene = sceneRef.current;
       if (!scene) return;
       disposeVizGroup(scene, vizRef.current);
+      vizLineMatsRef.current = [];
       const group = new THREE.Group();
       const radius = boundsRef.current?.radius ?? 1;
       const vs = vizSetRef.current;
@@ -1295,10 +1322,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           }
           const lg = new THREE.BufferGeometry();
           lg.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-          group.add(new THREE.Line(lg, new THREE.LineBasicMaterial({
-            color: vizColor(vs.colorDone, VIZ_BLUE), transparent: true,
-            opacity: layer.length < 3 ? 0.1 : 0.14 + 0.04 * li,
-          })));
+          group.add(buildVizLine(arr, vizColor(vs.colorDone, VIZ_BLUE), layer.length < 3 ? 0.1 : 0.14 + 0.04 * li));
           li++;
         }
         rigRingsRef.current = li;
@@ -1338,6 +1362,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         // ★ 显示设置诊断：标记缩放 + 首台标记前面色（探针验证大小/颜色改动真实生效）
         markerScale: vizSetRef.current.markerScale,
         frameColor: first ? '#' + first.frame.toString(16).padStart(6, '0') : null,
+        // ★ 线宽/粗线诊断：lineW=当前设置值，fatLines=场景里 Line2 真粗线材质数（>0 即粗线已生效）
+        lineW: vizSetRef.current.lineWidth,
+        fatLines: vizLineMatsRef.current.length,
+        // ★ 动态模型诊断：motionSource ≠ static 即动画在播（探针验证「保存 3D 参数不再冻结」）
+        motionSource: motionRef.current.source,
       };
     },
     /** 录制/预览中开启机位闪烁灯；关闭时把整机恢复到正确状态色（已拍/待拍/当前） */

@@ -1030,6 +1030,20 @@
   transition: color 0.15s ease;
 }
 .oc-field-q:hover { color: #4da3ff; }
+/* ===== 显示面板紧凑行（用户定调：标签居左控件居右，每项一行不跨行） ===== */
+.oc-disp-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; min-height: 30px;
+}
+.oc-disp-row + .oc-disp-row { border-top: 1px solid rgba(255, 255, 255, 0.05); }
+.oc-disp-label {
+  font-size: 12px; color: #9fb0c0;
+  display: flex; align-items: center; gap: 5px;
+  white-space: nowrap; flex: 1; min-width: 0;
+}
+.oc-disp-ctrl { display: flex; align-items: center; flex-shrink: 0; }
+.oc-disp-ctrl .ant-slider { margin: 0; }
+.oc-disp-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
 /* 距离系数当前值（滑杆右侧，替代原来的整行 hint 文本） */
 .oc-radius-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
 

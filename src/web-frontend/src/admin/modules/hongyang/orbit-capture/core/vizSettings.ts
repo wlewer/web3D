@@ -4,6 +4,7 @@
 // 这里把「可视化物理参数」统一成一个设置对象，显示面板可调、localStorage 持久化：
 //   · markerScale   机位标记整体缩放（× 模型半径自动尺寸）
 //   · pointSize     3D 轨迹采样点直径（世界单位）
+//   · lineWidth     环绕线/层圈线粗细（屏幕像素；>1.3 走 Line2 真粗线，否则 1px LineBasic）
 //   · blinkOn       录制呼吸闪烁（动作开关）
 //   · colorIdle     待拍机位 / 轨迹与圈线颜色（琥珀）
 //   · colorDone     已执行 / 采集相机颜色（蓝）
@@ -17,6 +18,8 @@ export interface OcVizSettings {
   markerScale: number;
   /** 3D 轨迹采样点直径（世界单位，默认 0.12——旧 0.06 在大场景里就是一个像素点） */
   pointSize: number;
+  /** 环绕线/俯仰带圈线/4D 分层圈线的粗细（屏幕像素，默认 2——WebGL 的 LineBasic 恒 1px，粗线走 Line2） */
+  lineWidth: number;
   /** 录制呼吸闪烁开关（false = 尾灯常亮不呼吸） */
   blinkOn: boolean;
   /** 待拍机位 / 轨迹与圈线颜色（hex 字符串） */
@@ -30,6 +33,7 @@ export interface OcVizSettings {
 export const DEFAULT_VIZ_SETTINGS: OcVizSettings = {
   markerScale: 2,
   pointSize: 0.12,
+  lineWidth: 2,
   blinkOn: true,
   colorIdle: '#ffb547',
   colorDone: '#2f81f7',
@@ -49,6 +53,7 @@ function normalize(raw: unknown): OcVizSettings {
   return {
     markerScale: num(r.markerScale, DEFAULT_VIZ_SETTINGS.markerScale, 0.5, 6),
     pointSize: num(r.pointSize, DEFAULT_VIZ_SETTINGS.pointSize, 0.02, 0.4),
+    lineWidth: num(r.lineWidth, DEFAULT_VIZ_SETTINGS.lineWidth, 0.5, 8),
     blinkOn: typeof r.blinkOn === 'boolean' ? r.blinkOn : DEFAULT_VIZ_SETTINGS.blinkOn,
     colorIdle: col(r.colorIdle, DEFAULT_VIZ_SETTINGS.colorIdle),
     colorDone: col(r.colorDone, DEFAULT_VIZ_SETTINGS.colorDone),
