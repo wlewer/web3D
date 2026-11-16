@@ -1197,6 +1197,12 @@
 .oc-assets-ops button:hover { color: #eaf0f6; border-color: #2f81f7; }
 .oc-assets-ops button.is-apply { color: #7ee0a8; }
 .oc-assets-ops button.is-apply:hover { border-color: #46c882; }
+/* ★ 优质标签（标星）：金色星 = 素材标准 / 训练效果好，列表置顶 */
+.oc-assets-ops button.is-star-btn.on { color: #ffd166; border-color: rgba(255, 209, 102, 0.5); background: rgba(255, 209, 102, 0.1); }
+.oc-assets-star { color: #ffd166; font-size: 11px; flex-shrink: 0; }
+.oc-assets-row.is-starred { border-color: rgba(255, 209, 102, 0.35); }
+.oc-assets-star-btn { color: #9fb0c0; }
+.oc-assets-star-btn.on { color: #ffd166; border-color: rgba(255, 209, 102, 0.5); }
 
 /* ===== L2 海报网格 / L3 详情导航 ===== */
 .oc-assets-nav { display: flex; align-items: center; gap: 8px; padding-bottom: 4px;

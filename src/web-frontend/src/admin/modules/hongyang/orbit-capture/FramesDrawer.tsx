@@ -35,13 +35,15 @@ interface Props {
   profileToken?: number;
   /** 档案库：一键套用该模型的完整参数快照 */
   onApplyProfile?: (p: OcProfile) => void;
+  /** ★ 优质标签开关：标星档案列表置顶（素材标准 / 训练效果好） */
+  onToggleStar?: (id: string, starred: boolean) => void;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
 export function FramesDrawer({
   open, onClose, frames, packaging, videoing, videoSupport,
   onDownloadZip, onDownloadVideo, onExportCamZip, onExportCamVideo,
-  activeModelKey, profileToken, onApplyProfile, t,
+  activeModelKey, profileToken, onApplyProfile, onToggleStar, t,
 }: Props) {
   // ★ hook 顺序铁律：所有 hook 必须在任何提前 return 之前调用完毕。
   //   否则 open false→true 时 hook 数量变化 → React「Rendered more hooks」→ 抽屉整个不渲染。
@@ -158,7 +160,7 @@ export function FramesDrawer({
 
       {tab === 'assets' ? (
         <AssetLibrary t={t} activeModelKey={activeModelKey} refreshToken={profileToken}
-          onApply={(p) => onApplyProfile?.(p)} />
+          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)} />
       ) : !hasFrames ? (
         /* ★ 空态紧凑 + 一键跳「模型档案」：不再是一整块空白 + 悬空导出条 */
         <div className="oc-drawer-empty">

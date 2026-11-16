@@ -77,6 +77,13 @@ export interface OcProfile {
   runs: OcProfileRun[];
   summary: OcProfileSummary;
   snapshot: OcProfileSnapshot;
+  /**
+   * ★ 优质标签（用户手动标星）：表示「这套素材标准、训练效果好」——
+   *   以后给同类模型取景时优先参考这套参数/轨迹。标星档案在列表置顶排序。
+   */
+  starred?: boolean;
+  /** 标星时间（同分按新旧排序用） */
+  starredAt?: number;
 }
 
 export interface ProfileInput {
@@ -243,6 +250,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     runs,
     summary: input.summary,
     snapshot: input.snapshot,
+    // ★ 标星是用户决策：重新采集（覆盖 summary/snapshot）绝不能弄丢「优质」标记
+    starred: prev?.starred,
+    starredAt: prev?.starredAt,
   };
 
   if (idx >= 0) list[idx] = profile;
@@ -276,8 +286,30 @@ export function removeProfile(id: string): OcProfile[] {
   return rest;
 }
 
-/** 详情只读核对：物理层高（米）= 阵列半径 × (sin 上层俯仰 − sin 下层俯仰) */
-export function physicalTierHeight(snapshot: OcProfileSnapshot, gapDeg: number): number | null {
+/**
+ * ★ 优质标签开关：素材标准 / 训练效果好的模型打星，列表置顶、详情挂徽标。
+ * 纯本地决策，返回更新后的完整列表（与 removeProfile 同口径）。
+ */
+export function setProfileStarred(id: string, starred: boolean): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], starred, starredAt: starred ? Date.now() : undefined };
+    persist(list);
+  }
+  return list;
+}
+
+/** 列表排序口径：标星置顶（新标在前）→ 按最近更新 */
+export function sortProfiles(list: OcProfile[]): OcProfile[] {
+  return [...list].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    if (a.starred && b.starred) return (b.starredAt ?? 0) - (a.starredAt ?? 0);
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/** 详情只读核对：物理层高（米）= 阵列半径 × (sin 上层俯仰 − sin 下层俯仰) */export function physicalTierHeight(snapshot: OcProfileSnapshot, gapDeg: number): number | null {
   const r = snapshot.rigRadiusM;
   if (!r || !isFinite(r) || r <= 0 || !isFinite(gapDeg) || gapDeg <= 0) return null;
   return r * Math.sin((gapDeg * Math.PI) / 180);

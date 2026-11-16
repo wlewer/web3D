@@ -27,7 +27,7 @@ import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion } from './
 import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
 import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import {
-  upsertProfile, makeThumb, MAX_GALLERY,
+  upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
 } from './core/profiles';
 import { useOrbitT } from './i18n';
@@ -452,7 +452,8 @@ export function OrbitCapturePage() {
     } catch (e) { ocSoft('profiles', 'writeProfile', e); /* 建档失败绝不阻塞录制 / 导出主链路 */ }
   }, [traj]);
 
-  /** ★ 档案库「一键套用」：把该模型的完整参数快照还原到当前编辑态并写回会话 */
+  /** ★ 档案库「一键套用」：参数快照还原 + 模型不一致时连模型一起加载 + 自动取景。
+   *  套用的意义是「完整复现那一次标准采集」——只回填参数、模型还是别的，等于没套用。 */
   const applyProfile = useCallback((p: OcProfile) => {
     const s = p.snapshot;
     if (s.traj) setTraj(normalizeTraj(s.traj));
@@ -469,8 +470,18 @@ export function OrbitCapturePage() {
       recMode: s.recMode,
       gridOn: s.gridOn,
     });
+    // ★ 模型不一致 → 连模型一起换（复用 loadFromLibrary 全链路：缓存/会话/上报零改动）。
+    //   没有可用 url（纯本地文件档案）就保留当前模型，只套参数并明确提示。
+    const sameModel = sessionModelRef.current?.key === p.modelKey;
+    if (!sameModel && p.url) {
+      void loadFromLibrary({ modelUrl: p.url, name: p.name }).then(() => {
+        viewportRef.current?.fitCamera(); // 换完模型自动取景：轨迹球完整入画
+      });
+    } else {
+      viewportRef.current?.fitCamera();
+    }
     message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
-  }, [t]);
+  }, [t, loadFromLibrary]);
 
   /**
    * ★ 4D 多机位逐时刻抽帧（真正的时间维度采集）
@@ -1295,6 +1306,10 @@ export function OrbitCapturePage() {
         activeModelKey={sessionModelRef.current?.key}
         profileToken={profileToken}
         onApplyProfile={applyProfile}
+        onToggleStar={(id, v) => {
+          setProfileStarred(id, v);
+          setProfileToken((x) => x + 1); // 触发档案库重载（置顶排序立即生效）
+        }}
         t={t}
       />
 

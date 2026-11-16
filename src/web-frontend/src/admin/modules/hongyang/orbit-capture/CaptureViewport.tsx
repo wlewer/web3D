@@ -283,12 +283,23 @@ function makeRigMarker(size: number, frontHex?: string): {
   const fg = new THREE.BufferGeometry();
   fg.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
   const frameMat = new THREE.LineBasicMaterial({ color: front, transparent: true, opacity: 0.38 });
-  g.add(new THREE.LineSegments(fg, frameMat));
+  const frameLines = new THREE.LineSegments(fg, frameMat);
+  // ★ 红外拾取修正：LineSegments 默认按 raycaster.params.Line.threshold（=1 世界单位！）
+  //   的「粗管」参与射线检测 —— 点上层机位时视线先擦到近处下层标记的视框线，命中错机位
+  //   （用户实测「点第二圈显示底部视锥」）。线框只做视觉不做拾取，拾取交给 body/core/隐形球。
+  frameLines.raycast = () => { /* 拾取禁用 */ };
+  g.add(frameLines);
 
   const coreMat = new THREE.MeshBasicMaterial({ color: front, transparent: true, opacity: 0.45 });
   const core = new THREE.Mesh(new THREE.SphereGeometry(s * 0.26, 10, 8), coreMat);
   core.position.z = s * 0.95;
   g.add(core);
+
+  // ★ 隐形拾取球：把「点中机位」的容错半径放大到机身 1.8×（标记小的时候肉眼很难点准）。
+  //   opacity 0 + depthWrite false + colorWrite false = 完全不可见但参与射线检测。
+  const proxyMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
+  const proxy = new THREE.Mesh(new THREE.SphereGeometry(s * 1.8, 8, 6), proxyMat);
+  g.add(proxy);
   g.traverse((o) => { o.renderOrder = 3; });
 
   const applyBlue = (st: RigMarkerState): void => {
@@ -469,6 +480,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const rafRef = useRef<number>(0);
   const previewStopRef = useRef(false);
   const sparkFailedRef = useRef(false);
+  // ★ spark 失败自动恢复（修复「模型莫名消失」）：旧实现 spark.update 一次瞬态失败
+  //   （抽帧争抢 / WebGL 抖动 / 上下文短暂丢失）就永久闩锁降级为普通渲染 —— 而普通
+  //   renderer 画不出 splat 高斯模型 → 模型从此隐身但网格线还在（轨迹环仍可见），
+  //   用户看来就是「改参数 / 切轨迹后模型不见了」。改为：连续 8 帧失败才降级，
+  //   成功一帧立即复位；降级期间每 ~2s 自动重试一次（成功即恢复 splat 渲染）。
+  const sparkFailCountRef = useRef(0);
+  const sparkRetryTickRef = useRef(0);
   const modelIsGaussianRef = useRef(false);
   const renderingLockRef = useRef(false); // 帧同步锁：防 spark.update() 异步堆积耗尽累加器池（SparkViewer 同款防护）
   const sparkQueueRef = useRef<Promise<void>>(Promise.resolve()); // Spark 渲染串行队列（animate 与 captureFrame 共用）
@@ -514,8 +532,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const [guideSize, setGuideSize] = useState<{ w: number; h: number } | null>(null);
 
   /** ★ 红外感应：清除当前高亮视锥（点空白 / 关闭模式 / 重建阵列时调用） */
+  const irIdxRef = useRef(-1);
   const clearRigFrustum = (): void => {
     const scene = sceneRef.current;
+    irIdxRef.current = -1;
     if (irGroupRef.current && scene) {
       disposeVizGroup(scene, irGroupRef.current);
       irGroupRef.current = null;
@@ -533,6 +553,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     const pose = vizPosesRef.current[idx];
     if (!scene || !pose) return;
     clearRigFrustum();
+    irIdxRef.current = idx; // ★ 诊断：当前红外视锥对应第几台机位（探针验证点击↔视锥一一对应）
     const irCol = vizColor(vizSetRef.current.colorIr, VIZ_IR); // 红外色可调（显示面板）
     const P = new THREE.Vector3(...pose.position);
     const dir = new THREE.Vector3(...pose.target).sub(P).normalize();
@@ -784,15 +805,41 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       //   只读 refs，不依赖 state，挂在首帧闭包里也不会读到过期值。
       syncLiveMotion();
       if (modelIsGaussianRef.current && sparkRef.current && !sparkFailedRef.current && !renderingLockRef.current) {
-        // 帧同步锁 + 串行队列：前一次 spark.update 未完成则本帧走普通渲染（对齐项目 SparkViewer 已验证范式）
+        // 帧同步锁 + 串行队列：前一次 spark.update 未完成则本帧走普通渲染（对齐项目 SparkViewer 同款防护）
         renderingLockRef.current = true;
         sparkQueueRef.current = sparkQueueRef.current
           .then(() => {
             const sp = sparkRef.current!;
             return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
           })
-          .catch((e) => { sparkFailedRef.current = true; ocSoft('viewport', 'spark init/update（降级普通渲染）', e); })
+          // ★ 成功一帧即复位：瞬态失败（抽帧争抢等）下一帧自动重试，不再永久隐身模型
+          .then(() => { sparkFailCountRef.current = 0; sparkFailedRef.current = false; })
+          .catch((e) => {
+            sparkFailCountRef.current += 1;
+            // 连续 8 帧真失败才降级（隔离瞬态抖动）；降级也要留痕
+            if (sparkFailCountRef.current >= 8 && !sparkFailedRef.current) {
+              sparkFailedRef.current = true;
+              ocSoft('viewport', 'spark 连续多帧失败（临时降级普通渲染，将自动重试恢复）', e);
+            }
+          })
           .finally(() => { renderingLockRef.current = false; });
+      } else if (modelIsGaussianRef.current && sparkRef.current && sparkFailedRef.current && !renderingLockRef.current) {
+        // ★ 降级期间每 ~2s（120 帧）静默重试一次：成功即自动恢复 splat 渲染（上下文恢复 / 瞬态故障自愈）
+        sparkRetryTickRef.current += 1;
+        if (sparkRetryTickRef.current >= 120) {
+          sparkRetryTickRef.current = 0;
+          renderingLockRef.current = true;
+          sparkQueueRef.current = sparkQueueRef.current
+            .then(() => {
+              const sp = sparkRef.current!;
+              return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam));
+            })
+            .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
+            .catch(() => { /* 重试失败保持降级，不刷日志 */ })
+            .finally(() => { renderingLockRef.current = false; });
+        } else {
+          r.render(sc, cam);
+        }
       } else {
         r.render(sc, cam);
       }
@@ -827,6 +874,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         -((e.clientY - rect.top) / rect.height) * 2 + 1,
       );
       raycaster.setFromCamera(ndc, camera);
+      // ★ 阈值钳制：three 默认 Line/Points 射线阈值 = 1 世界单位，在这个尺度的场景里
+      //   等于把所有标记的线都变成 1 单位粗的可点区 → 点上层命中下层（牛头不对马嘴）。
+      //   标记拾取只靠 Mesh（机身/光点/隐形球），线与点不参与。
+      raycaster.params.Line.threshold = 0.001;
+      raycaster.params.Points.threshold = 0.001;
       const targets = rigMarkerGroupsRef.current;
       if (targets.length === 0) return;
       const hits = raycaster.intersectObjects(targets, true);
@@ -1016,6 +1068,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         const isMesh = !isGauss;
 
         modelIsGaussianRef.current = isGauss;
+        // ★ 新模型 = 新的 spark 会话：清掉旧失败闩锁（旧模型把 spark 搞挂不代表新模型也不行）
+        sparkFailedRef.current = false;
+        sparkFailCountRef.current = 0;
+        sparkRetryTickRef.current = 0;
         onModelKindDetected?.(isGauss ? 'gaussian' : 'mesh');
 
         let loaded: THREE.Object3D | SplatMesh;
@@ -1359,6 +1415,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         blueFrames: cols.filter((c) => c.frame === VIZ_BLUE || c.frame === VIZ_BLUE_BRIGHT).length,
         irOn: irModeRef.current,
         irShown: irGroupRef.current !== null,
+        irIdx: irIdxRef.current,
         // ★ 显示设置诊断：标记缩放 + 首台标记前面色（探针验证大小/颜色改动真实生效）
         markerScale: vizSetRef.current.markerScale,
         frameColor: first ? '#' + first.frame.toString(16).padStart(6, '0') : null,
