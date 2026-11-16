@@ -10,7 +10,7 @@ import {
   PauseCircleOutlined, PlayCircleOutlined, StopFilled,
   RadarChartOutlined, SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
 } from '@ant-design/icons';
-import type { AspectRatio, TrajectoryMode } from './core/types';
+import type { AspectRatio } from './core/types';
 
 export type TabKey = 'model' | 'trajectory' | 'quality' | 'output' | 'display';
 
@@ -134,8 +134,13 @@ export function TopCapsule(props: {
 }
 
 export function BottomBar(props: {
-  /** 当前采集方式（只读展示；选择入口在轨迹面板） */
-  mode: TrajectoryMode;
+  /**
+   * ★ 采集方式快捷切换（用户定调：球体/平面两个图标直接点，不用跑去右侧面板）：
+   *   与右侧「轨迹」面板读写同一个状态源 —— 3DGS=traj.mode / 4DGS=阵列形状，
+   *   不存在"两处改、枚举不一致"（旧 pill 翻车的根因是独立枚举，不是双入口本身）。
+   */
+  capMode: 'horizontal' | 'spherical';
+  onCapModeChange: (m: 'horizontal' | 'spherical') => void;
   previewing: boolean;
   onPreviewToggle: () => void;
   recording: boolean;
@@ -156,7 +161,7 @@ export function BottomBar(props: {
   t: (k: string) => string;
 }) {
   const {
-    mode, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
+    capMode, onCapModeChange, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
     paused, onPauseToggle, done, total, etaSec, el, az, momentText, onOpenFrames, t,
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
@@ -195,19 +200,33 @@ export function BottomBar(props: {
       </Tooltip>
       <div className="oc-cap-group">
         {/*
-         * ★ 只读展示当前采集方式（不做第二套开关）：
-         *   模式的唯一选择入口在右侧「轨迹」面板（平面环绕 / 球面环绕 + 分布），
-         *   底栏提供两个可点 pill 会造成"同一选择两处改、枚举还不一致"的混乱（用户实测反馈）。
-         *   ★ 图标语义：球面 = 网格球体；平面 = 单圈环线（hover 显示完整名称）。
+         * ★ 采集方式快捷切换：两个图标直接点（环形=平面环绕 / 地球=球面环绕）。
+         *   当前项蓝色高亮 + 底衬，另一项灰态 hover 提亮；录制中禁点（参数统一锁定）。
+         *   状态源与右侧轨迹面板完全同源（3DGS=traj.mode / 4DGS=阵列形状），两处永远一致。
          */}
-        <Tooltip title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}>
-          <span
-            className="oc-cap-icon"
-            title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
-            style={{ color: '#c7d0da', cursor: 'default', fontSize: 15 }}
+        <Tooltip title={t('traj.horizontal')}>
+          <button
+            type="button"
+            className={'oc-cap-icon' + (capMode === 'horizontal' ? ' is-active' : '')}
+            title={t('traj.horizontal')}
+            disabled={recording}
+            style={{ color: capMode === 'horizontal' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
+            onClick={() => onCapModeChange('horizontal')}
           >
-            {mode === 'horizontal' ? <Loading3QuartersOutlined /> : <GlobalOutlined />}
-          </span>
+            <Loading3QuartersOutlined />
+          </button>
+        </Tooltip>
+        <Tooltip title={t('traj.spherical')}>
+          <button
+            type="button"
+            className={'oc-cap-icon' + (capMode === 'spherical' ? ' is-active' : '')}
+            title={t('traj.spherical')}
+            disabled={recording}
+            style={{ color: capMode === 'spherical' ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
+            onClick={() => onCapModeChange('spherical')}
+          >
+            <GlobalOutlined />
+          </button>
         </Tooltip>
       </div>
       <div className="oc-bb-sep" />

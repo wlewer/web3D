@@ -1121,6 +1121,24 @@ export function OrbitCapturePage() {
   }, [t, persistSession]);
 
   /**
+   * ★ 底栏「平面/球面」快捷切换（用户定调：两个图标直接点，不用去右侧面板）：
+   *   显示值与写入目标和轨迹面板完全同源 —— 3DGS 写 traj.mode（fibonacci 归为球面族显示）、
+   *   4DGS 写阵列形状（ring→平面 / dome→球面），与 TrajectoryPanel 的 Segmented 行为逐字对齐。
+   *   录制中统一守卫禁写，与 setTrajSafe 同一纪律。
+   */
+  const capMode: 'horizontal' | 'spherical' = recMode === '4dgs'
+    ? (rigBrief.layout === 'ring' ? 'horizontal' : 'spherical')
+    : (traj.mode === 'fibonacci' ? 'spherical' : traj.mode);
+  const onCapModeChange = useCallback((m: 'horizontal' | 'spherical') => {
+    if (recording) return;
+    if (recMode === '4dgs') {
+      setRigLayoutStyle(m === 'horizontal' ? 'plane' : 'sphere');
+      return;
+    }
+    setTrajSafe({ ...traj, mode: m });
+  }, [recording, recMode, traj, setTrajSafe, setRigLayoutStyle]);
+
+  /**
    * 诊断钩子：URL 带 ?ocdebug=1 或 localStorage.ocdebug=1 时，把视口句柄挂到 window，
    * 供自动化回归读取「画布上到底摆了几台机位、正在拍第几台」等真实状态。
    * 用 localStorage 是因为登录跳转可能丢掉 URL 参数；每次 effect 都检查（modelLoaded/rigVer 变化会重跑）。
@@ -1273,7 +1291,8 @@ export function OrbitCapturePage() {
 
       {/* 底栏录制条：最左第一个 = 开始录制（唯一开拍入口） */}
       <BottomBar
-        mode={traj.mode}
+        capMode={capMode}
+        onCapModeChange={onCapModeChange}
         previewing={previewing}
         onPreviewToggle={togglePreview}
         recording={recording}
