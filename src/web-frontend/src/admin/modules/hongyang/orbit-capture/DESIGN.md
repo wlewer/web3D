@@ -1825,3 +1825,33 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 3. **异步加载返回"我的结果"**：`hasModel()` 是全局状态，并发时会误判；让 load 返回本次请求是否成功，才是正确的完成信号。
 4. **失败提示要单一且一致**：底层已报失败时，上层别再报成功；参数部分成功要用专门的"部分成功"文案。
 5. **资源释放要成组**：removeFromParent 只摘节点，mesh 的 geometry/material/纹理要显式 dispose；封装成统一函数避免遗漏。
+
+---
+
+## §46 二轮审查 —— §45 修复引入的风险复核（2026-11-16 夜 · 用户"再次分析审查"）
+
+用户要求二轮审查。我通读 + 独立 Agent 交叉核查（含 spark 源码），确认上轮 §45 修复引入/遗漏的 4 条真问题并全部修复；同时**排除了几个看似严重但实为非问题的疑点**。
+
+### 46.1 修复的 4 条真问题
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1 | `computeObjectBounds` 抛错时 `modelRef` 已指向坏对象（1189 赋值在前），catch 没 dispose/没置 null → 坏模型残留场景，`hasModel()=true` 但 `getBounds()=null` | try 外 `pendingLoaded` 引用尽早登记；catch里 `disposeModelObject(pendingLoaded)` + `modelRef=null` |
+| 2 | 卸载 cleanup 仍在用旧式 `dispose?.()`（mesh 无此方法 → 空操作），§45 声明「3 处统一」实际只有 2 处 | cleanup 改用 `disposeModelObject` |
+| 3 | 变换模式下换模型失败：detach 后 transformModeRef 未复位、helper 未隐藏 → 幽灵手柄 + 页面按钮再点反向关闭 | 新增 `onTransformLost` 回调；catch 里收起手柄 + transformModeRef='none' + 通知页面复位 state |
+| 4 | `ModelLibraryPicker` 两处本地导入 onChange 无格式校验（§45 只修了 onBrowse/Panels），accept 可切「所有文件」选坏文件 | 加 `LOCAL_IMPORT_RE`（glb/gltf）+ warning |
+
+### 46.2 排除的疑点（审查价值同样重要）
+- **splat 双释放**：SplatMesh extends Object3D 非 Mesh，traverse 对它有 geometry/material 为空，disposeModelObject 的 traverse 是空操作；splat 纹理由自身 dispose() 释放，不重复。渲染循环 removeFromParent 后不再访问。非 bug。
+- **boolean 全路径**：6 个 return 点均显式返回 boolean，`?? false` 仅在 ref 空时兜底。非 bug。
+- **applyProfile 两条提示**：红色「根因」+ 黄色「本次部分成功」，语义分层不是重复，符合 §45 纪律 4。非 bug。
+- **ref 锁 + destroyOnClose**：busy/busyRef 在顶层组件，destroyOnClose 只销毁 Modal children，顶层不卸载。非 bug。
+- **搜索令牌卸载清理**：卸载时 pending 请求 setState 是 React 18 无害 no-op，无警告无泄漏。非 bug（保持现状，不过度工程化）。
+
+### 46.3 验收
+`_probe_codequality46` **7/7 PASS**：坏 glTF 加载返回 false + 场景 count=0 + hasModel=false + getBounds=null + 变换手柄收起(tcObject=false/helper 隐藏) + 页面按钮复位 + 无错误。回归全绿：q45 9/9、race 5/5、modelhub 12/12。`tsc` 本模块 0 错 + build 通过。探针基线 225 → 232。
+
+### 46.4 纪律
+1. **异步失败要回滚全部副作用**：赋值引用（modelRef）后若后续步骤可能抛错，catch 必须 dispose + 置 null，否则"部分成功"状态不自洽。
+2. **失败路径也要复位 UI 状态机**：成功路径 re-attach 工具，失败路径就必须 detach + 复位工具 state，并通过回调同步页面（防幽灵手柄/反向点击）。
+3. **声明与实现要对账**：文档说「3 处统一」就要 grep 确认真的 3 处——审查要核对声明的落地完整性。
+4. **可疑点先查框架事实再定 bug**：splat 继承关系、React 18 setState 行为等，查证后排除，避免为不存在的"bug"过度改动。

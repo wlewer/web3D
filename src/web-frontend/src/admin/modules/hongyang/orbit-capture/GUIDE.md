@@ -11,7 +11,7 @@
 
 1. **先读边界**：DESIGN.md **§12**（范围边界：只做「训练前素材生产」，不做训练/SfM/评估）+ **§13**（视觉语义铁律：黄/蓝二色、第三人称视角、开拍入口唯一）。任何新功能先过 §12.2 判定规则，不通过就不做。
 2. **再读地图**：本文档 §2（文件地图）+ §3（功能清单）。
-3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **225 断言**，按 §7 表分项求和；含 §37~§45 新增探针），再动手改代码。
+3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **232 断言**，按 §7 表分项求和；含 §37~§46 新增探针），再动手改代码。
 4. **改完验收**：新功能必须带探针实测（不允许「应该没问题」），通过后更新 DESIGN.md 补记 + 按本文档 §8 提交。
 
 **三条铁律（违反即返工）**：
@@ -255,7 +255,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
 - 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
 
-**✅ 探针基线**：225 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`/`_probe_ui_fix43`/`_probe_race_loadmodel`/`_probe_codequality45`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
+**✅ 探针基线**：232 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`/`_probe_ui_fix43`/`_probe_race_loadmodel`/`_probe_codequality45`/`_probe_codequality46`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
 
 ---
 
@@ -357,7 +357,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_ui_fix43` | 8 | §43 卡片无边框+反馈闭环：gap5px/无card容器/名称叠海报absolute/加载busy遮罩/成功后自动关弹窗/本地上传同样关/无错误 |
 | `_probe_race_loadmodel` | 5 | §44 换模型并发竞态：单次count1/并发两次count1(延迟2.5s强制重叠窗口)/连续三次count1/hasModel一致/无错误；对照实验禁用令牌→count2复现 |
 | `_probe_codequality45` | 9 | §45 工具调用质量复核：loadModel返回true/false/.txt被拦截+提示/连点仅1遮罩+模型数1/搜索令牌无崩溃/无错误 |
-| **合计** | **225** | 全绿 = 基线达标（按上方 31 行分项实测求和）|
+| `_probe_codequality46` | 7 | §46 二轮审查：坏模型返回false+场景count0+hasModel false+getBounds null+变换手柄收起+页面按钮复位+无错误 |
+| **合计** | **232** | 全绿 = 基线达标（按上方 32 行分项实测求和）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
@@ -409,6 +410,6 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - [ ] 读 DESIGN.md §12（边界）+ §13（视觉语义）+ §15.5（ZIP 契约）
 - [ ] 读本文档 §2 文件地图 + §3 功能细节
 - [ ] 启动前端 dev server，人工过一遍：加载模型 → 3D 采集 → 4D 采集 → IR 点击 → 抽屉 → 档案库 → ZIP 导出
-- [ ] 跑活跃探针确认 225 断言全绿（§7 表，按分项求和）
+- [ ] 跑活跃探针确认 232 断言全绿（§7 表，按分项求和）
 - [ ] 新功能先过 §1 判定规则 → 设计写进 DESIGN.md 新小节 → 编码 → 写探针实测 → `tsc -b` + `npm run build` → feat/docs 分离提交 → PR
 - [ ] 改 ZIP 契约字段时同步 §15.5 表格与 `_probe_qa` 断言
