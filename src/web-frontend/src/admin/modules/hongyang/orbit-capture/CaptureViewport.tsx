@@ -41,6 +41,8 @@ export interface CaptureViewportHandle {
   /** sourceName：原始文件名/URL（blob: 链接无扩展名时用于类型判定） */
   loadModel: (url: string, kind?: ModelKind, sourceName?: string) => Promise<void>;
   hasModel: () => boolean;
+  /** ★ §44 诊断：当前场景里实际挂载的模型对象数（正常应为 0 或 1；>1 = 换模型残留重叠） */
+  getModelCount: () => number;
   getBounds: () => ModelBounds | null;
   fitCamera: () => void;
   // ── 4D 动态来源（骨骼动画 / 程序化）──
@@ -430,6 +432,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const axisXRef = useRef<THREE.Line | null>(null); // 红 X 轴（官方 SuperSplat 同款世界坐标面板）
   const axisZRef = useRef<THREE.Line | null>(null); // 蓝 Z 轴
   const modelRef = useRef<THREE.Object3D | SplatMesh | null>(null);
+  /** ★ §44 加载竞态令牌：每次 loadModel 递增；await 回来后若令牌已变，说明用户又发了新请求，丢弃旧结果防重叠 */
+  const loadTokenRef = useRef(0);
+  const MODEL_TAG = '__ocModel'; // 模型对象标记，便于诊断数场景里到底挂了几个
   const boundsRef = useRef<ModelBounds | null>(null);
   // ── 动态来源（4D 的时间维度）──
   /** glTF 骨骼动画混合器（只有带 animations 的 glb/gltf 才会有） */
@@ -1076,6 +1081,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const scene = sceneRef.current;
       const spark = sparkRef.current;
       if (!scene || !spark) return;
+      // ★ §44 竞态令牌：并发换模型时，旧请求 await 回来后令牌已变 → 丢弃它，防止多个模型叠加重叠
+      const token = ++loadTokenRef.current;
       setModelBusy(true);
       try {
         if (modelRef.current) {
@@ -1104,6 +1111,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         if (knownSplat) isGauss = true;
         else if (knownMesh) isGauss = false;
         else if (!isGauss && await isGaussianPly(url)) isGauss = true; // .ply 二义性：读文件头判定
+        // §44：涉文件头读取的 await 后检查令牌，过期就别再往下加载
+        if (token !== loadTokenRef.current) return;
         const isMesh = !isGauss;
 
         modelIsGaussianRef.current = isGauss;
@@ -1144,6 +1153,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         } else {
           throw new Error(t?.('msg.unsupported') ?? 'Unsupported model type');
         }
+        // ★ §44 竞态核心检查：await 加载期间用户又换了模型 → 本结果已过期。
+        //   丢弃刚加载的对象（还没 add 到场景，直接 dispose 即可），绝不挂载 → 杜绝多个模型重叠。
+        if (token !== loadTokenRef.current) {
+          try { (loaded as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
+          if (isMesh) { (loaded as THREE.Object3D).removeFromParent(); }
+          return;
+        }
+        // 打标记：诊断用（getModelCount 数场景里 __ocModel 对象数，正常 0/1）
+        (loaded as THREE.Object3D).userData[MODEL_TAG] = true;
         modelRef.current = loaded;
         // ★ §37：换模型前 detach 了手柄，这里若为变换模式必须重 attach 到新模型，
         //   否则手柄消失（用户得手动切一次模式才回来）。内联 setTransformMode 的非 none 分支
@@ -1180,6 +1198,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         setModelBusy(false);
         onModelLoaded?.();
       } catch (e) {
+        // ★ §44：过期请求（用户已换别的模型）抛错就静默忽略，别清状态/报错干扰新请求
+        if (token !== loadTokenRef.current) return;
         // ★ §39 真 bug：新模型加载失败时旧模型已在 1084-1093 被 dispose，但 boundsRef 仍指向旧包围球
         //   → hasModel()=false 却 getBounds() 有值，视口内部状态不自洽。显式清空 + 清可视化引用。
         boundsRef.current = null;
@@ -1192,6 +1212,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       }
     },
     hasModel: () => !!modelRef.current,
+    getModelCount: () => {
+      // 数 scene 与 spark 两棵子树里带 __ocModel 标记的对象（mesh 挂 scene，splat 挂 spark）
+      let n = 0;
+      const walk = (root: THREE.Object3D) => root.traverse((o) => { if (o.userData?.[MODEL_TAG]) n++; });
+      if (sceneRef.current) walk(sceneRef.current);
+      return n;
+    },
     getBounds: () => boundsRef.current,
     fitCamera,
     setMotion(m: MotionSettings) {
