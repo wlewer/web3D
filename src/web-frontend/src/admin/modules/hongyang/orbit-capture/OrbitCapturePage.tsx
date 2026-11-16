@@ -216,7 +216,9 @@ export function OrbitCapturePage() {
     setModelLoading(false);
     setModelLoaded(true);
     setCurrentModelLabel((u) => u || t('model.none'));
-    message.success(t('msg.modelLoaded'));
+    // ★ §41 真 bug：会话恢复时这里弹「模型已加载」，恢复 IIFE 末尾又弹「已恢复上次模型」，
+    //   两条 toast 叠加 = 用户截图的「老提示这个问题」。恢复场景抑制这条通用提示，只保留专属那条。
+    if (!restoringRef.current) message.success(t('msg.modelLoaded'));
   }, [t]);
 
   /** 同一条加载错误在 4 秒内只弹一次（StrictMode/HMR/重复点击会叠加成一排 toast） */

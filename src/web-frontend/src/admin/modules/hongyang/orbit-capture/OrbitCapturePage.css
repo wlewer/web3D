@@ -519,7 +519,8 @@
    ② 机位清单搬进独立抽屉 → 弹框高度不随 16/24 台膨胀；
    ③ 兜底 max-height + 隐藏滚动条（scrollbar-width:none / ::-webkit-scrollbar 0），
       极端小屏仍可滚，但视觉上永远干净，不会出现截图中那条侧边滚动条。 */
-.oc-rec-wrap .ant-modal { top: 5vh; padding-bottom: 0; }
+/* §41：去掉 top:5vh，配合 Modal centered 垂直居中，不再遮挡顶部画幅胶囊 */
+.oc-rec-wrap .ant-modal { padding-bottom: 0; }
 .oc-rec-body {
   display: flex; flex-direction: column; gap: 5px; padding: 2px 0 0;
   max-height: calc(100vh - 132px);
@@ -1179,44 +1180,44 @@
   border: 1px solid rgba(120,160,220,.22);
   border-radius: 16px; box-shadow: 0 24px 70px rgba(0,0,0,.55);
 }
-.oc-hub-wrap .ant-modal-header { background: transparent; border-bottom: 1px solid rgba(120,160,220,.1); padding: 16px 22px; }
+.oc-hub-wrap .ant-modal-header { background: transparent; border-bottom: 1px solid rgba(120,160,220,.1); padding: 12px 18px; }
 .oc-hub-wrap .ant-modal-title { color: #eaf0f6; font-size: 15px; }
 .oc-hub-wrap .ant-modal-close { color: #9fb0c0; top: 12px; }
-.oc-hub-wrap .ant-modal-body { padding: 18px 22px 22px; }
+.oc-hub-wrap .ant-modal-body { padding: 14px 18px 16px; }
 .oc-hub-title { display: flex; align-items: center; gap: 12px; }
 .oc-hub-lock { font-size: 11px; color: #ffb347; background: rgba(255,179,71,.1); border: 1px solid rgba(255,179,71,.3); border-radius: 4px; padding: 2px 7px; font-weight: 400; }
 
 .oc-hub-tabs {
-  display: flex; gap: 6px; padding: 4px; margin-bottom: 18px;
-  background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 10px;
+  display: flex; gap: 4px; padding: 3px; margin-bottom: 12px;
+  background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 9px;
 }
 .oc-hub-tab {
-  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 9px 6px; border: none; border-radius: 7px; background: transparent;
-  color: #9fb0c0; font-size: 13px; cursor: pointer; transition: background .15s, color .15s;
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 7px 4px; border: none; border-radius: 6px; background: transparent;
+  color: #9fb0c0; font-size: 12px; cursor: pointer; transition: background .15s, color .15s;
 }
 .oc-hub-tab:hover { color: #d5dde6; background: rgba(120,160,220,.08); }
 .oc-hub-tab.is-active { background: rgba(47,129,247,.18); color: #6fb2ff; font-weight: 600; }
-.oc-hub-body { min-height: 320px; max-height: calc(100vh - 220px); overflow: hidden; }
+.oc-hub-body { min-height: 260px; max-height: calc(100vh - 200px); overflow: hidden; }
 
 /* UPLOAD */
 .oc-hub-drop {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  min-height: 250px; border: 2px dashed rgba(120,160,220,.32); border-radius: 14px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 190px; border: 2px dashed rgba(120,160,220,.32); border-radius: 12px;
   background: rgba(20,27,36,.5); transition: border-color .15s, background .15s;
 }
 .oc-hub-drop.is-over { border-color: #4da3ff; background: rgba(47,129,247,.12); }
 .oc-hub-drop.is-locked { opacity: .5; }
-.oc-hub-drop-icon { font-size: 54px; color: #4da3ff; }
-.oc-hub-drop-title { color: #eaf0f6; font-size: 17px; font-weight: 600; }
-.oc-hub-drop-sub { color: #7d8ea0; font-size: 12px; letter-spacing: .5px; }
+.oc-hub-drop-icon { font-size: 44px; color: #4da3ff; }
+.oc-hub-drop-title { color: #eaf0f6; font-size: 16px; font-weight: 600; }
+.oc-hub-drop-sub { color: #7d8ea0; font-size: 11px; letter-spacing: .5px; }
 .oc-hub-browse {
-  display: inline-flex; align-items: center; gap: 7px; margin-top: 6px;
-  padding: 8px 18px; border: 1px solid rgba(47,129,247,.5); border-radius: 8px;
-  color: #6fb2ff; font-size: 13px; cursor: pointer; transition: background .15s;
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
+  padding: 6px 15px; border: 1px solid rgba(47,129,247,.5); border-radius: 7px;
+  color: #6fb2ff; font-size: 12px; cursor: pointer; transition: background .15s;
 }
 .oc-hub-browse:hover { background: rgba(47,129,247,.16); }
-.oc-hub-tip { margin-top: 14px; color: #7d8ea0; font-size: 12px; text-align: center; line-height: 1.6; }
+.oc-hub-tip { margin-top: 10px; color: #7d8ea0; font-size: 11px; text-align: center; line-height: 1.5; }
 
 /* LIBRARY / WORKSPACES */
 .oc-hub-library { display: flex; flex-direction: column; gap: 12px; height: 100%; }
@@ -1226,7 +1227,7 @@
 .oc-hub-status.oc-hub-err { color: #ff8f8f; }
 .oc-hub-grid {
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
-  overflow-y: auto; padding: 2px; max-height: 320px;
+  overflow-y: auto; padding: 2px; max-height: 260px;
   scrollbar-width: thin; scrollbar-color: rgba(120,160,220,.25) transparent;
 }
 .oc-hub-card {

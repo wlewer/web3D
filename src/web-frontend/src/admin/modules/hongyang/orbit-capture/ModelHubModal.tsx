@@ -107,7 +107,7 @@ export function ModelHubModal(props: ModelHubProps) {
       open={open}
       onCancel={onClose}
       footer={null}
-      width={660}
+      width={560}
       centered
       className="oc-hub-modal"
       wrapClassName="oc-hub-wrap"

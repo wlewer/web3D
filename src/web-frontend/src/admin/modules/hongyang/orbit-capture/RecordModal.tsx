@@ -519,6 +519,8 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
         // ★ 宽度固定：切 3DGS/4DGS 页签时弹框不跳宽（跳宽本身就是"乱"的一大来源）
         width={560}
         wrapClassName="oc-rec-wrap"
+        // ★ §41：居中显示（原 top:5vh 偏上，遮挡顶部画幅胶囊面板 —— 用户实测反馈）
+        centered
         maskClosable
         // ★ 顶部「录制设置」标题栏去掉（用户实测：浪费一整行）——页签直接顶到最上面，
         //   关闭 X 仍保留；各页签/按钮的语义已自解释
