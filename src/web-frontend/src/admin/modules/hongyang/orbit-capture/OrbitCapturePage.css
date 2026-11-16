@@ -1184,11 +1184,11 @@
 .oc-hub-wrap .ant-modal-title { color: #eaf0f6; font-size: 15px; }
 .oc-hub-wrap .ant-modal-close { color: #9fb0c0; top: 12px; }
 .oc-hub-wrap .ant-modal-body { padding: 14px 18px 16px; }
-.oc-hub-title { display: flex; align-items: center; gap: 12px; }
-.oc-hub-lock { font-size: 11px; color: #ffb347; background: rgba(255,179,71,.1); border: 1px solid rgba(255,179,71,.3); border-radius: 4px; padding: 2px 7px; font-weight: 400; }
+/* ★ §42：标题行移除后，tabs 顶部留出关闭 X 的空间（X 浮在右上角） */
+.oc-hub-lock { font-size: 12px; flex: 0 0 auto; padding: 0 4px; }
 
 .oc-hub-tabs {
-  display: flex; gap: 4px; padding: 3px; margin-bottom: 12px;
+  display: flex; align-items: center; gap: 4px; padding: 3px; margin: 8px 26px 12px 0;
   background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 9px;
 }
 .oc-hub-tab {
@@ -1226,31 +1226,37 @@
 .oc-hub-status { display: flex; justify-content: center; padding: 40px 0; color: #7d8ea0; font-size: 13px; }
 .oc-hub-status.oc-hub-err { color: #ff8f8f; }
 .oc-hub-grid {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
-  overflow-y: auto; padding: 2px; max-height: 260px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+  overflow-y: auto; padding: 2px; max-height: 280px;
   scrollbar-width: thin; scrollbar-color: rgba(120,160,220,.25) transparent;
 }
 .oc-hub-card {
-  display: flex; flex-direction: column; gap: 6px; padding: 8px;
-  background: rgba(9,13,19,.55); border: 1px solid rgba(120,160,220,.12); border-radius: 10px;
+  display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  background: rgba(9,13,19,.55); border: 1px solid rgba(120,160,220,.12); border-radius: 9px;
   transition: border-color .15s;
 }
 .oc-hub-card:hover { border-color: rgba(120,160,220,.32); }
 .oc-hub-card.is-active { border-color: #4da3ff; box-shadow: 0 0 0 1px rgba(77,163,255,.25); }
+/* ★ §42：海报即按钮（原生 button，无边框内边距），中央 ➕ 悬浮点击直接添加 */
 .oc-hub-poster {
-  display: flex; align-items: center; justify-content: center;
+  position: relative; display: flex; align-items: center; justify-content: center;
+  width: 100%; padding: 0; border: none;
   aspect-ratio: 4/3; border-radius: 6px; overflow: hidden;
-  background: linear-gradient(150deg, #212b36, #141b24); color: #4a5a6b; font-size: 32px;
+  background: linear-gradient(150deg, #212b36, #141b24); color: #4a5a6b; font-size: 28px;
+  cursor: pointer;
 }
+.oc-hub-poster-btn:disabled { cursor: not-allowed; opacity: .6; }
 .oc-hub-poster img { width: 100%; height: 100%; object-fit: cover; }
-.oc-hub-card-name { color: #c7d0da; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oc-hub-add {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  padding: 5px; border: 1px solid rgba(47,129,247,.35); border-radius: 6px;
-  background: rgba(47,129,247,.1); color: #6fb2ff; font-size: 12px; cursor: pointer;
+/* 中央 ➕：常态淡显（可发现），hover 高亮放大 */
+.oc-hub-poster-plus {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(6, 10, 16, .28); color: #fff; font-size: 26px;
+  opacity: .55; transition: opacity .15s, background .15s, font-size .15s;
 }
-.oc-hub-add:hover:not(:disabled) { background: rgba(47,129,247,.2); }
-.oc-hub-add:disabled { opacity: .4; cursor: not-allowed; }
+.oc-hub-poster-btn:hover:not(:disabled) .oc-hub-poster-plus {
+  opacity: 1; background: rgba(47,129,247,.35); font-size: 32px;
+}
+.oc-hub-card-name { color: #c7d0da; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-hub-library .ant-empty { margin: auto; }
 .oc-hub-library .ant-empty-description { color: #7d8ea0 !important; font-size: 12px; }
 

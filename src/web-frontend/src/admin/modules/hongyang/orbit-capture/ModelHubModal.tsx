@@ -111,12 +111,8 @@ export function ModelHubModal(props: ModelHubProps) {
       centered
       className="oc-hub-modal"
       wrapClassName="oc-hub-wrap"
-      title={
-        <div className="oc-hub-title">
-          <span>{t('hub.title')}</span>
-          {locked && <span className="oc-hub-lock">{t('hub.locked')}</span>}
-        </div>
-      }
+      // ★ §42：去掉标题行（用户实测：浪费一整行），页签本身已自解释；关闭 X 由 antd 保留
+      title={undefined}
       destroyOnClose
     >
       <div className="oc-hub-tabs">
@@ -130,6 +126,7 @@ export function ModelHubModal(props: ModelHubProps) {
             {x.icon} {x.label}
           </button>
         ))}
+        {locked && <span className="oc-hub-lock" title={t('hub.locked')}>🔒</span>}
       </div>
 
       <div className="oc-hub-body">
@@ -227,16 +224,15 @@ function HubLibrary({ t, activeName, locked, onPick }: {
       <div className="oc-hub-grid">
         {items.map((m) => (
           <div key={m.id} className={'oc-hub-card' + (activeName === m.name ? ' is-active' : '')}>
-            <div className="oc-hub-poster">
-              {m.thumbnailUrl ? <img src={m.thumbnailUrl} alt="" loading="lazy" /> : <AppstoreOutlined />}
-            </div>
-            <div className="oc-hub-card-name" title={m.name}>{m.name}</div>
+            {/* ★ §42：海报即按钮——中央 ➕ 点击直接添加，去掉底部文字按钮省空间（对齐官方交互） */}
             <Tooltip title={locked ? t('hub.locked') : t('hub.addToStage')}>
-              <button type="button" className="oc-hub-add" disabled={locked}
+              <button type="button" className="oc-hub-poster oc-hub-poster-btn" disabled={locked}
                 onClick={() => onPick({ modelUrl: m.modelUrl, name: m.name })}>
-                <PlusOutlined /> {t('hub.add')}
+                {m.thumbnailUrl ? <img src={m.thumbnailUrl} alt="" loading="lazy" /> : <AppstoreOutlined />}
+                <span className="oc-hub-poster-plus"><PlusOutlined /></span>
               </button>
             </Tooltip>
+            <div className="oc-hub-card-name" title={m.name}>{m.name}</div>
           </div>
         ))}
       </div>
@@ -277,17 +273,16 @@ function HubWorkspaces({ t, activeName, locked, onApply }: {
       <div className="oc-hub-grid">
         {filtered.map((p) => (
           <div key={p.id} className={'oc-hub-card' + (activeName === p.name ? ' is-active' : '')}>
-            <div className="oc-hub-poster">
-              {posters[p.id]
-                ? <img src={posters[p.id]} alt="" loading="lazy" />
-                : p.thumbnailUrl ? <img src={p.thumbnailUrl} alt="" loading="lazy" /> : <FolderOpenOutlined />}
-            </div>
-            <div className="oc-hub-card-name" title={p.name}>{p.name}</div>
+            {/* ★ §42：海报即按钮——中央套用图标点击直接还原，去掉底部文字按钮 */}
             <Tooltip title={locked ? t('hub.locked') : t('hub.applyProfile')}>
-              <button type="button" className="oc-hub-add" disabled={locked} onClick={() => onApply(p)}>
-                <CheckCircleFilled /> {t('hub.apply')}
+              <button type="button" className="oc-hub-poster oc-hub-poster-btn" disabled={locked} onClick={() => onApply(p)}>
+                {posters[p.id]
+                  ? <img src={posters[p.id]} alt="" loading="lazy" />
+                  : p.thumbnailUrl ? <img src={p.thumbnailUrl} alt="" loading="lazy" /> : <FolderOpenOutlined />}
+                <span className="oc-hub-poster-plus"><CheckCircleFilled /></span>
               </button>
             </Tooltip>
+            <div className="oc-hub-card-name" title={p.name}>{p.name}</div>
           </div>
         ))}
       </div>
