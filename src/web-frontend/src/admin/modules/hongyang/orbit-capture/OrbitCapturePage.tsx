@@ -102,6 +102,8 @@ export function OrbitCapturePage() {
   const [tab, setTab] = useState<TabKey>('model');
   /** ★ §40 模型中心弹窗开关（四页签：上传/模型库/批量导入/工作区档案）*/
   const [hubOpen, setHubOpen] = useState(false);
+  /** §40 首启引导：本次会话内用户是否已主动关过引导（关过就不再自动弹，避免骚扰）*/
+  const hubGuideDismissedRef = useRef(false);
   const [modelKind, setModelKind] = useState<ModelKind>('gaussian');
   const [modelUrl, setModelUrl] = useState('');
   const [modelLoading, setModelLoading] = useState(false);
@@ -358,11 +360,24 @@ export function OrbitCapturePage() {
   // ★ 挂载时恢复会话：参数直接回填，模型优先走 IndexedDB 字节缓存（断网也能恢复）
   const restoreStartedRef = useRef(false);   // React.StrictMode 会双跑 effect，防止加载两次
   const restoringRef = useRef(false);        // 恢复期间的错误不弹 toast（用户没主动操作）
+
+  /**
+   * ★ §40 首启引导：无模型时自动弹出模型中心（用户诉求：第一次进来直接看到导入中心）。
+   *   延迟检查给会话恢复链路留时间——若缓存恢复成功（有模型）就不打扰；
+   *   用户主动关过一次后本次会话不再自动弹。
+   */
+  const scheduleHubAutoOpen = useCallback(() => {
+    window.setTimeout(() => {
+      if (hubGuideDismissedRef.current) return;
+      if (!viewportRef.current?.hasModel?.()) setHubOpen(true);
+    }, 700);
+  }, []);
+
   useEffect(() => {
     if (restoreStartedRef.current) return;
     restoreStartedRef.current = true;
     const s = loadSession();
-    if (!s) return;
+    if (!s) { scheduleHubAutoOpen(); return; }
     try {
       if (s.options) setOptionsState(s.options as CaptureOptions);
       if (s.traj) setTraj(normalizeTraj(s.traj as TrajectoryConfig));
@@ -371,7 +386,9 @@ export function OrbitCapturePage() {
       if (s.gridOn === false) setGridOn(false);
     } catch (e) { ocSoft('session', 'restore apply snapshot', e); /* 快照损坏按默认走 */ }
     const m = s.model;
-    if (!m) return;
+    // ★ §40：会话里有模型引用 → 用户已用过模型，即便本次恢复失败也不强推引导框
+    //   （否则在线恢复较慢时会误判「无模型」而弹出，打断用户——A5 实测抓到过此问题）
+    if (!m) { scheduleHubAutoOpen(); return; }
     sessionModelRef.current = m;
     restoringRef.current = true;
     void (async () => {
@@ -400,10 +417,11 @@ export function OrbitCapturePage() {
         //   与 loadByFile 同款延迟释放（给 three loader 异步读取留时间），成功/失败/早退都覆盖。
         if (blobUrl) setTimeout(() => URL.revokeObjectURL(blobUrl!), 5000);
         restoringRef.current = false;
+        // ★ §40：此处不再触发引导——会话有模型引用时，恢复失败也不强推导入框（见上方 m 分支注释）
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scheduleHubAutoOpen]);
 
   /** 打包元数据：把内参/背景/相机距离 + 抽帧当时的完整轨迹配置写入，保证素材可精确复现 */
   const datasetOpts = useCallback((o: CaptureOptions) => {
@@ -1345,7 +1363,7 @@ export function OrbitCapturePage() {
       {/* ★ §40 模型中心弹窗：上传/模型库/批量导入/工作区档案，四页签统一入口 */}
       <ModelHubModal
         open={hubOpen}
-        onClose={() => setHubOpen(false)}
+        onClose={() => { hubGuideDismissedRef.current = true; setHubOpen(false); }}
         t={t}
         activeName={currentModelLabel}
         locked={recording}
