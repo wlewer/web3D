@@ -153,6 +153,80 @@ export function pinholeIntrinsics(w: number, h: number, fovDeg: number): [number
   return [fx, fy, w / 2, h / 2];
 }
 
+/**
+ * three.js 相机位姿 → NeRF / nerfstudio / 4DGaussians 风格的 camera→world 4x4 矩阵。
+ * 前三列为相机基向量（x 右 / y 上 / z 背后 —— OpenGL=Blender 约定），第四列为相机世界坐标。
+ * 与 poseToColmap 同源（同一组基向量），保证 transforms.json 与 sparse/0 两种格式位姿严格一致。
+ */
+export function poseToC2W(pose: CameraPose): number[][] {
+  const P = pose.position as V3;
+  const z = norm(sub(P, pose.target as V3));
+  let x = cross(pose.up as V3, z);
+  if (Math.hypot(...x) < 1e-6) x = cross([0, 0, 1], z); // up 与 z 平行时换基准
+  x = norm(x);
+  const y = cross(z, x);
+  const r = (v: number) => +v.toFixed(8);
+  return [
+    [r(x[0]), r(y[0]), r(z[0]), r(P[0])],
+    [r(x[1]), r(y[1]), r(z[1]), r(P[1])],
+    [r(x[2]), r(y[2]), r(z[2]), r(P[2])],
+    [0, 0, 0, 1],
+  ];
+}
+
+/** file_path 去 png/jpg 扩展名 —— NeRF 系 loader 会自行追加图像后缀 */
+function stripImgExt(name: string): string {
+  return name.replace(/\.(png|jpe?g)$/i, '');
+}
+
+/**
+ * 3D 静态数据集的 transforms.json（NeRF Blender / nerfstudio / 4DGaussians Blender 模式兼容）。
+ * ★ camera_angle_x 是「垂直」FOV 弧度（NeRF 约定：focal = 0.5 * H / tan(camera_angle_x / 2)）。
+ */
+function buildStaticTransforms(meta: DatasetMeta, fovDeg: number): string {
+  const body = {
+    generator: 'web3D orbit-capture (HONGYANG module)',
+    camera_angle_x: +(fovDeg * DEG2RAD).toFixed(8),
+    camera_model: 'PINHOLE',
+    focal_length_px: meta.camera.focal_length_px,
+    coordinate_system:
+      'three.js right-handed Y-up; transform_matrix is camera->world (OpenGL axes: x right, y up, z backward)',
+    frame_count: meta.frameCount,
+    frames: meta.frames.map((f) => ({
+      file_path: `images/${stripImgExt(f.file)}`,
+      transform_matrix: poseToC2W({ position: f.position, target: f.target, up: f.up } as CameraPose),
+    })),
+  };
+  return JSON.stringify(body, null, 2);
+}
+
+/**
+ * 4D 多机位数据集的 transforms_train.json：NeRF 字段 + 时间维度。
+ * time 为归一化时刻 [0,1]（4DGaussians 动态数据约定），time_sec 为真实秒。
+ * file_path 无扩展名（NeRF 约定，loader 自行追加后缀；jpeg 包请按 metadata.capture.format 替换）。
+ */
+function buildRigTransforms(frames: CapturedFrame[], opts: RigDatasetOptions, w: number, h: number): string {
+  const moments = Math.max(1, opts.moments);
+  const body = {
+    generator: 'web3D orbit-capture (HONGYANG module)',
+    camera_angle_x: +(opts.fovDeg * DEG2RAD).toFixed(8),
+    camera_model: 'PINHOLE',
+    focal_length_px: pinholeIntrinsics(w || 1, h || 1, opts.fovDeg).slice(0, 2),
+    coordinate_system:
+      'three.js right-handed Y-up; transform_matrix is camera->world (OpenGL axes: x right, y up, z backward)',
+    time_norm: 'time = moment / max(1, moments-1) in [0,1]; time_sec = real seconds',
+    frame_count: frames.length,
+    frames: frames.map((f) => ({
+      file_path: `images/${stripImgExt(f.name)}`,
+      transform_matrix: poseToC2W(f.pose),
+      time: +((f.moment ?? 0) / (moments > 1 ? moments - 1 : 1)).toFixed(6),
+      time_sec: +(f.timeSec ?? 0).toFixed(6),
+      cam_id: f.camId ?? 'cam_00',
+    })),
+  };
+  return JSON.stringify(body, null, 2);
+}
+
 function num(n: number, digits = 8): string {
   return Number.isFinite(n) ? n.toFixed(digits).replace(/\.0+$/, '') : '0';
 }
@@ -513,6 +587,8 @@ export async function buildRigZipBlob(
   sparse.file('cameras.txt', colmap.cameras);
   sparse.file('images.txt', colmap.images);
   sparse.file('points3D.txt', colmap.points);
+  // NeRF/nerfstudio/4DGaussians Blender 模式兼容位姿（camera→world 4x4 + time）
+  zip.file('transforms_train.json', buildRigTransforms(frames, opts, meta.width, meta.height));
 
   const motionDesc = opts.motion.source === 'skeletal'
     ? `skeletal · ${clip?.name ?? '-'} (${clip ? clip.durationSec.toFixed(2) + 's' : '-'})`
@@ -551,6 +627,7 @@ export async function buildRigZipBlob(
       '  poses/cam_XX.txt            该机位逐帧 world→camera 位姿：timestamp tx ty tz qw qx qy qz',
       '  times.txt                   时刻表（秒），与帧序号一一对应',
       '  sparse/0/                   已知位姿 COLMAP：每台机位一个 camera 条目',
+      '  transforms_train.json       NeRF/nerfstudio/4DGaussians 兼容位姿（camera→world 4x4 + 归一化 time）',
       '  metadata.json               rig（阵列/位姿）+ motion（动态来源）+ 逐帧元数据',
       `  quality_report.json         取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '',
@@ -561,6 +638,8 @@ export async function buildRigZipBlob(
       '',
       '注意 / Notes',
       '  - 相机全程固定：位姿只在 metadata.rig.cameras 与 sparse/0 出现，不随时刻变化。',
+      '  - transforms_train.json：camera_angle_x 为垂直 FOV 弧度（focal=0.5*H/tan(x/2)）；',
+      '    file_path 无扩展名（NeRF 约定，loader 自行追加 .png）；time 归一化 [0,1]。',
       '  - 同一时刻的 N 帧由同一引擎时钟推进后连续渲染，天然同步（sync=virtual）。',
       '  - 真实阵列拍摄请改用 sync=hardware 并在采集侧做硬件触发。',
       '',
@@ -668,6 +747,8 @@ export async function buildDatasetZip(
   sparse.file('cameras.txt', colmap.cameras);
   sparse.file('images.txt', colmap.images);
   sparse.file('points3D.txt', colmap.points);
+  // NeRF/nerfstudio/4DGaussians Blender 模式兼容位姿（camera→world 4x4）
+  zip.file('transforms.json', buildStaticTransforms(meta, opts.fovDeg));
 
   zip.file(
     'README.txt',
@@ -692,6 +773,7 @@ export async function buildDatasetZip(
       '  metadata.json     每帧位姿 + 相机内参 + 采集配置快照',
       `  quality_report.json 取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '  sparse/0/         已知位姿的 COLMAP 文本格式：cameras / images / points3D',
+      '  transforms.json   NeRF/nerfstudio/4DGaussians 兼容位姿（camera→world 4x4）',
       '',
       '已知位姿 / Known poses',
       '  PINHOLE 内参 fx fy cx cy 由 fovDeg + 分辨率反推，已写入 cameras.txt。',
@@ -700,6 +782,8 @@ export async function buildDatasetZip(
       '',
       '注意 / Notes',
       '  - points3D.txt 恒为空；坐标系 three.js 右手 Y-up，与 COLMAP q/t 约定一致。',
+      '  - transforms.json：camera_angle_x 为垂直 FOV 弧度（NeRF 约定 focal=0.5*H/tan(x/2)）；',
+      '    file_path 无扩展名（loader 自行追加 .png）；transform_matrix 为 camera→world。',
       '  - 完整轨迹参数见 metadata.capture.trajectory，可据此精确复现同一批素材。',
       '  - 取景质检见 quality_report.json：主体占画面 15~75%、无触边裁切、Laplacian 方差达阈值为合格。',
       '  - 模糊 / 空白帧质检与 masks/ 尚未实现，见 metadata.capture.note。',
