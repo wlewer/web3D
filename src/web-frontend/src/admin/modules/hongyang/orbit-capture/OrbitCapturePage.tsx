@@ -265,8 +265,8 @@ export function OrbitCapturePage() {
     }
   }, [modelUrl, modelKind, detectKind, t, recording]);
 
-  const loadByFile = useCallback(async (file: File) => {
-    if (recording) { message.warning(t('msg.locked')); return; }
+  const loadByFile = useCallback(async (file: File): Promise<boolean> => {
+    if (recording) { message.warning(t('msg.locked')); return false; }
     const url = URL.createObjectURL(file);
     const effKind = detectKind(file.name, modelKind);
     setModelKind(effKind);
@@ -276,7 +276,8 @@ export function OrbitCapturePage() {
     await viewportRef.current?.loadModel(url, effKind, file.name);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
-    if (viewportRef.current?.hasModel()) {
+    const ok = !!viewportRef.current?.hasModel();
+    if (ok) {
       const key = fileCacheKey(file.name, file.size);
       sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
       void (async () => {
@@ -284,6 +285,7 @@ export function OrbitCapturePage() {
         persistSession();
       })();
     }
+    return ok; // §43：告知弹窗加载结果（成功→自动关弹窗）
   }, [modelKind, detectKind, t, recording]);
 
   // ★ 画布拖拽导入：模型文件直接拖到中央舞台即加载（空画布最省事——不用点菜单选页签再上传）。
@@ -297,9 +299,9 @@ export function OrbitCapturePage() {
     void loadByFile(f);
   }, [loadByFile, t]);
 
-  const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }) => {
-    if (recording) { message.warning(t('msg.locked')); return; }
-    if (!m.modelUrl) { message.warning(t('msg.noModel')); return; }
+  const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }): Promise<boolean> => {
+    if (recording) { message.warning(t('msg.locked')); return false; }
+    if (!m.modelUrl) { message.warning(t('msg.noModel')); return false; }
     const effKind = detectKind(m.modelUrl, modelKind);
     setModelKind(effKind);
     setModelUrl(m.modelUrl);
@@ -309,7 +311,8 @@ export function OrbitCapturePage() {
     await viewportRef.current?.loadModel(m.modelUrl, effKind, m.modelUrl || m.name);
     // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
     //   刷新/断网后从本地缓存直接恢复，不再重新选模型
-    if (viewportRef.current?.hasModel()) {
+    const ok = !!viewportRef.current?.hasModel();
+    if (ok) {
       sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
       void (async () => {
         try {
@@ -320,6 +323,7 @@ export function OrbitCapturePage() {
         persistSession();
       })();
     }
+    return ok; // §43：告知弹窗加载结果
   }, [modelKind, detectKind, t, recording]);
 
   /**
@@ -327,18 +331,19 @@ export function OrbitCapturePage() {
    *   串行而非并行——视口一次只能挂一个模型，并行会互相覆盖且 spark 累加器池冲突；
    *   逐个走 loadFromLibrary（复用类型识别/会话缓存/异常上报全链路），最后一个成为当前模型。
    */
-  const importUrls = useCallback(async (urls: string[]) => {
-    if (recording) { message.warning(t('msg.locked')); return; }
-    if (!urls.length) return;
+  const importUrls = useCallback(async (urls: string[]): Promise<boolean> => {
+    if (recording) { message.warning(t('msg.locked')); return false; }
+    if (!urls.length) return false;
     message.info(t('hub.importing', { n: urls.length }));
     let ok = 0;
     for (const u of urls) {
       const name = u.split('/').pop() || u;
-      await loadFromLibrary({ modelUrl: u, name });
-      if (viewportRef.current?.hasModel()) ok++;
+      const loaded = await loadFromLibrary({ modelUrl: u, name });
+      if (loaded) ok++;
     }
     if (ok > 0) message.success(t('hub.importDone', { ok, n: urls.length }));
     else message.warning(t('hub.importFail'));
+    return ok > 0;
   }, [loadFromLibrary, t, recording]);
 
   // ── 会话持久化（参数 localStorage + 模型字节 IndexedDB，见 core/session.ts）──
@@ -509,11 +514,11 @@ export function OrbitCapturePage() {
 
   /** ★ 档案库「一键套用」：参数快照还原 + 模型不一致时连模型一起加载 + 自动取景。
    *  套用的意义是「完整复现那一次标准采集」——只回填参数、模型还是别的，等于没套用。 */
-  const applyProfile = useCallback((p: OcProfile) => {
+  const applyProfile = useCallback(async (p: OcProfile): Promise<boolean> => {
     // ★ 录制守卫（§37 真 bug）：本函数是所有档案「套用」入口的唯一落点，却是全模块唯一
     //   没有 recording 守卫的写入口。录制中套用会改参数却因 loadFromLibrary 的守卫换不了模型，
     //   出现「参数全变、模型没换、还提示成功」的半套用状态 → 直接拦截。
-    if (recording) { message.warning(t('msg.locked')); return; }
+    if (recording) { message.warning(t('msg.locked')); return false; }
     const s = p.snapshot;
     if (s.traj) setTraj(normalizeTraj(s.traj));
     if (s.options) setOptionsState(s.options);
@@ -530,16 +535,15 @@ export function OrbitCapturePage() {
       gridOn: s.gridOn,
     });
     // ★ 模型不一致 → 连模型一起换（复用 loadFromLibrary 全链路：缓存/会话/上报零改动）。
-    //   没有可用 url（纯本地文件档案）就保留当前模型，只套参数并明确提示。
+    //   没有可用 url（纯本地文件档案）就保留当前模型，只套参数（参数套用本身成功）。
     const sameModel = sessionModelRef.current?.key === p.modelKey;
+    let modelOk = true;
     if (!sameModel && p.url) {
-      void loadFromLibrary({ modelUrl: p.url, name: p.name }).then(() => {
-        viewportRef.current?.fitCamera(); // 换完模型自动取景：轨迹球完整入画
-      });
-    } else {
-      viewportRef.current?.fitCamera();
+      modelOk = await loadFromLibrary({ modelUrl: p.url, name: p.name });
     }
+    viewportRef.current?.fitCamera(); // 换完模型自动取景：轨迹球完整入画
     message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
+    return modelOk; // §43：模型加载失败时保持弹窗打开，让用户可见
   }, [t, loadFromLibrary, recording]);
 
   /**
@@ -1371,7 +1375,7 @@ export function OrbitCapturePage() {
         locked={recording}
         onUploadFile={loadByFile}
         onPickModel={loadFromLibrary}
-        onImportUrls={(urls) => void importUrls(urls)}
+        onImportUrls={importUrls}
         onApplyProfile={applyProfile}
       />
 

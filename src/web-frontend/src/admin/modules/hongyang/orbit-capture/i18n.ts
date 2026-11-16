@@ -83,6 +83,8 @@ const zh: Dict = {
   'hub.locked': '录制中锁定，请先停止录制',
   'hub.badFormat': '格式不支持：仅 GLB/GLTF/OBJ/PLY/SPZ/SPLAT',
   'hub.someSkipped': '已跳过 {n} 个不支持的文件',
+  'hub.loadingModel': '正在加载模型，请稍候…',
+  'hub.loadFailGeneral': '加载失败，请重试或换一个模型',
   // ── 动态模型页签（glTF 骨骼动画 / 开源案例库）──
   'model.srcAssets': '开源案例 {n}', 'model.srcLocal': '库内 glTF',
   'model.assetsTitle': 'Khronos / three.js 开源案例',
@@ -345,6 +347,8 @@ const en: Dict = {
   'hub.locked': 'Locked during capture — stop recording first',
   'hub.badFormat': 'Unsupported format: GLB/GLTF/OBJ/PLY/SPZ/SPLAT only',
   'hub.someSkipped': 'Skipped {n} unsupported file(s)',
+  'hub.loadingModel': 'Loading model, please wait…',
+  'hub.loadFailGeneral': 'Load failed — retry or choose another model',
   'model.srcAssets': 'Samples {n}', 'model.srcLocal': 'In library',
   'model.assetsTitle': 'Khronos / three.js open-source samples',
   'model.assetsNote': 'Assets from Khronos glTF-Sample-Assets and three.js examples (CC-BY 4.0 / CC0), served via jsDelivr. Offline / intranet: use "Import local glTF" — identical parsing path.',

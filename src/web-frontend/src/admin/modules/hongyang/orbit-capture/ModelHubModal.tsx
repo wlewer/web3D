@@ -13,7 +13,7 @@
  *   - 录制中 locked：所有加载入口禁用（与页面守卫呼应），只保留浏览。
  *   - 黄蓝语义：蓝=当前/主操作，黄=采集语义；本弹窗是模型选择，主色蓝。
  */
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Modal, Input, Button, Spin, Empty, Tooltip, message } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
@@ -46,14 +46,14 @@ export interface ModelHubProps {
   activeName?: string;
   /** 录制中锁定所有加载入口 */
   locked?: boolean;
-  /** 本地文件上传 → 复用页面 loadByFile */
-  onUploadFile: (f: File) => void;
-  /** 官方库模型点选 → 复用页面 loadFromLibrary */
-  onPickModel: (m: { modelUrl: string; name: string }) => void;
-  /** 批量 URL → 页面新增的 loadByUrls */
-  onImportUrls: (urls: string[]) => void;
-  /** 档案库一键套用 → 复用页面 applyProfile */
-  onApplyProfile: (p: OcProfile) => void;
+  /** 本地文件上传 → 页面 loadByFile；返回是否成功（成功→自动关弹窗）*/
+  onUploadFile: (f: File) => Promise<boolean>;
+  /** 官方库模型点选 → 页面 loadFromLibrary；返回是否成功 */
+  onPickModel: (m: { modelUrl: string; name: string }) => Promise<boolean>;
+  /** 批量 URL → 页面 importUrls；返回是否成功 */
+  onImportUrls: (urls: string[]) => Promise<boolean>;
+  /** 档案库一键套用 → 页面 applyProfile；返回是否成功 */
+  onApplyProfile: (p: OcProfile) => Promise<boolean>;
 }
 
 type HubTab = 'upload' | 'library' | 'import' | 'workspaces';
@@ -63,9 +63,31 @@ export function ModelHubModal(props: ModelHubProps) {
   const [tab, setTab] = useState<HubTab>('upload');
   const [dragOver, setDragOver] = useState(false);
   const [urls, setUrls] = useState('');
+  /** §43 加载中态：点击后立即显示遮罩（防"提交后卡住"感），成功后自动关弹窗 */
+  const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState('');
 
-  // 录制中打开时自动落到 upload 页签并禁用加载（只浏览）
-  useEffect(() => { if (open && locked) setTab('upload'); }, [open, locked]);
+  // ★ §43：每次打开回到上传页（避免停留在上次页签）；录制中也强制 upload 页只浏览
+  useEffect(() => { if (open) setTab('upload'); }, [open]);
+  // 弹窗关闭时复位 busy（destroyOnClose 下组件会重建，此处兜底）
+  useEffect(() => { if (!open) setBusy(false); }, [open]);
+
+  /** 统一的加载包装：显示 loading → await 结果 → 成功则关弹窗，失败保持打开 */
+  const runLoad = useCallback(async (label: string, task: () => Promise<boolean>) => {
+    if (locked) { message.warning(t('hub.locked')); return; }
+    if (busy) return; // 防重复提交
+    setBusyLabel(label);
+    setBusy(true);
+    try {
+      const ok = await task();
+      if (ok) onClose(); // 成功 → 自动退出弹窗回到视口
+    } catch (e) {
+      ocSoft('picker', 'hub.runLoad', e);
+      message.error(t('hub.loadFailGeneral'));
+    } finally {
+      setBusy(false);
+    }
+  }, [locked, busy, onClose, t]);
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -75,15 +97,25 @@ export function ModelHubModal(props: ModelHubProps) {
     if (!files.length) return;
     const ok = files.filter((f) => FILE_RE.test(f.name));
     if (!ok.length) { message.warning(t('hub.badFormat')); return; }
-    ok.forEach((f) => onUploadFile(f));
     if (ok.length < files.length) message.warning(t('hub.someSkipped', { n: files.length - ok.length }));
+    // 多文件串行加载（视口一次一个），全部完成后关弹窗
+    void runLoad(t('hub.loadingModel'), async () => {
+      let allOk = true;
+      for (const f of ok) { const r = await onUploadFile(f); if (!r) allOk = false; }
+      return allOk;
+    });
   };
 
   const onBrowse = (e: ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files ?? [])];
-    if (locked) { message.warning(t('hub.locked')); e.target.value = ''; return; }
-    files.forEach((f) => onUploadFile(f));
     e.target.value = '';
+    if (locked) { message.warning(t('hub.locked')); return; }
+    if (!files.length) return;
+    void runLoad(t('hub.loadingModel'), async () => {
+      let allOk = true;
+      for (const f of files) { const r = await onUploadFile(f); if (!r) allOk = false; }
+      return allOk;
+    });
   };
 
   const doImport = () => {
@@ -91,7 +123,8 @@ export function ModelHubModal(props: ModelHubProps) {
     const list = urls.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean)
       .filter((u) => /^https?:\/\//i.test(u));
     if (!list.length) { message.warning(t('hub.importEmpty')); return; }
-    onImportUrls(list);
+    const snapshot = list;
+    void runLoad(t('hub.importing', { n: list.length }), () => onImportUrls(snapshot));
     setUrls('');
   };
 
@@ -153,8 +186,8 @@ export function ModelHubModal(props: ModelHubProps) {
         )}
 
         {tab === 'library' && (
-          <HubLibrary t={t} activeName={activeName} locked={locked}
-            onPick={(m) => { onPickModel(m); onClose(); }} />
+          <HubLibrary t={t} activeName={activeName} locked={locked || busy}
+            onPick={(m) => void runLoad(t('hub.loadingModel'), () => onPickModel(m))} />
         )}
 
         {tab === 'import' && (
@@ -177,10 +210,18 @@ export function ModelHubModal(props: ModelHubProps) {
         )}
 
         {tab === 'workspaces' && (
-          <HubWorkspaces t={t} activeName={activeName} locked={locked}
-            onApply={(p) => { onApplyProfile(p); onClose(); }} />
+          <HubWorkspaces t={t} activeName={activeName} locked={locked || busy}
+            onApply={(p) => void runLoad(t('hub.loadingModel'), () => onApplyProfile(p))} />
         )}
       </div>
+
+      {/* ★ §43 加载遮罩：点击模型后立即出现，明确告知"正在加载"，消除卡住感 */}
+      {busy && (
+        <div className="oc-hub-busy">
+          <Spin size="large" />
+          <div className="oc-hub-busy-text">{busyLabel}</div>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -223,17 +264,17 @@ function HubLibrary({ t, activeName, locked, onPick }: {
       {!loading && !err && items.length === 0 && <Empty description={t('hub.libEmpty')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       <div className="oc-hub-grid">
         {items.map((m) => (
-          <div key={m.id} className={'oc-hub-card' + (activeName === m.name ? ' is-active' : '')}>
-            {/* ★ §42：海报即按钮——中央 ➕ 点击直接添加，去掉底部文字按钮省空间（对齐官方交互） */}
-            <Tooltip title={locked ? t('hub.locked') : t('hub.addToStage')}>
-              <button type="button" className="oc-hub-poster oc-hub-poster-btn" disabled={locked}
-                onClick={() => onPick({ modelUrl: m.modelUrl, name: m.name })}>
-                {m.thumbnailUrl ? <img src={m.thumbnailUrl} alt="" loading="lazy" /> : <AppstoreOutlined />}
-                <span className="oc-hub-poster-plus"><PlusOutlined /></span>
-              </button>
-            </Tooltip>
-            <div className="oc-hub-card-name" title={m.name}>{m.name}</div>
-          </div>
+          /* ★ §43：无边框卡片——海报即按钮，名称叠在海报底部渐变遮罩上，最大程度省空间 */
+          <Tooltip key={m.id} title={locked ? t('hub.locked') : t('hub.addToStage')}>
+            <button type="button"
+              className={'oc-hub-poster oc-hub-poster-btn' + (activeName === m.name ? ' is-active' : '')}
+              disabled={locked}
+              onClick={() => onPick({ modelUrl: m.modelUrl, name: m.name })}>
+              {m.thumbnailUrl ? <img src={m.thumbnailUrl} alt="" loading="lazy" /> : <AppstoreOutlined />}
+              <span className="oc-hub-poster-plus"><PlusOutlined /></span>
+              <span className="oc-hub-poster-name" title={m.name}>{m.name}</span>
+            </button>
+          </Tooltip>
         ))}
       </div>
     </div>
@@ -272,18 +313,17 @@ function HubWorkspaces({ t, activeName, locked, onApply }: {
       {filtered.length === 0 && <Empty description={t('hub.workspaceEmpty')} image={Empty.PRESENTED_IMAGE_SIMPLE} />}
       <div className="oc-hub-grid">
         {filtered.map((p) => (
-          <div key={p.id} className={'oc-hub-card' + (activeName === p.name ? ' is-active' : '')}>
-            {/* ★ §42：海报即按钮——中央套用图标点击直接还原，去掉底部文字按钮 */}
-            <Tooltip title={locked ? t('hub.locked') : t('hub.applyProfile')}>
-              <button type="button" className="oc-hub-poster oc-hub-poster-btn" disabled={locked} onClick={() => onApply(p)}>
-                {posters[p.id]
-                  ? <img src={posters[p.id]} alt="" loading="lazy" />
-                  : p.thumbnailUrl ? <img src={p.thumbnailUrl} alt="" loading="lazy" /> : <FolderOpenOutlined />}
-                <span className="oc-hub-poster-plus"><CheckCircleFilled /></span>
-              </button>
-            </Tooltip>
-            <div className="oc-hub-card-name" title={p.name}>{p.name}</div>
-          </div>
+          <Tooltip key={p.id} title={locked ? t('hub.locked') : t('hub.applyProfile')}>
+            <button type="button"
+              className={'oc-hub-poster oc-hub-poster-btn' + (activeName === p.name ? ' is-active' : '')}
+              disabled={locked} onClick={() => onApply(p)}>
+              {posters[p.id]
+                ? <img src={posters[p.id]} alt="" loading="lazy" />
+                : p.thumbnailUrl ? <img src={p.thumbnailUrl} alt="" loading="lazy" /> : <FolderOpenOutlined />}
+              <span className="oc-hub-poster-plus"><CheckCircleFilled /></span>
+              <span className="oc-hub-poster-name" title={p.name}>{p.name}</span>
+            </button>
+          </Tooltip>
         ))}
       </div>
     </div>
