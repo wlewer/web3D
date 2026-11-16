@@ -3,7 +3,7 @@
 import type { AspectRatio, CameraPose, CapturedFrame, CaptureOptions, ModelBounds, TrajectoryConfig } from './types';
 import { planTrajectory, aspectNum, orbitDistance, scalePoseDistance } from './trajectory';
 import { RIG_MAX_FRAMES } from './rig';
-import { analyzeBitmap, QUALITY } from './quality';
+import { analyzeBitmap, QUALITY, isTallAsset } from './quality';
 import type { CaptureViewportHandle } from '../CaptureViewport';
 
 /** 由画幅 + 每帧高度推导输出像素尺寸（宽度按画幅自动推导） */
@@ -95,13 +95,12 @@ const AUTO_MIN_ACCEPT = 0.1;
  *   ★ 优先级 2：覆盖率落进行业区间
  * 只看覆盖率会出问题——被裁掉一半的画面，覆盖率照样能到 40%。
  */
-export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?: number }): { factor: number; done: boolean } {
+export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?: number; bboxH?: number; bboxW?: number }): { factor: number; done: boolean } {
   if (q.edgeTouch > QUALITY.edgeMax) return { factor: AUTO_STEP_MAX, done: false };
-  // ★ 高瘦资产（人形）豁免：高度填充 55~95% 且不裁切 → 视为取景合格。
-  //   人形行业口径是「包围框高度填充 80~85%」，面积覆盖天然低于 15%，
-  //   继续按面积拉近会把模型顶到贴脸（P1 取景判据升级）。
-  const hf = q.heightFill ?? 0;
-  if (hf >= 0.55 && hf <= 0.95 && q.cover >= 0.06) return { factor: 1, done: true };
+  // ★ §37 真 bug：改用与 frameVerdict 同一个 isTallAsset 判据（含 bboxH/bboxW>2 + hf≥0.6）。
+  //   旧实现只看 hf≥0.55、不查长宽比 → 与质检报告互相矛盾（自校说合格、质检说 cover-small）。
+  //   人形行业口径是「包围框高度填充 80~85%」，面积覆盖天然低于 15%，不按面积拉近避免贴脸。
+  if (isTallAsset(q) && q.cover >= 0.06) return { factor: 1, done: true };
   if (q.cover > AUTO_OK_MAX) return { factor: AUTO_STEP_MAX, done: false };
   if (q.cover < AUTO_OK_MIN) {
     return { factor: Math.min(AUTO_STEP_MAX, Math.max(AUTO_STEP_MIN, Math.sqrt(Math.max(q.cover, 0.004) / AUTO_TARGET_COVER))), done: false };

@@ -151,7 +151,12 @@ function pushRing(
  */
 export function estimateFrameCount(cfg: TrajectoryConfig): number {
   const span = azimuthSpan(cfg);
-  if (cfg.mode === 'horizontal') return scaledSamples(cfg.samplesPerRing, 0, span);
+  // ★ §37 真 bug：必须与 planTrajectory(horizontal) 用同一个俯仰中值 el，
+  //   旧实现硬编码 0 → 用户把俯仰范围调成非对称（如 0~45）时，UI 预览帧数与实际出帧不符。
+  if (cfg.mode === 'horizontal') {
+    const el = ((cfg.elevationMinDeg + cfg.elevationMaxDeg) / 2) * DEG2RAD;
+    return scaledSamples(cfg.samplesPerRing, el, span);
+  }
   if (cfg.mode === 'fibonacci') return Math.max(8, cfg.fibonacciCount);
   return tierElevations(cfg).reduce((total, elDeg) => {
     const el = elDeg * DEG2RAD;

@@ -190,12 +190,21 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
   };
 }
 
+/**
+ * ★ 单一真源：高瘦资产（人形）豁免判据——autoFrameStep（自动取景）与 frameVerdict（质检）
+ *   必须共用，否则会出现「取景自校说合格、质检报告说 cover-small 不合格」的自相矛盾（§37）。
+ *   口径：包围框长宽比 > 2 且高度填充 ≥ 60%；人形行业看高度填充 80~85% 而非面积。
+ */
+export function isTallAsset(q: { heightFill?: number; bboxH?: number; bboxW?: number }): boolean {
+  return (q.heightFill ?? 0) >= 0.6 && (q.bboxH ?? 0) > 0 && (q.bboxH ?? 0) / Math.max(1, q.bboxW ?? 1) > 2;
+}
+
 /** 单帧是否合格（并给出不合格原因，便于 UI 直接说人话） */
 export function frameVerdict(q: FrameQuality): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
   // ★ 高瘦资产豁免：包围框长宽比 > 2 且高度填充 ≥ 60% 的人形/高瘦主体，
   //   面积覆盖率天然低于 15%（人形行业口径是高度填充 80~85%，不是面积）——不误杀。
-  const tallAsset = (q.heightFill ?? 0) >= 0.6 && (q.bboxH ?? 0) > 0 && (q.bboxH ?? 0) / Math.max(1, q.bboxW ?? 1) > 2;
+  const tallAsset = isTallAsset(q);
   if (q.cover < QUALITY.coverMin && !tallAsset) reasons.push('cover-small');
   if (q.cover > QUALITY.coverMax) reasons.push('cover-large');
   if (q.edgeTouch > QUALITY.edgeMax) reasons.push('edge-cut');
@@ -301,7 +310,11 @@ function histo(values: number[], step: number, lo: number, hi: number): { bin: s
   const bins = new Map<string, number>();
   for (let v = lo; v < hi; v += step) bins.set(`${v}~${v + step}`, 0);
   for (const v of values) {
-    const k = Math.floor((v - lo) / step) * step + lo;
+    // ★ §37 真 bug：v 恰好等于 hi（如俯仰 90° / 方位 360°）时，旧实现会算出
+    //   k=hi 并凭空新建 "hi~hi+step" 越界分箱。钳到预置的最后一个 bin 内。
+    //   注意不能用 Number.EPSILON（hi-EPSILON 在浮点下仍等于 hi），用 step 的 1/1000。
+    const clamped = Math.max(lo, Math.min(hi - step / 1000, v));
+    const k = Math.floor((clamped - lo) / step) * step + lo;
     const key = `${k}~${k + step}`;
     bins.set(key, (bins.get(key) ?? 0) + 1);
   }

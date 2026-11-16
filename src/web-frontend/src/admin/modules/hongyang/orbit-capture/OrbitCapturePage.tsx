@@ -403,7 +403,9 @@ export function OrbitCapturePage() {
     if (!snap || !model || list.length === 0) return;
     try {
       const report = buildQualityReport(list);
-      const rig = recSettingsRef.current.rig;
+      // ★ §37 真 bug：必须读开拍冻结的 snap.rec.rig（与 metadata 同源），不能读实时 ref——
+      //   writeProfile 在 await makeThumb 期间被用户改 rig 的话，摘要会用新 rig 算出与素材不符的参数。
+      const rig = (snap.rec?.rig ?? recSettingsRef.current.rig) as typeof recSettingsRef.current.rig;
       const trajCfg = snap.traj ?? traj;
       const is4d = mode === '4dgs';
       const lighting = snap.options?.lighting;
@@ -456,6 +458,10 @@ export function OrbitCapturePage() {
   /** ★ 档案库「一键套用」：参数快照还原 + 模型不一致时连模型一起加载 + 自动取景。
    *  套用的意义是「完整复现那一次标准采集」——只回填参数、模型还是别的，等于没套用。 */
   const applyProfile = useCallback((p: OcProfile) => {
+    // ★ 录制守卫（§37 真 bug）：本函数是所有档案「套用」入口的唯一落点，却是全模块唯一
+    //   没有 recording 守卫的写入口。录制中套用会改参数却因 loadFromLibrary 的守卫换不了模型，
+    //   出现「参数全变、模型没换、还提示成功」的半套用状态 → 直接拦截。
+    if (recording) { message.warning(t('msg.locked')); return; }
     const s = p.snapshot;
     if (s.traj) setTraj(normalizeTraj(s.traj));
     if (s.options) setOptionsState(s.options);
@@ -482,7 +488,7 @@ export function OrbitCapturePage() {
       viewportRef.current?.fitCamera();
     }
     message.success(t('assets.applied', { v: p.name || t('assets.untitled') }));
-  }, [t, loadFromLibrary]);
+  }, [t, loadFromLibrary, recording]);
 
   /**
    * ★ 4D 多机位逐时刻抽帧（真正的时间维度采集）

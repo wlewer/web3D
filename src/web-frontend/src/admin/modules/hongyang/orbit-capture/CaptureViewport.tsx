@@ -471,6 +471,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const rigBlinkRef = useRef(false);
   const rafRef = useRef<number>(0);
   const previewStopRef = useRef(false);
+  /** 预览步进定时器句柄（§37 真 bug：无句柄会导致重复调用产生多条并行链 + 卸载后永久循环） */
+  const previewTimerRef = useRef<number | null>(null);
   const sparkFailedRef = useRef(false);
   // ★ spark 失败自动恢复（修复「模型莫名消失」）：旧实现 spark.update 一次瞬态失败
   //   （抽帧争抢 / WebGL 抖动 / 上下文短暂丢失）就永久闩锁降级为普通渲染 —— 而普通
@@ -913,6 +915,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
 
     return () => {
       cancelAnimationFrame(rafRef.current);
+      // ★ §37 真 bug：卸载时必须停掉预览链 + 释放离屏 RT，否则卸载后 step 永久循环、显存泄漏
+      previewStopRef.current = true;
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      captureRTRef.current?.dispose();
+      captureRTRef.current = null;
+      vizLineMatsRef.current.length = 0;
+      disposeVizGroup(scene, vizRef.current);
+      disposeVizGroup(scene, irGroupRef.current);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onIrPointerDown);
       renderer.domElement.removeEventListener('pointerup', onIrPointerUp);
@@ -1066,6 +1079,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       setModelBusy(true);
       try {
         if (modelRef.current) {
+          // ★ §37 真 bug：换模型必须先 detach 变换手柄，否则 tc.object 仍指向即将 dispose 的
+          //   旧对象 → 拖「幽灵手柄」操作的不是当前模型，而 recomputeBounds 却在为新模型重算。
+          tcRef.current?.detach();
           // ★ 换模型必须先停掉旧 mixer：否则旧动画继续驱动已移除对象的骨骼（报错 + 内存泄漏）
           mixerRef.current?.stopAllAction();
           mixerRef.current = null;
@@ -1129,6 +1145,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           throw new Error(t?.('msg.unsupported') ?? 'Unsupported model type');
         }
         modelRef.current = loaded;
+        // ★ §37：换模型前 detach 了手柄，这里若为变换模式必须重 attach 到新模型，
+        //   否则手柄消失（用户得手动切一次模式才回来）。内联 setTransformMode 的非 none 分支
+        //   （setTransformMode 是命令句柄方法，非局部函数，此处无法直接调用）。
+        if (transformModeRef.current !== 'none' && tcRef.current) {
+          tcRef.current.attach(loaded as THREE.Object3D);
+          const m = transformModeRef.current;
+          tcRef.current.setMode(m === 'rotate' ? 'rotate' : m === 'scale' ? 'scale' : 'translate');
+          if (tcHelperRef.current) tcHelperRef.current.visible = true;
+        }
         // 记录加载时初始姿态（供「复位」一键纠正倒立/误拖）
         initTransformRef.current = {
           pos: loaded.position.clone(),
@@ -1305,8 +1330,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       vizPosesRef.current = poses;
       vizRef.current = group;
       scene.add(group);
-      // 3DGS 轨迹模式与 4D 阵列互斥：清掉上一轮的机位标记引用
+      // ★ §37 真 bug：3DGS 轨迹模式与 4D 阵列互斥，切回 3D 必须同时清掉 4D 的
+      //   机位标记「两组引用」+ IR 高亮视锥。旧实现只清 rigMarkersRef，残留的
+      //   rigMarkerGroupsRef 是已 dispose 的幽灵对象，Raycaster 仍会命中 → IR 画出错语义视锥。
       rigMarkersRef.current = [];
+      rigMarkerGroupsRef.current = [];
+      clearRigFrustum();
       moveRigTo(poses[0]);
     },
     setTrajectoryProgress(done: number) {
@@ -1507,6 +1536,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const restoreGrid = gridRef.current ? gridRef.current.visible : true;
       const restoreViz = vizRef.current ? vizRef.current.visible : true; // ★ 轨迹环/蓝色相机录制瞬间隐藏，不污染素材
       const restoreGizmo = tcHelperRef.current ? tcHelperRef.current.visible : false; // ★ 变换手柄同样不进帧
+      const restoreIr = irGroupRef.current ? irGroupRef.current.visible : false; // ★ IR 视锥声明移到 try 外，供 restoreScene 兜底引用
       const prevClearColor = new THREE.Color();
       r.getClearColor(prevClearColor);
       const prevClearAlpha = r.getClearAlpha();
@@ -1516,6 +1546,23 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       // 透明背景只对 PNG 有意义（JPEG 无 alpha 通道）
       const transparent = !!opts.transparent && opts.format !== 'jpeg';
 
+      // ★ 出帧会临时改动 7 处场景共享状态（背景/清屏色/grid/axis/viz/gizmo/IR 可见性 + RT 绑定）。
+      //   任何一步抛错（toBlob 失败 / WebGL 上下文丢失 / 像素分配失败）都必须完整还原，
+      //   否则后续观察重绘会画进离屏 RT，或辅助元素永久隐藏 → 黑屏 / 模型消失（§37 真 bug）。
+      //   统一封装为幂等函数，正常路径先还原一次供观察重绘用，finally 再兜底一次。
+      const restoreScene = () => {
+        r.setRenderTarget(null);
+        sc.background = new THREE.Color(restoreBg);
+        r.setClearColor(prevClearColor, prevClearAlpha);
+        if (opts.hideGrid && gridRef.current) gridRef.current.visible = restoreGrid;
+        if (opts.hideGrid && axisXRef.current) axisXRef.current.visible = restoreGrid;
+        if (opts.hideGrid && axisZRef.current) axisZRef.current.visible = restoreGrid;
+        if (vizRef.current) vizRef.current.visible = restoreViz;
+        if (tcHelperRef.current) tcHelperRef.current.visible = restoreGizmo;
+        if (irGroupRef.current) irGroupRef.current.visible = restoreIr;
+      };
+
+      try {
       if (transparent) {
         sc.background = null;
         r.setClearColor(0x000000, 0);
@@ -1543,7 +1590,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       cam.updateProjectionMatrix();
 
       // ★ 红外感应视锥属于「检视辅助」，不属于素材：出帧瞬间隐藏
-      const restoreIr = irGroupRef.current ? irGroupRef.current.visible : false;
+      //   （restoreIr 已在 try 外声明，供异常恢复使用）
       if (irGroupRef.current) irGroupRef.current.visible = false;
 
       // ★ 离屏渲染（根治「录制时屏幕被拍照闪烁遮挡」）：
@@ -1616,14 +1663,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       });
 
       // 还原场景可见性与背景（离屏渲染不改可见 canvas 尺寸，无需还原分辨率）
-      sc.background = new THREE.Color(restoreBg);
-      r.setClearColor(prevClearColor, prevClearAlpha);
-      if (opts.hideGrid && gridRef.current) gridRef.current.visible = restoreGrid;
-      if (opts.hideGrid && axisXRef.current) axisXRef.current.visible = restoreGrid;
-      if (opts.hideGrid && axisZRef.current) axisZRef.current.visible = restoreGrid;
-      if (vizRef.current) vizRef.current.visible = restoreViz;
-      if (tcHelperRef.current) tcHelperRef.current.visible = restoreGizmo;
-      if (irGroupRef.current) irGroupRef.current.visible = restoreIr;
+      // 正常路径在这里还原一次，让紧随其后的观察重绘看到完整场景；异常则由 finally 兜底。
+      restoreScene();
 
       // ★ 关键：把「世界坐标系观察视角」同步画回主 canvas 后才返回。
       //   若只排出帧相机画面，屏幕会跟着采集机位走 → 看起来像模型在自转 / 界面闪烁。
@@ -1652,9 +1693,19 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         }
       }
       return blob;
+      } finally {
+        // ★ 异常兜底：任何一步抛错都完整还原场景（幂等，正常路径已提前还原一次）。
+        //   保证录制中途即使某帧失败，后续观察画面与下一帧出帧仍是干净场景。
+        restoreScene();
+      }
     },
     /** ★ 第三人称预览：观察相机不动，蓝色采集相机绕模型飞；4D 阵列则逐台点亮 */
     playPreview(poses: CameraPose[], fps = 12) {
+      // ★ 单飞保护：重复调用先掐掉上一条链的定时器，否则两条 step 链并行双倍频率推进（§37）
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
       previewStopRef.current = false;
       if (poses.length === 0) return;
       let i = 0;
@@ -1665,13 +1716,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         // 4D：没有飞行相机，改成依次点亮阵列里的每一台 —— 明确「相机是固定的」
         if (rigMarkersRef.current.length > 0) applyRigActive(k);
         i++;
-        window.setTimeout(step, 1000 / fps);
+        previewTimerRef.current = window.setTimeout(step, 1000 / fps);
       };
       step();
     },
     stopPreview() {
       // 不碰 controls.enabled：录制前的互斥锁由页面 setInteractive(false) 负责，这里恢复会破坏互斥
       previewStopRef.current = true;
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
     },
   }), [options.background, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onBoundsChanged, t, frameAspect]);
 
