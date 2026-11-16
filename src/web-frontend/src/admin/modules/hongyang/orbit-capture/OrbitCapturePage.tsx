@@ -56,7 +56,10 @@ const DEFAULT_OPTIONS: CaptureOptions = {
   hideGridOnCapture: true,
   lighting: { ambient: 1, key: 1 },
   aspect: '16:9',
-  captureHeight: 720,
+  // ★ §38 P1：默认出帧分辨率 720p → 1080p 高清（「只往上不往下」）。
+  //   行业训练素材常见 800p 起步，1080p 是上沿且无损 PNG 不伤画质；
+  //   三档预设 SD720/HD1080/4K2160 仍可在录制弹框手动选，DEFAULT_REC.height 自动跟随此值。
+  captureHeight: 1080,
   fovDeg: 50,
 };
 

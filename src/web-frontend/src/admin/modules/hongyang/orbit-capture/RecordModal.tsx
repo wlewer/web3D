@@ -558,7 +558,13 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               ★ 一行三组内联（去独立 label 列，用户实测"质量/格式那栏浪费"）：
                 质量 | 画幅 | 格式 各带一个 10px 小标题与 pills 同行，挤不进自动换行 */}
           <div className="oc-rec-section">
-            <div className="oc-rec-section-title">{t('rec.sectionQuality')}</div>
+            <div className="oc-rec-section-title">
+              {t('rec.sectionQuality')}
+              {/* ★ §38 画质护栏：训练素材只往上不往下——PNG 无损/HD 起步/自动取景不降分辨率 */}
+              <Tooltip title={t('rec.qualityGuard')} placement="top">
+                <InfoCircleOutlined className="oc-rec-hint-q" />
+              </Tooltip>
+            </div>
             <div className="oc-quality-inline">
               <div className="oc-q-group">
                 <span className="oc-q-label">{t('rec.quality')}</span>

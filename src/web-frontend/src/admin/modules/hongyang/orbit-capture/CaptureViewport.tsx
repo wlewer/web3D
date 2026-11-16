@@ -1603,7 +1603,19 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       let rt = captureRTRef.current;
       if (rt && (rt.width !== w || rt.height !== h)) { rt.dispose(); rt = null; captureRTRef.current = null; }
       if (!rt) {
-        rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true });
+        // ★ §38 P0：离屏出帧开 MSAA 抗锯齿（画质只往上、不往下）。
+        //   观察画布 antialias:true，但出帧 RT 原本 samples=0 → 导出的帧反而有锯齿；
+        //   锯齿边缘进 3DGS 训练会被拟合成漂浮噪点，dx.gl 训练数据集也用 GPU 超采样抗锯齿。
+        //   three r180 强制 WebGL2，MSAA RT 是核心能力；用 MAX_SAMPLES 钳制到 ≤4，
+        //   极老设备若只报 0 则自动降级 samples=0（不崩，画质回到改造前而非更差）。
+        const gl = r.getContext();
+        // MAX_SAMPLES = 0x8D57（WebGL2 常量；r180 的 getContext 类型联合 WebGL1，故用数值字面量）
+        const MAX_SAMPLES_ENUM = 0x8d57;
+        const maxSamples = typeof gl.getParameter === 'function'
+          ? Math.max(0, Number(gl.getParameter(MAX_SAMPLES_ENUM)) || 0)
+          : 0;
+        const samples = Math.min(4, maxSamples);
+        rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples });
         rt.texture.colorSpace = r.outputColorSpace; // 与可见 canvas 同色域，Blob 观感一致
         captureRTRef.current = rt;
       }

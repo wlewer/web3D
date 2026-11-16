@@ -146,6 +146,7 @@ const zh: Dict = {
   'rec.saveHint': '这里只保存参数，不会开始抽帧。点底部最左侧「开始录制」才执行。',
   'rec.est': '预计 {n} 帧 · {w}×{h} px',
   'rec.datasetHint': '数据集模式：抽帧完成后自动打包 ZIP（含每帧相机位姿）',
+  'rec.qualityGuard': '训练素材建议 PNG 无损 + 高清起步：JPEG 压缩伪影与低分辨率会污染 3DGS 训练；自动取景只调相机距离，绝不降低分辨率。',
   'rec.fpsHint': '帧率写入元数据，供后续视频合成使用',
 
   // 抽帧列表抽屉
@@ -360,6 +361,7 @@ const en: Dict = {
   'rec.saveHint': 'This only saves parameters. Hit "Start capture" at the far left of the bottom bar to shoot.',
   'rec.est': 'Est. {n} frames · {w}×{h} px',
   'rec.datasetHint': 'Dataset mode: auto-package ZIP (with per-frame poses) after capture',
+  'rec.qualityGuard': 'For training use PNG (lossless) + HD minimum: JPEG artifacts and low resolution contaminate 3DGS training. Auto-framing only moves the camera, never lowers resolution.',
   'rec.fpsHint': 'FPS stored in metadata for later video synthesis',
   'drawer.title': 'Frames', 'drawer.count': '{n} frames', 'drawer.empty': 'No frames yet — hit "Start capture"',
   'qa.title': 'Framing QA', 'qa.cover': 'Cover', 'qa.edge': 'Edge', 'qa.blur': 'Blur',
