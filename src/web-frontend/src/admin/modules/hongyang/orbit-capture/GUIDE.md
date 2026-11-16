@@ -11,7 +11,7 @@
 
 1. **先读边界**：DESIGN.md **§12**（范围边界：只做「训练前素材生产」，不做训练/SfM/评估）+ **§13**（视觉语义铁律：黄/蓝二色、第三人称视角、开拍入口唯一）。任何新功能先过 §12.2 判定规则，不通过就不做。
 2. **再读地图**：本文档 §2（文件地图）+ §3（功能清单）。
-3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **179 断言**，按 §7 表分项求和；含 §37~§40 新增探针），再动手改代码。
+3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **186 断言**，按 §7 表分项求和；含 §37~§40 新增探针），再动手改代码。
 4. **改完验收**：新功能必须带探针实测（不允许「应该没问题」），通过后更新 DESIGN.md 补记 + 按本文档 §8 提交。
 
 **三条铁律（违反即返工）**：
@@ -208,7 +208,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 画布拖拽导入（§28）：drop → `loadByFile`。
 
 **④ 右栏面板 Panels**（`Panels.tsx`，按左栏 tab 切换）
-- model：顶部「打开模型中心」按钮（§40 四页签弹窗：上传/库/批量链接/工作区）；下方现有三页签（库/动态/手动）+ 模型变换三按钮（旋转/移动/缩放，§3.6）。
+- model：顶部「打开模型中心」按钮（§40 四页签弹窗：上传/库/批量链接/工作区）。**首次进入且无模型时弹窗自动弹出**（半透明毛玻璃、宽 660，用户关过一次后本次会话不再弹；有缓存模型恢复则不打扰）；下方现有三页签（库/动态/手动）+ 模型变换三按钮（旋转/移动/缩放，§3.6）。
 - trajectory：**环绕方式三按钮**（平面/多层/全包裹，`TRAJ_WAYS`）+ 按方式显隐的参数；3D 用 `applyWay`，4D 用 `setRigLayoutStyle`。
 - quality：灯光三档预设（默认/明亮/三点布光，ambient/key/rim）+ 质检摘要展示。
 - output：导出设置 + ZIP/MP4 下载入口。
@@ -254,7 +254,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
 - 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
 
-**✅ 探针基线**：179 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
+**✅ 探针基线**：186 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
 
 ---
 
@@ -350,7 +350,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_modelhub` | 12 | §40 模型中心：入口按钮/四页签/默认上传页/拖拽区+真实格式(无FBX·STL·USDZ)/批量链接框+空提示/库页/工作区页/录制态/无错误 |
 | `_probe_modelhub_import` | 4 | §40 批量链接真实加载：多行解析+非法行过滤/真实加载模型/导入后清空/无错误 |
 | `_probe_modelhub_upload` | 3 | §40 本地上传：Browse files 选 GLB 真实加载/模型名更新/无错误 |
-| **合计** | **179** | 全绿 = 基线达标（按上方 25 行分项实测求和）|
+| `_probe_hub_autostart` | 7 | §40 首启引导+透明框：首启自动弹/宽660/半透明+blur毛玻璃/关闭不再弹/有缓存模型恢复不打扰/无错误 |
+| **合计** | **186** | 全绿 = 基线达标（按上方 26 行分项实测求和）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
@@ -402,6 +403,6 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - [ ] 读 DESIGN.md §12（边界）+ §13（视觉语义）+ §15.5（ZIP 契约）
 - [ ] 读本文档 §2 文件地图 + §3 功能细节
 - [ ] 启动前端 dev server，人工过一遍：加载模型 → 3D 采集 → 4D 采集 → IR 点击 → 抽屉 → 档案库 → ZIP 导出
-- [ ] 跑活跃探针确认 179 断言全绿（§7 表，按分项求和）
+- [ ] 跑活跃探针确认 186 断言全绿（§7 表，按分项求和）
 - [ ] 新功能先过 §1 判定规则 → 设计写进 DESIGN.md 新小节 → 编码 → 写探针实测 → `tsc -b` + `npm run build` → feat/docs 分离提交 → PR
 - [ ] 改 ZIP 契约字段时同步 §15.5 表格与 `_probe_qa` 断言
