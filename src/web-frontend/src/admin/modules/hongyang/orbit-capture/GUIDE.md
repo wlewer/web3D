@@ -1,7 +1,7 @@
 # 环绕录制抽帧模块 · 核心维护与开发指南（GUIDE）
 
 > **本文档目的**：给下一个接手维护/开发的 Agent 或工程师一份「一张地图」——模块是什么、每个功能怎么实现、哪些已达商业顶尖级、还差什么、下一步做什么、怎么验收、怎么提交。
-> **配套权威文档**：`DESIGN.md`（§0~§37 全程设计留档，按时间序；含 §32 底栏图标 / §33 代码质量审查 / §34 Shift 等比 / §35 环绕三方式 / §36 行业反审查 / §37 QA 真 bug 修复）。本文档是横切视角的导航与路线图，细节出处一律指向 DESIGN.md 对应章节。
+> **配套权威文档**：`DESIGN.md`（§0~§38 全程设计留档，按时间序；含 §32 底栏图标 / §33 代码质量审查 / §34 Shift 等比 / §35 环绕三方式 / §36 行业反审查 / §37 QA 真 bug 修复 / §38 画质提升）。本文档是横切视角的导航与路线图，细节出处一律指向 DESIGN.md 对应章节。
 > **🎯 找界面控件在哪 / 某个按钮干什么 / 状态源在哪 → 直接看 §3.15「界面分区详解」（接手开发必读）**。
 > **最后更新**：2026-11-16 傍晚 · §37 全模块 QA 代码审查与真 bug 修复后状态（提交号见 dev-one 最新；权威细节在 DESIGN.md §36/§37）。
 
@@ -11,7 +11,7 @@
 
 1. **先读边界**：DESIGN.md **§12**（范围边界：只做「训练前素材生产」，不做训练/SfM/评估）+ **§13**（视觉语义铁律：黄/蓝二色、第三人称视角、开拍入口唯一）。任何新功能先过 §12.2 判定规则，不通过就不做。
 2. **再读地图**：本文档 §2（文件地图）+ §3（功能清单）。
-3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **132 断言**，含 §37 新增 qafix_core 7 + qafix_ui 6），再动手改代码。
+3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **139 断言**，含 §37 qafix_core 7 + qafix_ui 6、§38 quality 7），再动手改代码。
 4. **改完验收**：新功能必须带探针实测（不允许「应该没问题」），通过后更新 DESIGN.md 补记 + 按本文档 §8 提交。
 
 **三条铁律（违反即返工）**：
@@ -49,7 +49,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ├── ModelLibraryPicker.tsx 官方模型库选择器桥接
 ├── i18n.ts                中英双语字典（中文优先，37.1KB）
 ├── OrbitCapturePage.css   全部样式（49.8KB）
-├── DESIGN.md              设计留档（权威，§0~§37）
+├── DESIGN.md              设计留档（权威，§0~§38）
 ├── GUIDE.md               本文档（§3.15 界面分区详解 = 接手必读）
 └── core/                  纯逻辑层（全部可单测）
     ├── types.ts           全模块类型定义（4.0KB）
@@ -115,7 +115,9 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ### 3.7 离屏出帧 · 录制零闪烁 ★（商业顶尖级）
 - `CaptureViewport.captureFrame`：`WebGLRenderTarget` + `readRenderTargetPixels` + 独立 2D canvas 翻转合成 Blob——**捕获与可见画布完全解耦**。
 - 可见 canvas 全程画观察相机 → 录制期间屏幕零闪烁（根治 §24.2 用户诉求）。
+- **画质（§38）**：出帧 RT 已开 MSAA 抗锯齿（`samples=min(4,MAX_SAMPLES)`，与观察画布 `antialias:true` 对齐，dx.gl 训练数据集同款 SSAA）；默认出帧 **1080p 无损 PNG**，三档 SD720/HD1080/4K2160 可选。**红线：任何自动化只提画质不降画质**（autoFrameStep 只调距离，不降分辨率/不切 JPEG）。
 - 代价：SwiftShader 软渲染 ~5.3s/帧（真机 GPU 毫秒级，见 §5 P2-1）。
+- 探针：`_probe_quality` 7 断言（默认1080p/三档/MSAA maxSamples=4/PNG无损/无错误）。
 
 ### 3.8 质检系统 ★
 - 指标（§16.4）：画面覆盖面积、触边（edge-cut）、清晰度（blur）、曝光（dark）→ 每帧四维评分。
@@ -239,6 +241,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | §35 | 环绕方式三选一 | **信息架构重构**：三按钮取代旧三层控件；`TRAJ_WAYS` 取代 `TRAJ_PRESETS`；取景框暗遮罩删除；spark 出帧逐帧自愈 |
 | §36 | 行业建议反审查 | 行业热点 4 项建议全砍（热力图/dHash/曝光三段/mask 目录）；修 ZIP 虚假声明 + 文档漂移；P0-1 人形判据、P0-2 三点布光已落地 |
 | §37 | 全模块 QA 真 bug 修复 | 9 处真 bug 修复：captureFrame try/finally、applyProfile 录制守卫、写档案冻结快照、预览链泄漏、RT/viz 资源释放、换模型手柄重挂、IR 幽灵引用、帧数预览漂移、人形判据单一真源 |
+| §38 | 画质提升（只往上） | 离屏出帧开 MSAA 抗锯齿（samples=4，与观察画布对齐）；默认出帧 720p→**1080p**；画质护栏文案。**红线：任何自动化不得降分辨率/切 JPEG/加滤镜** |
 
 **⛔ 已删除 API 清单（旧文档/call 若引用会编译失败，勿再使用）**：
 - `core/trajectory.ts`：`TRAJ_PRESETS` / `TRAJPresetKey` / `matchPreset` / `capModeFromTraj` / `SimpleCapMode` / `distOverride` 参数 → 用 `TRAJ_WAYS` / `wayOfTraj` / `applyWay`。
@@ -247,7 +250,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
 - 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
 
-**✅ 探针基线**：132 断言（§37 后）。新增 `_probe_qafix_core`（纯函数，node 直跑）+ `_probe_qafix_ui`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
+**✅ 探针基线**：139 断言（§38 后）。新增 `_probe_qafix_core`（纯函数，node 直跑）+ `_probe_qafix_ui` + `_probe_quality`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。
 
 ---
 
@@ -337,7 +340,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_way3` | 7 | 环绕方式三选一（§35）：三按钮/旧预设与分布方式消失/底栏三图标同源/平面 36·多层 80·全包裹 138/全包裹隐藏俯仰范围/4D 两按钮 toast 环形半球/取景框无暗遮罩 |
 | `_probe_qafix_core` | 7 | §37 core 真 bug：帧数预览=实际出帧/俯仰·方位无越界分箱/人形判据单一真源不矛盾（esbuild 内存 bundle 纯函数，node 直跑，无需浏览器）|
 | `_probe_qafix_ui` | 6 | §37 UI 真 bug：录制中档案套用被守卫拦截(方式不变+locked 提示)/停止后套用正常生效/页面无新错误 |
-| **合计** | **132** | 全绿 = 基线达标 |
+| `_probe_quality` | 7 | §38 画质：默认1080p/三档预设SD·高清·4K/出帧PNG无损/MSAA maxSamples=4( hook renderbufferStorageMultisample 实测)/模型加载/页面无错误 |
+| **合计** | **139** | 全绿 = 基线达标 |
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
@@ -389,6 +393,6 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - [ ] 读 DESIGN.md §12（边界）+ §13（视觉语义）+ §15.5（ZIP 契约）
 - [ ] 读本文档 §2 文件地图 + §3 功能细节
 - [ ] 启动前端 dev server，人工过一遍：加载模型 → 3D 采集 → 4D 采集 → IR 点击 → 抽屉 → 档案库 → ZIP 导出
-- [ ] 跑活跃探针确认 132 断言全绿（§7 表）
+- [ ] 跑活跃探针确认 139 断言全绿（§7 表）
 - [ ] 新功能先过 §1 判定规则 → 设计写进 DESIGN.md 新小节 → 编码 → 写探针实测 → `tsc -b` + `npm run build` → feat/docs 分离提交 → PR
 - [ ] 改 ZIP 契约字段时同步 §15.5 表格与 `_probe_qa` 断言

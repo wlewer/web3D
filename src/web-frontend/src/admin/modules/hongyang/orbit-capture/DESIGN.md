@@ -1557,3 +1557,39 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 4. **互斥状态切换要清「两组引用」**：只清主引用、遗留幽灵引用（已 dispose 对象仍被 Raycaster 命中）是隐蔽 bug 源。
 5. **同一判据抽单一真源函数**：两处各写一份阈值（autoFrameStep/frameVerdict）必然漂移。
 6. **候选 bug 必须逐条读码核实**：代理/静态分析会误报（本次 1 条），核实成本远低于误改回归成本。
+
+---
+
+## §38 画质提升 · 只往上不往下（2026-11-16 晚）
+
+**触发**：用户审阅 dx.gl studio 灯光/背景效果图（`docs/01-需求文档/Background/`）后要求——
+「分析是否真实有效、能提高训练价值，别跟炫酷导致素材没用；默认是不是高清；智能提清晰只能往上、不能降低模型画质」。
+结论：**炫酷效果多数对训练负价值（已记入 `.workbuddy/docs/dxgl-studio灯光背景效果-可借鉴性分析`），真正有价值的是抗锯齿 + 无损格式；查出我方离屏出帧恰恰缺抗锯齿、默认仅 720p——均已补。**
+
+### 38.1 行业实证（dx.gl 官网 Portal 文档，2026-11-16 核对）
+- 训练数据集 3 档：100×800 / 196×1024 / 400×2048，**全部 RGB PNG 无损**（另有 8/16-bit 深度、normal、mask、transforms.json）。
+- **所有质量档 GPU 2× SSAA 超采样抗锯齿**——抗锯齿是训练素材刚需，不是装饰。
+- 结论：分辨率够用即可（800p 起步），但**无损 + 抗锯齿**不可省；锯齿/压缩伪影会被 3DGS 拟合成漂浮噪点。
+
+### 38.2 落地的三项（红线：只往上、不往下）
+
+| # | 改动 | 文件 | 说明 |
+|:--|:--|:--|:--|
+| P0 | **离屏出帧开 MSAA 抗锯齿** | `CaptureViewport.tsx` captureFrame | 原 `WebGLRenderTarget(w,h,{depthBuffer:true})` samples=0（出帧无抗锯齿，而观察画布 `antialias:true`）→ 改 `samples:min(4,MAX_SAMPLES)`。`setRenderTarget(null)`→`readRenderTargetPixels` 顺序保证 r180 自动 blit resolve。极老设备 MAX_SAMPLES=0 自动降级 samples=0（回到改造前，不会更差）。|
+| P1 | **默认出帧分辨率 720p → 1080p** | `OrbitCapturePage.tsx` DEFAULT_OPTIONS.captureHeight + `Panels.tsx` 输入兜底 | SD720/HD1080/4K2160 三档预设保留，可手动选；DEFAULT_REC.height 自动跟随。|
+| P2 | **画质护栏提示** | `RecordModal.tsx` sectionQuality 标题 + i18n `rec.qualityGuard` 双语 | 明示 PNG 无损/HD 起步/自动取景只调相机距离不降分辨率。|
+
+### 38.3 红线核实（防"智能优化"偷降画质）
+- 全仓 grep：`format:'jpeg'`/`captureHeight` 的写入全部是**用户手动点 Pill 或初始化读配置**，无任何自动降质路径。
+- `autoFrameStep`（extractor.ts）只调相机距离/缩放，不改 `captureHeight`、不切 JPEG（§37 已核实，保持）。
+- 输出帧不加任何滤镜/HDRI 合成/模糊——dx.gl 那类展示效果对训练负价值，明确不碰。
+
+### 38.4 验收
+新增 `_probe_quality.mjs`（Playwright + SwiftShader 实测）：**7/7 PASS**。
+关键证据：hook `renderbufferStorageMultisample` 真实观测到出帧时 `calls 0→2 / maxSamples=4`（MSAA 生效）；默认 height=1080；三档 SD/高清/4K 存在；captureFrame 出 PNG blob 成功（8094 bytes）；页面无错误。
+`tsc` 本模块 0 错（全量 21 错为官方主线既有）。探针基线 132 → 139。
+
+### 38.5 通用纪律
+1. **离屏出帧画质要对齐观察画布**：观察画布开了抗锯齿，出帧 RT 也必须开，否则「所见≠所得」。
+2. **训练素材画质只增不减**：默认取上沿（1080p 无损抗锯齿），任何自动化逻辑不得静默降低分辨率/切有损格式。
+3. **友商"效果"先过训练价值关**：展示渲染的炫酷效果对 3DGS 训练多是污染，只借抗锯齿/无损这类真正提升素材质量的能力。
