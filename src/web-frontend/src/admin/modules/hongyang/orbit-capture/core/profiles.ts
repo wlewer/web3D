@@ -133,8 +133,10 @@ export function loadProfiles(): OcProfile[] {
   } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
 }
 
-function persist(list: OcProfile[]): void {
-  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { ocSoft('profiles', 'persist(localStorage)', e); /* 容量满 / 隐私模式：降级 */ }
+/** ★ §60：返回是否写入成功——调用方据此决定是否回收旧图片（写失败时绝不能删图，否则引用仍在的图被删=数据丢失） */
+function persist(list: OcProfile[]): boolean {
+  try { localStorage.setItem(KEY, JSON.stringify(list)); return true; }
+  catch (e) { ocSoft('profiles', 'persist(localStorage)', e); return false; }
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -275,12 +277,14 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     ...(p.posterKey ? [p.posterKey] : []),
     ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
   ]);
-  persist(trimmed);
+  const persisted = persist(trimmed);
 
   // 图片写入是异步旁路：失败只丢海报，不影响档案文字
   if (input.poster && posterKey) void putAsset(posterKey, input.poster);
   if (input.gallery?.length && galleryKey) void putAsset(galleryKey, input.gallery.slice(0, MAX_GALLERY));
-  if (dropped.length || evicted.length) void dropAssets([...dropped, ...evicted]);
+  // ★ §60：只有档案成功落盘才回收旧图。localStorage 写入失败时旧 profile 仍引用旧 posterKey，
+  //   此时删图会让旧档案海报永久丢失——宁可留孤儿图占空间，也不能删仍被引用的图。
+  if (persisted && (dropped.length || evicted.length)) void dropAssets([...dropped, ...evicted]);
   return profile;
 }
 

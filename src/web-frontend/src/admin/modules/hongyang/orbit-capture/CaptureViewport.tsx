@@ -1416,8 +1416,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           // ★ 时间轴长于 clip 时**钳制在末姿态**，不取模循环：
           //   tSec % dur 会在循环边界让模型从末帧瞬间跳回首帧（用户实测"录制 4D 模型跳动"），
           //   那种硬切写进素材就是无法解释的瞬移。播完保持末姿态是诚实且可复现的行为。
-          //   setTime 内部会把 action.time 归零再推进 t，天然确定性。
-          mixer.setTime(dur > 0 ? Math.min(Math.max(tSec, 0), dur) : tSec);
+          //   ★ §60 真 bug：action 是 LoopRepeat，mixer.setTime(dur) 会被 _updateTime 取模回 0（首帧），
+          //     与"保持末姿态"注释相反——4D 时间轴长于 clip 时后半段全拍成首帧。
+          //     修法：钳制目标取 dur 前一个极小步（1e-4s），避开取模边界，落在末帧姿态。
+          if (dur > 0) {
+            const t = Math.min(Math.max(tSec, 0), dur - 1e-4);
+            mixer.setTime(Math.max(0, t));
+          } else {
+            mixer.setTime(tSec);
+          }
         }
       } else if (cfg.source === 'procedural') {
         applyProceduralAt(tSec);

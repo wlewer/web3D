@@ -250,7 +250,10 @@ function buildColmap(meta: DatasetMeta, intrinsics: number[]): { cameras: string
     const [qw, qx, qy, qz] = f.quat_w2c;
     const [tx, ty, tz] = f.translation_w2c;
     lines.push(
-      `${i + 1} ${num(qw)} ${num(qx)} ${num(qy)} ${num(qz)} ${num(tx)} ${num(ty)} ${num(tz)} 1 ${f.file}`,
+      // ★ §60：图片实际打包在 images/ 下（见 :729 zip.file(`images/${...}`)），
+      //   NAME 必须是包内相对路径，且与同包 transforms.json 的 file_path 口径一致。
+      //   旧版写裸 f.file（frame_0001.png）→ 以 ZIP 根为 image_path 时全部找不到图。
+      `${i + 1} ${num(qw)} ${num(qx)} ${num(qy)} ${num(qz)} ${num(tx)} ${num(ty)} ${num(tz)} 1 images/${f.file}`,
       '', // POINTS2D 空（未做特征点提取）
     );
   });
