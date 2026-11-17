@@ -2225,3 +2225,34 @@ cover∝1/d² 标度关系对 3D radiusScale 与 4D 绝对米数都成立（细�
 3. **质量建议要做跨指标一致性校验**：触边建议"拉远"前先看覆盖是否偏低；多个指标互相拉扯时，静态文案会误导，必须按数据选建议口径。
 4. **排除假根因要用探针算，不凭直觉**：我曾凭直觉怀疑包围球半径低估，实测 4% 差异推翻——先量化再改代码。
 5. **静态质量文案用 adviceKey 分层**：同一不合格原因在不同数据上下文（覆盖高/低）需要不同建议，用可选 adviceKey 覆盖，消费处回退默认 key。
+
+---
+
+## §59 第七轮审查 —— 素材偏差隐患专项（2026-11-17 夜 · 用户"查漏补缺避免大偏差影响素材"）
+
+用户要求审查任何可能导致素材偏差的代码。两个独立 Agent 交叉审查，共同确认 5 真 bug，全修+实证；5 个方向核查非 bug。
+
+### 59.1 修复的 5 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高，两Agent共同确认）| **autoFrame 覆盖过大反向拉近**：内联决策 `factor=cropped?1.22:0.6` 只看裁切，cover>0.45 的偏大资产（默认即可触发）拿到 0.6 拉近→更大→触边，且无 best 记录，震荡后停在极端档 | 重写循环用 `autoFrameStep` 单一真源（过大→1.22 拉远/过小→0.6/触边→1.22）+ best 解记录（评分：触边最差，否则离目标最近）+ 结束回到 best 档；`onRetarget.cover1` 改用 best.cover（旧用倒数步覆盖，污染 §48 反推）|
+| 2（高）| **高斯 spark 出帧失败静默产空帧**：预览路径逐帧自愈回退 `r.render` 画不出 splat→纯背景空帧混入素材，仅连续8次才提示 | 出帧路径(captureFrame)与预览(animate)分级：出帧失败直接 `ocFail + throw`，runCapture 中止本轮明确重录——宁可失败不产废数据；预览仍自愈 |
+| 3（中）| **极点 ±90° 生成3个重合机位**：cos90≈0，scaledSamples 兜底 Math.max(3) → 3 个不同方位、相同位置的重复帧 | scaledSamples 对 |cos(el)|<0.01 返回 1（planTrajectory 与 estimateFrameCount 共用口径）|
+| 4（中低）| **autoFrameStep 高瘦豁免多 cover≥0.06 门槛**：与 frameVerdict 无门槛口径不一致，极细高资产(cover<0.06)被拉近到触边，质检却豁免 | 去掉门槛，与 frameVerdict 严格同口径 |
+| 5（中，属 bug1 连带）| onRetarget cover1 上报倒数步覆盖→§48 半径反推偏一个 factor | 改用 best.cover |
+
+### 59.2 实证
+`_probe_qa59` **8/8 PASS**：cover0.7→factor1.22 拉远（旧错误拉近0.6）/cover0.08→0.6 拉近/高瘦cover0.05 自动取景+质检都豁免/极点只1机位(plan=est=18)/源码断言用 autoFrameStep+best+删旧二选一。**真实录制回归** autofix48 6/6 PASS（证明核心循环改动未破坏正常出帧）。
+
+### 59.3 非 bug 核查（排除臆造）
+retargetPoses 只改距离不改 target（不偏心）；预检与正式出帧七参数同源；4D 时刻/机位/帧名/元数据对齐无错乱；半圈180°按span等比采样不聚团；前景判据 dist>24 + lum>bgLum+0.05 两通道互补正确；blurVar ×10000 与阈值量纲自洽；edge-cut 无 tallAsset 豁免是有意设计；coverAvg/passRate/suggestFramingFix 口径自洽；rig dome 配额与顶层cap≤75°正确。transparent+jpeg 脏组合在 UI 提交链已清理（仅历史 session 恢复理论可能，未列真 bug）。
+
+### 59.4 验收
+qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47 7/7 + training50 5/5 + probe58 6/6；tsc 0 错 + build ✓。探针基线 291 → **299**（+qa59 的 8 断言）。
+
+### 59.5 纪律
+1. **决策函数单一真源**：内联控制流别重复实现判定逻辑（autoFrame 内联二选一与 autoFrameStep 分歧）——complex 决策一律走已验证的纯函数。
+2. **震荡迭代要记录最优解**：多步试探（拉远↔拉近）必须 best 记录并回到最优档，不能停在最后一步（4D 早已这么做，3D 漏了）。
+3. **交付路径与观察路径分级**：预览可自愈（ tolérant），出帧素材必须严格——失败即中止，绝不静默混入空帧/废数据。
+4. **退化几何要 special-case**：极点/零半径等数学退化点，兜底值（Math.max(3)）反而制造重复帧——应收敛为单样本。
+5. **同一豁免判据多处使用时不留残留门槛**：§37 统一 isTallAsset 后，autoFrameStep 残留 cover≥0.06 门槛造成口径分裂——判据统一要查所有调用点。
