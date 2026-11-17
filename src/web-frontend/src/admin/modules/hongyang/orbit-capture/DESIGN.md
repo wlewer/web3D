@@ -2135,3 +2135,32 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 2. **3D/4D 参数严格隔离**：不仅参数控件要隔离，连帧数估算这类"派生存 hydroph 显示"也要按模式切口径，不能 4D 显示 3D 的 overlap。
 3. **探针按面板真实 DOM 特征写**：不同 panel 结构不同（oc-panel-body vs oc-disp-row），选择器一刀切会误报。
 4. **布局改动要连带检查派生显示**：包了参数块不等于包了所有相关显示，Divider 之后的统计行容易漏。
+
+---
+
+## §56 抽帧一键修正重录 + 视频收尾超时真 bug（2026-11-17 · 用户两截图）
+
+用户截图两问：①抽帧质检"覆盖6.4~13%·主体偏小×78·合格3%"，希望**点按钮直接修正参数重录**，不要只提示；②视频导出报"视频生成失败：编码器收尾超时 / Encoder finalize timeout"。
+
+### 56.1 问题①根因与修法
+§48 的一键修复依赖**录制时自校 factor**（`lastRetargetRef`）——那次录制没触发自校就只有静态文案 `qa.r.cover-small`，没有按钮。但已拍帧的 `buildQualityReport.coverAvg` 本就足够反推最优距离（体积覆盖率 ∝ 1/d²）。
+- 新增纯函数 `suggestFramingFix(report)`：`factor = clamp(√(coverAvg/目标0.4), 0.4, 2.5)`；合格区间/全黑返回 null；过大（cover>上限）factor>1 拉远。
+- 质检条加「一键修正并重录」按钮（`oc-qa-fixbtn`）：点后应用最优距离 + 立即重录。
+- **React 闭包时序处理**：3D 用 `startCapture` 新增的 `trajOverride` 参数（新 traj 直接传入出帧，不等异步 state）；4D 改 `recSettingsRef`（同步 ref）+ 传新 rec 给 `startRigCapture`。在当前值上乘 factor（尊重用户调过的值，不沿用 §48 "只在 radiusScale===1 回写"限制）。
+- 目标覆盖率取 QUALITY 区间中位 (0.15+0.75)/2=0.4；实测 coverAvg=0.10 → factor=0.471、预期覆盖 45%。
+
+### 56.2 问题②根因与修法（真 bug）
+`core/video.ts` 的收尾看门狗 `setTimeout(8000)` 在 `new Promise` 构造时就启动（recorder.start 之前）。**80 帧 1080p 的编码循环本身常超 8s**——循环跑完调 `recorder.stop()` 时看门狗早已触发，`encodeError` 被误设成"收尾超时"，即使数据正常也报超时。
+- 修法1：看门狗改为 `armStopWatchdog()`，只在 `recorder.stop()` **前**才武装，超时放宽到 30s（大分辨率 muxer flush 慢）。
+- 修法2：`recorder.start(1000)` 带 timeslice——dataavailable 每 1s 吐一次，软件编码下 onstop 偶发不触发时 chunks 也已持续积累，收尾即使超时也有数据。
+- 严守 §49 清屏修复（每帧 fillRect 黑）不动。
+
+### 56.3 验收
+`_probe_framing_video56` **9/9 PASS**：覆盖10%→factor0.471/预期45%、合格不触发、过大factor1.374、全黑不触发、看门狗在stop后武装、timeslice、无8s提前误判、合成不报超时误判；headless 下 MediaRecorder "no data" 属历史环境局限（用户真实浏览器报的是超时分支，修复对症）。回归 ui_full55 12/12、rigpanel52 6/6、qa54 4/4、training50 5/5、autofix48 6/6；tsc 0 错 + build ✓。探针基线 268 → **277**（+framing_video56 的 9 断言）。
+
+### 56.4 纪律
+1. **静态文案不够就给行动按钮**：质检说"主体偏小"却不给修正手段=把问题甩给用户；能量化的指标（覆盖率）就能反推可执行的参数。
+2. **反推用物理关系不用拍脑袋**：cover ∝ 1/d² 是几何常识，factor=√(c0/ct) 可解释可验证，别用魔法数字。
+3. **看门狗/超时计时器要在正确生命周期点启动**：构造时启动 vs 动作后启动差之毫厘谬以千里——长循环场景必踩。
+4. **异步 state  closures 用显式 override 传参**：应用参数后立即重录不能依赖 setState 刷新，用 trajOverride / 同步 ref 传最新值。
+5. **尊重用户当前值作为修正基准**：一键修正在当前值上乘 factor，不是覆盖成绝对值——用户手调过的也保留其意图。
