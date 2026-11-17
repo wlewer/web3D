@@ -359,6 +359,34 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
   };
 }
 
+/**
+ * ★ §56：从已拍帧的质检报告反推最优相机距离（"录完了才发现太小，怎么修"）。
+ * 原理：模型在画面中的面积 ≈ 与距离平方成反比 → cover ∝ 1/d²。
+ *   要把覆盖率从 c0 提到目标 ct，距离乘 sqrt(c0/ct)。
+ * @param report 已拍帧的质检报告
+ * @param targetCover 目标覆盖率（默认取 QUALITY 区间中位 0.4，兼顾特征点与背景）
+ * @returns factor（乘到当前距离系数上）+ 预期前后覆盖率；已合格或数据无效返回 null
+ */
+export function suggestFramingFix(
+  report: QualityReport,
+  targetCover = (QUALITY.coverMin + QUALITY.coverMax) / 2,
+): { factor: number; coverBefore: number; coverAfter: number; kind: 'too-small' | 'too-large' } | null {
+  const c0 = report.coverAvg;
+  if (!isFinite(c0) || c0 <= 0.001) return null; // 空/全黑帧无从反推
+  const ct = Math.max(0.05, Math.min(0.9, targetCover));
+  // 已在合格区间中部（±25% 相对容差）→ 无需修
+  if (c0 >= QUALITY.coverMin * 1.15 && c0 <= QUALITY.coverMax * 0.9) return null;
+  const raw = Math.sqrt(c0 / ct);
+  const factor = Math.max(0.4, Math.min(2.5, raw)); // clamp 防极端
+  if (Math.abs(factor - 1) < 0.02) return null;
+  return {
+    factor: +factor.toFixed(3),
+    coverBefore: +c0.toFixed(4),
+    coverAfter: +Math.min(0.95, c0 / (factor * factor)).toFixed(4),
+    kind: c0 < QUALITY.coverMin ? 'too-small' : 'too-large',
+  };
+}
+
 /** 一行摘要文案（toast / 抽屉徽标用）：覆盖 17.3~31.2% · 触边 0 帧 · 模糊 0 帧 */
 export function reportSummary(r: QualityReport): {
   cover: string; edge: number; blur: number; dark: number; pass: number;

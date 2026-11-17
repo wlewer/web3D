@@ -921,7 +921,10 @@
 .oc-qa-bar.is-ok { background: rgba(46, 160, 106, 0.10); border-color: rgba(46, 160, 106, 0.35); color: #9fe3c8; }
 .oc-qa-bar.is-warn { background: rgba(255, 152, 0, 0.10); border-color: rgba(255, 152, 0, 0.35); color: #ffcb8a; }
 .oc-qa-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.oc-qa-pass { margin-left: auto; font-weight: 600; }
+.oc-qa-pass { font-weight: 600; }
+/* ★ §56 从质检反推最优距离的一键修正并重录按钮 */
+.oc-qa-fixbtn { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 3px 10px; border: 1px solid rgba(255,179,71,.7); border-radius: 6px; background: rgba(255,179,71,.18); color: #ffd08a; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.oc-qa-fixbtn:hover { background: rgba(255,179,71,.32); color: #fff; }
 /* 不合格帧：橙色描边（点/悬浮可看原因），不遮挡缩略图 */
 .oc-frame-cell.is-bad { outline: 1px solid rgba(255, 152, 0, 0.75); outline-offset: -1px; }
 

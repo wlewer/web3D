@@ -110,22 +110,29 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     throw new VideoUnsupportedError();
   }
   // ★ 编码器收尾兜底：持续 WebGL 渲染 / SwiftShader 下 MediaRecorder 偶发不触发 onstop，
-  //   原实现会永久挂起（界面一直「生成视频中…」）。8s 后按已收到的 chunks 收尾。
+  //   ★ §56 真 bug 修复：看门狗必须在 recorder.stop() **之后**才武装。旧实现在 Promise 构造时
+  //   就 setTimeout(8000)，而 80 帧 1080p 的编码循环本身常超过 8s——等循环跑完调 stop() 时
+  //   看门狗早已触发、encodeError 被误设成"收尾超时"，导致明明有数据却报超时。
   let encodeError = '';
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
-  const stopped = new Promise<void>((resolve) => {
-    recorder.onstop = () => {
-      if (stopTimer) clearTimeout(stopTimer);
-      resolve();
-    };
+  let resolveStopped!: () => void;
+  const stopped = new Promise<void>((resolve) => { resolveStopped = resolve; });
+  recorder.onstop = () => {
+    if (stopTimer) clearTimeout(stopTimer);
+    resolveStopped();
+  };
+  /** stop() 调用前才启动收尾看门狗；超时给 30s（大分辨率/多帧 muxer flush 慢） */
+  const armStopWatchdog = () => {
     stopTimer = setTimeout(() => {
       encodeError = '编码器收尾超时 / Encoder finalize timeout';
-      resolve();
-    }, 8000);
-  });
+      resolveStopped();
+    }, 30000);
+  };
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   recorder.onerror = () => { encodeError = 'MediaRecorder 编码异常 / MediaRecorder encoding error'; };
-  recorder.start();
+  // ★ §56：带 timeslice 启动——每 1000ms 吐一次 dataavailable。软件编码/SwiftShader 下 onstop
+  //   偶发不触发，带 timeslice 能保证 chunks 在编码过程中就持续积累，收尾即使超时也有完整数据。
+  recorder.start(1000);
   // ★ 编码器就绪缓冲：start() 后立刻 requestFrame 在部分 Chromium 上会被丢弃
   await sleep(120);
   // ★ 逐帧让出一次合成机会：静态/后台页面下合成器不主动采样 captureStream(0)，
@@ -156,6 +163,7 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     // ★ 编码器收尾必须留足时间：实测 160ms 时 MP4 muxer 未 flush（产出 0 字节），
     //   ≥400ms 稳定。短片段也要保证至少 500ms，避免"视频生成失败：未产出任何数据"。
     await sleep(Math.max(500, (1000 / fps) * 3));
+    armStopWatchdog(); // ★ §56：看门狗只在 stop 后武装（编码循环耗时不再误算为收尾超时）
     recorder.stop();
     await stopped;
   } finally {

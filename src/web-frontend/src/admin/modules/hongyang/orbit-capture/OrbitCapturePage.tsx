@@ -872,7 +872,7 @@ export function OrbitCapturePage() {
     }
   }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported, writeProfile, recMode, gridOn, ensureTrainingLightForCapture]);
 
-  const startCapture = useCallback(async (override?: Partial<CaptureOptions>, rec?: RecSettings) => {
+  const startCapture = useCallback(async (override?: Partial<CaptureOptions>, rec?: RecSettings, trajOverride?: TrajectoryConfig) => {
     if (recording) return; // 防重复启动
     ensureTrainingLightForCapture();
     const vp = viewportRef.current;
@@ -880,19 +880,21 @@ export function OrbitCapturePage() {
     const b = vp.getBounds();
     if (!b) { message.error(t('msg.noModel')); return; }
     const effOpts: CaptureOptions = { ...options, ...override };
+    // ★ §56：trajOverride 让"一键修正取景后重录"用新参数出帧，绕开 React state 异步闭包
+    const effTraj = trajOverride ?? traj;
     const autoZip = rec?.output === 'dataset';
     const autoVideo = !!rec?.video;
     cancelRef.current = { cancelled: false, paused: false, limitHit: false };
-    captureTrajRef.current = { ...traj }; // ★ 冻结本次采集的轨迹参数，供 ZIP 元数据精确复现
+    captureTrajRef.current = { ...effTraj }; // ★ 冻结本次采集的轨迹参数，供 ZIP 元数据精确复现
     // ★ 冻结本次 3D 采集的全部配置（供模型档案与 metadata.json 复现同一套参数）
     captureConfigRef.current = {
-      traj: { ...traj },
+      traj: { ...effTraj },
       options: { ...effOpts, lighting: options.lighting ? { ...options.lighting } : undefined },
       rec: JSON.parse(JSON.stringify(recSettingsRef.current)) as Record<string, unknown>,
       recMode: rec?.mode ?? recMode,
       gridOn,
       boundsRadius: b.radius,
-      rigRadiusM: orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(effOpts.aspect)),
+      rigRadiusM: orbitDistance(b, effTraj, effOpts.fovDeg ?? FOV_DEG, aspectNum(effOpts.aspect)),
     };
     progressStartedAtRef.current = Date.now();
     frameTimesRef.current = [];
@@ -922,11 +924,11 @@ export function OrbitCapturePage() {
       captured = await runCapture({
         viewport: vp,
         bounds: b,
-        config: traj,
+        config: effTraj,
         options: effOpts,
         signal: cancelRef.current,
         // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先
-        autoFrame: traj.radiusScale === 1,
+        autoFrame: effTraj.radiusScale === 1,
         // 自动取景：首帧实测覆盖率偏离 15~75% → 按面积反比修正距离 + 重拍首帧
         onRetarget: (info) => {
           lastRetargetRef.current = { factor: info.factor, cover0: info.cover0, cover1: info.cover1, mode: '3dgs' };
@@ -1011,6 +1013,38 @@ export function OrbitCapturePage() {
       }
     }
   }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin, writeProfile, recMode, gridOn, ensureTrainingLightForCapture]);
+
+  /**
+   * ★ §56：从已拍帧质检反推最优距离 → 应用参数并立即重录。
+   *   解决"录完才发现主体太小、只能手调重来"：体积覆盖率 ∝ 1/d²，factor=√(cover/目标)。
+   *   3D 改 traj.radiusScale（用 trajOverride 绕开 state 闭包）；4D 改 rig.radiusOverride（ref 同步生效）。
+   *   尊重用户当前值作为基准（在当前值上乘 factor），不沿用 §48 "只在 radiusScale===1 才回写"的限制。
+   */
+  const fixFramingAndRecapture = useCallback((fix: { factor: number; coverBefore: number; coverAfter: number; kind: 'too-small' | 'too-large' }) => {
+    if (recording) return;
+    const f = Math.max(0.4, Math.min(2.5, fix.factor));
+    const rec = recSettingsRef.current;
+    setDrawerOpen(false);
+    if (recMode === '3dgs') {
+      const nextTraj: TrajectoryConfig = { ...traj, radiusScale: Number(((traj.radiusScale ?? 1) * f).toFixed(3)) };
+      setTraj(nextTraj); // 更新面板真源（UI 可见）
+      message.info(t('msg.framingFixedRerecord', { from: Math.round(fix.coverBefore * 100), to: Math.round(fix.coverAfter * 100), v: nextTraj.radiusScale.toFixed(2) }));
+      // 用 trajOverride 让本次录制立即用新距离，不等 React 异步 state
+      setTimeout(() => { void startCapture(undefined, undefined, nextTraj); }, 60);
+    } else {
+      const rig = rec.rig;
+      const b = viewportRef.current?.getBounds();
+      let baseR = rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : 0;
+      if (baseR <= 0 && b) baseR = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
+      const nextR = Number((baseR * f).toFixed(2));
+      const nextRec: RecSettings = { ...rec, rig: { ...rig, radiusOverride: nextR, cameras: rig.cameras } };
+      recSettingsRef.current = nextRec; // ref 同步 → startRigCapture 立即读到
+      setRigVer((v) => v + 1);
+      setTimeout(persistSession, 0);
+      message.info(t('msg.framingFixedRerecord', { from: Math.round(fix.coverBefore * 100), to: Math.round(fix.coverAfter * 100), v: nextR.toFixed(1) }));
+      setTimeout(() => { void startRigCapture(nextRec); }, 60);
+    }
+  }, [recording, recMode, traj, options.fovDeg, options.aspect, t, startCapture, startRigCapture, persistSession]);
 
   const stopCapture = useCallback(() => {
     cancelRef.current.cancelled = true;
@@ -1625,6 +1659,7 @@ export function OrbitCapturePage() {
           setProfileStarred(id, v);
           setProfileToken((x) => x + 1); // 触发档案库重载（置顶排序立即生效）
         }}
+        onFixFramingAndRecapture={fixFramingAndRecapture}
         t={t}
       />
 

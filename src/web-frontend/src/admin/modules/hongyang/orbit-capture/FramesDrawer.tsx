@@ -6,10 +6,10 @@
 //   列表再长也不需要滚到底部才能下载；图标化后不再占用内容宽度（用户定调）。
 import { useMemo, useRef, useState } from 'react';
 import { Drawer, Empty, Tooltip } from 'antd';
-import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined, ThunderboltFilled } from '@ant-design/icons';
 import type { CapturedFrame } from './core/types';
 import type { OcProfile } from './core/profiles';
-import { buildQualityReport, frameVerdict, reportSummary } from './core/quality';
+import { buildQualityReport, frameVerdict, reportSummary, suggestFramingFix } from './core/quality';
 import { AssetLibrary } from './AssetLibrary';
 
 const WIDTH_KEY = 'oc.drawer.width';
@@ -39,13 +39,18 @@ interface Props {
   onToggleStar?: (id: string, starred: boolean) => void;
   /** ★ 录制中锁定导出：打包/视频合成会与抽帧争抢 spark 串行队列（§33） */
   locked?: boolean;
+  /**
+   * ★ §56：从已拍帧质检反推最优距离 → 应用参数并重录。
+   *   fix.factor = 乘到当前距离系数上的倍率；应用后关闭抽屉并重新采集。
+   */
+  onFixFramingAndRecapture?: (fix: { factor: number; coverBefore: number; coverAfter: number; kind: 'too-small' | 'too-large' }) => void;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
 export function FramesDrawer({
   open, onClose, frames, packaging, videoing, videoSupport,
   onDownloadZip, onDownloadVideo, onExportCamZip, onExportCamVideo,
-  activeModelKey, profileToken, onApplyProfile, onToggleStar, locked, t,
+  activeModelKey, profileToken, onApplyProfile, onToggleStar, locked, onFixFramingAndRecapture, t,
 }: Props) {
   // ★ hook 顺序铁律：所有 hook 必须在任何提前 return 之前调用完毕。
   //   否则 open false→true 时 hook 数量变化 → React「Rendered more hooks」→ 抽屉整个不渲染。
@@ -63,6 +68,8 @@ export function FramesDrawer({
   //   必须 memo：抽屉拖拽调宽以 pointermove 频率重渲染，不 memo 会全量重算指纹比对（§33 修复）
   const report = useMemo(() => (hasFrames ? buildQualityReport(frames) : null), [frames]);
   const qs = report && report.analyzed > 0 ? reportSummary(report) : null;
+  // ★ §56：从已拍帧反推最优距离（覆盖∝1/d²），质检条据此给"一键修正并重录"按钮
+  const framingFix = useMemo(() => (report ? suggestFramingFix(report) : null), [report]);
   // ★ 4D 帧带 camId → 按机位分组，每台相机可以单独导出成自己的素材包/视频
   const camGroups = useMemo(() => {
     const map = new Map<string, CapturedFrame[]>();
@@ -193,6 +200,17 @@ export function FramesDrawer({
                 </span>
               )}
               <span className="oc-qa-pass">{t('qa.pass', { v: Math.round(qs.pass * 100) })}</span>
+              {/* ★ §56：从已拍帧覆盖率反推最优距离，一键应用并重录——不再只给静态文案让用户手调 */}
+              {framingFix && onFixFramingAndRecapture && !locked && (
+                <button
+                  type="button"
+                  className="oc-qa-fixbtn"
+                  title={t('qa.fixHint', { from: Math.round(framingFix.coverBefore * 100), to: Math.round(framingFix.coverAfter * 100), v: framingFix.factor.toFixed(2) })}
+                  onClick={() => onFixFramingAndRecapture(framingFix)}
+                >
+                  <ThunderboltFilled /> {t('qa.fixAndRerecord')}
+                </button>
+              )}
             </div>
           )}
           <div className="oc-frames-grid">
