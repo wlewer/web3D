@@ -20,7 +20,7 @@ import type { CameraPose, CaptureOptions, ModelBounds, ModelKind } from './core/
 import type { MotionClip, MotionSettings } from './core/motion';
 import { proceduralAt } from './core/motion';
 import { captureDistance } from './core/trajectory';
-import { ocSoft } from './core/diagnostics';
+import { ocSoft, ocFail } from './core/diagnostics';
 import { loadVizSettings, type OcVizSettings } from './core/vizSettings';
 
 /** 设置里的 hex 字符串 → THREE.Color（容错：解析不出回退默认色） */
@@ -1911,11 +1911,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
           .catch((e) => {
             sparkFailCountRef.current += 1;
-            if (sparkFailCountRef.current >= 8 && !sparkFailedRef.current) {
-              sparkFailedRef.current = true;
-              ocSoft('viewport', 'spark 出帧连续失败（当帧回退普通渲染，出帧路径逐帧自愈）', e);
-            }
-            r.render(sc, cam); // 当帧回退：普通渲染画不出 splat，但场景其余（网格/机位）可见
+            // ★ §59：出帧路径（交付素材）与预览路径(self-heal)标准不同——
+            //   普通 renderer 画不出 splat，回退渲染只会产出「纯背景空帧」，静默混入素材 = 训练废数据。
+            //   这里直接抛错让 runCapture 中止本轮，明确告知用户重录；宁可失败也不产空帧。
+            //   （预览 animate 路径仍保留逐帧自愈，不受影响——那里只是观察，不交付数据。）
+            ocFail('viewport', 'spark 出帧失败（已中止，避免空帧混入素材）', e);
+            throw e;
           });
       };
       // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）

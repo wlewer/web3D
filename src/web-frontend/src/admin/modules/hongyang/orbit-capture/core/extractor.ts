@@ -85,13 +85,6 @@ const AUTO_MAX_STEPS = 5;
 /** ★ §58：预检采样点上限（跨层跨方位采样，12 个足够覆盖 6 层 × 2 方位，又不拖慢录制） */
 const AUTO_MAX_PROBES = 12;
 /**
- * 预检可接受的最低覆盖率。
- * 为什么不是行业的 15%：长条/薄片资产（蝴蝶翅膀、树枝）在不裁切的前提下，
- * 面积覆盖天然上不到 15%——此时以「不裁切」为最高优先级，覆盖只作次要目标。
- */
-const AUTO_MIN_ACCEPT = 0.1;
-
-/**
  * 自动取景的单步决策（纯函数，便于单测）：
  *   ★ 优先级 1：**不许裁切**（edgeTouch 超阈 → 一律后退）
  *   ★ 优先级 2：覆盖率落进行业区间
@@ -102,7 +95,10 @@ export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?
   // ★ §37 真 bug：改用与 frameVerdict 同一个 isTallAsset 判据（含 bboxH/bboxW>2 + hf≥0.6）。
   //   旧实现只看 hf≥0.55、不查长宽比 → 与质检报告互相矛盾（自校说合格、质检说 cover-small）。
   //   人形行业口径是「包围框高度填充 80~85%」，面积覆盖天然低于 15%，不按面积拉近避免贴脸。
-  if (isTallAsset(q) && q.cover >= 0.06) return { factor: 1, done: true };
+  // ★ §59：与 frameVerdict 严格同口径——高瘦资产豁免不设 cover 下限。
+  //   旧版残留 cover>=0.06 门槛，极细高资产(cover<0.06)会被这里拉近到触边，
+  //   而质检又豁免它 → 自动取景反而破坏了本该合格的素材。
+  if (isTallAsset(q)) return { factor: 1, done: true };
   if (q.cover > AUTO_OK_MAX) return { factor: AUTO_STEP_MAX, done: false };
   if (q.cover < AUTO_OK_MIN) {
     return { factor: Math.min(AUTO_STEP_MAX, Math.max(AUTO_STEP_MIN, Math.sqrt(Math.max(q.cover, 0.004) / AUTO_TARGET_COVER))), done: false };
@@ -185,8 +181,13 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
     const idxs = pickProbeIndices(poses.slice(0, total), AUTO_MAX_PROBES).filter((v) => v < total);
     let totalFactor = 1;
     let firstCover = -1;
-    let lastMin = 1;
-    for (let k = 0; k < AUTO_MAX_STEPS; k++) {
+    // ★ §59：与 4D(runRigCapture) 对齐——用 autoFrameStep 决策（正确处理 cover 过大→拉远），
+    //   并记录 best 解，避免"1帧触边→全局拉远→过小→拉近"震荡后停在未验证极端档。
+    //   评分：触边一律最差（10+edge），否则离目标覆盖越近越好。
+    const scoreOf = (edge: number, cover: number) => edge > QUALITY.edgeMax ? 10 + edge : Math.abs(cover - AUTO_TARGET_COVER);
+    const basePoses = poses;
+    let best = { cum: 1, score: Infinity, cover: 1 };
+    for (let k = 0; k <= AUTO_MAX_STEPS; k++) {
       let edgeWorst = 0;
       let coverMin = 1;
       for (const idx of idxs) {
@@ -196,15 +197,23 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
         coverMin = Math.min(coverMin, q.cover);
       }
       if (k === 0) firstCover = coverMin;
-      lastMin = coverMin;
-      const cropped = edgeWorst > QUALITY.edgeMax;
-      if (!cropped && coverMin >= AUTO_MIN_ACCEPT && coverMin <= AUTO_OK_MAX) break;
-      // 裁切一律后退；不裁切但太小才前进（长条资产可能永远到不了 25%，此时以"不裁切"为准）
-      const factor = cropped ? AUTO_STEP_MAX : AUTO_STEP_MIN;
-      poses = retargetPoses(poses, factor);
-      totalFactor *= factor;
+      // 记录当前档（预检已验证）为候选最优
+      const s = scoreOf(edgeWorst, coverMin);
+      if (s < best.score) best = { cum: totalFactor, score: s, cover: coverMin };
+      if (k === AUTO_MAX_STEPS) break;
+      // 决策用单一真源 autoFrameStep（与 autoFrameStep/4D 同口径）：
+      //   触边→拉远(1.22) / 过小→拉近(0.6) / 过大→拉远(1.22) / 合格→done
+      const step = autoFrameStep({ cover: coverMin, edgeTouch: edgeWorst });
+      if (step.done) break;
+      poses = retargetPoses(basePoses, (totalFactor * step.factor));
+      totalFactor *= step.factor;
     }
-    if (totalFactor !== 1) onRetarget?.({ cover0: firstCover, cover1: lastMin, factor: totalFactor });
+    // 回到最优档（该档已被预检验证过 cover/edge），不用震荡最后一步
+    if (best.cum !== totalFactor) {
+      poses = retargetPoses(basePoses, best.cum);
+      totalFactor = best.cum;
+    }
+    if (totalFactor !== 1) onRetarget?.({ cover0: firstCover, cover1: best.cover, factor: totalFactor });
   }
 
   /** 正式出帧：出帧 → 缩略图 → 质检（三件事共用同一次 decode） */

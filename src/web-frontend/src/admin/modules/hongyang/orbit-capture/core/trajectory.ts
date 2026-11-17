@@ -119,6 +119,9 @@ export function tierElevations(cfg: TrajectoryConfig): number[] {
 }
 
 function scaledSamples(base: number, elRad: number, span: number): number {
+  // ★ §59：极点数（|俯仰|≥89.5°，cos≈0）所有方位的机位位置重合——
+  //   只取 1 台，避免生成 3 个位置完全相同、画面重复的废帧（estimateFrameCount 也走此口径，帧数一致）。
+  if (Math.abs(Math.cos(elRad)) < 0.01) return 1;
   return Math.max(3, Math.round(base * Math.cos(elRad) * (span / 360)));
 }
 
