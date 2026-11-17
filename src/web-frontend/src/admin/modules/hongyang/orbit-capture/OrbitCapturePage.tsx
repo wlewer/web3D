@@ -5,7 +5,7 @@
 //   黄色=计划机位/轨迹环，蓝色=已执行抽帧，当前执行机位亮蓝。
 // ★ 取景定调：抽帧时按「行业采集规范」自动取景（首帧实测覆盖率 → 反推距离），并逐帧质检。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { message } from 'antd';
+import { message, notification } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
 import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, wayOfTraj, applyWay, type TrajWayKey } from './core/trajectory';
 import {
@@ -134,6 +134,16 @@ export function OrbitCapturePage() {
   const [recModalOpen, setRecModalOpen] = useState(false);
   /** 上次保存的录制模式：4D 时轨迹可视化改为「固定机位点」，且不显示环绕执行层 */
   const [recMode, setRecMode] = useState<RecMode>('3dgs');
+  /**
+   * ★ §48 自动修复：录制自校算出最优取景后，把修正写回参数（radiusScale / rig radiusOverride），
+   *   下次同类采集直接用好参数，不再每次重犯。默认开；关闭时仍提供「一键修复」按钮手动应用。
+   *   localStorage 记忆用户开关，尊重偏好。
+   */
+  const [autoFixParams, setAutoFixParams] = useState<boolean>(() => {
+    try { return localStorage.getItem('oc.autoFixParams') !== '0'; } catch { return true; }
+  });
+  /** 最近一次录制的自动取景修正（factor + 前后覆盖率），供录制完成后自动/一键修复使用 */
+  const lastRetargetRef = useRef<{ factor: number; cover0: number; cover1: number; mode: RecMode } | null>(null);
   /** 保存一次 4D 配置 +1：rig 存在 ref 里，靠它触发轨迹/机位可视化重建 */
   const [rigVer, setRigVer] = useState(0);
   /** 当前模型解析出的 glTF 动画片段（0 段 = 没有骨骼动画，4D 只能走程序化） */
@@ -452,10 +462,31 @@ export function OrbitCapturePage() {
    * 绝不读录制后被用户改动过的状态，否则「档案参数」与「实际素材」会对不上。
    * 海报 = 首帧压缩 JPEG；网格 = 均匀抽 8 张（4D 时能覆盖不同机位而非同一台的连续时刻）。
    */
-  const writeProfile = useCallback(async (list: CapturedFrame[], mode: '3dgs' | '4dgs') => {
+  const writeProfile = useCallback(async (
+    list: CapturedFrame[], mode: '3dgs' | '4dgs',
+    autofix?: { factor: number; cover0: number; cover1: number; mode: RecMode } | null,
+  ) => {
     const snap = captureConfigRef.current;
     const model = sessionModelRef.current;
     if (!snap || !model || list.length === 0) return;
+    // ★ §48：把本轮自修复经验附到档案 snapshot（与原始拍摄参数分开存，语义不混淆）
+    let fixedSnap = snap;
+    if (autofix && Math.abs(autofix.factor - 1) >= 0.02) {
+      const f = Math.max(0.4, Math.min(2.5, autofix.factor));
+      const b = viewportRef.current?.getBounds();
+      fixedSnap = {
+        ...snap,
+        autoFixed: {
+          ...(autofix.mode === '3dgs' ? { radiusScale: Number(f.toFixed(3)) } : {}),
+          ...(autofix.mode === '4dgs' && b
+            ? { rigRadiusM: Number((orbitDistance(b, snap.traj ?? traj, snap.options?.fovDeg ?? FOV_DEG, aspectNum(snap.options?.aspect ?? options.aspect)) * f).toFixed(2)) }
+            : {}),
+          coverBefore: autofix.cover0,
+          coverAfter: autofix.cover1,
+          at: Date.now(),
+        },
+      };
+    }
     try {
       const report = buildQualityReport(list);
       // ★ §37 真 bug：必须读开拍冻结的 snap.rec.rig（与 metadata 同源），不能读实时 ref——
@@ -499,7 +530,7 @@ export function OrbitCapturePage() {
         kind: model.kind,
         hint: model.hint,
         url: model.url,
-        snapshot: snap,
+        snapshot: fixedSnap,
         summary,
         frames: list.length,
         passRate: report.passRate,
@@ -508,7 +539,62 @@ export function OrbitCapturePage() {
       });
       setProfileToken((v) => v + 1);
     } catch (e) { ocSoft('profiles', 'writeProfile', e); /* 建档失败绝不阻塞录制 / 导出主链路 */ }
-  }, [traj]);
+  }, [traj, options.aspect]);
+
+  /**
+   * ★ §48 质检自校 → 参数自修复（自动 / 一键共用）
+   *   录制时自动取景算出的 factor（距离推拉倍率）在这里写回参数真源，
+   *   下次同类采集直接用好参数，避免"每次都重试、每次都 0%"。
+   *   安全边界：只在用户没手动调距离（3D radiusScale===1 / 4D 无 radiusOverride）时回写，
+   *   尊重手动意图；值 clamp 到 [0.4, 2.5] 防止极端模型把相机推到离谱位置。
+   */
+  const applyAutofixParams = useCallback((r: { factor: number; cover0: number; cover1: number; mode: RecMode }): boolean => {
+    const f = r.factor;
+    if (!isFinite(f) || Math.abs(f - 1) < 0.02) return false; // 无实质修正
+    const clamped = Math.max(0.4, Math.min(2.5, f));
+    if (r.mode === '3dgs') {
+      // 自动取景只在 radiusScale===1 时触发，所以新值 = factor 本身
+      const prev = traj.radiusScale ?? 1;
+      if (Math.abs(prev - 1) > 0.001) return false; // 用户手动调过，不覆盖
+      // 录制已在 finally 里结束，直接 setTraj（不用带 recording 守卫的 setTrajSafe，避免异步 state 竞态被拦）
+      setTraj({ ...traj, radiusScale: Number(clamped.toFixed(3)) });
+      message.success(t('msg.autoFixed', { v: Number(clamped.toFixed(2)) }));
+    } else {
+      // 4D：把阵列半径推拉倍率落进 radiusOverride（米），需按当前 bounds 算基准
+      const b = viewportRef.current?.getBounds();
+      if (!b) return false;
+      const rig = recSettingsRef.current.rig;
+      if (rig.radiusOverride && rig.radiusOverride > 0) return false; // 用户手动设过，不覆盖
+      const base = orbitDistance(b, traj, options.fovDeg ?? FOV_DEG, aspectNum(options.aspect));
+      const nextR = Number((base * clamped).toFixed(2));
+      const nextRig = { ...rig, radiusOverride: nextR, cameras: rig.cameras };
+      recSettingsRef.current = { ...recSettingsRef.current, rig: nextRig };
+      setRigVer((v) => v + 1);
+      message.success(t('msg.autoFixedRig', { v: nextR }));
+    }
+    setTimeout(persistSession, 0);
+    return true;
+  }, [traj, t, options.fovDeg, persistSession]);
+
+  /** ★ §48 一键修复通知：质检不合格时给"应用自校参数"按钮，用户点一下即可修复，不用手调 */
+  const offerAutofix = useCallback((r: { factor: number; cover0: number; cover1: number; mode: RecMode }) => {
+    const key = 'oc-autofix-' + Date.now();
+    notification.info({
+      key,
+      message: t('msg.autofixTitle'),
+      description: t('msg.autofixDesc', { from: Math.round(r.cover0 * 100), to: Math.round(r.cover1 * 100), v: r.factor.toFixed(2) }),
+      duration: 12,
+      btn: (
+        <button
+          type="button"
+          className="oc-autofix-btn"
+          onClick={() => { if (applyAutofixParams(r)) notification.destroy(key); }}
+        >
+          {t('msg.autofixApply')}
+        </button>
+      ),
+    });
+  }, [t, applyAutofixParams]);
 
   /** ★ 档案库「一键套用」：参数快照还原 + 模型不一致时连模型一起加载 + 自动取景。
    *  套用的意义是「完整复现那一次标准采集」——只回填参数、模型还是别的，等于没套用。 */
@@ -518,9 +604,23 @@ export function OrbitCapturePage() {
     //   出现「参数全变、模型没换、还提示成功」的半套用状态 → 直接拦截。
     if (recording) { message.warning(t('msg.locked')); return false; }
     const s = p.snapshot;
-    if (s.traj) setTraj(normalizeTraj(s.traj));
+    if (s.traj) {
+      const restored = normalizeTraj(s.traj);
+      // ★ §48：档案带出自修复经验——用上次学到的最优距离系数（若有），下次同类模型不再重调
+      if (s.autoFixed?.radiusScale && Math.abs(s.autoFixed.radiusScale - 1) > 0.001) {
+        restored.radiusScale = s.autoFixed.radiusScale;
+      }
+      setTraj(restored);
+    }
     if (s.options) setOptionsState(s.options);
-    if (s.rec) recSettingsRef.current = s.rec as unknown as RecSettings;
+    if (s.rec) {
+      const rec = s.rec as unknown as RecSettings;
+      // ★ §48：4D 档案带出修复后的阵列半径
+      if (s.autoFixed?.rigRadiusM && s.autoFixed.rigRadiusM > 0) {
+        rec.rig = { ...rec.rig, radiusOverride: s.autoFixed.rigRadiusM };
+      }
+      recSettingsRef.current = rec;
+    }
     if (s.recMode) setRecMode(s.recMode);
     if (typeof s.gridOn === 'boolean') setGridOn(s.gridOn);
     setRigVer((v) => v + 1); // 重画 3D 轨迹环 / 4D 阵列
@@ -588,6 +688,7 @@ export function OrbitCapturePage() {
     };
     progressStartedAtRef.current = Date.now();
     frameTimesRef.current = [];
+    lastRetargetRef.current = null; // §48：每轮录制前清掉上次的自校修正
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
@@ -615,7 +716,10 @@ export function OrbitCapturePage() {
         // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先，否则会被算法覆盖
         autoFrame: traj.radiusScale === 1,
         // 自动取景：首帧实测覆盖率偏离行业区间 → 整圈同比例推拉 + 重拍首帧
-        onRetarget: (info) => message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) })),
+        onRetarget: (info) => {
+          lastRetargetRef.current = { factor: info.factor, cover0: info.cover0, cover1: info.cover1, mode: '4dgs' };
+          message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) }));
+        },
         onProgress: (done, total, info) => {
           const arr = frameTimesRef.current;
           arr.push(Date.now());
@@ -649,14 +753,19 @@ export function OrbitCapturePage() {
       return;
     }
     if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    // ★ §48：自动修复（4D 回写阵列半径 radiusOverride），先修复再建档
+    //   类型断言绕开 TS 控制流窄化（闭包内 onRetarget 的赋值 TS 追踪不到）
+    const r4 = lastRetargetRef.current as { factor: number; cover0: number; cover1: number; mode: RecMode } | null;
+    if (r4 && r4.mode === '4dgs' && autoFixParams) applyAutofixParams(r4);
     // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
-    void writeProfile(captured, '4dgs');
+    void writeProfile(captured, '4dgs', autoFixParams ? r4 : null);
     // ★ 抽帧完成立刻给出取景质检结论（覆盖 / 触边 / 模糊 / 合格率），不用等下载 ZIP
     const report = buildQualityReport(captured);
     const qa = reportSummary(report);
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
     })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
+    if (!autoFixParams && r4 && r4.mode === '4dgs' && qa.pass < 1) offerAutofix(r4);
     // ★ 4D 致命项：同一机位各时刻几乎没变化 = 没有时间维度，这份包不能拿去训练
     if (report.temporal?.staticScene) message.warning(t('msg.temporalStatic'));
 
@@ -748,6 +857,7 @@ export function OrbitCapturePage() {
     };
     progressStartedAtRef.current = Date.now();
     frameTimesRef.current = [];
+    lastRetargetRef.current = null; // §48：每轮录制前清掉上次的自校修正
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
@@ -779,7 +889,10 @@ export function OrbitCapturePage() {
         // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先
         autoFrame: traj.radiusScale === 1,
         // 自动取景：首帧实测覆盖率偏离 15~75% → 按面积反比修正距离 + 重拍首帧
-        onRetarget: (info) => message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) })),
+        onRetarget: (info) => {
+          lastRetargetRef.current = { factor: info.factor, cover0: info.cover0, cover1: info.cover1, mode: '3dgs' };
+          message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) }));
+        },
         onProgress: (done, total, pose) => {
           const times = frameTimesRef.current;
           times.push(Date.now());
@@ -813,12 +926,18 @@ export function OrbitCapturePage() {
       return; // 取消时不自动产出，避免拿半套数据误当完整数据集
     }
     if (captured.length === 0) { message.warning(t('msg.noModel')); return; }
+    // ★ §48：自动修复——自校修正写回参数真源（默认开），下次同类采集直接用好参数
+    //   先修复再建档，档案的 snapshot 才能带上修复后的取景参数（截图"参数合格率0%"的自我完善闭环）
+    const r3 = lastRetargetRef.current as { factor: number; cover0: number; cover1: number; mode: RecMode } | null;
+    if (r3 && r3.mode === '3dgs' && autoFixParams) applyAutofixParams(r3);
     // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
-    void writeProfile(captured, '3dgs');
+    void writeProfile(captured, '3dgs', autoFixParams ? r3 : null);
     const qa = reportSummary(buildQualityReport(captured));
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
     })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
+    // ★ 一键修复：关闭自动修复时，若质检不合格且有自校修正，给一次手动应用的机会
+    if (!autoFixParams && r3 && r3.mode === '3dgs' && qa.pass < 1) offerAutofix(r3);
 
     // 数据集模式：抽帧完成后自动打包 ZIP（帧图 + 完整 metadata + COLMAP sparse + 质检报告）
     if (autoZip) {
@@ -1352,6 +1471,8 @@ export function OrbitCapturePage() {
         onResetTransform={onResetTransform}
         traj={traj}
         setTraj={setTrajSafe}
+        autoFixParams={autoFixParams}
+        setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem('oc.autoFixParams', v ? '1' : '0'); } catch { /* noop */ } }}
         recMode={recMode}
         rigBrief={rigBrief}
         onOpenSettings={openSettings}

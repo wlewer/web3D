@@ -44,6 +44,9 @@ interface PanelProps {
   // 轨迹
   traj: TrajectoryConfig;
   setTraj: (c: TrajectoryConfig) => void;
+  /** ★ §48 质检自修复开关：录制自校后自动写回取景参数，下次同类模型不再重调 */
+  autoFixParams: boolean;
+  setAutoFixParams: (v: boolean) => void;
   /** 当前录制模式：4D 时轨迹面板必须明确提示「此面板只管 3DGS 环绕，画布显示的是 4D 阵列」 */
   recMode: '3dgs' | '4dgs';
   /** 4D 阵列摘要（recMode='4dgs' 时在轨迹面板显示，避免用户把两套体系搞混） */
@@ -365,6 +368,15 @@ function TrajectoryPanel(p: PanelProps) {
           <b className="oc-radius-val">{traj.radiusScale.toFixed(2)}×</b>
         </div>
       </Field>
+
+      {/* ★ §48 自修复开关：录制自校算出最优取景后自动写回上面的距离系数/4D阵列半径 */}
+      <div className="oc-autofix-row">
+        <div className="oc-autofix-label">
+          <span>{p.t('traj.autoFix')}</span>
+          <Tooltip title={p.t('traj.autoFixHint')}><QuestionCircleOutlined /></Tooltip>
+        </div>
+        <Switch size="small" checked={p.autoFixParams} onChange={p.setAutoFixParams} />
+      </div>
 
       <Divider style={{ margin: '12px 0' }} />
       <div className="oc-est-frames">

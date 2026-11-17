@@ -29,6 +29,18 @@ export interface OcProfileSnapshot {
   boundsRadius?: number;
   /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
   rigRadiusM?: number;
+  /**
+   * ★ §48 质检自修复后的取景参数：与本条素材同源，供下次同类模型套用时直接带出好参数。
+   *   与原始 traj/rig 分开存——原始数据必须忠实反映"这批素材实际用什么参数拍的"，
+   *   autoFixed 则是"学到的经验"，两者语义不同不可混写。
+   */
+  autoFixed?: {
+    radiusScale?: number;      // 3D 修复后的距离系数
+    rigRadiusM?: number;       // 4D 修复后的阵列半径（米）
+    coverBefore: number;       // 修复前覆盖率
+    coverAfter: number;        // 修复后覆盖率
+    at: number;                // 时间戳
+  };
 }
 
 /** 主列表决策级摘要：只放 6 个能决定「怎么取景」的字段，全量留给详情（去冗余） */
