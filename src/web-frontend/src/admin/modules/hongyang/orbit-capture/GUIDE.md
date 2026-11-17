@@ -361,7 +361,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_codequality46` | 7 | §46 二轮审查：坏模型返回false+场景count0+hasModel false+getBounds null+变换手柄收起+页面按钮复位+无错误 |
 | `_probe_4d_sphere47` | 7 | §47 4D球体包裹：12台顶层45°/24台[-15,15,45]/tierCount5自定义/elevMax75可扩/环线=层数/顶层圈1.54<底层2.10收口/无错误 |
 | `_probe_autofix48` | 6 | §48 质检自修复：真实像素计算cover0.039+verdict/档案autoFixed存取读回/开关默认开/无错误 |
-| **合计** | **245** | 全绿 = 基线达标（按上方 34 行分项实测求和）|
+| `_probe_video_ghost` | 0 | §49 视频残影机制实证（纯验证脚本，非断言探针）：透明帧不清屏残留红255,0,0→清屏0,0,0 |
+| **合计** | **245** | 全绿 = 基线达标（按上方 34 行断言探针求和；§49 为机制验证不计入）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
