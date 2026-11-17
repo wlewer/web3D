@@ -366,7 +366,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_training_light50` | 5 | §50 训练灯光：默认开/金属模型亮度110脱离死黑/开关可切回/无错误；另有lighting_research实验对比4方案 |
 | `_probe_shared_material51` | 0 | §51 共享材质bug机制实证（不计断言）：旧算法metalness1.0→0.09还原只到0.3,新算法→0.3还原回1.0 |
 | `_probe_rigpanel_light52` | 6 | §52 4D右侧参数实时调控(机位数12→8画布同步)+训练/展示灯光双模式真实生效(亮度138→180→145)+主光角度+无错误 |
-| **合计** | **256** | 全绿 = 基线达标（按上方 36 行断言探针求和；§49/§51 机制验证不计入）|
+| `_probe_qa54` / `_probe_qa54_rig` | 5 | §54 审查修复验证(机制探针)：训练模式灯光控件真实生效1→1.5/模式往返真源保持/radiusOverride不吞微调 |
+| **合计** | **256** | 全绿 = 基线达标（按上方 36 行断言探针求和；§49/§51/§54 机制验证不计入）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 

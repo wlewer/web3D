@@ -2068,3 +2068,34 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 3. **训练/展示灯光必须隔离且互不污染**：展示只碰训练不管辖的字段（envMapIntensity），录制前强制回训练——好看与能训练不可兼得时，录制一律站训练。
 4. **新增展示参数必须真实渲染**：gloss→envMapIntensity、env→environmentIntensity、color→toneMapping、ground→地面平面，每个都有真实 three.js Renderer 效果，不做假参数（承前面审查纪律）。
 5. **UI 开关走 state 不走句柄绕过**：验证灯光切换必须点真实 Switch，直接调视口句柄会绕过页面 state 导致误判（探针实测发现）。
+
+---
+
+## §54 四轮审查 —— §52 实现复核（2026-11-17 夜 · 用户"审查补漏修bug"）
+
+用户要求对 §52（4D 右侧参数 + 双模式灯光）做代码质量审查。独立 Agent 找出 4 条真 bug，全修 + 实证；4 条风险点核查非 bug。
+
+### 54.1 修复的 4 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **训练模式灯光滑杆/预设是假控件**：§52 解禁了 ambient/key 滑杆，但父 effect 在训练模式 `return` 前不调 setLighting，syncTrainingLight 又只写死 1.4/1.2 且仅在模式翻转时跑——拖滑杆改了面板/metadata，视口恒 1.4/1.2 不变 | **统一真源 `options.lighting`**：父 effect 两模式都 `setLighting(l.ambient,l.key,l.rim)`；syncTrainingLight 降为只管材质（删 userLightRef + 写死值）；删视口初始化的 1.4/1.2 硬编码 |
+| 2（中高）| **radiusOverride 改动吞掉逐机位微调**：updateRigGeometry 对任何 patch 都 buildRigCameras → 用户手调的 azimuth/elevation/distanceScale 全被均分重置 | 用 `LAYOUT_KEYS`（layout/cameraCount/elevationDeg/bandGapDeg/tierCount/elevationMaxDeg）判断，只有布局类字段变化才重建 cameras；radiusOverride 保留 cameras |
+| 3（中）| **展示模式换模型光泽失效**：换模型后新材质 envMapIntensity=1，scene.environment 仍在但 gloss 不生效；父灯光 effect deps 不含 modelLoaded | 抽 `applyEnvIntensity(root,value)` 模块级函数；新增 showcaseGlossRef 存当前光泽；loadModel 后若 showcaseOnRef 则对新模型重施 |
+| 4（低）| **RoomEnvironment 临时 Scene 未释放**：`new RoomEnvironment()` 的 geometry/material 从未 dispose（仅 envRT 有释放） | fromScene 后 traverse room 释放所有 geometry/material，再 pmrem.dispose() |
+
+### 54.2 实证（非空口）
+- **Q1**（`_probe_qa54`）：训练模式点「明亮」预设 → 视口灯光 ambient 1→**1.5**、key 1→**1.8**（修复前完全不变）；Q2 展示往返后保持 1.5/1.8（真源统一）；4/4 PASS。
+- **radius**（`_probe_qa54_rig`）：radiusOverride patch 保留手调 `distanceScale=1.8/azimuth=17`；layout patch 正确重建为均分值。
+
+### 54.3 非 bug 核查（不臆造）
+- envRT 生命周期主体正确（pmrem.dispose 后 texture 有效，关闭先置 null 再 dispose）；模式切换顺序子先父后不打架；128 台 × 20 时刻已有 rigMomentPlan/runRigCapture 双重截断；rigParams useMemo 在可见 4D 场景必重算；录制守卫同步关 ACES/envMap 早于首帧；3D 不误渲染 RigGeometryFields（`is4D` 条件正确）。
+
+### 54.4 验收
+回归全绿：rigpanel52 6/6、training50 5/5、autofix48 6/6、sphere47 7/7；tsc 0 错 + build 通过（首次并行 tsc/build 文件锁偶发失败，单独重跑 ✓ 55s）。探针基线不变 260（本轮审查修复，新探针 `_probe_qa54`/`_probe_qa54_rig` 为验证脚本）。
+
+### 54.5 纪律
+1. **解禁控件必须同时接后端**：§52 解锁滑杆却没接视口 = 假控件比禁用更糟；改 UI 可用性时要顺着数据流走到底。
+2. **一个真源**：灯光强度统一由 options.lighting 驱动，不要在视口内写死另一套（1.4/1.2）又备份（userLightRef）——多真源必漂移。
+3. **部分字段更新别全量重建**：radiusOverride 不影响 cameras 布局，全量 buildRigCameras 会吞掉用户逐机位微调；用字段白名单判断重建范围。
+4. **换模型后重施模式态**：任何"对当前模型材质做的模式改造"（训练去镜面/展示反射），换模型后都要按当前模式重施。
+5. **临时 Scene 也要 dispose**：PMREM fromScene 的临时环境 Scene 的 geometry/material 需显式释放，不只是返回的 RT。
