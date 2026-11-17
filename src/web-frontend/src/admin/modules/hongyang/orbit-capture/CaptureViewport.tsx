@@ -212,11 +212,17 @@ function applyTrainingMaterials(
     return;
   }
   if (backup.length) return; // 已应用过，避免重复备份
+  // ★ §51：glTF 里多个 Mesh 共享同一 Material 实例很常见。不去重会：
+  //   ①apply 阶段对同一材质连乘多次（1.0→0.3→0.09）；②backup 存多份，还原时后写覆盖先写，
+  //   最终停在中间改造值而非原值（不可逆错误）。用 Set 按实例去重。
+  const seen = new Set<THREE.Material>();
   (root as THREE.Object3D).traverse?.((o) => {
     const mesh = o as THREE.Mesh;
     const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
     const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
     list.forEach((m) => {
+      if (seen.has(m)) return;
+      seen.add(m);
       const std = m as THREE.MeshStandardMaterial;
       if (typeof std.metalness !== 'number' && typeof std.roughness !== 'number') return;
       backup.push({ mat: m, metalness: std.metalness, roughness: std.roughness });
@@ -543,8 +549,16 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   /** ★ §50 训练灯光：当前是否开启、原始材质参数备份（切回展示模式可还原）、PMREM 环境资源 */
   const trainingLightRef = useRef(trainingLighting);
   const origMaterialsRef = useRef<{ mat: THREE.Material; metalness?: number; roughness?: number }[]>([]);
-  /** §50：切训练模式前的用户灯光值，关训练模式时还原 */
-  const userLightRef = useRef({ ambient: 0.7, key: 1.1, rim: 0 });
+  /**
+   * §50：切训练模式前的用户灯光值，关训练模式时还原。
+   * ★ §51：初值取自 options.lighting（UI 真源，默认 1/1），不再硬编码 0.7/1.1——
+   *   否则训练模式默认开、用户没动过滑杆就关闭时，会还原到与面板显示不符的 0.7/1.1。
+   */
+  const userLightRef = useRef<{ ambient: number; key: number; rim: number }>({
+    ambient: options.lighting?.ambient ?? 1,
+    key: options.lighting?.key ?? 1,
+    rim: options.lighting?.rim ?? 0,
+  });
   /** §50：训练灯光同步（句柄与 prop 变化共用一条逻辑，避免两处实现漂移） */
   function syncTrainingLight(on: boolean) {
     if (trainingLightRef.current === on) return;

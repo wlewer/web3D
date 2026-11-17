@@ -190,10 +190,14 @@ export function OrbitCapturePage() {
     setViz((v) => ({ ...DEFAULT_VIZ_SETTINGS, ...v, ...patch }));
   }, [recording]);
   // 灯光强度同步（画质面板滑杆/预设 → 视口灯光组，含三点布光轮廓光）
+  // ★ §51：训练灯光模式接管灯光——此时跳过，否则 mount 时的 setLighting(1,1) 会覆盖视口初始化
+  //   设的训练柔光(1.4/1.2)，且档案套用/会话恢复改 options.lighting 也会污染训练态。
+  //   用户关训练模式时 syncTrainingLight(false) 会统一从 userLightRef 还原，这里不再插手。
   useEffect(() => {
+    if (trainingLighting) return;
     const l = options.lighting ?? { ambient: 1, key: 1 };
     viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
-  }, [options.lighting]);
+  }, [options.lighting, trainingLighting]);
 
   // ★ 可视化设置：变化即注入视口 + localStorage 持久化（下次打开保持）。
   //   ★ 必须声明在可视化重建 effect **之前**：同一轮 commit 内 effect 按声明顺序执行，
