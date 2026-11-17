@@ -1189,7 +1189,9 @@ export function OrbitCapturePage() {
     const rig: typeof cur.rig = {
       ...cur.rig,
       layout,
-      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg),
+      // ★ §47：补齐第 5/6 参（tierCount/elevationMaxDeg）——旧实现漏传导致切「球面」时
+      //   显式层数与俯仰上限丢失、退回默认，与 defaultRig 口径不一致
+      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg, cur.rig.tierCount, cur.rig.elevationMaxDeg),
     };
     recSettingsRef.current = { ...cur, rig };
     setRigVer((v) => v + 1);

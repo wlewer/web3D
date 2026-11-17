@@ -155,11 +155,13 @@ export function domeTierGap(
 ): number {
   const tiers = domeTierCount(count, tierOverride);
   if (tiers <= 1) return 0;
+  void bandGapDeg; // §47：层距改由俯仰范围派生，此参仅兼容旧签名
   const low = -Math.abs(elevationDeg || 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
-  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
-  const high = isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
-  return (high - low) / (tiers - 1);
+  // ★ §47：层距由「底层→行业俯仰上限」均分推导（与 buildRigCameras 同口径）。
+  //   旧实现自动模式用 bandGapDeg 反推顶层（12台→只有±15°），导致 4D「全包裹」画成两个扁盘。
+  //   DESIGN §16/§23.5 行业规范：顶层到 elevationMaxDeg(45°)，层距是派生只读量。
+  return (cap - low) / (tiers - 1);
 }
 
 /**
@@ -197,15 +199,17 @@ export function buildRigCameras(
   //   用于拍摄物体底面/下半身——没有这层，重建出的 4D 模型底部是空洞。
   // ★ 顶层俯仰封顶（默认 45°，可选 60/75）：纬圈半径 = R·cos(俯仰)，
   //   85° 时只剩 9%，20+ 台相机会挤成一个点且视角冗余；行业采集指南上限 ±60°。
-  // ★ 自动模式用 bandGapDeg 推导顶层（保持 -15/15、-15/15/45 的历史默认形态）；
-  //   显式层数时直接在 [底层, 顶层] 上均分，层距变成只读派生量。
+  // ★ §47：顶层一律铺到 cap（行业俯仰上限），层数由 tierCount 自定义；
+  //   bandGapDeg 参数保留仅为兼容旧调用签名，层距现由 (cap-low)/(tiers-1) 派生。
+  void bandGapDeg;
   const low = -Math.abs(elevationDeg || 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
   const tiers = domeTierCount(n, tierOverride);
-  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
-  const high = tiers <= 1
-    ? cap
-    : isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
+  // ★ §47：顶层一律铺到行业俯仰上限 cap（DESIGN §16 ±45° / §23.5 −15°~45°）。
+  //   旧自动模式 `min(cap, low+bandGap*(tiers-1))` 把顶层锁在 low+30=15°，
+  //   12/16 台只有 −15°/15°，两个等大扁圈——用户截图「4D 全包裹不像球」的根因。
+  //   层数 tierCount 仍可自定义（domeTierCount），层距变成 (cap-low)/(tiers-1) 的派生量。
+  const high = cap;
   const elevs = domeTierElevations(low, high, tiers);
   const quota = domeTierQuota(n, elevs);
 
