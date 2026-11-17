@@ -2164,3 +2164,34 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 3. **看门狗/超时计时器要在正确生命周期点启动**：构造时启动 vs 动作后启动差之毫厘谬以千里——长循环场景必踩。
 4. **异步 state  closures 用显式 override 传参**：应用参数后立即重录不能依赖 setState 刷新，用 trajOverride / 同步 ref 传最新值。
 5. **尊重用户当前值作为修正基准**：一键修正在当前值上乘 factor，不是覆盖成绝对值——用户手调过的也保留其意图。
+
+---
+
+## §57 五轮审查 —— §56 实现复核（2026-11-17 夜 · 用户"代码质量审查"）
+
+用户要求对 §56 做代码质量审查。独立 Agent 找出 5 条真 bug，全修 + 实证；4 条重点风险核查非 bug。
+
+### 57.1 修复的 5 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **高瘦资产误拉近回归 §37**：`suggestFramingFix` 只吃 coverAvg，无法区分人形（bbox长宽比>2/heightFill≥60%）——`frameVerdict`/autoFrameStep 都豁免它（面积覆盖天然低），但一键修正会把它拉近贴脸出画 | QualityReport 加 `tallAssetRatio` 字段（buildQualityReport 用 isTallAsset 算）；suggestFramingFix 高瘦占比≥50% 且偏小时返回 null |
+| 2（中）| **3D 修正重录丢配置**：传 `startCapture(undefined,undefined,nextTraj)` → rec=undefined 使 autoZip/autoVideo 静默关闭，用户配的"ZIP/视频"不产出 | 与正常开拍(toggleRecord)同构：构造 `override`/`s` 一起传 `startCapture(override,s,nextTraj)` |
+| 3（中）| **合格率100%却提示修正**：免修区间 `[coverMin×1.15, coverMax×0.9]` 是合格区间真子集，落在边缘（0.16/0.70）时自相矛盾 | 免修区间改为与 frameVerdict 合格区间严格一致 `[coverMin, coverMax]` |
+| 4（低）| **kind 标反**：`kind=c0<coverMin?` 在 c0∈[coverMin,目标) 段标错（虽当前UI不消费） | 改为按 factor 判：factor<1→too-small，>1→too-large |
+| 5（低）| **中文文案"提升到"用于拉远场景错误** | 改"调整到" |
+
+### 57.2 实证
+`_probe_qa57` **8/8 PASS**：高瘦覆盖0.10→null（不误拉近）/ 合格边缘0.16/0.70→null（消矛盾）/ 普通真偏小0.10→factor0.471·too-small / 过大0.90→factor1.414·too-large / c0=0.14→too-small / 重录带完整rec配置。
+
+### 57.3 非 bug 核查
+cover∝1/d² 标度关系对 3D radiusScale 与 4D 绝对米数都成立（细长 bbox 不改变标度，只是不该用它反推——见 BUG1）；trajOverride 闭包时序正确；setDrawerOpen+重录无状态冲突；framingFix useMemo 链路正确；armStopWatchdog 无误报/泄漏（onstop 先赋值、finally clearTimeout 兜底）；timeslice 分片按序拼 Blob 标准用法；encodeError 有数据时降级返回属设计接受。
+
+### 57.4 验收
+回归 framing_video56 9/9、ui_full55 12/12、autofix48 6/6、sphere47 7/7；tsc 0 错 + build ✓。探针基线 277 → **285**（+qa57 的 8 断言）。
+
+### 57.5 纪律
+1. **新增判定函数必须复用既有豁免判据**：§37 立的 isTallAsset 是单一真源，任何新的"覆盖率→动作"逻辑都要先过它，否则把人形当普通模型处理。
+2. **判定区间要与下游合格判据严格对齐**：免修/提示区间若与 frameVerdict 不一致，就会出现"合格却提示修"的矛盾——一个口径一处定义。
+3. **重录/重试路径要和正常路径同构**：别只传核心参数漏了配置（override/rec），否则自动产出（ZIP/视频）被静默关闭。
+4. **枚举 kind 用结果量判定不用输入阈值**：`too-small/too-large` 应看 factor<1/>1，而非拿 c0 与 coverMin 比——后者在阈值与目标的中间段会标反。
+5. **文案要覆盖双向场景**：中文"提升到"只适用单向，覆盖率既可能升也可能降，用中性词"调整到"。
