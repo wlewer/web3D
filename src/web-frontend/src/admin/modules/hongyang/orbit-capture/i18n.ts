@@ -209,7 +209,7 @@ const zh: Dict = {
   'qa.main': '主因',
   'qa.r.cover-small': '主体偏小 → 建议减小距离系数拉近相机',
   'qa.fixAndRerecord': '一键修正并重录',
-  'qa.fixHint': '根据已拍 {from}% 覆盖率自动算最优距离，应用后立即重录，预期覆盖提升到 {to}%（距离 ×{v}）',
+  'qa.fixHint': '根据已拍 {from}% 覆盖率自动算最优距离，应用后立即重录，预期覆盖调整到 {to}%（距离 ×{v}）',
   'msg.framingFixedRerecord': '取景已修正（覆盖 {from}%→{to}%，距离系数 {v}），正在重新录制…',
   'qa.r.cover-large': '主体过大 → 建议增大距离系数拉远',
   'qa.r.edge-cut': '触边裁切 → 建议拉远相机或缩小模型',

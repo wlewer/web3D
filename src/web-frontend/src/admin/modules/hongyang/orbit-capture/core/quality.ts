@@ -230,6 +230,8 @@ export interface QualityReport {
   frames: number;
   analyzed: number;
   coverAvg: number; coverMin: number; coverMax: number;
+  /** ★ §57：高瘦资产帧占比（isTallAsset 判据）——人形面积覆盖天然低，不该反推"拉近" */
+  tallAssetRatio: number;
   edgeTouchAvg: number;
   blurAvg: number;
   /** 不合格帧（序号 + 原因），用于界面点名 */
@@ -347,6 +349,8 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
     coverAvg: n ? +(sum('cover') / n).toFixed(4) : 0,
     coverMin: n ? +Math.min(...covers).toFixed(4) : 0,
     coverMax: n ? +Math.max(...covers).toFixed(4) : 0,
+    // ★ §57：多数帧是高瘦资产 → 面积覆盖低是正常现象，不是"太远"，反推修正会误拉近出画
+    tallAssetRatio: n ? +(qs.filter(isTallAsset).length / n).toFixed(4) : 0,
     edgeTouchAvg: n ? +(sum('edgeTouch') / n).toFixed(4) : 0,
     blurAvg: n ? +(sum('blurVar') / n).toFixed(1) : 0,
     failed,
@@ -364,7 +368,7 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
  * 原理：模型在画面中的面积 ≈ 与距离平方成反比 → cover ∝ 1/d²。
  *   要把覆盖率从 c0 提到目标 ct，距离乘 sqrt(c0/ct)。
  * @param report 已拍帧的质检报告
- * @param targetCover 目标覆盖率（默认取 QUALITY 区间中位 0.4，兼顾特征点与背景）
+ * @param targetCover 目标覆盖率（默认取 QUALITY 区间中位 (0.15+0.75)/2=0.45，兼顾特征点与背景）
  * @returns factor（乘到当前距离系数上）+ 预期前后覆盖率；已合格或数据无效返回 null
  */
 export function suggestFramingFix(
@@ -374,8 +378,13 @@ export function suggestFramingFix(
   const c0 = report.coverAvg;
   if (!isFinite(c0) || c0 <= 0.001) return null; // 空/全黑帧无从反推
   const ct = Math.max(0.05, Math.min(0.9, targetCover));
-  // 已在合格区间中部（±25% 相对容差）→ 无需修
-  if (c0 >= QUALITY.coverMin * 1.15 && c0 <= QUALITY.coverMax * 0.9) return null;
+  // ★ §57：与 frameVerdict 合格区间严格一致——落在 [coverMin, coverMax] 内不修，
+  //   否则会出现"合格率100%却提示一键修正"的自相矛盾（旧 ±15% 容差区间是合格区间的真子集，会误报）。
+  if (c0 >= QUALITY.coverMin && c0 <= QUALITY.coverMax) return null;
+  // ★ §57：高瘦资产（人形）面积覆盖天然低，frameVerdict/autoFrameStep 都豁免它；
+  //   这里若按 cover 反推"拉近"会把人形贴脸出画（回归 §37）——多数帧是高瘦资产时，偏小不修。
+  const tall = (report.tallAssetRatio ?? 0) >= 0.5;
+  if (tall && c0 < QUALITY.coverMin) return null;
   const raw = Math.sqrt(c0 / ct);
   const factor = Math.max(0.4, Math.min(2.5, raw)); // clamp 防极端
   if (Math.abs(factor - 1) < 0.02) return null;
@@ -383,7 +392,9 @@ export function suggestFramingFix(
     factor: +factor.toFixed(3),
     coverBefore: +c0.toFixed(4),
     coverAfter: +Math.min(0.95, c0 / (factor * factor)).toFixed(4),
-    kind: c0 < QUALITY.coverMin ? 'too-small' : 'too-large',
+    // ★ §57：kind 按 factor 判定（<1 拉近=too-small，>1 拉远=too-large），
+    //   不能用 c0<coverMin：c0 落在 [coverMin, 目标) 时 factor<1 却会被误标 too-large。
+    kind: factor < 1 ? 'too-small' : 'too-large',
   };
 }
 

@@ -1029,8 +1029,14 @@ export function OrbitCapturePage() {
       const nextTraj: TrajectoryConfig = { ...traj, radiusScale: Number(((traj.radiusScale ?? 1) * f).toFixed(3)) };
       setTraj(nextTraj); // 更新面板真源（UI 可见）
       message.info(t('msg.framingFixedRerecord', { from: Math.round(fix.coverBefore * 100), to: Math.round(fix.coverAfter * 100), v: nextTraj.radiusScale.toFixed(2) }));
-      // 用 trajOverride 让本次录制立即用新距离，不等 React 异步 state
-      setTimeout(() => { void startCapture(undefined, undefined, nextTraj); }, 60);
+      // ★ §57：与正常开拍(toggleRecord)同构——带上 recSettings 的 override/rec，
+      //   否则用户配的"数据集 ZIP / 顺带合成视频"在重录时被静默关闭。
+      //   再用 trajOverride 让本次录制立即用新距离，不等 React 异步 state。
+      const s = recSettingsRef.current;
+      const override: Partial<CaptureOptions> = {
+        aspect: s.aspect, captureHeight: s.height, format: s.format, fps: s.fps, transparent: s.transparent,
+      };
+      setTimeout(() => { void startCapture(override, s, nextTraj); }, 60);
     } else {
       const rig = rec.rig;
       const b = viewportRef.current?.getBounds();
