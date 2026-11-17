@@ -195,6 +195,10 @@ export function OrbitCapturePage() {
   //   用户关训练模式时 syncTrainingLight(false) 会统一从 userLightRef 还原，这里不再插手。
   useEffect(() => {
     const l = options.lighting ?? { ambient: 1, key: 1 };
+    // ★ §54：灯光强度真源统一为 options.lighting——两个模式都必须 setLighting，
+    //   否则训练模式的 ambient/key 滑杆（§52 解禁）改了面板却不改视口 = 假控件。
+    //   ★ 训练柔光语义由「材质去镜面化(§50) + ambient/key 由用户调」共同实现，不再写死 1.4/1.2。
+    viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
     // ★ §52：光位角度训练/展示都生效（固定后不漂移）
     viewportRef.current?.setLightPose(l.elevation ?? 55, l.direction ?? 35);
     if (trainingLighting) {
@@ -202,8 +206,7 @@ export function OrbitCapturePage() {
       viewportRef.current?.setShowcaseLighting(null);
       return;
     }
-    // 展示模式：应用基础灯光 + 官方风格展示灯光
-    viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
+    // 展示模式：官方风格展示灯光
     viewportRef.current?.setShowcaseLighting({
       gloss: l.gloss ?? 0.3,
       env: l.env ?? 40,
@@ -1355,16 +1358,23 @@ export function OrbitCapturePage() {
   }, [t, persistSession, recording]);
 
   /**
-   * ★ §52：4D 几何参数右侧实时调控——改布局/机位数/俯仰/层数/顶层/半径后立即重建阵列。
+   * ★ §52/§54：4D 几何参数右侧实时调控——改布局/机位数/俯仰/层数/顶层后立即重建阵列。
    *   与 setRigLayoutStyle 同源（recSettingsRef.rig + setRigVer），但支持部分字段 patch。
-   *   cameras 变化才会重建可视化；radiusOverride 不改机位方位，但要重画圈线半径 → 一并 setRigVer。
+   *   ★ §54：只有「影响机位布局」的字段才重建 cameras——radiusOverride 只改距离，
+   *   重建会把用户在弹框机位清单里手调的方位/俯仰/distanceScale 全部冲掉。radiusOverride 保留 cameras，
+   *   仅 setRigVer 让圈线按新半径重画（showRigMarkers 读 radiusOverride 算位置）。
    */
   const updateRigGeometry = useCallback((patch: Partial<typeof recSettingsRef.current.rig>) => {
     if (recording) return; // 录制中统一守卫
     const cur = recSettingsRef.current;
     const rig = { ...cur.rig, ...patch };
-    // 任何几何参数变化都用最新参数重建 cameras（buildRigCameras 内部按 tierCount/elevMax 推导）
-    rig.cameras = buildRigCameras(rig.layout, rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
+    const LAYOUT_KEYS = ['layout', 'cameraCount', 'elevationDeg', 'bandGapDeg', 'tierCount', 'elevationMaxDeg'] as const;
+    const layoutChanged = LAYOUT_KEYS.some((k) => k in patch);
+    if (layoutChanged) {
+      // 仅布局类字段变化才重建 cameras（buildRigCameras 按 tierCount/elevMax 推导）
+      rig.cameras = buildRigCameras(rig.layout, rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
+    }
+    // radiusOverride 等纯距离字段：保留 rig.cameras（含用户逐机位微调），只更新值
     recSettingsRef.current = { ...cur, rig };
     setRigVer((v) => v + 1);
     setTimeout(persistSession, 0);

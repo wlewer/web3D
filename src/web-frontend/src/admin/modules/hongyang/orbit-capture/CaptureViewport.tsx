@@ -244,6 +244,20 @@ function applyTrainingMaterials(
   });
 }
 
+/**
+ * ★ §54：设置/重置模型(envMapIntensity)——展示模式 gloss 用它，换模型后也要重跑。
+ *   value=null 表示重置为默认 1。独立于 roughness/metalness（那是训练模式管辖）。
+ */
+function applyEnvIntensity(root: THREE.Object3D | SplatMesh | null, value: number | null): void {
+  (root as THREE.Object3D | null)?.traverse?.((o) => {
+    const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => {
+      const std = mm as THREE.MeshStandardMaterial;
+      if (typeof std.envMapIntensity === 'number') std.envMapIntensity = value ?? 1;
+    });
+  });
+}
+
 function disposeModelObject(obj: THREE.Object3D | SplatMesh): void {
   // SplatMesh / 自定义加载器可能提供 dispose
   try { (obj as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
@@ -559,42 +573,21 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   /** ★ §50 训练灯光：当前是否开启、原始材质参数备份（切回展示模式可还原）、PMREM 环境资源 */
   const trainingLightRef = useRef(trainingLighting);
   const origMaterialsRef = useRef<{ mat: THREE.Material; metalness?: number; roughness?: number }[]>([]);
-  /**
-   * §50：切训练模式前的用户灯光值，关训练模式时还原。
-   * ★ §51：初值取自 options.lighting（UI 真源，默认 1/1），不再硬编码 0.7/1.1——
-   *   否则训练模式默认开、用户没动过滑杆就关闭时，会还原到与面板显示不符的 0.7/1.1。
-   */
-  const userLightRef = useRef<{ ambient: number; key: number; rim: number }>({
-    ambient: options.lighting?.ambient ?? 1,
-    key: options.lighting?.key ?? 1,
-    rim: options.lighting?.rim ?? 0,
-  });
   /** ★ §52 展示灯光资源：PMREM 环境贴图 + 地面反射平面（仅展示模式创建，卸载/关闭时释放） */
   const envRTRef = useRef<THREE.WebGLRenderTarget | null>(null);
   const groundPlaneRef = useRef<THREE.Mesh | null>(null);
   const showcaseOnRef = useRef(false);
-  /** §50：训练灯光同步（句柄与 prop 变化共用一条逻辑，避免两处实现漂移） */
+  /** §54：当前展示光泽值，换模型后据此对新模型重施 envMapIntensity */
+  const showcaseGlossRef = useRef(0.3);
+  /**
+   * §50/§54：训练模式切换——只管材质去镜面化/还原。
+   * ★ §54：灯光强度不再在这里写死（原 1.4/1.2），统一由页面 effect 从 options.lighting 装配，
+   *   否则训练模式的 ambient/key 滑杆改了不生效（假控件）。userLightRef 备份逻辑一并移除。
+   */
   function syncTrainingLight(on: boolean) {
     if (trainingLightRef.current === on) return;
     trainingLightRef.current = on;
     applyTrainingMaterials(modelRef.current, origMaterialsRef.current, on);
-    if (on) {
-      userLightRef.current = {
-        ambient: ambientRef.current?.intensity ?? 0.7,
-        key: keyLightRef.current?.intensity ?? 1.1,
-        rim: rimLightRef.current?.intensity ?? 0,
-      };
-      if (ambientRef.current) ambientRef.current.intensity = 1.4;
-      if (keyLightRef.current) keyLightRef.current.intensity = 1.2;
-      if (fillLightRef.current) fillLightRef.current.intensity = 0.45;
-      if (rimLightRef.current) rimLightRef.current.intensity = 0;
-    } else {
-      const u = userLightRef.current;
-      if (ambientRef.current) ambientRef.current.intensity = u.ambient;
-      if (keyLightRef.current) keyLightRef.current.intensity = u.key;
-      if (fillLightRef.current) fillLightRef.current.intensity = u.key * 0.36;
-      if (rimLightRef.current) rimLightRef.current.intensity = u.rim;
-    }
   }
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
@@ -858,12 +851,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     rim.position.set(-3, 5, -6);
     rimLightRef.current = rim;
     scene.add(rim);
-    // ★ §50：默认训练灯光——初始就设为柔光（模型加载后会按此模式改造材质）
-    if (trainingLightRef.current) {
-      ambient.intensity = 1.4;
-      dir.intensity = 1.2;
-      fill.intensity = 0.45;
-    }
+    // ★ §54：灯光强度由页面 effect 从 options.lighting 统一装配（含训练柔光），
+    //   此处不再写死 1.4/1.2——否则与面板真源冲突、滑杆失效。
 
     // 世界坐标面板（借鉴官方 SuperSplat 编辑器观感）：暗色中性灰细网格 + 红 X 轴 / 蓝 Z 轴贯穿原点
     const grid = new THREE.GridHelper(40, 40, 0x3d434c, 0x282d34);
@@ -1314,6 +1303,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         // ★ §50：训练灯光开启时对网格模型做"去镜面化"（高斯/点云无 PBR 材质，跳过）
         origMaterialsRef.current = [];
         if (isMesh && trainingLightRef.current) applyTrainingMaterials(loaded, origMaterialsRef.current, true);
+        // ★ §54：展示模式开着时换模型，新模型材质默认 envMapIntensity=1，需按当前 gloss 重施，
+        //   否则光泽滑杆对新模型失效（scene.environment 仍在但强度不对）。
+        if (isMesh && showcaseOnRef.current) applyEnvIntensity(loaded, 0.6 + showcaseGlossRef.current);
         // ★ §37：换模型前 detach 了手柄，这里若为变换模式必须重 attach 到新模型，
         //   否则手柄消失（用户得手动切一次模式才回来）。内联 setTransformMode 的非 none 分支
         //   （setTransformMode 是命令句柄方法，非局部函数，此处无法直接调用）。
@@ -1509,40 +1501,35 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         sc.environment = null;
         sc.environmentIntensity = 1;
         // 重置展示期改过的 envMapIntensity（不碰 roughness/metalness，那是训练模式管辖）
-        (modelRef.current as THREE.Object3D | null)?.traverse?.((o) => {
-          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-          (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => {
-            const std = mm as THREE.MeshStandardMaterial;
-            if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 1;
-          });
-        });
+        applyEnvIntensity(modelRef.current, null);
         if (groundPlaneRef.current) { sc.remove(groundPlaneRef.current); groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
         envRTRef.current?.dispose(); envRTRef.current = null;
         showcaseOnRef.current = false;
         return;
       }
       showcaseOnRef.current = true;
+      showcaseGlossRef.current = cfg.gloss;
       // 色调：Filmic=ACES（官方默认观感），Neutral=线性
       r.toneMapping = cfg.color === 'filmic' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
       // 环境反射：PMREM(RoomEnvironment) 作 IBL，env% 控强度（这是 gloss/金属反射的来源）
       if (!envRTRef.current) {
         const pmrem = new THREE.PMREMGenerator(r);
-        envRTRef.current = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        const room = new RoomEnvironment();
+        envRTRef.current = pmrem.fromScene(room, 0.04);
+        // ★ §54：RoomEnvironment 是临时 Scene，其 geometry/material 需显式释放（three 0.180 无自动回收）
+        room.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+          const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => mm.dispose());
+        });
         pmrem.dispose();
       }
       sc.environment = envRTRef.current.texture;
       sc.environmentIntensity = (cfg.env / 100) * 1.5;
       // 光泽：只调 envMapIntensity（反射强度），不碰 roughness/metalness——
       //   那两个是训练模式去镜面化的管辖范围，展示模式碰了会和 §50/§51 的还原链打架。
-      //   envMapIntensity 训练模式不管理，关展示时统一重置为 1（见下方 !cfg 分支补上）。
-      const model = modelRef.current as THREE.Object3D | null;
-      model?.traverse?.((o) => {
-        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-        (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => {
-          const std = mm as THREE.MeshStandardMaterial;
-          if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.6 + cfg.gloss;
-        });
-      });
+      applyEnvIntensity(modelRef.current, 0.6 + cfg.gloss);
       // 地面反射：用半透明渐变平面模拟（reflect=可见倒影色带，shadow=暗地面，none=无）
       if (groundPlaneRef.current) { sc.remove(groundPlaneRef.current); groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
       if (cfg.groundRefl !== 'none') {
