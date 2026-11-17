@@ -2256,3 +2256,39 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 3. **交付路径与观察路径分级**：预览可自愈（ tolérant），出帧素材必须严格——失败即中止，绝不静默混入空帧/废数据。
 4. **退化几何要 special-case**：极点/零半径等数学退化点，兜底值（Math.max(3)）反而制造重复帧——应收敛为单样本。
 5. **同一豁免判据多处使用时不留残留门槛**：§37 统一 isTallAsset 后，autoFrameStep 残留 cover≥0.06 门槛造成口径分裂——判据统一要查所有调用点。
+
+---
+
+## §60 第八轮审查 —— 数据链路与4D时序（2026-11-17 夜 · 用户"再次审查避免素材偏差"）
+
+用户再次要求查漏补缺。两个独立 Agent 分查"打包持久化"与"4D动态/中断恢复"，共报 9 条，本轮修 3 条真 bug（直接影响导出数据/素材正确性），6 条经核查属有意设计或低优先不改，避免过度工程。
+
+### 60.1 修复的 3 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **3D COLMAP images.txt 的 NAME 用裸文件名**（frame_0001.png），但图片打包在 `images/` 下，同包 transforms.json 也用 `images/...`——COLMAP 按包根读图时全部找不到（4D 路径本来就是对的，3D 漏了） | `buildColmap` 的 NAME 改 `images/${f.file}`，与 4D/transforms 口径一致 |
+| 2（高）| **4D 骨骼动画钳制回绕首帧**：seekMotion 注释声称"tSec 长于 clip 时钳制在末姿态"，但 action 是 LoopRepeat，`mixer.setTime(dur)` 经 `_updateTime` 取模（`time -= duration*floor(time/duration)`）回 0 = 首帧——4D 时间轴长于 clip 时后半段全拍成首帧姿态，且注释与实现相反 | 钳制目标取 `dur - 1e-4`，避开取模边界落在末帧；实测 `setTime(dur)` x=0(首帧)、`setTime(dur-1e-4)` x=9.999(末帧) |
+| 3（中）| **档案写入失败仍删旧图**：persist() 吞掉 localStorage QuotaExceeded/隐私异常返回 void，upsertProfile 无条件 dropAssets 旧 posterKey——写失败时 localStorage 里旧 profile 仍引用该图，删掉=海报永久丢失 | persist 返回 boolean；仅在写入成功时 dropAssets（宁可留孤儿图占空间，不删仍被引用的图）|
+
+### 60.2 排除的 6 条（不臆造，避免过度工程）
+- **JPEG transforms file_path 无扩展名**：NeRF 惯例 loader 按 dataset 配置追加后缀，注释已声明"jpeg 包按 metadata 替换"——是有意 conventions，不改。
+- **camera_angle_x 写垂直 FOV**：注释明确声明"垂直 FOV，focal=0.5·H/tan"，并附 focal_length_px + coordinate_system——设计声明自洽，非 bug（虽主流 NeRF 用水平 FOV，但这里口径明确）。
+- **会话恢复 motion 被 onMotionsDetected 覆盖**：仅影响预览姿态，开拍时 startRigCapture 会 setMotion 修正，素材参数正确；修复需在视口区分"新加载 vs 恢复"，改动面大收益低——本轮不动。
+- **autoSpin 未持久化**：影响按钮态与来源一致性，不涉及素材正确性——本轮不动。
+- **4D 结束 resetMotion 不清 motionRef**：状态残留影响预览，开拍重新 setMotion 修正——本轮不动。
+- 已核查无 bug：取消/失败不留半成品、Blob URL 有 revoke、多机位文件名不碰撞、session 字段有 normalize、MAX_PROFILES=40 有上限。
+
+### 60.3 实证
+- `_probe_zip_paths60` 3/3：修复后所有 COLMAP NAME 命中包内文件、修复前裸名确实找不到（真 bug 铁证）、transforms 追加 .png 后命中。
+- `_probe_mixer58` 实测 three r180：setTime(dur)=首帧(x=0)，setTime(dur-1e-4)=末帧(x=9.999)，远超 clip 也稳定末帧——修复有效。
+- `_probe_qa60` 8/8：源码断言三处修复 + 排除项未被误改。
+
+### 60.4 验收
+全量回归 ui_full55 12/12、autofix48 6/6、qa59 8/8、qa57 8/8、framing56 9/9、probe58 6/6、sphere47 7/7、training50 5/5；tsc 0 错 + build ✓。探针基线 299 → **310**（+qa60 8 + zip_paths60 3，mixer58 为机制探针不计）。
+
+### 60.5 纪律
+1. **元数据路径必须与打包路径逐字对应**：images.txt 的 NAME / transforms 的 file_path 都要是 ZIP 内相对路径——同一模块 3D/4D 两种口径迟早错位，改一处要查全部。
+2. **库行为不能只看注释，要读源码/实测**：three 的 setTime+LooopRepeat 取模回 0，与"钳制末姿态"注释相反——关键行为差异用探针实证（本轮 mixer 实测直接拍板）。
+3. **存储失败要阻止连带删除**：persist 失败后旧数据仍在，此时删旧资源 = 数据丢失——写操作返回成功标志，删除以成功为前提。
+4. **区分"交付正确性"与"预览体验"优先级**：本轮只修影响素材/导出正确性的 3 条，预览姿态/按钮态类问题（虽是真现象）改动面大且开拍会自修正，不因追求"全修"引入新风险。
+5. **约定与 bug 要分清**：NeRF 无扩展名、垂直 FOV 声明是有意 conventions，不是错误——审查要读注释理解意图，别把设计当 bug 改。
