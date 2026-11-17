@@ -802,7 +802,7 @@ export function OrbitCapturePage() {
     const qa = reportSummary(report);
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
-    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
+    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.adviceKey ?? qa.top.key}`)} ×${qa.top.count}` : ''}`);
     if (!autoFixParams && r4 && r4.mode === '4dgs' && qa.pass < 1) offerAutofix(r4);
     // ★ 4D 致命项：同一机位各时刻几乎没变化 = 没有时间维度，这份包不能拿去训练
     if (report.temporal?.staticScene) message.warning(t('msg.temporalStatic'));
@@ -976,7 +976,7 @@ export function OrbitCapturePage() {
     const qa = reportSummary(buildQualityReport(captured));
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
-    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.key}`)} ×${qa.top.count}` : ''}`);
+    })}${qa.top && qa.pass < 1 ? ` · ${t('qa.main')}: ${t(`qa.r.${qa.top.adviceKey ?? qa.top.key}`)} ×${qa.top.count}` : ''}`);
     // ★ 一键修复：关闭自动修复时，若质检不合格且有自校修正，给一次手动应用的机会
     if (!autoFixParams && r3 && r3.mode === '3dgs' && qa.pass < 1) offerAutofix(r3);
 

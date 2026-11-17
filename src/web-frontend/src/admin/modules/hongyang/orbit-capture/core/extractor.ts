@@ -82,6 +82,8 @@ const AUTO_STEP_MIN = 0.6;
 const AUTO_STEP_MAX = 1.22;
 /** 单次自动取景最多重拍几帧（实测 2 步内收敛；上限 5 步兜底） */
 const AUTO_MAX_STEPS = 5;
+/** ★ §58：预检采样点上限（跨层跨方位采样，12 个足够覆盖 6 层 × 2 方位，又不拖慢录制） */
+const AUTO_MAX_PROBES = 12;
 /**
  * 预检可接受的最低覆盖率。
  * 为什么不是行业的 15%：长条/薄片资产（蝴蝶翅膀、树枝）在不裁切的前提下，
@@ -106,6 +108,40 @@ export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?
     return { factor: Math.min(AUTO_STEP_MAX, Math.max(AUTO_STEP_MIN, Math.sqrt(Math.max(q.cover, 0.004) / AUTO_TARGET_COVER))), done: false };
   }
   return { factor: 1, done: true };
+}
+
+/**
+ * ★ §58：自动取景预检的采样点选择——必须跨俯仰层 + 跨方位均匀取，不能按序号等间隔取 4 个。
+ * 旧实现取 [0,25%,50%,75%]，球面多层轨迹里这 4 个索引会全落在底层、方位聚集在 0° 附近，
+ * 漏掉高层俯视和背面半球 → 那些机位正式出帧触边，预检却判合格（用户 80 帧触边 32 帧的根因）。
+ * 新策略：按 elevationDeg 分组（round 到度），每层在其方位序列里取均匀分布的代表点；
+ *   总采样数上限 12，避免预检帧太多拖慢录制。
+ */
+export function pickProbeIndices(poses: CameraPose[], maxProbes = 12): number[] {
+  const n = poses.length;
+  if (n === 0) return [];
+  if (n <= maxProbes) return poses.map((_, i) => i);
+  // 按俯仰角分组（保留原索引）
+  const layers = new Map<number, number[]>();
+  poses.forEach((p, i) => {
+    const el = Math.round(p.elevationDeg ?? 0);
+    const arr = layers.get(el) ?? [];
+    arr.push(i);
+    layers.set(el, arr);
+  });
+  const layerKeys = [...layers.keys()].sort((a, b) => a - b);
+  const perLayer = Math.max(1, Math.floor(maxProbes / Math.max(1, layerKeys.length)));
+  const out: number[] = [];
+  for (const key of layerKeys) {
+    const idxs = layers.get(key)!;
+    // 层内按方位均匀取 perLayer 个（含首尾）
+    const step = idxs.length / perLayer;
+    for (let k = 0; k < perLayer; k++) {
+      const pos = Math.min(idxs.length - 1, Math.floor(k * step));
+      out.push(idxs[pos]);
+    }
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
 }
 
 /** 执行完整抽帧流程，返回帧列表（按序号）。 */
@@ -145,8 +181,8 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
    * 取整圈的 4 个代表方位一起测，先保证**全部不裁切**，再让覆盖率落进行业区间。
    */
   if (autoFrame && total > 0) {
-    const idxs = [0, Math.floor(total * 0.25), Math.floor(total * 0.5), Math.floor(total * 0.75)]
-      .filter((v, i, a) => a.indexOf(v) === i && v < total);
+    // ★ §58：跨俯仰层 + 跨方位均匀采样（旧 4 索引法漏掉高层俯视/背面半球 → 触边漏检）
+    const idxs = pickProbeIndices(poses.slice(0, total), AUTO_MAX_PROBES).filter((v) => v < total);
     let totalFactor = 1;
     let firstCover = -1;
     let lastMin = 1;

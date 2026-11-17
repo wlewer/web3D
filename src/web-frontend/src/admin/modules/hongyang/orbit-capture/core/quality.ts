@@ -401,14 +401,22 @@ export function suggestFramingFix(
 /** 一行摘要文案（toast / 抽屉徽标用）：覆盖 17.3~31.2% · 触边 0 帧 · 模糊 0 帧 */
 export function reportSummary(r: QualityReport): {
   cover: string; edge: number; blur: number; dark: number; pass: number;
-  /** ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」 */
-  top: { key: string; count: number } | null;
+  /**
+   * ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」
+   *   ★ §58：adviceKey 给出**消解跨指标矛盾后**的正确建议文案 key（消费处优先用它）。
+   */
+  top: { key: string; count: number; adviceKey?: string } | null;
 } {
   const cnt = (k: string) => r.failed.filter((f) => f.reasons.includes(k)).length;
-  let top: { key: string; count: number } | null = null;
+  let top: { key: string; count: number; adviceKey?: string } | null = null;
   for (const k of ['cover-small', 'cover-large', 'edge-cut', 'blur', 'dark'] as const) {
     const c = cnt(k);
     if (c > (top?.count ?? 0)) top = { key: k, count: c };
+  }
+  // ★ §58：触边 + 覆盖已偏低时，"拉远/缩小模型"会让覆盖更低——建议与该批数据自相矛盾。
+  //   此时正确方向是检查旋转中心/分层取景是否让细长模型在斜视角出画，而非继续拉远。
+  if (top?.key === 'edge-cut' && r.coverAvg < QUALITY.coverMin) {
+    top = { ...top, adviceKey: 'qa.r.edge-cut-lowcover' };
   }
   return {
     cover: `${(r.coverMin * 100).toFixed(1)}~${(r.coverMax * 100).toFixed(1)}%`,

@@ -190,7 +190,7 @@ export function FramesDrawer({
               <span>{t('qa.blur')} {qs.blur}</span>
               {/* ★ 不合格主因 + 修改建议：合格率低不再让人猜原因 */}
               {qs.top && report.passRate < 1 && (
-                <span className="oc-qa-bad">{t('qa.main')}: {t(`qa.r.${qs.top.key}`)} ×{qs.top.count}</span>
+                <span className="oc-qa-bad">{t('qa.main')}: {t(`qa.r.${qs.top.adviceKey ?? qs.top.key}`)} ×{qs.top.count}</span>
               )}
               {/* 4D 专用：同机位各时刻是否真的有变化（假 4D 必须显式标红） */}
               {report.temporal && (
