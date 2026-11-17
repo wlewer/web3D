@@ -11,7 +11,7 @@
 
 1. **先读边界**：DESIGN.md **§12**（范围边界：只做「训练前素材生产」，不做训练/SfM/评估）+ **§13**（视觉语义铁律：黄/蓝二色、第三人称视角、开拍入口唯一）。任何新功能先过 §12.2 判定规则，不通过就不做。
 2. **再读地图**：本文档 §2（文件地图）+ §3（功能清单）。
-3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **285 断言**，按 §7 表分项求和；含 §37~§57 新增探针），再动手改代码。
+3. **跑基线**：按 §7 跑活跃探针确认全绿（当前 **291 断言**，按 §7 表分项求和；含 §37~§58 新增探针），再动手改代码。
 4. **改完验收**：新功能必须带探针实测（不允许「应该没问题」），通过后更新 DESIGN.md 补记 + 按本文档 §8 提交。
 
 **三条铁律（违反即返工）**：
@@ -257,7 +257,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - `core/motion.ts`：`motionSourceLabel` / `motionSummary`；`core/quality.ts`：`framingRisk`；`core/types.ts`：`CaptureProgress`。
 - 视口句柄：`getMotions` / `setBackground` / `setStageClean` / `refreshFreeze` / `snapshot` / `dispose`（dispose 冗余，卸载 cleanup 已处理）。
 
-**✅ 探针基线**：285 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`/`_probe_ui_fix43`/`_probe_race_loadmodel`/`_probe_codequality45`/`_probe_codequality46`/`_probe_4d_sphere47`/`_probe_autofix48`/`_probe_training_light50`/`_probe_rigpanel_light52`/`_probe_ui_full55`/`_probe_framing_video56`/`_probe_qa57`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。注：`_probe_stylemap` 依赖动态模型库 X Bot chip 加载，偶发数据未到导致卡在 segmented 定位；§47 已用 sphere47 纯函数探针覆盖 setRigLayoutStyle 参数口径。
+**✅ 探针基线**：291 断言（按 §7 表分项实测求和；旧版演进链有累加误差已校正）。新增 `_probe_qafix_core`/`_probe_qafix2_core`（纯函数，node 直跑）+ `_probe_qafix_ui`/`_probe_quality`/`_probe_quality_pixels`/`_probe_modelhub*`×3/`_probe_hub_autostart`/`_probe_ui_fix41`/`_probe_ui_fix42`/`_probe_ui_fix43`/`_probe_race_loadmodel`/`_probe_codequality45`/`_probe_codequality46`/`_probe_4d_sphere47`/`_probe_autofix48`/`_probe_training_light50`/`_probe_rigpanel_light52`/`_probe_ui_full55`/`_probe_framing_video56`/`_probe_qa57`/`_probe_probe58`（浏览器）。淘汰：`_probe_capicon` / `_probe_trajui`（被 way3 覆盖）/ `_probe_rignote`。注：`_probe_stylemap` 依赖动态模型库 X Bot chip 加载，偶发数据未到导致卡在 segmented 定位；§47 已用 sphere47 纯函数探针覆盖 setRigLayoutStyle 参数口径。
 
 ---
 
@@ -370,7 +370,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 | `_probe_ui_full55` | 12 | §55 完整界面端到端：左侧5功能切换+顶栏画幅/grid+3D参数改帧数80→34+4D机位12→16+布局层数2+底栏同源+灯光1→1.5+3D/4D参数隔离+无错误 |
 | `_probe_framing_video56` | 9 | §56 取景反推(覆盖10%→factor0.471/预期45%,过大/合格/全黑分支)+视频看门狗stop后武装+timeslice+无8s误判+合成不报超时 |
 | `_probe_qa57` | 8 | §57 五轮审查修复：高瘦资产覆盖低不误拉近/合格边缘0.16-0.70不提示/真偏小factor0.471/过大1.414/kind正确/重录带完整rec配置 |
-| **合计** | **285** | 全绿 = 基线达标（按上方 39 行断言探针求和；§49/§51/§54 机制验证不计入）|
+| `_probe_probe58` | 6 | §58 触边根因：预检采样覆盖全部4层(旧漏45°)+背面半球(旧全正面)+触边低覆盖给消矛盾建议+正常覆盖保持原建议 |
+| **合计** | **291** | 全绿 = 基线达标（按上方 40 行断言探针求和；§49/§51/§54 机制验证不计入）|
 
 辅助/废弃：`_probe_qa`（12 断言，80 帧全链路 ZIP，跑一次 ~10 分钟）、`_probe_human`（H5 兼容断言）、`_probe_rignote`（**已废弃**——断言的功能被用户要求移除）、`_probe_capicon`/`_probe_trajui`（**已淘汰**——§35 三选一重构后其断言全部被 `_probe_way3` 覆盖，防重复纪律）。
 
@@ -422,6 +423,6 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - [ ] 读 DESIGN.md §12（边界）+ §13（视觉语义）+ §15.5（ZIP 契约）
 - [ ] 读本文档 §2 文件地图 + §3 功能细节
 - [ ] 启动前端 dev server，人工过一遍：加载模型 → 3D 采集 → 4D 采集 → IR 点击 → 抽屉 → 档案库 → ZIP 导出
-- [ ] 跑活跃探针确认 285 断言全绿（§7 表，按分项求和）
+- [ ] 跑活跃探针确认 291 断言全绿（§7 表，按分项求和）
 - [ ] 新功能先过 §1 判定规则 → 设计写进 DESIGN.md 新小节 → 编码 → 写探针实测 → `tsc -b` + `npm run build` → feat/docs 分离提交 → PR
 - [ ] 改 ZIP 契约字段时同步 §15.5 表格与 `_probe_qa` 断言
