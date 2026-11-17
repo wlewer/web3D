@@ -139,6 +139,11 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     const startedAt = performance.now();
     for (let i = 0; i < frames.length; i++) {
       const bitmap = await createImageBitmap(frames[i].blob);
+      // ★ §49 残影真 bug：canvas 是 alpha:false，PNG 透明帧的透明区域 drawImage 不会覆盖旧像素
+      //   → 上一帧内容残留 = 每帧重影。每帧绘制前必须先填黑清屏（不透明帧也无害）。
+      //   实测（_probe_video_ghost）：不清屏时角落残留上一帧 255,0,0；清屏后为 0,0,0。
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, w, h);
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
       track.requestFrame();
