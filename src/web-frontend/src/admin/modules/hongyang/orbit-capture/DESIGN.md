@@ -2032,3 +2032,39 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 3. **备份初值取自真源不硬编码**：`userLightRef` 这类"备份原值"必须来自 UI 真源（options.lighting），硬编码常量必然与面板显示漂移。
 4. **disable 是 UI 层，不是逻辑层**：滑杆禁用挡不住程序化写入（档案套用/恢复）；守卫要放在数据流的唯一汇聚点（setLighting 的调用处）。
 5. **审查要区分"真 bug"与"设计权衡"**：只改两项材质参数、令牌路径一致性等经核查非 bug，不臆造问题也不放过真问题。
+
+---
+
+## §52 4D 参数右侧实时调控 + 训练/展示双模式灯光（2026-11-17 · 用户三诉求）
+
+用户三诉求：①3D 参数少、可随时在右侧调，4D 参数多且全在弹框、挡住模型 → 4D 几何参数也放右侧实时调控；②采光感觉"就一个开关"（§50 训练模式禁用了灯光滑杆）；③官方 dx.gl 灯光工具有独立面板（Elevation/Direction/Fill/Ambient/Gloss/Env%/Color/Ground）。用户拍板：**几何类全放右侧 + 训练/展示双模式**。
+
+### 52.1 现状核查（不臆测）
+- **4D 参数痛点属实**：全部字段（layout/cameraCount/elevationDeg/bandGapDeg/tierCount/elevationMaxDeg/durationSec/timelineFps/cameras/radiusOverride）只在 RecordModal 弹框。更严重：右侧轨迹面板在 4D 模式显示的仍是 **3D traj 参数**（球体层数/俯仰带/采样），只有"环绕方式/方位"做了 4D 映射——调那些对 4D 画布无效。
+- **灯光痛点属实**：QualityPanel 有 ambient/key 滑杆+预设，但 §50 训练模式默认开时全被 disabled → 用户只看到一个开关。
+- **官方灯光陷阱**：Gloss/Env%/Ground Reflect 是高反射展示参数，正是 §50 认定的训练大忌（高光随视角漂移毁 3DGS）→ 必须分模式，不能照搬进训练。
+
+### 52.2 Part A：4D 几何参数右侧实时调控
+- PanelProps 新增 `rigParams`（可编辑真源：layout/cameraCount/elevationDeg/tierCount/elevationMaxDeg/radiusOverride）+ `onRigGeomChange(patch)`。
+- `RigGeometryFields` 组件：布局(环形/半球)、机位数(预设+自定义)、底层俯仰、dome 时加球体层数+顶层俯仰、阵列半径。
+- TrajectoryPanel：4D 模式用 `!is4D` 包住所有 3D traj 参数（方位/球体层数/俯仰带/采样/俯仰范围/距离系数），改渲染 RigGeometryFields。
+- 页面 `updateRigGeometry(patch)`：改 `recSettingsRef.rig` → `buildRigCameras` 重建 cameras → `setRigVer` 刷新画布 → persistSession。录制中守卫。
+- **时间维度（时长/时间轴）与逐机位清单仍留弹框**——画布看不出变化，放右侧只会挤面板。
+
+### 52.3 Part B：训练/展示双模式灯光
+- `CaptureOptions.lighting` 增量扩展（可选字段，不动原语义）：`elevation`/`direction`（主光角度，固定后不漂移）、`gloss`/`env`/`color`/`groundRefl`（展示专用）。
+- 视口句柄：`setLightPose(el,dir)`（改主光+补光+轮廓光位置，训练/展示都安全）；`setShowcaseLighting(cfg|null)`——非 null 开 ACES 色调 + PMREM(RoomEnvironment) 环境反射 + gloss 经 envMapIntensity + 地面平面；null 还原线性色调、移除 envMap、释放资源。
+- **材质隔离纪律（承 §51）**：展示模式只碰 `envMapIntensity`（训练模式不管辖），**绝不碰 roughness/metalness**（那是 §50 去镜面化 + §51 还原链的地盘），避免双模式打架。
+- 资源生命周期：envRT/groundPlane refs，卸载时 dispose（复用现有 cleanup）。
+- UI：训练模式=角度+环境光/主光强度+预设（**解锁，不再禁用**）；展示模式=角度+补光/gloss/env% + 色调(Neutral/Filmic) + 地面(None/Shadow/Reflect) + 醒目警告"仅展示不用于训练"。
+- **录制守卫**：`ensureTrainingLightForCapture()`——展示模式点开拍会强制切回训练灯光 + 提示（防止用高光漂移素材毁训练），3D/4D 两个入口都挂。
+
+### 52.4 验收
+`_probe_rigpanel_light52` **6/6 PASS**：4D右侧参数区出现 / 机位数 12→8 画布 rigViz 同步重建 / 展示灯光真实改变画面(138→180) / 切回训练 envMap 移除画面变化 / 主光角度真实生效 / 无错误。灯光切换走真实 UI Switch 路径（保证 state 与视口同步，非句柄直调绕过）。回归 training50 5/5、autofix48 6/6、sphere47 7/7；tsc 0 错 + build 通过。
+
+### 52.5 纪律
+1. **模式切换面板要显示真源**：4D 模式不该显示 3D 参数——用户调了没反应比没有更糟；用 `!is4D` 严格隔离两套参数。
+2. **能实时看画布变化的参数才放右侧**：几何类放（改了阵列立即变），时间/清单留弹框（画布无感），避免面板臃肿。
+3. **训练/展示灯光必须隔离且互不污染**：展示只碰训练不管辖的字段（envMapIntensity），录制前强制回训练——好看与能训练不可兼得时，录制一律站训练。
+4. **新增展示参数必须真实渲染**：gloss→envMapIntensity、env→environmentIntensity、color→toneMapping、ground→地面平面，每个都有真实 three.js Renderer 效果，不做假参数（承前面审查纪律）。
+5. **UI 开关走 state 不走句柄绕过**：验证灯光切换必须点真实 Switch，直接调视口句柄会绕过页面 state 导致误判（探针实测发现）。
