@@ -194,9 +194,22 @@ export function OrbitCapturePage() {
   //   设的训练柔光(1.4/1.2)，且档案套用/会话恢复改 options.lighting 也会污染训练态。
   //   用户关训练模式时 syncTrainingLight(false) 会统一从 userLightRef 还原，这里不再插手。
   useEffect(() => {
-    if (trainingLighting) return;
     const l = options.lighting ?? { ambient: 1, key: 1 };
+    // ★ §52：光位角度训练/展示都生效（固定后不漂移）
+    viewportRef.current?.setLightPose(l.elevation ?? 55, l.direction ?? 35);
+    if (trainingLighting) {
+      // ★ §52：训练模式必须关掉展示灯光（ACES/envMap/地面），否则高光漂移毁训练
+      viewportRef.current?.setShowcaseLighting(null);
+      return;
+    }
+    // 展示模式：应用基础灯光 + 官方风格展示灯光
     viewportRef.current?.setLighting(l.ambient, l.key, l.rim);
+    viewportRef.current?.setShowcaseLighting({
+      gloss: l.gloss ?? 0.3,
+      env: l.env ?? 40,
+      color: l.color ?? 'filmic',
+      groundRefl: l.groundRefl ?? 'reflect',
+    });
   }, [options.lighting, trainingLighting]);
 
   // ★ 可视化设置：变化即注入视口 + localStorage 持久化（下次打开保持）。
@@ -662,8 +675,22 @@ export function OrbitCapturePage() {
    *   - 时间维度来自动态来源（骨骼动画 / 程序化），每个时刻先 seekMotion(t) 再拍满所有机位；
    *   - 产物是一整个 4D 数据集 ZIP（images/cam_xx/ + poses/ + times.txt），不是单条环绕视频。
    */
+  /**
+   * ★ §52 录制前灯光守卫：展示灯光（ACES/envMap/高光）会随视角漂移，用它出帧会毁掉 3DGS 训练。
+   *   开拍前若处于展示模式，强制切回训练灯光并提示——守住 §50「训练质量优先」底线。
+   */
+  const ensureTrainingLightForCapture = useCallback(() => {
+    if (!trainingLighting) {
+      setTrainingLighting(true);
+      try { localStorage.setItem('oc.trainingLighting', '1'); } catch { /* noop */ }
+      viewportRef.current?.setShowcaseLighting(null);
+      message.warning(t('msg.showcaseBlocked'));
+    }
+  }, [trainingLighting, t]);
+
   const startRigCapture = useCallback(async (rec: RecSettings) => {
     if (recording) return;
+    ensureTrainingLightForCapture();
     const vp = viewportRef.current;
     if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
     const b = vp.getBounds();
@@ -840,10 +867,11 @@ export function OrbitCapturePage() {
       setPackaging(false);
       setVideoing(false);
     }
-  }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported, writeProfile, recMode, gridOn]);
+  }, [recording, options, traj, currentModelLabel, motions, t, replaceFrames, videoSupport.supported, writeProfile, recMode, gridOn, ensureTrainingLightForCapture]);
 
   const startCapture = useCallback(async (override?: Partial<CaptureOptions>, rec?: RecSettings) => {
     if (recording) return; // 防重复启动
+    ensureTrainingLightForCapture();
     const vp = viewportRef.current;
     if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
     const b = vp.getBounds();
@@ -979,7 +1007,7 @@ export function OrbitCapturePage() {
         }
       }
     }
-  }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin, writeProfile, recMode, gridOn]);
+  }, [traj, options, estFrames, t, currentModelLabel, recording, datasetOpts, replaceFrames, videoSupport.supported, motions, autoSpin, writeProfile, recMode, gridOn, ensureTrainingLightForCapture]);
 
   const stopCapture = useCallback(() => {
     cancelRef.current.cancelled = true;
@@ -1327,6 +1355,35 @@ export function OrbitCapturePage() {
   }, [t, persistSession, recording]);
 
   /**
+   * ★ §52：4D 几何参数右侧实时调控——改布局/机位数/俯仰/层数/顶层/半径后立即重建阵列。
+   *   与 setRigLayoutStyle 同源（recSettingsRef.rig + setRigVer），但支持部分字段 patch。
+   *   cameras 变化才会重建可视化；radiusOverride 不改机位方位，但要重画圈线半径 → 一并 setRigVer。
+   */
+  const updateRigGeometry = useCallback((patch: Partial<typeof recSettingsRef.current.rig>) => {
+    if (recording) return; // 录制中统一守卫
+    const cur = recSettingsRef.current;
+    const rig = { ...cur.rig, ...patch };
+    // 任何几何参数变化都用最新参数重建 cameras（buildRigCameras 内部按 tierCount/elevMax 推导）
+    rig.cameras = buildRigCameras(rig.layout, rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
+    recSettingsRef.current = { ...cur, rig };
+    setRigVer((v) => v + 1);
+    setTimeout(persistSession, 0);
+  }, [recording, persistSession]);
+
+  /** 传给右侧轨迹面板的 4D 可编辑几何参数（真源 = recSettingsRef.rig） */
+  const rigParams = useMemo(() => {
+    const rig = recSettingsRef.current.rig;
+    return {
+      layout: rig.layout,
+      cameraCount: rig.cameraCount,
+      elevationDeg: rig.elevationDeg,
+      tierCount: rig.tierCount ?? 0,
+      elevationMaxDeg: rig.elevationMaxDeg ?? 45,
+      radiusOverride: rig.radiusOverride ?? 0,
+    };
+  }, [recMode, rigVer]);
+
+  /**
    * ★ 环绕方式三态（§35）：面板三按钮与底栏三图标读写同一真源。
    *   3DGS：traj 配置归入 plane/layered/full（wayOfTraj）；4DGS：阵列形状映射 plane/full。
    *   切换 = applyWay（切模式 + 套用推荐参数）；录制中统一守卫禁写。
@@ -1486,6 +1543,8 @@ export function OrbitCapturePage() {
         setTrainingLighting={(v) => { setTrainingLighting(v); try { localStorage.setItem('oc.trainingLighting', v ? '1' : '0'); } catch { /* noop */ } }}
         recMode={recMode}
         rigBrief={rigBrief}
+        rigParams={rigParams}
+        onRigGeomChange={updateRigGeometry}
         onOpenSettings={openSettings}
         onStyleChange={setRigLayoutStyle}
         options={options}

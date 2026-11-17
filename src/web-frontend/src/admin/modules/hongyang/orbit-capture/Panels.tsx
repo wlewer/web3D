@@ -54,6 +54,19 @@ interface PanelProps {
   recMode: '3dgs' | '4dgs';
   /** 4D 阵列摘要（recMode='4dgs' 时在轨迹面板显示，避免用户把两套体系搞混） */
   rigBrief: { layout: 'ring' | 'dome'; cams: number; frames: number };
+  /**
+   * ★ §52：4D 几何参数（右侧轨迹面板实时调控的可编辑真源）。
+   *   改这些立即重建画布阵列，不用开弹框挡模型。时间维度/逐机位清单仍留在录制弹框。
+   */
+  rigParams?: {
+    layout: 'ring' | 'dome';
+    cameraCount: number;
+    elevationDeg: number;
+    tierCount: number;
+    elevationMaxDeg: number;
+    radiusOverride: number; // 0 = 自动（按包围球推导）
+  };
+  onRigGeomChange?: (patch: Partial<NonNullable<PanelProps['rigParams']>>) => void;
   /** 从轨迹面板直达 4D 阵列配置（录制设置 → 4DGS 页签） */
   onOpenSettings: () => void;
   /**
@@ -248,6 +261,78 @@ function ModelPanel(p: PanelProps) {
   );
 }
 
+/**
+ * ★ §52：4D 几何参数实时调控（右侧轨迹面板）。
+ * 只放"改了画布阵列立即变"的几何类参数；时间维度与逐机位清单仍在录制弹框。
+ * 所有改动走 onChange(patch) → 页面重建 cameras + setRigVer 刷新画布。
+ */
+function RigGeometryFields({ rp, onChange, t }: {
+  rp: NonNullable<PanelProps['rigParams']>;
+  onChange: (patch: Partial<NonNullable<PanelProps['rigParams']>>) => void;
+  t: PanelProps['t'];
+}) {
+  const isDome = rp.layout === 'dome';
+  return (
+    <>
+      <div className="oc-rig4d-head">{t('rig.count')} · {t('rig.layout')}</div>
+      <Field label={t('rig.layout')} hint={t('rig.layoutHint')}>
+        <Segmented
+          value={rp.layout}
+          onChange={(v) => onChange({ layout: v as 'ring' | 'dome' })}
+          options={[{ label: t('rig.layoutRing'), value: 'ring' }, { label: t('rig.layoutDome'), value: 'dome' }]}
+        />
+      </Field>
+      <Field label={t('rig.count')}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Select
+            value={rp.cameraCount}
+            style={{ flex: 1 }}
+            onChange={(v) => onChange({ cameraCount: Number(v) })}
+            options={[4, 8, 12, 16, 24].map((n) => ({ label: `${n}`, value: n }))}
+          />
+          <InputNumber min={4} max={128} step={1} value={rp.cameraCount} style={{ width: 78 }}
+            onChange={(v) => onChange({ cameraCount: Math.max(4, Math.round(v ?? 4)) })} />
+        </div>
+      </Field>
+      <Field label={t('rig.elev')}>
+        <Segmented
+          value={rp.elevationDeg}
+          onChange={(v) => onChange({ elevationDeg: Number(v) })}
+          options={[0, 15, 30, 45].map((d) => ({ label: `${d}°`, value: d }))}
+        />
+      </Field>
+      {isDome && (
+        <>
+          <Field label={t('rig.tierCount')} hint={t('rig.tierGapHint')}>
+            <Select
+              value={rp.tierCount}
+              style={{ width: '100%' }}
+              onChange={(v) => onChange({ tierCount: Number(v) })}
+              options={[0, 2, 3, 4, 5, 6, 8].map((n) => ({
+                label: n === 0 ? t('traj.tierAuto') : `${n} ${t('traj.tierUnit')}`, value: n,
+              }))}
+            />
+          </Field>
+          <Field label={t('rig.topElev')}>
+            <Segmented
+              value={rp.elevationMaxDeg}
+              onChange={(v) => onChange({ elevationMaxDeg: Number(v) })}
+              options={[45, 60, 75].map((d) => ({ label: `${d}°`, value: d }))}
+            />
+          </Field>
+        </>
+      )}
+      <Field label={t('rig.radiusOv')} hint={t('rig.radiusHint')}>
+        <InputNumber
+          min={0} max={80} step={0.5} value={rp.radiusOverride} style={{ width: '100%' }}
+          addonAfter={rp.radiusOverride > 0 ? t('rig.radiusUnit') : t('rig.radiusAuto')}
+          onChange={(v) => onChange({ radiusOverride: Math.max(0, Number(v ?? 0)) })}
+        />
+      </Field>
+    </>
+  );
+}
+
 function TrajectoryPanel(p: PanelProps) {
   const { traj, setTraj, t } = p;
   const est = estimateFrameCount(traj);
@@ -290,15 +375,24 @@ function TrajectoryPanel(p: PanelProps) {
         </div>
       </Field>
 
-      <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
-        <Segmented
-          value={traj.azimuthSpanDeg >= 360 ? 360 : 180}
-          onChange={(v) => setTraj({ ...traj, azimuthSpanDeg: Number(v) })}
-          options={[{ label: t('traj.full'), value: 360 }, { label: t('traj.half'), value: 180 }]}
-        />
-      </Field>
+      {/* ★ §52：4D 阵列全 360° 固定，方位范围只属于 3D 环绕轨迹 */}
+      {!is4D && (
+        <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
+          <Segmented
+            value={traj.azimuthSpanDeg >= 360 ? 360 : 180}
+            onChange={(v) => setTraj({ ...traj, azimuthSpanDeg: Number(v) })}
+            options={[{ label: t('traj.full'), value: 360 }, { label: t('traj.half'), value: 180 }]}
+          />
+        </Field>
+      )}
 
-      {traj.mode === 'spherical' && (
+      {/* ★ §52：4D 几何参数实时调控——改了画布阵列立即重建，不用开弹框挡模型 */}
+      {is4D && p.rigParams && p.onRigGeomChange && (
+        <RigGeometryFields rp={p.rigParams} onChange={p.onRigGeomChange} t={p.t} />
+      )}
+
+      {/* ★ §52：以下轨迹参数只属 3D；4D 模式改用上面的 RigGeometryFields（两套真源不混显） */}
+      {!is4D && traj.mode === 'spherical' && (
         <>
           {/* ★ 球体层数：一等参数（自动 / 2~12 层）。显式层数时层俯仰均分，
                 层距变成派生量 → 只留一个可编辑真源，避免与俯仰范围互相打架。 */}
@@ -355,22 +449,25 @@ function TrajectoryPanel(p: PanelProps) {
       )}
 
       {/* 平面环绕：只有每圈采样一个专属参数（水平单圈没有层概念） */}
-      {traj.mode === 'horizontal' && (
+      {!is4D && traj.mode === 'horizontal' && (
         <Field label={t('traj.samples')}>
           <InputNumber min={6} max={120} value={traj.samplesPerRing} style={{ width: '100%' }}
             onChange={(v) => setTraj({ ...traj, samplesPerRing: v ?? 36 })} />
         </Field>
       )}
 
-      <Field label={t('traj.radius')} hint={t('traj.radiusHint', { v: traj.radiusScale.toFixed(2) })}>
-        {/* ★ 下限放到 0.3：高斯/数字人模型的包围球常被外围稀疏点撑大，
-            用户需要能把相机明显拉近（<1 拉近），否则只能拍出"小黑点"素材 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Slider min={0.3} max={2} step={0.05} value={traj.radiusScale} style={{ flex: 1 }}
-            onChange={(v) => setTraj({ ...traj, radiusScale: v })} />
-          <b className="oc-radius-val">{traj.radiusScale.toFixed(2)}×</b>
-        </div>
-      </Field>
+      {/* ★ §52：相机距离系数属 3D 轨迹；4D 的等价参数是阵列半径（在 RigGeometryFields 里） */}
+      {!is4D && (
+        <Field label={t('traj.radius')} hint={t('traj.radiusHint', { v: traj.radiusScale.toFixed(2) })}>
+          {/* ★ 下限放到 0.3：高斯/数字人模型的包围球常被外围稀疏点撑大，
+              用户需要能把相机明显拉近（<1 拉近），否则只能拍出"小黑点"素材 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Slider min={0.3} max={2} step={0.05} value={traj.radiusScale} style={{ flex: 1 }}
+              onChange={(v) => setTraj({ ...traj, radiusScale: v })} />
+            <b className="oc-radius-val">{traj.radiusScale.toFixed(2)}×</b>
+          </div>
+        </Field>
+      )}
 
       {/* ★ §48 自修复开关：录制自校算出最优取景后自动写回上面的距离系数/4D阵列半径 */}
       <div className="oc-autofix-row">
@@ -426,43 +523,88 @@ function QualityPanel(p: PanelProps) {
         </div>
       </Field>
 
-      {/* ★ §50 训练采集灯光：默认开，金属去镜面+柔光，颜色不随视角漂移，3DGS训练稳定 */}
+      {/* ★ §50/§52 灯光模式：开=训练采集（去镜面+柔光，颜色稳定）；关=展示（官方风格高光泽） */}
       <div className="oc-trainlight-row">
         <div className="oc-trainlight-label">
-          <span>{p.t('light.training')}</span>
-          <Tooltip title={p.t('light.trainingHint')}><QuestionCircleOutlined /></Tooltip>
+          <span>{p.trainingLighting ? t('light.training') : t('light.showcase')}</span>
+          <Tooltip title={p.trainingLighting ? t('light.trainingHint') : t('light.showcaseHint')}><QuestionCircleOutlined /></Tooltip>
         </div>
         <Switch size="small" checked={p.trainingLighting} onChange={p.setTrainingLighting} />
       </div>
 
-      <Field label={t('light.title')} hint={t('light.hint')}>
-        <div className="oc-light-presets">
-          {presets.map((x) => (
-            <button
-              key={x.label}
-              type="button"
-              className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
-              title={x.hint}
-              disabled={p.trainingLighting}
-              onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}
-            >
-              {x.label}
-            </button>
-          ))}
-        </div>
-        <div className="oc-light-slider">
-          <span className="oc-light-name">{t('light.ambient')}</span>
-          <Slider min={0} max={2} step={0.1} value={l.ambient} disabled={p.trainingLighting}
-            onChange={(v) => setOptions({ lighting: { ...l, ambient: v } })} />
-          <b className="oc-light-val">{l.ambient.toFixed(1)}</b>
-        </div>
-        <div className="oc-light-slider">
-          <span className="oc-light-name">{t('light.key')}</span>
-          <Slider min={0} max={2} step={0.1} value={l.key} disabled={p.trainingLighting}
-            onChange={(v) => setOptions({ lighting: { ...l, key: v } })} />
-          <b className="oc-light-val">{l.key.toFixed(1)}</b>
-        </div>
-      </Field>
+      {/* 光位角度：训练/展示都可调，固定后不产生视角漂移 */}
+      <div className="oc-light-subhead">{t('light.pose')}</div>
+      <div className="oc-light-slider">
+        <span className="oc-light-name">{t('light.elevation')}</span>
+        <Slider min={10} max={80} step={1} value={l.elevation ?? 55}
+          onChange={(v) => setOptions({ lighting: { ...l, elevation: v } })} />
+        <b className="oc-light-val">{l.elevation ?? 55}°</b>
+      </div>
+      <div className="oc-light-slider">
+        <span className="oc-light-name">{t('light.direction')}</span>
+        <Slider min={0} max={360} step={5} value={l.direction ?? 35}
+          onChange={(v) => setOptions({ lighting: { ...l, direction: v } })} />
+        <b className="oc-light-val">{l.direction ?? 35}°</b>
+      </div>
+
+      {p.trainingLighting ? (
+        /* 训练模式：基础强度可调（不再禁用——§52 用户要能随时调控采光） */
+        <Field label={t('light.title')} hint={t('light.hint')}>
+          <div className="oc-light-presets">
+            {presets.map((x) => (
+              <button key={x.label} type="button"
+                className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
+                title={x.hint}
+                onClick={() => setOptions({ lighting: { ...l, ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}>
+                {x.label}
+              </button>
+            ))}
+          </div>
+          <div className="oc-light-slider">
+            <span className="oc-light-name">{t('light.ambient')}</span>
+            <Slider min={0} max={2} step={0.1} value={l.ambient}
+              onChange={(v) => setOptions({ lighting: { ...l, ambient: v } })} />
+            <b className="oc-light-val">{l.ambient.toFixed(1)}</b>
+          </div>
+          <div className="oc-light-slider">
+            <span className="oc-light-name">{t('light.key')}</span>
+            <Slider min={0} max={2} step={0.1} value={l.key}
+              onChange={(v) => setOptions({ lighting: { ...l, key: v } })} />
+            <b className="oc-light-val">{l.key.toFixed(1)}</b>
+          </div>
+        </Field>
+      ) : (
+        /* 展示模式：对标官方灯光工具（仅展示，不用于训练） */
+        <Field label={t('light.showcaseParams')} hint={t('light.showcaseWarn')}>
+          <div className="oc-light-slider">
+            <span className="oc-light-name">{t('light.fill')}</span>
+            <Slider min={0} max={2} step={0.1} value={l.ambient}
+              onChange={(v) => setOptions({ lighting: { ...l, ambient: v } })} />
+            <b className="oc-light-val">{l.ambient.toFixed(1)}</b>
+          </div>
+          <div className="oc-light-slider">
+            <span className="oc-light-name">{t('light.gloss')}</span>
+            <Slider min={0} max={1} step={0.05} value={l.gloss ?? 0.3}
+              onChange={(v) => setOptions({ lighting: { ...l, gloss: v } })} />
+            <b className="oc-light-val">{(l.gloss ?? 0.3).toFixed(2)}</b>
+          </div>
+          <div className="oc-light-slider">
+            <span className="oc-light-name">{t('light.env')}</span>
+            <Slider min={0} max={100} step={5} value={l.env ?? 40}
+              onChange={(v) => setOptions({ lighting: { ...l, env: v } })} />
+            <b className="oc-light-val">{l.env ?? 40}%</b>
+          </div>
+          <Field label={t('light.color')}>
+            <Segmented value={l.color ?? 'filmic'} onChange={(v) => setOptions({ lighting: { ...l, color: v as 'neutral' | 'filmic' } })}
+              options={[{ label: t('light.neutral'), value: 'neutral' }, { label: t('light.filmic'), value: 'filmic' }]} />
+          </Field>
+          <Field label={t('light.ground')}>
+            <Segmented value={l.groundRefl ?? 'reflect'} onChange={(v) => setOptions({ lighting: { ...l, groundRefl: v as 'none' | 'shadow' | 'reflect' } })}
+              options={[{ label: t('light.groundNone'), value: 'none' }, { label: t('light.groundShadow'), value: 'shadow' }, { label: t('light.groundReflect'), value: 'reflect' }]} />
+          </Field>
+          <div className="oc-light-warn">{t('light.showcaseWarnInline')}</div>
+        </Field>
+      )}
 
       <Field label={t('quality.hideGrid')}>
         <Switch checked={options.hideGridOnCapture} onChange={(v) => setOptions({ hideGridOnCapture: v })} />

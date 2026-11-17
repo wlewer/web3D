@@ -966,6 +966,10 @@
 .oc-trainlight-label { display: inline-flex; align-items: center; gap: 6px; color: #e8c38a; font-size: 12px; }
 .oc-trainlight-label .anticon { color: #ffb347; }
 .oc-light-preset:disabled, .oc-light-slider .ant-slider-disabled { opacity: .45; cursor: not-allowed; }
+/* ★ §52 4D 实时调控 + 灯光双模式 */
+.oc-rig4d-head { font-size: 11px; letter-spacing: .5px; color: #6fb2ff; margin: 2px 0 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(47,129,247,.18); }
+.oc-light-subhead { font-size: 11px; color: #9fb0c0; margin: 10px 0 4px; }
+.oc-light-warn { font-size: 10px; line-height: 1.5; color: #ffb26b; background: rgba(255,140,60,.08); border: 1px solid rgba(255,140,60,.2); border-radius: 6px; padding: 6px 8px; margin-top: 8px; }
 
 /* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
 .oc-light-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }

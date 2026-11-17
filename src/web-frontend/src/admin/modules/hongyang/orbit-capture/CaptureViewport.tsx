@@ -14,6 +14,7 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import type { CameraPose, CaptureOptions, ModelBounds, ModelKind } from './core/types';
 import type { MotionClip, MotionSettings } from './core/motion';
@@ -62,6 +63,15 @@ export interface CaptureViewportHandle {
   setLighting: (ambient: number, key: number, rim?: number) => void;
   /** 诊断：当前灯光强度 */
   getLighting: () => { ambient: number; key: number; rim: number };
+  /** ★ §52：主光角度（仰角/方位）——训练/展示都可调，固定后全流程锁定不漂移 */
+  setLightPose: (elevation: number, direction: number) => void;
+  /**
+   * ★ §52 展示灯光（对标 dx.gl 灯光工具）：非 null=开启 ACES 色调 + 环境反射(PMREM) + 光泽/地面反射；
+   *   null=关闭回到线性色调、移除环境贴图。仅展示用，训练模式勿开（高光会随视角漂移）。
+   */
+  setShowcaseLighting: (cfg: {
+    gloss: number; env: number; color: 'neutral' | 'filmic'; groundRefl: 'none' | 'shadow' | 'reflect';
+  } | null) => void;
   /**
    * ★ §50 训练采集灯光：金属材质在纯方向光下发黑（无 envMap），加了 IBL 又高光随视角漂移毁训练。
    *   训练模式 = 柔和均匀环境光 + 材质去镜面化（metalness↓ roughness↑），颜色稳定、不死黑、不漂移。
@@ -559,6 +569,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     key: options.lighting?.key ?? 1,
     rim: options.lighting?.rim ?? 0,
   });
+  /** ★ §52 展示灯光资源：PMREM 环境贴图 + 地面反射平面（仅展示模式创建，卸载/关闭时释放） */
+  const envRTRef = useRef<THREE.WebGLRenderTarget | null>(null);
+  const groundPlaneRef = useRef<THREE.Mesh | null>(null);
+  const showcaseOnRef = useRef(false);
   /** §50：训练灯光同步（句柄与 prop 变化共用一条逻辑，避免两处实现漂移） */
   function syncTrainingLight(on: boolean) {
     if (trainingLightRef.current === on) return;
@@ -1052,6 +1066,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       }
       captureRTRef.current?.dispose();
       captureRTRef.current = null;
+      // ★ §52：展示灯光资源释放（envMap PMREM + 地面平面）
+      envRTRef.current?.dispose(); envRTRef.current = null;
+      if (groundPlaneRef.current) { groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
       vizLineMatsRef.current.length = 0;
       disposeVizGroup(scene, vizRef.current);
       disposeVizGroup(scene, irGroupRef.current);
@@ -1461,6 +1478,87 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (keyLightRef.current) keyLightRef.current.intensity = key;
       if (fillLightRef.current) fillLightRef.current.intensity = key * 0.36; // 补光随主光比例走
       if (rimLightRef.current) rimLightRef.current.intensity = rim ?? 0;
+    },
+    /**
+     * ★ §52：主光角度。仰角 10~80°、方位 0~360°，映射到球坐标。
+     *   固定后全流程不变 → 不产生视角相关的颜色漂移，训练/展示都安全。
+     */
+    setLightPose(elevation: number, direction: number) {
+      const light = keyLightRef.current;
+      const sc = sceneRef.current;
+      if (!light || !sc) return;
+      const el = Math.max(5, Math.min(85, elevation)) * Math.PI / 180;
+      const az = direction * Math.PI / 180;
+      const R = 10; // 方向光位置只取方向，距离固定够远即可
+      light.position.set(
+        Math.cos(el) * Math.cos(az) * R,
+        Math.sin(el) * R,
+        Math.cos(el) * Math.sin(az) * R,
+      );
+      // 补光/轮廓光跟随主光相对方位，保持三点布光关系
+      if (fillLightRef.current) fillLightRef.current.position.set(-light.position.x, light.position.y * 0.4, -light.position.z);
+      if (rimLightRef.current) rimLightRef.current.position.set(-light.position.x, light.position.y, -light.position.z);
+    },
+    setShowcaseLighting(cfg) {
+      const r = rendererRef.current;
+      const sc = sceneRef.current;
+      if (!r || !sc) return;
+      if (!cfg) {
+        // 关展示：回线性色调、移除 envMap、移除地面、释放资源
+        r.toneMapping = THREE.NoToneMapping;
+        sc.environment = null;
+        sc.environmentIntensity = 1;
+        // 重置展示期改过的 envMapIntensity（不碰 roughness/metalness，那是训练模式管辖）
+        (modelRef.current as THREE.Object3D | null)?.traverse?.((o) => {
+          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+          (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => {
+            const std = mm as THREE.MeshStandardMaterial;
+            if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 1;
+          });
+        });
+        if (groundPlaneRef.current) { sc.remove(groundPlaneRef.current); groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
+        envRTRef.current?.dispose(); envRTRef.current = null;
+        showcaseOnRef.current = false;
+        return;
+      }
+      showcaseOnRef.current = true;
+      // 色调：Filmic=ACES（官方默认观感），Neutral=线性
+      r.toneMapping = cfg.color === 'filmic' ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+      // 环境反射：PMREM(RoomEnvironment) 作 IBL，env% 控强度（这是 gloss/金属反射的来源）
+      if (!envRTRef.current) {
+        const pmrem = new THREE.PMREMGenerator(r);
+        envRTRef.current = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        pmrem.dispose();
+      }
+      sc.environment = envRTRef.current.texture;
+      sc.environmentIntensity = (cfg.env / 100) * 1.5;
+      // 光泽：只调 envMapIntensity（反射强度），不碰 roughness/metalness——
+      //   那两个是训练模式去镜面化的管辖范围，展示模式碰了会和 §50/§51 的还原链打架。
+      //   envMapIntensity 训练模式不管理，关展示时统一重置为 1（见下方 !cfg 分支补上）。
+      const model = modelRef.current as THREE.Object3D | null;
+      model?.traverse?.((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        (Array.isArray(m) ? m : m ? [m] : []).forEach((mm) => {
+          const std = mm as THREE.MeshStandardMaterial;
+          if (typeof std.envMapIntensity === 'number') std.envMapIntensity = 0.6 + cfg.gloss;
+        });
+      });
+      // 地面反射：用半透明渐变平面模拟（reflect=可见倒影色带，shadow=暗地面，none=无）
+      if (groundPlaneRef.current) { sc.remove(groundPlaneRef.current); groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
+      if (cfg.groundRefl !== 'none') {
+        const gp = new THREE.Mesh(
+          new THREE.PlaneGeometry(60, 60),
+          new THREE.MeshBasicMaterial({
+            color: cfg.groundRefl === 'reflect' ? 0x2a3340 : 0x11161f,
+            transparent: true, opacity: cfg.groundRefl === 'reflect' ? 0.5 : 0.75,
+            side: THREE.DoubleSide, depthWrite: false,
+          }),
+        );
+        gp.rotation.x = -Math.PI / 2;
+        gp.position.y = -2;
+        sc.add(gp);
+        groundPlaneRef.current = gp;
+      }
     },
     /** 诊断：当前灯光强度 */
     getLighting: () => ({
