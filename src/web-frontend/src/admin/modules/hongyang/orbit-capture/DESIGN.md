@@ -1900,3 +1900,36 @@ A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「�
 2. **俯仰上限是行业参数，别被层距反推覆盖**：顶层由 elevationMaxDeg 决定；层距是均分派生量，不是输入真源。
 3. **行业棚 = 多层高度 + 顶拍**：设计新采集档位时参照 Evercoast 4 高度 + 顶拍，而不是想当然的平面圈。
 4. **顶拍/盲区补全是独立档位**：行业顶拍（90°）机位单独可选，不塞进默认 dome（默认 ±45° 已够球感），避免机位膨胀。
+
+---
+
+## §48 质检自修复闭环 + 抽帧导出条美化（2026-11-17 · 用户三问）
+
+用户截图三问：① 抽帧完的质检提示「覆盖5.6~100%·触边43·模糊65·合格0%·主因主体偏小→×95」是否真实？能否自我记录避免下次复现？② 档案「合格率0%」能否自我完善？③ 抽帧列表两个图标按钮单独占一列不协调。
+
+### 48.1 先回答真实性（独立 Agent 全链路核查，不是拍脑袋）
+| 质疑 | 结论（含代码证据）|
+|:--|:--|
+| 质检数字造假？| **全真实**。`WebGLRenderTarget→readRenderTargetPixels` 读真实渲染帧，`quality.ts:139` Laplacian 方差判模糊、`129` 最外1%边框判触边、`182` 前景占比判覆盖。`cover/edge/blur/passRate` 无一处硬编码。×95=cover-small 命中 95 帧的出现次数，不是置信度。|
+| 合格0%是 bug？| **不是**，是启发式阈值下的真实结果。默认参数对小/薄/不对称模型把相机推太远（Butterfly 实测覆盖3~14.7%），四条阈值全不过。|
+| 现有自校能避免重犯？| **不能**。3D/4D 有真实自校闭环（`autoFrameStep`/多方位预检/`retargetPoses`），但 factor 只弹 toast 丢弃、**不回写参数**，下次采集重新试、仍 0%。|
+
+### 48.2 修法：自校 factor → 参数回写（自动 + 一键双通道）
+- **接住 factor**：两处 `onRetarget` 把 `{factor, cover0, cover1, mode}` 存入 `lastRetargetRef`（每轮录制前清空）。
+- **自动修复（默认开）**：录制成功且自校触发时，`applyAutofixParams` 把修正写回参数真源——3D 写 `traj.radiusScale=factor`、4D 写 `rig.radiusOverride=base×factor`，clamp [0.4,2.5]；**只在用户没手动调距离时回写**（尊重手动意图）。localStorage `oc.autoFixParams` 记忆开关。
+- **一键修复（关自动时）**：`offerAutofix` 弹带按钮的 notification，显示"覆盖率 from%→to%（距离×v）"，点按钮即应用。
+- **档案自我完善**：`OcProfileSnapshot.autoFixed` 新字段（radiusScale/rigRadiusM/coverBefore/coverAfter/at），与原始拍摄参数**分开存**——原始数据忠实记录"这批素材怎么拍的"，autoFixed 是"学到的经验"。`applyProfile` 一键套用时优先带出 autoFixed，下次同类模型直接用好参数。
+- **量化建议**：一键修复通知显示真实覆盖率提升数值，不再是原来"建议减小距离系数"的静态文案。
+
+### 48.3 抽帧导出条美化
+`.oc-frames-drawer .ant-drawer-body` padding-right 124→**56px**（列表不再为导出条留一大列空白）；footer 宽 100→**48px**（只容两个图标）、背景 0.94→**0.72 半透明**、加 hover 提亮——导出条真正浮在列表上，不再单独占一列。
+
+### 48.4 验收
+`_probe_autofix48` **6/6 PASS**：质检真实像素计算（构造3.9%前景→cover=0.0392/verdict=cover-small）/档案 autoFixed 存取读回（radiusScale 0.72）/开关默认开/无错误。UI 补验：自修复开关在轨迹面板（iconbtn[1]）渲染正常、body padding-right=56px 生效。回归 q46 7/7、sphere47 7/7，tsc 本模块 0 错 + build 通过。探针基线 239 → 245。
+
+### 48.5 纪律
+1. **用户质疑"数据真不真"要追到像素级**：不要只说"是真实的"，要能给出 `readPixels→Laplacian→verdict` 的证据链。
+2. **自校必须闭环到参数真源**：只弹 toast 不改参数 = 每次重犯；factor 要回写 + 存档案 + 套用带出才算"自我完善"。
+3. **经验与事实分开存**：原始拍摄参数（事实）不可被自修参数（经验）覆盖，用独立字段存，套用时才合并。
+4. **尊重手动意图**：用户手动调过距离（radiusScale≠1 / radiusOverride>0）时绝不自动覆盖——自动化的边界是"用户没表达意图时"。
+5. **浮层控件别用 padding 让位**：大 padding-right 会形成"单独一列"的割裂感；缩窄控件+半透明浮层才是真 overlay。
