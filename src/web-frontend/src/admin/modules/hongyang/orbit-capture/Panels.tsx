@@ -479,8 +479,13 @@ function TrajectoryPanel(p: PanelProps) {
       </div>
 
       <Divider style={{ margin: '12px 0' }} />
+      {/* ★ §55：3D/4D 帧数口径隔离——4D 帧数 = 机位×时刻(rigBrief)，不能用 3D 轨迹的 est（误导） */}
       <div className="oc-est-frames">
-        {t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b>
+        {is4D ? (
+          <>{t('traj.estFrames')}：<b>{p.rigBrief.frames}</b> {t('traj.framesUnit')} · {p.rigBrief.cams} {t('rig.cams')}</>
+        ) : (
+          <>{t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b></>
+        )}
       </div>
       <div className="oc-field-hint">{t('qa.hint')}</div>
     </div>
