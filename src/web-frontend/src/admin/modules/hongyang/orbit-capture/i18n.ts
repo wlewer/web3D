@@ -140,6 +140,8 @@ const zh: Dict = {
   // 画质面板
   'quality.title': '画质',
   'light.title': '灯光',
+  'light.training': '训练采集灯光',
+  'light.trainingHint': '默认开启：金属材质自动去镜面（降低金属度、提高粗糙度）+ 均匀柔光。这样颜色不随视角漂移、不发黑也不过曝，3DGS/4DGS 训练最稳定。关闭后Manual 灯光可调，但高反光金属会随视角漂移，训练易出伪影。',
   'light.hint': '深色模型在黑底上偏暗？拉高环境光/主光即可；出帧与预览同一套灯光',
   'light.dim': '暗', 'light.std': '标准', 'light.bright': '明亮', 'light.three': '三点布光',
   'light.threeHint': '主光强 + 补光弱 + 背后轮廓光勾边：把深色主体从黑背景里"剥"出来（影视三点布光）',
@@ -402,6 +404,8 @@ const en: Dict = {
   'traj.overlap': 'overlap',
   'quality.title': 'Quality', 'quality.background': 'Background', 'quality.clean': 'Solid clean bg (for training)',
   'light.title': 'Lighting',
+  'light.training': 'Training capture lighting',
+  'light.trainingHint': 'On by default: metal materials are de-specularized (lower metalness, higher roughness) with even soft light, so colors stay stable across views — best for 3DGS/4DGS training. Turn off for Manual lighting, but reflective metals will drift and cause training artifacts.',
   'light.hint': 'Dark model on black bg? Raise ambient/key; capture and preview share the same lighting',
   'light.dim': 'Dim', 'light.std': 'Standard', 'light.bright': 'Bright', 'light.three': '3-point',
   'light.threeHint': 'Strong key + weak fill + back rim light: separates dark subjects from black bg (film 3-point lighting)',

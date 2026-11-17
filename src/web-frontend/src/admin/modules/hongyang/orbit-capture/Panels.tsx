@@ -47,6 +47,9 @@ interface PanelProps {
   /** ★ §48 质检自修复开关：录制自校后自动写回取景参数，下次同类模型不再重调 */
   autoFixParams: boolean;
   setAutoFixParams: (v: boolean) => void;
+  /** ★ §50 训练采集灯光：去镜面材质+柔光，颜色视角稳定（3DGS训练友好） */
+  trainingLighting: boolean;
+  setTrainingLighting: (v: boolean) => void;
   /** 当前录制模式：4D 时轨迹面板必须明确提示「此面板只管 3DGS 环绕，画布显示的是 4D 阵列」 */
   recMode: '3dgs' | '4dgs';
   /** 4D 阵列摘要（recMode='4dgs' 时在轨迹面板显示，避免用户把两套体系搞混） */
@@ -423,6 +426,15 @@ function QualityPanel(p: PanelProps) {
         </div>
       </Field>
 
+      {/* ★ §50 训练采集灯光：默认开，金属去镜面+柔光，颜色不随视角漂移，3DGS训练稳定 */}
+      <div className="oc-trainlight-row">
+        <div className="oc-trainlight-label">
+          <span>{p.t('light.training')}</span>
+          <Tooltip title={p.t('light.trainingHint')}><QuestionCircleOutlined /></Tooltip>
+        </div>
+        <Switch size="small" checked={p.trainingLighting} onChange={p.setTrainingLighting} />
+      </div>
+
       <Field label={t('light.title')} hint={t('light.hint')}>
         <div className="oc-light-presets">
           {presets.map((x) => (
@@ -431,6 +443,7 @@ function QualityPanel(p: PanelProps) {
               type="button"
               className={'oc-light-preset' + (nearPreset === x ? ' is-active' : '')}
               title={x.hint}
+              disabled={p.trainingLighting}
               onClick={() => setOptions({ lighting: { ambient: x.ambient, key: x.key, rim: x.rim ?? 0 } })}
             >
               {x.label}
@@ -439,13 +452,13 @@ function QualityPanel(p: PanelProps) {
         </div>
         <div className="oc-light-slider">
           <span className="oc-light-name">{t('light.ambient')}</span>
-          <Slider min={0} max={2} step={0.1} value={l.ambient}
+          <Slider min={0} max={2} step={0.1} value={l.ambient} disabled={p.trainingLighting}
             onChange={(v) => setOptions({ lighting: { ...l, ambient: v } })} />
           <b className="oc-light-val">{l.ambient.toFixed(1)}</b>
         </div>
         <div className="oc-light-slider">
           <span className="oc-light-name">{t('light.key')}</span>
-          <Slider min={0} max={2} step={0.1} value={l.key}
+          <Slider min={0} max={2} step={0.1} value={l.key} disabled={p.trainingLighting}
             onChange={(v) => setOptions({ lighting: { ...l, key: v } })} />
           <b className="oc-light-val">{l.key.toFixed(1)}</b>
         </div>

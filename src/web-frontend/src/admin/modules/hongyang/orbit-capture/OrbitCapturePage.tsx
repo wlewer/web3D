@@ -142,6 +142,10 @@ export function OrbitCapturePage() {
   const [autoFixParams, setAutoFixParams] = useState<boolean>(() => {
     try { return localStorage.getItem('oc.autoFixParams') !== '0'; } catch { return true; }
   });
+  /** ★ §50 训练采集灯光（默认开）：金属去镜面+柔光，颜色视角稳定，适合 3DGS/4DGS 训练 */
+  const [trainingLighting, setTrainingLighting] = useState<boolean>(() => {
+    try { return localStorage.getItem('oc.trainingLighting') !== '0'; } catch { return true; }
+  });
   /** 最近一次录制的自动取景修正（factor + 前后覆盖率），供录制完成后自动/一键修复使用 */
   const lastRetargetRef = useRef<{ factor: number; cover0: number; cover1: number; mode: RecMode } | null>(null);
   /** 保存一次 4D 配置 +1：rig 存在 ref 里，靠它触发轨迹/机位可视化重建 */
@@ -1399,6 +1403,7 @@ export function OrbitCapturePage() {
             onMotionsDetected={onMotionsDetected}
             onError={onError}
             onTransformLost={() => setTransformMode('none')}
+            trainingLighting={trainingLighting}
             onBoundsChanged={onBoundsChanged}
             loadingText={t('model.loading')}
             frameAspect={frameAspect}
@@ -1473,6 +1478,8 @@ export function OrbitCapturePage() {
         setTraj={setTrajSafe}
         autoFixParams={autoFixParams}
         setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem('oc.autoFixParams', v ? '1' : '0'); } catch { /* noop */ } }}
+        trainingLighting={trainingLighting}
+        setTrainingLighting={(v) => { setTrainingLighting(v); try { localStorage.setItem('oc.trainingLighting', v ? '1' : '0'); } catch { /* noop */ } }}
         recMode={recMode}
         rigBrief={rigBrief}
         onOpenSettings={openSettings}

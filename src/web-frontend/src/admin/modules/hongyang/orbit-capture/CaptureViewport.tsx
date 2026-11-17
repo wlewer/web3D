@@ -62,6 +62,12 @@ export interface CaptureViewportHandle {
   setLighting: (ambient: number, key: number, rim?: number) => void;
   /** 诊断：当前灯光强度 */
   getLighting: () => { ambient: number; key: number; rim: number };
+  /**
+   * ★ §50 训练采集灯光：金属材质在纯方向光下发黑（无 envMap），加了 IBL 又高光随视角漂移毁训练。
+   *   训练模式 = 柔和均匀环境光 + 材质去镜面化（metalness↓ roughness↑），颜色稳定、不死黑、不漂移。
+   */
+  setTrainingLighting: (on: boolean) => void;
+  getTrainingLighting: () => boolean;
   /** 轨迹穹顶可视化：机位点 + 俯仰带圈线（rings 由 ringSegments 生成，与真实机位同半径） */
   showTrajectoryViz: (poses: CameraPose[], rings?: [number, number, number][][]) => void;
   /** 已拍机位高亮：前 done 个点标成蓝色，并把蓝色采集相机移到当前执行机位 */
@@ -126,6 +132,8 @@ interface Props {
   onTransformLost?: () => void;
   /** 拖拽变换结束（松手）后回调：包围球已重算，页面借此刷新轨迹可视化 */
   onBoundsChanged?: () => void;
+  /** ★ §50：初始训练灯光开关（默认 true=训练友好）。页面 localStorage 记忆后传入。 */
+  trainingLighting?: boolean;
   // —— 视口内浮层文案（由页面注入，视口按内部真实状态渲染）——
   /** 加载中提示文案：仅作 spinner 的悬停标题，画布中央不再出现任何说明文字 */
   loadingText?: string;
@@ -180,6 +188,46 @@ function disposeVizGroup(scene: THREE.Scene | null, group: THREE.Group | null): 
  *   THREE.Mesh/Group 没有 dispose()，仅 removeFromParent 会漏掉 GPU buffer → 反复换模型累积显存。
  *   SplatMesh 有自己的 dispose()，优先调用。
  */
+/**
+ * ★ §50 训练友好材质改造：把金属材质"去镜面化"——降低 metalness、提升 roughness。
+ *   原理：3DGS 每个高斯学的是固定颜色，镜面高光随视角漂移会让同一表面在不同帧颜色不一致 →
+ *   特征匹配失败 / 高斯颜色混乱。去镜面后颜色只取决于漫反射 + 固有色，视角稳定，训练才准。
+ *   这是虚拟采集相对真实拍摄的独有优势（真实物体没法临时换材质）。
+ *   apply=true 应用训练参数并备份原值；apply=false 用备份还原（展示模式）。
+ */
+function applyTrainingMaterials(
+  root: THREE.Object3D | SplatMesh | null,
+  backup: { mat: THREE.Material; metalness?: number; roughness?: number }[],
+  apply: boolean,
+): void {
+  if (!root) return;
+  if (!apply) {
+    backup.forEach(({ mat, metalness, roughness }) => {
+      const m = mat as THREE.MeshStandardMaterial;
+      if (metalness !== undefined) m.metalness = metalness;
+      if (roughness !== undefined) m.roughness = roughness;
+      m.needsUpdate = true;
+    });
+    backup.length = 0;
+    return;
+  }
+  if (backup.length) return; // 已应用过，避免重复备份
+  (root as THREE.Object3D).traverse?.((o) => {
+    const mesh = o as THREE.Mesh;
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
+    list.forEach((m) => {
+      const std = m as THREE.MeshStandardMaterial;
+      if (typeof std.metalness !== 'number' && typeof std.roughness !== 'number') return;
+      backup.push({ mat: m, metalness: std.metalness, roughness: std.roughness });
+      // 训练参数：metalness 压到 ≤0.35，roughness 抬到 ≥0.5（宽而柔的高光，视角稳定）
+      if (typeof std.metalness === 'number') std.metalness = Math.min(0.35, std.metalness * 0.3);
+      if (typeof std.roughness === 'number') std.roughness = Math.max(0.5, std.roughness);
+      m.needsUpdate = true;
+    });
+  });
+}
+
 function disposeModelObject(obj: THREE.Object3D | SplatMesh): void {
   // SplatMesh / 自定义加载器可能提供 dispose
   try { (obj as unknown as { dispose?: () => void }).dispose?.(); } catch { /* noop */ }
@@ -444,7 +492,7 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
   return finalize(new THREE.Box3().setFromObject(obj as THREE.Object3D));
 }
 
-export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onTransformLost, onBoundsChanged, loadingText, frameAspect, t }, ref) {
+export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function CaptureViewport({ options, onModelLoaded, onModelKindDetected, onMotionsDetected, onError, onTransformLost, onBoundsChanged, trainingLighting = true, loadingText, frameAspect, t }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -492,6 +540,34 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
   /** 轮廓光（三点布光第三盏）：默认 0（不启用），三点布光预设拉起 */
   const rimLightRef = useRef<THREE.DirectionalLight | null>(null);
+  /** ★ §50 训练灯光：当前是否开启、原始材质参数备份（切回展示模式可还原）、PMREM 环境资源 */
+  const trainingLightRef = useRef(trainingLighting);
+  const origMaterialsRef = useRef<{ mat: THREE.Material; metalness?: number; roughness?: number }[]>([]);
+  /** §50：切训练模式前的用户灯光值，关训练模式时还原 */
+  const userLightRef = useRef({ ambient: 0.7, key: 1.1, rim: 0 });
+  /** §50：训练灯光同步（句柄与 prop 变化共用一条逻辑，避免两处实现漂移） */
+  function syncTrainingLight(on: boolean) {
+    if (trainingLightRef.current === on) return;
+    trainingLightRef.current = on;
+    applyTrainingMaterials(modelRef.current, origMaterialsRef.current, on);
+    if (on) {
+      userLightRef.current = {
+        ambient: ambientRef.current?.intensity ?? 0.7,
+        key: keyLightRef.current?.intensity ?? 1.1,
+        rim: rimLightRef.current?.intensity ?? 0,
+      };
+      if (ambientRef.current) ambientRef.current.intensity = 1.4;
+      if (keyLightRef.current) keyLightRef.current.intensity = 1.2;
+      if (fillLightRef.current) fillLightRef.current.intensity = 0.45;
+      if (rimLightRef.current) rimLightRef.current.intensity = 0;
+    } else {
+      const u = userLightRef.current;
+      if (ambientRef.current) ambientRef.current.intensity = u.ambient;
+      if (keyLightRef.current) keyLightRef.current.intensity = u.key;
+      if (fillLightRef.current) fillLightRef.current.intensity = u.key * 0.36;
+      if (rimLightRef.current) rimLightRef.current.intensity = u.rim;
+    }
+  }
   /** 当前正在出帧的机位序号（诊断/回归用；-1 = 无） */
   const rigActiveRef = useRef(-1);
   /** 画布阵列的俯仰层数（ring=1 / dome≥2）：诊断用，验证「平面/球面切换画布真的变了」 */
@@ -754,6 +830,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     rim.position.set(-3, 5, -6);
     rimLightRef.current = rim;
     scene.add(rim);
+    // ★ §50：默认训练灯光——初始就设为柔光（模型加载后会按此模式改造材质）
+    if (trainingLightRef.current) {
+      ambient.intensity = 1.4;
+      dir.intensity = 1.2;
+      fill.intensity = 0.45;
+    }
 
     // 世界坐标面板（借鉴官方 SuperSplat 编辑器观感）：暗色中性灰细网格 + 红 X 轴 / 蓝 Z 轴贯穿原点
     const grid = new THREE.GridHelper(40, 40, 0x3d434c, 0x282d34);
@@ -998,6 +1080,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
     if (sceneRef.current) sceneRef.current.background = new THREE.Color(options.background || BG_DEFAULT);
   }, [options.background]);
 
+  // ★ §50：外部（页面 localStorage）传入的训练灯光开关变化时同步到视口（共用 syncTrainingLight）
+  useEffect(() => { syncTrainingLight(trainingLighting); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [trainingLighting]);
+
   /** 把蓝色采集相机摆到某个机位（第三人称：只动它，不动观察相机） */
   function moveRigTo(pose?: CameraPose): void {
     const rig = rigRef.current;
@@ -1195,6 +1280,9 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         // 打标记：诊断用（getModelCount 数场景里 __ocModel 对象数，正常 0/1）
         (loaded as THREE.Object3D).userData[MODEL_TAG] = true;
         modelRef.current = loaded;
+        // ★ §50：训练灯光开启时对网格模型做"去镜面化"（高斯/点云无 PBR 材质，跳过）
+        origMaterialsRef.current = [];
+        if (isMesh && trainingLightRef.current) applyTrainingMaterials(loaded, origMaterialsRef.current, true);
         // ★ §37：换模型前 detach 了手柄，这里若为变换模式必须重 attach 到新模型，
         //   否则手柄消失（用户得手动切一次模式才回来）。内联 setTransformMode 的非 none 分支
         //   （setTransformMode 是命令句柄方法，非局部函数，此处无法直接调用）。
@@ -1366,6 +1454,12 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       key: +(keyLightRef.current?.intensity ?? 0).toFixed(2),
       rim: +(rimLightRef.current?.intensity ?? 0).toFixed(2),
     }),
+    /**
+     * ★ §50 训练灯光开关：on=去镜面材质 + 强环境柔光（颜色视角稳定、不死黑）；
+     *   off=还原材质 + 恢复用户原本的灯光值。实验 _probe_lighting_research 实证漂移最低。
+     */
+    setTrainingLighting: (on: boolean) => syncTrainingLight(on),
+    getTrainingLighting: () => trainingLightRef.current,
     showTrajectoryViz(poses: CameraPose[], rings?: [number, number, number][][]) {
       const scene = sceneRef.current;
       if (!scene) return;

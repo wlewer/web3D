@@ -961,6 +961,11 @@
 .oc-autofix-label .anticon { color: #6fb2ff; }
 .oc-autofix-btn { padding: 5px 14px; border: 1px solid rgba(47,129,247,.6); border-radius: 6px; background: rgba(47,129,247,.2); color: #8cc4ff; font-size: 12px; cursor: pointer; }
 .oc-autofix-btn:hover { background: rgba(47,129,247,.35); color: #fff; }
+/* ★ §50 训练采集灯光开关 */
+.oc-trainlight-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 10px; background: rgba(255,179,71,.06); border: 1px solid rgba(255,179,71,.2); border-radius: 8px; }
+.oc-trainlight-label { display: inline-flex; align-items: center; gap: 6px; color: #e8c38a; font-size: 12px; }
+.oc-trainlight-label .anticon { color: #ffb347; }
+.oc-light-preset:disabled, .oc-light-slider .ant-slider-disabled { opacity: .45; cursor: not-allowed; }
 
 /* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
 .oc-light-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }
