@@ -139,8 +139,9 @@ function RigPanel({
   const [expanded, setExpanded] = useState(rig.cameraCount <= 8);
   const plan = rigMomentPlan(rig);
   const memText = useMemo(
-    () => humanBytes(estimateFrameBytes(aspectDims('16:9', height).w, height, plan.frames)),
-    [height, plan.frames],
+    // 4D 估算必须跟随弹框内画幅：9:16 的像素量只有 16:9 的 56%，写死 16:9 会虚高
+    () => humanBytes(estimateFrameBytes(aspectDims(aspect, height).w, height, plan.frames)),
+    [aspect, height, plan.frames],
   );
   const heavy = plan.frames > 320;
   const noClip = motions.length === 0;

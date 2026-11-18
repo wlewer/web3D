@@ -297,7 +297,10 @@ export function OrbitCapturePage() {
   /** 开自转前的动态来源（关掉时恢复）：通常是骨骼 clip 或 static */
   const savedMotionRef = useRef<MotionSettings | null>(null);
 
-  const estFrames = useMemo(() => estimateFrameCount(traj), [traj]);
+  /** 轨迹原始估算帧数（可能超过硬上限） */
+  const estFramesRaw = useMemo(() => estimateFrameCount(traj), [traj]);
+  /** 展示/进度用估算值：与 runCapture 的 MAX_FRAMES 截断保持一致，避免预计 1000 帧实际只拍 600 */
+  const estFrames = Math.min(estFramesRaw, MAX_FRAMES);
   /**
    * 底栏显示的总数必须跟「当前要执行的那件事」一致：
    *   3DGS = 环绕轨迹帧数；4D = 机位 × 时刻。否则 24 台 × 20 时刻的配置会显示 0/80，看着就不对。
@@ -994,8 +997,9 @@ export function OrbitCapturePage() {
         times,
         options: effOpts,
         signal: cancelRef.current,
-        // ★ 用户显式调过「相机距离系数」（≠1）时关掉自动取景：手动意图优先，否则会被算法覆盖
-        autoFrame: traj.radiusScale === 1,
+        // ★ 用户显式调过距离时关掉自动取景：3D 看 radiusScale，4D 还要看舞台手动半径
+        //   （radiusOverride 是「机位固定在 X 米球面」的明确意图，不能被覆盖率算法推走）
+        autoFrame: traj.radiusScale === 1 && !(rec.rig.radiusOverride && rec.rig.radiusOverride > 0),
         // 自动取景：首帧实测覆盖率偏离行业区间 → 整圈同比例推拉 + 重拍首帧
         onRetarget: (info) => {
           lastRetargetRef.current = { factor: info.factor, cover0: info.cover0, cover1: info.cover1, mode: '4dgs' };
@@ -1125,6 +1129,8 @@ export function OrbitCapturePage() {
     const effOpts: CaptureOptions = { ...options, ...override };
     // ★ §56：trajOverride 让"一键修正取景后重录"用新参数出帧，绕开 React state 异步闭包
     const effTraj = trajOverride ?? traj;
+    // 开拍前就告知截断（与 4D 的 plan.truncated 同口径），而不是拍完才提示
+    if (estimateFrameCount(effTraj) > MAX_FRAMES) message.warning(t('msg.frameLimit', { n: MAX_FRAMES }));
     const autoZip = rec?.output === 'dataset';
     const autoVideo = !!rec?.video;
     cancelRef.current = { cancelled: false, paused: false, limitHit: false };

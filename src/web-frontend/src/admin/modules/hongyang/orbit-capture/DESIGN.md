@@ -2484,3 +2484,19 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - `transforms.test.ts` 7/7：新增用真实 `buildRigZipBlob` 解包校验 `clip_playback`（hold_last_pose / once）与 README 实际时长。
 - 全模块单测 66/66；`tsc -b` 本模块 0 错。
 - 手动导出路径为代码级修正，未再跑整轮浏览器录制（需数分钟出帧），不冒充端到端已验。
+
+## §67 参数语义与手动意图（2026-11-18 第四轮审查）
+
+### 67.1 偏离
+- 4D 弹框的内存估算写死 `aspectDims('16:9', height)`：选 9:16 时像素量只有 16:9 的 56%，估算虚高。
+- 3D 轨迹帧数可能超过 `MAX_FRAMES=600`，但弹框/进度按原始估算显示，直到拍完才提示截断。
+- 4D 舞台模式填了 `radiusOverride`（机位固定在 X 米球面）时，自动取景仍会按覆盖率推拉机位，违背「手动距离优先」规则（`applyAutofixParams` 此时又拒绝写回）。
+
+### 67.2 修法
+- 4D 估算改用弹框实际画幅 `aspectDims(aspect, height)`。
+- 页面展示/进度统一用 `min(estimateFrameCount, MAX_FRAMES)`；开拍前主动提示将截断，与 4D `plan.truncated` 同口径。
+- 4D `autoFrame` 条件追加 `!(radiusOverride > 0)`：手动舞台半径存在时不做自动推拉。
+
+### 67.3 验收
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 三条均为页面/参数逻辑修正，未重跑整轮浏览器录制；估算一致性与截断口径可由 `estimateFrameCount` 单测与 `runCapture` 的 `Math.min(poses, MAX_FRAMES)` 直接对应。
