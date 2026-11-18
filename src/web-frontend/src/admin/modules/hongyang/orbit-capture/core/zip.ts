@@ -531,6 +531,8 @@ export async function buildRigZipBlob(
   const fps = opts.fps > 0 ? opts.fps : 15;
   const camScales = new Map(opts.rig.cameras.map((c) => [c.id, c.distanceScale]));
   const radiusM = actualRadiusM(frames, camScales) ?? opts.radiusM ?? null;
+  // 实际采集时长：截断后以 moments/fps 为准，不能用配置时长判断「是否播完 clip」
+  const capturedSec = opts.moments / fps;
 
   const meta = {
     generator: 'web3D orbit-capture (HONGYANG module)',
@@ -579,11 +581,11 @@ export async function buildRigZipBlob(
       source: opts.motion.source,
       clip_name: clip?.name ?? null,
       clip_duration_sec: clip?.durationSec ?? null,
-      clip_loop: !!clip && clip.durationSec > 0 ? +(opts.rig.durationSec / clip.durationSec).toFixed(3) : null,
+      clip_loop: !!clip && clip.durationSec > 0 ? +(capturedSec / clip.durationSec).toFixed(3) : null,
       // 实际播放语义：seekMotion 超出 clip 时长时钳在末姿态（不取模循环），
-      // clip_loop>1 只是「配置时长相当于几个 clip」，不能据此假设画面会循环。
+      // clip_loop>1 只是「实际采集时长相当于几个 clip」，不能据此假设画面会循环。
       clip_playback: clip
-        ? (opts.rig.durationSec <= clip.durationSec + 1e-6 ? 'once' : 'hold_last_pose')
+        ? (capturedSec <= clip.durationSec + 1e-6 ? 'once' : 'hold_last_pose')
         : null,
       spin_turns_per_sec: opts.motion.source === 'procedural' ? opts.motion.spinTurnsPerSec : null,
       bob_amp_ratio: opts.motion.source === 'procedural' ? opts.motion.bobAmpRatio : null,

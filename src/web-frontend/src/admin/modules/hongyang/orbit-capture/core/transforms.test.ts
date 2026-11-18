@@ -70,19 +70,22 @@ describe('4D metadata 的播放语义与 README 时长', () => {
     timeSec: 0,
     quality: { cover: 0.3, edgeTouch: 0, brightness: 0.5, blurVar: 20 },
   }];
-  const opts = (durationSec: number) => ({
-    modelUrl: 'm', fovDeg: 50, fps: 10,
-    rig: {
-      layout: 'ring', sync: 'virtual', cameraCount: 1, durationSec, timelineFps: 10,
-      cameras: [{ id: 'cam_00', azimuthDeg: 0, elevationDeg: 0, distanceScale: 1, enabled: true }],
-    },
-    motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
-    clips: [{ index: 0, name: 'walk', durationSec: 1 }],
-    moments: 1,
-    times: [0],
-  });
-  const metaOf = async (durationSec: number) => {
-    const blob = await buildRigZipBlob(frames as never, opts(durationSec) as never);
+  const opts = (durationSec: number, clipDur: number) => {
+    const moments = 10; // fps=10 → 实际采集 1.00s
+    return {
+      modelUrl: 'm', fovDeg: 50, fps: 10,
+      rig: {
+        layout: 'ring', sync: 'virtual', cameraCount: 1, durationSec, timelineFps: 10,
+        cameras: [{ id: 'cam_00', azimuthDeg: 0, elevationDeg: 0, distanceScale: 1, enabled: true }],
+      },
+      motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
+      clips: [{ index: 0, name: 'walk', durationSec: clipDur }],
+      moments,
+      times: Array.from({ length: moments }, (_, i) => i / 10),
+    };
+  };
+  const metaOf = async (durationSec: number, clipDur: number) => {
+    const blob = await buildRigZipBlob(frames as never, opts(durationSec, clipDur) as never);
     const z = await JSZip.loadAsync(await blob.arrayBuffer());
     return {
       meta: JSON.parse(await z.file('metadata.json')!.async('string')),
@@ -90,15 +93,15 @@ describe('4D metadata 的播放语义与 README 时长', () => {
     };
   };
 
-  it('时间轴超过 clip：标注 hold_last_pose，README 写实际时长', async () => {
-    const { meta, readme } = await metaOf(4);
+  it('实际采集超过 clip：标注 hold_last_pose，README 写实际时长', async () => {
+    const { meta, readme } = await metaOf(4, 0.5);
     expect(meta.motion.clip_playback).toBe('hold_last_pose');
-    expect(meta.motion.clip_loop).toBeCloseTo(4, 3);
-    expect(readme).toContain('实际 0.10s / 配置 4s');
+    expect(meta.motion.clip_loop).toBeCloseTo(2, 3);
+    expect(readme).toContain('实际 1.00s / 配置 4s');
   });
 
-  it('时间轴不超 clip：标注 once', async () => {
-    const { meta } = await metaOf(1);
+  it('实际采集不超 clip：标注 once（以截断后的时长判断）', async () => {
+    const { meta } = await metaOf(4, 1);
     expect(meta.motion.clip_playback).toBe('once');
   });
 });

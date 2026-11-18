@@ -2476,7 +2476,7 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - 4D README 的时刻行只写配置时长，截断后看不出实际覆盖时长。
 
 ### 66.2 修法
-- `metadata.motion` 新增 `clip_playback: 'once' | 'hold_last_pose'`；`clip_loop` 保留但语义在 note/README 中说明不表示实际循环。
+- `metadata.motion` 新增 `clip_playback: 'once' | 'hold_last_pose'`；`clip_loop` 改为「**实际采集时长** / clip 时长」（截断后按 moments/fps），并在 note/README 中说明不表示实际循环。
 - `downloadZip` / `exportCamZip` / `exportCamVideo` 优先使用开拍时冻结的 `captureConfigRef`（options + rec），无快照才回退当前状态。
 - README 时刻行改为「实际 Xs / 配置 Ys」。
 
