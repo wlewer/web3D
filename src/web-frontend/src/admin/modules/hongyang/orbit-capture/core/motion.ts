@@ -73,6 +73,22 @@ export function motionIsDynamic(m: MotionSettings): boolean {
   return false;
 }
 
+/**
+ * ★ P3：动作周期（秒）——4D 时刻数推荐依据「至少覆盖一个完整周期」。
+ *   骨骼：clip 时长；程序化：旋转一圈 1/spin 秒，或浮动一个周期 1/bobHz 秒；静态无周期。
+ */
+export function motionPeriodSec(m: MotionSettings, clips: MotionClip[]): number | undefined {
+  if (m.source === 'skeletal') {
+    const d = clips[m.clipIndex]?.durationSec;
+    return typeof d === 'number' && isFinite(d) && d > 0 ? d : undefined;
+  }
+  if (m.source === 'procedural') {
+    if (m.spinTurnsPerSec > 0) return 1 / m.spinTurnsPerSec;
+    if (m.bobAmpRatio > 0 && m.bobHz > 0) return 1 / m.bobHz;
+  }
+  return undefined;
+}
+
 /** 程序化运动在一个时刻 t 的根节点变换（纯函数，便于单测与文档复现） */
 export function proceduralAt(tSec: number, m: MotionSettings, radius: number): {
   spinRad: number;

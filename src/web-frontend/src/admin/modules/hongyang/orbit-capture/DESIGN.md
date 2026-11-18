@@ -1267,10 +1267,10 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 **实现**（`core/zip.ts`，+~90 行，零新依赖）：
 1. `poseToC2W(pose)` 新增纯函数：与 `poseToColmap` 同源基向量（x 右/y 上/z 背后，OpenGL=Blender 约定），camera→world 4x4，两种格式位姿**严格同源**；
 2. 3D 静态包新增 `transforms.json`（`buildStaticTransforms`）；4D 多机位包新增 `transforms_train.json`（`buildRigTransforms`，含归一化 `time`∈[0,1] + `time_sec` + `cam_id`，合并包与每机位独立包共用 `buildRigZipBlob` 自动同享）；
-3. `camera_angle_x` = 垂直 FOV 弧度（NeRF 约定 focal=0.5·H/tan(x/2)，README 已注明）；`file_path` 无扩展名（NeRF 系 loader 自行追加后缀）；两个 README 的目录清单与 Notes 同步更新。
+3. `camera_angle_x` = **水平** FOV 弧度（NeRF/Blender 标准 focal=0.5·W/tan(x/2)）；同时输出 `camera_angle_y` 垂直 FOV 与 `fl_x/fl_y/cx/cy/w/h`（nerfstudio 常用字段）；`file_path` 无扩展名（NeRF 系 loader 自行追加后缀）；两个 README 的目录清单与 Notes 同步更新。
 
 **闭环验收（`_probe_transforms.mjs` · 15 断言全绿 · PAGE_ERRORS=0）**：
-- 3D（X Bot 草稿 22 帧）：camera_angle_x 与 fovDeg×π/180 **误差 0**；frames=frameCount=images=22；矩阵 4x4 末行 [0,0,0,1]；旋转块正交归一（R'R≈I ≤1e-4）；c2w 平移列 = metadata 逐帧 position（≤1e-4）；file_path 无扩展名且 `images/<path>.png` 全部真实存在。
+- 3D（X Bot 草稿 22 帧）：**camera_angle_x = 水平 FOV（旧版写垂直，已修）**、camera_angle_y=垂直、fl_x=0.5·W/tan(cax/2)；frames=frameCount=images=22；矩阵 4x4 末行 [0,0,0,1]；旋转块正交归一（R'R≈I ≤1e-4）；c2w 平移列 = metadata 逐帧 position（≤1e-4）；file_path 无扩展名且 `images/<path>.png` 全部真实存在。
 - 4D（X Bot 2 台 × 20 时刻合并包 40 帧）：frames=frameCount=images=40；唯一时刻数=20=moment_count；time∈[0,1]；cam_id 数=2=camera_count；固定机位 c2w 平移=rig.cameras[].position（≤1e-4）；dataset_type=4dgs_multicam。
 - `tsc` hongyang 0 错；`npm run build` ✓ 23.07s。
 
@@ -2272,7 +2272,7 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 
 ### 60.2 排除的 6 条（不臆造，避免过度工程）
 - **JPEG transforms file_path 无扩展名**：NeRF 惯例 loader 按 dataset 配置追加后缀，注释已声明"jpeg 包按 metadata 替换"——是有意 conventions，不改。
-- **camera_angle_x 写垂直 FOV**：注释明确声明"垂直 FOV，focal=0.5·H/tan"，并附 focal_length_px + coordinate_system——设计声明自洽，非 bug（虽主流 NeRF 用水平 FOV，但这里口径明确）。
+- **camera_angle_x 写垂直 FOV**：原判断「设计声明自洽，非 bug」**已推翻（2026-11-18）**。NeRF/Blender 与 4DGaussians/nerfstudio loader 把 `camera_angle_x` 当**水平** FOV；写垂直会让 16:9 的 fx 错算近 1.8 倍。现改为水平 FOV + `camera_angle_y` 垂直 + `fl_x/fl_y/cx/cy/w/h`，并由 `datasetIntrinsics` 单测锁死。
 - **会话恢复 motion 被 onMotionsDetected 覆盖**：仅影响预览姿态，开拍时 startRigCapture 会 setMotion 修正，素材参数正确；修复需在视口区分"新加载 vs 恢复"，改动面大收益低——本轮不动。
 - **autoSpin 未持久化**：影响按钮态与来源一致性，不涉及素材正确性——本轮不动。
 - **4D 结束 resetMotion 不清 motionRef**：状态残留影响预览，开拍重新 setMotion 修正——本轮不动。
@@ -2291,4 +2291,179 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 2. **库行为不能只看注释，要读源码/实测**：three 的 setTime+LooopRepeat 取模回 0，与"钳制末姿态"注释相反——关键行为差异用探针实证（本轮 mixer 实测直接拍板）。
 3. **存储失败要阻止连带删除**：persist 失败后旧数据仍在，此时删旧资源 = 数据丢失——写操作返回成功标志，删除以成功为前提。
 4. **区分"交付正确性"与"预览体验"优先级**：本轮只修影响素材/导出正确性的 3 条，预览姿态/按钮态类问题（虽是真现象）改动面大且开拍会自修正，不因追求"全修"引入新风险。
-5. **约定与 bug 要分清**：NeRF 无扩展名、垂直 FOV 声明是有意 conventions，不是错误——审查要读注释理解意图，别把设计当 bug 改。
+5. **自洽 ≠ 标准**：NeRF 无扩展名是有意惯例；但 `camera_angle_x` 写垂直 FOV 虽自洽，却与主流通用 loader 不符——已按标准改水平并补 `camera_angle_y/fl_x`（§64）。审查既读注释，也要对照外部格式原文。
+
+### 61. 抽帧列表 / 模型档案：点击预览放大（2026-11-17）
+
+**用户反馈两条**：① 模型档案点击海报放大后「预览太小看不到效果」；② 抽帧列表点缩略图完全无法放大预览。
+
+#### 61.1 根因
+| # | 现象 | 根因 |
+|:--|:--|:--|
+| 1 | 档案预览只有一小块 | antd Image 预览默认按**图片原始像素**显示：档案海报只存 640px、网格缩略图只存 224px（IndexedDB 容量权衡），大屏上 640px 就是一小块 |
+| 2 | 帧列表点不开 | `oc-frame-cell` 是裸 `<img>`，没接任何预览——但帧对象自带全分辨率 PNG `blob`，白白浪费 |
+
+#### 61.2 修法（3 个文件）
+1. **FramesDrawer**：帧格子换 `Image.PreviewGroup` + `Image preview={{ src: blobURL }}`——预览用全分辨率 PNG（1920×1080 实测），Group 提供左右箭头逐帧翻看；`useEffect` 批量 `createObjectURL`（blob URL 是引用零拷贝），换列表/卸载统一 revoke。★ rootClassName 必须挂在 **Group 的 preview** 上：群组预览由 Group 统一渲染，子 Image 的 `preview.rootClassName` 不生效（读 rc-image 源码确认）。
+2. **AssetLibrary**：3 处 `preview` 加 `rootClassName: 'oc-img-zoom'`（流经 antd mergedPreview → rc-image dialogProps → Preview → Dialog root，链路逐层核实）。
+3. **CSS**：`.oc-img-zoom .ant-image-preview-img { width:94vw; height:88vh; object-fit:contain }`——预览铺满视口不变形，224px 缩略图放大后偏糊但"看得到效果"（存更高分辨率会撑爆 IndexedDB，海报 640px 放大 ~1.4 倍仍清晰）。
+
+#### 61.3 探针坑（rc-dialog 行为，写探针必读）
+- rc-dialog 关闭后**保留隐藏 DOM 不卸载**：断言"预览已关"不能查 `querySelector === null`，要查**无可见**（`getBoundingClientRect().width > 0` 的 img 不存在）；同理多预览共存时 `querySelector` 会抓到隐藏旧图。
+- 预览入场有缩放动画，swiftshader 下极慢：测量前必须等宽度连续两次读数稳定。
+- Esc 关闭在程序化测试里不可靠（无焦点不触发 rc-dialog keyboard），用 `.ant-image-preview-close` 可见实例点击。
+
+#### 61.4 实证（`_probe_preview_zoom61.mjs`，15/15 PASS，PAGE_ERRORS=0）
+真实录制 6 帧（1 层×6 采样）端到端：帧预览 src=blob + natural 1920×1080（全分辨率铁证）、铺满 ≥90vw/≥85vh、contain、箭头翻帧 src 切换；档案海报（nat 640×360）与 224px 网格缩略图预览均铺满视口。基线 310 → **325**（+15）。tsc 本模块 0 错 + build ✓。
+
+#### 61.5 纪律
+1. **预览质量 = 数据质量**：想让用户"放大看得清"，源头就得存足够分辨率；缩略图与预览图的分辨率契约要显式（640 海报 / 224 网格 / 全分辨率帧 blob），别靠 UI 硬拉。
+2. **antd 浮层配置要沿渲染链路核实**：Image 预览有「独立渲染（Image 内）」与「群组渲染（Group 统一）」两条路径，同一配置两条路径生效位置不同——改前读 rc-image 源码，别凭文档猜。
+3. **rc-dialog 保留隐藏 DOM**：涉及浮层开关的探针一律以"可见性"为准（rect.width>0），且注意入场动画（等稳定再测量）。
+
+---
+
+## §62 轨迹面板布局收敛 + 4D 参数分组 + 一键智能（2026-11-18）
+
+### 62.1 问题（用户两张截图）
+1. **轨迹面板必须滚动**：智能推荐卡 + 三方式 + 角度覆盖盘 + 方位/层数/采样/俯仰/距离/自修复全部摊开，1600×900 下「方位范围」被底部截断，且滚动条压住右边缘内容。
+2. **4D 弹框参数重复且混排**：机位数 4/8/12/16/24 胶囊旁再放一个值为 8 的输入框；时长 2s/4s/8s 旁再放 2；阵列半径「自动」胶囊旁输入框又显示「自动」。动态来源与阵列/时间轴挤在同一网格。
+
+### 62.2 决策：不新增子页签，改「单面板 + 可折叠分组」
+- **不做子页签的原因**：左栏已有 5 个一级页签；轨迹面板再加子页签会把「推荐→方式→覆盖→参数」的因果链切断，且多一层点击。用户诉求是「一个面直观」。
+- **折叠策略**：推荐卡始终展开（自动填 + 采用/保持是主操作）；**角度覆盖默认折叠成一行摘要**；**参数细节默认折叠**（3D）——只有需要微调时才展开。4D 的阵列参数默认展开（本身是 4D 主操作），覆盖盘同样折叠。
+- **滚动条永远不再压内容**：细 6px 滚动条 + `scrollbar-gutter: stable` + 底部留白；帧数/重叠改 sticky footer，始终可见。
+
+### 62.3 4D 弹框
+- **分组**：`动态来源` → `阵列与时间轴` → `机位清单` → `导出`；每段独立标题，不再一张大网格混排。
+- **去重复控件**：机位数/时长只有「胶囊 + 自定义」；**自定义与输入框共用同一槽位**（非预设值 10/1.8 直接显示输入框，不再额外占一行）。机位数改为单行 flex（4/8/12/16/24 + 自定义/输入），避免 3 列网格换行把右列拉高。半径「自动」胶囊 + 输入框占位符改「m」。
+- **一键智能条**：4D 页签顶部显示「建议 10 台 × 18 时刻 · 自动层数 · 顶 60°」+ 灰色「当前 12 台 × 20 时刻」+「采用 4D 推荐」；点击后变绿色「已是推荐参数」且按钮消失。按弹框内**当前动态来源 + 画幅**实时计算，点击后机位/层数/顶层/时刻/时长一次落好，并强制切 dome（避免 ring 下 tier/elevMax 不生效）。
+- **机位清单**：>8 台时默认折叠（摘要「12/12 启用 · 2层 · 层距60° · 添加镜头」），需要逐台微调再展开；弹框高度 612 → **477**。
+- **标签去歧义**：「时间轴」改为「采样帧率」（10/15/30 是 fps，不是时长）。
+
+### 62.4 顺带修掉的真 bug（探针间歇失败暴露）
+**持久化竞态**：`persistSession` 原来是带 `traj` 闭包的 useCallback；模型字节缓存完成的异步链路调用它时，写回的是**加载前的默认 24 张**，把自动填入的 19 张覆盖掉。改为 `liveStateRef`（`useLayoutEffect` 同步最新 options/traj/recMode/gridOn）+ 稳定 `persistSession`，所有异步调用都写最新状态。
+
+### 62.5 验收（`_probe_layout65.mjs` 14/14）
+- L1 3D 面板 `scrollHeight=clientHeight=424`（无整面板滚动；1366×768 实测同样 424/424）
+- L2 覆盖默认折叠，摘要「4 层 × 12 方位 · 48 计划 · 0 已拍」
+- L3 参数细节默认折叠，摘要「19 张/圈 · 4 层 · 1.00×」
+- L4 4D 弹框 `477/477` 无内部滚动（机位清单折叠 + 自定义同槽后 612→477）
+- L5 预设机位数不再出现重复输入框（0 个）
+- L5b 机位清单默认折叠（`.oc-rig-row` = 0，摘要可见）
+- L5c 非预设值 10/1.8 显示在自定义槽位内，不再多出一行（弹框高度不增长）
+- L6a 智能条显示「建议 10 台 × 18 时刻」+「当前 12 台 × 20 时刻」
+- L6d 采用后变绿「已是推荐参数」且按钮消失
+- L6 智能条「10 台 × 18 时刻 · 自动层数 · 顶 60°」；点击+保存后 rig=10 台 / dome / 1.8s / 10fps
+- L8 模型面板无横向滚动（变换按钮 2×2，`scrollWidth=clientWidth=308`）
+- L9 动态模型 2 列紧凑网格（卡 137×38、类型徽标 15 个、无横向滚动）
+- L7 无 pageerror
+- 回归：3D 自动填/锁定/采用 15/15、4D 推荐/覆盖 7/7、手动形态 6/6、tsc 本模块 0 错。
+
+### 62.6 纪律
+1. **面板默认状态必须一屏看完**：新增控件先问「会不会把底部挤出滚动条」；溢出时优先折叠次要信息，不先加页签。
+2. **摘要即导航**：折叠组必须有「当前值摘要」，否则用户必须展开才知道现在是什么参数。
+3. **控件不重复表达同一值**：胶囊与输入框二选一，且必须**同槽位互斥**（不是各占一格）；档位控件必须单行布局，禁止网格换行拉高整行。
+4. **异步持久化只读最新状态**：任何 `setTimeout/await` 后调用的保存函数都不得依赖创建时的闭包。
+5. **一键智能要能在弹框内闭环**：不能要求用户关掉弹框去右侧面板点采用，再回来保存。
+6. **面板内容不得依赖横向滚动**：多按钮行优先 2×2 网格/换行；右面板 `overflow-x: hidden` 兜底。
+
+### 62.7 模型面板横向滚动修复 + 动态模型紧凑网格
+- **横向滚动根因**：模型调整 4 个按钮（旋转/移动/缩放/复位）原本 flex 单行，320px 面板最小内容宽 > 内容区（308px），底部出现横向滚动条。
+- **修法**：`.oc-transform-grid` 改 2×2 网格（每格 135px），右面板加 `overflow-x: hidden`。
+- **动态模型卡**：原为纯文字大卡；改为 **2 列紧凑网格**（137×38px），每卡加类型徽标（人形/骨骼/形变/节点/道具）；开源资产无官方 logo 图，不伪造品牌图。
+- **实测**：调整态/更换模型/手动添加/动态模型四种状态 `scrollWidth=clientWidth=308`；L8/L9 探针锁定。
+
+---
+
+## §63 训练安全自动填充 + 线性光 SSAA（2026-11-18）
+
+### 63.1 4D 加载即填（与 3D 同口径）
+- `applyRigSuggestion(s, onlyUnlocked)` 统一「自动填 / 采用」：机位/层数/顶层/时刻/时长；布局按锁定意图（ring 锁定时不写无效 tier/elevMax）；舞台手动半径保留。
+- 触发：模型加载时 recMode=4dgs 立即填；先 3D 后切 4D 时补一次；新模型归零。
+- 手动锁：右栏几何控件、录制弹框保存的差异字段、档案套用。4D 卡显示「已自动填充/部分已填充」与「· 手动」。
+- 实测：XBot 切 4D → 10 台/dome/1.8s/10fps，卡带「已自动填充」。
+
+### 63.2 输出训练默认（只填未锁定）
+- 新模型加载自动补 1080p / PNG / 不透明 / 黑底；训练灯光未手动关闭时强制开。
+- 画质/输出面板、录制弹框、档案套用改过的字段全部加锁。
+- 实测：注入 720/JPEG/白底后加载新模型 → 自动回到 1080/PNG/黑底。
+
+### 63.3 身份与退化包围盒
+- 自动填身份改用加载 key（URL / 文件缓存 key / 档案 key），同名不同资产不再互相跳过。
+- `suggestFraming` 返回 null 时面板显示橙色「暂无可信包围盒」提示；Snow Street（radius=1、无 size）实测命中。
+
+### 63.4 SSAA 线性光 + 预乘 alpha
+- 新纯函数 `core/supersample.ts`：sRGB→线性 2×2 平均→sRGB；透明图预乘 alpha 防暗边；`flipY` 保持方向。
+- 单测 4/4：黑白各半 = 188（非 128）；红+透明 = 红 255/alpha 128；flipY 顶底正确。
+- 1080p 实测：1920×1080 PNG、SSAA 单帧 6422ms（SwiftShader）、色阶 72 vs 对照 64、透明角落 alpha=0；纯色回归仍为 60,120,216 精确。
+
+### 63.5 清晰度标定（固定灾难性模糊门 = 5）
+| 样本 | sharpVar | 缩略 blurVar | 判定 |
+|:--|:--|:--|:--|
+| XBot 清晰（两个机位） | 7.7 / 72.1 | 23.8 / 54.5 | 清晰（旧 30 门会误杀 23.8） |
+| Robot Head 清晰 | 48.9 | — | 清晰 |
+| Penguin 清晰（平滑） | 4.9 / 20.0 | 14.3 / 49.8 | 清晰（旧 30 门会误杀 14.3） |
+| Penguin 2px 模糊 | 0.3 | 1.6 | blur |
+| XBot 2px 模糊 | 0.4 | 2.4~2.8 | blur |
+| 4px 模糊（两者） | 0.1~0.2 | 0.4~0.6 | blur |
+
+**结论/修法**：
+- 清晰帧最低 blurVar **14.3**，2px 模糊最高 **2.8**，4px **0.6** → `blurMin=5` 是清晰/模糊分界。
+- 虚拟针孔渲染无失焦/运动模糊，行业 30 口径不适用（XBot 23.8、Penguin 14.3 会被误杀）。
+- 试过「sharpVar<10 就放宽到 2」的自适应门，但**模糊本身会压低 sharpVar**（XBot 清晰 7.7、2px 模糊 0.4），会把糊帧误判为低纹理放过——已否决。
+- `sharpVar` 保留为诊断指标，不直接判废；废片门用 `blurVar=5`。
+
+### 63.6 手动锁持久化（跨刷新）
+- `core/locks.ts`：`oc.framingLocks.v1` = `{v:1, traj[], rig[], options[]}`，容错解析。
+- 三组锁在用户改参/弹框保存/档案套用时写入；刷新后初始化到 refs/卡片标记。
+- 新增「恢复智能自动填充」入口（有锁时显示）：清空三组锁 + 手动形态覆盖 → 重跑 3D/4D/输出自动填。
+- 4D 机位锁定时，时刻数按 `clampMomentsToFrames( moments, 生效机位 )` 钳制到 480 帧；不会写出 16×40=640 后被静默截断。
+- 实测：`_probe_locks_persist66` 10/10（改参→刷新→换模型锁仍在→恢复自动填清零）；4D 锁 16 台跨刷新+换模型仍保留，自动填时长 4s→3s（30 时刻）。
+
+### 63.6 纪律
+1. 自动填只写「未锁定」字段；档案套用/弹框保存必须把用户决策写进锁。
+2. 4D 自动填不得在 3D 模式静默改 4D 配置；切到 4D 再落。
+3. 输出自动填只给训练安全基线（1080p/PNG/不透明/黑底/训练灯光），用户改过就尊重。
+4. SSAA 必须在**线性光**下平均；透明图必须预乘 alpha。
+5. 包围盒退化要显式提示，不能静默无推荐。
+
+---
+
+## §64 导出相机 FOV 标准修复（2026-11-18）
+
+### 64.1 偏离
+- 旧实现把**垂直 FOV** 写进 `transforms.json` / `transforms_train.json` 的 `camera_angle_x`，并在注释/README 声明“NeRF 约定垂直”。
+- 实际标准：NeRF/Blender、nerfstudio、4DGaussians 都把 `camera_angle_x` 当**水平** FOV，`focal = 0.5 * W / tan(camera_angle_x / 2)`。
+- 16:9 / 垂直 50° 时，水平 FOV≈79.3°；旧写法让 loader 算出的 fx 比真实值大约 1.78 倍，位姿/内参不一致。
+
+### 64.2 修法
+- 新增 `core/datasetIntrinsics.ts`：`datasetFov(fovDeg,w,h)` 统一给出 `vRad/hRad/fx/fy/cx/cy`。
+- 3D/4D transforms 改为：
+  - `camera_angle_x` = **水平** FOV
+  - `camera_angle_y` = 垂直 FOV
+  - `fl_x/fl_y/cx/cy/w/h`（nerfstudio 常用字段）
+  - 保留 `focal_length_px` 与 `camera_model: PINHOLE`
+- README/注释/DESIGN 旧判断同步改正；旧 §60.2「垂直自洽不算 bug」已推翻。
+
+### 64.3 验收
+- `datasetIntrinsics.test.ts` 3/3：16:9 水平 79.35°/fx≈1158；9:16 水平 29.4°/fx≈2059；宽高比关系。
+- `transforms.test.ts` 2/2：3D/4D 的 `camera_angle_x/y`、`fl_x`、`file_path`、`time` 正确。
+- **3D 端到端实录（`_probe_transforms.mjs` 3D 段）**：62 帧；`camera_angle_x=1.38434`（水平 79.3°），`caxDelta=0`、`cayDelta=0`、`flxDelta=0`，frames=frameCount=images=62，矩阵/正交/路径全绿。
+- 4D 段：与 3D 共用 `datasetFov` 与 transforms 构造，单测已覆盖；完整 4D 实录探针需 240 帧×1080p（SwiftShader ~25min），本轮未重跑，不把它当作已绿。
+- 全模块单测 58/58，`tsc` 0 错。
+
+## §65 导出元数据与实际位姿对齐 + 半圈重叠率（2026-11-18 二次审查）
+
+### 65.1 偏离
+- 自动取景会对整圈机位同比例推拉；但 `metadata.capture.radius_m` / `metadata.rig.radius_m` 仍写开拍前的配置基准，`radiusScale` 快照也未反映实际推拉 → 元数据与真实位姿不一致，按元数据复现会对不上素材。
+- 单圈重叠率 `ringOverlap` 固定用 360/N 作为步进；方位跨度 180°（半圈）时实际步进是 180/N，界面会把重叠率报低（例：18 张半圈真实 87%，显示 75%）。
+
+### 65.2 修法
+- `core/zip.ts` 新增 `actualRadiusM(frames, distanceScales?)`：以首帧位姿到目标的距离反推真实半径；4D 先除掉该机位 `distanceScale` 还原阵列基准。3D/4D 元数据一律优先用它，缺失时回退配置值。
+- `ringOverlap` 增加可选 `spanDeg`（默认 360，保持旧行为）；轨迹面板按 `traj.azimuthSpanDeg` 传入。
+
+### 65.3 验收
+- `transforms.test.ts` 5/5（新增 3 条：3D 取值、4D 除系数、空/退化返回 null）。
+- `trajectory.test.ts` 3/3（整圈口径不变；半圈步进减半；半圈 18 张 ≡ 整圈 36 张）。
+- 全模块单测 64/64；`tsc -b` 本模块 0 错（仓库其他模块存在与本次无关的既有报错）。

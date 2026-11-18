@@ -30,6 +30,12 @@ export interface ModelBounds {
   center: [number, number, number];
   /** 包围球半径 */
   radius: number;
+  /**
+   * ★ 自动取景（framingPreset）专用：包围盒三轴尺寸（模型本地数值单位）。
+   *   可选，兼容既有构造点；缺失时推荐引擎安全降级为不推荐。
+   *   注意 radius 仍是 max(size)/2，现有距离/可视化行为不变。
+   */
+  size?: [number, number, number];
 }
 
 /** 轨迹配置 */

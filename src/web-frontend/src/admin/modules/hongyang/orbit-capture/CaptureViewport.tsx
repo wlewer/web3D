@@ -22,6 +22,7 @@ import { proceduralAt } from './core/motion';
 import { captureDistance } from './core/trajectory';
 import { ocSoft, ocFail } from './core/diagnostics';
 import { loadVizSettings, type OcVizSettings } from './core/vizSettings';
+import { downsampleSrgb2x } from './core/supersample';
 
 /** 设置里的 hex 字符串 → THREE.Color（容错：解析不出回退默认色） */
 function vizColor(hex: string, fallback: number): THREE.Color {
@@ -124,6 +125,8 @@ export interface CaptureViewportHandle {
   captureFrame: (pose: CameraPose, opts: {
     background?: string; hideGrid?: boolean; width?: number; height?: number;
     format?: 'png' | 'jpeg'; transparent?: boolean; fov?: number;
+    /** Q1 真超采样：默认开（≤2.5MP 自动 2×）；显式 false 用于 A/B 对比探针 */
+    ssaa?: boolean;
   }) => Promise<Blob>;
   /** 第三人称预览：观察相机不动，只让蓝色采集相机沿轨迹绕模型飞 */
   playPreview: (poses: CameraPose[], fps?: number) => void;
@@ -484,7 +487,12 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
     const center = b.getCenter(new THREE.Vector3());
     const radius = Math.max(size.x, size.y, size.z) / 2;
     if (!isFinite(radius) || radius <= 0) return null;
-    return { center: [center.x, center.y, center.z], radius };
+    return {
+      center: [center.x, center.y, center.z],
+      radius,
+      // ★ 自动取景参数推荐需要真实三轴形状（高瘦/扁平/等轴）；radius 仍取 max/2 保持不变
+      size: [size.x, size.y, size.z],
+    };
   };
 
   if (isGauss) {
@@ -503,7 +511,7 @@ function computeObjectBounds(obj: THREE.Object3D | SplatMesh, isGauss: boolean):
       (obj as THREE.Object3D).updateWorldMatrix(true, false);
       box.applyMatrix4((obj as THREE.Object3D).matrixWorld);
       const fin = finalize(box);
-      if (fin) return { center: fin.center, radius: fin.radius * 1.1 }; // centers-only 低估外沿补偿
+      if (fin) return { center: fin.center, radius: fin.radius * 1.1, size: fin.size }; // centers-only 低估外沿补偿
     }
     if (m.boundingSphere && isFinite(m.boundingSphere.radius)) {
       const c = m.boundingSphere.center;
@@ -617,6 +625,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const suspendRef = useRef(false); // 抽帧挂起：实时渲染让位给 captureFrame
   // ★ 离屏出帧（修复「录制时屏幕被拍照闪烁遮挡」）：出帧画面画进 RT，可见 canvas 全程只画观察相机
   const captureRTRef = useRef<THREE.WebGLRenderTarget | null>(null);
+  /** 出帧像素复用缓冲：SSAA 2× 时 1080p 需要 ~33MB，逐帧 new 会造成 GC 抖动 */
+  const captureBufRef = useRef<Uint8Array | null>(null);
   const capture2DRef = useRef<HTMLCanvasElement | null>(null);
   // ★ 红外感应：拾取开关 + 高亮视锥组 + 机位 group 索引（点击标记 → 反查位姿画视锥）
   const irModeRef = useRef(false);
@@ -1055,6 +1065,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       }
       captureRTRef.current?.dispose();
       captureRTRef.current = null;
+      captureBufRef.current = null;
       // ★ §52：展示灯光资源释放（envMap PMREM + 地面平面）
       envRTRef.current?.dispose(); envRTRef.current = null;
       if (groundPlaneRef.current) { groundPlaneRef.current.geometry.dispose(); (groundPlaneRef.current.material as THREE.Material).dispose(); groundPlaneRef.current = null; }
@@ -1882,8 +1893,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       //   在独立 2D canvas 上合成 Blob；可见 canvas 全程只画观察相机 → 录制中可自由拖拽、零闪烁。
       const w = targetW ?? prevSize.x;
       const h = targetH ?? prevSize.y;
+      // ★ Q1 真超采样（SSAA 2×）：RT 按 2× 目标尺寸渲染，再盒式降采样到目标。
+      //   MSAA 只抗三角形边缘，无法解决 splat/高频混叠；SSAA 是训练素材真正的画质增益。
+      //   仅在小/中尺寸启用：>2.5MP（约 4K）时 2× RT 的内存与 SwiftShader 耗时不可接受，
+      //   且下游 3DGS 默认会把 >1600px 缩回，4K 本身已等效超采样。
+      const ssaa = opts.ssaa !== false && w * h <= 2_500_000;
+      const rw = ssaa ? Math.round(w * 2) : Math.round(w);
+      const rh = ssaa ? Math.round(h * 2) : Math.round(h);
       let rt = captureRTRef.current;
-      if (rt && (rt.width !== w || rt.height !== h)) { rt.dispose(); rt = null; captureRTRef.current = null; }
+      if (rt && (rt.width !== rw || rt.height !== rh)) { rt.dispose(); rt = null; captureRTRef.current = null; }
       if (!rt) {
         // ★ §38 P0：离屏出帧开 MSAA 抗锯齿（画质只往上、不往下）。
         //   观察画布 antialias:true，但出帧 RT 原本 samples=0 → 导出的帧反而有锯齿；
@@ -1897,7 +1915,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
           ? Math.max(0, Number(gl.getParameter(MAX_SAMPLES_ENUM)) || 0)
           : 0;
         const samples = Math.min(4, maxSamples);
-        rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples });
+        rt = new THREE.WebGLRenderTarget(rw, rh, { depthBuffer: true, samples });
         rt.texture.colorSpace = r.outputColorSpace; // 与可见 canvas 同色域，Blob 观感一致
         captureRTRef.current = rt;
       }
@@ -1931,9 +1949,11 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       await sparkQueueRef.current;
       r.setRenderTarget(null);
 
-      // 读回像素（WebGL 帧缓冲行序自下而上 → 翻转成自上而下）并在独立 2D canvas 合成
-      const buf = new Uint8Array(w * h * 4);
-      r.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+      // 读回像素（WebGL 帧缓冲行序自下而上）→ 翻转 / SSAA 盒式降采样 → 独立 2D canvas 合成
+      let buf = captureBufRef.current;
+      const need = rw * rh * 4;
+      if (!buf || buf.length !== need) { buf = new Uint8Array(need); captureBufRef.current = buf; }
+      r.readRenderTargetPixels(rt, 0, 0, rw, rh, buf);
       if (!capture2DRef.current) capture2DRef.current = document.createElement('canvas');
       const c2d = capture2DRef.current;
       if (c2d.width !== w || c2d.height !== h) { c2d.width = w; c2d.height = h; }
@@ -1941,9 +1961,14 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (!ctx2d) throw new Error('capture 2d context failed');
       const img = ctx2d.createImageData(w, h);
       const dst = img.data;
-      for (let y = 0; y < h; y++) {
-        const srcRow = (h - 1 - y) * w * 4;
-        dst.set(buf.subarray(srcRow, srcRow + w * 4), y * w * 4);
+      if (ssaa) {
+        // 2×2 盒式降采样：sRGB 解码 → 线性光平均 → sRGB 编码；透明图用预乘 alpha 防暗边
+        downsampleSrgb2x(buf, rw, rh, dst, w, h, { flipY: true, premultiply: transparent });
+      } else {
+        for (let y = 0; y < h; y++) {
+          const srcRow = (h - 1 - y) * w * 4;
+          dst.set(buf.subarray(srcRow, srcRow + w * 4), y * w * 4);
+        }
       }
       ctx2d.putImageData(img, 0, 0);
 

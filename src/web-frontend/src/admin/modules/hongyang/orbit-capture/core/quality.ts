@@ -25,6 +25,13 @@ export interface FrameQuality {
   /** 灰度 Laplacian 方差（清晰度） */
   blurVar: number;
   /**
+   * ★ Q3 全分辨率清晰度：中心 ≤512×512 原始像素裁片的 Laplacian 方差。
+   *   仅作**诊断指标**，不参与合格判定：Laplacian 反映的是「画面细节量」而非「是否对焦」，
+   *   平滑陶瓷/纯色/低纹理资产的清晰帧天然很低（实测 Penguin=4.9），拿它判废会误杀训练素材。
+   *   废片门仍用 192px 缩略图的 blurVar（行业拉普拉斯口径）+ 覆盖/触边。
+   */
+  sharpVar?: number;
+  /**
    * 16×9 灰度指纹（0~255）：用来判定「同一机位不同时刻的画面到底有没有变化」。
    * 4D 素材最致命的失败不是构图差，而是**每个时刻拍到的是同一张静止图**——
    * 那种包喂给训练侧等于纯噪声，必须有指标能查出来。
@@ -56,8 +63,12 @@ export const QUALITY = {
   coverMax: 0.75,
   /** 触边容忍：边框内前景占比 > 1.5% 视为已出画 */
   edgeMax: 0.015,
-  /** 清晰度下限（Laplacian 方差） */
-  blurMin: 30,
+  /**
+   * 清晰度下限（Laplacian 方差）——**灾难性模糊门**，不是行业 30 口径。
+   * 虚拟针孔渲染无失焦/运动模糊；实测清晰帧最低 14.3（Penguin）/23.8（XBot），
+   * 2px 模糊最高 2.4、4px 0.6。取 5 作为清晰/模糊分界，既不误杀平滑资产，也拦住明显糊帧。
+   */
+  blurMin: 5,
   /** 亮度下限（只用来排除"几乎全空"的帧；真正的空帧由 cover 判定，避免冤枉深色资产） */
   brightMin: 0.01,
 } as const;
@@ -76,6 +87,47 @@ function ctxFor(w: number, h: number): CanvasRenderingContext2D | null {
   const c = cache.canvas!;
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   return cache.ctx;
+}
+
+/** Q3 专用独立画布：中心裁片按原始像素绘制，不能与 192px 缩略画布互相 resize */
+const sharpCache = { canvas: null as HTMLCanvasElement | null, ctx: null as CanvasRenderingContext2D | null };
+
+/**
+ * 全分辨率清晰度：以主体包围框中心为裁片中心（避免主体偏一侧时裁到纯背景误判糊），
+ * 取 ≤512×512 原始像素（不缩放）算 Laplacian 方差。缩略图会低通掉轻微模糊，这里直接看原始像素。
+ */
+function centerSharpness(bitmap: ImageBitmap, cxNorm = 0.5, cyNorm = 0.5): number {
+  const cw = Math.min(512, bitmap.width);
+  const ch = Math.min(512, bitmap.height);
+  if (cw < 16 || ch < 16) return 0;
+  if (!sharpCache.canvas) {
+    const c = document.createElement('canvas');
+    sharpCache.canvas = c;
+    sharpCache.ctx = c.getContext('2d', { willReadFrequently: true });
+  }
+  const c = sharpCache.canvas!;
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  const ctx = sharpCache.ctx;
+  if (!ctx) return 0;
+  const sx = Math.max(0, Math.min(bitmap.width - cw, Math.round(bitmap.width * cxNorm - cw / 2)));
+  const sy = Math.max(0, Math.min(bitmap.height - ch, Math.round(bitmap.height * cyNorm - ch / 2)));
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(bitmap, sx, sy, cw, ch, 0, 0, cw, ch);
+  const data = ctx.getImageData(0, 0, cw, ch).data;
+  const gray = new Float32Array(cw * ch);
+  for (let i = 0; i < cw * ch; i++) {
+    gray[i] = (0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]) / 255;
+  }
+  let sum = 0, sum2 = 0, n = 0;
+  for (let y = 1; y < ch - 1; y++) {
+    for (let x = 1; x < cw - 1; x++) {
+      const i = y * cw + x;
+      const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - cw] - gray[i + cw];
+      sum += lap; sum2 += lap * lap; n++;
+    }
+  }
+  const mean = n ? sum / n : 0;
+  return n ? Math.max(0, sum2 / n - mean * mean) * 10000 : 0;
 }
 
 /** 解析背景色（#rgb / #rrggbb）→ [r,g,b] */
@@ -163,6 +215,12 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
   const bboxW = hasBbox ? maxX - minX + 1 : 0;
   const bboxH = hasBbox ? maxY - minY + 1 : 0;
   const heightFill = hasBbox ? +(bboxH / h).toFixed(4) : 0;
+  // Q3：以主体中心取全分辨率裁片；没有前景时退回画面中心
+  const sharpVar = +centerSharpness(
+    bitmap,
+    hasBbox ? (minX + maxX + 1) / (2 * w) : 0.5,
+    hasBbox ? (minY + maxY + 1) / (2 * h) : 0.5,
+  ).toFixed(1);
 
   // 16×9 灰度指纹：给「同机位跨时刻是否真的在变」用（降采样后按块平均）
   const fp: number[] = [];
@@ -183,6 +241,7 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
     edgeTouch: +(edgeTotal ? edgeFg / edgeTotal : 0).toFixed(4),
     brightness: +(brightSum / (w * h)).toFixed(4),
     blurVar: +blurVar.toFixed(1),
+    sharpVar,
     bboxW,
     bboxH,
     heightFill,
@@ -208,7 +267,10 @@ export function frameVerdict(q: FrameQuality): { ok: boolean; reasons: string[] 
   if (q.cover < QUALITY.coverMin && !tallAsset) reasons.push('cover-small');
   if (q.cover > QUALITY.coverMax) reasons.push('cover-large');
   if (q.edgeTouch > QUALITY.edgeMax) reasons.push('edge-cut');
+  // sharpVar 只做诊断；模糊门用实测分界（清晰≥14.3 / 2px≤2.4，取 5）
   if (q.blurVar < QUALITY.blurMin) reasons.push('blur');
+  // ★ sharpVar 只做诊断：平滑/低纹理资产的清晰帧也可能 <30（Penguin 实测 4.9），
+  //   用它判废会把合格训练素材误杀；废片门保留缩略图 blurVar。
   if (q.brightness < QUALITY.brightMin) reasons.push('dark');
   return { ok: reasons.length === 0, reasons };
 }

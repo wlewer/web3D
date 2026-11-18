@@ -99,6 +99,52 @@ export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
  */
 export const RIG_MAX_FRAMES = 480;
 
+/**
+ * ★ P3 时刻数联合求解：先保证「一个完整动作周期」，再在 RIG_MAX_FRAMES 内选最大机位数。
+ *   - 周期 × fps 得到想要时刻数（8~120）；
+ *   - 24 台放不下就依次降 16/12/8/4（机位是全套骨架，降台仍保持整周期完整）；
+ *   - 不静默截断：reducedCameras=true 时 UI 必须提示「已为覆盖整周期把机位 24→12」。
+ */
+/**
+ * 时刻数受 RIG_MAX_FRAMES 硬上限钳制（机位×时刻）。
+ * 用于「机位被手动锁定」时的推荐落地，避免写出 16×40=640 这种会被录制静默截断的配置。
+ */
+export function clampMomentsToFrames(moments: number, cameras: number, maxFrames = RIG_MAX_FRAMES): number {
+  const m = Math.max(1, Math.round(moments) || 1);
+  const c = Math.max(1, Math.round(cameras) || 1);
+  return Math.max(1, Math.min(m, Math.floor(maxFrames / c)));
+}
+
+export interface RigTimingPlan {
+  cameraCount: number;
+  moments: number;
+  timelineFps: number;
+  /** 按周期算出的期望时刻数（可能 > moments） */
+  wantedMoments: number;
+  reducedCameras: boolean;
+}
+
+export function recommendRigTiming(  baseCameras: number,
+  periodSec: number,
+  timelineFps = 10,
+  maxFrames = RIG_MAX_FRAMES,
+): RigTimingPlan {
+  const base = Math.max(4, Math.round(baseCameras) || 12);
+  const period = isFinite(periodSec) && periodSec > 0 ? periodSec : 0;
+  const wanted = Math.max(8, Math.min(120, Math.round(period * timelineFps)));
+  const candidates = [...new Set([24, 16, 12, 8, 4, base].filter((c) => c >= 4 && c <= base))]
+    .sort((a, b) => b - a);
+  for (const c of candidates) {
+    if (c * wanted <= maxFrames) {
+      return { cameraCount: c, moments: wanted, timelineFps, wantedMoments: wanted, reducedCameras: c < base };
+    }
+  }
+  // 理论不可达（wanted≤120、4 台=480）；防御性截断时刻
+  const cams = 4;
+  const moments = Math.max(1, Math.min(wanted, Math.floor(maxFrames / cams)));
+  return { cameraCount: cams, moments, timelineFps, wantedMoments: wanted, reducedCameras: cams < base };
+}
+
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -156,7 +202,7 @@ export function domeTierGap(
   const tiers = domeTierCount(count, tierOverride);
   if (tiers <= 1) return 0;
   void bandGapDeg; // §47：层距改由俯仰范围派生，此参仅兼容旧签名
-  const low = -Math.abs(elevationDeg || 15);
+  const low = -Math.abs(Number.isFinite(elevationDeg) ? elevationDeg : 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
   // ★ §47：层距由「底层→行业俯仰上限」均分推导（与 buildRigCameras 同口径）。
   //   旧实现自动模式用 bandGapDeg 反推顶层（12台→只有±15°），导致 4D「全包裹」画成两个扁盘。
@@ -202,7 +248,7 @@ export function buildRigCameras(
   // ★ §47：顶层一律铺到 cap（行业俯仰上限），层数由 tierCount 自定义；
   //   bandGapDeg 参数保留仅为兼容旧调用签名，层距现由 (cap-low)/(tiers-1) 派生。
   void bandGapDeg;
-  const low = -Math.abs(elevationDeg || 15);
+  const low = -Math.abs(Number.isFinite(elevationDeg) ? elevationDeg : 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
   const tiers = domeTierCount(n, tierOverride);
   // ★ §47：顶层一律铺到行业俯仰上限 cap（DESIGN §16 ±45° / §23.5 −15°~45°）。

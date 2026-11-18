@@ -15,11 +15,15 @@ import { estimateFrameCount, aspectNum, ringOverlap, TRAJ_WAYS, applyWay, wayOfT
 import { wayFromLayout } from './core/rig';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
+import type { FramingSuggestion, ShapeOverride } from './core/framingPreset';
+import type { CoverageGrid } from './core/coverage';
 import type { TabKey } from './Chrome';
 import { DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 
 interface PanelProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
+  /** 录制中锁定（参数写入口在页面层还有一道守卫） */
+  locked?: boolean;
   // 模型
   modelKind: ModelKind;
   setModelKind: (k: ModelKind) => void;
@@ -52,6 +56,29 @@ interface PanelProps {
   setTrainingLighting: (v: boolean) => void;
   /** 当前录制模式：4D 时轨迹面板必须明确提示「此面板只管 3DGS 环绕，画布显示的是 4D 阵列」 */
   recMode: '3dgs' | '4dgs';
+  /** ★ P2 自动参数推荐：按模型三轴形状算出的 3D 初值（4D 模式不展示） */
+  framing?: FramingSuggestion | null;
+  /** 本次加载是否已自动填入未锁定字段（卡片显示「已自动填充」徽标） */
+  framingAutoApplied?: boolean;
+  /** 被用户手动锁定、自动填充不会覆盖的字段（卡片打「手动」标记） */
+  framingLockedFields?: string[];
+  /** 模型包围盒退化（size 缺失）→ 明确提示无法自动推荐 */
+  framingUnavailable?: boolean;
+  onAdoptFraming?: () => void;
+  onKeepFraming?: () => void;
+  /** ★ P3 4D：采用推荐（几何 + 时间轴一起落） */
+  onAdoptRigFraming?: () => void;
+  /** ★ 4D 自动填状态与手动锁（与 3D 同口径） */
+  rigFramingLockedFields?: string[];
+  rigFramingAutoApplied?: boolean;
+  /** 是否存在手动锁（3D/4D/输出）→ 显示恢复智能自动填充入口 */
+  framingHasLocks?: boolean;
+  onResetFraming?: () => void;
+  /** ★ P3 角度覆盖刻度盘：计划/已执行机位网格 */
+  coverage?: CoverageGrid | null;
+  /** ★ D21 手动形态覆盖：null=自动分类 */
+  shapeOverride?: ShapeOverride | null;
+  onShapeOverride?: (v: ShapeOverride | null) => void;
   /** 4D 阵列摘要（recMode='4dgs' 时在轨迹面板显示，避免用户把两套体系搞混） */
   rigBrief: { layout: 'ring' | 'dome'; cams: number; frames: number };
   /**
@@ -224,7 +251,8 @@ function ModelPanel(p: PanelProps) {
         <>
           {/* ── 调整态：只放模型调整工具，干净不混杂 ── */}
           <Field label={p.t('model.transform')} hint={p.t('model.transformHint')}>
-            <div style={{ display: 'flex', gap: 8 }}>
+            {/* ★ 2×2 网格：4 个变换按钮不再横向溢出面板（截图横向滚动条根因） */}
+            <div className="oc-transform-grid">
               <Button
                 type={p.transformMode === 'rotate' ? 'primary' : 'default'}
                 icon={<ReloadOutlined />}
@@ -333,15 +361,253 @@ function RigGeometryFields({ rp, onChange, t }: {
   );
 }
 
+/** ★ D21 形态选择：自动分类对 T-pose 人形失效时，用户可手动指定 */
+function ShapePicker({ value, disabled, onChange, t }: {
+  value: ShapeOverride | null;
+  disabled: boolean;
+  onChange: (v: ShapeOverride | null) => void;
+  t: PanelProps['t'];
+}) {
+  const opts: { v: ShapeOverride | null; label: string }[] = [
+    { v: null, label: t('framing.shapeAuto') },
+    { v: 'TALL', label: t('framing.shape.TALL') },
+    { v: 'FLAT', label: t('framing.shape.FLAT') },
+    { v: 'CUBIC', label: t('framing.shape.CUBIC') },
+  ];
+  return (
+    <div className="oc-framing-shape-row">
+      <span className="oc-framing-shape-label">{t('framing.shapeLabel')}</span>
+      <div className="oc-framing-shapes">
+        {opts.map((o) => (
+          <button
+            key={o.v ?? 'auto'}
+            type="button"
+            disabled={disabled}
+            className={'oc-framing-shape-btn' + (value === o.v ? ' is-active' : '')}
+            onClick={() => onChange(o.v)}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** 可折叠分组：标题 + 摘要常驻，展开后才显示控件（面板默认不滚动） */
+function Section({ title, summary, defaultOpen = false, children }: {
+  title: string;
+  summary?: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="oc-collapse">
+      <button type="button" className={'oc-collapse-head' + (open ? ' is-open' : '')} onClick={() => setOpen((v) => !v)}>
+        <span className="oc-collapse-title">{title}</span>
+        {summary && <span className="oc-collapse-sum">{summary}</span>}
+        <span className="oc-collapse-arrow">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && <div className="oc-collapse-body">{children}</div>}
+    </div>
+  );
+}
+
+/**
+ * ★ P2 智能推荐卡：按模型三轴形状给出「每圈张数 / 层数 / 俯仰 / 画幅」初值。
+ * 加载模型时页面已自动填入未锁定字段；本卡负责透明展示 + 全量采用 / 保持当前。
+ */
+function FramingCard({ s, autoApplied, lockedFields, shapeOverride, modeMismatch, disabled, onAdopt, onKeep, onShapeOverride, t }: {
+  s: FramingSuggestion;
+  autoApplied: boolean;
+  lockedFields: string[];
+  shapeOverride: ShapeOverride | null;
+  modeMismatch: boolean;
+  disabled: boolean;
+  onAdopt: () => void;
+  onKeep: () => void;
+  onShapeOverride: (v: ShapeOverride | null) => void;
+  t: PanelProps['t'];
+}) {
+  const kindLabel = t(`framing.shape.${s.shape.kind}`) + (s.shape.wide ? ` · ${t('framing.shape.wide')}` : '');
+  const tiers = !s.traj.tierCount ? t('framing.tiersAuto') : t('framing.tiers', { v: s.traj.tierCount ?? 0 });
+  const locked = new Set(lockedFields);
+  const anyLocked = ['samplesPerRing', 'tierCount', 'elevationMinDeg', 'elevationMaxDeg', 'aspect']
+    .some((k) => locked.has(k));
+  const chip = (keys: string[], text: string) => {
+    const isLocked = keys.some((k) => locked.has(k));
+    return (
+      <span className={isLocked ? 'is-locked' : ''} title={isLocked ? t('framing.locked') : undefined}>
+        {text}{isLocked ? ` · ${t('framing.locked')}` : ''}
+      </span>
+    );
+  };
+  return (
+    <div className="oc-framing-card">
+      <div className="oc-framing-head">
+        <span className="oc-framing-title" title={t(s.reasonKey)}>{t('framing.title')}</span>
+        <span className="oc-framing-shape">{kindLabel}</span>
+        {autoApplied && (
+          <span className={'oc-framing-badge' + (anyLocked ? ' is-partial' : '')}>
+            {anyLocked ? t('framing.partialApplied') : t('framing.autoApplied')}
+          </span>
+        )}
+      </div>
+      <ShapePicker value={shapeOverride} disabled={disabled} onChange={onShapeOverride} t={t} />
+      {modeMismatch && <div className="oc-framing-reason is-warn">{t('framing.modeMismatch')}</div>}
+      <div className="oc-framing-vals">
+        {chip(['samplesPerRing'], t('framing.samples', { v: s.traj.samplesPerRing ?? 0 }))}
+        {chip(['tierCount'], tiers)}
+        {chip(['elevationMinDeg', 'elevationMaxDeg'], t('framing.elev', { a: s.traj.elevationMinDeg ?? 0, b: s.traj.elevationMaxDeg ?? 0 }))}
+        {chip(['aspect'], t('framing.aspect', { v: s.aspect }))}
+      </div>
+      <div className="oc-framing-actions">
+        <button type="button" className="oc-framing-btn is-primary" disabled={disabled} onClick={onAdopt}>
+          {t('framing.adopt')}
+        </button>
+        <button type="button" className="oc-framing-btn" disabled={disabled} onClick={onKeep}>
+          {t('framing.keep')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** ★ P3 4D 推荐卡：机位/层数/顶层/时刻一起给，采用后几何与时间轴同源落地 */
+function RigFramingCard({ s, shapeOverride, lockedFields, autoApplied, disabled, onAdopt, onShapeOverride, t }: {
+  s: FramingSuggestion;
+  shapeOverride: ShapeOverride | null;
+  lockedFields: string[];
+  autoApplied: boolean;
+  disabled: boolean;
+  onAdopt: () => void;
+  onShapeOverride: (v: ShapeOverride | null) => void;
+  t: PanelProps['t'];
+}) {
+  const r = s.rig;
+  const kindLabel = t(`framing.shape.${s.shape.kind}`) + (s.shape.wide ? ` · ${t('framing.shape.wide')}` : '');
+  const locked = new Set(lockedFields);
+  const anyLocked = ['cameraCount', 'tierCount', 'elevationDeg', 'elevationMaxDeg', 'durationSec', 'timelineFps']
+    .some((k) => locked.has(k));
+  const chip = (keys: string[], text: string) => {
+    const isLocked = keys.some((k) => locked.has(k));
+    return (
+      <span className={isLocked ? 'is-locked' : ''} title={isLocked ? t('framing.locked') : undefined}>
+        {text}{isLocked ? ` · ${t('framing.locked')}` : ''}
+      </span>
+    );
+  };
+  return (
+    <div className="oc-framing-card is-rig">
+      <div className="oc-framing-head">
+        <span className="oc-framing-title">{t('framing.rigTitle')}</span>
+        <span className="oc-framing-shape">{kindLabel}</span>
+        {autoApplied && (
+          <span className={'oc-framing-badge' + (anyLocked ? ' is-partial' : '')}>
+            {anyLocked ? t('framing.partialApplied') : t('framing.autoApplied')}
+          </span>
+        )}
+      </div>
+      <ShapePicker value={shapeOverride} disabled={disabled} onChange={onShapeOverride} t={t} />
+      <div className="oc-framing-vals">
+        {chip(['cameraCount'], t('framing.rigCams', { v: r.cameraCount }))}
+        {chip(['tierCount'], r.tierCount ? t('framing.rigTiers', { v: r.tierCount }) : t('framing.tiersAuto'))}
+        {chip(['elevationMaxDeg'], t('framing.rigTop', { v: r.elevationMaxDeg }))}
+        {!!r.moments && chip(['durationSec', 'timelineFps'], t('framing.rigMoments', { v: r.moments, fps: r.timelineFps }))}
+      </div>
+      {r.reducedCameras && (
+        <div className="oc-framing-reason is-warn">
+          {t('framing.rigReduced', { v: r.cameraCount, want: r.wantedMoments ?? 0 })}
+        </div>
+      )}
+      <div className="oc-framing-actions">
+        <button type="button" className="oc-framing-btn is-primary" disabled={disabled} onClick={onAdopt}>
+          {t('framing.rigAdopt')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** ★ P3 角度覆盖刻度盘：行=俯仰层，列=30° 方位；默认折叠成一行摘要，避免挤占参数区 */
+function CoverageDial({ grid, t }: { grid: CoverageGrid; t: PanelProps['t'] }) {
+  const [open, setOpen] = useState(false);
+  const planned = grid.rows.reduce((n, r) => n + r.planned.filter(Boolean).length, 0);
+  const done = grid.rows.reduce((n, r) => n + r.done.filter(Boolean).length, 0);
+  return (
+    <div className="oc-coverage">
+      <button type="button" className={'oc-coverage-head is-toggle' + (open ? ' is-open' : '')} onClick={() => setOpen((v) => !v)}>
+        <span className="oc-coverage-title">{t('coverage.title')}</span>
+        <span className="oc-coverage-hint">
+          {t('coverage.summary', { rows: grid.rows.length, az: grid.azBins, plan: planned, done })}
+        </span>
+        <span className="oc-collapse-arrow">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <>
+          {grid.rows.map((row) => (
+            <div className="oc-coverage-row" key={row.el}>
+              <span className="oc-coverage-el">{row.el}°</span>
+              <div className="oc-coverage-cells" style={{ gridTemplateColumns: `repeat(${grid.azBins}, 1fr)` }}>
+                {row.planned.map((isPlanned, i) => (
+                  <i
+                    key={i}
+                    className={'oc-coverage-cell' + (row.done[i] ? ' is-done' : isPlanned ? ' is-plan' : '')}
+                    title={`${i * grid.azStep}°`}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="oc-coverage-legend">
+            <i className="oc-coverage-cell is-plan" />{t('coverage.planned')}
+            <i className="oc-coverage-cell is-done" />{t('coverage.done')}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TrajectoryPanel(p: PanelProps) {
   const { traj, setTraj, t } = p;
   const est = estimateFrameCount(traj);
   const way = wayOfTraj(traj); // 当前归入哪种方式（三按钮高亮）
   // 行业口径：每圈相邻画面的重叠率（≥70% 才算合格采集）
-  const overlap = Math.round(ringOverlap(traj.samplesPerRing, p.options.fovDeg ?? 50, aspectNum(p.options.aspect)) * 100);
+  const overlap = Math.round(ringOverlap(traj.samplesPerRing, p.options.fovDeg ?? 50, aspectNum(p.options.aspect), traj.azimuthSpanDeg) * 100);
   const is4D = p.recMode === '4dgs';
   return (
     <div className="oc-panel-body">
+      {p.framingUnavailable && (
+        <div className="oc-framing-card is-missing">{t('framing.unavailable')}</div>
+      )}
+      {!is4D && p.framing && (
+        <FramingCard
+          s={p.framing}
+          autoApplied={!!p.framingAutoApplied}
+          lockedFields={p.framingLockedFields ?? []}
+          shapeOverride={p.shapeOverride ?? null}
+          modeMismatch={p.traj.mode !== 'spherical'}
+          disabled={!!p.locked}
+          onAdopt={() => p.onAdoptFraming?.()}
+          onKeep={() => p.onKeepFraming?.()}
+          onShapeOverride={(v) => p.onShapeOverride?.(v)}
+          t={p.t}
+        />
+      )}
+      {is4D && p.framing && p.onAdoptRigFraming && (
+        <RigFramingCard
+          s={p.framing}
+          shapeOverride={p.shapeOverride ?? null}
+          lockedFields={p.rigFramingLockedFields ?? []}
+          autoApplied={!!p.rigFramingAutoApplied}
+          disabled={!!p.locked}
+          onAdopt={() => p.onAdoptRigFraming?.()}
+          onShapeOverride={(v) => p.onShapeOverride?.(v)}
+          t={p.t}
+        />
+      )}
       {/*
        * ★ 环绕方式（§35 重构）：原「采集预设(3) + 采集方式(2) + 分布方式(2)」本质是三种采集方式，
        *   合并为一行三个按钮：平面环绕 / 多层环绕 / 全包裹。点击 = 切换方式 + 套用推荐参数，
@@ -375,6 +641,26 @@ function TrajectoryPanel(p: PanelProps) {
         </div>
       </Field>
 
+      {p.coverage && p.coverage.rows.length > 0 && <CoverageDial grid={p.coverage} t={p.t} />}
+
+      {p.framingHasLocks && (
+        <button type="button" className="oc-framing-reset" onClick={() => p.onResetFraming?.()}>
+          {t('framing.resetAuto')}
+        </button>
+      )}
+
+      <Section
+        key={is4D ? 'rig-params' : 'traj-params'}
+        title={is4D ? t('traj.rigSection') : t('traj.advSection')}
+        summary={is4D
+          ? t('traj.rigSummary', {
+            c: p.rigBrief.cams,
+            t: p.rigParams?.tierCount ? p.rigParams.tierCount : t('traj.tierAuto'),
+            e: p.rigParams?.elevationMaxDeg ?? 45,
+          })
+          : t('traj.advSummary', { s: traj.samplesPerRing, t: effectiveTiers(traj), r: traj.radiusScale.toFixed(2) })}
+        defaultOpen={is4D}
+      >
       {/* ★ §52：4D 阵列全 360° 固定，方位范围只属于 3D 环绕轨迹 */}
       {!is4D && (
         <Field label={t('traj.azimuth')} hint={t('traj.azimuthHint')}>
@@ -477,17 +763,16 @@ function TrajectoryPanel(p: PanelProps) {
         </div>
         <Switch size="small" checked={p.autoFixParams} onChange={p.setAutoFixParams} />
       </div>
+      </Section>
 
-      <Divider style={{ margin: '12px 0' }} />
-      {/* ★ §55：3D/4D 帧数口径隔离——4D 帧数 = 机位×时刻(rigBrief)，不能用 3D 轨迹的 est（误导） */}
-      <div className="oc-est-frames">
+      {/* 帧数/重叠固定底部；合格口径收进 title，避免常驻提示把面板撑出滚动条 */}
+      <div className="oc-est-frames" title={t('qa.hint')}>
         {is4D ? (
           <>{t('traj.estFrames')}：<b>{p.rigBrief.frames}</b> {t('traj.framesUnit')} · {p.rigBrief.cams} {t('rig.cams')}</>
         ) : (
           <>{t('traj.estFrames')}：<b>{est}</b> {t('traj.framesUnit')} · {t('traj.overlap')} <b>{overlap}%</b></>
         )}
       </div>
-      <div className="oc-field-hint">{t('qa.hint')}</div>
     </div>
   );
 }

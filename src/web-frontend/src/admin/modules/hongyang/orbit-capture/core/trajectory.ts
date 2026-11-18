@@ -283,10 +283,12 @@ export const TRAJ_WAYS: TrajWay[] = [
   },
 ];
 
-/** 单环重叠率（行业口径：相邻两张画面重叠的面积占比，≥70% 才算合格采集） */
-export function ringOverlap(samplesPerRing: number, fovDeg = 50, aspect = 16 / 9): number {
+/** 单环重叠率（行业口径：相邻两张画面重叠的面积占比，≥70% 才算合格采集）。
+ *  spanDeg = 实际方位跨度：半圈（180°）时步进是 180/N，按 360/N 算会低估重叠率。 */
+export function ringOverlap(samplesPerRing: number, fovDeg = 50, aspect = 16 / 9, spanDeg = 360): number {
   const vHalf = (fovDeg * Math.PI) / 360;
   const hfov = (Math.atan(Math.tan(vHalf) * aspect) * 360) / Math.PI;
-  const step = 360 / Math.max(1, samplesPerRing);
+  const span = Math.max(30, Math.min(360, Number.isFinite(spanDeg) ? spanDeg : 360));
+  const step = span / Math.max(1, samplesPerRing);
   return Math.max(0, Math.min(0.98, 1 - step / hfov));
 }

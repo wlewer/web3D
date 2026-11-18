@@ -9,6 +9,7 @@ import type { RigSettings } from './rig';
 import type { MotionClip, MotionSettings } from './motion';
 import { buildQualityReport } from './quality';
 import { triggerDownload } from './download';
+import { datasetFov, pinholeIntrinsics } from './datasetIntrinsics';
 
 export interface DatasetOptions {
   modelUrl: string;
@@ -144,14 +145,8 @@ export function poseToColmap(pose: CameraPose): { q: [number, number, number, nu
   return { q, t };
 }
 
-/** 由垂直 FOV 与分辨率反推 COLMAP PINHOLE 内参 [fx,fy,cx,cy] */
-export function pinholeIntrinsics(w: number, h: number, fovDeg: number): [number, number, number, number] {
-  const vHalf = (fovDeg * DEG2RAD) / 2;
-  const fy = h / 2 / Math.tan(vHalf);
-  const hHalf = Math.atan(Math.tan(vHalf) * (w / h));
-  const fx = w / 2 / Math.tan(hHalf);
-  return [fx, fy, w / 2, h / 2];
-}
+/** 兼容旧引用：内参实现已抽到 datasetIntrinsics（ZIP 与探针共用） */
+export { pinholeIntrinsics } from './datasetIntrinsics';
 
 /**
  * three.js 相机位姿 → NeRF / nerfstudio / 4DGaussians 风格的 camera→world 4x4 矩阵。
@@ -180,14 +175,44 @@ function stripImgExt(name: string): string {
 }
 
 /**
- * 3D 静态数据集的 transforms.json（NeRF Blender / nerfstudio / 4DGaussians Blender 模式兼容）。
- * ★ camera_angle_x 是「垂直」FOV 弧度（NeRF 约定：focal = 0.5 * H / tan(camera_angle_x / 2)）。
+ * 实际采集半径（米 / 世界单位）：以首帧位姿反推，而不是复用配置基准。
+ * 自动取景会对整圈同比例推拉；若元数据仍写基准距离，会与真实位姿不一致（不可复现）。
+ * 4D 传入 distanceScales 时先除掉该机位系数，还原阵列基准半径。
  */
-function buildStaticTransforms(meta: DatasetMeta, fovDeg: number): string {
+export function actualRadiusM(
+  frames: CapturedFrame[],
+  distanceScales?: Map<string, number>,
+): number | null {
+  const f = frames[0];
+  if (!f) return null;
+  const d = Math.hypot(
+    f.pose.position[0] - f.pose.target[0],
+    f.pose.position[1] - f.pose.target[1],
+    f.pose.position[2] - f.pose.target[2],
+  );
+  if (!isFinite(d) || d <= 0) return null;
+  const scale = distanceScales?.get(f.camId ?? 'cam_00') ?? 1;
+  return +(d / (scale > 0 ? scale : 1)).toFixed(6);
+}
+
+/**
+ * 3D 静态数据集的 transforms.json（NeRF Blender / nerfstudio / 4DGaussians Blender 模式兼容）。
+ * ★ camera_angle_x = 水平 FOV 弧度（NeRF/Blender 标准：focal = 0.5 * W / tan(camera_angle_x / 2)）；
+ *   camera_angle_y 额外给出垂直 FOV，避免不同 loader 对字段口径的理解差异。
+ */
+export function buildStaticTransforms(meta: DatasetMeta, fovDeg: number): string {
+  const { vRad, hRad, fx, fy, cx, cy } = datasetFov(fovDeg, meta.width, meta.height);
   const body = {
     generator: 'web3D orbit-capture (HONGYANG module)',
-    camera_angle_x: +(fovDeg * DEG2RAD).toFixed(8),
+    camera_angle_x: +hRad.toFixed(8),
+    camera_angle_y: +vRad.toFixed(8),
     camera_model: 'PINHOLE',
+    fl_x: +fx.toFixed(6),
+    fl_y: +fy.toFixed(6),
+    cx: +cx.toFixed(6),
+    cy: +cy.toFixed(6),
+    w: meta.width,
+    h: meta.height,
     focal_length_px: meta.camera.focal_length_px,
     coordinate_system:
       'three.js right-handed Y-up; transform_matrix is camera->world (OpenGL axes: x right, y up, z backward)',
@@ -205,13 +230,21 @@ function buildStaticTransforms(meta: DatasetMeta, fovDeg: number): string {
  * time 为归一化时刻 [0,1]（4DGaussians 动态数据约定），time_sec 为真实秒。
  * file_path 无扩展名（NeRF 约定，loader 自行追加后缀；jpeg 包请按 metadata.capture.format 替换）。
  */
-function buildRigTransforms(frames: CapturedFrame[], opts: RigDatasetOptions, w: number, h: number): string {
+export function buildRigTransforms(frames: CapturedFrame[], opts: RigDatasetOptions, w: number, h: number): string {
   const moments = Math.max(1, opts.moments);
+  const { vRad, hRad, fx, fy, cx, cy } = datasetFov(opts.fovDeg, w || 1, h || 1);
   const body = {
     generator: 'web3D orbit-capture (HONGYANG module)',
-    camera_angle_x: +(opts.fovDeg * DEG2RAD).toFixed(8),
+    camera_angle_x: +hRad.toFixed(8),
+    camera_angle_y: +vRad.toFixed(8),
     camera_model: 'PINHOLE',
-    focal_length_px: pinholeIntrinsics(w || 1, h || 1, opts.fovDeg).slice(0, 2),
+    fl_x: +fx.toFixed(6),
+    fl_y: +fy.toFixed(6),
+    cx: +cx.toFixed(6),
+    cy: +cy.toFixed(6),
+    w: w || 1,
+    h: h || 1,
+    focal_length_px: [fx, fy],
     coordinate_system:
       'three.js right-handed Y-up; transform_matrix is camera->world (OpenGL axes: x right, y up, z backward)',
     time_norm: 'time = moment / max(1, moments-1) in [0,1]; time_sec = real seconds',
@@ -296,7 +329,8 @@ function toMeta(frames: CapturedFrame[], opts: DatasetOptions): DatasetMeta {
       background: opts.background ?? '#000000',
       transparent: !!opts.transparent,
       trajectory_mode: opts.trajectoryMode ?? 'spherical',
-      radius_m: opts.radiusM ?? null,
+      // 以实际出帧位姿为准（自动取景推拉后配置基准不再等于真实距离）
+      radius_m: actualRadiusM(frames) ?? opts.radiusM ?? null,
       trajectory: opts.trajectory ? { ...opts.trajectory } : null,
       coordinate_system: 'three.js right-handed Y-up; COLMAP q/t are world->camera',
       blur_laplacian_var: null,
@@ -495,6 +529,8 @@ export async function buildRigZipBlob(
   const report = buildQualityReport(frames);
   const clip = opts.clips?.[Math.min(Math.max(0, opts.motion.clipIndex), Math.max(0, (opts.clips?.length ?? 1) - 1))];
   const fps = opts.fps > 0 ? opts.fps : 15;
+  const camScales = new Map(opts.rig.cameras.map((c) => [c.id, c.distanceScale]));
+  const radiusM = actualRadiusM(frames, camScales) ?? opts.radiusM ?? null;
 
   const meta = {
     generator: 'web3D orbit-capture (HONGYANG module)',
@@ -525,7 +561,8 @@ export async function buildRigZipBlob(
       total_frames: frames.length,
       duration_sec: opts.rig.durationSec,
       timeline_fps: opts.rig.timelineFps,
-      radius_m: opts.radiusM ?? null,
+      // 同 3D：自动取景推拉后写真实基准半径，而不是开拍前的配置值
+      radius_m: radiusM,
       cameras: cams.map((c) => ({
         id: c.id,
         azimuth_deg: c.azimuthDeg,
@@ -641,7 +678,7 @@ export async function buildRigZipBlob(
       '',
       '注意 / Notes',
       '  - 相机全程固定：位姿只在 metadata.rig.cameras 与 sparse/0 出现，不随时刻变化。',
-      '  - transforms_train.json：camera_angle_x 为垂直 FOV 弧度（focal=0.5*H/tan(x/2)）；',
+      '  - transforms_train.json：camera_angle_x 为水平 FOV（NeRF 标准 focal=0.5*W/tan(x/2)）；camera_angle_y 为垂直 FOV；',
       '    file_path 无扩展名（NeRF 约定，loader 自行追加 .png）；time 归一化 [0,1]。',
       '  - 同一时刻的 N 帧由同一引擎时钟推进后连续渲染，天然同步（sync=virtual）。',
       '  - 真实阵列拍摄请改用 sync=hardware 并在采集侧做硬件触发。',
@@ -785,7 +822,7 @@ export async function buildDatasetZip(
       '',
       '注意 / Notes',
       '  - points3D.txt 恒为空；坐标系 three.js 右手 Y-up，与 COLMAP q/t 约定一致。',
-      '  - transforms.json：camera_angle_x 为垂直 FOV 弧度（NeRF 约定 focal=0.5*H/tan(x/2)）；',
+      '  - transforms.json：camera_angle_x 为水平 FOV（NeRF 标准 focal=0.5*W/tan(x/2)）；camera_angle_y 为垂直 FOV；',
       '    file_path 无扩展名（loader 自行追加 .png）；transform_matrix 为 camera→world。',
       '  - 完整轨迹参数见 metadata.capture.trajectory，可据此精确复现同一批素材。',
       '  - 取景质检见 quality_report.json：主体占画面 15~75%、无触边裁切、Laplacian 方差达阈值为合格。',

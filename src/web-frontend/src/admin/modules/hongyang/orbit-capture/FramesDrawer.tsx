@@ -4,8 +4,8 @@
 //   详情页几十个参数字段需要更宽的横向空间，不必每个抽屉都固定 420px。
 // ★ 导出条放 Drawer 的 footer（在滚动容器之外），再由 CSS 绝对定位到抽屉右侧边——
 //   列表再长也不需要滚到底部才能下载；图标化后不再占用内容宽度（用户定调）。
-import { useMemo, useRef, useState } from 'react';
-import { Drawer, Empty, Tooltip } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Drawer, Empty, Tooltip, Image } from 'antd';
 import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined, ThunderboltFilled } from '@ant-design/icons';
 import type { CapturedFrame } from './core/types';
 import type { OcProfile } from './core/profiles';
@@ -84,6 +84,14 @@ export function FramesDrawer({
       count: own.length,
       firstMoment: Math.min(...own.map((x) => x.moment ?? 0)),
     }));
+  }, [frames]);
+  // ★ §61：帧列表点击放大——预览用全分辨率 PNG（blob），网格缩略图只是小 JPEG。
+  //   objectURL 只是指向已有 Blob 的引用（零拷贝），换帧列表/卸载时统一 revoke。
+  const [fullUrls, setFullUrls] = useState<string[]>([]);
+  useEffect(() => {
+    const urls = frames.map((f) => URL.createObjectURL(f.blob));
+    setFullUrls(urls);
+    return () => { for (const u of urls) URL.revokeObjectURL(u); };
   }, [frames]);
   // ★ 同录制弹框：持续 WebGL 渲染下 antd 退场动画可能卡住、遮罩残留 → 直接卸载瞬时关闭
   if (!open) return null;
@@ -213,18 +221,23 @@ export function FramesDrawer({
               )}
             </div>
           )}
-          <div className="oc-frames-grid">
-            {frames.map((f) => {
-              const v = f.quality ? frameVerdict(f.quality) : { ok: true, reasons: [] as string[] };
-              return (
-                <div key={f.name} className={'oc-frame-cell' + (v.ok ? '' : ' is-bad')}
-                  title={v.ok ? '' : `${t('qa.reasons')}: ${v.reasons.join(', ')}`}>
-                  <img src={f.thumb} alt={f.name} />
-                  <span>{f.name}</span>
-                </div>
-              );
-            })}
-          </div>
+          {/* ★ §61：点击任意帧 = 全屏预览（全分辨率 PNG），PreviewGroup 提供左右箭头逐帧翻看。
+              rootClassName 必须挂在 Group 上（群组预览由 Group 统一渲染，子 Image 的 preview.rootClassName 不生效） */}
+          <Image.PreviewGroup preview={{ rootClassName: 'oc-img-zoom' }}>
+            <div className="oc-frames-grid">
+              {frames.map((f, i) => {
+                const v = f.quality ? frameVerdict(f.quality) : { ok: true, reasons: [] as string[] };
+                return (
+                  <div key={f.name} className={'oc-frame-cell' + (v.ok ? '' : ' is-bad')}
+                    title={v.ok ? '' : `${t('qa.reasons')}: ${v.reasons.join(', ')}`}>
+                    <Image src={f.thumb} alt={f.name} width="100%"
+                      preview={{ src: fullUrls[i] ?? f.thumb, mask: null }} />
+                    <span>{f.name}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </Image.PreviewGroup>
         </>
       ) : (
         /* ★ 4D 按机位导出：每台相机 = 一个独立素材（ZIP 数据集包 / MP4 时序视频） */

@@ -223,7 +223,8 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
           </button>
         </div>
         <div className="oc-assets-hero">
-          {poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <PictureOutlined />}
+          {/* ★ §61：预览浮层 rootClassName → CSS 强制铺满视口（原图 640px 按原始像素显示在大屏上只有一小块） */}
+          {poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <PictureOutlined />}
         </div>
         {selected.runs.length === 0 ? (
           <div className="oc-assets-empty">{t('assets.noRuns')}</div>
@@ -239,11 +240,11 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
               <div className="oc-assets-grid">
                 {g.length
                   ? g.map((src, i) => (
-                    // ★ 点击放大：antd Image 自带预览浮层（缩放/旋转），640/224px 新数据放大不再糊
-                    <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null }}
+                    // ★ 点击放大：antd Image 自带预览浮层（缩放/旋转）；§61 预览铺满视口
+                    <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null, rootClassName: 'oc-img-zoom' }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ))
-                  : (poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <span>{t('assets.noPoster')}</span>)}
+                  : (poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <span>{t('assets.noPoster')}</span>)}
               </div>
             </div>
           );

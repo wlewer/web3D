@@ -12,11 +12,11 @@
  *       ① 开源案例：Khronos glTF-Sample-Assets + three.js 官方示例（带动画，点开即用）
  *       ② 库内 glTF：本站模型库里已有的 .glb/.gltf
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Input, Segmented, Spin, message } from 'antd';
-import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined, UserOutlined, SkinOutlined, BgColorsOutlined, NodeIndexOutlined, ToolOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
-import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset } from './core/gltfAssets';
+import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset, type GltfAssetKind } from './core/gltfAssets';
 import { ocSoft } from './core/diagnostics';
 
 export interface LibModel {
@@ -38,6 +38,15 @@ interface Props {
   /** 动态模型页签的「导入本地 glTF」：走页面的上传管线（与手动添加同一条链路） */
   onImport?: (f: File) => void;
 }
+
+/** 动态资产的类型标识（开源资产无官方 logo 图，用类型徽标保证每张卡都有可辨识的“logo”） */
+const KIND_ICON: Record<GltfAssetKind, ReactNode> = {
+  human: <UserOutlined />,
+  skin: <SkinOutlined />,
+  morph: <BgColorsOutlined />,
+  node: <NodeIndexOutlined />,
+  prop: <ToolOutlined />,
+};
 
 function fmtSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '-';
@@ -147,8 +156,11 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
                     title={`${a.name} · ${a.note}\n${a.license}\n${a.url}`}
                     onClick={() => onPick(assetToModel(a))}
                   >
-                    <span className="oc-lib-chip-name">{a.name}</span>
-                    <span className="oc-lib-chip-note">{a.note}</span>
+                    <span className={`oc-lib-chip-icon is-${a.kind}`}>{KIND_ICON[a.kind]}</span>
+                    <span className="oc-lib-chip-body">
+                      <span className="oc-lib-chip-name">{a.name}</span>
+                      <span className="oc-lib-chip-note">{a.note}</span>
+                    </span>
                   </button>
                 ))}
               </div>

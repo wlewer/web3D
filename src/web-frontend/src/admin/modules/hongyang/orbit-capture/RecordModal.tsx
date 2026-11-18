@@ -16,16 +16,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Switch, InputNumber, Select, Tooltip } from 'antd';
 import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
-import type { AspectRatio, CaptureOptions } from './core/types';
+import type { AspectRatio, CaptureOptions, ModelBounds } from './core/types';
 import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/extractor';
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
 import {
   buildRigCameras, defaultRig, nextRigCamera, RIG_COUNT_OPTIONS, RIG_DURATION_OPTIONS,
-  RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS,
+  RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS, clampMomentsToFrames,
   domeTierCount, domeTierGap, rigMomentPlan,
 } from './core/rig';
 import type { MotionClip, MotionSettings, MotionSource } from './core/motion';
-import { defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS, preferredMotion } from './core/motion';
+import { defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS, motionPeriodSec, preferredMotion } from './core/motion';
+import { suggestFraming } from './core/framingPreset';
 
 export type RecOutput = 'frames' | 'dataset';
 /** 录制模式：3DGS 静态环绕 / 4DGS 多机位时序 */
@@ -80,15 +81,17 @@ interface Props {
   videoSupport: { supported: boolean; label: string };
   /** 当前模型解析出的 glTF 动画片段（4D 骨骼动画来源） */
   motions: MotionClip[];
+  /** 当前模型包围盒（4D 弹框内一键智能参数用；缺失则不显示智能条） */
+  bounds?: ModelBounds | null;
   onClose: () => void;
   /** ★ 仅保存参数：保存后回到主界面，由底栏「开始录制」按这套参数开拍 */
   onSave: (s: RecSettings) => void;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
-function Pill({ active, children, onClick }: { active: boolean; children: React.ReactNode; onClick: () => void }) {
+function Pill({ active, children, onClick, title }: { active: boolean; children: React.ReactNode; onClick: () => void; title?: string }) {
   return (
-    <button type="button" className={'oc-rec-pill' + (active ? ' is-active' : '')} onClick={onClick}>
+    <button type="button" className={'oc-rec-pill' + (active ? ' is-active' : '')} onClick={onClick} title={title}>
       {children}
     </button>
   );
@@ -110,7 +113,7 @@ function Cell({ label, wide, children }: { label?: string; wide?: boolean; child
 /** 4D 页签：动态来源 + 阵列 + 时间轴 + 机位清单（清单默认可点、内部滚动，弹框本身不出现滚动条） */
 function RigPanel({
   rig, setRig, motion, setMotion, motions, height, exportMode, setExportMode,
-  camVideo, setCamVideo, videoSupport, t,
+  camVideo, setCamVideo, videoSupport, t, bounds, aspect, fovDeg,
 }: {
   rig: RigSettings;
   setRig: (fn: (prev: RigSettings) => RigSettings) => void;
@@ -119,6 +122,9 @@ function RigPanel({
   /** 当前模型解析出的 glTF 动画片段（0 段 → 骨骼动画不可用） */
   motions: MotionClip[];
   height: number;
+  bounds?: ModelBounds | null;
+  aspect: AspectRatio;
+  fovDeg: number;
   /** 导出方式：合并数据集 / 每机位独立 */
   exportMode: RigExportMode;
   setExportMode: (m: RigExportMode) => void;
@@ -129,7 +135,8 @@ function RigPanel({
   t: Props['t'];
 }) {
   // ★ 默认展开：用户要「一眼看到机位列表」；折叠只用于把空间让给参数区。
-  const [expanded, setExpanded] = useState(true);
+  // ★ 机位清单默认折叠（>8 台时占高且属高级编辑）；摘要行仍显示台数/层数/层距
+  const [expanded, setExpanded] = useState(rig.cameraCount <= 8);
   const plan = rigMomentPlan(rig);
   const memText = useMemo(
     () => humanBytes(estimateFrameBytes(aspectDims('16:9', height).w, height, plan.frames)),
@@ -137,6 +144,52 @@ function RigPanel({
   );
   const heavy = plan.frames > 320;
   const noClip = motions.length === 0;
+  // ★ 胶囊已覆盖常用档；只有点「自定义」或当前值不在档位里才显示输入框，避免重复控件
+  const isCountPreset = (RIG_COUNT_OPTIONS as readonly number[]).includes(rig.cameraCount);
+  const isDurationPreset = (RIG_DURATION_OPTIONS as readonly number[]).includes(rig.durationSec);
+  const [customCount, setCustomCount] = useState(false);
+  const [customDuration, setCustomDuration] = useState(false);
+
+  // ★ 4D 一键智能：按弹框内「当前动态来源 + 画幅」即时计算，点一下把几何/时间轴全部填好
+  const localSuggestion = useMemo(
+    () => (bounds ? suggestFraming(bounds, fovDeg, aspect, motionPeriodSec(motion, motions)) : null),
+    [bounds, aspect, motion, motions, fovDeg],
+  );
+  const rec = localSuggestion?.rig;
+  // 当前配置是否已经等于推荐（自动填过/手动调到同一值）→ 只显示「已是推荐参数」，不再给无意义按钮
+  const sameAsRecommended = !!rec
+    && rig.layout === 'dome'
+    && rig.cameraCount === rec.cameraCount
+    && (rig.tierCount ?? 0) === rec.tierCount
+    && rig.elevationDeg === rec.elevationDeg
+    && (rig.elevationMaxDeg ?? 45) === rec.elevationMaxDeg
+    && rig.timelineFps === rec.timelineFps
+    && (!rec.moments || plan.moments === rec.moments);
+  const applySmart = () => {
+    const s = localSuggestion;
+    if (!s) return;
+    const r = s.rig;
+    // 推荐时刻数受 480 帧硬上限约束（机位×时刻）；避免保存后才被静默截断
+    const moments = r.moments ? clampMomentsToFrames(r.moments, r.cameraCount, RIG_MAX_FRAMES) : 0;
+    const next: RigSettings = {
+      ...rig,
+      layout: 'dome',
+      cameraCount: r.cameraCount,
+      elevationDeg: r.elevationDeg,
+      elevationMaxDeg: r.elevationMaxDeg,
+      tierCount: r.tierCount,
+      // 舞台手动半径优先保留
+      radiusOverride: rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : r.radiusOverride,
+      timelineFps: r.timelineFps,
+      durationSec: moments
+        ? Math.max(1, Math.round((moments / r.timelineFps) * 100) / 100)
+        : rig.durationSec,
+    };
+    next.cameras = buildRigCameras('dome', next.cameraCount, next.elevationDeg, next.bandGapDeg, next.tierCount, next.elevationMaxDeg);
+    setRig(() => next);
+    setCustomCount(false);
+    setCustomDuration(false);
+  };
 
   /** 改布局/机位数都要重建阵列（自定义机位会被覆盖，故仅在改这两项时重建） */
   const rebuild = (layout: RigLayout, count: number) => {
@@ -165,10 +218,37 @@ function RigPanel({
 
   return (
     <>
+      {localSuggestion && (
+        sameAsRecommended ? (
+          <div className="oc-rec-smart is-ok">
+            <span className="oc-rec-smart-ok">✓ {t('framing.rigIsRecommended')}</span>
+          </div>
+        ) : (
+          <div className="oc-rec-smart">
+            <div className="oc-rec-smart-txt">
+              <span className="oc-rec-smart-title">{t('framing.rigTitle')}</span>
+              <span className="oc-rec-smart-sum">
+                {t('framing.rigLine', {
+                  cams: localSuggestion.rig.cameraCount,
+                  moments: localSuggestion.rig.moments ?? '—',
+                  tiers: localSuggestion.rig.tierCount
+                    ? t('framing.rigTiers', { v: localSuggestion.rig.tierCount })
+                    : t('framing.tiersAuto'),
+                  top: localSuggestion.rig.elevationMaxDeg,
+                })}
+              </span>
+              <span className="oc-rec-smart-cur">
+                {t('framing.rigCurrent', { cams: rig.cameraCount, moments: plan.moments })}
+              </span>
+            </div>
+            <button type="button" className="oc-rec-smart-btn" onClick={applySmart}>{t('framing.rigAdopt')}</button>
+          </div>
+        )
+      )}
       <div className="oc-rec-section">
         {/* 事实约束收进 "?" 图标（悬停显示全文）——大段文字占一整行太浪费（用户实测反馈） */}
         <div className="oc-rec-section-title">
-          {t('rig.section')}
+          {t('rig.sectionMotion')}
           <Tooltip title={t('rig.facts')} placement="right">
             <QuestionCircleOutlined className="oc-rec-facts-q" />
           </Tooltip>
@@ -234,7 +314,13 @@ function RigPanel({
               <span className="oc-rec-warn">{t('rig.staticWarn')}</span>
             </Cell>
           )}
+        </div>
+      </div>
 
+      {/* ② 阵列几何 + 时间轴：与动态来源分组，避免一屏参数混在一起 */}
+      <div className="oc-rec-section">
+        <div className="oc-rec-section-title">{t('rig.sectionArray')}</div>
+        <div className="oc-rec-grid">
           <Cell label={t('rig.layout')}>
             <div className="oc-rec-pills">
               <Pill active={rig.layout === 'ring'} onClick={() => rebuild('ring', rig.cameraCount)}>{t('rig.layoutRing')}</Pill>
@@ -246,19 +332,26 @@ function RigPanel({
                 4/8/12 上行、16/24 + 自由输入下行；球体最低建议 8 台（写在 facts 提示里） */}
             <div className="oc-count-grid">
               {RIG_COUNT_OPTIONS.map((n) => (
-                <Pill key={n} active={rig.cameraCount === n} onClick={() => rebuild(rig.layout, n)}>{n}</Pill>
+                <Pill key={n} active={rig.cameraCount === n && !customCount}
+                  onClick={() => { setCustomCount(false); rebuild(rig.layout, n); }}>{n}</Pill>
               ))}
-              <InputNumber
-                size="small"
-                min={2}
-                max={128}
-                value={rig.cameraCount}
-                onChange={(v) => {
-                  const n = Number(v ?? 0);
-                  if (Number.isFinite(n) && n >= 2 && n <= 128) rebuild(rig.layout, n);
-                }}
-                className="oc-count-custom"
-              />
+              {/* ★ 自定义与输入框共用一个槽位：非预设值（如 10）直接显示输入框，不再额外占一行 */}
+              {customCount || !isCountPreset ? (
+                <InputNumber
+                  size="small"
+                  min={2}
+                  max={128}
+                  value={rig.cameraCount}
+                  onChange={(v) => {
+                    const n = Number(v ?? 0);
+                    if (Number.isFinite(n) && n >= 2 && n <= 128) rebuild(rig.layout, n);
+                  }}
+                  className="oc-count-custom"
+                  placeholder={t('rig.custom')}
+                />
+              ) : (
+                <Pill active={false} onClick={() => setCustomCount(true)}>{t('rig.custom')}</Pill>
+              )}
             </div>
           </Cell>
           {/* ★ 球体层数：显式一等参数（自动 / 2 / 3 / 4 / 5），与 3DGS 轨迹 tierCount 同一口径 */}
@@ -298,22 +391,27 @@ function RigPanel({
           <Cell label={t('rig.duration')}>
             <div className="oc-rec-pills">
               {RIG_DURATION_OPTIONS.map((s) => (
-                <Pill key={s} active={rig.durationSec === s} onClick={() => setRig((p) => ({ ...p, durationSec: s }))}>{s}s</Pill>
+                <Pill key={s} active={rig.durationSec === s && !customDuration}
+                  onClick={() => { setCustomDuration(false); setRig((p) => ({ ...p, durationSec: s })); }}>{s}s</Pill>
               ))}
-              {/* ★ 自由时长（用户定调）：档位外的时长直接输——长表演（如 34.88s 的舞蹈 clip）
-                  不再被 8s 卡死；1~600s（10 分钟）。超出帧上限会自动截断时刻并有 ⓘ 提示 */}
-              <InputNumber
-                size="small"
-                min={1}
-                max={600}
-                value={rig.durationSec}
-                onChange={(v) => {
-                  const n = Number(v ?? 0);
-                  if (Number.isFinite(n) && n >= 1 && n <= 600) setRig((p) => ({ ...p, durationSec: n }));
-                }}
-                title={t('rig.durationHint')}
-                style={{ width: 58 }}
-              />
+              {/* ★ 同一槽位二选一：自定义输入框替代「自定义」胶囊，避免多占一行 */}
+              {customDuration || !isDurationPreset ? (
+                <InputNumber
+                  size="small"
+                  min={1}
+                  max={600}
+                  value={rig.durationSec}
+                  onChange={(v) => {
+                    const n = Number(v ?? 0);
+                    if (Number.isFinite(n) && n >= 1 && n <= 600) setRig((p) => ({ ...p, durationSec: n }));
+                  }}
+                  title={t('rig.durationHint')}
+                  style={{ width: 58 }}
+                  placeholder={t('rig.custom')}
+                />
+              ) : (
+                <Pill active={false} onClick={() => setCustomDuration(true)}>{t('rig.custom')}</Pill>
+              )}
             </div>
           </Cell>
           <Cell label={t('rig.timeline')}>
@@ -333,7 +431,7 @@ function RigPanel({
                 min={3}
                 max={80}
                 value={rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : undefined}
-                placeholder={t('rig.radiusAuto')}
+                placeholder={t('rig.radiusUnit')}
                 onChange={(v) => setRig((p) => ({ ...p, radiusOverride: Number(v ?? 0) }))}
                 className="oc-count-custom"
               />
@@ -446,7 +544,7 @@ function RigPanel({
   );
 }
 
-export function RecordModal({ open, estFrames, options, initial, videoSupport, motions, onClose, onSave, t }: Props) {
+export function RecordModal({ open, estFrames, options, initial, videoSupport, motions, bounds, onClose, onSave, t }: Props) {
   const [mode, setMode] = useState<RecMode>(initial?.mode ?? '3dgs');
   const [output, setOutput] = useState<RecOutput>(initial?.output ?? 'frames');
   const [height, setHeight] = useState(initial?.height ?? options.captureHeight);
@@ -572,7 +670,8 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                 <span className="oc-q-label">{t('rec.quality')}</span>
                 <div className="oc-rec-pills">
                   {QUALITIES.map((q) => (
-                    <Pill key={q.key} active={height === q.height} onClick={() => setHeight(q.height)}>{t(q.tKey)}</Pill>
+                    <Pill key={q.key} active={height === q.height} onClick={() => setHeight(q.height)}
+                      title={q.height >= 2160 ? t('rec.q4KHint') : undefined}>{t(q.tKey)}</Pill>
                   ))}
                 </div>
               </div>
@@ -588,10 +687,15 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                 <span className="oc-q-label">{t('rec.format')}</span>
                 <div className="oc-rec-pills">
                   <Pill active={format === 'png'} onClick={() => setFormat('png')}>PNG</Pill>
-                  <Pill active={format === 'jpeg'} onClick={() => setFormat('jpeg')}>JPEG</Pill>
+                  <Pill active={format === 'jpeg'} onClick={() => setFormat('jpeg')} title={t('rec.jpegHint')}>JPEG</Pill>
                 </div>
               </div>
             </div>
+            {(format === 'jpeg' || height >= 2160) && (
+              <div className="oc-rec-warn">
+                {format === 'jpeg' ? t('rec.jpegHint') : t('rec.q4KHint')}
+              </div>
+            )}
             {/* 输出只在 3DGS 有意义；4D 的产出由「N 台 × 时刻」决定 */}
             {mode === '3dgs' && (
               <div className="oc-quality-inline">
@@ -646,7 +750,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
             </>
           ) : (
             <RigPanel rig={rig} setRig={setRig} motion={motion} setMotion={setMotion}
-              motions={motions} height={height}
+              motions={motions} height={height} bounds={bounds} aspect={aspect} fovDeg={options.fovDeg ?? 50}
               exportMode={exportMode} setExportMode={setExportMode}
               camVideo={camVideo} setCamVideo={setCamVideo}
               videoSupport={videoSupport} t={t} />

@@ -118,7 +118,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 ### 3.7 离屏出帧 · 录制零闪烁 ★（商业顶尖级）
 - `CaptureViewport.captureFrame`：`WebGLRenderTarget` + `readRenderTargetPixels` + 独立 2D canvas 翻转合成 Blob——**捕获与可见画布完全解耦**。
 - 可见 canvas 全程画观察相机 → 录制期间屏幕零闪烁（根治 §24.2 用户诉求）。
-- **画质（§38）**：出帧 RT 已开 MSAA 抗锯齿（`samples=min(4,MAX_SAMPLES)`，与观察画布 `antialias:true` 对齐，dx.gl 训练数据集同款 SSAA）；默认出帧 **1080p 无损 PNG**，三档 SD720/HD1080/4K2160 可选。**红线：任何自动化只提画质不降画质**（autoFrameStep 只调距离，不降分辨率/不切 JPEG）。
+- **画质（§38/§63）**：≤2.5MP 出帧走 **真 SSAA 2×**（sRGB→线性光 2×2 平均→sRGB，透明图预乘 alpha）；>2.5MP 保留 MSAA 4×。默认 **1080p 无损 PNG**，三档 SD720/HD1080/4K2160。**红线：任何自动化只提画质不降画质**。1080p SSAA 在 SwiftShader 实测 6.4s/帧（真机 GPU 毫秒级）。
 - 代价：SwiftShader 软渲染 ~5.3s/帧（真机 GPU 毫秒级，见 §5 P2-1）。
 - 探针：`_probe_quality` 7 断言（默认1080p/三档/MSAA maxSamples=4/PNG无损/无错误）。
 
@@ -126,11 +126,12 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 指标（§16.4）：画面覆盖面积、触边（edge-cut）、清晰度（blur）、曝光（dark）→ 每帧四维评分。
 - `reportSummary().top`：合格率主因诊断（cover-small / cover-large / edge-cut / blur / dark）+ 中文整改建议（拉远相机/缩模型/调光）——不是只给数字，而是给「下一步动作」。
 - **人形判据已落地（§36 纠偏，原「待升级」已过时）**：`isTallAsset()`（bboxH/bboxW>2 且高度填充≥0.6）为**单一真源**，`frameVerdict` 与 `autoFrameStep` 共用——高瘦资产按高度填充而非面积判定，不误杀。4D 另有时间维度指纹校验（`temporal.staticScene`，抓「每个时刻同一张图」）。
+- **模糊门改为灾难性门 5（§63）**：虚拟渲染无失焦/运动模糊；实测清晰帧最低 14.3、2px 模糊最高 2.8，取 5 分界。旧 30 会误杀平滑 Penguin(14.3) 与 XBot(23.8)；`sharpVar` 只诊断不判废。
 - 报告随 ZIP 以 `quality_report.json` 输出（§36 已修 metadata/README 曾虚假声明"未实现"的问题）。
 - **自修复闭环（§48）**：数字真实（真实渲染帧的 Laplacian/触边/前景像素分析，非造假）；录制自校 factor 不再只弹 toast——默认**自动回写**取景参数（3D radiusScale / 4D radiusOverride），关自动时提供**一键修复**按钮；经验存档案 `snapshot.autoFixed`，一键套用时带出，下次同类模型不再重犯。开关在轨迹面板「智能自修复取景」（默认开，localStorage 记忆）。
 
 ### 3.9 导出契约 ●
-- ZIP（§15.5/§6.5/§26.5）：合并包 + 每机位独立包两种；内含 `COLMAP images.txt/cameras.txt`、**`transforms.json`（3D）/ `transforms_train.json`（4D，NeRF/nerfstudio/4DGaussians 兼容，camera→world 4x4 + 归一化 time）**、`metadata.json`（位姿真值/fx/fy/时刻/motion_source）、帧 PNG、每机位 MP4。
+- ZIP（§15.5/§6.5/§26.5）：合并包 + 每机位独立包两种；内含 `COLMAP images.txt/cameras.txt`、**`transforms.json`（3D）/ `transforms_train.json`（4D，NeRF/nerfstudio/4DGaussians 兼容，camera→world 4x4 + 归一化 time；`camera_angle_x`=水平 FOV、`camera_angle_y`=垂直 FOV、`fl_x/fl_y/cx/cy`）**、`metadata.json`（位姿真值/fx/fy/时刻/motion_source）、帧 PNG、每机位 MP4。
 - 契约稳定：下游 4DGaussians/EasyVolcap 直接可喂。改字段必须同步 §15.5 表格与 `_probe_transforms`。
 - 探针：`_probe_qa` 尾段 + `_probe_human`（H5 兼容两种包）+ `_probe_transforms`（15 断言）。
 
@@ -211,8 +212,8 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - 画布拖拽导入（§28）：drop → `loadByFile`。
 
 **④ 右栏面板 Panels**（`Panels.tsx`，按左栏 tab 切换）
-- model：顶部「打开模型中心」按钮（§40 四页签弹窗：上传/库/批量链接/工作区）。**首次进入且无模型时弹窗自动弹出**（半透明毛玻璃、宽 660，用户关过一次后本次会话不再弹；有缓存模型恢复则不打扰）；下方现有三页签（库/动态/手动）+ 模型变换三按钮（旋转/移动/缩放，§3.6）。
-- trajectory：**环绕方式三按钮**（平面/多层/全包裹，`TRAJ_WAYS`）+ 按方式显隐的参数；3D 用 `applyWay`，4D 用 `setRigLayoutStyle`。
+- model：顶部「打开模型中心」按钮（§40 四页签弹窗：上传/库/批量链接/工作区）。**首次进入且无模型时弹窗自动弹出**（半透明毛玻璃、宽 660，用户关过一次后本次会话不再弹；有缓存模型恢复则不打扰）；下方现有三页签（库/动态/手动）+ **模型变换 2×2 网格**（旋转/移动/缩放/复位，§3.6；单行会横向溢出，已修）。**动态模型**：2 列紧凑网格（约 137×38），每卡带类型徽标（人形/骨骼/形变/节点/道具）。
+- trajectory：**环绕方式三按钮**（平面/多层/全包裹，`TRAJ_WAYS`）+ 按方式显隐的参数；3D 用 `applyWay`，4D 用 `setRigLayoutStyle`。**§62 布局**：推荐卡（压缩）→ 三方式 → 角度覆盖（默认折叠成摘要）→ 参数细节（3D 默认折叠、4D 阵列参数默认展开）→ 帧数 sticky footer；不再出现整面板滚动（1600×900 实测 424/424）。**§63 自动填**：4D 激活时立即按推荐填机位/层/时刻（锁定字段除外，卡带「已自动填充/手动」）；新模型自动补 1080p/PNG/黑底/训练灯光（未锁字段）。
 - quality：灯光三档预设（默认/明亮/三点布光，ambient/key/rim）+ 质检摘要展示。
 - output：导出设置 + ZIP/MP4 下载入口。
 - display：显示设置面板（§3.14）。
@@ -224,6 +225,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 
 **⑥ 录制设置弹框 RecordModal**（`RecordModal.tsx`）
 - 3D/4D 页签；4D 配机位数量/层数/时间轴 FPS/动态来源；布局铁律 §14.7。
+- **§62 4D 布局**：`动态来源` / `阵列与时间轴` 分组；机位数与时长只保留「胶囊 + 自定义」，且**自定义与输入框同槽互斥**（10/1.8 不再多占一行）；机位数单行 flex（4/8/12/16/24 + 自定义）；顶部「一键智能」条同时显示「建议 / 当前」，一键填入后变绿「已是推荐参数」（强制 dome）；机位清单 >8 台默认折叠；「时间轴」标签改「采样帧率」。
 - 保存写 `recSettingsRef.current`（不触发录制）。透明背景开关（PNG alpha）在此 + output 面板。
 
 **⑦ 抽帧抽屉 FramesDrawer**（`FramesDrawer.tsx`）
@@ -236,7 +238,7 @@ src/web-frontend/src/admin/modules/hongyang/orbit-capture/
 - **所有参数写入口必须 `if (recording) return`**（豁免：全屏、抽屉只读浏览）。§37 曾抓到 `applyProfile` 是唯一漏网入口。
 - **同一语义单真源**：画幅（options+ref 双写）、环绕方式（`wayOfTraj`/`wayFromLayout` 派生）、人形判据（`isTallAsset`）、冻结快照（写档案只读 `captureConfigRef`，不读实时 ref）。
 - **异常路径**：captureFrame 有幂等 `restoreScene()` + try/finally（§37）；新增临时改场景状态的代码必须照此办理。
-- 持久化：会话 `core/session.ts`（localStorage）、档案 `core/profiles.ts`（localStorage 索引 + IndexedDB 海报）、显示设置 `oc.viz.v1`。
+- 持久化：会话 `core/session.ts`（localStorage）、档案 `core/profiles.ts`（localStorage 索引 + IndexedDB 海报）、显示设置 `oc.viz.v1`、**手动锁 `core/locks.ts`（`oc.framingLocks.v1`，traj/rig/options 三组；「恢复智能自动填充」显式清锁）**。
 
 ### 3.16 近期变更速查（§32~§37 · 接手前先看这里）
 
