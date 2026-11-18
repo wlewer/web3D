@@ -1532,25 +1532,55 @@ export function OrbitCapturePage() {
     if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
     setPackaging(true);
     try {
-      // ★ 元数据必须描述这批帧的实际生成参数：用开拍时冻结的 options，
-      //   不能用之后在面板里改过的值（否则背景/格式/画幅与画面不一致）。
       const snap = captureConfigRef.current;
-      const frozenOpts = snap?.recMode === '3dgs' && snap.options ? snap.options : options;
-      await buildDatasetZip(framesRef.current, datasetOpts(frozenOpts));
-      message.success(t('output.done'));
+      // ★ 抽屉里的帧可能是 4D 多机位帧：必须走 4D 数据集构造器（transforms_train/time/多相机 COLMAP）。
+      //   旧实现一律走 3D buildDatasetZip → 4D 帧被当成静态环绕素材打包。
+      const is4D = snap?.recMode === '4dgs' || framesRef.current.some((f) => !!f.camId);
+      if (is4D) {
+        const rs = (snap?.recMode === '4dgs' && snap.rec ? snap.rec as unknown as RecSettings : recSettingsRef.current);
+        const o = (snap?.recMode === '4dgs' && snap.options ? snap.options : options);
+        // 时刻数以实际帧为准（取消/上限截断后不虚报）
+        const moments = Math.max(1, ...framesRef.current.map((f) => (f.moment ?? 0) + 1));
+        await buildRigDatasetZip(framesRef.current, {
+          modelUrl: currentModelLabel || 'model',
+          fovDeg: o.fovDeg ?? FOV_DEG,
+          fps: rs.rig.timelineFps,
+          aspect: rs.aspect,
+          format: rs.format,
+          background: o.background,
+          transparent: o.transparent,
+          rig: rs.rig,
+          motion: rs.motion,
+          clips: motions,
+          moments,
+          times: momentTimes(moments, rs.rig.timelineFps),
+        });
+        message.success(t('msg.rigDone'));
+      } else {
+        // ★ 元数据必须描述这批帧的实际生成参数：用开拍时冻结的 options，
+        //   不能用之后在面板里改过的值（否则背景/格式/画幅与画面不一致）。
+        const frozenOpts = snap?.recMode === '3dgs' && snap.options ? snap.options : options;
+        await buildDatasetZip(framesRef.current, datasetOpts(frozenOpts));
+        message.success(t('output.done'));
+      }
     } catch (e) {
       ocFail('package', 'downloadZip', e);
       message.error(`${t('msg.packageFail')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setPackaging(false);
     }
-  }, [options, datasetOpts, t]);
+  }, [options, datasetOpts, t, currentModelLabel, motions]);
 
   /** 输出面板：对已抽帧随时补做视频（与录制弹框的「同时生成视频」等价） */
   const downloadVideo = useCallback(async () => {
     if (videoing) return;
     if (!videoSupport.supported) { message.warning(t('msg.videoUnsupported')); return; }
     if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
+    // 4D 帧是「时刻×机位」的交叉序列，直接混剪会在机位之间来回跳；按机位导出才有意义
+    if (captureConfigRef.current?.recMode === '4dgs' || framesRef.current.some((f) => !!f.camId)) {
+      message.warning(t('msg.video4dPerCam'));
+      return;
+    }
     setVideoing(true);
     try {
       const r = await buildVideoFromFrames(framesRef.current, {

@@ -2500,3 +2500,20 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 ### 67.3 验收
 - 全模块单测 66/66；`tsc -b` 本模块 0 错。
 - 三条均为页面/参数逻辑修正，未重跑整轮浏览器录制；估算一致性与截断口径可由 `estimateFrameCount` 单测与 `runCapture` 的 `Math.min(poses, MAX_FRAMES)` 直接对应。
+
+## §68 抽屉导出的类型与 4D 语义（2026-11-18 第五轮审查）
+
+### 68.1 偏离
+- 帧抽屉的 ZIP 按钮固定调用 3D `buildDatasetZip`。4D 采集后点它会产出「静态环绕」结构：没有 `transforms_train.json`、没有 `time`、COLMAP 只有单相机——4D 素材被错误降级。
+- 帧抽屉的视频按钮固定调用 3D `buildVideoFromFrames`。4D 帧是「时刻×机位」交叉序列，混剪结果在相机间来回跳，不是任何一路视角的合法时序。
+- 4D 弹框内存估算写死 16:9（§67 已修，此处合并记录）。
+
+### 68.2 修法
+- `downloadZip` 先判定帧类型（冻结 `recMode` 或帧带 `camId`）：
+  - 4D → `buildRigDatasetZip`（多机位 COLMAP + transforms_train + time），时刻数取实际帧的 `max(moment)+1`，不按计划虚报；
+  - 3D → 原 `buildDatasetZip`，并沿用冻结 options。
+- `downloadVideo` 遇 4D 多机位帧直接提示「按机位导出视频」，不再产出混剪；单机位视频走帧抽屉的机位页签（既有 `exportCamVideo`）。
+
+### 68.3 验收
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 4D 分支复用已被单测覆盖的 `buildRigZipBlob` 契约（`transforms.test` 会真实打包解包）；抽屉按钮为页面接线，未重跑整轮浏览器录制。
