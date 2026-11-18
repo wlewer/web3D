@@ -2467,3 +2467,20 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - `transforms.test.ts` 5/5（新增 3 条：3D 取值、4D 除系数、空/退化返回 null）。
 - `trajectory.test.ts` 3/3（整圈口径不变；半圈步进减半；半圈 18 张 ≡ 整圈 36 张）。
 - 全模块单测 64/64；`tsc -b` 本模块 0 错（仓库其他模块存在与本次无关的既有报错）。
+
+## §66 元数据与帧来源同源（2026-11-18 第三轮审查）
+
+### 66.1 偏离
+- `metadata.motion.clip_loop` 表示「配置时长 / clip 时长」，但 `seekMotion` 超时长实际钳在末姿态、不循环；训练侧若按 loop 理解会误判运动周期。
+- 抽屉里的手动导出（3D 数据集 ZIP、4D 单机位 ZIP、单机位视频）读的是**当前面板参数**；用户拍完后改背景/格式/机位，导出元数据会与已拍帧不一致。
+- 4D README 的时刻行只写配置时长，截断后看不出实际覆盖时长。
+
+### 66.2 修法
+- `metadata.motion` 新增 `clip_playback: 'once' | 'hold_last_pose'`；`clip_loop` 保留但语义在 note/README 中说明不表示实际循环。
+- `downloadZip` / `exportCamZip` / `exportCamVideo` 优先使用开拍时冻结的 `captureConfigRef`（options + rec），无快照才回退当前状态。
+- README 时刻行改为「实际 Xs / 配置 Ys」。
+
+### 66.3 验收
+- `transforms.test.ts` 7/7：新增用真实 `buildRigZipBlob` 解包校验 `clip_playback`（hold_last_pose / once）与 README 实际时长。
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 手动导出路径为代码级修正，未再跑整轮浏览器录制（需数分钟出帧），不冒充端到端已验。

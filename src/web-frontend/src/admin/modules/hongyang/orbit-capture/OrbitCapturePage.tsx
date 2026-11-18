@@ -1526,7 +1526,11 @@ export function OrbitCapturePage() {
     if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
     setPackaging(true);
     try {
-      await buildDatasetZip(framesRef.current, datasetOpts(options));
+      // ★ 元数据必须描述这批帧的实际生成参数：用开拍时冻结的 options，
+      //   不能用之后在面板里改过的值（否则背景/格式/画幅与画面不一致）。
+      const snap = captureConfigRef.current;
+      const frozenOpts = snap?.recMode === '3dgs' && snap.options ? snap.options : options;
+      await buildDatasetZip(framesRef.current, datasetOpts(frozenOpts));
       message.success(t('output.done'));
     } catch (e) {
       ocFail('package', 'downloadZip', e);
@@ -1563,18 +1567,22 @@ export function OrbitCapturePage() {
    */
   const exportCamZip = useCallback(async (camId: string) => {
     const vp = viewportRef.current;
-    const s = recSettingsRef.current;
+    // ★ 同 downloadZip：优先开拍时的冻结配置（机位阵列/动态来源/背景/格式），
+    //   否则用户改过面板后单机位包的元数据会与已拍帧不符。
+    const snap = captureConfigRef.current;
+    const s = (snap?.recMode === '4dgs' && snap.rec ? snap.rec as unknown as RecSettings : recSettingsRef.current);
+    const o = snap?.recMode === '4dgs' && snap.options ? snap.options : options;
     if (framesRef.current.length === 0) { message.warning(t('drawer.empty')); return; }
     setPackaging(true);
     try {
       const r = await buildRigCameraZip(framesRef.current, {
         modelUrl: currentModelLabel || 'model',
-        fovDeg: options.fovDeg ?? FOV_DEG,
+        fovDeg: o.fovDeg ?? FOV_DEG,
         fps: s.rig.timelineFps,
         aspect: s.aspect,
         format: s.format,
-        background: options.background,
-        transparent: options.transparent,
+        background: o.background,
+        transparent: o.transparent,
         radiusM: vp?.getBounds()
           ? orbitDistance(vp.getBounds()!, traj, options.fovDeg ?? FOV_DEG, aspectNum(s.aspect))
           : undefined,
@@ -1601,8 +1609,10 @@ export function OrbitCapturePage() {
     if (owns.length === 0) { message.warning(t('drawer.empty')); return; }
     setVideoing(true);
     try {
+      const snap = captureConfigRef.current;
+      const frozen = snap?.recMode === '4dgs' && snap.rec ? snap.rec as unknown as RecSettings : null;
       const r = await buildVideoFromFrames(owns, {
-        fps: recSettingsRef.current.rig.timelineFps,
+        fps: (frozen ?? recSettingsRef.current).rig.timelineFps,
         modelUrl: `${currentModelLabel || 'model'}-${camId}`,
         noDownload: true,
       });

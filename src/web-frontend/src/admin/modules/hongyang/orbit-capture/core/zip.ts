@@ -580,12 +580,17 @@ export async function buildRigZipBlob(
       clip_name: clip?.name ?? null,
       clip_duration_sec: clip?.durationSec ?? null,
       clip_loop: !!clip && clip.durationSec > 0 ? +(opts.rig.durationSec / clip.durationSec).toFixed(3) : null,
+      // 实际播放语义：seekMotion 超出 clip 时长时钳在末姿态（不取模循环），
+      // clip_loop>1 只是「配置时长相当于几个 clip」，不能据此假设画面会循环。
+      clip_playback: clip
+        ? (opts.rig.durationSec <= clip.durationSec + 1e-6 ? 'once' : 'hold_last_pose')
+        : null,
       spin_turns_per_sec: opts.motion.source === 'procedural' ? opts.motion.spinTurnsPerSec : null,
       bob_amp_ratio: opts.motion.source === 'procedural' ? opts.motion.bobAmpRatio : null,
       bob_hz: opts.motion.source === 'procedural' ? opts.motion.bobHz : null,
       sampled_fps: fps,
       note: opts.motion.source === 'skeletal'
-        ? 'Motion from the asset\'s own glTF skeletal animation clips, sampled deterministically at each moment.'
+        ? 'Motion from the asset\'s own glTF skeletal animation clips, sampled deterministically at each moment. Beyond clip duration the pose is clamped to the last frame (no looping).'
         : opts.motion.source === 'procedural'
           ? 'Procedural motion (program-generated rotation/bob), NOT real-world capture. Time axis is virtual and perfectly synced across cameras.'
           : 'Static scene: no time axis. This should not be used as 4D material.',
@@ -650,7 +655,7 @@ export async function buildRigZipBlob(
           '说明                 : 本包只含阵列中的这一台固定机位；其余机位是同批次导出的其他同名包。',
         ]
         : []),
-      `时刻 / moments      : ${opts.moments} @ ${fps}fps（${opts.rig.durationSec}s 配置）`,
+      `时刻 / moments      : ${opts.moments} @ ${fps}fps（实际 ${(opts.moments / fps).toFixed(2)}s / 配置 ${opts.rig.durationSec}s）`,
       `帧数 / frames       : ${frames.length} = ${cams.length} × ${opts.moments}`,
       `分辨率 / size       : ${meta.width}x${meta.height}`,
       `FOV(垂直)           : ${opts.fovDeg}°`,
@@ -672,7 +677,8 @@ export async function buildRigZipBlob(
       `  quality_report.json         取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '',
       '动态来源 / Motion source',
-      '  skeletal   —— 帧间差异来自资产自带的 glTF 骨骼动画（animations/skins），逐时刻确定性采样。',
+      '  skeletal   —— 帧间差异来自资产自带的 glTF 骨骼动画（animations/skins），逐时刻确定性采样；',
+      '                时间轴超过 clip 时长后保持末姿态（metadata.motion.clip_playback=hold_last_pose，不循环）。',
       '  procedural —— 帧间差异来自程序生成的旋转/浮动，**不是真实拍摄的运动**，训练侧需自行判断可用性。',
       '  static     —— 没有时间维度，仅可用于 3DGS。',
       '',
