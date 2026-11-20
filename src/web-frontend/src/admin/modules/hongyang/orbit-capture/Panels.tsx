@@ -603,7 +603,8 @@ function TrajectoryPanel(p: PanelProps) {
   const is4D = p.recMode === '4dgs';
   return (
     <div className="oc-panel-body">
-      {p.framingUnavailable && (
+      {/* 4D 阵列可完全手动配置，不依赖自动推荐；无包围盒警告只在 3D 轨迹面板提示 */}
+      {p.framingUnavailable && !is4D && (
         <div className="oc-framing-card is-missing">{t('framing.unavailable')}</div>
       )}
       {!is4D && p.framing && (
