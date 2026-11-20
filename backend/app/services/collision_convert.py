@@ -2579,6 +2579,15 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
         elif _wall == "real":
             o["room_mode"] = False
     _num("room_wall_h", 1.5, 8.0)          # 房间墙高（米），默认 3.0
+    # ★ 2026-11-20：历史 room 产物只落库了 `wall_h`（不是 room_wall_h）⇒ 无参重建会把
+    #   用户调的墙高丢回 3.0。这里做一次兼容读取。
+    if "room_wall_h" not in src and "wall_h" in src:
+        try:
+            _wh_old = float(src["wall_h"])
+            if _wh_old == _wh_old:
+                o["room_wall_h"] = round(min(max(_wh_old, 1.5), 8.0), 4)
+        except (TypeError, ValueError):
+            pass
     # ★ 自动兜底（默认开）：常规 carve 若判不过几何门（"能站但不在室内地面/走不通"），
     #   自动改用「合成房间」保证产出可走进的碰撞体（.colbak 保留旧产物，可手动重建精确版）。
     if "auto_room_fallback" in src:
@@ -4951,6 +4960,7 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
                 "room_mode": True,
                 "wall_mode": "simple",
                 "wall_h": round(float(wall_h), 3),
+                "room_wall_h": round(float(wall_h), 3),
                 "voxel_size": round(float(res), 3),
                 "ground_y": round(float(floor_y), 3),
                 "scene_type": "indoor",
@@ -5606,13 +5616,19 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
             skipped.append({"id": row.id, "name": row.name, "reason": hint})
             continue
         _INFLIGHT.add(row.id)          # 标记在途（run_collision_batch 每项结束后移除）
+        # ★ 2026-11-20：请求没带 opts 时，**在提交阶段**就把该模型上次落库参数放进 item。
+        #   这样批处理里的「房间/Hybrid 兜底判定」也能看到 room_mode（此前 opts=None ⇒ 房间失败后
+        #   会被误判成 carve 失败而再跑一遍混合/房间，白烧 GPU）。
+        _item_opts = opts if isinstance(opts, dict) and opts else None
+        if _item_opts is None:
+            _prev_opts = (_stored_cm.get(str(row.id)) or {}).get("opts")
+            if isinstance(_prev_opts, dict) and _prev_opts:
+                _item_opts = dict(_prev_opts)
         items.append((
             row.id, d, rel, model_url, probe, row.name,
             (row.model_url_fallback or "",
              (row.metadata_json or {}).get("original_url") if isinstance(row.metadata_json, dict) else ""),
-            # ★ 2026-11-20：请求没带 opts 时传 None，让 _collision_task 沿用该模型上次落库参数；
-            #   此前传的是 sanitize_opts(None) 的全量默认值 ⇒ 「沿用上次」分支永远不触发。
-            (opts if isinstance(opts, dict) and opts else None),
+            _item_opts,
         ))
         # ★ 2026-10-30：提交即落库探针结果 —— 让列表/弹窗在「生成中」就能看到
         #   水平占地等关键指标（此前要等生成完成写 metadata 才有值，用户只能看到"待分析"）。

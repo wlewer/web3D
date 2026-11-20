@@ -468,6 +468,8 @@ TECH_DOC_SEEDS = [
                 "★ `_filter_box_world` 是唯一真源：采样后必须用它重算 --filter-box，不能按整包 bbox 再套一次（否则可走层/主区域裁剪实际不生效）。",
                 "★ 墙体方案：wall_mode=simple（默认）= 合成房间，空壳+地板、展品不挡、GPU 最省；wall_mode=real = 真实几何 carve/hybrid。只有显式指定户外/单体场景才不套房间壳（自动判定会把 >60m 大车间误判户外，已禁用自动跳过）。",
                 "★ 主区域/裁剪结果落 metadata.collision.auto_region / clip，界面据此显示『主区域 76×111m、占整包 18%』。",
+                "★ 部分参数重建（含 TDR 自愈只带 voxel_size）：提交阶段先用上次 opts，任务内再补缺失键；显式 room_mode/wall_mode 优先。",
+                "★ room 落库同时写 wall_h 与 room_wall_h；sanitize_opts 兼容旧 wall_h，避免墙高被重置为 3m。",
             ],
             "pitfalls": [
                 {
@@ -498,6 +500,18 @@ TECH_DOC_SEEDS = [
                     "symptom": "碰撞/房间构建里同步读 model_url 恒为 None",
                     "cause": "`_read_model_url_sync` 调用模块内不存在的 `_db`，NameError 被 except 吞掉",
                     "fix": "从 app.services.models_storage 引入 `_db`（只读连接）；实跑返回 lod-meta URL",
+                    "date": "2026-11-20",
+                },
+                {
+                    "symptom": "TDR 自愈/部分参数重建后，已调好的合成房间退回 carve",
+                    "cause": "重试只传 {voxel_size}，raw opts 里没有 room_mode ⇒ 任务按默认 carve 跑；批处理兜底也误判",
+                    "fix": "提交阶段把上次落库 opts 放进 item；_collision_task 对缺失键补齐（显式 room_mode/wall_mode 优先）",
+                    "date": "2026-11-20",
+                },
+                {
+                    "symptom": "改过的房间墙高（如 5m）在无参重建后变回 3m",
+                    "cause": "room 落库只写 wall_h，而 sanitize_opts 读 room_wall_h",
+                    "fix": "room 落库同时写 room_wall_h；sanitize_opts 兼容读取旧 wall_h",
                     "date": "2026-11-20",
                 },
             ],
