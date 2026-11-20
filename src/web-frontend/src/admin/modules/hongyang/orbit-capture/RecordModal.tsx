@@ -252,6 +252,7 @@ function RigPanel({
 
   /** 改布局/机位数都要重建阵列（自定义机位会被覆盖，故仅在改这两项时重建） */
   const rebuild = (layout: RigLayout, count: number) => {
+    setCustomCams(false); // 结构性重建会覆盖手工机位，旧提示必须同步清掉
     setRig((prev) => ({
       ...prev, layout, cameraCount: count,
       cameras: buildRigCameras(
@@ -266,11 +267,19 @@ function RigPanel({
   };
   const removeCam = (id: string) => {
     setCustomCams(true);
-    setRig((prev) => ({ ...prev, cameras: prev.cameras.filter((c) => c.id !== id) }));
+    setRig((prev) => {
+      const cameras = prev.cameras.filter((c) => c.id !== id);
+      // cameraCount 必须跟实际清单同步：否则「机位数 12」+「清单 11 台」并存，
+      // 下次改布局/保存后的重建会悄悄把删掉的机位加回来。
+      return { ...prev, cameraCount: cameras.length, cameras };
+    });
   };
   const addCam = () => {
     setCustomCams(true);
-    setRig((prev) => ({ ...prev, cameras: [...prev.cameras, nextRigCamera(prev.cameras, prev.elevationDeg)] }));
+    setRig((prev) => {
+      const cameras = [...prev.cameras, nextRigCamera(prev.cameras, prev.elevationDeg)];
+      return { ...prev, cameraCount: cameras.length, cameras };
+    });
   };
   /** 切来源：骨骼动画但模型没 clip 时自动落到程序化，避免「选了却拍不出变化」 */
   const pickSource = (s: MotionSource) => setMotion((prev) => ({
@@ -419,12 +428,12 @@ function RigPanel({
               {customCount || !isCountPreset ? (
                 <InputNumber
                   size="small"
-                  min={2}
+                  min={4}
                   max={128}
                   value={rig.cameraCount}
                   onChange={(v) => {
                     const n = Number(v ?? 0);
-                    if (Number.isFinite(n) && n >= 2 && n <= 128) rebuild(rig.layout, n);
+                    if (Number.isFinite(n) && n >= 4 && n <= 128) rebuild(rig.layout, n);
                   }}
                   className="oc-count-custom"
                   placeholder={t('rig.custom')}
@@ -441,9 +450,12 @@ function RigPanel({
                 <Pill
                   key={v}
                   active={(rig.layout === 'ring' ? rig.elevationDeg : (rig.elevationMaxDeg ?? 45)) === v}
-                  onClick={() => setRig((p) => (p.layout === 'ring'
-                    ? { ...p, elevationDeg: v, cameras: buildRigCameras('ring', p.cameraCount, v, p.bandGapDeg) }
-                    : { ...p, elevationMaxDeg: v, cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, p.tierCount, v) }))}
+                  onClick={() => {
+                    setCustomCams(false);
+                    setRig((p) => (p.layout === 'ring'
+                      ? { ...p, elevationDeg: v, cameras: buildRigCameras('ring', p.cameraCount, v, p.bandGapDeg) }
+                      : { ...p, elevationMaxDeg: v, cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, p.tierCount, v) }));
+                  }}
                 >
                   {v}°
                 </Pill>
@@ -462,12 +474,15 @@ function RigPanel({
                 <div className="oc-rec-pills">
                   {TIER_OPTIONS.map((v) => (
                     <Pill key={v} active={(rig.tierCount ?? 0) === v}
-                      onClick={() => setRig((p) => ({
-                        ...p, tierCount: v,
-                        cameras: buildRigCameras(
-                          'dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, v, p.elevationMaxDeg,
-                        ),
-                      }))}>
+                      onClick={() => {
+                        setCustomCams(false);
+                        setRig((p) => ({
+                          ...p, tierCount: v,
+                          cameras: buildRigCameras(
+                            'dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, v, p.elevationMaxDeg,
+                          ),
+                        }));
+                      }}>
                       {v === 0 ? t('rig.tierAuto') : v}
                     </Pill>
                   ))}

@@ -1414,6 +1414,8 @@ export function OrbitCapturePage() {
       if (s.motion.source === 'static') { message.warning(t('msg.motionStatic')); return; }
       if (s.motion.source === 'skeletal' && motions.length === 0) { message.warning(t('msg.motionNoClip')); return; }
       if (s.motion.source === 'procedural' && !motionIsDynamic(s.motion)) { message.warning(t('msg.motionZero')); return; }
+      // ★ 4D 下限与机位档位同口径：少于 4 台基本无法分离运动与视差
+      if (rigEnabledCameras(s.rig).length < 4) { message.warning(t('msg.rigMinCams', { n: 4 })); return; }
       void startRigCapture(s);
       return;
     }
