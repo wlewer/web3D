@@ -171,6 +171,8 @@ function RigPanel({
   const [advanced, setAdvanced] = useState(false);
   /** 用户是否手工改过机位（用于提示「采用推荐会重建阵列」） */
   const [customCams, setCustomCams] = useState(false);
+  /** 手改机位后「采用推荐」需两段确认，避免误点直接覆盖 */
+  const [confirmSmart, setConfirmSmart] = useState(false);
   const plan = rigMomentPlan(rig);
   const memText = useMemo(
     // 4D 估算必须跟随弹框内画幅：9:16 的像素量只有 16:9 的 56%，写死 16:9 会虚高
@@ -228,6 +230,7 @@ function RigPanel({
     if (!s) return;
     const r = s.rig;
     setCustomCams(false);
+    setConfirmSmart(false);
     // 推荐时刻数受 480 帧硬上限约束（机位×时刻）；避免保存后才被静默截断
     const moments = r.moments ? clampMomentsToFrames(r.moments, r.cameraCount, RIG_MAX_FRAMES) : 0;
     const next: RigSettings = {
@@ -253,6 +256,7 @@ function RigPanel({
   /** 改布局/机位数都要重建阵列（自定义机位会被覆盖，故仅在改这两项时重建） */
   const rebuild = (layout: RigLayout, count: number) => {
     setCustomCams(false); // 结构性重建会覆盖手工机位，旧提示必须同步清掉
+    setConfirmSmart(false);
     setRig((prev) => ({
       ...prev, layout, cameraCount: count,
       cameras: buildRigCameras(
@@ -263,10 +267,12 @@ function RigPanel({
   };
   const patchCam = (id: string, patch: Partial<RigCamera>) => {
     setCustomCams(true);
+    setConfirmSmart(false);
     setRig((prev) => ({ ...prev, cameras: prev.cameras.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
   };
   const removeCam = (id: string) => {
     setCustomCams(true);
+    setConfirmSmart(false);
     setRig((prev) => {
       const cameras = prev.cameras.filter((c) => c.id !== id);
       // cameraCount 必须跟实际清单同步：否则「机位数 12」+「清单 11 台」并存，
@@ -276,6 +282,7 @@ function RigPanel({
   };
   const addCam = () => {
     setCustomCams(true);
+    setConfirmSmart(false);
     setRig((prev) => {
       const cameras = [...prev.cameras, nextRigCamera(prev.cameras, prev.elevationDeg)];
       return { ...prev, cameraCount: cameras.length, cameras };
@@ -325,7 +332,18 @@ function RigPanel({
                 top: localSuggestion.rig.elevationMaxDeg,
               })}
             </span>
-            <button type="button" className="oc-rec-smart-btn" onClick={applySmart}>{t('framing.rigAdopt')}</button>
+            <button
+              type="button"
+              className={'oc-rec-smart-btn' + (customCams && confirmSmart ? ' is-confirm' : '')}
+              onClick={() => {
+                if (customCams && !confirmSmart) { setConfirmSmart(true); return; }
+                applySmart();
+              }}
+            >
+              {customCams
+                ? (confirmSmart ? t('rig.confirmOverwrite') : t('rig.adoptOverwrite'))
+                : t('framing.rigAdopt')}
+            </button>
           </div>
         )}
         {localSuggestion && sameAsRecommended && (
