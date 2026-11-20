@@ -331,6 +331,7 @@ TECH_DOC_SEEDS = [
                 "node scripts/_probe-taa.mjs            # TAA 可用性与帧耗时（当前结论：不用）",
                 "node scripts/_probe-dof.mjs            # DOF 可用性（当前结论：splat 无深度，不用）",
                 "node scripts/_probe-color-matrix.mjs   # 色调/增强/锐化/CSS 叠加矩阵（含 bloom 半径）",
+                "node scripts/_probe-postfx-restore.mjs # L4 进入/离开闭环（离开必须恢复 settings.json 原值）",
                 "node scripts/viewer26-pick-guard.mjs",
             ],
             "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。调色层 m33 与引擎无耦合（只读相位类），官方升级替换 index.css 不会破坏本层。后处理层 m34 只改 CameraFrame 公开字段，官方升级若改字段名会 fail-soft 自动停用。",
