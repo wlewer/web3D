@@ -11,6 +11,7 @@ import type { CapturedFrame } from './core/types';
 import type { OcProfile } from './core/profiles';
 import { buildQualityReport, frameVerdict, reportSummary, suggestFramingFix } from './core/quality';
 import { AssetLibrary } from './AssetLibrary';
+import { ocPopupContainer } from './core/portal';
 
 const WIDTH_KEY = 'oc.drawer.width';
 const MIN_W = 360;
@@ -150,6 +151,7 @@ export function FramesDrawer({
     <Drawer
       title={`${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
       placement="right"
+      getContainer={ocPopupContainer}
       width={drawerWidth}
       open
       onClose={onClose}

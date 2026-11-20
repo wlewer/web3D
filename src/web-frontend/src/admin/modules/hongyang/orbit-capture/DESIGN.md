@@ -2620,3 +2620,9 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - 全屏：`document.fullscreenElement.className === 'oc-root'`，顶部胶囊可见（5 个按钮），再次点击全屏可退出。
 - X Bot：4D→3D 后 `source=skeletal / clips=7 / running=true`，actionTime 持续前进，`oc-load-dot` 不出现。
 - 无 clip 静态模型：切回 3D 后 `source=static / running=false`，不再残留程序化自转；顶部自转按钮保持关闭。
+
+### 73.4 全屏弹框与 4D 提示压缩（同日追加）
+- 原因：AntD Modal/Drawer/下拉默认 portal 到 document.body，全屏元素是 `.oc-root` → body 在 fullscreen 外，设置/模型中心/抽屉在全屏下不可见。
+- 修法：新增 `core/portal.ts` 的 `ocPopupContainer()`，全屏时返回 `document.fullscreenElement`；`RecordModal`/`ModelHubModal`/`FramesDrawer` 统一 `getContainer`，页面外层 `ConfigProvider getPopupContainer` 让下拉/Tooltip 也挂到全屏根节点。
+- 4D 长说明不删除：从面板正文移入「环绕方式」的 `?` Tooltip；弹框内阵列组头已有摘要，去掉卡内重复摘要；面板高度下降、无内部滚动。
+- 实测：全屏元素 `oc-root`；设置弹框、模型中心、抽帧抽屉均 `inside oc-root + visible`；退出全屏正常。4D 面板无 wayHint 段落、scrollHeight=clientHeight、6 个阵列字段。

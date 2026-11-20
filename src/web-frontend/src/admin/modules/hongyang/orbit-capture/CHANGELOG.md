@@ -8,6 +8,8 @@
 - 3D 保存明确恢复动态来源：有 clip 恢复骨骼、无 clip 回 static；新增模式兜底，修复 4D→3D 后残留程序化自转/停住
 - 视口新增只读 `getMotionDebug()` 诊断（ocdebug）
 - 实测：X Bot 切回 3D running=true/无转圈；静态模型 source=static；全屏元素 oc-root/顶部 5 按钮可见
+- 全屏下弹框/抽屉/下拉统一挂到 fullscreen 根节点（getContainer + ConfigProvider getPopupContainer）：设置、模型中心、抽帧抽屉均可打开
+- 4D 长提示不删除，移入环绕方式 tooltip；去掉弹框重复摘要，右面板无内部滚动、底部不再被遮
 
 ## 2026-11-20 · 4D 全包裹多层预设与阵列单卡
 

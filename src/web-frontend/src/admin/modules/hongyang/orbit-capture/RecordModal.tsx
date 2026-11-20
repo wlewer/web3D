@@ -28,6 +28,7 @@ import type { MotionClip, MotionSettings, MotionSource } from './core/motion';
 import { clipCoverageAt, defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS, motionPeriodSec, preferredMotion } from './core/motion';
 import { suggestFraming } from './core/framingPreset';
 import { aspectNum } from './core/trajectory';
+import { ocPopupContainer } from './core/portal';
 
 export type RecOutput = 'frames' | 'dataset';
 /** 录制模式：3DGS 静态环绕 / 4DGS 多机位时序 */
@@ -428,7 +429,6 @@ function RigPanel({
         onToggle={() => toggleGroup('array')}
       >
         <div className="oc-rig4d-card">
-          <div className="oc-rig4d-sum">{arraySummary}</div>
           <div className="oc-rig4d-grid">
             <label className="oc-rig4d-field">
               <span className="oc-rig4d-label">{t('rig.layout')}</span>
@@ -750,6 +750,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
         wrapClassName="oc-rec-wrap"
         // ★ §41：居中显示（原 top:5vh 偏上，遮挡顶部画幅胶囊面板 —— 用户实测反馈）
         centered
+        getContainer={ocPopupContainer}
         maskClosable
         // ★ 顶部「录制设置」标题栏去掉（用户实测：浪费一整行）——页签直接顶到最上面，
         //   关闭 X 仍保留；各页签/按钮的语义已自解释

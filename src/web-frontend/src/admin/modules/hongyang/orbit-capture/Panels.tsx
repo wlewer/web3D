@@ -638,7 +638,7 @@ function TrajectoryPanel(p: PanelProps) {
        *   帧数角标即该方式默认规模。下方只保留当前方式需要的参数，杜绝混淆。
        *   ★ 4D 模式：只有 平面环绕(环形单圈) / 全包裹(半球多层) 两种，直接映射阵列形状。
        */}
-      <Field label={t('traj.way')} hint={t('traj.wayHint')}>
+      <Field label={t('traj.way')} hint={is4D ? `${t('traj.wayHint')} ${t('rig.fullHint')}` : t('traj.wayHint')}>
         <div className="oc-preset-row">
           {TRAJ_WAYS.filter((w) => !is4D || w.key !== 'layered').map((w) => {
             const on = is4D ? wayFromLayout(p.rigBrief.layout) === w.key : way === w.key;
@@ -664,8 +664,6 @@ function TrajectoryPanel(p: PanelProps) {
           })}
         </div>
       </Field>
-
-      {is4D && <div className="oc-rig4d-wayhint">{t('rig.fullHint')}</div>}
 
       {p.coverage && p.coverage.rows.length > 0 && <CoverageDial grid={p.coverage} t={p.t} />}
 

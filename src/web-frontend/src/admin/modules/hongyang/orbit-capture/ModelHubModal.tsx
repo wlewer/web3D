@@ -21,6 +21,7 @@ import {
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
+import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
 
 /** 视口真实可渲染格式（与 OrbitCapturePage 的 OC_MODEL_FILE_RE 一致） */
@@ -150,6 +151,7 @@ export function ModelHubModal(props: ModelHubProps) {
       footer={null}
       width={560}
       centered
+      getContainer={ocPopupContainer}
       className="oc-hub-modal"
       wrapClassName="oc-hub-wrap"
       // ★ §42：去掉标题行（用户实测：浪费一整行），页签本身已自解释；关闭 X 由 antd 保留

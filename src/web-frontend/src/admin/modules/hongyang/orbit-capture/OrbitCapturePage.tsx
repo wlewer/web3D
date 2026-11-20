@@ -5,7 +5,7 @@
 //   黄色=计划机位/轨迹环，蓝色=已执行抽帧，当前执行机位亮蓝。
 // ★ 取景定调：抽帧时按「行业采集规范」自动取景（首帧实测覆盖率 → 反推距离），并逐帧质检。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { message, notification } from 'antd';
+import { ConfigProvider, message, notification } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
 import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, wayOfTraj, applyWay, type TrajWayKey } from './core/trajectory';
 import {
@@ -33,6 +33,7 @@ import {
 import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './core/persistValidation';
 import { loadVizSettings, saveVizSettings, normalizeVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import { userScopedKey } from './core/userScope';
+import { ocPopupContainer } from './core/portal';
 import {
   upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred, loadProfiles,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
@@ -2023,6 +2024,7 @@ export function OrbitCapturePage() {
   }, [modelLoaded, rigVer, recMode]);
 
   return (
+    <ConfigProvider getPopupContainer={ocPopupContainer}>
     <div className={'oc-root' + (recording ? ' is-recording' : '')} ref={rootRef}>
       {/* 顶部画幅胶囊 */}
       <TopCapsule
@@ -2258,6 +2260,7 @@ export function OrbitCapturePage() {
         t={t}
       />
     </div>
+    </ConfigProvider>
   );
 }
 
