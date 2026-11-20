@@ -2305,6 +2305,59 @@ def core_region_xz(xz, cell: float = 1.0, max_cells: int = 250_000) -> Optional[
         return None
 
 
+def _grid_core_region(g: "_VoxelGrid", floor_y: float, walk_h: float = 4.0) -> Optional[dict]:
+    """从**现网格**统计主区域（不读源，房间重建用）。
+
+    为什么需要：批量兜底/切换方案时，现网格可能是上一版 carve 产物，footprint 被离群点撑大；
+    room 若照抄这个 footprint，会铺出一间空荡的大房子。这里按「人体净空带内是否有实心体素」
+    采样出真正有结构的 XZ 区域，再复用 core_region_xz 的连通簇；同时把 all_extent 换成
+    网格整幅，area_ratio 才能反映"主区域只占整包一小块"。
+    """
+    try:
+        import math as _math
+        res = float(g.res)
+        nx, ny, nz = int(g.num[0]), int(g.num[1]), int(g.num[2])
+        if nx <= 0 or nz <= 0 or res <= 0:
+            return None
+        st = max(1, int(round(1.0 / res)))          # 水平约 1m 采样
+        iy0 = max(0, int(_math.floor((float(floor_y) + 0.3 - float(g.min[1])) / res)))
+        iy1 = min(ny - 1, int(_math.floor((float(floor_y) + max(1.7, min(float(walk_h), 3.0))
+                                           - float(g.min[1])) / res)))
+        if iy1 < iy0:
+            return None
+        step_y = max(1, (iy1 - iy0) // 4 or 1)
+        iys = list(range(iy0, iy1 + 1, step_y))
+        pts = []
+        for ix in range(0, nx, st):
+            x = float(g.min[0]) + (ix + 0.5) * res
+            for iz in range(0, nz, st):
+                for iy in iys:
+                    if g.solid_ix(ix, iy, iz):
+                        pts.append((x, float(g.min[2]) + (iz + 0.5) * res))
+                        break
+        core = core_region_xz(pts, cell=1.0)
+        if not core:
+            return None
+        gx0, gz0 = float(g.min[0]), float(g.min[2])
+        gx1, gz1 = gx0 + nx * res, gz0 + nz * res
+        # 1m 格取整会略微越界（79 vs 78.4）⇒ 夹回网格范围，比例不超过 100%
+        lo = [round(max(gx0, core["lo"][0]), 3), round(max(gz0, core["lo"][1]), 3)]
+        hi = [round(min(gx1, core["hi"][0]), 3), round(min(gz1, core["hi"][1]), 3)]
+        ext = [round(max(1e-3, hi[0] - lo[0]), 2), round(max(1e-3, hi[1] - lo[1]), 2)]
+        core.update({
+            "lo": lo, "hi": hi, "extent": ext,
+            "center": [round((lo[0] + hi[0]) / 2, 3), round((lo[1] + hi[1]) / 2, 3)],
+            "area_m2": round(ext[0] * ext[1], 1),
+            "all_extent": [round(nx * res, 2), round(nz * res, 2)],
+            "area_ratio": round(min(1.0, (ext[0] * ext[1])
+                                    / max(1e-3, (nx * res) * (nz * res))), 3),
+            "source": "grid",
+        })
+        return core
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _filter_box_world(b_lo: Optional[list], b_hi: Optional[list], seed, opts: dict,
                       core: Optional[dict] = None) -> dict:
     """世界系包围盒 + 可走层裁剪 + 水平收紧 → --filter-box 参数（单一真源）。
@@ -4862,6 +4915,10 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
         b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
     # ★ 2026-11-20（方案 A）：房间只覆盖「真正可走的主区域」——只保留地面以上空间，
     #   水平按 clip_mode 收紧。200×232m 的空地会把核显预算吃光（体素被迫放大到 0.39m）。
+    #   ★ 现网格也可能来自上一版 carve（被离群点撑大）⇒ 先用网格本身统计一次主区域。
+    if core is None and str(clip_mode).lower() == "auto" and g is not None:
+        core = _grid_core_region(g, float(floor_y))
+    _pre_xz = (float(b_lo[0]), float(b_lo[2]), float(b_hi[0]), float(b_hi[2]))
     _clip_info = {"mode": str(clip_mode).lower(), "applied": False,
                   "core": ({k: core.get(k) for k in ("lo", "hi", "extent", "all_extent",
                                                      "area_m2", "area_ratio", "cell") if k in core}
@@ -4899,6 +4956,11 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
                            f"{round(float(core['area_ratio']) * 100)}%）" if isinstance(core, dict) else ""))
     except Exception as _e:  # noqa: BLE001 —— 收紧失败就按原占地，不影响生成
         logger.warning(f"[collision] {model_id} 房间水平收紧失败（用原占地）: {str(_e)[:120]}")
+    # 安全阀：收紧后范围为空（主区域与机位/占地不相交）⇒ 回退原占地，绝不拿负尺寸去建
+    if b_hi[0] <= b_lo[0] or b_hi[2] <= b_lo[2]:
+        b_lo[0], b_lo[2], b_hi[0], b_hi[2] = _pre_xz
+        _clip_info["applied"] = False
+        logger.warning(f"[collision] {model_id} 房间收紧后水平范围为空 ⇒ 回退原占地")
     if res is None:
         res = 0.14
     # ★ 体素预算夹紧（防 TDR）：薄壳房间虽空，但体素总数 = 各轴格数之积；25×38m 展厅在

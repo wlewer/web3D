@@ -1328,10 +1328,14 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
                 if _names <= {"status.json", "run.log"}:
                     _new = TASK_LOG_DIR / task_id
                     _new.mkdir(parents=True, exist_ok=True)
+                    # ★ 只能补「新位置还没有」的文件：新 status.json 刚写过（终态），
+                    #   若被旧 status.json 覆盖，界面会读回 running/旧进度；run.log 已存在时
+                    #   也不覆盖（否则会把本次运行的日志整段冲掉）。
                     for _n in ("status.json", "run.log"):
                         _s = _old / _n
-                        if _s.exists():
-                            _shutil.copy2(_s, _new / _n)
+                        _d = _new / _n
+                        if _s.exists() and not _d.exists():
+                            _shutil.copy2(_s, _d)
                     _shutil.rmtree(_old, ignore_errors=True)
         except Exception:  # noqa: BLE001
             pass
