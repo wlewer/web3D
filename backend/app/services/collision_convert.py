@@ -3093,27 +3093,37 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         _write_status,
     )
 
-    # ★★ 2026-11-20（用户诉求「下次碰撞别又弄不好」）：单模型重建且未显式传参时，
-    #   沿用该模型**上次生效**的关键参数（可走层/裁剪/体素/场景类型/房间模式），
-    #   避免每次重建都退回默认值、把已经调好的范围与精度丢掉。
-    if not opts:
-        # 本函数一次只处理一个模型（run_collision_batch 逐项调用），无需再判个数
-        try:
-            from sqlalchemy import select as _sel0
-            from app.database import async_session_maker as _asm0
-            from app.models.model import Model3D as _M0
-            async with _asm0() as _db0:
-                _row0 = (await _db0.execute(_sel0(_M0.metadata_json).where(_M0.id == model_id))).first()
-            _meta0 = (_row0[0] if _row0 else None) or {}
-            _prev0 = ((_meta0.get("collision") or {}).get("opts") or {}) if isinstance(_meta0, dict) else {}
-            _keys0 = ("walk_height", "clip_mode", "clip_half", "voxel_size", "max_voxels",
-                      "scene_type", "fill_mode", "room_mode", "wall_mode", "room_wall_h", "hybrid_mode")
-            _carry = {k: _prev0[k] for k in _keys0 if k in _prev0}
-            if _carry:
+    # ★★ 2026-11-20（用户诉求「下次碰撞别又弄不好」）：沿用该模型**上次生效**的关键参数
+    #   （可走层/裁剪/体素/场景类型/房间模式/地面），避免重建退回默认值。
+    #   ★ 不只「完全没传 opts」：TDR 自愈重试只传 {voxel_size}，若不再补齐，会把房间模式丢成 carve。
+    #   规则：显式传了 room_mode/wall_mode 就完全信任调用方（不反向注入冲突项）；
+    #        其余缺失键从上次落库值补齐（有缺省才补）。
+    try:
+        from sqlalchemy import select as _sel0
+        from app.database import async_session_maker as _asm0
+        from app.models.model import Model3D as _M0
+        async with _asm0() as _db0:
+            _row0 = (await _db0.execute(_sel0(_M0.metadata_json).where(_M0.id == model_id))).first()
+        _meta0 = (_row0[0] if _row0 else None) or {}
+        _prev0 = ((_meta0.get("collision") or {}).get("opts") or {}) if isinstance(_meta0, dict) else {}
+        _keys0 = ("walk_height", "clip_mode", "clip_half", "voxel_size", "max_voxels",
+                  "scene_type", "fill_mode", "room_mode", "wall_mode", "room_wall_h", "hybrid_mode")
+        _carry = {k: _prev0[k] for k in _keys0 if k in _prev0}
+        if _prev0.get("ground_y") is not None:
+            _carry["ground_y"] = _prev0["ground_y"]
+        if _carry:
+            if not opts:
                 opts = _carry
-                logger.info(f"[collision] 单模型重建沿用上次参数: {_carry}")
-        except Exception as _e0:  # noqa: BLE001
-            logger.debug(f"[collision] 读取上次碰撞参数失败（用默认）: {_e0}")
+                logger.info(f"[collision] 无参重建沿用上次参数: {list(_carry)}")
+            else:
+                _trust_mode = ("room_mode" in opts) or ("wall_mode" in opts)
+                _fill = {k: v for k, v in _carry.items() if k not in opts
+                         and not (k in ("room_mode", "wall_mode", "hybrid_mode") and _trust_mode)}
+                if _fill:
+                    opts = {**_fill, **opts}
+                    logger.info(f"[collision] 合并上次参数（仅缺失键）: {list(_fill)}")
+    except Exception as _e0:  # noqa: BLE001
+        logger.debug(f"[collision] 读取上次碰撞参数失败（用默认）: {_e0}")
     o = sanitize_opts(opts)
     task_id = f"{TASK_PREFIX}{model_id[:8]}"
     # ★ 2026-10-30 第一步就注册「只进 DB」：碰撞体任务不落任何状态/日志文件，

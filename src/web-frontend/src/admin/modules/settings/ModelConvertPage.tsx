@@ -1053,7 +1053,7 @@ const ModelConvertPage: React.FC = () => {
       ),
     },
     {
-      title: tf('路径/消息'), key: 'outputPath', width: 220, ellipsis: true,
+      title: tf('路径/消息'), key: 'outputPath', width: 280, ellipsis: true,
       render: (_: any, r: ConvertRecord) => {
         // ★ 完成时：可点击路径（点击打开文件夹）
         if (r.outputPath && r.status === 'completed') {
@@ -1182,7 +1182,9 @@ const ModelConvertPage: React.FC = () => {
       },
     },
     {
-      title: tf('操作'), key: 'actions', width: 150, fixed: 'right' as const,
+      // ★ 2026-11-20：操作列只有一个按钮组，150 过宽浪费横向空间；收到 112 后
+      //   把宽度让给「路径/消息」，减少省略造成的二次点开。
+      title: tf('操作'), key: 'actions', width: 112, fixed: 'right' as const,
       render: (_: any, record: ConvertRecord) => (
         <Space size="small" wrap>
           {/* 碰撞体诊断日志统一在 /admin/ai/logs 的「Debug 日志」面板（scope=collision）查看 */}
@@ -1419,26 +1421,34 @@ const ModelConvertPage: React.FC = () => {
           <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
           {(() => {
             const fails = records.filter((r) => r.status === 'failed' || r.status === 'error');
-            if (!fails.length) return null;
+            if (!fails.length && memAvailMb == null) return null;
             const mem = fails.filter((r) => r.failureKind === 'memory').length;
             const itr = fails.filter((r) => r.failureKind === 'interrupted').length;
             const oth = fails.length - mem - itr;
-            const memTight = mem > 0 && memAvailMb != null && memAvailMb < 5 * 1024;
+            const memTight = memAvailMb != null && memAvailMb < 5 * 1024;
+            // ★ 2026-11-20 布局收敛：长句改为两枚小徽标，详情进 Tooltip，不再挤压右侧按钮。
             return (
-              <Tooltip title={tf('失败按原因分类：内存不足=可用内存 <5GB（可重试）；服务中断=进程被杀/重启（可重试）；其它=真错误，看消息列')}>
-                <Text type="secondary" style={{ fontSize: 11, cursor: 'help' }}>
-                  · {tf('失败')} {fails.length}
-                  {mem ? `（${tf('内存不足')} ${mem}）` : ''}
-                  {itr ? `（${tf('服务中断')} ${itr}）` : ''}
-                  {oth ? `（${tf('其它')} ${oth}）` : ''}
-                  {memAvailMb != null && (
-                    <span style={{ color: memTight ? '#d46b08' : undefined }}>
-                      {' '}· {tf('当前可用内存')} {(memAvailMb / 1024).toFixed(1)}GB
-                      {memTight ? tf('（LOD 需 ≥5GB，建议先关掉占内存的程序再重试）') : ''}
+              <>
+                {fails.length > 0 && (
+                  <Tooltip title={
+                    <span>
+                      {tf('失败')} {fails.length}：{tf('内存不足')} {mem} · {tf('服务中断')} {itr} · {tf('其它')} {oth}
+                      <br />{tf('内存不足=可用内存<5GB（可重试）；服务中断=进程被杀/重启（可重试）；其它看消息列')}
                     </span>
-                  )}
-                </Text>
-              </Tooltip>
+                  }>
+                    <Tag color="error" style={{ marginInlineEnd: 0, cursor: 'help' }}>{tf('失败')} {fails.length}</Tag>
+                  </Tooltip>
+                )}
+                {memAvailMb != null && (
+                  <Tooltip title={memTight
+                    ? tf('LOD 转换需 ≥5GB 可用内存；建议先关闭占内存的程序再重试')
+                    : tf('当前可用内存（LOD 闸门 ≥5GB）')}>
+                    <Tag color={memTight ? 'warning' : 'default'} style={{ marginInlineEnd: 0, cursor: 'help' }}>
+                      {tf('内存')} {(memAvailMb / 1024).toFixed(1)}GB
+                    </Tag>
+                  </Tooltip>
+                )}
+              </>
             );
           })()}
         </Space>

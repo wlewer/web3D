@@ -53,7 +53,7 @@ const DEFAULTS: LodConvertDefaults = {
   lod_chunk_min: 8,
   chunk_profile: 'safe',
   gpu_mode: 'auto',
-  keep_intermediates: true,
+  keep_intermediates: false,  // ★ 2026-11-19：默认关闭，转换成功即清理 _lod_tmp（源文件已在上传目录）
 };
 
 /** 设备模式下拉选项（★ 2026-10-11 实录：本机 Iris Xe 核显 GPU(auto) 组装 13m13s 一次通过） */
@@ -381,7 +381,7 @@ const LodConvertPanel: React.FC = () => {
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <FieldLabel
-            title={tf('保留中间 PLY keep_intermediates（下次重建只重跑组装）')}
+            title={tf('保留中间 PLY keep_intermediates（占空间，排障/反复重建才开）')}
             desc="建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → GPU 组装。前三步是 CPU 慢步（1449 万点实测约 35 分钟），只有第四步产出 lod-meta.json。开启后组装成功不再清 _lod_tmp，下次重导直接复用中间 PLY、只重组装；不改任何产物画质，代价是磁盘按源规模占用（1449 万点量级约 8GB：PLY 3.2GB + 三档粗 PLY）。"
           />
           <Switch

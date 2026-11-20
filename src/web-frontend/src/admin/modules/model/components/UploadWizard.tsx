@@ -892,7 +892,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
           height: step === 1
             ? 'max(320px, min(640px, calc(100vh - 300px)))'
             : step === 3
-              ? `${Math.min(720, 236 + Math.max(1, items.length) * 72)}px`
+              // ★ 2026-11-20：提交页也按视口封顶，否则模型多时 footer 会被挤出屏幕
+              ? `min(720px, calc(100vh - 300px), ${236 + Math.max(1, items.length) * 72}px)`
               : 'auto',
           minHeight: 0,
           maxHeight: 780,
