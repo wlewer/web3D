@@ -1,0 +1,142 @@
+# 发布说明 / 官方变更规范 · 3D / 4D 录制棚（orbit-capture）
+
+> 2026-11-20 · 分支 `dev-one`
+> 基线：`8d3e6d1`（官方上一版） → 本文档提交（dev-one HEAD）
+> 期间关键提交：`c671caa…0500324`，其中 `6b0e9fb` 引入服务端持久化、`0500324` 完成删除墓碑/UTC/偏好同步闭环。
+
+## 0. 结论（官方先看这里）
+
+本次更新**不只是前端模块**，包含：
+
+1. 前端：录制界面、自动参数、导出契约、操作规范、跨设备同步；
+2. 后端：2 张新表 + 7 个接口 + 模型/Schema/Service/路由注册；
+3. 数据库：启动时由现有 `schema_sync` **自动建表/补列**；不改既有表，不需要 Alembic，不需要新环境变量。
+
+**官方必须同时更新前后端**；只更新 `orbit-capture/` 前端目录，跨设备持久化会因接口不存在而自动降级为本地缓存。
+
+## 1. 官方升级操作清单
+
+1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。
+2. 后端确认：
+   - `app/models/__init__.py` 已 import `orbit_capture`（否则不建表）；
+   - `app/main.py` 已注册 `orbit_capture` 路由到 `/api/v1`；
+   - 重启后端，日志出现 `Database schema synced (tables + columns)`。
+3. 数据库：
+   - 默认无需手工操作；启动会自动建/补表。
+   - 若生产禁止应用建表，DBA 按 [DB-CHANGES.md](./DB-CHANGES.md) 的 DDL 手工创建 2 张新表（含 `deleted_at` 与索引）。
+   - **不需要 Alembic 迁移**。
+4. 前端：整体更新 `orbit-capture/` 目录（含新增 `core/remoteProfiles.ts`、`remoteState.ts`、`userScope.ts`）。
+5. 验证：
+   - 未登录 `GET /api/v1/orbit-capture/profiles` → **401**
+   - 登录录制一次 → DB 出现档案行
+   - 全新浏览器登录同一账号 → 参数与档案恢复
+   - 另一账号登录 → 看不到前一账号数据
+
+完整字段/索引/权限/回滚见 [DB-CHANGES.md](./DB-CHANGES.md)；分步对接见 [INTEGRATION.md](./INTEGRATION.md)。
+
+## 2. 数据库变更
+
+新增两张表（详情与完整 DDL 见 DB-CHANGES）：
+
+| 表 | 用途 | 关键约束 |
+|:--|:--|:--|
+| `orbit_capture_profiles` | 每用户每模型的录制参数档案、摘要、标星、最新海报/网格 | 唯一 `(created_by, model_key)`；`version` 乐观锁；`deleted_at` 软删墓碑 |
+| `orbit_capture_user_state` | 每用户的会话参数、字段锁、可视化/偏好 | 唯一 `created_by`；`client_saved_at` 新旧比较；`version` 乐观锁 |
+
+- 无既有表/列修改。
+- 数据表由 `Base.metadata.create_all` 创建；生产 PostgreSQL 也可直接执行 DB-CHANGES 的 DDL。
+- 软删不物理删除；需要归档/清理由运维按 `deleted_at` 处理。
+
+## 3. 接口变更（均需登录）
+
+| 方法 | 路径 | 说明 |
+|:--|:--|:--|
+| GET | `/api/v1/orbit-capture/profiles` | 我的档案列表（不含已删） |
+| PUT | `/api/v1/orbit-capture/profiles` | upsert，带 `version` 时 CAS；软删行可复活 |
+| DELETE | `/api/v1/orbit-capture/profiles/{id}` | 软删并生成墓碑 |
+| POST | `/api/v1/orbit-capture/profiles/{id}/star` | 标星/取消 |
+| GET | `/api/v1/orbit-capture/profiles/tombstones` | 已删墓碑（跨设备删本地副本） |
+| GET | `/api/v1/orbit-capture/state` | 我的会话参数/锁/偏好 |
+| PUT | `/api/v1/orbit-capture/state` | 保存，带 `version` 时 CAS |
+
+- 全部 `get_current_user`；强制 `created_by == 当前用户`；越权 404。
+- 体积上限：snapshot 512k、summary 64k、poster 500k、gallery 8×300k、session 768k、locks 128k（字符数）。
+- 服务端时间统一 UTC ISO（带 `Z`），避免 SQLite naive 时间造成新旧判断偏移。
+
+## 4. 前端功能与规范
+
+### 4.1 录制界面
+- 4D 参数采用“方案卡 + 四折叠组（动态来源/阵列覆盖/时间轴/机位微调）+ 导出条”，层数/半径收进高级；
+- 方案卡常驻显示 `台数×时刻=帧数`、实际上时长、480 上限占用、层重叠；clip 短于时间轴时提示后段保持末姿态；
+- 手改机位后“采用推荐”需两段确认；4D 至少 4 台启用机位才允许开拍；
+- 机位增删同步机位数；结构重建清除手改提示。
+
+### 4.2 持久化与用户隔离
+- 用户相关数据（档案、会话、锁、可视化/自修复/训练灯光偏好）：**DB 为跨设备真源**，本地 localStorage/IndexedDB 仅作离线缓存；
+- 本地键按用户隔离：`oc.session.v1:<uid>`、`oc.framingLocks.v1:<uid>`、`oc.profiles.v1:<uid>`、`oc.viz.v1:<uid>`；
+- 登录后合并远端档案/状态；本地较新则回写；旧本地档案首次登录自动迁移；
+- 删除先写墓碑，旧设备同步时删除本地副本，不复活；
+- 离线/接口失败自动降级本地，不阻塞录制。
+
+### 4.3 导出契约
+- `camera_angle_x` = 水平 FOV，`camera_angle_y` = 垂直 FOV，补 `fl_x/fl_y/cx/cy/w/h`；
+- `radius_m` 以实际首帧位姿反推（4D 先除机位 distanceScale）；
+- 骨骼 clip 超时间轴：`clip_playback=hold_last_pose` + `clip_loop` 按实际采集时长；
+- 3D/4D 合并包与每机位包目录契约一致；4D 整段视频改为提示按机位导出。
+
+### 4.4 图像与帧上限
+- 默认 1080p / PNG / 不透明 / 纯黑背景；≤2.5MP 启用 SSAA 2× 线性光 + 预乘 alpha；
+- 3D 600 帧、4D 480 帧；超限开拍前提示，4D 截断时刻数。
+
+## 5. UI 操作 → 接口 → 表 对应关系
+
+| UI 操作 | 接口 | 数据表 |
+|:--|:--|:--|
+| 录制完成建档 | `PUT /profiles` | `orbit_capture_profiles` |
+| 打开档案库/跨设备恢复 | `GET /profiles` + `GET /state` | profiles + user_state |
+| 标星 | `POST /profiles/{id}/star` | profiles |
+| 删除档案 | `DELETE /profiles/{id}` | profiles（`deleted_at`） |
+| 其他设备同步删除 | `GET /profiles/tombstones` | profiles（墓碑） |
+| 保存参数/锁/偏好 | `PUT /state` | user_state |
+| 新设备恢复参数 | `GET /state` | user_state |
+
+## 6. 验证记录
+
+- 后端接口测试 **5/5**：CRUD/CAS、用户隔离、状态读写、401、墓碑/复活。
+- 前端模块单测 **93/93**；`tsc` 本模块 0 错。
+- 按钮级实测：
+  - 外壳/面板 **64 项**控件，`pageerror=0`；
+  - 3D/4D 录制弹框 **49 项**控件，`pageerror=0`。
+- 真实 3D 录制：36 帧、ZIP、MP4（1.2s）、档案入库、标星、删除墓碑。
+- 真实 4D 录制：4 机位 × 20 时刻、暂停/继续/停止、再次完整录制、按机位 ZIP/视频。
+- 帧图放大预览、模型中心上传、批量链接导入、工作区套用、自动修复通知、一键修正重录：均实际触发。
+- 跨设备恢复 7/7；同浏览器换账号 7/7；跨用户隔离 6/6；删除墓碑 7/7。
+
+## 7. 已知边界（不阻塞本次升级）
+
+- 多设备并发保存为“最后写入优先”，CAS 冲突后取最新版本重试覆盖，不做字段级合并；
+- 档案图片只同步最新海报/最新网格；历史 run 图片仅本机可见；
+- 模型字节不跨设备同步（URL 模型可重新加载，本地文件需重新选择）；
+- 无头环境未断言语义上的全屏画面；滑杆/颜色选择器未穷举每个数值位置；
+- 下游 3DGS/4DGS 真训练效果仍待实际训练环境实证。
+
+## 8. 回滚
+
+1. 前端回退到上一版本（本地缓存仍可用）；
+2. 后端移除 `orbit_capture` 路由注册与模型 import；
+3. 如确认不再需要远端档案，备份后执行：
+   `DROP TABLE IF EXISTS orbit_capture_profiles; DROP TABLE IF EXISTS orbit_capture_user_state;`
+
+## 9. 文件清单
+
+后端：
+`app/models/orbit_capture.py`、`app/schemas/orbit_capture.py`、`app/services/orbit_capture_service.py`、`app/api/v1/orbit_capture.py`、`app/models/__init__.py`、`app/main.py`、`tests/test_orbit_capture.py`
+
+前端（模块内）：
+`core/remoteProfiles.ts`、`core/remoteState.ts`、`core/userScope.ts`、`core/persistValidation.ts`、
+`core/session.ts`、`core/locks.ts`、`core/profiles.ts`、`core/vizSettings.ts`、
+`OrbitCapturePage.tsx`、`AssetLibrary.tsx`、`i18n.ts`、`OrbitCapturePage.css`、测试与文档。
+
+---
+
+维护约定：后续若新增数据库字段/接口/路由，必须同步更新本文件、`DB-CHANGES.md`、`INTEGRATION.md`，并在 `CHANGELOG.md` 写明迁移与回滚步骤；不允许只提交模块代码而不声明后端变更。

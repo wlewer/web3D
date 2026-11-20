@@ -1,5 +1,7 @@
 # CHANGELOG · 3D / 4D 录制棚（HONGYANG 独立模块）
 
+> 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
+
 ## 2026-11-20 · 跨设备用户档案（首次引入 DB）
 
 新增服务端持久化，官方需同步后端：
