@@ -413,7 +413,9 @@ async def get_task_log(task_id: str, current_user: User = Depends(require_role("
     覆盖式快照，均不可靠）。随任务目录生命周期管理（删除转换记录时一并清理）。
     """
     from fastapi.responses import PlainTextResponse
-    log_file = OUTPUT_DIR / task_id / "run.log"
+    log_file = TASK_LOG_DIR / task_id / "run.log"
+    if not log_file.exists():
+        log_file = OUTPUT_DIR / task_id / "run.log"
     if not log_file.exists():
         raise HTTPException(status_code=404, detail=f"任务 {task_id} 无 run.log（旧任务或日志未生成）")
     try:
@@ -574,6 +576,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent.parent
 MODELS_DIR = PROJECT_ROOT / "models"  # 模型文件根目录（stream_url 的 /static-models 物理根）
 OUTPUT_DIR = MODELS_DIR / "converted"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+# ★★ 2026-11-20（用户实锤：converted 根堆了 57 个 auto-lod-* 纯日志目录）：
+#   任务状态/日志统一放这里，模型产物目录（converted/<模型名>/）保持干净。
+TASK_LOG_DIR = OUTPUT_DIR / "_task_logs"
+TASK_LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ── 删除辅助（2026-11-03，#62：记录删除时清理残留文件）─────────────────────────
@@ -1178,7 +1184,7 @@ def _status_path(task_id: str) -> Path:
     d = _COLLISION_STATUS_DIRS.get(task_id, _MISSING)
     if d is not _MISSING and d is not None:
         return Path(d) / "status.json"
-    return OUTPUT_DIR / task_id / "status.json"
+    return TASK_LOG_DIR / task_id / "status.json"
 
 
 _MISSING = object()
@@ -1310,6 +1316,25 @@ def _write_status(task_id: str, status: str, progress: int, message: str, **extr
         logger.debug(f"[{task_id}] status={status} progress={prog} msg={message}")
     except Exception as e:
         logger.warning(f"[{task_id}] 写状态文件失败: {e}")
+    # ★★ 2026-11-20：任务终态后清掉 converted 根下的「纯日志目录」。
+    #   新任务的 status/run.log 已写到 _task_logs/<task_id>/；旧目录若只剩这两样，
+    #   把日志复制到新位置后删除目录（产物目录含其它文件 ⇒ 一律跳过，绝不误删）。
+    if status in ("completed", "failed", "cancelled"):
+        try:
+            import shutil as _shutil
+            _old = OUTPUT_DIR / task_id
+            if _old.is_dir():
+                _names = {x.name for x in _old.iterdir()}
+                if _names <= {"status.json", "run.log"}:
+                    _new = TASK_LOG_DIR / task_id
+                    _new.mkdir(parents=True, exist_ok=True)
+                    for _n in ("status.json", "run.log"):
+                        _s = _old / _n
+                        if _s.exists():
+                            _shutil.copy2(_s, _new / _n)
+                    _shutil.rmtree(_old, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
     # ★ 任务级持久日志（2026-10-11）：status.json 是覆盖式快照、uvicorn.log 会被重启
     #   轮转覆盖——本次排查"成功案例走哪条通道"时两者都断档，只能靠 DB 时间戳反推。
     #   run.log 追加式记录任务全程（含每次状态变迁），随任务目录生命周期管理。
@@ -1363,7 +1388,11 @@ def _read_status(task_id: str) -> dict:
     """读取 status.json，文件不存在时返回 not_found（DB-only 任务恒为 not_found，由调用方回退查 DB）"""
     p = _status_path(task_id)
     if not p.exists():
-        return {"task_id": task_id, "status": "not_found", "progress": 0, "message": "任务不存在"}
+        _legacy = OUTPUT_DIR / task_id / "status.json"
+        if _legacy.exists():
+            p = _legacy
+        else:
+            return {"task_id": task_id, "status": "not_found", "progress": 0, "message": "任务不存在"}
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except Exception as e:
@@ -2774,7 +2803,7 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     "lod_chunk_min": 8,
     # ★ 2026-11-04：DB 读取失败走兜底时也要按档位模板（否则会退化成 512/8 的"半自动"口径）
     "chunk_profile": "safe",
-    "keep_intermediates": True,
+    "keep_intermediates": False,  # ★ 2026-11-19 默认关闭：转换完成即清理 _lod_tmp（源文件已在上传目录）
     # ★ 2026-10-11 实锤修正：驱动版本与 DEVICE_HUNG 无关（更新驱动后仍 2 连挂）。
     #   真根因 = Windows TDR 默认 2s 掐死 k-means GPU 长计算；根治 = 注册表
     #   TdrDelay/TdrDdiDelay=20 + 重启整机（实录 GPU(auto) 组装 13m13s 一次通过，
@@ -3939,8 +3968,22 @@ async def _build_lod_official_impl(
                 _task_log(task_id, f"keep_intermediates=开：保留 {len(_kept)} 个中间 PLY 供下次复用 "
                                    f"({', '.join(_kept[:4])}{'…' if len(_kept) > 4 else ''})")
             else:
-                # 成功：整目录清理（粗档已并入产物，不再需要）
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                # ★★ 2026-11-20（用户要求「真实检测完整后再删」）：删除前校验
+                #   lod-meta + 每块 meta + 7 张纹理全部落盘；不完整就保留供重试。
+                #   （发布前 _verify_lod_product 已校验过一遍，这里是删盘前的最终闸门）
+                _complete = False
+                try:
+                    from app.services.collision_convert import _lod_product_complete
+                    from app.utils.model_path import get_models_root
+                    _rel = str(Path(out_dir).resolve().relative_to(get_models_root().resolve())).replace("\\", "/")
+                    _complete = _lod_product_complete(_rel)
+                except Exception as _ec:  # noqa: BLE001
+                    _task_log(task_id, f"⚠ 完整性校验异常（保留中间件）: {_ec}")
+                if _complete:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    _task_log(task_id, "🧹 LOD 产物完整校验通过 → 已清理 _lod_tmp 中间文件")
+                else:
+                    _task_log(task_id, "⚠ LOD 产物完整性校验未通过 → 保留 _lod_tmp 以供重试（不删除）")
         else:
             # ★ 失败（典型 GLI 组装挂）：保留抽稀粗档 _coarse_*.ply 与 _morton.ply，
             #   仅清掉组装半产物（lod-meta.json + 0_0/ 等分块目录），供重试秒级复用，
@@ -4147,9 +4190,24 @@ async def _run_background_lod_build(
                         # ★ 2026-10-10 修正：同时写 stream_format 列（不只 metadata_json），
                         #   前端 frontend-route 任务按列路由 octree 渲染器，避免只读列时落空。
                         _mdl.stream_format = "lod-sog"
+                        # ★ 2026-11-20：写入可查询的 LOD 完成标识（列表/碰撞/运维一眼可判）
+                        _lmeta = {}
+                        try:
+                            _lmeta = json.loads(lod_file.read_text(encoding="utf-8"))
+                        except Exception:  # noqa: BLE001
+                            _lmeta = {}
+                        from datetime import datetime as _dtb, timezone as _tzb
                         _mdl.metadata_json = {
                             **(_mdl.metadata_json or {}),
                             "stream_format": "lod-sog",
+                            "lod": {
+                                "complete": True,
+                                "levels": _lmeta.get("lodLevels"),
+                                "chunks": len(_lmeta.get("filenames") or []),
+                                "points": _lmeta.get("count"),
+                                "dir": _rel,
+                                "built_at": _dtb.now(_tzb.utc).isoformat(timespec="seconds"),
+                            },
                         }
                         await db.commit()
                         logger.info(
@@ -6063,6 +6121,8 @@ async def build_room_collision_api(
         wall_h=float(body.get("wall_h") or 3.0),
         voxel_size=(float(vs) if vs else None),
         ground_y=(float(gy) if gy is not None and str(gy).strip() != "" else None),
+        clip_mode=str(body.get("clip_mode") or "auto"),
+        clip_half=float(body.get("clip_half") or 0),
     )
 
 

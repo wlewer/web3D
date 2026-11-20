@@ -10,7 +10,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback, useSyncExternalStore, Fragment } from 'react';
-import { Table, Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown,  } from 'antd';
+import { Table, Button, Space, Tag, Image, Input, InputNumber, Select, Popconfirm, Card, Row, Col, Tooltip, Switch, Modal, Upload, Tabs, Alert, Empty, Typography, Badge, Checkbox, Popover, Progress, Dropdown, Segmented } from 'antd';
 import { message } from '@/shared/message';
 import UnifiedTable from '@/admin/components/UnifiedTable';
 import {
@@ -351,6 +351,13 @@ export interface CollisionOpts {
   auto_room_fallback: boolean;
   /** 手填真实地面高度（米，世界系）：模型跨 y<0 / 自动判错地面时用，留空=自动 */
   ground_y: number | null;
+  /** ★ 2026-11-20 可走层高度（米）：竖直只保留地面以上这么多，裁掉高空线缆/塔架；
+   *  实测 200m 级场景从 46m 收到 5m 后，核显也能把体素从 0.39m 降到 0.30m。 */
+  walk_height: number;
+  /** ★ 2026-11-20 水平范围：auto=自动主区域（默认）/ manual=手填半宽 / off=整包 */
+  clip_mode: 'auto' | 'manual' | 'off';
+  /** ★ 2026-11-20 手动水平收紧半宽（米，仅 clip_mode=manual 生效）：绕种子点裁成正方形 */
+  clip_half: number;
 }
 const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   // 默认与后端 DEFAULT_OPTS 一致（carve_h 1.7 = 1.5 胶囊 + 0.2 悬空；预算是 2400 万，与行走自检上限对齐）
@@ -359,6 +366,7 @@ const DEFAULT_COLLISION_OPTS: CollisionOpts = {
   auto_voxel: true, max_voxels: 24, decimate_target: 0,
   filter_box: true, filter_box_margin: 1.0, filter_cluster: true,
   room_mode: false, room_wall_h: 3.0, ground_y: null, auto_room_fallback: true, hybrid_mode: false,
+  walk_height: 4.0, clip_mode: 'auto', clip_half: 0,
 };
 // ★ 参数记忆：改过一次就记住（避免每次重新填）；读不到/损坏则回默认。
 const COLLISION_OPTS_KEY = 'admin_collision_opts_v2';
@@ -378,6 +386,9 @@ function loadCollisionOpts(): CollisionOpts {
     merged.room_mode = false;
     merged.hybrid_mode = false;
     if (!Number.isFinite(Number(merged.room_wall_h)) || Number(merged.room_wall_h) <= 0) merged.room_wall_h = 3.0;
+    if (!Number.isFinite(Number(merged.walk_height)) || Number(merged.walk_height) <= 0) merged.walk_height = 4.0;
+    if (!['auto', 'manual', 'off'].includes(String(merged.clip_mode))) merged.clip_mode = 'auto';
+    if (!Number.isFinite(Number(merged.clip_half)) || Number(merged.clip_half) < 0) merged.clip_half = 0;
     if (!Number.isFinite(Number(merged.max_voxels)) || Number(merged.max_voxels) <= 0) merged.max_voxels = 24;
     return merged;
   } catch {
@@ -517,7 +528,7 @@ const CollisionOptsForm: React.FC<{
             checked={!!value.room_mode}
             onChange={(v: boolean) => onChange({ ...value, room_mode: v, hybrid_mode: v ? false : value.hybrid_mode })}
           />
-          <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>{tf('合成房间碰撞')}</span>
+          <span style={{ fontSize: 12, color: value.room_mode ? '#1677ff' : '#666' }}>{tf('轻量方案（合成房间·非真实墙体）')}</span>
           <Tooltip
             title={(
               <div style={{ fontSize: 12, lineHeight: 1.8 }}>
@@ -545,7 +556,31 @@ const CollisionOptsForm: React.FC<{
         />
       </Col>
       <Col span={8}>
-        <ParamLabel text="真实地面 Y (m，可负)" tip={<>
+        <ParamLabel text={tf('可走层高度 (m)')} tip={<div>竖直只保留「地面以上这么多」，裁掉高空线缆/塔架。<br/>实测 200m 级场景 46m → 5m 后，核显也能把体素降到 0.30m。</div>} />
+        <InputNumber
+          min={1.7} max={8} step={0.5} style={{ width: '100%', marginBottom: 10 }}
+          value={value.walk_height}
+          onChange={(v) => onChange({ ...value, walk_height: v ?? 4.0 })}
+        />
+        <ParamLabel text={tf('水平范围')} tip={<div><b>自动</b>：统计点云最密主区域，只有明显小于整包时才裁（推荐）；<b>手动</b>：绕种子点按半宽裁；<b>整包</b>：不裁。只影响碰撞范围，不动渲染。</div>} />
+        <Segmented
+          size="small"
+          block
+          style={{ marginBottom: 10 }}
+          value={value.clip_mode}
+          onChange={(v) => onChange({ ...value, clip_mode: v as CollisionOpts['clip_mode'] })}
+          options={[{ label: tf('自动'), value: 'auto' }, { label: tf('手动'), value: 'manual' }, { label: tf('整包'), value: 'off' }]}
+        />
+        <ParamLabel text={tf('手动半宽 (m，仅手动生效)')} tip={<div>绕种子点裁成正方形，进一步压体素预算；只裁碰撞范围，不影响渲染。</div>} />
+        <InputNumber
+          min={0} max={500} step={5} style={{ width: '100%', marginBottom: 10 }}
+          disabled={value.clip_mode !== 'manual'}
+          value={value.clip_half}
+          onChange={(v) => onChange({ ...value, clip_half: v ?? 0 })}
+        />
+      </Col>
+      <Col span={8}>
+<ParamLabel text="真实地面 Y (m，可负)" tip={<>
           <div>{tf('手填')}<b>{tf('世界坐标系下的地面高度')}</b>（可负）。<b>留空 = 自动</b>{tf('按点云最密层判。')}</div>
           <div style={{ marginTop: 4 }}>{tf('自动判错（地面偏高/偏低 ⇒ 人悬空或陷地）时手填；合成房间与混合碰撞都会优先用这个值。')}</div>
           <div style={{ marginTop: 4 }}>{tf('判断方法：在 Showcase 里切行走，看脚下离地大概多少，取反修正。')}</div>
@@ -994,6 +1029,21 @@ const CollisionDiagnosis: React.FC<{ record: IModel; onAdopt?: () => void }> = (
           extra={src ? `${src}${srcKind}` : (ready ? '已生成' : fmtHint)}
         />
       </div>
+      {/* ★ 2026-11-20：自动主区域统计（"给你看数"）：主区域多大、占整包多少、裁没裁 */}
+      {cm?.auto_region?.extent && (
+        <div style={{ marginTop: 6, fontSize: 12, color: '#595959', lineHeight: 1.6 }}>
+          <b>{tf('主区域')}</b> {cm.auto_region.extent[0]}×{cm.auto_region.extent[1]}m
+          {Array.isArray(cm.auto_region.all_extent) && (
+            <span style={{ color: '#8c8c8c' }}>
+              {`（整包 ${cm.auto_region.all_extent[0]}×${cm.auto_region.all_extent[1]}m，`}
+              {`占 ${Math.round(Number(cm.auto_region.area_ratio || 0) * 100)}%）`}
+            </span>
+          )}
+          <span style={{ color: cm?.clip?.applied ? '#1677ff' : '#8c8c8c' }}>
+            {cm?.clip?.applied ? ` ⇒ ${tf('已按主区域裁剪碰撞范围')}` : ` ⇒ ${tf('未额外裁剪（主区域≈整包）')}`}
+          </span>
+        </div>
+      )}
       {/* ★ 2026-10-31 用户要求删掉「原因：…」独立行：结论标签的 tooltip 已给出同一句原因 */}
       {/* ★ 系统模式建议（带依据）：把 probe 的判据摊开成"该用 carve / 合成房间 / 手填地面"，
           减少用户选错模式导致"能站但走不通"。不改验收门，仅建议。 */}
@@ -1907,11 +1957,30 @@ export const ModelList: React.FC = () => {
     }
   }, [collisionLoadingId, submitCollision]);
 
-  /** 打开生成确认弹窗（已就绪时默认 force=true = 重建） */
+  /** 打开生成确认弹窗（已就绪时默认 force=true = 重建）
+   *  ★ 2026-11-20：把该模型上次**实际生效**的参数回填到面板（体素/可走层/范围/墙体方案/地面），
+   *  避免一打开就显示全局默认值、点「重建」把已达标的 0.30m/合成房间产物退回 carve。 */
   const openCollisionModal = useCallback((record: IModel) => {
     setCollisionForce(!!record.hasCollision);
+    const st = ((record as any).collisionMeta || (record as any).collision_meta || {})?.opts;
+    if (st && typeof st === 'object') {
+      const next: CollisionOpts = { ...collisionOpts };
+      const num = (v: unknown): number | null => (Number.isFinite(Number(v)) ? Number(v) : null);
+      const vs = num(st.voxel_size); if (vs != null) next.voxel_size = vs;
+      const wh = num(st.walk_height); if (wh != null) next.walk_height = wh;
+      const ch = num(st.clip_half); if (ch != null) next.clip_half = ch;
+      const rwh = num(st.room_wall_h ?? st.wall_h); if (rwh != null) next.room_wall_h = rwh;
+      const mv = num(st.max_voxels); if (mv != null) next.max_voxels = Math.round(mv / 10000) / 100;
+      if (['auto', 'manual', 'off'].includes(String(st.clip_mode))) next.clip_mode = st.clip_mode;
+      if (typeof st.room_mode === 'boolean') next.room_mode = st.room_mode;
+      if (typeof st.hybrid_mode === 'boolean') next.hybrid_mode = st.hybrid_mode;
+      if (['auto', 'indoor', 'outdoor', 'object'].includes(String(st.scene_type))) next.scene_type = st.scene_type;
+      if (['auto', 'room', 'outdoor', 'none'].includes(String(st.fill_mode))) next.fill_mode = st.fill_mode;
+      if (st.ground_y !== undefined) next.ground_y = st.ground_y == null ? null : num(st.ground_y);
+      updateCollisionOpts(next);
+    }
     setCollisionModal(record);
-  }, []);
+  }, [collisionOpts, updateCollisionOpts]);
 
   /** 批量生成：只提交选中项，服务端再按「已就绪/尺寸不足/无源文件」二次筛选 */
   const handleBatchBuildCollision = useCallback(async () => {

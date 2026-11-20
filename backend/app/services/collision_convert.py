@@ -2235,6 +2235,133 @@ async def _write_render_rotation(model_id: str, euler_deg: list) -> bool:
         return False
 
 
+def core_region_xz(xz, cell: float = 1.0, max_cells: int = 250_000) -> Optional[dict]:
+    """从水平点集里找「主区域」：1m 体素 8 邻接连通分量的最大簇的 XZ 范围。
+
+    用途（用户口径「碰撞只覆盖真正可走的室内区域」）：200×232m 的点云里常混着
+    远处散点/天空噪点，直接用整包 bbox 建碰撞会把体素预算浪费在空地上。
+    这里只做**统计**（不生成任何东西），返回的 lo/hi 供 `_world_layout` 收紧
+    --filter-box，并把数字回报给界面/日志（"主区域 76×110m，原 bbox 200×232m"）。
+    xz：可迭代的 (x, z) 元组（世界系）。失败返回 None。
+    """
+    import math as _math
+    try:
+        cells: dict = {}
+        for x, z in xz:
+            c = (int(_math.floor(float(x) / cell)), int(_math.floor(float(z) / cell)))
+            cells[c] = cells.get(c, 0) + 1
+        while len(cells) > max_cells:
+            cell *= 2.0
+            _c2: dict = {}
+            for (ix, iz), n in cells.items():
+                _c2[(ix // 2, iz // 2)] = _c2.get((ix // 2, iz // 2), 0) + n
+            cells = _c2
+        if not cells:
+            return None
+        seen: set = set()
+        best: list = []
+        for c0 in cells:
+            if c0 in seen:
+                continue
+            stack = [c0]
+            seen.add(c0)
+            comp = []
+            while stack:
+                c = stack.pop()
+                comp.append(c)
+                for dx in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        if dx == 0 and dz == 0:
+                            continue
+                        nb = (c[0] + dx, c[1] + dz)
+                        if nb in cells and nb not in seen:
+                            seen.add(nb)
+                            stack.append(nb)
+            if len(comp) > len(best):
+                best = comp
+        if not best:
+            return None
+        _xs = [c[0] for c in best]
+        _zs = [c[1] for c in best]
+        lo = [round(min(_xs) * cell, 3), round(min(_zs) * cell, 3)]
+        hi = [round((max(_xs) + 1) * cell, 3), round((max(_zs) + 1) * cell, 3)]
+        _all_x = [c[0] for c in cells]
+        _all_z = [c[1] for c in cells]
+        all_lo = [min(_all_x) * cell, min(_all_z) * cell]
+        all_hi = [(max(_all_x) + 1) * cell, (max(_all_z) + 1) * cell]
+        _ext = [max(1e-3, hi[0] - lo[0]), max(1e-3, hi[1] - lo[1])]
+        _aext = [max(1e-3, all_hi[0] - all_lo[0]), max(1e-3, all_hi[1] - all_lo[1])]
+        return {
+            "lo": lo, "hi": hi,
+            "center": [round((lo[0] + hi[0]) / 2, 3), round((lo[1] + hi[1]) / 2, 3)],
+            "extent": [round(_ext[0], 2), round(_ext[1], 2)],
+            "all_extent": [round(_aext[0], 2), round(_aext[1], 2)],
+            "cells": len(best), "clusters": 0,
+            "area_m2": round(_ext[0] * _ext[1], 1),
+            "area_ratio": round((_ext[0] * _ext[1]) / max(1e-3, _aext[0] * _aext[1]), 3),
+            "cell": round(cell, 2),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _filter_box_world(b_lo: Optional[list], b_hi: Optional[list], seed, opts: dict,
+                      core: Optional[dict] = None) -> dict:
+    """世界系包围盒 + 可走层裁剪 + 水平收紧 → --filter-box 参数（单一真源）。
+
+    ★ 2026-11-20：此前 `_collision_task` 在采样后又按整包 bbox 重算了一次
+      `_extra_box`，把 `_world_layout` 里的可走层/裁剪整套覆盖掉 ⇒ 竖直裁剪实际没生效。
+      现在两条路径都走这里，保证「界面参数 = 实际下发的盒」。
+    clip_mode：auto（默认，用 core_region_xz 的主区域）/ manual（seed ± clip_half）/ off。
+    返回 {box:[x0,y0,z0,x1,y1,z1]|None, clip:{mode, applied, core}}
+    """
+    if not opts.get("filter_box", True) or b_lo is None or b_hi is None:
+        return {"box": None, "clip": {"mode": str(opts.get("clip_mode") or "auto"), "applied": False}}
+    try:
+        _mg = float(opts.get("filter_box_margin") or 1.0)
+        _ext = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
+        _pad = [max(_mg, 0.15 * e) for e in _ext]
+        _lo3 = [float(b_lo[i]) - _pad[i] for i in range(3)]
+        _hi3 = [float(b_hi[i]) + _pad[i] for i in range(3)]
+        _wh = float(opts.get("walk_height") or 4.0)
+        _g = float(seed[1]) if seed else (_lo3[1] + _hi3[1]) / 2.0
+        _lo3[1] = max(_lo3[1], _g - 1.2)
+        _hi3[1] = min(_hi3[1], _g + _wh)
+        _mode = str(opts.get("clip_mode") or "auto").lower()
+        _ch = float(opts.get("clip_half") or 0.0)
+        _applied = False
+        if _mode == "manual" and _ch > 0 and seed:
+            _lo3[0] = max(_lo3[0], float(seed[0]) - _ch)
+            _hi3[0] = min(_hi3[0], float(seed[0]) + _ch)
+            _lo3[2] = max(_lo3[2], float(seed[2]) - _ch)
+            _hi3[2] = min(_hi3[2], float(seed[2]) + _ch)
+            _applied = True
+        elif _mode == "auto" and isinstance(core, dict):
+            # 只有「主区域确实明显小于整包」才裁：避免把小房间/稀疏场景误切
+            _ratio = float(core.get("area_ratio") or 1.0)
+            _ex, _ez = (core.get("extent") or [0, 0])[:2]
+            _ax, _az = (core.get("all_extent") or [0, 0])[:2]
+            _small = (_ex <= 0.85 * max(1e-3, _ax)) or (_ez <= 0.85 * max(1e-3, _az))
+            # 主区域至少占整包 8% 且面积 ≥1000m² 才算"可信主区域"（防止在巨型噪声场里裁到一个小角落）
+            if _ratio >= 0.08 and float(core.get("area_m2") or 0) >= 1000 and _small:
+                _cp = max(1.5, 0.06 * max(_ex, _ez))
+                _lo3[0] = max(_lo3[0], float(core["lo"][0]) - _cp)
+                _hi3[0] = min(_hi3[0], float(core["hi"][0]) + _cp)
+                _lo3[2] = max(_lo3[2], float(core["lo"][1]) - _cp)
+                _hi3[2] = min(_hi3[2], float(core["hi"][1]) + _cp)
+                _applied = True
+        clip = {"mode": _mode, "applied": _applied,
+                "core": ({k: core[k] for k in ("lo", "hi", "extent", "all_extent", "area_m2",
+                                               "area_ratio", "cell") if k in core}
+                         if isinstance(core, dict) else None)}
+        if all(_hi3[i] > _lo3[i] for i in range(3)):
+            box = [round(_lo3[i], 3) for i in range(3)] + [round(_hi3[i], 3) for i in range(3)]
+            return {"box": box, "clip": clip}
+        return {"box": None, "clip": clip}
+    except Exception:  # noqa: BLE001
+        return {"box": None, "clip": {"mode": str(opts.get("clip_mode") or "auto"), "applied": False}}
+
+
 def _world_layout(b_raw_lo: Optional[list], b_raw_hi: Optional[list],
                   probe_seed, opts: dict, tf: dict) -> dict:
     """按 tf 把「文件系包围盒 + 探针 seed」搬到世界系并生成 --filter-box。
@@ -2255,18 +2382,13 @@ def _world_layout(b_raw_lo: Optional[list], b_raw_hi: Optional[list],
                 round(float(b_lo[1]) + SEED_GROUND_OFFSET, 3),
                 round((float(b_lo[2]) + float(b_hi[2])) / 2, 3)]
     seed = seed or [0, SEED_GROUND_OFFSET, 0]
-    fbox: list = []
-    if opts.get("filter_box", True) and b_lo is not None and b_hi is not None:
-        try:
-            _mg = float(opts.get("filter_box_margin") or 1.0)
-            _ext = [abs(float(b_hi[i]) - float(b_lo[i])) for i in range(3)]
-            _pad = [max(_mg, 0.15 * e) for e in _ext]
-            _box = [round(float(b_lo[i]) - _pad[i], 3) for i in range(3)] +                    [round(float(b_hi[i]) + _pad[i], 3) for i in range(3)]
-            fbox = ["--filter-box", ",".join(str(v) for v in _box)]
-        except Exception:  # noqa: BLE001
-            fbox = []
+    # ★★ 2026-11-20（用户实锤：室内 46m 高线缆把碰撞体撑到 0.39m，核显降不到 0.3m）：
+    #   竖直只保留「地面上下可走层」，水平按 clip_mode 收紧 —— 盒逻辑统一在 _filter_box_world。
+    _fb = _filter_box_world(b_lo, b_hi, seed, opts)
+    fbox = ["--filter-box", ",".join(str(v) for v in _fb["box"])] if _fb["box"] else []
     return {"b_lo": b_lo, "b_hi": b_hi, "seed": seed,
-            "seed_str": ",".join(str(v) for v in seed), "filter_box": fbox}
+            "seed_str": ",".join(str(v) for v in seed), "filter_box": fbox,
+            "clip": _fb["clip"]}
 
 
 def detect_up_axis(pts: Optional[list], cell: float = 1.0, max_pts: int = 60_000) -> Optional[dict]:
@@ -2388,6 +2510,10 @@ DEFAULT_OPTS = {
     "filter_box": True,
     "filter_box_margin": 1.0,             # 边距（米）；实际生效 = max(该值, 包围盒边长 15%)
     "filter_cluster": True,               # ★ 官方第一步：用 seed 选连通簇，去掉远离主体的 floaters
+    # ★ 2026-11-20 可走层/主区域收紧（默认 auto：只有主区域明显小于整包时才裁）
+    "walk_height": 4.0,
+    "clip_mode": "auto",                  # auto=主区域 / manual=手填半宽 / off=整包
+    "clip_half": 0.0,
 }
 # 运行时胶囊下限（walk-controller.ts）：carve 小于它 ⇒ 出生点找不到、贴墙就卡
 _CARVE_MIN_H, _CARVE_MIN_R = 1.5 + 0.2, 0.2
@@ -2422,6 +2548,10 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     _num("max_voxels", 1_000_000, 120_000_000)     # 体素预算（自动放宽体素边长的依据）
     _num("decimate_target", 0, 8_000_000)  # 0 = 用默认（DECIMATE_TARGET）；>0 按用户指定
     _num("filter_box_margin", 0.0, 20.0)   # 离群点裁剪的额外边距（米）
+    _num("walk_height", 1.7, 8.0)          # ★ 2026-11-20 可走层高度：竖直只保留地面以上这么多
+    _num("clip_half", 0.0, 500.0)          # ★ 2026-11-20 水平收紧半宽（0=不裁）
+    _cm = str(src.get("clip_mode") or "auto").lower()
+    o["clip_mode"] = _cm if _cm in ("auto", "manual", "off") else "auto"
     for bkey in ("auto_voxel", "filter_box", "filter_cluster"):
         if bkey in src:
             o[bkey] = bool(src[bkey])
@@ -2436,6 +2566,18 @@ def sanitize_opts(opts: Optional[dict]) -> dict:
     o["room_mode"] = bool(src.get("room_mode"))
     # ★ 混合模式：真实几何粗体素 + 合成地板（保留展品/墙碰撞，地面连续）；与 carve / room 互斥。
     o["hybrid_mode"] = bool(src.get("hybrid_mode"))
+    # ★★ 2026-11-20（用户口径「不一定非得真实墙体，默认可以不是真实墙体，GPU 要求低优先」）：
+    #   wall_mode=simple ⇒ 轻量方案（合成房间，空壳+地板，GPU 最省；展品不挡路）
+    #   wall_mode=real   ⇒ 真实几何（carve/hybrid，贴合墙体但 GPU 重）
+    #   户外/不填充场景不套合成房间（房间壳对开放地形是错的）。
+    _wall = str(src.get("wall_mode") or "").lower()
+    if _wall in ("simple", "real"):
+        o["wall_mode"] = _wall
+        if _wall == "simple" and o["fill_mode"] not in ("outdoor", "none"):
+            o["room_mode"] = True
+            o["hybrid_mode"] = False
+        elif _wall == "real":
+            o["room_mode"] = False
     _num("room_wall_h", 1.5, 8.0)          # 房间墙高（米），默认 3.0
     # ★ 自动兜底（默认开）：常规 carve 若判不过几何门（"能站但不在室内地面/走不通"），
     #   自动改用「合成房间」保证产出可走进的碰撞体（.colbak 保留旧产物，可手动重建精确版）。
@@ -2951,6 +3093,27 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
         _write_status,
     )
 
+    # ★★ 2026-11-20（用户诉求「下次碰撞别又弄不好」）：单模型重建且未显式传参时，
+    #   沿用该模型**上次生效**的关键参数（可走层/裁剪/体素/场景类型/房间模式），
+    #   避免每次重建都退回默认值、把已经调好的范围与精度丢掉。
+    if not opts:
+        # 本函数一次只处理一个模型（run_collision_batch 逐项调用），无需再判个数
+        try:
+            from sqlalchemy import select as _sel0
+            from app.database import async_session_maker as _asm0
+            from app.models.model import Model3D as _M0
+            async with _asm0() as _db0:
+                _row0 = (await _db0.execute(_sel0(_M0.metadata_json).where(_M0.id == model_id))).first()
+            _meta0 = (_row0[0] if _row0 else None) or {}
+            _prev0 = ((_meta0.get("collision") or {}).get("opts") or {}) if isinstance(_meta0, dict) else {}
+            _keys0 = ("walk_height", "clip_mode", "clip_half", "voxel_size", "max_voxels",
+                      "scene_type", "fill_mode", "room_mode", "wall_mode", "room_wall_h", "hybrid_mode")
+            _carry = {k: _prev0[k] for k in _keys0 if k in _prev0}
+            if _carry:
+                opts = _carry
+                logger.info(f"[collision] 单模型重建沿用上次参数: {_carry}")
+        except Exception as _e0:  # noqa: BLE001
+            logger.debug(f"[collision] 读取上次碰撞参数失败（用默认）: {_e0}")
     o = sanitize_opts(opts)
     task_id = f"{TASK_PREFIX}{model_id[:8]}"
     # ★ 2026-10-30 第一步就注册「只进 DB」：碰撞体任务不落任何状态/日志文件，
@@ -3017,6 +3180,17 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     # ★★ 2026-11-04 合成房间分支（碰撞专用稳定兜底）：显式开启 room_mode 时，
     #   不再走 carve 常规通道，直接用「地板+四周墙」空心壳（复用 build_room_collision 的
     #   备份/回滚/验收同一套逻辑）。与常规通道互斥，默认关，避免误伤有真实几何的室内模型。
+    # ★ 2026-11-20：轻量方案（wall_mode=simple）**按用户选择执行**，只有显式指定户外/单体时才
+    #   不套房间壳。不做自动判定：detect_scene_type 对水平 >60m 的室内（实测 78×111m 车间）
+    #   会判成 outdoor ⇒ 默认轻量会被静默退回 carve（重 GPU），与用户选择相反。
+    if o.get("room_mode") and o.get("wall_mode") == "simple":
+        _st_room = str(o.get("scene_type") or "auto").lower()
+        if _st_room in ("outdoor", "object"):
+            o["room_mode"] = False
+            o["fill_mode"] = "outdoor" if _st_room == "outdoor" else "none"
+            logger.info(f"[collision] {task_id} 显式 {_st_room} 场景不套合成房间"
+                        f"⇒ 改走真实几何（{'补地板' if _st_room == 'outdoor' else '不补全'}）")
+            await _state("running", 5, f"{'户外' if _st_room == 'outdoor' else '单体'}场景：不套房间壳...")
     if o.get("room_mode"):
         from app.services.collision_convert import build_room_collision as _build_room
         await _state("running", 20,
@@ -3028,6 +3202,8 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                 wall_h=float(o.get("room_wall_h") or 3.0),
                 voxel_size=(float(o["voxel_size"]) if o.get("voxel_size") else None),
                 ground_y=(float(o["ground_y"]) if o.get("ground_y") is not None else None),
+                clip_mode=str(o.get("clip_mode") or "auto"),
+                clip_half=float(o.get("clip_half") or 0.0),
             )
         if r.get("ok"):
             await _state(
@@ -3150,6 +3326,9 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     last_err = ""
     up_axis_abort = ""      # ★ 竖直轴不平整时的可执行提示；非空 ⇒ 不再换参数重试
     _upright_note = ""      # 自动正立执行的说明（写回朝向时填），带进完成消息
+    _core_summary: Optional[dict] = None   # ★ 主区域统计（落库给界面"给你看数"）
+    _clip_applied: Optional[dict] = None
+    _clip_size: Optional[list] = None      # ★ 实际裁剪盒尺寸：验收覆盖/占比按它算，否则会被误判"孤岛"
     ok = False
     via = ""
     used_plan: dict = {}     # ★ 最终生效的那一档参数（写进 metadata，界面据此显示"实际生效"）
@@ -3394,17 +3573,55 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
                         except Exception as _e:  # noqa: BLE001
                             logger.warning(f"[collision] {task_id} 包围盒验真失败（沿用索引 bbox）: {_e}")
                     _seeds = _seed_candidates(_r_lo, _r_hi, _pts)
-                    _extra_box = filter_box_arg
-                    if _r_lo is not None and _r_hi is not None:
+                    # ★★ 2026-11-20（用户方案 A）：碰撞只覆盖「真正可走的主区域」。
+                    #   filter-box / seed 必须在同一个世界系里算；这里用采样点做 1m 连通分量统计，
+                    #   主区域明显小于整包时收紧水平范围（含可走层竖直裁剪），再按裁剪后体积重算体素预算
+                    #   —— 否则 200×232m 的空地会把核显预算吃光，体素只能放宽到 0.39m。
+                    _core = None
+                    if o.get("clip_mode") == "auto" and _pts and len(_pts) >= 500:
+                        _core = core_region_xz(((p[0], p[2]) for p in _pts))
+                    # 安全阀：海报机位不在主区域 ⇒ 不裁（否则验收会判"机位不在碰撞体内"）
+                    if _core and _cam is not None:
+                        _px = max(1.5, 0.06 * max(_core["extent"][0], _core["extent"][1]))
+                        if not (_core["lo"][0] - _px <= float(_cam[0]) <= _core["hi"][0] + _px
+                                and _core["lo"][1] - _px <= float(_cam[2]) <= _core["hi"][1] + _px):
+                            _diag(task_id, "机位不在主区域内 ⇒ 取消自动水平裁剪（保留整包范围）")
+                            _core = None
+                    _fb3 = _filter_box_world(_r_lo, _r_hi, seed, o, _core)
+                    if _core and _fb3["box"]:
+                        _b3 = _fb3["box"]
+                        # 安全阀：主区域不含种子点 ⇒ 说明种子落在旁支/噪声里，宁可不裁也不把立足点裁掉
+                        if not (_b3[0] <= float(seed[0]) <= _b3[3] and _b3[2] <= float(seed[2]) <= _b3[5]):
+                            _diag(task_id, "主区域不包含种子点 ⇒ 取消水平裁剪（保留整包范围）")
+                            _fb3 = _filter_box_world(_r_lo, _r_hi, seed, {**o, "clip_mode": "off"}, None)
+                    _extra_box = (["--filter-box", ",".join(str(v) for v in _fb3["box"])]
+                                  if _fb3["box"] else filter_box_arg)
+                    _clip_applied = _fb3["clip"]
+                    if _fb3["box"]:
+                        # 种子里落在裁剪盒外的（远处噪声柱/机位在室外）不能再用，否则 CLI 报 seed_outside
+                        _b3 = _fb3["box"]
+                        _seeds_in = [s for s in _seeds
+                                     if _b3[0] <= float(s[0]) <= _b3[3] and _b3[2] <= float(s[2]) <= _b3[5]]
+                        if _seeds_in:
+                            _seeds = _seeds_in
+                    if _core:
+                        _core_summary = _core
+                        _diag(task_id, f"主区域统计: {_core['extent'][0]}×{_core['extent'][1]}m，"
+                                       f"面积 {_core['area_m2']}m²（占整包 {round(float(_core['area_ratio']) * 100)}%）"
+                                       f"⇒ 水平裁剪 {'生效' if _clip_applied.get('applied') else '不生效（主区域≈整包）'}")
+                    if _fb3["box"]:
+                        _s3 = [round(abs(_fb3["box"][3 + i] - _fb3["box"][i]), 2) for i in range(3)]
+                        _clip_size = _s3
                         try:
-                            _mg = float(o.get("filter_box_margin") or 1.0)
-                            _ext = [abs(float(_r_hi[i]) - float(_r_lo[i])) for i in range(3)]
-                            _pad = [max(_mg, 0.15 * e) for e in _ext]
-                            _box = [round(float(_r_lo[i]) - _pad[i], 3) for i in range(3)] + \
-                                   [round(float(_r_hi[i]) + _pad[i], 3) for i in range(3)]
-                            _extra_box = ["--filter-box", ",".join(str(v) for v in _box)]
+                            _clip_applied["size"] = _s3
+                            _clip_applied["box"] = _fb3["box"]
                         except Exception:  # noqa: BLE001
-                            _extra_box = filter_box_arg
+                            pass
+                        if _s3 != _auto_size:
+                            o, _note3 = apply_auto_voxel(_o_base, _s3)
+                            if _note3:
+                                auto_voxel_note = _note3
+                                _diag(task_id, f"按裁剪后范围重算体素预算: {_note3}")
                     attempts = 0
                     # ★★ 阶梯参数按**这台模型的尺度**推导（不再套用某一台标定出来的常数）：
                     #   实测开放跨度 → fill 至少要能盖住一半；胶囊锁在人体/体素可解析下限；
@@ -3749,10 +3966,13 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
     duration_sec = round(time.time() - t0, 1)
     # ★ 行走可用性自检 + 几何验收门（统一走 walk_verdict，与事后复审 /reaudit-collision 同口径）
     #   不达标 → metadata.walk_ok=False，界面提示重建；结论随 metadata 落库，界面能看到具体原因
-    walk_check = await asyncio.to_thread(walk_verdict, home, _cam, _auto_size)
+    # ★ 2026-11-20：主区域裁剪后，验收的「占地覆盖/可走占比」必须按**裁剪盒**算，
+    #   否则 78×111m 的主区域相对 200×232m 整包会被误判成"只覆盖 39% ⇒ 孤岛"。
+    _wv_size = _clip_size or _auto_size
+    walk_check = await asyncio.to_thread(walk_verdict, home, _cam, _wv_size)
     # ★ 地面判定自证（回答"怎么判地面/模型在 y<0 之下能否判"）：网格相对、负Y照常判，写进诊断日志。
     try:
-        _diag(task_id, floor_diag_line(home, _cam, _auto_size, check=walk_check))
+        _diag(task_id, floor_diag_line(home, _cam, _wv_size, check=walk_check))
     except Exception:  # noqa: BLE001
         pass
     # ★ 范围自检：碰撞体 sceneBounds 不该远大于模型自身包围盒（大到 2.5 倍以上说明离群点没裁掉，
@@ -3842,6 +4062,9 @@ async def _collision_task(model_id: str, home: Path, rel: str, model_url: str, p
             "bake": {"euler": tf["euler"], "scale": tf["scale"], "pos": tf["pos"],
                      "cli": tf["cli"], "source": tf["source"]},
             "auto_voxel_note": auto_voxel_note,   # ★ 体素边长被自动放宽时的一句话说明（None=未调整）
+            # ★ 2026-11-20：主区域统计/裁剪结果（界面"给你看数"：主区域多大、占整包多少、裁没裁）
+            "auto_region": _core_summary or prev.get("auto_region"),
+            "clip": _clip_applied or prev.get("clip"),
             "auto_retries": 0,              # ★ 生成成功 ⇒ 自动重试计数清零（下次中断还能自动重排）
             # ★ 行走可用性自检（引擎门槛 + 碰撞体质量），不达标时界面提示重建
             "walk_ok": walk_check.get("ok", True),
@@ -4060,13 +4283,13 @@ def pick_floor_world_y(world_ys, xlo, xhi, zlo, zhi, xs, zs, cam_y=None,
     return round(float(bins[best_k]), 3)
 
 
-async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
-                                  extra_urls: tuple = (), pct: float = 2.0) -> Optional[float]:
-    """从**当前源点云**估室内地面（世界 y）。room 分支专用。
+async def _source_world_arrays(model_id: str, home: Path, murl: str,
+                               extra_urls: tuple = ()) -> Optional[dict]:
+    """解码/抽样**当前源点云**并搬到世界系，返回 {xs, ys, zs, cam}（numpy 数组）。
 
-    ★ 2026-11-05 逻辑修复⑬：room 原来从"现网格"估地面，但那张网格正是它自己要覆盖的产物
-      （房间产物内部是空的，最密层就是它自己铺的地板）⇒ 一旦地面写错，之后每次重建都
-      从自己的错产物里读出同一个错值并"幂等"沿用，永远修不回来。地面高的真源只能是点云。
+    room 分支的地面估计与主区域统计共用这一次解码（避免同一份源解两遍）。
+    ★ 2026-11-05 逻辑修复⑬：地面高的真源只能是点云，不能用「现网格」反推
+      （房间产物内部是空的，最密层就是它自己铺的地板 ⇒ 错值会被"幂等"沿用永远修不回来）。
     """
     import tempfile as _tf
 
@@ -4117,12 +4340,29 @@ async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
         if not _w:
             return None
         _wa = np.asarray(_w, dtype="<f4")
-        xs, ys, zs = _wa[:, 0], _wa[:, 1], _wa[:, 2]
+        return {"xs": _wa[:, 0], "ys": _wa[:, 1], "zs": _wa[:, 2], "cam": cam,
+                "points": _w}
+    except Exception as e:  # noqa: BLE001 —— 估不到就退回原路径，不阻断生成
+        logger.warning(f"[collision] {model_id} 源点云采样失败: {str(e)[:120]}")
+        return None
+
+
+async def estimate_source_floor_y(model_id: str, home: Path, murl: str,
+                                  extra_urls: tuple = (), pct: float = 2.0) -> Optional[float]:
+    """从**当前源点云**估室内地面（世界 y）。"""
+    import numpy as np
+
+    s = await _source_world_arrays(model_id, home, murl, extra_urls)
+    if not s:
+        return None
+    xs, ys, zs = s["xs"], s["ys"], s["zs"]
+    try:
         xlo, xhi = np.percentile(xs, [pct, 100 - pct])
         zlo, zhi = np.percentile(zs, [pct, 100 - pct])
+        cam = s.get("cam")
         return pick_floor_world_y(ys, float(xlo), float(xhi), float(zlo), float(zhi),
                                   xs, zs, (cam[1] if cam else None), pct)
-    except Exception as e:  # noqa: BLE001 —— 估不到就退回原路径，不阻断生成
+    except Exception as e:  # noqa: BLE001
         logger.warning(f"[collision] {model_id} 源地面估计失败: {str(e)[:120]}")
         return None
 
@@ -4360,6 +4600,42 @@ async def _mark_collision_pending(model_id: str, pending: bool) -> None:
     await _update_model_row(model_id, apply)
 
 
+_LOD_CHUNK_TEX = (
+    "means_l.webp", "means_u.webp", "quats.webp", "scales.webp",
+    "sh0.webp", "shN_centroids.webp", "shN_labels.webp",
+)
+
+
+def _lod_product_complete(rel_dir: str) -> bool:
+    """LOD 产物是否「真实完整」：lod-meta + 每个分块 meta + 7 张纹理都在盘上。
+
+    用于两处闭环：
+      1) 碰撞提交：model_url 还指向共享源、但本模型已建好 LOD ⇒ 直接用独占目录，不再调度流式；
+      2) 转换收尾：只有通过本校验才允许删除 `_lod_tmp`（用户口径：不是源文件，完整后必须清）。
+    """
+    try:
+        from app.utils.model_path import get_models_root
+        base = get_models_root() / str(rel_dir).strip("/")
+        meta = base / "lod-meta.json"
+        if not meta.is_file():
+            return False
+        doc = json.loads(meta.read_text(encoding="utf-8"))
+        names = doc.get("filenames") or []
+        if not names:
+            return False
+        for n in names:
+            chunk_meta = base / n
+            if not chunk_meta.is_file():
+                return False
+            chunk_dir = chunk_meta.parent
+            for tex in _LOD_CHUNK_TEX:
+                if not (chunk_dir / tex).is_file():
+                    return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _converted_meta_owners() -> dict:
     """已占用 `converted/<主名>/lod-meta.json` 的模型：{相对路径: model_id}。
 
@@ -4408,7 +4684,9 @@ async def _stream_then_collision(relay: list) -> None:
 
 async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
                                voxel_size: Optional[float] = None,
-                               ground_y: Optional[float] = None) -> dict:
+                               ground_y: Optional[float] = None,
+                               clip_mode: str = "auto", clip_half: float = 0.0,
+                               core: Optional[dict] = None) -> dict:
     """为「地面碎片/拥挤/超大」的模型生成【合成房间碰撞】（碰撞专用、不动渲染画面）。
 
     流程：先备份现有产物(.colbak) → 用现有网格(世界系)的占地+地面层生成"地板+四周墙"空心房间
@@ -4487,15 +4765,38 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
 
     _est = None
     _est_src = ""
+    _wa = None
+    # ★ 2026-11-20：一次解码同时拿「地面」与「主区域」——自动裁剪需要点云，不能只看整包 bbox。
+    #   已有网格时 footprint 本身就是上次产物的主区域，不必再为"自动"解码一遍源（大 .sog 要分钟级）。
+    _need_core = (str(clip_mode).lower() == "auto" and core is None and b_xz_lo is None)
+    if ground_y is None or _need_core:
+        _wa = await _source_world_arrays(model_id, home, _murl, ())
     if ground_y is None:
         # 真源优先：地面高从**当前源点云**估。只有源解不动时才退回"读现网格"——
         # 现网格往往正是本次要覆盖的产物，从它反推等于用自己的旧结果当依据（-0.4m 就是这么锁死的）。
-        _est = await estimate_source_floor_y(model_id, home, _murl, ())
+        if _wa:
+            try:
+                import numpy as _np
+                xs, ys, zs = _wa["xs"], _wa["ys"], _wa["zs"]
+                _xlo, _xhi = _np.percentile(xs, [2, 98])
+                _zlo, _zhi = _np.percentile(zs, [2, 98])
+                _cam_now = _wa.get("cam")
+                _est = pick_floor_world_y(ys, float(_xlo), float(_xhi), float(_zlo), float(_zhi),
+                                          xs, zs, (_cam_now[1] if _cam_now else None), 2.0)
+            except Exception as _e:  # noqa: BLE001
+                logger.warning(f"[collision] {model_id} 源地面估计失败: {str(_e)[:120]}")
         _est_src = "源点云"
         if _est is None:
             _cam_now = await _saved_camera(model_id)
             _est = _grid_floor_est(_cam_now)
             _est_src = "现网格回退"
+    # 主区域统计（仅 auto，且没有现网格 footprint）：与地面估计共用同一次解码；给不出点云时退回"不裁"。
+    if core is None and _need_core and _wa:
+        try:
+            _pts_xz = [(p[0], p[2]) for p in _wa.get("points") or ()]
+            core = core_region_xz(_pts_xz)
+        except Exception:  # noqa: BLE001
+            core = None
     if ground_y is not None:
         floor_y = float(ground_y)
         _floor_src = "ground_y(用户手填)"
@@ -4540,6 +4841,45 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
     else:
         b_lo = [b_lo[0], floor_y, b_lo[2]]
         b_hi = [b_hi[0], floor_y + wall_h, b_hi[2]]
+    # ★ 2026-11-20（方案 A）：房间只覆盖「真正可走的主区域」——只保留地面以上空间，
+    #   水平按 clip_mode 收紧。200×232m 的空地会把核显预算吃光（体素被迫放大到 0.39m）。
+    _clip_info = {"mode": str(clip_mode).lower(), "applied": False,
+                  "core": ({k: core.get(k) for k in ("lo", "hi", "extent", "all_extent",
+                                                     "area_m2", "area_ratio", "cell") if k in core}
+                           if isinstance(core, dict) else None)}
+    try:
+        _cm = str(clip_mode).lower()
+        if _cm == "manual" and float(clip_half) > 0:
+            _cx = (float(b_lo[0]) + float(b_hi[0])) / 2.0
+            _cz = (float(b_lo[2]) + float(b_hi[2])) / 2.0
+            b_lo[0], b_hi[0] = max(float(b_lo[0]), _cx - float(clip_half)), min(float(b_hi[0]), _cx + float(clip_half))
+            b_lo[2], b_hi[2] = max(float(b_lo[2]), _cz - float(clip_half)), min(float(b_hi[2]), _cz + float(clip_half))
+            _clip_info["applied"] = True
+        elif _cm == "auto" and isinstance(core, dict):
+            _ex, _ez = (core.get("extent") or [0, 0])[:2]
+            _ax, _az = (core.get("all_extent") or [0, 0])[:2]
+            _ratio = float(core.get("area_ratio") or 1.0)
+            _small = (_ex <= 0.85 * max(1e-3, _ax)) or (_ez <= 0.85 * max(1e-3, _az))
+            _cam_clip = await _saved_camera(model_id)
+            _cam_in = True
+            if _cam_clip is not None:
+                _px = max(1.5, 0.06 * max(_ex, _ez))
+                _cam_in = (float(core["lo"][0]) - _px <= float(_cam_clip[0]) <= float(core["hi"][0]) + _px
+                           and float(core["lo"][1]) - _px <= float(_cam_clip[2]) <= float(core["hi"][1]) + _px)
+            if (_ratio >= 0.08 and float(core.get("area_m2") or 0) >= 1000 and _small and _cam_in):
+                _px = max(1.5, 0.06 * max(_ex, _ez))
+                b_lo[0], b_hi[0] = max(float(b_lo[0]), float(core["lo"][0]) - _px), \
+                    min(float(b_hi[0]), float(core["hi"][0]) + _px)
+                b_lo[2], b_hi[2] = max(float(b_lo[2]), float(core["lo"][1]) - _px), \
+                    min(float(b_hi[2]), float(core["hi"][1]) + _px)
+                _clip_info["applied"] = True
+        if _clip_info["applied"]:
+            logger.info(f"[collision] {model_id} 房间水平收紧({_cm})："
+                        f"{round(float(b_hi[0]) - float(b_lo[0]), 1)}×{round(float(b_hi[2]) - float(b_lo[2]), 1)}m"
+                        + (f"（主区域 {core['extent'][0]}×{core['extent'][1]}m，占整包 "
+                           f"{round(float(core['area_ratio']) * 100)}%）" if isinstance(core, dict) else ""))
+    except Exception as _e:  # noqa: BLE001 —— 收紧失败就按原占地，不影响生成
+        logger.warning(f"[collision] {model_id} 房间水平收紧失败（用原占地）: {str(_e)[:120]}")
     if res is None:
         res = 0.14
     # ★ 体素预算夹紧（防 TDR）：薄壳房间虽空，但体素总数 = 各轴格数之积；25×38m 展厅在
@@ -4594,6 +4934,23 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
             "duration_sec": round(time.time() - _t0, 1),
             "fill_strategy": "合成房间(room·碰撞专用·室内近似地面)",
             "source_kind": "synthetic_room",
+            # ★ 2026-11-20：把 room 的生效参数一起落库 —— 单模型「重建」会沿用这些值，
+            #   否则每次重建都退回默认 carve（实测会把 0.30m/连续地板的达标产物覆盖成 0.39m）。
+            "opts": {
+                **(prev.get("opts") if isinstance(prev.get("opts"), dict) else {}),
+                "room_mode": True,
+                "wall_mode": "simple",
+                "wall_h": round(float(wall_h), 3),
+                "voxel_size": round(float(res), 3),
+                "ground_y": round(float(floor_y), 3),
+                "scene_type": "indoor",
+                "fill_mode": "room",
+                "clip_mode": str(clip_mode).lower(),
+                "clip_half": round(float(clip_half), 2),
+            },
+            # ★ 2026-11-20：主区域统计/裁剪结果（界面"给你看数"）
+            "auto_region": _clip_info.get("core") or prev.get("auto_region"),
+            "clip": _clip_info,
             "room_floor_y": round(float(floor_y), 3),
             "room_floor_source": _floor_src,
             "walk_ok": verdict.get("ok", True), "walk_issues": verdict.get("issues") or [],
@@ -4616,6 +4973,7 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
             "floor_src": _floor_src,
             "voxel_size": float(res), "sec": round(time.time() - _t0, 1),
             "continuity": m.get("floor_continuity"), "size_bytes": size_bytes,
+            "auto_region": _clip_info.get("core"), "clip": _clip_info,
             # ★ 2026-11-07 只读度量：室内阻挡率（合成房间应≈0，真实几何应>0）
             "interior_obstacle_ratio": m.get("interior_obstacle_ratio")}
 
@@ -4623,6 +4981,9 @@ async def build_room_collision(model_id: str, *, wall_h: float = 3.0,
 def _read_model_url_sync(model_id: str) -> Optional[str]:
     """同步读 model_url（仅用于在 async DB 查询前估算 home，失败返回 None）。"""
     try:
+        # ★ 2026-11-20 审查：本模块没有模块级 `_db` ⇒ 原实现每次都 NameError 被 except 吞掉，
+        #   恒返回 None（静默失效）。改从统一存储层取只读连接。
+        from app.services.models_storage import _db
         c = _db(True)
         c.row_factory = __import__("sqlite3").Row
         try:
@@ -4749,6 +5110,19 @@ async def build_hybrid_collision(model_id: str, *, voxel_size: Optional[float] =
         _irot = [_props.index(f"rot_{i}") for i in range(4)]
         _isca = [_props.index(f"scale_{i}") for i in range(3)]
         _iop = _props.index("opacity")
+        _end = hi + nv * recw * 4
+        if _end > len(raw):
+            # ★★ 2026-11-20（实测 某厂车间：头声明 200000×59×4=47,200,000，文件数据区 47,200,001）
+            #   尾部多/少字节会让 numpy 报 "buffer size must be a multiple of element size"，
+            #   整条混合碰撞直接判 source 不可用。按实际可读整行数截断，丢掉末尾残缺行即可。
+            _nv2 = (len(raw) - hi) // (recw * 4)
+            if _nv2 <= 0:
+                return {"ok": False, "reason": "ply_truncated",
+                        "err": f"header nv={nv}, recw={recw}, 数据区仅 {len(raw)-hi} 字节"}
+            logger.warning(
+                f"[collision] PLY 行数修正 {nv} → {_nv2}"
+                f"（数据区 {len(raw)-hi}，差 {len(raw)-_end} 字节）")
+            nv = _nv2
         arr = _np.frombuffer(raw[hi:hi + nv * recw * 4], dtype="<f4").reshape(nv, recw).copy()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "reason": "ply_parse_failed", "err": str(e)[:160]}
@@ -5142,10 +5516,50 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
                 await _store_probe(row.id, probe)
         except Exception as _e:  # noqa: BLE001
             logger.warning(f"[collision] {row.id[:8]} 探针结论回写失败（列表会继续显示过期结论）: {type(_e).__name__}: {_e}")
+    _lod_owners = await _converted_meta_owners()
     for row, probe in zip(rows, probes):
         model_url = row.model_url or ""
         d = home_dir(row.id, model_url)
         rel = home_rel(row.id, model_url)
+        if d is None or rel is None:
+            # ★★ 2026-11-20（用户实锤「已转 LOD 仍被判定 shared_dir、又调度一次 2h 流式」）：
+            #   「转 LOD」成功只回写 stream_url / 或回写存在几十秒窗口；只拿 model_url 判独占
+            #   会把已建好的模型误判 shared_dir ⇒ 重复调度流式。这里先看本模型的 LOD 产物：
+            #   stream_url 指向 converted/<stem>/lod-meta.json、归属本模型、且分块真实完整
+            #   ⇒ 直接用该独占目录建碰撞，绝不重复转流式。
+            _srel = url_rel(getattr(row, "stream_url", "") or "")
+            if not (_srel.startswith("converted/") and _srel.endswith("/lod-meta.json")):
+                # ★ stream_url 列可能只存 'streaming' 标记（本项目历史写法）⇒ 两级反查：
+                #   ① 归属表里声明为本模型的；② 按源文件名推断 converted/<stem>/lod-meta.json
+                #   （与 relay 的目录约定同源，且要求「无人认领或认领者就是本模型」防张冠李戴）。
+                for _k, _v in _lod_owners.items():
+                    if _v == str(row.id) and _k.endswith("/lod-meta.json"):
+                        _srel = _k
+                        break
+                if not (_srel.startswith("converted/") and _srel.endswith("/lod-meta.json")):
+                    try:
+                        from app.services.auto_convert import model_url_to_abs
+                        _abs0 = model_url_to_abs(model_url)
+                        if _abs0:
+                            _stem0 = os.path.splitext(os.path.basename(_abs0))[0]
+                            _key0 = f"converted/{_stem0}/lod-meta.json"
+                            if _lod_owners.get(_key0) in (None, str(row.id)) and _lod_product_complete(f"converted/{_stem0}"):
+                                _srel = _key0
+                    except Exception:  # noqa: BLE001
+                        pass
+            if (_srel.startswith("converted/") and _srel.endswith("/lod-meta.json")
+                    and _lod_owners.get(_srel) in (None, str(row.id))   # 无人认领=改名窗口期；他人认领=拒绝
+                    and _lod_product_complete(_srel[:-len("/lod-meta.json")])):
+                model_url = f"/static-models/{_srel}"
+                d = home_dir(row.id, model_url)
+                rel = home_rel(row.id, model_url)
+                if d is not None and rel is not None:
+                    # ★ 探针是循环前用「共享源 model_url」算的（shared_dir）⇒ 必须按修正后的
+                    #   LOD 目录重算，否则下面仍按旧 probe 判 shared_dir 跳过。
+                    try:
+                        probe = await asyncio.to_thread(probe_collision, row.id, model_url)
+                    except Exception:  # noqa: BLE001
+                        pass
         if d is None or rel is None:
             # ★ 2026-10-30 用户口径：这类模型「上传后应先转流式/LOD 形成独立目录，再生成碰撞体」。
             #   这里自动先排队做流式/LOD，并在 metadata 打 collision.pending 标记 ⇒ 转换完成后
@@ -5186,7 +5600,9 @@ async def submit_collision_batch(model_ids: list, force: bool = False,
             row.id, d, rel, model_url, probe, row.name,
             (row.model_url_fallback or "",
              (row.metadata_json or {}).get("original_url") if isinstance(row.metadata_json, dict) else ""),
-            o,
+            # ★ 2026-11-20：请求没带 opts 时传 None，让 _collision_task 沿用该模型上次落库参数；
+            #   此前传的是 sanitize_opts(None) 的全量默认值 ⇒ 「沿用上次」分支永远不触发。
+            (opts if isinstance(opts, dict) and opts else None),
         ))
         # ★ 2026-10-30：提交即落库探针结果 —— 让列表/弹窗在「生成中」就能看到
         #   水平占地等关键指标（此前要等生成完成写 metadata 才有值，用户只能看到"待分析"）。

@@ -152,11 +152,28 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     saveDrafts(drafts);
   }, [items]);
   const [cursor, setCursor] = useState(0);
+  // 队列横排：选中的模型自动滚到可视中心（用户实锤：最右侧的模型被裁在边缘看不见）
+  const queueRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const wrap = queueRef.current;
+    if (!wrap) return;
+    const el = wrap.querySelector<HTMLElement>(`[data-queue-idx="${cursor}"]`);
+    if (!el) return;
+    const left = el.offsetLeft - Math.max(0, (wrap.clientWidth - el.clientWidth) / 2);
+    wrap.scrollTo({ left: Math.max(0, left), behavior: 'smooth' });
+  }, [cursor, step]);
   const [device, setDevice] = useState<DeviceMode>('pc');
   const [busy, setBusy] = useState('');
   const [collisionTier, setCollisionTier] = useState<'fast' | 'standard' | 'fine'>('standard');
   /** 填充模式：auto=按场景自动（默认）/room=只做室内地面/outdoor=室外/none=不做地面填充 */
   const [collisionFill, setCollisionFill] = useState<'auto' | 'room' | 'outdoor' | 'none'>('auto');
+  /** 墙体方案：simple=轻量合成房间（默认，GPU 最省）/ real=真实几何墙体（贴合但更吃 GPU） */
+  const [collisionWall, setCollisionWall] = useState<'simple' | 'real'>('simple');
+  /** 水平范围：auto=自动主区域（默认）/ manual=手填半宽 / off=整包 */
+  const [collisionClip, setCollisionClip] = useState<'auto' | 'manual' | 'off'>('auto');
+  const [collisionClipHalf, setCollisionClipHalf] = useState<number>(60);
+  /** 可走层高度：竖直只保留地面以上这么多（裁掉高空线缆/塔架） */
+  const [collisionWalkH, setCollisionWalkH] = useState<number>(4);
   /** 光标 ref（消息回调里读最新光标，避免闭包旧值） */
   const cursorRef = useRef(0);
   /** 提交后的碰撞批次跟踪（前端轮询显示进度，避免"点了没动静"） */
@@ -261,6 +278,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
   const resetAll = useCallback((): void => {
     setStep(0); setItems([]); setCursor(0); setDevice('pc'); setBusy('');
     setCollisionTier('standard'); setCollisionFill('auto');
+    setCollisionWall('simple'); setCollisionClip('auto'); setCollisionClipHalf(60); setCollisionWalkH(4);
     setApproveOnPublish(true); setShowInGallery(false); setShowInMobile(false); setShowOnHomepage(false);
     setEditTool('none'); setPendingPose(null);
   }, []);
@@ -577,7 +595,15 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       let paused = false;
       const skippedNames: string[] = [];
       for (const grp of groups.values()) {
-        const opts: Record<string, unknown> = { voxel_size: voxelSize, fill_mode: grp.fill };
+        const opts: Record<string, unknown> = {
+          voxel_size: voxelSize,
+          fill_mode: grp.fill,
+          // ★ 上传时就把「碰撞范围」定好（方案 A）：默认轻量房间 + 自动主区域 + 可走层 4m
+          wall_mode: collisionWall,
+          clip_mode: collisionClip,
+          walk_height: collisionWalkH,
+        };
+        if (collisionClip === 'manual') opts.clip_half = collisionClipHalf;
         if (grp.g != null) opts.ground_y = grp.g;
         const res = await modelApi.buildCollision(grp.ids, { force: false, opts });
         const body = res?.data as {
@@ -718,6 +744,20 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
   /** 当前显示/待保存的姿态（未保存优先） */
   const poseNow = pendingPose ?? cur?.transform ?? ENGINE_BASELINE;
+  /** 手动输入姿态（度/米）：只改暂存并实时推给预览，点「保存坐标」才落库 */
+  const setPoseAxis = (kind: 'rotation' | 'position', axis: number, v: number | null): void => {
+    if (v == null || !Number.isFinite(Number(v))) return;
+    const base = pendingPose ?? cur?.transform ?? ENGINE_BASELINE;
+    const next: PoseDeg = {
+      ...base,
+      rotation: [...base.rotation] as [number, number, number],
+      position: [...base.position] as [number, number, number],
+    };
+    next[kind][axis] = Number(v);
+    setPendingPose(next);
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'wb:model-transform', content: { rotation: next.rotation, position: next.position } }, '*');
+  };
 
   // 用 effect 同步最新姿态（res/refs 规则不允许渲染期写 ref）
   useEffect(() => { poseRef.current = poseNow; }, [poseNow]);
@@ -778,7 +818,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     setStep(2);
   };
 
-  const footer = step === 1 ? null : (
+  // ★ 2026-11-20：预览步骤也恢复弹框 footer（此前被置 null，按钮挪到右侧面板 ⇒ 矮屏被海报挤没）。
+  //   队列在 body 内、footer 在 body 外，各占各的高度，不再互相遮挡；各步 footer 按钮本就按 step 分支。
+  const footer = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {step === 0 && tf('支持多选；大文件在后台转换，可随时关闭稍后续传')}
@@ -844,8 +886,11 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       destroyOnHidden
       styles={{
         body: {
+          // ★ 2026-11-20：预览步骤必须给 footer 留出位置——此前 `100vh - 226px` 在 720/768 高
+          //   屏幕把 footer 挤成 0 高（上一步/保存并下一个看不见），队列看起来像"盖住"了底部。
+          //   现按可用高度算：至少 320，最多 640；footer/队列各占各的，不再重叠。
           height: step === 1
-            ? 'calc(100vh - 226px)'
+            ? 'max(320px, min(640px, calc(100vh - 300px)))'
             : step === 3
               ? `${Math.min(720, 236 + Math.max(1, items.length) * 72)}px`
               : 'auto',
@@ -972,7 +1017,8 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
             <div style={{ display: 'flex', gap: 12, flex: 1, minHeight: 0 }}>
               {/* 画布 */}
-              <div style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: 8, padding: 8, overflow: 'auto' }}>
+              {/* ★ 2026-11-20：预览画布无边距（去掉 8px 内边距/描边），画面居中并占满可用区域 */}
+              <div style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#000', borderRadius: 8, padding: 0, overflow: 'auto' }}>
                 {/* 画布左上角浮层：设备切换 + 重载 + 视口（不占画布外高度） */}
                 <div style={{ position: 'absolute', left: 10, top: 10, zIndex: 5, display: 'flex', alignItems: 'center', gap: 6, padding: '3px 6px', borderRadius: 8, background: 'rgba(255,255,255,.95)', border: '1px solid #eef0f3', boxShadow: '0 1px 3px rgba(0,0,0,.08)' }}>
                   <Segmented
@@ -1034,7 +1080,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     ref={iframeRef}
                     src={previewSrc}
                     title={tf('预览')}
-                    style={{ border: 0, borderRadius: 6, background: '#000', flex: 'none', ...frameBox }}
+                    style={{ border: 0, borderRadius: 0, background: '#000', flex: 'none', ...frameBox }}
                     allow="xr-spatial-tracking; fullscreen"
                     onLoad={() => {
                       // 无论是否进编辑态，都把「模型贴地高度」测出来存好（第 3 步碰撞地面一键引用）
@@ -1072,21 +1118,48 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                     {pendingPose && <Tag color="orange" style={{ marginInlineEnd: 0 }}>{tf('未保存')}</Tag>}
                     <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 'auto' }}>{categoryLabel(cur?.category)}</Typography.Text>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+                  {/* 旋转 XYZ：工具拖拽会回填；也支持直接输入微调（度），输入即预览、保存坐标才落库 */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                     {(['X', 'Y', 'Z'] as const).map((label, axis) => (
-                      <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '1px 8px', border: '1px solid #f0f0f0', borderRadius: 6, background: '#fafafa' }}>
+                      <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '0 4px', border: '1px solid #f0f0f0', borderRadius: 6, background: '#fafafa' }}>
                         <span style={{ color: '#8c8c8c', fontSize: 12 }}>{label}</span>
-                        <span data-axis={label} style={{ fontSize: 13 }}>{Math.round(poseNow.rotation[axis] * 10) / 10}</span>
+                        <InputNumber
+                          size="small"
+                          variant="borderless"
+                          controls={false}
+                          data-axis={label}
+                          precision={1}
+                          step={0.1}
+                          style={{ width: 62 }}
+                          value={Math.round(poseNow.rotation[axis] * 10) / 10}
+                          onChange={(v) => setPoseAxis('rotation', axis, v)}
+                        />
                         <span style={{ color: '#bfbfbf', fontSize: 12 }}>°</span>
                       </div>
                     ))}
                   </div>
-                  {(poseNow.position[0] !== 0 || poseNow.position[1] !== 0 || poseNow.position[2] !== 0) && (
-                    <div data-pos style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 12, color: '#8c8c8c' }}>
-                      <span>{tf('位移')}</span>
-                      <span>{poseNow.position.map((v) => (Math.round(v * 100) / 100).toFixed(2)).join(' / ')} m</span>
+                  {/* 位移 XYZ：移动工具拖拽回填；同样支持手动输入微调（米） */}
+                  <div data-pos style={{ marginTop: 6 }}>
+                    <div style={{ fontSize: 12, color: '#8c8c8c' }}>{tf('位移 (m)')}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                      {(['X', 'Y', 'Z'] as const).map((label, axis) => (
+                        <div key={label} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 2, padding: '0 4px', border: '1px solid #f0f0f0', borderRadius: 6, background: '#fafafa' }}>
+                          <span style={{ color: '#8c8c8c', fontSize: 12 }}>{label}</span>
+                          <InputNumber
+                            size="small"
+                            variant="borderless"
+                            controls={false}
+                            data-pos-axis={label}
+                            precision={2}
+                            step={0.05}
+                            style={{ width: '100%', minWidth: 0 }}
+                            value={Math.round(poseNow.position[axis] * 100) / 100}
+                            onChange={(v) => setPoseAxis('position', axis, v)}
+                          />
+                        </div>
+                      ))}
                     </div>
-                  )}
+                  </div>
                   <Space size={6} style={{ marginTop: 8 }}>
                     <Button size="small" type="primary" disabled={!pendingPose} onClick={() => {
                       if (pendingPose) { void applyTransform(pendingPose); setPendingPose(null); }
@@ -1138,16 +1211,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                   </div>
                   <div
                     onClick={() => { if (cur?.posterDataUrl || cur?.posterUrl) setPosterOpen(true); }}
-                    style={{ marginTop: 6, width: '100%', flex: 1, minHeight: 240, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'grid', placeItems: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
+                    style={{ marginTop: 6, width: '100%', flex: '1 1 0', minHeight: 80, borderRadius: 8, border: '1px solid #f0f0f0', background: '#fafafa', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: (cur?.posterDataUrl || cur?.posterUrl) ? 'zoom-in' : 'default' }}
                   >
                     {(cur?.posterDataUrl || cur?.posterUrl)
-                      ? <img src={cur.posterDataUrl || cur.posterUrl} alt="poster" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                      // ★ 高度用 maxHeight（不是 height:100%）：grid/auto 行高会把 768×768 按宽度撑到 276 高，
+                      //   矮屏只露出头部。flex + max 约束才能整图缩放进框。
+                      ? <img src={cur.posterDataUrl || cur.posterUrl} alt="poster" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
                       : <span style={{ fontSize: 12, color: '#bfbfbf' }}>{cur?.posterSaved ? tf('已保存') : tf('未抓拍（点上方按钮）')}</span>}
-                  </div>
-                  {/* 保存 / 下一步：放在海报正下方（不再放弹框 footer） */}
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flex: 'none', paddingTop: 4 }}>
-                    <Button size="small" onClick={goPrevModel}>{cursor > 0 ? tf('上一个模型') : tf('上一步')}</Button>
-                    <Button size="small" type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
                   </div>
                 </div>
               )}
@@ -1155,13 +1225,14 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
             {/* 队列（底部横排，不挤压画布宽度） */}
             {!previewMax && (
-              <div style={{ flex: 'none', display: 'flex', gap: 8, overflowX: 'auto', border: '1px solid #f0f0f0', borderRadius: 8, padding: '6px 8px', background: '#fff' }}>
+              <div ref={queueRef} style={{ flex: 'none', display: 'flex', gap: 8, overflowX: 'auto', border: '1px solid #f0f0f0', borderRadius: 8, padding: '6px 8px', background: '#fff' }}>
                 <span style={{ flex: 'none', fontSize: 12, color: '#8c8c8c', alignSelf: 'center', paddingRight: 2 }}>
                   {tf('队列')} {items.length}
                 </span>
                 {items.map((it, i) => (
                   <div
                     key={it.key}
+                    data-queue-idx={i}
                     onClick={() => {
                       if (cur && cur.key !== it.key) {
                         if (blockIfDirty()) return;
@@ -1351,7 +1422,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                 },
               ]}
             />
-            <div style={{ width: 264, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px' }}>
+            <div style={{ width: 292, flex: 'none', border: '1px solid #f0f0f0', borderRadius: 8, padding: '10px 12px', overflow: 'auto' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                 <b style={{ fontSize: 13 }}>{tf('碰撞参数')}</b>
                 <Tag color={collisionTargets.length ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>{tf('已选')} {collisionTargets.length}</Tag>
@@ -1377,6 +1448,54 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                   { value: 'outdoor', label: tf('室外地形') },
                   { value: 'none', label: tf('不填充（只用真实几何）') },
                 ]}
+              />
+              <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>
+                {tf('墙体方案')}
+                <Tooltip title={tf('轻量：合成房间/地板（空壳，展品不挡路，GPU 最省，默认）；真实：用真实几何体素化（贴合墙/设备，但 GPU 重，弱显卡可能跑不动）。两种都必须通过行走验收。')}>
+                  <InfoCircleOutlined style={{ color: '#bfbfbf', marginLeft: 4 }} />
+                </Tooltip>
+              </div>
+              <Segmented
+                size="small"
+                block
+                value={collisionWall}
+                onChange={(v) => setCollisionWall(v as 'simple' | 'real')}
+                options={[{ label: tf('轻量·房间'), value: 'simple' }, { label: tf('真实墙体'), value: 'real' }]}
+              />
+              <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>
+                {tf('范围（水平）')}
+                <Tooltip title={tf('自动：统计点云最密主区域，只保留真正可走的部分（推荐，能腾出体素预算让地面更贴合）；全图：不裁；手动：绕模型中心按半宽裁成正方形。')}>
+                  <InfoCircleOutlined style={{ color: '#bfbfbf', marginLeft: 4 }} />
+                </Tooltip>
+              </div>
+              <Segmented
+                size="small"
+                block
+                value={collisionClip}
+                onChange={(v) => setCollisionClip(v as 'auto' | 'manual' | 'off')}
+                options={[{ label: tf('自动主区域'), value: 'auto' }, { label: tf('全图'), value: 'off' }, { label: tf('手动'), value: 'manual' }]}
+              />
+              {collisionClip === 'manual' && (
+                <InputNumber
+                  size="small"
+                  style={{ width: '100%', marginTop: 4 }}
+                  min={5} max={500} step={5} addonAfter="m"
+                  value={collisionClipHalf}
+                  onChange={(v) => setCollisionClipHalf(v ?? 60)}
+                />
+              )}
+              <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>
+                {tf('可走层高度')}
+                <Tooltip title={tf('竖直只保留地面以上这么多米，裁掉高空线缆/塔架。大车间被 46m 高噪声撑到 0.39m 体素时，收到 4~5m 就能回到 0.20~0.25m。')}>
+                  <InfoCircleOutlined style={{ color: '#bfbfbf', marginLeft: 4 }} />
+                </Tooltip>
+              </div>
+              <InputNumber
+                size="small"
+                style={{ width: '100%' }}
+                min={1.7} max={8} step={0.5} addonAfter="m"
+                value={collisionWalkH}
+                onChange={(v) => setCollisionWalkH(v ?? 4)}
               />
               <div style={{ fontSize: 12, color: '#8c8c8c', margin: '8px 0 4px' }}>
                 {tf('地面高度（逐个模型，留空=自动判断）')}
