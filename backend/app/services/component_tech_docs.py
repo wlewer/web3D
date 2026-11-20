@@ -279,12 +279,16 @@ TECH_DOC_SEEDS = [
                 {"path": "backend/static/supersplat-viewer26/mods/m15-wb-skeleton.js", "role": "quad 四层状态机、相位回传、__wbSkeleton"},
                 {"path": "backend/static/supersplat-viewer26/mods/m27-wb-octree-fx.js", "role": "LOD 四层 uniform、replay 演出、揭幕像素闸门"},
                 {"path": "backend/static/supersplat-viewer26/mods/m14-wb-core.js", "role": "四层时间轴/水位驱动"},
+                {"path": "backend/static/supersplat-viewer26/mods/m33-wb-stage-look.js", "role": "分级调色独立层（相位类→canvas filter；registerEffect 扩展点；?wblook=0 关闭）"},
             ],
             "points": [
                 "quad 相位链 L1（微尘）→ L2（填充）→ L4（满量），skelScale/colorMix 单调推进，done=true 收尾。",
                 "LOD 首次揭幕不跑 replay（用户看模型不需要演出），STATE.progress 直接 1；但切图案/手动重播仍 replay（L2→L4）。",
                 "LOD 揭幕前必须过「画布中心 256×160 有非黑像素」闸门；coarseReady/父页淡出/replay 都在闸门之后。",
                 "跳过 replay 时必须给 TL 中性安全阀（tone/colorMix/skelScale=1），否则灰屏+彩色硬颗粒。",
+                "★ 2026-11-20 四层签名定稿（形/量/色/实）：L1 冷灰稀疏微尘（grayscale .55、不上色）；L2 中性提亮+体积填充+轻暗角（brightness 1.16）；L3 全彩颗粒+近处先显色（saturate 1.45 / brightness 1.55、点径×1.15）；L4 自然色写实+视深近亮远暗+细颗粒（skelScale 0.93）+柔光暗角+胶片噪点。同机位实测：L2 均亮7.4/饱和0.054/彩像素0.8% → L3 13.1/0.200/3.6% → L4 135.6/0.385/49.2%。",
+                "★ 已知边界（2026-11-20 实测）：LOD 首次揭幕与切图案重播都从 L2 起跑，L1 只在 quad（非 LOD SOG）路线出现；要 LOD 也演 L1 需单独开 replay L1 段（成本：揭幕多等一段演出）。",
+                "★ 2026-11-20 观感层独立化（m33-wb-stage-look）：相位调色从 index.css 收进独立 mod，读 body 的 wb-l1..l4 契约、写 canvas 内联 filter，官方升级覆盖 index.css 不影响；扩展点 __wbStageLook.registerEffect / setPreset，?wblook=0 关闭。L4 改为 contrast1.18/brightness0.97/saturate1.10：雕像饱和 0.136→0.172、室内 0.385→0.439；L3 室内 13.1/0.200/3.6% 与改动前逐位一致（零回归）。",
             ],
             "pitfalls": [
                 {
@@ -299,15 +303,24 @@ TECH_DOC_SEEDS = [
                     "fix": "pushUniforms 中性安全阀 + 显式钉 L4 终态",
                     "date": "2026-11-19",
                 },
+                {
+                    "symptom": "给 L2/L3 加「按包围盒压暗背景」后，室内模型整体变暗（鹅绒羽绒服 L3 均亮 13.1→7.0）",
+                    "cause": "LOD 的 __wbSceneBound 常是 tree.bound 粗盒（实测半展 35×35×28m）；相机在盒内 ⇒ 投影不可用或覆盖过小，聚光把房间墙面地板一起压暗",
+                    "fix": "撤销背景压暗（默认关闭并移除 DOM 覆盖层），只保留分级调色；若将来要聚光，必须先拿到紧致内容盒（__wbFitTight 仅统计值、且不保证存在）并做「相机在盒内」判据",
+                    "date": "2026-11-20",
+                },
             ],
             "verify": [
                 "node scripts/_probe-quad-phases.mjs    # SOG：应出现 L1 → L2 → L4",
                 "node scripts/_probe-lod-replay.mjs     # LOD 切图案：应出现 L2 → L4",
                 "node scripts/_probe-lod-poster-pick.mjs --match=文莱",
+                "node scripts/_probe-l1l4-ladder.mjs    # 逐相位取帧（LOD 从 L2 起）",
+                "node scripts/_measure-ladder.mjs       # 三帧均亮/饱和/彩像素占比",
+                "node scripts/_probe-stage-look.mjs     # 调色层状态 + 控制台零报错",
                 "node scripts/viewer26-pick-guard.mjs",
             ],
-            "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。",
-            "version_stamp": "20261119h",
+            "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。调色层 m33 与引擎无耦合（只读相位类），官方升级替换 index.css 不会破坏本层。",
+            "version_stamp": "20261120d（m12/父页）；m33=20261120a",
         },
     },
     {
