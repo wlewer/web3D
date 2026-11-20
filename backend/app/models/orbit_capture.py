@@ -57,6 +57,8 @@ class OrbitCaptureProfile(Base):
     starred = Column(Boolean, nullable=False, default=False)
     starred_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, default=1, comment="乐观锁")
+    # 软删墓碑：跨设备同步时用于删除旧设备上的副本，避免“删了又被传回来”
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

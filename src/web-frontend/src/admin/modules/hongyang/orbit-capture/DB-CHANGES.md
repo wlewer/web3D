@@ -6,7 +6,7 @@
 ## 0. 一句话结论
 
 - 新增 **2 张表**：`orbit_capture_profiles`、`orbit_capture_user_state`
-- 新增 **6 个接口**：`/api/v1/orbit-capture/profiles*`、`/api/v1/orbit-capture/state`
+- 新增 **7 个接口**：`/api/v1/orbit-capture/profiles*`（含墓碑）、`/api/v1/orbit-capture/state`
 - **不改任何既有表/列**，**不需要 Alembic 迁移**：由现有启动 `schema_sync` 的 `Base.metadata.create_all` 自动建表
 - 不需要新增环境变量；沿用现有 `get_current_user` 鉴权
 
@@ -35,6 +35,7 @@ CREATE TABLE orbit_capture_profiles (
     starred BOOLEAN NOT NULL,
     starred_at TIMESTAMP WITH TIME ZONE,
     version INTEGER NOT NULL,
+    deleted_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE,
     updated_at TIMESTAMP WITH TIME ZONE,
     PRIMARY KEY (id)
@@ -44,6 +45,7 @@ CREATE UNIQUE INDEX ix_orbit_capture_profile_owner_model
 CREATE INDEX ix_orbit_capture_profiles_created_by ON orbit_capture_profiles (created_by);
 CREATE INDEX ix_orbit_capture_profiles_tenant_id ON orbit_capture_profiles (tenant_id);
 CREATE INDEX ix_orbit_capture_profile_tenant ON orbit_capture_profiles (tenant_id, created_by);
+CREATE INDEX ix_orbit_capture_profiles_deleted_at ON orbit_capture_profiles (deleted_at);
 
 CREATE TABLE orbit_capture_user_state (
     id VARCHAR(36) NOT NULL,
@@ -72,6 +74,7 @@ CREATE INDEX ix_orbit_capture_user_state_tenant_id ON orbit_capture_user_state (
 | profiles | `poster_data/gallery_data` | 最新海报/网格 dataURL（最多 8 张），不存历史图片 |
 | profiles | `starred/starred_at` | 优质参数标记，服务端不因数量淘汰 |
 | profiles | `version` | 乐观锁；PUT 带旧 version → 409 |
+| profiles | `deleted_at` | 软删墓碑：删除后保留一行供其他设备同步删除；upsert 自动复活 |
 | user_state | `session` | options/traj/rec/recMode/gridOn（**不含模型字节**） |
 | user_state | `locks` | 3D/4D/输出字段锁数组 |
 | user_state | `client_saved_at` | 客户端保存毫秒时间，用于本地/远端新旧比较 |
@@ -82,6 +85,7 @@ CREATE INDEX ix_orbit_capture_user_state_tenant_id ON orbit_capture_user_state (
 | 方法 | 路径 | 说明 |
 |:--|:--|:--|
 | GET | `/api/v1/orbit-capture/profiles` | 当前用户档案列表（按 updated_at 倒序） |
+| GET | `/api/v1/orbit-capture/profiles/tombstones` | 当前用户已删档案墓碑（model_key + deleted_at） |
 | PUT | `/api/v1/orbit-capture/profiles` | upsert（按 created_by + model_key）；body 带 `version` 时 CAS |
 | DELETE | `/api/v1/orbit-capture/profiles/{id}` | 删除自己的档案；他人的返回 404 |
 | POST | `/api/v1/orbit-capture/profiles/{id}/star` | body `{"starred": true/false}` |
@@ -154,5 +158,7 @@ curl -H "Authorization: Bearer $TOKEN" http://<host>/api/v1/orbit-capture/profil
 ## 8. 已知边界
 
 - 同一用户多设备/多标签并发保存为“最后一次写入优先”；状态接口带 CAS，冲突会重试并覆盖，不做自动合并
+- 删除为软删墓碑（`deleted_at`），记录保留供跨设备同步；如需物理清理请由运维定期归档
+- 服务端时间统一输出 UTC ISO（带 Z），避免 SQLite naive 时间导致新旧比较偏移
 - 模型字节缓存仍只在浏览器 IndexedDB；跨设备只同步参数与图片，不传模型文件
 - 旧 localStorage 档案在首次登录时自动上传（含最新海报/网格）；如上传失败会保留本地，下次登录重试

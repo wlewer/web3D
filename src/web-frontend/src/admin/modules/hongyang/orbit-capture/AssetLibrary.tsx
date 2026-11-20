@@ -9,7 +9,7 @@
 // ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
 //   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
 import { useEffect, useMemo, useState } from 'react';
-import { Image } from 'antd';
+import { Image, message } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
   CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined,
@@ -352,8 +352,10 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
             <CheckOutlined /> {t('assets.apply')}
           </button>
           <button type="button" className="oc-assets-del" title={t('assets.delete')}
-            onClick={() => {
-              void deleteRemoteProfile(selected); // 先记下 remoteId，再删本地
+            onClick={async () => {
+              // 先等远端删除（含墓碑）成功，再删本地；失败则保留，避免服务端下次又把它同步回来
+              const ok = await deleteRemoteProfile(selected);
+              if (!ok) { message.warning(t('assets.deleteRemoteFail')); return; }
               removeProfile(selected.id);
               setProfiles(loadProfiles());
               setSelectedId('');

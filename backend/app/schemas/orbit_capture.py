@@ -98,6 +98,11 @@ class OrbitProfileOut(BaseModel):
     updated_at: Optional[str] = None
 
 
+class OrbitTombstoneOut(BaseModel):
+    model_key: str
+    deleted_at: Optional[str] = None
+
+
 class OrbitStateSave(BaseModel):
     """用户级会话 + 锁（每用户一条）"""
 

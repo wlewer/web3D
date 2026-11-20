@@ -14,6 +14,7 @@ from app.dependencies import get_current_user
 from app.models.user import User
 from app.schemas.orbit_capture import (
     OrbitProfileOut, OrbitProfileSave, OrbitStarIn, OrbitStateOut, OrbitStateSave,
+    OrbitTombstoneOut,
 )
 from app.services import orbit_capture_service as svc
 
@@ -37,6 +38,15 @@ async def upsert_profile(
 ):
     row = await svc.upsert_profile(db, user, payload)
     return svc.profile_to_out(row)
+
+
+@router.get("/profiles/tombstones", response_model=list[OrbitTombstoneOut], summary="已删除档案墓碑")
+async def list_tombstones(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rows = await svc.list_tombstones(db, user)
+    return [{"model_key": r.model_key, "deleted_at": r.deleted_at.isoformat() if r.deleted_at else None} for r in rows]
 
 
 @router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, summary="删除录制档案")

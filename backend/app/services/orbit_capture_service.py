@@ -27,7 +27,13 @@ def _owner(user: User) -> str:
 
 
 def _iso(dt: datetime | None) -> str | None:
-    return dt.isoformat() if dt else None
+    """统一输出带时区的 UTC ISO：SQLite 的 DateTime(timezone=True) 读回来常是 naive，
+    直接 isoformat 会让前端按本地时间解析，墓碑/更新时间判断整体偏移。"""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def profile_to_out(row: OrbitCaptureProfile) -> dict:
@@ -70,8 +76,26 @@ async def list_profiles(db: AsyncSession, user: User) -> list[OrbitCaptureProfil
     owner = _owner(user)
     rows = (await db.execute(
         select(OrbitCaptureProfile)
-        .where(OrbitCaptureProfile.created_by == owner)
+        .where(
+            OrbitCaptureProfile.created_by == owner,
+            OrbitCaptureProfile.deleted_at.is_(None),
+        )
         .order_by(OrbitCaptureProfile.updated_at.desc())
+    )).scalars().all()
+    return list(rows)
+
+
+async def list_tombstones(db: AsyncSession, user: User) -> list[OrbitCaptureProfile]:
+    """已删除档案的墓碑（model_key + deleted_at），供其他设备删除本地副本。"""
+    owner = _owner(user)
+    rows = (await db.execute(
+        select(OrbitCaptureProfile)
+        .where(
+            OrbitCaptureProfile.created_by == owner,
+            OrbitCaptureProfile.deleted_at.is_not(None),
+        )
+        .order_by(OrbitCaptureProfile.deleted_at.desc())
+        .limit(500)
     )).scalars().all()
     return list(rows)
 
@@ -107,6 +131,7 @@ async def upsert_profile(db: AsyncSession, user: User, payload: OrbitProfileSave
             row.starred_at = now if payload.starred else None
         row.version = int(row.version or 1) + 1
 
+    row.deleted_at = None  # 软删过的行在 upsert 时复活，避免唯一约束冲突与“删了又回来”
     row.model_name = payload.model_name
     row.kind = payload.kind
     row.hint = payload.hint
@@ -138,11 +163,14 @@ async def delete_profile(db: AsyncSession, user: User, profile_id: str) -> None:
         select(OrbitCaptureProfile).where(
             OrbitCaptureProfile.id == profile_id,
             OrbitCaptureProfile.created_by == owner,
+            OrbitCaptureProfile.deleted_at.is_(None),
         )
     )).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="档案不存在")
-    await db.delete(row)
+    # 软删：保留墓碑供其他设备同步删除；upsert 可复活
+    row.deleted_at = datetime.now(timezone.utc)
+    row.version = int(row.version or 1) + 1
     await db.commit()
 
 
@@ -152,6 +180,7 @@ async def set_starred(db: AsyncSession, user: User, profile_id: str, starred: bo
         select(OrbitCaptureProfile).where(
             OrbitCaptureProfile.id == profile_id,
             OrbitCaptureProfile.created_by == owner,
+            OrbitCaptureProfile.deleted_at.is_(None),
         )
     )).scalar_one_or_none()
     if row is None:

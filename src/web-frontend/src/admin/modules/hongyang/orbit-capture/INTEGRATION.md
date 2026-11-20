@@ -8,7 +8,7 @@
 本次新增：
 
 - **2 张表**：`orbit_capture_profiles`（模型参数档案）、`orbit_capture_user_state`（用户会话/字段锁）
-- **6 个接口**：`/api/v1/orbit-capture/profiles*`、`/api/v1/orbit-capture/state`
+- **7 个接口**：`/api/v1/orbit-capture/profiles*`（含墓碑）、`/api/v1/orbit-capture/state`
 - 后端模型/Schema/Service/API/路由注册/测试各一处
 - **不改既有表/列，不需要 Alembic**：由启动 `schema_sync` 自动建表；不需要新环境变量
 
@@ -36,7 +36,8 @@
 
 | 方法 | 路径 | 说明 |
 |:--|:--|:--|
-| GET | `/api/v1/orbit-capture/profiles` | 我的档案列表 |
+| GET | `/api/v1/orbit-capture/profiles` | 我的档案列表（不含已删） |
+| GET | `/api/v1/orbit-capture/profiles/tombstones` | 已删墓碑（其他设备据此删本地副本） |
 | PUT | `/api/v1/orbit-capture/profiles` | upsert（按 created_by + model_key；带 version 走 CAS） |
 | DELETE | `/api/v1/orbit-capture/profiles/{id}` | 删除（越权 404） |
 | POST | `/api/v1/orbit-capture/profiles/{id}/star` | 标星 |
@@ -51,6 +52,8 @@
 - 登录后：拉取远端档案/状态并与本地合并；远端更新则恢复参数与锁。
 - 录制完成：本地先落盘，再后台推服务端；失败自动降级为本地档案，不阻塞录制。
 - 旧本地档案首次登录自动上传（含最新海报/网格），失败下次重试。
+- 删除：服务端软删墓碑；其他设备同步时删除本地副本，不会复活。
+- 会话状态同时同步可视化设置、自修复开关、训练灯光偏好（按用户隔离）。
 - 模型字节缓存仍在浏览器 IndexedDB，不跨设备传输。
 
 ## 五、既有依赖（未改动）
@@ -62,10 +65,12 @@
 
 ## 六、验证基线
 
-- 后端新增测试 **5/5**：档案 CRUD/CAS、用户隔离、状态读写、401
+- 后端新增测试 **5/5**：档案 CRUD/CAS、用户隔离、状态读写、401、软删墓碑/复活
 - 前端模块单测 **93/93**；`tsc` 本模块 0 错
 - 真实链路：4D 实录 17/17；跨设备全新浏览器恢复 **7/7**（参数 4×20、档案 X Bot 80 帧、海报来自服务端）
-- 服务端落库验证：`orbit_capture_profiles` 1 行（80 帧、pass_rate=1、poster/gallery 非空）、`orbit_capture_user_state` 1 行
+- 同浏览器换账号 **7/7**：B 不继承 A 的参数/档案，切回 A 恢复
+- 跨用户接口隔离 **6/6**；删除墓碑闭环 **7/7**（旧设备不复活）
+- 服务端落库验证：profiles 含 80 帧/pass_rate=1/图片；user_state 含 `viz/prefs`
 
 ## 七、已知边界
 

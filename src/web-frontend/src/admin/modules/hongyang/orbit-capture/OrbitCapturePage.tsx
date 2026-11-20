@@ -31,7 +31,8 @@ import {
   cacheModelBytes, canonicalModelKey, fileContentKey, getCachedModel, loadSession, pinModelKey, saveSession, type OcSessionModel,
 } from './core/session';
 import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './core/persistValidation';
-import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
+import { loadVizSettings, saveVizSettings, normalizeVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
+import { userScopedKey } from './core/userScope';
 import {
   upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred, loadProfiles,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
@@ -284,11 +285,11 @@ export function OrbitCapturePage() {
    *   localStorage 记忆用户开关，尊重偏好。
    */
   const [autoFixParams, setAutoFixParams] = useState<boolean>(() => {
-    try { return localStorage.getItem('oc.autoFixParams') !== '0'; } catch { return true; }
+    try { return localStorage.getItem(userScopedKey('oc.autoFixParams')) !== '0'; } catch { return true; }
   });
   /** ★ §50 训练采集灯光（默认开）：金属去镜面+柔光，颜色视角稳定，适合 3DGS/4DGS 训练 */
   const [trainingLighting, setTrainingLighting] = useState<boolean>(() => {
-    try { return localStorage.getItem('oc.trainingLighting') !== '0'; } catch { return true; }
+    try { return localStorage.getItem(userScopedKey('oc.trainingLighting')) !== '0'; } catch { return true; }
   });
   /** 最近一次录制的自动取景修正（factor + 前后覆盖率），供录制完成后自动/一键修复使用 */
   const lastRetargetRef = useRef<{ factor: number; cover0: number; cover1: number; mode: RecMode } | null>(null);
@@ -465,7 +466,7 @@ export function OrbitCapturePage() {
       if (Object.keys(outPatch).length > 0) setOptionsState((prev) => ({ ...prev, ...outPatch }));
       if (!trainingLighting && !lockedOptionFieldsRef.current.has('trainingLighting')) {
         setTrainingLighting(true);
-        try { localStorage.setItem('oc.trainingLighting', '1'); } catch { /* noop */ }
+        try { localStorage.setItem(userScopedKey('oc.trainingLighting'), '1'); } catch { /* noop */ }
       }
     }
 
@@ -638,13 +639,23 @@ export function OrbitCapturePage() {
   const remoteStateReadyRef = useRef(false);
   const remoteStateApplyingRef = useRef(false);
   const remoteStateTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** 会影响出帧/界面效果的用户偏好，随会话一起跨设备 */
+  const uiPrefsRef = useRef({ autoFixParams, trainingLighting, viz });
+  useLayoutEffect(() => {
+    uiPrefsRef.current = { autoFixParams, trainingLighting, viz };
+  }, [autoFixParams, trainingLighting, viz]);
   const scheduleRemotePush = useCallback(() => {
     if (!remoteStateReadyRef.current || remoteStateApplyingRef.current) return;
     clearTimeout(remoteStateTimerRef.current);
     remoteStateTimerRef.current = setTimeout(() => {
       const s = liveStateRef.current;
+      const p = uiPrefsRef.current;
       void pushRemoteState(
-        { options: s.options, traj: s.traj, rec: recSettingsRef.current, recMode: s.recMode, gridOn: s.gridOn },
+        {
+          options: s.options, traj: s.traj, rec: recSettingsRef.current, recMode: s.recMode, gridOn: s.gridOn,
+          viz: p.viz,
+          prefs: { autoFix: p.autoFixParams, trainingLighting: p.trainingLighting },
+        },
         {
           traj: [...lockedFieldsRef.current],
           rig: [...lockedRigFieldsRef.current],
@@ -691,6 +702,17 @@ export function OrbitCapturePage() {
     setLockedFraming([...lockedFieldsRef.current]);
     setLockedRig([...lockedRigFieldsRef.current]);
     setLockedOptions([...lockedOptionFieldsRef.current]);
+
+    if (sess.viz && typeof sess.viz === 'object') setViz(normalizeVizSettings(sess.viz));
+    const prefs = (sess.prefs || {}) as Record<string, unknown>;
+    if (typeof prefs.autoFix === 'boolean') {
+      setAutoFixParams(prefs.autoFix);
+      try { localStorage.setItem(userScopedKey('oc.autoFixParams'), prefs.autoFix ? '1' : '0'); } catch { /* noop */ }
+    }
+    if (typeof prefs.trainingLighting === 'boolean') {
+      setTrainingLighting(prefs.trainingLighting);
+      try { localStorage.setItem(userScopedKey('oc.trainingLighting'), prefs.trainingLighting ? '1' : '0'); } catch { /* noop */ }
+    }
     setRigVer((v) => v + 1);
   }, []);
 
@@ -1031,7 +1053,7 @@ export function OrbitCapturePage() {
   const ensureTrainingLightForCapture = useCallback(() => {
     if (!trainingLighting) {
       setTrainingLighting(true);
-      try { localStorage.setItem('oc.trainingLighting', '1'); } catch { /* noop */ }
+      try { localStorage.setItem(userScopedKey('oc.trainingLighting'), '1'); } catch { /* noop */ }
       viewportRef.current?.setShowcaseLighting(null);
       message.warning(t('msg.showcaseBlocked'));
     }
@@ -2100,9 +2122,9 @@ export function OrbitCapturePage() {
         traj={traj}
         setTraj={setTrajSafe}
         autoFixParams={autoFixParams}
-        setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem('oc.autoFixParams', v ? '1' : '0'); } catch { /* noop */ } }}
+        setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem(userScopedKey('oc.autoFixParams'), v ? '1' : '0'); } catch { /* noop */ } }}
         trainingLighting={trainingLighting}
-        setTrainingLighting={(v) => { lockOptionFields(['trainingLighting']); setTrainingLighting(v); try { localStorage.setItem('oc.trainingLighting', v ? '1' : '0'); } catch { /* noop */ } }}
+        setTrainingLighting={(v) => { lockOptionFields(['trainingLighting']); setTrainingLighting(v); try { localStorage.setItem(userScopedKey('oc.trainingLighting'), v ? '1' : '0'); } catch { /* noop */ } }}
         recMode={recMode}
         framing={framing}
         framingAutoApplied={framingAutoApplied}

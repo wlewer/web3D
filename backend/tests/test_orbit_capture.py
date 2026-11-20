@@ -121,6 +121,14 @@ async def test_profile_user_isolation_and_delete(ac, db):
     app.dependency_overrides[get_current_user] = _user(USER_A)
     assert (await ac.delete(f"{PROFILES}/{a['id']}")).status_code == 204
     assert (await ac.get(PROFILES)).json() == []
+    tombstones = (await ac.get(f"{PROFILES}/tombstones")).json()
+    assert [t["model_key"] for t in tombstones] == ["file:sha256:abc123"]
+    # 再次删除同一 id → 404；upsert 复活并清墓碑
+    assert (await ac.delete(f"{PROFILES}/{a['id']}")).status_code == 404
+    revived = await ac.put(PROFILES, json=profile_payload())
+    assert revived.status_code == 200
+    assert (await ac.get(PROFILES)).json()[0]["model_key"] == "file:sha256:abc123"
+    assert (await ac.get(f"{PROFILES}/tombstones")).json() == []
 
 
 async def test_state_put_get_and_isolation(ac):
