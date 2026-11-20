@@ -1,0 +1,113 @@
+/**
+ * m34-wb-postfx.js — L4 官方后处理档位独立层（2026-11-20）
+ *
+ * 【为什么不是新写后处理】viewer 已内置官方 CameraFrame（m10 configureCamera 创建，
+ *   读 settings.json：ACES + Bloom0.2 + 锐化0.3 + 暗角0.15）。本层只**调参**，不新建链路。
+ *
+ * 【为什么只做 L4】L1-L3 的稀疏/颗粒显形已按基线验收（L3 13.1/0.200/3.6%），
+ *   全局加 Bloom/锐化会改变颗粒观感；L4 是最终写实帧，收益最大、风险最小。
+ *
+ * 【档位实测（卓别林雕像/鹅绒羽绒服，1300×762）】
+ *   E 档（Bloom0.35 + 锐化0.5 + 暗角0.2，颜色不动）：
+ *     雕像 127.3/0.172 → 125.9/0.173（色不变，高光溢出 1.0%→2.1%）
+ *     室内 132.8/0.439 → 131.9/0.439（白墙不过曝：溢出 1.6%→4.3%，远低于 B 档 6.2%）
+ *   帧耗时：雕像 23.37→23.86ms、室内 24.21→22.68ms（无退化）。
+ *
+ * 【解耦】只读相位类 wb-l4 + 运行时发现 CameraFrame（camera 组件的 framePasses[0].cameraFrame）；
+ *   找到后先抓基线值，离开 L4 原样恢复。官方升级改 CameraFrame 字段 ⇒ fail-soft 自动停用。
+ *   ?wbpostfx=0 关闭；探针 window.__wbPostFx.state()。
+ */
+(function () {
+    'use strict';
+
+    var TAG = '[wb:postfx]';
+    if (window.__wbPostFx && window.__wbPostFx.__installed) {
+        console.log(TAG + ' ↺ 已安装，跳过');
+        return;
+    }
+    if (/[?&]wbpostfx=0\b/.test(location.search)) {
+        window.__wbPostFx = { installed: false, reason: 'disabled' };
+        console.log(TAG + ' ⏸ 已通过 ?wbpostfx=0 关闭');
+        return;
+    }
+
+    var L4 = { bloom: 0.35, blurLevel: 2, sharpness: 0.5, vig: 0.2, vigInner: 0.45, vigOuter: 0.95 };
+    var cf = null;
+    var base = null;          // 首次找到 CameraFrame 时的原值
+    var inL4 = false;
+    var errLogged = false;
+
+    function findCameraFrame() {
+        try {
+            var gaf = (typeof window.getApplication === 'function') ? window.getApplication : null;
+            var app = gaf && gaf();
+            if (!app || !app.root) return null;
+            var comp = (app.root.findComponents('camera') || [])[0];
+            var pass = comp && comp.framePasses && comp.framePasses[0];
+            return (pass && pass.cameraFrame) || null;
+        } catch (e) { return null; }
+    }
+
+    function capture() {
+        base = {
+            bloom: cf.bloom.intensity, blurLevel: cf.bloom.blurLevel,
+            sharpness: cf.rendering.sharpness,
+            vig: cf.vignette.intensity, vigInner: cf.vignette.inner, vigOuter: cf.vignette.outer
+        };
+    }
+
+    function applyL4() {
+        cf.bloom.intensity = L4.bloom;
+        cf.bloom.blurLevel = L4.blurLevel;
+        cf.rendering.sharpness = L4.sharpness;
+        cf.vignette.intensity = L4.vig;
+        cf.vignette.inner = L4.vigInner;
+        cf.vignette.outer = L4.vigOuter;
+        cf.update();
+    }
+
+    function restore() {
+        if (!base) return;
+        cf.bloom.intensity = base.bloom;
+        cf.bloom.blurLevel = base.blurLevel;
+        cf.rendering.sharpness = base.sharpness;
+        cf.vignette.intensity = base.vig;
+        cf.vignette.inner = base.vigInner;
+        cf.vignette.outer = base.vigOuter;
+        cf.update();
+    }
+
+    function tick() {
+        try {
+            var ph = document.body && document.body.classList && document.body.classList.contains('wb-l4');
+            var want = !!ph;
+            var live = findCameraFrame();
+            if (!live) return;
+            if (live !== cf) { cf = live; base = null; inL4 = false; }   // 相机重建（XR/切模型）⇒ 重绑并重抓基线
+            if (!base) capture();
+            if (want === inL4) return;
+            inL4 = want;
+            // ★ 现场纪律：切换即留痕，排障能看出档位生效/恢复
+            if (inL4) { applyL4(); console.log(TAG + ' ▶ L4 后处理档：' + JSON.stringify(L4)); }
+            else { restore(); console.log(TAG + ' ↺ 离开 L4，恢复 settings.json 原值'); }
+        } catch (e) {
+            if (!errLogged) { errLogged = true; console.warn(TAG + ' ⚠️ 后处理层异常，已停用: ' + (e && e.message)); }
+        }
+    }
+
+    window.__wbPostFx = {
+        __installed: true,
+        version: '20261120a',
+        state: function () {
+            return {
+                found: !!cf, active: inL4,
+                preset: inL4 ? L4 : null,
+                base: base,
+                now: cf ? { bloom: cf.bloom.intensity, sharpness: cf.rendering.sharpness, vig: cf.vignette.intensity } : null
+            };
+        }
+    };
+
+    setInterval(tick, 100);
+    console.log(TAG + ' ✅ L4 后处理层就绪（只调官方 CameraFrame，不动链路）');
+})();

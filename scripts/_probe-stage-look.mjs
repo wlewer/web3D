@@ -38,6 +38,7 @@ const final = await f.evaluate(() => {
   const cm = (typeof window.__wbCamMgr === 'function') ? window.__wbCamMgr() : null;
   return {
     look: window.__wbStageLook && window.__wbStageLook.state ? window.__wbStageLook.state() : null,
+    postfx: window.__wbPostFx && window.__wbPostFx.state ? window.__wbPostFx.state() : null,
     filter: getComputedStyle(document.getElementById('application-canvas')).filter,
     dimOpacity: getComputedStyle(document.getElementById('wb-stage-dim') || document.body).opacity,
     bound: sb ? { c: [sb.center.x, sb.center.y, sb.center.z].map((v) => +v.toFixed(1)), h: [sb.halfExtents.x, sb.halfExtents.y, sb.halfExtents.z].map((v) => +v.toFixed(1)) } : null,

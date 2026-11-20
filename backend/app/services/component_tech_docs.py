@@ -280,6 +280,7 @@ TECH_DOC_SEEDS = [
                 {"path": "backend/static/supersplat-viewer26/mods/m27-wb-octree-fx.js", "role": "LOD 四层 uniform、replay 演出、揭幕像素闸门"},
                 {"path": "backend/static/supersplat-viewer26/mods/m14-wb-core.js", "role": "四层时间轴/水位驱动"},
                 {"path": "backend/static/supersplat-viewer26/mods/m33-wb-stage-look.js", "role": "分级调色独立层（相位类→canvas filter；registerEffect 扩展点；?wblook=0 关闭）"},
+                {"path": "backend/static/supersplat-viewer26/mods/m34-wb-postfx.js", "role": "L4 官方 CameraFrame 后处理调参（Bloom0.35/锐化0.5/暗角0.2；离开 L4 恢复原值；?wbpostfx=0）"},
             ],
             "points": [
                 "quad 相位链 L1（微尘）→ L2（填充）→ L4（满量），skelScale/colorMix 单调推进，done=true 收尾。",
@@ -289,6 +290,8 @@ TECH_DOC_SEEDS = [
                 "★ 2026-11-20 四层签名定稿（形/量/色/实）：L1 冷灰稀疏微尘（grayscale .55、不上色）；L2 中性提亮+体积填充+轻暗角（brightness 1.16）；L3 全彩颗粒+近处先显色（saturate 1.45 / brightness 1.55、点径×1.15）；L4 自然色写实+视深近亮远暗+细颗粒（skelScale 0.93）+柔光暗角+胶片噪点。同机位实测：L2 均亮7.4/饱和0.054/彩像素0.8% → L3 13.1/0.200/3.6% → L4 135.6/0.385/49.2%。",
                 "★ 已知边界（2026-11-20 实测）：LOD 首次揭幕与切图案重播都从 L2 起跑，L1 只在 quad（非 LOD SOG）路线出现；要 LOD 也演 L1 需单独开 replay L1 段（成本：揭幕多等一段演出）。",
                 "★ 2026-11-20 观感层独立化（m33-wb-stage-look）：相位调色从 index.css 收进独立 mod，读 body 的 wb-l1..l4 契约、写 canvas 内联 filter，官方升级覆盖 index.css 不影响；扩展点 __wbStageLook.registerEffect / setPreset，?wblook=0 关闭。L4 改为 contrast1.18/brightness0.97/saturate1.10：雕像饱和 0.136→0.172、室内 0.385→0.439；L3 室内 13.1/0.200/3.6% 与改动前逐位一致（零回归）。",
+                "★ 2026-11-20 后处理探测（m34）：viewer 本就有官方 CameraFrame（m10 configureCamera 创建，settings.json = ACES+Bloom0.2+锐化0.3+暗角0.15，WebGPU）。L4 只调 Bloom0.35/锐化0.5/暗角0.2：锐度 Laplacian 雕像 378.7→436.4（+15%）、室内 80.5→91.8（+14%）；帧耗时 23.37→23.86ms / 24.21→22.68ms（无退化）。全局强档（grading sat1.14）会让室内白墙溢出 1.6%→6.2%，故只在 L4、且颜色仍由 m33 管。",
+                "★ 顶尖路线实测结论：L4 实渲染 248 万/269 万点（92%），糊的根因是采集密度而非 LOD 选级；TAA 开启后静帧更糊（+1.2ms/帧）否决；NEUTRAL 色调偏暗（均亮 127→104）否决。要继续上探只能走采集端（6~10M 点/更好曝光）、hero 静帧 2× 离屏超采样、或等官方 WebGPU 后处理升级；纯前端调参已接近上限。",
             ],
             "pitfalls": [
                 {
@@ -304,6 +307,12 @@ TECH_DOC_SEEDS = [
                     "date": "2026-11-19",
                 },
                 {
+                    "symptom": "改了后处理参数，截图却还是旧画面（A/B 两组数据一模一样）",
+                    "cause": "L4 是 m10 的按需渲染（autoRender=false）：改 CameraFrame 字段后没有出帧，Playwright 截到的是上一帧；且参数是在下一档才被渲染出来，形成「落后一档」假象",
+                    "fix": "取帧前强制 `app.renderNextFrame=true` 连出 6~10 帧再截图（_probe-cfx-tune.mjs 的 renderN；台阶探针 shot() 同改）；只认强制出帧后的数据",
+                    "date": "2026-11-20",
+                },
+                {
                     "symptom": "给 L2/L3 加「按包围盒压暗背景」后，室内模型整体变暗（鹅绒羽绒服 L3 均亮 13.1→7.0）",
                     "cause": "LOD 的 __wbSceneBound 常是 tree.bound 粗盒（实测半展 35×35×28m）；相机在盒内 ⇒ 投影不可用或覆盖过小，聚光把房间墙面地板一起压暗",
                     "fix": "撤销背景压暗（默认关闭并移除 DOM 覆盖层），只保留分级调色；若将来要聚光，必须先拿到紧致内容盒（__wbFitTight 仅统计值、且不保证存在）并做「相机在盒内」判据",
@@ -317,10 +326,13 @@ TECH_DOC_SEEDS = [
                 "node scripts/_probe-l1l4-ladder.mjs    # 逐相位取帧（LOD 从 L2 起）",
                 "node scripts/_measure-ladder.mjs       # 三帧均亮/饱和/彩像素占比",
                 "node scripts/_probe-stage-look.mjs     # 调色层状态 + 控制台零报错",
+                "node scripts/_probe-cfx-tune.mjs       # 后处理 A/B（强制出帧；锐度/饱和/溢出/帧耗时）",
+                "node scripts/_probe-lod-detail.mjs     # LOD 实渲染点数与点位（判断是否资产上限）",
+                "node scripts/_probe-taa.mjs            # TAA 可用性与帧耗时（当前结论：不用）",
                 "node scripts/viewer26-pick-guard.mjs",
             ],
-            "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。调色层 m33 与引擎无耦合（只读相位类），官方升级替换 index.css 不会破坏本层。",
-            "version_stamp": "20261120d（m12/父页）；m33=20261120a",
+            "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。调色层 m33 与引擎无耦合（只读相位类），官方升级替换 index.css 不会破坏本层。后处理层 m34 只改 CameraFrame 公开字段，官方升级若改字段名会 fail-soft 自动停用。",
+            "version_stamp": "20261120e（m12/父页）；m33=a、m34=a",
         },
     },
     {
