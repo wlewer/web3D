@@ -332,6 +332,48 @@ export function rigMomentPlan(rig: RigSettings): {
 }
 
 /**
+ * 4D 机位层内重叠率：按俯仰层分组，取层内**最大相邻方位间隔**与水平 FOV 反算。
+ * 用最大间隔而不是平均，能识别手工把机位挤在一侧的情况（平均会让偏置阵列看起来合格）。
+ * 4D 固定阵列受台数限制，通常低于 3D 采集的 70%；<15% 时 UI 才提示「基本无重叠」。
+ */
+export function rigTierOverlap(
+  cameras: { azimuthDeg: number; elevationDeg: number; enabled: boolean }[],
+  fovDeg: number,
+  aspect: number,
+): { elevationDeg: number; count: number; overlap: number }[] {
+  const fov = Math.max(1, Math.min(179, isFinite(fovDeg) ? fovDeg : 50));
+  const asp = isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const hfovDeg = (Math.atan(Math.tan((fov * Math.PI) / 360) * asp) * 360) / Math.PI;
+  const layers = new Map<number, number[]>();
+  for (const c of cameras) {
+    if (!c.enabled) continue;
+    const key = Math.round(c.elevationDeg);
+    const arr = layers.get(key) ?? [];
+    arr.push(((c.azimuthDeg % 360) + 360) % 360);
+    layers.set(key, arr);
+  }
+  return [...layers.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([elevationDeg, azs]) => {
+      const sorted = [...azs].sort((a, b) => a - b);
+      let maxGap = 360;
+      if (sorted.length > 1) {
+        let worst = 0;
+        for (let i = 0; i < sorted.length; i++) {
+          const next = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + 360;
+          worst = Math.max(worst, next - sorted[i]);
+        }
+        maxGap = worst;
+      }
+      return {
+        elevationDeg,
+        count: sorted.length,
+        overlap: +Math.max(0, Math.min(0.98, 1 - maxGap / hfovDeg)).toFixed(4),
+      };
+    });
+}
+
+/**
  * 单台机位的相机位姿（固定机位，全程不动）。
  * 方位/俯仰 → 球面坐标；距离 = 全貌安全距离 × 该机位 distanceScale。
  * 说明：4D 的相机必须固定，所以这里**只由配置决定**，与时间轴、与观察相机都无关。

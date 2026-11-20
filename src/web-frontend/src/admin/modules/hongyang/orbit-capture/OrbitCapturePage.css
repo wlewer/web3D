@@ -1397,3 +1397,73 @@
 .oc-hub-import .ant-input { background: #0d131b; border-color: rgba(120,160,220,.18); color: #c7d0da; font-family: monospace; font-size: 12px; line-height: 1.7; }
 .oc-hub-import-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .oc-hub-import-foot .oc-hub-tip { margin: 0; text-align: left; flex: 1; }
+
+/* ===== §69 4D 参数渐进披露：方案卡 + 折叠组 + 导出条 ===== */
+.oc-rec-plan {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 10px; border-radius: 9px;
+  background: rgba(47, 129, 247, .09);
+  border: 1px solid rgba(47, 129, 247, .25);
+}
+.oc-rec-plan.is-warn { background: rgba(255, 140, 60, .07); border-color: rgba(255, 140, 60, .28); }
+.oc-rec-plan-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.oc-rec-plan-title { flex: 0 0 auto; font-size: 10px; font-weight: 600; color: #8cc4ff; letter-spacing: .4px; }
+.oc-rec-plan-line {
+  font-size: 12px; font-weight: 600; color: #eaf0f6; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-plan-meta { display: flex; gap: 12px; font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
+.oc-rec-plan-meta .is-warn { color: #ffb26b; }
+.oc-rec-plan-warn { font-size: 10.5px; color: #ffb26b; line-height: 1.45; }
+.oc-rec-plan-note { font-size: 10px; color: #9a8f6f; }
+.oc-rec-plan-ok { font-size: 11px; color: #9ed0a0; }
+.oc-rec-plan-sug { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.oc-rec-plan-sug-txt {
+  flex: 1; min-width: 0; font-size: 10.5px; color: #a9b7c6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-plan-sug .oc-rec-smart-btn { padding: 3px 10px; font-size: 10.5px; }
+
+.oc-rec-group { display: flex; flex-direction: column; border-top: 1px solid rgba(120, 160, 220, .1); }
+.oc-rec-group-head { display: flex; align-items: center; gap: 6px; }
+.oc-rec-group-toggle {
+  flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 5px 0; border: none; background: transparent;
+  color: #9fb0c0; font-size: 11.5px; cursor: pointer; text-align: left;
+}
+.oc-rec-group-toggle:hover { color: #eaf0f6; }
+.oc-rec-group-title { flex: 0 0 auto; font-weight: 600; }
+.oc-rec-group-sum {
+  flex: 1; min-width: 0; text-align: right; color: #63727f; font-size: 10.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-group-warn { flex: 0 0 auto; color: #ffb26b; font-size: 10px; }
+.oc-rec-group-body { display: flex; flex-direction: column; gap: 6px; padding: 2px 0 7px; }
+.oc-rec-advanced {
+  align-self: flex-start; display: flex; align-items: center; gap: 5px;
+  border: none; background: transparent; padding: 1px 0;
+  font-size: 10.5px; color: #7fb6f0; cursor: pointer;
+}
+.oc-rec-advanced:hover { color: #a8d3ff; }
+.oc-rec-derived { font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
+
+.oc-rec-exportbar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 9px; border-radius: 8px;
+  background: rgba(77, 163, 255, .06);
+  border: 1px solid rgba(77, 163, 255, .16);
+}
+.oc-rec-exportbar-label { font-size: 10px; color: #7d8b99; }
+.oc-rec-exportbar-mem {
+  flex: 1; min-width: 0; text-align: right; font-size: 10px; color: #8fa0b0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.oc-rec-exportbar .oc-rec-hint-q { flex: 0 0 auto; }
+.oc-rec-exportbar.is-heavy .oc-rec-exportbar-mem { color: #e5484d; }
+
+/* 4D 弹框内独立数字输入（自定义帧数/半径）与暗色面板统一，避免白底突兀 */
+.oc-rec-body .ant-input-number { background: #131a23; border-color: rgba(120, 160, 220, .2); }
+.oc-rec-body .ant-input-number:hover { border-color: rgba(47, 129, 247, .45); }
+.oc-rec-body .ant-input-number input { background: transparent; color: #c7d0da; font-size: 11px; }
+.oc-rec-body .ant-input-number-handler-wrap { display: none; }

@@ -99,6 +99,27 @@ export function proceduralAt(tSec: number, m: MotionSettings, radius: number): {
   return { spinRad, bobY };
 }
 
+/**
+ * clip 覆盖情况：时间轴长于 clip 时，seekMotion 会把姿态钳在末帧（不循环）。
+ * UI 必须在开拍前告诉用户「后 holdLastSec 秒是静态保持」，否则会被误当成完整动作。
+ */
+export function clipCoverageAt(
+  motion: MotionSettings,
+  clips: MotionClip[],
+  axisSec: number,
+): { clipDurationSec: number | null; axisSec: number; holdLastSec: number } {
+  const axis = isFinite(axisSec) && axisSec > 0 ? axisSec : 0;
+  if (motion.source !== 'skeletal' || clips.length === 0) {
+    return { clipDurationSec: null, axisSec: axis, holdLastSec: 0 };
+  }
+  const idx = Math.max(0, Math.min(motion.clipIndex, clips.length - 1));
+  const dur = clips[idx]?.durationSec;
+  if (typeof dur !== 'number' || !isFinite(dur) || dur <= 0) {
+    return { clipDurationSec: null, axisSec: axis, holdLastSec: 0 };
+  }
+  return { clipDurationSec: dur, axisSec: axis, holdLastSec: +Math.max(0, axis - dur).toFixed(3) };
+}
+
 /** 4D 时间轴：每个时刻的秒数（时刻数由采集配置决定，帧率与时间轴帧率严格同源） */
 export function momentTimes(moments: number, timelineFps: number): number[] {
   const n = Math.max(1, Math.round(moments));
