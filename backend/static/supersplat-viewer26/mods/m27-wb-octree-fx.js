@@ -2230,6 +2230,8 @@
         try {
             var b = document.body;
             if (!b || !b.classList) return;
+            b.classList.toggle('wb-l1', ph === 'L1');
+            b.classList.toggle('wb-l2', ph === 'L2');
             b.classList.toggle('wb-l3', ph === 'L3');
             b.classList.toggle('wb-l4', ph === 'L4');
         } catch (e) { /* ignore */ }

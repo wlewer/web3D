@@ -771,3 +771,17 @@ body.wb-l4::after {
     rgba(0, 0, 0, 0.26) 100%);
   transition: opacity 800ms ease;
 }
+
+/* L1-L4 四层独立视觉签名（2026-11-20）：
+   L1 冷灰稀疏膜 / L2 中性提亮填充+暗角 / L3 高饱和彩层 / L4 自然色+细颗粒+柔光暗角 */
+body.wb-l1 #application-canvas { filter: grayscale(0.55) brightness(0.95) contrast(1.02); }
+body.wb-l2 #application-canvas { filter: brightness(1.16) contrast(1.06); }
+body.wb-l2::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2;
+  background: radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 46%, rgba(0,0,0,0.18) 100%);
+}
+body.wb-l4::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2;
+  opacity: 0.06; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E");
+}
