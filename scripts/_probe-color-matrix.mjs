@@ -57,6 +57,10 @@ const setVariant = (v) => f.evaluate((V) => {
   cf.rendering.toneMapping = V.tone;
   cf.rendering.sharpness = V.sharp;
   if (V.bloom !== undefined) { cf.bloom.intensity = V.bloom; cf.bloom.blurLevel = V.blur; }
+  if (V.css !== undefined) {
+    const cv = document.querySelector('canvas');
+    if (cv) cv.style.filter = V.css || 'none';
+  }
   cf.colorEnhance.enabled = !!V.enh;
   if (V.enh) {
     cf.colorEnhance.shadows = V.enh.shadows;
@@ -97,7 +101,11 @@ const variants = [
   { name: 'L-J-sharp08', tone: 3, sharp: 0.8, enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
   { name: 'M-J-sharp10', tone: 3, sharp: 1.0, enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
   { name: 'P-bloom8', tone: 3, sharp: 1.0, bloom: 0.3, blur: 8, enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
-  { name: 'Q-bloom16', tone: 3, sharp: 1.0, bloom: 0.25, blur: 16, enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } }
+  { name: 'Q-bloom16', tone: 3, sharp: 1.0, bloom: 0.25, blur: 16, enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
+  { name: 'R-css-none', tone: 3, sharp: 1.0, css: '', enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
+  { name: 'S-css-c110-s105', tone: 3, sharp: 1.0, css: 'contrast(1.10) saturate(1.05)', enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
+  { name: 'T-css-c118-s100', tone: 3, sharp: 1.0, css: 'contrast(1.18) saturate(1.00)', enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } },
+  { name: 'U-css-current', tone: 3, sharp: 1.0, css: 'contrast(1.18) brightness(0.97) saturate(1.10)', enh: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 } }
 ];
 for (const v of variants) {
   await setVariant(v);
@@ -107,7 +115,7 @@ for (const v of variants) {
   if (v.name === 'A-aces' || v.name === 'F-dehaze35' || v.name === 'H-sharp08') await perf(v.name);
   console.log('VAR', v.name);
 }
-await f.evaluate(() => { const cf = window.__cfm; cf.rendering.toneMapping = 3; cf.rendering.sharpness = 0.5; cf.colorEnhance.enabled = false; cf.update(); });
+await f.evaluate(() => { const cf = window.__cfm; cf.rendering.toneMapping = 3; cf.rendering.sharpness = 1.0; cf.colorEnhance.enabled = true; cf.update(); const cv = document.querySelector('canvas'); if (cv) cv.style.filter = 'contrast(1.18) brightness(0.97) saturate(1.10)'; });
 await renderN(6);
 console.log('LOGS', JSON.stringify(logs.slice(0, 6)));
 await b.close();
