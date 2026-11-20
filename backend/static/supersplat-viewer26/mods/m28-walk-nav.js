@@ -327,6 +327,33 @@
         return true;
     };
 
+    /**
+     * 便宜版连续走廊：沿 a→b 每 1 个格子（0.3m）用与身体同口径的 5 高度 × ±radius
+     * 体素净空复核。比 queryCapsule 版快一个量级，且不会因规划预算(120ms)超时而把
+     * 整条路退回"每格一个点"——那正是走起来左右摆的根因。
+     */
+    const cheapCorridorClear = (C, grid, ka, kb) => {
+        if (!C) return true;
+        const wx = (k) => [grid.minX + ((k % grid.nx) + 0.5) * grid.cell,
+            grid.minZ + (((k / grid.nx) | 0) + 0.5) * grid.cell];
+        const [ax, az] = wx(ka);
+        const [bx, bz] = wx(kb);
+        const L = Math.hypot(bx - ax, bz - az);
+        const steps = Math.max(2, Math.ceil(L / Math.max(0.2, grid.cell)));
+        for (let s = 1; s < steps; s++) {
+            const t = s / steps;
+            const x = ax + (bx - ax) * t;
+            const z = az + (bz - az) * t;
+            const ci = Math.floor((x - grid.minX) / grid.cell);
+            const cj = Math.floor((z - grid.minZ) / grid.cell);
+            if (ci < 0 || cj < 0 || ci >= grid.nx || cj >= grid.nz) return false;
+            const fy = grid.floor[cj * grid.nx + ci];
+            if (!isFinite(fy)) return false;
+            if (!columnClear(C, x, fy, z)) return false;
+        }
+        return true;
+    };
+
     const smooth = (grid, cells) => {
         const C = coll();
         const toIJ = (k) => [k % grid.nx, (k / grid.nx) | 0];
@@ -337,14 +364,26 @@
             for (; b > a + 1; b--) {
                 const [ai, aj] = toIJ(cells[a]);
                 const [bi, bj] = toIJ(cells[b]);
-                // ★ 格子 LOS 只是"便宜预筛"：它看的是 0.3m 格子的**中心**可走，而身体沿
-                //   直线走时贴角就会蹭到（胶囊半径 0.2）。所以再用世界系连续走廊验一次，
-                //   验不过就退回更近的拐点 —— 否则拉直结果反而把"回头腿/蹭墙"引进来。
+                // ★ 2026-11-20（行走左右摆根因）：原世界系胶囊走廊在 120ms 预算内跑不完
+                //   ⇒ 拉直全部超时 ⇒ 路径退化成 0.3m/点、朝向逐格跳。换成便宜版同口径复核。
                 if (lineOfSight(grid, ai, aj, bi, bj)
-                    && worldCorridorClear(C, grid, cells[a], cells[b], _planDeadline)) break;
+                    && cheapCorridorClear(C, grid, cells[a], cells[b])) break;
             }
             out.push(cells[b]);
             a = b;
+        }
+        // 安全网：即便仍偏密，也保证路点间距 ≥0.9m（WalkSource 按路点转向，稠密点会抖）
+        const minGap = Math.max(1, Math.round(0.9 / Math.max(0.05, grid.cell)));
+        if (minGap > 1 && out.length > 2) {
+            const keep = [out[0]];
+            for (let k = 1; k < out.length - 1; k++) {
+                const [li, lj] = toIJ(keep[keep.length - 1]);
+                const [ci, cj] = toIJ(out[k]);
+                if (Math.hypot(ci - li, cj - lj) >= minGap) keep.push(out[k]);
+            }
+            keep.push(out[out.length - 1]);
+            keep.partial = !!cells.partial;
+            return keep;
         }
         out.partial = !!cells.partial;
         return out;
@@ -375,8 +414,10 @@
         //   15s 只走 1.2m，pathLen=0，stall 触发后 cancel）。改用与拉直阶段同一把尺子
         //   `worldCorridorClear`（世界系连续走廊 + 胶囊半径 + 5 个高度）复核一次，
         //   不通就照常进 A*。超时同样进 A*（宁可多算一次，不给一条走不通的"直线"）。
+        // ★ 2026-11-20：直线复核同样改用便宜版——原胶囊走廊在 120ms 内跑不完，
+        //   空地直走也会被判"不通"进 A*，再因拉直超时得到稠密路径 ⇒ 行走左右摆。
         if (lineOfSight(grid, s.i, s.j, g.i, g.j)
-            && worldCorridorClear(C, grid, s.j * grid.nx + s.i, g.j * grid.nx + g.i, _planDeadline)) {
+            && cheapCorridorClear(C, grid, s.j * grid.nx + s.i, g.j * grid.nx + g.i)) {
             state.last.reason = 'straight-ok';
             return null;
         }
