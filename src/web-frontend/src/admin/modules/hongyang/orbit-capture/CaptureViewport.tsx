@@ -64,6 +64,10 @@ export interface CaptureViewportHandle {
   setLighting: (ambient: number, key: number, rim?: number) => void;
   /** 诊断：当前灯光强度 */
   getLighting: () => { ambient: number; key: number; rim: number };
+  /** 诊断（ocdebug）：动态来源/mixer 是否在跑，用于 3D↔4D 切换回归 */
+  getMotionDebug: () => {
+    source: string; clips: number; mixerTime: number; actionTime: number; running: boolean;
+  };
   /** ★ §52：主光角度（仰角/方位）——训练/展示都可调，固定后全流程锁定不漂移 */
   setLightPose: (elevation: number, direction: number) => void;
   /**
@@ -1817,6 +1821,17 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         position: cam
           ? [cam.position.x, cam.position.y, cam.position.z] as [number, number, number]
           : [0, 0, 0] as [number, number, number],
+      };
+    },
+    getMotionDebug() {
+      const mixer = mixerRef.current;
+      const action = actionRef.current;
+      return {
+        source: motionRef.current.source,
+        clips: clipsRef.current.length,
+        mixerTime: +(mixer?.time ?? 0).toFixed(3),
+        actionTime: +(action?.time ?? 0).toFixed(3),
+        running: action?.isRunning() ?? false,
       };
     },
     async captureFrame(pose: CameraPose, opts): Promise<Blob> {

@@ -2603,3 +2603,20 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - 单测 95/95（新增 full preset 2 条：12→24/4 层/每层≥6、>24 保留）。
 - 页面实测：全包裹为 `24 台 × 20 时刻 = 480 帧（2s）`，摘要 `半球 · 24 台 · 4 层 · 层距25° · -15°~60°`；2 列网格宽度 114/114，横向溢出 0；平面切回为单环。
 - 弹框与右面板截图：`rig4d-modal.png` / `rig4d-panel.png`。
+
+## §73 全屏保留工具栏 + 3D/4D 动态来源切换（2026-11-20）
+
+### 73.1 问题
+- 全屏只把中央 `.oc-stage` 送全屏，顶部胶囊/左栏/底栏在全屏元素之外 → 全屏后按钮全部消失，无法退出/编辑。
+- 3D→4D 动态模型→3D 时，切回 3D 未显式恢复动态来源：无 clip 时会残留 4D 的程序化自转（“只转圈”）；有 clip 时依赖保存路径，缺少模式兜底。
+
+### 73.2 修法
+- `onFullscreen` 改为对整个 `.oc-root` 请求全屏，并补 `:fullscreen { width:100vw; height:100vh; min-height:0 }`；顶部胶囊/左栏/底栏都在全屏元素内。
+- 3D 保存分支明确恢复：`autoSpin` → 程序化自转；有 clip → `preferredMotion`（骨骼）；无 clip → 强制 `static`。
+- 新增模式兜底 effect：只要 `recMode === '3dgs'` 且模型已加载，有 clip 就恢复骨骼播放，无 clip 回 static；`autoSpin` 开启时尊重手动自转。
+- 视口新增只读诊断 `getMotionDebug()`（仅 ocdebug 使用）：返回 source/clips/mixerTime/actionTime/running。
+
+### 73.3 验收
+- 全屏：`document.fullscreenElement.className === 'oc-root'`，顶部胶囊可见（5 个按钮），再次点击全屏可退出。
+- X Bot：4D→3D 后 `source=skeletal / clips=7 / running=true`，actionTime 持续前进，`oc-load-dot` 不出现。
+- 无 clip 静态模型：切回 3D 后 `source=static / running=false`，不再残留程序化自转；顶部自转按钮保持关闭。

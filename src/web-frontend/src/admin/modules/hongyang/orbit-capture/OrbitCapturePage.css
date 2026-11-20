@@ -1542,3 +1542,11 @@
 .oc-rightpanel .oc-rig4d-field .ant-input-number input {
   background: transparent !important; color: #c7d0da !important;
 }
+
+/* 全屏时整个工作台一起进入：顶部胶囊/左栏/底栏仍可见可点 */
+.oc-root:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  background: #0a0e14;
+}

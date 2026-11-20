@@ -1626,7 +1626,10 @@ export function OrbitCapturePage() {
       // ★ 3D 保存绝不冻结画布动画：静止只发生在真正开拍瞬间（startCapture 显式切 static，
       //   抽完在 finally 里恢复）。之前「保存即冻结」是过度防御——用户只是改个分辨率/画幅，
       //   动态模型就僵在半空，预览全废（用户实测反馈）。这里主动恢复骨骼 clip 播放。
-      if (!autoSpin && motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
+      if (autoSpin) viewportRef.current?.setMotion(recSettingsRef.current.motion);
+      else if (motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
+      // ★ 3D 无可用 clip：明确回到 static，避免继承 4D 的程序化自转/骨骼状态
+      else viewportRef.current?.setMotion({ ...s.motion, source: 'static' });
       message.success(t('msg.settingsSaved'));
     }
   }, [t, persistSession, autoSpin, motions, lockOptionFields, lockRigFields, currentModelLabel]);
@@ -1832,8 +1835,10 @@ export function OrbitCapturePage() {
     ? execProj.points[Math.min(progress.done - 1, execProj.points.length - 1)]
     : null;
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const onFullscreen = useCallback(() => {
-    const el = stageRef.current;
+    // ★ 全屏必须包含顶部胶囊/左栏/底栏：只把中央舞台送全屏会把按钮裁在全屏元素之外。
+    const el = rootRef.current;
     if (!el) return;
     if (document.fullscreenElement) document.exitFullscreen();
     else el.requestFullscreen?.();
@@ -1888,6 +1893,16 @@ export function OrbitCapturePage() {
     //   3DGS 出帧前会被强制切回 static（见 startCapture），不会污染静态素材。
     if (clips.length > 0) viewportRef.current?.setMotion(preferredMotion(clips));
   }, []);
+
+  // ★ 3D↔4D 模式切换兜底：只要回到 3D 且模型有 clip，就恢复骨骼播放；
+  //   没有 clip 则回 static。避免从 4D 切回 3D 后停在末姿态、或残留程序化自转（“只转圈”）。
+  useEffect(() => {
+    if (!modelLoaded || recMode !== '3dgs' || autoSpin) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    if (motions.length > 0) vp.setMotion(preferredMotion(motions));
+    else vp.setMotion({ ...recSettingsRef.current.motion, source: 'static' });
+  }, [recMode, modelLoaded, motions, autoSpin]);
   const frameAspect = useMemo(() => aspectNum(options.aspect), [options.aspect]);
 
   /** 4D 阵列摘要（轨迹面板提示条用）：机位布局 + 台数 + 帧数；保存 4D 配置 / 切模式后刷新 */
@@ -2008,7 +2023,7 @@ export function OrbitCapturePage() {
   }, [modelLoaded, rigVer, recMode]);
 
   return (
-    <div className={'oc-root' + (recording ? ' is-recording' : '')}>
+    <div className={'oc-root' + (recording ? ' is-recording' : '')} ref={rootRef}>
       {/* 顶部画幅胶囊 */}
       <TopCapsule
         aspect={options.aspect}
