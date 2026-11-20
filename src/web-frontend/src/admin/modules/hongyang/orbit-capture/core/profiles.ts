@@ -118,7 +118,7 @@ export interface ProfileInput {
 const KEY = 'oc.profiles.v1';
 const DB_NAME = 'oc-profiles-v1';
 const STORE = 'assets';
-/** 单模型最多保留 12 次采集；档案总数上限 40（按最近更新淘汰） */
+/** 单模型最多保留 12 次采集；普通档案上限 40（按最近更新淘汰，标星档案不计入淘汰） */
 const MAX_RUNS = 12;
 const MAX_PROFILES = 40;
 /** 网格缩略图最多 8 张，避免 IndexedDB 被长录制撑爆 */
@@ -129,7 +129,11 @@ export function loadProfiles(): OcProfile[] {
     const raw = localStorage.getItem(KEY);
     if (!raw) return [];
     const list = JSON.parse(raw) as OcProfile[];
-    return Array.isArray(list) ? list.filter((p) => p?.v === 1 && !!p.id) : [];
+    return Array.isArray(list)
+      ? list.filter((p) => !!p && p.v === 1
+        && typeof p.id === 'string' && typeof p.modelKey === 'string'
+        && Array.isArray(p.runs) && !!p.snapshot && typeof p.snapshot === 'object')
+      : [];
   } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
 }
 
@@ -225,6 +229,18 @@ export function makeThumb(src: string, width = 640): Promise<string> {
 }
 
 /**
+ * 淘汰规则（纯函数，便于单测）：标星档案永不因数量淘汰；
+ * 普通档案最多 MAX_PROFILES 条，按 updatedAt 从旧到新淘汰。
+ * 这样「优质参数」不会因为一段时间没重采就被静默删掉。
+ */
+export function trimProfiles(list: OcProfile[]): { kept: OcProfile[]; evicted: OcProfile[] } {
+  const starred = list.filter((p) => p.starred);
+  const normal = list.filter((p) => !p.starred).sort((a, b) => b.updatedAt - a.updatedAt);
+  const kept = [...starred, ...normal.slice(0, MAX_PROFILES)].sort((a, b) => b.updatedAt - a.updatedAt);
+  return { kept, evicted: normal.slice(MAX_PROFILES) };
+}
+
+/**
  * 录制完成后写档案：同 modelKey 只更新一条，保留 createdAt；
  * 采集记录最新在前，超出 MAX_RUNS 的旧记录连同图片一起清掉。
  */
@@ -271,9 +287,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
 
   if (idx >= 0) list[idx] = profile;
   else list.unshift(profile);
-  const trimmed = list.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROFILES);
+  const { kept: trimmed, evicted: evictedProfiles } = trimProfiles(list);
   // 被淘汰档案的图片顺手回收
-  const evicted = list.slice(MAX_PROFILES).flatMap((p) => [
+  const evicted = evictedProfiles.flatMap((p) => [
     ...(p.posterKey ? [p.posterKey] : []),
     ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
   ]);

@@ -27,7 +27,10 @@ import { suggestFraming, type FramingSuggestion, type ShapeOverride } from './co
 import { coverageGrid, type CoverageGrid } from './core/coverage';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion, motionPeriodSec } from './core/motion';
-import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
+import {
+  cacheModelBytes, canonicalModelKey, fileContentKey, getCachedModel, loadSession, pinModelKey, saveSession, type OcSessionModel,
+} from './core/session';
+import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './core/persistValidation';
 import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import {
   upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred,
@@ -498,7 +501,9 @@ export function OrbitCapturePage() {
     if (recording) { message.warning(t('msg.locked')); return; }
     if (!modelUrl.trim()) { message.warning(t('msg.noModel')); return; }
     const u = modelUrl.trim();
-    pendingModelKeyRef.current = u;
+    // ★ 身份用规范化 URL（去 query/hash），fetch 仍用完整 URL：签名 URL 刷新不丢档案/缓存
+    const key = canonicalModelKey(u);
+    pendingModelKeyRef.current = key;
     const effKind = detectKind(u, modelKind);
     setModelKind(effKind);
     setModelLoading(true);
@@ -507,11 +512,12 @@ export function OrbitCapturePage() {
     setShapeOverride(null); // 新模型回到自动形态分类（D21）
     const ok = await viewportRef.current?.loadModel(u, effKind, u) ?? false;
     if (ok) {
-      sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
+      pinModelKey(key);
+      sessionModelRef.current = { key, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
       void (async () => {
         try {
           const r = await fetch(u);
-          await cacheModelBytes(u, u.split('/').pop() || u, await r.arrayBuffer());
+          await cacheModelBytes(key, u.split('/').pop() || u, await r.arrayBuffer());
         } catch (e) { ocSoft('session', 'cacheModelBytes(url)', e); /* 恢复时在线兜底 */ }
         persistSession();
       })();
@@ -521,8 +527,11 @@ export function OrbitCapturePage() {
   const loadByFile = useCallback(async (file: File): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     const url = URL.createObjectURL(file);
-    const fileKey = fileCacheKey(file.name, file.size);
+    // ★ 同名同大小 ≠ 同一模型：用内容 SHA-256 作为身份，避免缓存/档案参数串模型
+    const buf = await file.arrayBuffer();
+    const fileKey = await fileContentKey(buf, file.name, file.size);
     pendingModelKeyRef.current = fileKey;
+    pinModelKey(fileKey);
     const effKind = detectKind(file.name, modelKind);
     setModelKind(effKind);
     setModelLoading(true);
@@ -533,10 +542,9 @@ export function OrbitCapturePage() {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
     if (ok) {
-      const key = fileKey;
-      sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
+      sessionModelRef.current = { key: fileKey, name: file.name, kind: effKind, hint: file.name };
       void (async () => {
-        try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
+        try { await cacheModelBytes(fileKey, file.name, buf); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
         persistSession();
       })();
     }
@@ -557,7 +565,9 @@ export function OrbitCapturePage() {
   const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     if (!m.modelUrl) { message.warning(t('msg.noModel')); return false; }
-    pendingModelKeyRef.current = m.modelUrl;
+    const key = canonicalModelKey(m.modelUrl);
+    pendingModelKeyRef.current = key;
+    pinModelKey(key);
     const effKind = detectKind(m.modelUrl, modelKind);
     setModelKind(effKind);
     setModelUrl(m.modelUrl);
@@ -569,12 +579,12 @@ export function OrbitCapturePage() {
     // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
     //   刷新/断网后从本地缓存直接恢复，不再重新选模型
     if (ok) {
-      sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
+      sessionModelRef.current = { key, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
       void (async () => {
         try {
           const r = await fetch(m.modelUrl);
           const buf = await r.arrayBuffer();
-          await cacheModelBytes(m.modelUrl, m.name, buf);
+          await cacheModelBytes(key, m.name, buf);
         } catch (e) { ocSoft('session', 'cacheModelBytes(picker)', e); /* 拉不到字节就只存引用，恢复时在线兜底 */ }
         persistSession();
       })();
@@ -663,6 +673,7 @@ export function OrbitCapturePage() {
     if (!m) { scheduleHubAutoOpen(); return; }
     sessionModelRef.current = m;
     pendingModelKeyRef.current = m.key;
+    pinModelKey(m.key);
     restoringRef.current = true;
     void (async () => {
       setModelLoading(true);
@@ -865,17 +876,26 @@ export function OrbitCapturePage() {
     //   出现「参数全变、模型没换、还提示成功」的半套用状态 → 直接拦截。
     if (recording) { message.warning(t('msg.locked')); return false; }
     const s = p.snapshot;
-    if (s.traj) {
-      const restored = normalizeTraj(s.traj);
+    // ★ 档案也是持久化 JSON：先做字段级校验，损坏/旧 schema 不允许半套用
+    const safeTraj = s.traj !== undefined ? sanitizeTrajectory(s.traj) : undefined;
+    const safeOpts = s.options !== undefined ? sanitizeOptions(s.options) : undefined;
+    const safeRec = s.rec !== undefined ? sanitizeRecLike(s.rec) : undefined;
+    if ((s.traj !== undefined && !safeTraj) || (s.options !== undefined && !safeOpts) || (s.rec !== undefined && !safeRec)) {
+      ocSoft('profiles', 'applyProfile(corrupt snapshot)', new Error('invalid snapshot'));
+      message.warning(t('msg.profileCorrupt'));
+      return false;
+    }
+    if (safeTraj) {
+      const restored = normalizeTraj(safeTraj);
       // ★ §48：档案带出自修复经验——用上次学到的最优距离系数（若有），下次同类模型不再重调
       if (s.autoFixed?.radiusScale && Math.abs(s.autoFixed.radiusScale - 1) > 0.001) {
         restored.radiusScale = s.autoFixed.radiusScale;
       }
       setTraj(restored);
     }
-    if (s.options) setOptionsState(s.options);
-    if (s.rec) {
-      const rec = s.rec as unknown as RecSettings;
+    if (safeOpts) setOptionsState(safeOpts);
+    if (safeRec) {
+      const rec = safeRec as unknown as RecSettings;
       // ★ §48：4D 档案带出修复后的阵列半径
       if (s.autoFixed?.rigRadiusM && s.autoFixed.rigRadiusM > 0) {
         rec.rig = { ...rec.rig, radiusOverride: s.autoFixed.rigRadiusM };
@@ -885,18 +905,17 @@ export function OrbitCapturePage() {
     if (s.recMode) setRecMode(s.recMode);
     if (typeof s.gridOn === 'boolean') setGridOn(s.gridOn);
     // ★ 套用档案 = 用户显式选择：锁定这些参数，随后连模型加载时自动填不得覆盖
-    if (s.traj) lockFramingFields(Object.keys(s.traj));
-    if (s.options) lockOptionFields(Object.keys(s.options));
-    const recSnap = s.rec as unknown as RecSettings | undefined;
-    if (recSnap?.mode === '4dgs') {
+    if (safeTraj) lockFramingFields(Object.keys(safeTraj));
+    if (safeOpts) lockOptionFields(Object.keys(safeOpts));
+    if (safeRec?.mode === '4dgs') {
       lockRigFields(['layout', 'cameraCount', 'elevationDeg', 'elevationMaxDeg', 'tierCount', 'radiusOverride', 'durationSec', 'timelineFps']);
     }
     setRigVer((v) => v + 1); // 重画 3D 轨迹环 / 4D 阵列
     saveSession({
       model: sessionModelRef.current ?? undefined,
-      options: s.options,
-      traj: s.traj,
-      rec: s.rec,
+      options: safeOpts,
+      traj: safeTraj,
+      rec: safeRec,
       recMode: s.recMode,
       gridOn: s.gridOn,
     });
