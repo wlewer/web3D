@@ -32,6 +32,7 @@ from app.api.v1 import preview as preview_router
 from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
 from app.api.v1 import template_packs as template_packs_router
+from app.api.v1 import orbit_capture as orbit_capture_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
@@ -518,6 +519,9 @@ def create_application() -> FastAPI:
     # 看板布局持久化（dashboard_layouts，登录 + 归属隔离 + 乐观锁 CAS）
     from app.api.v1 import dashboard_layouts as dashboard_layouts_router
     application.include_router(dashboard_layouts_router.router, prefix="/api/v1", tags=["看板布局"])
+
+    # 3D/4D 录制棚跨设备档案 + 用户状态（orbit_capture_*，登录 + 归属隔离 + CAS）
+    application.include_router(orbit_capture_router.router, prefix="/api/v1", tags=["3D/4D 录制棚"])
 
     # 本地-远程同步端点（offline-first mobile sync，零破坏：仅新增）
     from app.api.v1 import sync as sync_router

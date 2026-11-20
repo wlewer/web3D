@@ -33,9 +33,11 @@ import {
 import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './core/persistValidation';
 import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import {
-  upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred,
+  upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred, loadProfiles,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
 } from './core/profiles';
+import { pushRemoteProfile, starRemoteProfile, syncRemoteProfiles } from './core/remoteProfiles';
+import { fetchRemoteState, pushRemoteState, type RemoteState } from './core/remoteState';
 import { useOrbitT } from './i18n';
 import { ocFail, ocSoft } from './core/diagnostics';
 import { loadLocks, saveLocks } from './core/locks';
@@ -103,6 +105,15 @@ export function OrbitCapturePage() {
   const captureConfigRef = useRef<OcProfileSnapshot | null>(null);
   /** 档案库重载令牌：每次录制完成 +1，抽屉里的档案列表立刻刷新 */
   const [profileToken, setProfileToken] = useState(0);
+  /** 远端档案只合并一次（同一页面生命周期） */
+  const remoteProfilesSyncedRef = useRef(false);
+  useEffect(() => {
+    if (remoteProfilesSyncedRef.current) return;
+    remoteProfilesSyncedRef.current = true;
+    void syncRemoteProfiles().then((list) => {
+      if (list) setProfileToken((v) => v + 1); // 远端档案合并进本地后刷新抽屉
+    });
+  }, []);
   /** 最近 8 帧的完成时间戳：ETA 用滑动平均，避免冷启动首帧把剩余时间放大到几十分钟 */
   const frameTimesRef = useRef<number[]>([]);
   /** ★ 弹框保存下来的参数：只有底栏「开始录制」会读它，弹框本身绝不触发抽帧 */
@@ -622,6 +633,27 @@ export function OrbitCapturePage() {
   useLayoutEffect(() => {
     liveStateRef.current = { options, traj, recMode, gridOn };
   }, [options, traj, recMode, gridOn]);
+
+  // ── 跨设备用户状态同步（会话参数 + 字段锁）──
+  const remoteStateReadyRef = useRef(false);
+  const remoteStateApplyingRef = useRef(false);
+  const remoteStateTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleRemotePush = useCallback(() => {
+    if (!remoteStateReadyRef.current || remoteStateApplyingRef.current) return;
+    clearTimeout(remoteStateTimerRef.current);
+    remoteStateTimerRef.current = setTimeout(() => {
+      const s = liveStateRef.current;
+      void pushRemoteState(
+        { options: s.options, traj: s.traj, rec: recSettingsRef.current, recMode: s.recMode, gridOn: s.gridOn },
+        {
+          traj: [...lockedFieldsRef.current],
+          rig: [...lockedRigFieldsRef.current],
+          options: [...lockedOptionFieldsRef.current],
+        },
+      );
+    }, 1200);
+  }, []);
+
   const persistSession = useCallback(() => {
     const s = liveStateRef.current;
     saveSession({
@@ -632,12 +664,61 @@ export function OrbitCapturePage() {
       recMode: s.recMode,
       gridOn: s.gridOn,
     });
-  }, []);
+    scheduleRemotePush();
+  }, [scheduleRemotePush]);
   // 参数变化自动保存（防抖 400ms；rec 配置由保存弹框时显式调用）
   useEffect(() => {
     const h = setTimeout(persistSession, 400);
     return () => clearTimeout(h);
   }, [persistSession, options, traj, recMode, gridOn, rigVer]);
+
+  const applyRemoteState = useCallback((rs: RemoteState) => {
+    const sess = rs.session as Record<string, unknown>;
+    const o = sanitizeOptions(sess.options);
+    if (o) setOptionsState(o);
+    const t = sanitizeTrajectory(sess.traj);
+    if (t) setTraj(normalizeTraj(t));
+    const r = sanitizeRecLike(sess.rec);
+    if (r) recSettingsRef.current = r as unknown as RecSettings;
+    if (sess.recMode === '3dgs' || sess.recMode === '4dgs') setRecMode(sess.recMode);
+    if (typeof sess.gridOn === 'boolean') setGridOn(sess.gridOn);
+
+    const keys = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    const lk = rs.locks as Record<string, unknown>;
+    lockedFieldsRef.current = new Set(keys(lk.traj));
+    lockedRigFieldsRef.current = new Set(keys(lk.rig));
+    lockedOptionFieldsRef.current = new Set(keys(lk.options));
+    setLockedFraming([...lockedFieldsRef.current]);
+    setLockedRig([...lockedRigFieldsRef.current]);
+    setLockedOptions([...lockedOptionFieldsRef.current]);
+    setRigVer((v) => v + 1);
+  }, []);
+
+  /** 挂载后拉取一次远端状态：远端更新则应用，否则把本地种到服务端。 */
+  const remoteStateSyncedRef = useRef(false);
+  useEffect(() => {
+    if (remoteStateSyncedRef.current) return;
+    remoteStateSyncedRef.current = true;
+    const localSavedAt = loadSession()?.savedAt ?? 0;
+    void (async () => {
+      const rs = await fetchRemoteState();
+      if (!rs) { remoteStateReadyRef.current = true; return; } // 离线：只用本地
+      if (rs.clientSavedAt > localSavedAt + 1000) {
+        remoteStateApplyingRef.current = true;
+        applyRemoteState(rs);
+        remoteStateReadyRef.current = true;
+        setTimeout(() => { remoteStateApplyingRef.current = false; }, 0);
+      } else {
+        remoteStateReadyRef.current = true;
+        scheduleRemotePush(); // 本地更新或首次：同步到服务端
+      }
+    })();
+  }, [applyRemoteState, scheduleRemotePush]);
+
+  // 锁变化不一定会触发会话参数变化，单独推一次
+  useEffect(() => {
+    scheduleRemotePush();
+  }, [lockedFraming, lockedRig, lockedOptions, scheduleRemotePush]);
 
   // ★ 挂载时恢复会话：参数直接回填，模型优先走 IndexedDB 字节缓存（断网也能恢复）
   const restoreStartedRef = useRef(false);   // React.StrictMode 会双跑 effect，防止加载两次
@@ -796,7 +877,7 @@ export function OrbitCapturePage() {
           try { return await makeThumb(u, 224); } catch (e) { ocSoft('profiles', 'makeThumb gallery', e); return ''; } finally { URL.revokeObjectURL(u); }
         }),
       )).filter(Boolean);
-      upsertProfile({
+      const saved = upsertProfile({
         modelKey: model.key,
         name: model.name,
         kind: model.kind,
@@ -809,6 +890,8 @@ export function OrbitCapturePage() {
         poster: poster || undefined,
         gallery,
       });
+      // 跨设备：本地先落盘，再后台推服务端（失败只降级为本地档案）
+      void pushRemoteProfile(saved, poster || undefined, gallery);
       setProfileToken((v) => v + 1);
     } catch (e) { ocSoft('profiles', 'writeProfile', e); /* 建档失败绝不阻塞录制 / 导出主链路 */ }
   }, [traj, options.aspect]);
@@ -2105,8 +2188,10 @@ export function OrbitCapturePage() {
         profileToken={profileToken}
         onApplyProfile={applyProfile}
         onToggleStar={(id, v) => {
+          const target = loadProfiles().find((p) => p.id === id);
           setProfileStarred(id, v);
           setProfileToken((x) => x + 1); // 触发档案库重载（置顶排序立即生效）
+          if (target) void starRemoteProfile({ ...target, starred: v }, v);
         }}
         onFixFramingAndRecapture={fixFramingAndRecapture}
         t={t}

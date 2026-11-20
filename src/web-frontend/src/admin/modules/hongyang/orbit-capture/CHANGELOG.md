@@ -1,5 +1,16 @@
 # CHANGELOG · 3D / 4D 录制棚（HONGYANG 独立模块）
 
+## 2026-11-20 · 跨设备用户档案（首次引入 DB）
+
+新增服务端持久化，官方需同步后端：
+
+- 表：`orbit_capture_profiles`（按用户+模型唯一）、`orbit_capture_user_state`（每用户一条）
+- 接口：`GET/PUT/DELETE /api/v1/orbit-capture/profiles*`、`GET/PUT /api/v1/orbit-capture/state`
+- 启动 `schema_sync` 自动建表；不改既有表、无需 Alembic
+- 前端：本地键按用户隔离；登录后拉取/合并远端档案与参数；录取完成自动上传；旧本地档案首次登录自动迁移
+- 明细：[DB-CHANGES.md](./DB-CHANGES.md) / [INTEGRATION.md](./INTEGRATION.md) / [PERSISTENCE.md](./PERSISTENCE.md)
+- 验证：后端 5/5；前端单测 93/93；真实 4D 17/17；跨设备恢复 7/7
+
 ## 2026-11-20 · 录制功能规范更新（dev-one）
 
 ### 声明

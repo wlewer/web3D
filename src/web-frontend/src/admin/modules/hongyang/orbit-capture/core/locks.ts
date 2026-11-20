@@ -1,3 +1,5 @@
+import { userScopedKey } from './userScope';
+
 // 自动填写的「手动锁定」持久化：3D 轨迹 / 4D 阵列 / 输出参数各一组。
 // 语义：用户手动改过的字段永久不被自动推荐覆盖；「恢复智能自动填充」显式清空。
 
@@ -25,7 +27,7 @@ export function sanitizeLocks(raw: unknown): OcLocks {
 
 export function loadLocks(): OcLocks {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(userScopedKey(KEY));
     return raw ? sanitizeLocks(JSON.parse(raw)) : empty();
   } catch {
     return empty();
@@ -34,7 +36,7 @@ export function loadLocks(): OcLocks {
 
 export function saveLocks(l: OcLocks): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(sanitizeLocks(l)));
+    localStorage.setItem(userScopedKey(KEY), JSON.stringify(sanitizeLocks(l)));
   } catch {
     /* 存储满/隐私模式：锁仍在内存态，不阻塞使用 */
   }

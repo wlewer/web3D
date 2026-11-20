@@ -16,6 +16,7 @@
 
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
 import { ocSoft } from './diagnostics';
+import { ownerPrefix, userScopedKey } from './userScope';
 
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
@@ -96,6 +97,13 @@ export interface OcProfile {
   starred?: boolean;
   /** 标星时间（同分按新旧排序用） */
   starredAt?: number;
+  // ── 跨设备同步（服务端档案）──
+  /** 服务端档案 uuid；本地新建、尚未同步时为空 */
+  remoteId?: string;
+  remoteVersion?: number;
+  /** 服务端返回的最新海报/网格 dataURL（本地 IndexedDB 未命中时直接显示） */
+  posterData?: string;
+  galleryData?: string[];
 }
 
 export interface ProfileInput {
@@ -126,7 +134,7 @@ export const MAX_GALLERY = 8;
 
 export function loadProfiles(): OcProfile[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(userScopedKey(KEY));
     if (!raw) return [];
     const list = JSON.parse(raw) as OcProfile[];
     return Array.isArray(list)
@@ -137,9 +145,24 @@ export function loadProfiles(): OcProfile[] {
   } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
 }
 
+/** 远程同步合并后整体落盘（仍走标星保护/普通 40 条上限） */
+export function saveProfilesList(list: OcProfile[]): void {
+  const { kept } = trimProfiles(list);
+  persist(kept);
+}
+
+/** 更新同步元数据（remoteId/version/图片 dataURL），不改动参数快照 */
+export function patchProfileRemote(id: string, patch: Partial<OcProfile>): void {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx < 0) return;
+  list[idx] = { ...list[idx], ...patch };
+  persist(list);
+}
+
 /** ★ §60：返回是否写入成功——调用方据此决定是否回收旧图片（写失败时绝不能删图，否则引用仍在的图被删=数据丢失） */
 function persist(list: OcProfile[]): boolean {
-  try { localStorage.setItem(KEY, JSON.stringify(list)); return true; }
+  try { localStorage.setItem(userScopedKey(KEY), JSON.stringify(list)); return true; }
   catch (e) { ocSoft('profiles', 'persist(localStorage)', e); return false; }
 }
 
@@ -250,8 +273,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
   const idx = list.findIndex((p) => p.id === input.modelKey);
   const prev = idx >= 0 ? list[idx] : null;
   const id = input.modelKey;
-  const posterKey = input.poster ? `poster:${id}:${now}` : prev?.posterKey;
-  const galleryKey = input.gallery?.length ? `gallery:${id}:${now}` : undefined;
+  const ns = ownerPrefix();
+  const posterKey = input.poster ? `${ns}:poster:${id}:${now}` : prev?.posterKey;
+  const galleryKey = input.gallery?.length ? `${ns}:gallery:${id}:${now}` : undefined;
 
   const run: OcProfileRun = {
     at: now,

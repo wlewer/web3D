@@ -1,78 +1,74 @@
 # 官方对接说明 · HONGYANG 3D / 4D 录制棚
 
-> 更新范围：`dev-one` 分支 `8d3e6d1..586435e`（2026-11-20）
-> 适用对象：官方主线维护者 / 后端 / 数据库 / 前端平台
+> 2026-11-20 · dev-one
+> 本次更新**首次引入服务端持久化**，官方需要同步后端表与接口，不能只更新前端模块。
 
-## 一、结论（先看这里）
+## 一、结论
 
-本次更新**没有新增数据库字段、没有数据库迁移、没有新增后端接口、没有改动路由注册**。
+本次新增：
 
-- 改动文件共 **34 个**，全部位于：
-  `src/web-frontend/src/admin/modules/hongyang/orbit-capture/`
-- 模块目录之外的改动：**0 个**。
-- 因此不存在“官方只更新 Hongyang 代码、却漏掉数据库/接口”的风险：**只更新该模块目录即可完成升级**。
+- **2 张表**：`orbit_capture_profiles`（模型参数档案）、`orbit_capture_user_state`（用户会话/字段锁）
+- **6 个接口**：`/api/v1/orbit-capture/profiles*`、`/api/v1/orbit-capture/state`
+- 后端模型/Schema/Service/API/路由注册/测试各一处
+- **不改既有表/列，不需要 Alembic**：由启动 `schema_sync` 自动建表；不需要新环境变量
 
-## 二、官方需要执行的操作
+用途：不同用户登录后拥有自己的录制参数与档案，跨设备/跨浏览器恢复。
 
-1. 从 `dev-one` 拉取到 `586435e`，或 cherry-pick `8d3e6d1..586435e`。
-2. **整体更新 `orbit-capture/` 目录**，不要只挑 `.tsx`：
-   - 新增 `core/datasetIntrinsics.ts`、`core/framingPreset.ts`、`core/locks.ts`、`core/supersample.ts`、`core/coverage.ts`
-   - 新增对应 `*.test.ts`
-   - 新增 `CHANGELOG.md`、本 `INTEGRATION.md`
-3. **无需**执行 Alembic/SQL 迁移，**无需**新增环境变量，**无需**注册新接口。
-4. 校验模块入口仍然存在（本次未改动，官方主线原本已有）：
-   - `src/web-frontend/src/admin/core/menu/registry.ts`：`OrbitCapture: '/admin/media/orbit-capture'`
-   - `src/web-frontend/src/admin/layout/components/AdminLayout.tsx`：`FLUSH_ROUTES` 含 `/admin/media/orbit-capture`
-   若官方主线与 `8d3e6d1` 一致，这两处无需任何操作。
+## 二、官方升级步骤
 
-## 三、模块依赖的既有能力（均未改动）
+1. 拉取 `dev-one`（含本次前后端改动）。
+2. 后端：
+   - 确认 `app/models/__init__.py` 已 import `orbit_capture`（否则不会建表）
+   - 确认 `app/main.py` 注册了 `orbit_capture` 路由
+   - 重启后端，检查日志 `Database schema synced (tables + columns)`
+3. 数据库：
+   - 无需执行 SQL/Alembic；启动会自动 `CREATE TABLE`
+   - 若生产库禁止应用建表，请 DBA 按 [DB-CHANGES.md](./DB-CHANGES.md) 的 DDL 手工建表（仅 2 张新表，无既有表变更）
+4. 前端：整体更新 `orbit-capture/` 模块（含新增 `core/remoteProfiles.ts`、`core/remoteState.ts`、`core/userScope.ts`）。
+5. 验证：
+   - 未登录 `GET /api/v1/orbit-capture/profiles` → 401
+   - 登录后录一次 → 服务端出现档案行
+   - 全新浏览器登录同一账号 → 参数与档案自动恢复
 
-| 能力 | 用途 | 归属 |
+**详细字段/索引/接口/权限/回滚见 [DB-CHANGES.md](./DB-CHANGES.md)。**
+
+## 三、接口概览
+
+| 方法 | 路径 | 说明 |
 |:--|:--|:--|
-| `GET /api/v1/models/`（分页/名称搜索） | 模型库、动态模型列表 | 官方既有 API，只读 |
-| 官方登录令牌与 axios 拦截器 | 鉴权、错误提示 | 官方既有 |
-| `POST /api/v1/system/errors/report` | 运行时异常上报（经官方 `errorReporter`） | 官方既有，模块只调用 |
-| React / Ant Design / three.js / JSZip | 页面、渲染、打包 | 既有前端依赖 |
+| GET | `/api/v1/orbit-capture/profiles` | 我的档案列表 |
+| PUT | `/api/v1/orbit-capture/profiles` | upsert（按 created_by + model_key；带 version 走 CAS） |
+| DELETE | `/api/v1/orbit-capture/profiles/{id}` | 删除（越权 404） |
+| POST | `/api/v1/orbit-capture/profiles/{id}/star` | 标星 |
+| GET | `/api/v1/orbit-capture/state` | 我的会话参数/字段锁 |
+| PUT | `/api/v1/orbit-capture/state` | 保存（带 version 走 CAS） |
 
-本模块**不新增**任何服务端写入、不建表、不注册路由、不改官方文件。
+全部要求登录；归属隔离按 `created_by`，管理员也不跨用户改写。
 
-## 四、浏览器端持久化（不是数据库）
+## 四、前端持久化变化
 
-以下数据只存在用户浏览器，升级/清缓存不会影响服务端；如需跨设备同步，属于**新增需求**，必须单独设计表与接口，本版未实现。
+- 本地键按用户隔离：`oc.session.v1:<uid>`、`oc.framingLocks.v1:<uid>`、`oc.profiles.v1:<uid>`；首次启用时旧无作用域数据认领给第一个登录用户。
+- 登录后：拉取远端档案/状态并与本地合并；远端更新则恢复参数与锁。
+- 录制完成：本地先落盘，再后台推服务端；失败自动降级为本地档案，不阻塞录制。
+- 旧本地档案首次登录自动上传（含最新海报/网格），失败下次重试。
+- 模型字节缓存仍在浏览器 IndexedDB，不跨设备传输。
 
-| 存储 | 键名 / 库名 | 内容 | 兼容策略 |
-|:--|:--|:--|:--|
-| localStorage | `oc.session.v1` | 上次模型与录制参数快照 | `v:1` 校验，非法字段丢弃 |
-| localStorage | `oc.framingLocks.v1` | 3D 轨迹 / 4D 阵列 / 输出字段锁 | 版本校验 + 字符串去重 |
-| localStorage | `oc.profiles.v1` | 模型档案索引（参数快照、摘要、海报 key） | 版本/结构容错 |
-| localStorage | `oc.viz.v1` | 画布可视化设置 | 归一化后写回 |
-| localStorage | `oc.autoFixParams`、`oc.trainingLighting`、`oc.drawer.width` | 用户偏好 | 缺失走默认 |
-| IndexedDB | `oc-cache-v1 / models` | 模型字节缓存（≤400MB，按最旧淘汰） | 可随时清空，仅影响断网恢复 |
-| IndexedDB | `oc-profiles-v1 / assets` | 档案海报/网格图 Blob | 与 `oc.profiles.v1` 成对清理 |
+## 五、既有依赖（未改动）
 
-## 五、可选的“服务端档案”需求（未实现）
+- 官方登录令牌 / `get_current_user`
+- `schema_sync`（本次新增表由它自动创建）
+- axios 响应拦截器（snake→camel）
+- React / Ant Design / three.js / JSZip
 
-如果官方要求模型档案跨设备/多人共享，需要新增：
+## 六、验证基线
 
-- 数据库表（建议字段）：`model_key`、`name`、`kind`、`snapshot`(JSON)、`summary`(JSON)、`frames`、`pass_rate`、`poster_url`、`created_at`、`updated_at`；
-- 接口：`GET/PUT /api/v1/orbit-capture/profiles`（按 `model_key` upsert）；
-- 迁移脚本与权限点。
+- 后端新增测试 **5/5**：档案 CRUD/CAS、用户隔离、状态读写、401
+- 前端模块单测 **93/93**；`tsc` 本模块 0 错
+- 真实链路：4D 实录 17/17；跨设备全新浏览器恢复 **7/7**（参数 4×20、档案 X Bot 80 帧、海报来自服务端）
+- 服务端落库验证：`orbit_capture_profiles` 1 行（80 帧、pass_rate=1、poster/gallery 非空）、`orbit_capture_user_state` 1 行
 
-**这些都不在本次提交中**。当前版本完全不依赖它们；在未完成上述后端改造前，只更新 Hongyang 模块目录即可正常使用。
+## 七、已知边界
 
-## 六、验证方式
-
-```bash
-# 模块单测
-cd src/web-frontend
-npx vitest run src/admin/modules/hongyang/orbit-capture/core
-
-# 类型检查（仓库其他模块存在既有无关报错，本模块应为 0）
-npx tsc -b 2>&1 | grep -i "orbit-capture"
-```
-
-验收基线：单测 76/76；真实 4D 实录 17/17；每机位独立包 4/4；UI/操作探针全绿。
-
----
-
-维护约定：后续若新增数据库字段、接口或路由，必须在本文件“结论/官方操作”两节显式标注，并在 `CHANGELOG.md` 写明迁移步骤；不允许只提交模块代码而不声明后端变更。
+- 多设备并发保存为“最后写入优先”；带 CAS 但冲突会自动取最新版本重试覆盖，不做字段级合并。
+- 海报/网格只同步最新一份；历史 runs 只同步元数据，不同步历史图片。
+- 回滚方式见 DB-CHANGES 第 7 节（删表前先备份）。

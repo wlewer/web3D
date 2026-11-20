@@ -15,6 +15,7 @@
 
 import { ocSoft } from './diagnostics';
 import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './persistValidation';
+import { userScopedKey } from './userScope';
 
 /** 会话里保存的模型引用：key 是字节缓存的索引 */
 export interface OcSessionModel {
@@ -48,7 +49,7 @@ const SESSION_KEY = 'oc.session.v1';
 
 export function saveSession(s: Omit<OcSession, 'v' | 'savedAt'>): void {
   try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...s, v: 1, savedAt: Date.now() }));
+    localStorage.setItem(userScopedKey(SESSION_KEY), JSON.stringify({ ...s, v: 1, savedAt: Date.now() }));
   } catch (e) { ocSoft('session', 'saveSession(localStorage)', e); /* 隐私模式 / 容量满：降级 */ }
 }
 
@@ -82,7 +83,7 @@ function sanitizeSession(s: OcSession): OcSession {
 
 export function loadSession(): OcSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = localStorage.getItem(userScopedKey(SESSION_KEY));
     if (!raw) return null;
     const s = JSON.parse(raw) as OcSession;
     if (!s || s.v !== 1 || typeof s !== 'object') return null;

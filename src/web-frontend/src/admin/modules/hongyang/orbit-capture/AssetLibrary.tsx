@@ -18,6 +18,7 @@ import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
   sortProfiles, type OcProfile,
 } from './core/profiles';
+import { deleteRemoteProfile } from './core/remoteProfiles';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
 
 type View = 'list' | 'gallery' | 'detail';
@@ -128,7 +129,8 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
 
   const posterOf = (p: OcProfile): string => {
     const a = p.posterKey ? assets[p.posterKey] : undefined;
-    return typeof a === 'string' ? a : (p.thumbnailUrl || '');
+    // 本地 IDB → 服务端同步来的 dataURL → 官方缩略图
+    return typeof a === 'string' ? a : (p.posterData || p.thumbnailUrl || '');
   };
   const galleryOf = (key?: string): string[] => {
     const a = key ? assets[key] : undefined;
@@ -229,7 +231,10 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         {selected.runs.length === 0 ? (
           <div className="oc-assets-empty">{t('assets.noRuns')}</div>
         ) : selected.runs.map((r) => {
-          const g = galleryOf(r.galleryKey);
+          // 跨设备档案没有本地 galleryKey，最新一次采集的网格用服务端 dataURL
+          const g = galleryOf(r.galleryKey).length
+            ? galleryOf(r.galleryKey)
+            : (r === selected.runs[0] && selected.galleryData?.length ? selected.galleryData : []);
           return (
             <div className="oc-assets-run" key={`${r.at}-${r.galleryKey || ''}`}>
               <div className="oc-assets-run-head">
@@ -348,6 +353,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
           </button>
           <button type="button" className="oc-assets-del" title={t('assets.delete')}
             onClick={() => {
+              void deleteRemoteProfile(selected); // 先记下 remoteId，再删本地
               removeProfile(selected.id);
               setProfiles(loadProfiles());
               setSelectedId('');
