@@ -204,7 +204,12 @@
                 //     α 地板 0.60 实测膜均亮 91（α0.50 时 59）、innerCov 38.8 对齐 demo 37.6。
                 //     ★ 改此常量或 TINT 必须重跑 verify-engine-dust.mjs + dust-metrics 同口径复测
                 //       （grain≥0.32 / 均亮向 115 靠拢 / sat 向 31 靠拢）。
-                + '$1gaussianColor.rgb = mix(vec3(0.45, 0.455, 0.46), gaussianColor.rgb, uWbColorMix);\n' + '$1gaussianColor.rgb *= uWbTone;\n'
+                // ★ 2026-11-20 视深分层（近亮远暗 + 近处先上色）
+                + '$1float wbDn = clamp((-center.view.z) / ((-center.view.z) + 2.0), 0.0, 1.0);\n'
+                + '$1float wbNear = 1.0 - wbDn;\n'
+                + '$1float wbLayerMix = mix(uWbColorMix * mix(0.35, 1.0, wbNear), uWbColorMix, smoothstep(0.85, 1.0, uWbColorMix));\n'
+                + '$1gaussianColor.rgb = mix(vec3(0.45, 0.455, 0.46), gaussianColor.rgb, wbLayerMix);\n'
+                + '$1gaussianColor.rgb *= uWbTone * mix(0.55, 1.18, wbNear);\n'
                 // ★★ alpha 调制（2026-09-30 校准：0.85→0.50→0.60，出帧量化取证迭代）：
                 //   demo 观感要素 = 半透明叠层成膜：`dotTuning.ts DUST_OPACITY=0.5` ⇒ 单层 50%
                 //   alpha，2~3 层才接近不透明，**间隙保持暗** ⇒ 实测 grain 0.545 / 均亮 115。

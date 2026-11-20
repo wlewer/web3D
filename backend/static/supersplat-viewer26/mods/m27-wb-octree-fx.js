@@ -533,6 +533,7 @@
         //   没有一张固定表面对着观众。用相机 right/up 把点投到视线平面 ⇒ 无论从哪个机位看，
         //   形状都以本来的样子显形（quad 路线的 m23 也是拿 fr.right/up 做同一件事）。
         'uniform wbCamRight: vec3f;',
+        'var<private> wbDepthV: f32;',
         'uniform wbCamUp: vec3f;',
         // ★ #42 无界键的稳健尺度：radial 一类「距离场」键原来除以拍脑袋的 focusR=视距×1.2，
         //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
@@ -766,6 +767,7 @@
         '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
         '\tif (uniform.wbFxOn > 0.5) {',
         '\t\tlet wbClip = center.proj;',
+        '\t\twbDepthV = max(0.001, wbClip.w);',
         '\t\tlet wbWP = uniform.wbInvVP * wbClip;',
         '\t\tlet WBPOS = wbWP.xyz / max(wbWP.w, 0.0001);',
         '\t\tlet SPLATIDX = splat.index;',
@@ -842,7 +844,13 @@
         '\t\tvar wbRgbF = vec3f(clr.rgb);',
         '\t\tvar wbToned = pow(wbRgbF, vec3f(1.0 / max(uniform.wbTone, 0.001)));',
         '\t\tvar wbGradF = mix(wbRgbF, wbToned, uniform.wbColorMix);',
-        '\t\twbGradF = mix(vec3f(0.45, 0.455, 0.46), wbGradF, clamp(uniform.wbColorMix, 0.0, 1.0));',
+        // ★ 2026-11-20 视深分层：近亮远暗 + 近处先上色（L3 色层/L4 纵深）
+        '\t\tlet wbDn = clamp(wbDepthV / (wbDepthV + 2.0), 0.0, 1.0);',
+        '\t\tlet wbNear = 1.0 - wbDn;',
+        '\t\tlet wbCm = clamp(uniform.wbColorMix, 0.0, 1.0);',
+        '\t\tlet wbLayerMix = mix(wbCm * mix(0.35, 1.0, wbNear), wbCm, smoothstep(0.85, 1.0, wbCm));',
+        '\t\twbGradF = mix(vec3f(0.45, 0.455, 0.46), wbGradF, clamp(wbLayerMix, 0.0, 1.0));',
+        '\t\twbGradF = wbGradF * mix(0.55, 1.18, wbNear);',
         '\t\tclr = half4(half3(wbGradF), clr.a);',
         '\t}',
         '#endif'
@@ -956,7 +964,12 @@
         '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
         '\tif (uniform.wbFxOn > 0.5) {',
         '\t\tlet wbGray = vec3f(0.45, 0.455, 0.46);',
-        '\t\tlet wbRgb = mix(wbGray, vec3f(output.gaussianColor.rgb), clamp(uniform.wbColorMix, 0.0, 1.0));',
+        '\t\tlet wbDn = clamp(viewDepth / (viewDepth + 2.0), 0.0, 1.0);',
+        '\t\tlet wbNear = 1.0 - wbDn;',
+        '\t\tlet wbCm = clamp(uniform.wbColorMix, 0.0, 1.0);',
+        '\t\tlet wbLayerMix = mix(wbCm * mix(0.35, 1.0, wbNear), wbCm, smoothstep(0.85, 1.0, wbCm));',
+        '\t\tlet wbRgb = mix(wbGray, vec3f(output.gaussianColor.rgb), clamp(wbLayerMix, 0.0, 1.0));',
+        '\t\tlet wbDepthTone = mix(0.55, 1.18, wbNear);',
         '\t\tlet wbAlphaK = mix(0.60, 1.0, smoothstep(0.60, 0.95, clamp(uniform.wbSkelScale, 0.0, 1.0)));',
         // ★★ 2026-10-13 修「LOD 模型整屏黑 + 249 条 invalid pipeline」（真机实锤）：
         //   `output.gaussianColor` 是 **half4（f16）**，`.a * wbAlphaK` 是 f16×f32 ——
@@ -964,7 +977,7 @@
         //   ⇒ 每帧 SetPipeline/Submit 全部 invalid ⇒ 石头绿植园黑屏。
         //   （编译器只报第一个错：`a * wbAlphaK`；rgb 侧 wbRgb 是 vec3f×f32 合法。）
         //   ⇒ alpha 侧显式 half() 收窄，保证全表达式 f16。
-        '\t\toutput.gaussianColor = half4(half3(wbRgb * uniform.wbTone), output.gaussianColor.a * half(wbAlphaK));',
+        '\t\toutput.gaussianColor = half4(half3(wbRgb * uniform.wbTone * wbDepthTone), output.gaussianColor.a * half(wbAlphaK));',
         '\t}',
         '#endif'
     ].join('\n');
