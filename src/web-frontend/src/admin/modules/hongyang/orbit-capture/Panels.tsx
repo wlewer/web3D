@@ -12,7 +12,7 @@ import {
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './core/types';
 import type { MotionClip } from './core/motion';
 import { estimateFrameCount, aspectNum, ringOverlap, TRAJ_WAYS, applyWay, wayOfTraj, effectiveBandGap, effectiveTiers } from './core/trajectory';
-import { wayFromLayout } from './core/rig';
+import { domeTierCount, domeTierGap, wayFromLayout } from './core/rig';
 import { ModelLibraryPicker, type LibModel } from './ModelLibraryPicker';
 import { aspectDims } from './core/extractor';
 import type { FramingSuggestion, ShapeOverride } from './core/framingPreset';
@@ -300,64 +300,88 @@ function RigGeometryFields({ rp, onChange, t }: {
   t: PanelProps['t'];
 }) {
   const isDome = rp.layout === 'dome';
+  const tiers = domeTierCount(rp.cameraCount, rp.tierCount);
+  const gap = domeTierGap(rp.cameraCount, rp.elevationDeg, 30, rp.tierCount, rp.elevationMaxDeg);
+  const low = -Math.abs(rp.elevationDeg);
+  const radius = rp.radiusOverride > 0 ? `${rp.radiusOverride}${t('rig.radiusUnit')}` : t('rig.radiusAuto');
+  const summary = isDome
+    ? `${t('rig.layoutDome')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${t('rig.tierInfo', { n: tiers, g: gap.toFixed(0) })} · ${low}°~${rp.elevationMaxDeg}° · ${radius}`
+    : `${t('rig.layoutRing')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${rp.elevationDeg}° · ${radius}`;
+
   return (
-    <>
-      <div className="oc-rig4d-head">{t('rig.count')} · {t('rig.layout')}</div>
-      <Field label={t('rig.layout')} hint={t('rig.layoutHint')}>
-        <Segmented
-          value={rp.layout}
-          onChange={(v) => onChange({ layout: v as 'ring' | 'dome' })}
-          options={[{ label: t('rig.layoutRing'), value: 'ring' }, { label: t('rig.layoutDome'), value: 'dome' }]}
-        />
-      </Field>
-      <Field label={t('rig.count')}>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Select
-            value={rp.cameraCount}
-            style={{ flex: 1 }}
-            onChange={(v) => onChange({ cameraCount: Number(v) })}
-            options={[4, 8, 12, 16, 24].map((n) => ({ label: `${n}`, value: n }))}
+    <div className="oc-rig4d-card">
+      {/* 上面一行描述：一眼看懂当前阵列的层数/覆盖高度/半径 */}
+      <div className="oc-rig4d-sum" title={t('rig.layoutHint')}>{summary}</div>
+      {/* 下面参数网格：每个参数=小标题 + 控件，2 列紧凑排列，不再一栏一行 */}
+      <div className="oc-rig4d-grid">
+        <label className="oc-rig4d-field">
+          <span className="oc-rig4d-label">{t('rig.layout')}</span>
+          <Segmented
+            block size="small"
+            value={rp.layout}
+            onChange={(v) => onChange({ layout: v as 'ring' | 'dome' })}
+            options={[{ label: t('rig.layoutRing'), value: 'ring' }, { label: t('rig.layoutDome'), value: 'dome' }]}
           />
-          <InputNumber min={4} max={128} step={1} value={rp.cameraCount} style={{ width: 78 }}
-            onChange={(v) => onChange({ cameraCount: Math.max(4, Math.round(v ?? 4)) })} />
-        </div>
-      </Field>
-      <Field label={t('rig.elev')}>
-        <Segmented
-          value={rp.elevationDeg}
-          onChange={(v) => onChange({ elevationDeg: Number(v) })}
-          options={[0, 15, 30, 45].map((d) => ({ label: `${d}°`, value: d }))}
-        />
-      </Field>
-      {isDome && (
-        <>
-          <Field label={t('rig.tierCount')} hint={t('rig.tierGapHint')}>
+        </label>
+        <label className="oc-rig4d-field">
+          <span className="oc-rig4d-label">{t('rig.count')}</span>
+          <InputNumber
+            size="small" min={4} max={128} step={1} value={rp.cameraCount}
+            onChange={(v) => onChange({ cameraCount: Math.max(4, Math.round(v ?? 4)) })}
+          />
+        </label>
+        {isDome && (
+          <label className="oc-rig4d-field">
+            <span className="oc-rig4d-label">{t('rig.tierCount')}</span>
             <Select
+              size="small"
               value={rp.tierCount}
-              style={{ width: '100%' }}
               onChange={(v) => onChange({ tierCount: Number(v) })}
               options={[0, 2, 3, 4, 5, 6, 8].map((n) => ({
                 label: n === 0 ? t('traj.tierAuto') : `${n} ${t('traj.tierUnit')}`, value: n,
               }))}
             />
-          </Field>
-          <Field label={t('rig.topElev')}>
+          </label>
+        )}
+        {isDome && (
+          <label className="oc-rig4d-field">
+            <span className="oc-rig4d-label">{t('rig.topElev')}</span>
             <Segmented
+              block size="small"
               value={rp.elevationMaxDeg}
               onChange={(v) => onChange({ elevationMaxDeg: Number(v) })}
               options={[45, 60, 75].map((d) => ({ label: `${d}°`, value: d }))}
             />
-          </Field>
-        </>
+          </label>
+        )}
+        <label className="oc-rig4d-field">
+          <span className="oc-rig4d-label">{t('rig.baseElev')}</span>
+          <Select
+            size="small"
+            value={Math.abs(rp.elevationDeg)}
+            onChange={(v) => onChange({ elevationDeg: Math.abs(Number(v)) })}
+            options={[0, 15, 30, 45].map((d) => ({ label: `${d}°`, value: d }))}
+          />
+        </label>
+        <label className="oc-rig4d-field">
+          <span className="oc-rig4d-label">{t('rig.radiusOv')}</span>
+          <InputNumber
+            size="small" min={0} max={80} step={0.5} value={rp.radiusOverride}
+            addonAfter={rp.radiusOverride > 0 ? t('rig.radiusUnit') : t('rig.radiusAuto')}
+            onChange={(v) => onChange({ radiusOverride: Math.max(0, Number(v ?? 0)) })}
+          />
+        </label>
+      </div>
+      {isDome && (
+        <div className="oc-rig4d-hint">
+          {t('rig.tierInfo', { n: tiers, g: gap.toFixed(0) })}
+          <button type="button" className="oc-rig4d-preset"
+            onClick={() => onChange({ layout: 'dome', cameraCount: 24, tierCount: 4, elevationMaxDeg: 60 })}>
+            {t('rig.fullPreset')}
+          </button>
+        </div>
       )}
-      <Field label={t('rig.radiusOv')} hint={t('rig.radiusHint')}>
-        <InputNumber
-          min={0} max={80} step={0.5} value={rp.radiusOverride} style={{ width: '100%' }}
-          addonAfter={rp.radiusOverride > 0 ? t('rig.radiusUnit') : t('rig.radiusAuto')}
-          onChange={(v) => onChange({ radiusOverride: Math.max(0, Number(v ?? 0)) })}
-        />
-      </Field>
-    </>
+    </div>
   );
 }
 
@@ -640,6 +664,8 @@ function TrajectoryPanel(p: PanelProps) {
           })}
         </div>
       </Field>
+
+      {is4D && <div className="oc-rig4d-wayhint">{t('rig.fullHint')}</div>}
 
       {p.coverage && p.coverage.rows.length > 0 && <CoverageDial grid={p.coverage} t={p.t} />}
 
@@ -1021,7 +1047,9 @@ export function RightPanel(props: PanelProps & {
 }) {
   const { tab, t, locked, collapsed, onToggleCollapse } = props;
   const titleMap: Record<TabKey, string> = {
-    model: t('model.title'), trajectory: t('traj.title'), quality: t('quality.title'),
+    model: t('model.title'),
+    trajectory: props.recMode === '4dgs' ? t('rig.title4d') : t('traj.title'),
+    quality: t('quality.title'),
     output: t('output.title'), display: t('display.title'),
   };
 

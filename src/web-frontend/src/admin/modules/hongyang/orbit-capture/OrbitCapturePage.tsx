@@ -22,7 +22,7 @@ import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
 import { ModelHubModal } from './ModelHubModal';
-import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
+import { applyFullDomePreset, FULL_DOME_PRESET, buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
 import { suggestFraming, type FramingSuggestion, type ShapeOverride } from './core/framingPreset';
 import { coverageGrid, type CoverageGrid } from './core/coverage';
 import type { MotionClip, MotionSettings } from './core/motion';
@@ -1909,19 +1909,29 @@ export function OrbitCapturePage() {
     if (recording) return; // ★ 录制中统一守卫（§33 补齐：此前只靠 CSS 锁兜底）
     lockRigFields(['layout', 'cameraCount', 'elevationDeg', 'elevationMaxDeg', 'tierCount']);
     const cur = recSettingsRef.current;
-    const layout: 'ring' | 'dome' = style === 'plane' ? 'ring' : 'dome';
-    if (cur.rig.layout === layout) return;
+    if (style === 'sphere') {
+      // ★ 全包裹 = 明确的多层预设（24 台 / 4 层 / 顶层 60°），而不是只切 dome 后沿用 12 台自动 2 层。
+      //   12 台每层仅 6 台，做不出「好几层」；4D 实体机位需要足够台数支撑层覆盖。
+      const rig = applyFullDomePreset(cur.rig);
+      recSettingsRef.current = { ...cur, rig };
+      setRigVer((v) => v + 1);
+      setTimeout(persistSession, 0);
+      message.info(t('msg.rigFullPreset', {
+        cams: rig.cameraCount, tiers: FULL_DOME_PRESET.tierCount,
+        top: FULL_DOME_PRESET.elevationMaxDeg, sec: rig.durationSec,
+      }));
+      return;
+    }
+    if (cur.rig.layout === 'ring') return;
     const rig: typeof cur.rig = {
       ...cur.rig,
-      layout,
-      // ★ §47：补齐第 5/6 参（tierCount/elevationMaxDeg）——旧实现漏传导致切「球面」时
-      //   显式层数与俯仰上限丢失、退回默认，与 defaultRig 口径不一致
-      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg, cur.rig.tierCount, cur.rig.elevationMaxDeg),
+      layout: 'ring',
+      cameras: buildRigCameras('ring', cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg, cur.rig.tierCount, cur.rig.elevationMaxDeg),
     };
     recSettingsRef.current = { ...cur, rig };
     setRigVer((v) => v + 1);
     setTimeout(persistSession, 0); // 阵列形状也是会话参数，刷新后必须保留
-    message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
+    message.info(t('msg.rigShape', { shape: t('rig.layoutRing') }));
   }, [t, persistSession, recording, lockRigFields]);
 
   /**

@@ -1475,3 +1475,70 @@
   color: #ffb26b;
 }
 .oc-rec-smart-btn.is-confirm:hover { background: rgba(255, 140, 60, .32); color: #ffd1a1; }
+
+/* ===== 4D 阵列卡：上面摘要 + 下面 2 列参数（不再一栏一行） ===== */
+.oc-rig4d-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 7px 9px;
+  background: rgba(47, 129, 247, .06);
+  border: 1px solid rgba(47, 129, 247, .18);
+  border-radius: 8px;
+}
+.oc-rig4d-sum {
+  font-size: 11px; font-weight: 600; color: #cfe3ff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rig4d-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px;
+}
+.oc-rig4d-field {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.oc-rig4d-label {
+  font-size: 9.5px; color: #7d8b99; line-height: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rig4d-field .ant-input-number,
+.oc-rig4d-field .ant-select { width: 100%; }
+.oc-rig4d-field .ant-segmented-item-label {
+  font-size: 10px; line-height: 20px; min-height: 20px; padding: 0 4px;
+}
+.oc-rig4d-hint {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 9.5px; color: #7f8c99;
+}
+.oc-rig4d-preset {
+  flex: 0 0 auto; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(47, 129, 247, .5); background: rgba(47, 129, 247, .15);
+  color: #8cc4ff; font-size: 10px; cursor: pointer;
+}
+.oc-rig4d-preset:hover { background: rgba(47, 129, 247, .3); color: #fff; }
+.oc-rig4d-wayhint {
+  font-size: 10px; line-height: 1.5; color: #7f8c99;
+  padding: 2px 0 4px;
+}
+
+/* 4D 阵列卡内控件统一暗色（右面板/弹框共用） */
+.oc-rig4d-field .ant-input-number { background: #131a23; border-color: rgba(120, 160, 220, .2); }
+.oc-rig4d-field .ant-input-number:hover { border-color: rgba(47, 129, 247, .45); }
+.oc-rig4d-field .ant-input-number input { background: transparent; color: #c7d0da; font-size: 11px; }
+.oc-rig4d-field .ant-input-number-handler-wrap { display: none; }
+.oc-rig4d-field .ant-input-number-group-addon { background: #10151c; border-color: rgba(120, 160, 220, .2); color: #7f8c99; font-size: 10px; padding: 0 5px; }
+.oc-rig4d-field .ant-select-selector {
+  background: #131a23 !important; border-color: rgba(120, 160, 220, .2) !important;
+  color: #c7d0da !important; min-height: 24px !important;
+}
+.oc-rig4d-field .ant-select-selection-item { color: #c7d0da !important; font-size: 11px; line-height: 22px !important; }
+.oc-rig4d-field .ant-select-arrow { color: #7f8c99; }
+
+/* 弹框/右面板的 4D 卡数字输入强制暗色（AntD 默认白底） */
+.oc-rec-body .oc-rig4d-field .ant-input-number,
+.oc-rightpanel .oc-rig4d-field .ant-input-number {
+  background: #131a23 !important;
+  border-color: rgba(120, 160, 220, .2) !important;
+}
+.oc-rec-body .oc-rig4d-field .ant-input-number input,
+.oc-rightpanel .oc-rig4d-field .ant-input-number input {
+  background: transparent !important; color: #c7d0da !important;
+}

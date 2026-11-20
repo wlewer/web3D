@@ -397,6 +397,43 @@ export function rigCameraPose(cam: RigCamera, bounds: ModelBounds, baseDist: num
   };
 }
 
+/**
+ * 4D「全包裹」预设：真实棚口径的多层半球。
+ * 12 台只能分 2 层（每层 6 台）；全包裹需要 4 层 + 每层 ≥6 台 → 至少 24 台。
+ * 顶层按行业上限 60°（不做 3D 的 ±75° 极点，4D 实体相机层数/俯角冗余）。
+ */
+export const FULL_DOME_PRESET = {
+  cameraCount: 24,
+  tierCount: 4,
+  elevationDeg: 15,
+  elevationMaxDeg: 60,
+} as const;
+
+/** 把当前 4D 阵列切到「全包裹」：24 台 × 4 层 × 底层 −15°/顶层 60°，并按 480 帧上限收紧时长 */
+export function applyFullDomePreset(rig: RigSettings): RigSettings {
+  const cameraCount = Math.max(FULL_DOME_PRESET.cameraCount, Math.round(Number(rig.cameraCount) || 0));
+  const tierCount = FULL_DOME_PRESET.tierCount;
+  const elevationDeg = FULL_DOME_PRESET.elevationDeg;
+  const elevationMaxDeg = FULL_DOME_PRESET.elevationMaxDeg;
+  const fps = Math.max(1, Math.round(Number(rig.timelineFps) || 10));
+  const maxMoments = Math.max(1, Math.floor(RIG_MAX_FRAMES / cameraCount));
+  const wantedMoments = Math.max(1, Math.round((Number(rig.durationSec) || 2) * fps));
+  const moments = Math.min(wantedMoments, maxMoments);
+  return {
+    ...rig,
+    layout: 'dome',
+    cameraCount,
+    tierCount,
+    elevationDeg,
+    elevationMaxDeg,
+    // 预设同时收紧时长，避免“切全包裹后立刻显示超 480 帧截断”
+    durationSec: +(moments / fps).toFixed(2),
+    cameras: buildRigCameras(
+      'dome', cameraCount, elevationDeg, rig.bandGapDeg, tierCount, elevationMaxDeg,
+    ),
+  };
+}
+
 /** 整套阵列的固定机位列表（顺序即出帧顺序） */
 export function rigPoseList(
   rig: RigSettings, bounds: ModelBounds, baseDist: number,
