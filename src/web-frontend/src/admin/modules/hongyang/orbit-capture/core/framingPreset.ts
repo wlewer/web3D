@@ -124,7 +124,9 @@ export function suggestFraming(
   const suggestedAspect: FramingSuggestion['aspect'] =
     shape.kind === 'TALL' ? '9:16' : shape.kind === 'FLAT' ? '16:9' : aspect;
   const samplesPerRing = samplesForOverlap(OVERLAP_TARGET, fovDeg, aspectToNum(suggestedAspect), shape);
-  const cameraCount = Math.max(8, Math.min(24, Math.round(samplesPerRing / 2)));
+  // ★ 4D 推荐下限 12 台：默认 2 层时必须 6+6 才有约 24% 层重叠；
+  //   8/10 台在两层下只能分到 4~5 台/层（0~9%），推荐值本身就不达可用口径。
+  const cameraCount = Math.max(12, Math.min(24, Math.round(samplesPerRing / 2)));
 
   let traj: FramingSuggestion['traj'];
   let rig: FramingSuggestion['rig'];

@@ -1478,6 +1478,12 @@ export function OrbitCapturePage() {
       if (changed.length) lockRigFields([...new Set(changed)]);
     }
     recSettingsRef.current = s;
+    if (s.mode === '4dgs') {
+      // ★ 用户显式保存即终态：跳过「切到 4D 后补一次自动填」。
+      //   否则未发生变化、因而没被锁的字段（如默认 2s）会被推荐值 1.8s 覆盖：
+      //   弹框/保存提示是 4×20=80 帧，实际开拍变 4×18=72 帧。
+      autoFill4dModelRef.current = pendingModelKeyRef.current || currentModelLabel || sessionModelRef.current?.key || 'model';
+    }
     setOptionsState((prev) => ({
       ...prev,
       aspect: s.aspect, captureHeight: s.height, format: s.format, fps: s.fps, transparent: s.transparent,
@@ -1497,7 +1503,7 @@ export function OrbitCapturePage() {
       if (!autoSpin && motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
       message.success(t('msg.settingsSaved'));
     }
-  }, [t, persistSession, autoSpin, motions, lockOptionFields, lockRigFields]);
+  }, [t, persistSession, autoSpin, motions, lockOptionFields, lockRigFields, currentModelLabel]);
 
   const togglePreview = useCallback(() => {
     if (recording) return; // 预览会移动采集相机，绝不能和抽帧并行

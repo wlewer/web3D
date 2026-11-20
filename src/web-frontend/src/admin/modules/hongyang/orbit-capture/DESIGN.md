@@ -2537,3 +2537,26 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - `rigOverlap.test.ts` 4/4、`motion.test.ts` 3/3；全模块单测 **73/73**；本模块 `tsc` 0 错。
 - Playwright 4D UI 探针 **16/16 PASS**：方案卡三项、4 组、默认展开 3 组、高级/机位默认折叠、弹框 560、默认与展开均无横向溢出、默认无主滚动条、3D 页签宽度不跳、无页面异常。
 - 截图：`.workbuddy/tmp-probe/orbit-4d-ui/4d-before.png` / `4d-expanded.png` / `3d-after.png`。
+
+## §70 真实模型/真实 4D 实录验证（2026-11-20）
+
+### 70.1 实测暴露的问题
+- **层配额产生零重叠层**：X Bot 推荐 10 台 2 层被加权分成 6/4，4 台环步进 90° > hFOV(79.3°)，层重叠 0%；12 台也会分成 7/5（9%）。推荐值不如默认 12 台，且"推荐"本身不达可用口径。
+- **保存后被自动填覆盖**：保存 4×20（2s）后，页面切到 4D 触发"加载即填"，把未锁且未变化过的 `durationSec=2` 改成推荐 1.8s → 弹框/提示是 80 帧，实际开拍 4×18=72 帧，导出也是 72 帧。
+- clip 时长在警告里显示长浮点（1.8333333730697632）。
+
+### 70.2 修法
+- `domeTierQuota` 每层下限改为 6（平均允许时）：12 台 2 层 → 6/6（重叠 24%）；24 台 3 层不再出现 5 台层；8 台等平均不足时退回可行下限。
+- `suggestFraming` 4D 机位下限提到 12 台：8/10 台在默认 2 层下只能分到 4~5 台/层（0~9%），不能作为推荐。
+- `onRecSave` 4D 保存即终态：同步设置 `autoFill4dModelRef`，跳过本次切模式后的"补一次自动填"，保存值与开拍值严格一致。
+- clip 警告中 clip/保持秒数统一 `toFixed(2)`。
+
+### 70.3 实测证据
+- **真实 4D 实录**（X Bot 骨骼 `agree` 1.83s；4 机位 × 2s@10fps；720p；合并包）：80 帧 / 4 机位 / 20 时刻，ZIP 7.28MB。
+  - `transforms_train.json`：camera_angle_x/sx 水平 79.3°、camera_angle_y 垂直，偏差 ~1e-9；20 个唯一 time ∈[0,1]；file_path 全部映射真实帧；固定机位 c2w=rig 坐标。
+  - `metadata`：`clip_playback=hold_last_pose`，`clip_loop=1.091`（2s / 1.83s），`radius_m=2.461646` 与首帧实际距离逐位一致。
+  - README：「实际 2.00s / 配置 2s」。
+  - 探针 **17/17 PASS**，页面 0 异常；录制约 81s（SwiftShader）。
+- 真实模型 UI 探针 **12/12**：建议可采纳、推荐后层重叠 >0、24 台不降级、clip 警告格式正确、4s 出现保持末姿态、无溢出。
+- 布局探针 **16/16**；全模块单测 **76/76**；本模块 tsc 0 错。
+- 产物：`.workbuddy/tmp-probe/orbit-4d-ui/real-4d-dataset.zip`、`_verdict_real_capture.json`、`real-4d-adopted.png`。

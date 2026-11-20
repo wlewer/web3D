@@ -298,8 +298,8 @@ function RigPanel({
           <div className="oc-rec-plan-warn">
             {t('rig.clipHold', {
               axis: rig.durationSec,
-              clip: clipCov.clipDurationSec ?? '—',
-              hold: clipCov.holdLastSec,
+              clip: clipCov.clipDurationSec !== null ? clipCov.clipDurationSec.toFixed(2) : '—',
+              hold: clipCov.holdLastSec.toFixed(2),
             })}
           </div>
         )}

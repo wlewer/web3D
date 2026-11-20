@@ -176,7 +176,11 @@ export function domeTierQuota(n: number, elevs: number[]): number[] {
   const w = elevs.map((e) => Math.max(0.2, Math.cos((e * Math.PI) / 180)));
   const sum = w.reduce((a, b) => a + b, 0) || 1;
   const raw = w.map((x) => (n * x) / sum);
-  const q = raw.map((x) => Math.max(2, Math.floor(x)));
+  // ★ 每层下限：平均台数允许时至少 6 台——50° FOV 下 4 台环步进 90° > hFOV（重叠 0），
+  //   5 台仅 9%，6 台约 24%。10 台 2 层曾被分成 6/4，推荐阵列自己带一层"零重叠"；
+  //   12 台也会被加权分成 7/5。n 不足以支撑 6 台/层时才退回可行下限。
+  const minPer = Math.min(6, Math.max(2, Math.floor(n / m)));
+  const q = raw.map((x) => Math.max(minPer, Math.floor(x)));
   const order = raw.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac);
   let diff = n - q.reduce((a, b) => a + b, 0);
   let k = 0;
@@ -186,7 +190,7 @@ export function domeTierQuota(n: number, elevs: number[]): number[] {
     k++;
   }
   while (diff < 0) {
-    const cand = q.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).find((x) => x.v > 2);
+    const cand = q.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).find((x) => x.v > minPer);
     if (!cand) break;
     q[cand.i]--;
     diff++;
