@@ -2626,3 +2626,7 @@ qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47
 - 修法：新增 `core/portal.ts` 的 `ocPopupContainer()`，全屏时返回 `document.fullscreenElement`；`RecordModal`/`ModelHubModal`/`FramesDrawer` 统一 `getContainer`，页面外层 `ConfigProvider getPopupContainer` 让下拉/Tooltip 也挂到全屏根节点。
 - 4D 长说明不删除：从面板正文移入「环绕方式」的 `?` Tooltip；弹框内阵列组头已有摘要，去掉卡内重复摘要；面板高度下降、无内部滚动。
 - 实测：全屏元素 `oc-root`；设置弹框、模型中心、抽帧抽屉均 `inside oc-root + visible`；退出全屏正常。4D 面板无 wayHint 段落、scrollHeight=clientHeight、6 个阵列字段。
+
+### 73.5 4D 面板去掉标题栏（同日追加）
+- 4D 轨迹面板不再渲染「4D 阵列」标题行与独立折叠栏；折叠按钮内嵌到「环绕方式」行尾（20px 图标）。
+- 面板内容上移，首个字段距面板顶 17px；4D 下无 `.oc-panel-head`，折叠/展开仍可用；scrollHeight=clientHeight。

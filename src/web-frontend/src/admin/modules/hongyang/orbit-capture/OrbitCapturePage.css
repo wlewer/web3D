@@ -1550,3 +1550,7 @@
   min-height: 0;
   background: #0a0e14;
 }
+
+/* 4D 无标题栏：折叠按钮嵌在首个 Field 行尾，不再单独占一行 */
+.oc-field-label .oc-field-trailing { margin-left: auto; display: inline-flex; align-items: center; }
+.oc-panel-toggle.is-inline { width: 20px; height: 20px; border-radius: 6px; font-size: 10px; }

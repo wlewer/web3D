@@ -96,6 +96,8 @@ interface PanelProps {
   onRigGeomChange?: (patch: Partial<NonNullable<PanelProps['rigParams']>>) => void;
   /** 从轨迹面板直达 4D 阵列配置（录制设置 → 4DGS 页签） */
   onOpenSettings: () => void;
+  /** 4D 无标题栏：折叠按钮嵌在“环绕方式”行尾 */
+  onCollapsePanel?: () => void;
   /**
    * ★ 4D 模式下「平面/球面」与阵列形状的双向映射：切换采集方式时同步改 4D 阵列
    * （平面 → 环形单圈；球面 → 半球多层），画布立即跟随。3DGS 模式不传（走轨迹语义）。
@@ -128,7 +130,7 @@ const BG_PRESETS: { key: string; color: string }[] = [
  * ★ 说明文字一律收进 label 旁的 "?" 图标（悬停显示全文）——
  *   之前每条 hint 占一整行小字，轨迹面板被撑得拥挤（用户实测反馈：提示直接用图标）。
  */
-function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+function Field({ label, children, hint, trailing }: { label: string; children: React.ReactNode; hint?: string; trailing?: React.ReactNode }) {
   return (
     <div className="oc-field">
       <div className="oc-field-label">
@@ -138,6 +140,7 @@ function Field({ label, children, hint }: { label: string; children: React.React
             <QuestionCircleOutlined className="oc-field-q" />
           </Tooltip>
         )}
+        {trailing && <span className="oc-field-trailing">{trailing}</span>}
       </div>
       <div className="oc-field-ctrl">{children}</div>
     </div>
@@ -639,7 +642,11 @@ function TrajectoryPanel(p: PanelProps) {
        *   帧数角标即该方式默认规模。下方只保留当前方式需要的参数，杜绝混淆。
        *   ★ 4D 模式：只有 平面环绕(环形单圈) / 全包裹(半球多层) 两种，直接映射阵列形状。
        */}
-      <Field label={t('traj.way')} hint={is4D ? `${t('traj.wayHint')} ${t('rig.fullHint')}` : t('traj.wayHint')}>
+      <Field label={t('traj.way')} hint={is4D ? `${t('traj.wayHint')} ${t('rig.fullHint')}` : t('traj.wayHint')}
+        trailing={is4D && p.onCollapsePanel ? (
+          <button type="button" className="oc-panel-toggle is-inline" title={t('panel.collapse')}
+            onClick={p.onCollapsePanel}><DoubleRightOutlined /></button>
+        ) : undefined}>
         <div className="oc-preset-row">
           {TRAJ_WAYS.filter((w) => !is4D || w.key !== 'layered').map((w) => {
             const on = is4D ? wayFromLayout(p.rigBrief.layout) === w.key : way === w.key;
@@ -1045,6 +1052,7 @@ export function RightPanel(props: PanelProps & {
   onToggleCollapse: () => void;
 }) {
   const { tab, t, locked, collapsed, onToggleCollapse } = props;
+  const compact4D = props.recMode === '4dgs' && tab === 'trajectory';
   const titleMap: Record<TabKey, string> = {
     model: t('model.title'),
     trajectory: props.recMode === '4dgs' ? t('rig.title4d') : t('traj.title'),
@@ -1063,19 +1071,21 @@ export function RightPanel(props: PanelProps & {
     );
   }
   return (
-    <div className="oc-rightpanel">
-      <div className="oc-panel-head">
-        <div className="oc-panel-title">
-          {titleMap[tab]}
-          {locked && <span className="oc-panel-lock-badge">{t('panel.locked')}</span>}
+    <div className={'oc-rightpanel' + (compact4D ? ' is-rig4d' : '')}>
+      {!compact4D && (
+        <div className="oc-panel-head">
+          <div className="oc-panel-title">
+            {titleMap[tab]}
+            {locked && <span className="oc-panel-lock-badge">{t('panel.locked')}</span>}
+          </div>
+          <button type="button" className="oc-panel-toggle"
+            onClick={onToggleCollapse} title={t('panel.collapse')}>
+            <DoubleRightOutlined />
+          </button>
         </div>
-        <button type="button" className="oc-panel-toggle"
-          onClick={onToggleCollapse} title={t('panel.collapse')}>
-          <DoubleRightOutlined />
-        </button>
-      </div>
+      )}
       {tab === 'model' && <ModelPanel {...props} />}
-      {tab === 'trajectory' && <TrajectoryPanel {...props} />}
+      {tab === 'trajectory' && <TrajectoryPanel {...props} onCollapsePanel={compact4D ? onToggleCollapse : undefined} />}
       {tab === 'quality' && <QualityPanel {...props} />}
       {tab === 'output' && <OutputPanel {...props} />}
       {tab === 'display' && <DisplayPanel {...props} />}
