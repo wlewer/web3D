@@ -16,7 +16,7 @@ const shot=async(name)=>{await renderN(6);await p.screenshot({path:`scripts/_l1l
 const done={};
 for(let i=0;i<400;i++){
   await p.waitForTimeout(120);
-  let st=null; try{ st=await f.evaluate(()=>{const s=(window.__wbOctreeFx&&window.__wbOctreeFx.state&&window.__wbOctreeFx.state())||(window.__wbSkeleton&&window.__wbSkeleton.state&&window.__wbSkeleton.state());return s?{phase:s.phase,cm:+Number(s.colorMix||0).toFixed(2),sk:+Number(s.skelScale||0).toFixed(2),pr:+Number(s.progress||0).toFixed(2)}:null;}); }catch{}
+  let st=null; try{ st=await f.evaluate(()=>{const s=(window.__wbOctreeFx&&window.__wbOctreeFx.state&&window.__wbOctreeFx.state())||(window.__wbSkeleton&&window.__wbSkeleton.state&&window.__wbSkeleton.state());return s?{phase:s.phase,cm:+Number(s.colorMix||0).toFixed(2),sk:+Number(s.skelScale||0).toFixed(2),pr:+Number(s.progress||0).toFixed(2),pfx:!!(window.__wbPostFx&&window.__wbPostFx.state&&window.__wbPostFx.state().active)}:null;}); }catch{}
   if(!st) continue;
   const ph=st.phase; const key=ph+(ph==='L1'?'':'');
   if(ph==='L1'&&!done.L1){done.L1=1; await shot('L1'); console.log('L1',JSON.stringify(st));}

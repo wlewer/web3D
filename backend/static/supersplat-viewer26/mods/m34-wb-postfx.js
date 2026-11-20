@@ -7,11 +7,12 @@
  * 【为什么只做 L4】L1-L3 的稀疏/颗粒显形已按基线验收（L3 13.1/0.200/3.6%），
  *   全局加 Bloom/锐化会改变颗粒观感；L4 是最终写实帧，收益最大、风险最小。
  *
- * 【档位实测（卓别林雕像/鹅绒羽绒服，1300×762）】
- *   E 档（Bloom0.35 + 锐化0.5 + 暗角0.2，颜色不动）：
- *     雕像 127.3/0.172 → 125.9/0.173（色不变，高光溢出 1.0%→2.1%）
- *     室内 132.8/0.439 → 131.9/0.439（白墙不过曝：溢出 1.6%→4.3%，远低于 B 档 6.2%）
- *   帧耗时：雕像 23.37→23.86ms、室内 24.21→22.68ms（无退化）。
+ * 【档位实测（卓别林雕像/鹅绒羽绒服，1300×762；基线=settings.json）】
+ *   最终档（Bloom0.35 + 锐化1.0 + 暗角0.2 + colorEnhance dehaze0.35/vibrance0.35/高光-0.1）：
+ *     雕像 均亮127.3/饱和0.172/Laplacian379/溢出1.0% → 121.8/0.245/683/2.0%
+ *     室内 132.8/0.439/80/1.6% → 127.5/0.526/133/3.9%（白墙纹理保留，无爆白）
+ *   帧耗时：雕像 23.37→23.86ms、室内 24.21→22.68ms（无退化；DOF/强调色档已否决）。
+ *   注：去 ACES（LINEAR/NONE）最锐最艳，但室内爆白 12.5%，不能全局用。
  *
  * 【解耦】只读相位类 wb-l4 + 运行时发现 CameraFrame（camera 组件的 framePasses[0].cameraFrame）；
  *   找到后先抓基线值，离开 L4 原样恢复。官方升级改 CameraFrame 字段 ⇒ fail-soft 自动停用。
@@ -31,7 +32,11 @@
         return;
     }
 
-    var L4 = { bloom: 0.35, blurLevel: 2, sharpness: 0.5, vig: 0.2, vigInner: 0.45, vigOuter: 0.95 };
+    var L4 = {
+        bloom: 0.35, blurLevel: 2, sharpness: 1.0, vig: 0.2, vigInner: 0.45, vigOuter: 0.95,
+        // 官方 colorEnhance：去灰（dehaze）+ 自然增艳，高光微降压保住白墙
+        enhance: { shadows: 0, highlights: -0.1, vibrance: 0.35, midtones: 0, dehaze: 0.35 }
+    };
     var cf = null;
     var base = null;          // 首次找到 CameraFrame 时的原值
     var inL4 = false;
@@ -52,8 +57,25 @@
         base = {
             bloom: cf.bloom.intensity, blurLevel: cf.bloom.blurLevel,
             sharpness: cf.rendering.sharpness,
-            vig: cf.vignette.intensity, vigInner: cf.vignette.inner, vigOuter: cf.vignette.outer
+            vig: cf.vignette.intensity, vigInner: cf.vignette.inner, vigOuter: cf.vignette.outer,
+            enh: cf.colorEnhance ? {
+                enabled: cf.colorEnhance.enabled, shadows: cf.colorEnhance.shadows,
+                highlights: cf.colorEnhance.highlights, vibrance: cf.colorEnhance.vibrance,
+                midtones: cf.colorEnhance.midtones, dehaze: cf.colorEnhance.dehaze
+            } : null
         };
+    }
+
+    function applyEnhance(e) {
+        var ce = cf.colorEnhance;
+        if (!ce || !e) return false;      // 官方升级移除该对象 ⇒ 只跳过色彩增强，不影响 bloom/锐化
+        ce.enabled = true;
+        ce.shadows = e.shadows;
+        ce.highlights = e.highlights;
+        ce.vibrance = e.vibrance;
+        ce.midtones = e.midtones;
+        ce.dehaze = e.dehaze;
+        return true;
     }
 
     function applyL4() {
@@ -63,6 +85,7 @@
         cf.vignette.intensity = L4.vig;
         cf.vignette.inner = L4.vigInner;
         cf.vignette.outer = L4.vigOuter;
+        applyEnhance(L4.enhance);
         cf.update();
     }
 
@@ -74,6 +97,14 @@
         cf.vignette.intensity = base.vig;
         cf.vignette.inner = base.vigInner;
         cf.vignette.outer = base.vigOuter;
+        if (cf.colorEnhance && base.enh) {
+            cf.colorEnhance.enabled = base.enh.enabled;
+            cf.colorEnhance.shadows = base.enh.shadows;
+            cf.colorEnhance.highlights = base.enh.highlights;
+            cf.colorEnhance.vibrance = base.enh.vibrance;
+            cf.colorEnhance.midtones = base.enh.midtones;
+            cf.colorEnhance.dehaze = base.enh.dehaze;
+        }
         cf.update();
     }
 
@@ -102,6 +133,9 @@
             return {
                 found: !!cf, active: inL4,
                 preset: inL4 ? L4 : null,
+                enhance: cf && cf.colorEnhance ? {
+                    enabled: cf.colorEnhance.enabled, dehaze: cf.colorEnhance.dehaze, vibrance: cf.colorEnhance.vibrance
+                } : null,
                 base: base,
                 now: cf ? { bloom: cf.bloom.intensity, sharpness: cf.rendering.sharpness, vig: cf.vignette.intensity } : null
             };

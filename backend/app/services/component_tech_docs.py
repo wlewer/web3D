@@ -290,8 +290,8 @@ TECH_DOC_SEEDS = [
                 "★ 2026-11-20 四层签名定稿（形/量/色/实）：L1 冷灰稀疏微尘（grayscale .55、不上色）；L2 中性提亮+体积填充+轻暗角（brightness 1.16）；L3 全彩颗粒+近处先显色（saturate 1.45 / brightness 1.55、点径×1.15）；L4 自然色写实+视深近亮远暗+细颗粒（skelScale 0.93）+柔光暗角+胶片噪点。同机位实测：L2 均亮7.4/饱和0.054/彩像素0.8% → L3 13.1/0.200/3.6% → L4 135.6/0.385/49.2%。",
                 "★ 已知边界（2026-11-20 实测）：LOD 首次揭幕与切图案重播都从 L2 起跑，L1 只在 quad（非 LOD SOG）路线出现；要 LOD 也演 L1 需单独开 replay L1 段（成本：揭幕多等一段演出）。",
                 "★ 2026-11-20 观感层独立化（m33-wb-stage-look）：相位调色从 index.css 收进独立 mod，读 body 的 wb-l1..l4 契约、写 canvas 内联 filter，官方升级覆盖 index.css 不影响；扩展点 __wbStageLook.registerEffect / setPreset，?wblook=0 关闭。L4 改为 contrast1.18/brightness0.97/saturate1.10：雕像饱和 0.136→0.172、室内 0.385→0.439；L3 室内 13.1/0.200/3.6% 与改动前逐位一致（零回归）。",
-                "★ 2026-11-20 后处理探测（m34）：viewer 本就有官方 CameraFrame（m10 configureCamera 创建，settings.json = ACES+Bloom0.2+锐化0.3+暗角0.15，WebGPU）。L4 只调 Bloom0.35/锐化0.5/暗角0.2：锐度 Laplacian 雕像 378.7→436.4（+15%）、室内 80.5→91.8（+14%）；帧耗时 23.37→23.86ms / 24.21→22.68ms（无退化）。全局强档（grading sat1.14）会让室内白墙溢出 1.6%→6.2%，故只在 L4、且颜色仍由 m33 管。",
-                "★ 顶尖路线实测结论：L4 实渲染 248 万/269 万点（92%），糊的根因是采集密度而非 LOD 选级；TAA 开启后静帧更糊（+1.2ms/帧）否决；DOF 无 splat 深度 ⇒ 主体一起糊且 +53% 帧耗时（57.9→88.5ms）否决；NEUTRAL 色调偏暗（均亮 127→104）否决。要继续上探只能走采集端（6~10M 点/更好曝光）、hero 静帧 2× 离屏超采样、或等官方 WebGPU 后处理升级；纯前端调参已接近上限。",
+                "★ 2026-11-20 后处理定版（m34，L4）：官方 CameraFrame 上调 Bloom0.35/锐化1.0/暗角0.2 + colorEnhance（dehaze0.35、vibrance0.35、highlights-0.1）。相对 settings.json 基线：雕像饱和0.172→0.245、彩色像素21.7%→33.8%、Laplacian 379→683（+80%）、高光溢出1.0%→2.0%；室内0.439→0.526、80→133（+66%）、溢出1.6%→3.9%。关键发现：ACES 作用在已 gamma 的 splat 上会压灰，TM_NONE/LINEAR 可再+50%锐度/+39%饱和，但室内白墙爆白12.5%不能全局用；bloom blurLevel 8/16 与 2 像素级无差别（该参数当前无观察效果）。",
+                "★ 顶尖路线实测结论：L4 实渲染 248 万/269 万点（92%），糊的根因是采集密度而非 LOD 选级；TAA 开启后静帧更糊（+1.2ms/帧）否决；DOF 无 splat 深度 ⇒ 主体一起糊且 +53% 帧耗时（57.9→88.5ms）否决；NEUTRAL 色调偏暗否决；去 ACES（NONE/LINEAR）最锐最艳但室内爆白 12.5% 否决。要继续上探只能走采集端（6~10M 点/更好曝光）、hero 静帧 2× 离屏超采样、或等官方 WebGPU 后处理升级；纯前端调参已接近上限。",
             ],
             "pitfalls": [
                 {
@@ -330,10 +330,11 @@ TECH_DOC_SEEDS = [
                 "node scripts/_probe-lod-detail.mjs     # LOD 实渲染点数与点位（判断是否资产上限）",
                 "node scripts/_probe-taa.mjs            # TAA 可用性与帧耗时（当前结论：不用）",
                 "node scripts/_probe-dof.mjs            # DOF 可用性（当前结论：splat 无深度，不用）",
+                "node scripts/_probe-color-matrix.mjs   # 色调/增强/锐化矩阵（toneMapping+colorEnhance+bloom 半径）",
                 "node scripts/viewer26-pick-guard.mjs",
             ],
             "upstream": "四层为 m14/m15/m27 自有实现，官方无对应物；升级只影响 renderer 钩子签名（GSplatOctreeInstance.updateLod / ShaderMaterial.setParameter），改完跑三条探针。调色层 m33 与引擎无耦合（只读相位类），官方升级替换 index.css 不会破坏本层。后处理层 m34 只改 CameraFrame 公开字段，官方升级若改字段名会 fail-soft 自动停用。",
-            "version_stamp": "20261120e（m12/父页）；m33=a、m34=a",
+            "version_stamp": "20261120g（m12/父页）；m33=a、m34=c",
         },
     },
     {
