@@ -144,8 +144,18 @@
                 return hv;
             }
         } catch (e) { /* noop */ }
-        return 0.60;                 // ★ 2026-10-21 定稿（原 0.85）
+        return 0.85;                 // ★ 2026-11-19 四段定稿：0.60 → 0.85（L2/L3 全程保持颗粒，L4 前才凝结）
     })();
+    /** ★★ 2026-11-19 四段语义：L3「上色」起点（填充进度 p）。
+     *  L2（p<0.60）只微增底色，L3（p≥0.60）才把颜色推到全彩；与 SKEL_HANDOVER_P=0.85
+     *  配合，形成「形→量→色→实」四段：L2 填充仍颗粒、L3 上色仍颗粒、L4 才凝结写实。 */
+    var L3_START_P = 0.60;
+    /** L3 起点处的掺色比例（L2 末的“低饱和底色”，不是纯灰）。 */
+    var L3_COLOR_TINT = 1.0;
+    /** ★★ 2026-11-19 四段语义：L3「上色」最短停留（墙钟毫秒，不受 _speed 压缩影响）。
+     *  实测 m18 会把总时长压到 5s，L3 只剩 0.7s ⇒ 用户看不到「彩色」这一步。
+     *  到满水位后若 L3 未待够，停在 L3 尾（仍颗粒 + 全彩）再进 L4。 */
+    var L3_MIN_MS = 1500;
     var _speed = 1;               // ★ 节奏压缩因子（>1 = 快进）。附加 API：不改 demo 曲线，只缩放时间轴
     var _durLocked = false;       // ★ 用户显式定过时长（setDuration）⇒ m18 自动压缩让位
     var _fillSpeed = 0;           // ★★ 2026-10-05：切图案用的**一次性**回填压缩（0=不压缩）。
@@ -254,6 +264,15 @@
      */
     // ★★ 引擎四层阶段回传父页面（→ chips）：phase 变化时才广播，避免每帧刷消息。
     var _lastWbStage = null;
+    function wbSyncPhaseClass(ph) {
+        try {
+            var b = document.body;
+            if (!b || !b.classList) return;
+            b.classList.toggle('wb-l3', ph === 'L3');
+            b.classList.toggle('wb-l4', ph === 'L4');
+        } catch (e) { /* ignore */ }
+    }
+
     function postStage() {
         if (st.phase !== _lastWbStage) {
             // ★ postStageRaw 被闸门拦下时【不推进】_lastWbStage——否则 phase 未变，
@@ -349,7 +368,8 @@
     var _durTotalMs = 0;          // 0 = auto（未定档，走 m18 自动节奏 + 3s 平台）
     function l1WatchCapMs() {
         return (_durTotalMs > 0)
-            ? Math.max(800, Math.min(L1_MIN_WATCH_MS, _durTotalMs * 0.3))
+            // ★ 2026-11-19 四段均分：L1 占定档时长的 25%（8s → 2s），其余三段在 span 内
+            ? Math.max(800, Math.min(L1_MIN_WATCH_MS, _durTotalMs * 0.25))
             : L1_MIN_WATCH_MS;
     }
     function holdCapMs() {
@@ -498,11 +518,12 @@
             window.__wbPhase = { revealK: r1, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
             return r1;
         }
-        // ── L2 填充期 + L3 色调窗：填充段继续显形，骨架段色调由暗转亮
-        st.phase = 'L2';
-        st.phases.L2 += 1;
+        // ── L2 填充期 / L3 上色期：同一段水位，相位按 L3_START_P 切开
         var ef = el - st.l1Ms;
         var p = clamp01(ef / st.spanMs);
+        st.phase = p >= L3_START_P ? 'L3' : 'L2';
+        if (st.phase === 'L3' && !st._l3At) st._l3At = performance.now();
+        st.phases.L2 += 1;
         // ★ 曲线 pow(p, 1.5)：后段发力。线性会把变化均匀摊开 ⇒ 后段每窗口增量不足，
         //   实测被 PSS 阈值卡死（桌面同式，见 pointCloudSkeleton.ts:1443-1447 注释）
         if (toneOverride === null) {
@@ -517,9 +538,24 @@
         //   末段 15% 快速交接，消除「半大不小团块」的长窗口（旧曲线要穿 ~35% 填充时长）。
         var skp = p < SKEL_HANDOVER_P ? 0 : (p - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
         st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(skp);
-        // ★ 微尘暖调→真实色：colorMix 从 TINT(0.35) 随 toneP 回升 1（L1 已带 35% 真实色相，
-        //   对应 demo 填充期把薄膜基色逐点改写成真实色 liftColor(c)）
-        st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * st.toneP;
+        st.skelScale = Math.min(0.93, st.skelScale);   // L4 保留细颗粒
+        // ★★ 2026-11-19 四段语义：颜色分两段走——
+        //   L2（p<0.60）：0.35→0.45 只微增（保持“单色颗粒”的量感）
+        //   L3（p≥0.60）：0.45→1 真正“上色”（此时点径仍是颗粒，尚未凝结）
+        st.colorMix = p < L3_START_P
+            ? DUST_COLOR_TINT + (L3_COLOR_TINT - DUST_COLOR_TINT) * (p / L3_START_P)
+            : L3_COLOR_TINT + (1 - L3_COLOR_TINT) * ((p - L3_START_P) / (1 - L3_START_P));
+        var _l3Held = st._l3At ? (performance.now() - st._l3At) : L3_MIN_MS;
+        if (p >= 1 && _l3Held < L3_MIN_MS) {
+            // ★ 2026-11-19：水位已满但 L3 未待够 ⇒ 停在 L3 尾（全彩 + 仍颗粒），让「上色」可感知
+            st.phase = 'L3';
+            wbSyncPhaseClass('L3');
+            st.skelScale = SKEL_DUST_SCALE;
+            st.colorMix = 1;
+            postStage();
+            window.__wbPhase = { revealK: 1, tone: st.tone, skelScale: st.skelScale, colorMix: 1, phase: 'L3' };
+            return 1;
+        }
         if (p < 1) {
             postStage();
             var r2 = st.skelFrac + (1 - st.skelFrac) * core.revealEase(p);
@@ -528,9 +564,10 @@
         }
         // ── L4 接管期：显形已满，色调补满（等价于桌面 finishTone() 的收口）
         st.phase = 'L4';
+        wbSyncPhaseClass('L4');
         _fillSpeed = 0;              // ★★ 一次性回填压缩到此为止：终态与未压缩完全等价（红线）
         st.tone = 1;
-        st.skelScale = 1;
+        st.skelScale = 0.93;   // L4 保留细颗粒层
         st.colorMix = 1;
         st.done = true;
         postStage();
@@ -819,7 +856,7 @@
         reset: function () {
             st.ready = false; st.done = false; st.t0 = 0;
             st.hold = false; st.holdEl = 0;
-            st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1;
+            st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1; st._l3At = 0;
             st.count = 0; st.skelK = 0; st.skelScale = 1;
             st.skelFrac = SKEL_RATIO;   // ★ #200：骨架占比边界一并复位（下个模型 recalcSkelK 重算）
             // ★ 2026-10-18：待揭标志与 contentFrame 一并复位——否则切模型时父页轮询

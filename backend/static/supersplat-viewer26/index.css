@@ -753,3 +753,21 @@ button {
 /*# sourceMappingURL=index.css.map */
 /* 隐藏嵌入模式顶部三个按钮（annotationNav 分页导航） */
 #annotationNav { display: none !important; }
+
+/* L3/L4 分层观感（2026-11-20）：L3 增强饱和度/亮度让彩色颗粒层跳出来；
+   L4 恢复自然色 + 轻微暗角/中心柔光，形成「模型-背景」层级（参考抽帧观感）。 */
+#application-canvas { transition: filter 700ms ease; }
+body.wb-l3 #application-canvas { filter: saturate(1.34) brightness(1.07) contrast(1.05); }
+body.wb-l4 #application-canvas { filter: saturate(1.10) contrast(1.02); }
+body.wb-l4::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: radial-gradient(ellipse at 50% 46%,
+    rgba(255, 255, 255, 0.05) 0%,
+    rgba(0, 0, 0, 0) 40%,
+    rgba(0, 0, 0, 0.26) 100%);
+  transition: opacity 800ms ease;
+}

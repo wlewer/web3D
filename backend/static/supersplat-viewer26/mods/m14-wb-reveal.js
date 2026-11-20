@@ -353,7 +353,10 @@
      *   标定残留会污染后续所有会话的观感。sessionStorage 随标签页销毁，且同源同 tab 下
      *   父页/iframe 共享，便于探针注入。定案值已写死在 DUST_K_BASE，旋钮仅作后续标定用。
      */
-    var DUST_K_BASE = 0.0027;
+    // ★ 2026-11-19 四段定稿：0.0027 → 0.0060。
+    //   抽帧实锤：24.9M 点模型 L1 只有 5 万显形点（0.2%），点径亚像素 ⇒ mean=0.4（几乎全黑），
+    //   与参考帧「L1 前景 12%、彩色颗粒可见」完全不符。0.0060 对应约 2~3px 屏幕直径。
+    var DUST_K_BASE = 0.0060;
     var DUST_K = (function () {
         var f = 1;
         try {
@@ -411,7 +414,8 @@
             + '$1float wbDepth = max(0.1, -center.view.z);\n'
             + '$1float wbD = uWbDust;\n'
             + '$1wbD = min(1.0, wbD * mix(1.0, 1.6, (distance(center.modelCenterModified, uWbFocus) <= uWbRadius) ? 1.0 : 0.0));\n'
-            + '$1scale = mix(vec3(wbDepth * ' + DUST_K.toFixed(6) + '), scale, smoothstep(0.60, 0.95, wbD));'
+            + '$1float wbL3Grow = 1.0 + 0.15 * smoothstep(0.45, 0.90, uWbColorMix);\n'
+            + '$1scale = mix(vec3(wbDepth * ' + DUST_K.toFixed(6) + ' * wbL3Grow), scale, smoothstep(0.60, 0.95, wbD));'
             // ★ 0.0009 实测标定（2026-09-30 · 真实出帧量化定案，非推断）：
             //   根因纠正——前几轮把「实心平涂」误判为「深度比例尺寸→远机位巨点」，
             //   但 `screen_px = scale_world×focalPx/wbDepth = 0.0016×focalPx` 与深度

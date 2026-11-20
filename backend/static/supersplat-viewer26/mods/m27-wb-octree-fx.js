@@ -113,7 +113,16 @@
      *  ★★ 2026-10-21 用户定稿：**0.85 → 0.60**（填充后段 40% 交接，凝结波 ≈5s，更有
      *  「逐渐凝结」的观赏余韵）。★ 本常量必须与 m15-wb-skeleton.js 的 SKEL_HANDOVER_P
      *  **同值同改**，否则 quad 与 LOD 两条路线观感分叉（详见规范 §6.5.6）。 */
-    var SKEL_HANDOVER_P = 0.30;
+    // ★ 2026-11-19 四段定稿（覆盖上面 2026-10-21 的 0.60 口径）：
+    //   L2/L3 全程保持颗粒（点径 0.05），只在 L4 前 15% 凝结成写实 ⇒「形→量→色→实」。
+    //   此前曾误写 0.30 与 m15 分叉；现在两处均为 0.85（guard 有断言）。
+    var SKEL_HANDOVER_P = 0.85;
+    /** ★ 2026-11-19 四段语义：L3「上色」起点（L2 相对进度），与 m15 同值同改。 */
+    var L3_START_P = 0.60;
+    /** L3 起点处的掺色比例（L2 末的低饱和底色，不是纯灰）。 */
+    var L3_COLOR_TINT = 1.0;
+    /** L3「上色」最短停留（墙钟毫秒；与 m15 同值）。防止时长压缩把 L3 压成一闪而过。 */
+    var L3_MIN_MS = 1500;
     /** L2 填充期色调起点（m14 `uWbTone` ← 桌面 FILL_TONE_MIN） */
     var TONE_MIN = 0.4;
     /** 色调窗时长基数（桌面 FILL_TONE_MS） */
@@ -180,7 +189,8 @@
     var DUR_TOTAL_MS = resolveDurMs();
     function l1WatchMs() {
         // L1 平台最短观赏时长：定时长时取 min(30% 总时长, 3s)，下限 800ms
-        if (DUR_TOTAL_MS > 0) return Math.max(800, Math.min(L1_MIN_WATCH_MS, DUR_TOTAL_MS * 0.3));
+        // ★ 2026-11-19 四段均分（与 m15 同口径）：L1 占定档时长 25%
+        if (DUR_TOTAL_MS > 0) return Math.max(800, Math.min(L1_MIN_WATCH_MS, DUR_TOTAL_MS * 0.25));
         return L1_MIN_WATCH_MS;
     }
     function l1HoldMaxMs() {
@@ -1604,13 +1614,21 @@
                     // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
                     //   CPU 侧预转 pow(0.4545)；新 COLOR_WORLD 在线性空间（clr）做 pow(rgb,1/tone)，
                     //   应直接收线性值——应用后经引擎 prepareOutputFromGamma 输出转换，明度过渡物理正确。
-                    m.setParameter('wbSkeleton', TL.skelScale);
-                    m.setParameter('wbTone', clamp01(TL.tone));
-                    m.setParameter('wbColorMix', clamp01(TL.colorMix));
+                    // ★★ 2026-11-19 安全阀（用户实锤「加载后满屏彩色硬颗粒 + 整体发灰」）：
+                    //   跳过 replay() 的路径（showcase 首次揭幕）里 TL.tone/colorMix/skelScale
+                    //   仍是 undefined ⇒ clamp01 得 0 ⇒ wbColorMix=0 全灰、wbTone=0、skelScale
+                    //   参与 smoothstep 得 NaN ⇒ 尘埃硬颗粒全开。未起播时必须推中性满态。
+                    var _runningU = !!(TL.running || STATE.playing);
+                    var _skelU = (_runningU && isFinite(TL.skelScale)) ? clamp01(TL.skelScale) : 1;
+                    var _toneU = (_runningU && isFinite(TL.tone)) ? clamp01(TL.tone) : 1;
+                    var _cmixU = (_runningU && isFinite(TL.colorMix)) ? clamp01(TL.colorMix) : 1;
+                    m.setParameter('wbSkeleton', _skelU);
+                    m.setParameter('wbTone', _toneU);
+                    m.setParameter('wbColorMix', _cmixU);
                     // ★ 2026-10-21 路径 A：尘埃期硬颗粒（圆盘 mask）。复用 DUST_WORLD 同款尘埃相位
                     //   skelScale<0.95 ⇒ wbDustHard=阈值（硬边）；≥0.95 ⇒ 0（写实无 disc）。
                     //   与 DUST_WORLD 的 wbDustAmt 同口径（1 - smoothstep(0.60,0.95,skelScale)）。
-                    var wbDustAmt = 1.0 - wbSmooth(TL.skelScale, 0.60, 0.95);
+                    var wbDustAmt = 1.0 - wbSmooth(_skelU, 0.60, 0.95);
                     m.setParameter('wbDustHard', wbDustAmt > 0.001 ? WB_DUST_DISC2 : 0.0);
                     // ★ 尘埃封顶尺寸（0 ⇒ shader 走出厂字面量，零回归）
                     m.setParameter('wbDustCap', dustCap);
@@ -1721,7 +1739,11 @@
      * 也就是说这次只有**中心**这半截错位，尺度那一半早就对齐了。
      * ?wbcenter=0 ⇒ 退回视线焦点口径，用于同构建 A/B。
      */
-    var WB_USE_DENSE_CENTER = !/[?&]wbcenter=0\b/.test(location.search);
+    // ★★ 2026-11-19 用户定稿：图案**以镜头中心**渲染（不是模型密集中心）。
+    //   大场景下 dense 中心常在视野外/身后 ⇒ 镜头前方一片黑、误判「没加载」。
+    //   默认 viewfocus = 相机视线与模型包围球的交点（看向哪就从哪画）；
+    //   需要旧口径时用 ?wbcenter=dense。
+    var WB_USE_DENSE_CENTER = /[?&]wbcenter=dense\b/.test(location.search);
     var _nodeLocal = null;    // 八叉树**局部空间**节点中心（密集盒的样本）
     function denseNodeBox(src, n) {
         if (!(n >= 8) || !src || src.length < n * 3) return null;
@@ -2191,28 +2213,46 @@
      *   k < 1         ⇒ L2（填充：随水位变密 + tone 0.4→1）
      *   k ≥ 1         ⇒ L4（终态：满量、原色、原尺寸）
      */
+    function wbSyncPhaseClass(ph) {
+        try {
+            var b = document.body;
+            if (!b || !b.classList) return;
+            b.classList.toggle('wb-l3', ph === 'L3');
+            b.classList.toggle('wb-l4', ph === 'L4');
+        } catch (e) { /* ignore */ }
+    }
+
     function setPhaseFromProgress(k) {
         var p = clamp01(k);
         TL.p = p;
         armRevealBudget();
         if (p >= 1) {
-            TL.phase = 'L4'; TL.toneP = 1; TL.tone = 1; TL.skelScale = 1; TL.colorMix = 1;
+            TL.phase = 'L4'; TL.toneP = 1; TL.tone = 1; TL.skelScale = 0.93; TL.colorMix = 1;
+            wbSyncPhaseClass('L4');
             return;
         }
-        if (p <= SKEL_RATIO) {
+        if (p < SKEL_RATIO) {
             TL.phase = 'L1'; TL.toneP = 0; TL.tone = 1;
+            wbSyncPhaseClass('L1');
             TL.skelScale = SKEL_DUST_SCALE; TL.colorMix = DUST_COLOR_TINT;
             return;
         }
         var f = clamp01((p - SKEL_RATIO) / (1 - SKEL_RATIO));
-        TL.phase = 'L2';
+        TL.phase = f >= L3_START_P ? 'L3' : 'L2';
+        wbSyncPhaseClass(TL.phase);
+        if (TL.phase === 'L3' && !TL._l3At) TL._l3At = performance.now();
         TL.toneP = Math.pow(f, TONE_GAMMA);
         TL.tone = toneMinVal() + (1 - toneMinVal()) * TL.toneP;
+        if (TL.phase === 'L3') TL.tone = Math.max(TL.tone, 0.90);
         // ★ 尘埃→写实交接时刻重排（2026-10-19 #颗粒膜，见 SKEL_HANDOVER_P 注释）：
         //   填充前 85% 钉纯尘埃、末段 15% 快速交接，与 m15 同口径。
         var skp = f < SKEL_HANDOVER_P ? 0 : (f - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
         TL.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * revealEase(skp);
-        TL.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * TL.toneP;
+        TL.skelScale = Math.min(0.93, TL.skelScale);   // L4 保留 ~3.5% 细颗粒，避免平涂
+        // ★★ 2026-11-19 四段语义：L2 只微增底色（0.35→0.45），L3 才真正上色（0.45→1）
+        TL.colorMix = f < L3_START_P
+            ? DUST_COLOR_TINT + (L3_COLOR_TINT - DUST_COLOR_TINT) * (f / L3_START_P)
+            : L3_COLOR_TINT + (1 - L3_COLOR_TINT) * ((f - L3_START_P) / (1 - L3_START_P));
     }
 
     /** 每帧推进（rAF 时间戳驱动） */
@@ -2260,6 +2300,16 @@
             var k2 = SKEL_RATIO + (1 - SKEL_RATIO) * revealEase(pf);
             setPhaseFromProgress(k2);
             STATE.progress = k2;
+            // ★ 2026-11-19：水位已满但 L3 未待够 ⇒ 停在 L3 尾（全彩 + 仍颗粒），再进 L4
+            if (pf >= 1 && TL._l3At && (performance.now() - TL._l3At) < L3_MIN_MS) {
+                TL.p = 1;
+                TL.phase = 'L3';
+                TL.toneP = 1; TL.tone = 1; TL.colorMix = 1;
+                TL.skelScale = SKEL_DUST_SCALE;
+                STATE.progress = 1;
+                STATE.playing = true;
+                return;
+            }
             if (pf >= 1) {
                 TL.running = false;
                 STATE.playing = false;
@@ -2355,6 +2405,7 @@
         TL.lastCount = 0;
         TL.lastCountAt = 0;
         TL.lastFrameAt = 0;
+        TL._l3At = 0;
         STATE.progress = 0;
         STATE.playing = true;
         STATE.phase = 'L1';
@@ -2375,16 +2426,181 @@
     // ════════════════════════════════════════════════════════════════════════
     var _posterRevealed = false;
     var _takeoverT0 = Date.now();
+    // ════════════════════════════════════════════════════════════════════════
+    // ★★ 2026-11-19 揭幕像素闸门（用户实锤：拍照保存后重进，海报撤掉即黑屏一段）
+    //   【病灶】旧闸门是「真完成 1 个瓦片 + 300ms」。1284 节点的 LOD 模型里，1 片瓦片
+    //     可能不在视野内/小到看不见。真机探针（园博园文莱花园 390MB）实测：
+    //     揭幕时刻画布 luma=0.1，此后 5s 仍是 0.1，16s 才 0.4，27s 才 95
+    //     （同期 liveSplats 已 18~67 万但仍全黑）⇒ 撤海报=揭开纯黑画布。
+    //   【判据】「无缝衔接」的字面语义 = 撤封面那一刻画面上已有可见像素。
+    //     帧末读回画布中心 64×64，统计非黑像素占比；<1% ⇒ 暂缓，每 300ms 重试。
+    //     · WebGL：gl.readPixels（同帧有效）
+    //     · WebGPU：copyTextureToBuffer + mapAsync（异步，getCurrentTexture 只在帧末有效，
+    //       实测本仓浏览器走的就是 WebGPU，bgra8unorm 读回与截图亮度同步）
+    //   【边界】读回不可测（异常/尺寸不足）⇒ 10s 后放行；60s 硬上限必揭；
+    //     采样只在帧末发起（once('frameend')），节流 250ms，不影响正常帧率。
+    // ════════════════════════════════════════════════════════════════════════
+    var _litAt = 0, _litLast = null, _litSampling = false, _litErrLogged = false, _litOkLogged = false;
+    function _litOkLog() {
+        if (_litOkLogged) return;
+        _litOkLogged = true;
+        console.log(TAG + ' 📷 画布采样可用 lit=' + (_litLast === null ? 'n/a' : _litLast.toFixed(3)));
+    }
+    function _litFail(where, e) {
+        _litSampling = false;
+        if (!_litErrLogged) {
+            _litErrLogged = true;
+            console.warn(TAG + ' ⚠ 画布读回失败（' + where + '）⇒ 揭幕闸门退化为时间兜底:', String(e).slice(0, 160));
+        }
+    }
+    function sampleLitNow() {
+        try {
+            var gd = _fxApp && _fxApp.graphicsDevice;
+            if (!gd) return;
+            var w = gd.width | 0, h = gd.height | 0;
+            if (w < 320 || h < 200) return;
+            // ★★ 2026-11-19「镜头中心辐射」口径（用户实锤）：
+            //   只采**视口正中**的 256×160（约 17%×19%），刻意不采四边/四角——
+            //   周边偶尔出现的点不代表用户正看着的画面，用它判「已有内容」会提前揭幕，
+            //   用户看到的仍是中心一片黑。判据必须来自镜头正对的方向。
+            //   宽 256 ⇒ bytesPerRow=1024（256 的倍数，满足 WebGPU 对齐）。
+            var bw = 256, bh = 160;
+            var sx = Math.max(0, (w >> 1) - 128);
+            var sy = Math.max(0, (h >> 1) - 80);
+            var gl = gd.gl;
+            if (gl && typeof gl.readPixels === 'function') {
+                var buf = new Uint8Array(bw * bh * 4);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.readPixels(sx, sy, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+                var lit = 0;
+                for (var i = 0; i < buf.length; i += 4) {
+                    if (buf[i] + buf[i + 1] + buf[i + 2] > 24) lit++;
+                }
+                _litLast = lit / (bw * bh);
+                _litOkLog();
+                _litSampling = false;
+                return;
+            }
+            var dev = gd.wgpu, ctx = gd.gpuContext;
+            if (!dev || !ctx) return;
+            var tex = ctx.getCurrentTexture();
+            if (!tex || !tex.width) return;
+            var tw = Math.min(bw, tex.width | 0), th = Math.min(bh, tex.height | 0);
+            var tx = Math.max(0, (tex.width >> 1) - 128);
+            var ty = Math.max(0, (tex.height >> 1) - 80);
+            var bpr = 1024;
+            var rbuf = dev.createBuffer({ size: bpr * th, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            var enc = dev.createCommandEncoder();
+            enc.copyTextureToBuffer(
+                { texture: tex, origin: { x: tx, y: ty } },
+                { buffer: rbuf, bytesPerRow: bpr },
+                { width: tw, height: th, depthOrArrayLayers: 1 });
+            dev.queue.submit([enc.finish()]);
+            rbuf.mapAsync(GPUMapMode.READ).then(function () {
+                var data = new Uint8Array(rbuf.getMappedRange());
+                var lit = 0;
+                for (var k = 0; k < tw * th; k++) {
+                    var o = k * 4;
+                    if (data[o] + data[o + 1] + data[o + 2] > 24) lit++;
+                }
+                _litLast = lit / (tw * th);
+                _litOkLog();
+                try { rbuf.unmap(); rbuf.destroy(); } catch (e0) { /* ignore */ }
+                _litSampling = false;
+            }).catch(function (e) { _litFail('mapAsync', e); });
+        } catch (e) { _litFail('sample', e); }
+    }
+    function scheduleLitSample() {
+        if (_litSampling) return;
+        if (Date.now() - _litAt < 250) return;
+        _litAt = Date.now();
+        _litSampling = true;
+        // ★ 必须用 rAF 而不是 app.once('frameend')：实测 frameend 时 swapchain 纹理已呈现，
+        //   getCurrentTexture 拿到的是新纹理 ⇒ 恒读回 0（黑）；rAF（排在引擎渲染之后）
+        //   读回的 litRatio 与截图亮度严格同步（0 → 0.168 → 0.25）。
+        try {
+            requestAnimationFrame(sampleLitNow);
+            setTimeout(function () { _litSampling = false; }, 1200);   // rAF 不触发（后台/停摆）时解锁
+        } catch (e) { _litSampling = false; }
+    }
+    var _revealHolds = 0, _revealHoldLogAt = 0;
     function revealNow(reason) {
         if (_posterRevealed) return;
+        scheduleLitSample();
+        var _elapsed = Date.now() - _takeoverT0;
+        var _lit = _litLast;
+        // 不可测（尚未采到/读回失败）⇒ 25s 后才放行（与引擎 20s 兜底同量级），
+        // 避免 WebGL/WebGPU 兼容差异卡死，又不至于在真黑屏时过早掀海报。
+        var _ok = (_lit === null) ? (_elapsed > 25000) : (_lit >= 0.01 || _elapsed > 60000);
+        if (!_ok) {
+            _revealHolds++;
+            if (Date.now() - _revealHoldLogAt > 3000) {
+                _revealHoldLogAt = Date.now();
+                console.log(TAG + ' ⏳ 揭幕暂缓：画布中心仍无可见像素（lit='
+                    + (_lit === null ? 'n/a' : _lit.toFixed(3)) + '，第 ' + _revealHolds
+                    + ' 次，reason=' + reason + '）');
+            }
+            if (!STATE._revealRetry) {
+                STATE._revealRetry = setTimeout(function () {
+                    STATE._revealRetry = 0;
+                    revealNow(reason);
+                }, 300);
+            }
+            return;
+        }
+        if (_lit !== null && _lit < 0.01) {
+            console.warn(TAG + ' ⚠ 揭幕闸门 60s 仍等不到画面 ⇒ 强制放行（reason=' + reason + '）');
+        }
         _posterRevealed = true;
+        // ★ 2026-11-19：像素闸门通过后才置 coarseReady / 淡出父页海报。
+        //   父页 startOctreeReadyPoll 读 coarseReady 会直接 revealPoster —— 提前置位 = 绕过闸门。
+        STATE.coarseReady = true;
+        // ★★ fast-reveal：直写父页海报（合成器即时）+ postMessage 让父页 setState 接管
+        //   （防 React re-render 冲掉直加的内联样式；class 由 React posterFading 受控）。
+        try {
+            var _pd = window.parent.document;
+            var _pel = _pd.querySelector('.sg-modal-poster');
+            if (_pel && _pel.style.opacity !== '0') {
+                _pel.style.opacity = '0';
+                _pel.style.pointerEvents = 'none';
+                try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
+                console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（画布已有可见像素，合成器即时）+ 通知 setState 接管');
+            }
+            window.parent.postMessage('wb:fast-reveal', '*');
+        } catch (_fre) { /* ignore */ }
         try {
             var el = document.getElementById('poster');
             if (el) el.style.display = 'none';
             document.documentElement.style.setProperty('--canvas-opacity', '1');
         } catch (e0) { /* ignore */ }
-        // ★ v2：撤海报那一刻 = 四层演出的起点（此时粗层已解析 ⇒ 揭开即为微尘画面，不黑屏）
-        try { replay(); } catch (e0) { /* ignore */ }
+        // ★★ 2026-11-19「无缝衔接」真因修复（用户实锤：拍照保存后重进，撤海报即黑一段）：
+        //   replay() 会把 STATE.progress 归零 ⇒ 四层从 L1 微尘重建。探针实测：撤海报那一拍
+        //   画布 lit=0.22（已有完整内容），replay 后立刻掉到 0，并持续 6~8s 才渐渐回亮
+        //   ——「海报下接着黑」的不是加载慢，是演出自己把画面清空了。
+        //   showcase 消费者是"看模型"，不需要"从尘到实"的演出 ⇒ 首次揭幕保持满态直出
+        //   （STATE.progress 初值=1）。图案面板切换/手动重播仍走 replay()（m27 其它入口）。
+        if (!(_hasPoster && _isLodContent)) {
+            try { replay(); } catch (e0) { /* ignore */ }
+        }
+        else {
+            // ★★ 2026-11-19 用户定稿：LOD 首次揭幕也要有「生长」观赏价值，但**跳过 L1 平台**
+            //   （粗层瓦片少时 L1 会长时间几乎没有内容）。从 L2 起点（水位 0.35）直接起跑，
+            //   由 L2→L3→L4 完成「量→色→实」，既不黑屏也不影响加载。
+            TL.running = true;
+            // ★ 关键：时间轴直接对齐到 L2 起点（否则 el 从 0 起算会再走一遍 L1 平台）
+            TL.t0 = performance.now() - l1MsFor(STATE.count || 0);
+            TL.released = true;
+            TL.toneP = 0;
+            TL.tone = toneMinVal();
+            TL.skelScale = SKEL_DUST_SCALE;
+            TL.colorMix = DUST_COLOR_TINT;
+            TL._l3At = 0;
+            STATE.progress = SKEL_RATIO + 0.01;   // 0.36 ⇒ 首帧即 L2（跳过 L1 平台）
+            STATE.phase = 'L2';
+            STATE.playing = true;
+            STATE.released = true;
+            wakeTick(6000);
+        }
         // ★★ v3：揭幕瞬间压制瓦片解码并发 1.2s —— 同源 iframe 与父页**同一线程**，
         //   解码长任务会饿死父页的揭幕消息回调（'wb:octree-ready' 已入队但处理不了
         //   ⇒ 海报多挂数秒，headless 实测 5.1s→8.4s）。先让父页把海报撤了，再恢复并发细化。
@@ -2642,6 +2858,7 @@
                 radius: STATE.radius,
                 shapeGap: STATE.shapeGap || [],
                 liveSplats: STATE.liveSplats || 0,
+                canvasLit: _litLast,
                 revealBudget: STATE.revealBudget || 0,
                 engineBudget: STATE.engineBudget || 0
             };
@@ -2735,6 +2952,8 @@
                     try {
                         STATE.liveSplats = liveSplatsNow();
                     } catch (e0c) { /* ignore */ }
+                    // ★ 2026-11-19：揭幕前持续采「画布是否真有像素」（帧末读回，250ms 节流）
+                    if (!_posterRevealed) scheduleLitSample();
                     // ★ director 可能晚于本文件出现 ⇒ 每帧重试挂载（内部幂等）
                     try { hookDirectorMaterial(_fxApp); } catch (e0) { /* ignore */ }
                     _lastRenderer = this.renderer || null;
@@ -2820,29 +3039,14 @@
                                 //   revealNow 全部推迟到 frameend——瓦片已解析≠已渲染，noui=1 下
                                 //   父页海报是唯一封面，提前揭=纯黑空隙（用户实锤）。
                                 revealOnNextFrame(function () {
-                                    STATE.coarseReady = true;
-                                    // ★ 桥接 m12：LOD hybrid 路线 frame:ready 不触发，海报会挂满父页 12s
-                                    //   兜底才撤 ⇒ 本帧渲染已完成（含粗瓦片），通知父页收 first-frame（幂等）。
+                                    // ★ 桥接 m12：LOD hybrid 路线 frame:ready 不触发，海报会挂满父页兜底才撤
+                                    //   ⇒ 本帧渲染已完成（含粗瓦片），通知父页收 first-frame（幂等）。
                                     try { window.__wbNotifyFirstFrame && window.__wbNotifyFirstFrame(); } catch (e) { /* fail-soft */ }
-                                    // ★★ 2026-10-16 fast-reveal：同 m15——直写父页海报（合成器即时）+ 同步
-                                    //   postMessage 让父页 setState 接管（防 React re-render 冲掉直加的样式）。
-                                    try {
-                                        var _pd = window.parent.document;
-                                        var _pel = _pd.querySelector('.sg-modal-poster');
-                                        // ★ 用内联 style 而非 class：class 由 React `posterFading` 受控，父页 re-render
-                                        //   会冲掉 ⇒ 海报闪回/久盖。内联 style 不被 React className 重写 ⇒ 淡出稳定。
-                                        if (_pel && _pel.style.opacity !== '0') {
-                                            _pel.style.opacity = '0';
-                                            _pel.style.pointerEvents = 'none';
-                                            // ★ 2026-10-18：同 m15——挂 --fading class 让 CSS 在淡出完后延迟
-                                            //   300ms 切 visibility:hidden（饥饿免疫收尾，父页卸载定时器被解码
-                                            //   饿死时这层不再白挂）；class 被冲掉无害，revealPoster 会重加。
-                                            try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
-                                            console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（粗层已渲染，合成器即时）+ 通知 setState 接管');
-                                        }
-                                        window.parent.postMessage('wb:fast-reveal', '*');
-                                    } catch (_fre) { /* ignore */ }
+                                    // ★★ 2026-11-19：coarseReady 置位与父页海报淡出全部收敛进 revealNow。
+                                    //   父页 startOctreeReadyPoll 读 coarseReady 会**直接揭海报**，提前置位
+                                    //   = 绕过像素闸门 = 用户看到的黑屏（实测 1284 节点模型 1 瓦片即置位）。
                                     if (_hasPoster && _isLodContent) revealNow('早揭');
+                                    else STATE.coarseReady = true;
                                 });
                             }
                             if (STATE._sawQueue && _fxN === 0 && _fxLoaded > 0) {
@@ -2859,8 +3063,8 @@
                                     // ★ 2026-10-18 无缝衔接：推迟到 frameend（粗瓦片本帧已渲染）再揭，
                                     //   coarseReady 置位一并推迟（父页轮询闸门，见 revealOnNextFrame）。
                                     revealOnNextFrame(function () {
-                                        STATE.coarseReady = true;
                                         if (_hasPoster && _isLodContent) revealNow('闩锁直揭');
+                                        else STATE.coarseReady = true;
                                     });
                                 }
                             } else {
@@ -2873,8 +3077,8 @@
                                 console.warn(TAG + ' ⚠ 流式 20s 未闩锁 ⇒ 钩子内兜底放行（推迟到本帧渲染后）');
                                 // ★ 2026-10-18 无缝衔接：兜底也走 frameend 推迟（含 coarseReady 置位）
                                 revealOnNextFrame(function () {
-                                    STATE.coarseReady = true;   // 放行闩锁（数据闸判定失败，时序兜底）
                                     if (_hasPoster && _isLodContent) revealNow('钩子兜底放行');
+                                    else STATE.coarseReady = true;
                                 });
                             }
                         } catch (e3) { /* ignore：等兜底 */ }
