@@ -884,9 +884,23 @@ async def _cleanup_orphan_tasks():
         return
     import psutil
     orphan_count = 0
-    for task_dir in OUTPUT_DIR.iterdir():
-        if not task_dir.is_dir():
+    # ★★ 2026-11-20：状态文件已统一到 _task_logs ⇒ 孤儿扫描必须同时覆盖两处：
+    #   只扫 OUTPUT_DIR 会让重启后的 running 任务永远不被回收（DB 停在「转换中」）。
+    #   同名任务以先扫到的为准（新布局优先）。
+    _scan_dirs = []
+    for _root in (TASK_LOG_DIR, OUTPUT_DIR):
+        try:
+            if _root.is_dir():
+                _scan_dirs.extend(d for d in _root.iterdir() if d.is_dir())
+        except OSError:
+            pass
+    _seen_tasks = set()
+    _terminal = []          # (tid, status, progress, message)：用于启动时回写 DB 终态
+    for task_dir in _scan_dirs:
+        tid = task_dir.name
+        if tid in _seen_tasks:
             continue
+        _seen_tasks.add(tid)
         status_file = task_dir / "status.json"
         if not status_file.exists():
             continue
@@ -895,9 +909,16 @@ async def _cleanup_orphan_tasks():
         except Exception:
             continue
         status = info.get("status", "")
+        if status in ("completed", "failed", "cancelled"):
+            # 文件已是终态而 DB 可能停在 running（旧布局迁移/进程被杀）⇒ 收集后批量对账
+            try:
+                _terminal.append((tid, status, int(info.get("progress") or 0),
+                                  str(info.get("message") or "")))
+            except (TypeError, ValueError):
+                pass
+            continue
         if status not in ("running", "queued", "paused"):
             continue
-        tid = task_dir.name
 
         # 检查进程是否存活
         proc = _RUNNING_PROCS.get(tid)
@@ -995,6 +1016,29 @@ async def _cleanup_orphan_tasks():
                         logger.info(f"[{tid}] 碰撞体任务重启中断，已自动重新排队 (model_id={_mid2})")
                 except Exception as _rqe2:  # noqa: BLE001
                     logger.warning(f"[{tid}] 碰撞体重排队失败（保持 failed）: {_rqe2}")
+
+    # ★ 终态文件 → DB 对账：只改「DB 仍停在活跃态」的行，避免每次启动全量重写。
+    if _terminal:
+        try:
+            from sqlalchemy import select as _selt
+            from app.database import async_session_maker as _asmt
+            from app.models.convert_task import ConvertTask as _CTt
+            _term_map = {t[0]: t for t in _terminal}
+            async with _asmt() as _db_t:
+                _rows_t = (await _db_t.execute(
+                    _selt(_CTt).where(
+                        _CTt.task_id.in_(list(_term_map)),
+                        _CTt.status.in_(("running", "queued", "paused", "partial")),
+                    )
+                )).scalars().all()
+            for _row_t in _rows_t:
+                _t = _term_map.get(_row_t.task_id)
+                if not _t:
+                    continue
+                await _upsert_db_record(_t[0], _t[1], _t[2], _t[3])
+                logger.info(f"[{_t[0]}] 启动对账：DB {_row_t.status} → 文件终态 {_t[1]}")
+        except Exception as _te:  # noqa: BLE001 —— 对账失败不阻断启动
+            logger.warning(f"[Startup] 终态任务回写 DB 失败（忽略）: {_te}")
 
     if orphan_count > 0:
         logger.warning(f"[Startup] 清理了 {orphan_count} 个孤儿转换任务")

@@ -470,6 +470,7 @@ TECH_DOC_SEEDS = [
                 "★ 主区域/裁剪结果落 metadata.collision.auto_region / clip，界面据此显示『主区域 76×111m、占整包 18%』。",
                 "★ 部分参数重建（含 TDR 自愈只带 voxel_size）：提交阶段先用上次 opts，任务内再补缺失键；显式 room_mode/wall_mode 优先。",
                 "★ 房间重建主区域：现网格可能来自上一版 carve（footprint 被离群点撑大）⇒ `_grid_core_region` 按 1m 采样统计；收紧后为空会自动回退原占地。",
+                "★ 任务状态迁入 _task_logs 后：启动孤儿扫描同时覆盖 _task_logs 与 OUTPUT_DIR，并把「文件终态」与「DB 活跃行」对账（防重启后永久转换中）。",
                 "★ room 落库同时写 wall_h 与 room_wall_h；sanitize_opts 兼容旧 wall_h，避免墙高被重置为 3m。",
             ],
             "pitfalls": [
@@ -519,6 +520,12 @@ TECH_DOC_SEEDS = [
                     "symptom": "任务终态后日志归到 _task_logs，但状态/日志看起来还是旧的 running",
                     "cause": "归档旧目录时 copy2 覆盖了新写的 status.json/run.log（新终态被旧文件冲掉）",
                     "fix": "只补新位置不存在的文件；新终态与本次日志优先。自测：旧 status=running → 归档后仍为 completed 且日志两段都在",
+                    "date": "2026-11-20",
+                },
+                {
+                    "symptom": "服务重启后 LOD 任务在列表永久「转换中」（DB 停 running，状态文件其实已 failed）",
+                    "cause": "状态文件迁到 _task_logs 后，启动孤儿扫描仍只扫 OUTPUT_DIR ⇒ 新布局任务永远看不到；且只处理活跃态、不回写 DB 终态",
+                    "fix": "孤儿扫描同时扫 _task_logs + OUTPUT_DIR；终态文件与 DB 活跃行批量对账。实测 auto-lod-55c95639：DB running → failed",
                     "date": "2026-11-20",
                 },
             ],
