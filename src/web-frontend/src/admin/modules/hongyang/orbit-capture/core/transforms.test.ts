@@ -98,6 +98,8 @@ describe('4D metadata 的播放语义与 README 时长', () => {
     expect(meta.motion.clip_playback).toBe('hold_last_pose');
     expect(meta.motion.clip_loop).toBeCloseTo(2, 3);
     expect(readme).toContain('实际 1.00s / 配置 4s');
+    expect(meta.training_grade.grade).toBe('reject');
+    expect(readme).toContain('训练等级 / training');
   });
 
   it('实际采集不超 clip：标注 once（以截断后的时长判断）', async () => {

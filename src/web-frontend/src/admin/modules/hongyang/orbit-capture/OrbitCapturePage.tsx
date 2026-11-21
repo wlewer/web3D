@@ -218,7 +218,9 @@ export function OrbitCapturePage() {
     const patch: Record<string, unknown> = {};
     const willBeDome = can('layout') ? true : cur.rig.layout === 'dome';
     if (can('layout')) patch.layout = 'dome';
-    if (can('cameraCount')) patch.cameraCount = r.cameraCount;
+    // 自动填充不把已有高机位配置降级；显式「采用推荐」才允许重置到推荐值
+    if (can('cameraCount')) patch.cameraCount = onlyUnlocked
+      ? Math.max(cur.rig.cameraCount, r.cameraCount) : r.cameraCount;
     if (willBeDome) {
       if (can('elevationDeg')) patch.elevationDeg = r.elevationDeg;
       if (can('elevationMaxDeg')) patch.elevationMaxDeg = r.elevationMaxDeg;
@@ -814,6 +816,21 @@ export function OrbitCapturePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scheduleHubAutoOpen]);
 
+  /**
+   * ★ 换模型重置自动半径：自修复会把上一模型的 radiusOverride 写成正数；
+   *   换到另一个模型后若继续沿用，会把相机推到旧模型的尺度（X Bot 变成黑底小点）。
+   *   用户手动锁定的半径不重置；自动半径（未锁）归零，让新模型重新按包围盒推导。
+   */
+  useEffect(() => {
+    if (restoringRef.current) return;
+    if (lockedRigFieldsRef.current.has('radiusOverride')) return;
+    const cur = recSettingsRef.current;
+    if (!(cur.rig.radiusOverride && cur.rig.radiusOverride > 0)) return;
+    recSettingsRef.current = { ...cur, rig: { ...cur.rig, radiusOverride: 0 } };
+    setRigVer((v) => v + 1);
+    setTimeout(persistSession, 0);
+  }, [currentModelLabel, persistSession]);
+
   /** 打包元数据：把内参/背景/相机距离 + 抽帧当时的完整轨迹配置写入，保证素材可精确复现 */
   const datasetOpts = useCallback((o: CaptureOptions) => {
     const b = viewportRef.current?.getBounds();
@@ -1079,7 +1096,7 @@ export function OrbitCapturePage() {
     const dist = rec.rig.radiusOverride && rec.rig.radiusOverride > 0
       ? rec.rig.radiusOverride
       : orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
-    const times = momentTimes(plan.moments, rec.rig.timelineFps);
+    const times = momentTimes(plan.moments, rec.rig.timelineFps, rec.rig.startSec ?? 0);
     const cameras = rigPoseList(rec.rig, b, dist);
     if (cameras.length === 0) { message.warning(t('msg.noModel')); return; }
 
@@ -1689,7 +1706,7 @@ export function OrbitCapturePage() {
           motion: rs.motion,
           clips: motions,
           moments,
-          times: momentTimes(moments, rs.rig.timelineFps),
+          times: momentTimes(moments, rs.rig.timelineFps, rs.rig.startSec ?? 0),
         });
         message.success(t('msg.rigDone'));
       } else {
@@ -2170,6 +2187,7 @@ export function OrbitCapturePage() {
         rigBrief={rigBrief}
         rigParams={rigParams}
         onRigGeomChange={updateRigGeometry}
+        onFullPreset={() => setRigLayoutStyle('sphere')}
         onOpenSettings={openSettings}
         onStyleChange={setRigLayoutStyle}
         options={options}

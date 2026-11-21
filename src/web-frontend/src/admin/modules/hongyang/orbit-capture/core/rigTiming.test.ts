@@ -1,6 +1,6 @@
 // P3 纯函数：动作周期推导 + 4D 时刻/机位联合求解
 import { describe, it, expect } from 'vitest';
-import { recommendRigTiming, buildRigCameras, domeTierGap, clampMomentsToFrames } from './rig';
+import { recommendRigTiming, buildRigCameras, defaultRig, domeTierGap, clampMomentsToFrames, rigMomentPlan } from './rig';
 import { motionPeriodSec, type MotionClip, type MotionSettings } from './motion';
 
 describe('rig 0° 俯仰不被默认成 15°', () => {
@@ -53,6 +53,18 @@ describe('clampMomentsToFrames 机位锁定时的时刻钳制', () => {
   });
 });
 
+describe('defaultRig 高覆盖默认值', () => {
+  it('24 台 × 4 层 × -15°~60° × 2s@10fps = 480 帧', () => {
+    const r = defaultRig();
+    expect(r.cameraCount).toBe(24);
+    expect(r.tierCount).toBe(4);
+    expect(r.elevationDeg).toBe(15);
+    expect(r.elevationMaxDeg).toBe(60);
+    expect(r.cameras).toHaveLength(24);
+    expect(rigMomentPlan(r)).toMatchObject({ cams: 24, moments: 20, frames: 480, truncated: false });
+  });
+});
+
 describe('recommendRigTiming 480 帧内保住完整周期', () => {
   it('24 台 × 4s@10fps 放不下 → 12 台 × 40 时刻', () => {
     const r = recommendRigTiming(24, 4, 10);
@@ -63,10 +75,19 @@ describe('recommendRigTiming 480 帧内保住完整周期', () => {
     const r = recommendRigTiming(12, 2, 10);
     expect(r).toMatchObject({ cameraCount: 12, moments: 20, reducedCameras: false });
   });
-  it('长周期上限 120 时刻；24 台退到 4 台', () => {
+  it('推荐机位全局下限 12：长周期不再退到 4 台', () => {
     const r = recommendRigTiming(24, 60, 10);
-    expect(r.moments).toBe(120);
-    expect(r.cameraCount).toBe(4);
+    expect(r.cameraCount).toBe(12);
+    expect(r.moments).toBe(40);
+    expect(r.wantedMoments).toBe(120);
+    expect(r.cameraCount * r.moments).toBe(480);
+  });
+  it('4D 高覆盖档：minCameras=24 时保 24 台、时刻截到 20', () => {
+    const r = recommendRigTiming(24, 60, 10, 480, 24);
+    expect(r.cameraCount).toBe(24);
+    expect(r.moments).toBe(20);
+    expect(r.wantedMoments).toBe(120);
+    expect(r.reducedCameras).toBe(false);
     expect(r.cameraCount * r.moments).toBe(480);
   });
   it('极短周期至少 8 时刻', () => {

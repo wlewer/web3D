@@ -477,9 +477,9 @@
 .oc-frames-drawer .ant-drawer-title { color: #eaf0f6; }
 .oc-frames-drawer .ant-drawer-close { color: #9fb0c0; }
 .oc-frames-drawer .ant-empty-description { color: #6b7a8a; }
-/* ★ §48：导出条改为真正浮层——列表内容铺满（去掉原 padding-right:124px 让位留白），
-   按钮半透明悬浮在列表右侧边缘，不单独占一列。 */
-.oc-frames-drawer .ant-drawer-body { padding-right: 56px; }
+/* ★ §48：导出条改为真正浮层——列表内容铺满（不再预留右侧列），
+   按钮半透明悬浮在列表右侧上方，不挤压缩略图列宽。 */
+.oc-frames-drawer .ant-drawer-body { padding-right: 16px; }
 .oc-frames-drawer .ant-drawer-footer {
   position: absolute;
   right: 10px;
@@ -1022,6 +1022,7 @@
 .oc-framing-vals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
 .oc-framing-vals span { font-size: 10.5px; color: #b9c6d3; background: rgba(120,160,220,.1); border-radius: 5px; padding: 2px 6px; }
 .oc-framing-vals span.is-locked { color: #ffb26b; background: rgba(255,178,71,.1); box-shadow: inset 0 0 0 1px rgba(255,178,71,.35); }
+.oc-framing-vals span.is-warn { color: #ffb26b; background: rgba(255,178,71,.1); }
 .oc-framing-shape-row { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
 .oc-framing-shape-label { font-size: 10px; color: #7f8c99; flex: 0 0 auto; }
 .oc-framing-shapes { flex: 1; display: flex; gap: 4px; }
@@ -1414,6 +1415,11 @@
 }
 .oc-rec-plan-meta { display: flex; gap: 12px; font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
 .oc-rec-plan-meta .is-warn { color: #ffb26b; }
+.oc-rec-grade-row { display: flex; align-items: baseline; gap: 6px; margin-top: 3px; font-size: 10.5px; color: #9fb0c0; }
+.oc-rec-grade-row b { font-size: 11px; color: #9ed0a0; }
+.oc-rec-grade-row.is-t0 b { color: #ffb26b; }
+.oc-rec-grade-row.is-reject b { color: #ff7b72; }
+.oc-rec-grade-note { color: #6f7d8b; font-size: 9.5px; }
 .oc-rec-plan-warn { font-size: 10.5px; color: #ffb26b; line-height: 1.45; }
 .oc-rec-plan-note { font-size: 10px; color: #9a8f6f; }
 .oc-rec-plan-ok { font-size: 11px; color: #9ed0a0; }
@@ -1554,3 +1560,7 @@
 /* 4D 无标题栏：折叠按钮嵌在首个 Field 行尾，不再单独占一行 */
 .oc-field-label .oc-field-trailing { margin-left: auto; display: inline-flex; align-items: center; }
 .oc-panel-toggle.is-inline { width: 20px; height: 20px; border-radius: 6px; font-size: 10px; }
+.oc-seg-plan { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 10.5px; color: #9fb0c0; }
+.oc-seg-plan > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-seg-plan button { width: 22px; height: 20px; padding: 0; border: 1px solid rgba(120,160,220,.28); border-radius: 4px; background: rgba(120,160,220,.08); color: #cfe0f2; cursor: pointer; }
+.oc-seg-plan button:disabled { opacity: .35; cursor: default; }

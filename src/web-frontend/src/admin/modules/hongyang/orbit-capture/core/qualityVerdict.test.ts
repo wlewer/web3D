@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { frameVerdict, type FrameQuality } from './quality';
+import { frameVerdict, QUALITY, QUALITY_4D, type FrameQuality } from './quality';
 
 const frame = (over: Partial<FrameQuality>): FrameQuality => ({
   cover: 0.4,
@@ -34,5 +34,12 @@ describe('frameVerdict：灾难性模糊门（实测分界 5）', () => {
   });
   it('覆盖/触边判定不受 sharpVar 影响', () => {
     expect(frameVerdict(frame({ cover: 0.02, sharpVar: 500 })).reasons).toContain('cover-small');
+  });
+
+  it('4D 全身体 4.7% 覆盖：3D 阈值误杀，4D 阈值通过但触边仍拦截', () => {
+    const q = frame({ cover: 0.047, edgeTouch: 0, heightFill: 0.45, bboxW: 40, bboxH: 100 });
+    expect(frameVerdict(q, QUALITY).reasons).toContain('cover-small');
+    expect(frameVerdict(q, QUALITY_4D).ok).toBe(true);
+    expect(frameVerdict({ ...q, edgeTouch: 0.02 }, QUALITY_4D).reasons).toContain('edge-cut');
   });
 });

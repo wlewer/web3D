@@ -124,6 +124,7 @@ export function sanitizeRig(raw: unknown): RigSettings | null {
     tierCount,
     elevationMaxDeg,
     durationSec: num(raw.durationSec, 1, 600, 2),
+    startSec: num(raw.startSec, 0, 3600, 0),
     timelineFps: int(raw.timelineFps, 1, 60, 10),
     cameras,
     sync: oneOf(raw.sync, ['virtual', 'hardware'] as const, 'virtual'),

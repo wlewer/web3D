@@ -94,6 +94,8 @@ interface PanelProps {
     radiusOverride: number; // 0 = 自动（按包围球推导）
   };
   onRigGeomChange?: (patch: Partial<NonNullable<PanelProps['rigParams']>>) => void;
+  /** 全包裹预设：与「环绕方式 → 全包裹」同源，按 480 帧上限配时长 */
+  onFullPreset?: () => void;
   /** 从轨迹面板直达 4D 阵列配置（录制设置 → 4DGS 页签） */
   onOpenSettings: () => void;
   /** 4D 无标题栏：折叠按钮嵌在“环绕方式”行尾 */
@@ -297,24 +299,25 @@ function ModelPanel(p: PanelProps) {
  * 只放"改了画布阵列立即变"的几何类参数；时间维度与逐机位清单仍在录制弹框。
  * 所有改动走 onChange(patch) → 页面重建 cameras + setRigVer 刷新画布。
  */
-function RigGeometryFields({ rp, onChange, t }: {
+function RigGeometryFields({ rp, onChange, onFullPreset, t }: {
   rp: NonNullable<PanelProps['rigParams']>;
   onChange: (patch: Partial<NonNullable<PanelProps['rigParams']>>) => void;
+  onFullPreset?: () => void;
   t: PanelProps['t'];
 }) {
   const isDome = rp.layout === 'dome';
   const tiers = domeTierCount(rp.cameraCount, rp.tierCount);
   const gap = domeTierGap(rp.cameraCount, rp.elevationDeg, 30, rp.tierCount, rp.elevationMaxDeg);
   const low = -Math.abs(rp.elevationDeg);
-  const radius = rp.radiusOverride > 0 ? `${rp.radiusOverride}${t('rig.radiusUnit')}` : t('rig.radiusAuto');
+  const radius = rp.radiusOverride > 0 ? ` · ${rp.radiusOverride}${t('rig.radiusUnit')}` : '';
   const summary = isDome
-    ? `${t('rig.layoutDome')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${t('rig.tierInfo', { n: tiers, g: gap.toFixed(0) })} · ${low}°~${rp.elevationMaxDeg}° · ${radius}`
-    : `${t('rig.layoutRing')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${rp.elevationDeg}° · ${radius}`;
+    ? `${t('rig.layoutDome')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${t('rig.tierInfo', { n: tiers, g: gap.toFixed(0) })} · ${low}°~${rp.elevationMaxDeg}°${radius}`
+    : `${t('rig.layoutRing')} · ${t('rig.camCount', { n: rp.cameraCount })} · ${rp.elevationDeg}°${radius}`;
 
   return (
     <div className="oc-rig4d-card">
       {/* 上面一行描述：一眼看懂当前阵列的层数/覆盖高度/半径 */}
-      <div className="oc-rig4d-sum" title={t('rig.layoutHint')}>{summary}</div>
+      <div className="oc-rig4d-sum" title={`${t('rig.layoutHint')} ${t('rig.radiusHint')}`}>{summary}</div>
       {/* 下面参数网格：每个参数=小标题 + 控件，2 列紧凑排列，不再一栏一行 */}
       <div className="oc-rig4d-grid">
         <label className="oc-rig4d-field">
@@ -378,8 +381,11 @@ function RigGeometryFields({ rp, onChange, t }: {
       {isDome && (
         <div className="oc-rig4d-hint">
           {t('rig.tierInfo', { n: tiers, g: gap.toFixed(0) })}
-          <button type="button" className="oc-rig4d-preset"
-            onClick={() => onChange({ layout: 'dome', cameraCount: 24, tierCount: 4, elevationMaxDeg: 60 })}>
+          <button type="button" className="oc-rig4d-preset" title={t('rig.fullPresetHint')}
+            onClick={() => {
+              if (onFullPreset) onFullPreset();
+              else onChange({ layout: 'dome', cameraCount: 24, tierCount: 4, elevationMaxDeg: 60 });
+            }}>
             {t('rig.fullPreset')}
           </button>
         </div>
@@ -422,16 +428,17 @@ function ShapePicker({ value, disabled, onChange, t }: {
 }
 
 /** 可折叠分组：标题 + 摘要常驻，展开后才显示控件（面板默认不滚动） */
-function Section({ title, summary, defaultOpen = false, children }: {
+function Section({ title, summary, defaultOpen = false, hint, children }: {
   title: string;
   summary?: string;
   defaultOpen?: boolean;
+  hint?: string;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="oc-collapse">
-      <button type="button" className={'oc-collapse-head' + (open ? ' is-open' : '')} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className={'oc-collapse-head' + (open ? ' is-open' : '')} title={hint} onClick={() => setOpen((v) => !v)}>
         <span className="oc-collapse-title">{title}</span>
         {summary && <span className="oc-collapse-sum">{summary}</span>}
         <span className="oc-collapse-arrow">{open ? '▾' : '▸'}</span>
@@ -490,7 +497,7 @@ function FramingCard({ s, autoApplied, lockedFields, shapeOverride, modeMismatch
         {chip(['aspect'], t('framing.aspect', { v: s.aspect }))}
       </div>
       <div className="oc-framing-actions">
-        <button type="button" className="oc-framing-btn is-primary" disabled={disabled} onClick={onAdopt}>
+        <button type="button" className="oc-framing-btn is-primary" title={t('framing.adoptHint')} disabled={disabled} onClick={onAdopt}>
           {t('framing.adopt')}
         </button>
         <button type="button" className="oc-framing-btn" disabled={disabled} onClick={onKeep}>
@@ -502,25 +509,29 @@ function FramingCard({ s, autoApplied, lockedFields, shapeOverride, modeMismatch
 }
 
 /** ★ P3 4D 推荐卡：机位/层数/顶层/时刻一起给，采用后几何与时间轴同源落地 */
-function RigFramingCard({ s, shapeOverride, lockedFields, autoApplied, disabled, onAdopt, onShapeOverride, t }: {
+function RigFramingCard({ s, lockedFields, autoApplied, disabled, onAdopt, t }: {
   s: FramingSuggestion;
-  shapeOverride: ShapeOverride | null;
   lockedFields: string[];
   autoApplied: boolean;
   disabled: boolean;
   onAdopt: () => void;
-  onShapeOverride: (v: ShapeOverride | null) => void;
   t: PanelProps['t'];
 }) {
   const r = s.rig;
-  const kindLabel = t(`framing.shape.${s.shape.kind}`) + (s.shape.wide ? ` · ${t('framing.shape.wide')}` : '');
   const locked = new Set(lockedFields);
   const anyLocked = ['cameraCount', 'tierCount', 'elevationDeg', 'elevationMaxDeg', 'durationSec', 'timelineFps']
     .some((k) => locked.has(k));
-  const chip = (keys: string[], text: string) => {
+  const reducedTitle = r.reducedCameras
+    ? t('framing.rigReduced', { v: r.cameraCount, want: r.wantedMoments ?? 0 })
+    : undefined;
+  const cappedTitle = r.moments && r.wantedMoments && r.moments < r.wantedMoments
+    ? t('framing.rigCapped', { v: r.cameraCount, m: r.moments, want: r.wantedMoments })
+    : undefined;
+  const chip = (keys: string[], text: string, extraTitle?: string, warn?: boolean) => {
     const isLocked = keys.some((k) => locked.has(k));
+    const title = [extraTitle, isLocked ? t('framing.locked') : ''].filter(Boolean).join(' · ') || undefined;
     return (
-      <span className={isLocked ? 'is-locked' : ''} title={isLocked ? t('framing.locked') : undefined}>
+      <span className={(isLocked ? 'is-locked' : '') + (warn ? ' is-warn' : '')} title={title}>
         {text}{isLocked ? ` · ${t('framing.locked')}` : ''}
       </span>
     );
@@ -529,27 +540,20 @@ function RigFramingCard({ s, shapeOverride, lockedFields, autoApplied, disabled,
     <div className="oc-framing-card is-rig">
       <div className="oc-framing-head">
         <span className="oc-framing-title">{t('framing.rigTitle')}</span>
-        <span className="oc-framing-shape">{kindLabel}</span>
         {autoApplied && (
           <span className={'oc-framing-badge' + (anyLocked ? ' is-partial' : '')}>
             {anyLocked ? t('framing.partialApplied') : t('framing.autoApplied')}
           </span>
         )}
       </div>
-      <ShapePicker value={shapeOverride} disabled={disabled} onChange={onShapeOverride} t={t} />
       <div className="oc-framing-vals">
-        {chip(['cameraCount'], t('framing.rigCams', { v: r.cameraCount }))}
+        {chip(['cameraCount'], t('framing.rigCams', { v: r.cameraCount }), reducedTitle, !!reducedTitle)}
         {chip(['tierCount'], r.tierCount ? t('framing.rigTiers', { v: r.tierCount }) : t('framing.tiersAuto'))}
         {chip(['elevationMaxDeg'], t('framing.rigTop', { v: r.elevationMaxDeg }))}
-        {!!r.moments && chip(['durationSec', 'timelineFps'], t('framing.rigMoments', { v: r.moments, fps: r.timelineFps }))}
+        {!!r.moments && chip(['durationSec', 'timelineFps'], t('framing.rigMoments', { v: r.moments, fps: r.timelineFps }), cappedTitle, !!cappedTitle)}
       </div>
-      {r.reducedCameras && (
-        <div className="oc-framing-reason is-warn">
-          {t('framing.rigReduced', { v: r.cameraCount, want: r.wantedMoments ?? 0 })}
-        </div>
-      )}
       <div className="oc-framing-actions">
-        <button type="button" className="oc-framing-btn is-primary" disabled={disabled} onClick={onAdopt}>
+        <button type="button" className="oc-framing-btn is-primary" title={t('framing.rigAdoptHint')} disabled={disabled} onClick={onAdopt}>
           {t('framing.rigAdopt')}
         </button>
       </div>
@@ -627,12 +631,10 @@ function TrajectoryPanel(p: PanelProps) {
       {is4D && p.framing && p.onAdoptRigFraming && (
         <RigFramingCard
           s={p.framing}
-          shapeOverride={p.shapeOverride ?? null}
           lockedFields={p.rigFramingLockedFields ?? []}
           autoApplied={!!p.rigFramingAutoApplied}
           disabled={!!p.locked}
           onAdopt={() => p.onAdoptRigFraming?.()}
-          onShapeOverride={(v) => p.onShapeOverride?.(v)}
           t={p.t}
         />
       )}
@@ -691,7 +693,8 @@ function TrajectoryPanel(p: PanelProps) {
             e: p.rigParams?.elevationMaxDeg ?? 45,
           })
           : t('traj.advSummary', { s: traj.samplesPerRing, t: effectiveTiers(traj), r: traj.radiusScale.toFixed(2) })}
-        defaultOpen={is4D}
+        defaultOpen={false}
+        hint={is4D ? t('rig.autoCollapsedHint') : undefined}
       >
       {/* ★ §52：4D 阵列全 360° 固定，方位范围只属于 3D 环绕轨迹 */}
       {!is4D && (
@@ -706,7 +709,7 @@ function TrajectoryPanel(p: PanelProps) {
 
       {/* ★ §52：4D 几何参数实时调控——改了画布阵列立即重建，不用开弹框挡模型 */}
       {is4D && p.rigParams && p.onRigGeomChange && (
-        <RigGeometryFields rp={p.rigParams} onChange={p.onRigGeomChange} t={p.t} />
+        <RigGeometryFields rp={p.rigParams} onChange={p.onRigGeomChange} onFullPreset={p.onFullPreset} t={p.t} />
       )}
 
       {/* ★ §52：以下轨迹参数只属 3D；4D 模式改用上面的 RigGeometryFields（两套真源不混显） */}

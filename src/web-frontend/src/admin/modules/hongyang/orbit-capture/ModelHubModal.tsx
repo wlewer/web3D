@@ -156,7 +156,7 @@ export function ModelHubModal(props: ModelHubProps) {
       wrapClassName="oc-hub-wrap"
       // ★ §42：去掉标题行（用户实测：浪费一整行），页签本身已自解释；关闭 X 由 antd 保留
       title={undefined}
-      destroyOnClose
+      destroyOnHidden
     >
       <div className="oc-hub-tabs">
         {TABS.map((x) => (

@@ -63,6 +63,8 @@ export interface RigSettings {
   elevationMaxDeg?: number;
   /** 时间轴时长（秒）：决定需要多少个时刻 */
   durationSec: number;
+  /** 分段起始时间（秒）：从动画/时间轴的第几秒开始采样；0=从头 */
+  startSec?: number;
   /** 时间轴采样帧率：时刻数 ≈ durationSec × timelineFps */
   timelineFps: number;
   /** 机位列表（真正的采集清单） */
@@ -81,11 +83,19 @@ export interface RigSettings {
   radiusOverride?: number;
 }
 
-/** 可选机位数：少于 4 台基本无法分离运动与视差，故不提供更低档 */
-export const RIG_COUNT_OPTIONS = [4, 8, 12, 16, 24] as const;
+/** 高覆盖档位：默认 24；手动输入仍可降到 12（更低只作稀疏研究，不再作为快捷档） */
+export const RIG_COUNT_OPTIONS = [12, 16, 24, 32, 48] as const;
 export const RIG_DURATION_OPTIONS = [2, 4, 8] as const;
 /** 时间轴帧率：4D 数据集常见 10~15fps（30fps 只在短时长时用，否则帧数炸内存） */
 export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 30] as const;
+/**
+ * 4D 默认/推荐机位数：24 台 × 4 层 = 每层 6 台，层内约 24% 重叠。
+ * 开源常规 4DGS 数据集：N3DV 18~21 台、ENeRF-Outdoor 18 台、MobileStage 24 台；
+ * 3~4 台是 4C4D/SparseCam4D 的稀疏研究档，存在严重遮挡盲区，不能作为默认。
+ */
+export const RIG_RECOMMENDED_CAMERAS = 24;
+/** 推荐绝不低于 12 台（2 层 × 6 台）；更低只允许用户手动调。 */
+export const RIG_MIN_RECOMMENDED_CAMERAS = 12;
 /** 层数档位：0 = 自动（跟随机位数，封顶 5）；显式 2~5 覆盖绝大多数 dome 形态 */
 export const RIG_TIER_OPTIONS = [0, 2, 3, 4, 5] as const;
 /** 顶层俯仰档位：45 = 行业预设；60 = 采集指南建议上限；75 = 虚拟资产拍极点 */
@@ -100,10 +110,11 @@ export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
 export const RIG_MAX_FRAMES = 480;
 
 /**
- * ★ P3 时刻数联合求解：先保证「一个完整动作周期」，再在 RIG_MAX_FRAMES 内选最大机位数。
+ * ★ P3 时刻数联合求解：默认高覆盖机位，480 帧放不下时截短周期。
  *   - 周期 × fps 得到想要时刻数（8~120）；
- *   - 24 台放不下就依次降 16/12/8/4（机位是全套骨架，降台仍保持整周期完整）；
- *   - 不静默截断：reducedCameras=true 时 UI 必须提示「已为覆盖整周期把机位 24→12」。
+ *   - minCameras=24 的 4D 高覆盖档不降机位，时刻截到 480/24=20；
+ *   - 通用调用 minCameras=12，绝不再降到 8/4 台；
+ *   - 不静默：reducedCameras 或 moments<wantedMoments 时 UI 必须提示取舍。
  */
 /**
  * 时刻数受 RIG_MAX_FRAMES 硬上限钳制（机位×时刻）。
@@ -128,19 +139,20 @@ export function recommendRigTiming(  baseCameras: number,
   periodSec: number,
   timelineFps = 10,
   maxFrames = RIG_MAX_FRAMES,
+  minCameras = RIG_MIN_RECOMMENDED_CAMERAS,
 ): RigTimingPlan {
-  const base = Math.max(4, Math.round(baseCameras) || 12);
+  const base = Math.max(minCameras, Math.round(baseCameras) || RIG_RECOMMENDED_CAMERAS);
   const period = isFinite(periodSec) && periodSec > 0 ? periodSec : 0;
   const wanted = Math.max(8, Math.min(120, Math.round(period * timelineFps)));
-  const candidates = [...new Set([24, 16, 12, 8, 4, base].filter((c) => c >= 4 && c <= base))]
+  const candidates = [...new Set([24, 16, 12, base].filter((c) => c >= minCameras && c <= base))]
     .sort((a, b) => b - a);
   for (const c of candidates) {
     if (c * wanted <= maxFrames) {
       return { cameraCount: c, moments: wanted, timelineFps, wantedMoments: wanted, reducedCameras: c < base };
     }
   }
-  // 理论不可达（wanted≤120、4 台=480）；防御性截断时刻
-  const cams = 4;
+  // 放不下时保最低机位，宁可截短周期；不再降到 4/8 台
+  const cams = minCameras;
   const moments = Math.max(1, Math.min(wanted, Math.floor(maxFrames / cams)));
   return { cameraCount: cams, moments, timelineFps, wantedMoments: wanted, reducedCameras: cams < base };
 }
@@ -442,25 +454,27 @@ export function rigPoseList(
 }
 
 /**
- * 默认 4D 配置：**半球 12 台（2 层 · -15°/15°）+ 2s @ 10fps = 240 帧**。
- * 为什么默认 dome 而不是 ring：4D 的核心价值是"多视角"，单层 ring 在预览里只是一个圈，
- * 用户无法直观确认阵列覆盖；两层球状（低层仰视 + 高层平/俯视）才是 4D 行业阵列的标准形态，
- * 且 12 台是接近研究级的最小实用规模（4DGaussians 社区下限 4~6 台）。
+ * 默认 4D 配置：**半球 24 台 × 4 层（-15°~60°）+ 2s @ 10fps = 480 帧**。
+ * 开源密集 4DGS 数据集普遍 18~24 台（N3DV 18~21、ENeRF-Outdoor 18、MobileStage 24）；
+ * 3~4 台只是稀疏研究档（4C4D/SparseCam4D），遮挡盲区大，不能做产品默认。
+ * 24 台 × 4 层 = 每层 6 台，层内约 24% 重叠；用户可在高级参数手动降到 12 台换更长时长。
  */
 export function defaultRig(): RigSettings {
-  const count = 12;
-  const tierCount = 0;
-  const elevationMaxDeg = 45;
+  const count = RIG_RECOMMENDED_CAMERAS;
+  const tierCount = FULL_DOME_PRESET.tierCount;
+  const elevationMaxDeg = FULL_DOME_PRESET.elevationMaxDeg;
   return {
     layout: 'dome',
     cameraCount: count,
-    elevationDeg: 15,
+    elevationDeg: FULL_DOME_PRESET.elevationDeg,
     bandGapDeg: 30,
     tierCount,
     elevationMaxDeg,
     durationSec: 2,
     timelineFps: 10,
-    cameras: buildRigCameras('dome', count, 15, 30, tierCount, elevationMaxDeg),
+    cameras: buildRigCameras(
+      'dome', count, FULL_DOME_PRESET.elevationDeg, 30, tierCount, elevationMaxDeg,
+    ),
     sync: 'virtual',
   };
 }
