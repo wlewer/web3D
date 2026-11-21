@@ -885,7 +885,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               <div className="oc-q-group">
                 <span className="oc-q-label">{t('rec.quality')}</span>
                 <div className="oc-rec-pills">
-                  {QUALITIES.filter((q) => !q.portraitOnly || aspect === '9:16').map((q) => (
+                  {QUALITIES.filter((q) => (!q.portraitOnly || aspect === '9:16') && !(aspect === '9:16' && q.key === 'hd')).map((q) => (
                     <Pill key={q.key} active={height === q.height} onClick={() => setHeight(q.height)}
                       title={q.height >= 2160 ? t('rec.q4KHint') : undefined}>{t(q.tKey)}</Pill>
                   ))}

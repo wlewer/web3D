@@ -13,7 +13,7 @@ import {
 } from './core/extractor';
 import { buildDatasetZip, buildRigCameraZip, buildRigDatasetZip, buildRigPerCameraZips, datasetFilename } from './core/zip';
 import { triggerDownload } from './core/download';
-import { buildQualityReport, reportSummary } from './core/quality';
+import { buildQualityReport, reportSummary, QUALITY, QUALITY_4D } from './core/quality';
 import { buildVideoFromFrames, detectVideoSupport } from './core/video';
 import type { CaptureViewportHandle } from './CaptureViewport';
 import { CaptureViewport } from './CaptureViewport';
@@ -881,7 +881,7 @@ export function OrbitCapturePage() {
       };
     }
     try {
-      const report = buildQualityReport(list);
+      const report = buildQualityReport(list, undefined, mode === '4dgs' ? QUALITY_4D : QUALITY);
       // ★ §37 真 bug：必须读开拍冻结的 snap.rec.rig（与 metadata 同源），不能读实时 ref——
       //   writeProfile 在 await makeThumb 期间被用户改 rig 的话，摘要会用新 rig 算出与素材不符的参数。
       const rig = (snap.rec?.rig ?? recSettingsRef.current.rig) as typeof recSettingsRef.current.rig;
@@ -1187,7 +1187,7 @@ export function OrbitCapturePage() {
     // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
     void writeProfile(captured, '4dgs', autoFixParams ? r4 : null);
     // ★ 抽帧完成立刻给出取景质检结论（覆盖 / 触边 / 模糊 / 合格率），不用等下载 ZIP
-    const report = buildQualityReport(captured);
+    const report = buildQualityReport(captured, undefined, QUALITY_4D);
     const qa = reportSummary(report);
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
