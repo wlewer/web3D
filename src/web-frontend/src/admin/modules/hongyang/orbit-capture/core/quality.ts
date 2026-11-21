@@ -13,7 +13,7 @@
 //   brightness   平均亮度。过暗（<0.05）几乎等同于空帧。
 //
 // 计算在缩略图尺度（宽 192）上做：20k 像素量级，单帧 ~2ms，不会拖慢出帧。
-import type { CapturedFrame, ModelBounds, CameraPose } from './types';
+import type { CapturedFrame, CameraPose } from './types';
 
 export interface FrameQuality {
   /** 前景像素占比 0~1 */
@@ -24,6 +24,13 @@ export interface FrameQuality {
   brightness: number;
   /** 灰度 Laplacian 方差（清晰度） */
   blurVar: number;
+  /**
+   * ★ Q3 全分辨率清晰度：中心 ≤512×512 原始像素裁片的 Laplacian 方差。
+   *   仅作**诊断指标**，不参与合格判定：Laplacian 反映的是「画面细节量」而非「是否对焦」，
+   *   平滑陶瓷/纯色/低纹理资产的清晰帧天然很低（实测 Penguin=4.9），拿它判废会误杀训练素材。
+   *   废片门仍用 192px 缩略图的 blurVar（行业拉普拉斯口径）+ 覆盖/触边。
+   */
+  sharpVar?: number;
   /**
    * 16×9 灰度指纹（0~255）：用来判定「同一机位不同时刻的画面到底有没有变化」。
    * 4D 素材最致命的失败不是构图差，而是**每个时刻拍到的是同一张静止图**——
@@ -56,8 +63,12 @@ export const QUALITY = {
   coverMax: 0.75,
   /** 触边容忍：边框内前景占比 > 1.5% 视为已出画 */
   edgeMax: 0.015,
-  /** 清晰度下限（Laplacian 方差） */
-  blurMin: 30,
+  /**
+   * 清晰度下限（Laplacian 方差）——**灾难性模糊门**，不是行业 30 口径。
+   * 虚拟针孔渲染无失焦/运动模糊；实测清晰帧最低 14.3（Penguin）/23.8（XBot），
+   * 2px 模糊最高 2.4、4px 0.6。取 5 作为清晰/模糊分界，既不误杀平滑资产，也拦住明显糊帧。
+   */
+  blurMin: 5,
   /** 亮度下限（只用来排除"几乎全空"的帧；真正的空帧由 cover 判定，避免冤枉深色资产） */
   brightMin: 0.01,
 } as const;
@@ -76,6 +87,47 @@ function ctxFor(w: number, h: number): CanvasRenderingContext2D | null {
   const c = cache.canvas!;
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   return cache.ctx;
+}
+
+/** Q3 专用独立画布：中心裁片按原始像素绘制，不能与 192px 缩略画布互相 resize */
+const sharpCache = { canvas: null as HTMLCanvasElement | null, ctx: null as CanvasRenderingContext2D | null };
+
+/**
+ * 全分辨率清晰度：以主体包围框中心为裁片中心（避免主体偏一侧时裁到纯背景误判糊），
+ * 取 ≤512×512 原始像素（不缩放）算 Laplacian 方差。缩略图会低通掉轻微模糊，这里直接看原始像素。
+ */
+function centerSharpness(bitmap: ImageBitmap, cxNorm = 0.5, cyNorm = 0.5): number {
+  const cw = Math.min(512, bitmap.width);
+  const ch = Math.min(512, bitmap.height);
+  if (cw < 16 || ch < 16) return 0;
+  if (!sharpCache.canvas) {
+    const c = document.createElement('canvas');
+    sharpCache.canvas = c;
+    sharpCache.ctx = c.getContext('2d', { willReadFrequently: true });
+  }
+  const c = sharpCache.canvas!;
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  const ctx = sharpCache.ctx;
+  if (!ctx) return 0;
+  const sx = Math.max(0, Math.min(bitmap.width - cw, Math.round(bitmap.width * cxNorm - cw / 2)));
+  const sy = Math.max(0, Math.min(bitmap.height - ch, Math.round(bitmap.height * cyNorm - ch / 2)));
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(bitmap, sx, sy, cw, ch, 0, 0, cw, ch);
+  const data = ctx.getImageData(0, 0, cw, ch).data;
+  const gray = new Float32Array(cw * ch);
+  for (let i = 0; i < cw * ch; i++) {
+    gray[i] = (0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]) / 255;
+  }
+  let sum = 0, sum2 = 0, n = 0;
+  for (let y = 1; y < ch - 1; y++) {
+    for (let x = 1; x < cw - 1; x++) {
+      const i = y * cw + x;
+      const lap = 4 * gray[i] - gray[i - 1] - gray[i + 1] - gray[i - cw] - gray[i + cw];
+      sum += lap; sum2 += lap * lap; n++;
+    }
+  }
+  const mean = n ? sum / n : 0;
+  return n ? Math.max(0, sum2 / n - mean * mean) * 10000 : 0;
 }
 
 /** 解析背景色（#rgb / #rrggbb）→ [r,g,b] */
@@ -163,6 +215,12 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
   const bboxW = hasBbox ? maxX - minX + 1 : 0;
   const bboxH = hasBbox ? maxY - minY + 1 : 0;
   const heightFill = hasBbox ? +(bboxH / h).toFixed(4) : 0;
+  // Q3：以主体中心取全分辨率裁片；没有前景时退回画面中心
+  const sharpVar = +centerSharpness(
+    bitmap,
+    hasBbox ? (minX + maxX + 1) / (2 * w) : 0.5,
+    hasBbox ? (minY + maxY + 1) / (2 * h) : 0.5,
+  ).toFixed(1);
 
   // 16×9 灰度指纹：给「同机位跨时刻是否真的在变」用（降采样后按块平均）
   const fp: number[] = [];
@@ -183,6 +241,7 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
     edgeTouch: +(edgeTotal ? edgeFg / edgeTotal : 0).toFixed(4),
     brightness: +(brightSum / (w * h)).toFixed(4),
     blurVar: +blurVar.toFixed(1),
+    sharpVar,
     bboxW,
     bboxH,
     heightFill,
@@ -190,16 +249,28 @@ export function analyzeBitmap(bitmap: ImageBitmap, background: string, transpare
   };
 }
 
+/**
+ * ★ 单一真源：高瘦资产（人形）豁免判据——autoFrameStep（自动取景）与 frameVerdict（质检）
+ *   必须共用，否则会出现「取景自校说合格、质检报告说 cover-small 不合格」的自相矛盾（§37）。
+ *   口径：包围框长宽比 > 2 且高度填充 ≥ 60%；人形行业看高度填充 80~85% 而非面积。
+ */
+export function isTallAsset(q: { heightFill?: number; bboxH?: number; bboxW?: number }): boolean {
+  return (q.heightFill ?? 0) >= 0.6 && (q.bboxH ?? 0) > 0 && (q.bboxH ?? 0) / Math.max(1, q.bboxW ?? 1) > 2;
+}
+
 /** 单帧是否合格（并给出不合格原因，便于 UI 直接说人话） */
 export function frameVerdict(q: FrameQuality): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
   // ★ 高瘦资产豁免：包围框长宽比 > 2 且高度填充 ≥ 60% 的人形/高瘦主体，
   //   面积覆盖率天然低于 15%（人形行业口径是高度填充 80~85%，不是面积）——不误杀。
-  const tallAsset = (q.heightFill ?? 0) >= 0.6 && (q.bboxH ?? 0) > 0 && (q.bboxH ?? 0) / Math.max(1, q.bboxW ?? 1) > 2;
+  const tallAsset = isTallAsset(q);
   if (q.cover < QUALITY.coverMin && !tallAsset) reasons.push('cover-small');
   if (q.cover > QUALITY.coverMax) reasons.push('cover-large');
   if (q.edgeTouch > QUALITY.edgeMax) reasons.push('edge-cut');
+  // sharpVar 只做诊断；模糊门用实测分界（清晰≥14.3 / 2px≤2.4，取 5）
   if (q.blurVar < QUALITY.blurMin) reasons.push('blur');
+  // ★ sharpVar 只做诊断：平滑/低纹理资产的清晰帧也可能 <30（Penguin 实测 4.9），
+  //   用它判废会把合格训练素材误杀；废片门保留缩略图 blurVar。
   if (q.brightness < QUALITY.brightMin) reasons.push('dark');
   return { ok: reasons.length === 0, reasons };
 }
@@ -221,6 +292,8 @@ export interface QualityReport {
   frames: number;
   analyzed: number;
   coverAvg: number; coverMin: number; coverMax: number;
+  /** ★ §57：高瘦资产帧占比（isTallAsset 判据）——人形面积覆盖天然低，不该反推"拉近" */
+  tallAssetRatio: number;
   edgeTouchAvg: number;
   blurAvg: number;
   /** 不合格帧（序号 + 原因），用于界面点名 */
@@ -301,7 +374,11 @@ function histo(values: number[], step: number, lo: number, hi: number): { bin: s
   const bins = new Map<string, number>();
   for (let v = lo; v < hi; v += step) bins.set(`${v}~${v + step}`, 0);
   for (const v of values) {
-    const k = Math.floor((v - lo) / step) * step + lo;
+    // ★ §37 真 bug：v 恰好等于 hi（如俯仰 90° / 方位 360°）时，旧实现会算出
+    //   k=hi 并凭空新建 "hi~hi+step" 越界分箱。钳到预置的最后一个 bin 内。
+    //   注意不能用 Number.EPSILON（hi-EPSILON 在浮点下仍等于 hi），用 step 的 1/1000。
+    const clamped = Math.max(lo, Math.min(hi - step / 1000, v));
+    const k = Math.floor((clamped - lo) / step) * step + lo;
     const key = `${k}~${k + step}`;
     bins.set(key, (bins.get(key) ?? 0) + 1);
   }
@@ -334,6 +411,8 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
     coverAvg: n ? +(sum('cover') / n).toFixed(4) : 0,
     coverMin: n ? +Math.min(...covers).toFixed(4) : 0,
     coverMax: n ? +Math.max(...covers).toFixed(4) : 0,
+    // ★ §57：多数帧是高瘦资产 → 面积覆盖低是正常现象，不是"太远"，反推修正会误拉近出画
+    tallAssetRatio: n ? +(qs.filter(isTallAsset).length / n).toFixed(4) : 0,
     edgeTouchAvg: n ? +(sum('edgeTouch') / n).toFixed(4) : 0,
     blurAvg: n ? +(sum('blurVar') / n).toFixed(1) : 0,
     failed,
@@ -346,17 +425,60 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
   };
 }
 
+/**
+ * ★ §56：从已拍帧的质检报告反推最优相机距离（"录完了才发现太小，怎么修"）。
+ * 原理：模型在画面中的面积 ≈ 与距离平方成反比 → cover ∝ 1/d²。
+ *   要把覆盖率从 c0 提到目标 ct，距离乘 sqrt(c0/ct)。
+ * @param report 已拍帧的质检报告
+ * @param targetCover 目标覆盖率（默认取 QUALITY 区间中位 (0.15+0.75)/2=0.45，兼顾特征点与背景）
+ * @returns factor（乘到当前距离系数上）+ 预期前后覆盖率；已合格或数据无效返回 null
+ */
+export function suggestFramingFix(
+  report: QualityReport,
+  targetCover = (QUALITY.coverMin + QUALITY.coverMax) / 2,
+): { factor: number; coverBefore: number; coverAfter: number; kind: 'too-small' | 'too-large' } | null {
+  const c0 = report.coverAvg;
+  if (!isFinite(c0) || c0 <= 0.001) return null; // 空/全黑帧无从反推
+  const ct = Math.max(0.05, Math.min(0.9, targetCover));
+  // ★ §57：与 frameVerdict 合格区间严格一致——落在 [coverMin, coverMax] 内不修，
+  //   否则会出现"合格率100%却提示一键修正"的自相矛盾（旧 ±15% 容差区间是合格区间的真子集，会误报）。
+  if (c0 >= QUALITY.coverMin && c0 <= QUALITY.coverMax) return null;
+  // ★ §57：高瘦资产（人形）面积覆盖天然低，frameVerdict/autoFrameStep 都豁免它；
+  //   这里若按 cover 反推"拉近"会把人形贴脸出画（回归 §37）——多数帧是高瘦资产时，偏小不修。
+  const tall = (report.tallAssetRatio ?? 0) >= 0.5;
+  if (tall && c0 < QUALITY.coverMin) return null;
+  const raw = Math.sqrt(c0 / ct);
+  const factor = Math.max(0.4, Math.min(2.5, raw)); // clamp 防极端
+  if (Math.abs(factor - 1) < 0.02) return null;
+  return {
+    factor: +factor.toFixed(3),
+    coverBefore: +c0.toFixed(4),
+    coverAfter: +Math.min(0.95, c0 / (factor * factor)).toFixed(4),
+    // ★ §57：kind 按 factor 判定（<1 拉近=too-small，>1 拉远=too-large），
+    //   不能用 c0<coverMin：c0 落在 [coverMin, 目标) 时 factor<1 却会被误标 too-large。
+    kind: factor < 1 ? 'too-small' : 'too-large',
+  };
+}
+
 /** 一行摘要文案（toast / 抽屉徽标用）：覆盖 17.3~31.2% · 触边 0 帧 · 模糊 0 帧 */
 export function reportSummary(r: QualityReport): {
   cover: string; edge: number; blur: number; dark: number; pass: number;
-  /** ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」 */
-  top: { key: string; count: number } | null;
+  /**
+   * ★ 不合格主因（数量最多的原因）：合格率不再是干巴巴的数字，直接告诉用户「为什么 + 怎么改」
+   *   ★ §58：adviceKey 给出**消解跨指标矛盾后**的正确建议文案 key（消费处优先用它）。
+   */
+  top: { key: string; count: number; adviceKey?: string } | null;
 } {
   const cnt = (k: string) => r.failed.filter((f) => f.reasons.includes(k)).length;
-  let top: { key: string; count: number } | null = null;
+  let top: { key: string; count: number; adviceKey?: string } | null = null;
   for (const k of ['cover-small', 'cover-large', 'edge-cut', 'blur', 'dark'] as const) {
     const c = cnt(k);
     if (c > (top?.count ?? 0)) top = { key: k, count: c };
+  }
+  // ★ §58：触边 + 覆盖已偏低时，"拉远/缩小模型"会让覆盖更低——建议与该批数据自相矛盾。
+  //   此时正确方向是检查旋转中心/分层取景是否让细长模型在斜视角出画，而非继续拉远。
+  if (top?.key === 'edge-cut' && r.coverAvg < QUALITY.coverMin) {
+    top = { ...top, adviceKey: 'qa.r.edge-cut-lowcover' };
   }
   return {
     cover: `${(r.coverMin * 100).toFixed(1)}~${(r.coverMax * 100).toFixed(1)}%`,
@@ -366,15 +488,4 @@ export function reportSummary(r: QualityReport): {
     pass: r.passRate,
     top,
   };
-}
-
-/** 模型包围球是否可能“贴边”：仅用于轨迹预览阶段的静态推断（真正判定仍以出帧质检为准） */
-export function framingRisk(bounds: ModelBounds, dist: number, fovDeg: number, aspect: number): string {
-  const vHalf = (fovDeg * Math.PI) / 360;
-  const hHalf = Math.atan(Math.tan(vHalf) * aspect);
-  const half = Math.min(vHalf, hHalf);
-  const need = bounds.radius / Math.sin(half);
-  if (dist < need * 0.98) return 'too-close';
-  if (dist > need * 2.5) return 'too-far';
-  return 'ok';
 }

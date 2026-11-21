@@ -12,11 +12,12 @@
  *       ① 开源案例：Khronos glTF-Sample-Assets + three.js 官方示例（带动画，点开即用）
  *       ② 库内 glTF：本站模型库里已有的 .glb/.gltf
  */
-import { useEffect, useRef, useState } from 'react';
-import { Input, Segmented, Spin } from 'antd';
-import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Input, Segmented, Spin, message } from 'antd';
+import { SearchOutlined, FileImageOutlined, UploadOutlined, ThunderboltOutlined, UserOutlined, SkinOutlined, BgColorsOutlined, NodeIndexOutlined, ToolOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
-import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset } from './core/gltfAssets';
+import { GLTF_ASSET_LIBRARY, gltfAssetsByKind, type GltfAsset, type GltfAssetKind } from './core/gltfAssets';
+import { ocSoft } from './core/diagnostics';
 
 export interface LibModel {
   id: string;
@@ -38,6 +39,15 @@ interface Props {
   onImport?: (f: File) => void;
 }
 
+/** 动态资产的类型标识（开源资产无官方 logo 图，用类型徽标保证每张卡都有可辨识的“logo”） */
+const KIND_ICON: Record<GltfAssetKind, ReactNode> = {
+  human: <UserOutlined />,
+  skin: <SkinOutlined />,
+  morph: <BgColorsOutlined />,
+  node: <NodeIndexOutlined />,
+  prop: <ToolOutlined />,
+};
+
 function fmtSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '-';
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -48,6 +58,8 @@ function fmtSize(bytes: number): string {
 const LOADABLE = new Set(['glb', 'gltf', 'obj', 'ply', 'splat', 'spz']);
 /** 能承载 glTF 动画（animations/skins）的格式 */
 const ANIMATABLE = new Set(['glb', 'gltf']);
+/** §46：本地导入 accept 只收 glTF 动效格式；accept 非强制校验，onChange 必须正则挡住坏文件 */
+const LOCAL_IMPORT_RE = /\.(glb|gltf)$/i;
 
 /** 开源案例 → 统一成 LibModel，复用同一条加载链路（页面不用区分来源） */
 function assetToModel(a: GltfAsset): LibModel {
@@ -62,22 +74,29 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
   /** animated 模式下的来源：开源案例 / 库内 glTF（一次只渲染一个列表，杜绝双滚动条） */
   const [source, setSource] = useState<'assets' | 'local'>('assets');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** ★ §45：搜索令牌——await 中的旧请求返回后不得覆盖新关键词结果 */
+  const searchTokenRef = useRef(0);
   const animated = mode === 'animated';
 
   const fetchList = async (name: string) => {
+    const token = ++searchTokenRef.current;
     setLoading(true);
     setErr('');
     try {
       const res = await axiosInstance.get<{ data: LibModel[]; total: number }>('/models/', {
         params: { page: 1, page_size: 50, ...(name.trim() ? { name: name.trim() } : {}) },
       });
+      if (token !== searchTokenRef.current) return; // 过期结果丢弃
       const allow = animated ? ANIMATABLE : LOADABLE;
       setItems((res.data?.data ?? []).filter((m) => allow.has((m.format || '').toLowerCase())));
     } catch (e) {
+      if (token !== searchTokenRef.current) return;
+      // axios 拦截器已按 kind=api 报过原始 HTTP 错；这里补一条带模块域的上下文（soft：UI 有 err 态兜底）
+      ocSoft('picker', 'fetchList', e);
       setErr(e instanceof Error ? e.message : String(e));
       setItems([]);
     } finally {
-      setLoading(false);
+      if (token === searchTokenRef.current) setLoading(false);
     }
   };
 
@@ -113,7 +132,9 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
               style={{ display: 'none' }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) onImport(f);
+                // §46：accept 只是对话框过滤器，必须显式校验格式（可切「所有文件」选到 .txt）
+                if (f && LOCAL_IMPORT_RE.test(f.name)) onImport(f);
+                else if (f) message.warning(t('hub.badFormat'));
                 e.currentTarget.value = '';
               }}
             />
@@ -135,8 +156,11 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
                     title={`${a.name} · ${a.note}\n${a.license}\n${a.url}`}
                     onClick={() => onPick(assetToModel(a))}
                   >
-                    <span className="oc-lib-chip-name">{a.name}</span>
-                    <span className="oc-lib-chip-note">{a.note}</span>
+                    <span className={`oc-lib-chip-icon is-${a.kind}`}>{KIND_ICON[a.kind]}</span>
+                    <span className="oc-lib-chip-body">
+                      <span className="oc-lib-chip-name">{a.name}</span>
+                      <span className="oc-lib-chip-note">{a.note}</span>
+                    </span>
                   </button>
                 ))}
               </div>

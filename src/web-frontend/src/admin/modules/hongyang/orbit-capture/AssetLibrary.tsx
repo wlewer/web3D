@@ -12,11 +12,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Image } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
-  CheckOutlined, DatabaseOutlined,
+  CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
-  type OcProfile,
+  sortProfiles, type OcProfile,
 } from './core/profiles';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
 
@@ -31,6 +31,8 @@ interface Props {
   refreshToken?: number;
   /** 一键套用：把完整参数快照交回页面还原 */
   onApply: (p: OcProfile) => void;
+  /** ★ 优质标签开关：素材标准 / 训练效果好的模型打星（列表置顶 + 详情徽标） */
+  onToggleStar: (id: string, starred: boolean) => void;
 }
 
 function fmt(v: unknown): string {
@@ -72,7 +74,7 @@ const LABELS: Record<string, string> = {
 
 /** 取值中文化：布尔/枚举一律翻成中文，其余走 fmt */
 const ZH_VALS: Record<string, string> = {
-  spherical: '球面环绕', ring: '平面环绕', fibonacci: '斐波那契', dome: '半球阵列',
+  spherical: '多层环绕', ring: '平面环绕', fibonacci: '全包裹（点阵·旧）', dome: '全包裹半球', horizontal: '平面环绕',
   '3dgs': '3DGS 静态', '4dgs': '4DGS 时序', skeletal: '骨骼动画', procedural: '程序化',
   static: '静态', zip: 'ZIP 数据集', perCam: '按机位分包',
 };
@@ -102,7 +104,7 @@ function Section({ title, rows }: { title: string; rows: Row[] }) {
   );
 }
 
-export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props) {
+export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggleStar }: Props) {
   // ★ hook 顺序铁律：全部 hook 先于任何条件 return，避免「Rendered more hooks」
   const [profiles, setProfiles] = useState<OcProfile[]>([]);
   const [assets, setAssets] = useState<Record<string, string | string[]>>({});
@@ -146,11 +148,12 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
           <div className="oc-assets-empty">{t('assets.empty')}</div>
         ) : (
           <div className="oc-assets-list">
-            {profiles.map((p) => {
+            {/* ★ 标星置顶排序：优质档案（训练效果好）永远排在最前，一键复用 */}
+            {sortProfiles(profiles).map((p) => {
               const poster = posterOf(p);
               return (
                 <div key={p.id}
-                  className={'oc-assets-row' + (p.id === activeModelKey ? ' is-active' : '')}
+                  className={'oc-assets-row' + (p.id === activeModelKey ? ' is-active' : '') + (p.starred ? ' is-starred' : '')}
                   title={t('assets.posterHint')}
                   onClick={() => { setSelectedId(p.id); setView('gallery'); }}>
                   <div className="oc-assets-poster">
@@ -158,6 +161,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
                   </div>
                   <div className="oc-assets-main">
                     <div className="oc-assets-name">
+                      {p.starred && <StarFilled className="oc-assets-star" />}
                       {p.name || t('assets.untitled')}
                       <span className={'oc-assets-mode' + (p.summary.mode === '4dgs' ? ' is-4d' : '')}>
                         {p.summary.mode === '4dgs' ? t('assets.mode4d') : t('assets.mode3d')}
@@ -180,6 +184,12 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
                     </div>
                   </div>
                   <div className="oc-assets-ops">
+                    <button type="button"
+                      className={p.starred ? 'is-star-btn on' : 'is-star-btn'}
+                      title={p.starred ? t('assets.unstar') : t('assets.star')}
+                      onClick={(e) => { e.stopPropagation(); onToggleStar(p.id, !p.starred); }}>
+                      {p.starred ? <StarFilled /> : <StarOutlined />}
+                    </button>
                     <button type="button" title={t('assets.detail')}
                       onClick={(e) => { e.stopPropagation(); setSelectedId(p.id); setView('detail'); }}>
                       <SettingOutlined />
@@ -213,7 +223,8 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
           </button>
         </div>
         <div className="oc-assets-hero">
-          {poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <PictureOutlined />}
+          {/* ★ §61：预览浮层 rootClassName → CSS 强制铺满视口（原图 640px 按原始像素显示在大屏上只有一小块） */}
+          {poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <PictureOutlined />}
         </div>
         {selected.runs.length === 0 ? (
           <div className="oc-assets-empty">{t('assets.noRuns')}</div>
@@ -229,11 +240,11 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
               <div className="oc-assets-grid">
                 {g.length
                   ? g.map((src, i) => (
-                    // ★ 点击放大：antd Image 自带预览浮层（缩放/旋转），640/224px 新数据放大不再糊
-                    <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null }}
+                    // ★ 点击放大：antd Image 自带预览浮层（缩放/旋转）；§61 预览铺满视口
+                    <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null, rootClassName: 'oc-img-zoom' }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ))
-                  : (poster ? <Image src={poster} width="100%" preview={{ mask: null }} /> : <span>{t('assets.noPoster')}</span>)}
+                  : (poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <span>{t('assets.noPoster')}</span>)}
               </div>
             </div>
           );
@@ -324,8 +335,14 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply }: Props
         <button type="button" className="oc-assets-back" onClick={() => setView('list')}>
           <ArrowLeftOutlined /> {t('assets.back')}
         </button>
-        <span className="oc-assets-nav-title">{selected.name}</span>
+        <span className="oc-assets-nav-title">{selected.starred ? <StarFilled className="oc-assets-star" /> : null}{selected.name}</span>
         <span className="oc-assets-nav-ops">
+          <button type="button"
+            className={selected.starred ? 'oc-assets-star-btn on' : 'oc-assets-star-btn'}
+            title={selected.starred ? t('assets.unstar') : t('assets.star')}
+            onClick={() => onToggleStar(selected.id, !selected.starred)}>
+            {selected.starred ? <StarFilled /> : <StarOutlined />}
+          </button>
           <button type="button" className="oc-assets-apply" onClick={() => onApply(selected)}>
             <CheckOutlined /> {t('assets.apply')}
           </button>

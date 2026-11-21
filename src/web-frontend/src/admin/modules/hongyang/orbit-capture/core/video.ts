@@ -53,7 +53,7 @@ export interface VideoResult {
 
 export class VideoUnsupportedError extends Error {
   constructor() {
-    super('当前浏览器不支持 MediaRecorder / canvas.captureStream（建议使用 Chromium 或 Edge）');
+    super('当前浏览器不支持 MediaRecorder / canvas.captureStream（建议使用 Chromium 或 Edge / Browser lacks MediaRecorder / canvas.captureStream — use Chromium or Edge）');
     this.name = 'VideoUnsupportedError';
   }
 }
@@ -62,13 +62,13 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, Math.max(0,
 
 /** 由帧序列合成视频并触发下载 */
 export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoOptions = {}): Promise<VideoResult> {
-  if (frames.length === 0) throw new Error('没有可合成的帧');
+  if (frames.length === 0) throw new Error('没有可合成的帧 / No frames to encode');
   const support = detectVideoSupport();
   if (!support.supported) throw new VideoUnsupportedError();
 
   const fps = Math.max(1, Math.min(120, opts.fps ?? 30));
-  const srcW = frames[0].width || 1280;
-  const srcH = frames[0].height || 720;
+  const srcW = frames[0].width || 1920;
+  const srcH = frames[0].height || 1080; // §39 兜底口径随 §38 默认 1080p 上调（正常路径由 frame.height 填充）
   const maxW = opts.maxWidth ?? 1920;
   const scale = Math.min(1, maxW / srcW);
   // 编码器要求偶数宽高
@@ -110,22 +110,29 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     throw new VideoUnsupportedError();
   }
   // ★ 编码器收尾兜底：持续 WebGL 渲染 / SwiftShader 下 MediaRecorder 偶发不触发 onstop，
-  //   原实现会永久挂起（界面一直「生成视频中…」）。8s 后按已收到的 chunks 收尾。
+  //   ★ §56 真 bug 修复：看门狗必须在 recorder.stop() **之后**才武装。旧实现在 Promise 构造时
+  //   就 setTimeout(8000)，而 80 帧 1080p 的编码循环本身常超过 8s——等循环跑完调 stop() 时
+  //   看门狗早已触发、encodeError 被误设成"收尾超时"，导致明明有数据却报超时。
   let encodeError = '';
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
-  const stopped = new Promise<void>((resolve) => {
-    recorder.onstop = () => {
-      if (stopTimer) clearTimeout(stopTimer);
-      resolve();
-    };
+  let resolveStopped!: () => void;
+  const stopped = new Promise<void>((resolve) => { resolveStopped = resolve; });
+  recorder.onstop = () => {
+    if (stopTimer) clearTimeout(stopTimer);
+    resolveStopped();
+  };
+  /** stop() 调用前才启动收尾看门狗；超时给 30s（大分辨率/多帧 muxer flush 慢） */
+  const armStopWatchdog = () => {
     stopTimer = setTimeout(() => {
-      encodeError = '编码器收尾超时（已保留可用片段）';
-      resolve();
-    }, 8000);
-  });
+      encodeError = '编码器收尾超时 / Encoder finalize timeout';
+      resolveStopped();
+    }, 30000);
+  };
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-  recorder.onerror = () => { encodeError = 'MediaRecorder 编码异常'; };
-  recorder.start();
+  recorder.onerror = () => { encodeError = 'MediaRecorder 编码异常 / MediaRecorder encoding error'; };
+  // ★ §56：带 timeslice 启动——每 1000ms 吐一次 dataavailable。软件编码/SwiftShader 下 onstop
+  //   偶发不触发，带 timeslice 能保证 chunks 在编码过程中就持续积累，收尾即使超时也有完整数据。
+  recorder.start(1000);
   // ★ 编码器就绪缓冲：start() 后立刻 requestFrame 在部分 Chromium 上会被丢弃
   await sleep(120);
   // ★ 逐帧让出一次合成机会：静态/后台页面下合成器不主动采样 captureStream(0)，
@@ -139,6 +146,11 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     const startedAt = performance.now();
     for (let i = 0; i < frames.length; i++) {
       const bitmap = await createImageBitmap(frames[i].blob);
+      // ★ §49 残影真 bug：canvas 是 alpha:false，PNG 透明帧的透明区域 drawImage 不会覆盖旧像素
+      //   → 上一帧内容残留 = 每帧重影。每帧绘制前必须先填黑清屏（不透明帧也无害）。
+      //   实测（_probe_video_ghost）：不清屏时角落残留上一帧 255,0,0；清屏后为 0,0,0。
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, w, h);
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
       track.requestFrame();
@@ -151,6 +163,7 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
     // ★ 编码器收尾必须留足时间：实测 160ms 时 MP4 muxer 未 flush（产出 0 字节），
     //   ≥400ms 稳定。短片段也要保证至少 500ms，避免"视频生成失败：未产出任何数据"。
     await sleep(Math.max(500, (1000 / fps) * 3));
+    armStopWatchdog(); // ★ §56：看门狗只在 stop 后武装（编码循环耗时不再误算为收尾超时）
     recorder.stop();
     await stopped;
   } finally {
@@ -162,7 +175,7 @@ export async function buildVideoFromFrames(frames: CapturedFrame[], opts: VideoO
 
   const blob = new Blob(chunks, { type: support.mime });
   if (blob.size === 0) {
-    throw new Error(encodeError || '视频编码失败：浏览器未产出任何数据（可尝试切换 PNG 格式或降低分辨率）');
+    throw new Error(encodeError || '视频编码失败：浏览器未产出任何数据（可尝试切换 PNG 格式或降低分辨率）/ Video encoding failed: no data produced (try PNG format or lower resolution)');
   }
   const filename = datasetFilename(opts.modelUrl ?? 'model', support.ext);
   if (!opts.noDownload) triggerDownload(blob, filename);

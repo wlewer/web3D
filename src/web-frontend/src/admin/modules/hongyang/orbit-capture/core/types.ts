@@ -30,6 +30,12 @@ export interface ModelBounds {
   center: [number, number, number];
   /** 包围球半径 */
   radius: number;
+  /**
+   * ★ 自动取景（framingPreset）专用：包围盒三轴尺寸（模型本地数值单位）。
+   *   可选，兼容既有构造点；缺失时推荐引擎安全降级为不推荐。
+   *   注意 radius 仍是 max(size)/2，现有距离/可视化行为不变。
+   */
+  size?: [number, number, number];
 }
 
 /** 轨迹配置 */
@@ -90,7 +96,28 @@ export interface CaptureOptions {
    * 灯光强度：环境光 / 主光（各 0~2，补光随主光比例）；rim = 轮廓光（三点布光第三盏）。
    * 默认 1/1 = 历史行为（0.7/1.1）；「明亮」预设约 1.5/1.8，深色模型在黑底上不再一片暗。
    */
-  lighting?: { ambient: number; key: number; rim?: number };
+  /**
+   * ★ §52 灯光设置。ambient/key/rim 为基础强度（各 0~2）；
+   *   elevation/direction = 主光角度（度，固定后全流程锁定，不产生视角漂移）；
+   *   gloss/env/color/groundRefl 为展示模式专用（对标 dx.gl 灯光工具，仅展示、不用于训练）。
+   */
+  lighting?: {
+    ambient: number;
+    key: number;
+    rim?: number;
+    /** 主光仰角（度，10~80），默认 55 */
+    elevation?: number;
+    /** 主光方位角（度，0~360），默认 35 */
+    direction?: number;
+    /** 展示：光泽（0~1，越高越亮镜面） */
+    gloss?: number;
+    /** 展示：环境反射强度 %（0~100） */
+    env?: number;
+    /** 展示：色调 Neutral / Filmic */
+    color?: 'neutral' | 'filmic';
+    /** 展示：地面反射 None / Shadow / Reflect */
+    groundRefl?: 'none' | 'shadow' | 'reflect';
+  };
   /** 输出画幅 */
   aspect: AspectRatio;
   /** 每帧像素高度（宽度由画幅推导） */
@@ -103,13 +130,4 @@ export interface CaptureOptions {
   fovDeg?: number;
   /** 透明背景（仅 PNG 生效）：alpha 通道为 0，供 masks 抠图 / 合成使用 */
   transparent?: boolean;
-}
-
-/** 抽帧状态 */
-export interface CaptureProgress {
-  active: boolean;
-  done: number;
-  total: number;
-  stage: 'idle' | 'loading-model' | 'capturing' | 'packaging' | 'done' | 'error';
-  message?: string;
 }

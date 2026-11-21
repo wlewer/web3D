@@ -691,8 +691,26 @@ async def import_to_model_list(
     # ★ 双格式：标准流式(meta.json) 优先，LOD 八叉树流式(lod-meta.json) 兜底 —— 引擎 GSplatHandler 原生路由 lod-meta.json
     _std_meta = model_dir / "meta.json" if model_dir else None
     _lod_meta = model_dir / "lod-meta.json" if model_dir else None
-    has_streaming = bool(model_dir) and (_std_meta.exists() or _lod_meta.exists())
+
+    def _meta_ver(p) -> int:
+        try:
+            import json as _json
+            with open(p, "r", encoding="utf-8") as _f:
+                return int((_json.loads(_f.read(400000)) or {}).get("version") or 0)
+        except Exception:  # noqa: BLE001 —— 读不到就按旧格式处理
+            return 0
+
     _stream_meta = _std_meta if (_std_meta and _std_meta.exists()) else _lod_meta
+    _sog_ver = _meta_ver(_stream_meta) if (_stream_meta and _stream_meta.exists()) else 0
+    # ★ 2026-11-21：SOG meta v3（SuperSplat 新导出）当前引擎 SogParser 不支持（实测 iframe 内
+    #   TypeError 后黑屏/落地页）。有 PLY 就按 PLY 入库；没有 PLY 就明确拒绝，绝不入库一个打不开的流式模型。
+    _v3 = _sog_ver >= 3
+    has_streaming = bool(model_dir) and (_stream_meta is not None and _stream_meta.exists()) and not _v3
+    if _v3 and not (ply_path and _Path(ply_path).exists()):
+        raise HTTPException(
+            status_code=409,
+            detail="该模型是 SOG v3 新格式，当前引擎无法直接渲染；请先在抓取列表点『重试转换 PLY』，转换完成后再导入",
+        )
     if not has_streaming and not ply_path:
         raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
 
@@ -705,7 +723,19 @@ async def import_to_model_list(
         # ★ 已存在但未被标记 → 自动升级为流式（如果当前目录有 meta.json）+ 更新标记后返回
         #   解决"历史导入为 PLY，但目录其实有 meta.json"的问题（如飞机引擎 522MB → 7MB 流式）
         upgraded_to_streaming = False
-        if has_streaming and (existing_model.format != "streaming" or not existing_model.stream_url):
+        repaired_to_ply = False
+        if _v3 and ply_path and existing_model.format == "streaming":
+            # 历史误导入的 v3 流式记录：改回 PLY（否则前台/向导都是黑屏）
+            existing_model.format = "ply"
+            existing_model.model_url = ply_static
+            existing_model.stream_url = None
+            existing_model.model_url_fallback = ply_static
+            existing_model.file_size = _Path(ply_path).stat().st_size
+            _md = existing_model.metadata_json if isinstance(existing_model.metadata_json, dict) else {}
+            _md["sog_version"] = _sog_ver
+            existing_model.metadata_json = _md
+            repaired_to_ply = True
+        elif has_streaming and (existing_model.format != "streaming" or not existing_model.stream_url):
             meta_abs = _stream_meta.resolve()
             new_model_url = _to_static_url(meta_abs)
             existing_model.format = "streaming"
@@ -731,10 +761,13 @@ async def import_to_model_list(
         msg = f"该模型已存在于模型管理列表 (ID: {existing_model.id})"
         if upgraded_to_streaming:
             msg += "，已自动从 PLY 升级为流式"
+        if repaired_to_ply:
+            msg += "，检测到 SOG v3 无法预览，已改为 PLY 入库"
         return {
             "message": msg,
             "already_imported": True,
             "upgraded_to_streaming": upgraded_to_streaming,
+            "repaired_to_ply": repaired_to_ply,
             "model": {
                 "id": existing_model.id,
                 "name": existing_model.name,
@@ -766,7 +799,12 @@ async def import_to_model_list(
                 'original_format': 'ply',
                 'original_size': _Path(ply_path).stat().st_size,
             }
-        description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
+        if _v3:
+            description = f"从 SuperSplat 导入(SOG v3 → PLY): {task.model_id}"
+            metadata_json_value = dict(metadata_json_value or {})
+            metadata_json_value["sog_version"] = _sog_ver
+        else:
+            description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
     else:
         ply_abs = _Path(ply_path).resolve()
         model_url = _to_static_url(ply_abs)
@@ -800,7 +838,7 @@ async def import_to_model_list(
     await db.commit()
 
     # ★ 提示用户本次用了流式 vs PLY
-    used_format_msg = "流式" if has_streaming else "PLY"
+    used_format_msg = "PLY（SOG v3 不支持流式）" if _v3 else ("流式" if has_streaming else "PLY")
     return {
         "message": f"模型 {new_model.name} 已以【{used_format_msg}】格式导入模型管理，等待审核",
         "already_imported": False,

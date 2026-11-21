@@ -23,6 +23,29 @@
   background: #0d1117;
 }
 
+/* ===== 画布拖拽导入浮层：只在拖文件悬停期间显示（pointer-events:none，drop/离开即消失） ===== */
+.oc-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 16, 26, 0.58);
+  border: 2px dashed rgba(96, 168, 255, 0.9);
+  pointer-events: none; /* 关键：让 drop 事件落到舞台本身，浮层只做视觉提示 */
+}
+.oc-drop-card {
+  text-align: center;
+  padding: 20px 38px;
+  border-radius: 12px;
+  background: rgba(16, 26, 44, 0.88);
+  border: 1px solid rgba(96, 168, 255, 0.45);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+.oc-drop-title { color: #dbe8ff; font-size: 20px; font-weight: 600; letter-spacing: 0.5px; }
+.oc-drop-hint { color: #8fb4e8; font-size: 12px; margin-top: 8px; }
+
 /* ===== 左栏图标条 ===== */
 .oc-leftrail {
   position: absolute;
@@ -89,6 +112,11 @@
   font-size: 16px; display: flex; align-items: center; justify-content: center;
 }
 .oc-cap-icon:hover { background: rgba(77, 163, 255, 0.12); color: #fff !important; }
+/* ★ 平面/球面快捷切换：当前项蓝底衬 + 高亮；录制中禁用态压暗且不给 hover 反馈 */
+.oc-cap-icon.is-active { background: rgba(77, 163, 255, 0.16); }
+.oc-cap-icon.is-active:hover { color: #4da3ff !important; }
+.oc-cap-icon:disabled { opacity: 0.45; cursor: not-allowed; background: transparent; }
+.oc-cap-icon:disabled:hover { background: transparent; color: inherit !important; }
 .oc-cap-sep { width: 1px; height: 20px; background: rgba(120, 160, 220, 0.18); margin: 0 4px; }
 
 /* ===== 底栏录制条 ===== */
@@ -149,9 +177,14 @@
   right: 16px;
   top: 16px;
   width: 320px;
-  max-height: calc(100% - 110px);
+  max-height: calc(100% - 100px);
   overflow-y: auto;
-  padding: 16px;
+  overflow-x: hidden; /* 内容必须自适应面板宽；不允许横向滚动 */
+  /* ★ 细滚动条 + 预留槽位：内容不再被滚动条压住；底部留白防最后一项贴边 */
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 160, 220, 0.35) transparent;
+  scrollbar-gutter: stable;
+  padding: 16px 14px 24px 16px;
   background: rgba(18, 24, 33, 0.86);
   backdrop-filter: blur(12px);
   border-radius: 16px;
@@ -159,6 +192,18 @@
   z-index: 20;
   box-sizing: border-box;
 }
+.oc-rightpanel::-webkit-scrollbar { width: 6px; }
+.oc-rightpanel::-webkit-scrollbar-thumb { background: rgba(120, 160, 220, 0.35); border-radius: 3px; }
+.oc-rightpanel::-webkit-scrollbar-track { background: transparent; }
+
+/* ★ 可折叠分组（轨迹面板：推荐/覆盖/参数细节） */
+.oc-collapse { border: 1px solid rgba(120,160,220,.12); border-radius: 9px; background: rgba(120,160,220,.04); overflow: hidden; }
+.oc-collapse-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 0; background: transparent; cursor: pointer; color: #c7d0da; }
+.oc-collapse-head:hover { background: rgba(77,163,255,.06); }
+.oc-collapse-title { font-size: 11.5px; font-weight: 600; color: #c7d0da; flex: 0 0 auto; }
+.oc-collapse-sum { flex: 1; text-align: right; font-size: 10.5px; color: #7f8c99; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oc-collapse-arrow { flex: 0 0 auto; font-size: 10px; color: #6fb2ff; }
+.oc-collapse-body { padding: 2px 9px 9px; display: flex; flex-direction: column; gap: 8px; }
 .oc-panel-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; margin-bottom: 12px;
@@ -209,7 +254,8 @@
 .oc-panel-body .ant-segmented { width: 100%; }
 .oc-source-tabs { flex-shrink: 0; }
 .oc-manual-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.oc-est-frames { font-size: 13px; color: #c7d0da; }
+.oc-est-frames { font-size: 13px; color: #c7d0da; position: sticky; bottom: -16px; padding: 8px 0 4px; margin-top: auto;
+  background: linear-gradient(180deg, rgba(18,24,33,0), rgba(18,24,33,.94) 35%); border-top: 1px solid rgba(120,160,220,.12); }
 .oc-est-frames b { color: #4da3ff; font-size: 15px; }
 .oc-bg-row { display: flex; gap: 10px; }
 .oc-bg-swatch {
@@ -218,9 +264,11 @@
   border: 2px solid #3a4655;
   cursor: pointer;
 }
-.oc-current-model { font-size: 12px; color: #8fa0b0; word-break: break-all; }
 
 /* 当前模型状态行（面板置顶：标签左、值右，一目了然） */
+/* 模型调整：2×2 网格（4 个按钮一行会横向溢出，产生底部横向滚动条） */
+.oc-transform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.oc-transform-grid .ant-btn { width: 100%; min-width: 0; }
 /* 当前模型：纯文本一行，无边框无底色（用户定调「划线的没必要体现出来」） */
 .oc-current-row {
   display: flex;
@@ -240,13 +288,6 @@
   display: flex;
   align-items: center;
   gap: 6px;
-}
-/* 面板分组标题（比 Divider 更有结构感） */
-.oc-section-label {
-  font-size: 11px;
-  color: #6b7a8a;
-  letter-spacing: 1px;
-  margin-top: 2px;
 }
 /* 自定义背景取色器与预设色块对齐 */
 .oc-bg-picker .ant-color-picker-trigger {
@@ -334,40 +375,7 @@
   border: 1px solid rgba(120, 160, 220, 0.28);
 }
 
-/* ===== 视口内浮层（模型标签 + 空状态提示） ===== */
-.oc-model-tag {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  z-index: 15;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(20, 27, 36, 0.72);
-  border: 1px solid rgba(120, 160, 220, 0.2);
-  font-size: 11px;
-  color: #cfe2ff;
-  backdrop-filter: blur(6px);
-  max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 旧空态文案样式保留但不渲染：画布中央保持干净（用户定调「不用提示这些」） */
-.oc-empty-hint {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  pointer-events: none;
-  text-align: center;
-  padding: 0 12%;
-}
-.oc-empty-title { font-size: 15px; color: #6b7a8a; letter-spacing: 0.5px; }
-.oc-empty-sub { font-size: 11px; color: #4a5868; line-height: 1.6; }
+/* ===== 视口内浮层 ===== */
 /* 加载中：画布中央只留一个呼吸小点，不再有大段文字（悬停显示「模型加载中…」） */
 .oc-load-dot {
   position: absolute; left: 50%; top: 50%; z-index: 10;
@@ -382,7 +390,7 @@
   50% { transform: scale(1.15); opacity: 1; }
 }
 
-/* ===== 输出画幅取景框（框外淡遮罩，所见即所得；DOM 浮层不进帧图） ===== */
+/* ===== 输出画幅取景框（只留虚线框，框外不再加暗遮罩——用户反馈灰暗边影响视线；DOM 浮层不进帧图） ===== */
 .oc-frame-guide {
   position: absolute;
   left: 50%;
@@ -392,7 +400,6 @@
   pointer-events: none;
   border: 1px dashed rgba(120, 180, 255, 0.55);
   border-radius: 2px;
-  box-shadow: 0 0 0 9999px rgba(4, 7, 12, 0.26);
   box-sizing: border-box;
 }
 /* ===== 录制中互斥锁：只禁用「会改参数」的按钮，世界坐标系面板保持录制前效果 =====
@@ -449,6 +456,8 @@
   gap: 8px;
 }
 .oc-frame-cell { display: flex; flex-direction: column; gap: 2px; }
+/* ★ §61：帧格子改用 antd Image（点击全屏预览全分辨率 PNG）——外壳铺满格子，img 样式沿用下方规则 */
+.oc-frame-cell .ant-image { display: block; width: 100%; cursor: zoom-in; }
 .oc-frame-cell img {
   width: 100%;
   aspect-ratio: 1 / 1;
@@ -468,21 +477,25 @@
 .oc-frames-drawer .ant-drawer-title { color: #eaf0f6; }
 .oc-frames-drawer .ant-drawer-close { color: #9fb0c0; }
 .oc-frames-drawer .ant-empty-description { color: #6b7a8a; }
-.oc-frames-drawer .ant-drawer-body { padding-right: 124px; }
+/* ★ §48：导出条改为真正浮层——列表内容铺满（去掉原 padding-right:124px 让位留白），
+   按钮半透明悬浮在列表右侧边缘，不单独占一列。 */
+.oc-frames-drawer .ant-drawer-body { padding-right: 56px; }
 .oc-frames-drawer .ant-drawer-footer {
   position: absolute;
-  right: 12px;
+  right: 10px;
   top: 50%;
   transform: translateY(-50%);
-  width: 100px;
-  padding: 10px 8px 9px;
-  border: 1px solid rgba(120, 160, 220, 0.2);
-  border-radius: 14px;
-  background: rgba(20, 27, 36, 0.94);
+  width: 48px;
+  padding: 8px 6px;
+  border: 1px solid rgba(120, 160, 220, 0.16);
+  border-radius: 12px;
+  background: rgba(20, 27, 36, 0.72);
   backdrop-filter: blur(10px);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   z-index: 5;
+  transition: background .15s, border-color .15s;
 }
+.oc-frames-drawer .ant-drawer-footer:hover { background: rgba(20, 27, 36, 0.92); border-color: rgba(120, 160, 220, 0.3); }
 .oc-frames-rail { display: flex; flex-direction: column; gap: 8px; }
 /* ★ 图标化终态：只留 ZIP / MP4 两个纯图标（文案/计数/「固定在右侧」提示都是浪费——用户定调） */
 .oc-frames-rail.is-icons { gap: 6px; }
@@ -500,23 +513,6 @@
   border-color: rgba(255, 181, 71, 0.42);
 }
 .oc-frames-rail-icon.is-video:hover:not(:disabled) { background: rgba(255, 181, 71, 0.28); color: #ffe4b8; }
-/* 旧文案元素（保留类名防外部引用，内容已移除） */
-.oc-frames-rail-title,
-.oc-frames-rail-meta,
-.oc-frames-rail-hint { display: none; }
-.oc-frames-rail-item { width: 100%; }
-.oc-frames-rail-btn {
-  height: 38px; padding: 0 4px;
-  border-radius: 9px; font-size: 12px; white-space: nowrap;
-}
-.oc-frames-rail-btn.is-video {
-  background: rgba(47, 129, 247, 0.14);
-  border-color: rgba(47, 129, 247, 0.42);
-  color: #cfe2ff;
-}
-.oc-frames-rail-btn.is-video:hover:not(:disabled) {
-  background: rgba(47, 129, 247, 0.24); color: #fff;
-}
 
 /* ★ 抽屉两页签：帧列表 / 按机位导出（消除「清单+网格」上下堆叠的错乱感） */
 .oc-drawer-tabs {
@@ -550,7 +546,8 @@
    ② 机位清单搬进独立抽屉 → 弹框高度不随 16/24 台膨胀；
    ③ 兜底 max-height + 隐藏滚动条（scrollbar-width:none / ::-webkit-scrollbar 0），
       极端小屏仍可滚，但视觉上永远干净，不会出现截图中那条侧边滚动条。 */
-.oc-rec-wrap .ant-modal { top: 5vh; padding-bottom: 0; }
+/* §41：去掉 top:5vh，配合 Modal centered 垂直居中，不再遮挡顶部画幅胶囊 */
+.oc-rec-wrap .ant-modal { padding-bottom: 0; }
 .oc-rec-body {
   display: flex; flex-direction: column; gap: 5px; padding: 2px 0 0;
   max-height: calc(100vh - 132px);
@@ -705,9 +702,20 @@
 .oc-rec-wrap .ant-modal-body { padding-top: 14px; }
 
 /* 机位数：两行三列数字网格（4/8/12 上行、16/24/自定义下行）——比一行五枚 + 换行输入框更整齐 */
-.oc-count-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-.oc-count-grid .oc-rec-pill { width: 100%; text-align: center; }
-.oc-count-grid .oc-count-custom { width: 100% !important; }
+/* ★ 机位数：单行弹性（5 档 + 自定义/输入框同槽），不再 3 列换行导致右列多出一行 */
+.oc-count-grid { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* ★ 4D 弹框一键智能条：一行摘要 + 采用，复杂参数先用推荐填好再微调 */
+.oc-rec-smart { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 9px; background: rgba(47,129,247,.09); border: 1px solid rgba(47,129,247,.25); }
+.oc-rec-smart-txt { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.oc-rec-smart-title { font-size: 10px; font-weight: 600; color: #8cc4ff; }
+.oc-rec-smart-sum { font-size: 11px; color: #c7d0da; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oc-rec-smart-cur { font-size: 10px; color: #7f8c99; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oc-rec-smart.is-ok { background: rgba(80,200,120,.07); border-color: rgba(80,200,120,.25); }
+.oc-rec-smart-ok { font-size: 11px; color: #9ed0a0; }
+.oc-rec-smart-btn { flex: 0 0 auto; padding: 5px 12px; border-radius: 7px; border: 1px solid rgba(47,129,247,.6); background: rgba(47,129,247,.2); color: #8cc4ff; font-size: 11px; cursor: pointer; }
+.oc-rec-smart-btn:hover { background: rgba(47,129,247,.35); color: #fff; }
+.oc-count-grid .oc-rec-pill { flex: 1 1 0; min-width: 0; text-align: center; padding-left: 2px; padding-right: 2px; }
+.oc-count-grid .oc-count-custom { flex: 1 1 64px; min-width: 52px; width: auto !important; }
 /* 事实约束 "?" 图标（section title 旁） */
 .oc-rec-section-title { display: flex; align-items: center; gap: 5px; }
 .oc-rec-facts-q { font-size: 11px; color: #5d6b7a; cursor: help; }
@@ -745,6 +753,12 @@
 .oc-est-pills { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .oc-rec-est .oc-rec-pill { padding: 1px 8px; font-size: 10px; line-height: 15px; }
 .oc-est-text { flex: 1 1 auto; min-width: 0; }
+/* Q2：4K / JPEG 的训练适用性提示（只在选中时出现，不干扰默认 1080p PNG） */
+.oc-rec-warn {
+  margin-top: 6px; padding: 5px 9px; font-size: 10.5px; line-height: 1.5;
+  color: #ffb26b; background: rgba(255,140,60,.08);
+  border: 1px solid rgba(255,140,60,.2); border-radius: 6px;
+}
 .oc-rec-est .oc-rec-pill:disabled { opacity: 0.4; cursor: not-allowed; }
 .oc-rec-est b { color: #4da3ff; }
 /* 4K / 大内存配置：显著提示，避免用户无感知地把浏览器打爆 */
@@ -795,24 +809,6 @@
   border-left: 2px solid #2f81f7;
   border-radius: 0 6px 6px 0;
 }
-
-/* ===== 第三人称视角图例（黄=计划机位 / 蓝=已执行抽帧） ===== */
-.oc-viz-legend {
-  /* 左上：右上会被 z-index 20 的右面板完全遮住；模型标签占 top:12，图例顺延到 top:44 */
-  position: absolute; left: 12px; top: 44px; z-index: 9;
-  display: flex; align-items: center; gap: 10px;
-  padding: 5px 10px; border-radius: 999px;
-  background: rgba(20, 27, 36, 0.72);
-  backdrop-filter: blur(6px);
-  border: 1px solid rgba(120, 160, 220, 0.2);
-  font-size: 10px; color: #9fb0c0;
-  pointer-events: none; white-space: nowrap;
-}
-.oc-viz-legend-title { color: #cfe2ff; font-weight: 600; }
-.oc-viz-legend-item { display: inline-flex; align-items: center; gap: 4px; }
-.oc-viz-swatch { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.oc-viz-swatch.is-amber { background: #ffb547; }
-.oc-viz-swatch.is-blue { background: #2f81f7; box-shadow: 0 0 5px #2f81f7; }
 
 /* ===== 录制冻结画面上的「第三人称执行层」 =====
    观察相机不动 → 模型居中静止；蓝色采集相机沿投影机位绕行，逐个把黄点亮成蓝点。
@@ -893,27 +889,37 @@
 }
 .oc-lib-group { display: flex; flex-direction: column; gap: 4px; }
 .oc-lib-group-head { font-size: 10px; color: #63727f; letter-spacing: 0.6px; }
-.oc-lib-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-/* 每项左侧 2px 色条表示类型（骨骼/形变/节点/道具），不再占位放角标 → 长模型名完整可见 */
+/* 动态模型：紧凑网格（2 列、高度约为模型库海报卡的 1/4），每卡带类型徽标 */
+.oc-lib-chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
 .oc-lib-chip {
-  position: relative; display: flex; flex-direction: column; gap: 1px;
-  padding: 5px 8px 5px 9px; border-radius: 8px; text-align: left; cursor: pointer;
+  position: relative; display: flex; align-items: center; gap: 5px;
+  padding: 6px; border-radius: 8px; text-align: left; cursor: pointer;
   border: 1px solid rgba(120, 160, 220, 0.16);
   border-left: 2px solid rgba(47, 129, 247, 0.55);
   background: rgba(77, 163, 255, 0.06);
   color: #d5dde6; min-width: 0;
 }
+.oc-lib-chip-icon {
+  flex: 0 0 auto; width: 22px; height: 22px; border-radius: 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; color: #7fb6f0; background: rgba(47, 129, 247, 0.16);
+}
+.oc-lib-chip-icon.is-human { color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+.oc-lib-chip-icon.is-morph { color: #a78bfa; background: rgba(150, 110, 240, 0.16); }
+.oc-lib-chip-icon.is-node { color: #ffb547; background: rgba(255, 181, 71, 0.14); }
+.oc-lib-chip-icon.is-prop { color: #46c78a; background: rgba(46, 160, 106, 0.16); }
+.oc-lib-chip-body { min-width: 0; display: flex; flex-direction: column; gap: 0; }
 .oc-lib-chip.is-morph { border-left-color: rgba(150, 110, 240, 0.6); }
 .oc-lib-chip.is-node { border-left-color: rgba(255, 181, 71, 0.6); }
 .oc-lib-chip.is-prop { border-left-color: rgba(46, 160, 106, 0.65); }
 .oc-lib-chip:hover { background: rgba(77, 163, 255, 0.16); border-color: rgba(47, 129, 247, 0.45); }
 .oc-lib-chip.is-active { border-color: #2f81f7; box-shadow: inset 0 0 0 1px rgba(47, 129, 247, 0.5); }
 .oc-lib-chip-name {
-  font-size: 11px; font-weight: 600;
+  font-size: 9.5px; font-weight: 600; letter-spacing: -0.1px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .oc-lib-chip-note {
-  font-size: 9.5px; color: #6b7a8a;
+  font-size: 9px; color: #6b7a8a;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .oc-lib-samples-note { font-size: 9.5px; color: #5d6b7a; line-height: 1.4; }
@@ -965,40 +971,19 @@
 .oc-qa-bar.is-ok { background: rgba(46, 160, 106, 0.10); border-color: rgba(46, 160, 106, 0.35); color: #9fe3c8; }
 .oc-qa-bar.is-warn { background: rgba(255, 152, 0, 0.10); border-color: rgba(255, 152, 0, 0.35); color: #ffcb8a; }
 .oc-qa-title { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
-.oc-qa-pass { margin-left: auto; font-weight: 600; }
+.oc-qa-pass { font-weight: 600; }
+/* ★ §56 从质检反推最优距离的一键修正并重录按钮 */
+.oc-qa-fixbtn { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 3px 10px; border: 1px solid rgba(255,179,71,.7); border-radius: 6px; background: rgba(255,179,71,.18); color: #ffd08a; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.oc-qa-fixbtn:hover { background: rgba(255,179,71,.32); color: #fff; }
 /* 不合格帧：橙色描边（点/悬浮可看原因），不遮挡缩略图 */
 .oc-frame-cell.is-bad { outline: 1px solid rgba(255, 152, 0, 0.75); outline-offset: -1px; }
 
 /* 数字人类别色条（与骨骼/形变/节点/道具区分） */
 .oc-lib-chip.is-human { border-left-color: rgba(56, 189, 248, 0.85); }
-/* 模型加载中的解释文案（外网大模型慢是正常的，别让用户以为卡死） */
-.oc-load-note {
-  font-size: 10.5px; line-height: 1.45; color: #8fa0b0;
-  padding: 5px 9px; border-radius: 6px;
-  background: rgba(120, 160, 220, 0.08);
-  border-left: 2px solid rgba(120, 160, 220, 0.45);
-}
 
 /* 质检条里「时间维度」的正负判定色（4D 假素材必须一眼看出来） */
 .oc-qa-bar .oc-qa-ok { color: #8fe0b0; font-weight: 600; }
 .oc-qa-bar .oc-qa-bad { color: #ff9b9b; font-weight: 700; }
-
-/* ===== 4D 模式下的轨迹面板提示（环绕轨迹 ≠ 4D 阵列，两套体系必须说清）===== */
-.oc-rig-note {
-  margin-bottom: 10px; padding: 8px 10px; border-radius: 8px;
-  background: rgba(255, 181, 71, 0.09);
-  border: 1px solid rgba(255, 181, 71, 0.32);
-}
-.oc-rig-note-text { font-size: 10.5px; line-height: 1.5; color: #ffcb8a; }
-.oc-rig-note-btn {
-  margin-top: 5px; padding: 2px 10px; border-radius: 6px; cursor: pointer;
-  font-size: 10.5px; font-weight: 600;
-  color: #ffd08a; background: rgba(255, 181, 71, 0.16);
-  border: 1px solid rgba(255, 181, 71, 0.4);
-}
-.oc-rig-note-btn:hover { background: rgba(255, 181, 71, 0.28); border-color: #ffb547; }
-/* 4D 模式下轨迹参数淡显：能看能改（切回 3DGS 仍生效），但明确"现在不是主战场" */
-.oc-dim { opacity: 0.55; }
 
 /* ===== Field 提示图标化（防拥挤）：hint 收进 "?" 图标，悬停显示全文 ===== */
 .oc-field-label { display: flex; align-items: center; gap: 5px; }
@@ -1007,8 +992,79 @@
   transition: color 0.15s ease;
 }
 .oc-field-q:hover { color: #4da3ff; }
+/* ===== 显示面板紧凑行（用户定调：标签居左控件居右，每项一行不跨行） ===== */
+.oc-disp-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; min-height: 30px;
+}
+.oc-disp-row + .oc-disp-row { border-top: 1px solid rgba(255, 255, 255, 0.05); }
+.oc-disp-label {
+  font-size: 12px; color: #9fb0c0;
+  display: flex; align-items: center; gap: 5px;
+  white-space: nowrap; flex: 1; min-width: 0;
+}
+.oc-disp-ctrl { display: flex; align-items: center; flex-shrink: 0; }
+.oc-disp-ctrl .ant-slider { margin: 0; }
+.oc-disp-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
 /* 距离系数当前值（滑杆右侧，替代原来的整行 hint 文本） */
 .oc-radius-val { font-size: 11px; color: #4da3ff; font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
+/* ★ §48 自修复开关行 + 通知里的一键修复按钮 */
+/* ★ P2 智能推荐卡：形态 + 关键参数初值 + 采用/保持 */
+.oc-framing-reset { width: 100%; padding: 4px 0; border-radius: 7px; border: 1px dashed rgba(120,160,220,.3); background: transparent; color: #8fa0b0; font-size: 10.5px; cursor: pointer; }
+.oc-framing-reset:hover { color: #c7d0da; border-color: rgba(120,160,220,.55); }
+.oc-framing-card.is-missing { background: rgba(255,140,60,.08); border-color: rgba(255,140,60,.28); color: #ffb26b; font-size: 11px; line-height: 1.5; }
+.oc-framing-card { margin-bottom: 10px; padding: 8px 9px; border-radius: 9px; background: rgba(47,129,247,.08); border: 1px solid rgba(47,129,247,.24); }
+.oc-framing-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.oc-framing-title { font-size: 12px; font-weight: 600; color: #8cc4ff; }
+.oc-framing-shape { font-size: 11px; color: #c7d0da; }
+.oc-framing-badge { margin-left: auto; font-size: 10px; color: #9ed0a0; background: rgba(80,200,120,.12); border: 1px solid rgba(80,200,120,.3); border-radius: 999px; padding: 1px 7px; }
+.oc-framing-badge.is-partial { color: #ffb26b; background: rgba(255,178,71,.1); border-color: rgba(255,178,71,.35); }
+.oc-framing-vals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
+.oc-framing-vals span { font-size: 10.5px; color: #b9c6d3; background: rgba(120,160,220,.1); border-radius: 5px; padding: 2px 6px; }
+.oc-framing-vals span.is-locked { color: #ffb26b; background: rgba(255,178,71,.1); box-shadow: inset 0 0 0 1px rgba(255,178,71,.35); }
+.oc-framing-shape-row { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+.oc-framing-shape-label { font-size: 10px; color: #7f8c99; flex: 0 0 auto; }
+.oc-framing-shapes { flex: 1; display: flex; gap: 4px; }
+.oc-framing-shape-btn { flex: 1; padding: 3px 0; font-size: 10px; border-radius: 5px; color: #9fb0c0; background: rgba(120,160,220,.08); border: 1px solid rgba(120,160,220,.16); cursor: pointer; }
+.oc-framing-shape-btn.is-active { color: #8cc4ff; border-color: rgba(47,129,247,.55); background: rgba(47,129,247,.18); }
+.oc-framing-shape-btn:disabled { opacity: .45; cursor: not-allowed; }
+.oc-framing-actions { display: flex; gap: 6px; }
+.oc-framing-btn { flex: 1; padding: 5px 0; font-size: 11px; border-radius: 6px; cursor: pointer; color: #9fb0c0; background: rgba(120,160,220,.08); border: 1px solid rgba(120,160,220,.2); }
+.oc-framing-btn:hover { color: #fff; border-color: rgba(47,129,247,.45); }
+.oc-framing-btn.is-primary { color: #8cc4ff; background: rgba(47,129,247,.2); border-color: rgba(47,129,247,.6); }
+.oc-framing-btn:disabled { opacity: .45; cursor: not-allowed; }
+.oc-framing-reason { margin-top: 6px; font-size: 10.5px; color: #9fb0c0; line-height: 1.5; }
+.oc-framing-reason.is-warn { color: #ffb26b; }
+.oc-framing-hint { margin-top: 3px; font-size: 10px; color: #6f7d8a; }
+/* ★ P3 角度覆盖刻度盘：行=俯仰层，列=30° 方位；灰=计划、蓝=已拍 */
+.oc-coverage { margin: 8px 0 10px; padding: 8px 9px; border-radius: 8px; background: rgba(120,160,220,.05); border: 1px solid rgba(120,160,220,.14); }
+.oc-coverage-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #9fb0c0; margin-bottom: 6px; }
+.oc-coverage-head.is-toggle { width: 100%; padding: 0; margin: 0; border: 0; background: transparent; cursor: pointer; gap: 6px; }
+.oc-coverage-title { flex: 0 0 auto; color: #9fb0c0; }
+.oc-coverage-head.is-toggle .oc-coverage-hint { flex: 1; text-align: right; }
+.oc-coverage-hint { font-size: 10px; color: #6f7d8a; }
+.oc-coverage-row { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+.oc-coverage-el { width: 34px; text-align: right; font-size: 9.5px; color: #7f8c99; }
+.oc-coverage-cells { flex: 1; display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; }
+.oc-coverage-cell { display: block; height: 10px; border-radius: 2px; background: rgba(120,160,220,.08); border: 1px solid rgba(120,160,220,.12); }
+.oc-coverage-cell.is-plan { background: rgba(180,190,200,.28); border-color: rgba(200,210,220,.35); }
+.oc-coverage-cell.is-done { background: #4da3ff; border-color: #4da3ff; }
+.oc-coverage-legend { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 9.5px; color: #8fa0b0; }
+.oc-coverage-legend .oc-coverage-cell { width: 10px; height: 10px; flex: 0 0 auto; }
+.oc-autofix-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding: 8px 10px; background: rgba(47,129,247,.06); border: 1px solid rgba(47,129,247,.16); border-radius: 8px; }
+.oc-autofix-label { display: inline-flex; align-items: center; gap: 6px; color: #c7d0da; font-size: 12px; }
+.oc-autofix-label .anticon { color: #6fb2ff; }
+.oc-autofix-btn { padding: 5px 14px; border: 1px solid rgba(47,129,247,.6); border-radius: 6px; background: rgba(47,129,247,.2); color: #8cc4ff; font-size: 12px; cursor: pointer; }
+.oc-autofix-btn:hover { background: rgba(47,129,247,.35); color: #fff; }
+/* ★ §50 训练采集灯光开关 */
+.oc-trainlight-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 10px; background: rgba(255,179,71,.06); border: 1px solid rgba(255,179,71,.2); border-radius: 8px; }
+.oc-trainlight-label { display: inline-flex; align-items: center; gap: 6px; color: #e8c38a; font-size: 12px; }
+.oc-trainlight-label .anticon { color: #ffb347; }
+.oc-light-preset:disabled, .oc-light-slider .ant-slider-disabled { opacity: .45; cursor: not-allowed; }
+/* ★ §52 4D 实时调控 + 灯光双模式 */
+.oc-rig4d-head { font-size: 11px; letter-spacing: .5px; color: #6fb2ff; margin: 2px 0 6px; padding-bottom: 5px; border-bottom: 1px solid rgba(47,129,247,.18); }
+.oc-light-subhead { font-size: 11px; color: #9fb0c0; margin: 10px 0 4px; }
+.oc-light-warn { font-size: 10px; line-height: 1.5; color: #ffb26b; background: rgba(255,140,60,.08); border: 1px solid rgba(255,140,60,.2); border-radius: 6px; padding: 6px 8px; margin-top: 8px; }
 
 /* ===== 灯光调节（画质面板）：预设三档 + 环境光/主光滑杆 ===== */
 .oc-light-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }
@@ -1160,6 +1216,12 @@
 .oc-assets-ops button:hover { color: #eaf0f6; border-color: #2f81f7; }
 .oc-assets-ops button.is-apply { color: #7ee0a8; }
 .oc-assets-ops button.is-apply:hover { border-color: #46c882; }
+/* ★ 优质标签（标星）：金色星 = 素材标准 / 训练效果好，列表置顶 */
+.oc-assets-ops button.is-star-btn.on { color: #ffd166; border-color: rgba(255, 209, 102, 0.5); background: rgba(255, 209, 102, 0.1); }
+.oc-assets-star { color: #ffd166; font-size: 11px; flex-shrink: 0; }
+.oc-assets-row.is-starred { border-color: rgba(255, 209, 102, 0.35); }
+.oc-assets-star-btn { color: #9fb0c0; }
+.oc-assets-star-btn.on { color: #ffd166; border-color: rgba(255, 209, 102, 0.5); }
 
 /* ===== L2 海报网格 / L3 详情导航 ===== */
 .oc-assets-nav { display: flex; align-items: center; gap: 8px; padding-bottom: 4px;
@@ -1191,6 +1253,15 @@
 .oc-assets-grid .ant-image { width: 100%; aspect-ratio: 1 / 1; border-radius: 5px; overflow: hidden;
   border: 1px solid rgba(120, 160, 220, 0.12); background: #0d1219; display: block; }
 .oc-assets-hero .ant-image { width: 100%; display: block; }
+/* ★ §61：预览浮层铺满视口——antd 默认按图片原始像素显示（档案海报 640px / 网格缩略图 224px），
+   大屏上只有一小块看不清效果；object-fit: contain 保证不变形，预览工具栏（缩放/旋转）仍可用 */
+.oc-img-zoom .ant-image-preview-img {
+  width: 94vw;
+  height: 88vh;
+  max-width: 94vw;
+  max-height: 88vh;
+  object-fit: contain;
+}
 /* 详情 KV：中文为主键，灰色英文键一行对照 metadata.json */
 .oc-assets-kv span i { font-style: normal; font-size: 9px; color: #5a6875; margin-left: 5px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -1211,3 +1282,196 @@
   min-width: 0; }
 .oc-assets-kv b { font-size: 10px; font-weight: 600; color: #d5e2f0; white-space: nowrap; font-variant-numeric: tabular-nums;
   padding-left: 8px; }
+
+/* ===== §40 模型中心弹窗（参考 dx.gl studio 四页签，深色主题） ===== */
+.oc-hub-entry {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; padding: 9px 12px; margin-bottom: 10px;
+  background: linear-gradient(135deg, rgba(47,129,247,.16), rgba(47,129,247,.06));
+  border: 1px solid rgba(47,129,247,.42); border-radius: 8px;
+  color: #6fb2ff; font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s, transform .1s;
+}
+.oc-hub-entry:hover { background: rgba(47,129,247,.24); border-color: #4da3ff; }
+.oc-hub-entry:active { transform: translateY(1px); }
+
+.oc-hub-wrap .ant-modal-content {
+  /* ★ 半透明毛玻璃（对齐 dx.gl 官方质感）：内容能透出一点视口，但保证文字可读 */
+  background: rgba(16, 22, 30, .72);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  border: 1px solid rgba(120,160,220,.22);
+  border-radius: 16px; box-shadow: 0 24px 70px rgba(0,0,0,.55);
+}
+.oc-hub-wrap .ant-modal-header { background: transparent; border-bottom: 1px solid rgba(120,160,220,.1); padding: 12px 18px; }
+.oc-hub-wrap .ant-modal-title { color: #eaf0f6; font-size: 15px; }
+.oc-hub-wrap .ant-modal-close { color: #9fb0c0; top: 12px; }
+.oc-hub-wrap .ant-modal-body { padding: 14px 18px 16px; }
+/* ★ §42：标题行移除后，tabs 顶部留出关闭 X 的空间（X 浮在右上角） */
+.oc-hub-lock { font-size: 12px; flex: 0 0 auto; padding: 0 4px; }
+
+.oc-hub-tabs {
+  display: flex; align-items: center; gap: 4px; padding: 3px; margin: 8px 26px 12px 0;
+  background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 9px;
+}
+.oc-hub-tab {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 7px 4px; border: none; border-radius: 6px; background: transparent;
+  color: #9fb0c0; font-size: 12px; cursor: pointer; transition: background .15s, color .15s;
+}
+.oc-hub-tab:hover { color: #d5dde6; background: rgba(120,160,220,.08); }
+.oc-hub-tab.is-active { background: rgba(47,129,247,.18); color: #6fb2ff; font-weight: 600; }
+.oc-hub-body { min-height: 260px; max-height: calc(100vh - 200px); overflow: hidden; }
+
+/* UPLOAD */
+.oc-hub-drop {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 190px; border: 2px dashed rgba(120,160,220,.32); border-radius: 12px;
+  background: rgba(20,27,36,.5); transition: border-color .15s, background .15s;
+}
+.oc-hub-drop.is-over { border-color: #4da3ff; background: rgba(47,129,247,.12); }
+.oc-hub-drop.is-locked { opacity: .5; }
+.oc-hub-drop-icon { font-size: 44px; color: #4da3ff; }
+.oc-hub-drop-title { color: #eaf0f6; font-size: 16px; font-weight: 600; }
+.oc-hub-drop-sub { color: #7d8ea0; font-size: 11px; letter-spacing: .5px; }
+.oc-hub-browse {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px;
+  padding: 6px 15px; border: 1px solid rgba(47,129,247,.5); border-radius: 7px;
+  color: #6fb2ff; font-size: 12px; cursor: pointer; transition: background .15s;
+}
+.oc-hub-browse:hover { background: rgba(47,129,247,.16); }
+.oc-hub-tip { margin-top: 10px; color: #7d8ea0; font-size: 11px; text-align: center; line-height: 1.5; }
+
+/* LIBRARY / WORKSPACES */
+.oc-hub-library { display: flex; flex-direction: column; gap: 12px; height: 100%; }
+.oc-hub-library .ant-input-affix-wrapper { background: #0d131b; border-color: rgba(120,160,220,.18); }
+.oc-hub-library .ant-input { background: #0d131b; color: #d5dde6; }
+.oc-hub-status { display: flex; justify-content: center; padding: 40px 0; color: #7d8ea0; font-size: 13px; }
+.oc-hub-status.oc-hub-err { color: #ff8f8f; }
+.oc-hub-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+  overflow-y: auto; padding: 2px; max-height: 280px;
+  scrollbar-width: thin; scrollbar-color: rgba(120,160,220,.25) transparent;
+}
+/* ★ §43：无边框卡片——海报自身即按钮，四边仅 1px 描边，选中蓝框；间距全交给 grid gap(5px) */
+.oc-hub-poster {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  width: 100%; padding: 0; border: 1px solid rgba(120,160,220,.14); border-radius: 5px;
+  aspect-ratio: 4/3; overflow: hidden;
+  background: linear-gradient(150deg, #212b36, #141b24); color: #4a5a6b; font-size: 28px;
+  cursor: pointer; transition: border-color .15s;
+}
+.oc-hub-poster:hover:not(:disabled) { border-color: rgba(120,160,220,.4); }
+.oc-hub-poster.is-active { border-color: #4da3ff; box-shadow: 0 0 0 1px rgba(77,163,255,.25); }
+.oc-hub-poster-btn:disabled { cursor: not-allowed; opacity: .6; }
+.oc-hub-poster img { width: 100%; height: 100%; object-fit: cover; }
+/* 中央 ➕：常态淡显（可发现），hover 高亮放大 */
+.oc-hub-poster-plus {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 26px;
+  opacity: .5; transition: opacity .15s, font-size .15s;
+}
+.oc-hub-poster-btn:hover:not(:disabled) .oc-hub-poster-plus { opacity: 1; font-size: 32px; }
+/* ★ 名称叠在海报底部：渐变遮罩保证任意海报都可读，不再单独占一行 */
+.oc-hub-poster-name {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 12px 6px 4px; text-align: center;
+  background: linear-gradient(transparent, rgba(4,7,12,.88));
+  color: #eaf0f6; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.oc-hub-library .ant-empty { margin: auto; }
+.oc-hub-library .ant-empty-description { color: #7d8ea0 !important; font-size: 12px; }
+
+/* ★ §43 加载遮罩：覆盖弹窗内容区，明确告知正在加载（消除"提交后卡住"感） */
+.oc-hub-wrap .ant-modal-content { position: relative; }
+.oc-hub-busy {
+  position: absolute; inset: 0; z-index: 10;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: rgba(9, 13, 19, .82); backdrop-filter: blur(3px); border-radius: 16px;
+}
+.oc-hub-busy-text { color: #c7d0da; font-size: 13px; letter-spacing: .5px; }
+
+/* IMPORT */
+.oc-hub-import { display: flex; flex-direction: column; gap: 12px; }
+.oc-hub-import-head { color: #c7d0da; font-size: 13px; }
+.oc-hub-import .ant-input { background: #0d131b; border-color: rgba(120,160,220,.18); color: #c7d0da; font-family: monospace; font-size: 12px; line-height: 1.7; }
+.oc-hub-import-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.oc-hub-import-foot .oc-hub-tip { margin: 0; text-align: left; flex: 1; }
+
+/* ===== §69 4D 参数渐进披露：方案卡 + 折叠组 + 导出条 ===== */
+.oc-rec-plan {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 10px; border-radius: 9px;
+  background: rgba(47, 129, 247, .09);
+  border: 1px solid rgba(47, 129, 247, .25);
+}
+.oc-rec-plan.is-warn { background: rgba(255, 140, 60, .07); border-color: rgba(255, 140, 60, .28); }
+.oc-rec-plan-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.oc-rec-plan-title { flex: 0 0 auto; font-size: 10px; font-weight: 600; color: #8cc4ff; letter-spacing: .4px; }
+.oc-rec-plan-line {
+  font-size: 12px; font-weight: 600; color: #eaf0f6; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-plan-meta { display: flex; gap: 12px; font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
+.oc-rec-plan-meta .is-warn { color: #ffb26b; }
+.oc-rec-plan-warn { font-size: 10.5px; color: #ffb26b; line-height: 1.45; }
+.oc-rec-plan-note { font-size: 10px; color: #9a8f6f; }
+.oc-rec-plan-ok { font-size: 11px; color: #9ed0a0; }
+.oc-rec-plan-sug { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.oc-rec-plan-sug-txt {
+  flex: 1; min-width: 0; font-size: 10.5px; color: #a9b7c6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-plan-sug .oc-rec-smart-btn { padding: 3px 10px; font-size: 10.5px; }
+
+.oc-rec-group { display: flex; flex-direction: column; border-top: 1px solid rgba(120, 160, 220, .1); }
+.oc-rec-group-head { display: flex; align-items: center; gap: 6px; }
+.oc-rec-group-toggle {
+  flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 5px 0; border: none; background: transparent;
+  color: #9fb0c0; font-size: 11.5px; cursor: pointer; text-align: left;
+}
+.oc-rec-group-toggle:hover { color: #eaf0f6; }
+.oc-rec-group-title { flex: 0 0 auto; font-weight: 600; }
+.oc-rec-group-sum {
+  flex: 1; min-width: 0; text-align: right; color: #63727f; font-size: 10.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rec-group-warn { flex: 0 0 auto; color: #ffb26b; font-size: 10px; }
+.oc-rec-group-body { display: flex; flex-direction: column; gap: 6px; padding: 2px 0 7px; }
+.oc-rec-advanced {
+  align-self: flex-start; display: flex; align-items: center; gap: 5px;
+  border: none; background: transparent; padding: 1px 0;
+  font-size: 10.5px; color: #7fb6f0; cursor: pointer;
+}
+.oc-rec-advanced:hover { color: #a8d3ff; }
+.oc-rec-derived { font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
+
+.oc-rec-exportbar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 9px; border-radius: 8px;
+  background: rgba(77, 163, 255, .06);
+  border: 1px solid rgba(77, 163, 255, .16);
+}
+.oc-rec-exportbar-label { font-size: 10px; color: #7d8b99; }
+.oc-rec-exportbar-mem {
+  flex: 1; min-width: 0; text-align: right; font-size: 10px; color: #8fa0b0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.oc-rec-exportbar .oc-rec-hint-q { flex: 0 0 auto; }
+.oc-rec-exportbar.is-heavy .oc-rec-exportbar-mem { color: #e5484d; }
+
+/* 4D 弹框内独立数字输入（自定义帧数/半径）与暗色面板统一，避免白底突兀 */
+.oc-rec-body .ant-input-number { background: #131a23; border-color: rgba(120, 160, 220, .2); }
+.oc-rec-body .ant-input-number:hover { border-color: rgba(47, 129, 247, .45); }
+.oc-rec-body .ant-input-number input { background: transparent; color: #c7d0da; font-size: 11px; }
+.oc-rec-body .ant-input-number-handler-wrap { display: none; }
+
+/* 手改机位后的两段确认：第二段用警示色，避免误点覆盖 */
+.oc-rec-smart-btn.is-confirm {
+  background: rgba(255, 140, 60, .2);
+  border-color: rgba(255, 140, 60, .6);
+  color: #ffb26b;
+}
+.oc-rec-smart-btn.is-confirm:hover { background: rgba(255, 140, 60, .32); color: #ffd1a1; }

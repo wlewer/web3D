@@ -22,6 +22,11 @@ import type { CameraPose, ModelBounds } from './types';
 /** 阵列布局：ring = 水平单圈；dome = 多层半球（带俯仰带间距） */
 export type RigLayout = 'ring' | 'dome';
 
+/** 4D 阵列形状 → 三态环绕方式（4D 只有两种：ring=平面环绕 / dome=全包裹半球；与 trajectory.wayOfTraj 配对 §35） */
+export function wayFromLayout(layout: RigLayout): 'plane' | 'full' {
+  return layout === 'ring' ? 'plane' : 'full';
+}
+
 /** 阵列中的一台相机（固定机位） */
 export interface RigCamera {
   /** 机位标识，同时作为导出目录名（cam_00 / cam_01 …） */
@@ -85,10 +90,6 @@ export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 30] as const;
 export const RIG_TIER_OPTIONS = [0, 2, 3, 4, 5] as const;
 /** 顶层俯仰档位：45 = 行业预设；60 = 采集指南建议上限；75 = 虚拟资产拍极点 */
 export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
-export const RIG_LAYOUT_OPTIONS: { key: RigLayout; label: 'ring' | 'dome' }[] = [
-  { key: 'ring', label: 'ring' },
-  { key: 'dome', label: 'dome' },
-];
 
 /**
  * 4D 单次出帧硬上限。
@@ -97,6 +98,52 @@ export const RIG_LAYOUT_OPTIONS: { key: RigLayout; label: 'ring' | 'dome' }[] = 
  * 并在界面明确提示「已按上限截断」，避免用户以为拍了完整的 4 秒。
  */
 export const RIG_MAX_FRAMES = 480;
+
+/**
+ * ★ P3 时刻数联合求解：先保证「一个完整动作周期」，再在 RIG_MAX_FRAMES 内选最大机位数。
+ *   - 周期 × fps 得到想要时刻数（8~120）；
+ *   - 24 台放不下就依次降 16/12/8/4（机位是全套骨架，降台仍保持整周期完整）；
+ *   - 不静默截断：reducedCameras=true 时 UI 必须提示「已为覆盖整周期把机位 24→12」。
+ */
+/**
+ * 时刻数受 RIG_MAX_FRAMES 硬上限钳制（机位×时刻）。
+ * 用于「机位被手动锁定」时的推荐落地，避免写出 16×40=640 这种会被录制静默截断的配置。
+ */
+export function clampMomentsToFrames(moments: number, cameras: number, maxFrames = RIG_MAX_FRAMES): number {
+  const m = Math.max(1, Math.round(moments) || 1);
+  const c = Math.max(1, Math.round(cameras) || 1);
+  return Math.max(1, Math.min(m, Math.floor(maxFrames / c)));
+}
+
+export interface RigTimingPlan {
+  cameraCount: number;
+  moments: number;
+  timelineFps: number;
+  /** 按周期算出的期望时刻数（可能 > moments） */
+  wantedMoments: number;
+  reducedCameras: boolean;
+}
+
+export function recommendRigTiming(  baseCameras: number,
+  periodSec: number,
+  timelineFps = 10,
+  maxFrames = RIG_MAX_FRAMES,
+): RigTimingPlan {
+  const base = Math.max(4, Math.round(baseCameras) || 12);
+  const period = isFinite(periodSec) && periodSec > 0 ? periodSec : 0;
+  const wanted = Math.max(8, Math.min(120, Math.round(period * timelineFps)));
+  const candidates = [...new Set([24, 16, 12, 8, 4, base].filter((c) => c >= 4 && c <= base))]
+    .sort((a, b) => b - a);
+  for (const c of candidates) {
+    if (c * wanted <= maxFrames) {
+      return { cameraCount: c, moments: wanted, timelineFps, wantedMoments: wanted, reducedCameras: c < base };
+    }
+  }
+  // 理论不可达（wanted≤120、4 台=480）；防御性截断时刻
+  const cams = 4;
+  const moments = Math.max(1, Math.min(wanted, Math.floor(maxFrames / cams)));
+  return { cameraCount: cams, moments, timelineFps, wantedMoments: wanted, reducedCameras: cams < base };
+}
 
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -129,7 +176,11 @@ export function domeTierQuota(n: number, elevs: number[]): number[] {
   const w = elevs.map((e) => Math.max(0.2, Math.cos((e * Math.PI) / 180)));
   const sum = w.reduce((a, b) => a + b, 0) || 1;
   const raw = w.map((x) => (n * x) / sum);
-  const q = raw.map((x) => Math.max(2, Math.floor(x)));
+  // ★ 每层下限：平均台数允许时至少 6 台——50° FOV 下 4 台环步进 90° > hFOV（重叠 0），
+  //   5 台仅 9%，6 台约 24%。10 台 2 层曾被分成 6/4，推荐阵列自己带一层"零重叠"；
+  //   12 台也会被加权分成 7/5。n 不足以支撑 6 台/层时才退回可行下限。
+  const minPer = Math.min(6, Math.max(2, Math.floor(n / m)));
+  const q = raw.map((x) => Math.max(minPer, Math.floor(x)));
   const order = raw.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac);
   let diff = n - q.reduce((a, b) => a + b, 0);
   let k = 0;
@@ -139,7 +190,7 @@ export function domeTierQuota(n: number, elevs: number[]): number[] {
     k++;
   }
   while (diff < 0) {
-    const cand = q.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).find((x) => x.v > 2);
+    const cand = q.map((v, i) => ({ v, i })).sort((a, b) => b.v - a.v).find((x) => x.v > minPer);
     if (!cand) break;
     q[cand.i]--;
     diff++;
@@ -154,11 +205,13 @@ export function domeTierGap(
 ): number {
   const tiers = domeTierCount(count, tierOverride);
   if (tiers <= 1) return 0;
-  const low = -Math.abs(elevationDeg || 15);
+  void bandGapDeg; // §47：层距改由俯仰范围派生，此参仅兼容旧签名
+  const low = -Math.abs(Number.isFinite(elevationDeg) ? elevationDeg : 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
-  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
-  const high = isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
-  return (high - low) / (tiers - 1);
+  // ★ §47：层距由「底层→行业俯仰上限」均分推导（与 buildRigCameras 同口径）。
+  //   旧实现自动模式用 bandGapDeg 反推顶层（12台→只有±15°），导致 4D「全包裹」画成两个扁盘。
+  //   DESIGN §16/§23.5 行业规范：顶层到 elevationMaxDeg(45°)，层距是派生只读量。
+  return (cap - low) / (tiers - 1);
 }
 
 /**
@@ -196,15 +249,17 @@ export function buildRigCameras(
   //   用于拍摄物体底面/下半身——没有这层，重建出的 4D 模型底部是空洞。
   // ★ 顶层俯仰封顶（默认 45°，可选 60/75）：纬圈半径 = R·cos(俯仰)，
   //   85° 时只剩 9%，20+ 台相机会挤成一个点且视角冗余；行业采集指南上限 ±60°。
-  // ★ 自动模式用 bandGapDeg 推导顶层（保持 -15/15、-15/15/45 的历史默认形态）；
-  //   显式层数时直接在 [底层, 顶层] 上均分，层距变成只读派生量。
-  const low = -Math.abs(elevationDeg || 15);
+  // ★ §47：顶层一律铺到 cap（行业俯仰上限），层数由 tierCount 自定义；
+  //   bandGapDeg 参数保留仅为兼容旧调用签名，层距现由 (cap-low)/(tiers-1) 派生。
+  void bandGapDeg;
+  const low = -Math.abs(Number.isFinite(elevationDeg) ? elevationDeg : 15);
   const cap = clamp(elevationMaxDeg || 45, low + 10, 75);
   const tiers = domeTierCount(n, tierOverride);
-  const isExplicit = Math.round(Number(tierOverride) || 0) > 0;
-  const high = tiers <= 1
-    ? cap
-    : isExplicit ? cap : Math.min(cap, low + Math.max(1, bandGapDeg) * (tiers - 1));
+  // ★ §47：顶层一律铺到行业俯仰上限 cap（DESIGN §16 ±45° / §23.5 −15°~45°）。
+  //   旧自动模式 `min(cap, low+bandGap*(tiers-1))` 把顶层锁在 low+30=15°，
+  //   12/16 台只有 −15°/15°，两个等大扁圈——用户截图「4D 全包裹不像球」的根因。
+  //   层数 tierCount 仍可自定义（domeTierCount），层距变成 (cap-low)/(tiers-1) 的派生量。
+  const high = cap;
   const elevs = domeTierElevations(low, high, tiers);
   const quota = domeTierQuota(n, elevs);
 
@@ -280,9 +335,46 @@ export function rigMomentPlan(rig: RigSettings): {
   return { cams, moments, frames: cams * moments, truncated: moments < want };
 }
 
-/** 4D 素材总帧数 = 启用机位数 × 时刻数（截断前口径，仅用于展示原始配置规模） */
-export function rigTotalFrames(rig: RigSettings): number {
-  return Math.max(1, rigEnabledCameras(rig).length) * rigMomentCount(rig);
+/**
+ * 4D 机位层内重叠率：按俯仰层分组，取层内**最大相邻方位间隔**与水平 FOV 反算。
+ * 用最大间隔而不是平均，能识别手工把机位挤在一侧的情况（平均会让偏置阵列看起来合格）。
+ * 4D 固定阵列受台数限制，通常低于 3D 采集的 70%；<15% 时 UI 才提示「基本无重叠」。
+ */
+export function rigTierOverlap(
+  cameras: { azimuthDeg: number; elevationDeg: number; enabled: boolean }[],
+  fovDeg: number,
+  aspect: number,
+): { elevationDeg: number; count: number; overlap: number }[] {
+  const fov = Math.max(1, Math.min(179, isFinite(fovDeg) ? fovDeg : 50));
+  const asp = isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const hfovDeg = (Math.atan(Math.tan((fov * Math.PI) / 360) * asp) * 360) / Math.PI;
+  const layers = new Map<number, number[]>();
+  for (const c of cameras) {
+    if (!c.enabled) continue;
+    const key = Math.round(c.elevationDeg);
+    const arr = layers.get(key) ?? [];
+    arr.push(((c.azimuthDeg % 360) + 360) % 360);
+    layers.set(key, arr);
+  }
+  return [...layers.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([elevationDeg, azs]) => {
+      const sorted = [...azs].sort((a, b) => a - b);
+      let maxGap = 360;
+      if (sorted.length > 1) {
+        let worst = 0;
+        for (let i = 0; i < sorted.length; i++) {
+          const next = i + 1 < sorted.length ? sorted[i + 1] : sorted[0] + 360;
+          worst = Math.max(worst, next - sorted[i]);
+        }
+        maxGap = worst;
+      }
+      return {
+        elevationDeg,
+        count: sorted.length,
+        overlap: +Math.max(0, Math.min(0.98, 1 - maxGap / hfovDeg)).toFixed(4),
+      };
+    });
 }
 
 /**

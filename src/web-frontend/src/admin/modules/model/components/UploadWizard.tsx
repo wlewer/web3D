@@ -1254,7 +1254,13 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       </span>
                     </div>
                     <div style={{ fontSize: 11, color: '#999', paddingLeft: 14 }}>
-                      {it.transform ? tf('朝向已设') : tf('朝向=默认')} · {it.posterSaved ? tf('海报✓') : tf('缺海报')}
+                      {it.transform ? tf('朝向已设') : tf('朝向=默认')} ·{' '}
+                      {it.posterSaved ? (
+                        <span>{tf('海报✓')}</span>
+                      ) : (
+                        // ★ 2026-11-21：缺海报 = 最后一步不能发布，必须一眼看见（用户要求黄色醒目）
+                        <span style={{ color: '#faad14', fontWeight: 600 }}>{tf('缺海报')}</span>
+                      )}
                     </div>
                   </div>
                 ))}

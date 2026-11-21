@@ -4,12 +4,12 @@
 //   详情页几十个参数字段需要更宽的横向空间，不必每个抽屉都固定 420px。
 // ★ 导出条放 Drawer 的 footer（在滚动容器之外），再由 CSS 绝对定位到抽屉右侧边——
 //   列表再长也不需要滚到底部才能下载；图标化后不再占用内容宽度（用户定调）。
-import { useMemo, useRef, useState } from 'react';
-import { Drawer, Empty, Tooltip } from 'antd';
-import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Drawer, Empty, Tooltip, Image } from 'antd';
+import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined, ThunderboltFilled } from '@ant-design/icons';
 import type { CapturedFrame } from './core/types';
 import type { OcProfile } from './core/profiles';
-import { buildQualityReport, frameVerdict, reportSummary } from './core/quality';
+import { buildQualityReport, frameVerdict, reportSummary, suggestFramingFix } from './core/quality';
 import { AssetLibrary } from './AssetLibrary';
 
 const WIDTH_KEY = 'oc.drawer.width';
@@ -35,13 +35,22 @@ interface Props {
   profileToken?: number;
   /** 档案库：一键套用该模型的完整参数快照 */
   onApplyProfile?: (p: OcProfile) => void;
+  /** ★ 优质标签开关：标星档案列表置顶（素材标准 / 训练效果好） */
+  onToggleStar?: (id: string, starred: boolean) => void;
+  /** ★ 录制中锁定导出：打包/视频合成会与抽帧争抢 spark 串行队列（§33） */
+  locked?: boolean;
+  /**
+   * ★ §56：从已拍帧质检反推最优距离 → 应用参数并重录。
+   *   fix.factor = 乘到当前距离系数上的倍率；应用后关闭抽屉并重新采集。
+   */
+  onFixFramingAndRecapture?: (fix: { factor: number; coverBefore: number; coverAfter: number; kind: 'too-small' | 'too-large' }) => void;
   t: (k: string, vars?: Record<string, string | number>) => string;
 }
 
 export function FramesDrawer({
   open, onClose, frames, packaging, videoing, videoSupport,
   onDownloadZip, onDownloadVideo, onExportCamZip, onExportCamVideo,
-  activeModelKey, profileToken, onApplyProfile, t,
+  activeModelKey, profileToken, onApplyProfile, onToggleStar, locked, onFixFramingAndRecapture, t,
 }: Props) {
   // ★ hook 顺序铁律：所有 hook 必须在任何提前 return 之前调用完毕。
   //   否则 open false→true 时 hook 数量变化 → React「Rendered more hooks」→ 抽屉整个不渲染。
@@ -55,9 +64,12 @@ export function FramesDrawer({
   const widthRef = useRef(drawerWidth);
   const dragRef = useRef<{ x: number; w: number } | null>(null);
   const hasFrames = frames.length > 0;
-  // ★ 取景质检：每帧的覆盖/触边/清晰度在出帧时已算好，这里只做汇总展示（不再重算像素）
-  const report = hasFrames ? buildQualityReport(frames) : null;
+  // ★ 取景质检：每帧的覆盖/触边/清晰度在出帧时已算好，这里只做汇总展示（不再重算像素）。
+  //   必须 memo：抽屉拖拽调宽以 pointermove 频率重渲染，不 memo 会全量重算指纹比对（§33 修复）
+  const report = useMemo(() => (hasFrames ? buildQualityReport(frames) : null), [frames]);
   const qs = report && report.analyzed > 0 ? reportSummary(report) : null;
+  // ★ §56：从已拍帧反推最优距离（覆盖∝1/d²），质检条据此给"一键修正并重录"按钮
+  const framingFix = useMemo(() => (report ? suggestFramingFix(report) : null), [report]);
   // ★ 4D 帧带 camId → 按机位分组，每台相机可以单独导出成自己的素材包/视频
   const camGroups = useMemo(() => {
     const map = new Map<string, CapturedFrame[]>();
@@ -73,6 +85,14 @@ export function FramesDrawer({
       firstMoment: Math.min(...own.map((x) => x.moment ?? 0)),
     }));
   }, [frames]);
+  // ★ §61：帧列表点击放大——预览用全分辨率 PNG（blob），网格缩略图只是小 JPEG。
+  //   objectURL 只是指向已有 Blob 的引用（零拷贝），换帧列表/卸载时统一 revoke。
+  const [fullUrls, setFullUrls] = useState<string[]>([]);
+  useEffect(() => {
+    const urls = frames.map((f) => URL.createObjectURL(f.blob));
+    setFullUrls(urls);
+    return () => { for (const u of urls) URL.revokeObjectURL(u); };
+  }, [frames]);
   // ★ 同录制弹框：持续 WebGL 渲染下 antd 退场动画可能卡住、遮罩残留 → 直接卸载瞬时关闭
   if (!open) return null;
 
@@ -87,13 +107,13 @@ export function FramesDrawer({
   const rail = (
     <div className="oc-frames-rail is-icons">
       <Tooltip title={zipTip} placement="left">
-        <button type="button" className="oc-frames-rail-icon" disabled={!hasFrames || packaging}
+        <button type="button" className="oc-frames-rail-icon" disabled={!hasFrames || packaging || locked}
           onClick={onDownloadZip}>
           <FileZipOutlined />
         </button>
       </Tooltip>
       <Tooltip title={videoTip} placement="left">
-        <button type="button" className="oc-frames-rail-icon is-video" disabled={!hasFrames || videoing || !videoSupport.supported}
+        <button type="button" className="oc-frames-rail-icon is-video" disabled={!hasFrames || videoing || !videoSupport.supported || locked}
           onClick={onDownloadVideo}>
           <VideoCameraOutlined />
         </button>
@@ -158,7 +178,7 @@ export function FramesDrawer({
 
       {tab === 'assets' ? (
         <AssetLibrary t={t} activeModelKey={activeModelKey} refreshToken={profileToken}
-          onApply={(p) => onApplyProfile?.(p)} />
+          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)} />
       ) : !hasFrames ? (
         /* ★ 空态紧凑 + 一键跳「模型档案」：不再是一整块空白 + 悬空导出条 */
         <div className="oc-drawer-empty">
@@ -178,7 +198,7 @@ export function FramesDrawer({
               <span>{t('qa.blur')} {qs.blur}</span>
               {/* ★ 不合格主因 + 修改建议：合格率低不再让人猜原因 */}
               {qs.top && report.passRate < 1 && (
-                <span className="oc-qa-bad">{t('qa.main')}: {t(`qa.r.${qs.top.key}`)} ×{qs.top.count}</span>
+                <span className="oc-qa-bad">{t('qa.main')}: {t(`qa.r.${qs.top.adviceKey ?? qs.top.key}`)} ×{qs.top.count}</span>
               )}
               {/* 4D 专用：同机位各时刻是否真的有变化（假 4D 必须显式标红） */}
               {report.temporal && (
@@ -188,20 +208,36 @@ export function FramesDrawer({
                 </span>
               )}
               <span className="oc-qa-pass">{t('qa.pass', { v: Math.round(qs.pass * 100) })}</span>
+              {/* ★ §56：从已拍帧覆盖率反推最优距离，一键应用并重录——不再只给静态文案让用户手调 */}
+              {framingFix && onFixFramingAndRecapture && !locked && (
+                <button
+                  type="button"
+                  className="oc-qa-fixbtn"
+                  title={t('qa.fixHint', { from: Math.round(framingFix.coverBefore * 100), to: Math.round(framingFix.coverAfter * 100), v: framingFix.factor.toFixed(2) })}
+                  onClick={() => onFixFramingAndRecapture(framingFix)}
+                >
+                  <ThunderboltFilled /> {t('qa.fixAndRerecord')}
+                </button>
+              )}
             </div>
           )}
-          <div className="oc-frames-grid">
-            {frames.map((f) => {
-              const v = f.quality ? frameVerdict(f.quality) : { ok: true, reasons: [] as string[] };
-              return (
-                <div key={f.name} className={'oc-frame-cell' + (v.ok ? '' : ' is-bad')}
-                  title={v.ok ? '' : `${t('qa.reasons')}: ${v.reasons.join(', ')}`}>
-                  <img src={f.thumb} alt={f.name} />
-                  <span>{f.name}</span>
-                </div>
-              );
-            })}
-          </div>
+          {/* ★ §61：点击任意帧 = 全屏预览（全分辨率 PNG），PreviewGroup 提供左右箭头逐帧翻看。
+              rootClassName 必须挂在 Group 上（群组预览由 Group 统一渲染，子 Image 的 preview.rootClassName 不生效） */}
+          <Image.PreviewGroup preview={{ rootClassName: 'oc-img-zoom' }}>
+            <div className="oc-frames-grid">
+              {frames.map((f, i) => {
+                const v = f.quality ? frameVerdict(f.quality) : { ok: true, reasons: [] as string[] };
+                return (
+                  <div key={f.name} className={'oc-frame-cell' + (v.ok ? '' : ' is-bad')}
+                    title={v.ok ? '' : `${t('qa.reasons')}: ${v.reasons.join(', ')}`}>
+                    <Image src={f.thumb} alt={f.name} width="100%"
+                      preview={{ src: fullUrls[i] ?? f.thumb, mask: null }} />
+                    <span>{f.name}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </Image.PreviewGroup>
         </>
       ) : (
         /* ★ 4D 按机位导出：每台相机 = 一个独立素材（ZIP 数据集包 / MP4 时序视频） */
@@ -211,17 +247,17 @@ export function FramesDrawer({
             {camGroups.map((c) => (
               <div className="oc-cam-export-row" key={c.camId}>
                 <span className="oc-cam-export-id">{c.camId}</span>
-                <span className="oc-cam-export-n">{c.count} 帧</span>
+                <span className="oc-cam-export-n">{t('assets.frames', { n: c.count })}</span>
                 <div className="oc-cam-export-btns">
                   {onExportCamZip && (
-                    <button type="button" className="oc-cam-export-btn" disabled={packaging}
+                    <button type="button" className="oc-cam-export-btn" disabled={packaging || locked}
                       onClick={() => onExportCamZip(c.camId)}>
                       {t('drawer.camZip')}
                     </button>
                   )}
                   {onExportCamVideo && (
                     <button type="button" className="oc-cam-export-btn is-video"
-                      disabled={videoing || !videoSupport.supported}
+                      disabled={videoing || !videoSupport.supported || locked}
                       title={videoSupport.supported ? videoSupport.label : t('msg.videoUnsupported')}
                       onClick={() => onExportCamVideo(c.camId)}>
                       {t('drawer.camVideo')}

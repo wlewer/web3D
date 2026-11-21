@@ -250,6 +250,7 @@ colmap/        可选打包为 COLMAP 目录(images/ + masks/ + sparse/) 一键�
 
 **第十轮之前仍未实现的部分已在 §11 补齐**。
 - **素材侧仍未实现（真实待办）**：素材质检（Laplacian 去模糊 / 空白帧剔除 / 位姿去重 / 覆盖度报告）、`masks/` 透明前景导出、抽帧历史落库、模型库分页与上传入库。
+  > **📌 历史状态注记（§39 补）**：以上为第十轮（2026-11-14）当时的待办，后续已变化——**素材质检已落地**（`core/quality.ts` 四维指标 + `quality_report.json`）；**抽帧历史落库已落地**（`profiles.ts` 的 `runs`）；**`masks/` 独立目录经 §36 反审查判定不做**（透明 PNG alpha 已覆盖同等信息，4DGaussians/EasyVolcap 官方契约不消费）；模型库分页由官方库桥接提供。看当前状态以 GUIDE.md §3 功能清单为准。
 - **明确不做（训练侧，不是待办）**：COLMAP 稀疏点重建 / SfM 特征提取匹配、3DGS / NeRF 训练与优化、模型评估与结果回灌、8K 展示向离线合成。`points3D.txt` 恒为空是**设计决定**，不是功能缺失。
 
 ## 11. 实现补记（2026-11-14 · P0 三项 + 体验收口）
@@ -338,7 +339,7 @@ colmap/        可选打包为 COLMAP 目录(images/ + masks/ + sparse/) 一键�
 | 弹框「保存设置」 | 只写 `RecSettings` 快照 + 同步 `options`，然后关闭 | ❌ 不得调用 `startCapture()` |
 | 右面板 / 顶胶囊 | 高级参数 | 录制中锁定 |
 
-弹框保存的 7 项参数（`output/height/aspect/format/fps/video/transparent`）存于 `recSettingsRef`；再次打开弹框用 `initial` 回填，避免「保存后重开全变默认值」。从未打开弹框直接点「开始录制」使用 `DEFAULT_REC`（frames / 720p / 16:9 / PNG / 30fps）。
+弹框保存的 7 项参数（`output/height/aspect/format/fps/video/transparent`）存于 `recSettingsRef`；再次打开弹框用 `initial` 回填，避免「保存后重开全变默认值」。从未打开弹框直接点「开始录制」使用 `DEFAULT_REC`（frames / **1080p**（§38 由 720p 上调）/ 16:9 / PNG / 30fps；`height` 实际引用 `DEFAULT_OPTIONS.captureHeight`）。
 
 ### 13.2 图标语义（不许像「放大窗口」）
 
@@ -1258,3 +1259,1326 @@ L3 试拍自校（开拍前 1 帧探针，≤2 轮）
 3. **V2 再好**：自动布光 + **mask 输出**（本节③④合并）+ 自动置地
 4. **V3 再优**：回放器/流式写盘/深度正则（深度依赖①的实证结果决定做不做）
 5. **V4 顶尖**：舞台自动化 + Agent 命令总线
+
+### 26.5 V1.5-② transforms.json 落地补记（2026-11-16 上午 · 闭环验收通过）
+
+**范围**：§26.3 优先级第 2 项（零成本契约补齐）；第 1 项（4DGaussians 真训练实证）需外部 GPU 环境单列。
+
+**实现**（`core/zip.ts`，+~90 行，零新依赖）：
+1. `poseToC2W(pose)` 新增纯函数：与 `poseToColmap` 同源基向量（x 右/y 上/z 背后，OpenGL=Blender 约定），camera→world 4x4，两种格式位姿**严格同源**；
+2. 3D 静态包新增 `transforms.json`（`buildStaticTransforms`）；4D 多机位包新增 `transforms_train.json`（`buildRigTransforms`，含归一化 `time`∈[0,1] + `time_sec` + `cam_id`，合并包与每机位独立包共用 `buildRigZipBlob` 自动同享）；
+3. `camera_angle_x` = **水平** FOV 弧度（NeRF/Blender 标准 focal=0.5·W/tan(x/2)）；同时输出 `camera_angle_y` 垂直 FOV 与 `fl_x/fl_y/cx/cy/w/h`（nerfstudio 常用字段）；`file_path` 无扩展名（NeRF 系 loader 自行追加后缀）；两个 README 的目录清单与 Notes 同步更新。
+
+**闭环验收（`_probe_transforms.mjs` · 15 断言全绿 · PAGE_ERRORS=0）**：
+- 3D（X Bot 草稿 22 帧）：**camera_angle_x = 水平 FOV（旧版写垂直，已修）**、camera_angle_y=垂直、fl_x=0.5·W/tan(cax/2)；frames=frameCount=images=22；矩阵 4x4 末行 [0,0,0,1]；旋转块正交归一（R'R≈I ≤1e-4）；c2w 平移列 = metadata 逐帧 position（≤1e-4）；file_path 无扩展名且 `images/<path>.png` 全部真实存在。
+- 4D（X Bot 2 台 × 20 时刻合并包 40 帧）：frames=frameCount=images=40；唯一时刻数=20=moment_count；time∈[0,1]；cam_id 数=2=camera_count；固定机位 c2w 平移=rig.cameras[].position（≤1e-4）；dataset_type=4dgs_multicam。
+- `tsc` hongyang 0 错；`npm run build` ✓ 23.07s。
+
+**探针调试坑（记档防再踩）**：
+1. **4D 静态闸门拦截是正确行为**：Butterfly（静态 SPZ）走 4D 会被「4D 需要动态来源」拦住——前两轮探针误把它当 bug，浪费两轮；4D 探针必须用骨骼模型（X Bot 链路已验证）。
+2. **`.oc-rec-start` 是「保存并关闭」不是开拍**（toast=「采集配置已保存」）；真正开拍 = 底栏最左 `.oc-bb-start`（i18n msg.settingsSaved 已写明）。探针漏点这一步导致「永远停在 0/40」。
+3. 4D 弹框的导出方式默认可能为「每机位独立」，多下载有竞态——探针强制点「合并数据集」pill。
+4. `SKIP3D=1` 环境变量支持跳过 3D 阶段（3D 契约回归守护仍以全量轮为准）。
+
+**遗留**：§26.3 第 1 项（4DGaussians 真训练实证）待外部 GPU 环境；第 3 项 mask 输出 → V2。
+
+---
+
+## §27 统一异常上报接入（errorReporter · 2026-11-16）
+
+**需求（用户定调）**：后台有自动巡检界面（总控台「全局感知」），所有开发的功能必须自己把异常信息抛到里面——操作功能出问题时，日志里能看到错在哪。只按官方使用的功能接入，不自建通道。
+
+### 27.1 官方底座（只 import，零官方文件改动）
+- `@/core/errors/errorReporter`：全局 error / unhandledrejection / resource 采集（main.tsx 安装）+ axios 层 api/perf 上报（admin/core/providers/axios.ts）。
+- 通道：`POST /api/v1/system/errors/report` → 后端按指纹聚合、脱敏入库 → 巡检面板 / `error.recent` 工具可见。
+- 官方纪律（继承）：绝不阻塞业务、同指纹 60s 去重、只报摘要（message 500 / stack 1200 字符）、卸载 sendBeacon 兜底。
+
+### 27.2 模块接入层 `core/diagnostics.ts`
+| API | 语义 | 用途 |
+|:--|:--|:--|
+| `ocFail(area, where, err)` | 真故障 | 必须进台账：加载失败 / 采集中断 / 打包失败 / 导出失败 |
+| `ocSoft(area, where, err)` | 预期降级 | 同样进台账但 message 带「降级」：缓存满 / 海报压缩失败 / 恢复走兜底 |
+| `ocGuardReThrow / ocGuardSoft` | 包装器 | async 边界统一「上报 + 抛/吞」语义（备用） |
+
+- component 统一 `orbit-capture/<域>`：model-load / capture / package / session / profiles / viewport / picker。
+- message 带 `[OC·域] where: 原因` 前缀 → 指纹聚合后同域同类自然归并，巡检面板按 component 过滤即得本模块全部异常。
+
+### 27.3 接线清单（24 处，全部真 catch 点）
+- **fail（9 处真故障）**：3D runCapture / 4D runRigCapture 中断；3D 自动 ZIP / 自动视频；4D 自动导出；downloadZip / downloadVideo / exportCamZip / exportCamVideo。
+- **fail（1 处）**：用户主动加载模型失败（viewport onError 唯一收口，去重弹窗逻辑保留）。
+- **soft（14 处降级）**：模型字节缓存 ×3（url/picker/file）；会话恢复 ×2（快照损坏/loadModel）；档案库 ×5（poster/gallery/writeProfile/loadProfiles/persist/putAsset/getAssets/dropAssets）；session save/load/prune ×4；picker fetchList（axios 拦截器已报原始 HTTP 错，此处补模块域上下文）；viewport spark 初始化失败（降级普通渲染）。
+- **明确不报（真无害）**：dispose/cleanup、reader.cancel、MediaRecorder stop、抽屉宽度偏好、PLY header 探测失败（返回 false 走默认判定）。
+
+### 27.4 闭环验收（`_probe_diag.mjs` · 6/6 PASS）
+1. 真实触发模型加载失败（不可达 URL）→ 捕获到 `POST /api/v1/system/errors/report`；
+2. payload：kind=error、message=`[OC·model-load] loadModel: Failed to fetch`、component=`orbit-capture/model-load`、route=`/admin/media/orbit-capture`；
+3. 上报后 `.oc-root` 存活、PAGE_ERRORS=0（上报绝不阻塞业务）。
+- `tsc` hongyang 0 错；`npm run build` ✓ 21.3s。基线断言 83 → **89**。
+
+**维护纪律（新增代码必守）**：任何新 try/catch 必须二选一接 `ocFail` / `ocSoft`；**禁止新增静默吞错**（cleanup 类除外）。
+
+---
+
+## §28 画布拖拽导入（2026-11-16）
+
+**需求（用户定调）**：画布没有模型时，直接把模型文件拖进来就能导入——省去「选页签 → 点上传 → 选文件」多步操作。
+
+- **落点**：`.oc-stage` 挂 onDragOver/onDragLeave/onDrop；拖文件悬停显示 `.oc-drop-overlay` 虚线高亮浮层（pointer-events:none，drop 落舞台；移出/松手即消失，空态画布保持干净——延续「空态=干净画布」铁律）。
+- **链路复用**：drop → 扩展名校验（`OC_MODEL_FILE_RE` = glb/gltf/obj/ply/spz/splat，与手动上传 accept 一致）→ `loadByFile()` 全链路（类型识别/会话字节缓存/恢复/异常上报零改动）。不支持类型 toast 提示；录制中沿用锁定提示。
+- **i18n**：`model.dropTitle/dropHint`、`msg.dropUnsupported` 双语。
+- **验收**（`_probe_drop.mjs` 5/5 PASS）：悬停浮层出现 → 移出消失 → drop 进入加载态 → 非法字节失败经统一异常上报（component=orbit-capture/model-load）→ 页面不崩。tsc 0 错、build ✓ 19.6s。
+- **提交**：`01b476a` feat 已推 dev-one。
+
+---
+
+## §29 显示设置面板——画布可视化物理参数统一控制（2026-11-16）
+
+**需求（用户定调）**：球体环绕与每圈机位标记太小——看不出轮廓、红外感应不知道点哪；需要一个设置按钮把颜色/大小/动作等物理参数统一可控。
+
+### 29.1 设置项（`core/vizSettings.ts`，localStorage `oc.viz.v1` 持久化 + normalize 容错）
+| 项 | 范围 | 默认 | 说明 |
+|:--|:--|:--|:--|
+| markerScale | 0.5~6 | **2**（旧 1× 用户实测太小） | 机位标记/采集相机/IR 选中圈整体缩放 |
+| pointSize | 0.02~0.4 | **0.12**（旧 0.06 大场景里像像素点） | 3D 轨迹采样点直径（世界单位） |
+| blinkOn | 开关 | 开 | 录制呼吸闪烁（动作；false = 尾灯常亮） |
+| colorIdle / colorDone / colorIr | hex | 琥珀 / 蓝 / 橙 | 待拍轨迹色 / 已执行色 / 红外色 |
+- **语义铁律不动**：录制尾灯红色不开放改色；黄=计划、蓝=执行、橙=红外、红=录制语义保留（只是色相可调）。
+
+### 29.2 接入实现
+- 新页签「显示」（LeftRail 第 5 个 EyeOutlined 图标）→ DisplayPanel：2 Slider + 1 Switch + 3 ColorPicker + 恢复默认。
+- 视口：`setVizSettings()` 注入 vizSetRef；makeRigMarker/makeCaptureRig/showTrajectoryViz/showRigFrustum 全部参数化取色取尺寸；blink 门控 `vizSetRef.blinkOn`；getRigVizInfo 增 `markerScale`/`frameColor` 诊断字段（探针钩子）。
+- 设置改动 → 页面 viz state → effect 注入 + localStorage 持久化 → 可视化重建 effect（deps 含 viz）自动重画。
+
+### 29.3 闭环抓到的真 bug（已修）
+**Effect 声明顺序陷阱**：注入 effect 原排在可视化重建 effect 之后——同一轮 commit 内 effect 按声明顺序执行，`showRigViz` 读 vizSetRef 时拿到**上一轮旧设置**（探针 V3 实测：改绿后标记仍旧蓝）。修复：注入 effect 移到重建 effect 之前并注释铁律。
+
+### 29.4 验收（`_probe_vizset.mjs` 6/6 PASS）
+显示面板结构（2 滑杆+3 色板+恢复钮）→ 标记大小 6×同步 → 改绿真实重绘（frameColor 绿变体）→ localStorage 持久化 → 恢复默认（2×+默认蓝）→ 页面不崩。tsc 0 错、build ✓ 29.5s。
+
+---
+
+## §30 线宽调控 + 显示面板紧凑化 + 动态模型不冻结（2026-11-16）
+
+**需求（用户三项实测反馈）**：① 环绕线的粗细需动态调控；② 显示面板每项跨行太占空间——布局紧凑化不要跨行；③ 4D 调好参数切到 3D 保存后，动态模型僵在半空——3D 状态必须静止吗？
+
+### 30.1 结论先行（③ 的答案）
+**3D「静止」只在真正开拍瞬间需要**（3DGS 静态环绕要求帧间主体姿态一致），参数保存 ≠ 开拍。旧实现 `onRecSave` 保存 3D 参数即 `setMotion({source:'static'})` 属过度防御，预览动画被误杀。修复：保存 3D 参数不再碰视口 motion，主动恢复骨骼 clip 播放；开拍冻结保留在 `startCapture`（抽完 finally 恢复）。
+
+### 30.2 环绕线粗细（lineWidth）
+- `vizSettings.lineWidth`（0.5~8px，默认 2）：计划轨迹连线 / 俯仰带圈线 / 4D 分层圈线统一走新 `buildVizLine()`。
+- **WebGL 铁律**：LineBasicMaterial.lineWidth 主流平台恒 1px（规格如此）——真粗线必须 three Line2/LineMaterial（屏幕像素宽）。
+- ≤1.3px 退回 LineBasic（视觉等价省着色器）；>1.3px Line2，材质登记 `vizLineMatsRef`，**ResizeObserver 里同步 `mat.resolution`**（否则窗口变化粗线错位/消失）；重建可视化时清空登记表。
+- 诊断：`getRigVizInfo()` 增 `lineW` / `fatLines`（Line2 材质数）。
+
+### 30.3 显示面板紧凑布局
+- 新 `.oc-disp-row`：标签(+?图标)居左、控件居右、每项一行，行间细分隔线；滑杆 128px + 数值读数；ColorPicker small 无箭头；Switch small。
+- 7 行全部单行（实测 maxH 30px），面板不再滚动溢出。
+
+### 30.4 验收（`_probe_vizline` 6/6 PASS；`_probe_vizset` 回归 6/6 PASS；基线 100→**106 断言**）
+- M1 保存 3D 参数后 motionSource 保持 skeletal（旧实现为 static = bug 复现位）；
+- L1 紧凑行 7 行 / maxH 30 / 滑杆标签同行 / 无旧 Field 结构；
+- L2 lineW=5 且 fatLines=5（真粗线生效）；L3 持久化；L4 恢复默认（2px）。
+- `tsc` hongyang 0 错、`npm run build` ✓ 22.69s。
+
+---
+
+## §31 模型消失自愈 + 红外错位修复 + 优质标签 + 套用升级（2026-11-16）
+
+**用户四项实测反馈**：① 模型经常在改参数/切轨迹模式后莫名消失（截图证据：轨迹环在、模型没了）；② 轨迹是否始终围绕模型中心？模型偏离会拍空吗？③ 测试调控参数太多应统一自动；④ 最重要——素材标准训练效果好的模型要能打「优质」标签沉淀参数，且一键套用要真正「套得全」；⑤ 红外感应点上层机位显示底部机位视锥（牛头不对马嘴）。
+
+### 31.1 模型消失根因（真 bug，已修）
+**spark 永久闩锁**：`sparkFailedRef` 一次瞬态失败（抽帧争抢 / WebGL 抖动 / 上下文短暂丢失）就置 true 且永不复位 → animate 永久走普通 `renderer.render` —— 而普通 renderer **画不出 splat 高斯模型** → 模型隐身但网格/轨迹环还在（与截图完全吻合；只有高斯模型会中招，网格模型不受影响）。
+修复（三重自愈）：
+- 连续 **8 帧失败**才降级（隔离单帧瞬态抖动），成功一帧立即复位计数与闩锁；
+- 降级期间每 **~2s（120 帧）静默重试**一次 spark.update，成功即自动恢复 splat 渲染；
+- `loadModel` 换新模型时重置闩锁（旧模型搞挂 spark 不代表新模型不行）。
+
+### 31.2 红外错位根因（真 bug，已修）
+**`Raycaster.params.Line.threshold` 默认 = 1 世界单位**：机位标记的视框 LineSegments 被当作 1 单位粗的「管」参与射线检测——在这个尺度的场景里点上层机位时，视线先擦到**近处下层标记的视框线**，命中错机位。
+修复（拾取语义重构）：
+- 标记视框线框 `raycast = () => {}`（线只做视觉不做拾取）；
+- `raycaster.params.Line/Points.threshold` 钳制到 0.001（防御性）；
+- 每台标记新增**隐形拾取球**（1.8× 机身半径，opacity 0 + colorWrite false——不可见但参与射线），点击容错大幅提升；
+- 新增诊断字段 `getRigVizInfo().irIdx`（当前视锥对应机位索引），探针可断言一一对应。
+- 验收：点最顶层机位（idx 7）→ irIdx=7 精确对应；点空白 → irIdx=-1 清除。
+
+### 31.3 优质标签（沉淀「训练效果好」的参数经验）
+- `OcProfile.starred/starredAt` + `setProfileStarred()` + `sortProfiles()`（标星置顶，同星按标星时间新→旧，其余按更新时间）；
+- **重采集不丢标**：upsertProfile 显式继承 prev.starred（覆盖 summary/snapshot 不动用户决策）；
+- UI：列表行星标按钮（金色）+ 名称旁星徽标 + 标星行描边；详情导航也有星标开关；全双语 `assets.star/unstar`。
+
+### 31.4 一键套用升级：模型 + 参数一体复现
+旧实现只回填参数——「套用了 A 模型的参数但画布还是 B 模型」等于没套用。新逻辑：
+- `sessionModelRef.key !== p.modelKey` 且档案有 url → **连模型一起加载**（复用 loadFromLibrary 全链路：类型识别/字节缓存/会话持久化/异常上报零改动）；
+- 套用后自动 `fitCamera()`（轨迹球完整入画）；纯本地文件档案（无 url）保留当前模型只套参数。
+
+### 31.5 轨迹居中结论 + 自动调控指向
+- **结论：轨迹严格围绕模型包围球中心**——`recomputeBounds()` 挂在变换手柄拖拽结束（移动/旋转/缩放后中心与半径实时跟随），`planTrajectory(b)`/`rigPoseList(b)` 全部以 `boundsRef.center` 为轴心；模型偏离原点不会拍空。残余风险仅「bounds 计算失败的兜底半径 1」——已有空值防护。
+- **参数自动调控**：本轮不重复造轮子，统一收敛到 §25 Auto-Pilot（模型体检→参数矩阵→试拍自校），优质标签（31.3）正是 Auto-Pilot「按历史最佳参数自动填」的数据来源。
+
+### 31.6 验收（`_probe_fix5.mjs` 6/6 PASS；`_probe_vizset` 回归 6/6；基线 106→**112 断言**）
+S1 标星落库 → S2 标星置顶排序 → S3 套用连模型加载（hasModel）→ S4 红外顶层机位 irIdx=7 一一对应 → S5 点空白清除 → S6 全程模型不消失 + pageErrors=0。`tsc` 0 错、`build` ✓ 30.6s。
+
+## §32 底栏「平面/球面」双图标快捷切换（2026-11-16）
+
+**用户定调**：底栏那个「球面环绕」地球图标是只读展示，想换模式必须跑去右侧轨迹面板——不如直接**球体与平面两个图标并排，点击即切换**。采纳。
+
+### 32.1 设计要点（不重蹈旧 pill 翻车）
+- **同源纪律**：底栏与右侧轨迹面板读写**同一个状态**——3DGS 写 `traj.mode`（fibonacci 归为球面族显示）、4DGS 写阵列形状（ring→平面 / dome→球面），与 `TrajectoryPanel` 的 Segmented 行为逐字对齐。旧 pill 翻车根因是**独立枚举**两处改，不是双入口本身；本次复用同一回调天然一致。
+- **录制锁定**：`onCapModeChange` 首行 `if (recording) return`（与 setTrajSafe/setOptions 同一守卫纪律），按钮 `disabled={recording}`。
+- 交互语义：当前项蓝色（#4da3ff）+ 底衬 + `.is-active`；非当前项灰态 hover 提亮；tooltip 完整名称。
+
+### 32.2 实现
+- `Chrome.tsx`：BottomBar props `mode` → `capMode + onCapModeChange`；单个只读 span → 两个 `.oc-cap-icon` button（环形=Loading3QuartersOutlined / 地球=GlobalOutlined）；移除不再使用的 `TrajectoryMode` 导入。
+- `OrbitCapturePage.tsx`：`capMode` 派生值 + `onCapModeChange`（4D 分支走 `setRigLayoutStyle`，3D 分支 `setTrajSafe({...traj, mode})`）。
+- `OrbitCapturePage.css`：`.oc-cap-icon.is-active` 蓝底衬 / `:disabled` 压暗禁 hover。
+
+### 32.3 验收（`_probe_capicon.mjs` 6/6；`_probe_trajui.mjs` 断言升级后 6/6）
+A1 双图标 + 默认球面 is-active → A2 点环形底栏换位 + 面板「平面环绕」同步（同源证明）→ A3 点地球回切 → A4 4D 点环形 toast「切换为环形」+ 面板同步 → A5 4D 点地球 toast「半球」→ A6 页面不崩。`_probe_trajui` T1 旧断言「底栏只读无 button」已过时，升级为「双图标可点 + is-active 与面板同值」。探针坑：spherical 下面板有 3 个选中 Segmented（模式/分布/方位），断言要用"存在"不能用"第一个"；antd message 存留期 ~3s，连续动作读 toast 要取**最后一条**匹配。
+
+## §33 代码质量全面审查 + 修复（2026-11-16）
+
+**背景**：用户要求全面分析代码质量、找出不合理设计。探索代理全扫 + 逐条人工核验，按高/中/低分诊后全部修复。
+
+### 33.1 高严重度（4 项，全部核实为真）
+1. **画幅双真源语义漂移（真 bug）**：开拍 override 取 `recSettingsRef.aspect`，顶胶囊改画幅只写 `options` 不回写快照 → 顶胶囊改完再开拍，实际按旧画幅出帧（预览与成片不一致，唯一会产出"与所见不符素材"的问题）。修：新增 `changeAspect`（options + recSettingsRef 双写 + persistSession），多入口单真源、入口处双写纪律。
+2. **`setRigLayoutStyle` 缺录制守卫**：直接改阵列却无 `if (recording) return`，只靠 CSS 锁兜底。修：补守卫。同时补齐 `changeViz`/`toggleIr`/`setModelUrlSafe`（此前 setModelUrl 直传 setter）——「统一守卫」注释重新为真，并注明豁免清单（onFullscreen 全屏、抽屉只读浏览）。
+3. **质检报告每渲染重算**：`FramesDrawer` 的 `buildQualityReport`（逐机位指纹两两比对）未 memo，抽屉拖宽 pointermove 频率全量重算。修：`useMemo([frames])`。
+4. **注释谎言**：`Panels.tsx`「唯一的选择入口（底栏只读展示）」与「画幅只由顶胶囊控制」均已过时——§32 双图标 + 本轮画幅双写后与现实相反。修：改述现状。
+
+### 33.2 中严重度
+- **Tooltip/title 双写**：底栏录制键 + 平面/球面图标抽 `recordTip/planeTip/globeTip` 常量复用（title 兼作探针可读属性，保留）。
+- **录制中抽屉导出锁定**：`FramesDrawer` 新增 `locked` prop（录制中禁 ZIP/MP4/按机位导出）——打包会与抽帧争抢 spark 串行队列。
+- **`isGaussianPly` 裸吞补 `ocSoft`**：header 拉取失败会静默走错解析管线（.ply 高斯被当网格）。
+- **capMode 推导收敛**：`core/trajectory.ts` 新增 `capModeFromTraj` + `core/rig.ts` 新增 `capModeFromLayout`，页面与面板共用，消除两处逐字重复。
+- **i18n 补口**：`{n} 帧 · 预计`（Panels 483）改用 `traj.framesUnit` + `rec.memory`；`{c.count} 帧` 改用 `assets.frames`；video.ts 5 处错误消息双语化；`traj.presetIndustryDesc` 84→80 帧（实际公式 17+23+23+17=80）。
+
+### 33.3 死代码大扫除（全部先全仓 grep 核验零引用再删）
+- **死导出**：`ocGuardReThrow/ocGuardSoft`（diagnostics）、`framingRisk`（quality）、`motionSourceLabel/motionSummary`（motion）、`RIG_LAYOUT_OPTIONS/rigTotalFrames`（rig）、`RunCaptureArgs.distOverride` 死参数+死分支、`CaptureProgress`（types）、句柄方法 `getMotions/setBackground/setStageClean/refreshFreeze/snapshot/dispose`（dispose 冗余——unmount cleanup 已 cancel RAF；探针在用的 getLighting/getRigVizInfo/hasModel/projectTrajectory/setIrMode 全保留）。
+- **死 CSS 20 组**：`.oc-current-model/.oc-section-label/.oc-empty-*/.oc-frames-rail-title|meta|hint|item|btn/.oc-viz-legend*/.oc-model-tag/.oc-load-note/.oc-rig-note*/.oc-dim`（逐个 tsx 引用数=0 核验；`.oc-cap-pill` 不是死代码——顶栏画幅在用）。
+- **死 i18n 词条 23 个**（zh+en 双语同删）：guide.thirdPerson/legendAmber/legendBlue、bar.orbit、model.sample、traj.rigModeNote/openRig、quality.white/black/gray、output.packaging、msg.autoFrameProbe、drawer.downloadAll/downloading/export/zipBtn/mp4Btn/pinnedHint、assets.updated、msg.recStart/recStop/estFrames/none。
+- **杂项**：Panels 恒 undefined 的包裹 div 删除；`.oc-rec-hint-q.is-inline` 未定义修饰类移除；`rec.heavyHint` 尾随空格；BG_PRESETS 死 label 字段；灯光预设 4 按钮补齐悬停说明（新增 light.dimHint/stdHint/brightHint 双语）。
+
+### 33.4 验收
+`tsc` 本模块 0 错（21 个存量错误全在官方 scene-composer/3d-annotations 模块，与本次无关）+ `build` ✓ 21.4s。探针：`_probe_capicon` 6/6 + `_probe_trajui` 6/6 + `_probe_drawer` 7/7 + `_probe_vizset` 6/6 + `_probe_fix5` 6/6 = **31/31 全绿**。基线维持 118 断言（本轮以回归为主，未新增探针）。
+
+## §34 缩放 Shift 等比例约束（2026-11-16）
+**诉求**：缩放手柄单轴拖拽容易把模型拉变形，需要按键锁等比。
+**选型**：**Shift** = 锁等比，设计/3D 工具最通行惯例（PS/Figma/Illustrator/Sketch 全一致；Blender 缩放默认即等比、单轴才按轴键）——用户零学习成本。Ctrl/Alt 均已被浏览器与 OrbitControls 占用语义，不用。
+**实现**（`CaptureViewport.tsx` mount effect）：window keydown/keyup 跟踪 Shift；tc `mouseDown` 记起始 scale + 拖拽轴（`tc.axis` 含平面手柄 XY/XZ/YZ 主轴判定），`objectChange` 中 mode==='scale' && Shift 时按该轴变化比 `ratio = s.axis/start.axis` 对三轴 `set(start_i × ratio)` 同步；`mouseUp` 清状态。真实拖拽路径同构（TransformControls 先写非等比再派发 objectChange，本约束随后纠正）；ratio 非有限值不干预；负 scale（镜像）天然兼容。
+**配套**：`model.transformHint` 双语补「缩放时按住 Shift = 等比例不变形」；`window.__ocTc` 调试句柄（探针用，cleanup 置 null）。
+**验收**：`_probe_shiftscale` 6/6（T1 缩放模式挂载 / T2 无 Shift 自由不被干预 / T3 Shift X→[2,2,2] / T4 Shift Y→[1.5,1.5,1.5] / T5 松开恢复自由 / T6 零报错）+ `_probe_vizline` 回归 6/6；tsc 本模块 0 错。真实键盘 Shift + TransformControls 合成事件（mouseDown→改 scale→objectChange）与真实拖拽同构验证。
+
+## §35 五项实测反馈：取景框去暗遮罩 + 模型消失第二根因 + 环绕方式三选一（2026-11-16）
+
+**用户五张截图反馈**：①两侧灰暗半透明边框影响视线 ②录制中(0/480)模型又消失「好几次了」 ③轨迹面板应直接三个按钮：平面环绕/三维环绕/球体环绕 ④球体应该就一种包裹、顶部也要有 ⑤操控太多易混淆、包裹没体现出来。用户追问命名识别度 → 定为**意图词**：平面环绕 / 多层环绕 / 全包裹。
+
+### 35.1 取景框去暗遮罩（截图①）
+`.oc-frame-guide` 用 `box-shadow: 0 0 0 9999px rgba(4,7,12,.26)` 画框外暗遮罩 = 视口两侧灰暗条。**删除 box-shadow**，保留虚线框（范围感知仍在，视线不再被压暗）。探针断言 computed boxShadow === 'none'。
+
+### 35.2 模型消失第二根因（截图②，真 bug）
+§31 只修了 animate 循环的自愈，但**录制中 `suspendRef` 让 animate 直接 return** ——「每 2s 重试」永不运行；而 `captureFrame` 的 `useSpark` 只信 `sparkFailedRef` 闩锁。开拍前偶发 8 连败被闩锁后：出帧与观察重绘全程走普通 renderer（画不出 splat）→ **整段录制模型隐身**，网格/轨迹环是普通 Mesh 照常显示，正是截图②现象。
+**修复（出帧路径逐帧自愈）**：`captureFrame` 的 renderToRT 与帧末观察重绘改为**每帧真试 spark**——成功即清闩锁+计数归零；失败计数留痕（≥8 设闩锁 + ocSoft）并当帧回退普通渲染。录制中每帧本身就是自愈重试节奏，瞬态故障自动恢复。`getRigVizInfo` 新增 `sparkFailed/sparkFailCount` 诊断出口（巡检/探针可观测）。
+
+### 35.3 环绕方式三选一（截图③④⑤，信息架构重构）
+**命名定稿（意图词 > 几何词）**：`平面环绕`（单圈转台·快）/ `多层环绕`（行业标准·分层俯仰）/ `全包裹`（含顶部完整球面）。「三维环绕」太抽象（什么都是 3D）、「球体环绕」像在说一个球体；「全包裹」一词已在原预设里被用户自己使用。
+**结构**：原「采集预设(3) + 采集方式(2) + 分布方式(2)」= 用户点破「其实就三种方式」→ 合并为**一行三个按钮**，点击 = 切模式 + 套用推荐参数（吸收预设职能），角标显示该方式帧数（36/80/138）。core 新真源：`TRAJ_WAYS` + `wayOfTraj`（plane/layered/full 三态，球面俯仰 ±70° 以上归全包裹）+ `applyWay`；4D 映射 `wayFromLayout`（ring→平面 / dome→全包裹）。旧 `TRAJ_PRESETS/matchPreset/capModeFromTraj/SimpleCapMode` 全部删除；fibonacci 降为遗留兼容（UI 无入口，wayOfTraj 归全包裹族）。
+**字段按方式显隐**（减少操控）：平面 = 每圈采样；多层 = 层数/带距/每圈采样/俯仰范围；全包裹 = 层数/带距/每圈采样（**俯仰范围隐藏**——固定 ±75° 顶部必须有线，不开放改小）；方位范围/距离系数全局。
+**底栏**：三图标（环形/DatabaseOutlined 叠层/地球）与面板三按钮同真源；4D 只显示 平面/全包裹 两图标。
+**i18n**：新增 traj.way/wayHint/wayPlane(+Desc)/wayLayered(+Desc)/wayFull(+Desc) 双语；删除 preset*/mode/modeHint/dist*/horizontal/spherical/fibCount/fibHint 及遗留 quality.white|black|gray(en)；AssetLibrary 取值中文化同步新命名。
+
+### 35.4 验收
+`tsc` 本模块 0 错 + `build` ✓ 30.7s。`_probe_way3` 新探针 **7/7**（三按钮/底栏同源/36·80·138 帧/全包裹隐藏俯仰/4D 两按钮 toast/无暗遮罩/零报错）；回归 vizset 6/6 + drawer 7/7 + fix5 6/6。`_probe_capicon`/`_probe_trajui` 淘汰（断言被 way3 全覆盖）。基线 **119 断言**。
+
+---
+
+## §36 行业建议反审查 · 防「费力不讨好」专项（2026-11-16 下午）
+
+**触发**：用户审阅 `.workbuddy/docs/orbit-capture-整体技术评估与行业对标-2026-11-16.md` 后要求反向审查——行业热点能力是否真能提升我们、还是会变成鸡肋/虚假功能。结论先行：**上一版评估报告新增建议 4 项中 3 项被砍、1 项降级；同时揪出 2 处真实缺陷（ZIP 虚假声明 + 文档漂移）并已修。**
+
+### 36.1 逐项判定表（证据 → 结论）
+
+| 建议项 | 行业证据真实性 | 对我模块有效性 | 判定 |
+|:--|:--|:--|:--|
+| 球面覆盖热力图 | ✅ 真实（手机采集 App 有；HGS-Planner/ICRA'25 用 Fisher 信息主动采集） | ❌ 无效——行业用法是「先低模训练→按不确定性热力图回场补拍」，我们**不做训练**，无不确定性可算；纯几何覆盖从三方式参数（±20°/±45°/±75°）即可读出 | **砍**（不直接提升素材，违反 §12.2 判定规则 #1；如 Auto-Pilot 未来需要，内化为体检指标，不做独立 UI） |
+| dHash 近重复帧检测 | ✅ 真实（校园平台启发式；Postshot "Select Best" 2000→300 帧） | ❌ 场景错配——行业抓的是手持「对同一面墙连拍 20 张」；我们是虚拟阵列精确角间隔（每圈 10–20°），**结构上不可能产生连拍冗余** | **砍** |
+| 曝光三段质检（炸点/死黑/灰蒙） | ✅ 真实（手机自动曝光漂移是 LighthouseGS 专门建模的误差源） | ❌ 无效——虚拟渲染曝光由灯光参数确定性控制，不存在漂移；现有 brightness + blurVar 已足够 | **砍** |
+| mask 独立目录输出 | ✅ 真实（Postshot/KIRI/SuperSplat 标配 masks/） | ❌ 下游不消费 + 有风险——4DGaussians 官方数据契约只要 images+poses+点云，EasyVolcap 只要 images+extrinsics；4DGaussians 社区实测 **RGBA + white_background=True 会导致空场景崩塌**；我们 `transparent` 透明 PNG 已含 alpha（metadata.has_alpha_mask=true），信息无损 | **降级/事实砍**（不新增 masks/ 目录；alpha 通道已覆盖同等功能） |
+| HDR 环境贴图（原 P0-2 残余） | ⚠️ 部分真实（行业强调光照多样，但单套素材内必须恒定） | ❌ 下游官方契约不消费 | **暂缓** |
+
+### 36.2 反审查揪出的 2 处真实缺陷（已修）
+
+1. **ZIP 虚假声明（真 bug）**：`core/zip.ts` 的 3D metadata `capture.note` 与 README 明写「Quality filtering (Laplacian blur / pose overlap) and masks/ are not computed in this build」/「模糊 / 空白帧质检与 masks/ 尚未实现」——但同包内 `quality_report.json` 由 `buildQualityReport()` 真实生成（zip.ts:492/583/736/738），含逐帧 Laplacian 清晰度、覆盖、触边、4D 时间维度指纹校验。属**对外虚假陈述**，用户拿到包会误以为没质检。已改为真实描述 + 说明 alpha 在透明 PNG 中（无独立 masks/ 目录）。4D 版 note 表述准确，未动。
+2. **文档漂移（会误导后续开发重复造轮子）**：GUIDE.md §4/§5 仍将 P0-1 人形取景判据、P0-2 三点布光标为「○ 待补」，但代码已落地——`quality.ts` 的 `isTallAsset` 豁免 + `extractor.ts` 的 `autoFrameStep`、`CaptureViewport.tsx` 中 `rimLightRef` 对应的真实 DirectionalLight + `Panels.tsx` 三档预设 + 档案持久化。已纠偏为 ✅ 已完成，并把 §5.0 的 V2 mask 输出、P1-2 同步改为「已砍/降级」。（§39 补：行号引用改为标识引用，避免随代码改动漂移）
+
+### 36.3 从反审查提炼的通用纪律（写入判定规则 §12.2 补充）
+
+1. **行业「刚需」必须过下游契约关**：先查我们实际下游（4DGaussians/EasyVolcap/nerfstudio）的官方数据格式是否消费，不消费的「行业标配」对我们就是鸡肋。
+2. **场景错配一票否决**：行业方法针对的失败模式（手持连拍冗余、手机曝光漂移、实体遮挡）若在虚拟棚架构上物理不可能发生，直接不做。
+3. **已有等价能力不重复造**：透明 PNG alpha 已覆盖 mask 的信息需求，不再单独产 masks/ 目录。
+4. **对外声明必须与包内产物一致**：metadata/README 的任何「未实现」声明，改动相关代码时必须同步核查（本次虚假声明即此类遗漏）。
+5. **文档状态要与代码同步**：Backlog 标「待补」前先 grep 实现，避免误导开发重复造轮子。
+
+### 36.4 验收
+纯文档/文案改动，无 UI 行为变更；`tsc -b` 验证 0 错。探针基线保持 119 断言（无功能增减）。
+
+---
+
+## §37 全模块 QA 代码审查 · 真 bug 修复（2026-11-16 傍晚）
+
+**触发**：用户要求「再好好分析审查是否有雪中送炭的技术提升 + 是否有功能 bug 待修」。三路并行深挖（页面状态层 / 视口核心 / core 逻辑层）→ 27 条候选逐条亲自读码核实 → **排除误报 1 条、确认并修复真 bug 9 处**。核心结论：本轮无「新功能」可加（§36 已证行业热点多为鸡肋），真正雪中送炭的是**把已存在代码的正确性漏洞补上**。
+
+### 37.1 排除的误报（体现逐条核实纪律）
+- ~~TransformControls dragging-changed 无条件写 `controls.enabled` 覆盖录制锁~~：全仓 grep 确认 `setInteractive(false)` **从未被调用**（4 处调用全是 true，录制中观察相机本就要能拖拽），场景不成立，不改。
+
+### 37.2 确认并修复的真 bug（9 处）
+
+| # | 文件 | 真 bug | 修复 |
+|:--|:--|:--|:--|
+| 1 | CaptureViewport | `captureFrame` 无 try/finally，异常时 7 处场景共享状态（背景/清屏色/grid/axis/viz/gizmo/IR 可见性 + RT 绑定）无法还原 → 黑屏/模型消失 | 封装幂等 `restoreScene()`，正常路径提前还原供观察重绘，`finally` 兜底；restoreIr 声明移出 try 外 |
+| 2 | OrbitCapturePage | `applyProfile` 是全模块唯一无录制守卫的写入口 → 录制中套用改参数却换不了模型、假成功 | 加 `if(recording){message.warning(msg.locked);return}` + 依赖数组补 recording |
+| 3 | OrbitCapturePage | `writeProfile` 读实时 `recSettingsRef.current.rig` 而非冻结 `snap.rec.rig`，与自身「只读冻结快照」注释矛盾 → 档案摘要与素材不符 | 改读 `snap.rec?.rig` 优先 |
+| 4 | CaptureViewport | `playPreview` 无单飞/无 timer 句柄/卸载不停 → 重复调用多条并行链、卸载后永久循环 | 加 `previewTimerRef` + 重复调用先 clearTimeout + 卸载清理 |
+| 5 | CaptureViewport | 卸载时 `captureRTRef`（离屏 RT 显存）、viz/IR 组 geometry/material、vizLineMats 未释放 | 卸载清理补 `rt.dispose()` + `disposeVizGroup(scene, viz/ir)` + 数组清空 |
+| 6 | CaptureViewport | `loadModel` 换模型未 detach TransformControls → 幽灵手柄操作已 dispose 旧对象；切 3D 轨迹未清 4D IR/标记组引用 → Raycaster 命中幽灵对象画错视锥 | loadModel 先 `tc.detach()`、新模型加载后按当前模式内联重 attach；showTrajectoryViz 补清 `rigMarkerGroupsRef` + `clearRigFrustum()` |
+| 7 | trajectory.ts | `estimateFrameCount` 水平模式硬编码 `el=0`，与 `planTrajectory` 的实际俯仰中值不一致 → UI 预览帧数≠实际出帧 | 改用同一俯仰中值公式 |
+| 8 | quality.ts | `histo()` 当值恰等于 hi（俯仰 90°/方位 360°）凭空新建越界分箱 `90~120`/`360~390` | 钳到 `[lo, hi-step/1000]`（不用 EPSILON，浮点下无效）|
+| 9 | extractor.ts + quality.ts | `autoFrameStep`(hf≥0.55 不查长宽比) 与 `frameVerdict`(hf≥0.6 且 bboxH/bboxW>2) 人形判据矛盾 → 自校说合格、质检说 cover-small | 抽 `isTallAsset()` 单一真源，两处共用；autoFrameStep 参数补 bbox 字段 |
+
+### 37.3 验收
+- 新增 `_probe_qafix_core.mjs`（esbuild 内存 bundle core 纯函数，node 直跑）：**7/7 PASS**（帧数一致/对称回归/俯仰无越界箱/方位无越界箱/人形判据不误放行/cover-small 判定/高瘦资产两处均合格）。
+- 新增 `_probe_qafix_ui.mjs`（Playwright + SwiftShader 浏览器实测）：**6/6 PASS**（模型加载/进录制态/录制中套用方式不变+locked 提示/停止后套用正常变为多层/页面无新错误）。
+- `tsc` 本模块 0 错（全量 21 错均为官方主线既有测试文件问题，与本次无关；过程中修复 restoreIr 作用域 + setTransformMode 调用 2 处自身引入错误）。
+- 探针基线 119 → 132（新增 13 断言，无淘汰）。
+
+### 37.4 通用纪律补充
+1. **异常路径必须与正常路径同等对待**：凡临时修改共享状态（场景/RT/全局可见性），先写幂等 restore，再 try/finally 兜底。
+2. **「冻结快照」必须全程只读快照**：异步写作期间不能读实时 ref，否则产物与快照漂移（writeProfile 教训）。
+3. **自递归定时器必须有单飞 + 句柄 + 卸载清理**：否则并行链 + 卸载后永久循环。
+4. **互斥状态切换要清「两组引用」**：只清主引用、遗留幽灵引用（已 dispose 对象仍被 Raycaster 命中）是隐蔽 bug 源。
+5. **同一判据抽单一真源函数**：两处各写一份阈值（autoFrameStep/frameVerdict）必然漂移。
+6. **候选 bug 必须逐条读码核实**：代理/静态分析会误报（本次 1 条），核实成本远低于误改回归成本。
+
+---
+
+## §38 画质提升 · 只往上不往下（2026-11-16 晚）
+
+**触发**：用户审阅 dx.gl studio 灯光/背景效果图（`docs/01-需求文档/Background/`）后要求——
+「分析是否真实有效、能提高训练价值，别跟炫酷导致素材没用；默认是不是高清；智能提清晰只能往上、不能降低模型画质」。
+结论：**炫酷效果多数对训练负价值（已记入 `.workbuddy/docs/dxgl-studio灯光背景效果-可借鉴性分析`），真正有价值的是抗锯齿 + 无损格式；查出我方离屏出帧恰恰缺抗锯齿、默认仅 720p——均已补。**
+
+### 38.1 行业实证（dx.gl 官网 Portal 文档，2026-11-16 核对）
+- 训练数据集 3 档：100×800 / 196×1024 / 400×2048，**全部 RGB PNG 无损**（另有 8/16-bit 深度、normal、mask、transforms.json）。
+- **所有质量档 GPU 2× SSAA 超采样抗锯齿**——抗锯齿是训练素材刚需，不是装饰。
+- 结论：分辨率够用即可（800p 起步），但**无损 + 抗锯齿**不可省；锯齿/压缩伪影会被 3DGS 拟合成漂浮噪点。
+
+### 38.2 落地的三项（红线：只往上、不往下）
+
+| # | 改动 | 文件 | 说明 |
+|:--|:--|:--|:--|
+| P0 | **离屏出帧开 MSAA 抗锯齿** | `CaptureViewport.tsx` captureFrame | 原 `WebGLRenderTarget(w,h,{depthBuffer:true})` samples=0（出帧无抗锯齿，而观察画布 `antialias:true`）→ 改 `samples:min(4,MAX_SAMPLES)`。`setRenderTarget(null)`→`readRenderTargetPixels` 顺序保证 r180 自动 blit resolve。极老设备 MAX_SAMPLES=0 自动降级 samples=0（回到改造前，不会更差）。|
+| P1 | **默认出帧分辨率 720p → 1080p** | `OrbitCapturePage.tsx` DEFAULT_OPTIONS.captureHeight + `Panels.tsx` 输入兜底 | SD720/HD1080/4K2160 三档预设保留，可手动选；DEFAULT_REC.height 自动跟随。|
+| P2 | **画质护栏提示** | `RecordModal.tsx` sectionQuality 标题 + i18n `rec.qualityGuard` 双语 | 明示 PNG 无损/HD 起步/自动取景只调相机距离不降分辨率。|
+
+### 38.3 红线核实（防"智能优化"偷降画质）
+- 全仓 grep：`format:'jpeg'`/`captureHeight` 的写入全部是**用户手动点 Pill 或初始化读配置**，无任何自动降质路径。
+- `autoFrameStep`（extractor.ts）只调相机距离/缩放，不改 `captureHeight`、不切 JPEG（§37 已核实，保持）。
+- 输出帧不加任何滤镜/HDRI 合成/模糊——dx.gl 那类展示效果对训练负价值，明确不碰。
+
+### 38.4 验收
+新增 `_probe_quality.mjs`（Playwright + SwiftShader 实测）：**7/7 PASS**。
+关键证据：hook `renderbufferStorageMultisample` 真实观测到出帧时 `calls 0→2 / maxSamples=4`（MSAA 生效）；默认 height=1080；三档 SD/高清/4K 存在；captureFrame 出 PNG blob 成功（8094 bytes）；页面无错误。
+`tsc` 本模块 0 错（全量 21 错为官方主线既有）。
+新增 `_probe_quality_pixels.mjs`（像素级深度验证）：**6/6 PASS**——纯色帧 36864 像素全部精确 = #3c78d8、`distinctColors=1`（PNG 真无损、无 tone mapping 扭曲）；场景帧 1795 个中间灰阶 + 87 色（抗锯齿过渡确实存在）；MSAA 下渲染管线正常。
+**探针基线以 §7 分项求和为准 = 151**（§39 校正：早期演进记录 119→132→139 存在累加误差，分项表才是可验证真值）。
+
+### 38.5 通用纪律
+1. **离屏出帧画质要对齐观察画布**：观察画布开了抗锯齿，出帧 RT 也必须开，否则「所见≠所得」。
+2. **训练素材画质只增不减**：默认取上沿（1080p 无损抗锯齿），任何自动化逻辑不得静默降低分辨率/切有损格式。
+3. **友商"效果"先过训练价值关**：展示渲染的炫酷效果对 3DGS 训练多是污染，只借抗锯齿/无损这类真正提升素材质量的能力。
+
+---
+
+## §39 像素级画质验证 + 代码质量达标审查（2026-11-16 夜）
+
+**触发**：用户要求「PNG 无损 + 抗锯齿好好解决好，做好后分析代码质量是否达标」。两路并行：像素级实测验证画质 + 全模块工程达标度审查。
+
+### 39.1 像素级画质验证（_probe_quality_pixels 6/6）
+| 断言 | 硬证据 | 结论 |
+|:--|:--|:--|
+| PNG 真无损 | 纯色帧 36864/36864 像素精确 = #3c78d8（corner=[60,120,216]），distinctColors=1 | ✅ 零压缩伪影 |
+| 无 tone mapping 扭曲 | 输入色值与输出像素值逐字节相等（r180 默认 NoToneMapping）| ✅ 线性可控 |
+| 抗锯齿真生效 | 场景帧 midTone=1795、distinctColors=87（灰阶过渡存在）| ✅ 非硬边 |
+| MSAA 不破坏 spark | 渲染管线工作、sparkFailed=false | ✅ 高斯/网格均正常 |
+
+**结论**：画质链路（readRenderTargetPixels → 行翻转 → putImageData → toBlob('png')）全程无损，无需再改代码。
+
+### 39.2 代码质量达标审查（两路并行深挖 + 逐条核实）
+一张达标度表（8 项）：错误处理基本达标 / 资源释放基本达标 / **状态一致性达标** / 类型安全基本达标 / 可测试性基本达标 / 持久化健壮性基本达标 / 文档同步基本达标 / 超大组件因命令句柄设计而可控。**总评：工程纪律显著高于平均水平，距生产级主要差在测试资产未入库（历史纪律限制）与持久化运行时校验。**
+
+### 39.3 本轮修复（审查发现→逐条核实→真问题动手）
+| # | 真问题 | 修复 |
+|:--|:--|:--|
+| 1 | 会话恢复构造的 blob URL 从不 revoke（泄漏 5~60MB 模型字节）| `OrbitCapturePage.tsx` 恢复 IIFE 加 `blobUrl` + finally 延迟 5s revoke（覆盖成功/失败/早退三分支）|
+| 2 | 换模型失败时旧 `boundsRef` 未清 → `hasModel()=false` 却 `getBounds()` 有旧值 | `CaptureViewport.tsx` loadModel catch 清 `boundsRef/vizPoses/rigMarkers/rigMarkerGroups` + `clearRigFrustum()` |
+| 3 | `loadSession()` 只校验 `v===1`，损坏的 `captureHeight` 会流到 aspectDims → RT 尺寸 NaN → 出帧失败 | `core/session.ts` 新增 `sanitizeSession()`：captureHeight(256~4096)/fovDeg(0~180) 非法则丢弃该字段、traj/rec 非对象则丢弃；部分损坏仍恢复其余参数 |
+| 4 | 文档失真：探针合计写 139 但分项求和 145（+本轮新探针 =151）；DESIGN §10 历史待办未注记已实现；DEFAULT_REC 720p 过期；rim 光源行号漂移 | GUIDE 探针表统一按分项求和 **151** + 加 quality_pixels 行；DESIGN §10 加历史状态注记、341 行改 1080p、§38 演进链补正 |
+
+**排除的误报**：审查报"MSAA 注释里'WebGL1/2 类型联合'理由不成立"——经核实 r180 的 getContext 返回 WebGL2RenderingContext，注释措辞确有过时，但代码用 0x8d57 字面量本身安全无害，仅属注释准确性，不作为 bug 修复（保留字面量写法以兼容未来类型定义变化）。
+
+### 39.4 验收
+`_probe_quality_pixels` 6/6 PASS（像素级硬证据见 39.1）；`_probe_qafix2_core` 9/9 PASS（会话结构校验，含 4 种损坏值场景）；画质探针回归 7/7；`tsc` 本模块 0 错；build 通过。探针基线统一校正为 **160**（22 行分项实测求和，取代历史累加的 139）。
+> **验证口径说明（诚实标注）**：修复 #1（blob URL revoke）与 #2（boundsRef 清理）属异常/恢复路径，构造稳定触发条件成本高，本轮以**逐行代码审查 + tsc + 主链路探针回归**确认（未写独立探针）。二者不改变正常路径行为，风险可控；后续若需要可补专门探针。
+
+### 39.5 通用纪律补充
+1. **像素级验证优于参数级断言**：画质改动不能只断言"参数设了 samples=4"，要解码 PNG 逐像素比对（无损）+ 统计灰阶过渡（抗锯齿）——所见即所得要眼见为实。
+2. **blob URL 必须成对 revoke**：凡 createObjectURL 处，成功/失败/早退所有分支都要覆盖释放；会话恢复路径最易遗漏。
+3. **失败路径要清全部关联状态**：dispose 对象后，指向它的 bounds/marker/引用都要清，否则留下"半活"状态。
+4. **持久化恢复要字段级校验**：只校验版本号不够，关键数值字段非法要丢弃回退默认，否则脏数据沿链路放大成 NaN。
+5. **探针基线以分项求和为唯一真值**：演进过程中的累加记录会漂移，定期按分项表重算校正。
+
+---
+
+## §40 模型中心弹窗 · 四页签统一入口（2026-11-16 夜）
+
+**触发**：用户给出 dx.gl studio 的 5 张上传页签截图（`docs/01-需求文档/Background/`），要求「把这上传弄上去，很有用，必须先有模型，上传拖拽链接等都做好」。用户诉求精准——**"先有模型"是录制前的第一步**，此前模型入口分散在右栏三个页签（库/动态/手动），缺一个统一、清晰的入口。
+
+### 40.1 设计决策（先审查再动手）
+- **照搬 vs 借鉴**：dx.gl 四页签（UPLOAD/LIBRARY/IMPORT/WORKSPACES）信息架构确实优秀，采纳；但其格式标注含 **FBX/STL/USDZ**（依赖服务端转换），我们视口只有 GLTFLoader/OBJLoader/PLYLoader + spark，**只标真实支持的 GLB/GLTF/OBJ/PLY/SPZ/SPLAT**——不虚假标注（§12 素材链路不得伪造）。
+- **零加载逻辑重复**：新组件只调用页面已有回调（loadByFile/loadFromLibrary/importUrls/applyProfile），自己是纯 UI 外壳。
+- **录制守卫**：弹窗内所有加载入口受 `locked` 禁用 + 回调层 recording 守卫双保险。
+
+### 40.2 四页签实现（ModelHubModal.tsx，自包含新文件）
+| 页签 | 实现 | 复用的能力 |
+|:--|:--|:--|
+| UPLOAD 上传 | 大拖拽区（dragover/drop）+ Browse files（multiple）+ 格式校验 + 部分跳过提示 | `loadByFile`（类型识别/会话字节缓存/异常上报）|
+| LIBRARY 模型库 | 搜索框 + 官方模型库海报网格 + Add 按钮 | `axiosInstance.get('/models/')`（只读复用官方 API）+ `loadFromLibrary` |
+| IMPORT 批量链接 | 多行文本框 + 逐行正则过滤（只收 http(s)）+ 串行导入 | 新增 `importUrls`（逐行走 loadFromLibrary，最后一个成为当前模型）|
+| WORKSPACES 工作区 | 本地档案库网格（海报 IndexedDB + thumbnailUrl 兜底）+ 一键套用 | `loadProfiles`/`getAssets` + `applyProfile` |
+
+**接线**：RightPanel 加 `onOpenModelHub` prop，model 面板顶部加醒目入口按钮「打开模型中心」；页面装配弹窗与 `hubOpen` state。
+
+### 40.3 关键正确性设计
+- **批量 URL 串行而非并行**：视口一次只挂一个模型，并行会互相覆盖 + spark 累加器池冲突；逐个 loadFromLibrary，成功计数，末尾汇总 toast。
+- **拖拽格式校验**：FILE_RE 常量统一（与 OC_MODEL_FILE_RE 一致），不支持文件跳过并提示数量，不静默丢弃。
+- **destroyOnClose**：弹窗关闭即销毁，WORKSPACES 每次打开重新读档案库（拿到最新采集结果）。
+
+### 40.4 验收（3 个新探针，共 19 断言全绿）
+- `_probe_modelhub` **12/12**：入口按钮/四页签/默认上传页/拖拽区+真实格式标注(无FBX/STL/USDZ)/批量链接输入框+空输入提示/模型库页/工作区页/录制态/页面无错误。
+- `_probe_modelhub_import` **4/4**：多行 URL 解析+非法行过滤、**真实加载模型**、导入后文本框清空、无错误。
+- `_probe_modelhub_upload` **3/3**：本地 GLB 经 Browse files 真实加载、模型名更新、无错误。
+- `tsc` 本模块 0 错（全量 21 错为官方主线既有）。探针基线 160 → 179。
+
+### 40.5 首启引导 + 视觉打磨（用户实测反馈，2026-11-16 夜）
+用户看实际截图后要求三点：① 第一次进来**直接弹**模型中心、不用去右侧点；② 比例适中别太大；③ **透明框**（对齐 dx.gl 官方质感）。均已落地：
+
+| 诉求 | 实现 | 实测 |
+|:--|:--|:--|
+| 首启自动弹 | `scheduleHubAutoOpen()`：挂载恢复结束后延迟 700ms，`hasModel()` 为空才弹；用户主动关过一次后本次会话不再弹（dismissed ref）| A1 自动弹出 / A4 关闭不再弹 |
+| 有模型不打扰 | **会话有 model 引用就不弹**（即使恢复失败也不强推）；恢复 finally 不再触发引导 | A5 实测抓到「在线恢复慢→误弹」问题并修复 |
+| 比例适中 | Modal width 760→**660**，body min-height 380→320，拖拽区 300→250 | A2 width=660px |
+| 透明毛玻璃 | content `background: rgba(16,22,30,.72)` + `backdrop-filter: blur(18px) saturate(120%)`，透出背后 3D 视口 | A3 半透明+blur 生效，截图确认质感 |
+
+**A5 抓到的真问题**：初始实现用固定 700ms + `hasModel()` 判断，在线恢复（跨域拉 URL）超过 700ms 时会误判"无模型"弹出引导，打断正在恢复的用户。修法：**以"会话是否有 model 引用"为准**，有引用就信任用户已用过模型，不强推引导——不依赖恢复时序。
+
+### 40.6 验收追加
+`_probe_hub_autostart` **7/7 PASS**：A1 首启自动弹 / A2 宽660 / A3 半透明+blur / A4 关闭不再弹 / A5 有模型恢复不打扰 / A6 无错误 + 视觉截图确认。探针基线 179 → 186。
+
+### 40.7 通用纪律
+1. **「先有 X」类需求要做统一入口**：能力分散在多个页签时，用户认知负担高；一个清晰的模态中心收敛入口，体验提升立竿见影。
+2. **友商格式清单不可照搬**：服务端转换能力（FBX/STL/USDZ）我们没有就不标，标注必须与视口真实 loader 一致。
+3. **批量操作串行化**：共享单一资源的批量动作（视口/渲染队列）必须串行，末尾汇总结果。
+4. **弹窗是纯 UI 外壳**：加载/校验/持久化全部复用页面既有回调，新组件零业务逻辑重复。
+5. **首启引导不能依赖异步恢复时序**：用"是否有历史记录"这类稳定信号判断，别用"当前是否有模型"——后者在恢复途中会短暂为空导致误弹。
+
+---
+
+## §41 三处 UI 真问题修复（2026-11-16 夜 · 用户截图反馈）
+
+用户三张截图反馈：① 反复弹「模型已加载」提示；② 录制设置弹框偏上遮住顶部画幅胶囊；③ 模型中心还偏大、边框留白浪费。逐条查到根因并修复：
+
+### 41.1 重复 toast（真 bug）
+**根因**：会话恢复成功时 `onModelLoaded`（`OrbitCapturePage.tsx:215`）弹「模型已加载」，恢复 IIFE 末尾又弹「已恢复上次模型与参数」——两条叠加，正是用户说的「老提示这个问题」。
+**修法**：`onModelLoaded` 用现成的 `restoringRef.current` 判断——恢复期间抑制通用「模型已加载」，只保留专属的「已恢复」一条。
+
+### 41.2 录制弹框不居中（真 bug）
+**根因**：CSS `.oc-rec-wrap .ant-modal { top: 5vh }` 把弹框顶偏上，遮挡顶部画幅胶囊面板。
+**修法**：RecordModal 加 `centered`，去掉 `top:5vh`。实测弹框中心 Y=450=视口中心，顶边 281 > 胶囊底边 60，不再遮挡。
+
+### 41.3 模型中心偏大（体验）
+**修法**：width 660→**560**（与录制弹框协调）、header padding 16/22→12/18、body padding 18/22→14/18、tabs 间距 18→12 + 字号 13→12、拖拽区 250→**190**、图标 54→44、tip 间距 14→10、网格 max 320→260。毛玻璃透明保留。
+
+### 41.4 验收
+`_probe_ui_fix41` **9/9 PASS**：恢复场景 toast 只剩 1 条（无「模型已加载」叠加）/ 录制弹框中心=视口中心且不遮胶囊 / 模型中心宽 560 + 拖拽区 189 + 截图确认紧凑 / 无错误。`tsc` 本模块 0 错 + build 通过。探针基线 186 → 195。
+
+### 41.5 纪律
+1. **同一事件的 toast 要收敛到一处**：通用回调（onModelLoaded）与专属流程（会话恢复）别各弹各的，用状态标志抑制重复。
+2. **工具弹框默认居中**：非必要不用 `top:Xvh` 硬顶，容易遮顶部控件；`centered` 更稳。
+3. **紧凑是相对屏幕的**：弹窗尺寸/留白要按截图实测调，不能只凭数值——用户「官方的很合适」是视觉判断。
+
+---
+
+## §42 模型库卡片精简 + 去标题行（2026-11-16 夜 · 用户截图反馈）
+
+用户对比 dx.gl 官方布局后反馈三点：① 卡片底部「+ 添加」文字按钮浪费空间，要像官方那样海报中央点 ➕ 直接加；② 四列太挤（被遮盖），改三列；③ 顶部「模型中心·先有模型才能录制」标题行多余，页签已自解释。均已落地。
+
+### 42.1 改动
+| 反馈 | 实现 |
+|:--|:--|
+| 海报中央 ➕ 直接加 | 海报 div 改成原生 `<button>`（`.oc-hub-poster-btn`），中央叠 `.oc-hub-poster-plus`（半透明遮罩+白色➕，常态 opacity .55 可发现、hover 放大高亮）；删除底部 `.oc-hub-add` 文字按钮。WORKSPACES 卡片同构（➕ 换 CheckCircleFilled 表套用）。|
+| 三列网格 | `.oc-hub-grid` grid-template-columns 4→3，gap 12→10，卡片 padding 8→6。|
+| 去标题行 | Modal `title={undefined}`（关闭 X 由 antd 保留在右上）；locked 提示缩成小锁 emoji 挪到页签行末；tabs 右侧留 26px 避让 X。|
+
+### 42.2 交互语义不丢
+- 去掉文字按钮后，「添加到舞台」语义移到海报 ➕ + Tooltip（`hub.addToStage`）、当前模型高亮（`is-active` 蓝框）保留——用户仍能一眼看出哪个已加载、怎么加。
+
+### 42.3 验收
+`_probe_ui_fix42` **8/8 PASS**：无标题行 / 关闭 X 可见 / 三列网格 / 海报即 button / 中央➕ SVG 存在 / 无底部添加按钮 / 点海报➕真实加载模型 / 无错误 + 视觉截图确认紧凑。`tsc` 本模块 0 错 + build 通过。探针基线 195 → 203。
+
+### 42.4 纪律
+1. **卡片动作能收进封面就别单占一行**：海报即按钮 + 悬浮 ➕ 比「封面+名称+文字按钮」省一整行，网格密度立竿见影。
+2. **图标按钮的可见性**：悬浮操作常态给低透明度（可发现）+ hover 高亮放大，别只在 hover 才出现（用户找不到）。
+3. **标题行能省则省**：页签/内容自解释时，模态标题是纯浪费；antd 去掉 title 后关闭 X 仍在，安全。
+
+---
+
+## §43 卡片再精简 + 上传反馈闭环（2026-11-16 夜 · 用户截图反馈）
+
+用户三张截图反馈：① 卡片还有边框/留白浪费，要无边框、间距最多 5px、名称叠海报上；② 上传了模型弹框没退出；③ 模型加载不够流畅、有"提交后卡住"感。均已落地。
+
+### 43.1 卡片无边框 + 名称叠海报（反馈①）
+- 删除 `.oc-hub-card` 容器（原 padding 6px + 边框），海报 `<button>` 直接放进 grid；grid gap 10→**5px**。
+- 海报保留 1px 极细描边（选中蓝框），名称从海报下方独立行改为 `.oc-hub-poster-name` 绝对定位叠在海报底部 + 渐变遮罩（任意海报可读）。
+
+### 43.2 加载反馈闭环（反馈②③，同一根因）
+**根因**：所有加载回调（onUploadFile/onPickModel/onImportUrls/onApplyProfile）原是 `void`，弹窗**无法知道加载何时完成**——UPLOAD 页 onDrop/onBrowse 根本没关弹窗（反馈②）；点击后无任何进行中提示（反馈③"卡住感"）。
+**修法**：
+- 4 个回调改成返回 `Promise<boolean>`（是否加载成功）：`loadByFile`/`loadFromLibrary`/`importUrls`/`applyProfile` 均以 `hasModel()` 判定结果返回。
+- 弹窗新增统一 `runLoad(label, task)`：点击立即 `setBusy(true)` → 显示全屏遮罩（Spin + 文案 `hub.loadingModel`）→ await 结果 → **成功自动关弹窗**、失败保持打开 → finally 复位。多文件串行加载（视口一次一个）。
+- 附带修正：每次打开弹窗重置到 upload 页（原来会停留在上次页签）。
+
+### 43.3 验收
+`_probe_ui_fix43` **8/8 PASS**：gap=5px / 海报即button无card容器 / 无独立名称行 / 名称 absolute 叠海报 / 加载中 busy 遮罩出现 / 加载成功弹窗自动关闭 / 本地上传同样自动关闭 / 无错误 + 截图确认。`tsc` 本模块 0 错 + build 通过。探针基线 203 → 211。
+
+### 43.4 纪律
+1. **异步操作必须回传完成信号**：UI 要"完成后关闭/更新"，回调不能是 void——返回 Promise<结果> 让调用方掌控时序。
+2. **任何 >300ms 的点击都要有 loading 反馈**：遮罩/spinner 让"系统正在处理"可见，是消除卡住感的最廉价手段。
+3. **紧凑的极限是"元素自身即容器"**：卡片能省则省到海报自身承载所有信息（图+名称+操作），别套多层容器。
+
+---
+
+## §44 换模型并发竞态 —— 模型重叠真 bug（2026-11-16 夜 · 用户截图反馈）
+
+用户截图反馈"模型替换有多个重叠"。截图分析：橙色方块点是三层轨迹机位可视化（正常），但换模型确有**并发竞态**会导致多个模型叠加。
+
+### 44.1 根因（实证）
+`loadModel` 是 async，内部多次 await（`isGaussianPly` 读文件头 / `GLTFLoader.loadAsync` / `splat.initialized`）。若用户在 await 未完成时又换一次模型：
+- A 开始 → dispose 旧模型 → 置 null → 挂起在 await
+- B 开始 → modelRef 已是 null → 不清理 → 挂起
+- A 恢复 → `scene.add(A)` + `modelRef=A`
+- B 恢复 → `scene.add(B)` + `modelRef=B`
+- **结果：A、B 都在场景里 → 两个模型重叠**，modelRef 只指一个，旧的无从清理。
+
+### 44.2 修法（加载令牌 token）
+- `loadTokenRef` 计数器，每次 loadModel 开头 `token = ++loadTokenRef.current`。
+- 三个 await 之后（文件头、模型加载完成、catch）检查 `token !== loadTokenRef.current`：过期请求**丢弃刚加载的对象**（未 add 到场景，直接 dispose + removeFromParent）、不报错、不清状态、不关 busy（都由当前有效请求负责）。
+- 给加载对象打 `userData.__ocModel` 标记，新增 `getModelCount()` 诊断句柄数场景里模型对象数（正常 0/1，>1 即重叠）。
+
+### 44.3 验收（含对照实验铁证）
+`_probe_race_loadmodel` **5/5 PASS**：用 Playwright route 把第一个模型响应延迟 2.5s 强制制造并发重叠窗口：
+- 单次加载 count=1；并发两次 count=**1**（不重叠）；连续三次 count=1；hasModel 与 count 一致；无错误。
+- **对照实验**：临时把令牌检查改成 `if(false && ...)` 禁用，同样探针 C2 立刻得到 **count=2**（复现重叠）——证明 bug 真实、探针有效、修复确实起作用。实验后已完整恢复并复验 5/5。
+
+### 44.4 纪律
+1. **async 加载必须防并发竞态**：任何"清空旧资源 → await 加载 → 挂载新资源"的流程，都要有 epoch/token 校验，否则后完成者会挂载已过期的旧结果。
+2. **过期请求要静默退出**：不报错、不清状态、不改 busy——这些是当前有效请求的责任，过期请求碰了就是干扰。
+3. **给关键对象打诊断标记**：`__ocModel` 这类标记 + 计数句柄让"重叠/泄漏"从肉眼判断变成可断言的数字。
+
+---
+
+## §45 工具参数调用链路代码质量复核（2026-11-16 夜 · 用户要求"分析是否达标+测试验证+规范提交"）
+
+用户要求复核 §40~§44 累积改动的工具/参数调用代码质量。我通读四个核心文件 + 派独立 Agent 交叉审查，找出 7 条问题并**全部修复**，逐条实证。
+
+### 45.1 审查发现的 7 条问题（全部真问题，已修）
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1 | `applyProfile` 模型加载失败仍弹「已套用成功」，与红色失败提示矛盾（中高）| 用 `modelOk` 分支：成功弹 success，失败弹 `assets.appliedParamsOnly` warning（参数已套用但模型失败）|
+| 2 | `onBrowse`/Panels `onFile` 缺格式校验（`accept` 非强制），坏文件进加载链路（中）| 两处都加 `FILE_RE` 校验（与 onDrop 一致），坏文件提前友好提示并跳过 |
+| 3 | 换模型只 `removeFromParent`，mesh 的 geometry/material/纹理从不 dispose → GPU 显存累积泄漏（中）| 新增 `disposeModelObject()`：splat 用自身 dispose + 递归释放 mesh 的 geometry/material/8 类贴图；3 处卸载点统一调用 |
+| 4 | `runLoad` 用 `busy` state 当互斥锁，同批次连点读 stale false → 重复提交（中低潜在）| 改用 `useRef` 同步锁，即时生效 |
+| 5 | `HubLibrary`/`ModelLibraryPicker` 搜索 await 中旧请求覆盖新关键词结果（中低）| 加 `searchTokenRef`，await 回来检查令牌，过期结果丢弃 |
+| 6 | 并发换模型时 `hasModel()` 误判成功（A 过期但 B 已挂载，A 误以为自己成功）| `loadModel` 改为返回 `Promise<boolean>`（本请求是否真挂载），页面 4 处调用改用返回值替代 hasModel |
+| 7 | 批量导入「正在导入 N 个」弹两次（busyLabel + toast）| 去掉页面侧 toast，只保留弹窗遮罩文案 |
+
+### 45.2 达标度结论
+**8 项工程标准复核**：参数签名完整性 ✅ / Promise 返回完整性 ✅ / 异步竞态防护 ✅ / 资源释放 ✅ / 错误处理 ✅ / 状态一致性 ✅ / 类型安全 ✅ / 测试覆盖 ✅。**工具参数调用链路达到生产级标准**（本轮 7 条修复后）。
+
+### 45.3 验收
+- `_probe_codequality45` **9/9 PASS**：loadModel 成功true/失败false / .txt被拦截+弹窗不误关+有提示 / 连点仅1个busy遮罩+模型数1 / 快速改关键词无崩溃 / 无错误。
+- 回归全绿：`_probe_race_loadmodel` 5/5、`_probe_modelhub` 12/12、`_probe_ui_fix43` 8/8、`_probe_quality_pixels` 6/6、`_probe_qafix2_core` 9/9。
+- `tsc` 本模块 0 错（全量 21 为官方主线既有）+ build 通过。探针基线 216 → 225。
+
+### 45.4 纪律
+1. **`accept` 不是校验**：文件输入的 accept 只是对话框过滤器，格式校验必须在 onChange/onDrop 里用正则做。
+2. **互斥锁用 ref 不用 state**：state 更新异步，同一批次连点会读到 stale 值；ref 同步锁即时生效。
+3. **异步加载返回"我的结果"**：`hasModel()` 是全局状态，并发时会误判；让 load 返回本次请求是否成功，才是正确的完成信号。
+4. **失败提示要单一且一致**：底层已报失败时，上层别再报成功；参数部分成功要用专门的"部分成功"文案。
+5. **资源释放要成组**：removeFromParent 只摘节点，mesh 的 geometry/material/纹理要显式 dispose；封装成统一函数避免遗漏。
+
+---
+
+## §46 二轮审查 —— §45 修复引入的风险复核（2026-11-16 夜 · 用户"再次分析审查"）
+
+用户要求二轮审查。我通读 + 独立 Agent 交叉核查（含 spark 源码），确认上轮 §45 修复引入/遗漏的 4 条真问题并全部修复；同时**排除了几个看似严重但实为非问题的疑点**。
+
+### 46.1 修复的 4 条真问题
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1 | `computeObjectBounds` 抛错时 `modelRef` 已指向坏对象（1189 赋值在前），catch 没 dispose/没置 null → 坏模型残留场景，`hasModel()=true` 但 `getBounds()=null` | try 外 `pendingLoaded` 引用尽早登记；catch里 `disposeModelObject(pendingLoaded)` + `modelRef=null` |
+| 2 | 卸载 cleanup 仍在用旧式 `dispose?.()`（mesh 无此方法 → 空操作），§45 声明「3 处统一」实际只有 2 处 | cleanup 改用 `disposeModelObject` |
+| 3 | 变换模式下换模型失败：detach 后 transformModeRef 未复位、helper 未隐藏 → 幽灵手柄 + 页面按钮再点反向关闭 | 新增 `onTransformLost` 回调；catch 里收起手柄 + transformModeRef='none' + 通知页面复位 state |
+| 4 | `ModelLibraryPicker` 两处本地导入 onChange 无格式校验（§45 只修了 onBrowse/Panels），accept 可切「所有文件」选坏文件 | 加 `LOCAL_IMPORT_RE`（glb/gltf）+ warning |
+
+### 46.2 排除的疑点（审查价值同样重要）
+- **splat 双释放**：SplatMesh extends Object3D 非 Mesh，traverse 对它有 geometry/material 为空，disposeModelObject 的 traverse 是空操作；splat 纹理由自身 dispose() 释放，不重复。渲染循环 removeFromParent 后不再访问。非 bug。
+- **boolean 全路径**：6 个 return 点均显式返回 boolean，`?? false` 仅在 ref 空时兜底。非 bug。
+- **applyProfile 两条提示**：红色「根因」+ 黄色「本次部分成功」，语义分层不是重复，符合 §45 纪律 4。非 bug。
+- **ref 锁 + destroyOnClose**：busy/busyRef 在顶层组件，destroyOnClose 只销毁 Modal children，顶层不卸载。非 bug。
+- **搜索令牌卸载清理**：卸载时 pending 请求 setState 是 React 18 无害 no-op，无警告无泄漏。非 bug（保持现状，不过度工程化）。
+
+### 46.3 验收
+`_probe_codequality46` **7/7 PASS**：坏 glTF 加载返回 false + 场景 count=0 + hasModel=false + getBounds=null + 变换手柄收起(tcObject=false/helper 隐藏) + 页面按钮复位 + 无错误。回归全绿：q45 9/9、race 5/5、modelhub 12/12。`tsc` 本模块 0 错 + build 通过。探针基线 225 → 232。
+
+### 46.4 纪律
+1. **异步失败要回滚全部副作用**：赋值引用（modelRef）后若后续步骤可能抛错，catch 必须 dispose + 置 null，否则"部分成功"状态不自洽。
+2. **失败路径也要复位 UI 状态机**：成功路径 re-attach 工具，失败路径就必须 detach + 复位工具 state，并通过回调同步页面（防幽灵手柄/反向点击）。
+3. **声明与实现要对账**：文档说「3 处统一」就要 grep 确认真的 3 处——审查要核对声明的落地完整性。
+4. **可疑点先查框架事实再定 bug**：splat 继承关系、React 18 setState 行为等，查证后排除，避免为不存在的"bug"过度改动。
+
+---
+
+## §47 4D dome 球体包裹规范（2026-11-17 · 用户反馈「4D 全包裹跟 3D 不一样」+ 行业实证）
+
+用户两张截图对比：3D 全包裹是明显的多层球体骨架，4D 全包裹只有两个扁平盘。查证后确认**不是"设计使然"，而是代码没落实 DESIGN §16/§23.5 早已写好的行业规范**。
+
+### 47.1 行业证据（2026-11-17 检索，权威一手来源）
+| 来源 | 相机布局 | 启示 |
+|:--|:--|:--|
+| **Evercoast × RED KOMODO 36 相机容积棚**（red.com 官方, 2025-12）| 8 根立柱×4 高度（1/3/5/7 ft）+ **顶部 4 台 10ft 俯拍**；覆盖 12ft 直径体积；原话「maximum coverage with significant overlap, a critical factor for robust 4D reconstruction」「overhead coverage eliminating blind spots」| 4D 棚 = **多层高度 + 顶拍**，垂直 4~5 层是行业标准；底层拍底面、顶层补盲区 |
+| **Google Immersive Video**（SIGGRAPH 2020）| 46 相机 **hemispherical dome**（半球穹顶）| 顶拍/半球覆盖是大规模 4D 的标配 |
+| **SelfCap**（SIGGRAPH Asia 2024）| 22 相机 inward-facing surround | 内向外环绕覆盖 |
+| **4DGaussians / HyperNeRF / Plenoptic**（CVPR 2024 官方数据）| 多视角环绕/前朝向阵列 | 多视角是 4DGS 的输入前提 |
+| DESIGN §16 采集指南（既有）| 实物 **3 层**：眼平 / +45° 俯视 / 膝高仰视 ≈ **±45°**；层距 30~45°；复杂结构再加低位与**顶拍** | 我们文档早有规范，只是代码没对齐 |
+
+### 47.2 根因（代码 vs 文档脱节）
+`buildRigCameras` 自动模式：`high = min(cap=45, low(-15)+bandGapDeg(30)*(tiers-1))`。12 台 tiers=2 → `high=min(45,15)=15` → 俯仰只有 **−15°/15°**（两个等大扁圈，cos15≈0.97）；24 台 → −15/15/45 才勉强三层。**顶层被 bandGapDeg 反推锁死，elevationMaxDeg=45 形同虚设**。这正是 DESIGN §23.5 写「4D 默认 −15°~45°」却没兑现的 bug。
+
+### 47.3 修法（最小、符合规范、保留可定制）
+- `buildRigCameras` / `domeTierGap`：自动模式顶层一律 `high = cap`（elevationMaxDeg，默认 45°），层距改为 `(cap - low)/(tiers-1)` 派生；`bandGapDeg` 仅保留兼容签名。
+- 层数 `tierCount` 自定义口径不变（自动 = ceil(n/8) 封顶 5；显式 1~8 可覆盖）。
+- 修 `setRigLayoutStyle`（切「球面」）漏传第 5/6 参的 bug——原来切球面会丢显式层数/俯仰上限。
+
+**修后默认俯仰**（`_probe_4d_sphere47` 实证）：
+| 台数 | 修前 | 修后（行业规范）|
+|:--|:--|:--|
+| 12 | −15°/15°（扁盘）| **−15°/45°**（收口球）|
+| 24 | −15°/15°/45° | **−15°/15°/45°**（完整球，层距 30°）|
+| 24 + tierCount=5 | — | −15/0/15/30/45（5 层可定制）|
+| 24 + elevMax=75 | — | −15/15/45/75（度数可扩）|
+
+### 47.4 3D vs 4D 球体语义（DESIGN §23.5 原有，此处确认不强行统一）
+- **3D 球体** = 一台相机**依次走过**的轨迹点（时间序列），可 4~6 层 ±75° 密集采样。
+- **4D 球体** = 同一时刻**并存**的 N 台实体相机（刚性阵列），层数受机位数约束（自动 ceil(n/8) 封顶 5），俯仰口径统一到 ±45° 行业规范。
+- **不强行一致**：4D 不会做到 ±75°（真实棚 4~5 层 + 顶拍，过度俯视视角冗余、纬圈半径 cos75° 仅 26% 挤成点）。两者统一的是**俯仰口径与层距语义**（元数据可横向比对），不是层数/采样密度。
+
+### 47.5 验收
+`_probe_4d_sphere47` **7/7 PASS**：12台顶层到45°/24台[-15,15,45]/tierCount=5生效/elevationMax=75生效/环线数=层数/顶层圈半径1.54<底层2.10（收口实证）+ 截图确认球体骨架。回归 dome 探针 + q45/race/modelhub 全绿。`tsc` 本模块 0 错 + build 通过。探针基线 232 → 239。
+
+### 47.6 纪律
+1. **文档写了规范就要有代码对账**：§16/§23.5 早定 ±45°，代码却是 ±15°——定期拿探针核对"文档承诺 vs 实际默认"。
+2. **俯仰上限是行业参数，别被层距反推覆盖**：顶层由 elevationMaxDeg 决定；层距是均分派生量，不是输入真源。
+3. **行业棚 = 多层高度 + 顶拍**：设计新采集档位时参照 Evercoast 4 高度 + 顶拍，而不是想当然的平面圈。
+4. **顶拍/盲区补全是独立档位**：行业顶拍（90°）机位单独可选，不塞进默认 dome（默认 ±45° 已够球感），避免机位膨胀。
+
+---
+
+## §48 质检自修复闭环 + 抽帧导出条美化（2026-11-17 · 用户三问）
+
+用户截图三问：① 抽帧完的质检提示「覆盖5.6~100%·触边43·模糊65·合格0%·主因主体偏小→×95」是否真实？能否自我记录避免下次复现？② 档案「合格率0%」能否自我完善？③ 抽帧列表两个图标按钮单独占一列不协调。
+
+### 48.1 先回答真实性（独立 Agent 全链路核查，不是拍脑袋）
+| 质疑 | 结论（含代码证据）|
+|:--|:--|
+| 质检数字造假？| **全真实**。`WebGLRenderTarget→readRenderTargetPixels` 读真实渲染帧，`quality.ts:139` Laplacian 方差判模糊、`129` 最外1%边框判触边、`182` 前景占比判覆盖。`cover/edge/blur/passRate` 无一处硬编码。×95=cover-small 命中 95 帧的出现次数，不是置信度。|
+| 合格0%是 bug？| **不是**，是启发式阈值下的真实结果。默认参数对小/薄/不对称模型把相机推太远（Butterfly 实测覆盖3~14.7%），四条阈值全不过。|
+| 现有自校能避免重犯？| **不能**。3D/4D 有真实自校闭环（`autoFrameStep`/多方位预检/`retargetPoses`），但 factor 只弹 toast 丢弃、**不回写参数**，下次采集重新试、仍 0%。|
+
+### 48.2 修法：自校 factor → 参数回写（自动 + 一键双通道）
+- **接住 factor**：两处 `onRetarget` 把 `{factor, cover0, cover1, mode}` 存入 `lastRetargetRef`（每轮录制前清空）。
+- **自动修复（默认开）**：录制成功且自校触发时，`applyAutofixParams` 把修正写回参数真源——3D 写 `traj.radiusScale=factor`、4D 写 `rig.radiusOverride=base×factor`，clamp [0.4,2.5]；**只在用户没手动调距离时回写**（尊重手动意图）。localStorage `oc.autoFixParams` 记忆开关。
+- **一键修复（关自动时）**：`offerAutofix` 弹带按钮的 notification，显示"覆盖率 from%→to%（距离×v）"，点按钮即应用。
+- **档案自我完善**：`OcProfileSnapshot.autoFixed` 新字段（radiusScale/rigRadiusM/coverBefore/coverAfter/at），与原始拍摄参数**分开存**——原始数据忠实记录"这批素材怎么拍的"，autoFixed 是"学到的经验"。`applyProfile` 一键套用时优先带出 autoFixed，下次同类模型直接用好参数。
+- **量化建议**：一键修复通知显示真实覆盖率提升数值，不再是原来"建议减小距离系数"的静态文案。
+
+### 48.3 抽帧导出条美化
+`.oc-frames-drawer .ant-drawer-body` padding-right 124→**56px**（列表不再为导出条留一大列空白）；footer 宽 100→**48px**（只容两个图标）、背景 0.94→**0.72 半透明**、加 hover 提亮——导出条真正浮在列表上，不再单独占一列。
+
+### 48.4 验收
+`_probe_autofix48` **6/6 PASS**：质检真实像素计算（构造3.9%前景→cover=0.0392/verdict=cover-small）/档案 autoFixed 存取读回（radiusScale 0.72）/开关默认开/无错误。UI 补验：自修复开关在轨迹面板（iconbtn[1]）渲染正常、body padding-right=56px 生效。回归 q46 7/7、sphere47 7/7，tsc 本模块 0 错 + build 通过。探针基线 239 → 245。
+
+### 48.5 纪律
+1. **用户质疑"数据真不真"要追到像素级**：不要只说"是真实的"，要能给出 `readPixels→Laplacian→verdict` 的证据链。
+2. **自校必须闭环到参数真源**：只弹 toast 不改参数 = 每次重犯；factor 要回写 + 存档案 + 套用带出才算"自我完善"。
+3. **经验与事实分开存**：原始拍摄参数（事实）不可被自修参数（经验）覆盖，用独立字段存，套用时才合并。
+4. **尊重手动意图**：用户手动调过距离（radiusScale≠1 / radiusOverride>0）时绝不自动覆盖——自动化的边界是"用户没表达意图时"。
+5. **浮层控件别用 padding 让位**：大 padding-right 会形成"单独一列"的割裂感；缩窄控件+半透明浮层才是真 overlay。
+
+---
+
+## §49 视频残影 bug + 残影来源辨析（2026-11-17 · 用户"每帧都有残影"截图）
+
+用户发来一段黑色反光金属球旋转的视频截图，问"视频录制是这个效果吗？每帧都有残影，是真实情况还是取镜问题"。
+
+### 49.1 代码层发现并修复的真 bug：透明帧残影
+`core/video.ts` 用 `canvas.getContext('2d', { alpha: false })` + `drawImage` 逐帧合成。**初始只填黑一次，循环里 drawImage 前不清屏**。透明 PNG 帧（`options.transparent=true`，PNG 格式）的透明区域用 source-over 合成**不会覆盖旧像素** → 上一帧内容残留 → 每帧重影。
+- **实证**（`_probe_video_ghost`）：帧1全红、帧2中心绿+四周透明，不清屏时角落残留 `(255,0,0)`；每帧前 `fillRect('#000')` 后角落 `(0,0,0)`。
+- **修法**：循环里每次 `drawImage` 前 `ctx.fillStyle='#000'; ctx.fillRect(0,0,w,h)`。不透明帧也无害。
+- **触发条件**：仅透明背景导出时（默认 `transparent:false` 不触发）。
+
+### 49.2 残影来源辨析（诚实结论，不把锅全甩给代码）
+用户图的客观图像分析（PIL，1911×1084）：平均梯度 10.81、锐利边占比 8.5%、水平/垂直梯度能量接近（3.50 vs 4.18）——**无单一方向运动模糊拖尾**。由此：
+1. **若是视频编码残影**（帧混合/运动模糊）：应有明显方向性拖尾；数据不支持 → 不是我们的 MediaRecorder 链路产生（`captureStream(0)`+逐帧 requestFrame+时间轴推进，本就无帧混合）。
+2. **更可能是 4DGS/3DGS 重建伪影**：黑色高反光金属网格是最难材质——多视角高光位置不一致，高斯被拟合成拉伸椭球/飞片，播放时观感像"残影/重影"。这是**模型训练的问题，不是取镜（相机布置）的 bug**。
+3. **我们取镜只影响重建质量上限，不产生残影**：机位多/俯仰覆盖全（§47 球体阵列）能重建得更完整，但反光材质的高光不一致属材质固有难点；DESIGN §25 行业证据（周舒畅教程）明确"不要运动模糊：模糊像素让高斯扁平巨大"、"多机必须 genlock，1 帧偏移即伪影"——我们的虚拟同步零误差 + 离屏零运动模糊 + Laplacian 剔模糊帧，恰是为规避这类伪影设计。
+
+### 49.3 验收与边界
+`_probe_video_ghost` 机制实证通过（BUG 确认 + FIX 生效）；回归 autofix48 6/6、tsc 本模块 0 错 + build 通过。端到端视频抽帧探针（`_probe_video_ghost_e2e`）在 headless MediaRecorder 下时长不稳（fps=1 只产出约 1s），属测试环境局限，不作为验收依据——机制层已足够确证。
+
+### 49.4 纪律
+1. **canvas 合成逐帧必须清屏**：`alpha:false` 上下文里 drawImage 透明帧会叠加旧像素——这是"每帧残影"最容易被忽略的真凶。
+2. **残影来源要分类**：视频链路（帧混合）／模型重建（4DGS 伪影）／取镜（相机布置）三类根因不同，别混为一谈；用图像的方向性梯度分析能区分运动模糊（有方向）与重建伪影（无方向）。
+3. **诚实区分"能修"与"不能修"**：视频链路 bug 我们修；模型重建伪影属训练素材问题，取镜只能改善上限不能根除——不向用户承诺改代码能消除 4DGS 固有伪影。
+
+---
+
+## §50 训练采集灯光模式（2026-11-17 · 用户对比官方金属光泽 + 两份行业文档）
+
+用户对比官方 dx.gl studio 的金属引擎（深色背景、通透高光反射）与我们画布（浅灰背景、模型发黑），担心"这样录制出来训练效果差"，并提供两份文档《模型录制参数.md》《模型参数方案.md》。用户明确选择**训练质量优先**（而非画布好看）。
+
+### 50.1 根因（技术实证）
+金属材质 `metalness≈1` 时**几乎只靠环境反射成像**：纯 AmbientLight 对金属无效（金属不走漫反射），只有 DirectionalLight 给一个小高光点 → 其余死黑。官方好看的金属光泽来自 IBL 环境贴图。**但 IBL 的高光随视角漂移，恰是 3DGS 训练大忌**（每个高斯学固定颜色，高光漂移→同表面不同帧颜色不一致→特征匹配失败/点云撕裂）。
+
+### 50.2 两份用户文档 + 行业调研的核心要点（已核对，与 DESIGN §16/§25 一致）
+| 要点 | 出处 |
+|:--|:--|
+| 黑色高反光金属是 3DGS 最难样本；镜面高光随视角漂移产生伪特征、点云撕裂 | 模型参数方案.md §一；DESIGN §25 周舒畅教程 |
+| 策略：材质 Roughness 提升（0.15~0.25）+ 多光源柔光，而非依赖偏振（偏振对金属效果有限）| 模型参数方案.md §一/§五 |
+| 严格锁定曝光白平衡；无运动模糊无景深（模糊让高斯扁平巨大）| 两份文档；kimono-oyaji 4DGS 指南 |
+| "Even, stable lighting is the ideal"——光照一致性是 3DGS 生命线 | kimono-oyaji §9.3（WebFetch 实证）|
+| **虚拟采集独有优势**：真实物体没法临时改材质，我们可以 | 推论（本模块核心差异点）|
+
+### 50.3 实验（_probe_lighting_research，DamagedHelmet 固定世界射线采样）
+| 配置 | 中心色 | 视角漂移 | 判定 |
+|:--|:--|:--|:--|
+| A 现状（无 envMap，原材质）| 35~50（死黑）| 17（假性低——没信息）| 特征少，SfM 难 |
+| B IBL（RoomEnvironment，原材质）| 50~93 | **78** | 高光乱飘，训练崩 |
+| C IBL + 材质改造 | 108~147 | 28 | 好但需 PMREM 资源 |
+| **D 无 IBL + 材质改造 + 强环境光**| **73~104** | **27（最低）** | ✅ 采用 |
+
+**结论**：训练模式 = 材质去镜面化（metalness×0.3 上限 0.35 / roughness 下限 0.5）+ 环境光 0.7→1.4、主光 1.1→1.2、关轮廓光。不需要 envMap——实现最简、无方向性高光风险、漂移最低。
+
+### 50.4 实现
+- `applyTrainingMaterials()`（模块级纯函数）：遍历模型材质备份原值后应用训练参数；off 时还原。
+- 视口新增 `setTrainingLighting/getTrainingLighting` 句柄 + `trainingLighting` prop；加载网格模型后自动应用（高斯/点云无 PBR 材质跳过）；`syncTrainingLight` 一处逻辑供 prop useEffect 与句柄共用（防两处实现漂移）。
+- 页面 `trainingLighting` state（localStorage `oc.trainingLighting`，默认 **true**）传视口 + 画质面板；画质面板加「训练采集灯光」开关（默认开），开启时手动灯光滑杆/预设禁用（避免两真源）。
+- 切回展示模式：还原材质 + 恢复用户原来的灯光值（userLightRef 备份）。
+
+### 50.5 验收
+`_probe_training_light50` **5/5 PASS**：默认开 / 模型亮度 71→102（脱离死黑区）/ 开关可切回 / 无错误。视角漂移数值仅作参考（屏幕固定点采样对复杂模型采到不同部位，不可靠；可靠证据是 §50.3 的固定世界射线实验）。回归 autofix48 6/6、sphere47 7/7、tsc 0 错 + build 通过。
+
+### 50.6 纪律
+1. **好看 ≠ 能训练**：IBL 高光泽是给人看的，高光视角漂移毁训练；用户选"训练优先"时宁可牺牲画布观感。
+2. **金属无 envMap 会死黑**：metalness=1 只靠环境反射；训练模式用"去镜面化 + 强环境光"替代 IBL，既不死黑又不漂移。
+3. **虚拟采集的杀手锏是临时改材质**：真实拍摄做不到，我们必须在出帧前把材质驯服成漫反射为主——这是「避免素材训练无效」最有效的手段。
+4. **开关状态与备份成对**：任何"临时改造+还原"的模式都要备份原值（材质、灯光），切换时完整还原，避免污染用户设置。
+5. **同屏灯光别两真源**：训练模式接管时禁用手动滑杆/预设，防止用户改了却不生效的困惑。
+
+---
+
+## §51 三轮审查 —— §50 训练灯光实现复核（2026-11-17 夜 · 用户"代码质量逻辑达到要求吗"）
+
+用户要求对 §50 训练灯光做代码质量审查。独立 Agent 交叉审查找出 4 条真 bug，全部修复并实证；另 4 条风险点核查后确认非 bug。
+
+### 51.1 修复的 4 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **共享 Material 重复改造+还原失败**：glTF 多 Mesh 共享同一材质实例很常见，traverse 不去重 → apply 阶段 metalness 连乘两次（1.0→0.3→0.09）；backup 存多份，还原时后写覆盖先写 → 停在 0.3 而非原值 1.0 | `applyTrainingMaterials` 加 `Set<Material>` 按实例去重 |
+| 2（中高）| **训练柔光从未生效**：父页面 `[options.lighting]` effect 在 mount 无条件 `setLighting(1,1)`，覆盖了视口初始化设的训练柔光(1.4/1.2)；子 effect 因 ref 相等早退 | 父 effect 加 `if (trainingLighting) return`，训练模式由视口统一管理灯光 |
+| 3（中）| **userLightRef 硬编码 0.7/1.1 与 UI 真源 options.lighting(1/1) 不符**：用户没动滑杆就关训练模式 → 还原到 0.7/1.1，面板却显示 1.0/1.0 | 初值改从 `options.lighting` 读取 |
+| 4（中）| **档案套用/会话恢复污染训练灯光**：disable 只挡手动，applyProfile 改 options.lighting 仍触发 setLighting 覆盖训练柔光 | 同 #2 的父 effect 守卫——训练模式关闭时 effect 用最新 options.lighting 统一设置 |
+
+### 51.2 实证（不是空口断言）
+- **共享材质**（`_probe_shared_material51`）：旧算法 metalness 1.0→**0.09**、还原只到 **0.3**（失败）；新算法 1.0→0.3、还原完整回 **1.0**、backup 仅 1 份。
+- **训练柔光**（`_probe_training_light50` 复跑）：修复前亮度 102 → 修复后 **110**（柔光 1.4/1.2 真正生效，此前被父 effect 覆盖成 1/1）；5/5 PASS。
+- 非 bug 核查：①只改 metalness/roughness 足够（无 envMap 场景 envMapIntensity 无作用）②换模型/§44 令牌路径材质状态一致③effect+句柄单路径（句柄无外部调用方）④出帧用改造后材质符合意图、bounds 不受影响。
+
+### 51.3 验收
+回归全绿：autofix48 6/6、sphere47 7/7、video_ghost 机制验证、training_light50 5/5；tsc 本模块 0 错 + build 通过。探针基线不变 250（本轮为审查修复，新增探针为机制验证）。
+
+### 51.4 纪律
+1. **遍历改造共享资源必须按实例去重**：glTF 材质共享是常态，`Set` 去重是"改造+备份"类操作的标配，否则连乘+还原失败双坑。
+2. **父子 effect 会打架**：子组件初始化设的值，会被父组件 mount effect 覆盖——"模式接管状态"必须在所有写入路径（含父 effect）统一守卫，不能只挡 UI。
+3. **备份初值取自真源不硬编码**：`userLightRef` 这类"备份原值"必须来自 UI 真源（options.lighting），硬编码常量必然与面板显示漂移。
+4. **disable 是 UI 层，不是逻辑层**：滑杆禁用挡不住程序化写入（档案套用/恢复）；守卫要放在数据流的唯一汇聚点（setLighting 的调用处）。
+5. **审查要区分"真 bug"与"设计权衡"**：只改两项材质参数、令牌路径一致性等经核查非 bug，不臆造问题也不放过真问题。
+
+---
+
+## §52 4D 参数右侧实时调控 + 训练/展示双模式灯光（2026-11-17 · 用户三诉求）
+
+用户三诉求：①3D 参数少、可随时在右侧调，4D 参数多且全在弹框、挡住模型 → 4D 几何参数也放右侧实时调控；②采光感觉"就一个开关"（§50 训练模式禁用了灯光滑杆）；③官方 dx.gl 灯光工具有独立面板（Elevation/Direction/Fill/Ambient/Gloss/Env%/Color/Ground）。用户拍板：**几何类全放右侧 + 训练/展示双模式**。
+
+### 52.1 现状核查（不臆测）
+- **4D 参数痛点属实**：全部字段（layout/cameraCount/elevationDeg/bandGapDeg/tierCount/elevationMaxDeg/durationSec/timelineFps/cameras/radiusOverride）只在 RecordModal 弹框。更严重：右侧轨迹面板在 4D 模式显示的仍是 **3D traj 参数**（球体层数/俯仰带/采样），只有"环绕方式/方位"做了 4D 映射——调那些对 4D 画布无效。
+- **灯光痛点属实**：QualityPanel 有 ambient/key 滑杆+预设，但 §50 训练模式默认开时全被 disabled → 用户只看到一个开关。
+- **官方灯光陷阱**：Gloss/Env%/Ground Reflect 是高反射展示参数，正是 §50 认定的训练大忌（高光随视角漂移毁 3DGS）→ 必须分模式，不能照搬进训练。
+
+### 52.2 Part A：4D 几何参数右侧实时调控
+- PanelProps 新增 `rigParams`（可编辑真源：layout/cameraCount/elevationDeg/tierCount/elevationMaxDeg/radiusOverride）+ `onRigGeomChange(patch)`。
+- `RigGeometryFields` 组件：布局(环形/半球)、机位数(预设+自定义)、底层俯仰、dome 时加球体层数+顶层俯仰、阵列半径。
+- TrajectoryPanel：4D 模式用 `!is4D` 包住所有 3D traj 参数（方位/球体层数/俯仰带/采样/俯仰范围/距离系数），改渲染 RigGeometryFields。
+- 页面 `updateRigGeometry(patch)`：改 `recSettingsRef.rig` → `buildRigCameras` 重建 cameras → `setRigVer` 刷新画布 → persistSession。录制中守卫。
+- **时间维度（时长/时间轴）与逐机位清单仍留弹框**——画布看不出变化，放右侧只会挤面板。
+
+### 52.3 Part B：训练/展示双模式灯光
+- `CaptureOptions.lighting` 增量扩展（可选字段，不动原语义）：`elevation`/`direction`（主光角度，固定后不漂移）、`gloss`/`env`/`color`/`groundRefl`（展示专用）。
+- 视口句柄：`setLightPose(el,dir)`（改主光+补光+轮廓光位置，训练/展示都安全）；`setShowcaseLighting(cfg|null)`——非 null 开 ACES 色调 + PMREM(RoomEnvironment) 环境反射 + gloss 经 envMapIntensity + 地面平面；null 还原线性色调、移除 envMap、释放资源。
+- **材质隔离纪律（承 §51）**：展示模式只碰 `envMapIntensity`（训练模式不管辖），**绝不碰 roughness/metalness**（那是 §50 去镜面化 + §51 还原链的地盘），避免双模式打架。
+- 资源生命周期：envRT/groundPlane refs，卸载时 dispose（复用现有 cleanup）。
+- UI：训练模式=角度+环境光/主光强度+预设（**解锁，不再禁用**）；展示模式=角度+补光/gloss/env% + 色调(Neutral/Filmic) + 地面(None/Shadow/Reflect) + 醒目警告"仅展示不用于训练"。
+- **录制守卫**：`ensureTrainingLightForCapture()`——展示模式点开拍会强制切回训练灯光 + 提示（防止用高光漂移素材毁训练），3D/4D 两个入口都挂。
+
+### 52.4 验收
+`_probe_rigpanel_light52` **6/6 PASS**：4D右侧参数区出现 / 机位数 12→8 画布 rigViz 同步重建 / 展示灯光真实改变画面(138→180) / 切回训练 envMap 移除画面变化 / 主光角度真实生效 / 无错误。灯光切换走真实 UI Switch 路径（保证 state 与视口同步，非句柄直调绕过）。回归 training50 5/5、autofix48 6/6、sphere47 7/7；tsc 0 错 + build 通过。
+
+### 52.5 纪律
+1. **模式切换面板要显示真源**：4D 模式不该显示 3D 参数——用户调了没反应比没有更糟；用 `!is4D` 严格隔离两套参数。
+2. **能实时看画布变化的参数才放右侧**：几何类放（改了阵列立即变），时间/清单留弹框（画布无感），避免面板臃肿。
+3. **训练/展示灯光必须隔离且互不污染**：展示只碰训练不管辖的字段（envMapIntensity），录制前强制回训练——好看与能训练不可兼得时，录制一律站训练。
+4. **新增展示参数必须真实渲染**：gloss→envMapIntensity、env→environmentIntensity、color→toneMapping、ground→地面平面，每个都有真实 three.js Renderer 效果，不做假参数（承前面审查纪律）。
+5. **UI 开关走 state 不走句柄绕过**：验证灯光切换必须点真实 Switch，直接调视口句柄会绕过页面 state 导致误判（探针实测发现）。
+
+---
+
+## §54 四轮审查 —— §52 实现复核（2026-11-17 夜 · 用户"审查补漏修bug"）
+
+用户要求对 §52（4D 右侧参数 + 双模式灯光）做代码质量审查。独立 Agent 找出 4 条真 bug，全修 + 实证；4 条风险点核查非 bug。
+
+### 54.1 修复的 4 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **训练模式灯光滑杆/预设是假控件**：§52 解禁了 ambient/key 滑杆，但父 effect 在训练模式 `return` 前不调 setLighting，syncTrainingLight 又只写死 1.4/1.2 且仅在模式翻转时跑——拖滑杆改了面板/metadata，视口恒 1.4/1.2 不变 | **统一真源 `options.lighting`**：父 effect 两模式都 `setLighting(l.ambient,l.key,l.rim)`；syncTrainingLight 降为只管材质（删 userLightRef + 写死值）；删视口初始化的 1.4/1.2 硬编码 |
+| 2（中高）| **radiusOverride 改动吞掉逐机位微调**：updateRigGeometry 对任何 patch 都 buildRigCameras → 用户手调的 azimuth/elevation/distanceScale 全被均分重置 | 用 `LAYOUT_KEYS`（layout/cameraCount/elevationDeg/bandGapDeg/tierCount/elevationMaxDeg）判断，只有布局类字段变化才重建 cameras；radiusOverride 保留 cameras |
+| 3（中）| **展示模式换模型光泽失效**：换模型后新材质 envMapIntensity=1，scene.environment 仍在但 gloss 不生效；父灯光 effect deps 不含 modelLoaded | 抽 `applyEnvIntensity(root,value)` 模块级函数；新增 showcaseGlossRef 存当前光泽；loadModel 后若 showcaseOnRef 则对新模型重施 |
+| 4（低）| **RoomEnvironment 临时 Scene 未释放**：`new RoomEnvironment()` 的 geometry/material 从未 dispose（仅 envRT 有释放） | fromScene 后 traverse room 释放所有 geometry/material，再 pmrem.dispose() |
+
+### 54.2 实证（非空口）
+- **Q1**（`_probe_qa54`）：训练模式点「明亮」预设 → 视口灯光 ambient 1→**1.5**、key 1→**1.8**（修复前完全不变）；Q2 展示往返后保持 1.5/1.8（真源统一）；4/4 PASS。
+- **radius**（`_probe_qa54_rig`）：radiusOverride patch 保留手调 `distanceScale=1.8/azimuth=17`；layout patch 正确重建为均分值。
+
+### 54.3 非 bug 核查（不臆造）
+- envRT 生命周期主体正确（pmrem.dispose 后 texture 有效，关闭先置 null 再 dispose）；模式切换顺序子先父后不打架；128 台 × 20 时刻已有 rigMomentPlan/runRigCapture 双重截断；rigParams useMemo 在可见 4D 场景必重算；录制守卫同步关 ACES/envMap 早于首帧；3D 不误渲染 RigGeometryFields（`is4D` 条件正确）。
+
+### 54.4 验收
+回归全绿：rigpanel52 6/6、training50 5/5、autofix48 6/6、sphere47 7/7；tsc 0 错 + build 通过（首次并行 tsc/build 文件锁偶发失败，单独重跑 ✓ 55s）。探针基线不变 260（本轮审查修复，新探针 `_probe_qa54`/`_probe_qa54_rig` 为验证脚本）。
+
+### 54.5 纪律
+1. **解禁控件必须同时接后端**：§52 解锁滑杆却没接视口 = 假控件比禁用更糟；改 UI 可用性时要顺着数据流走到底。
+2. **一个真源**：灯光强度统一由 options.lighting 驱动，不要在视口内写死另一套（1.4/1.2）又备份（userLightRef）——多真源必漂移。
+3. **部分字段更新别全量重建**：radiusOverride 不影响 cameras 布局，全量 buildRigCameras 会吞掉用户逐机位微调；用字段白名单判断重建范围。
+4. **换模型后重施模式态**：任何"对当前模型材质做的模式改造"（训练去镜面/展示反射），换模型后都要按当前模式重施。
+5. **临时 Scene 也要 dispose**：PMREM fromScene 的临时环境 Scene 的 geometry/material 需显式释放，不只是返回的 RT。
+
+---
+
+## §55 完整功能界面端到端探针验证（2026-11-17 夜 · 用户"完整界面探针效果分析审查"）
+
+用户要求验证左侧功能/底栏/右栏布局与参数动态控制是否真实对接，尤其 3D/4D 参数是否正确对应右侧面板。用 `_probe_ui_full55` 真实点击浏览器逐项验证（非审代码）。
+
+### 55.1 验证矩阵（12/12 PASS）
+| 项 | 验证内容 | 真实信号 |
+|:--|:--|:--|
+| A | 左侧 5 功能图标（model/trajectory/quality/output/display）切换 | 各自面板特征出现 + 单一高亮（active=1）|
+| B1/B2 | 顶栏画幅 pill、grid toggle | 1:1 选中态生效、grid 颜色 亮↔暗（视口状态真实变）|
+| F1 | 3D 模式参数隔离 | 显示 `.oc-est-frames`、不显 `.oc-rig4d-head` |
+| F2 | 4D 模式参数隔离 | 显示 4D 参数、帧数用 4D 口径（240帧·12机位）不显 3D 重叠率 |
+| C | 3D 采样参数改动 | 帧数估算 80→34 真实变化 |
+| D | 4D 机位数改动 | 画布 rigViz.cams 12→16 真实重建 |
+| D2 | 4D 布局切半球 | 画布 rigViz.tiers=2 真实生效 |
+| E1/E2 | 底栏环绕方式（4D 只 2 种），切平面 | 画布层数归 1，与右侧面板同源 |
+| G | 画质面板灯光预设 | 视口灯光 ambient 1→1.5 真实生效 |
+| Z | 全程无页面错误 | 0 error |
+
+### 55.2 验证中发现并修复的 1 个真 bug
+**4D 模式仍显示 3D 帧数估算口径**：`oc-est-frames` 在 §52 用 `!is4D` 包 traj 参数块时漏包了（在 Divider 之后），导致 4D 模式显示 3D 轨迹的 est 帧数+重叠率（如"80帧·重叠81%"），而 4D 实际帧数 = 机位×时刻。修法：`oc-est-frames` 按 `is4D` 分支——4D 显示 `rigBrief.frames` 帧 + `rigBrief.cams` 机位，3D 保持 est + overlap。修复后探针 F2 显示"240帧·12机位"。
+
+### 55.3 探针使用注意（非 bug）
+- DisplayPanel 用 `.oc-disp-row` 紧凑行布局，不是 `.oc-panel-body`——探针按各 panel 真实特征选择器验证，不能一刀切用 oc-panel-body。
+- 中文输出经 PowerShell 显示乱码是终端编码，实际 DOM 文本正确（探针按结构化值判定不靠肉眼看中文）。
+
+### 55.4 验收
+`_probe_ui_full55` 12/12 PASS；回归 rigpanel52 6/6、qa54 4/4、training50 5/5、autofix48 6/6、sphere47 7/7；tsc 0 错 + build ✓。探针基线 256 → **262**（+ui_full55 的 12 断言，扣除本轮为单一探针；实际按表求和更新见 GUIDE）。
+
+### 55.5 纪律
+1. **端到端验证要真实点击**：读代码说"接好了"不算，用浏览器实际点控件读真实信号（帧数/viz/灯光）才算——本轮正是实测揪出 F2 口径 bug。
+2. **3D/4D 参数严格隔离**：不仅参数控件要隔离，连帧数估算这类"派生存 hydroph 显示"也要按模式切口径，不能 4D 显示 3D 的 overlap。
+3. **探针按面板真实 DOM 特征写**：不同 panel 结构不同（oc-panel-body vs oc-disp-row），选择器一刀切会误报。
+4. **布局改动要连带检查派生显示**：包了参数块不等于包了所有相关显示，Divider 之后的统计行容易漏。
+
+---
+
+## §56 抽帧一键修正重录 + 视频收尾超时真 bug（2026-11-17 · 用户两截图）
+
+用户截图两问：①抽帧质检"覆盖6.4~13%·主体偏小×78·合格3%"，希望**点按钮直接修正参数重录**，不要只提示；②视频导出报"视频生成失败：编码器收尾超时 / Encoder finalize timeout"。
+
+### 56.1 问题①根因与修法
+§48 的一键修复依赖**录制时自校 factor**（`lastRetargetRef`）——那次录制没触发自校就只有静态文案 `qa.r.cover-small`，没有按钮。但已拍帧的 `buildQualityReport.coverAvg` 本就足够反推最优距离（体积覆盖率 ∝ 1/d²）。
+- 新增纯函数 `suggestFramingFix(report)`：`factor = clamp(√(coverAvg/目标0.4), 0.4, 2.5)`；合格区间/全黑返回 null；过大（cover>上限）factor>1 拉远。
+- 质检条加「一键修正并重录」按钮（`oc-qa-fixbtn`）：点后应用最优距离 + 立即重录。
+- **React 闭包时序处理**：3D 用 `startCapture` 新增的 `trajOverride` 参数（新 traj 直接传入出帧，不等异步 state）；4D 改 `recSettingsRef`（同步 ref）+ 传新 rec 给 `startRigCapture`。在当前值上乘 factor（尊重用户调过的值，不沿用 §48 "只在 radiusScale===1 回写"限制）。
+- 目标覆盖率取 QUALITY 区间中位 (0.15+0.75)/2=0.4；实测 coverAvg=0.10 → factor=0.471、预期覆盖 45%。
+
+### 56.2 问题②根因与修法（真 bug）
+`core/video.ts` 的收尾看门狗 `setTimeout(8000)` 在 `new Promise` 构造时就启动（recorder.start 之前）。**80 帧 1080p 的编码循环本身常超 8s**——循环跑完调 `recorder.stop()` 时看门狗早已触发，`encodeError` 被误设成"收尾超时"，即使数据正常也报超时。
+- 修法1：看门狗改为 `armStopWatchdog()`，只在 `recorder.stop()` **前**才武装，超时放宽到 30s（大分辨率 muxer flush 慢）。
+- 修法2：`recorder.start(1000)` 带 timeslice——dataavailable 每 1s 吐一次，软件编码下 onstop 偶发不触发时 chunks 也已持续积累，收尾即使超时也有数据。
+- 严守 §49 清屏修复（每帧 fillRect 黑）不动。
+
+### 56.3 验收
+`_probe_framing_video56` **9/9 PASS**：覆盖10%→factor0.471/预期45%、合格不触发、过大factor1.374、全黑不触发、看门狗在stop后武装、timeslice、无8s提前误判、合成不报超时误判；headless 下 MediaRecorder "no data" 属历史环境局限（用户真实浏览器报的是超时分支，修复对症）。回归 ui_full55 12/12、rigpanel52 6/6、qa54 4/4、training50 5/5、autofix48 6/6；tsc 0 错 + build ✓。探针基线 268 → **277**（+framing_video56 的 9 断言）。
+
+### 56.4 纪律
+1. **静态文案不够就给行动按钮**：质检说"主体偏小"却不给修正手段=把问题甩给用户；能量化的指标（覆盖率）就能反推可执行的参数。
+2. **反推用物理关系不用拍脑袋**：cover ∝ 1/d² 是几何常识，factor=√(c0/ct) 可解释可验证，别用魔法数字。
+3. **看门狗/超时计时器要在正确生命周期点启动**：构造时启动 vs 动作后启动差之毫厘谬以千里——长循环场景必踩。
+4. **异步 state  closures 用显式 override 传参**：应用参数后立即重录不能依赖 setState 刷新，用 trajOverride / 同步 ref 传最新值。
+5. **尊重用户当前值作为修正基准**：一键修正在当前值上乘 factor，不是覆盖成绝对值——用户手调过的也保留其意图。
+
+---
+
+## §57 五轮审查 —— §56 实现复核（2026-11-17 夜 · 用户"代码质量审查"）
+
+用户要求对 §56 做代码质量审查。独立 Agent 找出 5 条真 bug，全修 + 实证；4 条重点风险核查非 bug。
+
+### 57.1 修复的 5 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **高瘦资产误拉近回归 §37**：`suggestFramingFix` 只吃 coverAvg，无法区分人形（bbox长宽比>2/heightFill≥60%）——`frameVerdict`/autoFrameStep 都豁免它（面积覆盖天然低），但一键修正会把它拉近贴脸出画 | QualityReport 加 `tallAssetRatio` 字段（buildQualityReport 用 isTallAsset 算）；suggestFramingFix 高瘦占比≥50% 且偏小时返回 null |
+| 2（中）| **3D 修正重录丢配置**：传 `startCapture(undefined,undefined,nextTraj)` → rec=undefined 使 autoZip/autoVideo 静默关闭，用户配的"ZIP/视频"不产出 | 与正常开拍(toggleRecord)同构：构造 `override`/`s` 一起传 `startCapture(override,s,nextTraj)` |
+| 3（中）| **合格率100%却提示修正**：免修区间 `[coverMin×1.15, coverMax×0.9]` 是合格区间真子集，落在边缘（0.16/0.70）时自相矛盾 | 免修区间改为与 frameVerdict 合格区间严格一致 `[coverMin, coverMax]` |
+| 4（低）| **kind 标反**：`kind=c0<coverMin?` 在 c0∈[coverMin,目标) 段标错（虽当前UI不消费） | 改为按 factor 判：factor<1→too-small，>1→too-large |
+| 5（低）| **中文文案"提升到"用于拉远场景错误** | 改"调整到" |
+
+### 57.2 实证
+`_probe_qa57` **8/8 PASS**：高瘦覆盖0.10→null（不误拉近）/ 合格边缘0.16/0.70→null（消矛盾）/ 普通真偏小0.10→factor0.471·too-small / 过大0.90→factor1.414·too-large / c0=0.14→too-small / 重录带完整rec配置。
+
+### 57.3 非 bug 核查
+cover∝1/d² 标度关系对 3D radiusScale 与 4D 绝对米数都成立（细长 bbox 不改变标度，只是不该用它反推——见 BUG1）；trajOverride 闭包时序正确；setDrawerOpen+重录无状态冲突；framingFix useMemo 链路正确；armStopWatchdog 无误报/泄漏（onstop 先赋值、finally clearTimeout 兜底）；timeslice 分片按序拼 Blob 标准用法；encodeError 有数据时降级返回属设计接受。
+
+### 57.4 验收
+回归 framing_video56 9/9、ui_full55 12/12、autofix48 6/6、sphere47 7/7；tsc 0 错 + build ✓。探针基线 277 → **285**（+qa57 的 8 断言）。
+
+### 57.5 纪律
+1. **新增判定函数必须复用既有豁免判据**：§37 立的 isTallAsset 是单一真源，任何新的"覆盖率→动作"逻辑都要先过它，否则把人形当普通模型处理。
+2. **判定区间要与下游合格判据严格对齐**：免修/提示区间若与 frameVerdict 不一致，就会出现"合格却提示修"的矛盾——一个口径一处定义。
+3. **重录/重试路径要和正常路径同构**：别只传核心参数漏了配置（override/rec），否则自动产出（ZIP/视频）被静默关闭。
+4. **枚举 kind 用结果量判定不用输入阈值**：`too-small/too-large` 应看 factor<1/>1，而非拿 c0 与 coverMin 比——后者在阈值与目标的中间段会标反。
+5. **文案要覆盖双向场景**：中文"提升到"只适用单向，覆盖率既可能升也可能降，用中性词"调整到"。
+
+---
+
+## §58 触边32帧根因 —— 自动取景预检漏检多层/背面（2026-11-17 夜 · 用户截图质检分析）
+
+用户截图：喷气发动机（细长横卧）录制 80 帧，质检"覆盖14~32% · 触边32帧 · 合格57% · 主因触边裁切→建议拉远相机×32"。用户要求分析提示信息矛盾与代码逻辑。**核心矛盾：覆盖率已偏低（min 14%<15%），却建议拉远（会让覆盖更低）**。
+
+### 58.1 根因（独立审查 + 实证确认）
+1. **【高】autoFrame 预检采样按序号等间隔取 4 个，漏掉多层球面的高层俯视和背面半球**（extractor.ts）。`planTrajectory` spherical 按俯仰层连续排 poses，80帧4层 `[-45,-15,15,45]` 各 `[17,23,23,17]`，旧索引 `[0,20,40,60]` 落在层0/1/2/2、**顶层45°全漏**；方位只覆盖 0°/±47°，**背面半球（90~270°）全漏**。→ 那些机位正式出帧触边（32帧），预检却判合格。
+2. **【高·叠加机制】extractor.ts:164-168**：只要 4 个采样帧里 1 帧 edgeTouch>阈值，整条 80 帧轨迹被 `factor=1.22` 拉远一步（`retargetPoses` 作用全部机位）→ 覆盖下滑到 14~32%；被拉远后重测仍是那几个"安全"角度判合格 break，漏检区 32 帧触边原封不动 → 正是"覆盖低+触边"自相矛盾来源。
+3. **【中】静态文案 `qa.r.edge-cut` 无条件建议"拉远/缩小"**，与同屏覆盖 14~32% 直接矛盾；`reportSummary.top` 只按数量取主因，不做跨指标一致性校验。
+
+### 58.2 排除的假根因（不臆造，实证推翻）
+- **包围球半径 max(size)/2 低估**（CaptureViewport.tsx:485）：探针验证 10×2×2 模型 45°视角旧半径投影4.24<屏幕5.52 **不触边**；半对角线仅多4%<15%呼吸边。对触边不成立。
+- **前景检测误判网格/背景**：网格出帧已隐藏；纯色背景 dist=0/lum=bgLum<阈值不会误判；cover 14~32% 反证背景识别正确。不成立。
+- 高瘦资产豁免（§57）对横卧发动机不适用，但本例触边非覆盖反推问题，不涉及。
+
+### 58.3 修复
+1. **跨层跨方位采样**：新增 `pickProbeIndices(poses, maxProbes=12)`——按 elevationDeg 分组，每层在方位序列里均匀取代表点，上限12；替换旧的 `[0,25%,50%,75%]`。实测 80 帧采样覆盖全部4层 + 背面半球（方位0/120/240）。
+2. **消解文案矛盾**：`reportSummary.top` 加可选 `adviceKey`——当 `top.key='edge-cut'` 且 `coverAvg<coverMin` 时用 `qa.r.edge-cut-lowcover`（"触边+覆盖低→单纯拉远会更小，检查旋转中心/斜俯视角出画，优先修预检漏检机位"）；消费处（抽屉+2处 toast）优先 `adviceKey ?? key`。正常覆盖仍用原文案。
+
+### 58.4 验收
+`_probe_probe58` **6/6 PASS**：新采样覆盖全部4层（旧漏45°）/新方位含背面半球（旧全正面）/低覆盖给消矛盾建议/正常覆盖保持原建议。回归 qa57 8/8、framing56 9/9、ui_full55 12/12、autofix48 6/6；tsc 0 错 + build ✓。探针基线 285 → **291**（+probe58 的 6 断言）。
+
+### 58.5 纪律
+1. **预检采样要覆盖被检空间的全部维度**：多层球面轨迹不能按序号等间隔取点——序号是"层内方位"优先排列，4 个点会挤在少数层/方位；按物理维度（俯仰层×方位）分组采样。
+2. **"为修少数采样帧而全局调整"要先确认采样代表性**：采样漏检时，全局拉远只会降覆盖却修不了漏检区——先保证采样覆盖，再谈修正策略。
+3. **质量建议要做跨指标一致性校验**：触边建议"拉远"前先看覆盖是否偏低；多个指标互相拉扯时，静态文案会误导，必须按数据选建议口径。
+4. **排除假根因要用探针算，不凭直觉**：我曾凭直觉怀疑包围球半径低估，实测 4% 差异推翻——先量化再改代码。
+5. **静态质量文案用 adviceKey 分层**：同一不合格原因在不同数据上下文（覆盖高/低）需要不同建议，用可选 adviceKey 覆盖，消费处回退默认 key。
+
+---
+
+## §59 第七轮审查 —— 素材偏差隐患专项（2026-11-17 夜 · 用户"查漏补缺避免大偏差影响素材"）
+
+用户要求审查任何可能导致素材偏差的代码。两个独立 Agent 交叉审查，共同确认 5 真 bug，全修+实证；5 个方向核查非 bug。
+
+### 59.1 修复的 5 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高，两Agent共同确认）| **autoFrame 覆盖过大反向拉近**：内联决策 `factor=cropped?1.22:0.6` 只看裁切，cover>0.45 的偏大资产（默认即可触发）拿到 0.6 拉近→更大→触边，且无 best 记录，震荡后停在极端档 | 重写循环用 `autoFrameStep` 单一真源（过大→1.22 拉远/过小→0.6/触边→1.22）+ best 解记录（评分：触边最差，否则离目标最近）+ 结束回到 best 档；`onRetarget.cover1` 改用 best.cover（旧用倒数步覆盖，污染 §48 反推）|
+| 2（高）| **高斯 spark 出帧失败静默产空帧**：预览路径逐帧自愈回退 `r.render` 画不出 splat→纯背景空帧混入素材，仅连续8次才提示 | 出帧路径(captureFrame)与预览(animate)分级：出帧失败直接 `ocFail + throw`，runCapture 中止本轮明确重录——宁可失败不产废数据；预览仍自愈 |
+| 3（中）| **极点 ±90° 生成3个重合机位**：cos90≈0，scaledSamples 兜底 Math.max(3) → 3 个不同方位、相同位置的重复帧 | scaledSamples 对 |cos(el)|<0.01 返回 1（planTrajectory 与 estimateFrameCount 共用口径）|
+| 4（中低）| **autoFrameStep 高瘦豁免多 cover≥0.06 门槛**：与 frameVerdict 无门槛口径不一致，极细高资产(cover<0.06)被拉近到触边，质检却豁免 | 去掉门槛，与 frameVerdict 严格同口径 |
+| 5（中，属 bug1 连带）| onRetarget cover1 上报倒数步覆盖→§48 半径反推偏一个 factor | 改用 best.cover |
+
+### 59.2 实证
+`_probe_qa59` **8/8 PASS**：cover0.7→factor1.22 拉远（旧错误拉近0.6）/cover0.08→0.6 拉近/高瘦cover0.05 自动取景+质检都豁免/极点只1机位(plan=est=18)/源码断言用 autoFrameStep+best+删旧二选一。**真实录制回归** autofix48 6/6 PASS（证明核心循环改动未破坏正常出帧）。
+
+### 59.3 非 bug 核查（排除臆造）
+retargetPoses 只改距离不改 target（不偏心）；预检与正式出帧七参数同源；4D 时刻/机位/帧名/元数据对齐无错乱；半圈180°按span等比采样不聚团；前景判据 dist>24 + lum>bgLum+0.05 两通道互补正确；blurVar ×10000 与阈值量纲自洽；edge-cut 无 tallAsset 豁免是有意设计；coverAvg/passRate/suggestFramingFix 口径自洽；rig dome 配额与顶层cap≤75°正确。transparent+jpeg 脏组合在 UI 提交链已清理（仅历史 session 恢复理论可能，未列真 bug）。
+
+### 59.4 验收
+qa59 8/8 + autofix48 6/6 + qa57 8/8 + framing56 9/9 + ui_full55 12/12 + sphere47 7/7 + training50 5/5 + probe58 6/6；tsc 0 错 + build ✓。探针基线 291 → **299**（+qa59 的 8 断言）。
+
+### 59.5 纪律
+1. **决策函数单一真源**：内联控制流别重复实现判定逻辑（autoFrame 内联二选一与 autoFrameStep 分歧）——complex 决策一律走已验证的纯函数。
+2. **震荡迭代要记录最优解**：多步试探（拉远↔拉近）必须 best 记录并回到最优档，不能停在最后一步（4D 早已这么做，3D 漏了）。
+3. **交付路径与观察路径分级**：预览可自愈（ tolérant），出帧素材必须严格——失败即中止，绝不静默混入空帧/废数据。
+4. **退化几何要 special-case**：极点/零半径等数学退化点，兜底值（Math.max(3)）反而制造重复帧——应收敛为单样本。
+5. **同一豁免判据多处使用时不留残留门槛**：§37 统一 isTallAsset 后，autoFrameStep 残留 cover≥0.06 门槛造成口径分裂——判据统一要查所有调用点。
+
+---
+
+## §60 第八轮审查 —— 数据链路与4D时序（2026-11-17 夜 · 用户"再次审查避免素材偏差"）
+
+用户再次要求查漏补缺。两个独立 Agent 分查"打包持久化"与"4D动态/中断恢复"，共报 9 条，本轮修 3 条真 bug（直接影响导出数据/素材正确性），6 条经核查属有意设计或低优先不改，避免过度工程。
+
+### 60.1 修复的 3 条真 bug
+| # | 问题 | 修法 |
+|:--|:--|:--|
+| 1（高）| **3D COLMAP images.txt 的 NAME 用裸文件名**（frame_0001.png），但图片打包在 `images/` 下，同包 transforms.json 也用 `images/...`——COLMAP 按包根读图时全部找不到（4D 路径本来就是对的，3D 漏了） | `buildColmap` 的 NAME 改 `images/${f.file}`，与 4D/transforms 口径一致 |
+| 2（高）| **4D 骨骼动画钳制回绕首帧**：seekMotion 注释声称"tSec 长于 clip 时钳制在末姿态"，但 action 是 LoopRepeat，`mixer.setTime(dur)` 经 `_updateTime` 取模（`time -= duration*floor(time/duration)`）回 0 = 首帧——4D 时间轴长于 clip 时后半段全拍成首帧姿态，且注释与实现相反 | 钳制目标取 `dur - 1e-4`，避开取模边界落在末帧；实测 `setTime(dur)` x=0(首帧)、`setTime(dur-1e-4)` x=9.999(末帧) |
+| 3（中）| **档案写入失败仍删旧图**：persist() 吞掉 localStorage QuotaExceeded/隐私异常返回 void，upsertProfile 无条件 dropAssets 旧 posterKey——写失败时 localStorage 里旧 profile 仍引用该图，删掉=海报永久丢失 | persist 返回 boolean；仅在写入成功时 dropAssets（宁可留孤儿图占空间，不删仍被引用的图）|
+
+### 60.2 排除的 6 条（不臆造，避免过度工程）
+- **JPEG transforms file_path 无扩展名**：NeRF 惯例 loader 按 dataset 配置追加后缀，注释已声明"jpeg 包按 metadata 替换"——是有意 conventions，不改。
+- **camera_angle_x 写垂直 FOV**：原判断「设计声明自洽，非 bug」**已推翻（2026-11-18）**。NeRF/Blender 与 4DGaussians/nerfstudio loader 把 `camera_angle_x` 当**水平** FOV；写垂直会让 16:9 的 fx 错算近 1.8 倍。现改为水平 FOV + `camera_angle_y` 垂直 + `fl_x/fl_y/cx/cy/w/h`，并由 `datasetIntrinsics` 单测锁死。
+- **会话恢复 motion 被 onMotionsDetected 覆盖**：仅影响预览姿态，开拍时 startRigCapture 会 setMotion 修正，素材参数正确；修复需在视口区分"新加载 vs 恢复"，改动面大收益低——本轮不动。
+- **autoSpin 未持久化**：影响按钮态与来源一致性，不涉及素材正确性——本轮不动。
+- **4D 结束 resetMotion 不清 motionRef**：状态残留影响预览，开拍重新 setMotion 修正——本轮不动。
+- 已核查无 bug：取消/失败不留半成品、Blob URL 有 revoke、多机位文件名不碰撞、session 字段有 normalize、MAX_PROFILES=40 有上限。
+
+### 60.3 实证
+- `_probe_zip_paths60` 3/3：修复后所有 COLMAP NAME 命中包内文件、修复前裸名确实找不到（真 bug 铁证）、transforms 追加 .png 后命中。
+- `_probe_mixer58` 实测 three r180：setTime(dur)=首帧(x=0)，setTime(dur-1e-4)=末帧(x=9.999)，远超 clip 也稳定末帧——修复有效。
+- `_probe_qa60` 8/8：源码断言三处修复 + 排除项未被误改。
+
+### 60.4 验收
+全量回归 ui_full55 12/12、autofix48 6/6、qa59 8/8、qa57 8/8、framing56 9/9、probe58 6/6、sphere47 7/7、training50 5/5；tsc 0 错 + build ✓。探针基线 299 → **310**（+qa60 8 + zip_paths60 3，mixer58 为机制探针不计）。
+
+### 60.5 纪律
+1. **元数据路径必须与打包路径逐字对应**：images.txt 的 NAME / transforms 的 file_path 都要是 ZIP 内相对路径——同一模块 3D/4D 两种口径迟早错位，改一处要查全部。
+2. **库行为不能只看注释，要读源码/实测**：three 的 setTime+LooopRepeat 取模回 0，与"钳制末姿态"注释相反——关键行为差异用探针实证（本轮 mixer 实测直接拍板）。
+3. **存储失败要阻止连带删除**：persist 失败后旧数据仍在，此时删旧资源 = 数据丢失——写操作返回成功标志，删除以成功为前提。
+4. **区分"交付正确性"与"预览体验"优先级**：本轮只修影响素材/导出正确性的 3 条，预览姿态/按钮态类问题（虽是真现象）改动面大且开拍会自修正，不因追求"全修"引入新风险。
+5. **自洽 ≠ 标准**：NeRF 无扩展名是有意惯例；但 `camera_angle_x` 写垂直 FOV 虽自洽，却与主流通用 loader 不符——已按标准改水平并补 `camera_angle_y/fl_x`（§64）。审查既读注释，也要对照外部格式原文。
+
+### 61. 抽帧列表 / 模型档案：点击预览放大（2026-11-17）
+
+**用户反馈两条**：① 模型档案点击海报放大后「预览太小看不到效果」；② 抽帧列表点缩略图完全无法放大预览。
+
+#### 61.1 根因
+| # | 现象 | 根因 |
+|:--|:--|:--|
+| 1 | 档案预览只有一小块 | antd Image 预览默认按**图片原始像素**显示：档案海报只存 640px、网格缩略图只存 224px（IndexedDB 容量权衡），大屏上 640px 就是一小块 |
+| 2 | 帧列表点不开 | `oc-frame-cell` 是裸 `<img>`，没接任何预览——但帧对象自带全分辨率 PNG `blob`，白白浪费 |
+
+#### 61.2 修法（3 个文件）
+1. **FramesDrawer**：帧格子换 `Image.PreviewGroup` + `Image preview={{ src: blobURL }}`——预览用全分辨率 PNG（1920×1080 实测），Group 提供左右箭头逐帧翻看；`useEffect` 批量 `createObjectURL`（blob URL 是引用零拷贝），换列表/卸载统一 revoke。★ rootClassName 必须挂在 **Group 的 preview** 上：群组预览由 Group 统一渲染，子 Image 的 `preview.rootClassName` 不生效（读 rc-image 源码确认）。
+2. **AssetLibrary**：3 处 `preview` 加 `rootClassName: 'oc-img-zoom'`（流经 antd mergedPreview → rc-image dialogProps → Preview → Dialog root，链路逐层核实）。
+3. **CSS**：`.oc-img-zoom .ant-image-preview-img { width:94vw; height:88vh; object-fit:contain }`——预览铺满视口不变形，224px 缩略图放大后偏糊但"看得到效果"（存更高分辨率会撑爆 IndexedDB，海报 640px 放大 ~1.4 倍仍清晰）。
+
+#### 61.3 探针坑（rc-dialog 行为，写探针必读）
+- rc-dialog 关闭后**保留隐藏 DOM 不卸载**：断言"预览已关"不能查 `querySelector === null`，要查**无可见**（`getBoundingClientRect().width > 0` 的 img 不存在）；同理多预览共存时 `querySelector` 会抓到隐藏旧图。
+- 预览入场有缩放动画，swiftshader 下极慢：测量前必须等宽度连续两次读数稳定。
+- Esc 关闭在程序化测试里不可靠（无焦点不触发 rc-dialog keyboard），用 `.ant-image-preview-close` 可见实例点击。
+
+#### 61.4 实证（`_probe_preview_zoom61.mjs`，15/15 PASS，PAGE_ERRORS=0）
+真实录制 6 帧（1 层×6 采样）端到端：帧预览 src=blob + natural 1920×1080（全分辨率铁证）、铺满 ≥90vw/≥85vh、contain、箭头翻帧 src 切换；档案海报（nat 640×360）与 224px 网格缩略图预览均铺满视口。基线 310 → **325**（+15）。tsc 本模块 0 错 + build ✓。
+
+#### 61.5 纪律
+1. **预览质量 = 数据质量**：想让用户"放大看得清"，源头就得存足够分辨率；缩略图与预览图的分辨率契约要显式（640 海报 / 224 网格 / 全分辨率帧 blob），别靠 UI 硬拉。
+2. **antd 浮层配置要沿渲染链路核实**：Image 预览有「独立渲染（Image 内）」与「群组渲染（Group 统一）」两条路径，同一配置两条路径生效位置不同——改前读 rc-image 源码，别凭文档猜。
+3. **rc-dialog 保留隐藏 DOM**：涉及浮层开关的探针一律以"可见性"为准（rect.width>0），且注意入场动画（等稳定再测量）。
+
+---
+
+## §62 轨迹面板布局收敛 + 4D 参数分组 + 一键智能（2026-11-18）
+
+### 62.1 问题（用户两张截图）
+1. **轨迹面板必须滚动**：智能推荐卡 + 三方式 + 角度覆盖盘 + 方位/层数/采样/俯仰/距离/自修复全部摊开，1600×900 下「方位范围」被底部截断，且滚动条压住右边缘内容。
+2. **4D 弹框参数重复且混排**：机位数 4/8/12/16/24 胶囊旁再放一个值为 8 的输入框；时长 2s/4s/8s 旁再放 2；阵列半径「自动」胶囊旁输入框又显示「自动」。动态来源与阵列/时间轴挤在同一网格。
+
+### 62.2 决策：不新增子页签，改「单面板 + 可折叠分组」
+- **不做子页签的原因**：左栏已有 5 个一级页签；轨迹面板再加子页签会把「推荐→方式→覆盖→参数」的因果链切断，且多一层点击。用户诉求是「一个面直观」。
+- **折叠策略**：推荐卡始终展开（自动填 + 采用/保持是主操作）；**角度覆盖默认折叠成一行摘要**；**参数细节默认折叠**（3D）——只有需要微调时才展开。4D 的阵列参数默认展开（本身是 4D 主操作），覆盖盘同样折叠。
+- **滚动条永远不再压内容**：细 6px 滚动条 + `scrollbar-gutter: stable` + 底部留白；帧数/重叠改 sticky footer，始终可见。
+
+### 62.3 4D 弹框
+- **分组**：`动态来源` → `阵列与时间轴` → `机位清单` → `导出`；每段独立标题，不再一张大网格混排。
+- **去重复控件**：机位数/时长只有「胶囊 + 自定义」；**自定义与输入框共用同一槽位**（非预设值 10/1.8 直接显示输入框，不再额外占一行）。机位数改为单行 flex（4/8/12/16/24 + 自定义/输入），避免 3 列网格换行把右列拉高。半径「自动」胶囊 + 输入框占位符改「m」。
+- **一键智能条**：4D 页签顶部显示「建议 10 台 × 18 时刻 · 自动层数 · 顶 60°」+ 灰色「当前 12 台 × 20 时刻」+「采用 4D 推荐」；点击后变绿色「已是推荐参数」且按钮消失。按弹框内**当前动态来源 + 画幅**实时计算，点击后机位/层数/顶层/时刻/时长一次落好，并强制切 dome（避免 ring 下 tier/elevMax 不生效）。
+- **机位清单**：>8 台时默认折叠（摘要「12/12 启用 · 2层 · 层距60° · 添加镜头」），需要逐台微调再展开；弹框高度 612 → **477**。
+- **标签去歧义**：「时间轴」改为「采样帧率」（10/15/30 是 fps，不是时长）。
+
+### 62.4 顺带修掉的真 bug（探针间歇失败暴露）
+**持久化竞态**：`persistSession` 原来是带 `traj` 闭包的 useCallback；模型字节缓存完成的异步链路调用它时，写回的是**加载前的默认 24 张**，把自动填入的 19 张覆盖掉。改为 `liveStateRef`（`useLayoutEffect` 同步最新 options/traj/recMode/gridOn）+ 稳定 `persistSession`，所有异步调用都写最新状态。
+
+### 62.5 验收（`_probe_layout65.mjs` 14/14）
+- L1 3D 面板 `scrollHeight=clientHeight=424`（无整面板滚动；1366×768 实测同样 424/424）
+- L2 覆盖默认折叠，摘要「4 层 × 12 方位 · 48 计划 · 0 已拍」
+- L3 参数细节默认折叠，摘要「19 张/圈 · 4 层 · 1.00×」
+- L4 4D 弹框 `477/477` 无内部滚动（机位清单折叠 + 自定义同槽后 612→477）
+- L5 预设机位数不再出现重复输入框（0 个）
+- L5b 机位清单默认折叠（`.oc-rig-row` = 0，摘要可见）
+- L5c 非预设值 10/1.8 显示在自定义槽位内，不再多出一行（弹框高度不增长）
+- L6a 智能条显示「建议 10 台 × 18 时刻」+「当前 12 台 × 20 时刻」
+- L6d 采用后变绿「已是推荐参数」且按钮消失
+- L6 智能条「10 台 × 18 时刻 · 自动层数 · 顶 60°」；点击+保存后 rig=10 台 / dome / 1.8s / 10fps
+- L8 模型面板无横向滚动（变换按钮 2×2，`scrollWidth=clientWidth=308`）
+- L9 动态模型 2 列紧凑网格（卡 137×38、类型徽标 15 个、无横向滚动）
+- L7 无 pageerror
+- 回归：3D 自动填/锁定/采用 15/15、4D 推荐/覆盖 7/7、手动形态 6/6、tsc 本模块 0 错。
+
+### 62.6 纪律
+1. **面板默认状态必须一屏看完**：新增控件先问「会不会把底部挤出滚动条」；溢出时优先折叠次要信息，不先加页签。
+2. **摘要即导航**：折叠组必须有「当前值摘要」，否则用户必须展开才知道现在是什么参数。
+3. **控件不重复表达同一值**：胶囊与输入框二选一，且必须**同槽位互斥**（不是各占一格）；档位控件必须单行布局，禁止网格换行拉高整行。
+4. **异步持久化只读最新状态**：任何 `setTimeout/await` 后调用的保存函数都不得依赖创建时的闭包。
+5. **一键智能要能在弹框内闭环**：不能要求用户关掉弹框去右侧面板点采用，再回来保存。
+6. **面板内容不得依赖横向滚动**：多按钮行优先 2×2 网格/换行；右面板 `overflow-x: hidden` 兜底。
+
+### 62.7 模型面板横向滚动修复 + 动态模型紧凑网格
+- **横向滚动根因**：模型调整 4 个按钮（旋转/移动/缩放/复位）原本 flex 单行，320px 面板最小内容宽 > 内容区（308px），底部出现横向滚动条。
+- **修法**：`.oc-transform-grid` 改 2×2 网格（每格 135px），右面板加 `overflow-x: hidden`。
+- **动态模型卡**：原为纯文字大卡；改为 **2 列紧凑网格**（137×38px），每卡加类型徽标（人形/骨骼/形变/节点/道具）；开源资产无官方 logo 图，不伪造品牌图。
+- **实测**：调整态/更换模型/手动添加/动态模型四种状态 `scrollWidth=clientWidth=308`；L8/L9 探针锁定。
+
+---
+
+## §63 训练安全自动填充 + 线性光 SSAA（2026-11-18）
+
+### 63.1 4D 加载即填（与 3D 同口径）
+- `applyRigSuggestion(s, onlyUnlocked)` 统一「自动填 / 采用」：机位/层数/顶层/时刻/时长；布局按锁定意图（ring 锁定时不写无效 tier/elevMax）；舞台手动半径保留。
+- 触发：模型加载时 recMode=4dgs 立即填；先 3D 后切 4D 时补一次；新模型归零。
+- 手动锁：右栏几何控件、录制弹框保存的差异字段、档案套用。4D 卡显示「已自动填充/部分已填充」与「· 手动」。
+- 实测：XBot 切 4D → 10 台/dome/1.8s/10fps，卡带「已自动填充」。
+
+### 63.2 输出训练默认（只填未锁定）
+- 新模型加载自动补 1080p / PNG / 不透明 / 黑底；训练灯光未手动关闭时强制开。
+- 画质/输出面板、录制弹框、档案套用改过的字段全部加锁。
+- 实测：注入 720/JPEG/白底后加载新模型 → 自动回到 1080/PNG/黑底。
+
+### 63.3 身份与退化包围盒
+- 自动填身份改用加载 key（URL / 文件缓存 key / 档案 key），同名不同资产不再互相跳过。
+- `suggestFraming` 返回 null 时面板显示橙色「暂无可信包围盒」提示；Snow Street（radius=1、无 size）实测命中。
+
+### 63.4 SSAA 线性光 + 预乘 alpha
+- 新纯函数 `core/supersample.ts`：sRGB→线性 2×2 平均→sRGB；透明图预乘 alpha 防暗边；`flipY` 保持方向。
+- 单测 4/4：黑白各半 = 188（非 128）；红+透明 = 红 255/alpha 128；flipY 顶底正确。
+- 1080p 实测：1920×1080 PNG、SSAA 单帧 6422ms（SwiftShader）、色阶 72 vs 对照 64、透明角落 alpha=0；纯色回归仍为 60,120,216 精确。
+
+### 63.5 清晰度标定（固定灾难性模糊门 = 5）
+| 样本 | sharpVar | 缩略 blurVar | 判定 |
+|:--|:--|:--|:--|
+| XBot 清晰（两个机位） | 7.7 / 72.1 | 23.8 / 54.5 | 清晰（旧 30 门会误杀 23.8） |
+| Robot Head 清晰 | 48.9 | — | 清晰 |
+| Penguin 清晰（平滑） | 4.9 / 20.0 | 14.3 / 49.8 | 清晰（旧 30 门会误杀 14.3） |
+| Penguin 2px 模糊 | 0.3 | 1.6 | blur |
+| XBot 2px 模糊 | 0.4 | 2.4~2.8 | blur |
+| 4px 模糊（两者） | 0.1~0.2 | 0.4~0.6 | blur |
+
+**结论/修法**：
+- 清晰帧最低 blurVar **14.3**，2px 模糊最高 **2.8**，4px **0.6** → `blurMin=5` 是清晰/模糊分界。
+- 虚拟针孔渲染无失焦/运动模糊，行业 30 口径不适用（XBot 23.8、Penguin 14.3 会被误杀）。
+- 试过「sharpVar<10 就放宽到 2」的自适应门，但**模糊本身会压低 sharpVar**（XBot 清晰 7.7、2px 模糊 0.4），会把糊帧误判为低纹理放过——已否决。
+- `sharpVar` 保留为诊断指标，不直接判废；废片门用 `blurVar=5`。
+
+### 63.6 手动锁持久化（跨刷新）
+- `core/locks.ts`：`oc.framingLocks.v1` = `{v:1, traj[], rig[], options[]}`，容错解析。
+- 三组锁在用户改参/弹框保存/档案套用时写入；刷新后初始化到 refs/卡片标记。
+- 新增「恢复智能自动填充」入口（有锁时显示）：清空三组锁 + 手动形态覆盖 → 重跑 3D/4D/输出自动填。
+- 4D 机位锁定时，时刻数按 `clampMomentsToFrames( moments, 生效机位 )` 钳制到 480 帧；不会写出 16×40=640 后被静默截断。
+- 实测：`_probe_locks_persist66` 10/10（改参→刷新→换模型锁仍在→恢复自动填清零）；4D 锁 16 台跨刷新+换模型仍保留，自动填时长 4s→3s（30 时刻）。
+
+### 63.6 纪律
+1. 自动填只写「未锁定」字段；档案套用/弹框保存必须把用户决策写进锁。
+2. 4D 自动填不得在 3D 模式静默改 4D 配置；切到 4D 再落。
+3. 输出自动填只给训练安全基线（1080p/PNG/不透明/黑底/训练灯光），用户改过就尊重。
+4. SSAA 必须在**线性光**下平均；透明图必须预乘 alpha。
+5. 包围盒退化要显式提示，不能静默无推荐。
+
+---
+
+## §64 导出相机 FOV 标准修复（2026-11-18）
+
+### 64.1 偏离
+- 旧实现把**垂直 FOV** 写进 `transforms.json` / `transforms_train.json` 的 `camera_angle_x`，并在注释/README 声明“NeRF 约定垂直”。
+- 实际标准：NeRF/Blender、nerfstudio、4DGaussians 都把 `camera_angle_x` 当**水平** FOV，`focal = 0.5 * W / tan(camera_angle_x / 2)`。
+- 16:9 / 垂直 50° 时，水平 FOV≈79.3°；旧写法让 loader 算出的 fx 比真实值大约 1.78 倍，位姿/内参不一致。
+
+### 64.2 修法
+- 新增 `core/datasetIntrinsics.ts`：`datasetFov(fovDeg,w,h)` 统一给出 `vRad/hRad/fx/fy/cx/cy`。
+- 3D/4D transforms 改为：
+  - `camera_angle_x` = **水平** FOV
+  - `camera_angle_y` = 垂直 FOV
+  - `fl_x/fl_y/cx/cy/w/h`（nerfstudio 常用字段）
+  - 保留 `focal_length_px` 与 `camera_model: PINHOLE`
+- README/注释/DESIGN 旧判断同步改正；旧 §60.2「垂直自洽不算 bug」已推翻。
+
+### 64.3 验收
+- `datasetIntrinsics.test.ts` 3/3：16:9 水平 79.35°/fx≈1158；9:16 水平 29.4°/fx≈2059；宽高比关系。
+- `transforms.test.ts` 2/2：3D/4D 的 `camera_angle_x/y`、`fl_x`、`file_path`、`time` 正确。
+- **3D 端到端实录（`_probe_transforms.mjs` 3D 段）**：62 帧；`camera_angle_x=1.38434`（水平 79.3°），`caxDelta=0`、`cayDelta=0`、`flxDelta=0`，frames=frameCount=images=62，矩阵/正交/路径全绿。
+- 4D 段：与 3D 共用 `datasetFov` 与 transforms 构造，单测已覆盖；完整 4D 实录探针需 240 帧×1080p（SwiftShader ~25min），本轮未重跑，不把它当作已绿。
+- 全模块单测 58/58，`tsc` 0 错。
+
+## §65 导出元数据与实际位姿对齐 + 半圈重叠率（2026-11-18 二次审查）
+
+### 65.1 偏离
+- 自动取景会对整圈机位同比例推拉；但 `metadata.capture.radius_m` / `metadata.rig.radius_m` 仍写开拍前的配置基准，`radiusScale` 快照也未反映实际推拉 → 元数据与真实位姿不一致，按元数据复现会对不上素材。
+- 单圈重叠率 `ringOverlap` 固定用 360/N 作为步进；方位跨度 180°（半圈）时实际步进是 180/N，界面会把重叠率报低（例：18 张半圈真实 87%，显示 75%）。
+
+### 65.2 修法
+- `core/zip.ts` 新增 `actualRadiusM(frames, distanceScales?)`：以首帧位姿到目标的距离反推真实半径；4D 先除掉该机位 `distanceScale` 还原阵列基准。3D/4D 元数据一律优先用它，缺失时回退配置值。
+- `ringOverlap` 增加可选 `spanDeg`（默认 360，保持旧行为）；轨迹面板按 `traj.azimuthSpanDeg` 传入。
+
+### 65.3 验收
+- `transforms.test.ts` 5/5（新增 3 条：3D 取值、4D 除系数、空/退化返回 null）。
+- `trajectory.test.ts` 3/3（整圈口径不变；半圈步进减半；半圈 18 张 ≡ 整圈 36 张）。
+- 全模块单测 64/64；`tsc -b` 本模块 0 错（仓库其他模块存在与本次无关的既有报错）。
+
+## §66 元数据与帧来源同源（2026-11-18 第三轮审查）
+
+### 66.1 偏离
+- `metadata.motion.clip_loop` 表示「配置时长 / clip 时长」，但 `seekMotion` 超时长实际钳在末姿态、不循环；训练侧若按 loop 理解会误判运动周期。
+- 抽屉里的手动导出（3D 数据集 ZIP、4D 单机位 ZIP、单机位视频）读的是**当前面板参数**；用户拍完后改背景/格式/机位，导出元数据会与已拍帧不一致。
+- 4D README 的时刻行只写配置时长，截断后看不出实际覆盖时长。
+
+### 66.2 修法
+- `metadata.motion` 新增 `clip_playback: 'once' | 'hold_last_pose'`；`clip_loop` 改为「**实际采集时长** / clip 时长」（截断后按 moments/fps），并在 note/README 中说明不表示实际循环。
+- `downloadZip` / `exportCamZip` / `exportCamVideo` 优先使用开拍时冻结的 `captureConfigRef`（options + rec），无快照才回退当前状态。
+- README 时刻行改为「实际 Xs / 配置 Ys」。
+
+### 66.3 验收
+- `transforms.test.ts` 7/7：新增用真实 `buildRigZipBlob` 解包校验 `clip_playback`（hold_last_pose / once）与 README 实际时长。
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 手动导出路径为代码级修正，未再跑整轮浏览器录制（需数分钟出帧），不冒充端到端已验。
+
+## §67 参数语义与手动意图（2026-11-18 第四轮审查）
+
+### 67.1 偏离
+- 4D 弹框的内存估算写死 `aspectDims('16:9', height)`：选 9:16 时像素量只有 16:9 的 56%，估算虚高。
+- 3D 轨迹帧数可能超过 `MAX_FRAMES=600`，但弹框/进度按原始估算显示，直到拍完才提示截断。
+- 4D 舞台模式填了 `radiusOverride`（机位固定在 X 米球面）时，自动取景仍会按覆盖率推拉机位，违背「手动距离优先」规则（`applyAutofixParams` 此时又拒绝写回）。
+
+### 67.2 修法
+- 4D 估算改用弹框实际画幅 `aspectDims(aspect, height)`。
+- 页面展示/进度统一用 `min(estimateFrameCount, MAX_FRAMES)`；开拍前主动提示将截断，与 4D `plan.truncated` 同口径。
+- 4D `autoFrame` 条件追加 `!(radiusOverride > 0)`：手动舞台半径存在时不做自动推拉。
+
+### 67.3 验收
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 三条均为页面/参数逻辑修正，未重跑整轮浏览器录制；估算一致性与截断口径可由 `estimateFrameCount` 单测与 `runCapture` 的 `Math.min(poses, MAX_FRAMES)` 直接对应。
+
+## §68 抽屉导出的类型与 4D 语义（2026-11-18 第五轮审查）
+
+### 68.1 偏离
+- 帧抽屉的 ZIP 按钮固定调用 3D `buildDatasetZip`。4D 采集后点它会产出「静态环绕」结构：没有 `transforms_train.json`、没有 `time`、COLMAP 只有单相机——4D 素材被错误降级。
+- 帧抽屉的视频按钮固定调用 3D `buildVideoFromFrames`。4D 帧是「时刻×机位」交叉序列，混剪结果在相机间来回跳，不是任何一路视角的合法时序。
+- 4D 弹框内存估算写死 16:9（§67 已修，此处合并记录）。
+
+### 68.2 修法
+- `downloadZip` 先判定帧类型（冻结 `recMode` 或帧带 `camId`）：
+  - 4D → `buildRigDatasetZip`（多机位 COLMAP + transforms_train + time），时刻数取实际帧的 `max(moment)+1`，不按计划虚报；
+  - 3D → 原 `buildDatasetZip`，并沿用冻结 options。
+- `downloadVideo` 遇 4D 多机位帧直接提示「按机位导出视频」，不再产出混剪；单机位视频走帧抽屉的机位页签（既有 `exportCamVideo`）。
+
+### 68.3 验收
+- 全模块单测 66/66；`tsc -b` 本模块 0 错。
+- 4D 分支复用已被单测覆盖的 `buildRigZipBlob` 契约（`transforms.test` 会真实打包解包）；抽屉按钮为页面接线，未重跑整轮浏览器录制。
+
+## §69 4D 参数渐进披露 + 层重叠/ clip 覆盖指标（2026-11-20）
+
+### 69.1 问题
+- 4D 弹框默认同屏约 88 个可交互目标（动态 3 + 阵列/时间轴 22 + 机位表 5×12 + 导出 3），必须决策项与偶尔微调项平铺在同一张两列网格里。
+- 结果信息分散：帧数/实际上时长/480 上限/层距在估算条、tooltip、清单标题三处。
+- 缺 4D 专属质量指标：3D 有单圈重叠率，4D 阵列没有每层机位重叠；clip 短于时间轴时界面无警告。
+
+### 69.2 改法
+- 顶部常驻「当前方案」卡：`台数 × 时刻 = 帧数 · 实际秒数`、`上限 480（占用 %）`、`层重叠 ≈ %`；建议值仍以一行 + 「采用推荐」给出，手工改过机位时提示会重建。
+- 四组渐进披露：动态来源 / 阵列覆盖 / 时间轴 / 机位微调；前三组默认展开，机位默认折叠。组标题右侧常驻摘要，折叠也能核对。
+- 阵列高级（层数/半径）再收一层；时长/帧率从阵列组拆出独立时间轴组，并显示「时刻 @ fps = 实际覆盖」。
+- 导出方式与内存从估算条移到独立导出条，参数区只谈拍摄。
+- 新增 `rigTierOverlap()`：按俯仰层分组、取层内**最大相邻方位间隔**与水平 FOV 反算重叠（能识别手工挤在一侧的阵列）；<15% 标黄，tooltip 解释 4D 与 3D 的 70% 口径差异。
+- 新增 `clipCoverageAt()`：骨骼 clip 短于时间轴时显示「后 X 秒保持末姿态（不循环）」，与 metadata `clip_playback` 同源。
+
+### 69.3 验收
+- `rigOverlap.test.ts` 4/4、`motion.test.ts` 3/3；全模块单测 **73/73**；本模块 `tsc` 0 错。
+- Playwright 4D UI 探针 **16/16 PASS**：方案卡三项、4 组、默认展开 3 组、高级/机位默认折叠、弹框 560、默认与展开均无横向溢出、默认无主滚动条、3D 页签宽度不跳、无页面异常。
+- 截图：`.workbuddy/tmp-probe/orbit-4d-ui/4d-before.png` / `4d-expanded.png` / `3d-after.png`。
+
+## §70 真实模型/真实 4D 实录验证（2026-11-20）
+
+### 70.1 实测暴露的问题
+- **层配额产生零重叠层**：X Bot 推荐 10 台 2 层被加权分成 6/4，4 台环步进 90° > hFOV(79.3°)，层重叠 0%；12 台也会分成 7/5（9%）。推荐值不如默认 12 台，且"推荐"本身不达可用口径。
+- **保存后被自动填覆盖**：保存 4×20（2s）后，页面切到 4D 触发"加载即填"，把未锁且未变化过的 `durationSec=2` 改成推荐 1.8s → 弹框/提示是 80 帧，实际开拍 4×18=72 帧，导出也是 72 帧。
+- clip 时长在警告里显示长浮点（1.8333333730697632）。
+
+### 70.2 修法
+- `domeTierQuota` 每层下限改为 6（平均允许时）：12 台 2 层 → 6/6（重叠 24%）；24 台 3 层不再出现 5 台层；8 台等平均不足时退回可行下限。
+- `suggestFraming` 4D 机位下限提到 12 台：8/10 台在默认 2 层下只能分到 4~5 台/层（0~9%），不能作为推荐。
+- `onRecSave` 4D 保存即终态：同步设置 `autoFill4dModelRef`，跳过本次切模式后的"补一次自动填"，保存值与开拍值严格一致。
+- clip 警告中 clip/保持秒数统一 `toFixed(2)`。
+
+### 70.3 实测证据
+- **真实 4D 实录**（X Bot 骨骼 `agree` 1.83s；4 机位 × 2s@10fps；720p；合并包）：80 帧 / 4 机位 / 20 时刻，ZIP 7.28MB。
+  - `transforms_train.json`：camera_angle_x/sx 水平 79.3°、camera_angle_y 垂直，偏差 ~1e-9；20 个唯一 time ∈[0,1]；file_path 全部映射真实帧；固定机位 c2w=rig 坐标。
+  - `metadata`：`clip_playback=hold_last_pose`，`clip_loop=1.091`（2s / 1.83s），`radius_m=2.461646` 与首帧实际距离逐位一致。
+  - README：「实际 2.00s / 配置 2s」。
+  - 探针 **17/17 PASS**，页面 0 异常；录制约 81s（SwiftShader）。
+- 真实模型 UI 探针 **12/12**：建议可采纳、推荐后层重叠 >0、24 台不降级、clip 警告格式正确、4s 出现保持末姿态、无溢出。
+- 布局探针 **16/16**；全模块单测 **76/76**；本模块 tsc 0 错。
+- 产物：`.workbuddy/tmp-probe/orbit-4d-ui/real-4d-dataset.zip`、`_verdict_real_capture.json`、`real-4d-adopted.png`。
+
+## §71 机位编辑操作规范与 4D 有效性闸门（2026-11-20）
+
+### 71.1 偏离
+- 手工删除/添加机位后 `cameraCount` 不跟随，界面可能「机位数 12 + 清单 11 台」，改布局时把删掉的机位悄悄加回来。
+- 改布局/层数/俯仰会重建机位，但「已手动机位」提示不清除，方案卡继续警告。
+- 4D 只在开拍时拦截静态/无 clip/零运动，没有机位下限：删到 1 台仍会开拍（单相机 4D 无效）；自定义机位数输入允许 2 台，与档位/行业下限 4 台不一致。
+
+### 71.2 修法
+- 增删机位时同步 `cameraCount = cameras.length`；自定义机位数输入下限改 4。
+- 布局/机位数/层数/俯仰重建机位时清除 `customCams`，提示与真实状态一致。
+- 开拍前增加「启用机位 ≥ 4」硬闸门（与 RIG_COUNT_OPTIONS、facts 的行业下限同口径），提示 `msg.rigMinCams`。
+
+### 71.3 实测
+- 机位编辑探针 **10/10**：删除→11/11 且机位数=11、方案卡 11 台、出现手改提示；添加→12/12；改 8 台→清单 8 行且提示消失。
+- 最少机位探针 **6/6**：删到 1 台后选程序化动态，开拍被拦并提示「至少需要 4 台」，未进入录制。
+- 每机位独立包真实导出 **4/4**：X Bot 4 机位 × 2s@10fps → 4 个 ZIP；每包 `dataset_type=4dgs_multicam_view`、1 机位 × 20 时刻 × 20 帧，time 唯一 20 且 max=1，poses/times 各 20 行，`radius_m=2.461646` 与位姿一致，README 标注单机位。
+- 全模块单测 76/76；本模块 tsc 0 错。
+
+### 71.4 防误操作补充
+- 手改机位后“采用推荐”改为两段确认：第一次只进入确认态（按钮变“再点一次确认覆盖”+警示色），第二次才重建阵列。
+- 实测 `adopt-confirm` **5/5**：第一次点击机位仍为 11 台，第二次才按推荐重建；无异常。

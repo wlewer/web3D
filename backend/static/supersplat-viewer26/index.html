@@ -810,7 +810,7 @@
         <!-- ★ 官方 PlayCanvas 旋转 gizmo（原样搬运，生成器 backend/scripts/build_official_gizmo.mjs）
              仅定义类，不依赖运行时；必须排在 vendor-engine 之后、m12 之前。 -->
         <script src="./mods/m32-wb-official-gizmo.js?_cb=20261112b"></script>
-        <script src="./mods/m12-entry.js?_cb=20261120g"></script>
+        <script src="./mods/m12-entry.js?_cb=20261120c"></script>
         <!-- ★ 行走 A* 路径规划：碰撞体素栅格 + A* + 拉直（m06 navigateTo 调用） -->
         <script src="./mods/m28-walk-nav.js?_cb=20261120a1"></script>
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
@@ -871,15 +871,6 @@
              fail-soft：门面缺失时回落 hookPanelBridgeLegacy（原全局 wrap）；任一步失败回退引擎原生。
              必须排在 m28（门面）/m22/m24（register 目标）与 m16（octree 预取）之后。 -->
         <script src="./mods/m27-wb-octree-fx.js?_cb=20261120n"></script>
-        <!-- ★ 自研：分阶段「观感调色」独立层（m33，2026-11-20）。只读相位类 wb-l1..l4，
-             给 canvas 套分级 filter；不碰渲染内核，官方升级覆盖 index.css 也不受影响。
-             扩展点 __wbStageLook.registerEffect（未来图案皮肤/后处理代理只注册不改本文件）。
-             ?wblook=0 可整体关闭。 -->
-        <script src="./mods/m33-wb-stage-look.js?_cb=20261120a"></script>
-        <!-- ★ 自研：L4 官方后处理档位（m34，2026-11-20）。viewer 已有 CameraFrame（ACES/Bloom/锐化/暗角，
-             读 settings.json）；本层只在 L4 调 Bloom0.35+锐化0.5+暗角0.2，颜色不动，离开 L4 恢复原值。
-             与 m33 解耦：m33 管分级颜色，m34 管后处理强度。?wbpostfx=0 关闭。 -->
-        <script src="./mods/m34-wb-postfx.js?_cb=20261120c"></script>
         <!-- ★ 自研：微尘颗粒点云层（引擎内原生 POINTS 网格，2026-10-19 #颗粒膜）。
              职责边界：只负责「已显形的点长什么样」——屏幕恒定硬点（minPx~maxPx 双钳制）+ 圆盘 mask
              + 均匀生长（洗牌索引逐帧推进）+ 与 splat 层交叉淡化。

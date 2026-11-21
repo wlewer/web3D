@@ -73,9 +73,20 @@ export function motionIsDynamic(m: MotionSettings): boolean {
   return false;
 }
 
-/** 写入 metadata 的 motion_source 标记（训练侧据此区分真实运动 / 程序运动） */
-export function motionSourceLabel(m: MotionSettings): string {
-  return m.source;
+/**
+ * ★ P3：动作周期（秒）——4D 时刻数推荐依据「至少覆盖一个完整周期」。
+ *   骨骼：clip 时长；程序化：旋转一圈 1/spin 秒，或浮动一个周期 1/bobHz 秒；静态无周期。
+ */
+export function motionPeriodSec(m: MotionSettings, clips: MotionClip[]): number | undefined {
+  if (m.source === 'skeletal') {
+    const d = clips[m.clipIndex]?.durationSec;
+    return typeof d === 'number' && isFinite(d) && d > 0 ? d : undefined;
+  }
+  if (m.source === 'procedural') {
+    if (m.spinTurnsPerSec > 0) return 1 / m.spinTurnsPerSec;
+    if (m.bobAmpRatio > 0 && m.bobHz > 0) return 1 / m.bobHz;
+  }
+  return undefined;
 }
 
 /** 程序化运动在一个时刻 t 的根节点变换（纯函数，便于单测与文档复现） */
@@ -88,19 +99,30 @@ export function proceduralAt(tSec: number, m: MotionSettings, radius: number): {
   return { spinRad, bobY };
 }
 
+/**
+ * clip 覆盖情况：时间轴长于 clip 时，seekMotion 会把姿态钳在末帧（不循环）。
+ * UI 必须在开拍前告诉用户「后 holdLastSec 秒是静态保持」，否则会被误当成完整动作。
+ */
+export function clipCoverageAt(
+  motion: MotionSettings,
+  clips: MotionClip[],
+  axisSec: number,
+): { clipDurationSec: number | null; axisSec: number; holdLastSec: number } {
+  const axis = isFinite(axisSec) && axisSec > 0 ? axisSec : 0;
+  if (motion.source !== 'skeletal' || clips.length === 0) {
+    return { clipDurationSec: null, axisSec: axis, holdLastSec: 0 };
+  }
+  const idx = Math.max(0, Math.min(motion.clipIndex, clips.length - 1));
+  const dur = clips[idx]?.durationSec;
+  if (typeof dur !== 'number' || !isFinite(dur) || dur <= 0) {
+    return { clipDurationSec: null, axisSec: axis, holdLastSec: 0 };
+  }
+  return { clipDurationSec: dur, axisSec: axis, holdLastSec: +Math.max(0, axis - dur).toFixed(3) };
+}
+
 /** 4D 时间轴：每个时刻的秒数（时刻数由采集配置决定，帧率与时间轴帧率严格同源） */
 export function momentTimes(moments: number, timelineFps: number): number[] {
   const n = Math.max(1, Math.round(moments));
   const fps = timelineFps > 0 ? timelineFps : 15;
   return Array.from({ length: n }, (_, i) => +(i / fps).toFixed(6));
-}
-
-/** 单行摘要（弹框/提示用）：把「来源 + 关键参数」说清楚，避免用户以为程序化 = 真实拍摄 */
-export function motionSummary(m: MotionSettings, clips: MotionClip[]): string {
-  if (m.source === 'static') return 'static';
-  if (m.source === 'skeletal') {
-    const c = clips[Math.min(Math.max(0, m.clipIndex), Math.max(0, clips.length - 1))];
-    return c ? `skeletal · ${c.name} (${c.durationSec.toFixed(2)}s)` : 'skeletal · no clip';
-  }
-  return `procedural · spin ${m.spinTurnsPerSec}/s · bob ${(m.bobAmpRatio * 100).toFixed(0)}%`;
 }

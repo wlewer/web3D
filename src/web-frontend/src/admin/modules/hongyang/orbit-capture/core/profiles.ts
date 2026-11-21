@@ -12,8 +12,10 @@
 //   ② 海报 / 帧网格缩略图（压缩 JPEG dataURL）→ IndexedDB  oc-profiles-v1 / assets
 //
 // 全部容错：任何一步失败都静默降级，绝不阻塞录制主链路。
+// ★ 降级也要留痕：失败统一经官方 errorReporter 上报（soft 级），否则"档案为什么没了"永远成谜。
 
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
+import { ocSoft } from './diagnostics';
 
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
@@ -27,6 +29,18 @@ export interface OcProfileSnapshot {
   boundsRadius?: number;
   /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
   rigRadiusM?: number;
+  /**
+   * ★ §48 质检自修复后的取景参数：与本条素材同源，供下次同类模型套用时直接带出好参数。
+   *   与原始 traj/rig 分开存——原始数据必须忠实反映"这批素材实际用什么参数拍的"，
+   *   autoFixed 则是"学到的经验"，两者语义不同不可混写。
+   */
+  autoFixed?: {
+    radiusScale?: number;      // 3D 修复后的距离系数
+    rigRadiusM?: number;       // 4D 修复后的阵列半径（米）
+    coverBefore: number;       // 修复前覆盖率
+    coverAfter: number;        // 修复后覆盖率
+    at: number;                // 时间戳
+  };
 }
 
 /** 主列表决策级摘要：只放 6 个能决定「怎么取景」的字段，全量留给详情（去冗余） */
@@ -75,6 +89,13 @@ export interface OcProfile {
   runs: OcProfileRun[];
   summary: OcProfileSummary;
   snapshot: OcProfileSnapshot;
+  /**
+   * ★ 优质标签（用户手动标星）：表示「这套素材标准、训练效果好」——
+   *   以后给同类模型取景时优先参考这套参数/轨迹。标星档案在列表置顶排序。
+   */
+  starred?: boolean;
+  /** 标星时间（同分按新旧排序用） */
+  starredAt?: number;
 }
 
 export interface ProfileInput {
@@ -109,11 +130,13 @@ export function loadProfiles(): OcProfile[] {
     if (!raw) return [];
     const list = JSON.parse(raw) as OcProfile[];
     return Array.isArray(list) ? list.filter((p) => p?.v === 1 && !!p.id) : [];
-  } catch { return []; }
+  } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
 }
 
-function persist(list: OcProfile[]): void {
-  try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 容量满 / 隐私模式：静默 */ }
+/** ★ §60：返回是否写入成功——调用方据此决定是否回收旧图片（写失败时绝不能删图，否则引用仍在的图被删=数据丢失） */
+function persist(list: OcProfile[]): boolean {
+  try { localStorage.setItem(KEY, JSON.stringify(list)); return true; }
+  catch (e) { ocSoft('profiles', 'persist(localStorage)', e); return false; }
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -139,7 +162,7 @@ export async function putAsset(key: string, data: string | string[]): Promise<vo
       tx.onerror = () => rej(tx.error);
     });
     db.close();
-  } catch { /* 图片缓存失败不影响档案文字信息 */ }
+  } catch (e) { ocSoft('profiles', 'putAsset(IndexedDB 海报/网格)', e); /* 图片缓存失败不影响档案文字信息 */ }
 }
 
 export async function getAssets(keys: string[]): Promise<Record<string, string | string[]>> {
@@ -157,7 +180,7 @@ export async function getAssets(keys: string[]): Promise<Record<string, string |
       if (rec) out[key] = rec.data;
     }
     db.close();
-  } catch { /* 读不到图就显示占位 */ }
+  } catch (e) { ocSoft('profiles', 'getAssets(读海报/网格)', e); /* 读不到图就显示占位 */ }
   return out;
 }
 
@@ -172,7 +195,7 @@ async function dropAssets(keys: string[]): Promise<void> {
       tx.onerror = () => res();
     });
     db.close();
-  } catch { /* 无害 */ }
+  } catch (e) { ocSoft('profiles', 'dropAssets(清理旧图)', e); /* 无害 */ }
 }
 
 /**
@@ -241,6 +264,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     runs,
     summary: input.summary,
     snapshot: input.snapshot,
+    // ★ 标星是用户决策：重新采集（覆盖 summary/snapshot）绝不能弄丢「优质」标记
+    starred: prev?.starred,
+    starredAt: prev?.starredAt,
   };
 
   if (idx >= 0) list[idx] = profile;
@@ -251,12 +277,14 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     ...(p.posterKey ? [p.posterKey] : []),
     ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
   ]);
-  persist(trimmed);
+  const persisted = persist(trimmed);
 
   // 图片写入是异步旁路：失败只丢海报，不影响档案文字
   if (input.poster && posterKey) void putAsset(posterKey, input.poster);
   if (input.gallery?.length && galleryKey) void putAsset(galleryKey, input.gallery.slice(0, MAX_GALLERY));
-  if (dropped.length || evicted.length) void dropAssets([...dropped, ...evicted]);
+  // ★ §60：只有档案成功落盘才回收旧图。localStorage 写入失败时旧 profile 仍引用旧 posterKey，
+  //   此时删图会让旧档案海报永久丢失——宁可留孤儿图占空间，也不能删仍被引用的图。
+  if (persisted && (dropped.length || evicted.length)) void dropAssets([...dropped, ...evicted]);
   return profile;
 }
 
@@ -274,8 +302,30 @@ export function removeProfile(id: string): OcProfile[] {
   return rest;
 }
 
-/** 详情只读核对：物理层高（米）= 阵列半径 × (sin 上层俯仰 − sin 下层俯仰) */
-export function physicalTierHeight(snapshot: OcProfileSnapshot, gapDeg: number): number | null {
+/**
+ * ★ 优质标签开关：素材标准 / 训练效果好的模型打星，列表置顶、详情挂徽标。
+ * 纯本地决策，返回更新后的完整列表（与 removeProfile 同口径）。
+ */
+export function setProfileStarred(id: string, starred: boolean): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], starred, starredAt: starred ? Date.now() : undefined };
+    persist(list);
+  }
+  return list;
+}
+
+/** 列表排序口径：标星置顶（新标在前）→ 按最近更新 */
+export function sortProfiles(list: OcProfile[]): OcProfile[] {
+  return [...list].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    if (a.starred && b.starred) return (b.starredAt ?? 0) - (a.starredAt ?? 0);
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/** 详情只读核对：物理层高（米）= 阵列半径 × (sin 上层俯仰 − sin 下层俯仰) */export function physicalTierHeight(snapshot: OcProfileSnapshot, gapDeg: number): number | null {
   const r = snapshot.rigRadiusM;
   if (!r || !isFinite(r) || r <= 0 || !isFinite(gapDeg) || gapDeg <= 0) return null;
   return r * Math.sin((gapDeg * Math.PI) / 180);

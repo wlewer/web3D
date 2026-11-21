@@ -4,15 +4,15 @@
 import type { ReactNode } from 'react';
 import { Tooltip } from 'antd';
 import {
-  AimOutlined, BgColorsOutlined, BoxPlotOutlined, DownloadOutlined,
+  AimOutlined, BgColorsOutlined, BoxPlotOutlined, DatabaseOutlined, DownloadOutlined,
   FullscreenOutlined, EyeOutlined, EyeInvisibleOutlined, GlobalOutlined,
   Loading3QuartersOutlined,
   PauseCircleOutlined, PlayCircleOutlined, StopFilled,
   RadarChartOutlined, SettingOutlined, UnorderedListOutlined, BorderOutlined, RedoOutlined,
 } from '@ant-design/icons';
-import type { AspectRatio, TrajectoryMode } from './core/types';
+import type { AspectRatio } from './core/types';
 
-export type TabKey = 'model' | 'trajectory' | 'quality' | 'output';
+export type TabKey = 'model' | 'trajectory' | 'quality' | 'output' | 'display';
 
 interface IconBtnProps {
   active?: boolean;
@@ -42,6 +42,7 @@ export function LeftRail({ active, onChange, t, locked }: { active: TabKey; onCh
     { key: 'trajectory', icon: <AimOutlined />, label: t('rail.trajectory') },
     { key: 'quality', icon: <BgColorsOutlined />, label: t('rail.quality') },
     { key: 'output', icon: <DownloadOutlined />, label: t('rail.output') },
+    { key: 'display', icon: <EyeOutlined />, label: t('rail.display') },
   ];
   return (
     <div className="oc-leftrail">
@@ -133,8 +134,15 @@ export function TopCapsule(props: {
 }
 
 export function BottomBar(props: {
-  /** 当前采集方式（只读展示；选择入口在轨迹面板） */
-  mode: TrajectoryMode;
+  /**
+   * ★ 环绕方式三态快捷切换（§35：平面/多层/全包裹三个图标直接点，不用跑去右侧面板）：
+   *   与右侧「轨迹」面板读写同一个真源 —— 3DGS=wayOfTraj(traj) / 4DGS=wayFromLayout(阵列形状)，
+   *   切换走同一 applyWay，不存在"两处改、枚举不一致"。
+   */
+  capMode: 'plane' | 'layered' | 'full';
+  onWayChange: (w: 'plane' | 'layered' | 'full') => void;
+  /** 4D 模式只有 平面/全包裹 两种阵列形状，隐藏「多层环绕」 */
+  showLayered: boolean;
   previewing: boolean;
   onPreviewToggle: () => void;
   recording: boolean;
@@ -155,11 +163,19 @@ export function BottomBar(props: {
   t: (k: string) => string;
 }) {
   const {
-    mode, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
+    capMode, onWayChange, showLayered, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
     paused, onPauseToggle, done, total, etaSec, el, az, momentText, onOpenFrames, t,
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
   const etaText = etaSec >= 60 ? `${Math.floor(etaSec / 60)}m${etaSec % 60}s` : `${etaSec}s`;
+  // Tooltip 与原生 title 共用同一文案（title 兼作探针可读属性，勿删）
+  const recordTip = recording ? t('bar.stop') : t('bar.record');
+  // 三态方式图标文案（与轨迹面板三按钮逐字同源）
+  const wayTips: Record<string, string> = {
+    plane: t('traj.wayPlane'),
+    layered: t('traj.wayLayered'),
+    full: t('traj.wayFull'),
+  };
   return (
     <div className="oc-bottombar">
       {/* 抽帧执行进度条：蓝色 = 已执行的抽帧，贴在底栏顶边 */}
@@ -167,11 +183,11 @@ export function BottomBar(props: {
 
       {/* ① 最左第一个：开始录制 / 停止（唯一触发抽帧的按钮）。
           ★ 图标化（用户定调）：红色实心带圈圆点 / 红色实心停止，名称悬停显示 —— 与底栏其他图标统一 */}
-      <Tooltip title={recording ? t('bar.stop') : t('bar.record')}>
+      <Tooltip title={recordTip}>
         <button
           type="button"
           className={'oc-bb-start' + (recording ? ' is-recording' : '')}
-          title={recording ? t('bar.stop') : t('bar.record')}
+          title={recordTip}
           onClick={onRecordToggle}
         >
           {recording ? <StopFilled /> : <span className="oc-bb-dot" />}
@@ -193,21 +209,26 @@ export function BottomBar(props: {
         </button>
       </Tooltip>
       <div className="oc-cap-group">
-        {/*
-         * ★ 只读展示当前采集方式（不做第二套开关）：
-         *   模式的唯一选择入口在右侧「轨迹」面板（平面环绕 / 球面环绕 + 分布），
-         *   底栏提供两个可点 pill 会造成"同一选择两处改、枚举还不一致"的混乱（用户实测反馈）。
-         *   ★ 图标语义：球面 = 网格球体；平面 = 单圈环线（hover 显示完整名称）。
-         */}
-        <Tooltip title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}>
-          <span
-            className="oc-cap-icon"
-            title={mode === 'horizontal' ? t('traj.horizontal') : t('traj.spherical')}
-            style={{ color: '#c7d0da', cursor: 'default', fontSize: 15 }}
-          >
-            {mode === 'horizontal' ? <Loading3QuartersOutlined /> : <GlobalOutlined />}
-          </span>
-        </Tooltip>
+        {([
+          { key: 'plane', icon: <Loading3QuartersOutlined /> },
+          { key: 'layered', icon: <DatabaseOutlined /> },
+          { key: 'full', icon: <GlobalOutlined /> },
+        ] as { key: 'plane' | 'layered' | 'full'; icon: ReactNode }[])
+          .filter((w) => w.key !== 'layered' || showLayered)
+          .map((w) => (
+            <Tooltip key={w.key} title={wayTips[w.key]}>
+              <button
+                type="button"
+                className={'oc-cap-icon' + (capMode === w.key ? ' is-active' : '')}
+                title={wayTips[w.key]}
+                disabled={recording}
+                style={{ color: capMode === w.key ? '#4da3ff' : '#c7d0da', fontSize: 15 }}
+                onClick={() => onWayChange(w.key)}
+              >
+                {w.icon}
+              </button>
+            </Tooltip>
+          ))}
       </div>
       <div className="oc-bb-sep" />
 
