@@ -1465,6 +1465,10 @@ def _iter_source_files(include_db: bool):
                 continue
             if f.suffix.lower() in SRC_EXCLUDE_SUFFIX:
                 continue
+            # ★ 2026-11-21：scripts/ 下的对比截图（_cmp/_cm3/_l1l4 等）是调试产物，不属于源码；
+            #   几百张 PNG 会让源码包从 ~200MB 涨到 740MB，直接顶穿 400MB 体积门。
+            if rel.startswith("scripts/") and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                continue
             # .db 只认白名单（测试库/历史副本不进包）
             if f.suffix.lower() == ".db" and rel not in SRC_ALLOW_DB:
                 continue

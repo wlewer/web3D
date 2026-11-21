@@ -46,6 +46,8 @@ export interface SplatModelInfo {
   downloaded_files?: number | null; imported?: boolean;
   /** 元数据格式：lod ⇒ lod-meta.json；sog ⇒ model.sog 单文件（引擎 SogBundleParser 原生支持）；splat ⇒ model.splat；缺省/standard ⇒ meta.json */
   format_kind?: 'standard' | 'lod' | 'sog' | 'splat' | null;
+  /** meta.json 的 version（后端落库读出）；>=3 为 SuperSplat 新 SOG，当前预览引擎不支持 */
+  meta_version?: number | null;
 }
 interface UnifiedSplatPreviewProps {
   visible: boolean; model: SplatModelInfo | null;
@@ -115,9 +117,14 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const plyUrl = useMemo(() => getPlyUrl(model?.ply_path, model?.output_dir), [model]);
   const hasPly = !!model?.ply_path;
+  // ★ 2026-11-21：SOG meta v3（新版 SuperSplat 导出）当前 vendor-engine 的 SogParser 不支持，
+  //   硬加载会在 iframe 内抛错并退回“打开文件”落地页（用户观感=点了路径出现文件夹）。
+  //   没有 PLY 时先明确提示去转换，不再盲目加载。
+  const sogV3Unsupported = !hasPly && Number(model?.meta_version || 0) >= 3;
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
+    if (sogV3Unsupported) return '';
     // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
     if (!resolvedViewerBase) return '';
     // ★ 2026-10-14 本地预览"半加载"根治（实证 c2b21388）：
@@ -145,7 +152,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       : '/meta.json';
     const streamUrl = plyUrl.replace('/output.ply', streamFile);
     return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
-  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly]);
+  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly, sogV3Unsupported]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
@@ -362,6 +369,21 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
           }}>
             <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
             <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
+          </div>
+        ) : sogV3Unsupported ? (
+          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12, padding: 24 }}>
+            <div style={{ fontSize: 44 }}>🧩</div>
+            <div style={{ fontSize: 16, color: '#fbbf24' }}>该模型为 SOG v3 新格式，当前预览引擎暂不支持</div>
+            <div style={{ fontSize: 13, color: '#999', maxWidth: 520, textAlign: 'center', lineHeight: 1.8 }}>
+              已下载的分片是完整的，只是新版 SOG 需要先转成 PLY 才能预览。
+              请回到列表点该行的「重试转换 PLY」（转换工具已升级），完成后即可正常预览；
+              也可点下方「查看官网」在原站查看。
+            </div>
+            <Space>
+              <Button icon={<InfoCircleOutlined />} onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
+                {t.viewer.viewOfficial}
+              </Button>
+            </Space>
           </div>
         ) : loadFailed ? (
           /* ★ 加载失败兜底：入口文件不可达/不完整/格式不支持（.spz 等）——明确告知 + 重试，不黑屏 */
