@@ -840,14 +840,6 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
             </Button>
           </>
         )}
-        {step === 1 && (
-          <>
-            <Button onClick={() => { if (blockIfDirty()) return; setEditTool('none'); if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
-              {cursor > 0 ? tf('上一个模型') : tf('上一步')}
-            </Button>
-            <Button type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
-          </>
-        )}
         {step === 2 && (
           <>
             <Button onClick={() => setStep(1)}>{tf('上一步')}</Button>
@@ -882,7 +874,7 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
       onCancel={handleClose}
       width={[640, 1200, 1120, 1080][step]}
       centered
-      footer={footer}
+      footer={step === 1 ? null : footer}
       destroyOnHidden
       styles={{
         body: {
@@ -903,18 +895,34 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
         },
       }}
       title={
-        <Steps
-          size="small"
-          current={step}
-          labelPlacement="horizontal"
-          style={{ maxWidth: 'calc(100% - 40px)', marginBottom: -6 }}
-          items={[
-            { title: tf('选模型') },
-            { title: tf('预览') },
-            { title: tf('碰撞') },
-            { title: tf('提交') },
-          ]}
-        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingRight: 40 }}>
+          {/* ★ 2026-11-21：步骤条不再独占整行——右侧留给「上一个模型 / 保存并下一个」 */}
+          <Steps
+            size="small"
+            current={step}
+            labelPlacement="horizontal"
+            style={{ flex: 1, minWidth: 0, marginBottom: -6 }}
+            items={[
+              { title: tf('选模型') },
+              { title: tf('预览') },
+              { title: tf('碰撞') },
+              { title: tf('提交') },
+            ]}
+          />
+          {step === 1 && (
+            <Space size={8} style={{ flex: 'none' }}>
+              {cur && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {tf(`第 ${cursor + 1} / ${items.length} 个：${cur.name}`)}
+                </Typography.Text>
+              )}
+              <Button size="small" onClick={() => { if (blockIfDirty()) return; setEditTool('none'); if (cursor > 0) setCursor(cursor - 1); else setStep(0); }}>
+                {cursor > 0 ? tf('上一个模型') : tf('上一步')}
+              </Button>
+              <Button size="small" type="primary" onClick={() => void nextItem()}>{tf('保存并下一个')}</Button>
+            </Space>
+          )}
+        </div>
       }
     >
 
