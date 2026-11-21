@@ -18,7 +18,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Button, Empty, Input, InputNumber, Modal, Progress, Segmented, Select, Space, Steps,
+  Button, Checkbox, Empty, Input, InputNumber, Modal, Progress, Segmented, Select, Space, Steps,
   Switch, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd';
 import {
@@ -268,6 +268,9 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     return true;
   };
   const [openDesc, setOpenDesc] = useState<Record<string, boolean>>({});
+  // ★ 2026-11-21：第 1 步列表批量改分类（勾选多行 → 选一个类型 → 一次应用；已入库的立即落库）
+  const [bulkSel, setBulkSel] = useState<Record<string, boolean>>({});
+  const [bulkCat, setBulkCat] = useState<string | null>(null);
   const [previewMax, setPreviewMax] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const { base: viewerBase } = useResolvedViewerBase('iframe');
@@ -445,6 +448,27 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
     } catch (e) {
       message.error(`保存「${it.name}」基础信息失败：${(e as Error).message}`);
     }
+  };
+
+  /** 批量设置分类：本地立即生效；已入库（有 id）的立即写库，未上传的等上传时带上该分类 */
+  const applyBulkCategory = async (): Promise<void> => {
+    if (!bulkCat) { message.warning(tf('请先选择要应用的分类')); return; }
+    const keys = Object.keys(bulkSel).filter((k) => bulkSel[k]);
+    if (!keys.length) { message.warning(tf('请先勾选要处理的模型')); return; }
+    const targets = items.filter((it) => keys.includes(it.key));
+    setItems((prev) => prev.map((it) => (keys.includes(it.key) ? { ...it, category: bulkCat } : it)));
+    const persisted = targets.filter((it) => !!it.id);
+    let failed = 0;
+    for (const it of persisted) {
+      try {
+        await modelApi.update(it.id as string, { category: bulkCat });
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed) message.warning(tf(`已应用，其中 ${failed} 个写库失败（本地已改，稍后可再保存）`));
+    else message.success(tf(`已为 ${targets.length} 个模型设置分类：${categoryLabel(bulkCat)}`));
+    setBulkSel({});
   };
 
   /** 朝向：写 renderConfig.modelTransform（度→弧度），并刷新预览 */
@@ -957,14 +981,45 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
 
           {items.length > 0 && (
             <div style={{ marginTop: 8, maxHeight: 380, overflow: 'auto' }}>
-              <div style={{ fontSize: 12, color: '#999', marginBottom: 4 }}>
-                {items.some((i) => !i.id)
-                  ? tf(`共 ${items.length} 个 · 待上传 ${items.filter((i) => !i.id).length} · 已入库 ${items.filter((i) => !!i.id).length}`)
-                  : tf(`待发布 ${items.length} 个`)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6, flexWrap: 'wrap' }}>
+                <div style={{ fontSize: 12, color: '#999' }}>
+                  {items.some((i) => !i.id)
+                    ? tf(`共 ${items.length} 个 · 待上传 ${items.filter((i) => !i.id).length} · 已入库 ${items.filter((i) => !!i.id).length}`)
+                    : tf(`待发布 ${items.length} 个`)}
+                </div>
+                <Checkbox
+                  indeterminate={Object.values(bulkSel).some(Boolean) && Object.values(bulkSel).filter(Boolean).length < items.length}
+                  checked={items.length > 0 && items.every((it) => !!bulkSel[it.key])}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    const next: Record<string, boolean> = {};
+                    if (on) items.forEach((it) => { next[it.key] = true; });
+                    setBulkSel(next);
+                  }}
+                >
+                  <span style={{ fontSize: 12 }}>{tf('全选')}</span>
+                </Checkbox>
+                <Select
+                  size="small"
+                  style={{ width: 150 }}
+                  placeholder={tf('批量选分类')}
+                  value={bulkCat ?? undefined}
+                  options={categoryOptions}
+                  showSearch
+                  optionFilterProp="label"
+                  onChange={(v: string) => setBulkCat(v)}
+                />
+                <Button size="small" type="primary" disabled={!bulkCat || !Object.values(bulkSel).some(Boolean)} onClick={() => void applyBulkCategory()}>
+                  {tf('应用分类')}{Object.values(bulkSel).filter(Boolean).length ? `（${Object.values(bulkSel).filter(Boolean).length}）` : ''}
+                </Button>
               </div>
               {items.map((it) => (
                 <div key={it.key} style={{ padding: '6px 0', borderTop: '1px solid #f5f5f5' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '240px 104px 84px 28px', gap: 8, alignItems: 'center' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '24px 240px 104px 84px 28px', gap: 8, alignItems: 'center' }}>
+                    <Checkbox
+                      checked={!!bulkSel[it.key]}
+                      onChange={(e) => setBulkSel((prev) => ({ ...prev, [it.key]: e.target.checked }))}
+                    />
                     <Input size="small" value={it.name} placeholder={tf('模型名称（必填）')} onChange={(e) => patch(it.key, { name: e.target.value })} />
                     <Select
                       size="small"
@@ -975,6 +1030,10 @@ const UploadWizard: React.FC<UploadWizardProps> = ({ open, onClose, onDone }) =>
                       onChange={(v: string) => {
                         if (v === '__add__') { setAddCatFor(it.key); setAddCatName(''); return; }
                         patch(it.key, { category: v });
+                        // ★ 已入库的立即同步（否则要等到该模型被“保存并下一个”才落库）
+                        if (it.id) void modelApi.update(it.id, { category: v }).catch(() => {
+                          message.warning(tf(`「${it.name}」分类写库失败，稍后保存时会再试`));
+                        });
                       }}
                     />
                     <Button
