@@ -6055,27 +6055,32 @@ export function SceneCanvas({
       return pickInstanceSplatWorld(instanceId, x, y);
     },
     scene: (x, y) => {
-      // ★ 2026-11-14：底模与实例（蝴蝶等高斯商品）都参与拾取，取**离相机最近**的真实表面命中。
-      //   这样卡片在蝴蝶旁时吸蝴蝶（近），在墙边时吸墙（近），不再"底模优先"把卡片拽到远处。
+      // ★ 2026-11-21 跑偏根修：命中排序从「离相机最近」改为「**离主射线垂距最小**」。
+      //   旧语义的缺陷（用户截图实测：点机器顶面却吸到正面下部）：俯视时 ±24px 邻域射线
+      //   穿过顶面缝隙命中正面点，该点欧氏距离可能比顶面命中更近 ⇒ 被选中 = 跑偏。
+      //   垂距最小的语义 = 最贴近「用户视线指向的那个表面」（主射线垂距 0 必然优先）。
+      const rayPick = rayFromScreen(x, y)?.raycaster.ray ?? null;
       let best: Vec3 | null = null;
-      let bestD = Infinity;
-      const camPick = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      let bestPerp = Infinity;
       const consider = (pt: Vec3 | null) => {
         if (!pt) return;
-        const d = camPick ? Math.hypot(pt[0] - camPick.position.x, pt[1] - camPick.position.y, pt[2] - camPick.position.z) : 0;
-        if (d < bestD) { bestD = d; best = pt; }
+        if (!rayPick) { if (!best) best = pt; return; }
+        const vx = pt[0] - rayPick.origin.x, vy = pt[1] - rayPick.origin.y, vz = pt[2] - rayPick.origin.z;
+        const t = vx * rayPick.direction.x + vy * rayPick.direction.y + vz * rayPick.direction.z;
+        if (t <= 0) return;   // 相机背后的命中直接丢弃
+        const perp = Math.sqrt(Math.max(0, vx * vx + vy * vy + vz * vz - t * t));
+        if (perp < bestPerp) { bestPerp = perp; best = pt; }
       };
       const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
       if (m && !isGaussianObject(m)) {
-        // 网格底模：pickPoint 单枪已含 ±24px 邻域，命中即最近表面
-        consider(computeDropWorld(x, y, true));
-        return best;
+        // 网格底模：pickPoint 单枪已含 ±24px 邻域，命中即用户指向的表面
+        return computeDropWorld(x, y, true);
       }
-      // 高斯底模：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错
+      // 高斯底模：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错（垂距最小者胜，主射线垂距 0 优先）
       for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
         consider(computeDropWorld(x + dx, y + dy, true));
       }
-      // ★ 底模点云索引不含实例（彩虹蝴蝶被显式排除以免误当底模）⇒ 场景级卡片贴墙也要能吸实例表面
+      // 底模点云索引不含实例（彩虹蝴蝶被显式排除以免误当底模）⇒ 场景级卡片贴墙也要能吸实例表面
       for (const inst of docRef.current.instances) {
         for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12]]) {
           consider(pickInstanceSplatWorld(inst.instanceId, x + dx, y + dy));
