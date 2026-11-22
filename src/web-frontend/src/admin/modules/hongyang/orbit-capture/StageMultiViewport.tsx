@@ -13,6 +13,11 @@ export interface StageMultiHandle {
   actorCount: () => number;
   /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
   captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
+  /** 多机位 × 多时刻序列；用首末帧差异机位数判断时间维度是否真实 */
+  captureSequence: (
+    poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[],
+    opts: { moments: number; fps: number; width: number; height: number },
+  ) => Promise<{ frames: number; moments: number; changedCams: number; mixers: number; samples: { camId: string; moment: number; dataURL: string }[] }>;
 }
 
 interface Props {
@@ -35,7 +40,9 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const groupRef = useRef<THREE.Group | null>(null);
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
+  const mixersRef = useRef<THREE.AnimationMixer[]>([]);
   const [status, setStatus] = useState('');
+  const [dbg, setDbg] = useState('');
 
   useImperativeHandle(ref, () => ({
     renderStill: async (pose, w, h) => {
@@ -78,6 +85,47 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       r.setSize(width, height, false);
       r.render(scene, cam);
       return out;
+    },
+    captureSequence: async (poses, { moments, fps, width: w, height: h }) => {
+      const r = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !scene || !cam) throw new Error('renderer not ready');
+      const prevPos = cam.position.clone();
+      const prevTarget = targetRef.current.clone();
+      const first = new Map<string, string>();
+      const last = new Map<string, string>();
+      const samples: { camId: string; moment: number; dataURL: string }[] = [];
+      let frames = 0;
+      r.setSize(w, h, false);
+      for (let m = 0; m < moments; m += 1) {
+        const t = m / Math.max(1, fps);
+        for (const mx of mixersRef.current) mx.setTime(t);
+        for (const p of poses) {
+          cam.position.set(...p.position);
+          targetRef.current.set(...p.target);
+          cam.lookAt(targetRef.current);
+          cam.updateProjectionMatrix();
+          r.render(scene, cam);
+          const url = r.domElement.toDataURL('image/png');
+          frames += 1;
+          if (m === 0) first.set(p.camId, url);
+          if (m === moments - 1) last.set(p.camId, url);
+          if (samples.length < 12 && (m % Math.max(1, Math.ceil(moments / 4)) === 0)) {
+            samples.push({ camId: p.camId, moment: m, dataURL: url });
+          }
+        }
+      }
+      let changed = 0;
+      for (const [camId, u0] of first) if (u0 !== last.get(camId)) changed += 1;
+      for (const mx of mixersRef.current) mx.setTime(0);
+      cam.position.copy(prevPos);
+      targetRef.current.copy(prevTarget);
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      r.setSize(width, height, false);
+      r.render(scene, cam);
+      return { frames, moments, changedCams: changed, mixers: mixersRef.current.length, samples };
     },
   }), []);
 
@@ -135,13 +183,24 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     void (async () => {
       setStatus('loading');
       try {
+        const clipCounts: number[] = [];
         for (const a of actors) {
           if (!MESH_FORMATS.has(a.format)) {
             throw new Error(`暂不支持 ${a.format} 多实例渲染：${a.name}`);
           }
-          const obj = a.format === 'obj'
-            ? await new OBJLoader().loadAsync(a.url)
-            : (await new GLTFLoader().loadAsync(a.url)).scene;
+          let obj: THREE.Object3D;
+          if (a.format === 'obj') {
+            obj = await new OBJLoader().loadAsync(a.url);
+          } else {
+            const gltf = await new GLTFLoader().loadAsync(a.url);
+            obj = gltf.scene;
+            clipCounts.push(gltf.animations.length);
+            if (gltf.animations.length > 0) {
+              const mixer = new THREE.AnimationMixer(obj);
+              mixer.clipAction(gltf.animations[0]).play();
+              mixersRef.current.push(mixer);
+            }
+          }
           if (disposed) return;
           obj.position.set(...a.position);
           obj.rotation.set(...a.rotation);
@@ -150,6 +209,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           group.add(obj);
         }
         fit();
+        setDbg(`clips:${clipCounts.join('/')}|mixers:${mixersRef.current.length}`);
         renderer.render(scene, camera);
         setStatus(`ready:${group.children.length}`);
       } catch (e) {
@@ -162,6 +222,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
 
     return () => {
       disposed = true;
+      mixersRef.current.forEach((m) => m.stopAllAction());
+      mixersRef.current = [];
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;
         mesh.geometry?.dispose?.();
@@ -181,6 +243,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   return (
     <div style={{ position: 'relative', width, height, background: '#05070a', borderRadius: 8, overflow: 'hidden' }}>
       <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
+      <span data-multi-dbg={dbg} style={{ display: 'none' }} />
       {!status.startsWith('ready') && (
         <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9fb3c8', fontSize: 12 }}>
           {status === 'error' ? '渲染失败' : '加载演员…'}

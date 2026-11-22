@@ -98,6 +98,8 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiErr, setMultiErr] = useState('');
   const [multiCams, setMultiCams] = useState<{ camId: string; dataURL: string }[]>([]);
   const [multiBusy, setMultiBusy] = useState(false);
+  const [multiSeqBusy, setMultiSeqBusy] = useState(false);
+  const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
@@ -226,6 +228,14 @@ export function ModelHubModal(props: ModelHubProps) {
     }
   };
 
+  const demoPoses = () => {
+    const bounds = stageGroupBounds(MULTI_DEMO_ACTORS);
+    if (!bounds) return [];
+    const rig = defaultRig();
+    return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
+      .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
+  };
+
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
     { key: 'upload', label: t('hub.tabUpload'), icon: <CloudUploadOutlined /> },
     { key: 'library', label: t('hub.tabLibrary'), icon: <AppstoreOutlined /> },
@@ -343,17 +353,30 @@ export function ModelHubModal(props: ModelHubProps) {
                 }}>{t('hub.multiRender')}</Button>
                 <Button loading={multiBusy} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
-                  const bounds = stageGroupBounds(MULTI_DEMO_ACTORS);
-                  if (!bounds) { setMultiBusy(false); return; }
-                  const rig = defaultRig();
-                  const poses = rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
-                    .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
+                  const poses = demoPoses();
+                  if (!poses.length) { setMultiBusy(false); return; }
                   void multiRef.current?.captureCameras(poses, 480, 270)
                     .then(setMultiCams).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiBusy(false));
                 }}>{t('hub.multiCams')}</Button>
+                <Button loading={multiSeqBusy} onClick={() => {
+                  setMultiErr(''); setMultiSeqBusy(true);
+                  const poses = demoPoses();
+                  if (!poses.length) { setMultiSeqBusy(false); return; }
+                  void multiRef.current?.captureSequence(poses, { moments: 20, fps: 10, width: 480, height: 270 })
+                    .then(setMultiSeq).catch((e) => setMultiErr((e as Error).message))
+                    .finally(() => setMultiSeqBusy(false));
+                }}>{t('hub.multiSeq')}</Button>
               </div>
             </div>
+            {multiSeq && (
+              <div style={{ marginTop: 8 }}>
+                <div className="oc-hub-tip">{t('hub.multiSeqDone', { frames: multiSeq.frames, changed: multiSeq.changedCams, cams: 24, mixers: multiSeq.mixers })}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4, marginTop: 6 }}>
+                  {multiSeq.samples.slice(0, 12).map((c) => <img key={`${c.camId}-${c.moment}`} src={c.dataURL} alt={`${c.camId}-${c.moment}`} style={{ width: '100%', borderRadius: 4 }} />)}
+                </div>
+              </div>
+            )}
             {multiCams.length > 0 && (
               <div style={{ marginTop: 8 }}>
                 <div className="oc-hub-tip">{t('hub.multiCamsDone', { n: multiCams.length })}</div>
