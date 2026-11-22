@@ -250,11 +250,17 @@ export function SpatialCardInspector({
             </div>
             <div className="sp-field">
               <label>{tf('被挡时')}</label>
-              {seg<SceneCard['occlusion']>([
-                { value: 'dim', label: tf('淡显') },
-                { value: 'hide', label: tf('收起') },
-                { value: 'none', label: tf('不动') },
-              ], card.occlusion, (v) => onPatch({ occlusion: v }))}
+              {card.placement === 'billboard' ? (
+                <p className="sp-coord__hint" style={{ margin: 0 }}>
+                  {tf('「跟随镜头」无视遮挡，此项不生效')}
+                </p>
+              ) : (
+                seg<SceneCard['occlusion']>([
+                  { value: 'dim', label: tf('淡显') },
+                  { value: 'hide', label: tf('收起') },
+                  { value: 'none', label: tf('不动') },
+                ], card.occlusion, (v) => onPatch({ occlusion: v }))
+              )}
             </div>
             <p className="sp-coord__hint" title={tf('遮挡只对真实网格/墙体/设备包围盒生效；纯点云不写深度，挡不住卡片（物理边界）。')}>{tf('仅对网格/墙体生效（点云不写深度）。')}</p>
           </div>

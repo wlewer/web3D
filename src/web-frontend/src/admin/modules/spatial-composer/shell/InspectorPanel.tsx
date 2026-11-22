@@ -396,16 +396,15 @@ function PanelInspector({
               placeholder={isWeb ? '/app/dashboard-templates/…/index.html 或 https://…'
                 : isVideo ? 'https://…/live.m3u8' : 'https://…/poster.jpg'}
               onChange={(e) => setResource(e.target.value)}
+              onBlur={applyResource}
               onKeyDown={(e) => { if (e.key === 'Enter') applyResource(); }}
             />
           </div>
-          <div className="sp-row" style={{ gap: 8 }}>
-            <button className="sp-btn" style={{ flex: 1 }} onClick={applyResource} disabled={uploading}>
-              {isWeb ? '应用网页' : isVideo ? '应用视频' : '应用图片'}
-            </button>
-            {!isWeb && <label
+          {/* ★ 2026-11-22 交互一致：资源地址与「标题/正文」同为失焦即提交，去掉多余的「应用」按钮 */}
+          {!isWeb && (
+            <label
               className="sp-btn sp-btn--ghost"
-              style={{ flex: 1, display: 'grid', placeItems: 'center', cursor: uploading ? 'progress' : 'pointer', opacity: uploading ? .6 : 1 }}
+              style={{ display: 'grid', placeItems: 'center', cursor: uploading ? 'progress' : 'pointer', opacity: uploading ? .6 : 1, marginTop: 6 }}
             >
               {uploading ? '上传中…' : `上传本地${isVideo ? '视频' : '图片'}`}
               <input
@@ -429,8 +428,8 @@ function PanelInspector({
                   }
                 }}
               />
-            </label>}
-          </div>
+            </label>
+            )}
           {isWeb && (
             <>
               <button
