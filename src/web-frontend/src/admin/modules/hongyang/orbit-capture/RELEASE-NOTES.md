@@ -21,6 +21,12 @@
 - 兼容：旧档案无 `work` 视为未绑定；旧客户端忽略该字段；回滚仅回退前端
 - 明细见 [DB-CHANGES.md](./DB-CHANGES.md) §0.1 与 [CHANGELOG.md](./CHANGELOG.md) 2026-11-22
 
+## 0.2 2026-11-22 规划：数字舞台路线图（未实施）
+
+- 新增 [DIGITAL-STAGE-ROADMAP.md](./DIGITAL-STAGE-ROADMAP.md)，规划舞台/演员/时间线、视频驱动角色、真实多机位、后端任务队列
+- **当前没有新增表或接口**；roadmap §5.2 的 `stage_jobs`、`trained_works` 仅为设计草案，未迁移
+- P1 只复用 `scenes.data.stage` JSON；P2/P3 的新表/接口必须另行走评审、迁移、回滚与测试
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

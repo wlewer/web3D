@@ -19,6 +19,12 @@
 - 旧客户端忽略未知 `snapshot.work`；回滚只需回退前端，数据库无需处理
 - snapshot 体积上限仍为 512k 字符，作品绑定只占几百字节
 
+## 0.2 规划中（尚未实施，勿按此迁移）
+
+- [DIGITAL-STAGE-ROADMAP.md](./DIGITAL-STAGE-ROADMAP.md) §5.2 设计了 `stage_jobs`、`trained_works` 两张**未来**表，用于长任务与跨模型作品分析
+- 当前代码**没有**创建这两张表，也没有对应迁移；P1 数字舞台复用 `scenes.data.stage` JSON，同样零迁移
+- 只有当 P2/P3 评审通过后才实施；实施时必须补 DDL、迁移、回滚与权限测试
+
 ## 1. 表结构（PostgreSQL DDL）
 
 > 与 ORM `backend/app/models/orbit_capture.py` 一致；实际部署无需手工执行，启动自动建。
