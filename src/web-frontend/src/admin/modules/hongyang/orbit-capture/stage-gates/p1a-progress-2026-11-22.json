@@ -104,5 +104,9 @@
   "rollback": {
     "scope": "仅前端；回退 aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx 三个文件，无 DB 迁移",
     "dataImpact": "已保存场景里的 stageActor 与 AI ModelRef 在旧前端会被忽略（未知字段），不影响既有场景打开"
-  }
+  },
+  "planGaps": [
+    "G1a 要求 T1，但舞台模型库没有带 clip 的演员；已新增计划任务 p1a-skeletal（骨骼演员入舞台）",
+    "G1a 进入条件要求 AI 图片能产出可加载 GLB；本机代理环境阻断云生成，需在干净后端环境复验"
+  ]
 }

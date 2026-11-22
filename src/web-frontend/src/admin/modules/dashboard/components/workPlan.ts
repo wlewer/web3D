@@ -30,7 +30,7 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 const STORE_KEY = 'admin_work_plan_v1';
 const STORE_VERSION_KEY = 'admin_work_plan_version';
 /** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
-const STORE_VERSION = 3;
+const STORE_VERSION = 4;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -102,6 +102,8 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       '复用 Scene Composer：环境、灯光、演员槽；P1a 不做多演员。', '1 演员 + 训练背景保存/刷新恢复',),
     mk('p1a-ai', 'AI 图片→3D 入舞台', 'P1a 单演员', d(3), 'yellow', 'G1a',
       '复用现有 Generation 接口；生成成功后注册模型并添加实例。', '生成→演员→贴地；失败有可读错误',),
+    mk('p1a-skeletal', '骨骼演员入舞台（T1 前置）', 'P1a 单演员', d(4), 'red', 'G1a',
+      'T1 要求非程序化动态；当前场景模型库没有带 clip 的演员，本轮 T1 只能靠外部 URL 验证。', '舞台实例→交接→24 机位/480 帧/1080p/T1/QC100%',),
     mk('p1a-capture', '单演员 4D 480 帧/T1', 'P1a 单演员', d(4), 'yellow', 'G1a',
       '复用单模型 CaptureViewport，产出 24 机位/4 层/1080p/2s 包。', '480 帧；QC 100%；T1；耗时 ≤5 分钟',),
     mk('p1a-gate', 'G1a Gate Report 签核', 'P1a 单演员', d(5), 'red', 'G1a',
