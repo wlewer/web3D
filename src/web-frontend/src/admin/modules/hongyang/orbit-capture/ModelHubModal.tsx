@@ -71,13 +71,23 @@ export function ModelHubModal(props: ModelHubProps) {
   const [aiFile, setAiFile] = useState<File | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiHint, setAiHint] = useState('');
+  /** 关闭弹窗即作废本轮 AI 生成：避免后台轮询结束后仍把模型载入视口 */
+  const aiRunRef = useRef(0);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
   // ★ §43：每次打开回到上传页（避免停留在上次页签）；录制中也强制 upload 页只浏览
   useEffect(() => { if (open) setTab('upload'); }, [open]);
   // 弹窗关闭时复位 busy（destroyOnClose 下组件会重建，此处兜底）
-  useEffect(() => { if (!open) { busyRef.current = false; setBusy(false); } }, [open]);
+  useEffect(() => {
+    if (!open) {
+      busyRef.current = false;
+      setBusy(false);
+      aiRunRef.current += 1;
+      setAiBusy(false);
+      setAiHint('');
+    }
+  }, [open]);
 
   /** 统一的加载包装：显示 loading → await 结果 → 成功则关弹窗，失败保持打开 */
   const runLoad = useCallback(async (label: string, task: () => Promise<boolean>) => {
@@ -145,12 +155,14 @@ export function ModelHubModal(props: ModelHubProps) {
   const doAiGenerate = async () => {
     if (locked || aiBusy) { if (locked) message.warning(t('hub.locked')); return; }
     if (!aiFile) { message.warning(t('hub.aiPick')); return; }
+    const run = ++aiRunRef.current;
     setAiBusy(true);
     setAiHint(t('hub.aiUploading'));
     try {
       const form = new FormData();
       form.append('file', aiFile);
       const res = await fetch(buildApiUrl('/api/v1/generation/upload'), { method: 'POST', body: form });
+      if (run !== aiRunRef.current) return;
       if (!res.ok) {
         let detail = await res.text().catch(() => '');
         try {
@@ -160,6 +172,7 @@ export function ModelHubModal(props: ModelHubProps) {
         throw new Error(`HTTP ${res.status}${detail ? `：${String(detail).slice(0, 160)}` : ''}`);
       }
       const data = await res.json().catch(() => null) as { uid?: string; task_id?: string } | null;
+      if (run !== aiRunRef.current) return;
       const taskId = data?.uid || data?.task_id;
       if (!taskId) throw new Error(t('hub.aiFail'));
       setAiHint(`${t('hub.aiGenerating')} ${taskId}`);
@@ -167,12 +180,14 @@ export function ModelHubModal(props: ModelHubProps) {
       let done = false;
       while (Date.now() < deadline) {
         await new Promise((r) => { setTimeout(r, 1500); });
+        if (run !== aiRunRef.current) return;
         const sr = await fetch(buildApiUrl(`/api/v1/generation/status/${taskId}`));
         if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
         const st = await sr.json().catch(() => ({})) as { status?: string; message?: string };
         if (st.status === 'completed') { done = true; break; }
         if (st.status === 'failed') throw new Error(String(st.message || t('hub.aiFail')));
       }
+      if (run !== aiRunRef.current) return;
       if (!done) throw new Error(t('hub.aiTimeout'));
       const name = `AI ${String(taskId).slice(-6)}`;
       const modelUrl = buildApiUrl(`/api/v1/generation/download/${taskId}`);
@@ -180,9 +195,9 @@ export function ModelHubModal(props: ModelHubProps) {
       await runLoad(t('hub.loadingModel'), () => onPickModel({ modelUrl, name }));
       setAiFile(null);
     } catch (e) {
-      setAiHint(`${t('hub.aiFail')}: ${(e as Error).message}`);
+      if (run === aiRunRef.current) setAiHint(`${t('hub.aiFail')}: ${(e as Error).message}`);
     } finally {
-      setAiBusy(false);
+      if (run === aiRunRef.current) setAiBusy(false);
     }
   };
 

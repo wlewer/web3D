@@ -33,7 +33,7 @@
 - 演员行新增「录制」：一键送入 `/admin/media/orbit-capture`，录制棚消费 `from=stage&model=…&name=…` 后清 query 并跳过旧会话模型
 - 仪表盘计划本地库升到 v3：旧计划自动补齐缺失内置任务；仅同步从未被编辑过的内置任务状态
 - 新增舞台 URL 演员（http(s) + 格式白名单，source=url_import），可把带骨骼 clip 的 GLB 直接加入舞台
-- 录制棚模型中心新增「AI 生成」页签：图片 → 云生成 → 自动载入视口（复用 generation 接口，5 分钟超时，失败可读）
+- 录制棚模型中心新增「AI 生成」页签：图片 → 云生成 → 自动载入视口（复用 generation 接口，5 分钟超时，失败可读；关闭弹窗即取消后续载入）
 - 实测：舞台 GLB 演员 24 机位/480 帧/1080p/2s，质检 100%、T0（程序化）；舞台 URL 演员 RobotExpressive 经交接达 **T1**（480 帧、1080p、QC 100%、无阻断）
 - 修复：交接加载校验 `hasModel()` 并对 StrictMode 重建后的视口重试，消除“显示已加载但画面空白”
 - 后端修复：`experimental.py` 的 dotenv 不再覆盖显式环境变量；生成接口移除 Model3D 非法参数并把 `created_by` 回退到管理员
