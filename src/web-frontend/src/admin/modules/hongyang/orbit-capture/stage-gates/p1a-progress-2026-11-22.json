@@ -155,7 +155,11 @@
           "boundAt": 1795323456291
         }
       ],
-      "note": "只读核对，未新增/修改用户档案"
+      "note": "只读核对，未新增/修改用户档案",
+      "ui": {
+        "evidence": "p1a-work-binding-ui.png",
+        "result": "模型档案库 RobotExpressive 行显示「知天下」，页面异常 0"
+      }
     }
   },
   "notVerified": [
