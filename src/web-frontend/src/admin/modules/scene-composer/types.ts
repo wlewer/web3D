@@ -2144,16 +2144,16 @@ export function checkSceneHealth(
         });
       }
     }
-    if (!inst.fit.realHeightMm) {
+    if (!inst.fit?.realHeightMm) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」未录入实体真实高度，尺度只能靠目测` });
     }
-    if (!inst.info.tagline) {
+    if (!inst.info?.tagline) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」缺左栏副标题（简称 · 位置 · 材质）` });
     }
-    if (!inst.info.summary) {
+    if (!inst.info?.summary) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」缺商品介绍正文` });
     }
-    if (inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
+    if (!Array.isArray(inst.info?.specs) || inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
     }
     // ★ 标注体检（2026-10-02 补齐）：此前 checkSceneHealth 完全不查 notes，

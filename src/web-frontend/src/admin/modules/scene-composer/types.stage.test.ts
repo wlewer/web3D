@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkSceneHealth,
   normalizeSceneDocument,
   normalizeSceneData,
   sanitizeStageActor,
@@ -61,5 +62,18 @@ describe('数字舞台类型契约', () => {
   it('SceneInstance 可选 stageActor 不要求普通实例填写', () => {
     const inst = { instanceId: 'i1', transform } as Pick<SceneInstance, 'instanceId' | 'transform'>;
     expect(inst.instanceId).toBe('i1');
+  });
+
+  it('旧实例缺 info/fit 时体检不崩溃', () => {
+    const doc = {
+      ...docWithStage(),
+      instances: [{
+        instanceId: 'bad', alias: 'bad', transform,
+        model: { modelId: 'm1', name: 'm1', url: '/x.glb', format: 'glb' },
+        fit: undefined, hotspot: null, notes: [], info: undefined,
+        posterImage: null, shotCamera: null,
+      }],
+    } as unknown as SceneDocument;
+    expect(() => checkSceneHealth(doc)).not.toThrow();
   });
 });
