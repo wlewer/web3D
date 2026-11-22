@@ -23,6 +23,8 @@ import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
 import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
 import type { StageActorSlot } from './core/stagePlan';
+import { stageGroupBounds, stageRigDistance } from './core/stageGroup';
+import { defaultRig, rigPoseList } from './core/rig';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
@@ -94,6 +96,8 @@ export function ModelHubModal(props: ModelHubProps) {
   const multiRef = useRef<StageMultiHandle>(null);
   const [multiImg, setMultiImg] = useState('');
   const [multiErr, setMultiErr] = useState('');
+  const [multiCams, setMultiCams] = useState<{ camId: string; dataURL: string }[]>([]);
+  const [multiBusy, setMultiBusy] = useState(false);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
@@ -332,11 +336,32 @@ export function ModelHubModal(props: ModelHubProps) {
               onError={(m) => setMultiErr(m)} />
             <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
               <span className="oc-hub-tip">{t('hub.multiHint')}</span>
-              <Button onClick={() => {
-                setMultiErr('');
-                void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
-              }}>{t('hub.multiRender')}</Button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button onClick={() => {
+                  setMultiErr('');
+                  void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
+                }}>{t('hub.multiRender')}</Button>
+                <Button loading={multiBusy} onClick={() => {
+                  setMultiErr(''); setMultiBusy(true);
+                  const bounds = stageGroupBounds(MULTI_DEMO_ACTORS);
+                  if (!bounds) { setMultiBusy(false); return; }
+                  const rig = defaultRig();
+                  const poses = rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
+                    .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
+                  void multiRef.current?.captureCameras(poses, 480, 270)
+                    .then(setMultiCams).catch((e) => setMultiErr((e as Error).message))
+                    .finally(() => setMultiBusy(false));
+                }}>{t('hub.multiCams')}</Button>
+              </div>
             </div>
+            {multiCams.length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <div className="oc-hub-tip">{t('hub.multiCamsDone', { n: multiCams.length })}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4, marginTop: 6 }}>
+                  {multiCams.slice(0, 12).map((c) => <img key={c.camId} src={c.dataURL} alt={c.camId} style={{ width: '100%', borderRadius: 4 }} />)}
+                </div>
+              </div>
+            )}
             {multiErr && <div className="oc-hub-tip" style={{ color: '#ff7875', marginTop: 6 }}>{t('hub.multiFail')}: {multiErr}</div>}
             {multiImg && <img src={multiImg} alt="stage-preview" style={{ width: '100%', marginTop: 8, borderRadius: 6 }} />}
           </div>

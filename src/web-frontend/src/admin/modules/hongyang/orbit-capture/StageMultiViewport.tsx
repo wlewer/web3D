@@ -11,6 +11,8 @@ export interface StageMultiHandle {
   /** 渲染指定机位并返回 PNG dataURL */
   renderStill: (pose: { position: [number, number, number]; target: [number, number, number] } | undefined, width: number, height: number) => Promise<string>;
   actorCount: () => number;
+  /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
+  captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
 }
 
 interface Props {
@@ -52,6 +54,31 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       return r.domElement.toDataURL('image/png');
     },
     actorCount: () => groupRef.current?.children.length ?? 0,
+    captureCameras: async (poses, w, h) => {
+      const r = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !scene || !cam) throw new Error('renderer not ready');
+      const prevPos = cam.position.clone();
+      const prevTarget = targetRef.current.clone();
+      const out: { camId: string; dataURL: string }[] = [];
+      r.setSize(w, h, false);
+      for (const p of poses) {
+        cam.position.set(...p.position);
+        targetRef.current.set(...p.target);
+        cam.lookAt(targetRef.current);
+        cam.updateProjectionMatrix();
+        r.render(scene, cam);
+        out.push({ camId: p.camId, dataURL: r.domElement.toDataURL('image/png') });
+      }
+      cam.position.copy(prevPos);
+      targetRef.current.copy(prevTarget);
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      r.setSize(width, height, false);
+      r.render(scene, cam);
+      return out;
+    },
   }), []);
 
   useEffect(() => {
