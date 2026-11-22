@@ -72,6 +72,11 @@
         "case": "舞台 URL 演员 → 录制棚 → T1",
         "evidence": "p1a-stage-url-actor.png / p1a-stage-t1-done.png",
         "result": "URL 添加后演员 2→3（source=URL 导入）；交接后识别 14 段 clip；骨骼 Dance 4D 采集 480 帧/1080p/QC100%/T1；页面异常 0"
+      },
+      {
+        "case": "录制档案可见",
+        "evidence": "p1a-archive.png",
+        "result": "模型档案库显示 RobotExpressive 4DGS · 480 帧 · 合格 100%；页面异常 0"
       }
     ],
     "capture": [

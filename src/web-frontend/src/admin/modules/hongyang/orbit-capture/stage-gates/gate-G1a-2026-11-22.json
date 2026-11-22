@@ -1,0 +1,112 @@
+{
+  "gate": "G1a",
+  "name": "单演员基础舞台",
+  "date": "2026-11-22",
+  "status": "pending-signoff",
+  "decision": "not-passed",
+  "summary": "舞台→演员→交接→单演员 4D 主链路已跑通并取得 T1；但 AI 云生成成功链路在本机被代理环境阻断，G1a 进入条件未全满足，不签核、不进入 P1b。",
+  "inputs": {
+    "previousGate": "G0 pending-signoff",
+    "evidence": "p1a-progress-2026-11-22.json",
+    "commits": [
+      "c861708",
+      "ce9eaa0",
+      "aba49c0",
+      "67af2bc"
+    ]
+  },
+  "metrics": {
+    "stageData": "scenes.data.stage + scene_instances.data.stageActor（零迁移）",
+    "actorSources": [
+      "model_library",
+      "ai_generated",
+      "video_avatar",
+      "url_import"
+    ],
+    "capture": {
+      "cameras": 24,
+      "tiers": 4,
+      "frames": 480,
+      "moments": 20,
+      "resolution": "1920x1080",
+      "fps": 10,
+      "durationSec": 2,
+      "minOverlapPct": 24.4,
+      "qualityPassRatePct": 100,
+      "coveragePct": "8.2~13.6",
+      "edgeFrames": 0,
+      "blurFrames": 0,
+      "temporalChangedCams": "24/24",
+      "trainingGrade": "T1",
+      "blockers": [],
+      "elapsedSec": 180
+    },
+    "artifact": {
+      "path": ".workbuddy/tmp-probe/opensplat-sample/p1a-stage-xbot-t1.zip",
+      "sha256": "fd614d3342fe899082f0062821cfdc9439e341607cf00a76c2a11024a0f89711",
+      "sizeBytes": 68219687
+    },
+    "tests": {
+      "stageAndTypes": 17,
+      "aiActor": 8,
+      "plan": 9,
+      "orbitCore": 121,
+      "passed": 155
+    },
+    "build": "vite build --mode production 10.05s",
+    "pageErrors": 0
+  },
+  "checks": [
+    {
+      "id": "stage-save",
+      "status": "pass",
+      "note": "1 演员 + 训练背景/灯光保存/刷新恢复"
+    },
+    {
+      "id": "url-skeletal-actor",
+      "status": "pass",
+      "note": "舞台 URL 添加 RobotExpressive，source=url_import；14 段 clip 识别"
+    },
+    {
+      "id": "handoff",
+      "status": "pass",
+      "note": "演员行录制 → 交接参数 → StrictMode 视口重试 → 模型可见"
+    },
+    {
+      "id": "capture-4d-t1",
+      "status": "pass",
+      "note": "24 机位/4 层/480 帧/1080p/2s/QC100%/T1"
+    },
+    {
+      "id": "archive-repro",
+      "status": "pass",
+      "note": "模型档案 RobotExpressive 4DGS 480 帧/合格 100% 可见"
+    },
+    {
+      "id": "work-binding",
+      "status": "not-verified",
+      "note": "作品绑定本轮未复跑"
+    },
+    {
+      "id": "ai-generate-entry",
+      "status": "blocked",
+      "note": "G1a 进入条件要求 AI 图片产出可加载 GLB；本机后端继承代理环境，httpx 报 Invalid port，请求未发出"
+    }
+  ],
+  "blockers": [
+    "AI 云生成成功链路未验证（环境阻断，非 UI 逻辑）",
+    "作品绑定未复跑",
+    "产品/前端/后端/QA 未签核"
+  ],
+  "rollback": {
+    "scope": "仅前端：aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx / stage.ts / types.ts",
+    "db": "无迁移、无新表/列",
+    "data": "旧前端忽略 stageActor 与 url_import 字段，既有场景不受影响"
+  },
+  "approvers": {
+    "product": "pending",
+    "frontend": "pending",
+    "backend": "pending",
+    "qa": "pending"
+  }
+}
