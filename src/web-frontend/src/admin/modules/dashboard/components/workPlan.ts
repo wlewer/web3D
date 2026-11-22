@@ -30,7 +30,7 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 const STORE_KEY = 'admin_work_plan_v1';
 const STORE_VERSION_KEY = 'admin_work_plan_version';
 /** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
-const STORE_VERSION = 6;
+const STORE_VERSION = 7;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -95,7 +95,7 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       '旧场景无 stage 可打开；新 stage 保存/回读一致。', '前后端联调；旧场景回归 0 报错',),
     mk('g0-backend', 'G0 后端契约/零迁移确认', 'G0 契约', d(1), 'green', 'G0',
       '确认 scenes.data / scene_instances.data 可承载 stage 与 stageActor；不新增表/接口。', 'git diff 无新表；DB-CHANGES 标注未实施；旧接口回归',),
-    mk('g0-gate', 'G0 Gate Report 签核', 'G0 契约', d(2), 'red', 'G0',
+    mk('g0-gate', 'G0 Gate Report 签核', 'G0 契约', d(2), 'green', 'G0',
       '产品/前端/后端/QA 按 ACCEPTANCE 手册签核。', 'Gate Report + tsc + 单测 + 回读证据归档',),
 
     mk('p1a-ui', '舞台环境/演员槽 UI', 'P1a 单演员', d(3), 'green', 'G1a',
@@ -106,7 +106,7 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       'T1 要求非程序化动态；当前场景模型库没有带 clip 的演员，本轮 T1 只能靠外部 URL 验证。', '舞台实例→交接→24 机位/480 帧/1080p/T1/QC100%',),
     mk('p1a-capture', '单演员 4D 480 帧/T1', 'P1a 单演员', d(4), 'green', 'G1a',
       '复用单模型 CaptureViewport，产出 24 机位/4 层/1080p/2s 包。', '480 帧；QC 100%；T1；耗时 ≤5 分钟',),
-    mk('p1a-gate', 'G1a Gate Report 签核', 'P1a 单演员', d(5), 'red', 'G1a',
+    mk('p1a-gate', 'G1a Gate Report 签核', 'P1a 单演员', d(5), 'green', 'G1a',
       '冻结单演员路径，未过门禁不得动 StageCaptureAdapter。', 'ZIP/metadata/QC/截图/探针 + 三方签核',),
 
     mk('p1b-adapter', 'StageCaptureAdapter 骨架', 'P1b 多演员', d(7), 'red', 'G1b',

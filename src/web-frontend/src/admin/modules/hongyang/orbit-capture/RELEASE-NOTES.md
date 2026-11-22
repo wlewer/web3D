@@ -42,6 +42,12 @@
 - **未完成**：作品绑定复跑与 Gate 签核。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
 - 回滚：仅回退前端文件，无迁移
 
+## 0.4 2026-11-22 签核：G0/G1a 通过，进入 P1b
+
+- Owner 于 2026-11-22 签核 G1a 并授权 P1b；Gate 报告标记 `signed-owner`，前端/后端/QA 书面签核待补
+- 旧功能回归：3D 138 帧/1080p/ZIP 导出成功（测试档案已删除）
+- P1b 开工范围：StageCaptureAdapter 多实例；仍不改用户现有场景
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

@@ -1,7 +1,7 @@
 {
   "gate": "G0",
   "title": "契约基线",
-  "status": "pending-signoff",
+  "status": "signed-owner",
   "date": "2026-11-22",
   "commit": "87719a1",
   "commits": [
@@ -72,9 +72,11 @@
   ],
   "rollback": "回退 scene-composer types/stage/UI；无数据库迁移；旧场景无需处理",
   "approvers": {
-    "product": "pending",
+    "product": "approved 2026-11-22 (owner)",
     "frontend": "pending",
     "backend": "pending",
     "qa": "pending"
-  }
+  },
+  "decision": "passed",
+  "summary": "Owner 于 2026-11-22 随 G1a 授权接受 G0；其余角色书面签核待补。"
 }

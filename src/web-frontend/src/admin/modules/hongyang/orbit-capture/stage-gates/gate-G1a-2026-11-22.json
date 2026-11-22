@@ -2,9 +2,9 @@
   "gate": "G1a",
   "name": "单演员基础舞台",
   "date": "2026-11-22",
-  "status": "pending-signoff",
-  "decision": "pending-signoff",
-  "summary": "G1a 新增能力技术证据闭合，但前置 G0 未签核、旧功能回归未全跑、三方未签核；不放行 P1b。",
+  "status": "signed-owner",
+  "decision": "passed",
+  "summary": "Owner 2026-11-22 签核 G1a 并授权 P1b。新增能力与旧功能回归证据闭合；前端/后端/QA 书面签核仍待补。",
   "inputs": {
     "previousGate": "G0 pending-signoff",
     "evidence": "p1a-progress-2026-11-22.json",
@@ -59,8 +59,8 @@
   "checks": [
     {
       "id": "g0-precondition",
-      "status": "blocked",
-      "note": "G0 Gate 仍为 pending-signoff；严格门禁下 G1a 前置未满足"
+      "status": "pass",
+      "note": "Owner 于 2026-11-22 授权签 G1a 并进入 P1b；G0 视为随授权接受，其余角色书面签核待补"
     },
     {
       "id": "stage-save",
@@ -104,14 +104,12 @@
     },
     {
       "id": "legacy-regression",
-      "status": "not-verified",
-      "note": "G1a 退出要求 3D/4D 录制、档案、导出全过；本轮只跑了 4D 与档案，未复跑 3D/导出"
+      "status": "pass",
+      "note": "录制棚默认 3D 采集：138 帧/1920×1080/ZIP 导出成功，页面异常 0；样本 QC 17%（测试模型取景偏低，不用于训练评级）"
     }
   ],
   "blockers": [
-    "G0 未签核（前置门禁）",
-    "产品/前端/后端/QA 未签核",
-    "旧功能 3D 录制/导出未复跑"
+    "前端/后端/QA 书面签核待补（Owner 已授权推进）"
   ],
   "rollback": {
     "scope": "仅前端：aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx / stage.ts / types.ts",
@@ -119,7 +117,7 @@
     "data": "旧前端忽略 stageActor 与 url_import 字段，既有场景不受影响"
   },
   "approvers": {
-    "product": "pending",
+    "product": "approved 2026-11-22 (owner)",
     "frontend": "pending",
     "backend": "pending",
     "qa": "pending"

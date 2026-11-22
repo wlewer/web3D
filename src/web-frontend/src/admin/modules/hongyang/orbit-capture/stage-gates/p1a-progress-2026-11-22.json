@@ -99,6 +99,12 @@
         "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-stage-xbot-t1.zip",
         "sha256": "fd614d3342fe899082f0062821cfdc9439e341607cf00a76c2a11024a0f89711",
         "sizeBytes": 68219687
+      },
+      {
+        "case": "旧功能 3D 录制/导出回归（一次性测试模型）",
+        "result": "138 帧 / 1920×1080 / ZIP 导出成功；QC 17%（测试模型取景偏低，不用于训练评级）",
+        "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-3d-regression.zip",
+        "note": "测试档案与临时模型已删除"
       }
     ],
     "ai": {
@@ -175,5 +181,10 @@
   },
   "planGaps": [
     "G1a 进入条件要求 AI 图片能产出可加载 GLB；本机代理环境阻断云生成，需在干净后端环境复验"
-  ]
+  ],
+  "ownerSignoff": {
+    "date": "2026-11-22",
+    "decision": "G1a approved; enter P1b",
+    "source": "user reply"
+  }
 }
