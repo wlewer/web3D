@@ -8,8 +8,9 @@
 - 明确现状基线：scene-composer 场景、generation 图片→3D、orbit-capture 3D/4D、profiles.work 反馈；缺口为演员时间线、单视频数字人、真实多机位标定、统一 GPU 任务编排
 - 方向审查：已有静态 3D 单独复录价值低，进舞台作演员/道具价值高；AI 短剧定位为虚拟制作/资产工厂，不承诺电影级成片
 - 路线：P1 数字舞台 MVP（复用 `scenes.data.stage`，零迁移）→ P2 视频驱动角色 → P3 真实多机位接入 → P4 AI 导演/自动调优
-- 文内含 `StageConfig/StageActor/StageTake` schema、`stage_jobs/trained_works` 表设计、任务/作品接口、avatar/capture/feedback 伪代码、验收 KPI、风险与开源选型（许可证需复核）
-- 追加后端文件级落地清单：复用/新增文件、模型注册、feature flag、迁移回滚、接口示例、任务状态机、测试与上线顺序、P1 七项排期；演员单一真源修正为 `SceneInstance.data.stageActor`（不另建 actors[]）
+- 文内含 `StageConfig/StageActorMeta/StageTake` schema、`stage_jobs/trained_works` 表设计、任务/作品接口、avatar/capture/feedback 伪代码、验收 KPI、风险与开源选型（许可证需复核）
+- 追加后端文件级落地清单：复用/新增文件、模型注册、feature flag、迁移回滚、接口示例、任务状态机、测试与上线顺序、P1 文件级排期；演员单一真源修正为 `SceneInstance.stageActor`（后端随 `scene_instances.data` 持久化，不另建 actors[]）
+- 二次代码契约审查（v1.2）：修正前端 `SceneInstance.stageActor`（无 `.data`）、补 `SceneDataShape.stage` 类型、新增 `StageCaptureAdapter` 解决 `CaptureViewport` 单模型限制；P1 拆为 P1a 单演员基础舞台 / P1b 多演员 3D 舞台，避免 3–5 周假乐观排期
 
 ## 2026-11-22 · 训练作品绑定 + 知天下预览 + 素材诊断
 

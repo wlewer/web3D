@@ -1,6 +1,6 @@
 # 数字舞台 · 技术实现与实施路线图
 
-> 2026-11-22 · v1 · 面向产品 / 前端 / 后端 / 算法 / 运维
+> 2026-11-22 · v1.2 · 面向产品 / 前端 / 后端 / 算法 / 运维
 >
 > 关联文档：[DESIGN.md](./DESIGN.md)、[TRAINING-DATA-SPEC.md](./TRAINING-DATA-SPEC.md)、[INTEGRATION.md](./INTEGRATION.md)、[DB-CHANGES.md](./DB-CHANGES.md)、[RELEASE-NOTES.md](./RELEASE-NOTES.md)
 >
@@ -17,6 +17,15 @@
 > 已有静态 3D 单独复录价值低；把它作为舞台里的演员/道具，叠加环境、灯光、动作与多机位，才产生训练价值。
 >
 > 近期优先做 **P1 数字舞台 MVP**；视频驱动角色第二；真实多机位接入最后。
+
+### 0.1 本轮代码审查修正（v1.1）
+
+对照真实代码后发现原文有 4 个会误导开发的假设，已修正：
+
+1. **演员不能写 `instance.data.stageActor`**：前端 `SceneInstance` 没有 `data` 字段；应扩展 `SceneInstance.stageActor`，由后端把整个实例序列化进 `scene_instances.data`。
+2. **`SceneDataShape` 没有 `stage` 字段**：P1 零迁移≠零类型改动；必须显式扩展 `SceneDataShape.stage` 并补归一化。
+3. **`CaptureViewport` 只接受单模型**：不能直接拿来做多演员舞台采集；必须新增 `StageCaptureAdapter`，复用 orbit-capture 的相机/质检/打包核心，而不是复用它的单模型视图。
+4. **Scene Composer 只有 `room.defaultCamera`**，没有多机位 preset 体系：`StageConfig.cameraPresets` 是新增设计；P1 先接 1 个默认机位 + 现有 4D 阵列，不能宣称已有“多机位预设”。
 
 ---
 
@@ -115,7 +124,8 @@
 2. **orbit-capture 抽成“虚拟录制引擎”**：机位、轨迹、4D、质检、导出；
 3. **单资产快速录制保留**，不强迫所有流程进舞台；
 4. **长任务全部走队列**，不阻塞 FastAPI 请求；
-5. **采集可以继续在浏览器端**（当前保真、零同步误差），未来再评估 GPU 渲染农场。
+5. **采集可以继续在浏览器端**（当前保真、零同步误差），未来再评估 GPU 渲染农场；
+6. **多实例采集必须新增 `StageCaptureAdapter`**：`CaptureViewport` 当前只接受单模型，不能直接复用为多演员舞台采集。
 
 ### 4.2 采集端选择
 
@@ -130,11 +140,12 @@
 
 ### 5.1 P1：复用 `scenes.data`，零迁移
 
-不新建舞台表。把舞台语义写进 `SceneDocument.data.stage`（现有 JSON 扩展位）：
+不新建舞台表。把舞台语义写进 `SceneDocument.data.stage`（现有 JSON 扩展位），并同步扩展前端类型 `SceneDataShape.stage` 与 `SceneInstance.stageActor`：
 
 ```ts
 // 单一真源：演员就是 SceneDocument.instances 里的一个实例，
-// 舞台元数据挂在 instance.data.stageActor，禁止另存一份 actors[]。
+// 舞台元数据挂在 instance.stageActor（前端类型扩展），后端随 scene_instances.data 持久化。
+// 禁止另存一份 actors[]。
 interface StageConfig {
   version: 1;
   environment: {
@@ -148,11 +159,13 @@ interface StageConfig {
     fps: number;
     takes: StageTake[];
   };
+  /** P1 先只接 1 个默认机位；多机位 preset 是 P1b/P2 新增能力 */
   cameraPresets: StageCameraPreset[];
 }
 
 interface StageActorMeta {
   source: 'model_library' | 'ai_generated' | 'video_avatar';
+  /** 采集时动态来源；不要和 SceneInstance.motion（展示自转）混用 */
   motion?: { kind: 'clip' | 'procedural' | 'none'; clip?: string; spin?: number };
   visible: boolean;
 }
@@ -166,11 +179,30 @@ interface StageTake {
 }
 ```
 
+必须同步的前端类型（P1 强制）：
+
+```ts
+// scene-composer/types.ts
+interface SceneInstance {
+  // …现有 model/alias/transform/motion/fit/hotspot/notes/info/posterImage…
+  /** 数字舞台演员元数据；旧文档缺省 = 普通展厅实例 */
+  stageActor?: StageActorMeta;
+}
+
+interface SceneDataShape {
+  // …现有 audioGuide/panel/cards/overlay/twin/fences/orbitBound…
+  /** 数字舞台环境/时间线/机位；旧场景缺省 = 普通展厅 */
+  stage?: StageConfig;
+}
+```
+
 - 复用现有 `/api/v1/scenes` 的保存/发布/版本控制；
-- 演员模型、位置、缩放仍走 `SceneInstance`（`model/transform`），舞台语义只加 `data.stageActor`；
+- 后端 `scene_instances.data` 是整条实例 JSON 的权威载荷，`stageActor` 随它落库，**不需要加列**；
+- 演员模型、位置、缩放走现有 `SceneInstance.model/transform`；
+- `environment` / `floor` / `lightingPreset` / `cameraPresets` 都是**新增舞台语义**，当前 Scene Composer 只有 `room.defaultCamera` 与基础渲染，不存在现成舞台预设；P1 先做最小 studio 地面/背景/光照，不要宣称“已有完整舞台 DCC”；
 - 旧场景无 `data.stage` 时按“展厅”处理；
 - 不新增列、不做 Alembic；
-- 回滚：忽略 `data.stage` / `instance.data.stageActor` 即可。
+- 回滚：忽略 `data.stage` / `instance.stageActor` 即可。
 
 ### 5.2 P2/P3：新增任务与作品表（需要迁移）
 
@@ -267,21 +299,15 @@ async function addActorFromGeneration(sceneId: string, jobId: string) {
   const model = await registerModelAsset(job.result.modelUrl); // 现有模型库
   const scene = await getScene(sceneId);
 
-  // 演员 = 普通 SceneInstance + data.stageActor 元数据（不另建 actors[]）
-  const instance = {
-    instanceId: `actor-${Date.now().toString(36)}`,
-    modelId: model.id,
-    alias: model.name,
-    sortOrder: scene.instances.length,
-    transform: autoPlaceOnFloor(model.bounds), // 贴地、缩放、朝向
-    data: {
-      model, // 现有 SceneInstance.model 快照
-      stageActor: {
-        source: 'ai_generated',
-        motion: { kind: 'none' },
-        visible: true,
-      } satisfies StageActorMeta,
-    },
+  // 演员 = 普通 SceneInstance + stageActor 元数据（不另建 actors[]）
+  // 必须走 createInstance：补齐 fit/hotspot/notes/info/posterImage/shotCamera 等必填字段
+  const instance: SceneInstance = {
+    ...createInstance(model, model.name, autoPlaceOnFloor(model.bounds)),
+    stageActor: {
+      source: 'ai_generated',
+      motion: { kind: 'none' },
+      visible: true,
+    } satisfies StageActorMeta,
   };
 
   scene.instances.push(instance);
@@ -298,7 +324,7 @@ async function captureStage(sceneId: string, takeId: string) {
   const stage = scene.data?.stage;
   if (!stage) throw new Error('NOT_A_STAGE');
 
-  const actors = scene.instances.filter((it) => it.data?.stageActor?.visible !== false);
+  const actors = scene.instances.filter((it) => it.stageActor?.visible !== false);
   // P1：浏览器渲染舞台，复用 orbit-capture 的相机/质检核心
   const renderer = createStageRenderer(scene);
   const rig = buildRig(stage.cameraPresets, actors);
@@ -317,6 +343,14 @@ async function captureStage(sceneId: string, takeId: string) {
   await writeProfile(pack); // 现有模型档案
   return pack;
 }
+```
+
+`StageCaptureAdapter` 的职责边界：
+
+- 输入是整个 `SceneDocument`（包含 `instances[]`），不是单个 `modelUrl`；
+- 复用 orbit-capture 的 `buildRig / momentTimes / runRigCapture / quality / zip`，**不复用 `CaptureViewport` 的单模型加载与 setMotion 逻辑**；
+- 渲染端必须使用能承载多实例的 Stage Root（SceneCanvas/独立 Three.js 场景），冻结时间后逐机位出帧；
+- 输出仍是现有 4D 包契约，保证训练侧零改动。
 ```
 
 ### 7.3 单视频 → 数字人
@@ -391,23 +425,28 @@ async function diagnoseWork(profileId: string) {
 ### P0 · 基础确认（1 周）
 
 - 确认 P1 只复用 `scenes.data`，不建新表；
-- 定义 `StageConfig` / `StageActor` / `StageTake` schema；
+- 定义 `StageConfig` / `StageActorMeta` / `StageTake` schema；
 - 选定 1 个 AI 生成引擎（建议 TripoSR CPU 或 Hunyuan 云，按 GPU 条件）；
 - 验收：schema 评审通过，能用现有场景保存/恢复。
 
-### P1 · 数字舞台 MVP（3–5 周）
+### P1 · 数字舞台 MVP（4–6 周，拆两段）
 
-**目标**：AI 生成的 1 个角色 + 1 个舞台环境 → 24 机位 4D → 训练包。
+**P1a · 单演员基础舞台（1–2 周）**
 
-- 前端：Scene Composer 舞台模式、演员槽、环境/灯光预设、时间线、发送到录制；
-- 后端：复用 `/scenes`；生成任务状态查询；模型资产登记；
-- 采集：复用浏览器 orbit-capture 4D；
-- 验收：
-  - 1 环境 + 1–3 演员；
-  - 24 机位 / 480 帧 / 1080p / 4D；
-  - 合格率 100%，T1 素材包；
-  - 档案可复现、作品绑定可用。
-- 风险：多实例渲染性能、预算/内存。
+- 前端：`SceneDataShape.stage` / `SceneInstance.stageActor` 类型扩展；训练背景/灯光预设；AI 生成角色入实例；
+- 采集：复用现有单模型 `CaptureViewport`，只录 1 个演员 + 纯色/训练灯光，**不含 3D 舞台环境组**；
+- 验收：1 演员 + 训练背景 → 24 机位 / 480 帧 / 1080p / 4D / T1 / 100% 质检。
+- 风险：低；可先验证“舞台保存→录制”主链路。
+
+**P1b · 多演员/3D 舞台（2–4 周）**
+
+- 新增 `StageCaptureAdapter`：读取整个 `SceneDocument.instances`，逐实例渲染并复用 orbit-capture 的相机/时间轴/质检/ZIP 核心；
+- 新增最小 studio 地面/环境/灯光组；
+- 不允许直接把 `CaptureViewport` 的单模型逻辑硬套多实例；
+- 验收：1 个 3D 舞台环境 + 2–3 演员同场 → 24 机位 / 480 帧 / T1 / 100%；
+- 风险：多实例渲染性能、内存、遮挡；必要时先降演员数或分辨率。
+
+> P1 总计 4–6 周；若只追求“先有舞台 Demo”，P1a 可独立交付。
 
 ### P2 · 视频驱动角色（6–10 周）
 
@@ -534,7 +573,7 @@ async function diagnoseWork(profileId: string) {
 
 ### 13.4 迁移与回滚
 
-- P1：不迁移；只写 `scenes.data.stage` 与 `scene_instances.data.stageActor`；
+- P1：不迁移；前端写 `Scene.data.stage` 与 `SceneInstance.stageActor`，后端分别落 `scenes.data` / `scene_instances.data` JSON；
 - P2/P3：只新增表/索引；由现有 `schema_sync` 建表，生产如禁用自动建表则按 §5.2 DDL 手工执行；
 - 回滚：关闭 feature flag → 前端回退 → 保留新表（不删数据）；确认无引用后再按运维流程归档；
 - 禁止在回滚时删除 `orbit_capture_profiles.snapshot.work`；它是作品绑定真源。
@@ -624,6 +663,7 @@ POST /api/v1/works
 ### 15.2 前端
 
 - 舞台：多实例增删改、保存/刷新恢复、旧场景兼容；
+- 类型/归一化：`SceneDataShape.stage` 与 `SceneInstance.stageActor` 经保存/回读/`normalizeSceneData` 后不丢；
 - 采集：多实例舞台一次 4D 输出、QC、ZIP、档案；
 - 反馈：作品绑定、iframe 预览、诊断结论持久化；
 - E2E：一条完整链路（AI 角色→舞台→4D→训练包→作品绑定）。
@@ -640,14 +680,15 @@ POST /api/v1/works
 
 ## 16. P1 文件级任务清单（可直接排期）
 
-| # | 任务 | 文件 | 验收 |
-|:--:|:--|:--|:--|
-| 1 | StageConfig 类型与归一化 | `scene-composer/types.ts` | 旧场景兼容单测 |
-| 2 | 舞台环境/演员槽 UI | `scene-composer/components/*` | 可保存/刷新恢复 |
-| 3 | AI 生成结果入舞台 | `ModelHub` / `GenerationPage` 适配 | 生成→实例→贴地 |
-| 4 | 多实例采集适配 | `orbit-capture/CaptureViewport.tsx` | 2 演员同场出帧 |
-| 5 | 4D 包与 QC 复用 | `orbit-capture/core/*` | 480 帧/100% 合格 |
-| 6 | 档案/作品绑定回归 | `orbit-capture/AssetLibrary.tsx` | 作品不丢、诊断可用 |
-| 7 | 队列骨架（可选） | `backend/app/workers/*` | 任务可排队/查询/取消 |
+| # | 阶段 | 任务 | 文件 | 验收 |
+|:--:|:--:|:--|:--|:--|
+| 1 | P1a | `SceneDataShape.stage` + `SceneInstance.stageActor` 类型与归一化 | `scene-composer/types.ts` | 旧场景兼容单测 |
+| 2 | P1a | 舞台环境/演员槽 UI | `scene-composer/components/*` | 可保存/刷新恢复 |
+| 3 | P1a | AI 生成结果入舞台 | `ModelHub` / `GenerationPage` 适配 | 生成→实例→贴地 |
+| 4 | P1a | 单演员采集复用 | `orbit-capture/CaptureViewport.tsx` | 1 演员 480 帧/100% |
+| 5 | P1b | StageCaptureAdapter（多实例） | 新增 `orbit-capture/StageCaptureAdapter.tsx` | 2–3 演员同场出帧 |
+| 6 | P1b | 4D 包与 QC 复用 | `orbit-capture/core/*` | 480 帧/100% 合格 |
+| 7 | P1b | 档案/作品绑定回归 | `orbit-capture/AssetLibrary.tsx` | 作品不丢、诊断可用 |
+| 8 | P1b | 队列骨架（可选） | `backend/app/workers/*` | 任务可排队/查询/取消 |
 
 > 原则：P1 不新增数据库表；P2 起才引入 `stage_jobs` / `trained_works`。任何提前建表都必须单独评审并补迁移/回滚。
