@@ -380,6 +380,7 @@ cd ../../backend
 - 不把大 ZIP/视频直接提交 Git；用对象存储或受控目录，Gate Report 里记录路径与哈希；
 - 每个 Gate 至少保留：1 份成功样本 + 1 份失败/回滚样本；
 - 证据必须能由第三人按命令复跑。
+- 首个样例：[stage-gates/gate-G0-2026-11-22.json](./stage-gates/gate-G0-2026-11-22.json)（pending-signoff，不伪造签核）。
 
 ### Gate Report 模板
 
