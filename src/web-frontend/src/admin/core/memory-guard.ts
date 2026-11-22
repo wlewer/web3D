@@ -40,7 +40,7 @@ function banner(kind: 'warn' | 'danger', usedMB: number) {
     const el = document.createElement('div');
     el.id = 'mem-guard-banner';
     el.style.cssText = [
-      'position:fixed', 'left:50%', 'transform:translateX(-50%)', 'top:12px', 'z-index:99999',
+      'position:fixed', 'left:50%', 'transform:translateX(-50%)', 'top:64px', 'z-index:99999',
       'display:flex', 'align-items:center', 'gap:10px',
       'padding:8px 14px', 'border-radius:999px', 'font:13px/1.4 system-ui,sans-serif',
       'box-shadow:0 6px 24px rgba(0,0,0,.18)',
