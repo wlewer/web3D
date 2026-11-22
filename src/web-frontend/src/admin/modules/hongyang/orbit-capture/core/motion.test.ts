@@ -23,6 +23,10 @@ describe('clipCoverageAt 时间轴与 clip 覆盖', () => {
   it('分段起始时间计入 hold 判定', () => {
     expect(clipCoverageAt(skeletal, clips, 2, 0.5).holdLastSec).toBe(1.3);
   });
+
+  it('起始时间超出 clip → hold 不超过实际录像长度', () => {
+    expect(clipCoverageAt(skeletal, clips, 2, 5).holdLastSec).toBe(2);
+  });
 });
 
 describe('momentTimes 起始时间偏移', () => {

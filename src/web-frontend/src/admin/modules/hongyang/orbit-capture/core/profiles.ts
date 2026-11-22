@@ -18,6 +18,18 @@ import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
 import { ocSoft } from './diagnostics';
 import { ownerPrefix, userScopedKey } from './userScope';
 
+/** 训练作品绑定：平台作品链接 + 复查结论 */
+export interface OcProfileWork {
+  platform: 'zhitianxia' | 'other';
+  url: string;
+  workId?: string;
+  title?: string;
+  /** 绑定时间（ms） */
+  boundAt: number;
+  /** 人工复查结论：模型问题 / 下一轮素材要改什么 */
+  note?: string;
+}
+
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
   traj?: TrajectoryConfig;
@@ -26,6 +38,11 @@ export interface OcProfileSnapshot {
   rec?: Record<string, unknown>;
   recMode?: '3dgs' | '4dgs';
   gridOn?: boolean;
+  /**
+   * 训练作品绑定：素材在某平台训练后，把作品链接挂在这条档案上。
+   * 存在 snapshot JSON 里，随档案快照跨设备同步，不需要单独建表。
+   */
+  work?: OcProfileWork;
   /** 取景时的模型包围球半径，供「层高 ≈ X m」只读核对 */
   boundsRadius?: number;
   /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
@@ -263,6 +280,13 @@ export function trimProfiles(list: OcProfile[]): { kept: OcProfile[]; evicted: O
   return { kept, evicted: normal.slice(MAX_PROFILES) };
 }
 
+/** 新录制快照覆盖旧快照时，保留已绑定的训练作品（作品是模型级信息，不属于某次采集） */
+export function mergeSnapshotWork(prev: OcProfile | null, next: OcProfileSnapshot): OcProfileSnapshot {
+  const snapshot = { ...next };
+  if (prev?.snapshot?.work && !snapshot.work) snapshot.work = prev.snapshot.work;
+  return snapshot;
+}
+
 /**
  * 录制完成后写档案：同 modelKey 只更新一条，保留 createdAt；
  * 采集记录最新在前，超出 MAX_RUNS 的旧记录连同图片一起清掉。
@@ -303,7 +327,7 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     thumbnailUrl: input.thumbnailUrl ?? prev?.thumbnailUrl,
     runs,
     summary: input.summary,
-    snapshot: input.snapshot,
+    snapshot: mergeSnapshotWork(prev, input.snapshot),
     // ★ 标星是用户决策：重新采集（覆盖 summary/snapshot）绝不能弄丢「优质」标记
     starred: prev?.starred,
     starredAt: prev?.starredAt,
@@ -351,6 +375,20 @@ export function setProfileStarred(id: string, starred: boolean): OcProfile[] {
   const idx = list.findIndex((p) => p.id === id);
   if (idx >= 0) {
     list[idx] = { ...list[idx], starred, starredAt: starred ? Date.now() : undefined };
+    persist(list);
+  }
+  return list;
+}
+
+/** 绑定/解绑训练作品：写入 snapshot.work，随档案快照同步到其他设备 */
+export function setProfileWork(id: string, work: OcProfileWork | null): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    const snapshot = { ...(list[idx].snapshot || {}) };
+    if (work) snapshot.work = work;
+    else delete snapshot.work;
+    list[idx] = { ...list[idx], snapshot, updatedAt: Date.now() };
     persist(list);
   }
   return list;

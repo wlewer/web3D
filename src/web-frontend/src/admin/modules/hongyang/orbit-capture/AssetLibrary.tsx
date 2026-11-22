@@ -9,16 +9,17 @@
 // ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
 //   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
 import { useEffect, useMemo, useState } from 'react';
-import { Image, message } from 'antd';
+import { Image, Modal, message } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
-  CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined,
+  CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
+  CheckCircleFilled, WarningFilled, CloseCircleFilled,
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
-  sortProfiles, type OcProfile,
+  sortProfiles, setProfileWork, type OcProfile, type OcProfileWork,
 } from './core/profiles';
-import { deleteRemoteProfile } from './core/remoteProfiles';
+import { deleteRemoteProfile, pushRemoteProfile } from './core/remoteProfiles';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
 
 type View = 'list' | 'gallery' | 'detail';
@@ -105,6 +106,136 @@ function Section({ title, rows }: { title: string; rows: Row[] }) {
   );
 }
 
+/** 训练作品链接：支持完整 URL 或知天下作品 ID */
+function parseWork(raw: string): OcProfileWork | null {
+  const v = raw.trim();
+  if (!v) return null;
+  if (/^[A-Za-z0-9_-]{4,}$/.test(v)) {
+    return {
+      platform: 'zhitianxia',
+      url: `https://3d.explorerglobal.cn/model/${v}`,
+      workId: v,
+      boundAt: Date.now(),
+    };
+  }
+  try {
+    const u = new URL(v);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const isZ = u.hostname === '3d.explorerglobal.cn' || u.hostname.endsWith('.explorerglobal.cn');
+    const id = u.pathname.match(/\/model\/([^/?#]+)/)?.[1];
+    return { platform: isZ ? 'zhitianxia' : 'other', url: u.toString(), workId: id, boundAt: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
+type WorkDiag = { level: 'ok' | 'warn' | 'bad'; text: string };
+
+/** 素材侧诊断：作品模型看出来的问题，要能回溯到这组素材指标 */
+function diagnoseProfile(p: OcProfile, t: Props['t']): WorkDiag[] {
+  const s = p.summary;
+  const out: WorkDiag[] = [];
+  const pct = Math.round((s.passRate || 0) * 100);
+  out.push(s.passRate >= 0.99
+    ? { level: 'ok', text: t('assets.diagPassOk', { v: pct }) }
+    : { level: 'bad', text: t('assets.diagPassBad', { v: pct }) });
+  if (s.mode === '3dgs') {
+    out.push(s.frames >= 88
+      ? { level: 'ok', text: t('assets.diagFrames3dOk', { n: s.frames }) }
+      : { level: 'bad', text: t('assets.diagFrames3dBad', { n: s.frames }) });
+  } else {
+    if (s.cameras < 24) out.push({ level: 'warn', text: t('assets.diagCams4d', { n: s.cameras }) });
+    if (s.tiers < 4) out.push({ level: 'warn', text: t('assets.diagTiers4d', { n: s.tiers }) });
+    if (s.frames < 360) out.push({ level: 'warn', text: t('assets.diagFrames4d', { n: s.frames }) });
+    if (out.length === 1) out.push({ level: 'ok', text: t('assets.diag4dOk') });
+  }
+  return out;
+}
+
+function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: (w: OcProfileWork | null) => void }) {
+  const work = p.snapshot?.work;
+  const [draft, setDraft] = useState(work?.url ?? '');
+  const [note, setNote] = useState(work?.note ?? '');
+  const [error, setError] = useState('');
+  const [preview, setPreview] = useState(false);
+  const diag = diagnoseProfile(p, t);
+  // 未绑定时也展示知天下标识（主平台）；绑定外部作品才切到 W
+  const isZ = work?.platform !== 'other';
+  const bind = () => {
+    const parsed = parseWork(draft);
+    if (!parsed) { setError(t('assets.workBadId')); return; }
+    setError('');
+    onChange({ ...parsed, note: note.trim() || undefined });
+  };
+  const saveNote = () => {
+    if (!work) return;
+    onChange({ ...work, note: note.trim() || undefined });
+  };
+  return (
+    <div className="oc-work-card">
+      <div className="oc-work-head">
+        <span className={'oc-work-logo' + (isZ ? '' : ' is-other')}>{isZ ? '知' : 'W'}</span>
+        <div className="oc-work-title-wrap">
+          <b>{t('assets.workTitle')}</b>
+          <span>{work ? (isZ ? t('assets.workLogo') : t('assets.workOther')) : t('assets.workNoBinding')}</span>
+        </div>
+        {work && (
+          <button type="button" className="oc-work-preview-btn" onClick={() => setPreview(true)}>
+            <GlobalOutlined /> {t('assets.workPreview')}
+          </button>
+        )}
+      </div>
+      <div className="oc-work-hint">{t('assets.workHint')}</div>
+      <div className="oc-work-bind">
+        <input value={draft} onChange={(e) => setDraft(e.target.value)}
+          placeholder={t('assets.workPlaceholder')} spellCheck={false} />
+        <button type="button" onClick={bind}>{work ? t('assets.workUpdate') : t('assets.workBind')}</button>
+        {work && (
+          <button type="button" className="is-ghost"
+            onClick={() => { onChange(null); setDraft(''); setNote(''); }}>{t('assets.workUnbind')}</button>
+        )}
+      </div>
+      {error && <div className="oc-work-error">{error}</div>}
+      {work && (
+        <>
+          <div className="oc-work-meta">
+            <span>{t('assets.workBound')}</span>
+            <a href={work.url} target="_blank" rel="noreferrer">{work.workId || work.url} <ExportOutlined /></a>
+          </div>
+          <div className="oc-work-note">
+            <label>{t('assets.workNote')}</label>
+            <textarea value={note} onChange={(e) => setNote(e.target.value)}
+              placeholder={t('assets.workNotePlaceholder')} rows={3} />
+            <button type="button" onClick={saveNote}>{t('assets.workSaveNote')}</button>
+          </div>
+          <div className="oc-work-diag">
+            <div className="oc-work-diag-title">{t('assets.workDiag')}</div>
+            {diag.map((d, i) => (
+              <div key={i} className={'oc-work-diag-row is-' + d.level}>
+                {d.level === 'ok' ? <CheckCircleFilled /> : d.level === 'warn' ? <WarningFilled /> : <CloseCircleFilled />}
+                <span>{d.text}</span>
+              </div>
+            ))}
+            <div className="oc-work-checklist">{t('assets.workChecklist')}</div>
+          </div>
+          <Modal open={preview} onCancel={() => setPreview(false)} footer={null}
+            width="86vw" className="oc-work-preview-modal" destroyOnHidden
+            title={t('assets.workPreview')}>
+            <div className="oc-work-preview-head">
+              <span className={'oc-work-logo' + (isZ ? '' : ' is-other')}>{isZ ? '知' : 'W'}</span>
+              <b>{work.title || (isZ ? t('assets.workLogo') : t('assets.workOther'))}</b>
+              <a href={work.url} target="_blank" rel="noreferrer">{t('assets.workOpen')} <ExportOutlined /></a>
+            </div>
+            <iframe className="oc-work-preview-frame" src={work.url} title={work.title || 'trained work'}
+              loading="lazy" allow="fullscreen; xr-spatial-tracking" allowFullScreen />
+            <div className="oc-work-preview-tip">{t('assets.workPreviewTip')}</div>
+          </Modal>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggleStar }: Props) {
   // ★ hook 顺序铁律：全部 hook 先于任何条件 return，避免「Rendered more hooks」
   const [profiles, setProfiles] = useState<OcProfile[]>([]);
@@ -135,6 +266,14 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
   const galleryOf = (key?: string): string[] => {
     const a = key ? assets[key] : undefined;
     return Array.isArray(a) ? a : [];
+  };
+  /** 绑定作品：先落本地档案，再异步推服务端；失败不回滚本地 */
+  const bindWork = (p: OcProfile, work: OcProfileWork | null) => {
+    const list = setProfileWork(p.id, work);
+    setProfiles(list);
+    const updated = list.find((x) => x.id === p.id);
+    if (updated) void pushRemoteProfile(updated).then(() => setProfiles(loadProfiles()));
+    message.success(work ? t('assets.workBindOk') : t('assets.workUnbindOk'));
   };
 
   // ── L1 主列表：一行一模型，参数一览 ──
@@ -168,6 +307,11 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                       <span className={'oc-assets-mode' + (p.summary.mode === '4dgs' ? ' is-4d' : '')}>
                         {p.summary.mode === '4dgs' ? t('assets.mode4d') : t('assets.mode3d')}
                       </span>
+                      {p.snapshot?.work && (
+                        <span className="oc-assets-work-badge" title={p.snapshot.work.url}>
+                          <GlobalOutlined /> {p.snapshot.work.platform === 'zhitianxia' ? t('assets.workLogo') : t('assets.workOther')}
+                        </span>
+                      )}
                     </div>
                     <div className="oc-assets-meta">
                       {t('assets.created', { v: fmtTime(p.createdAt) })}
@@ -366,6 +510,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         </span>
       </div>
       <div className="oc-assets-detail-hint">{t('assets.detailHint')}</div>
+      <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />
       <Section title={t('assets.group3d')} rows={trajRows} />

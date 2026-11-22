@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { trimProfiles, type OcProfile } from './profiles';
+import { mergeSnapshotWork, trimProfiles, type OcProfile } from './profiles';
 
 const profile = (id: string, updatedAt: number, starred = false): OcProfile => ({
   v: 1,
@@ -19,8 +19,29 @@ const profile = (id: string, updatedAt: number, starred = false): OcProfile => (
   starredAt: starred ? updatedAt : undefined,
 });
 
-describe('档案淘汰：标星优先保护', () => {
-  it('普通档案超过 40 条时只淘汰最旧普通档案', () => {
+describe('作品绑定：重新录制不丢作品', () => {
+  const work = {
+    platform: 'zhitianxia' as const,
+    url: 'https://3d.explorerglobal.cn/model/gx4o8v42',
+    workId: 'gx4o8v42',
+    boundAt: 123,
+  };
+
+  it('新采集快照没有 work 时沿用旧绑定', () => {
+    const prev = profile('m1', 1);
+    prev.snapshot = { work };
+    expect(mergeSnapshotWork(prev, { recMode: '3dgs' }).work).toEqual(work);
+  });
+
+  it('新快照显式带 work 时以新值为准', () => {
+    const prev = profile('m1', 1);
+    prev.snapshot = { work };
+    const next = { ...work, workId: 'new-id', url: 'https://3d.explorerglobal.cn/model/new-id' };
+    expect(mergeSnapshotWork(prev, { work: next }).work).toEqual(next);
+  });
+});
+
+describe('档案淘汰：标星优先保护', () => {  it('普通档案超过 40 条时只淘汰最旧普通档案', () => {
     const normal = Array.from({ length: 45 }, (_, i) => profile(`n${i}`, i + 1));
     const { kept, evicted } = trimProfiles(normal);
     expect(kept).toHaveLength(40);

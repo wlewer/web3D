@@ -10,6 +10,15 @@
 - **不改任何既有表/列**，**不需要 Alembic 迁移**：由现有启动 `schema_sync` 的 `Base.metadata.create_all` 自动建表
 - 不需要新增环境变量；沿用现有 `get_current_user` 鉴权
 
+## 0.1 2026-11-22 增量：训练作品绑定（无表结构变更）
+
+- 作品绑定写入现有 `orbit_capture_profiles.snapshot` JSON 的 `work` 子字段：
+  `{ platform, url, workId, title?, boundAt, note? }`
+- **不新增表、不新增列、不新增索引、不新增接口**；沿用 `PUT/GET /api/v1/orbit-capture/profiles`
+- **不需要 Alembic/手工迁移**；旧行没有 `work` 时前端视为“未绑定”
+- 旧客户端忽略未知 `snapshot.work`；回滚只需回退前端，数据库无需处理
+- snapshot 体积上限仍为 512k 字符，作品绑定只占几百字节
+
 ## 1. 表结构（PostgreSQL DDL）
 
 > 与 ORM `backend/app/models/orbit_capture.py` 一致；实际部署无需手工执行，启动自动建。

@@ -1564,3 +1564,77 @@
 .oc-seg-plan > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-seg-plan button { width: 22px; height: 20px; padding: 0; border: 1px solid rgba(120,160,220,.28); border-radius: 4px; background: rgba(120,160,220,.08); color: #cfe0f2; cursor: pointer; }
 .oc-seg-plan button:disabled { opacity: .35; cursor: default; }
+
+/* ===== 模型档案 · 训练作品绑定 / 预览 / 素材诊断 ===== */
+.oc-assets-work-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  font-size: 9.5px; font-weight: 600; color: #7fd4ff;
+  background: rgba(47, 160, 247, 0.14); border: 1px solid rgba(47, 160, 247, 0.35);
+}
+.oc-work-card {
+  margin: 10px 0 12px; padding: 12px;
+  border: 1px solid rgba(120, 160, 220, 0.18); border-radius: 12px;
+  background: linear-gradient(135deg, rgba(31, 51, 74, 0.55), rgba(20, 27, 36, 0.45));
+}
+.oc-work-head { display: flex; align-items: center; gap: 9px; }
+.oc-work-logo {
+  width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; font-weight: 700; color: #06121f;
+  background: linear-gradient(135deg, #7fd4ff, #2f9cf7);
+  box-shadow: 0 4px 14px rgba(47, 156, 247, 0.28);
+}
+.oc-work-logo.is-other { background: linear-gradient(135deg, #cfd8e3, #7e8b99); color: #141b24; }
+.oc-work-title-wrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.oc-work-title-wrap b { font-size: 12.5px; color: #eaf0f6; }
+.oc-work-title-wrap span { font-size: 10px; color: #8fb3cd; }
+.oc-work-preview-btn {
+  margin-left: auto; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  font-size: 11px; color: #cfe2ff; background: rgba(47, 129, 247, 0.18);
+  border: 1px solid rgba(47, 129, 247, 0.45);
+}
+.oc-work-preview-btn:hover { background: rgba(47, 129, 247, 0.3); color: #fff; }
+.oc-work-hint { margin: 8px 0; font-size: 10px; line-height: 1.5; color: #7f8c99; }
+.oc-work-bind { display: flex; gap: 6px; }
+.oc-work-bind input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 9px; border-radius: 7px;
+  color: #dbe7f3; background: rgba(9, 15, 23, 0.55);
+  border: 1px solid rgba(120, 160, 220, 0.22); outline: none; font-size: 11px;
+}
+.oc-work-bind input:focus { border-color: rgba(77, 163, 255, 0.65); }
+.oc-work-bind button, .oc-work-note button {
+  height: 30px; padding: 0 10px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  font-size: 11px; color: #062033; background: #4da3ff; border: 1px solid #4da3ff;
+}
+.oc-work-bind button.is-ghost { color: #9fb0c0; background: transparent; border-color: rgba(120, 160, 220, 0.28); }
+.oc-work-error { margin-top: 6px; font-size: 10.5px; color: #ff8f8f; }
+.oc-work-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 10.5px; color: #9fb0c0; }
+.oc-work-meta a { color: #7fd4ff; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-work-note { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.oc-work-note label { font-size: 10.5px; color: #b9c6d3; }
+.oc-work-note textarea {
+  width: 100%; resize: vertical; padding: 7px 9px; border-radius: 7px;
+  color: #dbe7f3; background: rgba(9, 15, 23, 0.55); font-size: 11px; line-height: 1.5;
+  border: 1px solid rgba(120, 160, 220, 0.22); outline: none;
+}
+.oc-work-note button { align-self: flex-end; }
+.oc-work-diag { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 160, 220, 0.12); }
+.oc-work-diag-title { margin-bottom: 5px; font-size: 10.5px; font-weight: 600; color: #cfe0f2; }
+.oc-work-diag-row { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; font-size: 10.5px; line-height: 1.45; color: #a9b8c7; }
+.oc-work-diag-row .anticon { margin-top: 2px; }
+.oc-work-diag-row.is-ok .anticon { color: #7ddc9a; }
+.oc-work-diag-row.is-warn .anticon { color: #ffb547; }
+.oc-work-diag-row.is-bad .anticon { color: #ff7b72; }
+.oc-work-checklist { margin-top: 7px; font-size: 9.5px; line-height: 1.5; color: #6f7d8b; }
+.oc-work-preview-modal .ant-modal-content { background: #101720; }
+.oc-work-preview-modal .ant-modal-header { background: #101720; }
+.oc-work-preview-modal .ant-modal-title { color: #eaf0f6; }
+.oc-work-preview-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.oc-work-preview-head b { font-size: 13px; color: #eaf0f6; }
+.oc-work-preview-head a { margin-left: auto; color: #7fd4ff; font-size: 11px; text-decoration: none; }
+.oc-work-preview-frame {
+  display: block; width: 100%; height: min(72vh, 760px);
+  border: 1px solid rgba(120, 160, 220, 0.2); border-radius: 8px; background: #05080c;
+}
+.oc-work-preview-tip { margin-top: 6px; font-size: 10px; color: #6f7d8b; }

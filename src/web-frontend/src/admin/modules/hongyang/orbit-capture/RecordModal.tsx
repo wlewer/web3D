@@ -199,6 +199,7 @@ function RigPanel({
   // 当前配置是否已经等于推荐（自动填过/手动调到同一值）→ 只显示「已是推荐参数」，不再给无意义按钮
   const sameAsRecommended = !!rec
     && !plan.truncated
+    && !customCams
     && rig.layout === 'dome'
     && rig.cameraCount === rec.cameraCount
     && (rig.tierCount ?? 0) === rec.tierCount
@@ -244,6 +245,7 @@ function RigPanel({
     ? planRigSegments(clipSel.durationSec, rig.durationSec, rig.startSec ?? 0, Math.min(2, rig.durationSec))
     : null;
   const segmentCur = segmentPlan?.currentIndex ?? -1;
+  const startBeyondClip = !!clipSel && (rig.startSec ?? 0) >= clipSel.durationSec;
   const motionSummary = motion.source === 'static'
     ? t('rig.motionStatic')
     : motion.source === 'skeletal'
@@ -352,11 +354,13 @@ function RigPanel({
         </div>
         {clipCov.holdLastSec > 0 && (
           <div className="oc-rec-plan-warn">
-            {t('rig.clipHold', {
-              axis: rig.durationSec,
-              clip: clipCov.clipDurationSec !== null ? clipCov.clipDurationSec.toFixed(2) : '—',
-              hold: clipCov.holdLastSec.toFixed(2),
-            })}
+            {startBeyondClip && clipSel
+              ? t('rig.startBeyondClip', { start: rig.startSec ?? 0, clip: clipSel.durationSec.toFixed(2) })
+              : t('rig.clipHold', {
+                axis: rig.durationSec,
+                clip: clipCov.clipDurationSec !== null ? clipCov.clipDurationSec.toFixed(2) : '—',
+                hold: clipCov.holdLastSec.toFixed(2),
+              })}
           </div>
         )}
         {plan.truncated && <div className="oc-rec-plan-warn">{t('rig.truncated', { n: RIG_MAX_FRAMES })}</div>}

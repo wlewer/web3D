@@ -122,7 +122,8 @@ export function clipCoverageAt(
   return {
     clipDurationSec: dur,
     axisSec: axis,
-    holdLastSec: +Math.max(0, start + axis - dur).toFixed(3),
+    // 起始时间超出 clip 时整段都保持末姿态；hold 不能超过实际录像长度
+    holdLastSec: +Math.min(axis, Math.max(0, start + axis - dur)).toFixed(3),
   };
 }
 

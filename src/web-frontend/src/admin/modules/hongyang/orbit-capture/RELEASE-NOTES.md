@@ -14,6 +14,13 @@
 
 **官方必须同时更新前后端**；只更新 `orbit-capture/` 前端目录，跨设备持久化会因接口不存在而自动降级为本地缓存。
 
+## 0.1 2026-11-22 增量：训练作品绑定 + 知天下预览
+
+- 模型档案详情新增「训练作品」：支持作品 URL / 知天下作品 ID，知天下 iframe 预览、素材侧诊断、复查结论
+- **仅前端改动**：作品信息存现有 `snapshot.work` JSON，复用 `/orbit-capture/profiles`，无新表/新列/新接口/迁移
+- 兼容：旧档案无 `work` 视为未绑定；旧客户端忽略该字段；回滚仅回退前端
+- 明细见 [DB-CHANGES.md](./DB-CHANGES.md) §0.1 与 [CHANGELOG.md](./CHANGELOG.md) 2026-11-22
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。
