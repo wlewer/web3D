@@ -242,6 +242,11 @@ export function SpatialCardInspector({
                 { value: 'billboard', label: tf('跟随镜头') },
                 { value: 'screen-edge', label: tf('屏幕边缘') },
               ], card.placement, (v) => onPatch({ placement: v }))}
+              {/* ★ 2026-11-22 三态语义说明（用户实测"按钮没逻辑"）：卡片是屏幕浮层，
+                  三态的差别不在"屏幕上动不动"（都钉在锚点的屏幕投影上），而在可见性： */}
+              <p className="sp-coord__hint" style={{ marginTop: 6 }}>
+                固定＝钉在模型表面，被模型挡住时按下方"被挡时"处理；跟随镜头＝无视遮挡、转到模型背后也始终可见；屏幕边缘＝锚点出画面时贴边显示并引线指回。
+              </p>
             </div>
             <div className="sp-field">
               <label>{tf('被挡时')}</label>

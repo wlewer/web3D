@@ -291,7 +291,7 @@ export class OverlayKernel {
         const s = byId.get(b.id);
         const st = this.states.get(b.id);
         if (!s || !st) continue;
-        if (s.occlusion === 'none') { st.occluded = false; this.occluded.set(s.id, false); continue; }
+        if (s.occlusion === 'none' || s.placement === 'billboard') { st.occluded = false; this.occluded.set(s.id, false); continue; }
         this.targetV.set(s.anchor[0], s.anchor[1], s.anchor[2]);
         const hit = isOccluded(this.camPosV, this.targetV, occluders, s.instanceId);
         this.stats.occlusionChecks += 1;
@@ -342,11 +342,15 @@ export class OverlayKernel {
   private write(s: OverlaySpec, st: ProjectedState, tier: OverlayTier2, inSet: boolean): void {
     const node = this.host.getElement(s.id);
     if (!node) return;
-    const occluded = st.occluded && s.occlusion !== 'none';
+    // ★ 2026-11-22 billboard（跟随镜头）真实差异：无视遮挡与背后淡显，永远跟随锚点可见。
+    //   此前 billboard 与 world 渲染完全一致（DOM 卡无朝向概念）⇒ 定位按钮「没逻辑」（用户实测）。
+    //   三态语义：固定贴墙=被模型挡住会淡显（空间感）；跟随镜头=永远可见；屏幕边缘=贴边+引线。
+    const isBillboard = s.placement === 'billboard';
+    const occluded = st.occluded && s.occlusion !== 'none' && !isBillboard;
 
     let opacity = 1;
     let show = inSet && st.show && st.inViewport;
-    if (!st.inFront) { opacity = BEHIND_OPACITY; show = true; }   // 背后：淡显 + 保留，不"凭空消失"
+    if (!st.inFront) { opacity = isBillboard ? 1 : BEHIND_OPACITY; show = true; }   // 背后：billboard 不淡显，其余淡显保留
     if (occluded) {
       if (s.occlusion === 'hide') show = false;
       else opacity = Math.min(opacity, OCCLUDED_OPACITY);
