@@ -129,5 +129,11 @@
       "按 p1a-progress 复跑 UI/API 用例",
       "核对 ZIP sha256 与档案/作品绑定"
     ]
+  },
+  "artifactAudit": {
+    "script": "stage-gates/verify-p1a-zip.mjs",
+    "command": "node stage-gates/verify-p1a-zip.mjs <zip>",
+    "result": "16/16 PASS（manifest/metadata/quality/transforms、480 帧/24 机位/20 时刻、每机位 20 帧、1920×1080 采样、T1、无阻断、QC100、重叠≥15%、skeletal）",
+    "date": "2026-11-22"
   }
 }
