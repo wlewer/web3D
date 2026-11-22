@@ -9,6 +9,7 @@
 - 方向审查：已有静态 3D 单独复录价值低，进舞台作演员/道具价值高；AI 短剧定位为虚拟制作/资产工厂，不承诺电影级成片
 - 路线：P1 数字舞台 MVP（复用 `scenes.data.stage`，零迁移）→ P2 视频驱动角色 → P3 真实多机位接入 → P4 AI 导演/自动调优
 - 文内含 `StageConfig/StageActor/StageTake` schema、`stage_jobs/trained_works` 表设计、任务/作品接口、avatar/capture/feedback 伪代码、验收 KPI、风险与开源选型（许可证需复核）
+- 追加后端文件级落地清单：复用/新增文件、模型注册、feature flag、迁移回滚、接口示例、任务状态机、测试与上线顺序、P1 七项排期；演员单一真源修正为 `SceneInstance.data.stageActor`（不另建 actors[]）
 
 ## 2026-11-22 · 训练作品绑定 + 知天下预览 + 素材诊断
 

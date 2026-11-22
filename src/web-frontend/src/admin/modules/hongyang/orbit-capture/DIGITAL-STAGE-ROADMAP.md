@@ -133,6 +133,8 @@
 不新建舞台表。把舞台语义写进 `SceneDocument.data.stage`（现有 JSON 扩展位）：
 
 ```ts
+// 单一真源：演员就是 SceneDocument.instances 里的一个实例，
+// 舞台元数据挂在 instance.data.stageActor，禁止另存一份 actors[]。
 interface StageConfig {
   version: 1;
   environment: {
@@ -141,7 +143,6 @@ interface StageConfig {
     background: '#000000' | string;
     lightingPreset: 'training' | 'showcase' | 'dramatic';
   };
-  actors: StageActor[];
   timeline: {
     durationSec: number;
     fps: number;
@@ -150,30 +151,26 @@ interface StageConfig {
   cameraPresets: StageCameraPreset[];
 }
 
-interface StageActor {
-  id: string;
-  name: string;
+interface StageActorMeta {
   source: 'model_library' | 'ai_generated' | 'video_avatar';
-  modelUrl: string;
-  format: 'glb' | 'gltf' | 'spz' | 'ply';
-  transform: { position: [number, number, number]; rotation: [number, number, number]; scale: number };
   motion?: { kind: 'clip' | 'procedural' | 'none'; clip?: string; spin?: number };
   visible: boolean;
 }
 
 interface StageTake {
   id: string;
-  actorId: string;
-  motion: StageActor['motion'];
+  instanceId: string;   // 指向 SceneDocument.instances[].instanceId
+  motion: StageActorMeta['motion'];
   startSec: number;
   durationSec: number;
 }
 ```
 
 - 复用现有 `/api/v1/scenes` 的保存/发布/版本控制；
+- 演员模型、位置、缩放仍走 `SceneInstance`（`model/transform`），舞台语义只加 `data.stageActor`；
 - 旧场景无 `data.stage` 时按“展厅”处理；
 - 不新增列、不做 Alembic；
-- 回滚：忽略 `data.stage` 即可。
+- 回滚：忽略 `data.stage` / `instance.data.stageActor` 即可。
 
 ### 5.2 P2/P3：新增任务与作品表（需要迁移）
 
@@ -270,20 +267,26 @@ async function addActorFromGeneration(sceneId: string, jobId: string) {
   const model = await registerModelAsset(job.result.modelUrl); // 现有模型库
   const scene = await getScene(sceneId);
 
-  const actor: StageActor = {
-    id: `actor-${Date.now().toString(36)}`,
-    name: model.name,
-    source: 'ai_generated',
-    modelUrl: model.url,
-    format: model.format,
+  // 演员 = 普通 SceneInstance + data.stageActor 元数据（不另建 actors[]）
+  const instance = {
+    instanceId: `actor-${Date.now().toString(36)}`,
+    modelId: model.id,
+    alias: model.name,
+    sortOrder: scene.instances.length,
     transform: autoPlaceOnFloor(model.bounds), // 贴地、缩放、朝向
-    motion: { kind: 'none' },
-    visible: true,
+    data: {
+      model, // 现有 SceneInstance.model 快照
+      stageActor: {
+        source: 'ai_generated',
+        motion: { kind: 'none' },
+        visible: true,
+      } satisfies StageActorMeta,
+    },
   };
 
-  const stage = mergeStage(scene.data?.stage, { actors: [actor] });
-  await saveScene({ ...scene, data: { ...(scene.data || {}), stage } });
-  return actor;
+  scene.instances.push(instance);
+  await saveScene(scene); // PUT /scenes/{id}
+  return instance;
 }
 ```
 
@@ -295,14 +298,15 @@ async function captureStage(sceneId: string, takeId: string) {
   const stage = scene.data?.stage;
   if (!stage) throw new Error('NOT_A_STAGE');
 
+  const actors = scene.instances.filter((it) => it.data?.stageActor?.visible !== false);
   // P1：浏览器渲染舞台，复用 orbit-capture 的相机/质检核心
   const renderer = createStageRenderer(scene);
-  const rig = buildRig(stage.cameraPresets, stage.actors);
+  const rig = buildRig(stage.cameraPresets, actors);
   const frames: CapturedFrame[] = [];
 
   for (const t of momentTimes(rig)) {
     for (const camera of rig.cameras) {
-      const frame = await renderer.render({ time: t, camera, stage });
+      const frame = await renderer.render({ time: t, camera, scene, actors });
       frames.push(await analyzeFrame(frame)); // 现有 quality.ts
     }
   }
@@ -481,3 +485,169 @@ async function diagnoseWork(profileId: string) {
 4. **P3 最后接真实多机位。** 成本最高，但决定最终写实上限。
 5. **所有新增表/接口按本文第 5/6 节执行；P1 零迁移，P2/P3 只增不删，保留回滚路径。**
 
+
+---
+
+## 13. 后端落地文件清单（按现有工程结构）
+
+### 13.1 直接复用（P1 不改后端表）
+
+| 现有文件 | 用途 |
+|:--|:--|
+| `backend/app/api/v1/scenes.py` | 场景 CRUD / manifest / 发布；P1 舞台复用 |
+| `backend/app/models/scene.py` | `scenes` / `scene_instances`；舞台只写 `data` JSON |
+| `backend/app/schemas/scene.py` | SceneDocument 请求/响应 |
+| `backend/app/services/scene_service.py` | 场景保存、实例同步、发布快照 |
+| `backend/app/api/v1/generation.py` | 图片→3D 上传/状态查询 |
+| `backend/app/services/generation/*` | 各生成引擎适配 |
+| `backend/app/api/v1/orbit_capture.py` | 录制档案/会话 |
+| `backend/app/models/orbit_capture.py` | profiles / user_state |
+| `backend/app/services/orbit_capture_service.py` | 档案隔离、乐观锁、墓碑 |
+| `backend/app/dependencies.py` | `get_current_user` |
+
+### 13.2 拟新增（P2/P3，评审通过后）
+
+| 拟新增文件 | 责任 |
+|:--|:--|
+| `backend/app/models/stage_job.py` | `stage_jobs` 任务表 |
+| `backend/app/models/trained_work.py` | `trained_works` 归一化作品表 |
+| `backend/app/schemas/stage_job.py` | 任务请求/响应/状态机 |
+| `backend/app/schemas/trained_work.py` | 作品绑定/诊断响应 |
+| `backend/app/api/v1/avatar.py` | `/avatar/jobs` |
+| `backend/app/api/v1/training.py` | `/training/jobs` |
+| `backend/app/api/v1/works.py` | `/works` 绑定/诊断 |
+| `backend/app/services/stage_job_service.py` | 任务 CRUD、幂等、取消 |
+| `backend/app/services/avatar_service.py` | 预处理、SMPL-X、avatar 训练编排 |
+| `backend/app/services/training_service.py` | 平台/本地训练适配 |
+| `backend/app/services/work_feedback_service.py` | 作品指标、缺陷归因、素材建议 |
+| `backend/app/services/object_storage.py` | 预签名 URL/生命周期（若尚无统一封装） |
+| `backend/app/workers/arq_app.py` | 队列入口（ARQ/Celery 二选一） |
+| `backend/app/workers/avatar_worker.py` | GPU avatar 任务 |
+| `backend/app/workers/training_worker.py` | 训练任务 |
+
+### 13.3 注册与配置
+
+- `backend/app/models/__init__.py`：import 新模型，确保 `create_all` 能建表；
+- `backend/app/api/v1/__init__.py`（或 main 路由注册处）：挂载 `avatar/training/works`；
+- `backend/app/config.py`：新增 `DIGITAL_STAGE_ENABLED`、`STAGE_QUEUE_URL`、`OBJECT_STORAGE_*`、`AVATAR_GPU_POOL`、`TRAINING_PROVIDER`；
+- 默认关闭新能力，按用户/租户灰度；P1 不依赖任何新开关。
+
+### 13.4 迁移与回滚
+
+- P1：不迁移；只写 `scenes.data.stage` 与 `scene_instances.data.stageActor`；
+- P2/P3：只新增表/索引；由现有 `schema_sync` 建表，生产如禁用自动建表则按 §5.2 DDL 手工执行；
+- 回滚：关闭 feature flag → 前端回退 → 保留新表（不删数据）；确认无引用后再按运维流程归档；
+- 禁止在回滚时删除 `orbit_capture_profiles.snapshot.work`；它是作品绑定真源。
+
+---
+
+## 14. 接口示例与任务状态机
+
+### 14.1 创建 avatar 任务
+
+```http
+POST /api/v1/avatar/jobs
+Content-Type: application/json
+
+{
+  "videoAssetId": "asset_xxx",
+  "options": { "target": "full_body", "quality": "preview" }
+}
+```
+
+```json
+202 Accepted
+{ "jobId": "job_xxx", "status": "queued" }
+```
+
+### 14.2 查询任务
+
+```http
+GET /api/v1/avatar/jobs/job_xxx
+```
+
+```json
+{
+  "id": "job_xxx",
+  "kind": "avatar",
+  "status": "running",
+  "progress": 0.42,
+  "stage": "smplx_fit",
+  "error": null,
+  "result": null
+}
+```
+
+状态机：
+
+```
+queued → running → succeeded
+   │        ├──→ failed
+   │        └──→ cancelled
+   └──────────────→ cancelled
+```
+
+约束：同一用户同一 `inputHash` 7 天内复用成功结果；取消只终止排队/可中断阶段；失败必须落结构化 `errorCode`。
+
+### 14.3 作品绑定/诊断
+
+```http
+POST /api/v1/works
+{ "profileId": "p_xxx", "platform": "zhitianxia", "url": "https://3d.explorerglobal.cn/model/gx4o8v42" }
+```
+
+```json
+{
+  "id": "w_xxx",
+  "status": "bound",
+  "analysis": {
+    "defects": ["edge_floating", "texture_blur"],
+    "materialAdvice": [
+      "提高相邻视角重叠，优先补拍边缘",
+      "检查出帧分辨率与 PNG 无损"
+    ]
+  }
+}
+```
+
+---
+
+## 15. 测试与上线检查
+
+### 15.1 后端
+
+- 单测：任务状态机、幂等键、租户隔离、乐观锁；
+- 集成：scenes 保存 `data.stage` 后读回一致；旧场景无 stage 不报错；
+- 迁移：新表 create/drop 演练；回滚后旧接口不受影响；
+- 安全：越权 404、上传类型/大小限制、预签名 URL 过期。
+
+### 15.2 前端
+
+- 舞台：多实例增删改、保存/刷新恢复、旧场景兼容；
+- 采集：多实例舞台一次 4D 输出、QC、ZIP、档案；
+- 反馈：作品绑定、iframe 预览、诊断结论持久化；
+- E2E：一条完整链路（AI 角色→舞台→4D→训练包→作品绑定）。
+
+### 15.3 上线顺序
+
+1. 后端 feature flag 默认关；
+2. 前端舞台入口灰度；
+3. 小流量验证任务队列与 GPU 成本；
+4. 开启训练反馈归一化表双写；
+5. 稳定后再评估关闭 `snapshot.work` 兼容读取。
+
+---
+
+## 16. P1 文件级任务清单（可直接排期）
+
+| # | 任务 | 文件 | 验收 |
+|:--:|:--|:--|:--|
+| 1 | StageConfig 类型与归一化 | `scene-composer/types.ts` | 旧场景兼容单测 |
+| 2 | 舞台环境/演员槽 UI | `scene-composer/components/*` | 可保存/刷新恢复 |
+| 3 | AI 生成结果入舞台 | `ModelHub` / `GenerationPage` 适配 | 生成→实例→贴地 |
+| 4 | 多实例采集适配 | `orbit-capture/CaptureViewport.tsx` | 2 演员同场出帧 |
+| 5 | 4D 包与 QC 复用 | `orbit-capture/core/*` | 480 帧/100% 合格 |
+| 6 | 档案/作品绑定回归 | `orbit-capture/AssetLibrary.tsx` | 作品不丢、诊断可用 |
+| 7 | 队列骨架（可选） | `backend/app/workers/*` | 任务可排队/查询/取消 |
+
+> 原则：P1 不新增数据库表；P2 起才引入 `stage_jobs` / `trained_works`。任何提前建表都必须单独评审并补迁移/回滚。
