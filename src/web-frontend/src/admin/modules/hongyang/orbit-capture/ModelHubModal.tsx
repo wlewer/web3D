@@ -99,7 +99,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiCams, setMultiCams] = useState<{ camId: string; dataURL: string }[]>([]);
   const [multiBusy, setMultiBusy] = useState(false);
   const [multiSeqBusy, setMultiSeqBusy] = useState(false);
-  const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
+  const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; elapsedMs: number; heapMB: number | null; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
@@ -371,7 +371,7 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {multiSeq && (
               <div style={{ marginTop: 8 }}>
-                <div className="oc-hub-tip">{t('hub.multiSeqDone', { frames: multiSeq.frames, changed: multiSeq.changedCams, cams: 24, mixers: multiSeq.mixers })}</div>
+                <div className="oc-hub-tip">{t('hub.multiSeqDone', { frames: multiSeq.frames, changed: multiSeq.changedCams, cams: 24, mixers: multiSeq.mixers, sec: (multiSeq.elapsedMs / 1000).toFixed(1), heap: multiSeq.heapMB ?? '—' })}</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4, marginTop: 6 }}>
                   {multiSeq.samples.slice(0, 12).map((c) => <img key={`${c.camId}-${c.moment}`} src={c.dataURL} alt={`${c.camId}-${c.moment}`} style={{ width: '100%', borderRadius: 4 }} />)}
                 </div>

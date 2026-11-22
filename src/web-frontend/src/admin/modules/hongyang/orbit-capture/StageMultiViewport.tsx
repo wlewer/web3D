@@ -17,7 +17,7 @@ export interface StageMultiHandle {
   captureSequence: (
     poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[],
     opts: { moments: number; fps: number; width: number; height: number },
-  ) => Promise<{ frames: number; moments: number; changedCams: number; mixers: number; samples: { camId: string; moment: number; dataURL: string }[] }>;
+  ) => Promise<{ frames: number; moments: number; changedCams: number; mixers: number; elapsedMs: number; heapMB: number | null; samples: { camId: string; moment: number; dataURL: string }[] }>;
 }
 
 interface Props {
@@ -97,6 +97,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const last = new Map<string, string>();
       const samples: { camId: string; moment: number; dataURL: string }[] = [];
       let frames = 0;
+      const startedAt = performance.now();
       r.setSize(w, h, false);
       for (let m = 0; m < moments; m += 1) {
         const t = m / Math.max(1, fps);
@@ -125,7 +126,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       cam.updateProjectionMatrix();
       r.setSize(width, height, false);
       r.render(scene, cam);
-      return { frames, moments, changedCams: changed, mixers: mixersRef.current.length, samples };
+      const heap = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
+      return { frames, moments, changedCams: changed, mixers: mixersRef.current.length, elapsedMs: Math.round(performance.now() - startedAt), heapMB: heap ? Math.round(heap / 1048576) : null, samples };
     },
   }), []);
 
