@@ -89,8 +89,8 @@
     },
     {
       "id": "ai-generate-entry",
-      "status": "partial",
-      "note": "云服务干净进程生成成功（84s/9.2MB GLB）；该 GLB 可作舞台演员并自动落地（y=-0.6997, bottom=0.5105）；运行中后端 UI 上传仍受代理环境阻断"
+      "status": "pass",
+      "note": "云生成 API completed（83s，model_id 已落库），download 200 / 7.7MB；写入修复见 evidence"
     },
     {
       "id": "ai-actor-ground",
@@ -99,7 +99,6 @@
     }
   ],
   "blockers": [
-    "运行中后端受代理环境阻断（重启/清理 NO_PROXY 后复验 UI 上传）",
     "作品绑定未复跑",
     "产品/前端/后端/QA 未签核"
   ],

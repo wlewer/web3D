@@ -87,7 +87,8 @@ env_path = project_root / '.env'
 if not env_path.exists():
     env_path = Path(__file__).parent.parent.parent / '.env'  # 备用：backend/.env
 
-load_dotenv(env_path, override=True)
+# 不覆盖进程已有的显式环境变量（如 HUNYUAN3D_MODE=cloud）与 backend/.env
+load_dotenv(env_path, override=False)
 logger.info(f"[EXPERIMENTAL] Loaded .env from: {env_path}")
 logger.info(f"[EXPERIMENTAL] HUNYUAN3D_MODE={os.getenv('HUNYUAN3D_MODE', 'NOT SET')}")
 

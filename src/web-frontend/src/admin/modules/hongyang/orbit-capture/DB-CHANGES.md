@@ -25,6 +25,11 @@
 - 当前代码**没有**创建这两张表，也没有对应迁移；P1 数字舞台复用 `scenes.data.stage` JSON，同样零迁移
 - 只有当 P2/P3 评审通过后才实施；实施时必须补 DDL、迁移、回滚与权限测试
 
+## 0.3 2026-11-22 P1a 增量（无 schema 变更）
+
+- **无新表 / 新列 / 新迁移 / 新环境变量**
+- 后端修复（仅代码）：生成接口 `created_by` 回退首个管理员；移除 `Model3D` 非法参数 `generation_engine`；`experimental.py` 的 dotenv 改为 `override=False`
+
 ## 1. 表结构（PostgreSQL DDL）
 
 > 与 ORM `backend/app/models/orbit_capture.py` 一致；实际部署无需手工执行，启动自动建。

@@ -121,8 +121,8 @@
 
 - 舞台演员（GLB，程序化）：24 机位 / 480 帧 / 1920×1080 / 2s，质检 100%（覆盖 6.3–10.2%，触边 0、模糊 0），等级 **T0**（规则：程序化只作烟测）；
 - 舞台 URL 演员 RobotExpressive（骨骼 Dance）：演员 2→3 → 交接 → 24 机位 / 480 帧 / 1920×1080 / 2s，质检 100%（覆盖 8.2–13.6%），等级 **T1**、无阻断；
-- AI 云生成在干净进程验证成功（84s、9.2MB GLB），该 GLB 可作舞台演员加载；运行中后端仍受代理环境阻断，UI 上传待重启复验；生成 GLB 入舞台后已自动落地（y=-0.6997，bottom=0.5105）。
-- 证据与哈希：[stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)；Gate 草案：[stage-gates/gate-G1a-2026-11-22.json](./stage-gates/gate-G1a-2026-11-22.json)（pending-signoff / not-passed）。**G1a 未通过，不得进入 P1b。**
+- AI 云生成端到端已验证：API completed（83s）、写库成功、download 200（7.7MB）；生成 GLB 入舞台后自动落地。后端修复：experimental 不再覆盖显式 env、移除 Model3D 非法参数、created_by 回退管理员。
+- 证据与哈希：[stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)；Gate 草案：[stage-gates/gate-G1a-2026-11-22.json](./stage-gates/gate-G1a-2026-11-22.json)（pending-signoff / not-passed）。**G1a 仍待签核（作品绑定未复跑），未签核不得进入 P1b。**
 
 ### 证据包
 

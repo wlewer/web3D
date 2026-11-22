@@ -35,7 +35,9 @@
 - 新增舞台 URL 演员（http(s) + 格式白名单，source=url_import），可把带骨骼 clip 的 GLB 直接加入舞台
 - 实测：舞台 GLB 演员 24 机位/480 帧/1080p/2s，质检 100%、T0（程序化）；舞台 URL 演员 RobotExpressive 经交接达 **T1**（480 帧、1080p、QC 100%、无阻断）
 - 修复：交接加载校验 `hasModel()` 并对 StrictMode 重建后的视口重试，消除“显示已加载但画面空白”
-- **未完成**：真实云生成成功入舞台（本机代理环境阻断）。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
+- 后端修复：`experimental.py` 的 dotenv 不再覆盖显式环境变量；生成接口移除 Model3D 非法参数并把 `created_by` 回退到管理员
+- AI 云生成端到端：completed 83s、download 200 / 7.7MB
+- **未完成**：作品绑定复跑与 Gate 签核。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
 - 回滚：仅回退前端文件，无迁移
 
 ## 1. 官方升级操作清单

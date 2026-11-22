@@ -124,7 +124,20 @@
         "pivotDone": true,
         "autoScaled": true,
         "note": "SceneCanvas 加载后按包围盒自动落地"
-      }
+      },
+      "api": {
+        "result": "POST /api/v1/generation/upload completed",
+        "elapsedSec": 83.4,
+        "uid": "cloud_1795357264_df8fc75b",
+        "modelId": "3e10cd4b-4863-4fb6-a4bb-a72721626dce",
+        "downloadHttp": 200,
+        "downloadBytes": 8056612
+      },
+      "backendFixes": [
+        "experimental.py: load_dotenv(override=False)，不再用根 .env 覆盖显式 cloud 配置",
+        "generation.py: 移除 Model3D 不存在的 generation_engine 参数",
+        "generation.py: created_by 回退到首个管理员/用户，满足非空外键"
+      ]
     }
   },
   "notVerified": [
@@ -132,11 +145,6 @@
       "item": "AI 生成演员的贴地朝向",
       "reason": "生成成功链路未跑通，贴地未实测；模型库演员导入的贴地此前已验证。",
       "next": "生成成功后核对 fit/pivot 与落点截图"
-    },
-    {
-      "item": "AI UI 上传成功链路（运行中后端）",
-      "reason": "运行中后端进程环境触发 httpx Invalid port；独立干净进程已生成成功，说明需重启/清理代理变量",
-      "next": "重启后端（清理 NO_PROXY 的 [::1]）后走 UI 上传一次"
     }
   ],
   "rollback": {

@@ -21,13 +21,27 @@ from app.services.generation.trellis2_service import get_trellis2_service
 from app.services.generation.gamba_service import GambaService
 from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
+from app.models.user import User
 from app.database import get_db
 from app.core.task_store import get_task_store
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/generation", tags=["generation"])
+
+async def _resolve_creator_id(db: AsyncSession) -> str:
+    """生成接口未接登录上下文：按既有约定落第一个管理员（没有则第一个用户）"""
+    uid = (await db.execute(
+        select(User.id).where(User.role == 'admin').order_by(User.id).limit(1)
+    )).scalars().first()
+    if not uid:
+        uid = (await db.execute(select(User.id).order_by(User.id).limit(1))).scalars().first()
+    if not uid:
+        raise HTTPException(status_code=500, detail='数据库中没有用户，无法创建模型记录')
+    return uid
+
 
 # 临时存储目录
 UPLOAD_DIR = Path("uploads/generation")
@@ -130,8 +144,7 @@ async def upload_and_generate(
                         model_url=result['glb_path'],
                         format="glb",
                         file_size=0,  # TODO: 获取实际文件大小
-                        generation_engine="hunyuan3d-cloud",
-                        created_by=None
+                        created_by=await _resolve_creator_id(db),
                     )
                     db.add(model)
                     await db.commit()
@@ -357,8 +370,7 @@ async def process_generation_result(
             model_url=glb_path,  # 或 OSS URL
             format="glb",
             file_size=os.path.getsize(glb_path) if os.path.exists(glb_path) else 0,
-            generation_engine="hunyuan3d",
-            created_by=None  # TODO: 从上下文获取用户 ID
+            created_by=await _resolve_creator_id(db),
         )
         
         db.add(model)
