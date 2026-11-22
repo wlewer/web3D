@@ -3,7 +3,7 @@
   "kind": "progress-evidence",
   "date": "2026-11-22",
   "status": "in-progress",
-  "note": "P1a 未完成，不是 Gate 签核。已完成的仅是舞台演员导入/送录主链路；480 帧 4D 采集本轮未重跑。",
+  "note": "P1a 主链路已跑通，但不是 Gate 签核。舞台演员 + 交接 + 单演员 480 帧采集已验证；T1 使用骨骼演员通过同一交接契约达成，场景内暂无可导入的骨骼演员。",
   "implemented": [
     {
       "item": "AI 图片 → 3D 演员入舞台",
@@ -24,19 +24,21 @@
         "src/admin/modules/scene-composer/components/StagePlannerDrawer.tsx",
         "src/admin/modules/hongyang/orbit-capture/OrbitCapturePage.tsx"
       ],
-      "design": "演员行「录制」跳转 /admin/media/orbit-capture?from=stage&model=…&name=…；录制棚消费后清理 query，并跳过旧会话模型恢复，避免两个模型互相覆盖"
+      "design": "演员行「录制」跳转 /admin/media/orbit-capture?from=stage&model=…&name=…；录制棚消费后清理 query，并跳过旧会话模型恢复",
+      "fix": "StrictMode 卸载重建视口导致首个加载落在旧视口：加载后校验 hasModel()，不在则对新视口重试（最多 4 次）"
     },
     {
       "item": "仪表盘计划本地旧数据补齐",
       "files": [
         "src/admin/modules/dashboard/components/workPlan.ts"
       ],
-      "design": "计划 schema version=3；仅补齐缺失内置任务并同步从未被编辑过的内置任务状态，用户改过的任务不动"
+      "design": "计划 schema version=3；补齐缺失内置任务并同步从未被编辑过的内置状态，用户改过的任务不动"
     }
   ],
   "verified": {
     "unit_tests": {
-      "scene_stage": "12 passed（stage / types.stage / aiActor 8）",
+      "scene_stage": "12 passed（stage 5 / types.stage 7）",
+      "ai_actor": "8 passed",
       "dashboard_plan": "9 passed",
       "orbit_capture_core": "121 passed / 18 files"
     },
@@ -46,34 +48,61 @@
       {
         "case": "AI 演员失败路径",
         "evidence": "stage-ai-actor-fail.png",
-        "result": "选择本地图片 → 点击生成 → 显示「上传失败 HTTP 500：Generation failed: Invalid port: ':1]'」；演员数 2→2；页面异常 0"
+        "result": "选择本地图片 → 生成 → 显示「上传失败 HTTP 500：Generation failed: Invalid port: ':1]'」；演员数 2→2；页面异常 0"
       },
       {
-        "case": "演员一键送录制棚",
-        "evidence": "stage-handoff.png",
-        "result": "演员行「录制」→ 跳转 orbit-capture，当前模型=演员别名「展品」；query 已清理；页面异常 0"
+        "case": "演员一键送录制棚且模型可见",
+        "evidence": "p1a-butterfly-load.png",
+        "result": "交接后当前模型=蝴蝶；重试修复后模型在视口正常渲染；页面异常 0"
       },
       {
         "case": "旧本地计划补齐",
         "evidence": "plan-merge.png",
-        "result": "旧计划 2 条（含 1 条自建）→ 31 条；补入 g0-backend/p2-legal；自建任务状态 red 保留；version=2（该次运行值；状态同步升至 3 由单测覆盖）"
+        "result": "旧计划 2 条（含 1 条自建）→ 31 条；补入 g0-backend/p2-legal；自建任务状态 red 保留"
+      }
+    ],
+    "capture": [
+      {
+        "case": "舞台演员（展品, hunyuan-01.glb）+ 程序化运动",
+        "result": "480 帧 / 24 机位 / 20 时刻 / 1920×1080 / 10fps / 2s；质检 100%（覆盖 6.3~10.2%，触边 0，模糊 0）；时间维度 24/24",
+        "grade": "T0",
+        "gradeReason": "trainingGrade 规则：procedural 只允许管线烟测，不参与 T1",
+        "elapsedSec": 183,
+        "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-4d-24cam-480f-1080p.zip",
+        "sha256": "8e95e05f6e3dc89856dfbe160548579105298db54686c434ac675e5619aa6e17",
+        "sizeBytes": 160308672
+      },
+      {
+        "case": "骨骼演员（RobotExpressive, CC0）通过同一交接契约",
+        "result": "480 帧 / 24 机位 / 20 时刻 / 1920×1080 / 10fps / 2s；质检 100%（覆盖 8.2~13.6%，触边 0，模糊 0）；时间维度 24/24；clip Dance 3.33s",
+        "grade": "T1",
+        "blockers": [],
+        "elapsedSec": 161,
+        "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-4d-xbot2-24cam-480f-1080p.zip",
+        "sha256": "58a9ae9151f8fce08289029d44ee99867861274264cc35f52022da062e9d5c7b",
+        "sizeBytes": 68219684
       }
     ]
   },
   "notVerified": [
     {
       "item": "AI 图片生成成功入舞台",
-      "reason": "本机后端进程继承 Qoder 代理环境（NO_PROXY 含 [::1]），httpx 初始化即报 Invalid port，云端生成请求未发出。这是运行环境问题，不是 UI/演员逻辑问题。",
-      "next": "在无该代理变量的后端进程上重试一次真实云生成；或切换 mock 模式验证 wiring（不得据此宣称生成成功）"
+      "reason": "本机后端进程继承 Qoder 代理环境（NO_PROXY 含 [::1]），httpx 初始化即报 Invalid port，云端生成请求未发出。属运行环境问题，不是 UI/演员逻辑问题。",
+      "next": "在无该代理变量的后端进程重试真实云生成，再验证生成→演员→贴地"
     },
     {
-      "item": "单演员 24 机位 / 480 帧 / 1080p / 4D / T1 / QC 100%",
-      "reason": "本轮只验证了演员送入录制棚；未重跑 480 帧采集。既有 4D 采集能力此前已用 Robot/BrainStem 验证 T1，但不能替代本轮 P1a 复跑。",
-      "next": "在录制棚用交接演员执行 4D 预设（24 机位/4 层/2s/1080p），导出 ZIP 与 QC，满足 480 帧/T1/100% 后归档"
+      "item": "场景内骨骼演员 + T1",
+      "reason": "Scene Composer 模型库当前没有带骨骼 clip 的演员；本次 T1 用 RobotExpressive URL 走同一交接契约验证录制侧，不是场景实例。",
+      "next": "在 P1b/P2 增加可导入骨骼演员（或示例演员），从舞台实例直接产出 T1"
+    },
+    {
+      "item": "AI 生成演员的贴地朝向",
+      "reason": "生成成功链路未跑通，贴地未实测；模型库演员导入的贴地此前已验证。",
+      "next": "生成成功后核对 fit/pivot 与落点截图"
     }
   ],
   "rollback": {
-    "scope": "仅前端；回退 aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx 三个文件即可，无 DB 迁移",
+    "scope": "仅前端；回退 aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx 三个文件，无 DB 迁移",
     "dataImpact": "已保存场景里的 stageActor 与 AI ModelRef 在旧前端会被忽略（未知字段），不影响既有场景打开"
   }
 }

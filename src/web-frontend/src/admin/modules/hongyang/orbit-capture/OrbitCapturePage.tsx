@@ -130,7 +130,7 @@ export function OrbitCapturePage() {
   const [modelUrl, setModelUrl] = useState('');
   const [modelLoading, setModelLoading] = useState(false);
   /** 舞台演员交接（?from=stage&model=…）：消费后跳过会话恢复，避免两个模型互相覆盖 */
-  const stageHandoffRef = useRef(false);
+  const stageHandoffRef = useRef<{ url: string; name: string; done: boolean } | null>(null);
   const [currentModelLabel, setCurrentModelLabel] = useState('');
   const [modelLoaded, setModelLoaded] = useState(false);
 
@@ -611,21 +611,36 @@ export function OrbitCapturePage() {
 
   // ★ 数字舞台 P1a：演员一键送录（/admin/media/orbit-capture?from=stage&model=…&name=…）
   //   只接受 http(s)，消费后清掉 query，防止刷新时再次覆盖用户手动加载的模型。
+  //   StrictMode 会卸载重建视口：加载后校验 hasModel()，不在了就重试到新视口。
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get('model');
-    if (!raw || params.get('from') !== 'stage') return;
-    if (stageHandoffRef.current) return;
-    stageHandoffRef.current = true;
-    let url = '';
-    try {
-      const parsed = new URL(raw, window.location.origin);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
-    } catch { /* 非法 URL 直接忽略 */ }
-    window.history.replaceState(null, '', window.location.pathname);
-    if (!url) return;
-    const name = params.get('name') || url.split('/').pop() || '舞台演员';
-    void loadFromLibrary({ modelUrl: url, name });
+    if (!stageHandoffRef.current) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('from') !== 'stage') return;
+      const raw = params.get('model');
+      let url = '';
+      try {
+        const parsed = new URL(raw || '', window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+      } catch { /* 非法 URL 直接忽略 */ }
+      window.history.replaceState(null, '', window.location.pathname);
+      if (!url) return;
+      stageHandoffRef.current = { url, name: params.get('name') || url.split('/').pop() || '舞台演员', done: false };
+    }
+    const pending = stageHandoffRef.current;
+    if (!pending || pending.done) return;
+    let cancelled = false;
+    void (async () => {
+      for (let i = 0; i < 4; i += 1) {
+        if (cancelled || pending.done) return;
+        if (viewportRef.current) {
+          const ok = await loadFromLibrary({ modelUrl: pending.url, name: pending.name });
+          if (cancelled) return;
+          if (ok && viewportRef.current?.hasModel()) { pending.done = true; return; }
+        }
+        await new Promise<void>((r) => { setTimeout(r, i === 0 ? 600 : 900); });
+      }
+    })();
+    return () => { cancelled = true; };
   }, [loadFromLibrary]);
 
   /**
