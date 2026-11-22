@@ -1,11 +1,11 @@
 // 数字舞台最小面板：启用舞台、环境/时间线、把场景实例标记为演员。
 // P1a 只做数据与最小编辑；多实例采集/AI 演员导入在后续任务。
 import { useState } from 'react';
-import { Button, Checkbox, Drawer, Empty, InputNumber, Select, Space, Tag, Tooltip, Upload } from 'antd';
+import { Button, Checkbox, Drawer, Empty, Input, InputNumber, Select, Space, Tag, Tooltip, Upload } from 'antd';
 import { DeploymentUnitOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
 import {
-  addActorToStage, ensureStage, markStageActor, removeStageActor, stageActors,
+  addActorToStage, ensureStage, markStageActor, removeStageActor, stageActorRefFromUrl, stageActors,
 } from '../stage';
 import { aiActorDisplayName, aiActorRef, submitAiActorImage, waitForAiActor } from '../aiActor';
 import type { SceneInstance, StageActorMeta, StageConfig } from '../types';
@@ -26,6 +26,7 @@ const SOURCES: Array<{ value: StageActorMeta['source']; label: string }> = [
   { value: 'model_library', label: '模型库' },
   { value: 'ai_generated', label: 'AI 生成' },
   { value: 'video_avatar', label: '视频角色' },
+  { value: 'url_import', label: 'URL 导入' },
 ];
 
 export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
@@ -40,6 +41,19 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
   const [aiFile, setAiFile] = useState<File | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiHint, setAiHint] = useState('');
+  const [actorUrl, setActorUrl] = useState('');
+  const [actorUrlErr, setActorUrlErr] = useState('');
+
+  const addUrlActor = () => {
+    try {
+      const ref = stageActorRefFromUrl(actorUrl);
+      commit((d) => addActorToStage(d, ref, ref.name, undefined, 'url_import').doc);
+      setActorUrl('');
+      setActorUrlErr('');
+    } catch (err) {
+      setActorUrlErr((err as Error).message);
+    }
+  };
 
   const generateAiActor = async () => {
     if (!aiFile || aiBusy) return;
@@ -166,6 +180,18 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
             </div>
 
             <div>
+              <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 5 }}>{tf('URL 演员（骨骼动画 glb）')}</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Input size="small" value={actorUrl} placeholder="https://…/actor.glb"
+                  status={actorUrlErr ? 'error' : undefined}
+                  onChange={(e) => { setActorUrl(e.target.value); setActorUrlErr(''); }}
+                  onPressEnter={addUrlActor} />
+                <Button size="small" disabled={!actorUrl.trim()} onClick={addUrlActor}>{tf('添加')}</Button>
+              </div>
+              {actorUrlErr && <div style={{ fontSize: 10, color: '#ff4d4f', marginTop: 4 }}>{actorUrlErr}</div>}
+            </div>
+
+            <div>
               <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 5 }}>
                 {tf('演员（场景实例）')}
               </div>
@@ -215,7 +241,7 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
             </div>
 
             <div style={{ fontSize: 10, color: '#999', borderTop: '1px solid #f0f0f0', paddingTop: 8 }}>
-              {tf('P1a：标记演员 / 模型库导入 / AI 图片生成 / 送录制棚已接通；多演员同场录制在 P1b。')}
+              {tf('P1a：标记演员 / 模型库导入 / AI 生成 / URL 演员 / 送录制棚已接通；多演员同场录制在 P1b。')}
             </div>
           </>
         )}

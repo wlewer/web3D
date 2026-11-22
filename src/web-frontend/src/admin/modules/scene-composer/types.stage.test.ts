@@ -77,3 +77,10 @@ describe('数字舞台类型契约', () => {
     expect(() => checkSceneHealth(doc)).not.toThrow();
   });
 });
+
+describe('StageActorMeta.source', () => {
+  it('URL 导入来源可归一且未知来源回退模型库', () => {
+    expect(sanitizeStageActor({ source: 'url_import' })?.source).toBe('url_import');
+    expect(sanitizeStageActor({ source: 'whatever' })?.source).toBe('model_library');
+  });
+});

@@ -32,9 +32,10 @@
 - 数字舞台新增「AI 图片 → 3D 演员」：复用既有 Generation 接口，生成任务 ID 派生模型引用，**不注册模型库、不新增表**
 - 演员行新增「录制」：一键送入 `/admin/media/orbit-capture`，录制棚消费 `from=stage&model=…&name=…` 后清 query 并跳过旧会话模型
 - 仪表盘计划本地库升到 v3：旧计划自动补齐缺失内置任务；仅同步从未被编辑过的内置任务状态
-- 实测：舞台 GLB 演员 24 机位/480 帧/1080p/2s，质检 100%、等级 T0（程序化）；骨骼演员 RobotExpressive 走同一交接契约达 **T1**（480 帧、1080p、QC 100%、无阻断）
+- 新增舞台 URL 演员（http(s) + 格式白名单，source=url_import），可把带骨骼 clip 的 GLB 直接加入舞台
+- 实测：舞台 GLB 演员 24 机位/480 帧/1080p/2s，质检 100%、T0（程序化）；舞台 URL 演员 RobotExpressive 经交接达 **T1**（480 帧、1080p、QC 100%、无阻断）
 - 修复：交接加载校验 `hasModel()` 并对 StrictMode 重建后的视口重试，消除“显示已加载但画面空白”
-- **未完成**：真实云生成成功入舞台（本机代理环境阻断）、场景内骨骼演员导入。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
+- **未完成**：真实云生成成功入舞台（本机代理环境阻断）。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
 - 回滚：仅回退前端文件，无迁移
 
 ## 1. 官方升级操作清单

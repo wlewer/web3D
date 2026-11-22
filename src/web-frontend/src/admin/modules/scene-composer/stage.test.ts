@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyScene, type ModelRef, type SceneDocument } from './types';
 import {
   addActorToStage, defaultStageConfig, ensureStage, markStageActor, removeStageActor,
-  stageActors, visibleStageActors,
+  stageActorRefFromUrl, stageActors, visibleStageActors,
 } from './stage';
 
 const model: ModelRef = { modelId: 'm1', name: 'Robot', url: '/models/robot.glb', format: 'glb' };
@@ -48,5 +48,19 @@ describe('数字舞台数据操作', () => {
     expect(plain.stageActor).toBeUndefined();
     expect(plain.instanceId).toBe(actor.instanceId);
     expect(doc.instances[0].stageActor).toBeDefined();
+  });
+});
+
+describe('stageActorRefFromUrl', () => {
+  it('glb 直链解析格式与名字', () => {
+    const ref = stageActorRefFromUrl('https://example.com/models/RobotExpressive.glb');
+    expect(ref).toMatchObject({ name: 'RobotExpressive', format: 'glb' });
+    expect(ref.url).toBe('https://example.com/models/RobotExpressive.glb');
+  });
+
+  it('拒绝非 http(s) 与不可渲染格式', () => {
+    expect(() => stageActorRefFromUrl('javascript:alert(1)')).toThrow('仅支持 http(s)');
+    expect(() => stageActorRefFromUrl('https://example.com/a.fbx')).toThrow('不支持的模型格式');
+    expect(() => stageActorRefFromUrl('not a url')).toThrow('链接格式不正确');
   });
 });

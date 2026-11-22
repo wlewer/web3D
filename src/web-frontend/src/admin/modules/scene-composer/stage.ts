@@ -5,6 +5,7 @@ import {
   type InstanceTransform, type ModelRef, type SceneDocument, type SceneInstance,
   type StageActorMeta, type StageConfig,
 } from './types';
+import { isRenderableFormat } from './format';
 
 export function defaultStageConfig(): StageConfig {
   return {
@@ -82,5 +83,31 @@ export function addActorToStage(
   return {
     doc: { ...base, instances: [...base.instances, actor] },
     actor,
+  };
+}
+
+/** 舞台 URL 演员：从 http(s) 直链生成模型引用；格式白名单与画布可渲染矩阵同源 */
+export function stageActorRefFromUrl(raw: string): ModelRef {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error('链接格式不正确，需要完整 http(s) 地址');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('仅支持 http(s) 链接');
+  }
+  const file = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+  const format = (file.split('.').pop() || '').toLowerCase();
+  if (!isRenderableFormat(format)) {
+    throw new Error('不支持的模型格式，请使用 glb/gltf/obj/ply/spz/splat');
+  }
+  let hash = 5381;
+  for (let i = 0; i < url.href.length; i += 1) hash = ((hash * 33) ^ url.href.charCodeAt(i)) >>> 0;
+  return {
+    modelId: `url_${hash.toString(36)}`,
+    name: file.replace(/\.[^.]+$/, '') || '演员',
+    url: url.toString(),
+    format,
   };
 }

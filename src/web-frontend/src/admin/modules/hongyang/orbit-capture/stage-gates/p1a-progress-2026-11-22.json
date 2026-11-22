@@ -3,7 +3,7 @@
   "kind": "progress-evidence",
   "date": "2026-11-22",
   "status": "in-progress",
-  "note": "P1a 主链路已跑通，但不是 Gate 签核。舞台演员 + 交接 + 单演员 480 帧采集已验证；T1 使用骨骼演员通过同一交接契约达成，场景内暂无可导入的骨骼演员。",
+  "note": "P1a 主链路已闭环：舞台 URL 演员（骨骼）→ 交接 → 24 机位 480 帧 T1。仍未签核：AI 云生成成功链路受本机代理环境阻断。",
   "implemented": [
     {
       "item": "AI 图片 → 3D 演员入舞台",
@@ -33,11 +33,19 @@
         "src/admin/modules/dashboard/components/workPlan.ts"
       ],
       "design": "计划 schema version=3；补齐缺失内置任务并同步从未被编辑过的内置状态，用户改过的任务不动"
+    },
+    {
+      "item": "舞台 URL 演员（骨骼 glb）",
+      "files": [
+        "src/admin/modules/scene-composer/stage.ts",
+        "src/admin/modules/scene-composer/components/StagePlannerDrawer.tsx"
+      ],
+      "design": "http(s) 直链 + 可渲染格式白名单生成 ModelRef；source=url_import；无后端/表变更"
     }
   ],
   "verified": {
     "unit_tests": {
-      "scene_stage": "12 passed（stage 5 / types.stage 7）",
+      "scene_stage": "14 passed（stage 9 / types.stage 8）",
       "ai_actor": "8 passed",
       "dashboard_plan": "9 passed",
       "orbit_capture_core": "121 passed / 18 files"
@@ -59,6 +67,11 @@
         "case": "旧本地计划补齐",
         "evidence": "plan-merge.png",
         "result": "旧计划 2 条（含 1 条自建）→ 31 条；补入 g0-backend/p2-legal；自建任务状态 red 保留"
+      },
+      {
+        "case": "舞台 URL 演员 → 录制棚 → T1",
+        "evidence": "p1a-stage-url-actor.png / p1a-stage-t1-done.png",
+        "result": "URL 添加后演员 2→3（source=URL 导入）；交接后识别 14 段 clip；骨骼 Dance 4D 采集 480 帧/1080p/QC100%/T1；页面异常 0"
       }
     ],
     "capture": [
@@ -73,14 +86,14 @@
         "sizeBytes": 160308672
       },
       {
-        "case": "骨骼演员（RobotExpressive, CC0）通过同一交接契约",
+        "case": "舞台实例 RobotExpressive（URL 演员, CC0）骨骼 4D",
         "result": "480 帧 / 24 机位 / 20 时刻 / 1920×1080 / 10fps / 2s；质检 100%（覆盖 8.2~13.6%，触边 0，模糊 0）；时间维度 24/24；clip Dance 3.33s",
         "grade": "T1",
         "blockers": [],
-        "elapsedSec": 161,
-        "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-4d-xbot2-24cam-480f-1080p.zip",
-        "sha256": "58a9ae9151f8fce08289029d44ee99867861274264cc35f52022da062e9d5c7b",
-        "sizeBytes": 68219684
+        "elapsedSec": 180,
+        "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1a-stage-xbot-t1.zip",
+        "sha256": "fd614d3342fe899082f0062821cfdc9439e341607cf00a76c2a11024a0f89711",
+        "sizeBytes": 68219687
       }
     ]
   },
@@ -89,11 +102,6 @@
       "item": "AI 图片生成成功入舞台",
       "reason": "本机后端进程继承 Qoder 代理环境（NO_PROXY 含 [::1]），httpx 初始化即报 Invalid port，云端生成请求未发出。属运行环境问题，不是 UI/演员逻辑问题。",
       "next": "在无该代理变量的后端进程重试真实云生成，再验证生成→演员→贴地"
-    },
-    {
-      "item": "场景内骨骼演员 + T1",
-      "reason": "Scene Composer 模型库当前没有带骨骼 clip 的演员；本次 T1 用 RobotExpressive URL 走同一交接契约验证录制侧，不是场景实例。",
-      "next": "在 P1b/P2 增加可导入骨骼演员（或示例演员），从舞台实例直接产出 T1"
     },
     {
       "item": "AI 生成演员的贴地朝向",
@@ -106,7 +114,6 @@
     "dataImpact": "已保存场景里的 stageActor 与 AI ModelRef 在旧前端会被忽略（未知字段），不影响既有场景打开"
   },
   "planGaps": [
-    "G1a 要求 T1，但舞台模型库没有带 clip 的演员；已新增计划任务 p1a-skeletal（骨骼演员入舞台）",
     "G1a 进入条件要求 AI 图片能产出可加载 GLB；本机代理环境阻断云生成，需在干净后端环境复验"
   ]
 }

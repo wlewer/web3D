@@ -132,7 +132,8 @@ export function normalizeTransform(raw: unknown): InstanceTransform {
 export function sanitizeStageActor(raw: unknown): StageActorMeta | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const o = raw as Record<string, unknown>;
-  const source = o.source === 'ai_generated' || o.source === 'video_avatar' ? o.source : 'model_library';
+  const source = o.source === 'ai_generated' || o.source === 'video_avatar' || o.source === 'url_import'
+    ? o.source : 'model_library';
   const motionRaw = o.motion && typeof o.motion === 'object' ? o.motion as Record<string, unknown> : null;
   const kind = motionRaw?.kind === 'clip' || motionRaw?.kind === 'procedural' || motionRaw?.kind === 'none' ? motionRaw.kind : undefined;
   return {
@@ -537,7 +538,7 @@ export function spinAngleDeg(spin: InstanceSpin | undefined, elapsedMs: number):
 
 /** 数字舞台演员元数据：演员仍是 SceneInstance，舞台语义只挂这个可选字段 */
 export interface StageActorMeta {
-  source: 'model_library' | 'ai_generated' | 'video_avatar';
+  source: 'model_library' | 'ai_generated' | 'video_avatar' | 'url_import';
   /** 采集时动态来源；不要和 SceneInstance.motion（展示自转）混用 */
   motion?: {
     kind: 'clip' | 'procedural' | 'none';
