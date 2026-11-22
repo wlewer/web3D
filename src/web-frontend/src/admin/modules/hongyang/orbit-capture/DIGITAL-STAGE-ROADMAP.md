@@ -683,6 +683,8 @@ POST /api/v1/works
 
 ## 16. P1 文件级任务清单（可直接排期）
 
+> **执行进度（2026-11-22）**：第 1–4 项技术实现与验证已完成（G1a 技术检查全过，待产品/前端/后端/QA 签核）；第 5 项起受 G1a 签核门禁阻塞，未开工。证据：[stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)、[gate-G1a-2026-11-22.json](./stage-gates/gate-G1a-2026-11-22.json)。
+
 | # | 阶段 | 任务 | 文件 | 验收 |
 |:--:|:--:|:--|:--|:--|
 | 1 | P1a | `SceneDataShape.stage` + `SceneInstance.stageActor` 类型与归一化 | `scene-composer/types.ts` | 旧场景兼容单测 |
