@@ -22,6 +22,7 @@ import { Alert, Button, Input, Modal, Spin, Tag, Typography, message, notificati
 import { CopyOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { useHiddenRelease, CanvasSuspendedPlaceholder } from '../hooks/useHiddenRelease';
 import { SceneComposerProvider, useComposer } from '../store';
+import { addActorToStage } from '../stage';
 import { CanvasToolbar } from '../components/CanvasToolbar';
 import { InstanceList } from '../components/InstanceList';
 import { SceneCanvas, type CanvasTool, type TransformMode, type EditorPrefs } from '../components/SceneCanvas';
@@ -331,6 +332,8 @@ function ComposerShell() {
     open: false,
     kind: 'model',
   });
+  /** 数字舞台：下一次模型库选择直接作为演员入舞台 */
+  const [stageActorPick, setStageActorPick] = useState(false);
   const [manifestOpen, setManifestOpen] = useState(false);
   /** ★ 新建画板弹层（画板标签栏 ＋ 打开） */
   const [createCanvasOpen, setCreateCanvasOpen] = useState(false);
@@ -638,6 +641,21 @@ function ComposerShell() {
           : `空间底模已设为「${model.name}」（该模型未保存机位，请用右栏「记录机位」补一个）`,
       );
     } else {
+      if (stageActorPick) {
+        const transform: InstanceTransform = pendingDrop
+          ? {
+            position: [Number(pendingDrop[0].toFixed(3)), Number((editor.landingMode === 'ground' ? 0 : pendingDrop[1]).toFixed(3)), Number(pendingDrop[2].toFixed(3))],
+            rotation: [0, 0, 0],
+            scale: 1,
+          }
+          : computePlacement(viewerRef.current, doc.instances.length);
+        commit((d) => addActorToStage(d, model, model.name, transform, 'model_library').doc);
+        setPendingDrop(null);
+        setStageActorPick(false);
+        if (editor.returnAfterDrop) setTool('select');
+        message.success(`演员「${model.name}」已加入舞台`);
+        return;
+      }
       // ★ 落点优先：用户已点选落点 → 直接落在该世界坐标（点桌面站桌面、点地面站地面），
       //   不再用 computePlacement 跑到相机前方地面（即「坐标乱跑」的根源）。
       //   未指定落点时回退旧行为，保障「直接点添加商品」流程不变。
@@ -719,6 +737,10 @@ function ComposerShell() {
         onTransformModeChange={setTransformMode}
         onOpenManifest={() => void openManifest()}
         onCreateCanvas={() => setCreateCanvasOpen(true)}
+        onAddStageActor={() => {
+          setStageActorPick(true);
+          setPicker({ open: true, kind: 'model' });
+        }}
         topView={topView}
         onToggleTopView={() => setTopView((v) => !v)}
         waypointCount={doc.cruise.waypoints?.length ?? 0}
@@ -925,7 +947,7 @@ function ComposerShell() {
         open={picker.open}
         title={picker.kind === 'room' ? '选择空间底模' : '选择商品模型'}
         spaceOnly={picker.kind === 'room'}
-        onClose={() => setPicker({ open: false, kind: picker.kind })}
+        onClose={() => { setPicker({ open: false, kind: picker.kind }); setStageActorPick(false); }}
         onPick={handlePick}
       />
 

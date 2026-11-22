@@ -26,7 +26,11 @@ const SOURCES: Array<{ value: StageActorMeta['source']; label: string }> = [
   { value: 'video_avatar', label: '视频角色' },
 ];
 
-export default function StagePlannerDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
+  open: boolean;
+  onClose: () => void;
+  onAddActor?: () => void;
+}) {
   const { doc, commit, selectedId } = useComposer();
   const stage = doc.data?.stage;
   const actors = stageActors(doc);
@@ -126,6 +130,12 @@ export default function StagePlannerDrawer({ open, onClose }: { open: boolean; o
                 <Button size="small" type="dashed" style={{ marginBottom: 8 }}
                   onClick={() => toggleActor(selected)}>
                   {tf('把当前选中实例标记为演员')}
+                </Button>
+              )}
+              {onAddActor && (
+                <Button size="small" type="primary" ghost style={{ marginBottom: 8, marginLeft: selected && !selected.stageActor ? 6 : 0 }}
+                  onClick={() => { onClose(); onAddActor?.(); }}>
+                  {tf('从模型库添加演员')}
                 </Button>
               )}
               {doc.instances.length === 0 ? (

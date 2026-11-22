@@ -48,6 +48,8 @@ interface Props {
   publishing?: boolean;
   onPreview?: () => void;
   onCreateCanvas?: () => void;
+  /** 数字舞台：从模型库添加演员 */
+  onAddStageActor?: () => void;
   /** ★ 俯瞰（顶视）锁定态：提升到页面层，选项栏同步控制（单一真源） */
   topView: boolean;
   onToggleTopView: () => void;
@@ -96,6 +98,7 @@ export function CanvasToolbar({
   publishing,
   onPreview,
   onCreateCanvas,
+  onAddStageActor,
   topView,
   onToggleTopView,
   waypointCount,
@@ -334,7 +337,7 @@ export function CanvasToolbar({
       </div>
 
       {/* ★ ⚙️ 设置抽屉：低频收纳（能力只留一处） */}
-      <StagePlannerDrawer open={stageOpen} onClose={() => setStageOpen(false)} />
+      <StagePlannerDrawer open={stageOpen} onClose={() => setStageOpen(false)} onAddActor={onAddStageActor} />
 
       <SettingsDrawer
         open={settingsOpen}
