@@ -1316,9 +1316,9 @@
   background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 9px;
 }
 .oc-hub-tab {
-  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  padding: 7px 4px; border: none; border-radius: 6px; background: transparent;
-  color: #9fb0c0; font-size: 12px; cursor: pointer; transition: background .15s, color .15s;
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 7px 2px; border: none; border-radius: 6px; background: transparent;
+  color: #9fb0c0; font-size: 11.5px; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s;
 }
 .oc-hub-tab:hover { color: #d5dde6; background: rgba(120,160,220,.08); }
 .oc-hub-tab.is-active { background: rgba(47,129,247,.18); color: #6fb2ff; font-weight: 600; }
