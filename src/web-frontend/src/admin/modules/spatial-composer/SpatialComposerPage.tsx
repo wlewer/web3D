@@ -506,9 +506,24 @@ function SpatialShell() {
     const inst = doc.instances.find((i) => i.instanceId === instanceId);
     if (!inst) return;
     const [x, y, z] = inst.transform.position;
-    const ok = gotoCameraPoseRef.current?.([x + 2.2, y + 0.8, z + 2.2], [x, y, z]);
+    let cam: [number, number, number] = [x + 2.2, y + 0.8, z + 2.2];
+    let tgt: [number, number, number] = [x, y, z];
+    // ★ 2026-11-22 飞行前预钳（用户实测"点汉堡包镜头乱跑"）：壳的 rAF 钳制每帧把
+    //   界外的相机/注视点拽回边界，与飞向 Tween 拉扯 = 乱跑。落点先合法 ⇒ 飞行中
+    //   钳制零位移，平滑飞到界内最近点看向实例方向（实例在界外时也能看到它）。
+    const ob = orbitBoundOf(doc.data);
+    if (ob && ob.show !== false) {
+      const pc = clampXZToBound(cam[0], cam[2], ob);
+      cam = [pc.x, cam[1], pc.z];
+      const tc = clampXZToBound(tgt[0], tgt[2], ob);
+      tgt = [tc.x, tgt[1], tc.z];
+      const minY = (ob.floorY ?? -Infinity) + 0.4;
+      const maxY = ob.maxY ?? Infinity;
+      cam[1] = Math.max(minY, Math.min(maxY, cam[1]));
+    }
+    const ok = gotoCameraPoseRef.current?.(cam, tgt);
     if (!ok) setTopView(false);
-  }, [doc.instances]);
+  }, [doc.instances, doc.data]);
 
   /* --------------------------- 巡航时间轴 --------------------------- */
   const waypoints = doc.cruise?.waypoints ?? [];

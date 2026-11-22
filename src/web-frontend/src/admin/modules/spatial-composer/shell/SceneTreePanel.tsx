@@ -151,7 +151,7 @@ export function SceneTreePanel({ selectedPanelId, onSelectPanel, selectedCardId,
               key={inst.instanceId}
               className="sp-row"
               aria-selected={selectedId === inst.instanceId}
-              onClick={() => { onSelectPanel(null); select(inst.instanceId, 'list'); }}
+              onClick={() => { onSelectPanel(null); select(inst.instanceId, 'list'); onFocusInstance(inst.instanceId); }}
               title={`${inst.alias}\n位置 ${inst.transform.position.map((v) => v.toFixed(2)).join(', ')}\n距世界原点 ${Math.hypot(...inst.transform.position).toFixed(1)} m（F 聚焦 / 双击行）`}
               onDoubleClick={() => onFocusInstance(inst.instanceId)}
             >
