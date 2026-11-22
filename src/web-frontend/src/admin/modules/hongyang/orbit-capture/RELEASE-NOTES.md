@@ -38,6 +38,7 @@
 - 修复：交接加载校验 `hasModel()` 并对 StrictMode 重建后的视口重试，消除“显示已加载但画面空白”
 - 后端修复：`experimental.py` 的 dotenv 不再覆盖显式环境变量；生成接口移除 Model3D 非法参数并把 `created_by` 回退到管理员
 - AI 云生成端到端：completed 83s、download 200 / 7.7MB
+- 模型中心新增「多演员」页签（P1b 预览）：RobotExpressive + 展品同场渲染并输出机位 PNG；目前仅 GLB/OBJ、静态、不含时序/质检
 - 部署注意：进程环境 `NO_PROXY` 含 `[::1]` 时，httpx 初始化会报 `Invalid port: ':1]'`；需移除该项或清空代理变量后再启动后端
 - **未完成**：作品绑定复跑与 Gate 签核。详见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
 - 回滚：仅回退前端文件，无迁移

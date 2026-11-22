@@ -17,10 +17,12 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { Modal, Input, Button, Spin, Empty, Tooltip, message } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
-  PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined,
+  PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined, TeamOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
+import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
+import type { StageActorSlot } from './core/stagePlan';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
@@ -40,6 +42,22 @@ interface LibItem {
   thumbnailUrl?: string;
 }
 
+/** P1b 预览用示例演员（独立于用户场景；只支持网格） */
+const MULTI_DEMO_ACTORS: StageActorSlot[] = [
+  {
+    instanceId: 'demo-xbot', name: 'RobotExpressive',
+    url: 'https://threejs.org/examples/models/gltf/RobotExpressive/RobotExpressive.glb',
+    format: 'glb', streaming: false, position: [-1.3, 0, 0], rotation: [0, 0, 0],
+    scale: 1, heightM: 1.8, groundY: 0, source: 'url_import',
+  },
+  {
+    instanceId: 'demo-hunyuan', name: '展品',
+    url: 'http://localhost:8000/static-models/hunyuan-01.glb',
+    format: 'glb', streaming: false, position: [1.3, 0, 0], rotation: [0, 0, 0],
+    scale: 1, heightM: 0.66, groundY: 0, source: 'model_library',
+  },
+];
+
 export interface ModelHubProps {
   open: boolean;
   onClose: () => void;
@@ -58,7 +76,7 @@ export interface ModelHubProps {
   onApplyProfile: (p: OcProfile) => Promise<boolean>;
 }
 
-type HubTab = 'upload' | 'library' | 'import' | 'ai' | 'workspaces';
+type HubTab = 'upload' | 'library' | 'import' | 'ai' | 'multi' | 'workspaces';
 
 export function ModelHubModal(props: ModelHubProps) {
   const { open, onClose, t, activeName, locked, onUploadFile, onPickModel, onImportUrls, onApplyProfile } = props;
@@ -73,6 +91,9 @@ export function ModelHubModal(props: ModelHubProps) {
   const [aiHint, setAiHint] = useState('');
   /** 关闭弹窗即作废本轮 AI 生成：避免后台轮询结束后仍把模型载入视口 */
   const aiRunRef = useRef(0);
+  const multiRef = useRef<StageMultiHandle>(null);
+  const [multiImg, setMultiImg] = useState('');
+  const [multiErr, setMultiErr] = useState('');
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
@@ -206,6 +227,7 @@ export function ModelHubModal(props: ModelHubProps) {
     { key: 'library', label: t('hub.tabLibrary'), icon: <AppstoreOutlined /> },
     { key: 'import', label: t('hub.tabImport'), icon: <LinkOutlined /> },
     { key: 'ai', label: t('hub.tabAi'), icon: <ThunderboltOutlined /> },
+    { key: 'multi', label: t('hub.tabMulti'), icon: <TeamOutlined /> },
     { key: 'workspaces', label: t('hub.tabWorkspaces'), icon: <FolderOpenOutlined /> },
   ];
 
@@ -300,6 +322,23 @@ export function ModelHubModal(props: ModelHubProps) {
               </Button>
             </div>
             {aiHint && <div className="oc-hub-tip" style={{ marginTop: 8 }}>{aiHint}</div>}
+          </div>
+        )}
+
+        {tab === 'multi' && (
+          <div className="oc-hub-multi">
+            <div className="oc-hub-import-head">{t('hub.multiTitle')}</div>
+            <StageMultiViewport ref={multiRef} actors={MULTI_DEMO_ACTORS} width={480} height={270}
+              onError={(m) => setMultiErr(m)} />
+            <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
+              <span className="oc-hub-tip">{t('hub.multiHint')}</span>
+              <Button onClick={() => {
+                setMultiErr('');
+                void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
+              }}>{t('hub.multiRender')}</Button>
+            </div>
+            {multiErr && <div className="oc-hub-tip" style={{ color: '#ff7875', marginTop: 6 }}>{t('hub.multiFail')}: {multiErr}</div>}
+            {multiImg && <img src={multiImg} alt="stage-preview" style={{ width: '100%', marginTop: 8, borderRadius: 6 }} />}
           </div>
         )}
 

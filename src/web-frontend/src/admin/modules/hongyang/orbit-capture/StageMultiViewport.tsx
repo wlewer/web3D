@@ -1,0 +1,164 @@
+// P1b 最小多实例预览：一个 Three 场景挂多个网格演员，统一取景。
+// 仅支持 GLB/GLTF/OBJ 网格；高斯演员留给后续适配（明确报错，不静默空白）。
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import type { StageActorSlot } from './core/stagePlan';
+import { stageGroupBounds } from './core/stageGroup';
+
+export interface StageMultiHandle {
+  /** 渲染指定机位并返回 PNG dataURL */
+  renderStill: (pose: { position: [number, number, number]; target: [number, number, number] } | undefined, width: number, height: number) => Promise<string>;
+  actorCount: () => number;
+}
+
+interface Props {
+  actors: StageActorSlot[];
+  width?: number;
+  height?: number;
+  fovDeg?: number;
+  onError?: (msg: string) => void;
+}
+
+const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
+
+export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
+  { actors, width = 480, height = 270, fovDeg = 50, onError },
+  ref,
+) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const groupRef = useRef<THREE.Group | null>(null);
+  const targetRef = useRef(new THREE.Vector3(0, 1, 0));
+  const [status, setStatus] = useState('');
+
+  useImperativeHandle(ref, () => ({
+    renderStill: async (pose, w, h) => {
+      const r = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !scene || !cam) throw new Error('renderer not ready');
+      if (pose) {
+        cam.position.set(...pose.position);
+        targetRef.current.set(...pose.target);
+      }
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      r.setSize(w, h, false);
+      r.render(scene, cam);
+      return r.domElement.toDataURL('image/png');
+    },
+    actorCount: () => groupRef.current?.children.length ?? 0,
+  }), []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let disposed = false;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#05070a');
+    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const key = new THREE.DirectionalLight(0xffffff, 1.2);
+    key.position.set(3, 5, 4);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0x88aaff, 0.5);
+    fill.position.set(-4, 2, -3);
+    scene.add(fill);
+
+    const camera = new THREE.PerspectiveCamera(fovDeg, width / height, 0.01, 1000);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    sceneRef.current = scene;
+    cameraRef.current = camera;
+    rendererRef.current = renderer;
+
+    const group = new THREE.Group();
+    scene.add(group);
+    groupRef.current = group;
+
+    const fit = () => {
+      // 只统计 Mesh 几何：setFromObject 会把骨骼/空节点算进来，导致主体过小
+      const box = new THREE.Box3();
+      group.updateMatrixWorld(true);
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry) return;
+        mesh.geometry.computeBoundingBox();
+        const bb = mesh.geometry.boundingBox;
+        if (bb) box.union(bb.clone().applyMatrix4(mesh.matrixWorld));
+      });
+      const sphere = box.isEmpty() ? new THREE.Sphere(new THREE.Vector3(), 0) : box.getBoundingSphere(new THREE.Sphere());
+      const est = stageGroupBounds(actors);
+      const center: [number, number, number] = Number.isFinite(sphere.center.x)
+        ? [sphere.center.x, sphere.center.y, sphere.center.z]
+        : (est?.center ?? [0, 0, 0]);
+      const radius = Number.isFinite(sphere.radius) && sphere.radius > 0 ? sphere.radius : (est?.radius ?? 1);
+      const dist = (radius / Math.sin((fovDeg * Math.PI) / 360)) * 1.35;
+      targetRef.current.set(center[0], center[1], center[2]);
+      camera.position.set(center[0], center[1] + radius * 0.1, center[2] + dist);
+      camera.lookAt(targetRef.current);
+      camera.updateProjectionMatrix();
+    };
+
+    void (async () => {
+      setStatus('loading');
+      try {
+        for (const a of actors) {
+          if (!MESH_FORMATS.has(a.format)) {
+            throw new Error(`暂不支持 ${a.format} 多实例渲染：${a.name}`);
+          }
+          const obj = a.format === 'obj'
+            ? await new OBJLoader().loadAsync(a.url)
+            : (await new GLTFLoader().loadAsync(a.url)).scene;
+          if (disposed) return;
+          obj.position.set(...a.position);
+          obj.rotation.set(...a.rotation);
+          obj.scale.setScalar(a.scale || 1);
+          obj.userData.__actorId = a.instanceId;
+          group.add(obj);
+        }
+        fit();
+        renderer.render(scene, camera);
+        setStatus(`ready:${group.children.length}`);
+      } catch (e) {
+        if (disposed) return;
+        const msg = (e as Error)?.message || String(e);
+        setStatus('error');
+        onError?.(msg);
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        mesh.geometry?.dispose?.();
+        const mats = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        (Array.isArray(mats) ? mats : mats ? [mats] : []).forEach((m) => m.dispose());
+      });
+      renderer.dispose();
+      sceneRef.current = null;
+      rendererRef.current = null;
+      cameraRef.current = null;
+      groupRef.current = null;
+    };
+    // actors 变化即重建（预览用，非高频）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actors]);
+
+  return (
+    <div style={{ position: 'relative', width, height, background: '#05070a', borderRadius: 8, overflow: 'hidden' }}>
+      <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
+      {!status.startsWith('ready') && (
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9fb3c8', fontSize: 12 }}>
+          {status === 'error' ? '渲染失败' : '加载演员…'}
+        </div>
+      )}
+    </div>
+  );
+});
