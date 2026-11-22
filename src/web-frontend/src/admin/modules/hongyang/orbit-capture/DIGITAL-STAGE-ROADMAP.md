@@ -351,7 +351,6 @@ async function captureStage(sceneId: string, takeId: string) {
 - 复用 orbit-capture 的 `buildRig / momentTimes / runRigCapture / quality / zip`，**不复用 `CaptureViewport` 的单模型加载与 setMotion 逻辑**；
 - 渲染端必须使用能承载多实例的 Stage Root（SceneCanvas/独立 Three.js 场景），冻结时间后逐机位出帧；
 - 输出仍是现有 4D 包契约，保证训练侧零改动。
-```
 
 ### 7.3 单视频 → 数字人
 
