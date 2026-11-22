@@ -3,8 +3,8 @@
   "name": "单演员基础舞台",
   "date": "2026-11-22",
   "status": "pending-signoff",
-  "decision": "not-passed",
-  "summary": "舞台→演员→交接→单演员 4D 主链路已跑通并取得 T1；但 AI 云生成成功链路在本机被代理环境阻断，G1a 进入条件未全满足，不签核、不进入 P1b。",
+  "decision": "pending-signoff",
+  "summary": "G1a 技术检查全部通过：舞台/URL 骨骼演员/AI 云生成/交接/480 帧 T1/档案与作品绑定。当前仅缺三方签核，不进入 P1b。",
   "inputs": {
     "previousGate": "G0 pending-signoff",
     "evidence": "p1a-progress-2026-11-22.json",
@@ -84,8 +84,8 @@
     },
     {
       "id": "work-binding",
-      "status": "not-verified",
-      "note": "作品绑定本轮未复跑"
+      "status": "pass",
+      "note": "只读核对：2 条档案 snapshot.work 已持久化（RobotExpressive / BrainStem，知天下 gx4o8v42）"
     },
     {
       "id": "ai-generate-entry",
@@ -99,7 +99,6 @@
     }
   ],
   "blockers": [
-    "作品绑定未复跑",
     "产品/前端/后端/QA 未签核"
   ],
   "rollback": {

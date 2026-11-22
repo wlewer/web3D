@@ -138,6 +138,24 @@
         "generation.py: 移除 Model3D 不存在的 generation_engine 参数",
         "generation.py: created_by 回退到首个管理员/用户，满足非空外键"
       ]
+    },
+    "archiveBinding": {
+      "archive": "RobotExpressive 4DGS 480 帧/100% 可见",
+      "workBindings": [
+        {
+          "model": "RobotExpressive",
+          "workId": "gx4o8v42",
+          "platform": "zhitianxia",
+          "boundAt": 1795324150064
+        },
+        {
+          "model": "BrainStem",
+          "workId": "gx4o8v42",
+          "platform": "zhitianxia",
+          "boundAt": 1795323456291
+        }
+      ],
+      "note": "只读核对，未新增/修改用户档案"
     }
   },
   "notVerified": [
