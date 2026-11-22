@@ -7,7 +7,7 @@
 >
 > 设计原则（用户铁律）：**独立模块化、零污染官方代码、易提交易 rebase**。
 >
-> 后续产品/技术路线（数字舞台、视频驱动角色、真实多机位、后端任务编排）见 **[DIGITAL-STAGE-ROADMAP.md](./DIGITAL-STAGE-ROADMAP.md)**。
+> 后续产品/技术路线（数字舞台、视频驱动角色、真实多机位、后端任务编排）见 **[DIGITAL-STAGE-ROADMAP.md](./DIGITAL-STAGE-ROADMAP.md)**；阶段门禁与验收见 **[DIGITAL-STAGE-ACCEPTANCE.md](./DIGITAL-STAGE-ACCEPTANCE.md)**。
 
 ---
 

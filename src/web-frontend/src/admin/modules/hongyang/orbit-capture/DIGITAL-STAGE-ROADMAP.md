@@ -4,6 +4,8 @@
 >
 > 关联文档：[DESIGN.md](./DESIGN.md)、[TRAINING-DATA-SPEC.md](./TRAINING-DATA-SPEC.md)、[INTEGRATION.md](./INTEGRATION.md)、[DB-CHANGES.md](./DB-CHANGES.md)、[RELEASE-NOTES.md](./RELEASE-NOTES.md)
 >
+> 阶段验收与门禁：[DIGITAL-STAGE-ACCEPTANCE.md](./DIGITAL-STAGE-ACCEPTANCE.md)。**每阶段没有 Gate Report，不得进入下一阶段。**
+>
 > 说明：本文是**规划与设计文档**，不代表对应能力已全部实现。涉及新表/新接口的部分均标注阶段、迁移与回滚；未标注的均复用现有能力。
 
 ---
@@ -420,6 +422,8 @@ async function diagnoseWork(profileId: string) {
 ---
 
 ## 8. 实施路线图
+
+> 每阶段进入/退出、量化指标、证据、回滚与签核见 [DIGITAL-STAGE-ACCEPTANCE.md](./DIGITAL-STAGE-ACCEPTANCE.md)。未过 Gate 不得启动下一阶段。
 
 ### P0 · 基础确认（1 周）
 

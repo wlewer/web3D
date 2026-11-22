@@ -2,6 +2,14 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-11-22 · 数字舞台阶段门禁与验收手册（规划，非功能变更）
+
+- 新增 [DIGITAL-STAGE-ACCEPTANCE.md](./DIGITAL-STAGE-ACCEPTANCE.md)：G0–G4 门禁、进入/退出条件、量化指标、证据包、命令、回滚、RACI、Gate Report 模板
+- 明确“没有 Gate Report 不得进入下一阶段”；每阶段必须交 ZIP/manifest/QC/截图/探针/测试日志
+- 增加需求→文件→测试→门禁追溯矩阵、金标准数据集（Burger/Robot/BrainStem/多演员/真棚）、性能/SLO、安全/许可证门禁、变更控制
+- 诚实顶尖评分：方向 4/5；架构 3.5/5；质量门禁/可观测/GPU/合规仍是主要缺口；G0/G1 实证前不能称顶尖
+- 同步路线图/ DESIGN 索引：阶段验收统一走本手册
+
 ## 2026-11-22 · 数字舞台技术路线图（规划，非功能变更）
 
 - 新增 [DIGITAL-STAGE-ROADMAP.md](./DIGITAL-STAGE-ROADMAP.md)：把“数字录制棚/素材工厂”方向落到后端服务、数据模型、API、任务队列与代码逻辑
