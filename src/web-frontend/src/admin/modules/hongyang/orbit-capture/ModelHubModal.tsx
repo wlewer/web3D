@@ -17,9 +17,10 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { Modal, Input, Button, Spin, Empty, Tooltip, message } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
-  PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined,
+  PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
+import { buildApiUrl } from '@/utils/apiConfig';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
@@ -57,7 +58,7 @@ export interface ModelHubProps {
   onApplyProfile: (p: OcProfile) => Promise<boolean>;
 }
 
-type HubTab = 'upload' | 'library' | 'import' | 'workspaces';
+type HubTab = 'upload' | 'library' | 'import' | 'ai' | 'workspaces';
 
 export function ModelHubModal(props: ModelHubProps) {
   const { open, onClose, t, activeName, locked, onUploadFile, onPickModel, onImportUrls, onApplyProfile } = props;
@@ -67,6 +68,9 @@ export function ModelHubModal(props: ModelHubProps) {
   /** §43 加载中态：点击后立即显示遮罩（防"提交后卡住"感），成功后自动关弹窗 */
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState('');
+  const [aiFile, setAiFile] = useState<File | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiHint, setAiHint] = useState('');
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
 
@@ -137,10 +141,56 @@ export function ModelHubModal(props: ModelHubProps) {
     setUrls('');
   };
 
+  /** AI 图片 → 3D：复用 generation 接口，完成后按 URL 载入视口（不经过编辑器） */
+  const doAiGenerate = async () => {
+    if (locked || aiBusy) { if (locked) message.warning(t('hub.locked')); return; }
+    if (!aiFile) { message.warning(t('hub.aiPick')); return; }
+    setAiBusy(true);
+    setAiHint(t('hub.aiUploading'));
+    try {
+      const form = new FormData();
+      form.append('file', aiFile);
+      const res = await fetch(buildApiUrl('/api/v1/generation/upload'), { method: 'POST', body: form });
+      if (!res.ok) {
+        let detail = await res.text().catch(() => '');
+        try {
+          const parsed = JSON.parse(detail) as { detail?: string };
+          if (parsed?.detail) detail = parsed.detail;
+        } catch { /* 非 JSON 按原文 */ }
+        throw new Error(`HTTP ${res.status}${detail ? `：${String(detail).slice(0, 160)}` : ''}`);
+      }
+      const data = await res.json().catch(() => null) as { uid?: string; task_id?: string } | null;
+      const taskId = data?.uid || data?.task_id;
+      if (!taskId) throw new Error(t('hub.aiFail'));
+      setAiHint(`${t('hub.aiGenerating')} ${taskId}`);
+      const deadline = Date.now() + 5 * 60 * 1000;
+      let done = false;
+      while (Date.now() < deadline) {
+        await new Promise((r) => { setTimeout(r, 1500); });
+        const sr = await fetch(buildApiUrl(`/api/v1/generation/status/${taskId}`));
+        if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
+        const st = await sr.json().catch(() => ({})) as { status?: string; message?: string };
+        if (st.status === 'completed') { done = true; break; }
+        if (st.status === 'failed') throw new Error(String(st.message || t('hub.aiFail')));
+      }
+      if (!done) throw new Error(t('hub.aiTimeout'));
+      const name = `AI ${String(taskId).slice(-6)}`;
+      const modelUrl = buildApiUrl(`/api/v1/generation/download/${taskId}`);
+      setAiHint(t('hub.aiDone'));
+      await runLoad(t('hub.loadingModel'), () => onPickModel({ modelUrl, name }));
+      setAiFile(null);
+    } catch (e) {
+      setAiHint(`${t('hub.aiFail')}: ${(e as Error).message}`);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
     { key: 'upload', label: t('hub.tabUpload'), icon: <CloudUploadOutlined /> },
     { key: 'library', label: t('hub.tabLibrary'), icon: <AppstoreOutlined /> },
     { key: 'import', label: t('hub.tabImport'), icon: <LinkOutlined /> },
+    { key: 'ai', label: t('hub.tabAi'), icon: <ThunderboltOutlined /> },
     { key: 'workspaces', label: t('hub.tabWorkspaces'), icon: <FolderOpenOutlined /> },
   ];
 
@@ -216,6 +266,25 @@ export function ModelHubModal(props: ModelHubProps) {
                 {t('hub.importBtn')}
               </Button>
             </div>
+          </div>
+        )}
+
+        {tab === 'ai' && (
+          <div className="oc-hub-ai">
+            <div className="oc-hub-import-head">{t('hub.aiTitle')}</div>
+            <label className="oc-hub-browse" style={{ margin: '10px 0', display: 'inline-flex' }}>
+              <UploadOutlined /> {aiFile?.name || t('hub.aiPick')}
+              <input type="file" accept="image/*" style={{ display: 'none' }} disabled={locked}
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) { setAiFile(f); setAiHint(''); } e.currentTarget.value = ''; }} />
+            </label>
+            <div className="oc-hub-import-foot">
+              <span className="oc-hub-tip">{t('hub.aiHint')}</span>
+              <Button type="primary" icon={<ThunderboltOutlined />} loading={aiBusy}
+                disabled={locked || !aiFile} onClick={() => void doAiGenerate()}>
+                {t('hub.aiGenerate')}
+              </Button>
+            </div>
+            {aiHint && <div className="oc-hub-tip" style={{ marginTop: 8 }}>{aiHint}</div>}
           </div>
         )}
 

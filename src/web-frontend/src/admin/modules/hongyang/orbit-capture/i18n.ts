@@ -67,7 +67,10 @@ const zh: Dict = {
   // ── 模型中心弹窗（§40，参考 dx.gl studio 的四页签）──
   'hub.open': '打开模型中心',
   'hub.title': '模型中心 · 先有模型才能录制',
-  'hub.tabUpload': '上传', 'hub.tabLibrary': '模型库', 'hub.tabImport': '批量链接', 'hub.tabWorkspaces': '工作区',
+  'hub.tabUpload': '上传', 'hub.tabLibrary': '模型库', 'hub.tabImport': '批量链接', 'hub.tabAi': 'AI 生成', 'hub.tabWorkspaces': '工作区',
+  'hub.aiTitle': 'AI 图片 → 3D 模型', 'hub.aiPick': '选择图片', 'hub.aiGenerate': '生成并载入',
+  'hub.aiHint': '生成约 1–2 分钟；完成后直接载入录制视口', 'hub.aiUploading': '正在上传图片…', 'hub.aiGenerating': '正在生成…',
+  'hub.aiDone': '生成完成，正在载入', 'hub.aiTimeout': '生成超时（5 分钟）', 'hub.aiFail': '生成失败',
   'hub.dropTitle': '拖拽 3D 模型到这里',
   'hub.browse': '浏览文件',
   'hub.uploadTip': '上传后自动进入视口；本地文件会缓存到浏览器，刷新/断网仍可恢复。',
@@ -475,7 +478,10 @@ const en: Dict = {
   // ── Model Hub modal (§40, four tabs modeled after dx.gl studio) ──
   'hub.open': 'Open Model Hub',
   'hub.title': 'Model Hub · Load a model before capturing',
-  'hub.tabUpload': 'Upload', 'hub.tabLibrary': 'Library', 'hub.tabImport': 'Import URLs', 'hub.tabWorkspaces': 'Workspaces',
+  'hub.tabUpload': 'Upload', 'hub.tabLibrary': 'Library', 'hub.tabImport': 'Import URLs', 'hub.tabAi': 'AI Generate', 'hub.tabWorkspaces': 'Workspaces',
+  'hub.aiTitle': 'AI image → 3D model', 'hub.aiPick': 'Choose image', 'hub.aiGenerate': 'Generate & load',
+  'hub.aiHint': 'Takes ~1–2 min; loads into the capture viewport when done', 'hub.aiUploading': 'Uploading image…', 'hub.aiGenerating': 'Generating…',
+  'hub.aiDone': 'Done — loading', 'hub.aiTimeout': 'Generation timed out (5 min)', 'hub.aiFail': 'Generation failed',
   'hub.dropTitle': 'Drop 3D model here',
   'hub.browse': 'Browse files',
   'hub.uploadTip': 'Loaded straight into the viewport; local files are cached so they survive refresh/offline.',
