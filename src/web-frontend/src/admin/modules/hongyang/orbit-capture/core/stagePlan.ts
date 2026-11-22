@@ -43,6 +43,8 @@ export interface StageActorSlot {
   position: Vec3;
   rotation: Vec3;
   scale: number;
+  /** 模型高度（模型库包围盒）；缺失按 1m 估计 */
+  heightM: number;
   groundY: number;
   source: string;
   modelTransform?: unknown;
@@ -87,6 +89,7 @@ export function planStageActors(doc: StageDocLike): StagePlan {
       position: inst.transform?.position ?? [0, 0, 0],
       rotation: inst.transform?.rotation ?? [0, 0, 0],
       scale: inst.transform?.scale ?? 1,
+      heightM: inst.fit?.modelHeightM && inst.fit.modelHeightM > 0 ? inst.fit.modelHeightM : 1,
       groundY: inst.fit?.groundY ?? 0,
       source: inst.stageActor.source ?? 'model_library',
       modelTransform: inst.model.modelTransform,
