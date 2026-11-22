@@ -121,7 +121,7 @@
 
 - 舞台演员（GLB，程序化）：24 机位 / 480 帧 / 1920×1080 / 2s，质检 100%（覆盖 6.3–10.2%，触边 0、模糊 0），等级 **T0**（规则：程序化只作烟测）；
 - 舞台 URL 演员 RobotExpressive（骨骼 Dance）：演员 2→3 → 交接 → 24 机位 / 480 帧 / 1920×1080 / 2s，质检 100%（覆盖 8.2–13.6%），等级 **T1**、无阻断；
-- 未达：AI 云生成被本机代理环境阻断（请求未发出）；G1a 进入条件仍未满足。
+- AI 云生成在干净进程验证成功（84s、9.2MB GLB），该 GLB 可作舞台演员加载；运行中后端仍受代理环境阻断，UI 上传待重启复验；生成 GLB 入舞台后已自动落地（y=-0.6997，bottom=0.5105）。
 - 证据与哈希：[stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)；Gate 草案：[stage-gates/gate-G1a-2026-11-22.json](./stage-gates/gate-G1a-2026-11-22.json)（pending-signoff / not-passed）。**G1a 未通过，不得进入 P1b。**
 
 ### 证据包

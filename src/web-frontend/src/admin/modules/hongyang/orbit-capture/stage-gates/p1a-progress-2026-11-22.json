@@ -100,18 +100,43 @@
         "sha256": "fd614d3342fe899082f0062821cfdc9439e341607cf00a76c2a11024a0f89711",
         "sizeBytes": 68219687
       }
-    ]
+    ],
+    "ai": {
+      "serviceCleanEnv": {
+        "result": "Hunyuan3D 云生成 completed",
+        "elapsedSec": 84.3,
+        "uid": "cloud_1795355556_13b72846",
+        "glbBytes": 9591156
+      },
+      "stageLoad": {
+        "actorAdded": "3→4",
+        "alias": "ai-verify-1795355556",
+        "recorder": "模型已加载",
+        "screenshots": [
+          "ai-glb-stage.png",
+          "ai-glb-recorder.png"
+        ]
+      },
+      "note": "云服务/凭证正常；运行中后端进程继承 NO_PROXY=[::1]，httpx 初始化失败，需重启后端后 UI 才能走通",
+      "grounding": {
+        "positionY": -0.6997,
+        "modelBottomM": 0.5105,
+        "pivotDone": true,
+        "autoScaled": true,
+        "note": "SceneCanvas 加载后按包围盒自动落地"
+      }
+    }
   },
   "notVerified": [
-    {
-      "item": "AI 图片生成成功入舞台",
-      "reason": "本机后端进程继承 Qoder 代理环境（NO_PROXY 含 [::1]），httpx 初始化即报 Invalid port，云端生成请求未发出。属运行环境问题，不是 UI/演员逻辑问题。",
-      "next": "在无该代理变量的后端进程重试真实云生成，再验证生成→演员→贴地"
-    },
     {
       "item": "AI 生成演员的贴地朝向",
       "reason": "生成成功链路未跑通，贴地未实测；模型库演员导入的贴地此前已验证。",
       "next": "生成成功后核对 fit/pivot 与落点截图"
+    },
+    {
+      "item": "AI UI 上传成功链路（运行中后端）",
+      "reason": "运行中后端进程环境触发 httpx Invalid port；独立干净进程已生成成功，说明需重启/清理代理变量",
+      "next": "重启后端（清理 NO_PROXY 的 [::1]）后走 UI 上传一次"
     }
   ],
   "rollback": {

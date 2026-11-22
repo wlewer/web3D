@@ -89,12 +89,17 @@
     },
     {
       "id": "ai-generate-entry",
-      "status": "blocked",
-      "note": "G1a 进入条件要求 AI 图片产出可加载 GLB；本机后端继承代理环境，httpx 报 Invalid port，请求未发出"
+      "status": "partial",
+      "note": "云服务干净进程生成成功（84s/9.2MB GLB）；该 GLB 可作舞台演员并自动落地（y=-0.6997, bottom=0.5105）；运行中后端 UI 上传仍受代理环境阻断"
+    },
+    {
+      "id": "ai-actor-ground",
+      "status": "pass",
+      "note": "AI 生成 GLB 入舞台后自动落地，pivotDone=true / autoScaled=true"
     }
   ],
   "blockers": [
-    "AI 云生成成功链路未验证（环境阻断，非 UI 逻辑）",
+    "运行中后端受代理环境阻断（重启/清理 NO_PROXY 后复验 UI 上传）",
     "作品绑定未复跑",
     "产品/前端/后端/QA 未签核"
   ],
