@@ -80,3 +80,9 @@
 - 同浏览器换账号 **7/7**：B 不继承 A 的 24 台参数/档案，切回 A 恢复自己的参数。
 - 跨用户接口隔离 **6/6**；删除墓碑闭环 **7/7**（旧设备本地副本被删且不复活）。
 - 数据库落库验证：profiles 行含 80 帧/pass_rate=1/图片，user_state 含 `viz/prefs`。
+
+## 数字舞台（P1a，不属于 orbit-capture 表）
+
+- 舞台配置与演员不写 orbit_capture 表：`scenes.data.stage` + `scene_instances.data.stageActor`，随场景整集保存。
+- 跨设备恢复跟随场景文档；录制棚的会话/档案仍按本文前述规则持久化。
+- AI 演员仅存下载 URL（`/api/v1/generation/download/{uid}`）；生成产物被清理则引用失效，正式素材需转存模型库。

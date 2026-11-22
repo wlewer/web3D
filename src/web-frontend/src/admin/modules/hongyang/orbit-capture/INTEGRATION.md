@@ -78,3 +78,12 @@
 - 多设备并发保存为“最后写入优先”；带 CAS 但冲突会自动取最新版本重试覆盖，不做字段级合并。
 - 海报/网格只同步最新一份；历史 runs 只同步元数据，不同步历史图片。
 - 回滚方式见 DB-CHANGES 第 7 节（删表前先备份）。
+
+## 八、数字舞台（P1a）对接
+
+- **零迁移**：舞台配置存 `scenes.data.stage`；演员标记存 `scene_instances.data.stageActor`，后端不新增表/列/接口。
+- 演员来源：`model_library` / `ai_generated` / `video_avatar` / `url_import`（未知值归一为 `model_library`）。
+- 录制交接：`/admin/media/orbit-capture?from=stage&model=<url>&name=<alias>`；录制棚消费后清理 query，加载后校验 `hasModel()` 并对 StrictMode 重建视口重试。
+- AI 演员复用 `POST /api/v1/generation/upload`、`GET /status/{uid}`、`GET /download/{uid}`；生成成功后的模型引用为 `ai_<uid>`。
+- **已知风险**：AI 演员 URL 指向生成下载接口，生成目录被清理后场景会失效；正式发布前应把采用的角色转存模型库（P1b/P2）。
+- 交接后仅在录制棚产出 4D 包；多演员同场仍属 P1b，未开工。
