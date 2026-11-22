@@ -27,6 +27,14 @@
 - **当前没有新增表或接口**；roadmap §5.2 的 `stage_jobs`、`trained_works` 仅为设计草案，未迁移
 - P1 只复用 `scenes.data.stage` JSON；P2/P3 的新表/接口必须另行走评审、迁移、回滚与测试
 
+## 0.3 2026-11-22 增量：P1a 舞台演员导入与送录（进行中）
+
+- 数字舞台新增「AI 图片 → 3D 演员」：复用既有 Generation 接口，生成任务 ID 派生模型引用，**不注册模型库、不新增表**
+- 演员行新增「录制」：一键送入 `/admin/media/orbit-capture`，录制棚消费 `from=stage&model=…&name=…` 后清 query 并跳过旧会话模型
+- 仪表盘计划本地库升到 v3：旧计划自动补齐缺失内置任务；仅同步从未被编辑过的内置任务状态
+- **未完成**：真实云生成成功入舞台（本机代理环境阻断）、单演员 480 帧/T1 复跑。进度与证据见 [stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)
+- 回滚：仅回退前端文件，无迁移
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

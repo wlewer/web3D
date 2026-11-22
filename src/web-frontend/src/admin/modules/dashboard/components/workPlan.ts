@@ -28,6 +28,9 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 };
 
 const STORE_KEY = 'admin_work_plan_v1';
+const STORE_VERSION_KEY = 'admin_work_plan_version';
+/** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
+const STORE_VERSION = 3;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -84,22 +87,22 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
   return [
     mk('plan-doc', '路线图 + 阶段门禁手册入册', 'G0 契约', base.startOf('day'), 'green', 'G0',
       '已提交 DIGITAL-STAGE-ROADMAP / ACCEPTANCE，作为后续开发基线。', '文档入册并推送 dev-one',),
-    mk('g0-types', 'SceneDataShape.stage + SceneInstance.stageActor', 'G0 契约', d(0), 'red', 'G0',
+    mk('g0-types', 'SceneDataShape.stage + SceneInstance.stageActor', 'G0 契约', d(0), 'green', 'G0',
       '扩展前端类型与归一化；演员不另建 actors[]，后端随 scene_instances.data 落库。', '旧场景回读 0 报错；类型/归一化单测通过；无新表/迁移',),
-    mk('g0-import', 'createInstance 演员导入与贴地朝向', 'G0 契约', d(0), 'red', 'G0',
+    mk('g0-import', 'createInstance 演员导入与贴地朝向', 'G0 契约', d(0), 'green', 'G0',
       'AI 生成/模型库产物通过 createInstance 入舞台，补齐 fit/hotspot/notes/info。', '生成→实例→贴地截图；保存/刷新不丢',),
-    mk('g0-tests', '场景保存/回读/兼容性测试', 'G0 契约', d(1), 'red', 'G0',
+    mk('g0-tests', '场景保存/回读/兼容性测试', 'G0 契约', d(1), 'green', 'G0',
       '旧场景无 stage 可打开；新 stage 保存/回读一致。', '前后端联调；旧场景回归 0 报错',),
-    mk('g0-backend', 'G0 后端契约/零迁移确认', 'G0 契约', d(1), 'red', 'G0',
+    mk('g0-backend', 'G0 后端契约/零迁移确认', 'G0 契约', d(1), 'green', 'G0',
       '确认 scenes.data / scene_instances.data 可承载 stage 与 stageActor；不新增表/接口。', 'git diff 无新表；DB-CHANGES 标注未实施；旧接口回归',),
     mk('g0-gate', 'G0 Gate Report 签核', 'G0 契约', d(2), 'red', 'G0',
       '产品/前端/后端/QA 按 ACCEPTANCE 手册签核。', 'Gate Report + tsc + 单测 + 回读证据归档',),
 
-    mk('p1a-ui', '舞台环境/演员槽 UI', 'P1a 单演员', d(3), 'red', 'G1a',
+    mk('p1a-ui', '舞台环境/演员槽 UI', 'P1a 单演员', d(3), 'green', 'G1a',
       '复用 Scene Composer：环境、灯光、演员槽；P1a 不做多演员。', '1 演员 + 训练背景保存/刷新恢复',),
-    mk('p1a-ai', 'AI 图片→3D 入舞台', 'P1a 单演员', d(3), 'red', 'G1a',
+    mk('p1a-ai', 'AI 图片→3D 入舞台', 'P1a 单演员', d(3), 'yellow', 'G1a',
       '复用现有 Generation 接口；生成成功后注册模型并添加实例。', '生成→演员→贴地；失败有可读错误',),
-    mk('p1a-capture', '单演员 4D 480 帧/T1', 'P1a 单演员', d(4), 'red', 'G1a',
+    mk('p1a-capture', '单演员 4D 480 帧/T1', 'P1a 单演员', d(4), 'yellow', 'G1a',
       '复用单模型 CaptureViewport，产出 24 机位/4 层/1080p/2s 包。', '480 帧；QC 100%；T1；耗时 ≤5 分钟',),
     mk('p1a-gate', 'G1a Gate Report 签核', 'P1a 单演员', d(5), 'red', 'G1a',
       '冻结单演员路径，未过门禁不得动 StageCaptureAdapter。', 'ZIP/metadata/QC/截图/探针 + 三方签核',),
@@ -181,15 +184,44 @@ function loadLegacyTodos(): PlanTask[] {
   }
 }
 
+export function mergeBuiltInTasks(stored: PlanTask[], seeds: PlanTask[]): PlanTask[] {
+  const seedById = new Map(seeds.map((t) => [t.id, t]));
+  const have = new Set(stored.map((t) => t.id));
+  let changed = false;
+  const synced = stored.map((t) => {
+    const seed = seedById.get(t.id);
+    // updatedAt !== createdAt 说明用户编辑/改过状态，必须保留；只同步从未动过的内置项
+    if (!seed || t.updatedAt !== t.createdAt || t.status === seed.status) return t;
+    changed = true;
+    return { ...t, status: seed.status };
+  });
+  const missing = seeds.filter((t) => !have.has(t.id));
+  if (!missing.length) return changed ? synced : stored;
+  return [...synced, ...missing];
+}
+
 export function loadPlanTasks(): PlanTask[] {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw !== null) {
       const parsed = sanitize(JSON.parse(raw));
-      if (parsed.length || raw === '[]') return parsed;
+      if (parsed.length || raw === '[]') {
+        const version = Number(localStorage.getItem(STORE_VERSION_KEY) || 1);
+        if (version >= STORE_VERSION || raw === '[]') return parsed;
+        // 只补内置任务，不覆盖用户对已有任务的编辑/状态
+        const merged = mergeBuiltInTasks(parsed, buildStagePlan(dayjs()));
+        try {
+          localStorage.setItem(STORE_KEY, JSON.stringify(merged));
+          localStorage.setItem(STORE_VERSION_KEY, String(STORE_VERSION));
+        } catch { /* noop */ }
+        return merged;
+      }
     }
     const seeded = [...buildStagePlan(dayjs()), ...loadLegacyTodos()];
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(seeded)); } catch { /* noop */ }
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(seeded));
+      localStorage.setItem(STORE_VERSION_KEY, String(STORE_VERSION));
+    } catch { /* noop */ }
     return seeded;
   } catch {
     return buildStagePlan(dayjs());

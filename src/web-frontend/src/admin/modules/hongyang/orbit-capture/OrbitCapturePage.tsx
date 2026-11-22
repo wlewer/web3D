@@ -129,6 +129,8 @@ export function OrbitCapturePage() {
   const [modelKind, setModelKind] = useState<ModelKind>('gaussian');
   const [modelUrl, setModelUrl] = useState('');
   const [modelLoading, setModelLoading] = useState(false);
+  /** 舞台演员交接（?from=stage&model=…）：消费后跳过会话恢复，避免两个模型互相覆盖 */
+  const stageHandoffRef = useRef(false);
   const [currentModelLabel, setCurrentModelLabel] = useState('');
   const [modelLoaded, setModelLoaded] = useState(false);
 
@@ -607,6 +609,25 @@ export function OrbitCapturePage() {
     return ok; // §43：告知弹窗加载结果
   }, [modelKind, detectKind, t, recording]);
 
+  // ★ 数字舞台 P1a：演员一键送录（/admin/media/orbit-capture?from=stage&model=…&name=…）
+  //   只接受 http(s)，消费后清掉 query，防止刷新时再次覆盖用户手动加载的模型。
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('model');
+    if (!raw || params.get('from') !== 'stage') return;
+    if (stageHandoffRef.current) return;
+    stageHandoffRef.current = true;
+    let url = '';
+    try {
+      const parsed = new URL(raw, window.location.origin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+    } catch { /* 非法 URL 直接忽略 */ }
+    window.history.replaceState(null, '', window.location.pathname);
+    if (!url) return;
+    const name = params.get('name') || url.split('/').pop() || '舞台演员';
+    void loadFromLibrary({ modelUrl: url, name });
+  }, [loadFromLibrary]);
+
   /**
    * ★ §40 批量 URL 导入（模型中心 IMPORT 页签）：多行 URL 串行加载。
    *   串行而非并行——视口一次只能挂一个模型，并行会互相覆盖且 spark 累加器池冲突；
@@ -764,6 +785,7 @@ export function OrbitCapturePage() {
   useEffect(() => {
     if (restoreStartedRef.current) return;
     restoreStartedRef.current = true;
+    if (stageHandoffRef.current) return; // 舞台演员交接优先于旧会话模型
     const s = loadSession();
     if (!s) { scheduleHubAutoOpen(); return; }
     try {

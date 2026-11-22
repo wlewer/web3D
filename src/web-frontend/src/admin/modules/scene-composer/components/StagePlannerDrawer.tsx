@@ -1,11 +1,13 @@
 // 数字舞台最小面板：启用舞台、环境/时间线、把场景实例标记为演员。
 // P1a 只做数据与最小编辑；多实例采集/AI 演员导入在后续任务。
-import { Button, Checkbox, Drawer, Empty, InputNumber, Select, Space, Tag, Tooltip } from 'antd';
+import { useState } from 'react';
+import { Button, Checkbox, Drawer, Empty, InputNumber, Select, Space, Tag, Tooltip, Upload } from 'antd';
 import { DeploymentUnitOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import { useComposer } from '../store';
 import {
-  ensureStage, markStageActor, removeStageActor, stageActors,
+  addActorToStage, ensureStage, markStageActor, removeStageActor, stageActors,
 } from '../stage';
+import { aiActorDisplayName, aiActorRef, submitAiActorImage, waitForAiActor } from '../aiActor';
 import type { SceneInstance, StageActorMeta, StageConfig } from '../types';
 import { tf } from '@/i18n/dict';
 
@@ -35,6 +37,28 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
   const stage = doc.data?.stage;
   const actors = stageActors(doc);
   const selected = doc.instances.find((i) => i.instanceId === selectedId) ?? null;
+  const [aiFile, setAiFile] = useState<File | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiHint, setAiHint] = useState('');
+
+  const generateAiActor = async () => {
+    if (!aiFile || aiBusy) return;
+    setAiBusy(true);
+    setAiHint(tf('正在上传图片…'));
+    try {
+      const taskId = await submitAiActorImage(aiFile);
+      setAiHint(`${tf('任务已提交')} ${taskId} · ${tf('生成中…')}`);
+      await waitForAiActor(taskId);
+      const ref = aiActorRef(taskId, aiActorDisplayName(taskId));
+      commit((d) => addActorToStage(d, ref, ref.name, undefined, 'ai_generated').doc);
+      setAiFile(null);
+      setAiHint(tf('生成完成，已加入舞台演员'));
+    } catch (err) {
+      setAiHint((err as Error)?.message || tf('生成失败'));
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   const patchStage = (patch: (s: StageConfig) => StageConfig) => {
     commit((d) => {
@@ -123,6 +147,25 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
             </div>
 
             <div>
+              <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 5 }}>{tf('AI 图片 → 3D 演员')}</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Upload accept="image/*" showUploadList={false} maxCount={1}
+                  beforeUpload={(file) => { setAiFile(file); setAiHint(''); return false; }}>
+                  <Button size="small" disabled={aiBusy} style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {aiFile?.name || tf('选择图片')}
+                  </Button>
+                </Upload>
+                <Button size="small" type="primary" loading={aiBusy}
+                  disabled={!aiFile || aiBusy} onClick={generateAiActor}>
+                  {tf('生成并加入舞台')}
+                </Button>
+              </div>
+              {aiHint && (
+                <div style={{ fontSize: 10, color: aiBusy ? '#8c8c8c' : '#666', marginTop: 4 }}>{aiHint}</div>
+              )}
+            </div>
+
+            <div>
               <div style={{ fontSize: 11, color: '#8c8c8c', marginBottom: 5 }}>
                 {tf('演员（场景实例）')}
               </div>
@@ -152,6 +195,19 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
                         <Select size="small" value={it.stageActor.source} options={SOURCES} style={{ width: 92 }}
                           onChange={(v) => setSource(it, v)} />
                       )}
+                      {it.stageActor && it.model.url && (
+                        <Button size="small" type="link" style={{ padding: 0 }}
+                          onClick={() => {
+                            const q = new URLSearchParams({
+                              from: 'stage',
+                              model: it.model.url,
+                              name: it.alias || it.model.name || '舞台演员',
+                            });
+                            window.location.href = `/admin/media/orbit-capture?${q.toString()}`;
+                          }}>
+                          {tf('录制')}
+                        </Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -159,7 +215,7 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
             </div>
 
             <div style={{ fontSize: 10, color: '#999', borderTop: '1px solid #f0f0f0', paddingTop: 8 }}>
-              {tf('P1a 最小闭环：先标记演员；AI 生成/模型库一键入舞台与多演员录制在下一任务接入。')}
+              {tf('P1a：标记演员 / 模型库导入 / AI 图片生成 / 送录制棚已接通；多演员同场录制在 P1b。')}
             </div>
           </>
         )}

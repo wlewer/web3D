@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import dayjs from 'dayjs';
-import { buildStagePlan, currentPhase, gateProgress, phaseProgress, planCounts, sortPlanTasks, STATUS_META, type PlanTask } from './workPlan';
+import { buildStagePlan, currentPhase, gateProgress, mergeBuiltInTasks, phaseProgress, planCounts, sortPlanTasks, STATUS_META, type PlanTask } from './workPlan';
 
 const base = dayjs('2026-11-23');
 
@@ -64,5 +64,34 @@ describe('数字舞台路线计划', () => {
     expect(g0?.status).toBe('yellow');
     expect(currentPhase(plan)?.phase.startsWith('G0')).toBe(true);
     expect(gateProgress(plan)).toEqual({ done: 0, total: 6 });
+  });
+});
+
+describe('旧本地计划补齐内置任务', () => {
+  it('保留用户任务并补上缺失的内置项', () => {
+    const seeds = buildStagePlan(base);
+    const stored = [task('plan-doc', 'green', '2026-11-23'), task('mine', 'red', '2026-11-24')];
+    const merged = mergeBuiltInTasks(stored, seeds);
+    expect(merged.length).toBe(stored.length + seeds.length - 1);
+    expect(merged.find((t) => t.id === 'mine')?.status).toBe('red');
+    expect(merged.find((t) => t.id === 'g0-backend')).toBeTruthy();
+  });
+
+  it('已含全部内置项且用户改过 → 原样返回', () => {
+    const seeds = buildStagePlan(base).map((t) => ({ ...t, updatedAt: t.createdAt + 1 }));
+    const merged = mergeBuiltInTasks(seeds, buildStagePlan(base));
+    expect(merged).toBe(seeds);
+  });
+
+  it('未被编辑过的内置项跟随新版状态，用户改过的不动', () => {
+    const seeds = buildStagePlan(base);
+    const stored = seeds.map((t) => ({
+      ...t,
+      status: t.id === 'g0-types' ? ('red' as const) : t.status,
+      updatedAt: t.id === 'g0-types' ? t.createdAt + 5 : t.createdAt,
+    }));
+    const merged = mergeBuiltInTasks(stored, seeds);
+    expect(merged.find((t) => t.id === 'g0-types')?.status).toBe('red');
+    expect(merged.find((t) => t.id === 'g0-import')?.status).toBe('green');
   });
 });

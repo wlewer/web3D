@@ -381,6 +381,7 @@ cd ../../backend
 - 每个 Gate 至少保留：1 份成功样本 + 1 份失败/回滚样本；
 - 证据必须能由第三人按命令复跑。
 - 首个样例：[stage-gates/gate-G0-2026-11-22.json](./stage-gates/gate-G0-2026-11-22.json)（pending-signoff，不伪造签核）。
+- P1a 进行中证据：[stage-gates/p1a-progress-2026-11-22.json](./stage-gates/p1a-progress-2026-11-22.json)（in-progress，不是 Gate 签核；未验证项已明列）。
 
 ### Gate Report 模板
 
