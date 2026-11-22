@@ -15,7 +15,7 @@
 //         ③ 兜底仍隐藏滚动条（scrollbar-width:none），极端小屏可滚但视觉上永远干净。
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Segmented, Switch, InputNumber, Select, Tooltip } from 'antd';
-import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined, CheckCircleFilled, WarningFilled, CloseCircleFilled } from '@ant-design/icons';
 import type { AspectRatio, CaptureOptions, ModelBounds } from './core/types';
 import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/extractor';
 import { assessTrainingGrade } from './core/trainingGrade';
@@ -237,6 +237,14 @@ function RigPanel({
     });
   }, [plan.cams, tierN, aspect, height, rig.timelineFps, actualSec, minOverlap, motion.source, motions, motion.clipIndex, rig.startSec, rig.sync]);
   const recommendationValid = preflight.grade === 'T1' || preflight.grade === 'T2';
+  const healthLevel = plan.truncated || preflight.grade === 'T0' ? 'warn' : preflight.grade === 'reject' ? 'bad' : 'ok';
+  const healthTitle = [
+    plan.truncated ? t('rig.truncated', { n: RIG_MAX_FRAMES }) : '',
+    `${t('rig.preflight')}: ${preflight.grade}`,
+    ...preflight.blockers,
+    ...preflight.warnings,
+    sameAsRecommended && recommendationValid ? t('framing.rigIsRecommended') : '',
+  ].filter(Boolean).join('；');
   const limitPct = Math.round((plan.frames / RIG_MAX_FRAMES) * 100);
   const clipSel = motion.source === 'skeletal' && motions.length > 0
     ? motions[Math.max(0, Math.min(motion.clipIndex, motions.length - 1))]
@@ -338,19 +346,20 @@ function RigPanel({
           <span className="oc-rec-plan-line">
             {t('rig.planLine', { cams: plan.cams, moments: plan.moments, frames: plan.frames, sec: actualSec })}
           </span>
+          <Tooltip title={healthTitle} placement="left">
+            <span className={'oc-rec-plan-health is-' + healthLevel}>
+              {healthLevel === 'ok' ? <CheckCircleFilled /> : healthLevel === 'warn' ? <WarningFilled /> : <CloseCircleFilled />}
+            </span>
+          </Tooltip>
         </div>
         <div className="oc-rec-plan-meta">
-          <span>{t('rig.limitPct', { n: RIG_MAX_FRAMES, pct: limitPct })}</span>
+          <span className={plan.truncated ? 'is-warn' : ''}>
+            {t('rig.limitPct', { n: RIG_MAX_FRAMES, pct: limitPct })}
+            {plan.truncated ? ` · ${t('rig.truncatedShort')}` : ''}
+          </span>
           <span className={minOverlap < 0.15 ? 'is-warn' : ''} title={t('rig.overlapHint')}>
             {t('rig.overlap', { pct: Math.round(minOverlap * 100) })}
           </span>
-        </div>
-        <div
-          className={'oc-rec-grade-row is-' + preflight.grade.toLowerCase()}
-          title={[...preflight.blockers, ...preflight.warnings].join('；') || t('rig.preflightHint')}
-        >
-          {t('rig.preflight')} <b>{preflight.grade}</b>
-          <span className="oc-rec-grade-note">{t('rig.preflightHint')}</span>
         </div>
         {clipCov.holdLastSec > 0 && (
           <div className="oc-rec-plan-warn">
@@ -363,7 +372,6 @@ function RigPanel({
               })}
           </div>
         )}
-        {plan.truncated && <div className="oc-rec-plan-warn">{t('rig.truncated', { n: RIG_MAX_FRAMES })}</div>}
         {aspect !== '16:9' && minOverlap < 0.15 && onUseWideAspect && (
           <div className="oc-rec-plan-warn">
             {t('rig.aspectFixHint', { a: aspect, pct: Math.round(minOverlap * 100) })}
@@ -403,9 +411,6 @@ function RigPanel({
                 : t('framing.rigAdopt')}
             </button>
           </div>
-        )}
-        {localSuggestion && sameAsRecommended && recommendationValid && (
-          <div className="oc-rec-plan-ok">✓ {t('framing.rigIsRecommended')}</div>
         )}
         {customCams && <div className="oc-rec-plan-note">{t('rig.customCamsWarn')}</div>}
       </div>

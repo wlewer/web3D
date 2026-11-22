@@ -8,12 +8,13 @@
 // ★ 去冗余：主列表只放「怎么取景」的 6 个决策字段，全量参数只在详情展开一次。
 // ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
 //   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
-import { useEffect, useMemo, useState } from 'react';
-import { Image, Modal, message } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Image, Modal, Tooltip, message } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
   CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
-  CheckCircleFilled, WarningFilled, CloseCircleFilled,
+  CheckCircleFilled, WarningFilled, CloseCircleFilled, ReloadOutlined, FullscreenOutlined,
+  InfoCircleOutlined,
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
@@ -35,6 +36,8 @@ interface Props {
   onApply: (p: OcProfile) => void;
   /** ★ 优质标签开关：素材标准 / 训练效果好的模型打星（列表置顶 + 详情徽标） */
   onToggleStar: (id: string, starred: boolean) => void;
+  /** 海报网格空位卡：跳到抽帧列表查看完整帧 */
+  onShowFrames?: () => void;
 }
 
 function fmt(v: unknown): string {
@@ -158,6 +161,13 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
   const [note, setNote] = useState(work?.note ?? '');
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const shellRef = useRef<HTMLDivElement>(null);
+  // 远程档案异步合并后 work 才到；必须同步输入框，否则已绑定却显示空白
+  useEffect(() => {
+    setDraft(work?.url ?? '');
+    setNote(work?.note ?? '');
+  }, [work?.url, work?.note]);
   const diag = diagnoseProfile(p, t);
   // 未绑定时也展示知天下标识（主平台）；绑定外部作品才切到 W
   const isZ = work?.platform !== 'other';
@@ -177,7 +187,7 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
         <span className={'oc-work-logo' + (isZ ? '' : ' is-other')}>{isZ ? '知' : 'W'}</span>
         <div className="oc-work-title-wrap">
           <b>{t('assets.workTitle')}</b>
-          <span>{work ? (isZ ? t('assets.workLogo') : t('assets.workOther')) : t('assets.workNoBinding')}</span>
+          <span>{work ? `${isZ ? t('assets.workLogo') : t('assets.workOther')} · ${t('assets.workBound')}` : t('assets.workNoBinding')}</span>
         </div>
         {work && (
           <button type="button" className="oc-work-preview-btn" onClick={() => setPreview(true)}>
@@ -185,50 +195,70 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
           </button>
         )}
       </div>
-      <div className="oc-work-hint">{t('assets.workHint')}</div>
       <div className="oc-work-bind">
         <input value={draft} onChange={(e) => setDraft(e.target.value)}
           placeholder={t('assets.workPlaceholder')} spellCheck={false} />
         <button type="button" onClick={bind}>{work ? t('assets.workUpdate') : t('assets.workBind')}</button>
         {work && (
           <button type="button" className="is-ghost"
-            onClick={() => { onChange(null); setDraft(''); setNote(''); }}>{t('assets.workUnbind')}</button>
+            onClick={() => { onChange(null); setDraft(''); setNote(''); }}>{t('assets.workUnbindShort')}</button>
         )}
       </div>
+      {!work && <div className="oc-work-hint">{t('assets.workHint')}</div>}
       {error && <div className="oc-work-error">{error}</div>}
       {work && (
         <>
-          <div className="oc-work-meta">
-            <span>{t('assets.workBound')}</span>
-            <a href={work.url} target="_blank" rel="noreferrer">{work.workId || work.url} <ExportOutlined /></a>
-          </div>
           <div className="oc-work-note">
-            <label>{t('assets.workNote')}</label>
+            <div className="oc-work-note-head">
+              <label>{t('assets.workNote')}</label>
+              <button type="button" onClick={saveNote}>{t('assets.workSaveNote')}</button>
+            </div>
             <textarea value={note} onChange={(e) => setNote(e.target.value)}
-              placeholder={t('assets.workNotePlaceholder')} rows={3} />
-            <button type="button" onClick={saveNote}>{t('assets.workSaveNote')}</button>
+              placeholder={t('assets.workNotePlaceholder')} rows={2} />
           </div>
           <div className="oc-work-diag">
             <div className="oc-work-diag-title">{t('assets.workDiag')}</div>
-            {diag.map((d, i) => (
-              <div key={i} className={'oc-work-diag-row is-' + d.level}>
-                {d.level === 'ok' ? <CheckCircleFilled /> : d.level === 'warn' ? <WarningFilled /> : <CloseCircleFilled />}
-                <span>{d.text}</span>
-              </div>
-            ))}
+            <div className="oc-work-diag-list">
+              {diag.map((d, i) => (
+                <div key={i} className={'oc-work-diag-row is-' + d.level}>
+                  {d.level === 'ok' ? <CheckCircleFilled /> : d.level === 'warn' ? <WarningFilled /> : <CloseCircleFilled />}
+                  <span>{d.text}</span>
+                </div>
+              ))}
+            </div>
             <div className="oc-work-checklist">{t('assets.workChecklist')}</div>
           </div>
           <Modal open={preview} onCancel={() => setPreview(false)} footer={null}
-            width="86vw" className="oc-work-preview-modal" destroyOnHidden
-            title={t('assets.workPreview')}>
-            <div className="oc-work-preview-head">
-              <span className={'oc-work-logo' + (isZ ? '' : ' is-other')}>{isZ ? '知' : 'W'}</span>
-              <b>{work.title || (isZ ? t('assets.workLogo') : t('assets.workOther'))}</b>
-              <a href={work.url} target="_blank" rel="noreferrer">{t('assets.workOpen')} <ExportOutlined /></a>
+            width="100vw" className="oc-work-preview-modal" destroyOnHidden title={null}
+            rootClassName="oc-work-preview-root" zIndex={3000}
+            style={{ maxWidth: 'none', top: 0, paddingBottom: 0 }}>
+            <div className="oc-work-preview-shell" ref={shellRef}>
+              <div className="oc-work-preview-bar">
+                <span className={'oc-work-logo' + (isZ ? '' : ' is-other')}>{isZ ? '知' : 'W'}</span>
+                <div className="oc-work-preview-name">
+                  <b>{work.title || (isZ ? t('assets.workLogo') : t('assets.workOther'))}</b>
+                  <span>{work.workId || 'trained work'}</span>
+                </div>
+                <div className="oc-work-preview-actions">
+                  <button type="button" title={t('assets.workReload')} onClick={() => setReloadKey((v) => v + 1)}>
+                    <ReloadOutlined />
+                  </button>
+                  <button type="button" title={t('assets.workFullscreen')}
+                    onClick={() => {
+                      const req = shellRef.current?.requestFullscreen?.();
+                      if (req) void req.catch(() => {});
+                    }}>
+                    <FullscreenOutlined /> {t('assets.workFullscreen')}
+                  </button>
+                  <a href={work.url} target="_blank" rel="noreferrer">
+                    <ExportOutlined /> {t('assets.workOpen')}
+                  </a>
+                </div>
+              </div>
+              <iframe key={reloadKey} className="oc-work-preview-frame" src={work.url} title={work.title || 'trained work'}
+                allow="fullscreen; xr-spatial-tracking" allowFullScreen />
+              <div className="oc-work-preview-tip">{t('assets.workPreviewTip')}</div>
             </div>
-            <iframe className="oc-work-preview-frame" src={work.url} title={work.title || 'trained work'}
-              loading="lazy" allow="fullscreen; xr-spatial-tracking" allowFullScreen />
-            <div className="oc-work-preview-tip">{t('assets.workPreviewTip')}</div>
           </Modal>
         </>
       )}
@@ -236,7 +266,7 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
   );
 }
 
-export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggleStar }: Props) {
+export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggleStar, onShowFrames }: Props) {
   // ★ hook 顺序铁律：全部 hook 先于任何条件 return，避免「Rendered more hooks」
   const [profiles, setProfiles] = useState<OcProfile[]>([]);
   const [assets, setAssets] = useState<Record<string, string | string[]>>({});
@@ -394,6 +424,23 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ))
                   : (poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <span>{t('assets.noPoster')}</span>)}
+                {(() => {
+                  const shown = g.length || (poster ? 1 : 0);
+                  const fill = shown > 0 ? (4 - (shown % 4)) % 4 : 0;
+                  if (!fill) return null;
+                  return (
+                    <div className="oc-assets-run-fill" style={{ gridColumn: `span ${fill}` }}>
+                      <b>{t('assets.runFillTitle', { frames: r.frames, pass: Math.round(r.passRate * 100) })}</b>
+                      <span>{t('assets.runFillSub', { n: shown })}</span>
+                      <div className="oc-assets-run-fill-actions">
+                        {onShowFrames && (
+                          <button type="button" onClick={onShowFrames}>{t('assets.openFrames')}</button>
+                        )}
+                        <button type="button" onClick={() => setView('detail')}>{t('assets.openDetail')}</button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           );
@@ -485,6 +532,9 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
           <ArrowLeftOutlined /> {t('assets.back')}
         </button>
         <span className="oc-assets-nav-title">{selected.starred ? <StarFilled className="oc-assets-star" /> : null}{selected.name}</span>
+        <Tooltip title={t('assets.detailHint')} placement="bottom">
+          <InfoCircleOutlined className="oc-assets-info" />
+        </Tooltip>
         <span className="oc-assets-nav-ops">
           <button type="button"
             className={selected.starred ? 'oc-assets-star-btn on' : 'oc-assets-star-btn'}
@@ -509,7 +559,6 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
           </button>
         </span>
       </div>
-      <div className="oc-assets-detail-hint">{t('assets.detailHint')}</div>
       <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />

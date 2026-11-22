@@ -1038,6 +1038,7 @@ function DisplayPanel(p: PanelProps) {
       {colorRow(p.t('display.colorIr'), 'colorIr', p.t('display.colorIrHint'))}
       <div className="oc-field-hint">{p.t('display.hint')}</div>
       <Button
+        className="oc-panel-block-btn"
         icon={<UndoOutlined />}
         onClick={() => p.onChangeViz({ ...DEFAULT_VIZ_SETTINGS })}
         style={{ marginTop: 10 }}

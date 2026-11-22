@@ -153,7 +153,11 @@ export function FramesDrawer({
 
   return (
     <Drawer
-      title={`${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
+      title={tab === 'assets'
+        ? t('assets.title')
+        : tab === 'cams'
+          ? `${t('drawer.byCam')} · ${camGroups.length}`
+          : `${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
       placement="right"
       getContainer={ocPopupContainer}
       width={drawerWidth}
@@ -184,7 +188,8 @@ export function FramesDrawer({
 
       {tab === 'assets' ? (
         <AssetLibrary t={t} activeModelKey={activeModelKey} refreshToken={profileToken}
-          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)} />
+          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)}
+          onShowFrames={() => setTab('frames')} />
       ) : !hasFrames ? (
         /* ★ 空态紧凑 + 一键跳「模型档案」：不再是一整块空白 + 悬空导出条 */
         <div className="oc-drawer-empty">
