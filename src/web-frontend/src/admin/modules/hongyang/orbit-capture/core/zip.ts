@@ -764,6 +764,9 @@ export async function buildRigZipBlob(
       `训练等级 / training : ${trainingGrade.grade} · ${trainingGrade.label}`,
       `训练阻断 / blockers  : ${trainingGrade.blockers.length ? trainingGrade.blockers.join('；') : '无'}`,
       `训练告警 / warnings  : ${trainingGrade.warnings.length ? trainingGrade.warnings.join('；') : '无'}`,
+      ...(opts.actors?.length
+        ? ['', '演员动作 / Actors', ...opts.actors.map((a) => `  ${a.id} · ${a.name}: clip=${a.motion?.clip ?? '-'} start=${(a.motion?.startSec ?? 0).toFixed(2)}s speed=${a.motion?.speed ?? 1}x`)]
+        : []),
       '',
       '训练等级指标 / Training grade metrics',
       `  cams=${trainingGrade.metrics.cameraCount} tiers=${trainingGrade.metrics.tierCount} res=${trainingGrade.metrics.resolution} fps=${trainingGrade.metrics.fps} duration=${trainingGrade.metrics.durationSec}s effective_motion=${trainingGrade.metrics.motionDurationSec}s overlap=${trainingGrade.metrics.minOverlapPct}% quality=${trainingGrade.metrics.qualityPassRatePct ?? 'n/a'}% motion=${trainingGrade.metrics.motionSource} sync=${trainingGrade.metrics.sync}`,
@@ -780,7 +783,7 @@ export async function buildRigZipBlob(
       '  times.txt                   时刻表（秒），与帧序号一一对应',
       '  sparse/0/                   已知位姿 COLMAP：每台机位一个 camera 条目',
       '  transforms_train.json       NeRF/nerfstudio/4DGaussians 兼容位姿（camera→world 4x4 + 归一化 time）',
-      '  metadata.json               rig（阵列/位姿）+ motion（动态来源）+ 逐帧元数据',
+      '  metadata.json                rig（阵列/位姿）+ motion（动态来源）+ actors（逐演员动作）+ 逐帧元数据',
       '  manifest.json               训练侧 manifest：clip / rig / training_grade / split（split 需训练前填写）',
       `  quality_report.json         取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '',
