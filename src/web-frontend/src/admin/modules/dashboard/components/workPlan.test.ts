@@ -83,6 +83,19 @@ describe('旧本地计划补齐内置任务', () => {
     expect(merged).toBe(seeds);
   });
 
+  it('未被编辑过的内置项同步阶段分组，编辑过的保留', () => {
+    const seeds = buildStagePlan(base);
+    const target = seeds.find((t) => t.id === 'vh-longcat')!;
+    const stored = seeds.map((t) => ({
+      ...t,
+      phase: (t.id === 'vh-longcat' || t.id === 'vh-4d') ? '旧分组' : t.phase,
+      updatedAt: t.id === 'vh-4d' ? t.createdAt + 1 : t.createdAt,
+    }));
+    const merged = mergeBuiltInTasks(stored, seeds);
+    expect(merged.find((t) => t.id === 'vh-longcat')?.phase).toBe(target.phase);
+    expect(merged.find((t) => t.id === 'vh-4d')?.phase).toBe('旧分组');
+  });
+
   it('未被编辑过的内置项跟随新版状态，用户改过的不动', () => {
     const seeds = buildStagePlan(base);
     const stored = seeds.map((t) => ({

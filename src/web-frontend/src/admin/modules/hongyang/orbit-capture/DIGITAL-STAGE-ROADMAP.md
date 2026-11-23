@@ -707,4 +707,4 @@ POST /api/v1/works
 - 技术路线与候选清单：[research/virtual-human/TECH-PLAN.md](../../../../../../../research/virtual-human/TECH-PLAN.md)
 - 核心判断：LongCat 是音频驱动 **2D** 数字人视频，不是带骨骼的 3D 资产；最快闭环是「rigged humanoid + 动作库 → 现有 24 机位 T1」。
 - 阶段：V1 动作库/clip → V2 LongCat 云 2D → V3 视频→4D 重建；均需单独许可与 GPU 评审。
-- 仪表盘待办已入册：阶段「虚拟人 · 动作库」。
+- 仪表盘待办已拆分：核心「虚拟演员 · 动作驱动」与研究「数字人视频/4D重建（研究）」；研究线不阻塞 G2。
