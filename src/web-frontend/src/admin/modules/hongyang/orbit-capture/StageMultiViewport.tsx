@@ -6,11 +6,14 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds } from './core/stageGroup';
+import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 
 export interface StageMultiHandle {
   /** 渲染指定机位并返回 PNG dataURL */
   renderStill: (pose: { position: [number, number, number]; target: [number, number, number] } | undefined, width: number, height: number) => Promise<string>;
   actorCount: () => number;
+  /** 离屏 RT 1080p 单帧（真实质检口径），供 P1b 采集链路验证 */
+  captureStillRT: (pose: { position: [number, number, number]; target: [number, number, number] }, width: number, height: number) => Promise<{ blob: Blob; quality: FrameQuality; verdict: { ok: boolean; reasons: string[] }; width: number; height: number }>;
   /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
   captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
   /** 多机位 × 多时刻序列；用首末帧差异机位数判断时间维度是否真实 */
@@ -60,6 +63,49 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       return r.domElement.toDataURL('image/png');
     },
     actorCount: () => groupRef.current?.children.length ?? 0,
+    captureStillRT: async (pose, w, h) => {
+      const r = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !scene || !cam) throw new Error('renderer not ready');
+      const prevPos = cam.position.clone();
+      const prevTarget = targetRef.current.clone();
+      cam.position.set(...pose.position);
+      targetRef.current.set(...pose.target);
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      const rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples: 4 });
+      rt.texture.colorSpace = r.outputColorSpace;
+      r.setRenderTarget(rt);
+      r.render(scene, cam);
+      r.setRenderTarget(null);
+      const buf = new Uint8Array(w * h * 4);
+      r.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+      rt.dispose();
+      const c2d = document.createElement('canvas');
+      c2d.width = w; c2d.height = h;
+      const ctx = c2d.getContext('2d');
+      if (!ctx) throw new Error('2d context failed');
+      const img = ctx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        const src = (h - 1 - y) * w * 4;
+        img.data.set(buf.subarray(src, src + w * 4), y * w * 4);
+      }
+      ctx.putImageData(img, 0, 0);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        c2d.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+      });
+      const bitmap = await createImageBitmap(blob);
+      const quality = analyzeBitmap(bitmap, '#05070a');
+      bitmap.close();
+      const verdict = frameVerdict(quality, QUALITY_4D);
+      cam.position.copy(prevPos);
+      targetRef.current.copy(prevTarget);
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      r.render(scene, cam);
+      return { blob, quality, verdict, width: w, height: h };
+    },
     captureCameras: async (poses, w, h) => {
       const r = rendererRef.current;
       const scene = sceneRef.current;

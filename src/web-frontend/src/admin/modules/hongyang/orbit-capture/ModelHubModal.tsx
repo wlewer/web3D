@@ -105,6 +105,8 @@ export function ModelHubModal(props: ModelHubProps) {
   const [sceneId, setSceneId] = useState('');
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
+  const [multiQcBusy, setMultiQcBusy] = useState(false);
+  const [multiQc, setMultiQc] = useState<{ url: string; w: number; h: number; cover: number; blur: number; edge: number; ok: boolean; reasons: string[] } | null>(null);
   const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; elapsedMs: number; heapMB: number | null; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
@@ -217,7 +219,7 @@ export function ModelHubModal(props: ModelHubProps) {
     const bounds = stageGroupBounds(multiActors);
     if (!bounds) return [];
     const rig = defaultRig();
-    return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
+    return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 2.0))
       .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
   };
   const demoCov = (() => {
@@ -388,6 +390,20 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiCams).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiBusy(false));
                 }}>{t('hub.multiCams')}</Button>
+                <Button loading={multiQcBusy} onClick={() => {
+                  setMultiErr(''); setMultiQcBusy(true);
+                  const poses = demoPoses();
+                  if (!poses.length) { setMultiQcBusy(false); return; }
+                  void multiRef.current?.captureStillRT(poses[0], 1920, 1080).then((r) => {
+                    if (multiQc?.url) URL.revokeObjectURL(multiQc.url);
+                    setMultiQc({
+                      url: URL.createObjectURL(r.blob), w: r.width, h: r.height,
+                      cover: r.quality.cover, blur: r.quality.blurVar, edge: r.quality.edgeTouch,
+                      ok: r.verdict.ok, reasons: r.verdict.reasons,
+                    });
+                  }).catch((e) => setMultiErr((e as Error).message))
+                    .finally(() => setMultiQcBusy(false));
+                }}>{t('hub.multiQc')}</Button>
                 <Button loading={multiSeqBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
                   setMultiErr(''); setMultiSeqBusy(true);
                   const poses = demoPoses();
@@ -398,6 +414,17 @@ export function ModelHubModal(props: ModelHubProps) {
                 }}>{t('hub.multiSeq')}</Button>
               </div>
             </div>
+            {multiQc && (
+              <div style={{ marginTop: 8 }}>
+                <div className="oc-hub-tip">
+                  {t('hub.multiQcDone', { w: multiQc.w, h: multiQc.h, cover: Math.round(multiQc.cover * 100), blur: multiQc.blur.toFixed(1), edge: multiQc.edge })}
+                  <span style={{ marginLeft: 6, color: multiQc.ok ? '#69c78a' : '#ff7875' }}>
+                    {multiQc.ok ? t('hub.multiQcPass') : `${t('hub.multiQcFail')}: ${multiQc.reasons.join(', ')}`}
+                  </span>
+                </div>
+                <img src={multiQc.url} alt="1080p-qc" style={{ width: '100%', marginTop: 6, borderRadius: 6 }} />
+              </div>
+            )}
             {multiSeq && (
               <div style={{ marginTop: 8 }}>
                 <div className="oc-hub-tip">{t('hub.multiSeqDone', { frames: multiSeq.frames, changed: multiSeq.changedCams, cams: 24, mixers: multiSeq.mixers, sec: (multiSeq.elapsedMs / 1000).toFixed(1), heap: multiSeq.heapMB ?? '—' })}</div>
