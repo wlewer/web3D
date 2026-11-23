@@ -159,6 +159,11 @@
       "result": "点「Walking」批量动作：两个骨骼演员同时切换为 Walking，并写入 oc.stageActorMotion.v1",
       "evidence": "p1b-preset-clips.png",
       "note": "仅对含该 clip 的演员生效；静态展品不受影响"
+    },
+    "actorPreflight": {
+      "result": "预检抓到 RobotExpressive 实际 5.18m vs 声明 1.80m（2.88×）；修正专用场景声明后告警消失",
+      "evidence": "p1b-height-warning.png",
+      "note": "只告警不改变换；阈值 0.5–2.0×"
     }
   },
   "notVerified": [

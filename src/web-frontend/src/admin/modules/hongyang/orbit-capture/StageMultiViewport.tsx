@@ -8,6 +8,7 @@ import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds } from './core/stageGroup';
 import { HIDE_FLOOR_ON_CAPTURE, stageFloorSpec, stageLightSpec, type StageEnvInput } from './core/stageEnvironment';
 import { normalizeModelTransform, type ModelTransformLike } from './core/stageTransform';
+import { checkActorHeight } from './core/actorPreflight';
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 import type { CameraPose, CapturedFrame } from './core/types';
 
@@ -65,12 +66,14 @@ interface Props {
   onLoadedActors?: (ids: string[]) => void;
   /** 加载完成后回传每演员的 clip 清单（供 UI 选择动作） */
   onRuntimeInfo?: (r: StageRuntimeInfo[]) => void;
+  /** 尺度/单位预检告警（不阻断） */
+  onActorWarnings?: (w: { instanceId: string; name: string; message: string }[]) => void;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors, onRuntimeInfo },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors, onRuntimeInfo, onActorWarnings },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -418,6 +421,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       try {
         const clipCounts: number[] = [];
         const loadErrors: string[] = [];
+        const actorWarnings: { instanceId: string; name: string; message: string }[] = [];
         for (const a of actors) {
           // 单个演员失败不拖垮整组：跳过坏资产，其余演员照常取景/出帧
           try {
@@ -463,6 +467,20 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
             holder.userData.__actorId = a.instanceId;
             holder.add(obj);
             group.add(holder);
+            group.updateMatrixWorld(true);
+            const box = new THREE.Box3();
+            holder.traverse((o) => {
+              const mesh = o as THREE.Mesh;
+              if (!mesh.isMesh || !mesh.geometry) return;
+              mesh.geometry.computeBoundingBox();
+              const bb = mesh.geometry.boundingBox;
+              if (bb) box.union(bb.clone().applyMatrix4(mesh.matrixWorld));
+            });
+            const actualHeight = box.isEmpty() ? 0 : box.max.y - box.min.y;
+            const heightCheck = checkActorHeight(actualHeight, a.heightM);
+            if (!heightCheck.ok && heightCheck.message) {
+              actorWarnings.push({ instanceId: a.instanceId, name: a.name, message: heightCheck.message });
+            }
           } catch (e) {
             if (disposed) return;
             loadErrors.push(`${a.name}: ${(e as Error)?.message || String(e)}`);
@@ -474,6 +492,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         renderer.render(scene, camera);
         setStatus(`ready:${group.children.length}`);
         onLoadedActors?.(group.children.map((c) => String(c.userData.__actorId ?? '')));
+        onActorWarnings?.(actorWarnings);
         onRuntimeInfo?.(runtimesRef.current.map((rt) => ({
           instanceId: rt.instanceId,
           name: rt.name,

@@ -118,6 +118,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [sceneNote, setSceneNote] = useState('');
   const [multiQcBusy, setMultiQcBusy] = useState(false);
   const [multiRuntimes, setMultiRuntimes] = useState<StageRuntimeInfo[]>([]);
+  const [multiWarnings, setMultiWarnings] = useState<{ instanceId: string; name: string; message: string }[]>([]);
   const [rigRunBusy, setRigRunBusy] = useState(false);
   const [rigRun, setRigRun] = useState<{ frames: number; seconds: number; changed: number; pass: number; cover: string; grade: string; blockers: string[]; zipBytes: number } | null>(null);
   const [multiQc, setMultiQc] = useState<{ url: string; w: number; h: number; cover: number; blur: number; edge: number; ok: boolean; reasons: string[] } | null>(null);
@@ -355,6 +356,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     setMultiBounds(null);
                     setLoadedIds(null);
                     setMultiRuntimes([]);
+                    setMultiWarnings([]);
                     setMultiEnv(scene.env);
                     setLoadedSceneId(sceneId.trim());
                     setMultiActors(applyStageMotion(scene.actors, loadStageMotion(window.localStorage, sceneId.trim())));
@@ -371,7 +373,12 @@ export function ModelHubModal(props: ModelHubProps) {
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
               onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv}
-              onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} />
+              onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} onActorWarnings={setMultiWarnings} />
+            {multiWarnings.length > 0 && (
+              <div style={{ marginTop: 6, fontSize: 10.5, color: '#ffb454' }}>
+                {multiWarnings.map((w) => <div key={w.instanceId}>⚠ {w.name}: {w.message}</div>)}
+              </div>
+            )}
             {multiRuntimes.length > 0 && (
               <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 11, color: '#8c8c8c' }}>{t('hub.multiPreset')}</span>

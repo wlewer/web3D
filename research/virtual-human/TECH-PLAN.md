@@ -121,7 +121,7 @@ humanoid.glb/VRM (骨骼+蒙皮)
 
 | 维度 | 已考虑 | 缺口/动作 |
 |:--|:--|:--|
-| 演员资产 | VRM/glTF/SOMA/Anny 候选；尺度/朝向校正已有 | 需选 1 个可商用默认人体并做骨骼命名映射 |
+| 演员资产 | VRM/glTF/SOMA/Anny 候选；尺度/朝向校正与入舞台尺度预检已落 | 需选 1 个可商用默认人体并做骨骼命名映射 |
 | 动作来源 | CMU/BONES-SEED/StayStill/手势库 | 许可未核；先选 3–5 个动作而不是整库 |
 | 动作格式 | BVH/FBX→glTF（Blender headless） | 转换脚本/元数据校验未做 |
 | 重定向 | Humanoid retarget 思路 | 骨骼命名/静止姿态差异未实测 |
