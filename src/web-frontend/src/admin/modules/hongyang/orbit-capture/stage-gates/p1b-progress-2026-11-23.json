@@ -61,6 +61,16 @@
         "ModelHubModal.tsx"
       ],
       "design": "单个资产加载失败只跳过该演员并给出可读原因；其余演员照常取景/出帧；覆盖与采集按钮只按已加载演员判定"
+    },
+    {
+      "item": "每演员动作选择（clip/startSec/speed）",
+      "files": [
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx",
+        "core/stagePlan.ts",
+        "scene-composer/types.ts"
+      ],
+      "design": "AnimationMixer 运行时按演员保存 clip/起始/倍速；UI 可切换 clip 与时间参数；当前为预览本地态，未写回场景"
     }
   ],
   "verified": {
@@ -99,6 +109,11 @@
     "badActor": {
       "result": "临时加入 404 资产：显示「1 位演员加载失败：Broken …404」，覆盖 3/4，其余演员正常取景；采集按钮禁用",
       "note": "测试后已移除坏演员，场景恢复 3 演员"
+    },
+    "clipControl": {
+      "result": "2 位骨骼演员分别显示 clip 列表（Dance 3.3s 等）；首演员切换 Dance→Death、start=0.5、speed=1.5 后 480 预览正常，时间维度 24/24",
+      "evidence": "p1b-clip-controls.png",
+      "note": "展品无骨骼 clip，只列 2 位；改动不持久化"
     }
   },
   "notVerified": [

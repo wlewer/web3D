@@ -14,7 +14,7 @@
  *   - 黄蓝语义：蓝=当前/主操作，黄=采集语义；本弹窗是模型选择，主色蓝。
  */
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Modal, Input, Button, Spin, Empty, Tooltip, message } from 'antd';
+import { Modal, Input, InputNumber, Button, Spin, Empty, Tooltip, Select, message } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
   PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined, TeamOutlined,
@@ -22,7 +22,7 @@ import {
 import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
 import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
-import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
+import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from './StageMultiViewport';
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
@@ -113,6 +113,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
   const [multiQcBusy, setMultiQcBusy] = useState(false);
+  const [multiRuntimes, setMultiRuntimes] = useState<StageRuntimeInfo[]>([]);
   const [rigRunBusy, setRigRunBusy] = useState(false);
   const [rigRun, setRigRun] = useState<{ frames: number; seconds: number; changed: number; pass: number; cover: string; grade: string; blockers: string[]; zipBytes: number } | null>(null);
   const [multiQc, setMultiQc] = useState<{ url: string; w: number; h: number; cover: number; blur: number; edge: number; ok: boolean; reasons: string[] } | null>(null);
@@ -349,6 +350,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     if (!scene.actors.length) throw new Error(t('hub.multiSceneEmpty'));
                     setMultiBounds(null);
                     setLoadedIds(null);
+                    setMultiRuntimes([]);
                     setMultiEnv(scene.env);
                     setMultiActors(scene.actors);
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
@@ -363,7 +365,37 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
-              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv} onLoadedActors={setLoadedIds} />
+              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv}
+              onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} />
+            {multiRuntimes.length > 0 && (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {multiRuntimes.map((rt) => (
+                  <div key={rt.instanceId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ width: 86, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{rt.name}</span>
+                    <Select size="small" value={rt.clipName} style={{ flex: 1, minWidth: 120 }}
+                      options={rt.clips.map((c) => ({ value: c.name, label: `${c.name} (${c.durationSec.toFixed(1)}s)` }))}
+                      onChange={(v) => {
+                        multiRef.current?.setActorClip(rt.instanceId, v);
+                        setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, clipName: v } : x)));
+                      }} />
+                    <InputNumber size="small" min={0} step={0.1} value={rt.startSec} style={{ width: 72 }}
+                      title={t('hub.multiStart')}
+                      onChange={(v) => {
+                        const startSec = Math.max(0, Number(v) || 0);
+                        multiRef.current?.setActorTiming(rt.instanceId, { startSec });
+                        setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, startSec } : x)));
+                      }} />
+                    <InputNumber size="small" min={0.1} max={4} step={0.1} value={rt.speed} style={{ width: 64 }}
+                      title={t('hub.multiSpeed')}
+                      onChange={(v) => {
+                        const speed = Math.max(0.1, Number(v) || 1);
+                        multiRef.current?.setActorTiming(rt.instanceId, { speed });
+                        setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, speed } : x)));
+                      }} />
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="oc-hub-import-foot" style={{ marginTop: 8, flexWrap: 'wrap' }}>
               <span className="oc-hub-tip" style={{ flexBasis: '100%' }}>
                 {t('hub.multiHint')}

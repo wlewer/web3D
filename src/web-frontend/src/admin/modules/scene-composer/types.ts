@@ -144,6 +144,10 @@ export function sanitizeStageActor(raw: unknown): StageActorMeta | undefined {
         kind,
         ...(typeof motionRaw?.clip === 'string' ? { clip: motionRaw.clip } : {}),
         ...(typeof motionRaw?.spin === 'number' && Number.isFinite(motionRaw.spin) ? { spin: motionRaw.spin } : {}),
+        ...(typeof motionRaw?.startSec === 'number' && Number.isFinite(motionRaw.startSec) && motionRaw.startSec >= 0
+          ? { startSec: motionRaw.startSec } : {}),
+        ...(typeof motionRaw?.speed === 'number' && Number.isFinite(motionRaw.speed) && motionRaw.speed > 0
+          ? { speed: motionRaw.speed } : {}),
       },
     } : {}),
   };
@@ -544,6 +548,10 @@ export interface StageActorMeta {
     kind: 'clip' | 'procedural' | 'none';
     clip?: string;
     spin?: number;
+    /** 动作起始秒（P1b 多演员） */
+    startSec?: number;
+    /** 动作播放倍速（P1b 多演员），1 = 原速 */
+    speed?: number;
   };
   visible: boolean;
 }

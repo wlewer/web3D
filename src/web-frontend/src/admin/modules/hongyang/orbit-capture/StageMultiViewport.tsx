@@ -11,11 +11,35 @@ import { normalizeModelTransform, type ModelTransformLike } from './core/stageTr
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 import type { CameraPose, CapturedFrame } from './core/types';
 
+export interface StageActorClip { name: string; durationSec: number }
+export interface StageRuntimeInfo {
+  instanceId: string;
+  name: string;
+  clipName: string;
+  startSec: number;
+  speed: number;
+  clips: StageActorClip[];
+}
+
+interface ActorRuntime {
+  instanceId: string;
+  name: string;
+  mixer: THREE.AnimationMixer;
+  animations: THREE.AnimationClip[];
+  action: THREE.AnimationAction;
+  clipName: string;
+  startSec: number;
+  speed: number;
+}
+
 export interface StageMultiHandle {
   /** 渲染指定机位并返回 PNG dataURL */
   renderStill: (pose: { position: [number, number, number]; target: [number, number, number] } | undefined, width: number, height: number) => Promise<string>;
   actorCount: () => number;
   /** 离屏 RT 1080p 单帧（真实质检口径），供 P1b 采集链路验证 */
+  actorRuntimes: () => StageRuntimeInfo[];
+  setActorClip: (instanceId: string, clipName: string) => boolean;
+  setActorTiming: (instanceId: string, timing: { startSec?: number; speed?: number }) => void;
   captureRigSequence: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts: { moments: number; fps: number; width: number; height: number }) => Promise<{ frames: CapturedFrame[]; elapsedMs: number; changedCams: number; clipDurationSec: number }>;
   captureStillRT: (pose: { position: [number, number, number]; target: [number, number, number] }, width: number, height: number) => Promise<{ blob: Blob; quality: FrameQuality; verdict: { ok: boolean; reasons: string[] }; width: number; height: number }>;
   /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
@@ -39,12 +63,14 @@ interface Props {
   env?: StageEnvInput;
   /** 本次实际加载成功的演员 id；失败演员不计入覆盖/采集 */
   onLoadedActors?: (ids: string[]) => void;
+  /** 加载完成后回传每演员的 clip 清单（供 UI 选择动作） */
+  onRuntimeInfo?: (r: StageRuntimeInfo[]) => void;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors, onRuntimeInfo },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -53,7 +79,12 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const groupRef = useRef<THREE.Group | null>(null);
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
-  const mixersRef = useRef<THREE.AnimationMixer[]>([]);
+  const runtimesRef = useRef<ActorRuntime[]>([]);
+  const applyActorTime = (t: number) => {
+    for (const rt of runtimesRef.current) {
+      rt.mixer.setTime(Math.max(0, rt.startSec + t * rt.speed));
+    }
+  };
   const ambientRef = useRef<THREE.AmbientLight | null>(null);
   const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
   const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
@@ -78,6 +109,32 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       return r.domElement.toDataURL('image/png');
     },
     actorCount: () => groupRef.current?.children.length ?? 0,
+    actorRuntimes: () => runtimesRef.current.map((rt) => ({
+      instanceId: rt.instanceId,
+      name: rt.name,
+      clipName: rt.clipName,
+      startSec: rt.startSec,
+      speed: rt.speed,
+      clips: rt.animations.map((c) => ({ name: c.name, durationSec: c.duration })),
+    })),
+    setActorClip: (instanceId, clipName) => {
+      const rt = runtimesRef.current.find((x) => x.instanceId === instanceId);
+      if (!rt) return false;
+      const idx = rt.animations.findIndex((c) => c.name === clipName);
+      if (idx < 0) return false;
+      rt.action.stop();
+      const action = rt.mixer.clipAction(rt.animations[idx]);
+      action.reset().play();
+      rt.action = action;
+      rt.clipName = clipName;
+      return true;
+    },
+    setActorTiming: (instanceId, timing) => {
+      const rt = runtimesRef.current.find((x) => x.instanceId === instanceId);
+      if (!rt) return;
+      if (typeof timing.startSec === 'number' && Number.isFinite(timing.startSec)) rt.startSec = Math.max(0, timing.startSec);
+      if (typeof timing.speed === 'number' && Number.isFinite(timing.speed) && timing.speed > 0) rt.speed = timing.speed;
+    },
     captureRigSequence: async (poses, { moments, fps, width: w, height: h }) => {
       const r = rendererRef.current;
       const scene = sceneRef.current;
@@ -110,7 +167,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         return hsh.toString(36);
       };
       for (let m = 0; m < moments; m += 1) {
-        for (const mx of mixersRef.current) mx.setTime(m / Math.max(1, fps));
+        applyActorTime(m / Math.max(1, fps));
         for (const p of poses) {
           cam.position.set(...p.position);
           targetRef.current.set(...p.target);
@@ -157,14 +214,14 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       rt.dispose();
       let changed = 0;
       for (const [cid, v] of firstHash) if (v !== lastHash.get(cid)) changed += 1;
-      for (const mx of mixersRef.current) mx.setTime(0);
+      applyActorTime(0);
       if (floorRef.current) floorRef.current.visible = floorWasVisible;
       cam.position.copy(prevPos);
       targetRef.current.copy(prevTarget);
       cam.lookAt(targetRef.current);
       cam.updateProjectionMatrix();
       r.render(scene, cam);
-      const clips = mixersRef.current.length;
+      const clips = runtimesRef.current.length;
       const clipDurationSec = clips > 0 ? 3.33 : (moments / Math.max(1, fps));
       return { frames, elapsedMs: Math.round(performance.now() - startedAt), changedCams: changed, clipDurationSec };
     },
@@ -254,7 +311,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       r.setSize(w, h, false);
       for (let m = 0; m < moments; m += 1) {
         const t = m / Math.max(1, fps);
-        for (const mx of mixersRef.current) mx.setTime(t);
+        applyActorTime(t);
         for (const p of poses) {
           cam.position.set(...p.position);
           targetRef.current.set(...p.target);
@@ -272,7 +329,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       }
       let changed = 0;
       for (const [camId, u0] of first) if (u0 !== last.get(camId)) changed += 1;
-      for (const mx of mixersRef.current) mx.setTime(0);
+      applyActorTime(0);
       cam.position.copy(prevPos);
       targetRef.current.copy(prevTarget);
       cam.lookAt(targetRef.current);
@@ -280,7 +337,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       r.setSize(width, height, false);
       r.render(scene, cam);
       const heap = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
-      return { frames, moments, changedCams: changed, mixers: mixersRef.current.length, elapsedMs: Math.round(performance.now() - startedAt), heapMB: heap ? Math.round(heap / 1048576) : null, samples };
+      return { frames, moments, changedCams: changed, mixers: runtimesRef.current.length, elapsedMs: Math.round(performance.now() - startedAt), heapMB: heap ? Math.round(heap / 1048576) : null, samples };
     },
   }), []);
 
@@ -377,8 +434,21 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
               clipCounts.push(gltf.animations.length);
               if (gltf.animations.length > 0) {
                 const mixer = new THREE.AnimationMixer(obj);
-                mixer.clipAction(gltf.animations[0]).play();
-                mixersRef.current.push(mixer);
+                const wanted = a.motion?.clip;
+                const idx = wanted ? gltf.animations.findIndex((c) => c.name === wanted) : 0;
+                const anim = gltf.animations[idx >= 0 ? idx : 0];
+                const action = mixer.clipAction(anim);
+                action.play();
+                runtimesRef.current.push({
+                  instanceId: a.instanceId,
+                  name: a.name,
+                  mixer,
+                  animations: gltf.animations,
+                  action,
+                  clipName: anim.name,
+                  startSec: Math.max(0, a.motion?.startSec ?? 0),
+                  speed: a.motion?.speed && a.motion.speed > 0 ? a.motion.speed : 1,
+                });
               }
             }
             if (disposed) return;
@@ -404,6 +474,14 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         renderer.render(scene, camera);
         setStatus(`ready:${group.children.length}`);
         onLoadedActors?.(group.children.map((c) => String(c.userData.__actorId ?? '')));
+        onRuntimeInfo?.(runtimesRef.current.map((rt) => ({
+          instanceId: rt.instanceId,
+          name: rt.name,
+          clipName: rt.clipName,
+          startSec: rt.startSec,
+          speed: rt.speed,
+          clips: rt.animations.map((c) => ({ name: c.name, durationSec: c.duration })),
+        })));
         if (loadErrors.length) onError?.(`${loadErrors.length} 位演员加载失败：${loadErrors.join('; ')}`);
       } catch (e) {
         if (disposed) return;
@@ -415,8 +493,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
 
     return () => {
       disposed = true;
-      mixersRef.current.forEach((m) => m.stopAllAction());
-      mixersRef.current = [];
+      runtimesRef.current.forEach((rt) => rt.mixer.stopAllAction());
+      runtimesRef.current = [];
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;
         mesh.geometry?.dispose?.();

@@ -27,6 +27,12 @@ export interface StageInstanceLike {
   stageActor?: {
     source?: string;
     visible?: boolean;
+    motion?: {
+      kind?: string;
+      clip?: string;
+      startSec?: number;
+      speed?: number;
+    };
   };
 }
 
@@ -48,6 +54,8 @@ export interface StageActorSlot {
   groundY: number;
   source: string;
   modelTransform?: unknown;
+  /** 演员动作选择（P1b）：clip 名 / 起始秒 / 倍速 */
+  motion?: { kind?: string; clip?: string; startSec?: number; speed?: number };
 }
 
 export interface SkippedInstance {
@@ -94,6 +102,7 @@ export function planStageActors(doc: StageDocLike): StagePlan {
       groundY: inst.fit?.groundY ?? 0,
       source: inst.stageActor.source ?? 'model_library',
       modelTransform: inst.model.modelTransform,
+      ...(inst.stageActor.motion ? { motion: inst.stageActor.motion } : {}),
     });
   }
   return { actors, skipped };

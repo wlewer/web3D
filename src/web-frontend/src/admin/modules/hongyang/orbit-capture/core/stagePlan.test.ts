@@ -73,6 +73,16 @@ describe('planStageActors（P1b 多演员数据层）', () => {
     expect(plan.skipped).toEqual([{ instanceId: 'u2', reason: 'missing-url' }]);
   });
 
+  it('演员动作参数透传（clip/startSec/speed）', () => {
+    const plan = planStageActors({
+      instances: [{
+        instanceId: 'm1', model: { modelId: 'm', url: 'https://x/a.glb', format: 'glb' },
+        stageActor: { visible: true, motion: { kind: 'clip', clip: 'Dance', startSec: 0.5, speed: 1.5 } },
+      }],
+    });
+    expect(plan.actors[0].motion).toEqual({ kind: 'clip', clip: 'Dance', startSec: 0.5, speed: 1.5 });
+  });
+
   it('空文档返回空计划', () => {
     expect(planStageActors({})).toEqual({ actors: [], skipped: [] });
   });
