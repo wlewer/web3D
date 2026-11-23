@@ -211,7 +211,19 @@
       "tests": 166,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
-      "backend": "stage_jobs 4/4"
+      "backend": "stage_jobs 4/4",
+      "e2eSmoke": {
+        "script": "scripts/e2e/p1b-smoke.mjs",
+        "date": "2026-11-23",
+        "result": "PASS",
+        "checks": [
+          "场景载入",
+          "全身覆盖 3/3",
+          "clip 切换 Dance→Death",
+          "1080p 质检通过（1920×1080 覆盖 4% 模糊 39.5 触边 0）",
+          "页面 0 异常"
+        ]
+      }
     },
     "fullBodyCoverage": {
       "tests": 6,
