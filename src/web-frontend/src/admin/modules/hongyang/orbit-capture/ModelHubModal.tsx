@@ -108,6 +108,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
   const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
+  const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
@@ -223,10 +224,12 @@ export function ModelHubModal(props: ModelHubProps) {
     }
   };
 
-  const demoPoses = () => buildStagePoses(multiActors, multiBounds);
+  const coverageActors = loadedIds ? multiActors.filter((a) => loadedIds.includes(a.instanceId)) : multiActors;
+  const someActorFailed = !!loadedIds && loadedIds.length < multiActors.length;
+  const demoPoses = () => buildStagePoses(coverageActors, multiBounds);
   const demoCov = (() => {
     const poses = demoPoses();
-    return poses.length ? stageCoverageFor(multiActors, poses) : null;
+    return poses.length ? stageCoverageFor(coverageActors, poses) : null;
   })();
 
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
@@ -345,6 +348,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     const scene = await loadStageScene(sceneId);
                     if (!scene.actors.length) throw new Error(t('hub.multiSceneEmpty'));
                     setMultiBounds(null);
+                    setLoadedIds(null);
                     setMultiEnv(scene.env);
                     setMultiActors(scene.actors);
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
@@ -359,13 +363,13 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
-              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv} />
+              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv} onLoadedActors={setLoadedIds} />
             <div className="oc-hub-import-foot" style={{ marginTop: 8, flexWrap: 'wrap' }}>
               <span className="oc-hub-tip" style={{ flexBasis: '100%' }}>
                 {t('hub.multiHint')}
                 {demoCov && (
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
-                    · {t('hub.multiCoverage', { ok: multiActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
+                    · {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
                   </span>
                 )}
               </span>
@@ -374,7 +378,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
                 }}>{t('hub.multiRender')}</Button>
-                <Button loading={multiBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
+                <Button loading={multiBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiBusy(false); return; }
@@ -396,7 +400,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   }).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiQcBusy(false));
                 }}>{t('hub.multiQc')}</Button>
-                <Button loading={multiSeqBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
+                <Button loading={multiSeqBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiSeqBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiSeqBusy(false); return; }
@@ -404,7 +408,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiSeq).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiSeqBusy(false));
                 }}>{t('hub.multiSeq')}</Button>
-                <Button type="primary" loading={rigRunBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
+                <Button type="primary" loading={rigRunBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setRigRunBusy(false); return; }

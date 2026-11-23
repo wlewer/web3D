@@ -53,6 +53,14 @@
         "core/stageTransform.test.ts"
       ],
       "design": "模型库的 position/rotation/scale 校正包裹在演员容器内，避免倒立/侧躺资产原样入采集；缺省恒等不变"
+    },
+    {
+      "item": "坏演员容错",
+      "files": [
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "单个资产加载失败只跳过该演员并给出可读原因；其余演员照常取景/出帧；覆盖与采集按钮只按已加载演员判定"
     }
   ],
   "verified": {
@@ -86,6 +94,10 @@
     "environment": {
       "preview": "地面可见（p1b-multi-preview.png）",
       "capture": "两路出帧均隐藏地面；480 帧 T1 结果与改动前完全一致（ZIP 字节相同）"
+    },
+    "badActor": {
+      "result": "临时加入 404 资产：显示「1 位演员加载失败：Broken …404」，覆盖 3/4，其余演员正常取景；采集按钮禁用",
+      "note": "测试后已移除坏演员，场景恢复 3 演员"
     }
   },
   "notVerified": [

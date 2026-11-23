@@ -37,12 +37,14 @@ interface Props {
   onBounds?: (b: { center: [number, number, number]; radius: number } | null) => void;
   /** P1b 舞台环境（地面/灯光）；缺省 studio + training */
   env?: StageEnvInput;
+  /** 本次实际加载成功的演员 id；失败演员不计入覆盖/采集 */
+  onLoadedActors?: (ids: string[]) => void;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -358,40 +360,51 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       setStatus('loading');
       try {
         const clipCounts: number[] = [];
+        const loadErrors: string[] = [];
         for (const a of actors) {
-          if (!MESH_FORMATS.has(a.format)) {
-            throw new Error(`暂不支持 ${a.format} 多实例渲染：${a.name}`);
-          }
-          let obj: THREE.Object3D;
-          if (a.format === 'obj') {
-            obj = await new OBJLoader().loadAsync(a.url);
-          } else {
-            const gltf = await new GLTFLoader().loadAsync(a.url);
-            if (disposed) return;
-            obj = gltf.scene;
-            clipCounts.push(gltf.animations.length);
-            if (gltf.animations.length > 0) {
-              const mixer = new THREE.AnimationMixer(obj);
-              mixer.clipAction(gltf.animations[0]).play();
-              mixersRef.current.push(mixer);
+          // 单个演员失败不拖垮整组：跳过坏资产，其余演员照常取景/出帧
+          try {
+            if (!MESH_FORMATS.has(a.format)) {
+              throw new Error(`暂不支持 ${a.format} 多实例渲染`);
             }
+            let obj: THREE.Object3D;
+            if (a.format === 'obj') {
+              obj = await new OBJLoader().loadAsync(a.url);
+            } else {
+              const gltf = await new GLTFLoader().loadAsync(a.url);
+              if (disposed) return;
+              obj = gltf.scene;
+              clipCounts.push(gltf.animations.length);
+              if (gltf.animations.length > 0) {
+                const mixer = new THREE.AnimationMixer(obj);
+                mixer.clipAction(gltf.animations[0]).play();
+                mixersRef.current.push(mixer);
+              }
+            }
+            if (disposed) return;
+            const mt = normalizeModelTransform(a.modelTransform as ModelTransformLike | null);
+            obj.position.set(...mt.position);
+            obj.rotation.set(...mt.rotation);
+            obj.scale.set(...mt.scale);
+            const holder = new THREE.Group();
+            holder.position.set(...a.position);
+            holder.rotation.set(...a.rotation);
+            holder.scale.setScalar(a.scale || 1);
+            holder.userData.__actorId = a.instanceId;
+            holder.add(obj);
+            group.add(holder);
+          } catch (e) {
+            if (disposed) return;
+            loadErrors.push(`${a.name}: ${(e as Error)?.message || String(e)}`);
           }
-          if (disposed) return;
-          const mt = normalizeModelTransform(a.modelTransform as ModelTransformLike | null);
-          obj.position.set(...mt.position);
-          obj.rotation.set(...mt.rotation);
-          obj.scale.set(...mt.scale);
-          const holder = new THREE.Group();
-          holder.position.set(...a.position);
-          holder.rotation.set(...a.rotation);
-          holder.scale.setScalar(a.scale || 1);
-          holder.userData.__actorId = a.instanceId;
-          holder.add(obj);
-          group.add(holder);
         }
+        if (disposed) return;
+        if (!group.children.length) throw new Error(loadErrors.join('; ') || '没有可渲染演员');
         fit();
         renderer.render(scene, camera);
         setStatus(`ready:${group.children.length}`);
+        onLoadedActors?.(group.children.map((c) => String(c.userData.__actorId ?? '')));
+        if (loadErrors.length) onError?.(`${loadErrors.length} 位演员加载失败：${loadErrors.join('; ')}`);
       } catch (e) {
         if (disposed) return;
         const msg = (e as Error)?.message || String(e);
@@ -414,6 +427,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           m.dispose();
         });
       });
+      onLoadedActors?.([]);
       if (floorRef.current) {
         floorRef.current.geometry.dispose();
         (floorRef.current.material as THREE.Material).dispose();
