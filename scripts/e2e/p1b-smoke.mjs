@@ -5,6 +5,8 @@
  * Env: BASE, API, SCENE_ID, ADMIN_USER, ADMIN_PASS
  */
 import { chromium } from 'playwright';
+import fs from 'node:fs';
+import JSZip from 'jszip';
 
 const BASE = process.env.BASE || 'http://127.0.0.1:5173';
 const API = process.env.API || 'http://127.0.0.1:8000/api/v1';
@@ -126,10 +128,13 @@ try {
       });
       await sleep(1200);
     }
-    await page.evaluate(() => {
-      const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').replace(/\s+/g, '').includes('1080p打包'));
-      btn?.click();
-    });
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 420000 }),
+      page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').replace(/\s+/g, '').includes('1080p打包'));
+        btn?.click();
+      }),
+    ]);
     let packLine = '';
     for (let i = 0; i < 200; i += 1) {
       await sleep(2000);
@@ -141,6 +146,19 @@ try {
     else {
       console.log('PACK', packLine);
       if (!/T[12]/.test(packLine)) fail(`pack grade not T1/T2: ${packLine}`);
+    }
+    const dl = await download.path();
+    if (!dl) fail('zip download missing');
+    else {
+      const zip = await JSZip.loadAsync(fs.readFileSync(dl));
+      const meta = JSON.parse(await zip.file('metadata.json').async('string'));
+      const occCams = (meta.occlusion || []).length;
+      const occFrames = (meta.frames || []).filter((f) => (f.occluded_actors || []).length).length;
+      const summary = { frames: (meta.frames || []).length, actors: (meta.actors || []).length, occlusionCams: occCams, occlusionFrames: occFrames, zipBytes: fs.statSync(dl).size };
+      console.log('META', JSON.stringify(summary));
+      if (summary.frames !== 480) fail(`zip frames != 480: ${summary.frames}`);
+      if (!summary.actors) fail('zip actors missing');
+      if (!occCams || !occFrames) fail('zip occlusion metadata missing');
     }
   }
 

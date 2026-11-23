@@ -240,9 +240,10 @@
         "checks": [
           "场景载入",
           "全身覆盖 3/3",
-          "clip 切换 Dance→Death",
-          "1080p 质检通过（1920×1080 覆盖 4% 模糊 39.5 触边 0）",
-          "页面 0 异常"
+          "clip 切换",
+          "1080p 质检通过",
+          "480 帧 T1",
+          "ZIP metadata 遮挡字段"
         ]
       },
       "fullSuite": {
@@ -275,7 +276,18 @@
       "result": "3 演员/24 机位：全身覆盖 3/3、遮挡 16 对、最少有效机位 16；采集与 1080p QC 正常通过",
       "evidence": "shots/p1b-smoke.png",
       "tests": 5,
-      "metadata": "metadata.occlusion[{camId,actors}] + frames[].occluded_actors；README 说明按演员过滤这些帧"
+      "metadata": "metadata.occlusion[{camId,actors}] + frames[].occluded_actors；README 说明按演员过滤这些帧",
+      "realPack": {
+        "frames": 480,
+        "actors": 3,
+        "occlusionCams": 15,
+        "occlusionFrames": 300,
+        "zipBytes": 50503294,
+        "grade": "T1",
+        "pass": 100,
+        "seconds": 123.4,
+        "note": "端到端：UI 打包 → 下载 ZIP → 解析 metadata.json；临时下载未保留，故无字节哈希"
+      }
     }
   },
   "notVerified": [
