@@ -337,7 +337,19 @@
         "shots/p1b-scene-write-crossdevice.png"
       ],
       "tests": 3,
-      "limit": "仅动画演员有 runtime；静态演员不写；本机覆盖仍优先于场景值"
+      "limit": "仅动画演员有 runtime；静态演员不写；本机覆盖仍优先于场景值",
+      "script": "scripts/e2e/p1b-scene-write.mjs",
+      "e2e": {
+        "result": "PASS",
+        "clipActors": 2,
+        "freshClips": [
+          "Wave (1.8s)",
+          "Wave (1.8s)"
+        ],
+        "localMotionKeys": 0,
+        "restore": "remaining clip motions 0",
+        "date": "2026-11-23"
+      }
     }
   },
   "notVerified": [
