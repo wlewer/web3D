@@ -35,6 +35,23 @@ describe('stageMotionStore', () => {
     expect(out[1].instanceId).toBe('b');
   });
 
+  it('缩放倍数合并并拦截非法值', () => {
+    const base = { ...actor('a'), scale: 2 };
+    const out = applyStageMotion([base], { a: { scale: 0.35 } });
+    expect(out[0].scale).toBeCloseTo(0.7);
+    const bad = applyStageMotion([base], { a: { scale: 0 } });
+    expect(bad[0].scale).toBe(2);
+    const tooBig = applyStageMotion([base], { a: { scale: 25 } });
+    expect(tooBig[0].scale).toBe(2);
+  });
+
+  it('缩放随动作一起存取', () => {
+    const s = mem();
+    saveStageActorMotion(s, 'scene-1', 'a', { scale: 0.5 }, 'u');
+    expect(loadStageMotion(s, 'scene-1', 'u').a?.scale).toBe(0.5);
+    expect(loadStageMotion(s, 'scene-1', 'u').a?.clip).toBeUndefined();
+  });
+
   it('损坏 JSON 回退空', () => {
     const s = mem();
     s.setItem(stageMotionKey('anon'), '{bad');

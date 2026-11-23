@@ -124,10 +124,11 @@
       "files": [
         "core/actorPreflight.ts",
         "core/actorPreflight.test.ts",
+        "core/stageMotionStore.ts",
         "StageMultiViewport.tsx",
         "ModelHubModal.tsx"
       ],
-      "design": "预检告警附带实测/声明身高，提供“按声明身高校正”（乘 declared/actual 缩放，仅本次预览，不改场景文档）"
+      "design": "预检告警附实测/声明身高；“按声明身高校正”写入本机动作存储的相对缩放倍数，载入场景时应用；不改场景文档、不跨设备"
     }
   ],
   "verified": {
@@ -239,7 +240,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 166,
+      "tests": 168,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4",
@@ -300,13 +301,13 @@
       }
     },
     "scaleFix": {
-      "result": "专用场景临时制造 0.5m 声明（实测 5.18m）→ 告警出现 → 点校正 → 告警消失、取景/覆盖重算；随后场景恢复 5.18 并读回校验",
+      "result": "0.5m 声明/5.18m 实测 → 告警 → 校正（倍数 0.0965 落本机）→ 告警消失；刷新并重新载入场景后仍无告警；探针清理本地覆盖并恢复场景 5.18",
       "evidence": [
         "shots/p1b-scale-warning.png",
         "shots/p1b-scale-fixed.png"
       ],
-      "tests": 2,
-      "restore": "PUT 后 GET 复读 heightM=5.18（version 9）"
+      "tests": 4,
+      "note": "本机持久化（localStorage，按用户+场景），跨设备不同步；探针结束后已还原本地键与场景 heightM"
     }
   },
   "notVerified": [

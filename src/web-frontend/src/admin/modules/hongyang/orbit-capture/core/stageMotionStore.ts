@@ -1,4 +1,4 @@
-// P1b 动作选择本地持久化：按 sceneId + instanceId 存 clip/startSec/speed。
+// P1b 动作/缩放本地持久化：按 sceneId + instanceId 存 clip/startSec/speed/scale(相对倍数)。
 // 不写场景文档、不进数据库；仅浏览器本地，跨设备不同步。
 import type { StageActorSlot } from './stagePlan';
 
@@ -6,6 +6,8 @@ export interface StageMotionOverride {
   clip?: string;
   startSec?: number;
   speed?: number;
+  /** 相对场景缩放的倍数（异单位资产校正结果），1 或缺省=不改 */
+  scale?: number;
 }
 
 export interface StorageLike {
@@ -76,6 +78,9 @@ export function applyStageMotion(
       ...(typeof ov.startSec === 'number' && Number.isFinite(ov.startSec) && ov.startSec >= 0 ? { startSec: ov.startSec } : {}),
       ...(typeof ov.speed === 'number' && Number.isFinite(ov.speed) && ov.speed > 0 ? { speed: ov.speed } : {}),
     };
-    return { ...a, motion };
+    const scale = typeof ov.scale === 'number' && Number.isFinite(ov.scale) && ov.scale > 0.01 && ov.scale <= 20
+      ? (a.scale || 1) * ov.scale
+      : (a.scale || 1);
+    return { ...a, motion, scale };
   });
 }

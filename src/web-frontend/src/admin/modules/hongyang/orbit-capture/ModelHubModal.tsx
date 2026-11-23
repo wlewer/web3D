@@ -110,6 +110,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiBusy, setMultiBusy] = useState(false);
   const [multiSeqBusy, setMultiSeqBusy] = useState(false);
   const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
+  const [scaleMul, setScaleMul] = useState<Record<string, number>>({});
   const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
   const [multiAnimFraming, setMultiAnimFraming] = useState(false);
@@ -372,7 +373,9 @@ export function ModelHubModal(props: ModelHubProps) {
                     setMultiWarnings([]);
                     setMultiEnv(scene.env);
                     setLoadedSceneId(sceneId.trim());
-                    setMultiActors(applyStageMotion(scene.actors, loadStageMotion(window.localStorage, sceneId.trim(), motionScope)));
+                    const ov = loadStageMotion(window.localStorage, sceneId.trim(), motionScope);
+                    setMultiActors(applyStageMotion(scene.actors, ov));
+                    setScaleMul(Object.fromEntries(Object.entries(ov).map(([id, o]) => [id, typeof o.scale === 'number' && o.scale > 0 ? o.scale : 1])));
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
                     setSceneNote(t('hub.multiSceneLoaded', { n: scene.actors.length, skipped: scene.skipped.length }));
                   } catch (e) {
@@ -396,6 +399,9 @@ export function ModelHubModal(props: ModelHubProps) {
                       <Button size="small" onClick={() => {
                         const r = scaleFixRatio(w.actualHeightM!, w.declaredHeightM!);
                         if (!r) return;
+                        const nextMul = (scaleMul[w.instanceId] ?? 1) * r;
+                        saveStageActorMotion(window.localStorage, loadedSceneId, w.instanceId, { scale: nextMul }, motionScope);
+                        setScaleMul((prev) => ({ ...prev, [w.instanceId]: nextMul }));
                         setMultiActors((prev) => prev.map((a) => (a.instanceId === w.instanceId ? { ...a, scale: (a.scale || 1) * r } : a)));
                       }}>{t('hub.multiFixScale')}</Button>
                     )}
