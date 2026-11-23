@@ -137,7 +137,7 @@
         "core/stageSceneWrite.test.ts",
         "ModelHubModal.tsx"
       ],
-      "design": "“写入场景”把当前 clip/startSec/speed 写回实例 stageActor.motion（复用场景 CAS 保存）；不动其他字段与场景级数据；本机存储仍保留作为预览覆盖"
+      "design": "“写入场景”把当前 clip/startSec/speed 与尺度校正（transform.scale 绝对值）写回实例（复用场景 CAS）；成功后清本机倍数防二次叠加；不动其他字段与场景级数据"
     }
   ],
   "verified": {
@@ -249,7 +249,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 171,
+      "tests": 172,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4（.venv312，1.69s）",
@@ -323,7 +323,12 @@
         "shots/p1b-scale-fixed.png"
       ],
       "tests": 4,
-      "note": "本机持久化（localStorage，按用户+场景），跨设备不同步；探针结束后已还原本地键与场景 heightM"
+      "note": "本机持久化（localStorage，按用户+场景），跨设备不同步；探针结束后已还原本地键与场景 heightM",
+      "scenePersist": {
+        "result": "声明 0.5m/实测 5.18m → 校正（0.0965×）→ 写入场景 → transform.scale=0.09650；全新上下文（本地键=0）无告警；场景恢复 scale=1/heightM=5.18",
+        "evidence": "shots/p1b-scale-scene-crossdevice.png",
+        "date": "2026-11-23"
+      }
     },
     "assetsRegression": {
       "result": "只读回归：GET /orbit-capture/profiles 200，7 个档案、其中 2 个保留 snapshot.work 作品绑定；profiles 作品绑订单测 5/5 通过",

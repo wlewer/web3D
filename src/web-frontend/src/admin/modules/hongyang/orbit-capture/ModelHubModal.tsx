@@ -267,9 +267,14 @@ export function ModelHubModal(props: ModelHubProps) {
       const payload = await got.json().catch(() => null) as Record<string, any> | null;
       const doc = (payload?.data ?? payload) as Record<string, any> | null;
       if (!doc || !Array.isArray(doc.instances)) throw new Error(t('hub.multiSceneBadDoc'));
-      const instances = patchSceneActorMotion(doc.instances, multiRuntimes.map((rt) => ({
-        instanceId: rt.instanceId, clip: rt.clipName, startSec: rt.startSec, speed: rt.speed,
-      })));
+      const instances = patchSceneActorMotion(doc.instances, multiRuntimes.map((rt) => {
+        const a = multiActors.find((x) => x.instanceId === rt.instanceId);
+        const mul = scaleMul[rt.instanceId] ?? 1;
+        return {
+          instanceId: rt.instanceId, clip: rt.clipName, startSec: rt.startSec, speed: rt.speed,
+          ...(mul !== 1 && a ? { scale: a.scale } : {}),
+        };
+      }));
       const put = await fetch(url, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -279,6 +284,13 @@ export function ModelHubModal(props: ModelHubProps) {
         const detail = (await put.text()).slice(0, 160);
         throw new Error(`HTTP ${put.status}${detail ? ` ${detail}` : ''}`);
       }
+      // 缩放已写进场景 → 清掉本机倍数，避免下次载入二次叠加
+      for (const rt of multiRuntimes) {
+        if ((scaleMul[rt.instanceId] ?? 1) !== 1) {
+          saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { scale: 1 }, motionScope);
+        }
+      }
+      setScaleMul({});
       setSceneNote(t('hub.multiSceneWritten'));
     } catch (e) {
       setMultiErr((e as Error)?.message || String(e));

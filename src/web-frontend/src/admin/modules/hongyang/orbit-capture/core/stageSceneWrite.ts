@@ -5,6 +5,8 @@ export interface ActorMotionWrite {
   clip: string;
   startSec?: number;
   speed?: number;
+  /** 写入后的绝对缩放（含本机校正）；缺省不改 transform.scale */
+  scale?: number;
 }
 
 export function patchSceneActorMotion(
@@ -17,8 +19,11 @@ export function patchSceneActorMotion(
     const m = byId.get(String(ins?.instanceId ?? ''));
     if (!m) return ins;
     const actor = ins.stageActor && typeof ins.stageActor === 'object' ? ins.stageActor : {};
+    const transform = ins.transform && typeof ins.transform === 'object' ? ins.transform : {};
+    const nextScale = Number.isFinite(m.scale) && (m.scale as number) > 0.01 && (m.scale as number) <= 20 ? m.scale : undefined;
     return {
       ...ins,
+      ...(nextScale !== undefined ? { transform: { ...transform, scale: nextScale } } : {}),
       stageActor: {
         ...actor,
         motion: {

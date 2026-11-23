@@ -23,6 +23,18 @@ describe('patchSceneActorMotion', () => {
     expect(out[1].stageActor.motion).toEqual({ kind: 'clip', clip: 'Idle', startSec: 0, speed: 1 });
   });
 
+  it('可选写缩放：只改命中实例且保留 transform 其他字段', () => {
+    const out = patchSceneActorMotion(base, [{ instanceId: 'a', clip: 'Wave', scale: 0.5 }]);
+    expect(out[0].transform).toEqual({ scale: 0.5 });
+    const withPos = patchSceneActorMotion(
+      [{ instanceId: 'd', transform: { position: [1, 2, 3], scale: 2 } }],
+      [{ instanceId: 'd', clip: 'Idle', scale: 1.2 }],
+    );
+    expect(withPos[0].transform).toEqual({ position: [1, 2, 3], scale: 1.2 });
+    const bad = patchSceneActorMotion(base, [{ instanceId: 'a', clip: 'Idle', scale: 0 }]);
+    expect(bad[0].transform).toEqual({ scale: 1 });
+  });
+
   it('空输入不改动', () => {
     expect(patchSceneActorMotion(base, [])).toBe(base);
     expect(patchSceneActorMotion(base, [{ instanceId: 'missing', clip: 'X' }])[2]).toBe(base[2]);
