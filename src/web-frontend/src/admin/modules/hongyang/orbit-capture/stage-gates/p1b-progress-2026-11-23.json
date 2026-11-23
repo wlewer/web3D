@@ -267,15 +267,15 @@
         ]
       },
       "fullSuite": {
-        "tests": 1308,
+        "tests": 1309,
         "failed": 0,
         "date": "2026-11-23",
-        "note": "JSON 全量计数；pointCloud 超时抖动未复现",
+        "note": "收官重跑 JSON 计数",
         "typecheck": "tsc -b 0 错"
       },
       "build": {
         "ok": true,
-        "seconds": 13.88,
+        "seconds": 14.27,
         "tool": "vite build",
         "date": "2026-11-23"
       }
@@ -355,6 +355,26 @@
         "restore": "remaining clip motions 0",
         "date": "2026-11-23"
       }
+    },
+    "finalAudit": {
+      "date": "2026-11-23",
+      "results": {
+        "vitest": {
+          "tests": 1309,
+          "failed": 0
+        },
+        "tsc": "0 错",
+        "viteBuild": "ok 14.27s",
+        "backendStageJobs": "4/4",
+        "e2eSmoke": "PASS（覆盖 3/3、1080p QC 通过）",
+        "e2eSceneWrite": "PASS（Wave ×2、新上下文 localKeys=0、RESTORE 200）"
+      },
+      "notCoveredExternally": [
+        "G1b 三方签核",
+        "真实 Fox 异单位资产",
+        "P2 GPU 推理",
+        "遮挡阈值拦截（当前仅提示/记录）"
+      ]
     }
   },
   "notVerified": [
