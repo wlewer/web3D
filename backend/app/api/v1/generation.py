@@ -22,6 +22,7 @@ from app.services.generation.gamba_service import GambaService
 from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
 from app.models.user import User
+from app.dependencies import get_optional_current_user
 from app.database import get_db
 from app.core.task_store import get_task_store
 from sqlalchemy import select
@@ -31,8 +32,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/generation", tags=["generation"])
 
-async def _resolve_creator_id(db: AsyncSession) -> str:
-    """生成接口未接登录上下文：按既有约定落第一个管理员（没有则第一个用户）"""
+async def _resolve_creator_id(db: AsyncSession, user_id: str | None = None) -> str:
+    """优先用当前登录用户；未登录的旧调用回退第一个管理员（没有则第一个用户）"""
+    if user_id:
+        return user_id
     uid = (await db.execute(
         select(User.id).where(User.role == 'admin').order_by(User.id).limit(1)
     )).scalars().first()
@@ -97,7 +100,8 @@ async def upload_and_generate(
     octree_resolution: int = 256,
     remove_background: bool = True,
     background_tasks: BackgroundTasks = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ):
     """
     上传图片并生成 3D 模型 (Hunyuan3D)
@@ -144,7 +148,7 @@ async def upload_and_generate(
                         model_url=result['glb_path'],
                         format="glb",
                         file_size=0,  # TODO: 获取实际文件大小
-                        created_by=await _resolve_creator_id(db),
+                        created_by=await _resolve_creator_id(db, str(current_user.id) if current_user else None),
                     )
                     db.add(model)
                     await db.commit()

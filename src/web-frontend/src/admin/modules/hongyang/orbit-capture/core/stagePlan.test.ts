@@ -13,8 +13,13 @@ const doc: StageDocLike = {
     },
     {
       instanceId: 'a2',
-      model: { modelId: 'm2', name: '蝴蝶', url: 'https://x/butterfly.spz', streaming: false },
+      model: { modelId: 'm2', name: '副演员', url: 'https://x/second.glb', format: 'glb' },
       stageActor: { source: 'model_library' },
+    },
+    {
+      instanceId: 'gauss',
+      model: { modelId: 'm6', name: '高斯', url: 'https://x/butterfly.spz', format: 'spz' },
+      stageActor: { visible: true },
     },
     {
       instanceId: 'plain',
@@ -38,6 +43,7 @@ describe('planStageActors（P1b 多演员数据层）', () => {
     const plan = planStageActors(doc);
     expect(plan.actors.map((a) => a.instanceId)).toEqual(['a1', 'a2']);
     expect(plan.skipped).toEqual([
+      { instanceId: 'gauss', reason: 'unsupported-format' },
       { instanceId: 'plain', reason: 'not-actor' },
       { instanceId: 'hidden', reason: 'hidden' },
       { instanceId: 'bad', reason: 'unsupported-format' },
@@ -50,8 +56,8 @@ describe('planStageActors（P1b 多演员数据层）', () => {
       name: '主角', url: 'https://x/Robot.glb', format: 'glb', streaming: false,
       position: [0, 0, -3], rotation: [0, 1.57, 0], scale: 1.2, groundY: 0.2, source: 'url_import',
     });
-    expect(a2.name).toBe('蝴蝶');
-    expect(a2.format).toBe('spz');
+    expect(a2.name).toBe('副演员');
+    expect(a2.format).toBe('glb');
     expect(a2.position).toEqual([0, 0, 0]);
     expect(a2.scale).toBe(1);
   });

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  GenerationError, aiActorRef, submitAiActorImage, waitForAiActor,
-} from './aiActor';
+import { GenerationError, submitGenerationImage as submitAiActorImage, waitGeneration as waitForAiActor } from '@/utils/generationClient';
+import { aiActorRef } from './aiActor';
 
 function resp(body: unknown, ok = true, status = 200): Response {
   return {

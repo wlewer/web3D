@@ -482,11 +482,13 @@ function FramingCard({ s, autoApplied, lockedFields, shapeOverride, modeMismatch
       <div className="oc-framing-head">
         <span className="oc-framing-title" title={t(s.reasonKey)}>{t('framing.title')}</span>
         <span className="oc-framing-shape">{kindLabel}</span>
-        {autoApplied && (
+        {autoApplied ? (
           <span className={'oc-framing-badge' + (anyLocked ? ' is-partial' : '')}>
             {anyLocked ? t('framing.partialApplied') : t('framing.autoApplied')}
           </span>
-        )}
+        ) : anyLocked ? (
+          <span className="oc-framing-badge is-partial">{t('framing.manualLocked')}</span>
+        ) : null}
       </div>
       <ShapePicker value={shapeOverride} disabled={disabled} onChange={onShapeOverride} t={t} />
       {modeMismatch && <div className="oc-framing-reason is-warn">{t('framing.modeMismatch')}</div>}
@@ -532,7 +534,7 @@ function RigFramingCard({ s, lockedFields, autoApplied, disabled, onAdopt, t }: 
     const title = [extraTitle, isLocked ? t('framing.locked') : ''].filter(Boolean).join(' · ') || undefined;
     return (
       <span className={(isLocked ? 'is-locked' : '') + (warn ? ' is-warn' : '')} title={title}>
-        {text}{isLocked ? ` · ${t('framing.locked')}` : ''}
+        {text}
       </span>
     );
   };
@@ -540,11 +542,13 @@ function RigFramingCard({ s, lockedFields, autoApplied, disabled, onAdopt, t }: 
     <div className="oc-framing-card is-rig">
       <div className="oc-framing-head">
         <span className="oc-framing-title">{t('framing.rigTitle')}</span>
-        {autoApplied && (
+        {autoApplied ? (
           <span className={'oc-framing-badge' + (anyLocked ? ' is-partial' : '')}>
             {anyLocked ? t('framing.partialApplied') : t('framing.autoApplied')}
           </span>
-        )}
+        ) : anyLocked ? (
+          <span className="oc-framing-badge is-partial">{t('framing.manualLocked')}</span>
+        ) : null}
       </div>
       <div className="oc-framing-vals">
         {chip(['cameraCount'], t('framing.rigCams', { v: r.cameraCount }), reducedTitle, !!reducedTitle)}

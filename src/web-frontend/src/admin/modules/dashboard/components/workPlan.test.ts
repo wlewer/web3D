@@ -56,14 +56,14 @@ describe('数字舞台路线计划', () => {
     expect(phaseProgress(plan).every((p) => p.total > 0)).toBe(true);
   });
 
-  it('阶段总览：G0/P1a 签核后当前阶段为 P1b，Gate 2/6', () => {
+  it('阶段总览：Owner 条件签核后当前阶段为 P1b，Gate 0/6（书面签核未齐）', () => {
     const plan = buildStagePlan(base);
     const phases = phaseProgress(plan);
     expect(phases.map((p) => p.phase.split(' ')[0])).toEqual(['G0', 'P1a', 'P1b', 'P2', 'P3', 'P4']);
     const g0 = phases.find((p) => p.phase.startsWith('G0'));
-    expect(g0?.status).toBe('green');
+    expect(g0?.status).toBe('yellow');
     expect(currentPhase(plan)?.phase.startsWith('P1b')).toBe(true);
-    expect(gateProgress(plan)).toEqual({ done: 2, total: 6 });
+    expect(gateProgress(plan)).toEqual({ done: 0, total: 6 });
   });
 });
 

@@ -143,7 +143,17 @@
         "experimental.py: load_dotenv(override=False)，不再用根 .env 覆盖显式 cloud 配置",
         "generation.py: 移除 Model3D 不存在的 generation_engine 参数",
         "generation.py: created_by 回退到首个管理员/用户，满足非空外键"
-      ]
+      ],
+      "uiRealCloud": {
+        "result": "录制棚模型中心 AI 页签：上传→云生成→自动载入",
+        "hint": "生成完成，正在载入",
+        "modelLabel": "AI 44e56e",
+        "uid": "cloud_1795401076_6f44e56e",
+        "downloadHttp": 200,
+        "createdBy": "f678f785-d65a-4b02-a841-f4ae026f3d8a (admin)",
+        "pageErrors": 0,
+        "evidence": "hub-ai-loaded.png"
+      }
     },
     "archiveBinding": {
       "archive": "RobotExpressive 4DGS 480 帧/100% 可见",

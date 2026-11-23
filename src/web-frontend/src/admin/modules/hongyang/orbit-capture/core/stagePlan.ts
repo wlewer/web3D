@@ -60,7 +60,8 @@ export interface StagePlan {
   skipped: SkippedInstance[];
 }
 
-const SUPPORTED = new Set(['glb', 'gltf', 'obj', 'ply', 'spz', 'splat', 'sog', 'streaming']);
+// P1b 预览渲染器当前仅支持网格；高斯/PLY 待适配后再加入
+const SUPPORTED = new Set(['glb', 'gltf', 'obj']);
 
 function formatOf(inst: StageInstanceLike): string {
   const f = (inst.model.format || '').toLowerCase().replace(/^\./, '').trim();

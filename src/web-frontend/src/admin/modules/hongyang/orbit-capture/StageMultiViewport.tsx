@@ -42,7 +42,6 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
   const mixersRef = useRef<THREE.AnimationMixer[]>([]);
   const [status, setStatus] = useState('');
-  const [dbg, setDbg] = useState('');
 
   useImperativeHandle(ref, () => ({
     renderStill: async (pose, w, h) => {
@@ -195,6 +194,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
             obj = await new OBJLoader().loadAsync(a.url);
           } else {
             const gltf = await new GLTFLoader().loadAsync(a.url);
+            if (disposed) return;
             obj = gltf.scene;
             clipCounts.push(gltf.animations.length);
             if (gltf.animations.length > 0) {
@@ -211,7 +211,6 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           group.add(obj);
         }
         fit();
-        setDbg(`clips:${clipCounts.join('/')}|mixers:${mixersRef.current.length}`);
         renderer.render(scene, camera);
         setStatus(`ready:${group.children.length}`);
       } catch (e) {
@@ -230,7 +229,11 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         const mesh = o as THREE.Mesh;
         mesh.geometry?.dispose?.();
         const mats = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        (Array.isArray(mats) ? mats : mats ? [mats] : []).forEach((m) => m.dispose());
+        (Array.isArray(mats) ? mats : mats ? [mats] : []).forEach((m) => {
+          const rec = m as unknown as Record<string, THREE.Texture | undefined>;
+          ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap'].forEach((k) => rec[k]?.dispose?.());
+          m.dispose();
+        });
       });
       renderer.dispose();
       sceneRef.current = null;
@@ -245,7 +248,6 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   return (
     <div style={{ position: 'relative', width, height, background: '#05070a', borderRadius: 8, overflow: 'hidden' }}>
       <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
-      <span data-multi-dbg={dbg} style={{ display: 'none' }} />
       {!status.startsWith('ready') && (
         <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9fb3c8', fontSize: 12 }}>
           {status === 'error' ? '渲染失败' : '加载演员…'}

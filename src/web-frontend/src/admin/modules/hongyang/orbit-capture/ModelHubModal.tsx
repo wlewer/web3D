@@ -21,10 +21,12 @@ import {
 } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
+import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
 import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds, stageRigDistance } from './core/stageGroup';
 import { defaultRig, rigPoseList } from './core/rig';
+import { checkStageCoverage } from './core/stageCoverage';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
@@ -54,7 +56,7 @@ const MULTI_DEMO_ACTORS: StageActorSlot[] = [
   },
   {
     instanceId: 'demo-hunyuan', name: '展品',
-    url: 'http://localhost:8000/static-models/hunyuan-01.glb',
+    url: buildApiUrl('/static-models/hunyuan-01.glb'),
     format: 'glb', streaming: false, position: [1.3, 0, 0], rotation: [0, 0, 0],
     scale: 1, heightM: 0.66, groundY: 0, source: 'model_library',
   },
@@ -186,38 +188,17 @@ export function ModelHubModal(props: ModelHubProps) {
     setAiBusy(true);
     setAiHint(t('hub.aiUploading'));
     try {
-      const form = new FormData();
-      form.append('file', aiFile);
-      const res = await fetch(buildApiUrl('/api/v1/generation/upload'), { method: 'POST', body: form });
+      const taskId = await submitGenerationImage(aiFile);
       if (run !== aiRunRef.current) return;
-      if (!res.ok) {
-        let detail = await res.text().catch(() => '');
-        try {
-          const parsed = JSON.parse(detail) as { detail?: string };
-          if (parsed?.detail) detail = parsed.detail;
-        } catch { /* 非 JSON 按原文 */ }
-        throw new Error(`HTTP ${res.status}${detail ? `：${String(detail).slice(0, 160)}` : ''}`);
-      }
-      const data = await res.json().catch(() => null) as { uid?: string; task_id?: string } | null;
-      if (run !== aiRunRef.current) return;
-      const taskId = data?.uid || data?.task_id;
-      if (!taskId) throw new Error(t('hub.aiFail'));
       setAiHint(`${t('hub.aiGenerating')} ${taskId}`);
-      const deadline = Date.now() + 5 * 60 * 1000;
-      let done = false;
-      while (Date.now() < deadline) {
-        await new Promise((r) => { setTimeout(r, 1500); });
-        if (run !== aiRunRef.current) return;
-        const sr = await fetch(buildApiUrl(`/api/v1/generation/status/${taskId}`));
-        if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
-        const st = await sr.json().catch(() => ({})) as { status?: string; message?: string };
-        if (st.status === 'completed') { done = true; break; }
-        if (st.status === 'failed') throw new Error(String(st.message || t('hub.aiFail')));
-      }
+      await waitGeneration(taskId, {
+        intervalMs: 1500,
+        timeoutMs: 5 * 60 * 1000,
+        shouldAbort: () => run !== aiRunRef.current,
+      });
       if (run !== aiRunRef.current) return;
-      if (!done) throw new Error(t('hub.aiTimeout'));
       const name = `AI ${String(taskId).slice(-6)}`;
-      const modelUrl = buildApiUrl(`/api/v1/generation/download/${taskId}`);
+      const modelUrl = generationDownloadUrl(taskId);
       setAiHint(t('hub.aiDone'));
       await runLoad(t('hub.loadingModel'), () => onPickModel({ modelUrl, name }));
       setAiFile(null);
@@ -235,6 +216,16 @@ export function ModelHubModal(props: ModelHubProps) {
     return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
       .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
   };
+  const demoCov = (() => {
+    const poses = demoPoses();
+    return poses.length
+      ? checkStageCoverage(
+        MULTI_DEMO_ACTORS,
+        poses.map((p) => ({ camId: p.camId, pose: { position: p.position, target: p.target, up: [0, 1, 0] as [number, number, number] } })),
+        50, 16 / 9,
+      )
+      : null;
+  })();
 
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
     { key: 'upload', label: t('hub.tabUpload'), icon: <CloudUploadOutlined /> },
@@ -345,13 +336,20 @@ export function ModelHubModal(props: ModelHubProps) {
             <StageMultiViewport ref={multiRef} actors={MULTI_DEMO_ACTORS} width={480} height={270}
               onError={(m) => setMultiErr(m)} />
             <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
-              <span className="oc-hub-tip">{t('hub.multiHint')}</span>
+              <span className="oc-hub-tip">
+                {t('hub.multiHint')}
+                {demoCov && (
+                  <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
+                    · {t('hub.multiCoverage', { ok: MULTI_DEMO_ACTORS.length - demoCov.uncoveredActors.length, n: MULTI_DEMO_ACTORS.length, cams: demoPoses().length })}
+                  </span>
+                )}
+              </span>
               <div style={{ display: 'flex', gap: 8 }}>
                 <Button onClick={() => {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
                 }}>{t('hub.multiRender')}</Button>
-                <Button loading={multiBusy} onClick={() => {
+                <Button loading={multiBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiBusy(false); return; }
@@ -359,7 +357,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiCams).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiBusy(false));
                 }}>{t('hub.multiCams')}</Button>
-                <Button loading={multiSeqBusy} onClick={() => {
+                <Button loading={multiSeqBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
                   setMultiErr(''); setMultiSeqBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiSeqBusy(false); return; }

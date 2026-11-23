@@ -2,9 +2,9 @@
   "gate": "G1a",
   "name": "单演员基础舞台",
   "date": "2026-11-22",
-  "status": "signed-owner",
-  "decision": "passed",
-  "summary": "Owner 2026-11-22 签核 G1a 并授权 P1b。新增能力与旧功能回归证据闭合；前端/后端/QA 书面签核仍待补。",
+  "status": "conditional-pass",
+  "decision": "conditional-pass",
+  "summary": "Owner 2026-11-22 签核 G1a 并授权 P1b。新增能力与旧功能回归证据闭合；前端/后端/QA 书面签核仍待补。 Owner 单签=条件通过；前端/后端/QA 书面签核未齐。",
   "inputs": {
     "previousGate": "G0 pending-signoff",
     "evidence": "p1a-progress-2026-11-22.json",
@@ -95,7 +95,7 @@
     {
       "id": "ai-generate-entry",
       "status": "pass",
-      "note": "云生成 API completed（83s，model_id 已落库），download 200 / 7.7MB；写入修复见 evidence"
+      "note": "UI 真云已复跑：上传→completed→自动载入 AI 44e56e（download 200）；模型归属当前管理员"
     },
     {
       "id": "ai-actor-ground",

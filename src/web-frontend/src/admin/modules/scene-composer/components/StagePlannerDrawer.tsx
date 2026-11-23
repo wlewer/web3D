@@ -7,7 +7,8 @@ import { useComposer } from '../store';
 import {
   addActorToStage, ensureStage, markStageActor, removeStageActor, stageActorRefFromUrl, stageActors,
 } from '../stage';
-import { aiActorDisplayName, aiActorRef, submitAiActorImage, waitForAiActor } from '../aiActor';
+import { aiActorDisplayName, aiActorRef } from '../aiActor';
+import { submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import type { SceneInstance, StageActorMeta, StageConfig } from '../types';
 import { tf } from '@/i18n/dict';
 
@@ -60,9 +61,9 @@ export default function StagePlannerDrawer({ open, onClose, onAddActor }: {
     setAiBusy(true);
     setAiHint(tf('正在上传图片…'));
     try {
-      const taskId = await submitAiActorImage(aiFile);
+      const taskId = await submitGenerationImage(aiFile);
       setAiHint(`${tf('任务已提交')} ${taskId} · ${tf('生成中…')}`);
-      await waitForAiActor(taskId);
+      await waitGeneration(taskId);
       const ref = aiActorRef(taskId, aiActorDisplayName(taskId));
       commit((d) => addActorToStage(d, ref, ref.name, undefined, 'ai_generated').doc);
       setAiFile(null);

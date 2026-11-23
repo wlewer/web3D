@@ -1,7 +1,7 @@
 {
   "gate": "G0",
   "title": "契约基线",
-  "status": "signed-owner",
+  "status": "conditional-pass",
   "date": "2026-11-22",
   "commit": "87719a1",
   "commits": [
@@ -77,6 +77,6 @@
     "backend": "pending",
     "qa": "pending"
   },
-  "decision": "passed",
-  "summary": "Owner 于 2026-11-22 随 G1a 授权接受 G0；其余角色书面签核待补。"
+  "decision": "conditional-pass",
+  "summary": "Owner 于 2026-11-22 随 G1a 授权接受 G0；其余角色书面签核待补。 Owner 单签=条件通过；前端/后端/QA 书面签核未齐。"
 }
