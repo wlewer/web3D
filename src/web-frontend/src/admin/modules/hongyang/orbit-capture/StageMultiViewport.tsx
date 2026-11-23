@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds } from './core/stageGroup';
+import { HIDE_FLOOR_ON_CAPTURE, stageFloorSpec, stageLightSpec, type StageEnvInput } from './core/stageEnvironment';
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 import type { CameraPose, CapturedFrame } from './core/types';
 
@@ -33,12 +34,14 @@ interface Props {
   onError?: (msg: string) => void;
   /** 加载后回传真实网格包围盒（阵列取景以它为准，避免按预估身高裁头） */
   onBounds?: (b: { center: [number, number, number]; radius: number } | null) => void;
+  /** P1b 舞台环境（地面/灯光）；缺省 studio + training */
+  env?: StageEnvInput;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,6 +51,11 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const groupRef = useRef<THREE.Group | null>(null);
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
   const mixersRef = useRef<THREE.AnimationMixer[]>([]);
+  const ambientRef = useRef<THREE.AmbientLight | null>(null);
+  const keyLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const fillLightRef = useRef<THREE.DirectionalLight | null>(null);
+  const floorRef = useRef<THREE.Mesh | null>(null);
+  const fittedRef = useRef(false);
   const [status, setStatus] = useState('');
 
   useImperativeHandle(ref, () => ({
@@ -75,6 +83,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const startedAt = performance.now();
       const prevPos = cam.position.clone();
       const prevTarget = targetRef.current.clone();
+      const floorWasVisible = floorRef.current?.visible ?? false;
+      if (HIDE_FLOOR_ON_CAPTURE && floorRef.current) floorRef.current.visible = false;
       const rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples: 4 });
       rt.texture.colorSpace = r.outputColorSpace;
       const buf = new Uint8Array(w * h * 4);
@@ -145,6 +155,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       let changed = 0;
       for (const [cid, v] of firstHash) if (v !== lastHash.get(cid)) changed += 1;
       for (const mx of mixersRef.current) mx.setTime(0);
+      if (floorRef.current) floorRef.current.visible = floorWasVisible;
       cam.position.copy(prevPos);
       targetRef.current.copy(prevTarget);
       cam.lookAt(targetRef.current);
@@ -161,6 +172,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       if (!r || !scene || !cam) throw new Error('renderer not ready');
       const prevPos = cam.position.clone();
       const prevTarget = targetRef.current.clone();
+      const floorWasVisible = floorRef.current?.visible ?? false;
+      if (HIDE_FLOOR_ON_CAPTURE && floorRef.current) floorRef.current.visible = false;
       cam.position.set(...pose.position);
       targetRef.current.set(...pose.target);
       cam.lookAt(targetRef.current);
@@ -194,6 +207,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       targetRef.current.copy(prevTarget);
       cam.lookAt(targetRef.current);
       cam.updateProjectionMatrix();
+      if (floorRef.current) floorRef.current.visible = floorWasVisible;
       r.render(scene, cam);
       return { blob, quality, verdict, width: w, height: h };
     },
@@ -273,13 +287,27 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     let disposed = false;
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#05070a');
-    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const ambient = new THREE.AmbientLight(0xffffff, 0.8);
+    scene.add(ambient);
+    ambientRef.current = ambient;
     const key = new THREE.DirectionalLight(0xffffff, 1.2);
     key.position.set(3, 5, 4);
     scene.add(key);
+    keyLightRef.current = key;
     const fill = new THREE.DirectionalLight(0x88aaff, 0.5);
     fill.position.set(-4, 2, -3);
     scene.add(fill);
+    fillLightRef.current = fill;
+    const floorSpec = stageFloorSpec(env?.floor);
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 64),
+      new THREE.MeshStandardMaterial({ color: floorSpec.color, roughness: floorSpec.roughness, metalness: floorSpec.metalness }),
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0;
+    floor.visible = false;
+    scene.add(floor);
+    floorRef.current = floor;
 
     const camera = new THREE.PerspectiveCamera(fovDeg, width / height, 0.01, 1000);
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
@@ -314,6 +342,12 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const dist = (radius / Math.sin((fovDeg * Math.PI) / 360)) * 1.35;
       targetRef.current.set(center[0], center[1], center[2]);
       onBounds?.({ center, radius });
+      if (floorRef.current) {
+        floorRef.current.position.set(center[0], box.min.y, center[2]);
+        floorRef.current.scale.setScalar(Math.max(1, radius * 8));
+        floorRef.current.visible = stageFloorSpec(env?.floor).visible;
+        fittedRef.current = true;
+      }
       camera.position.set(center[0], center[1] + radius * 0.1, center[2] + dist);
       camera.lookAt(targetRef.current);
       camera.updateProjectionMatrix();
@@ -373,6 +407,15 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           m.dispose();
         });
       });
+      if (floorRef.current) {
+        floorRef.current.geometry.dispose();
+        (floorRef.current.material as THREE.Material).dispose();
+        scene.remove(floorRef.current);
+        floorRef.current = null;
+      }
+      ambientRef.current = null;
+      keyLightRef.current = null;
+      fillLightRef.current = null;
       renderer.dispose();
       sceneRef.current = null;
       rendererRef.current = null;
@@ -382,6 +425,29 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     // actors 变化即重建（预览用，非高频）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actors]);
+
+  useEffect(() => {
+    const light = stageLightSpec(env?.lightingPreset);
+    if (ambientRef.current) ambientRef.current.intensity = light.ambient;
+    if (keyLightRef.current) {
+      keyLightRef.current.intensity = light.key;
+      keyLightRef.current.color.set(light.keyColor);
+    }
+    if (fillLightRef.current) {
+      fillLightRef.current.intensity = light.fill;
+      fillLightRef.current.color.set(light.fillColor);
+    }
+    const floor = floorRef.current;
+    if (floor) {
+      const spec = stageFloorSpec(env?.floor);
+      if (fittedRef.current) floor.visible = spec.visible;
+      const mat = floor.material as THREE.MeshStandardMaterial;
+      mat.color.set(spec.color);
+      mat.roughness = spec.roughness;
+      mat.metalness = spec.metalness;
+      mat.needsUpdate = true;
+    }
+  }, [env?.floor, env?.lightingPreset]);
 
   return (
     <div style={{ position: 'relative', width, height, background: '#05070a', borderRadius: 8, overflow: 'hidden' }}>

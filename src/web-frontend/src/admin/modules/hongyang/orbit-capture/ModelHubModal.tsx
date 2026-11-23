@@ -108,6 +108,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiSeqBusy, setMultiSeqBusy] = useState(false);
   const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
   const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
+  const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
   const [sceneId, setSceneId] = useState('');
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
@@ -363,6 +364,8 @@ export function ModelHubModal(props: ModelHubProps) {
                     const plan = planStageActors(payload?.data ?? payload);
                     if (!plan.actors.length) throw new Error(t('hub.multiSceneEmpty'));
                     setMultiBounds(null);
+                    const stageEnv = (payload?.data ?? payload)?.data?.stage?.environment;
+                    setMultiEnv(stageEnv ? { floor: stageEnv.floor, lightingPreset: stageEnv.lightingPreset } : undefined);
                     setMultiActors(plan.actors);
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
                     setSceneNote(t('hub.multiSceneLoaded', { n: plan.actors.length, skipped: plan.skipped.length }));
@@ -376,9 +379,9 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
-              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} />
-            <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
-              <span className="oc-hub-tip">
+              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv} />
+            <div className="oc-hub-import-foot" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+              <span className="oc-hub-tip" style={{ flexBasis: '100%' }}>
                 {t('hub.multiHint')}
                 {demoCov && (
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
@@ -386,7 +389,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   </span>
                 )}
               </span>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%', justifyContent: 'flex-end' }}>
                 <Button onClick={() => {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));

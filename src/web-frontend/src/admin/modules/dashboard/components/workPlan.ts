@@ -30,7 +30,7 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 const STORE_KEY = 'admin_work_plan_v1';
 const STORE_VERSION_KEY = 'admin_work_plan_version';
 /** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
-const STORE_VERSION = 8;
+const STORE_VERSION = 9;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -113,7 +113,7 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       '读取整个 SceneDocument.instances；复用相机/时间轴/质检/ZIP，不复用 CaptureViewport 单模型逻辑。', '2 演员同场出帧；4D 包契约不变',),
     mk('p1b-perf', '多演员渲染/遮挡/性能', 'P1b 多演员', d(8), 'yellow', 'G1b',
       '舞台 Root 支持多实例；记录峰值内存、掉帧与遮挡。', '3 演员 480 帧；无 OOM；耗时 ≤8 分钟或明确降级',),
-    mk('p1b-stage', '最小 studio 地面/灯光组', 'P1b 多演员', d(9), 'red', 'G1b',
+    mk('p1b-stage', '最小 studio 地面/灯光组', 'P1b 多演员', d(9), 'green', 'G1b',
       '新增舞台环境 preset；与训练背景/灯光一致，避免展示灯光漂移。', '地面/灯光切换不污染训练；截图归档',),
     mk('p1b-gate', 'G1b Gate Report 签核', 'P1b 多演员', d(10), 'red', 'G1b',
       '多演员路径稳定后才进入视频角色阶段。', '2/3 演员样例 + 回滚样本 + Gate Report',),

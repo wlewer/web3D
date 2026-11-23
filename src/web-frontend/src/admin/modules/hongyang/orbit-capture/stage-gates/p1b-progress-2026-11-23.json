@@ -27,6 +27,14 @@
     {
       "item": "QC/ZIP/T1 复用",
       "design": "复用 core/quality、core/zip、core/trainingGrade；24 机位/4 层/20 时刻/2s/10fps"
+    },
+    {
+      "item": "最小 studio 地面/灯光组",
+      "files": [
+        "StageMultiViewport.tsx",
+        "core/stageEnvironment.ts"
+      ],
+      "design": "环境 preset 映射（studio/stage/outdoor/none + training/showcase/dramatic）；预览可见地面，出帧时隐藏以免污染训练 QC 口径"
     }
   ],
   "verified": {
@@ -37,7 +45,7 @@
       "note": "新建专用测试场景，未使用现有场景"
     },
     "ui": {
-      "summary": "480 帧 · 142.8s · 时间维度 24/24 · 合格 100% · 覆盖 3.4~5.9% · T1 · ZIP 47MB",
+      "summary": "480 帧 · 169.4s · 时间维度 24/24 · 合格 100% · 覆盖 3.4~5.9% · T1 · ZIP 47MB",
       "pageErrors": 0,
       "evidence": "p1b-rig-480-1080.png"
     },
@@ -56,13 +64,13 @@
       "grade": "T1",
       "blockers": [],
       "audit": "verify-p1a-zip.mjs 16/16 PASS"
+    },
+    "environment": {
+      "preview": "地面可见（p1b-multi-preview.png）",
+      "capture": "两路出帧均隐藏地面；480 帧 T1 结果与改动前完全一致（ZIP 字节相同）"
     }
   },
   "notVerified": [
-    {
-      "item": "3D 舞台地面/灯光组",
-      "reason": "当前为纯色背景 + 基础三点光，未实现方案要求的 studio 地面/环境组"
-    },
     {
       "item": "3 演员同场与遮挡/性能",
       "reason": "只验证 2 演员；3 演员的遮挡、内存与耗时未测"
