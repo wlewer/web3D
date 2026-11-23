@@ -3,7 +3,7 @@
   "kind": "progress-evidence",
   "date": "2026-11-23",
   "status": "in-progress",
-  "note": "P1b 核心采集闭环已跑通（场景驱动 2 演员 → 480 帧 1080p → QC → ZIP → T1）；3D 舞台环境组与 3 演员/遮挡尚未完成，故不是 Gate 签核。",
+  "note": "P1b 链路已实证：3 演员/动作/全身覆盖/1080p QC/ZIP/T1 + 入库 E2E 冒烟；Gate 仍为 Owner 单签条件通过（frontend/backend/qa 待签），故不视为 Gate 通过。",
   "implemented": [
     {
       "item": "SceneDocument 驱动演员",
@@ -223,6 +223,13 @@
           "1080p 质检通过（1920×1080 覆盖 4% 模糊 39.5 触边 0）",
           "页面 0 异常"
         ]
+      },
+      "fullSuite": {
+        "tests": 1241,
+        "passed": 1233,
+        "failed": 8,
+        "note": "8 个失败均不在 orbit-capture：6 个用例缺 @testing-library/dom（依赖未安装）；pluginRegistry 内置插件数 12≠23；pointCloudSkeleton 双射断言；editorStoreWriteGuard 测试桩与现 saveAnnotations 返回结构不一致",
+        "date": "2026-11-23"
       }
     },
     "fullBodyCoverage": {
