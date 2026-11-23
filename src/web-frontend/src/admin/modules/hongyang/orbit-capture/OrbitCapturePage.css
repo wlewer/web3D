@@ -1877,3 +1877,25 @@
   background: rgba(255,255,255,.06);
   border-color: rgba(255,255,255,.12);
 }
+
+/* P1b 多演员：预设 / 演员表 / 状态 / 操作组 */
+.oc-multi-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.oc-multi-presets .label { font-size: 11px; color: #8c8c8c; margin-right: 2px; }
+.oc-multi-options { margin-top: 8px; }
+.oc-multi-actor-grid { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.oc-multi-actor-head,
+.oc-multi-actor-row { display: grid; grid-template-columns: 100px minmax(0, 1fr) 78px 66px; gap: 8px; align-items: center; }
+.oc-multi-actor-head { font-size: 10.5px; color: #6f7f90; padding: 0 2px; }
+.oc-multi-name { font-size: 11px; color: #d9d9d9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-multi-status { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: #7d8ea0; line-height: 1.5; }
+.oc-multi-status .seg { white-space: nowrap; }
+.oc-multi-status .seg + .seg::before { content: '·'; margin-right: 8px; color: #4a5a6a; }
+.oc-multi-actions { margin-top: 10px; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.oc-multi-actions-secondary { display: flex; gap: 8px; flex-wrap: wrap; }
+.oc-multi-actions-primary { display: flex; gap: 8px; margin-left: auto; }
+@media (max-width: 560px) {
+  .oc-multi-actor-head,
+  .oc-multi-actor-row { grid-template-columns: 84px minmax(0, 1fr) 70px 60px; }
+  .oc-multi-actions-primary { margin-left: 0; }
+  .oc-multi-actions-primary .ant-btn-primary { flex: 1; }
+}

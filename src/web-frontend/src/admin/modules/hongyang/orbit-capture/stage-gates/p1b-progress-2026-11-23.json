@@ -147,6 +147,15 @@
         "ModelHubModal.tsx"
       ],
       "design": "coverageAdvice 把“有演员未被任何机位覆盖 / 有效机位偏少 / 存在遮挡”转成 UI 提示；只提示不改门禁"
+    },
+    {
+      "item": "多演员面板布局重排",
+      "files": [
+        "ModelHubModal.tsx",
+        "OrbitCapturePage.css",
+        "i18n.ts"
+      ],
+      "design": "标题显示真实演员数；演员表改四列（演员/动作/起点/倍速）带表头；覆盖状态独立成一条；操作按钮分“预览采集”与“主操作（写入场景/1080p打包）”；窄屏降列宽"
     }
   ],
   "verified": {
@@ -388,6 +397,11 @@
     "coverageAdvice": {
       "result": "未覆盖时显示“建议错开站位或调整机位”，最少机位<4 标红；当前场景无该提示（3/3、16 机位），冒烟 PASS",
       "tests": 2
+    },
+    "uiLayout": {
+      "result": "截图核对：四列表头对齐、状态条单行带分隔、主次按钮分组右对齐；冒烟 PASS、174 用例、tsc 0 错",
+      "evidence": "shots/p1b-smoke.png",
+      "date": "2026-11-23"
     }
   },
   "notVerified": [

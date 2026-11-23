@@ -408,7 +408,7 @@ export function ModelHubModal(props: ModelHubProps) {
 
         {tab === 'multi' && (
           <div className="oc-hub-multi">
-            <div className="oc-hub-import-head">{t('hub.multiTitle')}</div>
+            <div className="oc-hub-import-head">{t('hub.multiTitle')}{multiActors.length > 0 ? t('hub.multiCount', { n: multiActors.length }) : ''}</div>
             <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
               <Input size="small" value={sceneId} placeholder={t('hub.multiScenePlaceholder')}
                 onChange={(e) => { setSceneId(e.target.value); setSceneNote(''); }} />
@@ -461,8 +461,8 @@ export function ModelHubModal(props: ModelHubProps) {
               </div>
             )}
             {multiRuntimes.length > 0 && (
-              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, color: '#8c8c8c' }}>{t('hub.multiPreset')}</span>
+              <div className="oc-multi-presets">
+                <span className="label">{t('hub.multiPreset')}</span>
                 {PRESET_CLIPS.filter((c) => multiRuntimes.some((rt) => rt.clips.some((x) => x.name === c))).map((c) => (
                   <Button key={c} size="small" onClick={() => {
                     multiRuntimes.forEach((rt) => {
@@ -475,24 +475,30 @@ export function ModelHubModal(props: ModelHubProps) {
                 ))}
               </div>
             )}
-            <div style={{ marginTop: 6 }}>
+            <div className="oc-multi-options">
               <Checkbox checked={multiAnimFraming} onChange={(e) => setMultiAnimFraming(e.target.checked)}>
                 <span style={{ fontSize: 11, color: '#bfbfbf' }} title={t('hub.multiAnimFramingTip')}>{t('hub.multiAnimFraming')}</span>
               </Checkbox>
             </div>
             {multiRuntimes.length > 0 && (
-              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="oc-multi-actor-grid">
+                <div className="oc-multi-actor-head">
+                  <span>{t('hub.multiColActor')}</span>
+                  <span>{t('hub.multiColClip')}</span>
+                  <span>{t('hub.multiColStart')}</span>
+                  <span>{t('hub.multiColSpeed')}</span>
+                </div>
                 {multiRuntimes.map((rt) => (
-                  <div key={rt.instanceId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ width: 86, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{rt.name}</span>
-                    <Select size="small" showSearch optionFilterProp="label" value={rt.clipName} style={{ flex: 1, minWidth: 120 }}
+                  <div key={rt.instanceId} className="oc-multi-actor-row">
+                    <span className="oc-multi-name" title={rt.name}>{rt.name}</span>
+                    <Select size="small" showSearch optionFilterProp="label" value={rt.clipName} style={{ width: '100%' }}
                       options={rt.clips.map((c) => ({ value: c.name, label: `${c.name} (${c.durationSec.toFixed(1)}s)` }))}
                       onChange={(v) => {
                         multiRef.current?.setActorClip(rt.instanceId, v);
                         saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: v }, motionScope);
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, clipName: v } : x)));
                       }} />
-                    <InputNumber size="small" min={0} step={0.1} value={rt.startSec} style={{ width: 72 }}
+                    <InputNumber size="small" min={0} step={0.1} value={rt.startSec} style={{ width: '100%' }}
                       title={t('hub.multiStart')}
                       onChange={(v) => {
                         const startSec = Math.max(0, Number(v) || 0);
@@ -500,7 +506,7 @@ export function ModelHubModal(props: ModelHubProps) {
                         saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { startSec }, motionScope);
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, startSec } : x)));
                       }} />
-                    <InputNumber size="small" min={0.1} max={4} step={0.1} value={rt.speed} style={{ width: 64 }}
+                    <InputNumber size="small" min={0.1} max={4} step={0.1} value={rt.speed} style={{ width: '100%' }}
                       title={t('hub.multiSpeed')}
                       onChange={(v) => {
                         const speed = Math.max(0.1, Number(v) || 1);
@@ -512,24 +518,24 @@ export function ModelHubModal(props: ModelHubProps) {
                 ))}
               </div>
             )}
-            <div className="oc-hub-import-foot" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-              <span className="oc-hub-tip" style={{ flexBasis: '100%' }}>
-                {t('hub.multiHint')}
-                {demoCov && (
-                  <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
-                    · {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
-                    {demoCov.occludedPairs > 0 && <span style={{ color: '#ffb454', whiteSpace: 'nowrap' }}> · {t('hub.multiOccluded', { n: demoCov.occludedPairs })}</span>}
-                    {minCams > 0 && <span style={{ color: minCamsWarn ? '#ff7875' : undefined, whiteSpace: 'nowrap' }}> · {t('hub.multiMinCams', { n: minCams })}</span>}
-                    {uncoveredAdvice && <span style={{ color: '#ff7875' }}> · {t('hub.multiUncovered', { n: uncoveredAdvice.value })}</span>}
+            <div className="oc-multi-status">
+              {demoCov ? (
+                <>
+                  <span className="seg" style={{ color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
+                    {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
                   </span>
-                )}
-              </span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%', justifyContent: 'flex-end' }}>
+                  {demoCov.occludedPairs > 0 && <span className="seg" style={{ color: '#ffb454' }}>{t('hub.multiOccluded', { n: demoCov.occludedPairs })}</span>}
+                  {minCams > 0 && <span className="seg" style={{ color: minCamsWarn ? '#ff7875' : undefined }}>{t('hub.multiMinCams', { n: minCams })}</span>}
+                  {uncoveredAdvice && <span className="seg" style={{ color: '#ff7875' }}>{t('hub.multiUncovered', { n: uncoveredAdvice.value })}</span>}
+                </>
+              ) : <span className="seg">{t('hub.multiHint')}</span>}
+            </div>
+            <div className="oc-hub-import-foot oc-multi-actions">
+              <div className="oc-multi-actions-secondary">
                 <Button onClick={() => {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
                 }}>{t('hub.multiRender')}</Button>
-                <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
                 <Button loading={multiBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
                   const poses = demoPoses();
@@ -560,6 +566,9 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiSeq).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiSeqBusy(false));
                 }}>{t('hub.multiSeq')}</Button>
+              </div>
+              <div className="oc-multi-actions-primary">
+                <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
                 <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
