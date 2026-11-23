@@ -98,6 +98,8 @@ export interface AnnotationEditorContextValue {
   saveBanner: string;
   /** ★ 是否已完全同步到后端（false=有未同步修改，beforeunload 时写草稿兜底） */
   savedFully: boolean;
+  /** ★ 标注读取失败=状态未知：置位后拒绝整表保存，避免用空表覆盖远端 */
+  _annLoadFailed: boolean;
   /** ★ P0-7 乐观锁：当前模型标注版本基线（模型 updated_at，ISO8601）；保存时原样回传 */
   modelVersion: string | null;
   /** ★ P0-7 并发冲突态：非 null 时表示上次保存被 409 拒绝，需用户决策 */
@@ -342,7 +344,7 @@ export function createEditorStore(init: CreateEditorStoreInit) {
       // ★ 切换模型前强制 flush save：防 1.5s 防抖未触发导致最近修改丢失（看板跨模型保留）
       setCurrentModel: async (m) => {
         const s = get();
-        if (s.currentModel?.id && s.currentModel.id !== m?.id && s.annotations.length > 0) {
+        if (s.currentModel?.id && s.currentModel.id !== m?.id && s.annotations.length > 0 && !s.savedFully) {
           try { await s.save({ silent: true }); } catch { /* 静默失败不影响切换 */ }
         }
         set({ currentModel: m, engineReady: false, selectedIds: new Set<string>() });
@@ -422,9 +424,15 @@ export function createEditorStore(init: CreateEditorStoreInit) {
       saving: false,
       saveBanner: '',
       savedFully: true,
+      _annLoadFailed: false,
       save: async (opts?: { silent?: boolean; force?: boolean }) => {
         const s = get();
         if (!s.currentModel?.id || s.saving) return;
+        if (s._annLoadFailed) {
+          set({ saveBanner: s.isZh ? '⚠️ 标注读取失败，已拒绝保存以免覆盖云端' : '⚠️ Annotation load failed; save refused to protect remote data' });
+          get()._toast.error(s.isZh ? '标注读取失败，已拒绝保存（请重新载入后再试）' : 'Load failed; save refused (reload first)');
+          return;
+        }
         logAction('annotation:save', { model: s.currentModel.id, count: s.annotations.length, silent: !!opts?.silent });
         set({ saving: true, saveConflict: null, ...(opts?.silent ? {} : { saveBanner: s.isZh ? '💾 正在保存...' : '💾 Saving...' }) });
         try {
@@ -984,6 +992,7 @@ export function createEditorStore(init: CreateEditorStoreInit) {
         const s = get();
         if (!s.currentModel?.id) return;
         let arr: any[] = [];
+        let loadFailed = false;
         // ★ 草稿优先兜底：本地存在草稿（上次保存失败/未同步）→ 优先恢复用户最近编辑，避免被旧后端覆盖
         const draft = loadDraft(s.currentModel.id);
         if (draft && draft.length > 0) {
@@ -992,8 +1001,10 @@ export function createEditorStore(init: CreateEditorStoreInit) {
         } else {
           try {
             arr = await fetchAnnotations(s.currentModel.id, localStorage.getItem('token') || undefined);
-          } catch {
+          } catch (e) {
             arr = [];
+            loadFailed = true;
+            s._toast.error(s.isZh ? `标注读取失败：${(e as Error)?.message || '未知错误'}（已禁止整表写回）` : `Annotation load failed: ${(e as Error)?.message || 'unknown'} (writes blocked)`);
           }
         }
         let list = (arr as any[]).map((a) => ({ ...a })) as ExtendedAnnotation[];
@@ -1005,7 +1016,7 @@ export function createEditorStore(init: CreateEditorStoreInit) {
             list = [];
           }
         }
-        set({ annotations: list, selectedIds: new Set() });
+        set({ annotations: list, selectedIds: new Set(), _annLoadFailed: loadFailed });
         // ★ P0-7 乐观锁：加载时对齐 CAS 基线（仅当从服务端拉取、无草稿恢复时基线才有意义）
         if (!draft || draft.length === 0) {
           try {
@@ -1014,7 +1025,7 @@ export function createEditorStore(init: CreateEditorStoreInit) {
           } catch { /* 取不到基线不阻塞加载 */ }
         }
       },
-      setAnnotations: (list) => set({ annotations: list }),
+      setAnnotations: (list) => set({ annotations: list, savedFully: false }),
       applyPull: (merged) => set((s) => ({ annotations: merged, selectedIds: new Set(), refreshKey: s.refreshKey + 1 })),
       applyPushResult: (newVersions, generatedUuids) => set((s) => {
         if (!newVersions || !generatedUuids) return {};

@@ -258,10 +258,11 @@
         ]
       },
       "fullSuite": {
-        "tests": 1241,
-        "failed": 7,
-        "note": "剩余失败均不在 orbit-capture：pluginRegistry 内置插件数 12≠23（3）、pointCloudSkeleton 双射断言（1+1 error）、editorStoreWriteGuard 测试桩与现 saveAnnotations 返回结构不一致（3）；6 个缺依赖文件在补齐 @testing-library/dom 后已转绿",
-        "date": "2026-11-23"
+        "tests": 1304,
+        "failed": 0,
+        "note": "2026-11-23 二次全量 JSON 0 红；首轮 1 红为 pointCloudSkeleton 超时抖动（单跑 56/56 通过）。同轮修复：插件注册补 11 个、读失败拒写守卫恢复、tplTiles 磁贴渲染",
+        "date": "2026-11-23",
+        "typecheck": "tsc -b 0 错"
       }
     },
     "fullBodyCoverage": {
