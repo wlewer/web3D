@@ -80,6 +80,15 @@
         "ModelHubModal.tsx"
       ],
       "design": "包围盒改为脚底=position、向上取身高；采集异常 finally 释放 RT/恢复相机/地面；演员未全部加载前禁用采集；ZIP 记录全部已加载演员"
+    },
+    {
+      "item": "质量收口二：用户隔离与异常恢复",
+      "files": [
+        "core/stageMotionStore.ts",
+        "StageMultiViewport.tsx",
+        "backend/tests/test_stage_jobs.py"
+      ],
+      "design": "动作覆盖按 user_info.id 分作用域（兼容旧键）；captureCameras/captureSequence 补 finally；stage_jobs 增 running/succeeded 取消测试"
     }
   ],
   "verified": {
@@ -191,9 +200,10 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 164,
-      "buildSec": 13.43,
-      "qc": "1920x1080 覆盖3% 模糊48.6 触边0 通过"
+      "tests": 166,
+      "buildSec": 12.26,
+      "qc": "1920x1080 覆盖3% 触边0 通过",
+      "backend": "stage_jobs 4/4"
     }
   },
   "notVerified": [

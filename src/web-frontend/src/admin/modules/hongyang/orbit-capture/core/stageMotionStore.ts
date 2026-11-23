@@ -15,14 +15,31 @@ export interface StorageLike {
 
 export const STAGE_MOTION_KEY = 'oc.stageActorMotion.v1';
 
-export function loadStageMotion(storage: StorageLike, sceneId: string): Record<string, StageMotionOverride> {
-  if (!sceneId) return {};
+/** 用户作用域键：同浏览器多账号不串动作；scope 缺省为 anon */
+export function stageMotionKey(scope?: string): string {
+  return `${STAGE_MOTION_KEY}:${scope || 'anon'}`;
+}
+
+function readMap(storage: StorageLike, key: string): Record<string, Record<string, StageMotionOverride>> {
   try {
-    const raw = JSON.parse(storage.getItem(STAGE_MOTION_KEY) || '{}') as Record<string, Record<string, StageMotionOverride>>;
-    return raw[sceneId] && typeof raw[sceneId] === 'object' ? raw[sceneId] : {};
+    const raw = JSON.parse(storage.getItem(key) || '{}') as Record<string, Record<string, StageMotionOverride>>;
+    return raw && typeof raw === 'object' ? raw : {};
   } catch {
     return {};
   }
+}
+
+export function loadStageMotion(
+  storage: StorageLike,
+  sceneId: string,
+  scope?: string,
+): Record<string, StageMotionOverride> {
+  if (!sceneId) return {};
+  const scoped = readMap(storage, stageMotionKey(scope))[sceneId];
+  if (scoped && typeof scoped === 'object') return scoped;
+  // 兼容旧版本未分用户的键
+  const legacy = readMap(storage, STAGE_MOTION_KEY)[sceneId];
+  return legacy && typeof legacy === 'object' ? legacy : {};
 }
 
 export function saveStageActorMotion(
@@ -30,14 +47,16 @@ export function saveStageActorMotion(
   sceneId: string,
   instanceId: string,
   patch: StageMotionOverride,
+  scope?: string,
 ): void {
   if (!sceneId || !instanceId) return;
+  const key = stageMotionKey(scope);
   try {
-    const raw = JSON.parse(storage.getItem(STAGE_MOTION_KEY) || '{}') as Record<string, Record<string, StageMotionOverride>>;
+    const raw = readMap(storage, key);
     const scene = raw[sceneId] && typeof raw[sceneId] === 'object' ? raw[sceneId] : {};
     scene[instanceId] = { ...(scene[instanceId] || {}), ...patch };
     raw[sceneId] = scene;
-    storage.setItem(STAGE_MOTION_KEY, JSON.stringify(raw));
+    storage.setItem(key, JSON.stringify(raw));
   } catch { /* 隐私模式/容量满：静默降级 */ }
 }
 

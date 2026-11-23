@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StageActorSlot } from './stagePlan';
-import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './stageMotionStore';
+import { applyStageMotion, loadStageMotion, saveStageActorMotion, stageMotionKey } from './stageMotionStore';
 
 function mem(): StorageLike & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -37,7 +37,21 @@ describe('stageMotionStore', () => {
 
   it('损坏 JSON 回退空', () => {
     const s = mem();
-    s.setItem('oc.stageActorMotion.v1', '{bad');
+    s.setItem(stageMotionKey('anon'), '{bad');
     expect(loadStageMotion(s, 'scene-1')).toEqual({});
+  });
+
+  it('不同用户作用域互不串', () => {
+    const s = mem();
+    saveStageActorMotion(s, 'scene-1', 'a', { clip: 'Dance' }, 'user-a');
+    saveStageActorMotion(s, 'scene-1', 'a', { clip: 'Wave' }, 'user-b');
+    expect(loadStageMotion(s, 'scene-1', 'user-a').a?.clip).toBe('Dance');
+    expect(loadStageMotion(s, 'scene-1', 'user-b').a?.clip).toBe('Wave');
+  });
+
+  it('兼容旧未分用户键', () => {
+    const s = mem();
+    s.setItem('oc.stageActorMotion.v1', JSON.stringify({ 'scene-1': { a: { clip: 'Jump' } } }));
+    expect(loadStageMotion(s, 'scene-1', 'user-a').a?.clip).toBe('Jump');
   });
 });

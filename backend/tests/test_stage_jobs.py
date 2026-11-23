@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.database import Base, get_db
 from app.dependencies import get_current_user
 from app.main import app
+from app.models.stage_job import StageJob
+from sqlalchemy import update
 
 TEST_URL = "sqlite+aiosqlite:///:memory:"
 BASE = "/api/v1/stage-jobs"
@@ -78,3 +80,18 @@ async def test_invalid_kind_and_status(db):
     async with await _client(db, "user-a") as a:
         assert (await a.post(BASE, json={"kind": "unknown"})).status_code == 422
         assert (await a.get(BASE, params={"status": "weird"})).status_code == 422
+
+
+async def test_cancel_running_and_reject_succeeded(db):
+    async with await _client(db, "user-a") as a:
+        running_id = (await a.post(BASE, json={"kind": "avatar"})).json()["data"]["id"]
+        await db.execute(update(StageJob).where(StageJob.id == running_id).values(status="running"))
+        await db.commit()
+        res = await a.post(f"{BASE}/{running_id}/cancel")
+        assert res.status_code == 200
+        assert res.json()["data"]["status"] == "cancelled"
+
+        done_id = (await a.post(BASE, json={"kind": "avatar"})).json()["data"]["id"]
+        await db.execute(update(StageJob).where(StageJob.id == done_id).values(status="succeeded"))
+        await db.commit()
+        assert (await a.post(f"{BASE}/{done_id}/cancel")).status_code == 409

@@ -118,6 +118,12 @@ export function ModelHubModal(props: ModelHubProps) {
   const [sceneNote, setSceneNote] = useState('');
   const [multiQcBusy, setMultiQcBusy] = useState(false);
   const [multiRuntimes, setMultiRuntimes] = useState<StageRuntimeInfo[]>([]);
+  const motionScope = (() => {
+    try {
+      const u = JSON.parse(localStorage.getItem('user_info') || 'null') as { id?: string } | null;
+      return u?.id || 'anon';
+    } catch { return 'anon'; }
+  })();
   const [multiWarnings, setMultiWarnings] = useState<{ instanceId: string; name: string; message: string }[]>([]);
   const [rigRunBusy, setRigRunBusy] = useState(false);
   const [rigRun, setRigRun] = useState<{ frames: number; seconds: number; changed: number; pass: number; cover: string; grade: string; blockers: string[]; zipBytes: number } | null>(null);
@@ -360,7 +366,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     setMultiWarnings([]);
                     setMultiEnv(scene.env);
                     setLoadedSceneId(sceneId.trim());
-                    setMultiActors(applyStageMotion(scene.actors, loadStageMotion(window.localStorage, sceneId.trim())));
+                    setMultiActors(applyStageMotion(scene.actors, loadStageMotion(window.localStorage, sceneId.trim(), motionScope)));
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
                     setSceneNote(t('hub.multiSceneLoaded', { n: scene.actors.length, skipped: scene.skipped.length }));
                   } catch (e) {
@@ -388,7 +394,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     multiRuntimes.forEach((rt) => {
                       if (!rt.clips.some((x) => x.name === c)) return;
                       multiRef.current?.setActorClip(rt.instanceId, c);
-                      saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: c });
+                      saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: c }, motionScope);
                     });
                     setMultiRuntimes((prev) => prev.map((rt) => (rt.clips.some((x) => x.name === c) ? { ...rt, clipName: c } : rt)));
                   }}>{c}</Button>
@@ -404,7 +410,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       options={rt.clips.map((c) => ({ value: c.name, label: `${c.name} (${c.durationSec.toFixed(1)}s)` }))}
                       onChange={(v) => {
                         multiRef.current?.setActorClip(rt.instanceId, v);
-                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: v });
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: v }, motionScope);
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, clipName: v } : x)));
                       }} />
                     <InputNumber size="small" min={0} step={0.1} value={rt.startSec} style={{ width: 72 }}
@@ -412,7 +418,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       onChange={(v) => {
                         const startSec = Math.max(0, Number(v) || 0);
                         multiRef.current?.setActorTiming(rt.instanceId, { startSec });
-                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { startSec });
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { startSec }, motionScope);
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, startSec } : x)));
                       }} />
                     <InputNumber size="small" min={0.1} max={4} step={0.1} value={rt.speed} style={{ width: 64 }}
@@ -420,7 +426,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       onChange={(v) => {
                         const speed = Math.max(0.1, Number(v) || 1);
                         multiRef.current?.setActorTiming(rt.instanceId, { speed });
-                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { speed });
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { speed }, motionScope);
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, speed } : x)));
                       }} />
                   </div>

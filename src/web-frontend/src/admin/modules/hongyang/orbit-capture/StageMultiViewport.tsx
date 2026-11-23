@@ -292,20 +292,23 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const prevTarget = targetRef.current.clone();
       const out: { camId: string; dataURL: string }[] = [];
       r.setSize(w, h, false);
-      for (const p of poses) {
-        cam.position.set(...p.position);
-        targetRef.current.set(...p.target);
+      try {
+        for (const p of poses) {
+          cam.position.set(...p.position);
+          targetRef.current.set(...p.target);
+          cam.lookAt(targetRef.current);
+          cam.updateProjectionMatrix();
+          r.render(scene, cam);
+          out.push({ camId: p.camId, dataURL: r.domElement.toDataURL('image/png') });
+        }
+      } finally {
+        cam.position.copy(prevPos);
+        targetRef.current.copy(prevTarget);
         cam.lookAt(targetRef.current);
         cam.updateProjectionMatrix();
+        r.setSize(width, height, false);
         r.render(scene, cam);
-        out.push({ camId: p.camId, dataURL: r.domElement.toDataURL('image/png') });
       }
-      cam.position.copy(prevPos);
-      targetRef.current.copy(prevTarget);
-      cam.lookAt(targetRef.current);
-      cam.updateProjectionMatrix();
-      r.setSize(width, height, false);
-      r.render(scene, cam);
       return out;
     },
     captureSequence: async (poses, { moments, fps, width: w, height: h }) => {
@@ -321,6 +324,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       let frames = 0;
       const startedAt = performance.now();
       r.setSize(w, h, false);
+      try {
       for (let m = 0; m < moments; m += 1) {
         const t = m / Math.max(1, fps);
         applyActorTime(t);
@@ -339,15 +343,17 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           }
         }
       }
-      let changed = 0;
-      for (const [camId, u0] of first) if (u0 !== last.get(camId)) changed += 1;
-      applyActorTime(0);
-      cam.position.copy(prevPos);
+      } finally {
+        applyActorTime(0);
+        cam.position.copy(prevPos);
       targetRef.current.copy(prevTarget);
       cam.lookAt(targetRef.current);
       cam.updateProjectionMatrix();
-      r.setSize(width, height, false);
-      r.render(scene, cam);
+        r.setSize(width, height, false);
+        r.render(scene, cam);
+      }
+      let changed = 0;
+      for (const [camId, u0] of first) if (u0 !== last.get(camId)) changed += 1;
       const heap = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
       return { frames, moments, changedCams: changed, mixers: runtimesRef.current.length, elapsedMs: Math.round(performance.now() - startedAt), heapMB: heap ? Math.round(heap / 1048576) : null, samples };
     },
