@@ -41,25 +41,25 @@
     "scene": {
       "id": "16906c1e-19c8-41cd-b8e5-e4fa499bcfe9",
       "name": "P1b-专用测试-2026-11-23",
-      "actors": 2,
-      "note": "新建专用测试场景，未使用现有场景"
+      "actors": 3,
+      "note": "新建专用测试场景；2×RobotExpressive + 展品。曾试 Fox，资产单位异常导致包围盒失真，未采用（需显式尺度校正）"
     },
     "ui": {
-      "summary": "480 帧 · 169.4s · 时间维度 24/24 · 合格 100% · 覆盖 3.4~5.9% · T1 · ZIP 47MB",
+      "summary": "3 演员 · 480 帧 · 159.2s · 时间维度 24/24 · 合格 100% · 覆盖 4.0~6.5% · T1 · ZIP 51MB",
       "pageErrors": 0,
       "evidence": "p1b-rig-480-1080.png"
     },
     "zip": {
-      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-480-1080.zip",
-      "sha256": "0181699fcfd631c1c40f0c0dddfbe3aa25037f2f098e0edf66fba88532a73264",
-      "sizeBytes": 49764771,
+      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-3actor-480-1080.zip",
+      "sha256": "bcc9a250dd15f7c9d7a540c9a73f22e2be3645054c64aa148e87edc1fb24c4ef",
+      "sizeBytes": 53966090,
       "frames": 480,
       "cameras": 24,
       "moments": 20,
       "resolution": "1920x1080",
       "fps": 10,
       "qualityPassRatePct": 100,
-      "coveragePct": "3.4~5.9",
+      "coveragePct": "4.0~6.5",
       "minOverlapPct": 24.4,
       "grade": "T1",
       "blockers": [],
@@ -72,12 +72,12 @@
   },
   "notVerified": [
     {
-      "item": "3 演员同场与遮挡/性能",
-      "reason": "只验证 2 演员；3 演员的遮挡、内存与耗时未测"
-    },
-    {
       "item": "StageCaptureAdapter 独立组件归位",
       "reason": "场景读取/采集逻辑仍在 ModelHub + StageMultiViewport，未抽成方案点名的适配器文件"
+    },
+    {
+      "item": "异单位外部动画资产",
+      "reason": "Fox 的资产单位/绑定尺度异常会使真实包围盒失真；需在入舞台时做显式尺度校正与预览验收"
     }
   ],
   "rollback": {
