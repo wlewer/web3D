@@ -85,6 +85,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
   const runtimesRef = useRef<ActorRuntime[]>([]);
   const bonesRef = useRef<THREE.Bone[]>([]);
+  const fitRef = useRef<(() => void) | null>(null);
   const applyActorTime = (t: number) => {
     for (const rt of runtimesRef.current) {
       rt.mixer.setTime(Math.max(0, rt.startSec + t * rt.speed));
@@ -132,6 +133,10 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       action.reset().play();
       rt.action = action;
       rt.clipName = clipName;
+      // 动作换了，取景范围随之重算并回传父级（否则倒地/跳跃仍按旧动作的包围盒裁切）
+      fitRef.current?.();
+      const r = rendererRef.current;
+      if (r && sceneRef.current && cameraRef.current) r.render(sceneRef.current, cameraRef.current);
       return true;
     },
     setActorTiming: (instanceId, timing) => {
@@ -460,6 +465,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       camera.lookAt(targetRef.current);
       camera.updateProjectionMatrix();
     };
+    fitRef.current = fit;
 
     void (async () => {
       setStatus('loading');
@@ -577,6 +583,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         });
       });
       onLoadedActors?.([]);
+      fitRef.current = null;
+      bonesRef.current = [];
       if (floorRef.current) {
         floorRef.current.geometry.dispose();
         (floorRef.current.material as THREE.Material).dispose();

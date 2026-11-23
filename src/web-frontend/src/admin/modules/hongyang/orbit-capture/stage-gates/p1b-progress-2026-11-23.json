@@ -105,7 +105,7 @@
         "core/animBounds.ts",
         "core/animBounds.test.ts"
       ],
-      "design": "按当前 clip 采样 9 个时刻的骨骼世界坐标并入静态包围盒（外扩 0.1m），倒地/挥手不再被静态绑定姿态裁切；采样后恢复 startSec"
+      "design": "按当前 clip 采样 9 个时刻的骨骼世界坐标并入静态包围盒（外扩 0.1m）；切换动作后自动重算并回传包围盒，倒地/跳跃动作不被裁切"
     }
   ],
   "verified": {
@@ -235,9 +235,8 @@
       },
       "fullSuite": {
         "tests": 1241,
-        "passed": 1233,
-        "failed": 8,
-        "note": "8 个失败均不在 orbit-capture：6 个用例缺 @testing-library/dom（依赖未安装）；pluginRegistry 内置插件数 12≠23；pointCloudSkeleton 双射断言；editorStoreWriteGuard 测试桩与现 saveAnnotations 返回结构不一致",
+        "failed": 7,
+        "note": "剩余失败均不在 orbit-capture：pluginRegistry 内置插件数 12≠23（3）、pointCloudSkeleton 双射断言（1+1 error）、editorStoreWriteGuard 测试桩与现 saveAnnotations 返回结构不一致（3）；6 个缺依赖文件在补齐 @testing-library/dom 后已转绿",
         "date": "2026-11-23"
       }
     },
@@ -246,9 +245,14 @@
       "ui": "场景载入 3 演员；480 预览 24/24；构建 14.54s"
     },
     "animatedBounds": {
-      "result": "Death 动作下 1080p 质检通过、触边 0；E2E 复跑 PASS",
+      "result": "载入 Dance 后切 Death：取景自动重算，1080p 质检通过（覆盖 3%、触边 0）；E2E 复跑 PASS",
       "evidence": "shots/p1b-smoke.png",
       "tests": 5
+    },
+    "envFix": {
+      "dependency": "@testing-library/dom@10.4.2",
+      "scope": "仅补齐 devDependency（无源码改动）",
+      "result": "6 个此前加载失败的文件 / 49 用例转绿"
     }
   },
   "notVerified": [
