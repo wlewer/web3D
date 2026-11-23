@@ -107,6 +107,15 @@
         "core/animBounds.test.ts"
       ],
       "design": "动作取景为显式开关（默认关=静态包围盒，保持既有等级）；开启后按当前 clip 采样骨骼范围并在切动作时重算，防倒地/挥手裁切"
+    },
+    {
+      "item": "多机位遮挡判定",
+      "files": [
+        "core/stageCoverage.ts",
+        "core/stageCoverage.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "按身高估直立盒，对“机位→演员采样点”线段做 AABB 相交；入镜但被其他演员挡住的不计入该机位覆盖，UI 显示遮挡对数"
     }
   ],
   "verified": {
@@ -218,7 +227,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 159,
+      "tests": 163,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4",
@@ -259,6 +268,12 @@
       "observation": "大幅动作（倒地/大跨步）按真实动作范围取景会把 480 帧覆盖压到 2.3–4.5%、94%、T0",
       "decision": "不缩小取景遮掩；动作取景改为显式 opt-in，默认行为与改动前一致（Dance 480 帧 T1/100%）",
       "oldBehavior": "默认静态包围盒口径未变"
+    },
+    "occlusion": {
+      "result": "专用场景 3 演员/24 机位：全身覆盖仍 3/3、遮挡 16 对（72 对中）；采集按钮未被误锁，QC 通过",
+      "evidence": "shots/p1b-smoke.png",
+      "tests": 4,
+      "note": "遮挡体积为身高估算盒（非蒙皮网格），用于多演员构图判断而非像素级遮挡"
     }
   },
   "notVerified": [

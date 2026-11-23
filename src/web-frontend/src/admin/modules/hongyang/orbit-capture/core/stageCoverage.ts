@@ -4,10 +4,48 @@ import type { StageActorSlot } from './stagePlan';
 import type { CameraPose } from './types';
 
 export interface StageCoverageResult {
-  perCamera: { camId: string; covered: string[] }[];
+  perCamera: { camId: string; covered: string[]; occluded: string[] }[];
   uncoveredActors: string[];
   actorCoverCounts: Record<string, number>;
+  /** 入镜但被其他演员挡住的 (机位,演员) 对数 */
+  occludedPairs: number;
   complete: boolean;
+}
+
+export interface ActorBox {
+  min: [number, number, number];
+  max: [number, number, number];
+}
+
+/** 演员遮挡体积：按身高估的直立盒（够用于“是否被同场演员挡住”） */
+export function actorOccluder(a: StageActorSlot): ActorBox {
+  const h = Math.max(0.1, a.heightM * Math.abs(a.scale || 1));
+  const halfW = Math.max(0.12, h * 0.15);
+  const [x, y, z] = a.position;
+  return {
+    min: [x - halfW, y, z - halfW],
+    max: [x + halfW, y + h, z + halfW],
+  };
+}
+
+/** 线段 p0→p1 是否穿过盒子（排除两端点附近，避免演员自身/端点误判） */
+export function segmentHitsBox(p0: [number, number, number], p1: [number, number, number], box: ActorBox, eps = 0.01): boolean {
+  let tmin = 0;
+  let tmax = 1;
+  for (let i = 0; i < 3; i += 1) {
+    const d = p1[i] - p0[i];
+    if (Math.abs(d) < 1e-9) {
+      if (p0[i] < box.min[i] || p0[i] > box.max[i]) return false;
+      continue;
+    }
+    let t0 = (box.min[i] - p0[i]) / d;
+    let t1 = (box.max[i] - p0[i]) / d;
+    if (t0 > t1) [t0, t1] = [t1, t0];
+    tmin = Math.max(tmin, t0);
+    tmax = Math.min(tmax, t1);
+    if (tmin > tmax) return false;
+  }
+  return tmax > eps && tmin < 1 - eps;
 }
 
 function normalize(v: [number, number, number]): [number, number, number] {
@@ -69,13 +107,29 @@ export function checkStageCoverage(
 ): StageCoverageResult {
   const counts: Record<string, number> = {};
   for (const a of actors) counts[a.instanceId] = 0;
+  const boxes = actors.map((a) => ({ id: a.instanceId, box: actorOccluder(a) }));
+  let occludedPairs = 0;
   const perCamera = cameras.map((c) => {
-    const covered = actors
-      .filter((a) => actorSamplePoints(a).every((pt) => pointInCamera(c.pose, pt, fovDeg, aspect)))
-      .map((a) => a.instanceId);
+    const inFrame = actors.filter((a) =>
+      actorSamplePoints(a).every((pt) => pointInCamera(c.pose, pt, fovDeg, aspect)),
+    );
+    const covered: string[] = [];
+    const occluded: string[] = [];
+    for (const a of inFrame) {
+      const pts = actorSamplePoints(a);
+      const blocked = boxes.some((b) =>
+        b.id !== a.instanceId && pts.some((pt) => segmentHitsBox(c.pose.position, pt, b.box)),
+      );
+      if (blocked) {
+        occluded.push(a.instanceId);
+        occludedPairs += 1;
+      } else {
+        covered.push(a.instanceId);
+      }
+    }
     for (const id of covered) counts[id] += 1;
-    return { camId: c.camId, covered };
+    return { camId: c.camId, covered, occluded };
   });
   const uncoveredActors = actors.filter((a) => counts[a.instanceId] === 0).map((a) => a.instanceId);
-  return { perCamera, uncoveredActors, actorCoverCounts: counts, complete: uncoveredActors.length === 0 };
+  return { perCamera, uncoveredActors, actorCoverCounts: counts, occludedPairs, complete: uncoveredActors.length === 0 };
 }

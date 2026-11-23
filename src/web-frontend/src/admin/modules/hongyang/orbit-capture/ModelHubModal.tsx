@@ -445,6 +445,7 @@ export function ModelHubModal(props: ModelHubProps) {
                 {demoCov && (
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
                     · {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
+                    {demoCov.occludedPairs > 0 && <span style={{ color: '#ffb454', whiteSpace: 'nowrap' }}> · {t('hub.multiOccluded', { n: demoCov.occludedPairs })}</span>}
                   </span>
                 )}
               </span>

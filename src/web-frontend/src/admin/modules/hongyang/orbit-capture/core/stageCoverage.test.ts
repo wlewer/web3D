@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StageActorSlot } from './stagePlan';
 import { stageGroupBounds, stageRigDistance } from './stageGroup';
-import { actorSamplePoints, checkStageCoverage, pointInCamera } from './stageCoverage';
+import { actorOccluder, actorSamplePoints, checkStageCoverage, pointInCamera, segmentHitsBox } from './stageCoverage';
 import { defaultRig, rigPoseList } from './rig';
 
 const slot = (id: string, position: [number, number, number]): StageActorSlot => ({
@@ -56,5 +56,44 @@ describe('checkStageCoverage（P1b 多演员）', () => {
     expect(res.complete).toBe(false);
     expect(res.uncoveredActors).toEqual(['behind']);
     expect(res.actorCoverCounts.a).toBe(1);
+  });
+});
+
+describe('遮挡判定', () => {
+  const cam = { position: [0, 0, 5] as [number, number, number], target: [0, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number] };
+
+  it('正前方有演员时判为遮挡，且不计入覆盖', () => {
+    const actors = [slot('a', [0, 0, 0]), slot('front', [0, 0, 2.5])];
+    const res = checkStageCoverage(actors, [{ camId: 'c', pose: cam }], 50, 16 / 9);
+    expect(res.perCamera[0].occluded).toEqual(['a']);
+    expect(res.actorCoverCounts.a).toBe(0);
+    expect(res.uncoveredActors).toContain('a');
+    expect(res.occludedPairs).toBe(1);
+  });
+
+  it('侧移的演员不遮挡', () => {
+    const actors = [slot('a', [0, 0, 0]), slot('side', [1.2, 0, 1.0])];
+    const res = checkStageCoverage(actors, [{ camId: 'c', pose: cam }], 50, 16 / 9);
+    expect(res.perCamera[0].occluded).toEqual([]);
+    expect(res.actorCoverCounts.a).toBe(1);
+  });
+
+  it('另一机位可见时仍算覆盖（遮挡只影响该机位）', () => {
+    const actors = [slot('a', [0, 0, 0]), slot('front', [0, 0, 2.5])];
+    const cams = [
+      { camId: 'front', pose: cam },
+      { camId: 'side', pose: { position: [5, 0, 0] as [number, number, number], target: [0, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number] } },
+    ];
+    const res = checkStageCoverage(actors, cams, 50, 16 / 9);
+    expect(res.actorCoverCounts.a).toBe(1);
+    expect(res.complete).toBe(true);
+    expect(res.occludedPairs).toBeGreaterThan(0);
+  });
+
+  it('线段在盒子外/反向不命中', () => {
+    const box = actorOccluder(slot('b', [0, 0, 2.5]));
+    expect(segmentHitsBox([0, 0, 5], [0, 0, 0], box)).toBe(true);
+    expect(segmentHitsBox([2, 0, 5], [2, 0, 0], box)).toBe(false);
+    expect(segmentHitsBox([0, 0, 0], [0, 0, 2], box)).toBe(false);
   });
 });
