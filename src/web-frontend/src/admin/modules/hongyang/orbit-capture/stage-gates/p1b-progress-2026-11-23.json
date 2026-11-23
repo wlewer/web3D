@@ -97,6 +97,15 @@
         "core/stageCoverage.test.ts"
       ],
       "design": "同一机位必须同时看到脚底/中心/头顶才算覆盖；采集按钮按全身覆盖拦截"
+    },
+    {
+      "item": "动作范围包围盒",
+      "files": [
+        "StageMultiViewport.tsx",
+        "core/animBounds.ts",
+        "core/animBounds.test.ts"
+      ],
+      "design": "按当前 clip 采样 9 个时刻的骨骼世界坐标并入静态包围盒（外扩 0.1m），倒地/挥手不再被静态绑定姿态裁切；采样后恢复 startSec"
     }
   ],
   "verified": {
@@ -208,7 +217,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 166,
+      "tests": 159,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4",
@@ -235,6 +244,11 @@
     "fullBodyCoverage": {
       "tests": 6,
       "ui": "场景载入 3 演员；480 预览 24/24；构建 14.54s"
+    },
+    "animatedBounds": {
+      "result": "Death 动作下 1080p 质检通过、触边 0；E2E 复跑 PASS",
+      "evidence": "shots/p1b-smoke.png",
+      "tests": 5
     }
   },
   "notVerified": [

@@ -105,6 +105,7 @@ try {
   }
   if (!qc.includes('1920×1080')) fail('QC frame not 1920x1080');
   if (!qc.includes('质检通过')) fail(`QC not passed: ${qc}`);
+  await page.screenshot({ path: 'shots/p1b-smoke.png' });
   if (errors.length) fail(`page errors: ${errors.join(' | ')}`);
 
   console.log(JSON.stringify({ scene: SCENE_ID, coverage: '3/3', clipBefore: before.trim(), clipAfter: after.trim(), qc, errors }, null, 1));

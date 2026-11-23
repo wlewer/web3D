@@ -9,6 +9,7 @@ import { stageGroupBounds } from './core/stageGroup';
 import { HIDE_FLOOR_ON_CAPTURE, stageFloorSpec, stageLightSpec, type StageEnvInput } from './core/stageEnvironment';
 import { normalizeModelTransform, type ModelTransformLike } from './core/stageTransform';
 import { checkActorHeight } from './core/actorPreflight';
+import { aabbFromPoints, padAabb, sampleTimes } from './core/animBounds';
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 import type { CameraPose, CapturedFrame } from './core/types';
 
@@ -83,6 +84,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
   const groupRef = useRef<THREE.Group | null>(null);
   const targetRef = useRef(new THREE.Vector3(0, 1, 0));
   const runtimesRef = useRef<ActorRuntime[]>([]);
+  const bonesRef = useRef<THREE.Bone[]>([]);
   const applyActorTime = (t: number) => {
     for (const rt of runtimesRef.current) {
       rt.mixer.setTime(Math.max(0, rt.startSec + t * rt.speed));
@@ -400,9 +402,37 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     scene.add(group);
     groupRef.current = group;
 
+    const sampleAnimatedBounds = (): THREE.Box3 | null => {
+      const bones = bonesRef.current;
+      if (!bones.length || !runtimesRef.current.length) return null;
+      const pts: [number, number, number][] = [];
+      const v = new THREE.Vector3();
+      for (const rt of runtimesRef.current) {
+        const times = sampleTimes(rt.action.getClip().duration, 9);
+        for (const t of times) {
+          rt.mixer.setTime(t);
+          group.updateMatrixWorld(true);
+          for (const bone of bones) {
+            bone.getWorldPosition(v);
+            pts.push([v.x, v.y, v.z]);
+          }
+        }
+        // 采样后恢复 UI 选定的起始时间，避免首帧渲染错位
+        rt.mixer.setTime(rt.startSec);
+      }
+      group.updateMatrixWorld(true);
+      const ab = aabbFromPoints(pts);
+      if (!ab) return null;
+      const pad = padAabb(ab, 0.1);
+      return new THREE.Box3(new THREE.Vector3(...pad.min), new THREE.Vector3(...pad.max));
+    };
+
     const fit = () => {
+      // 静态网格只反映绑定姿态；倒地/挥手会把骨骼伸出盒外，按当前 clip 采样并入取景
+      const animated = sampleAnimatedBounds();
       // 只统计 Mesh 几何：setFromObject 会把骨骼/空节点算进来，导致主体过小
       const box = new THREE.Box3();
+      if (animated) box.union(animated);
       group.updateMatrixWorld(true);
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;
@@ -482,6 +512,13 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
             holder.userData.__actorId = a.instanceId;
             holder.add(obj);
             group.add(holder);
+            obj.traverse((o) => {
+              const skinned = o as THREE.SkinnedMesh;
+              if (!skinned.isSkinnedMesh || !skinned.skeleton) return;
+              for (const bone of skinned.skeleton.bones) {
+                if (!bonesRef.current.includes(bone)) bonesRef.current.push(bone);
+              }
+            });
             group.updateMatrixWorld(true);
             const box = new THREE.Box3();
             holder.traverse((o) => {
