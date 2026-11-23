@@ -16,11 +16,11 @@ describe('stageGroupBounds', () => {
     ]);
     expect(b).not.toBeNull();
     expect(b!.center[0]).toBeCloseTo(1.25);
-    expect(b!.center[1]).toBeCloseTo(1);
+    expect(b!.center[1]).toBeCloseTo(1.75);
     expect(b!.center[2]).toBeCloseTo(-1.75);
-    // 最远点 b：距离中心 ≈2.525 + 自身半径 0.5 ≈ 3.025
-    expect(b!.radius).toBeCloseTo(3.025, 2);
-    expect(b!.size).toEqual([4.5, 2, 4.5]);
+    // 脚底=position：b 中心 y=1，距离组中心 ≈2.586 + 半高 0.5 ≈ 3.086
+    expect(b!.radius).toBeCloseTo(3.086, 2);
+    expect(b!.size).toEqual([4.5, 2.5, 4.5]);
   });
 
   it('空演员返回 null', () => {

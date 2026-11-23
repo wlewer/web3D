@@ -11,19 +11,23 @@ export function stageGroupBounds(
   if (!actors.length) return null;
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  // 约定：演员 position 是脚底/接触面，heightM 是身高；向上延伸而不是以 position 为中心
   for (const a of actors) {
-    const r = Math.max(0.05, (a.heightM || defaultHeightM) * Math.abs(a.scale || 1) / 2);
+    const h = Math.max(0.1, (a.heightM || defaultHeightM) * Math.abs(a.scale || 1));
+    const half = h / 2;
     const [x, y, z] = a.position;
-    minX = Math.min(minX, x - r); maxX = Math.max(maxX, x + r);
-    minY = Math.min(minY, y - r); maxY = Math.max(maxY, y + r);
-    minZ = Math.min(minZ, z - r); maxZ = Math.max(maxZ, z + r);
+    minX = Math.min(minX, x - half); maxX = Math.max(maxX, x + half);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y + h);
+    minZ = Math.min(minZ, z - half); maxZ = Math.max(maxZ, z + half);
   }
   const center: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
   let radius = 0;
   for (const a of actors) {
-    const r = Math.max(0.05, (a.heightM || defaultHeightM) * Math.abs(a.scale || 1) / 2);
-    const d = Math.hypot(a.position[0] - center[0], a.position[1] - center[1], a.position[2] - center[2]);
-    radius = Math.max(radius, d + r);
+    const h = Math.max(0.1, (a.heightM || defaultHeightM) * Math.abs(a.scale || 1));
+    const half = h / 2;
+    const cy = a.position[1] + half;
+    const d = Math.hypot(a.position[0] - center[0], cy - center[1], a.position[2] - center[2]);
+    radius = Math.max(radius, d + half);
   }
   const size: [number, number, number] = [maxX - minX, maxY - minY, maxZ - minZ];
   return { center, radius, size };

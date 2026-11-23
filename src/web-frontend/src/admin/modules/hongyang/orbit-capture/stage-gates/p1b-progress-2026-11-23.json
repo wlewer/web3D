@@ -71,6 +71,15 @@
         "scene-composer/types.ts"
       ],
       "design": "AnimationMixer 运行时按演员保存 clip/起始/倍速；UI 可切换 clip 与时间参数；当前为预览本地态，未写回场景"
+    },
+    {
+      "item": "代码质量收口（逻辑修复）",
+      "files": [
+        "core/stageGroup.ts",
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "包围盒改为脚底=position、向上取身高；采集异常 finally 释放 RT/恢复相机/地面；演员未全部加载前禁用采集；ZIP 记录全部已加载演员"
     }
   ],
   "verified": {
@@ -180,6 +189,11 @@
         "exit": 1
       },
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
+    },
+    "qaRegression": {
+      "tests": 164,
+      "buildSec": 13.43,
+      "qc": "1920x1080 覆盖3% 模糊48.6 触边0 通过"
     }
   },
   "notVerified": [

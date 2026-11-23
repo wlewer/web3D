@@ -232,6 +232,7 @@ export function ModelHubModal(props: ModelHubProps) {
 
   const coverageActors = loadedIds ? multiActors.filter((a) => loadedIds.includes(a.instanceId)) : multiActors;
   const someActorFailed = !!loadedIds && loadedIds.length < multiActors.length;
+  const actorsReady = !!loadedIds && multiActors.length > 0 && loadedIds.length === multiActors.length;
   const demoPoses = () => buildStagePoses(coverageActors, multiBounds);
   const demoCov = (() => {
     const poses = demoPoses();
@@ -440,7 +441,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
                 }}>{t('hub.multiRender')}</Button>
-                <Button loading={multiBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
+                <Button loading={multiBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiBusy(false); return; }
@@ -448,7 +449,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiCams).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiBusy(false));
                 }}>{t('hub.multiCams')}</Button>
-                <Button loading={multiQcBusy} onClick={() => {
+                <Button loading={multiQcBusy} disabled={!actorsReady || someActorFailed} onClick={() => {
                   setMultiErr(''); setMultiQcBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiQcBusy(false); return; }
@@ -462,7 +463,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   }).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiQcBusy(false));
                 }}>{t('hub.multiQc')}</Button>
-                <Button loading={multiSeqBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
+                <Button loading={multiSeqBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiSeqBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setMultiSeqBusy(false); return; }
@@ -470,7 +471,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiSeq).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiSeqBusy(false));
                 }}>{t('hub.multiSeq')}</Button>
-                <Button type="primary" loading={rigRunBusy} disabled={someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
+                <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
                   if (!poses.length) { setRigRunBusy(false); return; }
@@ -492,11 +493,14 @@ export function ModelHubModal(props: ModelHubProps) {
                         format: 'png', background: '#05070a', rig,
                         motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
                         moments: 20, times: Array.from({ length: 20 }, (_, i) => i / 10),
-                        actors: multiRuntimes.map((rt) => ({
-                          id: rt.instanceId,
-                          name: rt.name,
-                          motion: { clip: rt.clipName, startSec: rt.startSec, speed: rt.speed },
-                        })),
+                        actors: coverageActors.map((a) => {
+                          const rt = multiRuntimes.find((x) => x.instanceId === a.instanceId);
+                          return {
+                            id: a.instanceId,
+                            name: a.name,
+                            motion: rt ? { clip: rt.clipName, startSec: rt.startSec, speed: rt.speed } : undefined,
+                          };
+                        }),
                       });
                       triggerDownload(zip, 'p1b-2actor-24cam-480f-1080p.zip');
                       setRigRun({

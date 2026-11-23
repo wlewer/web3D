@@ -169,6 +169,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         for (let i = 0; i < d.length; i += 4) hsh = ((hsh ^ d[i] ^ d[i + 1] ^ d[i + 2]) * 16777619) >>> 0;
         return hsh.toString(36);
       };
+      try {
       for (let m = 0; m < moments; m += 1) {
         applyActorTime(m / Math.max(1, fps));
         for (const p of poses) {
@@ -214,16 +215,19 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           });
         }
       }
-      rt.dispose();
+      } finally {
+        rt.dispose();
+        applyActorTime(0);
+        if (floorRef.current) floorRef.current.visible = floorWasVisible;
+        cam.position.copy(prevPos);
+        targetRef.current.copy(prevTarget);
+        cam.lookAt(targetRef.current);
+        cam.updateProjectionMatrix();
+        r.setRenderTarget(null);
+        r.render(scene, cam);
+      }
       let changed = 0;
       for (const [cid, v] of firstHash) if (v !== lastHash.get(cid)) changed += 1;
-      applyActorTime(0);
-      if (floorRef.current) floorRef.current.visible = floorWasVisible;
-      cam.position.copy(prevPos);
-      targetRef.current.copy(prevTarget);
-      cam.lookAt(targetRef.current);
-      cam.updateProjectionMatrix();
-      r.render(scene, cam);
       const clips = runtimesRef.current.length;
       const clipDurationSec = clips > 0 ? 3.33 : (moments / Math.max(1, fps));
       return { frames, elapsedMs: Math.round(performance.now() - startedAt), changedCams: changed, clipDurationSec };
@@ -237,18 +241,19 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const prevTarget = targetRef.current.clone();
       const floorWasVisible = floorRef.current?.visible ?? false;
       if (HIDE_FLOOR_ON_CAPTURE && floorRef.current) floorRef.current.visible = false;
+      let rt: THREE.WebGLRenderTarget | null = null;
+      try {
       cam.position.set(...pose.position);
       targetRef.current.set(...pose.target);
       cam.lookAt(targetRef.current);
       cam.updateProjectionMatrix();
-      const rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples: 4 });
+      rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples: 4 });
       rt.texture.colorSpace = r.outputColorSpace;
       r.setRenderTarget(rt);
       r.render(scene, cam);
       r.setRenderTarget(null);
       const buf = new Uint8Array(w * h * 4);
       r.readRenderTargetPixels(rt, 0, 0, w, h, buf);
-      rt.dispose();
       const c2d = document.createElement('canvas');
       c2d.width = w; c2d.height = h;
       const ctx = c2d.getContext('2d');
@@ -266,13 +271,17 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const quality = analyzeBitmap(bitmap, '#05070a');
       bitmap.close();
       const verdict = frameVerdict(quality, QUALITY_4D);
-      cam.position.copy(prevPos);
-      targetRef.current.copy(prevTarget);
-      cam.lookAt(targetRef.current);
-      cam.updateProjectionMatrix();
-      if (floorRef.current) floorRef.current.visible = floorWasVisible;
-      r.render(scene, cam);
       return { blob, quality, verdict, width: w, height: h };
+      } finally {
+        rt?.dispose();
+        if (floorRef.current) floorRef.current.visible = floorWasVisible;
+        cam.position.copy(prevPos);
+        targetRef.current.copy(prevTarget);
+        cam.lookAt(targetRef.current);
+        cam.updateProjectionMatrix();
+        r.setRenderTarget(null);
+        r.render(scene, cam);
+      }
     },
     captureCameras: async (poses, w, h) => {
       const r = rendererRef.current;
