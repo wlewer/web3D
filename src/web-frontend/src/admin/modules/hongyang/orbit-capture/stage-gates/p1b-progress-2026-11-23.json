@@ -267,10 +267,10 @@
         ]
       },
       "fullSuite": {
-        "tests": 1305,
+        "tests": 1308,
         "failed": 0,
         "date": "2026-11-23",
-        "note": "全量 JSON 计数 1305/0；新增 tplTiles 无头渲染测试。首轮 1 红为 pointCloudSkeleton 超时抖动（单跑 56/56）",
+        "note": "JSON 全量计数；pointCloud 超时抖动未复现",
         "typecheck": "tsc -b 0 错"
       },
       "build": {
@@ -331,10 +331,13 @@
       "write": "未写入任何档案数据"
     },
     "sceneWrite": {
-      "result": "专用场景实点：2 个动画演员写入 kind=clip/Dance，静态展品保持 kind=none；PUT 后 GET 读回一致；探针已恢复原 motion 并复核",
-      "evidence": "shots/p1b-scene-write.png",
+      "result": "写入 Wave（非默认 clip）→ 后端 stageActor.motion 落库；全新浏览器上下文（本地动作键=0）载入同场景仍显示 Wave；探针已恢复原 motion 并复核",
+      "evidence": [
+        "shots/p1b-scene-write.png",
+        "shots/p1b-scene-write-crossdevice.png"
+      ],
       "tests": 3,
-      "limit": "仅动画演员有 runtime；静态演员不写"
+      "limit": "仅动画演员有 runtime；静态演员不写；本机覆盖仍优先于场景值"
     }
   },
   "notVerified": [
