@@ -14,6 +14,13 @@
 | P3 | BONES-SEED / StayStill / action3D / RGB MoCap / expression-gesture-db | 多格式 | **未核实** | 只做研究，不交付 |
 | 禁止默认 | SMPL / SMPL-X / AMASS | 参数/动捕 | 非商用许可 | 未经商业授权不得用于交付 |
 
+## 1.1 glTF-native 验收（P0，已落地）
+
+- 工具：`scripts/inspect-rigged-glb.py <model.glb>`（纯 Python，校验 skins≥1、animations≥1，列出 clip 名/时长）。
+- 正例：three.js `RobotExpressive.glb` → meshes=14 skins=2 animations=14，Dance 3.333s / Walking 0.958s …，OK。
+- 负例：`hunyuan-01.glb`（无 skin/animation）→ FAIL，退出码 1。
+- 结论：**外部动作优先用带 clip 的 GLB/VRMA，不依赖 Blender**；FBX/BVH 才需要转换旁路。
+
 ## 2. 工程决策
 
 1. **优先 glTF/VRMA**：现有渲染器直接吃 glTF clip，避免转换风险。

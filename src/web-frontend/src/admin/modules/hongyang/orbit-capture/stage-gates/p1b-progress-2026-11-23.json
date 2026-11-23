@@ -164,6 +164,22 @@
       "result": "预检抓到 RobotExpressive 实际 5.18m vs 声明 1.80m（2.88×）；修正专用场景声明后告警消失",
       "evidence": "p1b-height-warning.png",
       "note": "只告警不改变换；阈值 0.5–2.0×"
+    },
+    "gltfNative": {
+      "tool": "scripts/inspect-rigged-glb.py",
+      "positive": {
+        "file": "RobotExpressive.glb",
+        "meshes": 14,
+        "skins": 2,
+        "animations": 14,
+        "result": "OK"
+      },
+      "negative": {
+        "file": "hunyuan-01.glb",
+        "result": "FAIL: no skin",
+        "exit": 1
+      },
+      "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     }
   },
   "notVerified": [
