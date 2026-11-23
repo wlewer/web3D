@@ -134,8 +134,26 @@
           "clip": "Walking"
         }
       ],
-      "note": "逐演员动作写入 metadata.actors；阵列余量 1.0；静态展品无 clip 不计入",
-      "audit": "verify-p1a-zip.mjs 16/16 PASS"
+      "note": "两组动作对均 480 帧/1080p/QC100/T1，verifier 16/16；metadata.actors 记录逐演员 clip",
+      "audit": "verify-p1a-zip.mjs 16/16 PASS",
+      "packs": [
+        {
+          "name": "Dance + Walking",
+          "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-3actor.zip",
+          "sha256": "5597f2c2c6bf50f38b75f1e6e51c703549e9ffb33f76f08782a5c9d4dd6a451b",
+          "sizeBytes": 49526140,
+          "grade": "T1",
+          "pass": 100
+        },
+        {
+          "name": "Wave + Idle",
+          "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-wave-idle.zip",
+          "sha256": "2f32c2d200f31081a640b3f27055d9002556c818d10cc95c362bfd61232f3faf",
+          "sizeBytes": 49408343,
+          "grade": "T1",
+          "pass": 100
+        }
+      ]
     }
   },
   "notVerified": [

@@ -125,7 +125,7 @@ humanoid.glb/VRM (骨骼+蒙皮)
 | 动作格式 | BVH/FBX→glTF（Blender headless） | 转换脚本/元数据校验未做 |
 | 重定向 | Humanoid retarget 思路 | 骨骼命名/静止姿态差异未实测 |
 | 舞台渲染 | 现有 3 演员 480 帧 T1 已验证 | 已支持每演员 clip/startSec/speed；按场景本地持久化（localStorage），未写场景/DB、跨设备不同步 |
-| 采集/质检 | 24 机位/1080p/QC100/T1 已闭环 | 已出动作驱动样片（Dance+Walking，T1/QC100，metadata 记录逐演员动作）；动作库 2–3 动作×演员仍待扩 |
+| 采集/质检 | 24 机位/1080p/QC100/T1 已闭环 | 已出两组动作样片（Dance+Walking、Wave+Idle，均 T1/QC100，metadata 记录逐演员动作）；外部动作库仍待许可/转换 |
 | 口型/说话 | 2D 与 3D 两条路线已拆开 | 3D 口型需 FACS/blendshape+TTS/viseme，未评估资产 |
 | 视频生成 | LongCat 定位/显存/成本已核实 | 云 GPU、成本、失败码未接入 |
 | 4D 重建 | 4DAnyone/EmbodMocap 已定位 | 许可/显存/质量未实测；不阻塞核心 |

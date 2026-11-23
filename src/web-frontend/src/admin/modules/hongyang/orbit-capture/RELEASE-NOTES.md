@@ -49,7 +49,7 @@
 - P1b 演员资产校正：模型库 modelTransform（position/rotation/scale）在入舞台时生效；缺省恒等，不影响现有资产
 - P1b 坏演员容错：单个资产 404/解析失败只跳过该演员并提示原因，其余演员照常取景；覆盖/采集只按已加载演员判定
 - 多演员动作控制：每演员可切换 clip/起始秒/倍速；按场景本地持久化（刷新恢复，不写场景/DB）；480 预览仍 24/24
-- 动作驱动 T1 样片：Robot1 Dance + Robot2 Walking → 480 帧/1080p/QC100%/T1；ZIP metadata 新增 actors[] 记录逐演员 clip/起始/倍速
+- 动作驱动 T1 样片两组：Dance+Walking、Wave+Idle → 480 帧/1080p/QC100%/T1；ZIP metadata 新增 actors[] 记录逐演员 clip/起始/倍速
 - 部署注意：进程环境 `NO_PROXY` 含 `[::1]` 时，httpx 初始化会报 `Invalid port: ':1]'`；需移除该项或清空代理变量后再启动后端
 - 2026-11-23 修复：4D 推荐卡去掉每个芯片重复「手动」，改为卡片级一次提示
 - 2026-11-23 修复：AI 生成客户端抽到 `utils/generationClient` 共用；上传携带登录令牌，模型归属当前用户（无登录仍回退管理员）
