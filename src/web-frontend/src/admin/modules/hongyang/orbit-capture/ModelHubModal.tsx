@@ -23,7 +23,7 @@ import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
 import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
-import type { StageActorSlot } from './core/stagePlan';
+import { planStageActors, type StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds, stageRigDistance } from './core/stageGroup';
 import { defaultRig, rigPoseList } from './core/rig';
 import { checkStageCoverage } from './core/stageCoverage';
@@ -101,6 +101,10 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiCams, setMultiCams] = useState<{ camId: string; dataURL: string }[]>([]);
   const [multiBusy, setMultiBusy] = useState(false);
   const [multiSeqBusy, setMultiSeqBusy] = useState(false);
+  const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
+  const [sceneId, setSceneId] = useState('');
+  const [sceneBusy, setSceneBusy] = useState(false);
+  const [sceneNote, setSceneNote] = useState('');
   const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; elapsedMs: number; heapMB: number | null; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
   const busyRef = useRef(false);
@@ -210,7 +214,7 @@ export function ModelHubModal(props: ModelHubProps) {
   };
 
   const demoPoses = () => {
-    const bounds = stageGroupBounds(MULTI_DEMO_ACTORS);
+    const bounds = stageGroupBounds(multiActors);
     if (!bounds) return [];
     const rig = defaultRig();
     return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 1.4))
@@ -220,7 +224,7 @@ export function ModelHubModal(props: ModelHubProps) {
     const poses = demoPoses();
     return poses.length
       ? checkStageCoverage(
-        MULTI_DEMO_ACTORS,
+        multiActors,
         poses.map((p) => ({ camId: p.camId, pose: { position: p.position, target: p.target, up: [0, 1, 0] as [number, number, number] } })),
         50, 16 / 9,
       )
@@ -333,14 +337,41 @@ export function ModelHubModal(props: ModelHubProps) {
         {tab === 'multi' && (
           <div className="oc-hub-multi">
             <div className="oc-hub-import-head">{t('hub.multiTitle')}</div>
-            <StageMultiViewport ref={multiRef} actors={MULTI_DEMO_ACTORS} width={480} height={270}
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <Input size="small" value={sceneId} placeholder={t('hub.multiScenePlaceholder')}
+                onChange={(e) => { setSceneId(e.target.value); setSceneNote(''); }} />
+              <Button size="small" loading={sceneBusy} disabled={!sceneId.trim()} onClick={() => {
+                setSceneNote(''); setSceneBusy(true);
+                void (async () => {
+                  try {
+                    const token = (() => { try { return localStorage.getItem('access_token'); } catch { return null; } })();
+                    const res = await fetch(buildApiUrl(`/api/v1/scenes/${encodeURIComponent(sceneId.trim())}`), {
+                      headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const payload = await res.json();
+                    const plan = planStageActors(payload?.data ?? payload);
+                    if (!plan.actors.length) throw new Error(t('hub.multiSceneEmpty'));
+                    setMultiActors(plan.actors);
+                    setMultiImg(''); setMultiCams([]); setMultiSeq(null);
+                    setSceneNote(t('hub.multiSceneLoaded', { n: plan.actors.length, skipped: plan.skipped.length }));
+                  } catch (e) {
+                    setSceneNote(`${t('hub.multiSceneFail')}: ${(e as Error).message}`);
+                  } finally {
+                    setSceneBusy(false);
+                  }
+                })();
+              }}>{t('hub.multiSceneLoad')}</Button>
+            </div>
+            {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
+            <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
               onError={(m) => setMultiErr(m)} />
             <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
               <span className="oc-hub-tip">
                 {t('hub.multiHint')}
                 {demoCov && (
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
-                    · {t('hub.multiCoverage', { ok: MULTI_DEMO_ACTORS.length - demoCov.uncoveredActors.length, n: MULTI_DEMO_ACTORS.length, cams: demoPoses().length })}
+                    · {t('hub.multiCoverage', { ok: multiActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
                   </span>
                 )}
               </span>
