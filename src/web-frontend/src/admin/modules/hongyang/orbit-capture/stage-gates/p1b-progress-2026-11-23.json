@@ -129,6 +129,15 @@
         "ModelHubModal.tsx"
       ],
       "design": "预检告警附实测/声明身高；“按声明身高校正”写入本机动作存储的相对缩放倍数，载入场景时应用；不改场景文档、不跨设备"
+    },
+    {
+      "item": "动作写回场景（跨设备）",
+      "files": [
+        "core/stageSceneWrite.ts",
+        "core/stageSceneWrite.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "“写入场景”把当前 clip/startSec/speed 写回实例 stageActor.motion（复用场景 CAS 保存）；不动其他字段与场景级数据；本机存储仍保留作为预览覆盖"
     }
   ],
   "verified": {
@@ -240,7 +249,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 168,
+      "tests": 171,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4（.venv312，1.69s）",
@@ -320,6 +329,12 @@
       "result": "只读回归：GET /orbit-capture/profiles 200，7 个档案、其中 2 个保留 snapshot.work 作品绑定；profiles 作品绑订单测 5/5 通过",
       "date": "2026-11-23",
       "write": "未写入任何档案数据"
+    },
+    "sceneWrite": {
+      "result": "专用场景实点：2 个动画演员写入 kind=clip/Dance，静态展品保持 kind=none；PUT 后 GET 读回一致；探针已恢复原 motion 并复核",
+      "evidence": "shots/p1b-scene-write.png",
+      "tests": 3,
+      "limit": "仅动画演员有 runtime；静态演员不写"
     }
   },
   "notVerified": [

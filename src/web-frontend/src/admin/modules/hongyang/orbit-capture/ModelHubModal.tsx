@@ -28,6 +28,7 @@ import { defaultRig } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
 import { scaleFixRatio } from './core/actorPreflight';
+import { patchSceneActorMotion } from './core/stageSceneWrite';
 import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
 import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
@@ -114,6 +115,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
   const [multiAnimFraming, setMultiAnimFraming] = useState(false);
+  const [writingScene, setWritingScene] = useState(false);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -251,6 +253,39 @@ export function ModelHubModal(props: ModelHubProps) {
   const minCams = demoCov && coverageActors.length
     ? Math.min(...coverageActors.map((a) => demoCov.actorCoverCounts[a.instanceId] ?? 0))
     : 0;
+
+  const writeMotionToScene = async () => {
+    if (!loadedSceneId || !multiRuntimes.length || writingScene) return;
+    setWritingScene(true);
+    setMultiErr('');
+    try {
+      const token = localStorage.getItem('access_token') || '';
+      if (!token) throw new Error(t('hub.multiSceneNoToken'));
+      const url = buildApiUrl(`/api/v1/scenes/${encodeURIComponent(loadedSceneId)}`);
+      const got = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!got.ok) throw new Error(`HTTP ${got.status}`);
+      const payload = await got.json().catch(() => null) as Record<string, any> | null;
+      const doc = (payload?.data ?? payload) as Record<string, any> | null;
+      if (!doc || !Array.isArray(doc.instances)) throw new Error(t('hub.multiSceneBadDoc'));
+      const instances = patchSceneActorMotion(doc.instances, multiRuntimes.map((rt) => ({
+        instanceId: rt.instanceId, clip: rt.clipName, startSec: rt.startSec, speed: rt.speed,
+      })));
+      const put = await fetch(url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ version: payload?.version ?? doc.version, instances }),
+      });
+      if (!put.ok) {
+        const detail = (await put.text()).slice(0, 160);
+        throw new Error(`HTTP ${put.status}${detail ? ` ${detail}` : ''}`);
+      }
+      setSceneNote(t('hub.multiSceneWritten'));
+    } catch (e) {
+      setMultiErr((e as Error)?.message || String(e));
+    } finally {
+      setWritingScene(false);
+    }
+  };
 
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
     { key: 'upload', label: t('hub.tabUpload'), icon: <CloudUploadOutlined /> },
@@ -477,6 +512,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   setMultiErr('');
                   void multiRef.current?.renderStill(undefined, 960, 540).then(setMultiImg).catch((e) => setMultiErr((e as Error).message));
                 }}>{t('hub.multiRender')}</Button>
+                <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
                 <Button loading={multiBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setMultiBusy(true);
                   const poses = demoPoses();
