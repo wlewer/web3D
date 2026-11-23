@@ -45,6 +45,7 @@
 - P1b 最小舞台环境：studio/stage/outdoor 地面 + training/showcase/dramatic 灯光；仅预览可见，出帧隐藏以保持既有 QC/T1 口径（480 帧包字节不变）
 - P1b 3 演员验收：专用场景 3 演员（2×RobotExpressive + 展品）→ 480 帧/1920×1080/QC 100%/覆盖 4.0~6.5%/T1/159.2s/ZIP 51MB，独立审计 16/16
 - StageCaptureAdapter 归位：SceneDocument→演员槽/环境/阵列位姿/覆盖校验收进独立适配器（含 4 项单测）；模型中心只做 UI 调用
+- G1b Gate 草案：3 演员 480 帧 1080p T1（159.2s）证据归档，pending-signoff，不伪造签核
 - 部署注意：进程环境 `NO_PROXY` 含 `[::1]` 时，httpx 初始化会报 `Invalid port: ':1]'`；需移除该项或清空代理变量后再启动后端
 - 2026-11-23 修复：4D 推荐卡去掉每个芯片重复「手动」，改为卡片级一次提示
 - 2026-11-23 修复：AI 生成客户端抽到 `utils/generationClient` 共用；上传携带登录令牌，模型归属当前用户（无登录仍回退管理员）

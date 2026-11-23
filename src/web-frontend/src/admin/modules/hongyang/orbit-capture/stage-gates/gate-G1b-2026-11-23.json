@@ -1,0 +1,62 @@
+{
+  "gate": "G1b",
+  "name": "多演员 3D 舞台",
+  "date": "2026-11-23",
+  "status": "pending-signoff",
+  "decision": "not-passed",
+  "summary": "P1b 技术验收已达成：专用测试场景 3 演员同场，480 帧/1920×1080/QC100%/T1，143–159s 出包；StageCaptureAdapter 已归位。尚缺 Owner/三方签核，故不放行 P2。",
+  "inputs": {
+    "previousGate": "G1a conditional-pass (owner 2026-11-22)",
+    "evidence": "p1b-progress-2026-11-23.json",
+    "commits": ["126d03f", "8e87f0a", "3f81bc9", "0676555"]
+  },
+  "scene": {
+    "id": "16906c1e-19c8-41cd-b8e5-e4fa499bcfe9",
+    "name": "P1b-专用测试-2026-11-23",
+    "actors": 3,
+    "note": "2×RobotExpressive + 展品；未使用现有用户场景"
+  },
+  "metrics": {
+    "frames": 480,
+    "cameras": 24,
+    "tiers": 4,
+    "moments": 20,
+    "resolution": "1920x1080",
+    "fps": 10,
+    "durationSec": 2,
+    "minOverlapPct": 24.4,
+    "qualityPassRatePct": 100,
+    "coveragePct": "4.0~6.5",
+    "temporalChangedCams": "24/24",
+    "trainingGrade": "T1",
+    "blockers": [],
+    "elapsedSec": 159.2,
+    "zipBytes": 53966090,
+    "zipSha256": "bcc9a250dd15f7c9d7a540c9a73f22e2be3645054c64aa148e87edc1fb24c4ef",
+    "zipAudit": "verify-p1a-zip.mjs 16/16 PASS"
+  },
+  "checks": [
+    { "id": "adapter", "status": "pass", "note": "StageCaptureAdapter 读取 SceneDocument → 演员槽/环境/位姿/覆盖；4 项单测" },
+    { "id": "three-actors", "status": "pass", "note": "专用场景 3 演员同场，覆盖 3/3" },
+    { "id": "capture-t1", "status": "pass", "note": "480 帧/1080p/QC100%/T1；独立 ZIP 审计 16/16" },
+    { "id": "environment", "status": "pass", "note": "studio/stage/outdoor 地面 + 3 灯光 preset；预览可见，出帧隐藏以保 QC 口径" },
+    { "id": "perf", "status": "pass", "note": "3 演员 480 帧 1080p 159.2s，无 OOM（≤8 分钟）" },
+    { "id": "legacy", "status": "pass", "note": "单模型录制/Scene Composer 未改动；录制棚相关测试 141 通过" },
+    { "id": "fox-asset", "status": "known-issue", "note": "Fox 等异单位/绑定尺度资产会使包围盒失真；需入舞台前显式尺度校正（已记录，不掩盖）" }
+  ],
+  "blockers": [
+    "Owner 未签核 G1b",
+    "前端/后端/QA 书面签核未齐"
+  ],
+  "rollback": {
+    "scope": "仅前端 P1b 路径：StageCaptureAdapter / StageMultiViewport / ModelHub 多演员页签 / stageEnvironment",
+    "db": "无表/列/迁移变更；专用测试场景可单独删除",
+    "legacy": "单模型录制与 Scene Composer 不受影响"
+  },
+  "approvers": {
+    "product": "pending",
+    "frontend": "pending",
+    "backend": "pending",
+    "qa": "pending"
+  }
+}
