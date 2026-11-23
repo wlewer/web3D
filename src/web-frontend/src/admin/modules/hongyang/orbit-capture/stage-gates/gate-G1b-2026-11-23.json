@@ -37,7 +37,7 @@
     "blockers": [],
     "elapsedSec": 160,
     "zipBytes": 53966092,
-    "zipSha256": "f2cde9e88957c803832bc07e804d05bfc3ca81b33dddce34731fc10f4d8ce522",
+    "zipSha256": "ceff71eabbacc027ee36b3ad8764e90c27cd85e6443a38c9b2add260aca6ec91",
     "zipAudit": "verify-p1a-zip.mjs 16/16 PASS；指标可复现，字节哈希随运行有 1–2 字节差异（仅标识样本）"
   },
   "checks": [

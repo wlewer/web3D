@@ -87,7 +87,7 @@
     },
     "zip": {
       "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-3actor-480-1080.zip",
-      "sha256": "f2cde9e88957c803832bc07e804d05bfc3ca81b33dddce34731fc10f4d8ce522",
+      "sha256": "ceff71eabbacc027ee36b3ad8764e90c27cd85e6443a38c9b2add260aca6ec91",
       "sizeBytes": 53966092,
       "frames": 480,
       "cameras": 24,
