@@ -30,7 +30,7 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 const STORE_KEY = 'admin_work_plan_v1';
 const STORE_VERSION_KEY = 'admin_work_plan_version';
 /** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
-const STORE_VERSION = 16;
+const STORE_VERSION = 17;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -164,7 +164,7 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       '当前渲染器每演员只播第一段 clip；需支持 clip/startSec/speed。', '3 演员各播不同动作；帧差异可证'),
     mk('vh-convert', 'BVH/FBX→glTF 转换管线', '虚拟演员 · 动作驱动', d(2), 'red', 'V1',
       'Blender headless 批量转换，保留 clip 名/时长/帧率。', '3 个动作转换后 clip 元数据正确'),
-    mk('vh-accept', '动作库驱动 4D T1 包', '虚拟演员 · 动作驱动', d(3), 'red', 'V1',
+    mk('vh-accept', '动作库驱动 4D T1 包', '虚拟演员 · 动作驱动', d(3), 'yellow', 'V1',
       '复用现有 24 机位 480 帧管线，验证动作差异与 T1。', '1–3 演员×2–3 动作：1080p/T1/QC100'),
     mk('vh-longcat', 'LongCat 云 Worker（2D）', '数字人视频/4D重建（研究）', d(4), 'red', 'V2',
       '照片+音频→2D 说话视频；≥24GB GPU；接 stage_jobs kind=avatar_video。', '10s 音频→可播视频；成本/失败码可见；不冒充 4D'),

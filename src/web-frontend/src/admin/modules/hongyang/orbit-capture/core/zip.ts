@@ -395,6 +395,12 @@ export interface RigDatasetOptions {
    * 用途：让训练侧一眼知道「这一包只是阵列里的一台相机」，而不是整个阵列被裁掉了。
    */
   viewId?: string;
+  /** P1b 多演员：逐演员动作快照（可选；单模型包不写） */
+  actors?: Array<{
+    id: string;
+    name: string;
+    motion?: { clip?: string; startSec?: number; speed?: number };
+  }>;
   onProgress?: (pct: number) => void;
 }
 
@@ -612,6 +618,17 @@ export async function buildRigZipBlob(
         translation_w2c: c.translationW2C,
       })),
     },
+    ...(opts.actors?.length ? {
+      actors: opts.actors.map((a) => ({
+        id: a.id,
+        name: a.name,
+        motion: {
+          clip: a.motion?.clip ?? null,
+          start_sec: a.motion?.startSec ?? 0,
+          speed: a.motion?.speed ?? 1,
+        },
+      })),
+    } : {}),
     motion: {
       // ★ 训练侧必须能看到这个字段：procedural 表示「逐帧变化是真的，但运动是程序生成的」
       source: opts.motion.source,

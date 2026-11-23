@@ -115,6 +115,27 @@
       "evidence": "p1b-clip-controls.png",
       "note": "不写场景文档、不进数据库；跨设备不同步",
       "persistence": "按 sceneId+instanceId 写入 localStorage（oc.stageActorMotion.v1）；刷新后重新载入同一场景恢复 Death/start 0.5/speed 1.5"
+    },
+    "actionT1": {
+      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-3actor.zip",
+      "sha256": "5597f2c2c6bf50f38b75f1e6e51c703549e9ffb33f76f08782a5c9d4dd6a451b",
+      "sizeBytes": 49526140,
+      "frames": 480,
+      "resolution": "1920x1080",
+      "grade": "T1",
+      "qualityPassRatePct": 100,
+      "actors": [
+        {
+          "name": "RobotExpressive",
+          "clip": "Dance"
+        },
+        {
+          "name": "Robot2",
+          "clip": "Walking"
+        }
+      ],
+      "note": "逐演员动作写入 metadata.actors；阵列余量 1.0；静态展品无 clip 不计入",
+      "audit": "verify-p1a-zip.mjs 16/16 PASS"
     }
   },
   "notVerified": [

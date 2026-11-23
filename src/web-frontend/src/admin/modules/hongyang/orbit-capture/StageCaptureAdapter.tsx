@@ -53,7 +53,7 @@ export function buildStagePoses(
   actors: StageActorSlot[],
   bounds: ModelBounds | null,
   rig: RigSettings = defaultRig(),
-  margin = 0.9,
+  margin = 1.0,
   fovDeg = 50,
   aspect = 16 / 9,
 ): StageRigPose[] {

@@ -375,7 +375,7 @@ export function ModelHubModal(props: ModelHubProps) {
                 {multiRuntimes.map((rt) => (
                   <div key={rt.instanceId} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ width: 86, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{rt.name}</span>
-                    <Select size="small" value={rt.clipName} style={{ flex: 1, minWidth: 120 }}
+                    <Select size="small" showSearch optionFilterProp="label" value={rt.clipName} style={{ flex: 1, minWidth: 120 }}
                       options={rt.clips.map((c) => ({ value: c.name, label: `${c.name} (${c.durationSec.toFixed(1)}s)` }))}
                       onChange={(v) => {
                         multiRef.current?.setActorClip(rt.instanceId, v);
@@ -468,6 +468,11 @@ export function ModelHubModal(props: ModelHubProps) {
                         format: 'png', background: '#05070a', rig,
                         motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
                         moments: 20, times: Array.from({ length: 20 }, (_, i) => i / 10),
+                        actors: multiRuntimes.map((rt) => ({
+                          id: rt.instanceId,
+                          name: rt.name,
+                          motion: { clip: rt.clipName, startSec: rt.startSec, speed: rt.speed },
+                        })),
                       });
                       triggerDownload(zip, 'p1b-2actor-24cam-480f-1080p.zip');
                       setRigRun({
