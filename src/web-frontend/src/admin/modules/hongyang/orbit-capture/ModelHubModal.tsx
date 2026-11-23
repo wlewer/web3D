@@ -52,6 +52,8 @@ interface LibItem {
 }
 
 /** P1b 预览用示例演员（独立于用户场景；只支持网格） */
+const PRESET_CLIPS = ['Dance', 'Walking', 'Wave', 'Idle', 'Jump'];
+
 const MULTI_DEMO_ACTORS: StageActorSlot[] = [
   {
     instanceId: 'demo-xbot', name: 'RobotExpressive',
@@ -370,6 +372,21 @@ export function ModelHubModal(props: ModelHubProps) {
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
               onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv}
               onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} />
+            {multiRuntimes.length > 0 && (
+              <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, color: '#8c8c8c' }}>{t('hub.multiPreset')}</span>
+                {PRESET_CLIPS.filter((c) => multiRuntimes.some((rt) => rt.clips.some((x) => x.name === c))).map((c) => (
+                  <Button key={c} size="small" onClick={() => {
+                    multiRuntimes.forEach((rt) => {
+                      if (!rt.clips.some((x) => x.name === c)) return;
+                      multiRef.current?.setActorClip(rt.instanceId, c);
+                      saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: c });
+                    });
+                    setMultiRuntimes((prev) => prev.map((rt) => (rt.clips.some((x) => x.name === c) ? { ...rt, clipName: c } : rt)));
+                  }}>{c}</Button>
+                ))}
+              </div>
+            )}
             {multiRuntimes.length > 0 && (
               <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {multiRuntimes.map((rt) => (

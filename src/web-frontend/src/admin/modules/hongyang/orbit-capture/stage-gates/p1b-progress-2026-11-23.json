@@ -154,6 +154,11 @@
           "pass": 100
         }
       ]
+    },
+    "presetClips": {
+      "result": "点「Walking」批量动作：两个骨骼演员同时切换为 Walking，并写入 oc.stageActorMotion.v1",
+      "evidence": "p1b-preset-clips.png",
+      "note": "仅对含该 clip 的演员生效；静态展品不受影响"
     }
   },
   "notVerified": [
