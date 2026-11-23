@@ -87,6 +87,23 @@ export function pointInCamera(
   return Math.abs(y) <= tanV * 1.05 && Math.abs(x) <= tanH * 1.05;
 }
 
+export interface CoverageAdvice {
+  level: 'block' | 'warn' | 'info';
+  code: 'uncovered' | 'min-cams' | 'occluded';
+  value: number;
+}
+
+/** 覆盖结果 → 可执行建议（只提示，不改变采集门禁） */
+export function coverageAdvice(r: StageCoverageResult, minCamsWarn = 4): CoverageAdvice[] {
+  const out: CoverageAdvice[] = [];
+  if (!r.complete) out.push({ level: 'block', code: 'uncovered', value: r.uncoveredActors.length });
+  const counts = Object.values(r.actorCoverCounts);
+  const min = counts.length ? Math.min(...counts) : 0;
+  if (min > 0 && min < minCamsWarn) out.push({ level: 'warn', code: 'min-cams', value: min });
+  if (r.occludedPairs > 0) out.push({ level: 'info', code: 'occluded', value: r.occludedPairs });
+  return out;
+}
+
 /** 演员全身采样点：脚底/中心/头顶（position=脚底） */
 export function actorSamplePoints(a: StageActorSlot): [number, number, number][] {
   const h = Math.max(0.1, a.heightM * Math.abs(a.scale || 1));

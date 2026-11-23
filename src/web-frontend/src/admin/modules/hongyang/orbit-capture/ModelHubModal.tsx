@@ -29,6 +29,7 @@ import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptur
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
 import { scaleFixRatio } from './core/actorPreflight';
 import { patchSceneActorMotion } from './core/stageSceneWrite';
+import { coverageAdvice } from './core/stageCoverage';
 import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
 import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
@@ -253,6 +254,9 @@ export function ModelHubModal(props: ModelHubProps) {
   const minCams = demoCov && coverageActors.length
     ? Math.min(...coverageActors.map((a) => demoCov.actorCoverCounts[a.instanceId] ?? 0))
     : 0;
+  const covAdvice = demoCov ? coverageAdvice(demoCov) : [];
+  const uncoveredAdvice = covAdvice.find((a) => a.code === 'uncovered');
+  const minCamsWarn = covAdvice.some((a) => a.code === 'min-cams');
 
   const writeMotionToScene = async () => {
     if (!loadedSceneId || !multiRuntimes.length || writingScene) return;
@@ -515,7 +519,8 @@ export function ModelHubModal(props: ModelHubProps) {
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
                     · {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
                     {demoCov.occludedPairs > 0 && <span style={{ color: '#ffb454', whiteSpace: 'nowrap' }}> · {t('hub.multiOccluded', { n: demoCov.occludedPairs })}</span>}
-                    {minCams > 0 && <span style={{ color: minCams < 2 ? '#ff7875' : undefined, whiteSpace: 'nowrap' }}> · {t('hub.multiMinCams', { n: minCams })}</span>}
+                    {minCams > 0 && <span style={{ color: minCamsWarn ? '#ff7875' : undefined, whiteSpace: 'nowrap' }}> · {t('hub.multiMinCams', { n: minCams })}</span>}
+                    {uncoveredAdvice && <span style={{ color: '#ff7875' }}> · {t('hub.multiUncovered', { n: uncoveredAdvice.value })}</span>}
                   </span>
                 )}
               </span>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StageActorSlot } from './stagePlan';
 import { stageGroupBounds, stageRigDistance } from './stageGroup';
-import { actorOccluder, actorSamplePoints, checkStageCoverage, pointInCamera, segmentHitsBox } from './stageCoverage';
+import { actorOccluder, actorSamplePoints, checkStageCoverage, coverageAdvice, pointInCamera, segmentHitsBox } from './stageCoverage';
 import { defaultRig, rigPoseList } from './rig';
 
 const slot = (id: string, position: [number, number, number]): StageActorSlot => ({
@@ -95,5 +95,17 @@ describe('遮挡判定', () => {
     expect(segmentHitsBox([0, 0, 5], [0, 0, 0], box)).toBe(true);
     expect(segmentHitsBox([2, 0, 5], [2, 0, 0], box)).toBe(false);
     expect(segmentHitsBox([0, 0, 0], [0, 0, 2], box)).toBe(false);
+  });
+});
+
+describe('coverageAdvice', () => {
+  it('全覆盖无遮挡时无建议', () => {
+    expect(coverageAdvice({ perCamera: [], uncoveredActors: [], actorCoverCounts: { a: 10 }, occludedPairs: 0, complete: true })).toEqual([]);
+  });
+  it('未覆盖/机位少/有遮挡分别给出 block/warn/info', () => {
+    const a = coverageAdvice({ perCamera: [], uncoveredActors: ['a'], actorCoverCounts: { a: 0, b: 2 }, occludedPairs: 3, complete: false });
+    expect(a.map((x) => x.code)).toEqual(['uncovered', 'occluded']);
+    const b = coverageAdvice({ perCamera: [], uncoveredActors: [], actorCoverCounts: { a: 2 }, occludedPairs: 0, complete: true });
+    expect(b).toEqual([{ level: 'warn', code: 'min-cams', value: 2 }]);
   });
 });

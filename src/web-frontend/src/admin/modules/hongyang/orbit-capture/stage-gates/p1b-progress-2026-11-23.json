@@ -138,6 +138,15 @@
         "ModelHubModal.tsx"
       ],
       "design": "“写入场景”把当前 clip/startSec/speed 与尺度校正（transform.scale 绝对值）写回实例（复用场景 CAS）；成功后清本机倍数防二次叠加；不动其他字段与场景级数据"
+    },
+    {
+      "item": "覆盖建议（可执行提示）",
+      "files": [
+        "core/stageCoverage.ts",
+        "core/stageCoverage.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "coverageAdvice 把“有演员未被任何机位覆盖 / 有效机位偏少 / 存在遮挡”转成 UI 提示；只提示不改门禁"
     }
   ],
   "verified": {
@@ -249,7 +258,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 172,
+      "tests": 174,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4（.venv312，1.69s）",
@@ -375,6 +384,10 @@
         "P2 GPU 推理",
         "遮挡阈值拦截（当前仅提示/记录）"
       ]
+    },
+    "coverageAdvice": {
+      "result": "未覆盖时显示“建议错开站位或调整机位”，最少机位<4 标红；当前场景无该提示（3/3、16 机位），冒烟 PASS",
+      "tests": 2
     }
   },
   "notVerified": [
