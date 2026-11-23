@@ -395,6 +395,8 @@ export interface RigDatasetOptions {
    * 用途：让训练侧一眼知道「这一包只是阵列里的一台相机」，而不是整个阵列被裁掉了。
    */
   viewId?: string;
+  /** 多机位遮挡：入镜但被同场演员挡住的演员（可选；空机位不写） */
+  occlusion?: Array<{ camId: string; actors: string[] }>;
   /** P1b 多演员：逐演员动作快照（可选；单模型包不写） */
   actors?: Array<{
     id: string;
@@ -576,6 +578,7 @@ export async function buildRigZipBlob(
     isPerCameraView: !!opts.viewId,
   });
 
+  const occByCam = new Map((opts.occlusion ?? []).map((o) => [o.camId, o.actors]));
   const meta = {
     generator: 'web3D orbit-capture (HONGYANG module)',
     createdAt: new Date().toISOString(),
@@ -618,6 +621,7 @@ export async function buildRigZipBlob(
         translation_w2c: c.translationW2C,
       })),
     },
+    ...(opts.occlusion?.length ? { occlusion: opts.occlusion } : {}),
     ...(opts.actors?.length ? {
       actors: opts.actors.map((a) => ({
         id: a.id,
@@ -668,6 +672,7 @@ export async function buildRigZipBlob(
     frames: frames.map((f, i) => {
       const { q, t } = poseToColmap(f.pose);
       const d = sub(f.pose.position as V3, f.pose.target as V3);
+      const hid = occByCam.get(f.camId ?? 'cam_00');
       return {
         file: f.name,
         index: i,
@@ -682,6 +687,7 @@ export async function buildRigZipBlob(
         distance_m: +Math.hypot(...d).toFixed(6),
         quat_w2c: q.map((v) => +v.toFixed(8)) as [number, number, number, number],
         translation_w2c: t.map((v) => +v.toFixed(8)) as V3,
+        ...(hid?.length ? { occluded_actors: hid } : {}),
       };
     }),
   };
@@ -767,6 +773,9 @@ export async function buildRigZipBlob(
       ...(opts.actors?.length
         ? ['', '演员动作 / Actors', ...opts.actors.map((a) => `  ${a.id} · ${a.name}: clip=${a.motion?.clip ?? '-'} start=${(a.motion?.startSec ?? 0).toFixed(2)}s speed=${a.motion?.speed ?? 1}x`)]
         : []),
+      ...(opts.occlusion?.length
+        ? ['', '遮挡 / Occlusion', ...opts.occlusion.map((o) => `  ${o.camId}: ${o.actors.join(', ')} (in frame but hidden behind another actor; filter these frames for that actor)`), '  metadata.frames[].occluded_actors mirrors this per frame.']
+        : []),
       '',
       '训练等级指标 / Training grade metrics',
       `  cams=${trainingGrade.metrics.cameraCount} tiers=${trainingGrade.metrics.tierCount} res=${trainingGrade.metrics.resolution} fps=${trainingGrade.metrics.fps} duration=${trainingGrade.metrics.durationSec}s effective_motion=${trainingGrade.metrics.motionDurationSec}s overlap=${trainingGrade.metrics.minOverlapPct}% quality=${trainingGrade.metrics.qualityPassRatePct ?? 'n/a'}% motion=${trainingGrade.metrics.motionSource} sync=${trainingGrade.metrics.sync}`,
@@ -783,7 +792,7 @@ export async function buildRigZipBlob(
       '  times.txt                   时刻表（秒），与帧序号一一对应',
       '  sparse/0/                   已知位姿 COLMAP：每台机位一个 camera 条目',
       '  transforms_train.json       NeRF/nerfstudio/4DGaussians 兼容位姿（camera→world 4x4 + 归一化 time）',
-      '  metadata.json                rig（阵列/位姿）+ motion（动态来源）+ actors（逐演员动作）+ 逐帧元数据',
+      '  metadata.json                rig（阵列/位姿）+ motion（动态来源）+ actors（逐演员动作）+ occlusion（遮挡）+ 逐帧元数据',
       '  manifest.json               训练侧 manifest：clip / rig / training_grade / split（split 需训练前填写）',
       `  quality_report.json         取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '',

@@ -67,6 +67,29 @@ async function zipOf(moments: number, fps: number, clipSec: number): Promise<{ m
   };
 }
 
+describe('ZIP 遮挡元数据', () => {
+  it('逐机位遮挡写进 metadata 与帧字段', async () => {
+    const frames = framesFor(1, 10);
+    const camA = rig.cameras[0].id;
+    const blob = await buildRigZipBlob(frames, {
+      modelUrl: 'stage:p1b', fovDeg: 50, fps: 10, rig,
+      motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0, bobAmpRatio: 0, bobHz: 0 },
+      moments: 1, times: [0],
+      actors: [{ id: 'a', name: 'A', motion: { clip: 'Idle' } }, { id: 'b', name: 'B' }],
+      occlusion: [{ camId: camA, actors: ['a'] }],
+    });
+    const z = await JSZip.loadAsync(await blob.arrayBuffer());
+    const meta = JSON.parse(await z.file('metadata.json')!.async('string'));
+    expect(meta.occlusion).toEqual([{ camId: camA, actors: ['a'] }]);
+    const hidden = meta.frames.filter((f: any) => f.occluded_actors);
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0].cam_id).toBe(camA);
+    expect(hidden[0].occluded_actors).toEqual(['a']);
+    const readme = await z.file('README.txt')!.async('string');
+    expect(readme).toContain('遮挡 / Occlusion');
+  });
+});
+
 describe('ZIP metadata 训练等级闭环', () => {
   it('24 台/4 层/1080p/10fps/2s → metadata 与 README 均判 T1', async () => {
     const { meta, readme, manifest } = await zipOf(20, 10, 2);

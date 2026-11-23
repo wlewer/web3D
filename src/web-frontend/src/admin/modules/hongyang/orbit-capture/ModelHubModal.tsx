@@ -245,6 +245,10 @@ export function ModelHubModal(props: ModelHubProps) {
     const poses = demoPoses();
     return poses.length ? stageCoverageFor(coverageActors, poses) : null;
   })();
+  const occByCam = (demoCov?.perCamera ?? []).filter((c) => c.occluded.length).map((c) => ({ camId: c.camId, actors: c.occluded }));
+  const minCams = demoCov && coverageActors.length
+    ? Math.min(...coverageActors.map((a) => demoCov.actorCoverCounts[a.instanceId] ?? 0))
+    : 0;
 
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
     { key: 'upload', label: t('hub.tabUpload'), icon: <CloudUploadOutlined /> },
@@ -446,6 +450,7 @@ export function ModelHubModal(props: ModelHubProps) {
                   <span style={{ marginLeft: 6, color: demoCov.complete ? '#69c78a' : '#ff7875' }}>
                     · {t('hub.multiCoverage', { ok: coverageActors.length - demoCov.uncoveredActors.length, n: multiActors.length, cams: demoPoses().length })}
                     {demoCov.occludedPairs > 0 && <span style={{ color: '#ffb454', whiteSpace: 'nowrap' }}> · {t('hub.multiOccluded', { n: demoCov.occludedPairs })}</span>}
+                    {minCams > 0 && <span style={{ color: minCams < 2 ? '#ff7875' : undefined, whiteSpace: 'nowrap' }}> · {t('hub.multiMinCams', { n: minCams })}</span>}
                   </span>
                 )}
               </span>
@@ -506,6 +511,7 @@ export function ModelHubModal(props: ModelHubProps) {
                         format: 'png', background: '#05070a', rig,
                         motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
                         moments: 20, times: Array.from({ length: 20 }, (_, i) => i / 10),
+                        occlusion: occByCam,
                         actors: coverageActors.map((a) => {
                           const rt = multiRuntimes.find((x) => x.instanceId === a.instanceId);
                           return {

@@ -113,9 +113,11 @@
       "files": [
         "core/stageCoverage.ts",
         "core/stageCoverage.test.ts",
+        "core/zip.ts",
+        "core/trainingGradeZip.test.ts",
         "ModelHubModal.tsx"
       ],
-      "design": "按身高估直立盒，对“机位→演员采样点”线段做 AABB 相交；入镜但被其他演员挡住的不计入该机位覆盖，UI 显示遮挡对数"
+      "design": "按身高估直立盒，对“机位→演员采样点”线段做 AABB 相交；入镜但被其他演员挡住的不计入该机位覆盖。UI 显示遮挡对数与最少有效机位；ZIP metadata 写 occlusion 与逐帧 occluded_actors"
     }
   ],
   "verified": {
@@ -227,7 +229,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 163,
+      "tests": 164,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4",
@@ -270,10 +272,10 @@
       "oldBehavior": "默认静态包围盒口径未变"
     },
     "occlusion": {
-      "result": "专用场景 3 演员/24 机位：全身覆盖仍 3/3、遮挡 16 对（72 对中）；采集按钮未被误锁，QC 通过",
+      "result": "3 演员/24 机位：全身覆盖 3/3、遮挡 16 对、最少有效机位 16；采集与 1080p QC 正常通过",
       "evidence": "shots/p1b-smoke.png",
-      "tests": 4,
-      "note": "遮挡体积为身高估算盒（非蒙皮网格），用于多演员构图判断而非像素级遮挡"
+      "tests": 5,
+      "metadata": "metadata.occlusion[{camId,actors}] + frames[].occluded_actors；README 说明按演员过滤这些帧"
     }
   },
   "notVerified": [
