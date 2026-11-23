@@ -1862,3 +1862,18 @@
 .oc-rec-plan-health.is-ok { color: #7ddc9a; }
 .oc-rec-plan-health.is-warn { color: #ffb547; }
 .oc-rec-plan-health.is-bad { color: #ff7b72; }
+
+/* 模型中心暗色表单/按钮：防止 antd 默认白底白字与禁用按钮不可见 */
+.oc-hub-modal .ant-input {
+  background: rgba(255,255,255,.06);
+  color: #dbe6f2;
+  border-color: rgba(120,160,220,.22);
+}
+.oc-hub-modal .ant-input::placeholder { color: #6f8296; }
+.oc-hub-modal .ant-input:hover { border-color: rgba(95,156,245,.7); }
+.oc-hub-modal .ant-input:focus { background: rgba(255,255,255,.09); border-color: #5b9cf5; }
+.oc-hub-modal .ant-btn:disabled {
+  color: #71839a;
+  background: rgba(255,255,255,.06);
+  border-color: rgba(255,255,255,.12);
+}
