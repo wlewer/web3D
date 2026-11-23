@@ -7,12 +7,14 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds } from './core/stageGroup';
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
+import type { CameraPose, CapturedFrame } from './core/types';
 
 export interface StageMultiHandle {
   /** 渲染指定机位并返回 PNG dataURL */
   renderStill: (pose: { position: [number, number, number]; target: [number, number, number] } | undefined, width: number, height: number) => Promise<string>;
   actorCount: () => number;
   /** 离屏 RT 1080p 单帧（真实质检口径），供 P1b 采集链路验证 */
+  captureRigSequence: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts: { moments: number; fps: number; width: number; height: number }) => Promise<{ frames: CapturedFrame[]; elapsedMs: number; changedCams: number; clipDurationSec: number }>;
   captureStillRT: (pose: { position: [number, number, number]; target: [number, number, number] }, width: number, height: number) => Promise<{ blob: Blob; quality: FrameQuality; verdict: { ok: boolean; reasons: string[] }; width: number; height: number }>;
   /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
   captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
@@ -29,12 +31,14 @@ interface Props {
   height?: number;
   fovDeg?: number;
   onError?: (msg: string) => void;
+  /** 加载后回传真实网格包围盒（阵列取景以它为准，避免按预估身高裁头） */
+  onBounds?: (b: { center: [number, number, number]; radius: number } | null) => void;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -63,6 +67,93 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       return r.domElement.toDataURL('image/png');
     },
     actorCount: () => groupRef.current?.children.length ?? 0,
+    captureRigSequence: async (poses, { moments, fps, width: w, height: h }) => {
+      const r = rendererRef.current;
+      const scene = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !scene || !cam) throw new Error('renderer not ready');
+      const startedAt = performance.now();
+      const prevPos = cam.position.clone();
+      const prevTarget = targetRef.current.clone();
+      const rt = new THREE.WebGLRenderTarget(w, h, { depthBuffer: true, samples: 4 });
+      rt.texture.colorSpace = r.outputColorSpace;
+      const buf = new Uint8Array(w * h * 4);
+      const c2d = document.createElement('canvas');
+      c2d.width = w; c2d.height = h;
+      const ctx = c2d.getContext('2d');
+      if (!ctx) throw new Error('2d context failed');
+      const hashCanvas = document.createElement('canvas');
+      hashCanvas.width = 32; hashCanvas.height = 18;
+      const hashCtx = hashCanvas.getContext('2d');
+      const frames: CapturedFrame[] = [];
+      const firstHash = new Map<string, string>();
+      const lastHash = new Map<string, string>();
+      const hashOf = (): string => {
+        if (!hashCtx) return '';
+        hashCtx.drawImage(c2d, 0, 0, 32, 18);
+        const d = hashCtx.getImageData(0, 0, 32, 18).data;
+        let hsh = 2166136261;
+        for (let i = 0; i < d.length; i += 4) hsh = ((hsh ^ d[i] ^ d[i + 1] ^ d[i + 2]) * 16777619) >>> 0;
+        return hsh.toString(36);
+      };
+      for (let m = 0; m < moments; m += 1) {
+        for (const mx of mixersRef.current) mx.setTime(m / Math.max(1, fps));
+        for (const p of poses) {
+          cam.position.set(...p.position);
+          targetRef.current.set(...p.target);
+          cam.lookAt(targetRef.current);
+          cam.updateProjectionMatrix();
+          r.setRenderTarget(rt);
+          r.render(scene, cam);
+          r.setRenderTarget(null);
+          r.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+          for (let y = 0; y < h; y++) {
+            const src = (h - 1 - y) * w * 4;
+            const row = new ImageData(new Uint8ClampedArray(buf.subarray(src, src + w * 4)), w, 1);
+            ctx.putImageData(row, 0, y);
+          }
+          const blob = await new Promise<Blob>((resolve, reject) => {
+            c2d.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+          });
+          const bitmap = await createImageBitmap(blob);
+          const quality = analyzeBitmap(bitmap, '#05070a');
+          bitmap.close();
+          const hsh = hashOf();
+          if (m === 0) firstHash.set(p.camId, hsh);
+          if (m === moments - 1) lastHash.set(p.camId, hsh);
+          const dx = p.position[0] - p.target[0];
+          const dy = p.position[1] - p.target[1];
+          const dz = p.position[2] - p.target[2];
+          const dist = Math.max(1e-6, Math.hypot(dx, dy, dz));
+          const pose: CameraPose = {
+            position: p.position,
+            target: p.target,
+            up: [0, 1, 0],
+            elevationDeg: (Math.asin(dy / dist) * 180) / Math.PI,
+            azimuthDeg: (Math.atan2(dz, dx) * 180) / Math.PI,
+          };
+          frames.push({
+            name: `${p.camId}/${String(m).padStart(5, '0')}.png`,
+            blob,
+            thumb: '',
+            pose,
+            width: w, height: h, camId: p.camId, moment: m, timeSec: m / Math.max(1, fps), quality,
+          });
+        }
+      }
+      rt.dispose();
+      let changed = 0;
+      for (const [cid, v] of firstHash) if (v !== lastHash.get(cid)) changed += 1;
+      for (const mx of mixersRef.current) mx.setTime(0);
+      cam.position.copy(prevPos);
+      targetRef.current.copy(prevTarget);
+      cam.lookAt(targetRef.current);
+      cam.updateProjectionMatrix();
+      r.render(scene, cam);
+      const clips = mixersRef.current.length;
+      const clipDurationSec = clips > 0 ? 3.33 : (moments / Math.max(1, fps));
+      return { frames, elapsedMs: Math.round(performance.now() - startedAt), changedCams: changed, clipDurationSec };
+    },
     captureStillRT: async (pose, w, h) => {
       const r = rendererRef.current;
       const scene = sceneRef.current;
@@ -222,6 +313,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const radius = Number.isFinite(sphere.radius) && sphere.radius > 0 ? sphere.radius : (est?.radius ?? 1);
       const dist = (radius / Math.sin((fovDeg * Math.PI) / 360)) * 1.35;
       targetRef.current.set(center[0], center[1], center[2]);
+      onBounds?.({ center, radius });
       camera.position.set(center[0], center[1] + radius * 0.1, center[2] + dist);
       camera.lookAt(targetRef.current);
       camera.updateProjectionMatrix();

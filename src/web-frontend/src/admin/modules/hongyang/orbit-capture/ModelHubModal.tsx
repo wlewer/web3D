@@ -27,6 +27,11 @@ import { planStageActors, type StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds, stageRigDistance } from './core/stageGroup';
 import { defaultRig, rigPoseList } from './core/rig';
 import { checkStageCoverage } from './core/stageCoverage';
+import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
+import { assessTrainingGrade } from './core/trainingGrade';
+import { buildRigZipBlob } from './core/zip';
+import { rigTierOverlap } from './core/rig';
+import { triggerDownload } from './core/download';
 import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
@@ -102,10 +107,13 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiBusy, setMultiBusy] = useState(false);
   const [multiSeqBusy, setMultiSeqBusy] = useState(false);
   const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
+  const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
   const [multiQcBusy, setMultiQcBusy] = useState(false);
+  const [rigRunBusy, setRigRunBusy] = useState(false);
+  const [rigRun, setRigRun] = useState<{ frames: number; seconds: number; changed: number; pass: number; cover: string; grade: string; blockers: string[]; zipBytes: number } | null>(null);
   const [multiQc, setMultiQc] = useState<{ url: string; w: number; h: number; cover: number; blur: number; edge: number; ok: boolean; reasons: string[] } | null>(null);
   const [multiSeq, setMultiSeq] = useState<{ frames: number; moments: number; changedCams: number; mixers: number; elapsedMs: number; heapMB: number | null; samples: { camId: string; moment: number; dataURL: string }[] } | null>(null);
   /** ★ §45：互斥锁用 ref 而非 state——state 更新异步，同一批次连点会读到 stale false 导致重复提交 */
@@ -216,10 +224,10 @@ export function ModelHubModal(props: ModelHubProps) {
   };
 
   const demoPoses = () => {
-    const bounds = stageGroupBounds(multiActors);
+    const bounds = multiBounds ?? stageGroupBounds(multiActors);
     if (!bounds) return [];
     const rig = defaultRig();
-    return rigPoseList(rig, bounds, stageRigDistance(bounds, 50, 16 / 9, 2.0))
+    return rigPoseList(rig, { center: bounds.center, radius: bounds.radius }, stageRigDistance({ center: bounds.center, radius: bounds.radius }, 50, 16 / 9, 0.9))
       .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
   };
   const demoCov = (() => {
@@ -354,6 +362,7 @@ export function ModelHubModal(props: ModelHubProps) {
                     const payload = await res.json();
                     const plan = planStageActors(payload?.data ?? payload);
                     if (!plan.actors.length) throw new Error(t('hub.multiSceneEmpty'));
+                    setMultiBounds(null);
                     setMultiActors(plan.actors);
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
                     setSceneNote(t('hub.multiSceneLoaded', { n: plan.actors.length, skipped: plan.skipped.length }));
@@ -367,7 +376,7 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
-              onError={(m) => setMultiErr(m)} />
+              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} />
             <div className="oc-hub-import-foot" style={{ marginTop: 8 }}>
               <span className="oc-hub-tip">
                 {t('hub.multiHint')}
@@ -412,6 +421,41 @@ export function ModelHubModal(props: ModelHubProps) {
                     .then(setMultiSeq).catch((e) => setMultiErr((e as Error).message))
                     .finally(() => setMultiSeqBusy(false));
                 }}>{t('hub.multiSeq')}</Button>
+                <Button type="primary" loading={rigRunBusy} disabled={!!demoCov && !demoCov.complete} onClick={() => {
+                  setMultiErr(''); setRigRunBusy(true);
+                  const poses = demoPoses();
+                  if (!poses.length) { setRigRunBusy(false); return; }
+                  void (async () => {
+                    try {
+                      const res = await multiRef.current!.captureRigSequence(poses, { moments: 20, fps: 10, width: 1920, height: 1080 });
+                      const report = buildQualityReport(res.frames, undefined, QUALITY_4D);
+                      const qa = reportSummary(report);
+                      const rig = defaultRig();
+                      const minOverlap = rigTierOverlap(rig.cameras, 50, 16 / 9).reduce((m, x) => Math.min(m, x.overlap), 1);
+                      const grade = assessTrainingGrade({
+                        cameraCount: 24, tierCount: 4, width: 1920, height: 1080, fps: 10,
+                        durationSec: 2, effectiveMotionSec: Math.min(2, res.clipDurationSec),
+                        minOverlap, motionSource: 'skeletal', sync: 'virtual',
+                        qualityPassRate: qa.pass, isPerCameraView: false,
+                      });
+                      const zip = await buildRigZipBlob(res.frames, {
+                        modelUrl: 'stage:p1b-demo', fovDeg: 50, fps: 10, aspect: '16:9',
+                        format: 'png', background: '#05070a', rig,
+                        motion: { source: 'skeletal', clipIndex: 0, spinTurnsPerSec: 0.25, bobAmpRatio: 0, bobHz: 0.5 },
+                        moments: 20, times: Array.from({ length: 20 }, (_, i) => i / 10),
+                      });
+                      triggerDownload(zip, 'p1b-2actor-24cam-480f-1080p.zip');
+                      setRigRun({
+                        frames: res.frames.length, seconds: +(res.elapsedMs / 1000).toFixed(1), changed: res.changedCams,
+                        pass: Math.round(qa.pass * 100), cover: qa.cover, grade: grade.grade, blockers: grade.blockers, zipBytes: zip.size,
+                      });
+                    } catch (e) {
+                      setMultiErr((e as Error).message);
+                    } finally {
+                      setRigRunBusy(false);
+                    }
+                  })();
+                }}>{t('hub.multiRig')}</Button>
               </div>
             </div>
             {multiQc && (
@@ -423,6 +467,12 @@ export function ModelHubModal(props: ModelHubProps) {
                   </span>
                 </div>
                 <img src={multiQc.url} alt="1080p-qc" style={{ width: '100%', marginTop: 6, borderRadius: 6 }} />
+              </div>
+            )}
+            {rigRun && (
+              <div className="oc-hub-tip" style={{ marginTop: 8, color: rigRun.grade === 'T1' || rigRun.grade === 'T2' ? '#69c78a' : '#ffb454' }}>
+                {t('hub.multiRigDone', { frames: rigRun.frames, sec: rigRun.seconds, changed: rigRun.changed, pass: rigRun.pass, cover: rigRun.cover, grade: rigRun.grade, mb: Math.round(rigRun.zipBytes / 1048576) })}
+                {rigRun.blockers.length > 0 && <span style={{ color: '#ff7875' }}> · {rigRun.blockers.join('; ')}</span>}
               </div>
             )}
             {multiSeq && (

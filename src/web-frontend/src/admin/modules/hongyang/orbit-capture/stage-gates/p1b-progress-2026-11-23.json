@@ -1,0 +1,79 @@
+{
+  "stage": "P1b",
+  "kind": "progress-evidence",
+  "date": "2026-11-23",
+  "status": "in-progress",
+  "note": "P1b 核心采集闭环已跑通（场景驱动 2 演员 → 480 帧 1080p → QC → ZIP → T1）；3D 舞台环境组与 3 演员/遮挡尚未完成，故不是 Gate 签核。",
+  "implemented": [
+    {
+      "item": "SceneDocument 驱动演员",
+      "files": [
+        "src/admin/modules/hongyang/orbit-capture/ModelHubModal.tsx",
+        "src/admin/modules/hongyang/orbit-capture/core/stagePlan.ts"
+      ],
+      "design": "粘贴专用测试场景 ID，读取 scenes 文档，按 stageActor 过滤演员；支持跳过统计"
+    },
+    {
+      "item": "多演员离屏 1080p 采集",
+      "files": [
+        "src/admin/modules/hongyang/orbit-capture/StageMultiViewport.tsx"
+      ],
+      "design": "WebGLRenderTarget + readPixels + 2D 合成 PNG；逐帧 analyzeBitmap 质检；渲染器内动画时间轴"
+    },
+    {
+      "item": "真实包围盒取景",
+      "design": "加载后按网格几何回传 center/radius，阵列距离 0.9 系数；解决按预估身高导致的裁头"
+    },
+    {
+      "item": "QC/ZIP/T1 复用",
+      "design": "复用 core/quality、core/zip、core/trainingGrade；24 机位/4 层/20 时刻/2s/10fps"
+    }
+  ],
+  "verified": {
+    "scene": {
+      "id": "16906c1e-19c8-41cd-b8e5-e4fa499bcfe9",
+      "name": "P1b-专用测试-2026-11-23",
+      "actors": 2,
+      "note": "新建专用测试场景，未使用现有场景"
+    },
+    "ui": {
+      "summary": "480 帧 · 142.8s · 时间维度 24/24 · 合格 100% · 覆盖 3.4~5.9% · T1 · ZIP 47MB",
+      "pageErrors": 0,
+      "evidence": "p1b-rig-480-1080.png"
+    },
+    "zip": {
+      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-480-1080.zip",
+      "sha256": "0181699fcfd631c1c40f0c0dddfbe3aa25037f2f098e0edf66fba88532a73264",
+      "sizeBytes": 49764771,
+      "frames": 480,
+      "cameras": 24,
+      "moments": 20,
+      "resolution": "1920x1080",
+      "fps": 10,
+      "qualityPassRatePct": 100,
+      "coveragePct": "3.4~5.9",
+      "minOverlapPct": 24.4,
+      "grade": "T1",
+      "blockers": [],
+      "audit": "verify-p1a-zip.mjs 16/16 PASS"
+    }
+  },
+  "notVerified": [
+    {
+      "item": "3D 舞台地面/灯光组",
+      "reason": "当前为纯色背景 + 基础三点光，未实现方案要求的 studio 地面/环境组"
+    },
+    {
+      "item": "3 演员同场与遮挡/性能",
+      "reason": "只验证 2 演员；3 演员的遮挡、内存与耗时未测"
+    },
+    {
+      "item": "StageCaptureAdapter 独立组件归位",
+      "reason": "场景读取/采集逻辑仍在 ModelHub + StageMultiViewport，未抽成方案点名的适配器文件"
+    }
+  ],
+  "rollback": {
+    "scope": "仅前端与专用测试场景；回退新增 UI/采集方法即可",
+    "db": "无表/列/迁移变更；专用测试场景可单独删除"
+  }
+}
