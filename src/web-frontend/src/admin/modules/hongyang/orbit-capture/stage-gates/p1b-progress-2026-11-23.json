@@ -276,10 +276,10 @@
         ]
       },
       "fullSuite": {
-        "tests": 1309,
+        "tests": 1311,
         "failed": 0,
         "date": "2026-11-23",
-        "note": "收官重跑 JSON 计数",
+        "note": "收官最终全量（含覆盖建议 2 条）",
         "typecheck": "tsc -b 0 错"
       },
       "build": {
@@ -369,13 +369,13 @@
       "date": "2026-11-23",
       "results": {
         "vitest": {
-          "tests": 1309,
+          "tests": 1311,
           "failed": 0
         },
         "tsc": "0 错",
         "viteBuild": "ok 14.27s",
         "backendStageJobs": "4/4",
-        "e2eSmoke": "PASS（覆盖 3/3、1080p QC 通过）",
+        "e2eSmoke": "PASS（3/3 覆盖、1080p QC、触边 0；覆盖建议改动后复跑）",
         "e2eSceneWrite": "PASS（Wave ×2、新上下文 localKeys=0、RESTORE 200）"
       },
       "notCoveredExternally": [
