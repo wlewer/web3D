@@ -7,6 +7,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import type { StageActorSlot } from './core/stagePlan';
 import { stageGroupBounds } from './core/stageGroup';
 import { HIDE_FLOOR_ON_CAPTURE, stageFloorSpec, stageLightSpec, type StageEnvInput } from './core/stageEnvironment';
+import { normalizeModelTransform, type ModelTransformLike } from './core/stageTransform';
 import { analyzeBitmap, frameVerdict, QUALITY_4D, type FrameQuality } from './core/quality';
 import type { CameraPose, CapturedFrame } from './core/types';
 
@@ -376,11 +377,17 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
             }
           }
           if (disposed) return;
-          obj.position.set(...a.position);
-          obj.rotation.set(...a.rotation);
-          obj.scale.setScalar(a.scale || 1);
-          obj.userData.__actorId = a.instanceId;
-          group.add(obj);
+          const mt = normalizeModelTransform(a.modelTransform as ModelTransformLike | null);
+          obj.position.set(...mt.position);
+          obj.rotation.set(...mt.rotation);
+          obj.scale.set(...mt.scale);
+          const holder = new THREE.Group();
+          holder.position.set(...a.position);
+          holder.rotation.set(...a.rotation);
+          holder.scale.setScalar(a.scale || 1);
+          holder.userData.__actorId = a.instanceId;
+          holder.add(obj);
+          group.add(holder);
         }
         fit();
         renderer.render(scene, camera);

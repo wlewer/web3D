@@ -44,6 +44,15 @@
         "ModelHubModal.tsx"
       ],
       "design": "场景读取、演员槽、环境、阵列位姿、覆盖校验收进独立适配器；模型中心只调 loadStageScene/buildStagePoses/stageCoverageFor；渲染仍由 StageMultiViewport 承担"
+    },
+    {
+      "item": "资产 modelTransform 生效",
+      "files": [
+        "StageMultiViewport.tsx",
+        "core/stageTransform.ts",
+        "core/stageTransform.test.ts"
+      ],
+      "design": "模型库的 position/rotation/scale 校正包裹在演员容器内，避免倒立/侧躺资产原样入采集；缺省恒等不变"
     }
   ],
   "verified": {
