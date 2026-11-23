@@ -49,7 +49,18 @@ export function pointInCamera(
   return Math.abs(y) <= tanV * 1.05 && Math.abs(x) <= tanH * 1.05;
 }
 
-/** 逐机位列出被覆盖的演员；任何演员 0 覆盖即 complete=false */
+/** 演员全身采样点：脚底/中心/头顶（position=脚底） */
+export function actorSamplePoints(a: StageActorSlot): [number, number, number][] {
+  const h = Math.max(0.1, a.heightM * Math.abs(a.scale || 1));
+  const [x, y, z] = a.position;
+  return [
+    [x, y + 0.02, z],
+    [x, y + h / 2, z],
+    [x, y + h, z],
+  ];
+}
+
+/** 同一机位必须同时看过脚底/中心/头顶，才算该演员被覆盖 */
 export function checkStageCoverage(
   actors: StageActorSlot[],
   cameras: { camId: string; pose: Pick<CameraPose, 'position' | 'target' | 'up'> }[],
@@ -60,7 +71,7 @@ export function checkStageCoverage(
   for (const a of actors) counts[a.instanceId] = 0;
   const perCamera = cameras.map((c) => {
     const covered = actors
-      .filter((a) => pointInCamera(c.pose, a.position, fovDeg, aspect))
+      .filter((a) => actorSamplePoints(a).every((pt) => pointInCamera(c.pose, pt, fovDeg, aspect)))
       .map((a) => a.instanceId);
     for (const id of covered) counts[id] += 1;
     return { camId: c.camId, covered };
