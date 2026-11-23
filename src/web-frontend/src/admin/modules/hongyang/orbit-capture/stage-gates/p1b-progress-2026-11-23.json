@@ -77,8 +77,8 @@
     },
     "zip": {
       "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-3actor-480-1080.zip",
-      "sha256": "81a45466f27e492b73baaf7862711b9407e9a97c755341684b8c81eb137605de",
-      "sizeBytes": 53966091,
+      "sha256": "f2cde9e88957c803832bc07e804d05bfc3ca81b33dddce34731fc10f4d8ce522",
+      "sizeBytes": 53966092,
       "frames": 480,
       "cameras": 24,
       "moments": 20,
@@ -89,7 +89,8 @@
       "minOverlapPct": 24.4,
       "grade": "T1",
       "blockers": [],
-      "audit": "verify-p1a-zip.mjs 16/16 PASS"
+      "audit": "verify-p1a-zip.mjs 16/16 PASS",
+      "reproducibility": "指标可复现（480/24/20/1080p/T1/QC100）；字节哈希每次会因动画采样浮点与 PNG 编码有 1–2 字节差异，哈希仅标识本次归档样本"
     },
     "environment": {
       "preview": "地面可见（p1b-multi-preview.png）",
