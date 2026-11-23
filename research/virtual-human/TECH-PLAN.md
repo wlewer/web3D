@@ -105,6 +105,7 @@ humanoid.glb/VRM (骨骼+蒙皮)
 - 队列：`stage_jobs.kind` 预留 `avatar_video`、`avatar_4d`；先不扩枚举，评审后加。
 - 存储：视频/权重/4D 包走对象存储或受控目录，禁止提交大文件到 Git。
 - 研究仓库：只浅克隆代码，不拉权重；清单见 [REPOS.md](./REPOS.md)。
+- 动作库许可决策：[ACTION-LIBRARY.md](./ACTION-LIBRARY.md)；FBX/BVH→GLB 脚本：`scripts/blender-motion-to-glb.py`（本机无 Blender，未实跑）。
 
 ## 5. 阶段与验收（V 系列，不占用 G0–G4 现有门禁）
 
