@@ -6,6 +6,14 @@ export interface HeightCheck {
   message?: string;
 }
 
+/** 让实际高度等于声明高度所需的相对缩放；异常值返回 null */
+export function scaleFixRatio(actualHeight: number, declaredHeight: number): number | null {
+  if (!Number.isFinite(actualHeight) || actualHeight <= 0 || !Number.isFinite(declaredHeight) || declaredHeight <= 0) return null;
+  const r = declaredHeight / actualHeight;
+  if (!Number.isFinite(r) || r < 0.05 || r > 20) return null;
+  return r;
+}
+
 export function checkActorHeight(actualHeight: number, declaredHeight: number, minRatio = 0.5, maxRatio = 2.0): HeightCheck {
   if (!Number.isFinite(actualHeight) || actualHeight <= 0 || !Number.isFinite(declaredHeight) || declaredHeight <= 0) {
     return { ok: true, ratio: 1 };

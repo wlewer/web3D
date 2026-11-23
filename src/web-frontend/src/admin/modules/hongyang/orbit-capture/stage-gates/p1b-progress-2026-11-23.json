@@ -118,6 +118,16 @@
         "ModelHubModal.tsx"
       ],
       "design": "按身高估直立盒，对“机位→演员采样点”线段做 AABB 相交；入镜但被其他演员挡住的不计入该机位覆盖。UI 显示遮挡对数与最少有效机位；ZIP metadata 写 occlusion 与逐帧 occluded_actors"
+    },
+    {
+      "item": "异单位资产一键校正",
+      "files": [
+        "core/actorPreflight.ts",
+        "core/actorPreflight.test.ts",
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "预检告警附带实测/声明身高，提供“按声明身高校正”（乘 declared/actual 缩放，仅本次预览，不改场景文档）"
     }
   ],
   "verified": {
@@ -229,7 +239,7 @@
       "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
     },
     "qaRegression": {
-      "tests": 164,
+      "tests": 166,
       "buildSec": 12.26,
       "qc": "1920x1080 覆盖3% 触边0 通过",
       "backend": "stage_jobs 4/4",
@@ -288,12 +298,21 @@
         "seconds": 123.4,
         "note": "端到端：UI 打包 → 下载 ZIP → 解析 metadata.json；临时下载未保留，故无字节哈希"
       }
+    },
+    "scaleFix": {
+      "result": "专用场景临时制造 0.5m 声明（实测 5.18m）→ 告警出现 → 点校正 → 告警消失、取景/覆盖重算；随后场景恢复 5.18 并读回校验",
+      "evidence": [
+        "shots/p1b-scale-warning.png",
+        "shots/p1b-scale-fixed.png"
+      ],
+      "tests": 2,
+      "restore": "PUT 后 GET 复读 heightM=5.18（version 9）"
     }
   },
   "notVerified": [
     {
       "item": "异单位外部动画资产",
-      "reason": "Fox 的资产单位/绑定尺度异常会使真实包围盒失真；需在入舞台时做显式尺度校正与预览验收"
+      "reason": "已提供“按声明身高校正 + 场景内预览”；真实 Fox 类资产尚未实测（本次用 RobotExpressive 制造失配验证按钮路径）"
     }
   ],
   "rollback": {

@@ -68,7 +68,7 @@ interface Props {
   /** 加载完成后回传每演员的 clip 清单（供 UI 选择动作） */
   onRuntimeInfo?: (r: StageRuntimeInfo[]) => void;
   /** 尺度/单位预检告警（不阻断） */
-  onActorWarnings?: (w: { instanceId: string; name: string; message: string }[]) => void;
+  onActorWarnings?: (w: { instanceId: string; name: string; message: string; actualHeightM?: number; declaredHeightM?: number }[]) => void;
   /** 动作取景：按当前 clip 的骨骼范围取景（防倒地/挥手裁切）；默认关，保持静态包围盒口径 */
   animatedFraming?: boolean;
 }
@@ -474,7 +474,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       try {
         const clipCounts: number[] = [];
         const loadErrors: string[] = [];
-        const actorWarnings: { instanceId: string; name: string; message: string }[] = [];
+        const actorWarnings: { instanceId: string; name: string; message: string; actualHeightM?: number; declaredHeightM?: number }[] = [];
         for (const a of actors) {
           // 单个演员失败不拖垮整组：跳过坏资产，其余演员照常取景/出帧
           try {
@@ -539,7 +539,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
             const actualHeight = box.isEmpty() ? 0 : box.max.y - box.min.y;
             const heightCheck = checkActorHeight(actualHeight, a.heightM);
             if (!heightCheck.ok && heightCheck.message) {
-              actorWarnings.push({ instanceId: a.instanceId, name: a.name, message: heightCheck.message });
+              actorWarnings.push({ instanceId: a.instanceId, name: a.name, message: heightCheck.message, actualHeightM: actualHeight, declaredHeightM: a.heightM });
             }
           } catch (e) {
             if (disposed) return;

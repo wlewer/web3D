@@ -27,6 +27,7 @@ import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
+import { scaleFixRatio } from './core/actorPreflight';
 import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
 import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
@@ -125,7 +126,7 @@ export function ModelHubModal(props: ModelHubProps) {
       return u?.id || 'anon';
     } catch { return 'anon'; }
   })();
-  const [multiWarnings, setMultiWarnings] = useState<{ instanceId: string; name: string; message: string }[]>([]);
+  const [multiWarnings, setMultiWarnings] = useState<{ instanceId: string; name: string; message: string; actualHeightM?: number; declaredHeightM?: number }[]>([]);
   const [rigRunBusy, setRigRunBusy] = useState(false);
   const [rigRun, setRigRun] = useState<{ frames: number; seconds: number; changed: number; pass: number; cover: string; grade: string; blockers: string[]; zipBytes: number } | null>(null);
   const [multiQc, setMultiQc] = useState<{ url: string; w: number; h: number; cover: number; blur: number; edge: number; ok: boolean; reasons: string[] } | null>(null);
@@ -388,7 +389,18 @@ export function ModelHubModal(props: ModelHubProps) {
               onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} onActorWarnings={setMultiWarnings} />
             {multiWarnings.length > 0 && (
               <div style={{ marginTop: 6, fontSize: 10.5, color: '#ffb454' }}>
-                {multiWarnings.map((w) => <div key={w.instanceId}>⚠ {w.name}: {w.message}</div>)}
+                {multiWarnings.map((w) => (
+                  <div key={w.instanceId} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>⚠ {w.name}: {w.message}</span>
+                    {!!w.actualHeightM && !!w.declaredHeightM && (
+                      <Button size="small" onClick={() => {
+                        const r = scaleFixRatio(w.actualHeightM!, w.declaredHeightM!);
+                        if (!r) return;
+                        setMultiActors((prev) => prev.map((a) => (a.instanceId === w.instanceId ? { ...a, scale: (a.scale || 1) * r } : a)));
+                      }}>{t('hub.multiFixScale')}</Button>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
             {multiRuntimes.length > 0 && (

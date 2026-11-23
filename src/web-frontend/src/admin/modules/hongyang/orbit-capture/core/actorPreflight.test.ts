@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkActorHeight } from './actorPreflight';
+import { checkActorHeight, scaleFixRatio } from './actorPreflight';
 
 describe('checkActorHeight', () => {
   it('比例在 0.5–2.0 内通过', () => {
@@ -20,5 +20,17 @@ describe('checkActorHeight', () => {
   it('非法值不告警', () => {
     expect(checkActorHeight(0, 1.8).ok).toBe(true);
     expect(checkActorHeight(1.8, NaN).ok).toBe(true);
+  });
+});
+
+describe('scaleFixRatio', () => {
+  it('偏大/偏小给出对应缩放', () => {
+    expect(scaleFixRatio(3.6, 1.8)).toBeCloseTo(0.5);
+    expect(scaleFixRatio(0.9, 1.8)).toBeCloseTo(2);
+  });
+  it('非法与极端值返回 null', () => {
+    expect(scaleFixRatio(0, 1.8)).toBeNull();
+    expect(scaleFixRatio(1.8, 0)).toBeNull();
+    expect(scaleFixRatio(0.01, 1.8)).toBeNull();
   });
 });
