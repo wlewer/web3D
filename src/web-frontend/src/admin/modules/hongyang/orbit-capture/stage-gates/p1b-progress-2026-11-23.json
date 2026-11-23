@@ -308,6 +308,11 @@
       ],
       "tests": 4,
       "note": "本机持久化（localStorage，按用户+场景），跨设备不同步；探针结束后已还原本地键与场景 heightM"
+    },
+    "assetsRegression": {
+      "result": "只读回归：GET /orbit-capture/profiles 200，7 个档案、其中 2 个保留 snapshot.work 作品绑定；profiles 作品绑订单测 5/5 通过",
+      "date": "2026-11-23",
+      "write": "未写入任何档案数据"
     }
   },
   "notVerified": [

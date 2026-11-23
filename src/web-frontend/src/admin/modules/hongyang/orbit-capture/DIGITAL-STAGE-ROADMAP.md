@@ -449,7 +449,7 @@ async function diagnoseWork(profileId: string) {
 - 验收：1 个 3D 舞台环境 + 2–3 演员同场 → 24 机位 / 480 帧 / T1 / 100%；
 - 风险：多实例渲染性能、内存、遮挡；必要时先降演员数或分辨率。
 
-> **P1b 技术进度（2026-11-23）**：专用测试场景 3 演员 → 24 机位×20 时刻 1920×1080、QC 100%、覆盖 4.0–6.5%、**T1**、159.2s/ZIP 51MB（独立审计 16/16）；`StageCaptureAdapter` 已归位（4 项单测）；地面/灯光组仅预览可见、出帧隐藏以保 QC 口径。G1b 仍待签核，不进入 P2；Fox 类异单位动画资产需入舞台前做显式尺度校正。证据：[stage-gates/gate-G1b-2026-11-23.json](./stage-gates/gate-G1b-2026-11-23.json)。
+> **P1b 技术进度（2026-11-23）**：专用测试场景 3 演员 → 24 机位×20 时刻 1920×1080、QC 100%、**T1**（Idle 142–164s / ZIP ≈50MB，含遮挡元数据）；`StageCaptureAdapter` 已归位（4 项单测）。动作取景为**显式开关**（默认关=静态包围盒，保持既有等级）；遮挡按机位写入 metadata（`occlusion` + 逐帧 `occluded_actors`）；异单位资产可“按声明身高校正”（本机保存，不改场景）。E2E 冒烟入库 `scripts/e2e/p1b-smoke.mjs`（含 480 帧打包与 ZIP 元数据断言）。G1b 为 Owner 单签**条件通过**，frontend/backend/qa 三方签核仍缺；真实 Fox 类资产尚未实测。证据：[stage-gates/p1b-progress-2026-11-23.json](./stage-gates/p1b-progress-2026-11-23.json)。
 
 > P1 总计 4–6 周；若只追求“先有舞台 Demo”，P1a 可独立交付。
 
