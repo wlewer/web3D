@@ -26,6 +26,7 @@ import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
+import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
 import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
 import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
@@ -110,6 +111,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
+  const [loadedSceneId, setLoadedSceneId] = useState('');
   const [sceneBusy, setSceneBusy] = useState(false);
   const [sceneNote, setSceneNote] = useState('');
   const [multiQcBusy, setMultiQcBusy] = useState(false);
@@ -352,7 +354,8 @@ export function ModelHubModal(props: ModelHubProps) {
                     setLoadedIds(null);
                     setMultiRuntimes([]);
                     setMultiEnv(scene.env);
-                    setMultiActors(scene.actors);
+                    setLoadedSceneId(sceneId.trim());
+                    setMultiActors(applyStageMotion(scene.actors, loadStageMotion(window.localStorage, sceneId.trim())));
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
                     setSceneNote(t('hub.multiSceneLoaded', { n: scene.actors.length, skipped: scene.skipped.length }));
                   } catch (e) {
@@ -376,6 +379,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       options={rt.clips.map((c) => ({ value: c.name, label: `${c.name} (${c.durationSec.toFixed(1)}s)` }))}
                       onChange={(v) => {
                         multiRef.current?.setActorClip(rt.instanceId, v);
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { clip: v });
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, clipName: v } : x)));
                       }} />
                     <InputNumber size="small" min={0} step={0.1} value={rt.startSec} style={{ width: 72 }}
@@ -383,6 +387,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       onChange={(v) => {
                         const startSec = Math.max(0, Number(v) || 0);
                         multiRef.current?.setActorTiming(rt.instanceId, { startSec });
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { startSec });
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, startSec } : x)));
                       }} />
                     <InputNumber size="small" min={0.1} max={4} step={0.1} value={rt.speed} style={{ width: 64 }}
@@ -390,6 +395,7 @@ export function ModelHubModal(props: ModelHubProps) {
                       onChange={(v) => {
                         const speed = Math.max(0.1, Number(v) || 1);
                         multiRef.current?.setActorTiming(rt.instanceId, { speed });
+                        saveStageActorMotion(window.localStorage, loadedSceneId, rt.instanceId, { speed });
                         setMultiRuntimes((prev) => prev.map((x) => (x.instanceId === rt.instanceId ? { ...x, speed } : x)));
                       }} />
                   </div>

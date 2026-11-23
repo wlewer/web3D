@@ -113,7 +113,8 @@
     "clipControl": {
       "result": "2 位骨骼演员分别显示 clip 列表（Dance 3.3s 等）；首演员切换 Dance→Death、start=0.5、speed=1.5 后 480 预览正常，时间维度 24/24",
       "evidence": "p1b-clip-controls.png",
-      "note": "展品无骨骼 clip，只列 2 位；改动不持久化"
+      "note": "不写场景文档、不进数据库；跨设备不同步",
+      "persistence": "按 sceneId+instanceId 写入 localStorage（oc.stageActorMotion.v1）；刷新后重新载入同一场景恢复 Death/start 0.5/speed 1.5"
     }
   },
   "notVerified": [
