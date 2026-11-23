@@ -61,6 +61,13 @@
 - 旧功能回归：3D 138 帧/1080p/ZIP 导出成功（测试档案已删除）
 - P1b 开工范围：StageCaptureAdapter 多实例；仍不改用户现有场景
 
+## 0.5 2026-11-23 Owner 签核 G1b + P2 任务队列
+
+- Owner 签核 G1b（条件通过），授权进入 P2；前端/后端/QA 书面签核待补
+- 新增 `stage_jobs` 表与 4 个 `/api/v1/stage-jobs` 接口：按用户隔离、queued/running 可取消
+- **新增 1 张表**，由 schema_sync 自动建；不改既有表/列；DDL/回滚见 DB-CHANGES §0.4
+- GPU 训练 Worker 未接入（本机无 ≥16GB 显存）；任务表先作为状态与失败码真源
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

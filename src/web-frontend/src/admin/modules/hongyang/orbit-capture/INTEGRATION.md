@@ -87,3 +87,17 @@
 - AI 演员复用 `POST /api/v1/generation/upload`、`GET /status/{uid}`、`GET /download/{uid}`；生成成功后的模型引用为 `ai_<uid>`。
 - **已知风险**：AI 演员 URL 指向生成下载接口，生成目录被清理后场景会失效；正式发布前应把采用的角色转存模型库（P1b/P2）。
 - 交接后仅在录制棚产出 4D 包；多演员同场仍属 P1b，未开工。
+
+## 九、数字舞台任务队列（P2）
+
+| 方法 | 路径 | 说明 |
+|:--|:--|:--|
+| POST | `/api/v1/stage-jobs` | 创建任务（kind=avatar），body：`input_url?`、`params?` |
+| GET | `/api/v1/stage-jobs?status=&limit=&offset=` | 当前用户任务列表（分页） |
+| GET | `/api/v1/stage-jobs/{id}` | 任务详情（非本人 404） |
+| POST | `/api/v1/stage-jobs/{id}/cancel` | 取消 queued/running；其余状态 409 |
+
+- 鉴权：`get_current_user`；严格按 `user_id` 隔离。
+- 状态机：queued → running → succeeded/failed；queued/running → cancelled。
+- 错误码：在后端写入稳定 `error_code`，前端与告警按码聚合。
+- GPU Worker 不在本仓库；任务表先作为进度/失败码真源，Worker 后续按表消费。

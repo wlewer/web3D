@@ -2,9 +2,9 @@
   "gate": "G1b",
   "name": "多演员 3D 舞台",
   "date": "2026-11-23",
-  "status": "pending-signoff",
-  "decision": "not-passed",
-  "summary": "P1b 技术验收已达成：专用测试场景 3 演员同场，480 帧/1920×1080/QC100%/T1，143–159s 出包；StageCaptureAdapter 已归位。尚缺 Owner/三方签核，故不放行 P2。",
+  "status": "conditional-pass",
+  "decision": "conditional-pass",
+  "summary": "Owner 于 2026-11-23 签核 G1b 并授权进入 P2；技术验收已闭合（3 演员/480 帧/1080p/QC100%/T1）。前端/后端/QA 书面签核待补。",
   "inputs": {
     "previousGate": "G1a conditional-pass (owner 2026-11-22)",
     "evidence": "p1b-progress-2026-11-23.json",
@@ -78,8 +78,7 @@
     }
   ],
   "blockers": [
-    "Owner 未签核 G1b",
-    "前端/后端/QA 书面签核未齐"
+    "前端/后端/QA 书面签核待补（Owner 已授权推进）"
   ],
   "rollback": {
     "scope": "仅前端 P1b 路径：StageCaptureAdapter / StageMultiViewport / ModelHub 多演员页签 / stageEnvironment",
@@ -87,7 +86,7 @@
     "legacy": "单模型录制与 Scene Composer 不受影响"
   },
   "approvers": {
-    "product": "pending",
+    "product": "approved 2026-11-23 (owner)",
     "frontend": "pending",
     "backend": "pending",
     "qa": "pending"

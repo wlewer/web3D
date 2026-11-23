@@ -30,6 +30,40 @@
 - **无新表 / 新列 / 新迁移 / 新环境变量**
 - 后端修复（仅代码）：生成接口 `created_by` 回退首个管理员；移除 `Model3D` 非法参数 `generation_engine`；`experimental.py` 的 dotenv 改为 `override=False`
 
+## 0.4 2026-11-23 P2 增量：stage_jobs 任务队列表
+
+- **新增 1 张表**：`stage_jobs`（视频角色等长任务状态机；queued/running/succeeded/failed/cancelled）
+- **新增 4 个接口**：`POST/GET /api/v1/stage-jobs`、`GET /api/v1/stage-jobs/{id}`、`POST /api/v1/stage-jobs/{id}/cancel`
+- 按 `user_id` 隔离；queued/running 可取消，其余状态取消返回 409
+- 由启动 `schema_sync` 自动建表；**不改既有表/列，不需要 Alembic**
+- GPU 训练 Worker 不在本仓库；本表先作为任务与失败码真源
+
+```sql
+CREATE TABLE stage_jobs (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL REFERENCES users(id),
+    kind VARCHAR(24) NOT NULL DEFAULT 'avatar',
+    status VARCHAR(16) NOT NULL DEFAULT 'queued',
+    progress INTEGER NOT NULL DEFAULT 0,
+    stage VARCHAR(32),
+    input_url VARCHAR(1024),
+    output_url VARCHAR(1024),
+    error_code VARCHAR(64),
+    message TEXT,
+    params_json TEXT,
+    result_json TEXT,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX ix_stage_jobs_user_id ON stage_jobs(user_id);
+CREATE INDEX ix_stage_jobs_status ON stage_jobs(status);
+CREATE INDEX ix_stage_jobs_user_status ON stage_jobs(user_id, status);
+```
+
+回滚：`DROP TABLE stage_jobs;`；不影响既有表与 P1 数据。
+
 ## 1. 表结构（PostgreSQL DDL）
 
 > 与 ORM `backend/app/models/orbit_capture.py` 一致；实际部署无需手工执行，启动自动建。

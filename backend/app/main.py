@@ -33,6 +33,7 @@ from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
 from app.api.v1 import template_packs as template_packs_router
 from app.api.v1 import orbit_capture as orbit_capture_router
+from app.api.v1 import stage_jobs as stage_jobs_router
 from app.core.redis_client import get_redis_manager
 from app.core.task_store import RedisTaskStore, MemoryTaskStore, set_task_store
 from app.core.rate_limiter import setup_rate_limiting
@@ -522,6 +523,7 @@ def create_application() -> FastAPI:
 
     # 3D/4D 录制棚跨设备档案 + 用户状态（orbit_capture_*，登录 + 归属隔离 + CAS）
     application.include_router(orbit_capture_router.router, prefix="/api/v1", tags=["3D/4D 录制棚"])
+    application.include_router(stage_jobs_router.router, prefix="/api/v1", tags=["数字舞台任务"])
 
     # 本地-远程同步端点（offline-first mobile sync，零破坏：仅新增）
     from app.api.v1 import sync as sync_router
@@ -821,14 +823,6 @@ def create_application() -> FastAPI:
         # ★ 运行时异常兜底采集：asyncio 任务里"没人 await"的异常也要进总控台
         #   （项目里已有 unawaited_coroutine 静态检查，这里是运行时的对应面）
         _install_asyncio_error_capture()
-
-        # ★ 2026-11-13：清理上次后端被强杀/重启时遗留的子进程（父进程已死的 splat-transform/探针浏览器）。
-        #   只动「父进程已死」的自家进程；定时任务在后端进程内运行，不受影响；普通浏览器绝不碰。
-        try:
-            from app.services import proc_guard
-            proc_guard.startup_sweep(delay=15)
-        except Exception as _e:  # noqa: BLE001
-            logger.warning(f"[Startup] 孤儿进程清理未启用：{_e}")
 
         # 注册租户查询自动过滤器
         install_tenant_filter()

@@ -41,3 +41,6 @@ from app.models.orbit_capture import OrbitCaptureProfile, OrbitCaptureUserState 
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()
+
+# 数字舞台任务队列（P2）；遗漏 import 会导致 schema_sync 不建表
+from app.models.stage_job import StageJob  # noqa: F401
