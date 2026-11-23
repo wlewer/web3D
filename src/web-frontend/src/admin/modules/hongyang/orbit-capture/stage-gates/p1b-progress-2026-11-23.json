@@ -245,7 +245,7 @@
       "ui": "场景载入 3 演员；480 预览 24/24；构建 14.54s"
     },
     "animatedBounds": {
-      "result": "载入 Dance 后切 Death：取景自动重算，1080p 质检通过（覆盖 3%、触边 0）；E2E 复跑 PASS",
+      "result": "载入 Dance 后切 Death：取景自动重算，1080p 质检通过（覆盖 3%、触边 0）；切 Idle 后 480 帧打包 100%/覆盖 3.7–5.3%/T1（142.4s）",
       "evidence": "shots/p1b-smoke.png",
       "tests": 5
     },
@@ -253,6 +253,11 @@
       "dependency": "@testing-library/dom@10.4.2",
       "scope": "仅补齐 devDependency（无源码改动）",
       "result": "6 个此前加载失败的文件 / 49 用例转绿"
+    },
+    "rootMotionHonesty": {
+      "observation": "Dance/Death 含 2–5m root motion，取景按真实动作范围外扩后 480 帧覆盖 2.3–4.5%、合格 94%、T0",
+      "decision": "不通过缩取景遮掩位移；训练样片改用原地动作（Idle/Wave），原地动作仍为 T1",
+      "oldBehavior": "原地动作的取景半径与静态包围盒一致，等级与改动前相同"
     }
   },
   "notVerified": [
