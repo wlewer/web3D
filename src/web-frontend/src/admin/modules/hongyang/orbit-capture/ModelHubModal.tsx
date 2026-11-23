@@ -14,7 +14,7 @@
  *   - 黄蓝语义：蓝=当前/主操作，黄=采集语义；本弹窗是模型选择，主色蓝。
  */
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Modal, Input, InputNumber, Button, Spin, Empty, Tooltip, Select, message } from 'antd';
+import { Modal, Input, InputNumber, Button, Spin, Empty, Tooltip, Select, Checkbox, message } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
   PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined, TeamOutlined,
@@ -111,6 +111,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiActors, setMultiActors] = useState<StageActorSlot[]>(MULTI_DEMO_ACTORS);
   const [multiBounds, setMultiBounds] = useState<{ center: [number, number, number]; radius: number } | null>(null);
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
+  const [multiAnimFraming, setMultiAnimFraming] = useState(false);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -379,7 +380,7 @@ export function ModelHubModal(props: ModelHubProps) {
             </div>
             {sceneNote && <div className="oc-hub-tip" style={{ marginBottom: 6 }}>{sceneNote}</div>}
             <StageMultiViewport ref={multiRef} actors={multiActors} width={480} height={270}
-              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv}
+              onError={(m) => setMultiErr(m)} onBounds={setMultiBounds} env={multiEnv} animatedFraming={multiAnimFraming}
               onLoadedActors={setLoadedIds} onRuntimeInfo={setMultiRuntimes} onActorWarnings={setMultiWarnings} />
             {multiWarnings.length > 0 && (
               <div style={{ marginTop: 6, fontSize: 10.5, color: '#ffb454' }}>
@@ -401,6 +402,11 @@ export function ModelHubModal(props: ModelHubProps) {
                 ))}
               </div>
             )}
+            <div style={{ marginTop: 6 }}>
+              <Checkbox checked={multiAnimFraming} onChange={(e) => setMultiAnimFraming(e.target.checked)}>
+                <span style={{ fontSize: 11, color: '#bfbfbf' }} title={t('hub.multiAnimFramingTip')}>{t('hub.multiAnimFraming')}</span>
+              </Checkbox>
+            </div>
             {multiRuntimes.length > 0 && (
               <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {multiRuntimes.map((rt) => (

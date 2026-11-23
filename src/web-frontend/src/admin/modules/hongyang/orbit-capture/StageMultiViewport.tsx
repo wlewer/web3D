@@ -69,12 +69,14 @@ interface Props {
   onRuntimeInfo?: (r: StageRuntimeInfo[]) => void;
   /** 尺度/单位预检告警（不阻断） */
   onActorWarnings?: (w: { instanceId: string; name: string; message: string }[]) => void;
+  /** 动作取景：按当前 clip 的骨骼范围取景（防倒地/挥手裁切）；默认关，保持静态包围盒口径 */
+  animatedFraming?: boolean;
 }
 
 const MESH_FORMATS = new Set(['glb', 'gltf', 'obj']);
 
 export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function StageMultiViewport(
-  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors, onRuntimeInfo, onActorWarnings },
+  { actors, width = 480, height = 270, fovDeg = 50, onError, onBounds, env, onLoadedActors, onRuntimeInfo, onActorWarnings, animatedFraming = false },
   ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -433,8 +435,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     };
 
     const fit = () => {
-      // 静态网格只反映绑定姿态；倒地/挥手会把骨骼伸出盒外，按当前 clip 采样并入取景
-      const animated = sampleAnimatedBounds();
+      // 静态网格只反映绑定姿态；开关开启时按当前 clip 采样骨骼，防倒地/挥手裁切
+      const animated = animatedFraming ? sampleAnimatedBounds() : null;
       // 只统计 Mesh 几何：setFromObject 会把骨骼/空节点算进来，导致主体过小
       const box = new THREE.Box3();
       if (animated) box.union(animated);
@@ -602,7 +604,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
     };
     // actors 变化即重建（预览用，非高频）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actors]);
+  }, [actors, animatedFraming]);
 
   useEffect(() => {
     const light = stageLightSpec(env?.lightingPreset);

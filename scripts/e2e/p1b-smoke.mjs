@@ -43,7 +43,6 @@ await ctx.addInitScript(({ token, user }) => {
 }, { token, user });
 const page = await ctx.newPage();
 const errors = [];
-page.on('console', (m) => { if ((m.text().startsWith('[fit]') || m.text().startsWith('[bones]'))) console.log('CONSOLE', m.text()); });
 page.on('pageerror', (e) => errors.push(String(e).slice(0, 200)));
 
 try {
@@ -83,15 +82,25 @@ try {
   }
   if (!/全身覆盖\s*3\/3/.test(text)) fail('full-body coverage != 3/3');
   if ((await selects.count()) < 2) fail('no animated actor clip selects');
+  if (process.env.ANIM === '1') {
+    await page.evaluate(() => {
+      const label = [...document.querySelectorAll('.oc-hub-multi label')].find((x) => (x.textContent || '').includes('动作取景'));
+      label?.click();
+    });
+    await sleep(2500);
+  }
   const before = (await selects.first().textContent()) || '';
-  await selects.first().click();
-  await sleep(300);
-  const optWalking = page.locator('.ant-select-item-option').filter({ hasText: 'Walking' });
-  if (await optWalking.count()) await optWalking.first().click();
-  else await page.locator('.ant-select-item-option').nth(1).click();
-  await sleep(400);
-  const after = (await selects.first().textContent()) || '';
-  if (after === before) fail('clip did not change');
+  let after = before;
+  if (process.env.KEEP_CLIP !== '1') {
+    await selects.first().click();
+    await sleep(300);
+    const optWalking = page.locator('.ant-select-item-option').filter({ hasText: 'Walking' });
+    if (await optWalking.count()) await optWalking.first().click();
+    else await page.locator('.ant-select-item-option').nth(1).click();
+    await sleep(400);
+    after = (await selects.first().textContent()) || '';
+    if (after === before) fail('clip did not change');
+  }
 
   await page.evaluate(() => {
     const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').replace(/\s+/g, '').includes('1080p质检'));
@@ -109,12 +118,14 @@ try {
   if (!qc.includes('1920×1080')) fail('QC frame not 1920x1080');
   if (!qc.includes('质检通过')) fail(`QC not passed: ${qc}`);
   if (process.env.PACK === '1') {
-    // 480 帧样片用原地动作（Idle），避免舞蹈 root motion 把演员带出取景导致覆盖掉档
-    await page.evaluate(() => {
-      const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').trim() === 'Idle');
-      btn?.click();
-    });
-    await sleep(1200);
+    if (process.env.KEEP_CLIP !== '1') {
+      // 480 帧样片用原地动作（Idle），避免位移动作把演员带出取景导致覆盖掉档
+      await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').trim() === 'Idle');
+        btn?.click();
+      });
+      await sleep(1200);
+    }
     await page.evaluate(() => {
       const btn = [...document.querySelectorAll('.oc-hub-multi button')].find((x) => (x.textContent || '').replace(/\s+/g, '').includes('1080p打包'));
       btn?.click();

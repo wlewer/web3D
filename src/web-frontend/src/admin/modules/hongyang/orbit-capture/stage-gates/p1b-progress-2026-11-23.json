@@ -102,10 +102,11 @@
       "item": "动作范围包围盒",
       "files": [
         "StageMultiViewport.tsx",
+        "ModelHubModal.tsx",
         "core/animBounds.ts",
         "core/animBounds.test.ts"
       ],
-      "design": "按当前 clip 采样 9 个时刻的骨骼世界坐标并入静态包围盒（外扩 0.1m）；切换动作后自动重算并回传包围盒，倒地/跳跃动作不被裁切"
+      "design": "动作取景为显式开关（默认关=静态包围盒，保持既有等级）；开启后按当前 clip 采样骨骼范围并在切动作时重算，防倒地/挥手裁切"
     }
   ],
   "verified": {
@@ -245,7 +246,7 @@
       "ui": "场景载入 3 演员；480 预览 24/24；构建 14.54s"
     },
     "animatedBounds": {
-      "result": "载入 Dance 后切 Death：取景自动重算，1080p 质检通过（覆盖 3%、触边 0）；切 Idle 后 480 帧打包 100%/覆盖 3.7–5.3%/T1（142.4s）",
+      "result": "默认关：Dance 480 帧 100%/覆盖 3.2–5.3%/T1；开启后切 Death：1080p 质检通过（覆盖 3%、触边 0）",
       "evidence": "shots/p1b-smoke.png",
       "tests": 5
     },
@@ -255,9 +256,9 @@
       "result": "6 个此前加载失败的文件 / 49 用例转绿"
     },
     "rootMotionHonesty": {
-      "observation": "Dance/Death 含 2–5m root motion，取景按真实动作范围外扩后 480 帧覆盖 2.3–4.5%、合格 94%、T0",
-      "decision": "不通过缩取景遮掩位移；训练样片改用原地动作（Idle/Wave），原地动作仍为 T1",
-      "oldBehavior": "原地动作的取景半径与静态包围盒一致，等级与改动前相同"
+      "observation": "大幅动作（倒地/大跨步）按真实动作范围取景会把 480 帧覆盖压到 2.3–4.5%、94%、T0",
+      "decision": "不缩小取景遮掩；动作取景改为显式 opt-in，默认行为与改动前一致（Dance 480 帧 T1/100%）",
+      "oldBehavior": "默认静态包围盒口径未变"
     }
   },
   "notVerified": [
