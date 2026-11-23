@@ -30,7 +30,7 @@ export const STATUS_META: Record<PlanStatus, { label: string; color: string; dot
 const STORE_KEY = 'admin_work_plan_v1';
 const STORE_VERSION_KEY = 'admin_work_plan_version';
 /** 内置计划有新增任务时 +1：旧本地计划会按 id 补齐缺失项，用户改过的任务不受影响 */
-const STORE_VERSION = 13;
+const STORE_VERSION = 14;
 const LEGACY_TODO_KEY = 'admin_work_todos_v1';
 
 /** 订阅者：TodoCard 与 CalendarCard 各自实例，写入后同步刷新 */
@@ -152,6 +152,26 @@ export function buildStagePlan(base: Dayjs): PlanTask[] {
       '同一模型两轮训练，比较缺陷率与素材变化。', '目标缺陷下降 ≥30% 或证明不可归因',),
     mk('p4-gate', 'G4 Gate Report 签核', 'P4 自动调优', d(26), 'red', 'G4',
       '只有闭环有效才进入持续优化。', '两轮报告 + 建议台账 + Gate Report',),
+
+    // 独立功能：虚拟人 · 动作库 · 4D 闭环（不占 G0–G4 阶段门槛）
+    mk('vh-plan', '虚拟人技术路线与候选清单', '虚拟人 · 动作库', d(0), 'green', 'V0',
+      'LongCat=2D 视频非骨骼；优先 rigged humanoid+动作库走现有 T1；GPU 云端另立 V2/V3。见 research/virtual-human/TECH-PLAN.md。', '方案与候选清单入册；许可风险明列'),
+    mk('vh-lib', '动作库选型与许可审查', '虚拟人 · 动作库', d(0), 'red', 'V1',
+      'CMU-FBX/BONES-SEED/StayStill/口播手势库；先许可后引入，禁止默认使用非商用资产。', '≥3 个库许可结论；可商用清单'),
+    mk('vh-rig', '统一人体骨骼与肉体规范', '虚拟人 · 动作库', d(1), 'red', 'V1',
+      'SOMA-X/Anny/VRM/glTF 统一骨骼命名、尺度、朝向；入舞台前显式校正。', '1 个人形 GLB 入舞台：尺度/朝向/贴地正确'),
+    mk('vh-clip', '每演员动作 clip 与时间偏移', '虚拟人 · 动作库', d(1), 'red', 'V1',
+      '当前渲染器每演员只播第一段 clip；需支持 clip/startSec/speed。', '3 演员各播不同动作；帧差异可证'),
+    mk('vh-convert', 'BVH/FBX→glTF 转换管线', '虚拟人 · 动作库', d(2), 'red', 'V1',
+      'Blender headless 批量转换，保留 clip 名/时长/帧率。', '3 个动作转换后 clip 元数据正确'),
+    mk('vh-accept', '动作库驱动 4D T1 包', '虚拟人 · 动作库', d(3), 'red', 'V1',
+      '复用现有 24 机位 480 帧管线，验证动作差异与 T1。', '1–3 演员×2–3 动作：1080p/T1/QC100'),
+    mk('vh-longcat', 'LongCat 云 Worker（2D）', '虚拟人 · 动作库', d(4), 'red', 'V2',
+      '照片+音频→2D 说话视频；≥24GB GPU；接 stage_jobs kind=avatar_video。', '10s 音频→可播视频；成本/失败码可见；不冒充 4D'),
+    mk('vh-4d', '视频→4D 重建接入', '虚拟人 · 动作库', d(6), 'red', 'V3',
+      '4DAnyone/EmbodMocap/GaussianAvatar；43GB 级显存，先 2–5s。', '多视角一致；T1/T2；GPU 成本记录'),
+    mk('vh-gate', '虚拟人闭环评审', '虚拟人 · 动作库', d(8), 'red', 'V1',
+      '方案/许可/样片/成本四项齐全才进入规模化。', '文档 + T1 样片 + 许可结论 + 三方评审',),
   ];
 }
 

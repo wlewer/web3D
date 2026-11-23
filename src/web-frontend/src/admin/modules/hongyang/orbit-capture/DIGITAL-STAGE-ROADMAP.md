@@ -699,3 +699,12 @@ POST /api/v1/works
 | 8 | P1b | 队列骨架（可选） | `backend/app/workers/*` | 任务可排队/查询/取消 |
 
 > 原则：P1 不新增数据库表；P2 起才引入 `stage_jobs` / `trained_works`。任何提前建表都必须单独评审并补迁移/回滚。
+
+---
+
+## 17. 虚拟人 / 动作库（独立功能，不占 G0–G4 门禁）
+
+- 技术路线与候选清单：[research/virtual-human/TECH-PLAN.md](../../../../../../../research/virtual-human/TECH-PLAN.md)
+- 核心判断：LongCat 是音频驱动 **2D** 数字人视频，不是带骨骼的 3D 资产；最快闭环是「rigged humanoid + 动作库 → 现有 24 机位 T1」。
+- 阶段：V1 动作库/clip → V2 LongCat 云 2D → V3 视频→4D 重建；均需单独许可与 GPU 评审。
+- 仪表盘待办已入册：阶段「虚拟人 · 动作库」。
