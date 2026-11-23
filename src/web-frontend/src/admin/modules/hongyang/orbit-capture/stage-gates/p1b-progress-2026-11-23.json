@@ -35,6 +35,15 @@
         "core/stageEnvironment.ts"
       ],
       "design": "环境 preset 映射（studio/stage/outdoor/none + training/showcase/dramatic）；预览可见地面，出帧时隐藏以免污染训练 QC 口径"
+    },
+    {
+      "item": "StageCaptureAdapter 归位",
+      "files": [
+        "StageCaptureAdapter.tsx",
+        "StageCaptureAdapter.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "场景读取、演员槽、环境、阵列位姿、覆盖校验收进独立适配器；模型中心只调 loadStageScene/buildStagePoses/stageCoverageFor；渲染仍由 StageMultiViewport 承担"
     }
   ],
   "verified": {
@@ -71,10 +80,6 @@
     }
   },
   "notVerified": [
-    {
-      "item": "StageCaptureAdapter 独立组件归位",
-      "reason": "场景读取/采集逻辑仍在 ModelHub + StageMultiViewport，未抽成方案点名的适配器文件"
-    },
     {
       "item": "异单位外部动画资产",
       "reason": "Fox 的资产单位/绑定尺度异常会使真实包围盒失真；需在入舞台时做显式尺度校正与预览验收"

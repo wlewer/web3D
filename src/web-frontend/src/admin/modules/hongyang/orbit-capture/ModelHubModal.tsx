@@ -23,10 +23,9 @@ import { axiosInstance } from '@/admin/core/providers';
 import { buildApiUrl } from '@/utils/apiConfig';
 import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import { StageMultiViewport, type StageMultiHandle } from './StageMultiViewport';
-import { planStageActors, type StageActorSlot } from './core/stagePlan';
-import { stageGroupBounds, stageRigDistance } from './core/stageGroup';
-import { defaultRig, rigPoseList } from './core/rig';
-import { checkStageCoverage } from './core/stageCoverage';
+import { type StageActorSlot } from './core/stagePlan';
+import { defaultRig } from './core/rig';
+import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { buildQualityReport, reportSummary, QUALITY_4D } from './core/quality';
 import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
@@ -224,22 +223,10 @@ export function ModelHubModal(props: ModelHubProps) {
     }
   };
 
-  const demoPoses = () => {
-    const bounds = multiBounds ?? stageGroupBounds(multiActors);
-    if (!bounds) return [];
-    const rig = defaultRig();
-    return rigPoseList(rig, { center: bounds.center, radius: bounds.radius }, stageRigDistance({ center: bounds.center, radius: bounds.radius }, 50, 16 / 9, 0.9))
-      .map(({ camId, pose }) => ({ camId, position: pose.position, target: pose.target }));
-  };
+  const demoPoses = () => buildStagePoses(multiActors, multiBounds);
   const demoCov = (() => {
     const poses = demoPoses();
-    return poses.length
-      ? checkStageCoverage(
-        multiActors,
-        poses.map((p) => ({ camId: p.camId, pose: { position: p.position, target: p.target, up: [0, 1, 0] as [number, number, number] } })),
-        50, 16 / 9,
-      )
-      : null;
+    return poses.length ? stageCoverageFor(multiActors, poses) : null;
   })();
 
   const TABS: { key: HubTab; label: string; icon: React.ReactNode }[] = [
@@ -355,20 +342,13 @@ export function ModelHubModal(props: ModelHubProps) {
                 setSceneNote(''); setSceneBusy(true);
                 void (async () => {
                   try {
-                    const token = (() => { try { return localStorage.getItem('access_token'); } catch { return null; } })();
-                    const res = await fetch(buildApiUrl(`/api/v1/scenes/${encodeURIComponent(sceneId.trim())}`), {
-                      headers: token ? { Authorization: `Bearer ${token}` } : {},
-                    });
-                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                    const payload = await res.json();
-                    const plan = planStageActors(payload?.data ?? payload);
-                    if (!plan.actors.length) throw new Error(t('hub.multiSceneEmpty'));
+                    const scene = await loadStageScene(sceneId);
+                    if (!scene.actors.length) throw new Error(t('hub.multiSceneEmpty'));
                     setMultiBounds(null);
-                    const stageEnv = (payload?.data ?? payload)?.data?.stage?.environment;
-                    setMultiEnv(stageEnv ? { floor: stageEnv.floor, lightingPreset: stageEnv.lightingPreset } : undefined);
-                    setMultiActors(plan.actors);
+                    setMultiEnv(scene.env);
+                    setMultiActors(scene.actors);
                     setMultiImg(''); setMultiCams([]); setMultiSeq(null);
-                    setSceneNote(t('hub.multiSceneLoaded', { n: plan.actors.length, skipped: plan.skipped.length }));
+                    setSceneNote(t('hub.multiSceneLoaded', { n: scene.actors.length, skipped: scene.skipped.length }));
                   } catch (e) {
                     setSceneNote(`${t('hub.multiSceneFail')}: ${(e as Error).message}`);
                   } finally {
