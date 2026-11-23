@@ -35,10 +35,10 @@
     "temporalChangedCams": "24/24",
     "trainingGrade": "T1",
     "blockers": [],
-    "elapsedSec": 159.2,
-    "zipBytes": 53966090,
-    "zipSha256": "bcc9a250dd15f7c9d7a540c9a73f22e2be3645054c64aa148e87edc1fb24c4ef",
-    "zipAudit": "verify-p1a-zip.mjs 16/16 PASS"
+    "elapsedSec": 159.7,
+    "zipBytes": 53966091,
+    "zipSha256": "81a45466f27e492b73baaf7862711b9407e9a97c755341684b8c81eb137605de",
+    "zipAudit": "verify-p1a-zip.mjs 16/16 PASS (regenerated after modelTransform fix)"
   },
   "checks": [
     {

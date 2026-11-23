@@ -63,14 +63,14 @@
       "note": "新建专用测试场景；2×RobotExpressive + 展品。曾试 Fox，资产单位异常导致包围盒失真，未采用（需显式尺度校正）"
     },
     "ui": {
-      "summary": "3 演员 · 480 帧 · 159.2s · 时间维度 24/24 · 合格 100% · 覆盖 4.0~6.5% · T1 · ZIP 51MB",
+      "summary": "3 演员 · 480 帧 · 159.7s · 时间维度 24/24 · 合格 100% · 覆盖 4.0~6.5% · T1 · ZIP 51MB",
       "pageErrors": 0,
       "evidence": "p1b-rig-480-1080.png"
     },
     "zip": {
       "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-3actor-480-1080.zip",
-      "sha256": "bcc9a250dd15f7c9d7a540c9a73f22e2be3645054c64aa148e87edc1fb24c4ef",
-      "sizeBytes": 53966090,
+      "sha256": "81a45466f27e492b73baaf7862711b9407e9a97c755341684b8c81eb137605de",
+      "sizeBytes": 53966091,
       "frames": 480,
       "cameras": 24,
       "moments": 20,
