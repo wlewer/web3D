@@ -44,6 +44,8 @@ export interface StageMultiHandle {
   setActorTiming: (instanceId: string, timing: { startSec?: number; speed?: number }) => void;
   captureRigSequence: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts: { moments: number; fps: number; width: number; height: number }) => Promise<{ frames: CapturedFrame[]; elapsedMs: number; changedCams: number; clipDurationSec: number }>;
   captureStillRT: (pose: { position: [number, number, number]; target: [number, number, number] }, width: number, height: number) => Promise<{ blob: Blob; quality: FrameQuality; verdict: { ok: boolean; reasons: string[] }; width: number; height: number }>;
+  /** 导出已知机位 + 网格点云（合成素材直训用，跳过 COLMAP 自估） */
+  exportRigData: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts?: { maxPoints?: number; width?: number; height?: number; fovDeg?: number }) => { images: { name: string; position: [number, number, number]; target: [number, number, number]; up: [number, number, number] }[]; points: { xyz: number[]; rgb: number[] }; width: number; height: number; fovDeg: number };
   /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
   captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
   /** 多机位 × 多时刻序列；用首末帧差异机位数判断时间维度是否真实 */
@@ -291,6 +293,51 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         r.setRenderTarget(null);
         r.render(scene, cam);
       }
+    },
+    exportRigData: (poses, opts) => {
+      const maxPoints = Math.max(1000, Math.min(50000, opts?.maxPoints ?? 20000));
+      const scene = sceneRef.current;
+      const group = groupRef.current;
+      if (!scene || !group) throw new Error('场景未就绪');
+      group.updateMatrixWorld(true);
+      const xyz: number[] = [];
+      const rgb: number[] = [];
+      const v = new THREE.Vector3();
+      const c = new THREE.Color();
+      const meshes: { geo: THREE.BufferGeometry; mat: THREE.Material | THREE.Material[]; obj: THREE.Object3D }[] = [];
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry) return;
+        meshes.push({ geo: mesh.geometry, mat: mesh.material as THREE.Material | THREE.Material[], obj: mesh });
+      });
+      const totalVerts = meshes.reduce((n, m) => n + (m.geo.attributes.position?.count || 0), 0) || 1;
+      const stride = Math.max(1, Math.floor(totalVerts / maxPoints));
+      let emitted = 0;
+      for (const m of meshes) {
+        const pos = m.geo.attributes.position;
+        if (!pos) continue;
+        const colAttr = m.geo.attributes.color;
+        const baseMat = Array.isArray(m.mat) ? m.mat[0] : m.mat;
+        const baseColor = (baseMat as unknown as { color?: THREE.Color })?.color ?? new THREE.Color(0.8, 0.8, 0.8);
+        for (let i = 0; i < pos.count && emitted < maxPoints; i += stride) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(m.obj.matrixWorld);
+          xyz.push(+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5));
+          if (colAttr && colAttr.count > i) {
+            c.setRGB(colAttr.getX(i), colAttr.getY(i), colAttr.getZ(i));
+          } else {
+            c.copy(baseColor);
+          }
+          rgb.push(Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255));
+          emitted += 1;
+        }
+      }
+      return {
+        images: poses.map((p) => ({ name: `${p.camId}.png`, position: p.position, target: p.target, up: [0, 1, 0] as [number, number, number] })),
+        points: { xyz, rgb },
+        width: opts?.width ?? 1920,
+        height: opts?.height ?? 1080,
+        fovDeg: opts?.fovDeg ?? fovDeg,
+      };
     },
     captureCameras: async (poses, w, h) => {
       const r = rendererRef.current;

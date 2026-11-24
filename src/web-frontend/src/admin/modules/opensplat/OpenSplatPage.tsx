@@ -488,6 +488,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const [aiEnabled, setAiEnabled] = useState(cached.current?.aiEnabled ?? true);
   const [aiEarlyStop, setAiEarlyStop] = useState(cached.current?.aiEarlyStop ?? true);
   const [aiImageFilter, setAiImageFilter] = useState(cached.current?.aiImageFilter ?? true);
+  // 录制棚导入包（帧+已知机位已在服务端）：提交时走 import_uid，不再二次上传
+  const [orbitImport, setOrbitImport] = useState<{ uid: string; hasPoses: boolean } | null>(null);
   const [aiParamAdvisor, setAiParamAdvisor] = useState(cached.current?.aiParamAdvisor ?? false);
   const [aiInfo, setAiInfo] = useState<any>(null);
 
@@ -732,6 +734,19 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             }
           }
         } catch { /* 忽略，回退到后端接口 */ }
+        // 录制棚导入包：orbit_xxx 走 generation 的导入接口（非视频抽帧任务）
+        if (fr.length === 0 && tid.startsWith('orbit_')) {
+          const resp = await fetch(buildApiUrl(`/api/v1/generation/opensplat/imports/${tid}`));
+          if (!resp.ok) {
+            message.error(`录制导入包不存在或已清理（HTTP ${resp.status}），请在录制棚重新点「导入训练」`);
+            return;
+          }
+          const payload = await resp.json();
+          setOrbitImport({ uid: tid, hasPoses: !!payload?.data?.hasPoses });
+          fr = ((payload?.data?.frames || []) as any[]).map((f: any) => ({
+            name: f.name, url: f.url, matted_url: null, dropped: false, angle_deg: f.angle_deg,
+          }));
+        }
         // 回退：从后端接口拉取（后端帧无 dropped 字段，需按 excludedIds 过滤）
         if (fr.length === 0) {
           const resp = await fetch(buildApiUrl(`/api/v1/media/tasks/${tid}`));
@@ -775,6 +790,12 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           }
         }
         if (loaded.length > 0) {
+          // 渲染素材（录制棚导入）整图拉普拉斯方差天然低于照片阈值（实测 16.0 < 30），
+          // 用照片模糊筛选会全数误杀；导入这类帧时自动关闭该开关并说明原因。
+          if (tid.startsWith('orbit_')) {
+            setAiImageFilter(false);
+            message.info('导入的是录制棚渲染帧，已自动关闭「照片模糊筛选」（渲染图纹理平滑，按照片阈值会全数误判）');
+          }
           setFiles(loaded);
           if (loaded.length < 8) {
             message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
@@ -894,7 +915,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   };
 
   const startGeneration = async () => {
-    if (files.length === 0) {
+    if (files.length === 0 && !orbitImport?.hasPoses) {
       message.warning(tf('请先上传图片或视频'));
       return;
     }
@@ -908,7 +929,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     }
     // 高斯生成需 ≥8 张不同视角图（来自 video-imgs 抽帧导入时也遵循此要求）
     const imageCount = files.filter(f => f.type.startsWith('image')).length;
-    if (imageCount > 0 && imageCount < 8) {
+    const useImport = !!orbitImport?.hasPoses && files.length > 0 && files.every((f) => f.name.startsWith('cam_'));
+    if (!useImport && imageCount > 0 && imageCount < 8) {
       message.warning(
         `当前仅 ${imageCount} 张图片。高斯生成需上传 ≥8 张照片（建议 8~30 张），图片越多视角越全，重建质量越高。`
       );
@@ -920,7 +942,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     setProgress(8);
 
     const form = new FormData();
-    files.forEach((f) => form.append('files', f));
+    if (!useImport) files.forEach((f) => form.append('files', f));
+    else form.append('import_uid', orbitImport!.uid);
     form.append('device', device);
     form.append('num_threads', String(numThreads));
     form.append('max_image_size', String(maxImageSize));

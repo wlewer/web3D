@@ -1,0 +1,50 @@
+/**
+ * 训练日志体检：把 COLMAP + openSplat 日志折成「录制有效度」判据。
+ * 用法：node scripts/analyze-training-log.mjs <uid|日志路径>
+ * 输出：控制台摘要 + .workbuddy/training-audit-<uid>.json
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const arg = process.argv[2];
+if (!arg) { console.error('usage: node scripts/analyze-training-log.mjs <uid|log-path>'); process.exit(2); }
+const logPath = arg.endsWith('.log') ? arg : path.join('backend', 'logs', 'opensplat', `${arg}.log`);
+if (!fs.existsSync(logPath)) { console.error(`log not found: ${logPath}`); process.exit(1); }
+const text = fs.readFileSync(logPath, 'utf8');
+const uid = path.basename(logPath).replace(/\.log$/, '');
+
+const num = (re) => {
+  const m = [...text.matchAll(re)];
+  return m.length ? Number(m[m.length - 1][1].replace(/,/g, '')) : null;
+};
+
+const features = num(/Features:\s+([\d,]+)/g);
+const matches = num(/(\d[\d,]*)\s+inlier matches/i);
+const registered = num(/(?:Registered|注册)[^\d]*(\d+)/i);
+const points3d = num(/points3D[^\d]*(\d+)/i);
+const steps = num(/(?:step|迭代)[^\d]*(\d+)/gi);
+const loss = num(/loss[=:\s]+([0-9.]+)/i);
+const elapsed = num(/Elapsed time:\s*([0-9.]+)\s*\[minutes\]/gi);
+const totalMs = num(/TOTAL_ELAPSED_MS=(\d+)/);
+const failed = /ERROR|failed to create sparse model|失败/i.test(text);
+const ply = (text.match(/([\w.-]+\.ply)/g) || []).pop() || null;
+
+const checks = [
+  { name: 'COLMAP 特征点', value: features, pass: features != null && features >= 200, hint: '特征过少说明纹理/光照不足或图片糊' },
+  { name: '匹配内点', value: matches, pass: matches == null || matches >= 100, hint: '内点少=视角重叠不足' },
+  { name: '注册相机', value: registered, pass: registered == null || registered >= 6, hint: '注册率低=位姿解算失败，常见于帧间差异过大' },
+  { name: '稀疏点', value: points3d, pass: points3d == null || points3d >= 500, hint: '点云过稀=视差/覆盖不足' },
+  { name: '训练步数', value: steps, pass: steps != null && steps > 0, hint: '未到步数=训练中断' },
+  { name: '产物 PLY', value: ply, pass: !!ply, hint: '无 PLY=本轮素材不可训练' },
+];
+const passed = checks.filter((c) => c.pass).length;
+const score = Math.round((passed / checks.length) * 100);
+
+const out = {
+  uid, logPath, failed, score, passedChecks: passed, totalChecks: checks.length,
+  metrics: { features, matches, registered, points3d, steps, loss, elapsedMin: elapsed, totalMs, ply },
+  checks,
+};
+fs.writeFileSync(path.join('.workbuddy', `training-audit-${uid}.json`), JSON.stringify(out, null, 2));
+console.log(JSON.stringify({ uid, score, failed, metrics: out.metrics }, null, 1));
+for (const c of checks) console.log(`${c.pass ? 'PASS' : 'WARN'} ${c.name}: ${c.value ?? '—'} · ${c.hint}`);

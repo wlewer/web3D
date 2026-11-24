@@ -117,6 +117,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiEnv, setMultiEnv] = useState<{ floor?: string; lightingPreset?: string } | undefined>(undefined);
   const [multiAnimFraming, setMultiAnimFraming] = useState(false);
   const [writingScene, setWritingScene] = useState(false);
+  const [importTrainBusy, setImportTrainBusy] = useState(false);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -300,6 +301,53 @@ export function ModelHubModal(props: ModelHubProps) {
       setMultiErr((e as Error)?.message || String(e));
     } finally {
       setWritingScene(false);
+    }
+  };
+
+  const importToTraining = async () => {
+    if (importTrainBusy || !actorsReady) return;
+    setImportTrainBusy(true);
+    setMultiErr('');
+    try {
+      // 训练取景要比预览更紧：主体占画面 4% 时 COLMAP 只有 200~500 特征点，
+      // mapper 会报 No good initial image pair；margin 0.35 让主体填满视野。
+      const poses = buildStagePoses(coverageActors, multiBounds, defaultRig(), 0.35);
+      if (!poses.length) throw new Error('没有可用机位');
+      const frames = await multiRef.current?.captureCameras(poses, 1920, 1080);
+      if (!frames?.length) throw new Error('没有导出帧');
+      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 20000, width: 1920, height: 1080 });
+      const fd = new FormData();
+      frames.forEach((f) => {
+        const bin = atob(f.dataURL.split(',')[1]);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+        fd.append('files', new File([arr], `${f.camId}.png`, { type: 'image/png' }));
+      });
+      if (rigData?.images?.length) fd.append('poses', JSON.stringify(rigData));
+      fd.append('meta', JSON.stringify({
+        sceneId: loadedSceneId,
+        actors: coverageActors.map((a) => ({ id: a.instanceId, name: a.name })),
+        cams: poses.length,
+        resolution: '1920x1080',
+        framingMargin: 0.35,
+        animatedFraming: multiAnimFraming,
+      }));
+      const token = localStorage.getItem('access_token') || '';
+      const resp = await fetch(buildApiUrl('/api/v1/generation/opensplat/import-frames'), {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} ${(await resp.text()).slice(0, 160)}`);
+      const payload = await resp.json();
+      const uid = payload?.data?.uid;
+      if (!uid) throw new Error('导入接口未返回 uid');
+      window.open(`/admin/opensplat/generation?frames=${uid}&type=raw`, '_blank');
+      setSceneNote(t('hub.multiImported', { n: payload?.data?.count ?? frames.length }));
+    } catch (e) {
+      setMultiErr((e as Error)?.message || String(e));
+    } finally {
+      setImportTrainBusy(false);
     }
   };
 
@@ -569,6 +617,7 @@ export function ModelHubModal(props: ModelHubProps) {
               </div>
               <div className="oc-multi-actions-primary">
                 <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
+                <Button loading={importTrainBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={t('hub.multiImportTip')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
                 <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
