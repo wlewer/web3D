@@ -83,8 +83,7 @@ function plyStats(file) {
     const size = { char: 1, uchar: 1, short: 2, ushort: 2, int: 4, uint: 4, float: 4, double: 8 };
     let n = 0;
     const props = [];
-    for (const line of head.split('
-')) {
+    for (const line of head.split('\n')) {
       const p = line.trim().split(/\s+/);
       if (p[0] === 'element' && p[1] === 'vertex') n = Number(p[2]);
       if (p[0] === 'property') props.push({ name: p[2], type: p[1] });
