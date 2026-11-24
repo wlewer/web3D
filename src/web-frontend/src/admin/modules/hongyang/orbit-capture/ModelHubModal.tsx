@@ -342,8 +342,30 @@ export function ModelHubModal(props: ModelHubProps) {
       const payload = await resp.json();
       const uid = payload?.data?.uid;
       if (!uid) throw new Error('导入接口未返回 uid');
+      // 一键触发训练：已知位姿直训（不经过生成页提交，保持官方页面行为不变）
+      const trainFd = new FormData();
+      trainFd.append('import_uid', uid);
+      trainFd.append('device', 'cpu');
+      trainFd.append('num_threads', '4');
+      trainFd.append('max_image_size', '2000');
+      trainFd.append('iters', '7000');
+      trainFd.append('ai_enabled', '0');
+      trainFd.append('ai_early_stop', '0');
+      trainFd.append('ai_image_filter', '0');
+      trainFd.append('ai_param_advisor', '0');
+      trainFd.append('sh_degree_interval', '1000');
+      trainFd.append('downscale_factor', '1.0');
+      const trainResp = await fetch(buildApiUrl('/api/v1/generation/opensplat'), {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: trainFd,
+      });
+      if (!trainResp.ok) throw new Error(`训练提交失败 HTTP ${trainResp.status} ${(await trainResp.text()).slice(0, 160)}`);
+      const trainJson = await trainResp.json();
+      const taskUid = trainJson?.uid || trainJson?.task_id;
+      if (!taskUid) throw new Error('训练接口未返回任务 ID');
       window.open(`/admin/opensplat/generation?frames=${uid}&type=raw`, '_blank');
-      setSceneNote(t('hub.multiImported', { n: payload?.data?.count ?? frames.length }));
+      setSceneNote(t('hub.multiTrainingStarted', { uid: taskUid, n: payload?.data?.count ?? frames.length }));
     } catch (e) {
       setMultiErr((e as Error)?.message || String(e));
     } finally {
