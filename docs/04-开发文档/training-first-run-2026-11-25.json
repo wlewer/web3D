@@ -1,0 +1,62 @@
+{
+  "task": "opensplat_8b1b3748",
+  "date": "2026-11-24/25",
+  "importUid": "orbit_0f0342db",
+  "params": {
+    "device": "cpu",
+    "num_threads": 4,
+    "iters": 7000,
+    "max_image_size": 2000,
+    "frames": 24,
+    "resolution": "1920x1080",
+    "mode": "known_poses",
+    "ai": "off",
+    "sh_degree_interval": 1000,
+    "downscale_factor": 1.0,
+    "framingMargin": 0.35
+  },
+  "material": {
+    "lapMedian": 35.5,
+    "lapMin": 22.2,
+    "lapMax": 51.2,
+    "coverRange": "46-100%",
+    "seedPoints": 20000
+  },
+  "durationSec": 49981,
+  "durationHuman": "13h53m",
+  "phaseRates": {
+    "1-1000": 1.47,
+    "1000-2000": 1.42,
+    "2000-3000": 1.45,
+    "3000-4000": 6.8,
+    "5000-6000": 6.6,
+    "6000-6360": 26.07,
+    "6360-6786": 25.43,
+    "6786-7000": 25.09
+  },
+  "artifact": {
+    "plyBytes": 4853947,
+    "gaussians": 19566,
+    "bboxM": [
+      3.4,
+      3.6,
+      3.83
+    ],
+    "url": "/static-models/opensplat/opensplat_8b1b3748.ply"
+  },
+  "evidence": [
+    "shots/opensplat-model-list.png",
+    ".workbuddy/training-report-opensplat_8b1b3748.md"
+  ],
+  "notes": [
+    "COLMAP 路线同素材失败：No good initial image pair",
+    "渲染素材照片模糊筛选不可用（整图拉普拉斯≈16<30）",
+    "紧取景导致重建仅覆盖画面内主体"
+  ],
+  "next": [
+    "3000 步 + margin 0.65",
+    "12 机位/1280 分辨率",
+    "masks（升级 1.2.2）",
+    "4 个 CPU 镜像 400 步 A/B"
+  ]
+}
