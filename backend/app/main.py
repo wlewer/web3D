@@ -824,6 +824,14 @@ def create_application() -> FastAPI:
         #   （项目里已有 unawaited_coroutine 静态检查，这里是运行时的对应面）
         _install_asyncio_error_capture()
 
+        # ★ 2026-11-13：清理上次后端被强杀/重启时遗留的子进程（父进程已死的 splat-transform/探针浏览器）。
+        #   只动「父进程已死」的自家进程；定时任务在后端进程内运行，不受影响；普通浏览器绝不碰。
+        try:
+            from app.services import proc_guard
+            proc_guard.startup_sweep(delay=15)
+        except Exception as _e:  # noqa: BLE001
+            logger.warning(f"[Startup] 孤儿进程清理未启用：{_e}")
+
         # 注册租户查询自动过滤器
         install_tenant_filter()
         logger.info("Tenant query filter installed")
