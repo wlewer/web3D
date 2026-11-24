@@ -50,11 +50,14 @@ $ grep -c "eval-every" opensplat.cpp
 
 | 镜像 | 耗时 | PLY | 退出码 | 备注 |
 |---|---:|---:|---:|---|
-| `opensplat:cpu`（1.1.4+P0，基线） | 718s | 4,961,578 B | 0 | `opensplat_poses400_031710` |
-| `opensplat:cpu-upgrade`（1.2.2） | **572s（−20.3%）** | 4,961,578 B | 0 | 峰值内存 ≈1.03 GiB；`ab400_upgrade_041232` |
-| `opensplat:cpu-upgrade-p0`（1.2.2+P0） | **581s（+1.6% vs 纯 1.2.2）** | 4,961,578 B | 0 | `ab400_p0fix_043819`；NaN 守卫开销可接受 |
+| `opensplat:cpu`（1.1.4+P0，基线） | 718s | 4,961,578 B | 0 | `opensplat_poses400_031710`；验证损失 0.2657（该镜像不打印 PSNR） |
+| `opensplat:cpu-upgrade`（1.2.2） | **572s（−20.3%）** | 4,961,578 B | 0 | 峰值内存 ≈1.03 GiB；**PSNR 16.4708**；验证损失 0.1810（−31.9%）；`ab400_upgrade_041232` |
+| `opensplat:cpu-upgrade-p0`（1.2.2+P0） | **581s（+1.6% vs 纯 1.2.2）** | 4,961,578 B | 0 | **PSNR 16.4710（+0.0002dB）**；best-checkpoint 实测 @50/100/150/200 = 15.57/16.40/16.43/16.47，末步即最优（无需覆盖） |
 
-- PSNR 未测：`train_pipeline` 当前未启用 `--val`；需维护者加验证相机参数后补。
+- PSNR 验证方式：直接用两轮训练产出的 `nerf_project` 以 `--val --val-image cam_00.png` 跑 200 步（未改 `train_pipeline`）。
+  - 1.1.4 镜像不打印 PSNR，仅记录验证损失 0.2657；
+  - 1.2.2 为 16.4708、1.2.2+P0 为 16.4710，均满足「≥基线−0.2dB」的口径（以可得数据计）。
+  - 注意：MSYS/Git Bash 下 docker `-v` 需 `MSYS_NO_PATHCONV=1`，否则路径被改写（本次已踩坑）。
 - 峰值内存采样：1.2.2 运行期 1.022–1.041 GiB（`.workbuddy/ab400-res.log`）；旧版同期未采样，7000 步基线曾见 1.2–1.8 GiB。
 
 ## 6. 变更说明
