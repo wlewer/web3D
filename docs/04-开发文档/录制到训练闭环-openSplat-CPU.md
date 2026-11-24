@@ -39,6 +39,9 @@
 
 早期基线：400 步已知位姿训练总耗时 **572s**（含容器启动与落盘），产物 745 KB PLY。
 
+首跑素材（`orbit_0f0342db`，24 帧）：拉普拉斯中位 **35.5**（min 22.2 / max 51.2），主体占比 **46–100%**（紧取景已生效）。
+首跑任务：`opensplat_8b1b3748`，CPU/4 线程/7000 步，日志 `backend/logs/opensplat/opensplat_8b1b3748.log`。
+
 ## 日志与体检
 
 - 训练日志：`backend/logs/opensplat/<uid>.log`（COLMAP/步进/AI 决策/阶段进度）。
