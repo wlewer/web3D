@@ -118,6 +118,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiAnimFraming, setMultiAnimFraming] = useState(false);
   const [writingScene, setWritingScene] = useState(false);
   const [importTrainBusy, setImportTrainBusy] = useState(false);
+  const [trainIters, setTrainIters] = useState(7000);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -348,7 +349,7 @@ export function ModelHubModal(props: ModelHubProps) {
       trainFd.append('device', 'cpu');
       trainFd.append('num_threads', '4');
       trainFd.append('max_image_size', '2000');
-      trainFd.append('iters', '7000');
+      trainFd.append('iters', String(trainIters));
       trainFd.append('ai_enabled', '0');
       trainFd.append('ai_early_stop', '0');
       trainFd.append('ai_image_filter', '0');
@@ -549,6 +550,10 @@ export function ModelHubModal(props: ModelHubProps) {
               <Checkbox checked={multiAnimFraming} onChange={(e) => setMultiAnimFraming(e.target.checked)}>
                 <span style={{ fontSize: 11, color: '#bfbfbf' }} title={t('hub.multiAnimFramingTip')}>{t('hub.multiAnimFraming')}</span>
               </Checkbox>
+              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainIters')}</span>
+              <InputNumber size="small" min={50} max={30000} step={500} value={trainIters} style={{ width: 88 }}
+                title={t('hub.multiTrainItersTip')}
+                onChange={(v) => setTrainIters(Math.max(50, Math.min(30000, Number(v) || 7000)))} />
             </div>
             {multiRuntimes.length > 0 && (
               <div className="oc-multi-actor-grid">

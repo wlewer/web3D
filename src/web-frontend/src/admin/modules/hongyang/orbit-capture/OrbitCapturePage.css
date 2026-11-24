@@ -1881,7 +1881,7 @@
 /* P1b 多演员：预设 / 演员表 / 状态 / 操作组 */
 .oc-multi-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .oc-multi-presets .label { font-size: 11px; color: #8c8c8c; margin-right: 2px; }
-.oc-multi-options { margin-top: 8px; }
+.oc-multi-options { margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; }
 .oc-multi-actor-grid { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .oc-multi-actor-head,
 .oc-multi-actor-row { display: grid; grid-template-columns: 100px minmax(0, 1fr) 78px 66px; gap: 8px; align-items: center; }

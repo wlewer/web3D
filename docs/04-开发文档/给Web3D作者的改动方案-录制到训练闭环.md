@@ -27,7 +27,7 @@
 | # | 改动 | 价值 | 要点 |
 |:--:|---|---|---|
 | 1 | **导入包接口**：`POST /generation/opensplat/import-frames`（frames + poses）、`GET .../imports/{uid}`、`GET .../imports/{uid}/frames/{name}` | 让录制素材有稳定的服务端落点，生成页可复用；避免 localStorage 塞大图 | 目录隔离 `models/opensplat/_imports/orbit_xxxxxxxx/`；严格校验 uid/basename；返回 `hasPoses` |
-| 2 | **录制棚「导入训练」按钮** | 一键：导出帧 + 已知位姿/点云 → 上传 → 创建训练任务 → 给出任务 ID | 不调用生成页提交逻辑；默认参数集中在录制侧（CPU/4 线程/2000/7000/AI 关） |
+| 2 | **录制棚「导入训练」按钮** | 一键：导出帧 + 已知位姿/点云 → 上传 → 创建训练任务 → 给出任务 ID | 已实测：`opensplat_468c3cf1` 60 步 117s 完成；步数可编辑（默认 7000） |
 | 3 | **训练任务关联素材** | 事后分析“哪次录制素材配什么参数” | 任务记录 `import_uid`、素材体检分数、参数快照（device/threads/iters/max_image_size/framingMargin） |
 | 4 | **素材保留与清理** | 防磁盘无限增长 | `_imports` 保留期（如 7 天）、按用户配额、失败任务可一键清理 |
 

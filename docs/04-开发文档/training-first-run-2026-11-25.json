@@ -58,5 +58,13 @@
     "12 机位/1280 分辨率",
     "masks（升级 1.2.2）",
     "4 个 CPU 镜像 400 步 A/B"
-  ]
+  ],
+  "oneClick": {
+    "task": "opensplat_468c3cf1",
+    "iters": 60,
+    "pipelineSec": 117,
+    "plyBytes": 4961577,
+    "result": "completed 100%",
+    "evidence": "shots/oneclick-training.png"
+  }
 }

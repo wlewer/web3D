@@ -71,6 +71,13 @@
 4. `scripts/bench-cpu-images.mjs` 对 4 个本地 CPU 镜像做 400 步 A/B（PGO 是否值得）。
 5. 升级 1.2.2：压缩图像缓存降内存、zip 输入、tile-bin 修复。
 
+## 一键入口验证（按钮级）
+
+- 录制棚「导入训练」已支持可编辑步数（默认 7000）；用小步数 60 实测：
+  - 任务 `opensplat_468c3cf1`：导入→提交→完成 100%，pipeline 117s，PLY 4.96MB；
+  - 截图 `shots/oneclick-training.png`。
+- 结论：录制侧一键链路（导出→上传→建任务→日志可见）已闭环，且不依赖生成页提交逻辑。
+
 ## 复现
 
 ```bash
