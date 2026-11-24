@@ -70,11 +70,50 @@ const checks = knownPoses ? [
 const passed = checks.filter((c) => c.pass).length;
 const score = Math.round((passed / checks.length) * 100);
 
+function plyStats(file) {
+  try {
+    const buf = fs.readFileSync(file);
+    const end = buf.indexOf('end_header');
+    if (end < 0) return null;
+    let off = end + 'end_header'.length;
+    while (buf[off] !== 0x0a) off += 1;
+    off += 1;
+    const head = buf.slice(0, end).toString('latin1');
+    const fmt = /binary_little_endian/.test(head) ? 'bin' : 'ascii';
+    const size = { char: 1, uchar: 1, short: 2, ushort: 2, int: 4, uint: 4, float: 4, double: 8 };
+    let n = 0;
+    const props = [];
+    for (const line of head.split('
+')) {
+      const p = line.trim().split(/\s+/);
+      if (p[0] === 'element' && p[1] === 'vertex') n = Number(p[2]);
+      if (p[0] === 'property') props.push({ name: p[2], type: p[1] });
+    }
+    if (fmt !== 'bin' || !n) return { vertices: n, format: fmt };
+    let rec = 0; let xo = -1; let yo = -1; let zo = -1; let xt = 'float';
+    for (const pr of props) {
+      if (pr.name === 'x') { xo = rec; xt = pr.type; }
+      if (pr.name === 'y') yo = rec;
+      if (pr.name === 'z') zo = rec;
+      rec += size[pr.type] || 4;
+    }
+    const rd = (b, o) => (xt === 'double' ? b.readDoubleLE(o) : b.readFloatLE(o));
+    const mn = [Infinity, Infinity, Infinity]; const mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i += 1) {
+      const base = off + i * rec;
+      const vals = [rd(buf, base + xo), rd(buf, base + yo), rd(buf, base + zo)];
+      for (let k = 0; k < 3; k += 1) { mn[k] = Math.min(mn[k], vals[k]); mx[k] = Math.max(mx[k], vals[k]); }
+    }
+    return { vertices: n, bboxMin: mn.map((v) => +v.toFixed(2)), bboxMax: mx.map((v) => +v.toFixed(2)), size: [0, 1, 2].map((k) => +(mx[k] - mn[k]).toFixed(2)) };
+  } catch { return null; }
+}
+
 const out = {
   uid, logPath, failed, score, passedChecks: passed, totalChecks: checks.length,
   mode: knownPoses ? 'known_poses' : 'colmap',
   metrics: { features, matches, registered, points3d, steps, loss, elapsedMin: elapsed, totalMs, ply, rateSecPerStep: rate, etaSec, images: imagesN, points: pointsN },
   checks,
+  plyStats: ply ? plyStats(path.join('models', 'opensplat', `${uid}.ply`)) : null,
 };
 fs.writeFileSync(path.join('.workbuddy', `training-audit-${uid}.json`), JSON.stringify(out, null, 2));
 console.log(JSON.stringify({ uid, score, failed, metrics: out.metrics }, null, 1));
