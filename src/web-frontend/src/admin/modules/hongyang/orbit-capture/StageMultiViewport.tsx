@@ -45,9 +45,9 @@ export interface StageMultiHandle {
   captureRigSequence: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts: { moments: number; fps: number; width: number; height: number }) => Promise<{ frames: CapturedFrame[]; elapsedMs: number; changedCams: number; clipDurationSec: number }>;
   captureStillRT: (pose: { position: [number, number, number]; target: [number, number, number] }, width: number, height: number) => Promise<{ blob: Blob; quality: FrameQuality; verdict: { ok: boolean; reasons: string[] }; width: number; height: number }>;
   /** 导出已知机位 + 网格点云（合成素材直训用，跳过 COLMAP 自估） */
-  exportRigData: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts?: { maxPoints?: number; width?: number; height?: number; fovDeg?: number }) => { images: { name: string; position: [number, number, number]; target: [number, number, number]; up: [number, number, number] }[]; points: { xyz: number[]; rgb: number[] }; width: number; height: number; fovDeg: number };
-  /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL */
-  captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number) => Promise<{ camId: string; dataURL: string }[]>;
+  exportRigData: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], opts?: { maxPoints?: number; width?: number; height?: number; fovDeg?: number; actorIds?: string[] }) => { images: { name: string; position: [number, number, number]; target: [number, number, number]; up: [number, number, number] }[]; points: { xyz: number[]; rgb: number[] }; width: number; height: number; fovDeg: number };
+  /** 逐机位渲染（P1b 多机位采样）；返回每台 PNG dataURL；actorIds 限定只渲染指定演员 */
+  captureCameras: (poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[], width: number, height: number, actorIds?: string[]) => Promise<{ camId: string; dataURL: string }[]>;
   /** 多机位 × 多时刻序列；用首末帧差异机位数判断时间维度是否真实 */
   captureSequence: (
     poses: { camId: string; position: [number, number, number]; target: [number, number, number] }[],
@@ -305,25 +305,83 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const v = new THREE.Vector3();
       const c = new THREE.Color();
       const meshes: { geo: THREE.BufferGeometry; mat: THREE.Material | THREE.Material[]; obj: THREE.Object3D }[] = [];
+      const want = opts?.actorIds?.length ? new Set(opts.actorIds) : null;
+      const actorOf = (o: THREE.Object3D | null): string | null => {
+        for (let x: THREE.Object3D | null = o; x; x = x.parent) {
+          const id = (x.userData as { __actorId?: string }).__actorId;
+          if (id) return id;
+        }
+        return null;
+      };
       group.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh || !mesh.geometry) return;
+        if (want && !want.has(actorOf(mesh) ?? '')) return;
         meshes.push({ geo: mesh.geometry, mat: mesh.material as THREE.Material | THREE.Material[], obj: mesh });
       });
-      const totalVerts = meshes.reduce((n, m) => n + (m.geo.attributes.position?.count || 0), 0) || 1;
-      const stride = Math.max(1, Math.floor(totalVerts / maxPoints));
-      let emitted = 0;
-      for (const m of meshes) {
+      // 低模演员顶点只有几千个，直接按顶点撒种会让高斯基数被锁死；
+      // 改为按三角形面积加权采样，任意种子数都能铺满表面。
+      const ia = new THREE.Vector3();
+      const ib = new THREE.Vector3();
+      const ic = new THREE.Vector3();
+      const e1 = new THREE.Vector3();
+      const e2 = new THREE.Vector3();
+      const triData = meshes.map((m) => {
         const pos = m.geo.attributes.position;
-        if (!pos) continue;
+        const idx = m.geo.index;
+        const triCount = pos ? (idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3)) : 0;
+        const cum = new Float64Array(triCount);
+        let total = 0;
+        for (let t = 0; t < triCount; t += 1) {
+          const a = idx ? idx.getX(t * 3) : t * 3;
+          const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+          const d = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+          ia.fromBufferAttribute(pos!, a);
+          ib.fromBufferAttribute(pos!, b);
+          ic.fromBufferAttribute(pos!, d);
+          e1.subVectors(ib, ia); e2.subVectors(ic, ia);
+          total += e1.cross(e2).length() / 2;
+          cum[t] = total;
+        }
+        return { m, cum, total };
+      });
+      const areaSum = triData.reduce((n, x) => n + x.total, 0) || 1;
+      const pickTri = (cum: Float64Array, total: number): number => {
+        const r = Math.random() * total;
+        let lo = 0, hi = cum.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cum[mid] < r) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+      };
+      let emitted = 0;
+      for (const { m, cum, total } of triData) {
+        const pos = m.geo.attributes.position;
+        if (!pos || !total) continue;
         const colAttr = m.geo.attributes.color;
         const baseMat = Array.isArray(m.mat) ? m.mat[0] : m.mat;
         const baseColor = (baseMat as unknown as { color?: THREE.Color })?.color ?? new THREE.Color(0.8, 0.8, 0.8);
-        for (let i = 0; i < pos.count && emitted < maxPoints; i += stride) {
-          v.fromBufferAttribute(pos, i).applyMatrix4(m.obj.matrixWorld);
+        const idx = m.geo.index;
+        const quota = Math.min(maxPoints - emitted, Math.round((maxPoints * total) / areaSum));
+        for (let n = 0; n < quota; n += 1) {
+          const t = pickTri(cum, total);
+          const a = idx ? idx.getX(t * 3) : t * 3;
+          const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+          const d = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+          let u = Math.random(), w = Math.random();
+          if (u + w > 1) { u = 1 - u; w = 1 - w; }
+          ia.fromBufferAttribute(pos, a);
+          ib.fromBufferAttribute(pos, b);
+          ic.fromBufferAttribute(pos, d);
+          v.copy(ia).addScaledVector(e1.subVectors(ib, ia), u).addScaledVector(e2.subVectors(ic, ia), w);
+          v.applyMatrix4(m.obj.matrixWorld);
           xyz.push(+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5));
-          if (colAttr && colAttr.count > i) {
-            c.setRGB(colAttr.getX(i), colAttr.getY(i), colAttr.getZ(i));
+          if (colAttr && colAttr.count > Math.max(a, b, d)) {
+            const cr = colAttr.getX(a) * (1 - u - w) + colAttr.getX(b) * u + colAttr.getX(d) * w;
+            const cg = colAttr.getY(a) * (1 - u - w) + colAttr.getY(b) * u + colAttr.getY(d) * w;
+            const cb = colAttr.getZ(a) * (1 - u - w) + colAttr.getZ(b) * u + colAttr.getZ(d) * w;
+            c.setRGB(cr, cg, cb);
           } else {
             c.copy(baseColor);
           }
@@ -339,7 +397,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         fovDeg: opts?.fovDeg ?? fovDeg,
       };
     },
-    captureCameras: async (poses, w, h) => {
+    captureCameras: async (poses, w, h, actorIds) => {
       const r = rendererRef.current;
       const scene = sceneRef.current;
       const cam = cameraRef.current;
@@ -347,6 +405,16 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       const prevPos = cam.position.clone();
       const prevTarget = targetRef.current.clone();
       const out: { camId: string; dataURL: string }[] = [];
+      const want = actorIds?.length ? new Set(actorIds) : null;
+      const toggled: { o: THREE.Object3D; vis: boolean }[] = [];
+      if (want && groupRef.current) {
+        groupRef.current.traverse((o) => {
+          const id = (o.userData as { __actorId?: string }).__actorId;
+          if (!id) return;
+          toggled.push({ o, vis: o.visible });
+          o.visible = want.has(id);
+        });
+      }
       r.setSize(w, h, false);
       try {
         for (const p of poses) {
@@ -358,6 +426,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
           out.push({ camId: p.camId, dataURL: r.domElement.toDataURL('image/png') });
         }
       } finally {
+        toggled.forEach((t) => { t.o.visible = t.vis; });
         cam.position.copy(prevPos);
         targetRef.current.copy(prevTarget);
         cam.lookAt(targetRef.current);

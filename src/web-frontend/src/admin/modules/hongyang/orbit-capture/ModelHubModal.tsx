@@ -26,6 +26,7 @@ import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig, buildRigCameras } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
+import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
 import { scaleFixRatio } from './core/actorPreflight';
 import { patchSceneActorMotion } from './core/stageSceneWrite';
@@ -120,6 +121,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [importTrainBusy, setImportTrainBusy] = useState(false);
   const [trainIters, setTrainIters] = useState(7000);
   const [trainCams, setTrainCams] = useState(24);
+  const [trainTarget, setTrainTarget] = useState<string>('all');
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -311,18 +313,23 @@ export function ModelHubModal(props: ModelHubProps) {
     setImportTrainBusy(true);
     setMultiErr('');
     try {
-      // 训练取景要比预览更紧：主体占画面 4% 时 COLMAP 只有 200~500 特征点，
-      // mapper 会报 No good initial image pair；margin 0.35 让主体填满视野。
+      // 已知位姿直训不依赖 COLMAP 特征点，取景必须保证主体完整入镜；
+      // 该参数是距离系数（×安全距离），传 0.35 会把相机拉到 35%，只剩躯干特写。
+      // 多演员同框会把包围盒拉大（各演员分散），因此默认只取「训练对象」的包围盒。
       const rig = defaultRig();
       if (trainCams !== rig.cameraCount) {
         rig.cameraCount = trainCams;
         rig.cameras = buildRigCameras(rig.layout, trainCams, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
       }
-      const poses = buildStagePoses(coverageActors, multiBounds, rig, 0.35);
+      const targets = trainTarget === 'all'
+        ? coverageActors
+        : coverageActors.filter((a) => a.instanceId === trainTarget);
+      const actorIds = targets.map((a) => a.instanceId);
+      const poses = buildStagePoses(targets, stageGroupBounds(targets) ?? multiBounds, rig, 1.0);
       if (!poses.length) throw new Error('没有可用机位');
-      const frames = await multiRef.current?.captureCameras(poses, 1920, 1080);
+      const frames = await multiRef.current?.captureCameras(poses, 1920, 1080, actorIds);
       if (!frames?.length) throw new Error('没有导出帧');
-      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 150000, width: 1920, height: 1080 });
+      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 150000, width: 1920, height: 1080, actorIds });
       const fd = new FormData();
       frames.forEach((f) => {
         const bin = atob(f.dataURL.split(',')[1]);
@@ -334,10 +341,11 @@ export function ModelHubModal(props: ModelHubProps) {
       fd.append('meta', JSON.stringify({
         sceneId: loadedSceneId,
         trainCams,
-        actors: coverageActors.map((a) => ({ id: a.instanceId, name: a.name })),
+        trainTarget,
+        actors: targets.map((a) => ({ id: a.instanceId, name: a.name })),
         cams: poses.length,
         resolution: '1920x1080',
-        framingMargin: 0.35,
+        framingMargin: 1.0,
         animatedFraming: multiAnimFraming,
       }));
       const token = localStorage.getItem('access_token') || '';
@@ -557,6 +565,10 @@ export function ModelHubModal(props: ModelHubProps) {
               <Checkbox checked={multiAnimFraming} onChange={(e) => setMultiAnimFraming(e.target.checked)}>
                 <span style={{ fontSize: 11, color: '#bfbfbf' }} title={t('hub.multiAnimFramingTip')}>{t('hub.multiAnimFraming')}</span>
               </Checkbox>
+              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainTarget')}</span>
+              <Select size="small" value={trainTarget} style={{ width: 110 }} onChange={(v) => setTrainTarget(v)}
+                title={t('hub.multiTrainTargetTip')}
+                options={[{ value: 'all', label: t('hub.multiTrainTargetAll') }, ...coverageActors.map((a) => ({ value: a.instanceId, label: a.name }))]} />
               <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainIters')}</span>
               <InputNumber size="small" min={50} max={30000} step={500} value={trainIters} style={{ width: 88 }}
                 title={t('hub.multiTrainItersTip')}

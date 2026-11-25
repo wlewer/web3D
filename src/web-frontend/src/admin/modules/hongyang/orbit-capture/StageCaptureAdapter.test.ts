@@ -46,6 +46,15 @@ describe('StageCaptureAdapter', () => {
     expect(poses.every((p) => Math.hypot(p.position[0] - 1, p.position[1] - 2, p.position[2] - 3) > 1)).toBe(true);
   });
 
+  it('训练取景距离系数是「乘安全距离」：1.0 完整入镜，0.35 会变成特写', () => {
+    const bounds = { center: [0, 1, 0] as [number, number, number], radius: 1.5 };
+    const dist = (poses: { position: [number, number, number] }[]) =>
+      Math.hypot(...(poses[0].position.map((v, i) => v - bounds.center[i]) as [number, number, number]));
+    const safe = dist(buildStagePoses([], bounds));
+    expect(dist(buildStagePoses([], bounds, undefined, 1.0))).toBeCloseTo(safe, 5);
+    expect(dist(buildStagePoses([], bounds, undefined, 0.35))).toBeLessThan(safe * 0.5);
+  });
+
   it('无演员无包围盒返回空；两演员覆盖完整', () => {
     expect(buildStagePoses([], null)).toEqual([]);
     const actors: StageActorSlot[] = [
