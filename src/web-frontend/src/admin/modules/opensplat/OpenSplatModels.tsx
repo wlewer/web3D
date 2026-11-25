@@ -17,7 +17,9 @@ import {
   ClearOutlined,
 } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
-import { UniversalGaussianCardV3 } from '../../../components/3d';
+import { UniversalGaussianCardV3, PlaycanvasViewer } from '../../../components/3d';
+import { resolveViewer, readMenuEngine, type ViewerResolution } from '../../../core/template/resolveViewer';
+import type { NavEngineConfig } from '../../../types/template';
 import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
@@ -26,6 +28,17 @@ const { Text } = Typography;
 const MAX_RETRIES = 3;
 /** 重试延迟基数(ms) */
 const RETRY_BASE_DELAY = 800;
+
+/** 后台菜单绑定的渲染引擎（保存后前端已写 localStorage），与生成页同一来源 */
+function readStoredMenuEngine(): NavEngineConfig | null {
+  try {
+    const path = window.location.pathname;
+    const raw = localStorage.getItem('navmenu:engine:' + path) || localStorage.getItem('navmenu:engine');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface OpenSplatModelsProps {
   /** 点击「导入精修」时回调，传入模型行数据 */
@@ -56,6 +69,46 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   const [resumeLoading, setResumeLoading] = useState(false);
   const [includeBlocked, setIncludeBlocked] = useState(true); // 默认显示不可续训（含可抢救）
   const [rescuingUid, setRescuingUid] = useState<string | null>(null);
+
+  // ★ 预览统一：与生成页同一套 resolveViewer → PlaycanvasViewer（后台切换引擎时两处同步生效）
+  const [resolvedViewer, setResolvedViewer] = useState<{
+    usePlaycanvas: boolean;
+    resolved: ViewerResolution;
+  }>({
+    usePlaycanvas: false,
+    resolved: { engineType: '', version: 'builtin', fromBackend: false, viewerPath: '' },
+  });
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        let eng = readStoredMenuEngine();
+        if (!eng) {
+          // 与生成页一致：独立路由直达时从后台菜单接口取 admin 菜单绑定的引擎
+          try {
+            const resp = await fetch(buildApiUrl('/api/v1/nav-menus?scope=admin&include_hidden=true'), { cache: 'no-store' });
+            if (resp.ok) {
+              const data = await resp.json();
+              const list = data?.data || [];
+              const path = window.location.pathname;
+              const item = list.find((m: any) => m.route === path)
+                || list.find((m: any) => path.startsWith((m.route || '').replace(/\/$/, '')) && (m.route || '').startsWith('/admin/opensplat'));
+              if (item?.config) eng = readMenuEngine(item.config);
+            }
+          } catch { /* 沿用全局 stable */ }
+        }
+        const r = await resolveViewer({ menuEngine: eng });
+        if (cancelled) return;
+        setResolvedViewer({
+          usePlaycanvas: !!r.viewerPath && r.engineType !== 'spark' && r.engineType !== 'threepipe',
+          resolved: r,
+        });
+      } catch (e) {
+        console.warn('[Models] resolveViewer 失败，预览回退内置渲染器:', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   /** ★ v2.28 批量删除选中模型（含关联资源：work_dir、log、meta） */
   const handleBatchDelete = async () => {
@@ -167,18 +220,19 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (resp.ok && (data.ok || data.id)) {
+      // 后端成功返回 { success: true, model_id, status: 'pending', message }
+      const importedOk = resp.ok && (data.success === true || data.ok === true || data.id || data.model_id);
+      if (importedOk) {
         message.success({
-          content: `已导入官网展示库：${model.name}`,
+          content: data.message || `已导入模型库（待审核）：${model.name}`,
           duration: 5,
         });
-        // 可选：跳转到 /admin/templates/official
         Modal.confirm({
-          title: tf('导入成功'),
-          content: `模型「${model.name}」已加入官网展示库。是否前往「模板管理」页面进行审核和配置？`,
-          okText: tf('前往管理'),
+          title: tf('导入模型库成功'),
+          content: `模型「${model.name}」已写入模型库，当前状态为「待审核」。是否前往模型库查看？`,
+          okText: tf('前往模型库'),
           cancelText: tf('稍后再说'),
-          onOk: () => { window.location.href = '/admin/templates/official'; },
+          onOk: () => { window.location.href = '/admin/models'; },
         });
       } else {
         message.error(data.detail || data.error || '导入失败');
@@ -560,7 +614,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               />
             </Tooltip>
           ) : null}
-          <Tooltip title={tf('导入模库')}>
+          <Tooltip title={tf('导入模型库')}>
             <Button
               size="small"
               icon={<ExperimentOutlined />}
@@ -580,7 +634,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </Popconfirm>
           </Tooltip>
           <Tooltip title={r.can_refine ? `打开「${r.name || r.uid}」的目录` : '工作目录不存在，无法打开'}>
-            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => openDirectory(r.uid)} disabled={!r.can_refine} />
+            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => openDirectory(r.meta?.source_work_dir || r.uid)} disabled={!r.can_refine} />
           </Tooltip>
         </Space>
       ),
@@ -763,15 +817,26 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               );
             })()}
 
-            <div style={{ height: 420, borderRadius: 12, overflow: 'hidden', border: '1px solid #e5e7eb' }}>
-              <UniversalGaussianCardV3
-                modelUrl={previewModel.previewUrl}
-                modelFormat="ply"
-                autoRotate
-                showStats
-                backgroundColor="#ffffff"
-                title={previewModel.name}
-              />
+            <div style={{ height: 520, borderRadius: 12, overflow: 'hidden', border: '1px solid #e5e7eb' }}>
+              {resolvedViewer.usePlaycanvas ? (
+                <PlaycanvasViewer
+                  key={previewModel.uid}
+                  modelUrl={previewModel.previewUrl}
+                  className="h-full w-full"
+                  viewerBase={resolvedViewer.resolved.viewerPath || undefined}
+                  brand={resolvedViewer.resolved.displayName || undefined}
+                  showStats
+                />
+              ) : (
+                <UniversalGaussianCardV3
+                  modelUrl={previewModel.previewUrl}
+                  modelFormat="ply"
+                  autoRotate
+                  showStats
+                  backgroundColor="#ffffff"
+                  title={previewModel.name}
+                />
+              )}
             </div>
           </>
         ) : (

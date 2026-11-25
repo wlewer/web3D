@@ -2218,14 +2218,19 @@ async def delete_opensplat_model(uid: str):
     if not safe_uid or safe_uid != uid or '/' in uid or '\\' in uid:
         raise HTTPException(status_code=400, detail="无效的模型标识")
     # ★ v2.58 规范统一：磁盘文件（.ply / work_dir / meta.json）用带前缀 uid。
-    #   若传入纯 uid（如 e4f2440c），自动补 opensplat_ 前缀匹配磁盘实际命名。
-    _norm_uid = safe_uid if safe_uid.startswith('opensplat_') else f'opensplat_{safe_uid}'
+    #   但新训练/快速验证可能是无前缀命名（watch_quick / car_quick），必须精确名优先、再试前缀，
+    #   否则列表里的删除按钮会对这类模型报“文件不存在”。
+    _candidates = {safe_uid}
+    if safe_uid.startswith('opensplat_'):
+        _candidates.add(safe_uid[len('opensplat_'):])
+    else:
+        _candidates.add(f'opensplat_{safe_uid}')
 
     # 查找匹配的 .ply 文件（精确匹配 stem 或完整文件名）
     target_file = None
     if opensplat_dir.exists():
         for f in opensplat_dir.glob('*.ply'):
-            if f.stem == _norm_uid or f.name == uid:
+            if f.stem in _candidates or f.name == uid:
                 target_file = f
                 break
 
@@ -2235,6 +2240,13 @@ async def delete_opensplat_model(uid: str):
     try:
         size_mb = round(target_file.stat().st_size / 1048576, 2)
         target_file.unlink()
+        # 连同 sidecar meta 清理（两种命名都兼容；工作目录保留用于抢救/精修）
+        for _m in (opensplat_dir / f"{target_file.stem}.meta.json",
+                   opensplat_dir / f"{target_file.name}.meta.json"):
+            try:
+                _m.unlink(missing_ok=True)
+            except Exception:
+                pass
         logger.info(f"[EXPERIMENTAL] 删除模型: {target_file.name} ({size_mb} MB)")
         return {"success": True, "deleted": target_file.name, "size_mb": size_mb}
     except Exception as e:
@@ -3724,10 +3736,17 @@ async def opensplat_open_dir(request: Request):
     if not _is_allowed:
         raise HTTPException(status_code=403, detail=f"不允许访问此目录: {rel_path}")
 
-    # ★ v2.29 不再强制要求目录存在——explorer 可以处理不存在的路径
-    # （Windows 会打开最近的父目录或显示友好提示）
-    # if not target.exists():
-    #     raise HTTPException(status_code=404, detail=f"目录不存在: {rel_path}")
+    # 目录不存在时先尝试 _work_<uid>（模型列表传的是 uid，真实工作目录带 _work_ 前缀）；
+    # 仍不存在则明确失败，避免前端误报“已打开目录”。
+    if not target.exists():
+        _alt = target.parent / f"_work_{target.name}"
+        if _alt.exists():
+            target = _alt
+        else:
+            return {
+                'success': False, 'exists': False, 'opened': str(target),
+                'detail': f'目录不存在: {rel_path}（也未找到 _work_{target.name}）',
+            }
 
     try:
         abs_target = str(target.resolve())

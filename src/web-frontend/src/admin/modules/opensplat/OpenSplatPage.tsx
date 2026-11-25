@@ -658,15 +658,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const realSourceStep = importedModel?.meta?.source_step
           || importedModel?.source_step
           || importedModel?.final_step
+          || importedModel?.meta?.final_step
+          || importedModel?.meta?.train_iters
           || null;
         if (realSourceStep && realSourceStep > 0) {
           setTrainIters(realSourceStep);
-          // 2) 本轮步数兜底：基于真实源步数 1.5 倍（保证 densify 窗口非空）
+          // 2) 本轮步数按源步数 1.5× 设置（不是只升不降；600 步模型不应默认跑 3000/6000）
           const suggestedRefine = Math.ceil(realSourceStep * 1.5);
-          if (refineIters < suggestedRefine) {
-            setRefineIters(suggestedRefine);
-            message.info(`导入精修：源模型 ${realSourceStep} 步，已把本轮步数设为 ${suggestedRefine}（1.5×源步数）`);
-          }
+          setRefineIters(suggestedRefine);
+          message.info(`导入精修：源模型 ${realSourceStep} 步，本轮步数已设为 ${suggestedRefine}（1.5×源步数，保证 densify 窗口非空）`);
         } else {
           // source_step 未知：按 6000 兜底（> 1.5×多数场景 3000~4000）
           if (refineIters < 6000) {

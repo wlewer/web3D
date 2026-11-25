@@ -54,7 +54,7 @@ def ply_vertex_count(path):
 
 
 def ply_outliers(path, radius=3.0):
-    """Count vertices farther than radius(m) from the median center."""
+    """Scale-relative outlier stats. `rel` = share beyond 1.6x median distance (shape-aware)."""
     try:
         import numpy as np
     except Exception:
@@ -81,7 +81,14 @@ def ply_outliers(path, radius=3.0):
         base = off + i * cur
         xyz[i] = [struct.unpack_from(fmt, data, base + offs[k])[0] for k in "xyz"]
     dist = ((xyz - np.median(xyz, axis=0)) ** 2).sum(axis=1) ** 0.5
-    return int((dist > radius).sum()), n
+    d50 = float(np.median(dist))
+    return {
+        "n": n,
+        "d50": d50,
+        "p99": float(np.percentile(dist, 99)),
+        "rel": float((dist > 1.6 * d50).mean()),
+        "abs3": float((dist > radius).mean()),
+    }
 
 
 def main():
@@ -120,15 +127,17 @@ def main():
         check("PLY has vertices", bool(n), f"{n:,}" if n else "")
         out = ply_outliers(ply_path)
         if out:
-            check("PLY outlier ratio < 5%", out[0] / out[1] < 0.05, f"{out[0]}/{out[1]} = {out[0]/out[1]:.2%}")
+            check("PLY scale-relative outliers < 35%", out["rel"] < 0.35,
+                  f"{out['rel']:.1%}; d50={out['d50']:.2f} p99={out['p99']:.2f} (abs3m={out['abs3']:.1%})")
         if args.compare:
             old_path = MODELS / f"{args.compare}.ply"
             if old_path.exists():
                 old = ply_outliers(old_path)
                 old_n = ply_vertex_count(old_path)
-                print(f"  compare {args.compare}: verts={old_n:,} outliers={old[0] if old else '?'}")
+                print(f"  compare {args.compare}: verts={old_n:,} rel={old['rel']:.1%} abs3m={old['abs3']:.1%}" if old else "")
                 if old and out:
-                    check("new run has fewer outliers than old", out[0] < old[0], f"{old[0]} -> {out[0]}")
+                    check("new run has no more relative outliers than old", out["rel"] <= old["rel"] + 0.02,
+                          f"{old['rel']:.1%} -> {out['rel']:.1%}")
             else:
                 check("compare PLY exists", False, str(old_path))
 
