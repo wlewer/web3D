@@ -354,6 +354,11 @@ export function ModelHubModal(props: ModelHubProps) {
         trainCams: trainPlan.cams,
         trainTiers: trainPlan.tiers,
         trainPreset: trainPlan.preset,
+        trainIters: trainPlan.iters,
+        trainMaxPoints: trainPlan.maxPoints,
+        trainMaxImageSize: trainPlan.maxImageSize,
+        trainDevice: 'cpu',
+        trainThreads: 4,
         minPointViews: trainVisibility?.min ?? null,
         trainTarget,
         actors: targets.map((a) => ({ id: a.instanceId, name: a.name })),
@@ -394,7 +399,7 @@ export function ModelHubModal(props: ModelHubProps) {
       const trainJson = await trainResp.json();
       const taskUid = trainJson?.uid || trainJson?.task_id;
       if (!taskUid) throw new Error('训练接口未返回任务 ID');
-      window.open(`/admin/opensplat/generation?frames=${uid}&type=raw`, '_blank');
+      window.open(`/admin/opensplat/generation?frames=${uid}&type=raw&task=${taskUid}`, '_blank');
       setSceneNote(t('hub.multiTrainingStarted', { uid: taskUid, n: payload?.data?.count ?? frames.length }));
     } catch (e) {
       setMultiErr((e as Error)?.message || String(e));

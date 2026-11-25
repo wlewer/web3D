@@ -414,6 +414,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const lastKnownUidRef = useRef<string | null>(null);
 
   const [files, setFiles] = useState<File[]>([]);
+  // 一键导入来源与参数摘要（录制棚导入包 / 视频抽帧），用于页面顶部展示"本次到底用什么参数"
+  const [importInfo, setImportInfo] = useState<{
+    source: 'video' | 'orbit';
+    taskId?: string;
+    count: number;
+    meta?: any;
+  } | null>(null);
   const [device, setDevice] = useState<'cpu' | 'gpu'>(cached.current?.device ?? 'cpu');
   const [taskId, setTaskId] = useState<string | null>(cached.current?.taskId ?? null);
   const [status, setStatus] = useState<'idle' | 'uploading' | 'processing' | 'completed' | 'refining' | 'refined' | 'error' | 'lost' | 'cancelled'>(
@@ -708,6 +715,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     const params = new URLSearchParams(window.location.search);
     const tid = params.get('frames');
     if (!tid) return;
+    // 一键导入进入页面时先停掉可能由本地缓存恢复的旧任务轮询，避免旧任务完成回调把页签切走
+    stopPolling();
+    // 录制棚一键导入：后端已自动提交训练，这里把 task 绑回页面，显示真实进度
+    const taskUid = params.get('task');
     // 抽帧页传入的偏好：type=matted 用抠图图，type=raw 用原图
     let wantMatted = (params.get('type') || '') === 'matted';
     // 用户手动排除的帧集合（抽帧页 excludedIds），回退路径也尊重
@@ -720,6 +731,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const base = getApiBase();
         // 优先从 localStorage 读取（前端缓存，避免后端重启 task 丢失，且含 dropped/excluded 信息）
         let fr: any[] = [];
+        let orbitMeta: any = null;
         try {
           const cached = localStorage.getItem('vti_to_opensplat');
           if (cached) {
@@ -741,6 +753,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             return;
           }
           const payload = await resp.json();
+          orbitMeta = payload?.data?.meta || null;
           fr = ((payload?.data?.frames || []) as any[]).map((f: any) => ({
             name: f.name, url: f.url, matted_url: null, dropped: false, angle_deg: f.angle_deg,
           }));
@@ -787,13 +800,45 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             /* 单张失败跳过 */
           }
         }
-        if (loaded.length > 0) {
-          setFiles(loaded);
-          if (loaded.length < 8) {
-            message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
-          } else {
-            message.success(`已从抽帧任务导入 ${loaded.length} 张（来自 video-imgs）`);
-          }
+        const failed = urls.length - loaded.length;
+        if (loaded.length === 0) {
+          message.error(`导入失败：${urls.length} 张图片均无法读取（任务可能已过期或接口不可达），请从抽帧页重新送入`);
+          return;
+        }
+        setFiles(loaded);
+        if (tid.startsWith('orbit_')) {
+          setImportInfo({ source: 'orbit', taskId: taskUid || undefined, count: loaded.length, meta: orbitMeta });
+          // 页面参数与本次自动训练保持一致，避免抽屉里仍显示上次的旧值
+          if (orbitMeta?.trainIters) setTrainIters(Number(orbitMeta.trainIters) || trainIters);
+          if (orbitMeta?.trainMaxImageSize) setMaxImageSize(Number(orbitMeta.trainMaxImageSize) || maxImageSize);
+          if (orbitMeta?.trainThreads) setNumThreads(Number(orbitMeta.trainThreads) || numThreads);
+        } else {
+          // 用户选择：自动填参 + 点一次开始。视频帧走 COLMAP，先填待验证的 1500 步 / 2000px，
+          // 避免沿用上次缓存里的 7000 步（实测 13h53m）。
+          setImportInfo({ source: 'video', count: loaded.length });
+          setTrainIters(1500);
+          setMaxImageSize(2000);
+        }
+        if (failed > 0) {
+          message.warning(`已导入 ${loaded.length} 张，${failed} 张读取失败已跳过`);
+        }
+        if (loaded.length < 8) {
+          message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
+        } else if (tid.startsWith('orbit_')) {
+          message.success(`已从录制棚导入包载入 ${loaded.length} 帧`);
+        } else {
+          message.success(`已从抽帧任务导入 ${loaded.length} 张（来自 video-imgs）`);
+        }
+        // 录制棚一键导入：训练已在后端启动，这里绑回任务并开始轮询，页面直接显示真实进度
+        if (taskUid) {
+          // 先停掉缓存任务可能已恢复的轮询：两个 interval 共享 pollRef，
+          // 后启动会覆盖前一个句柄，导致旧 interval 无法清除并反复触发完成回调。
+          stopPolling();
+          setTaskId(taskUid);
+          setStatus('processing');
+          setProgress((p) => (p > 0 ? p : 5));
+          setErrorMsg(null);
+          startPolling(taskUid);
         }
       } catch (e: any) {
         message.error(tf('导入抽帧结果失败：') + (e?.message || '未知错误'));
@@ -1734,6 +1779,48 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               </div>
             }
           >
+            {/* 一键导入摘要：来源/帧数/本次实际参数。避免"点了导入却看不到用了什么参数" */}
+            {importInfo && (
+              <div style={{
+                marginBottom: 10, padding: '8px 10px', borderRadius: 6,
+                background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 12,
+              }}>
+                <Space size={6} wrap>
+                  <Tag color={importInfo.source === 'orbit' ? 'purple' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                    {importInfo.source === 'orbit' ? '录制棚导入包' : '视频抽帧'}
+                  </Tag>
+                  <span><strong>{importInfo.count}</strong> 帧</span>
+                  {importInfo.meta?.trainCams ? (
+                    <span>
+                      机位 {importInfo.meta.trainCams} · {importInfo.meta.trainTiers} 层 · 预设 {importInfo.meta.trainPreset}
+                    </span>
+                  ) : null}
+                  {importInfo.meta?.resolution ? <span>分辨率 {importInfo.meta.resolution}</span> : null}
+                  {importInfo.source === 'orbit' ? (
+                    <span>
+                      本次训练：
+                      {importInfo.meta?.trainIters ? `${importInfo.meta.trainIters} 步` : '旧包未记录步数'}
+                      {' · '}{importInfo.meta?.trainMaxImageSize ?? '—'}px
+                      {' · '}{importInfo.meta?.trainThreads ?? '—'} 线程
+                    </span>
+                  ) : (
+                    <span>
+                      当前参数：{device.toUpperCase()} · {trainIters} 步 · {maxImageSize}px · {numThreads} 线程
+                    </span>
+                  )}
+                  {importInfo.source === 'orbit' && importInfo.taskId ? (
+                    <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                      已自动启动 {importInfo.taskId.slice(0, 14)}
+                    </Tag>
+                  ) : null}
+                  {importInfo.source === 'video' ? (
+                    <Tooltip title="视频帧走 COLMAP：已按待验证建议填入 1500 步 / 2000px。前提是主体不透明、有纹理、2–4fps、≥30 帧、相邻重叠 ≥70%；透明/反光/低分辨率素材会在 COLMAP 阶段失败，加步数也救不了。">
+                      <Tag color="orange" style={{ marginInlineEnd: 0 }}>已自动填入建议参数（待 A/B 验证）</Tag>
+                    </Tooltip>
+                  ) : null}
+                </Space>
+              </div>
+            )}
             {/* 上传区域：跨行大卡片，超出时内部滚动 */}
             <div
               className="os-drop"

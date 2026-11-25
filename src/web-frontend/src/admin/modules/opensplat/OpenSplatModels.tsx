@@ -511,6 +511,15 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </Tooltip>
           );
         }
+        if (r.gaussian_count) {
+          const meta = r.meta || {};
+          const densify = meta.densify_from != null ? `${meta.densify_from}→${meta.densify_until}` : '—';
+          return (
+            <Tooltip title={`PLY 实际高斯数。参数：${meta.source || '—'} · 掩码 ${meta.mask_count ?? '—'} · 致密化 ${densify}`}>
+              <span style={{ fontSize: 12 }}>{Number(r.gaussian_count).toLocaleString()}</span>
+            </Tooltip>
+          );
+        }
         return <Text type="secondary">—</Text>;
       },
     },

@@ -1866,6 +1866,17 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'result_url': f'/static-models/opensplat/{f.name}',
                     'is_checkpoint': is_checkpoint,  # ★ 标记是否为中间检查点
                 }
+                # 读 PLY 头部真实高斯数（列表"高斯"列不再只有精修任务才有数）
+                _gaussian_count = None
+                try:
+                    with open(f, 'rb') as _pf:
+                        _head = _pf.read(4096).decode('ascii', 'ignore')
+                    _gm = re.search(r'element\s+vertex\s+(\d+)', _head)
+                    if _gm:
+                        _gaussian_count = int(_gm.group(1))
+                except Exception:
+                    _gaussian_count = None
+                item['gaussian_count'] = _gaussian_count
                 # ★ v1.3：检测该模型是否具备精修条件（meta.json 指向原图/COLMAP，且 work_dir 仍存）
                 #   条件：meta.json 存在 且 meta.source_work_dir 指向的 _work_<...>/nerf_project/sparse/0/cameras.bin 存在
                 meta_json_path = opensplat_dir / f'{uid}.meta.json'
@@ -1949,6 +1960,18 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'refine_iters': _meta.get('refine_iters'),
                     'final_step': _meta.get('final_step'),
                     'train_iters': _meta.get('train_iters'),
+                    # 训练参数溯源（新流水线写入）
+                    'source': _meta.get('source'),
+                    'image': _meta.get('image'),
+                    'mask_count': _meta.get('mask_count'),
+                    'densify_from': _meta.get('densify_from'),
+                    'densify_until': _meta.get('densify_until'),
+                    'points': _meta.get('points'),
+                    'colmap_registered': _meta.get('colmap_registered'),
+                    'colmap_points': _meta.get('colmap_points'),
+                    'colmap_warning': _meta.get('colmap_warning'),
+                    'max_image_size': _meta.get('max_image_size'),
+                    'num_threads': _meta.get('num_threads'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
