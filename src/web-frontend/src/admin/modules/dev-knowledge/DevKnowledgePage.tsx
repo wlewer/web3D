@@ -228,6 +228,7 @@ export function DevKnowledgePage() {
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const featureKey = searchParams.get('feature') || '';
+  const requestedProjectId = searchParams.get('project') || '';
   const requestedItemId = searchParams.get('item') || '';
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState('');
@@ -269,6 +270,14 @@ export function DevKnowledgePage() {
   }, [projectId, featureKey, tagId, query, onlyMine, message]);
 
   useEffect(() => { void loadProjects(); }, [loadProjects]);
+  useEffect(() => { setSelectedId(requestedItemId); }, [requestedItemId]);
+  useEffect(() => {
+    if (!requestedProjectId || featureKey || !projects.length) return;
+    if (!projects.some((project) => project.id === requestedProjectId)) return;
+    setProjectId(requestedProjectId);
+    setTagId('all');
+    setSelectedId('');
+  }, [requestedProjectId, featureKey, projects]);
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadData(); }, query ? 250 : 0);
     return () => window.clearTimeout(timer);

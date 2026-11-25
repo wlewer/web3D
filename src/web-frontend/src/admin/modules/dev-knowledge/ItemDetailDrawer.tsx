@@ -9,6 +9,7 @@ import {
   DeleteOutlined, ExperimentOutlined, FileSearchOutlined, LinkOutlined,
   SaveOutlined, SendOutlined,
 } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import { devKnowledgeApi } from './api';
 import {
   EVIDENCE_KINDS, formatDate, KIND_LABELS, OUTCOME_LABELS, PRIORITY_LABELS,
@@ -380,6 +381,7 @@ export function ItemDetailDrawer({ itemId, open, onClose, onChanged, onDeleted }
                 <div style={{ width: 110 }}><Progress percent={item.completion} size="small" /><Text type="secondary" style={{ fontSize: 11 }}>证据完成度 {item.completion}%</Text></div>
               </div>
               <div className="devkb-detail-actions" style={{ marginTop: 12 }}>
+                {item.feature_key && <Link to={`/admin/dev-knowledge?project=${encodeURIComponent(item.project_id)}`}>查看项目全部历史经验</Link>}
                 {stageIndex > 0 && <Button size="small" icon={<ArrowLeftOutlined />} onClick={moveBackward}>回退并说明原因</Button>}
                 {stageIndex < STAGES.length - 1 && (
                   <Button size="small" type="primary" icon={<ArrowRightOutlined />} onClick={() => void transition(STAGES[stageIndex + 1].id)}>
@@ -501,6 +503,7 @@ export function ItemDetailDrawer({ itemId, open, onClose, onChanged, onDeleted }
       <Modal
         title="修订已验证决策"
         open={!!decisionRevision}
+        className="devkb-decision-revision-modal"
         onCancel={() => { setDecisionRevision(null); setDecisionNote(''); }}
         onOk={() => void submitDecisionRevision()}
         okText="确认修订"

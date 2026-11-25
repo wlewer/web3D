@@ -7,7 +7,7 @@ import { DevKnowledgePage } from './DevKnowledgePage';
 import { FeatureClosureBadge } from './FeatureClosure';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
 import { devKnowledgeApi } from './api';
-import type { DevItem, FeatureStatus, FeatureSyncResult, Project, Stats, Tag } from './types';
+import type { DevItem, FeatureStatus, FeatureSyncResult, Project, Relation, Stats, Tag } from './types';
 
 vi.mock('./api', () => ({ devKnowledgeApi: {
   projects: vi.fn(), tags: vi.fn(), items: vi.fn(), item: vi.fn(), stats: vi.fn(), addRelation: vi.fn(),
@@ -224,16 +224,17 @@ describe('开发经验看板', () => {
   });
 
   it('自动清单的代码路径只显示结构化位置，外部仓库仍可点击', async () => {
-    const codeRelation = {
+    const codeRelation: Relation = {
       id: 'r-code', title: '录制主页面', relation_type: 'implements', target_type: 'code',
       url: 'src/admin/OrbitCapturePage.tsx', metadata: { path: 'src/admin/OrbitCapturePage.tsx', symbol: 'OrbitCapturePage' },
+      created_at: '2026-11-25',
     };
-    const repoRelation = {
+    const repoRelation: Relation = {
       id: 'r-repo', title: '官方仓库', relation_type: 'uses_plugin', target_type: 'repo',
-      url: 'https://github.com/sparkjsdev/spark', metadata: {},
+      url: 'https://github.com/sparkjsdev/spark', metadata: {}, created_at: '2026-11-25',
     };
     vi.mocked(devKnowledgeApi.item).mockResolvedValue({ ...item, relations: [codeRelation, repoRelation] });
-    render(<MemoryRouter><App><ItemDetailDrawer itemId="i-1" open onClose={() => {}} onChanged={() => {}} /></App></MemoryRouter>);
+    render(<MemoryRouter><App><ItemDetailDrawer itemId="i-1" open onClose={() => {}} onChanged={() => {}} onDeleted={() => {}} /></App></MemoryRouter>);
     expect(await screen.findByText('录制主页面')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'src/admin/OrbitCapturePage.tsx' })).toBeNull();
     expect(screen.getByText(/代码位置：src\/admin\/OrbitCapturePage\.tsx/)).toBeTruthy();
@@ -258,6 +259,25 @@ describe('开发经验看板', () => {
     expect(await screen.findByLabelText('背景与目标')).toBeTruthy();
     await waitFor(() => expect(devKnowledgeApi.items).toHaveBeenCalledWith(expect.objectContaining({ feature_key: 'orbit-capture' })));
     expect(screen.queryByText('功能闭环接入')).toBeNull();
+  });
+
+  it('仅带 item 参数的通用深链接也能直接打开详情', async () => {
+    renderPage('/admin/dev-knowledge?item=i-1');
+    expect(await screen.findByLabelText('背景与目标')).toBeTruthy();
+    await waitFor(() => expect(devKnowledgeApi.item).toHaveBeenCalledWith('i-1'));
+    expect(screen.queryByText('功能闭环接入')).toBeNull();
+  });
+
+  it('功能闭环可直达项目全部历史经验，不再只显示自动任务', async () => {
+    vi.mocked(devKnowledgeApi.item).mockResolvedValue({ ...item, feature_key: 'orbit-capture' });
+    renderPage('/admin/dev-knowledge?feature=orbit-capture&item=i-1');
+    const historyLink = await screen.findByRole('link', { name: '查看项目全部历史经验' });
+    expect(historyLink.getAttribute('href')).toBe('/admin/dev-knowledge?project=p-1');
+    fireEvent.click(historyLink);
+    await waitFor(() => expect(devKnowledgeApi.items).toHaveBeenCalledWith(expect.objectContaining({
+      project_id: 'p-1', feature_key: '', tag_id: '',
+    })));
+    await waitFor(() => expect(screen.queryByLabelText('背景与目标')).toBeNull());
   });
 
   it('业务页徽标双向跳转到对应功能闭环', async () => {

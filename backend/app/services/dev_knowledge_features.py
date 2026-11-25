@@ -77,7 +77,10 @@ def _linked_asset_keys(item: DevItem | None, assets: tuple[FeatureAsset, ...]) -
 
 def missing_assets(feature: FeatureManifest, item: DevItem | None) -> list[str]:
     linked = _linked_asset_keys(item, feature.assets)
-    return [asset.key for asset in feature.assets if asset.key in feature.required_assets and asset.key not in linked]
+    return [
+        kind for kind in feature.required_assets
+        if not any(asset.asset_kind == kind and asset.key in linked for asset in feature.assets)
+    ]
 
 
 async def _load_item(db, feature: FeatureManifest) -> DevItem | None:
@@ -97,7 +100,7 @@ def _asset_rows(feature: FeatureManifest, linked: set[str]) -> list[dict]:
             "path": asset.path,
             "url": asset.url,
             "symbol": asset.symbol,
-            "required": asset.key in feature.required_assets,
+            "required": asset.asset_kind in feature.required_assets,
             "linked": asset.key in linked,
         }
         for asset in feature.assets
@@ -112,7 +115,7 @@ async def feature_status(db, feature: FeatureManifest) -> dict:
         linked = _linked_asset_keys(item, feature.assets)
     else:
         linked = set()
-    missing = [asset.key for asset in feature.assets if asset.key in feature.required_assets and asset.key not in linked]
+    missing = missing_assets(feature, item)
     from app.services.dev_knowledge import completion
 
     return {

@@ -101,3 +101,15 @@
 - 状态机：queued → running → succeeded/failed；queued/running → cancelled。
 - 错误码：在后端写入稳定 `error_code`，前端与告警按码聚合。
 - GPU Worker 不在本仓库；任务表先作为进度/失败码真源，Worker 后续按表消费。
+
+## 十、开发经验与规范闭环（后台通用，2026-11-25）
+
+- 入口：后台「任务管理 → 开发经验与规范」，路由 `/admin/dev-knowledge`，与「任务管理」菜单同级。
+- 能力：项目→标签→经验任务；四阶段 `scope/decision/verify/reuse`；试错、决策、验证证据、防范规范、代码/官方仓库/插件/测试/文档/经验互链；看板拖拽、列表、详情抽屉、乐观锁和审计。
+- 后端：新增 9 张 `dev_*` 表、14 个 `/api/v1/dev-knowledge/*` 路径；写操作要求 admin，阶段门禁在服务端强制执行。
+- 自动功能闭环：`dev_items.feature_key` 唯一绑定内置功能；版本化清单自动 provision 项目、标签、scope 任务和六类资产，业务页徽标双向深链；功能详情可直达所属项目全部历史经验，不被自动任务过滤割裂；同步只补缺失关联，不覆盖人工决策/试错/证据。
+- 决策保护：进入 verify/reuse 后修改已填写决策必须提交变更原因；活动轨迹保留修订前后内容。功能任务离开 scope 前六类资产必须齐全。
+- 历史：`seed_dev_knowledge_gaussian.py` 导入 41 条录制与生成高斯系列经验；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖历史。
+- 设计参考：Plane 的任务流动、Backstage 软件资产目录/TechDocs、ADR 决策历史；只借鉴设计模式，未整套引入外部平台。
+- 完整表/字段/接口/部署/回滚见 [DB-CHANGES.md](./DB-CHANGES.md) §9；新增功能如何接入清单、开发阶段如何留痕见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
+- 当前验证：聚焦后端 API+种子+功能闭环组合 22 passed（含六类 `asset_kind` 门禁逐项负对照）、开发经验界面 16 passed、类型检查与生产构建通过；真实 Edge final25 完整验收通过（两个徽标真实点击、各 11 条资产、项目历史 43 卡片/四列、清单幂等同步、取消决策修订不改库、API/运行时错误 0）。完整前端 1313 passed、11 skipped、1 failed（既有 pointCloudSkeleton 双射测试 120 秒超时，2 个 worker RPC 超时）；全量后端收集有 known_poses 与 _rank_provider 两个既有错误。上述全量缺口未修复，不宣称全量通过。

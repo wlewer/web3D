@@ -216,3 +216,94 @@ curl -H "Authorization: Bearer $TOKEN" http://<host>/api/v1/orbit-capture/profil
 - 服务端时间统一输出 UTC ISO（带 Z），避免 SQLite naive 时间导致新旧比较偏移
 - 模型字节缓存仍只在浏览器 IndexedDB；跨设备只同步参数与图片，不传模型文件
 - 旧 localStorage 档案在首次登录时自动上传（含最新海报/网格）；如上传失败会保留本地，下次登录重试
+
+## 9. 2026-11-25 后台通用增量：开发经验与规范闭环
+
+> 属于后台通用模块，不写 orbit_capture 业务表；列在此处供官方同批交接。
+
+### 9.1 数据表与字段
+
+新增 **9 张表**，不改既有业务表/列；由现有 `schema_sync` 的 `Base.metadata.create_all` 自动创建。ORM 真源：`backend/app/models/dev_knowledge.py`；已在 `backend/app/models/__init__.py` 注册。
+
+| 表 | 主键/唯一键 | 关键字段 | 用途 |
+|:--|:--|:--|:--|
+| `dev_projects` | `id`；`key` unique | `name/description/status/created_by/created_at/updated_at` | 闭环项目 |
+| `dev_tags` | `id`；`(project_id,name)` unique | `project_id/name/color/created_at` | 项目内标签 |
+| `dev_items` | `number` autoincrement；`id` unique；`feature_key` unique nullable | `project_id/title/summary/kind/priority/stage/owner/due_date`；`context/acceptance_criteria/failure_facts/root_cause/decision/consequences/verification_plan/prevention_rule/prevention_check`；`feature_key/reuse_count/version/created_by/created_at/updated_at` | 经验任务、公开编号 `KB-xxxx`；一个内置功能最多绑定一条自动闭环任务 |
+| `dev_item_tags` | `(item_id,tag_id)` | 两个外键 | 多对多标签 |
+| `dev_attempts` | `id` | `item_id/sequence/approach/outcome/observation/evidence_uri/created_by/created_at` | 试错历史 |
+| `dev_evidence` | `id` | `item_id/title/kind/location/summary/result/created_by/created_at` | passed/failed/inconclusive 证据 |
+| `dev_relations` | `id` | `item_id/target_item_id/relation_type/target_type/title/url/metadata/created_at` | 代码/仓库/插件/文档/测试/Issue/经验互链 |
+| `dev_comments` | `id` | `item_id/content/created_by/created_at` | 补充说明 |
+| `dev_activities` | `id` | `item_id/event_type/from_stage/to_stage/detail/actor/created_at` | 阶段与操作轨迹 |
+
+- `dev_items.id` 是稳定 UUID 外键，**主键是自增 `number`**；UUID 查询用 `DevItem.id`，`KB-0025` 查询用 `DevItem.number == 25`。
+- `dev_items.feature_key VARCHAR(80) NULL` 与唯一索引 `ix_dev_items_feature_key` 用于自动功能闭环；人工经验保持 NULL，多条 NULL 在 PostgreSQL/SQLite 均合法。旧库启动 `schema_sync` 只补列、不补索引，必须执行 §9.3 的索引迁移。
+- `dev_relations.metadata` 是数据库 JSON 列，ORM 属性为 `metadata_json`；代码路径、行号、分支/版本存这里。
+- 子表外键级联删除；`version` 为乐观锁版本，`expected_version` 冲突返回 409。
+
+### 9.2 接口（14 个 OpenAPI 路径）
+
+| 方法 | 路径 | 权限/说明 |
+|:--|:--|:--|
+| GET | `/api/v1/dev-knowledge/features` | 登录；版本化功能清单、资产关联状态、闭环任务与入口 |
+| POST | `/api/v1/dev-knowledge/features/sync` | admin；按 `feature_keys` 幂等 provision，空数组=全部内置功能 |
+| GET/POST | `/api/v1/dev-knowledge/projects` | 登录可读；admin 可建 |
+| PATCH | `/api/v1/dev-knowledge/projects/{project_id}` | admin；改名/说明/归档 |
+| GET/POST | `/api/v1/dev-knowledge/projects/{project_id}/tags` | 登录可读；admin 可建 |
+| DELETE | `/api/v1/dev-knowledge/tags/{tag_id}` | admin |
+| GET/POST | `/api/v1/dev-knowledge/items` | 登录可读/筛选（含 `feature_key`）；admin 可建 |
+| GET/PATCH/DELETE | `/api/v1/dev-knowledge/items/{item_id}` | 登录可读；admin 可改/删 |
+| POST | `/api/v1/dev-knowledge/items/{item_id}/stage` | admin；服务端阶段门禁 |
+| POST | `/api/v1/dev-knowledge/items/{item_id}/attempts` | admin |
+| POST | `/api/v1/dev-knowledge/items/{item_id}/evidence` | admin |
+| POST | `/api/v1/dev-knowledge/items/{item_id}/relations` | admin |
+| POST | `/api/v1/dev-knowledge/items/{item_id}/comments` | admin |
+| GET | `/api/v1/dev-knowledge/stats` | 登录；汇总统计 |
+
+写操作与 `AuditLog` 同事务；未登录 401，非 admin 写操作拒绝。`scope→decision→verify→reuse` 由 `stage_errors()` 检查；回退必须填 note。功能任务离开 `scope` 前，六类必需资产（frontend/backend_api/data_model/test/doc/repo）必须全部关联；`verify/reuse` 阶段修改已填写的 `decision` 必须同时提交 `change_note`，服务端保留 `decision_revised` 前后决策审计。
+
+### 9.3 菜单、种子与部署
+
+1. 更新前后端并重启，确认 `Database schema synced`。
+2. 执行 `backend/database/migrations/seed_ops_menus.py`：`/admin/dev-knowledge` 与 `/admin/tasks` 同属 `/admin/tasks-group`，按 `route + scope='admin'` 幂等。
+3. 执行 `backend/database/migrations/seed_dev_knowledge_gaussian.py`：要求 `key=orbit-gaussian` 项目已存在；41 条历史使用 UUID5，复跑不重复。
+4. 执行 `backend/database/migrations/seed_dev_knowledge_module.py`：首次创建 `key=dev-knowledge-module` 项目并写 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；UUID5 复跑不重复。已有记录**只追加缺失试错/证据，不覆盖历史字段**，确定性 ID 去重，追加时写 `module_history_supplemented` 活动并递增版本。
+5. **功能闭环自动接入**：先执行 `backend/database/migrations/add_dev_item_feature_key.py`（旧库补 `feature_key` 唯一索引），再执行 `backend/database/migrations/seed_dev_knowledge_features.py`。首次为 `orbit-capture` 与 `gaussian-generation` 创建 1 个项目、5 个标签、2 条 scope 任务和 22 条资产关联；复跑必须 `created=0/relations_added=0`。也可在后台「功能闭环接入」中由 admin 手动同步，GET 不会隐式写库。
+6. 核对 `/health`、运行中 `/openapi.json` 的 14 个路径、`nav_menus` 同级关系和 `dev_*` 九表。`feature_key` 列/索引就绪后，两个业务页徽章与 `/admin/dev-knowledge?feature=...&item=...` 深链才可用；功能详情中的「查看项目全部历史经验」使用 `/admin/dev-knowledge?project=<project_uuid>`，清除功能过滤但保留项目归属。
+
+### 9.4 回滚
+
+1. **先备份数据库**。本机导入前备份 `.workbuddy/web3d-before-dev-knowledge-history-v2-20261125.db` 与追加同步前备份 `.workbuddy/web3d-before-dev-knowledge-module-sync-v2-20261125.db` 均通过 `integrity_check=ok`。
+2. 回退前端 `registry.ts` 与 `dev-knowledge/`；删除或隐藏 `route='/admin/dev-knowledge'` 的菜单行。
+3. 回退后端路由与模型 import；旧表可保留不读。自动功能接入回退时先移除前端徽标/清单入口，再回退 catalog/feature service；`feature_key` 列与索引可保留，避免删除历史任务外键数据。
+4. 仅在确认永久删除经验且已备份后，按子表到父表执行：
+
+```sql
+DROP TABLE IF EXISTS dev_item_tags;
+DROP TABLE IF EXISTS dev_activities;
+DROP TABLE IF EXISTS dev_comments;
+DROP TABLE IF EXISTS dev_relations;
+DROP TABLE IF EXISTS dev_evidence;
+DROP TABLE IF EXISTS dev_attempts;
+DROP TABLE IF EXISTS dev_items;
+DROP TABLE IF EXISTS dev_tags;
+DROP TABLE IF EXISTS dev_projects;
+```
+
+5. 删表不可逆，生产必须先在副本演练。
+
+### 9.5 2026-11-25 自动功能闭环增量验证
+
+| 检查 | 结果 | 证据 |
+|---|---|---|
+| 后端 manifest/幂等/六类资产门禁/权限/决策修订 | 11 passed | `backend/tests/test_dev_knowledge_features.py` |
+| 迁移、种子、API 闭环组合 | 22 passed | `backend/tests/test_dev_knowledge_*.py` 聚焦组合 |
+| 前端清单、深链、徽标、项目历史直达、决策修订 | 16 passed | `DevKnowledgePage.test.tsx` |
+| 真实旧库迁移 | 首次补列/索引；复跑无变更 | 本地数据库 |
+| 真实库功能种子 | 首次 2 任务/22 关联；二次零新增 | `.workbuddy/dev-knowledge-feature-closure-audit-20261125.json` |
+| 历史保留 | 46 条人工任务仍存在 | 本地数据库 |
+| 菜单与完整性 | 两个菜单同父级且可见；integrity=ok | 本地数据库 |
+| 真实浏览器完整验收 | final25 passed：徽标/资产/项目历史/清单幂等/决策取消不改库，API/异常 0 | `.workbuddy/dev-knowledge-feature-closure-browser-audit-final25-20261125.json` |
+
+自动化测试不等同于真实功能验收，未覆盖项不得标记 passed。此前全量前端仍有 1 个既有双射测试超时，全量后端收集仍有 known_poses 与 _rank_provider 两个既有错误，不宣称全量通过。完整规范见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。

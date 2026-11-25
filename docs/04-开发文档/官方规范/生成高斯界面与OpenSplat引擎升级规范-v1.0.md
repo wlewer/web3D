@@ -201,7 +201,20 @@
 
 ---
 
-## 十、附录：职责边界示意
+## 十一、开发经验闭环接入（2026-11-25）
+
+生成高斯页面属于后台功能闭环，不因引擎升级而跳过开发史记录。
+
+- 功能 key：`gaussian-generation`；页面：`/admin/opensplat/generation`；经验入口：`/admin/dev-knowledge?feature=gaussian-generation`。
+- 页面步骤栏的「功能闭环」徽标直接进入该功能任务，可查看页面、Tabs、generation/experimental API、`OpenSplatTask`、known_poses 测试、两份文档与 OpenSplat/COLMAP/4DGaussians 仓库关联；详情内可一键查看所属「录制与生成高斯系列」项目的全部历史经验。也支持 `/admin/dev-knowledge?item=<item_uuid>` 通用条目深链。
+- 2026-11-25 final25 真实 Edge 验收通过：该徽标真实点击进入对应任务，11 条资产关联可读、代码路径不是伪链接、官方仓库可点击；功能清单幂等同步新建 0/补关联 0；决策修订弹窗取消后数据库决策未变；API 错误与运行时异常均为 0。证据为 `.workbuddy/dev-knowledge-feature-closure-browser-audit-final25-20261125.json`。
+- 本规范 §5.2 的每个废弃/映射参数、§6 的 A/B 指标、§7 的每项验收闸门都必须在对应经验任务中记录失败尝试、最终决策、正负对照与真实证据；未执行项标 `inconclusive`。
+- `verify/reuse` 后修订参数决策必须填写 `change_note`；不得覆盖旧决策。引擎升级不得通过降画质、降档位或关闭既有能力来伪造通过。
+- 功能同步只补缺失资产，不覆盖人工决策和历史。`scope` 离场前六类资产必须齐全；升级结论进入 `reuse` 前必须有 passed 证据和防范规则。
+- 新增或删除 CLI 能力时同步更新功能 manifest 版本、本规范、任务决策和证据，并复跑 manifest/API/页面回归。
+- 完整记录方法、数据表、权限、部署与回滚见 [开发经验与功能闭环管控规范](开发经验与功能闭环管控规范-v1.0.md)。
+
+## 十二、附录：职责边界示意
 
 ```
 web3D/

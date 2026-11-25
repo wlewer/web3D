@@ -27,12 +27,14 @@ def feature() -> FeatureManifest:
         route="/admin/test-feature",
         manifest_version="v1",
         tags=("前端", "工程规范"),
-        required_assets=("frontend", "test", "doc", "repo"),
+        required_assets=("frontend", "backend_api", "data_model", "test", "doc", "repo"),
         assets=(
-            FeatureAsset("frontend", "功能页面", "frontend", "code", path="src/frontend/TestPage.tsx"),
-            FeatureAsset("test", "回归测试", "test", "test", path="tests/test_feature.py"),
-            FeatureAsset("doc", "接入规范", "doc", "doc", path="docs/feature.md"),
-            FeatureAsset("repo", "官方实现", "repo", "repo", url="https://github.com/example/feature", relation_type="uses_plugin"),
+            FeatureAsset("page", "功能页面", "frontend", "code", path="src/frontend/TestPage.tsx"),
+            FeatureAsset("api", "功能接口", "backend_api", "code", path="backend/api/feature.py"),
+            FeatureAsset("models", "功能数据表", "data_model", "code", path="backend/models/feature.py"),
+            FeatureAsset("regression", "回归测试", "test", "test", path="tests/test_feature.py"),
+            FeatureAsset("guide", "接入规范", "doc", "doc", path="docs/feature.md"),
+            FeatureAsset("upstream", "官方实现", "repo", "repo", url="https://github.com/example/feature", relation_type="uses_plugin"),
         ),
         acceptance=("页面可访问", "正负对照通过"),
         verification=("隔离数据库测试", "真实页面验收"),
@@ -65,7 +67,7 @@ async def test_feature_sync_is_idempotent_and_preserves_manual_history(db_sessio
     first = await sync_features(db_session, [definition], "feature-sync")
     await db_session.commit()
     assert first["created"] == 1
-    assert first["relations_added"] == 4
+    assert first["relations_added"] == 6
     assert first["features"][0]["missing_assets"] == []
 
     item = (await db_session.execute(
@@ -86,11 +88,12 @@ async def test_feature_sync_is_idempotent_and_preserves_manual_history(db_sessio
     await db_session.refresh(item, ["decision", "attempts", "relations"])
     assert item.decision == "人工确认的技术决策"
     assert len(item.attempts) == 1
-    assert len(item.relations) == 4
+    assert len(item.relations) == 6
 
 
 @pytest.mark.asyncio
-async def test_missing_required_asset_blocks_feature_stage(db_session, monkeypatch):
+@pytest.mark.parametrize("asset_key", ["page", "api", "models", "regression", "guide", "upstream"])
+async def test_missing_required_asset_blocks_feature_stage(db_session, monkeypatch, asset_key):
     definition = feature()
     monkeypatch.setitem(FEATURE_MANIFESTS, definition.key, definition)
     await sync_features(db_session, [definition], "feature-sync")
@@ -98,12 +101,13 @@ async def test_missing_required_asset_blocks_feature_stage(db_session, monkeypat
     item = (await db_session.execute(
         select(DevItem).where(DevItem.feature_key == definition.key)
     )).scalar_one()
-    relation = next(row for row in item.relations if (row.metadata_json or {}).get("asset_key") == "test")
+    relation = next(row for row in item.relations if (row.metadata_json or {}).get("asset_key") == asset_key)
     await db_session.delete(relation)
     await db_session.commit()
     await db_session.refresh(item, ["relations"])
     errors = stage_errors(item, "decision")
-    assert any("功能闭环资产关联不完整" in error for error in errors)
+    expected_kind = next(asset.asset_kind for asset in definition.assets if asset.key == asset_key)
+    assert any(expected_kind in error for error in errors if "功能闭环资产关联不完整" in error)
 
 
 @pytest.mark.asyncio

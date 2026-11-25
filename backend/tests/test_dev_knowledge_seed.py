@@ -67,27 +67,35 @@ def test_every_seed_stage_passes_the_real_server_gate():
 def test_module_history_is_stable_complete_and_passes_real_gate():
     keys = [row["key"] for row in module_seed.RECORDS]
     ids = [module_seed.stable(f"item:{key}") for key in keys]
-    assert keys == ["platform-architecture", "delivery-and-rollback", "delivery-evidence-and-repeat-mistakes"]
+    assert keys == [
+        "platform-architecture",
+        "delivery-and-rollback",
+        "delivery-evidence-and-repeat-mistakes",
+        "feature-closure-auto-integration",
+    ]
     assert len(ids) == len(set(ids))
     final = module_seed.RECORDS[-1]
+    previous = module_seed.RECORDS[2]
     assert final["failure_facts"] and final["root_cause"]
     assert final["prevention_rule"] and final["prevention_check"]
-    assert len(final["attempts"]) >= 12
+    assert len(final["attempts"]) >= 14
     assert {row["approach"] for row in final["attempts"]} >= {
-        "补记：用局部尾锚点插入第三条记录",
-        "补记：从仓库根目录生成临时验收令牌",
-        "补记：未读 exact 行就误判证据类型契约缺失",
-        "补记：手工抄写任务 ID 导致证据复制连续失败",
+        "仅在 feature 深链中设置 selectedId",
+        "按 tr 总数和 tr:first-child 操作清单",
+        "用 !querySelector 判断录制模型弹窗关闭",
+        "点击函数在模板字符串中写单层 \\s",
+        "审计 SQL 假设 public_id 是数据库列",
     }
-    screenshot = [row for row in final["evidence"] if row["kind"] == "screenshot"]
+    assert any(row["approach"] == "补记：纠正业务徽标遮挡根因" for row in previous["attempts"])
+    screenshot = [row for row in previous["evidence"] if row["kind"] == "screenshot"]
     assert any(row["title"] == "最终列表纯视觉截图" and row["result"] == "passed" for row in screenshot)
     assert any(row["title"] == "最终列表纯视觉截图" and row["result"] == "inconclusive" for row in screenshot)
-    assert {row["target_item_id"] for row in final["relations"] if row["target_type"] == "item"} == {
+    assert {row["target_item_id"] for row in previous["relations"] if row["target_type"] == "item"} == {
         module_seed.stable("item:platform-architecture"),
         module_seed.stable("item:delivery-and-rollback"),
     }
     assert any(row["result"] == "failed" for row in final["evidence"])
-    assert any(row["result"] == "passed" for row in final["evidence"])
+    assert any(row["title"] == "真实 Edge 完整功能闭环验收" and row["result"] == "passed" for row in final["evidence"])
     for data in module_seed.RECORDS:
         assert data["tags"]
         assert data["attempts"]

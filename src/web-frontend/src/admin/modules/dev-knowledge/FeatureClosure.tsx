@@ -119,6 +119,7 @@ export function FeatureCatalogModal({ open, initialFeatureKey, onClose, onSynced
       open={open}
       onCancel={onClose}
       width={980}
+      className="devkb-feature-catalog-modal"
       footer={[
         <Button key="close" onClick={onClose}>关闭</Button>,
         <Button key="sync" type="primary" icon={<SyncOutlined />} loading={syncing} disabled={!selected.length} onClick={() => void sync(selected)}>
