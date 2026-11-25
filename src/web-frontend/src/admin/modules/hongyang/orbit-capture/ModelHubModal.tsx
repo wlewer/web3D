@@ -24,7 +24,7 @@ import { buildApiUrl } from '@/utils/apiConfig';
 import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from './StageMultiViewport';
 import { type StageActorSlot } from './core/stagePlan';
-import { defaultRig } from './core/rig';
+import { defaultRig, buildRigCameras } from './core/rig';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
 import { scaleFixRatio } from './core/actorPreflight';
@@ -119,6 +119,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [writingScene, setWritingScene] = useState(false);
   const [importTrainBusy, setImportTrainBusy] = useState(false);
   const [trainIters, setTrainIters] = useState(7000);
+  const [trainCams, setTrainCams] = useState(24);
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
   const [loadedSceneId, setLoadedSceneId] = useState('');
@@ -312,7 +313,12 @@ export function ModelHubModal(props: ModelHubProps) {
     try {
       // 训练取景要比预览更紧：主体占画面 4% 时 COLMAP 只有 200~500 特征点，
       // mapper 会报 No good initial image pair；margin 0.35 让主体填满视野。
-      const poses = buildStagePoses(coverageActors, multiBounds, defaultRig(), 0.35);
+      const rig = defaultRig();
+      if (trainCams !== rig.cameraCount) {
+        rig.cameraCount = trainCams;
+        rig.cameras = buildRigCameras(rig.layout, trainCams, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
+      }
+      const poses = buildStagePoses(coverageActors, multiBounds, rig, 0.35);
       if (!poses.length) throw new Error('没有可用机位');
       const frames = await multiRef.current?.captureCameras(poses, 1920, 1080);
       if (!frames?.length) throw new Error('没有导出帧');
@@ -327,6 +333,7 @@ export function ModelHubModal(props: ModelHubProps) {
       if (rigData?.images?.length) fd.append('poses', JSON.stringify(rigData));
       fd.append('meta', JSON.stringify({
         sceneId: loadedSceneId,
+        trainCams,
         actors: coverageActors.map((a) => ({ id: a.instanceId, name: a.name })),
         cams: poses.length,
         resolution: '1920x1080',
@@ -554,6 +561,9 @@ export function ModelHubModal(props: ModelHubProps) {
               <InputNumber size="small" min={50} max={30000} step={500} value={trainIters} style={{ width: 88 }}
                 title={t('hub.multiTrainItersTip')}
                 onChange={(v) => setTrainIters(Math.max(50, Math.min(30000, Number(v) || 7000)))} />
+              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainCams')}</span>
+              <Select size="small" value={trainCams} style={{ width: 72 }} onChange={(v) => setTrainCams(v)}
+                options={[{ value: 24, label: '24' }, { value: 48, label: '48' }]} />
             </div>
             {multiRuntimes.length > 0 && (
               <div className="oc-multi-actor-grid">
