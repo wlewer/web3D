@@ -60,6 +60,15 @@ $ grep -c "eval-every" opensplat.cpp
   - 注意：MSYS/Git Bash 下 docker `-v` 需 `MSYS_NO_PATHCONV=1`，否则路径被改写（本次已踩坑）。
 - 峰值内存采样：1.2.2 运行期 1.022–1.041 GiB（`.workbuddy/ab400-res.log`）；旧版同期未采样，7000 步基线曾见 1.2–1.8 GiB。
 
+## 5.1 7000 步候选评测（未通过）
+
+- 运行：`opensplat:cpu-upgrade-p0`，同导入包，7000 步，2026-11-25 05:14 起。
+- 结果：**4542/7000 处容器被 SIGKILL（exit 137）**，pipeline 记录失败；最终 PLY 未产出。
+- 已产出检查点：`upgrade7000_051356_2333.ply`（**28,712 高斯 / 7.12MB**）；死亡前容器内存采样 **1.34 GiB / 3.83 GiB**，未见高斯数量爆炸。
+- 段速率：1–1000 1.71s/step，1000–2000 2.38，2000–3000 2.85，3000–4000 3.29（旧版 7000 步此前为 25s/step 量级，本次前 4500 步明显更快）。
+- 判断：**不算通过**。exit 137 原因未定（宿主/Docker VM 内存或外部 kill 均可能）；已启动下一次带更细内存采样与 `--max-gaussians` 限流的重试。
+- 闸门状态：§7 的“7000 步 A/B”仍 **未完成**；默认镜像保持 1.1.4。
+
 ## 6. 变更说明
 
 - 上游新增：masks（`masks/` 自动识别、`--no-masks`）、`.rad/.spz` 输出、压缩图片缓存、tile-bin 溢出修复、剔除无可见点相机、`--max-gaussians`、`--densify-from/until`、`--loss-thresh`、`--no-edge-guidance`、ZIP 输入。
