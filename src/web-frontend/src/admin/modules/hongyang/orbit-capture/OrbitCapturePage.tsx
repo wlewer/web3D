@@ -18,6 +18,7 @@ import { buildVideoFromFrames, detectVideoSupport } from './core/video';
 import type { CaptureViewportHandle } from './CaptureViewport';
 import { CaptureViewport } from './CaptureViewport';
 import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
+import { FeatureClosureBadge } from '../../dev-knowledge/FeatureClosure';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
@@ -2080,6 +2081,7 @@ export function OrbitCapturePage() {
   return (
     <ConfigProvider getPopupContainer={ocPopupContainer}>
     <div className={'oc-root' + (recording ? ' is-recording' : '')} ref={rootRef}>
+      <div style={{ position: 'absolute', top: 72, left: 72, zIndex: 20 }}><FeatureClosureBadge featureKey="orbit-capture" /></div>
       {/* 顶部画幅胶囊 */}
       <TopCapsule
         aspect={options.aspect}

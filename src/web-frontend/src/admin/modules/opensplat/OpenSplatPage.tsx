@@ -19,6 +19,7 @@ import { UniversalGaussianCardV3, PlaycanvasViewer } from '../../../components/3
 import { readMenuEngine, resolveViewer, type ViewerResolution } from '../../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../../types/template';
 import TrainingPhaseBar from './TrainingPhaseBar';
+import { FeatureClosureBadge } from '../dev-knowledge/FeatureClosure';
 import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
@@ -1440,6 +1441,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         <div className={stepClass(2)}>② 高斯训练 {device.toUpperCase()}</div>
         <div className={stepClass(3)}>③ 预览结果</div>
         <div className={stepClass(4)}>④ 迭代精修</div>
+        <span style={{ marginLeft: 'auto' }}><FeatureClosureBadge featureKey="gaussian-generation" /></span>
       </div>
 
       <div className="os-grid">

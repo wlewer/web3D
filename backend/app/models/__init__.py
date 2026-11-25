@@ -44,3 +44,8 @@ _register_user_relationships()
 
 # 数字舞台任务队列（P2）；遗漏 import 会导致 schema_sync 不建表
 from app.models.stage_job import StageJob  # noqa: F401
+# 开发经验与规范闭环；项目、标签、试错、证据、关联和活动必须同库事务持久化
+from app.models.dev_knowledge import (  # noqa: F401
+    DevProject, DevTag, DevItem, DevAttempt, DevEvidence,
+    DevRelation, DevComment, DevActivity,
+)
