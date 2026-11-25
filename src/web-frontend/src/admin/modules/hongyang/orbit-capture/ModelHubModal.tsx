@@ -24,7 +24,8 @@ import { buildApiUrl } from '@/utils/apiConfig';
 import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/utils/generationClient';
 import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from './StageMultiViewport';
 import { type StageActorSlot } from './core/stagePlan';
-import { defaultRig, buildRigCameras } from './core/rig';
+import { defaultRig } from './core/rig';
+import { buildTrainingRig, recommendTrainingPlan, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
@@ -119,8 +120,9 @@ export function ModelHubModal(props: ModelHubProps) {
   const [multiAnimFraming, setMultiAnimFraming] = useState(false);
   const [writingScene, setWritingScene] = useState(false);
   const [importTrainBusy, setImportTrainBusy] = useState(false);
-  const [trainIters, setTrainIters] = useState(7000);
-  const [trainCams, setTrainCams] = useState(24);
+  const [trainIters, setTrainIters] = useState(800);
+  const [trainPreset, setTrainPreset] = useState<TrainPresetKey>('cpu48');
+  const [autoTrain, setAutoTrain] = useState(true);
   const [trainTarget, setTrainTarget] = useState<string>('all');
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
   const [sceneId, setSceneId] = useState('');
@@ -260,6 +262,14 @@ export function ModelHubModal(props: ModelHubProps) {
     ? Math.min(...coverageActors.map((a) => demoCov.actorCoverCounts[a.instanceId] ?? 0))
     : 0;
   const covAdvice = demoCov ? coverageAdvice(demoCov) : [];
+  const trainTargets = trainTarget === 'all'
+    ? coverageActors
+    : coverageActors.filter((a) => a.instanceId === trainTarget);
+  const trainBounds = stageGroupBounds(trainTargets) ?? multiBounds;
+  const autoPlan = recommendTrainingPlan({ radiusM: trainBounds?.radius ?? 1, device: 'cpu' });
+  const trainPlan = autoTrain
+    ? autoPlan
+    : { ...autoPlan, preset: trainPreset, iters: trainIters, cams: TRAIN_PRESETS[trainPreset].cams, tiers: TRAIN_PRESETS[trainPreset].tiers };
   const uncoveredAdvice = covAdvice.find((a) => a.code === 'uncovered');
   const minCamsWarn = covAdvice.some((a) => a.code === 'min-cams');
 
@@ -316,20 +326,14 @@ export function ModelHubModal(props: ModelHubProps) {
       // 已知位姿直训不依赖 COLMAP 特征点，取景必须保证主体完整入镜；
       // 该参数是距离系数（×安全距离），传 0.35 会把相机拉到 35%，只剩躯干特写。
       // 多演员同框会把包围盒拉大（各演员分散），因此默认只取「训练对象」的包围盒。
-      const rig = defaultRig();
-      if (trainCams !== rig.cameraCount) {
-        rig.cameraCount = trainCams;
-        rig.cameras = buildRigCameras(rig.layout, trainCams, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg);
-      }
-      const targets = trainTarget === 'all'
-        ? coverageActors
-        : coverageActors.filter((a) => a.instanceId === trainTarget);
+      const rig = buildTrainingRig(trainPlan.preset);
+      const targets = trainTargets;
       const actorIds = targets.map((a) => a.instanceId);
-      const poses = buildStagePoses(targets, stageGroupBounds(targets) ?? multiBounds, rig, 1.0);
+      const poses = buildStagePoses(targets, trainBounds, rig, 1.0);
       if (!poses.length) throw new Error('没有可用机位');
       const frames = await multiRef.current?.captureCameras(poses, 1920, 1080, actorIds);
       if (!frames?.length) throw new Error('没有导出帧');
-      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 150000, width: 1920, height: 1080, actorIds });
+      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: trainPlan.maxPoints, width: 1920, height: 1080, actorIds });
       const fd = new FormData();
       frames.forEach((f) => {
         const bin = atob(f.dataURL.split(',')[1]);
@@ -340,7 +344,9 @@ export function ModelHubModal(props: ModelHubProps) {
       if (rigData?.images?.length) fd.append('poses', JSON.stringify(rigData));
       fd.append('meta', JSON.stringify({
         sceneId: loadedSceneId,
-        trainCams,
+        trainCams: trainPlan.cams,
+        trainTiers: trainPlan.tiers,
+        trainPreset: trainPlan.preset,
         trainTarget,
         actors: targets.map((a) => ({ id: a.instanceId, name: a.name })),
         cams: poses.length,
@@ -363,8 +369,8 @@ export function ModelHubModal(props: ModelHubProps) {
       trainFd.append('import_uid', uid);
       trainFd.append('device', 'cpu');
       trainFd.append('num_threads', '4');
-      trainFd.append('max_image_size', '2000');
-      trainFd.append('iters', String(trainIters));
+      trainFd.append('max_image_size', String(trainPlan.maxImageSize));
+      trainFd.append('iters', String(trainPlan.iters));
       trainFd.append('ai_enabled', '0');
       trainFd.append('ai_early_stop', '0');
       trainFd.append('ai_image_filter', '0');
@@ -569,13 +575,27 @@ export function ModelHubModal(props: ModelHubProps) {
               <Select size="small" value={trainTarget} style={{ width: 110 }} onChange={(v) => setTrainTarget(v)}
                 title={t('hub.multiTrainTargetTip')}
                 options={[{ value: 'all', label: t('hub.multiTrainTargetAll') }, ...coverageActors.map((a) => ({ value: a.instanceId, label: a.name }))]} />
-              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainIters')}</span>
-              <InputNumber size="small" min={50} max={30000} step={500} value={trainIters} style={{ width: 88 }}
-                title={t('hub.multiTrainItersTip')}
-                onChange={(v) => setTrainIters(Math.max(50, Math.min(30000, Number(v) || 7000)))} />
-              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 12 }}>{t('hub.multiTrainCams')}</span>
-              <Select size="small" value={trainCams} style={{ width: 72 }} onChange={(v) => setTrainCams(v)}
-                options={[{ value: 24, label: '24' }, { value: 48, label: '48' }]} />
+              <Checkbox checked={autoTrain} onChange={(e) => setAutoTrain(e.target.checked)}>
+                <span style={{ fontSize: 11, color: '#bfbfbf' }}>{t('hub.trainAuto')}</span>
+              </Checkbox>
+              <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 10 }} title={trainPlan.reason}>
+                {trainPlan.sizeClass === 'small' ? '小件' : trainPlan.sizeClass === 'medium' ? '中件' : '大件'}
+                {' · '}{trainPlan.cams} 机位（{trainPlan.tiers}×{trainPlan.perRing}）
+                {' · '}{trainPlan.iters} 步
+                {' · '}环内 {Math.round(trainPlan.metrics.ringOverlap * 100)}% / 环间 {Math.round(trainPlan.metrics.tierOverlap * 100)}%
+                {' · '}填充 {Math.round(trainPlan.metrics.fill * 100)}%
+              </span>
+              {!autoTrain && (
+                <>
+                  <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 10 }}>{t('hub.multiTrainCams')}</span>
+                  <Select size="small" value={trainPreset} style={{ width: 150 }} onChange={(v) => setTrainPreset(v)}
+                    options={(Object.keys(TRAIN_PRESETS) as TrainPresetKey[]).map((k) => ({ value: k, label: TRAIN_PRESETS[k].label }))} />
+                  <span style={{ fontSize: 11, color: '#8c8c8c', marginLeft: 10 }}>{t('hub.multiTrainIters')}</span>
+                  <InputNumber size="small" min={50} max={30000} step={100} value={trainIters} style={{ width: 84 }}
+                    title={t('hub.multiTrainItersTip')}
+                    onChange={(v) => setTrainIters(Math.max(50, Math.min(30000, Number(v) || 800)))} />
+                </>
+              )}
             </div>
             {multiRuntimes.length > 0 && (
               <div className="oc-multi-actor-grid">
