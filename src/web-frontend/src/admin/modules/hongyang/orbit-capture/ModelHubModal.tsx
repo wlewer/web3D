@@ -25,7 +25,7 @@ import { generationDownloadUrl, submitGenerationImage, waitGeneration } from '@/
 import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from './StageMultiViewport';
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
-import { buildTrainingRig, recommendTrainingPlan, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
+import { boxSurfacePoints, buildTrainingRig, recommendTrainingPlan, viewsPerPoint, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
@@ -270,6 +270,13 @@ export function ModelHubModal(props: ModelHubProps) {
   const trainPlan = autoTrain
     ? autoPlan
     : { ...autoPlan, preset: trainPreset, iters: trainIters, cams: TRAIN_PRESETS[trainPreset].cams, tiers: TRAIN_PRESETS[trainPreset].tiers };
+  const trainVisibility = trainBounds
+    ? viewsPerPoint(
+      buildStagePoses(trainTargets, trainBounds, buildTrainingRig(trainPlan.preset), 1.0)
+        .map((p) => ({ position: p.position, target: p.target })),
+      boxSurfacePoints(trainBounds.center, trainBounds.radius),
+    )
+    : null;
   const uncoveredAdvice = covAdvice.find((a) => a.code === 'uncovered');
   const minCamsWarn = covAdvice.some((a) => a.code === 'min-cams');
 
@@ -347,6 +354,7 @@ export function ModelHubModal(props: ModelHubProps) {
         trainCams: trainPlan.cams,
         trainTiers: trainPlan.tiers,
         trainPreset: trainPlan.preset,
+        minPointViews: trainVisibility?.min ?? null,
         trainTarget,
         actors: targets.map((a) => ({ id: a.instanceId, name: a.name })),
         cams: poses.length,
@@ -584,6 +592,7 @@ export function ModelHubModal(props: ModelHubProps) {
                 {' · '}{trainPlan.iters} 步
                 {' · '}环内 {Math.round(trainPlan.metrics.ringOverlap * 100)}% / 环间 {Math.round(trainPlan.metrics.tierOverlap * 100)}%
                 {' · '}填充 {Math.round(trainPlan.metrics.fill * 100)}%
+                {' · '}最低可见 {trainVisibility?.min ?? '—'} 视角
               </span>
               {!autoTrain && (
                 <>

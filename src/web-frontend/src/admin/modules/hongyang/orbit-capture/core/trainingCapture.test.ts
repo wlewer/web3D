@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildTrainingRig, captureMetrics, horizontalFovDeg, presetMetrics, recommendTrainingPlan, TRAIN_PRESETS } from './trainingCapture';
+import { boxSurfacePoints, buildTrainingRig, captureMetrics, horizontalFovDeg, presetMetrics, recommendTrainingPlan, viewsPerPoint, TRAIN_PRESETS } from './trainingCapture';
+import { buildStagePoses } from '../StageCaptureAdapter';
 
 describe('trainingCapture 取景体检（PlayCanvas 口径）', () => {
   it('50° 垂直 FOV + 16:9 → 水平 FOV ≈ 79.3°', () => {
@@ -69,5 +70,16 @@ describe('trainingCapture 取景体检（PlayCanvas 口径）', () => {
     expect(large.sizeClass).toBe('large');
     expect(large.iters).toBe(1500);
     expect(recommendTrainingPlan({ radiusM: 4, device: 'gpu' }).preset).toBe('hd96');
+  });
+
+  it('26 个表面采样点，48 机位下每点至少 5 个视角可见', () => {
+    const center: [number, number, number] = [0, 1.5, 0];
+    const pts = boxSurfacePoints(center, 1.2);
+    expect(pts).toHaveLength(26);
+    const rig = buildTrainingRig('cpu48');
+    const poses = buildStagePoses([], { center, radius: 1.2 }, rig, 1.0);
+    const vis = viewsPerPoint(poses, pts);
+    expect(vis.min).toBeGreaterThanOrEqual(5);
+    expect(vis.ok).toBe(true);
   });
 });

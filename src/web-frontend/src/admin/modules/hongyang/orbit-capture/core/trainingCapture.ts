@@ -5,6 +5,7 @@
 // 不能直接当 3DGS 训练机位；训练必须按「每环 12–24 台」重新铺环。
 
 import { defaultRig, type RigCamera, type RigSettings } from './rig';
+import { pointInCamera } from './stageCoverage';
 
 export type TrainPresetKey = 'cpu36' | 'cpu48' | 'hd96';
 
@@ -179,4 +180,42 @@ export function recommendTrainingPlan(opts: {
     sizeClass, radiusM: radius, preset, cams: p.cams, tiers: p.tiers,
     perRing: metrics.perRing, iters, maxPoints, maxImageSize: 1920, reason, metrics,
   };
+}
+
+/** 包围球内接立方体的 26 个表面采样点（8 角 + 6 面心 + 12 棱心） */
+export function boxSurfacePoints(center: [number, number, number], radius: number): [number, number, number][] {
+  const h = radius / Math.sqrt(3);
+  const out: [number, number, number][] = [];
+  for (const x of [-1, 0, 1]) {
+    for (const y of [-1, 0, 1]) {
+      for (const z of [-1, 0, 1]) {
+        if (x === 0 && y === 0 && z === 0) continue;
+        out.push([center[0] + x * h, center[1] + y * h, center[2] + z * h]);
+      }
+    }
+  }
+  return out;
+}
+
+export interface ViewVisibility {
+  min: number;
+  median: number;
+  counts: number[];
+  ok: boolean;
+}
+
+/** 每个表面点被多少台机位看到（不判遮挡；官方口径：每点至少 2 视角，推荐 ≥5） */
+export function viewsPerPoint(
+  poses: { position: [number, number, number]; target: [number, number, number] }[],
+  points: [number, number, number][],
+  vFovDeg = 50,
+  aspect = 16 / 9,
+): ViewVisibility {
+  const counts = points.map((pt) => poses.reduce(
+    (n, p) => n + (pointInCamera({ position: p.position, target: p.target, up: [0, 1, 0] }, pt, vFovDeg, aspect) ? 1 : 0), 0,
+  ));
+  const sorted = [...counts].sort((a, b) => a - b);
+  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+  const min = sorted.length ? sorted[0] : 0;
+  return { min, median, counts, ok: min >= 5 };
 }
