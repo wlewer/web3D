@@ -416,6 +416,8 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         });
       }
       r.setSize(w, h, false);
+      const floorWasVisible = floorRef.current?.visible ?? false;
+      if (HIDE_FLOOR_ON_CAPTURE && floorRef.current) floorRef.current.visible = false;
       try {
         for (const p of poses) {
           cam.position.set(...p.position);
@@ -427,6 +429,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
         }
       } finally {
         toggled.forEach((t) => { t.o.visible = t.vis; });
+        if (floorRef.current) floorRef.current.visible = floorWasVisible;
         cam.position.copy(prevPos);
         targetRef.current.copy(prevTarget);
         cam.lookAt(targetRef.current);
