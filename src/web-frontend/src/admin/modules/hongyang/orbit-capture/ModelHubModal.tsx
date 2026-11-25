@@ -316,7 +316,7 @@ export function ModelHubModal(props: ModelHubProps) {
       if (!poses.length) throw new Error('没有可用机位');
       const frames = await multiRef.current?.captureCameras(poses, 1920, 1080);
       if (!frames?.length) throw new Error('没有导出帧');
-      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 20000, width: 1920, height: 1080 });
+      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: 150000, width: 1920, height: 1080 });
       const fd = new FormData();
       frames.forEach((f) => {
         const bin = atob(f.dataURL.split(',')[1]);

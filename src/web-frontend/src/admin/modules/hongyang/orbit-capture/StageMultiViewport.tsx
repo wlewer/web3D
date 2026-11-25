@@ -295,7 +295,7 @@ export const StageMultiViewport = forwardRef<StageMultiHandle, Props>(function S
       }
     },
     exportRigData: (poses, opts) => {
-      const maxPoints = Math.max(1000, Math.min(50000, opts?.maxPoints ?? 20000));
+      const maxPoints = Math.max(1000, Math.min(300000, opts?.maxPoints ?? 120000));
       const scene = sceneRef.current;
       const group = groupRef.current;
       if (!scene || !group) throw new Error('场景未就绪');
