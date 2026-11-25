@@ -298,12 +298,15 @@ DROP TABLE IF EXISTS dev_projects;
 | 检查 | 结果 | 证据 |
 |---|---|---|
 | 后端 manifest/幂等/六类资产门禁/权限/决策修订 | 11 passed | `backend/tests/test_dev_knowledge_features.py` |
-| 迁移、种子、API 闭环组合 | 22 passed | `backend/tests/test_dev_knowledge_*.py` 聚焦组合 |
-| 前端清单、深链、徽标、项目历史直达、决策修订 | 16 passed | `DevKnowledgePage.test.tsx` |
+| 迁移、种子、API 闭环组合 | 2026-11-26 史册补充后 22 passed | `.workbuddy/dev-knowledge-history-supplement-pytest-v2-20261126.log` |
+| 前端清单、深链、徽标、项目历史直达、决策修订 | 2026-11-26 推送后 16 passed | `.workbuddy/dev-knowledge-postpush-vitest-20261126.log` |
+| 类型检查与生产构建 | 2026-11-26 推送后通过；构建 13.53s | `.workbuddy/dev-knowledge-postpush-build-20261126.log` |
 | 真实旧库迁移 | 首次补列/索引；复跑无变更 | 本地数据库 |
 | 真实库功能种子 | 首次 2 任务/22 关联；二次零新增 | `.workbuddy/dev-knowledge-feature-closure-audit-20261125.json` |
 | 历史保留 | 46 条人工任务仍存在 | 本地数据库 |
 | 菜单与完整性 | 两个菜单同父级且可见；integrity=ok | 本地数据库 |
 | 真实浏览器完整验收 | final25 passed：徽标/资产/项目历史/清单幂等/决策取消不改库，API/异常 0 | `.workbuddy/dev-knowledge-feature-closure-browser-audit-final25-20261125.json` |
+| 需求逐项审计 | 2026-11-26：22 项通过，未满足项为空 | `.workbuddy/dev-knowledge-prompt-artifact-audit-20261126.json` |
+| 模块自身史册追加 | 备份 integrity=ok；首轮 synced=1、次轮 synced=0；试错/证据无重复 | `.workbuddy/dev-knowledge-module-history-seed-idempotency-20261126.json` |
 
-自动化测试不等同于真实功能验收，未覆盖项不得标记 passed。此前全量前端仍有 1 个既有双射测试超时，全量后端收集仍有 known_poses 与 _rank_provider 两个既有错误，不宣称全量通过。完整规范见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
+自动化测试不等同于真实功能验收，未覆盖项不得标记 passed。长验收脚本必须落盘并保留原始输出，不能把命令发出当成实际执行。此前全量前端仍有 1 个既有双射测试超时，全量后端收集仍有 known_poses 与 _rank_provider 两个既有错误，不宣称全量通过。完整规范见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。

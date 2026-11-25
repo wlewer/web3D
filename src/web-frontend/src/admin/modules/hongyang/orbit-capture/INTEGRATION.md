@@ -112,4 +112,4 @@
 - 历史：`seed_dev_knowledge_gaussian.py` 导入 41 条录制与生成高斯系列经验；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖历史。
 - 设计参考：Plane 的任务流动、Backstage 软件资产目录/TechDocs、ADR 决策历史；只借鉴设计模式，未整套引入外部平台。
 - 完整表/字段/接口/部署/回滚见 [DB-CHANGES.md](./DB-CHANGES.md) §9；新增功能如何接入清单、开发阶段如何留痕见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
-- 当前验证：聚焦后端 API+种子+功能闭环组合 22 passed（含六类 `asset_kind` 门禁逐项负对照）、开发经验界面 16 passed、类型检查与生产构建通过；真实 Edge final25 完整验收通过（两个徽标真实点击、各 11 条资产、项目历史 43 卡片/四列、清单幂等同步、取消决策修订不改库、API/运行时错误 0）。完整前端 1313 passed、11 skipped、1 failed（既有 pointCloudSkeleton 双射测试 120 秒超时，2 个 worker RPC 超时）；全量后端收集有 known_poses 与 _rank_provider 两个既有错误。上述全量缺口未修复，不宣称全量通过。
+- 当前验证：2026-11-26 推送后聚焦后端 API+种子+功能闭环组合 22 passed（含六类 `asset_kind` 门禁逐项负对照）、开发经验界面 16 passed、类型检查通过、生产构建 13.53s 通过；真实 Edge final25 完整验收通过（两个徽标真实点击、各 11 条资产、项目历史 43 卡片/四列、清单幂等同步、取消决策修订不改库、API/运行时错误 0）；22 项需求逐项审计通过。完整前端 1313 passed、11 skipped、1 failed（既有 pointCloudSkeleton 双射测试 120 秒超时，2 个 worker RPC 超时）；全量后端收集有 known_poses 与 _rank_provider 两个既有错误。上述全量缺口未修复，不宣称全量通过。

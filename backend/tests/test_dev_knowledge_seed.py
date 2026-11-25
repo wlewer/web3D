@@ -85,7 +85,13 @@ def test_module_history_is_stable_complete_and_passes_real_gate():
         "用 !querySelector 判断录制模型弹窗关闭",
         "点击函数在模板字符串中写单层 \\s",
         "审计 SQL 假设 public_id 是数据库列",
+        "把长逐项审计脚本内联进 Bash heredoc",
+        "将长审计落盘为独立 Python 脚本后执行并保留 JSON",
+        "未先确认测试解释器、工作目录与日志编码",
+        "按既往日志锁定 .venv312 并用独立 UTF-8 脚本核对种子",
     }
+    assert any(row["title"] == "推送后需求逐项审计" and row["result"] == "passed" for row in final["evidence"])
+    assert any(row["title"] == "真实库模块史册追加与幂等" and row["result"] == "passed" for row in final["evidence"])
     assert any(row["approach"] == "补记：纠正业务徽标遮挡根因" for row in previous["attempts"])
     screenshot = [row for row in previous["evidence"] if row["kind"] == "screenshot"]
     assert any(row["title"] == "最终列表纯视觉截图" and row["result"] == "passed" for row in screenshot)

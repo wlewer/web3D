@@ -216,6 +216,10 @@ RECORDS = [
             attempt("按 asset_kind 实现六类门禁并逐类删除关联做负对照", "succeeded", "frontend/backend_api/data_model/test/doc/repo 六种资产逐一缺失都被 stage_errors 拦截；组合回归 22 passed，修复前 final22 浏览器证据不能替代本轮后端修复验证。"),
             attempt("验收脚本输出文件名使用单引号包裹插值", "failed", "产品验收 ok=true 且截图已生成，但 JSON 文件名字面写入 ${acceptanceRound}；保留原始日志，修正为模板字符串并按真实轮次重命名产物。"),
             attempt("manifest 真源 + 六类资产 + 深链 + 真实浏览器正反对照", "succeeded", "门禁修复并重启后 final25 Edge ok=true：两个徽标、各11条资产、43张项目历史卡片、四列、清单幂等、决策取消不改库、API/运行时错误0。"),
+            attempt("把长逐项审计脚本内联进 Bash heredoc", "failed", "脚本在执行前触发 unmatched quote / unexpected EOF，未产生审计结果；不能把命令已发出当成检查已执行，也不能在缺少原始错误时臆断为 Windows 长度限制。", ".workbuddy/dev-knowledge-final-completion-audit-20261126.log"),
+            attempt("将长审计落盘为独立 Python 脚本后执行并保留 JSON", "succeeded", "2026-11-26：22项需求逐项核对 committed HEAD、FETCH_HEAD、真实库、OpenAPI、浏览器证据、测试与官方文档，全部通过；长命令不得内联，必须落盘、可复跑、保留原始输出。", ".workbuddy/dev-knowledge-prompt-artifact-audit-20261126.py"),
+            attempt("未先确认测试解释器、工作目录与日志编码", "failed", "根目录默认 Python 缺 pytest_asyncio、backend/venv 缺 pytest、从 backend 使用相对 .workbuddy 路径不存在；种子虽已成功追加，但默认 GBK 回读日志触发 UnicodeEncodeError。失败发生在验证器，不得误判为产品缺陷或种子未执行。", ".workbuddy/dev-knowledge-module-history-seed-first-20261126.log"),
+            attempt("按既往日志锁定 .venv312 并用独立 UTF-8 脚本核对种子", "succeeded", "先备份且 integrity=ok；独立脚本按 UTF-8/GBK 回退读取原始输出，首轮 synced=1、次轮 synced=0，最终 attempts/evidence 无重复、feature_key 人工历史保留、数据库 integrity=ok。验证前必须核对解释器、cwd、路径和编码。", ".workbuddy/verify-dev-knowledge-history-seed-20261126.py"),
         ],
         "evidence": [
             evidence("自动功能闭环后端回归", "test", "passed", "2026-11-25：manifest/幂等/六类资产负对照/权限/决策修订11项，与迁移、种子、API组合共22 passed。", "backend/tests/test_dev_knowledge_features.py"),
@@ -223,6 +227,9 @@ RECORDS = [
             evidence("类型检查与生产构建", "test", "passed", "2026-11-25：tsc -b exit 0；vite build exit 0。", ".workbuddy/dev-knowledge-feature-closure-build-final18-20261125.log"),
             evidence("真实 Edge 完整功能闭环验收", "reproduction", "passed", "2026-11-25 六类门禁修复并重启后 final25 ok=true；录制/高斯徽标真实点击、各11条资产、项目历史43卡片/四列、清单两条业务行且六类齐全、同步新建0补关联0、取消决策修订不改库、API错误0、运行时异常0。", ".workbuddy/dev-knowledge-feature-closure-browser-audit-final25-20261125.json"),
             evidence("多轮浏览器失败原始记录", "log", "failed", "final16通用item深链超时；final17/final19/final21取消按钮定位失败；final18清单在并行构建期间空数据；final20隐藏弹窗节点误判。逐条修复后final22全流程通过，失败轮次保留不覆盖。", ".workbuddy/dev-knowledge-feature-closure-browser-run-final22-20261125.log"),
+            evidence("推送后需求逐项审计", "reproduction", "passed", "2026-11-26：c83ab58 已推送且 HEAD=FETCH_HEAD；22项需求逐项审计 ok=true、unmet_requirements=[]。", ".workbuddy/dev-knowledge-prompt-artifact-audit-20261126.json"),
+            evidence("推送后组合回归与构建", "test", "passed", "2026-11-26：后端聚焦22 passed；前端16 passed；tsc -b exit 0；vite build 13.53s exit 0。", ".workbuddy/dev-knowledge-postpush-build-20261126.log"),
+            evidence("真实库模块史册追加与幂等", "reproduction", "passed", "2026-11-26：备份 integrity=ok；首轮 synced=1、次轮 synced=0；最终试错/证据无重复，2条自动功能任务与46条人工历史保留，数据库 integrity=ok。", ".workbuddy/dev-knowledge-module-history-seed-idempotency-20261126.json"),
         ],
         "relations": [
             relation("版本化功能资产真源", "code", path="backend/app/services/dev_knowledge_catalog.py", relation_type="implements"),
