@@ -812,6 +812,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           if (orbitMeta?.trainIters) setTrainIters(Number(orbitMeta.trainIters) || trainIters);
           if (orbitMeta?.trainMaxImageSize) setMaxImageSize(Number(orbitMeta.trainMaxImageSize) || maxImageSize);
           if (orbitMeta?.trainThreads) setNumThreads(Number(orbitMeta.trainThreads) || numThreads);
+          // 录制/合成导入包按标准关闭 AI 图片过滤（渲染帧会被质检全拒）
+          setAiEnabled(false);
+          setAiImageFilter(false);
+          setAiEarlyStop(false);
         } else {
           // 用户选择：自动填参 + 点一次开始。视频帧走 COLMAP，先填待验证的 1500 步 / 2000px，
           // 避免沿用上次缓存里的 7000 步（实测 13h53m）。
@@ -819,6 +823,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           // 视频抽帧导入按标准中档起步（与录制棚 2k 中档一致；800/1500 只作快速草稿）
           setTrainIters(2000);
           setMaxImageSize(2000);
+          // 真实视频保持 AI 图片过滤开启（本次龙视频 60→43 帧通过）
+          setAiEnabled(true);
+          setAiImageFilter(true);
+          setAiEarlyStop(true);
         }
         if (failed > 0) {
           message.warning(`已导入 ${loaded.length} 张，${failed} 张读取失败已跳过`);
