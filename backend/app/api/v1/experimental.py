@@ -1995,6 +1995,8 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'duration_sec': _meta.get('duration_sec'),
                     'import_package': _meta.get('import_package'),
                     'frame_source': _meta.get('frame_source'),
+                    # 产物几何体检（训练结束由流水线写入：vertices/rel_outliers/d50/p99/abs3m）
+                    'quality': _meta.get('quality'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")

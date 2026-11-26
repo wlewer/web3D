@@ -58,6 +58,14 @@ describe('pickTrainEnrich', () => {
   it('模型缺计数时不写 NaN', () => {
     expect(pickTrainEnrich(tr(), [model({ gaussian_count: null, meta: null })])).toEqual({});
   });
+  it('meta.quality.rel_outliers 存在时回填相对浮点（百分数转小数）', () => {
+    expect(pickTrainEnrich(tr(), [model({ meta: { final_step: 2000, quality: { rel_outliers: 12.5 } } })]))
+      .toEqual({ gauss: 149815, iters: 2000, relOutliers: 0.125 });
+  });
+  it('已有 relOutliers 不覆盖', () => {
+    expect(pickTrainEnrich(tr({ relOutliers: 0.05 }), [model({ meta: { final_step: 3000, quality: { rel_outliers: 20 } } })]))
+      .toEqual({ gauss: 149815, iters: 3000 });
+  });
   it('无匹配返回空补丁', () => {
     expect(pickTrainEnrich(tr(), [])).toEqual({});
   });
