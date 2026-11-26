@@ -1852,7 +1852,27 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 # ★ 默认过滤精修中间检查点（文件名模式：xxx_NNNN，NNNN 为纯数字步数）
                 #   例如：opensplat_1ca090cd_700.ply, opensplat_1ca090cd_1400.ply 等
                 #   这些是训练过程的中间产物，不应污染主列表
-                is_checkpoint = bool(re.match(r'.+_\d{3,}$', f.stem))
+                # 检查点判据：<base>_<step>.ply 且同目录存在最终 <base>.ply。
+                # 不能只用“末尾是数字”：verify48_800 / long_video_2fps_1500 这类最终产物也以步数结尾；
+                # 也不能只看 meta：训练管线会给每个 save-every 产物写 sidecar meta。
+                _ckpt_match = re.match(r'(.+)_(\d{3,})$', f.stem)
+                is_checkpoint = bool(_ckpt_match and (opensplat_dir / f'{_ckpt_match.group(1)}.ply').exists())
+                # 孤儿检查点（训练中断，基座最终 PLY 不存在）：meta 里 train_iters > 当前步数且非 early_stopped
+                if not is_checkpoint and _ckpt_match:
+                    _cm_file = opensplat_dir / f'{f.stem}.meta.json'
+                    if _cm_file.exists():
+                        try:
+                            _cm = json.loads(_cm_file.read_text(encoding='utf-8'))
+                            _planned = int(_cm.get('train_iters') or 0)
+                            _step = int(_ckpt_match.group(2))
+                            # 有 meta：计划步数 > 当前步且非 early_stopped → 检查点；否则是最终产物
+                            if _planned > _step and not _cm.get('early_stopped'):
+                                is_checkpoint = True
+                        except Exception:
+                            is_checkpoint = True
+                    else:
+                        # 无 meta 且无基座：默认按检查点处理（如 stop 后残留的 _500），可用开关查看
+                        is_checkpoint = True
                 if is_checkpoint and not show_checkpoints:
                     continue
 
@@ -2002,10 +2022,10 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     # ★ 无关联任务时，按文件名模式推断类型（精修中间产物/检查点）
                     _fname = f.stem.lower()
                     _inferred = 'train'
-                    if _fname.startswith('refine') or _fname.startswith('refined'):
-                        _inferred = 'refine'
-                    elif '_' in _fname and any(c.isdigit() for c in _fname.rsplit('_', 1)[-1]):
-                        # opensplat_xxx_7000 / opensplat_xxx_6650 等带步数后缀 → 精修检查点
+                    # 只按“精修元数据/命名前缀”判精修；不能用“末尾含数字”推断，
+                    # 否则 robot3000_150k、long_video_2fps_1500 这类最终产物会被误标精修。
+                    _is_refine_meta = bool(_meta.get('refine_source_ply') or _meta.get('refine_iters') or _meta.get('source_step'))
+                    if _fname.startswith(('refine', 'refined')) or _is_refine_meta:
                         _inferred = 'refine'
                     item['task'] = {
                         'status': None,

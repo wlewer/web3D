@@ -268,7 +268,7 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
 }
 
 /** 训练关联：本地模型 / 平台作品 / 步数种子高斯清晰度，一条素材的完整训练去向 */
-function TrainPanel({ p, onLink }: { p: OcProfile; onLink?: (m: any) => void }) {
+function TrainPanel({ p, onLink, onUnlink }: { p: OcProfile; onLink?: (m: any) => void; onUnlink?: () => void }) {
   const [models, setModels] = useState<any[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -316,6 +316,7 @@ function TrainPanel({ p, onLink }: { p: OcProfile; onLink?: (m: any) => void }) 
             size="small"
             showSearch
             allowClear
+            value={tr?.modelUid}
             placeholder="从模型列表选择并关联本地模型…"
             style={{ width: '100%' }}
             optionFilterProp="label"
@@ -323,7 +324,7 @@ function TrainPanel({ p, onLink }: { p: OcProfile; onLink?: (m: any) => void }) 
               value: m.uid,
               label: `${m.name} · ${m.meta?.train_iters ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
             }))}
-            onChange={(uid) => { const m = models.find((x) => x.uid === uid); if (m) onLink(m); }}
+            onChange={(uid) => { if (!uid) { onUnlink?.(); return; } const m = models.find((x) => x.uid === uid); if (m) onLink?.(m); }}
           />
         </div>
       )}
@@ -334,8 +335,8 @@ function TrainPanel({ p, onLink }: { p: OcProfile; onLink?: (m: any) => void }) 
           {tr.iters != null ? cell('训练步数', tr.iters) : null}
           {tr.seeds != null ? cell('种子点数', Number(tr.seeds).toLocaleString()) : null}
           {tr.gauss != null ? cell('高斯点数', Number(tr.gauss).toLocaleString()) : null}
-          {tr.relOutliers != null ? cell('相对浮点', `${(tr.relOutliers * 100).toFixed(2)}%`) : null}
-          {tr.sharpness != null ? cell('清晰度', tr.sharpness.toFixed(1)) : null}
+          {tr.relOutliers != null ? cell('相对浮点', `${(Number(tr.relOutliers) * 100).toFixed(2)}%`) : null}
+          {tr.sharpness != null ? cell('清晰度', Number(tr.sharpness).toFixed(1)) : null}
           {tr.grade ? cell('判定', <span style={{ color: gradeColor }}>{tr.grade}</span>) : null}
         </div>
       ) : (
@@ -393,6 +394,16 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const up = list.find((x) => x.id === selected.id);
     if (up) void pushRemoteProfile(up);
     message.success(`已关联 ${m.name}`);
+  };
+
+  /** 取消训练关联：清 snapshot.train 并同步服务端 */
+  const unlinkTrainModel = () => {
+    if (!selected) return;
+    const list = setProfileTrain(selected.id, null);
+    setProfiles(list);
+    const up = list.find((x) => x.id === selected.id);
+    if (up) void pushRemoteProfile(up);
+    message.success('已取消训练关联');
   };
 
   /** 绑定作品：先落本地档案，再异步推服务端；失败不回滚本地 */
@@ -663,7 +674,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         </span>
       </div>
       <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
-      <TrainPanel p={selected} onLink={linkTrainModel} />
+      <TrainPanel p={selected} onLink={linkTrainModel} onUnlink={unlinkTrainModel} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />
       <Section title={t('assets.group3d')} rows={trajRows} />

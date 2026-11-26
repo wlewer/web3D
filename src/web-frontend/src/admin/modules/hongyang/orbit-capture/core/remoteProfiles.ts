@@ -3,7 +3,7 @@
 import { axiosInstance } from '@/admin/core/providers';
 import { ocSoft } from './diagnostics';
 import {
-  getAssets, loadProfiles, patchProfileRemote, saveProfilesList, type OcProfile,
+  getAssets, loadProfiles, patchProfileRemote, saveProfilesList, type OcProfile, type OcProfileTrain,
 } from './profiles';
 
 export interface RemoteProfile {
@@ -125,15 +125,22 @@ export async function syncRemoteProfiles(): Promise<OcProfile[] | null> {
 
     for (const r of remote) {
       const cur = localById.get(r.id);
+      const remoteTrain = (r.snapshot as { train?: OcProfileTrain } | undefined)?.train;
+      const localTrain = cur?.snapshot?.train;
       if (cur && cur.updatedAt > r.updatedAt) {
         // 本地比服务端新（离线改过/刚录完）→ 保留本地并回写，避免被旧值覆盖；
         // 但服务端新补的「训练关联」不能被旧本地快照抹掉（它描述的是已有训练产物）。
-        const remoteTrain = (r.snapshot as unknown as { train?: unknown })?.train;
-        const keep = remoteTrain
-          ? { ...cur, snapshot: { ...(cur.snapshot || {}), train: remoteTrain as never } }
+        // 只有本地还没有 train 时才吸收远端旧关联；本地已有（刚手动关联）必须保留本地。
+        const keep = remoteTrain && !localTrain
+          ? { ...cur, snapshot: { ...(cur.snapshot || {}), train: remoteTrain } }
           : cur;
         out.set(r.id, { ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
         toPush.push({ ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
+      } else if (!remoteTrain && localTrain) {
+        // 服务端更新但没带 train（例如另一台设备只改了取景参数）→ 保留本地训练关联并回写
+        const merged = { ...r, snapshot: { ...(r.snapshot || {}), train: localTrain } };
+        out.set(r.id, merged);
+        toPush.push(merged);
       } else {
         out.set(r.id, r);
       }

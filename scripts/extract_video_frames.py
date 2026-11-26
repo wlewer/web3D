@@ -50,7 +50,11 @@ def main():
             diff = 0.0 if last is None else float(np.mean(np.abs(small.astype(np.float32) - last.astype(np.float32))))
             if lap >= args.min_lap and (last is None or diff >= args.min_diff):
                 name = f'{args.prefix}_{len(kept) + 1:04d}.png'
-                cv2.imwrite(os.path.join(args.out, name), frame)
+                # cv2.imwrite 在 Windows 中文路径会静默失败；用 imencode+tofile 保证落盘
+                ok, buf = cv2.imencode('.png', frame)
+                if not ok:
+                    continue
+                buf.tofile(os.path.join(args.out, name))
                 kept.append(name)
                 meta.append({'name': name, 't': round(i / src_fps, 2), 'lap': round(lap, 1), 'diff': round(diff, 1)})
                 last = small

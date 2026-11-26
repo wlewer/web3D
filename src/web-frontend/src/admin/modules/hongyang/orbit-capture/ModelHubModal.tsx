@@ -852,14 +852,17 @@ function HubLibrary({ t, activeName, locked, onPick }: {
           const kw = keyword.trim().toLowerCase();
           const list: LibItem[] = (data?.models ?? [])
             .filter((m: any) => (m.name || '').toLowerCase().endsWith('.ply'))
-            .map((m: any) => ({
-              id: m.uid,
-              name: m.name,
-              modelUrl: buildApiUrl(m.result_url || `/static-models/opensplat/${m.name}`),
-              format: 'ply',
-              fileSize: Math.round((m.size_mb || 0) * 1048576),
-              metaLine: `${m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
-            }))
+            .map((m: any) => {
+              const src = m.result_url || `/static-models/opensplat/${m.name}`;
+              return {
+                id: m.uid,
+                name: m.name,
+                modelUrl: /^https?:\/\//i.test(src) ? src : buildApiUrl(src),
+                format: 'ply',
+                fileSize: Math.round((m.size_mb || 0) * 1048576),
+                metaLine: `${m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
+              };
+            })
             .filter((m: LibItem) => !kw || m.name.toLowerCase().includes(kw));
           setItems(list);
         } else {
