@@ -866,7 +866,7 @@ function HubLibrary({ t, activeName, locked, onPick }: {
                 modelUrl: /^https?:\/\//i.test(src) ? src : buildApiUrl(src),
                 format: 'ply',
                 fileSize: Math.round((m.size_mb || 0) * 1048576),
-                metaLine: `${m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
+                metaLine: `${m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
               };
             })
             .filter((m: LibItem) => !kw || m.name.toLowerCase().includes(kw));

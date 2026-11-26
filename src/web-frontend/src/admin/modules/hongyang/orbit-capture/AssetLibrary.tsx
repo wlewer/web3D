@@ -18,9 +18,10 @@ import {
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
-  sortProfiles, setProfileWork, setProfileTrain, type OcProfile, type OcProfileWork,
+  sortProfiles, setProfileWork, setProfileTrain, type OcProfile, type OcProfileWork, type OcProfileTrain,
 } from './core/profiles';
 import { deleteRemoteProfile, pushRemoteProfile } from './core/remoteProfiles';
+import { pickTrainEnrich } from './core/trainEnrich';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
 import { buildApiUrl } from '@/utils/apiConfig';
 
@@ -268,7 +269,7 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
 }
 
 /** 训练关联：本地模型 / 平台作品 / 步数种子高斯清晰度，一条素材的完整训练去向 */
-function TrainPanel({ p, onLink, onUnlink }: { p: OcProfile; onLink?: (m: any) => void; onUnlink?: () => void }) {
+function TrainPanel({ p, onLink, onUnlink, onEnrich }: { p: OcProfile; onLink?: (m: any) => void; onUnlink?: () => void; onEnrich?: (patch: Partial<OcProfileTrain>) => void }) {
   const [models, setModels] = useState<any[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -279,6 +280,12 @@ function TrainPanel({ p, onLink, onUnlink }: { p: OcProfile; onLink?: (m: any) =
     return () => { cancelled = true; };
   }, []);
   const tr = p.snapshot?.train;
+  // 训练完成后档案无人回填质量字段：从模型列表补 gauss/iters（只补空值，不覆盖已有实测）。
+  useEffect(() => {
+    if (!tr?.modelUid || !onEnrich || !models.length) return;
+    const patch = pickTrainEnrich(tr, models);
+    if (Object.keys(patch).length) onEnrich(patch);
+  }, [models, tr?.modelUid, tr?.gauss, tr?.iters]);
   const openLocal = () => {
     if (!tr?.modelUid) return;
     const content = buildApiUrl(`/static-models/opensplat/${tr.modelUid}.ply`);
@@ -394,6 +401,19 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const up = list.find((x) => x.id === selected.id);
     if (up) void pushRemoteProfile(up);
     message.success(`已关联 ${m.name}`);
+  };
+
+  /** 用模型列表补全训练质量字段（只补空值，训练完成后自动触发） */
+  const enrichTrainModel = (patch: Partial<OcProfileTrain>) => {
+    if (!selected) return;
+    const tr = selected.snapshot?.train;
+    if (!tr) return;
+    const next: OcProfileTrain = { ...tr, ...patch };
+    if (tr.gauss === next.gauss && tr.iters === next.iters) return;
+    const list = setProfileTrain(selected.id, next);
+    setProfiles(list);
+    const up = list.find((x) => x.id === selected.id);
+    if (up) void pushRemoteProfile(up);
   };
 
   /** 取消训练关联：清 snapshot.train 并同步服务端 */
@@ -674,7 +694,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         </span>
       </div>
       <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
-      <TrainPanel p={selected} onLink={linkTrainModel} onUnlink={unlinkTrainModel} />
+      <TrainPanel p={selected} onLink={linkTrainModel} onUnlink={unlinkTrainModel} onEnrich={enrichTrainModel} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />
       <Section title={t('assets.group3d')} rows={trajRows} />
