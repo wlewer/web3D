@@ -9,7 +9,7 @@
 // ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
 //   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Image, Modal, Tooltip, message } from 'antd';
+import { Image, Modal, Tooltip, message, Select } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
   CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
@@ -18,7 +18,7 @@ import {
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
-  sortProfiles, setProfileWork, type OcProfile, type OcProfileWork,
+  sortProfiles, setProfileWork, setProfileTrain, type OcProfile, type OcProfileWork,
 } from './core/profiles';
 import { deleteRemoteProfile, pushRemoteProfile } from './core/remoteProfiles';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
@@ -268,7 +268,16 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
 }
 
 /** 训练关联：本地模型 / 平台作品 / 步数种子高斯清晰度，一条素材的完整训练去向 */
-function TrainPanel({ p }: { p: OcProfile }) {
+function TrainPanel({ p, onLink }: { p: OcProfile; onLink?: (m: any) => void }) {
+  const [models, setModels] = useState<any[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(buildApiUrl('/api/v1/experimental/opensplat/models?limit=100'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d?.models) setModels(d.models.filter((m: any) => (m.name || '').endsWith('.ply'))); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   const tr = p.snapshot?.train;
   const openLocal = () => {
     if (!tr?.modelUid) return;
@@ -301,6 +310,23 @@ function TrainPanel({ p }: { p: OcProfile }) {
           </button>
         )}
       </div>
+      {onLink && (
+        <div style={{ marginTop: 8 }}>
+          <Select
+            size="small"
+            showSearch
+            allowClear
+            placeholder="从模型列表选择并关联本地模型…"
+            style={{ width: '100%' }}
+            optionFilterProp="label"
+            options={models.map((m) => ({
+              value: m.uid,
+              label: `${m.name} · ${m.meta?.train_iters ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
+            }))}
+            onChange={(uid) => { const m = models.find((x) => x.uid === uid); if (m) onLink(m); }}
+          />
+        </div>
+      )}
       {tr ? (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 6, marginTop: 8 }}>
           {tr.importUid ? cell('录制导入包', tr.importUid) : null}
@@ -351,6 +377,24 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const a = key ? assets[key] : undefined;
     return Array.isArray(a) ? a : [];
   };
+  /** 手动关联本地训练模型：写 snapshot.train 并同步服务端 */
+  const linkTrainModel = (m: any) => {
+    if (!selected) return;
+    const list = setProfileTrain(selected.id, {
+      platform: 'local',
+      modelUid: m.uid,
+      importUid: m.meta?.import_package,
+      frameTask: m.meta?.frame_source,
+      iters: m.meta?.train_iters ?? m.meta?.iters,
+      gauss: m.gaussian_count,
+      note: '手动从模型列表关联',
+    });
+    setProfiles(list);
+    const up = list.find((x) => x.id === selected.id);
+    if (up) void pushRemoteProfile(up);
+    message.success(`已关联 ${m.name}`);
+  };
+
   /** 绑定作品：先落本地档案，再异步推服务端；失败不回滚本地 */
   const bindWork = (p: OcProfile, work: OcProfileWork | null) => {
     const list = setProfileWork(p.id, work);
@@ -619,7 +663,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         </span>
       </div>
       <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
-      <TrainPanel p={selected} />
+      <TrainPanel p={selected} onLink={linkTrainModel} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />
       <Section title={t('assets.group3d')} rows={trajRows} />
