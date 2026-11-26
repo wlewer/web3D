@@ -57,14 +57,14 @@ describe('trainingCapture 取景体检（PlayCanvas 口径）', () => {
     }
   });
 
-  it('按素材大小推导默认参数：小件 1000 步 / 中件 800 步 / 大件 1500 步', () => {
+  it('按素材大小推导默认参数：小件 1000 步 / 中件 2000 步 / 大件 1500 步', () => {
     const small = recommendTrainingPlan({ radiusM: 0.4, device: 'cpu' });
     expect(small.sizeClass).toBe('small');
     expect(small.iters).toBe(1000);
     expect(small.maxPoints).toBe(200000);
     const medium = recommendTrainingPlan({ radiusM: 2.6, device: 'cpu' });
     expect(medium.sizeClass).toBe('medium');
-    expect(medium.iters).toBe(800);
+    expect(medium.iters).toBe(2000);
     expect(medium.cams).toBe(48);
     const large = recommendTrainingPlan({ radiusM: 4, device: 'cpu' });
     expect(large.sizeClass).toBe('large');

@@ -155,7 +155,8 @@ export interface TrainingPlan {
  *   small  <0.6m 半径：细节小、需要更多环内机位；CPU 仍用 48，GPU 建议 96
  *   medium 0.6–3.0m：标准 48 (4×12)
  *   large  >2.5m：遮挡/尺度大，CPU 48 起步，GPU 96
- * 迭代按「步数 × 视角数」的总计算量控制：CPU 800/1500，GPU 3000。
+ * 迭代按「步数 × 视角数」的总计算量控制：CPU 小件 1000 / 中件 2000 / 大件 1500，GPU 3000。
+ * 2026-11-26 实测：中件 48 机位 800→2000 步清晰度 +60%，2000 为拐点；3000 只再降浮点。
  */
 export function recommendTrainingPlan(opts: {
   radiusM: number;
@@ -168,13 +169,13 @@ export function recommendTrainingPlan(opts: {
   const sizeClass: ObjectSizeClass = radius < 0.6 ? 'small' : radius <= 3.0 ? 'medium' : 'large';
   const preset: TrainPresetKey = sizeClass === 'large' && device === 'gpu' ? 'hd96' : 'cpu48';
   const p = TRAIN_PRESETS[preset];
-  const iters = device === 'gpu' ? 3000 : sizeClass === 'small' ? 1000 : sizeClass === 'medium' ? 800 : 1500;
+  const iters = device === 'gpu' ? 3000 : sizeClass === 'small' ? 1000 : sizeClass === 'medium' ? 2000 : 1500;
   const maxPoints = sizeClass === 'small' ? 200000 : 150000;
   const metrics = presetMetrics(preset, opts.vFovDeg ?? 50, opts.aspect ?? 16 / 9);
   const reason = sizeClass === 'small'
     ? '小物件（<0.6m）：细节占比高，种子加密到 20 万，1000 步'
     : sizeClass === 'medium'
-      ? '中等物体（0.6–3.0m）：48 机位 4 环、800 步即可收敛'
+      ? '中等物体（0.6–3.0m）：48 机位 4 环、2000 步（CPU 实测清晰度拐点；800 步仅快速草稿）'
       : '大尺度（>3.0m）：遮挡与尺度大，需更多视角/步数';
   return {
     sizeClass, radiusM: radius, preset, cams: p.cams, tiers: p.tiers,
