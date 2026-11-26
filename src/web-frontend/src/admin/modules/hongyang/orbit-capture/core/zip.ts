@@ -5,9 +5,11 @@
 // ★ 图像本身已是 PNG/JPEG 压缩格式，用 STORE 写入 ZIP，跳过 DEFLATE 的整体复制与 CPU 开销（4K 关键优化）。
 import JSZip from 'jszip';
 import type { CameraPose, CapturedFrame, TrajectoryConfig } from './types';
-import type { RigSettings } from './rig';
+import { domeTierCount, rigTierOverlap, type RigSettings } from './rig';
+import { assessTrainingGrade } from './trainingGrade';
+import { planRigSegments } from './segments';
 import type { MotionClip, MotionSettings } from './motion';
-import { buildQualityReport } from './quality';
+import { buildQualityReport, QUALITY_4D } from './quality';
 import { triggerDownload } from './download';
 import { datasetFov, pinholeIntrinsics } from './datasetIntrinsics';
 
@@ -393,6 +395,14 @@ export interface RigDatasetOptions {
    * 用途：让训练侧一眼知道「这一包只是阵列里的一台相机」，而不是整个阵列被裁掉了。
    */
   viewId?: string;
+  /** 多机位遮挡：入镜但被同场演员挡住的演员（可选；空机位不写） */
+  occlusion?: Array<{ camId: string; actors: string[] }>;
+  /** P1b 多演员：逐演员动作快照（可选；单模型包不写） */
+  actors?: Array<{
+    id: string;
+    name: string;
+    motion?: { clip?: string; startSec?: number; speed?: number };
+  }>;
   onProgress?: (pct: number) => void;
 }
 
@@ -525,15 +535,50 @@ export async function buildRigZipBlob(
   const h = frames[0]?.height ?? 0;
   const vHalf = (opts.fovDeg * DEG2RAD) / 2;
   const [fx, fy] = pinholeIntrinsics(w || 1, h || 1, opts.fovDeg);
-  // 4D 也做同一套取景质检：不合格帧（贴边/过小/模糊）在多机位下会直接毒化整个时刻
-  const report = buildQualityReport(frames);
+  // 4D 用全身体覆盖阈值（3% 起），3D 物体仍用 15%；触边/模糊/亮度/时间变化不解禁
+  const report = buildQualityReport(frames, undefined, QUALITY_4D);
   const clip = opts.clips?.[Math.min(Math.max(0, opts.motion.clipIndex), Math.max(0, (opts.clips?.length ?? 1) - 1))];
   const fps = opts.fps > 0 ? opts.fps : 15;
   const camScales = new Map(opts.rig.cameras.map((c) => [c.id, c.distanceScale]));
   const radiusM = actualRadiusM(frames, camScales) ?? opts.radiusM ?? null;
   // 实际采集时长：截断后以 moments/fps 为准，不能用配置时长判断「是否播完 clip」
   const capturedSec = opts.moments / fps;
+  const startSec = Math.max(0, Number(opts.rig.startSec) || 0);
+  const segmentPlan = clip?.durationSec
+    ? planRigSegments(clip.durationSec, capturedSec, startSec, Math.min(2, capturedSec))
+    : null;
+  const segment = segmentPlan && segmentPlan.currentIndex >= 0
+    ? segmentPlan.segments[segmentPlan.currentIndex]
+    : null;
+  // 训练等级：只按实际导出的帧/时长/机位算，不按 UI 配置值算
+  const aspectRatio = opts.aspect === '1:1' ? 1 : opts.aspect === '9:16' ? 9 / 16 : 16 / 9;
+  // 按实际导出的机位（帧位姿）算，不按 UI 配置值算
+  const tierCount = opts.rig.layout === 'dome' ? domeTierCount(cams.length, opts.rig.tierCount) : 1;
+  const tierOv = rigTierOverlap(
+    cams.map((c) => ({ azimuthDeg: c.azimuthDeg, elevationDeg: c.elevationDeg, enabled: true })),
+    opts.fovDeg,
+    aspectRatio,
+  );
+  const minOverlap = tierOv.length ? Math.min(...tierOv.map((o) => o.overlap)) : 0;
+  const trainingGrade = assessTrainingGrade({
+    cameraCount: cams.length,
+    tierCount,
+    width: w,
+    height: h,
+    fps,
+    durationSec: capturedSec,
+    // 骨骼 clip 短于配置时长时，尾段 hold_last_pose 不算有效运动；分段起始时间也要扣掉
+    effectiveMotionSec: clip?.durationSec
+      ? Math.min(capturedSec, Math.max(0, clip.durationSec - startSec))
+      : capturedSec,
+    minOverlap,
+    motionSource: opts.motion.source,
+    sync: opts.rig.sync,
+    qualityPassRate: report.analyzed > 0 ? report.passRate : null,
+    isPerCameraView: !!opts.viewId,
+  });
 
+  const occByCam = new Map((opts.occlusion ?? []).map((o) => [o.camId, o.actors]));
   const meta = {
     generator: 'web3D orbit-capture (HONGYANG module)',
     createdAt: new Date().toISOString(),
@@ -576,16 +621,33 @@ export async function buildRigZipBlob(
         translation_w2c: c.translationW2C,
       })),
     },
+    ...(opts.occlusion?.length ? { occlusion: opts.occlusion } : {}),
+    ...(opts.actors?.length ? {
+      actors: opts.actors.map((a) => ({
+        id: a.id,
+        name: a.name,
+        motion: {
+          clip: a.motion?.clip ?? null,
+          start_sec: a.motion?.startSec ?? 0,
+          speed: a.motion?.speed ?? 1,
+        },
+      })),
+    } : {}),
     motion: {
       // ★ 训练侧必须能看到这个字段：procedural 表示「逐帧变化是真的，但运动是程序生成的」
       source: opts.motion.source,
       clip_name: clip?.name ?? null,
       clip_duration_sec: clip?.durationSec ?? null,
+      clip_start_sec: startSec,
+      clip_end_sec: +(startSec + capturedSec).toFixed(3),
+      segment_index: segment?.index ?? null,
+      segment_count: segmentPlan?.segments.length ?? null,
+      segment_overlap_prev_sec: segment?.overlapPrevSec ?? null,
       clip_loop: !!clip && clip.durationSec > 0 ? +(capturedSec / clip.durationSec).toFixed(3) : null,
       // 实际播放语义：seekMotion 超出 clip 时长时钳在末姿态（不取模循环），
       // clip_loop>1 只是「实际采集时长相当于几个 clip」，不能据此假设画面会循环。
       clip_playback: clip
-        ? (capturedSec <= clip.durationSec + 1e-6 ? 'once' : 'hold_last_pose')
+        ? (startSec + capturedSec <= clip.durationSec + 1e-6 ? 'once' : 'hold_last_pose')
         : null,
       spin_turns_per_sec: opts.motion.source === 'procedural' ? opts.motion.spinTurnsPerSec : null,
       bob_amp_ratio: opts.motion.source === 'procedural' ? opts.motion.bobAmpRatio : null,
@@ -606,9 +668,11 @@ export async function buildRigZipBlob(
       blur_laplacian_var: report.analyzed > 0 ? report.blurAvg : null,
       note: 'Material-side 4D dataset only: fixed multi-camera rig + per-moment frames. No SfM, no 4DGS training, no evaluation.',
     },
+    training_grade: trainingGrade,
     frames: frames.map((f, i) => {
       const { q, t } = poseToColmap(f.pose);
       const d = sub(f.pose.position as V3, f.pose.target as V3);
+      const hid = occByCam.get(f.camId ?? 'cam_00');
       return {
         file: f.name,
         index: i,
@@ -623,11 +687,49 @@ export async function buildRigZipBlob(
         distance_m: +Math.hypot(...d).toFixed(6),
         quat_w2c: q.map((v) => +v.toFixed(8)) as [number, number, number, number],
         translation_w2c: t.map((v) => +v.toFixed(8)) as V3,
+        ...(hid?.length ? { occluded_actors: hid } : {}),
       };
     }),
   };
   zip.file('metadata.json', JSON.stringify(meta, null, 2));
   zip.file('quality_report.json', JSON.stringify(report, null, 2));
+  // 训练侧 manifest：片段/机位/等级/循环语义；split 留空，训练前必须显式划分
+  const manifest = {
+    schema: 'orbit-capture-4dgs/v1',
+    generator: meta.generator,
+    createdAt: meta.createdAt,
+    model: { url: opts.modelUrl },
+    clip: {
+      id: `${opts.modelUrl}@${meta.createdAt}`,
+      motion_source: meta.motion.source,
+      name: meta.motion.clip_name,
+      duration_sec: +capturedSec.toFixed(3),
+      start_sec: startSec,
+      end_sec: +(startSec + capturedSec).toFixed(3),
+      segment_index: segment?.index ?? null,
+      segment_count: segmentPlan?.segments.length ?? null,
+      effective_motion_sec: trainingGrade.metrics.motionDurationSec,
+      fps,
+      moments: opts.moments,
+      // 不能自动声称“无缝循环”；只记录实际播放语义
+      playback: meta.motion.clip_playback,
+      loop_count: meta.motion.clip_loop,
+    },
+    rig: {
+      layout: meta.rig.layout,
+      camera_count: cams.length,
+      tier_count: tierCount,
+      sync: meta.rig.sync,
+      min_overlap_pct: Math.round(minOverlap * 1000) / 10,
+    },
+    training_grade: trainingGrade,
+    split: {
+      test_cameras: [],
+      test_time_frames: [],
+      note: 'Fill before training: hold out 1-2 cameras and 10-20% time frames; never let the same frame appear in train and test.',
+    },
+  };
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
   const colmap = buildRigColmap(frames, cams, meta.width, meta.height, opts.fovDeg);
   const sparse = zip.folder('sparse')!.folder('0')!;
@@ -658,12 +760,27 @@ export async function buildRigZipBlob(
         ]
         : []),
       `时刻 / moments      : ${opts.moments} @ ${fps}fps（实际 ${(opts.moments / fps).toFixed(2)}s / 配置 ${opts.rig.durationSec}s）`,
+      `起始时间 / start    : ${startSec.toFixed(3)}s（clip 内 ${startSec.toFixed(2)}~${(startSec + capturedSec).toFixed(2)}s）`,
       `帧数 / frames       : ${frames.length} = ${cams.length} × ${opts.moments}`,
       `分辨率 / size       : ${meta.width}x${meta.height}`,
       `FOV(垂直)           : ${opts.fovDeg}°`,
       `动态来源 / motion   : ${motionDesc}`,
       `motion_source       : ${opts.motion.source}`,
       `背景 / background   : ${meta.capture.background}${meta.capture.transparent ? ' (transparent PNG)' : ''}`,
+      `训练等级 / training : ${trainingGrade.grade} · ${trainingGrade.label}`,
+      `训练阻断 / blockers  : ${trainingGrade.blockers.length ? trainingGrade.blockers.join('；') : '无'}`,
+      `训练告警 / warnings  : ${trainingGrade.warnings.length ? trainingGrade.warnings.join('；') : '无'}`,
+      ...(opts.actors?.length
+        ? ['', '演员动作 / Actors', ...opts.actors.map((a) => `  ${a.id} · ${a.name}: clip=${a.motion?.clip ?? '-'} start=${(a.motion?.startSec ?? 0).toFixed(2)}s speed=${a.motion?.speed ?? 1}x`)]
+        : []),
+      ...(opts.occlusion?.length
+        ? ['', '遮挡 / Occlusion', ...opts.occlusion.map((o) => `  ${o.camId}: ${o.actors.join(', ')} (in frame but hidden behind another actor; filter these frames for that actor)`), '  metadata.frames[].occluded_actors mirrors this per frame.']
+        : []),
+      '',
+      '训练等级指标 / Training grade metrics',
+      `  cams=${trainingGrade.metrics.cameraCount} tiers=${trainingGrade.metrics.tierCount} res=${trainingGrade.metrics.resolution} fps=${trainingGrade.metrics.fps} duration=${trainingGrade.metrics.durationSec}s effective_motion=${trainingGrade.metrics.motionDurationSec}s overlap=${trainingGrade.metrics.minOverlapPct}% quality=${trainingGrade.metrics.qualityPassRatePct ?? 'n/a'}% motion=${trainingGrade.metrics.motionSource} sync=${trainingGrade.metrics.sync}`,
+      '  T2=旗舰训练级；T1=紧凑可训练级；T0=仅管线烟测；reject=不可用于 4DGS。',
+      '  规范见 TRAINING-DATA-SPEC.md（orbit-capture 模块）。',
       '',
       '范围 / Scope',
       '  本 ZIP 仅含「训练前素材」：多机位逐时刻帧、固定机位位姿、相机内参、采集与动态来源配置。',
@@ -675,7 +792,8 @@ export async function buildRigZipBlob(
       '  times.txt                   时刻表（秒），与帧序号一一对应',
       '  sparse/0/                   已知位姿 COLMAP：每台机位一个 camera 条目',
       '  transforms_train.json       NeRF/nerfstudio/4DGaussians 兼容位姿（camera→world 4x4 + 归一化 time）',
-      '  metadata.json               rig（阵列/位姿）+ motion（动态来源）+ 逐帧元数据',
+      '  metadata.json                rig（阵列/位姿）+ motion（动态来源）+ actors（逐演员动作）+ occlusion（遮挡）+ 逐帧元数据',
+      '  manifest.json               训练侧 manifest：clip / rig / training_grade / split（split 需训练前填写）',
       `  quality_report.json         取景质检：覆盖 ${(report.coverMin * 100).toFixed(1)}~${(report.coverMax * 100).toFixed(1)}% · 合格率 ${(report.passRate * 100).toFixed(0)}%`,
       '',
       '动态来源 / Motion source',

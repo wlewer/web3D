@@ -1,0 +1,149 @@
+{
+  "gate": "G1a",
+  "name": "单演员基础舞台",
+  "date": "2026-11-22",
+  "status": "conditional-pass",
+  "decision": "conditional-pass",
+  "summary": "Owner 2026-11-22 签核 G1a 并授权 P1b。新增能力与旧功能回归证据闭合；前端/后端/QA 书面签核仍待补。 Owner 单签=条件通过；前端/后端/QA 书面签核未齐。",
+  "inputs": {
+    "previousGate": "G0 pending-signoff",
+    "evidence": "p1a-progress-2026-11-22.json",
+    "commits": [
+      "c861708",
+      "ce9eaa0",
+      "aba49c0",
+      "67af2bc"
+    ]
+  },
+  "metrics": {
+    "stageData": "scenes.data.stage + scene_instances.data.stageActor（零迁移）",
+    "actorSources": [
+      "model_library",
+      "ai_generated",
+      "video_avatar",
+      "url_import"
+    ],
+    "capture": {
+      "cameras": 24,
+      "tiers": 4,
+      "frames": 480,
+      "moments": 20,
+      "resolution": "1920x1080",
+      "fps": 10,
+      "durationSec": 2,
+      "minOverlapPct": 24.4,
+      "qualityPassRatePct": 100,
+      "coveragePct": "8.2~13.6",
+      "edgeFrames": 0,
+      "blurFrames": 0,
+      "temporalChangedCams": "24/24",
+      "trainingGrade": "T1",
+      "blockers": [],
+      "elapsedSec": 180
+    },
+    "artifact": {
+      "path": ".workbuddy/tmp-probe/opensplat-sample/p1a-stage-xbot-t1.zip",
+      "sha256": "fd614d3342fe899082f0062821cfdc9439e341607cf00a76c2a11024a0f89711",
+      "sizeBytes": 68219687
+    },
+    "tests": {
+      "stageAndTypes": 17,
+      "aiActor": 8,
+      "plan": 9,
+      "orbitCore": 121,
+      "passed": 155
+    },
+    "build": "vite build --mode production 10.05s",
+    "pageErrors": 0
+  },
+  "checks": [
+    {
+      "id": "g0-precondition",
+      "status": "pass",
+      "note": "Owner 于 2026-11-22 授权签 G1a 并进入 P1b；G0 视为随授权接受，其余角色书面签核待补"
+    },
+    {
+      "id": "stage-save",
+      "status": "pass",
+      "note": "1 演员 + 训练背景/灯光保存/刷新恢复"
+    },
+    {
+      "id": "url-skeletal-actor",
+      "status": "pass",
+      "note": "舞台 URL 添加 RobotExpressive，source=url_import；14 段 clip 识别"
+    },
+    {
+      "id": "handoff",
+      "status": "pass",
+      "note": "演员行录制 → 交接参数 → StrictMode 视口重试 → 模型可见"
+    },
+    {
+      "id": "capture-4d-t1",
+      "status": "pass",
+      "note": "24 机位/4 层/480 帧/1080p/2s/QC100%/T1"
+    },
+    {
+      "id": "archive-repro",
+      "status": "pass",
+      "note": "模型档案 RobotExpressive 4DGS 480 帧/合格 100% 可见"
+    },
+    {
+      "id": "work-binding",
+      "status": "pass",
+      "note": "UI 只读：模型档案库 RobotExpressive 显示「知天下」；另有 2 条 snapshot.work 持久化样本"
+    },
+    {
+      "id": "ai-generate-entry",
+      "status": "pass",
+      "note": "UI 真云已复跑：上传→completed→自动载入 AI 44e56e（download 200）；模型归属当前管理员"
+    },
+    {
+      "id": "ai-actor-ground",
+      "status": "pass",
+      "note": "AI 生成 GLB 入舞台后自动落地，pivotDone=true / autoScaled=true"
+    },
+    {
+      "id": "legacy-regression",
+      "status": "pass",
+      "note": "录制棚默认 3D 采集：138 帧/1920×1080/ZIP 导出成功，页面异常 0；样本 QC 17%（测试模型取景偏低，不用于训练评级）"
+    }
+  ],
+  "blockers": [
+    "前端/后端/QA 书面签核待补（Owner 已授权推进）"
+  ],
+  "rollback": {
+    "scope": "仅前端：aiActor.ts / StagePlannerDrawer.tsx / OrbitCapturePage.tsx / stage.ts / types.ts",
+    "db": "无迁移、无新表/列",
+    "data": "旧前端忽略 stageActor 与 url_import 字段，既有场景不受影响"
+  },
+  "approvers": {
+    "product": "approved 2026-11-22 (owner)",
+    "frontend": "pending",
+    "backend": "pending",
+    "qa": "pending"
+  },
+  "signoffChecklist": {
+    "product": [
+      "确认 G1a 范围：单演员舞台，不含多实例",
+      "确认 T1 样片可作为训练素材"
+    ],
+    "frontend": [
+      "复跑 stage.test / types.stage / aiActor / workPlan",
+      "复核 480 帧 ZIP 与截图"
+    ],
+    "backend": [
+      "确认 generation 修复与零迁移",
+      "确认 NO_PROXY 部署注意"
+    ],
+    "qa": [
+      "按 p1a-progress 复跑 UI/API 用例",
+      "核对 ZIP sha256 与档案/作品绑定"
+    ]
+  },
+  "artifactAudit": {
+    "script": "stage-gates/verify-p1a-zip.mjs",
+    "command": "node stage-gates/verify-p1a-zip.mjs <zip>",
+    "result": "16/16 PASS（manifest/metadata/quality/transforms、480 帧/24 机位/20 时刻、每机位 20 帧、1920×1080 采样、T1、无阻断、QC100、重叠≥15%、skeletal）",
+    "date": "2026-11-22"
+  }
+}

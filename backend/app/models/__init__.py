@@ -39,6 +39,16 @@ from app.models.model_category import ModelCategoryDict  # noqa: F401
 # L1-L4 视觉特效档案（遗漏 import ⇒ schema_sync 不建表）
 from app.models.effect_profile import EffectProfile  # noqa: F401
 from app.models.effect_pattern import EffectPattern  # noqa: F401
+# 3D/4D 录制棚跨设备持久化（档案 + 用户状态）；遗漏 import 会不建表
+from app.models.orbit_capture import OrbitCaptureProfile, OrbitCaptureUserState  # noqa: F401
 
 # 确保 User 模型的反向关系到网站模板系统
 _register_user_relationships()
+
+# 数字舞台任务队列（P2）；遗漏 import 会导致 schema_sync 不建表
+from app.models.stage_job import StageJob  # noqa: F401
+# 开发经验与规范闭环；项目、标签、试错、证据、关联和活动必须同库事务持久化
+from app.models.dev_knowledge import (  # noqa: F401
+    DevProject, DevTag, DevItem, DevAttempt, DevEvidence,
+    DevRelation, DevComment, DevActivity,
+)

@@ -12,6 +12,7 @@
 // 尾灯红色（录制语义）不开放改色：红=录制中是安全语义，调乱会破坏「黄蓝红」语义系统。
 
 import { ocSoft } from './diagnostics';
+import { userScopedKey } from './userScope';
 
 export interface OcVizSettings {
   /** 机位标记整体缩放倍率（0.5~6，默认 2——用户反馈默认太小看不出轮廓） */
@@ -61,9 +62,14 @@ function normalize(raw: unknown): OcVizSettings {
   };
 }
 
+/** 供远端状态恢复使用：外部 JSON 先归一化再应用 */
+export function normalizeVizSettings(raw: unknown): OcVizSettings {
+  return normalize(raw);
+}
+
 export function loadVizSettings(): OcVizSettings {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(userScopedKey(KEY));
     if (!raw) return { ...DEFAULT_VIZ_SETTINGS };
     return normalize(JSON.parse(raw));
   } catch (e) {
@@ -74,7 +80,7 @@ export function loadVizSettings(): OcVizSettings {
 
 export function saveVizSettings(s: OcVizSettings): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(normalize(s)));
+    localStorage.setItem(userScopedKey(KEY), JSON.stringify(normalize(s)));
   } catch (e) {
     ocSoft('viewport', 'saveVizSettings(localStorage)', e); /* 容量满 / 隐私模式：降级 */
   }

@@ -59,6 +59,10 @@ export const OpenSplatTabs: React.FC = () => {
       // v1.3：把原图/COLMAP 可用性透传给生成页，未通过则禁用并提示
       can_refine: model.can_refine,
       refine_reason: model.refine_reason,
+      // ★ 关键：把训练 meta 一起带过去，否则精修页拿不到源步数，会把 600 步模型当“未知”抬到 6000
+      meta: model.meta,
+      source_step: model.source_step ?? model.meta?.source_step,
+      final_step: model.final_step ?? model.meta?.final_step,
     });
     // 立即切换到「生成」页签，用户看到精修模式已就绪
     setActiveTab('generation');

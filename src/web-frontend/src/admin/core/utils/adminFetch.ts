@@ -13,24 +13,20 @@
  *      签名与原生 `fetch(url, options)` 保持一致，直接替换旧 apiFetch 即可。
  */
 import { message } from '@/shared/message';
+import { getApiBase } from '@/utils/apiConfig';
 
-const RAW_API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
-// ★ 2026-11-23：`.env.development` 把 VITE_API_BASE_URL 设成 `http://localhost:8000`
-//   （**只有主机，没有 /api/v1**），原先直接 `${API_BASE}${url}` 拼接会把 `/settings/...`
-//   打到 `http://localhost:8000/settings/...` ⇒ 404「Not Found」（上传向导切 LOD 开关时实锤：
-//   GET 静默失败显示成"默认手动"，PUT 直接弹「保存失败：Not Found」）。
-//   统一归一化：已带 `/api/vN` 的原样用，否则补 `/api/v1`。
-//   注意本文件所有调用方传的都是 `/settings/...`、`/system/...` 这类相对路径，不含 /api/v1。
-const API_BASE = /\/api\/v\d+\/?$/.test(RAW_API_BASE)
-  ? RAW_API_BASE.replace(/\/+$/, '')
-  : `${RAW_API_BASE.replace(/\/+$/, '')}/api/v1`;
+function apiBase(): string {
+  const base = getApiBase().replace(/\/+$/, '');
+  if (!base) return '/api/v1';
+  return base.endsWith('/api/v1') ? base : `${base}/api/v1`;
+}
 
 let refreshing: Promise<string> | null = null;
 
 async function refreshAccessToken(): Promise<string> {
   const rt = localStorage.getItem('refresh_token');
   if (!rt) throw new Error('no refresh token');
-  const res = await fetch(`${API_BASE}/auth/refresh`, {
+  const res = await fetch(`${apiBase()}/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: rt }),
@@ -65,7 +61,7 @@ function buildHeaders(options: RequestInit, token?: string): Record<string, stri
 }
 
 export async function adminFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const target = /^https?:\/\//.test(url) ? url : `${API_BASE}${url}`;
+  const target = /^https?:\/\//.test(url) ? url : `${apiBase()}${url}`;
   const send = (token?: string) => fetch(target, { ...options, headers: buildHeaders(options, token) });
 
   let res = await send(localStorage.getItem('access_token') || undefined);
@@ -87,7 +83,15 @@ export async function adminFetch<T>(url: string, options: RequestInit = {}): Pro
     let detail = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      if (body?.detail?.errors?.length) {
+        detail = `${body.detail.message || '请求未通过'}: ${body.detail.errors.join('；')}`;
+      } else if (typeof body?.detail === 'string') {
+        detail = body.detail;
+      } else if (body?.detail) {
+        detail = JSON.stringify(body.detail);
+      } else if (typeof body?.message === 'string') {
+        detail = body.message;
+      }
     } catch {
       /* ignore */
     }

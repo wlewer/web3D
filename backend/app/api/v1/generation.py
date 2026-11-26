@@ -4,7 +4,7 @@
 """
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.responses import FileResponse
-from typing import List
+from typing import List, Optional
 import uuid
 import os
 import sys
@@ -21,13 +21,30 @@ from app.services.generation.trellis2_service import get_trellis2_service
 from app.services.generation.gamba_service import GambaService
 from app.services.generation.tongyi3d_cloud_service import Tongyi3DCloudService
 from app.models.model import Model3D
+from app.models.user import User
+from app.dependencies import get_optional_current_user
 from app.database import get_db
 from app.core.task_store import get_task_store
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/generation", tags=["generation"])
+
+async def _resolve_creator_id(db: AsyncSession, user_id: str | None = None) -> str:
+    """优先用当前登录用户；未登录的旧调用回退第一个管理员（没有则第一个用户）"""
+    if user_id:
+        return user_id
+    uid = (await db.execute(
+        select(User.id).where(User.role == 'admin').order_by(User.id).limit(1)
+    )).scalars().first()
+    if not uid:
+        uid = (await db.execute(select(User.id).order_by(User.id).limit(1))).scalars().first()
+    if not uid:
+        raise HTTPException(status_code=500, detail='数据库中没有用户，无法创建模型记录')
+    return uid
+
 
 # 临时存储目录
 UPLOAD_DIR = Path("uploads/generation")
@@ -83,7 +100,8 @@ async def upload_and_generate(
     octree_resolution: int = 256,
     remove_background: bool = True,
     background_tasks: BackgroundTasks = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ):
     """
     上传图片并生成 3D 模型 (Hunyuan3D)
@@ -130,8 +148,7 @@ async def upload_and_generate(
                         model_url=result['glb_path'],
                         format="glb",
                         file_size=0,  # TODO: 获取实际文件大小
-                        generation_engine="hunyuan3d-cloud",
-                        created_by=None
+                        created_by=await _resolve_creator_id(db, str(current_user.id) if current_user else None),
                     )
                     db.add(model)
                     await db.commit()
@@ -357,8 +374,7 @@ async def process_generation_result(
             model_url=glb_path,  # 或 OSS URL
             format="glb",
             file_size=os.path.getsize(glb_path) if os.path.exists(glb_path) else 0,
-            generation_engine="hunyuan3d",
-            created_by=None  # TODO: 从上下文获取用户 ID
+            created_by=await _resolve_creator_id(db),
         )
         
         db.add(model)
@@ -404,7 +420,7 @@ def _detect_gpu() -> dict:
 
 @router.post("/opensplat")
 async def opensplat_generate(
-    files: List[UploadFile] = File(...),
+    files: Optional[List[UploadFile]] = File(None),
     device: str = Form("cpu"),
     num_threads: int = Form(4),
     max_image_size: int = Form(2000),
@@ -417,6 +433,7 @@ async def opensplat_generate(
     # ---- v1.3 原生精进参数（初训可调）----
     sh_degree_interval: int = Form(1000),
     downscale_factor: float = Form(1.0),
+    import_uid: str = Form(""),
     background_tasks: BackgroundTasks = None,
 ):
     """
@@ -430,7 +447,13 @@ async def opensplat_generate(
     - mock 模式：直接产出占位高斯泼溅产物，写 task_store 供前端轮询
     - 后续替换为 subprocess 调用 vendors/openSplat 真实训练
     """
-    if not files:
+    # 录制棚导入包：帧与已知机位已在服务端，直接复用，不再二次上传
+    import_pkg = None
+    if import_uid:
+        import_pkg = _import_dir(import_uid)
+        if not (import_pkg / "poses.json").exists():
+            raise HTTPException(status_code=400, detail="导入包缺少已知机位，无法走位姿直训")
+    elif not files:
         raise HTTPException(status_code=400, detail="至少需要一个输入文件（图片或视频）")
 
     device = (device or "cpu").lower()
@@ -455,7 +478,12 @@ async def opensplat_generate(
     saved = []
     image_count = 0
     video_count = 0
-    for f in files:
+    if import_pkg is not None:
+        # 已知位姿模式：帧来自导入包目录，跳过上传落盘
+        image_count = len([x for x in (import_pkg / 'images').iterdir() if x.suffix.lower() in ('.png', '.jpg', '.jpeg')])
+        if image_count < 2:
+            raise HTTPException(status_code=400, detail="导入包帧数不足")
+    for f in (files or []):
         ext = f.filename.split('.')[-1] if '.' in (f.filename or '') else 'bin'
         p = upload_dir / f"{len(saved)}.{ext}"
         with open(p, 'wb') as buf:
@@ -472,7 +500,8 @@ async def opensplat_generate(
     # 单张图片没有任何视差，COLMAP 无法注册相机/三角化，必然失败。
     # （视频不算多视角图片；单视频暂不支持，需后续抽帧）
     if image_count < 2 and video_count == 0:
-        shutil.rmtree(upload_dir, ignore_errors=True)
+        if import_pkg is None:
+            shutil.rmtree(upload_dir, ignore_errors=True)
         raise HTTPException(
             status_code=400,
             detail='单张图片无法生成 3D 高斯泼溅。请上传同物体不同角度的多张图片（建议 8~30 张），或一段环绕拍摄的视频。'
@@ -526,7 +555,7 @@ async def opensplat_generate(
         },
     })
 
-    def real_train_blocking(uid: str, images_dir: str, progress_holder: dict) -> str:
+    def real_train_blocking(uid: str, images_dir: str, progress_holder: dict, poses_json: str = "") -> str:
         """
         真实训练（阻塞）：调用 vendors/openSplat/train_pipeline.py
         串起 COLMAP SfM -> openSplat 训练 -> 落盘 models/opensplat/<uid>.ply
@@ -569,6 +598,8 @@ async def opensplat_generate(
             '--sh_degree_interval', str(max(100, min(5000, int(sh_degree_interval or 1000)))),
             '--downscale_factor', str(max(1.0, float(downscale_factor or 1.0))),
         ]
+        if poses_json:
+            cmd += ['--poses_json', poses_json]
         logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
         # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
         # 优先从 LLM 管理器读取（其配置可能已由 DB 动态刷新），兜底用 settings(.env)
@@ -751,7 +782,10 @@ async def opensplat_generate(
             if use_real:
                 # 把阻塞 subprocess 放进线程，避免卡死事件循环
                 result_url = await asyncio.to_thread(
-                    real_train_blocking, uid, str(upload_dir), progress_holder
+                    real_train_blocking, uid,
+                    str((import_pkg / 'images') if import_pkg else upload_dir),
+                    progress_holder,
+                    str(import_pkg / 'poses.json') if import_pkg else '',
                 )
                 msg = '[OpenSplat] 生成完成（真实训练：COLMAP + openSplat，含 SH 色彩高斯）'
             else:
@@ -1551,3 +1585,108 @@ async def tongyi3d_upload_and_generate(
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+# ---------- 录制棚 → 训练：帧导入（闭环入口） ----------
+# 为什么单独建接口：/static-models 有扩展名白名单（防 _work_ 原图泄露），
+# 训练帧是 PNG，不能靠静态挂载暴露；这里用受控的 uid + basename 读取。
+IMPORTS_DIR = OPENSLAT_DIR / "_imports"
+_ALLOWED_IMPORT_EXT = {'.png', '.jpg', '.jpeg', '.webp'}
+
+
+def _import_dir(uid: str) -> Path:
+    import re as _re
+    if not _re.fullmatch(r'orbit_[0-9a-f]{8}', uid or ''):
+        raise HTTPException(status_code=400, detail="非法导入 ID")
+    return IMPORTS_DIR / uid
+
+
+@router.post("/opensplat/import-frames")
+async def opensplat_import_frames(
+    files: List[UploadFile] = File(...),
+    meta: str = Form("{}"),
+    poses: str = Form(""),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    """把录制棚抽出的多机位帧落盘，返回可直接喂给生成页的帧清单。"""
+    import json as _json
+    import re as _re
+    if len(files) < 2:
+        raise HTTPException(status_code=400, detail="至少需要 2 张帧图")
+    uid = f"orbit_{uuid.uuid4().hex[:8]}"
+    dest = _import_dir(uid)
+    (dest / "images").mkdir(parents=True, exist_ok=True)
+    saved = []
+    for f in files:
+        raw = Path(f.filename or "frame.png").name
+        stem, ext = os.path.splitext(raw)
+        ext = ext.lower() if ext.lower() in _ALLOWED_IMPORT_EXT else ".png"
+        safe = _re.sub(r'[^0-9A-Za-z_.-]', '_', f"{stem[:80]}{ext}")
+        body = await f.read()
+        if not body:
+            continue
+        (dest / "images" / safe).write_bytes(body)
+        saved.append({"name": safe, "size": len(body)})
+    if len(saved) < 2:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="有效帧不足 2 张")
+    try:
+        meta_obj = _json.loads(meta or "{}")
+    except Exception:
+        meta_obj = {}
+    record = {
+        "uid": uid,
+        "source": "orbit-capture",
+        "created_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
+        "user_id": str(getattr(current_user, "id", "") or ""),
+        "frame_count": len(saved),
+        "frames": saved,
+        "meta": meta_obj,
+    }
+    has_poses = False
+    if poses:
+        try:
+            _poses_obj = _json.loads(poses)
+            if isinstance(_poses_obj, dict) and _poses_obj.get("images"):
+                (dest / "poses.json").write_text(_json.dumps(_poses_obj, ensure_ascii=False), encoding="utf-8")
+                has_poses = True
+        except Exception:
+            has_poses = False
+    record["has_poses"] = has_poses
+    (dest / "meta.json").write_text(_json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    base = f"/api/v1/generation/opensplat/imports/{uid}/frames"
+    return {"success": True, "data": {
+        "uid": uid,
+        "count": len(saved),
+        "hasPoses": has_poses,
+        "frames": [{"name": x["name"], "url": f"{base}/{x['name']}"} for x in saved],
+    }}
+
+
+@router.get("/opensplat/imports/{uid}")
+async def opensplat_import_list(uid: str):
+    """列出一个导入包的帧（供生成页 ?frames=orbit_xxx 直接消费）。"""
+    import json as _json
+    d = _import_dir(uid)
+    meta_file = d / "meta.json"
+    if not meta_file.exists():
+        raise HTTPException(status_code=404, detail="导入包不存在或已清理")
+    record = _json.loads(meta_file.read_text(encoding="utf-8"))
+    base = f"/api/v1/generation/opensplat/imports/{uid}/frames"
+    return {"success": True, "data": {
+        "uid": uid,
+        "count": record.get("frame_count", 0),
+        "hasPoses": bool(record.get("has_poses")),
+        "meta": record.get("meta", {}),
+        "frames": [{"name": x["name"], "url": f"{base}/{x['name']}"} for x in record.get("frames", [])],
+    }}
+
+
+@router.get("/opensplat/imports/{uid}/frames/{filename}")
+async def opensplat_import_frame(uid: str, filename: str):
+    d = _import_dir(uid)
+    safe = Path(filename).name
+    fp = (d / "images" / safe)
+    if not fp.exists() or not fp.is_file():
+        raise HTTPException(status_code=404, detail="帧不存在")
+    return FileResponse(fp)

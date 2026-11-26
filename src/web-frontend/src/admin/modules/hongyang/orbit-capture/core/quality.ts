@@ -73,6 +73,24 @@ export const QUALITY = {
   brightMin: 0.01,
 } as const;
 
+/**
+ * 4D 全身体/全身物体的取景阈值：
+ * 3D 物体 15% 面积覆盖不适用于 4D 人体——全身入画时面积天然只有 3~8%，
+ * 但 1080p 下 3% ≈ 6 万像素，仍有足够特征；触边/模糊/亮度/时间变化仍是硬门。
+ */
+export const QUALITY_4D = {
+  ...QUALITY,
+  coverMin: 0.03,
+} as const;
+
+export type QualityThresholds = {
+  coverMin: number;
+  coverMax: number;
+  edgeMax: number;
+  blurMin: number;
+  brightMin: number;
+};
+
 /** 缩略分析宽（越大越准，越慢；192 已能稳定区分贴边与糊图） */
 const ANALYZE_W = 192;
 
@@ -259,19 +277,22 @@ export function isTallAsset(q: { heightFill?: number; bboxH?: number; bboxW?: nu
 }
 
 /** 单帧是否合格（并给出不合格原因，便于 UI 直接说人话） */
-export function frameVerdict(q: FrameQuality): { ok: boolean; reasons: string[] } {
+export function frameVerdict(
+  q: FrameQuality,
+  thresholds: QualityThresholds = QUALITY,
+): { ok: boolean; reasons: string[] } {
   const reasons: string[] = [];
   // ★ 高瘦资产豁免：包围框长宽比 > 2 且高度填充 ≥ 60% 的人形/高瘦主体，
   //   面积覆盖率天然低于 15%（人形行业口径是高度填充 80~85%，不是面积）——不误杀。
   const tallAsset = isTallAsset(q);
-  if (q.cover < QUALITY.coverMin && !tallAsset) reasons.push('cover-small');
-  if (q.cover > QUALITY.coverMax) reasons.push('cover-large');
-  if (q.edgeTouch > QUALITY.edgeMax) reasons.push('edge-cut');
+  if (q.cover < thresholds.coverMin && !tallAsset) reasons.push('cover-small');
+  if (q.cover > thresholds.coverMax) reasons.push('cover-large');
+  if (q.edgeTouch > thresholds.edgeMax) reasons.push('edge-cut');
   // sharpVar 只做诊断；模糊门用实测分界（清晰≥14.3 / 2px≤2.4，取 5）
-  if (q.blurVar < QUALITY.blurMin) reasons.push('blur');
+  if (q.blurVar < thresholds.blurMin) reasons.push('blur');
   // ★ sharpVar 只做诊断：平滑/低纹理资产的清晰帧也可能 <30（Penguin 实测 4.9），
   //   用它判废会把合格训练素材误杀；废片门保留缩略图 blurVar。
-  if (q.brightness < QUALITY.brightMin) reasons.push('dark');
+  if (q.brightness < thresholds.brightMin) reasons.push('dark');
   return { ok: reasons.length === 0, reasons };
 }
 
@@ -299,7 +320,7 @@ export interface QualityReport {
   /** 不合格帧（序号 + 原因），用于界面点名 */
   failed: { index: number; name: string; reasons: string[] }[];
   passRate: number;
-  thresholds: typeof QUALITY;
+  thresholds: QualityThresholds;
   /** 方位/俯仰覆盖度（按 30° / 60° 分箱的前景帧计数），用于判断机位是否分布均匀 */
   elevationHistogram: { bin: string; count: number }[];
   azimuthHistogram: { bin: string; count: number }[];
@@ -391,13 +412,17 @@ function histo(values: number[], step: number, lo: number, hi: number): { bin: s
  * @param poses 可选：与帧同序的位姿（4D 时同一机位多时刻会被重复计数，这里只统计一次机位分布，
  *              故传入「每台机位一个位姿」更合适；传帧位姿也能看趋势）
  */
-export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]): QualityReport {
+export function buildQualityReport(
+  frames: CapturedFrame[],
+  poses?: CameraPose[],
+  thresholds: QualityThresholds = QUALITY,
+): QualityReport {
   const qs = frames.map((f) => f.quality).filter((q): q is FrameQuality => !!q);
   const n = qs.length;
   const failed: QualityReport['failed'] = [];
   frames.forEach((f, i) => {
     if (!f.quality) return;
-    const v = frameVerdict(f.quality);
+    const v = frameVerdict(f.quality, thresholds);
     if (!v.ok) failed.push({ index: i, name: f.name, reasons: v.reasons });
   });
   // 只对数值型指标求和（fingerprint 是数组，不参与）
@@ -417,7 +442,7 @@ export function buildQualityReport(frames: CapturedFrame[], poses?: CameraPose[]
     blurAvg: n ? +(sum('blurVar') / n).toFixed(1) : 0,
     failed,
     passRate: n ? +((n - failed.length) / n).toFixed(4) : 0,
-    thresholds: QUALITY,
+    thresholds,
     elevationHistogram: histo(el, 30, -90, 90),
     azimuthHistogram: histo(az, 30, 0, 360),
     temporal: checkTemporal(frames),

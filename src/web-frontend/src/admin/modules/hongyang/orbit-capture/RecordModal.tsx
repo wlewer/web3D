@@ -14,13 +14,15 @@
 //         ② 机位清单内嵌但只在清单自身滚动；
 //         ③ 兜底仍隐藏滚动条（scrollbar-width:none），极端小屏可滚但视觉上永远干净。
 import { useEffect, useMemo, useState } from 'react';
-import { Modal, Switch, InputNumber, Select, Tooltip } from 'antd';
-import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
+import { Modal, Segmented, Switch, InputNumber, Select, Tooltip } from 'antd';
+import { SaveOutlined, PlusOutlined, DeleteOutlined, DownOutlined, RightOutlined, QuestionCircleOutlined, InfoCircleOutlined, CheckCircleFilled, WarningFilled, CloseCircleFilled } from '@ant-design/icons';
 import type { AspectRatio, CaptureOptions, ModelBounds } from './core/types';
 import { aspectDims, estimateFrameBytes, humanBytes, MAX_FRAMES } from './core/extractor';
+import { assessTrainingGrade } from './core/trainingGrade';
+import { planRigSegments } from './core/segments';
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
 import {
-  buildRigCameras, defaultRig, nextRigCamera, RIG_COUNT_OPTIONS, RIG_DURATION_OPTIONS,
+  applyFullDomePreset, buildRigCameras, defaultRig, nextRigCamera, RIG_DURATION_OPTIONS,
   RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS, clampMomentsToFrames,
   domeTierCount, domeTierGap, rigMomentPlan, rigTierOverlap,
 } from './core/rig';
@@ -28,6 +30,7 @@ import type { MotionClip, MotionSettings, MotionSource } from './core/motion';
 import { clipCoverageAt, defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS, motionPeriodSec, preferredMotion } from './core/motion';
 import { suggestFraming } from './core/framingPreset';
 import { aspectNum } from './core/trajectory';
+import { ocPopupContainer } from './core/portal';
 
 export type RecOutput = 'frames' | 'dataset';
 /** 录制模式：3DGS 静态环绕 / 4DGS 多机位时序 */
@@ -60,10 +63,12 @@ export interface RecSettings {
   camVideo: boolean;
 }
 
-const QUALITIES: { key: string; tKey: string; height: number }[] = [
+const QUALITIES: { key: string; tKey: string; height: number; portraitOnly?: boolean }[] = [
   { key: 'sd', tKey: 'rec.qSD', height: 720 },
   { key: 'hd', tKey: 'rec.qHD', height: 1080 },
   { key: 'uhd', tKey: 'rec.q4K', height: 2160 },
+  // 9:16 竖屏的真正 1080p：1920 高 × 1080 宽（1080 高只会得到 608×1080）
+  { key: 'portrait', tKey: 'rec.qPortrait', height: 1920, portraitOnly: true },
 ];
 const ASPECTS: AspectRatio[] = ['16:9', '1:1', '9:16'];
 const FPS_OPTIONS = [25, 30, 50, 60];
@@ -144,7 +149,7 @@ function Group({ title, summary, hint, warn, open, onToggle, children }: {
 /** 4D 页签：动态来源 + 阵列 + 时间轴 + 机位清单（清单默认可点、内部滚动，弹框本身不出现滚动条） */
 function RigPanel({
   rig, setRig, motion, setMotion, motions, height, exportMode, setExportMode,
-  camVideo, setCamVideo, videoSupport, t, bounds, aspect, fovDeg,
+  camVideo, setCamVideo, videoSupport, t, bounds, aspect, fovDeg, onUseWideAspect,
 }: {
   rig: RigSettings;
   setRig: (fn: (prev: RigSettings) => RigSettings) => void;
@@ -156,6 +161,8 @@ function RigPanel({
   bounds?: ModelBounds | null;
   aspect: AspectRatio;
   fovDeg: number;
+  /** 4D 窄画幅导致机位横向重叠不足时，一键切回 16:9 */
+  onUseWideAspect?: () => void;
   /** 导出方式：合并数据集 / 每机位独立 */
   exportMode: RigExportMode;
   setExportMode: (m: RigExportMode) => void;
@@ -165,10 +172,8 @@ function RigPanel({
   videoSupport: { supported: boolean; label: string };
   t: Props['t'];
 }) {
-  // ★ 渐进披露：必须决策的三组默认展开，逐机位微调默认折叠
-  const [openGroups, setOpenGroups] = useState({ motion: true, array: true, time: true, cams: false });
-  /** 阵列高级参数（层数/半径）：默认收起，摘要行仍能看到派生结果 */
-  const [advanced, setAdvanced] = useState(false);
+  // ★ 自动化优先：动态来源/时间轴默认展开；阵列参数默认收起（摘要仍常驻），需要时再手动微调
+  const [openGroups, setOpenGroups] = useState({ motion: true, array: false, time: true, cams: false });
   /** 用户是否手工改过机位（用于提示「采用推荐会重建阵列」） */
   const [customCams, setCustomCams] = useState(false);
   /** 手改机位后「采用推荐」需两段确认，避免误点直接覆盖 */
@@ -182,9 +187,7 @@ function RigPanel({
   const heavy = plan.frames > 320;
   const noClip = motions.length === 0;
   // ★ 胶囊已覆盖常用档；只有点「自定义」或当前值不在档位里才显示输入框，避免重复控件
-  const isCountPreset = (RIG_COUNT_OPTIONS as readonly number[]).includes(rig.cameraCount);
   const isDurationPreset = (RIG_DURATION_OPTIONS as readonly number[]).includes(rig.durationSec);
-  const [customCount, setCustomCount] = useState(false);
   const [customDuration, setCustomDuration] = useState(false);
 
   // ★ 4D 一键智能：按弹框内「当前动态来源 + 画幅」即时计算，点一下把几何/时间轴全部填好
@@ -195,6 +198,8 @@ function RigPanel({
   const rec = localSuggestion?.rig;
   // 当前配置是否已经等于推荐（自动填过/手动调到同一值）→ 只显示「已是推荐参数」，不再给无意义按钮
   const sameAsRecommended = !!rec
+    && !plan.truncated
+    && !customCams
     && rig.layout === 'dome'
     && rig.cameraCount === rec.cameraCount
     && (rig.tierCount ?? 0) === rec.tierCount
@@ -206,23 +211,62 @@ function RigPanel({
   const tierN = rig.layout === 'dome' ? domeTierCount(plan.cams, rig.tierCount) : 1;
   const tierOv = rigTierOverlap(rig.cameras, fovDeg, aspectNum(aspect));
   const minOverlap = tierOv.length ? Math.min(...tierOv.map((x) => x.overlap)) : 0;
-  const clipCov = clipCoverageAt(motion, motions, rig.durationSec);
+  const clipCov = clipCoverageAt(motion, motions, rig.durationSec, rig.startSec ?? 0);
   const actualSec = +(plan.moments / Math.max(1, rig.timelineFps)).toFixed(2);
+  // 录制前预检：假设取景质检全过；真实等级在导出 ZIP 时按质检结果重新计算
+  const preflight = useMemo(() => {
+    const w = aspectDims(aspect, height).w;
+    const clip = motion.source === 'skeletal' && motions.length > 0
+      ? motions[Math.max(0, Math.min(motion.clipIndex, motions.length - 1))]
+      : null;
+    return assessTrainingGrade({
+      cameraCount: plan.cams,
+      tierCount: tierN,
+      width: w,
+      height,
+      fps: rig.timelineFps,
+      durationSec: actualSec,
+      effectiveMotionSec: clip
+        ? Math.min(actualSec, Math.max(0, clip.durationSec - (rig.startSec ?? 0)))
+        : actualSec,
+      minOverlap,
+      motionSource: motion.source,
+      sync: rig.sync,
+      qualityPassRate: 1,
+      isPerCameraView: false,
+    });
+  }, [plan.cams, tierN, aspect, height, rig.timelineFps, actualSec, minOverlap, motion.source, motions, motion.clipIndex, rig.startSec, rig.sync]);
+  const recommendationValid = preflight.grade === 'T1' || preflight.grade === 'T2';
+  const healthLevel = plan.truncated || preflight.grade === 'T0' ? 'warn' : preflight.grade === 'reject' ? 'bad' : 'ok';
+  const healthTitle = [
+    plan.truncated ? t('rig.truncated', { n: RIG_MAX_FRAMES }) : '',
+    `${t('rig.preflight')}: ${preflight.grade}`,
+    ...preflight.blockers,
+    ...preflight.warnings,
+    sameAsRecommended && recommendationValid ? t('framing.rigIsRecommended') : '',
+  ].filter(Boolean).join('；');
   const limitPct = Math.round((plan.frames / RIG_MAX_FRAMES) * 100);
   const clipSel = motion.source === 'skeletal' && motions.length > 0
     ? motions[Math.max(0, Math.min(motion.clipIndex, motions.length - 1))]
     : null;
+  const segmentPlan = clipSel
+    ? planRigSegments(clipSel.durationSec, rig.durationSec, rig.startSec ?? 0, Math.min(2, rig.durationSec))
+    : null;
+  const segmentCur = segmentPlan?.currentIndex ?? -1;
+  const startBeyondClip = !!clipSel && (rig.startSec ?? 0) >= clipSel.durationSec;
   const motionSummary = motion.source === 'static'
     ? t('rig.motionStatic')
     : motion.source === 'skeletal'
       ? `${t('rig.motionSkeletal')} · ${clipSel ? `${clipSel.name} ${clipSel.durationSec.toFixed(2)}s` : t('rig.noClip')}`
       : `${t('rig.motionProc')} · ${t('rig.spin')} ${motion.spinTurnsPerSec} · ${t('rig.bob')} ${(motion.bobAmpRatio * 100).toFixed(0)}%`;
+  const radiusTxt = rig.radiusOverride && rig.radiusOverride > 0
+    ? ` · ${rig.radiusOverride}${t('rig.radiusUnit')}` : '';
   const arraySummary = rig.layout === 'dome'
     ? `${t('rig.layoutDome')} · ${t('rig.camCount', { n: enabledCams })} · ${t('rig.tierInfo', {
       n: tierN,
       g: domeTierGap(rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg).toFixed(0),
-    })}`
-    : `${t('rig.layoutRing')} · ${t('rig.camCount', { n: enabledCams })} · ${rig.elevationDeg}°`;
+    })} · ${-Math.abs(rig.elevationDeg)}°~${rig.elevationMaxDeg ?? 45}°${radiusTxt}`
+    : `${t('rig.layoutRing')} · ${t('rig.camCount', { n: enabledCams })} · ${rig.elevationDeg}°${radiusTxt}`;
   const toggleGroup = (k: keyof typeof openGroups) => setOpenGroups((p) => ({ ...p, [k]: !p[k] }));
 
   const applySmart = () => {
@@ -249,7 +293,6 @@ function RigPanel({
     };
     next.cameras = buildRigCameras('dome', next.cameraCount, next.elevationDeg, next.bandGapDeg, next.tierCount, next.elevationMaxDeg);
     setRig(() => next);
-    setCustomCount(false);
     setCustomDuration(false);
   };
 
@@ -303,23 +346,45 @@ function RigPanel({
           <span className="oc-rec-plan-line">
             {t('rig.planLine', { cams: plan.cams, moments: plan.moments, frames: plan.frames, sec: actualSec })}
           </span>
+          <Tooltip title={healthTitle} placement="left">
+            <span className={'oc-rec-plan-health is-' + healthLevel}>
+              {healthLevel === 'ok' ? <CheckCircleFilled /> : healthLevel === 'warn' ? <WarningFilled /> : <CloseCircleFilled />}
+            </span>
+          </Tooltip>
         </div>
         <div className="oc-rec-plan-meta">
-          <span>{t('rig.limitPct', { n: RIG_MAX_FRAMES, pct: limitPct })}</span>
+          <span className={plan.truncated ? 'is-warn' : ''}>
+            {t('rig.limitPct', { n: RIG_MAX_FRAMES, pct: limitPct })}
+            {plan.truncated ? ` · ${t('rig.truncatedShort')}` : ''}
+          </span>
           <span className={minOverlap < 0.15 ? 'is-warn' : ''} title={t('rig.overlapHint')}>
             {t('rig.overlap', { pct: Math.round(minOverlap * 100) })}
           </span>
         </div>
         {clipCov.holdLastSec > 0 && (
           <div className="oc-rec-plan-warn">
-            {t('rig.clipHold', {
-              axis: rig.durationSec,
-              clip: clipCov.clipDurationSec !== null ? clipCov.clipDurationSec.toFixed(2) : '—',
-              hold: clipCov.holdLastSec.toFixed(2),
-            })}
+            {startBeyondClip && clipSel
+              ? t('rig.startBeyondClip', { start: rig.startSec ?? 0, clip: clipSel.durationSec.toFixed(2) })
+              : t('rig.clipHold', {
+                axis: rig.durationSec,
+                clip: clipCov.clipDurationSec !== null ? clipCov.clipDurationSec.toFixed(2) : '—',
+                hold: clipCov.holdLastSec.toFixed(2),
+              })}
           </div>
         )}
-        {plan.truncated && <div className="oc-rec-plan-warn">{t('rig.truncated', { n: RIG_MAX_FRAMES })}</div>}
+        {aspect !== '16:9' && minOverlap < 0.15 && onUseWideAspect && (
+          <div className="oc-rec-plan-warn">
+            {t('rig.aspectFixHint', { a: aspect, pct: Math.round(minOverlap * 100) })}
+            {' '}
+            <button
+              type="button"
+              className="oc-rec-smart-btn"
+              onClick={() => { onUseWideAspect(); applySmart(); }}
+            >
+              {t('rig.aspectFix')}
+            </button>
+          </div>
+        )}
         {localSuggestion && !sameAsRecommended && (
           <div className="oc-rec-plan-sug">
             <span className="oc-rec-plan-sug-txt">
@@ -334,6 +399,7 @@ function RigPanel({
             </span>
             <button
               type="button"
+              title={t('framing.rigAdoptHint')}
               className={'oc-rec-smart-btn' + (customCams && confirmSmart ? ' is-confirm' : '')}
               onClick={() => {
                 if (customCams && !confirmSmart) { setConfirmSmart(true); return; }
@@ -345,9 +411,6 @@ function RigPanel({
                 : t('framing.rigAdopt')}
             </button>
           </div>
-        )}
-        {localSuggestion && sameAsRecommended && (
-          <div className="oc-rec-plan-ok">✓ {t('framing.rigIsRecommended')}</div>
         )}
         {customCams && <div className="oc-rec-plan-note">{t('rig.customCamsWarn')}</div>}
       </div>
@@ -422,108 +485,112 @@ function RigPanel({
         </div>
       </Group>
 
-      {/* ② 阵列覆盖：核心只留布局/机位数/俯仰；层数与半径收进高级 */}
+      {/* ② 阵列覆盖：一张卡——上面一行摘要，下面 2 列参数；层数/顶层/半径全部可见 */}
       <Group
         title={t('rig.sectionArray')}
         summary={arraySummary}
-        hint={t('rig.layoutHint')}
+        hint={`${t('rig.autoCollapsedHint')} ${t('rig.layoutHint')}`}
         open={openGroups.array}
         onToggle={() => toggleGroup('array')}
       >
-        <div className="oc-rec-grid">
-          <Cell label={t('rig.layout')}>
-            <div className="oc-rec-pills">
-              <Pill active={rig.layout === 'ring'} onClick={() => rebuild('ring', rig.cameraCount)}>{t('rig.layoutRing')}</Pill>
-              <Pill active={rig.layout === 'dome'} onClick={() => rebuild('dome', rig.cameraCount)}>{t('rig.layoutDome')}</Pill>
-            </div>
-          </Cell>
-          <Cell label={t('rig.count')}>
-            <div className="oc-count-grid">
-              {RIG_COUNT_OPTIONS.map((n) => (
-                <Pill key={n} active={rig.cameraCount === n && !customCount}
-                  onClick={() => { setCustomCount(false); rebuild(rig.layout, n); }}>{n}</Pill>
-              ))}
-              {customCount || !isCountPreset ? (
-                <InputNumber
-                  size="small"
-                  min={4}
-                  max={128}
-                  value={rig.cameraCount}
-                  onChange={(v) => {
-                    const n = Number(v ?? 0);
-                    if (Number.isFinite(n) && n >= 4 && n <= 128) rebuild(rig.layout, n);
-                  }}
-                  className="oc-count-custom"
-                  placeholder={t('rig.custom')}
-                />
-              ) : (
-                <Pill active={false} onClick={() => setCustomCount(true)}>{t('rig.custom')}</Pill>
-              )}
-            </div>
-          </Cell>
-          {/* ★ 顶层俯仰：45=行业预设 / 60=采集指南上限 / 75=虚拟资产极点 */}
-          <Cell label={rig.layout === 'ring' ? t('rig.elev') : t('rig.topElev')}>
-            <div className="oc-rec-pills">
-              {(rig.layout === 'ring' ? ELEV_OPTIONS : TOP_ELEV).map((v) => (
-                <Pill
-                  key={v}
-                  active={(rig.layout === 'ring' ? rig.elevationDeg : (rig.elevationMaxDeg ?? 45)) === v}
-                  onClick={() => {
-                    setCustomCams(false);
-                    setRig((p) => (p.layout === 'ring'
-                      ? { ...p, elevationDeg: v, cameras: buildRigCameras('ring', p.cameraCount, v, p.bandGapDeg) }
-                      : { ...p, elevationMaxDeg: v, cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, p.tierCount, v) }));
-                  }}
-                >
-                  {v}°
-                </Pill>
-              ))}
-            </div>
-          </Cell>
-        </div>
-        <button type="button" className="oc-rec-advanced" onClick={() => setAdvanced((v) => !v)}>
-          {advanced ? <DownOutlined /> : <RightOutlined />}
-          {advanced ? t('rig.advancedHide') : t('rig.advancedShow')}
-        </button>
-        {advanced && (
-          <div className="oc-rec-grid">
+        <div className="oc-rig4d-card">
+          <div className="oc-rig4d-grid">
+            <label className="oc-rig4d-field">
+              <span className="oc-rig4d-label">{t('rig.layout')}</span>
+              <Segmented
+                block size="small"
+                value={rig.layout}
+                onChange={(v) => rebuild(v as RigLayout, rig.cameraCount)}
+                options={[
+                  { label: t('rig.layoutRing'), value: 'ring' },
+                  { label: t('rig.layoutDome'), value: 'dome' },
+                ]}
+              />
+            </label>
+            <label className="oc-rig4d-field">
+              <span className="oc-rig4d-label">{t('rig.count')}</span>
+              <InputNumber
+                size="small" min={4} max={128} value={rig.cameraCount}
+                onChange={(v) => {
+                  const n = Number(v ?? 0);
+                  if (Number.isFinite(n) && n >= 4 && n <= 128) rebuild(rig.layout, n);
+                }}
+              />
+            </label>
             {rig.layout === 'dome' && (
-              <Cell label={t('rig.tierCount')}>
-                <div className="oc-rec-pills">
-                  {TIER_OPTIONS.map((v) => (
-                    <Pill key={v} active={(rig.tierCount ?? 0) === v}
-                      onClick={() => {
-                        setCustomCams(false);
-                        setRig((p) => ({
-                          ...p, tierCount: v,
-                          cameras: buildRigCameras(
-                            'dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, v, p.elevationMaxDeg,
-                          ),
-                        }));
-                      }}>
-                      {v === 0 ? t('rig.tierAuto') : v}
-                    </Pill>
-                  ))}
-                </div>
-              </Cell>
-            )}
-            <Cell label={t('rig.radiusOv')}>
-              <div className="oc-rec-pills">
-                <Pill active={!(rig.radiusOverride && rig.radiusOverride > 0)}
-                  onClick={() => setRig((p) => ({ ...p, radiusOverride: 0 }))}>{t('rig.radiusAuto')}</Pill>
-                <InputNumber
+              <label className="oc-rig4d-field">
+                <span className="oc-rig4d-label">{t('rig.tierCount')}</span>
+                <Select
                   size="small"
-                  min={3}
-                  max={80}
-                  value={rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : undefined}
-                  placeholder={t('rig.radiusUnit')}
-                  onChange={(v) => setRig((p) => ({ ...p, radiusOverride: Number(v ?? 0) }))}
-                  className="oc-count-custom"
+                  value={rig.tierCount ?? 0}
+                  onChange={(v) => {
+                    setCustomCams(false);
+                    setRig((p) => ({
+                      ...p, tierCount: Number(v),
+                      cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, Number(v), p.elevationMaxDeg),
+                    }));
+                  }}
+                  options={TIER_OPTIONS.map((n) => ({
+                    label: n === 0 ? t('rig.tierAuto') : `${n} ${t('traj.tierUnit')}`, value: n,
+                  }))}
                 />
-              </div>
-            </Cell>
+              </label>
+            )}
+            {rig.layout === 'dome' && (
+              <label className="oc-rig4d-field">
+                <span className="oc-rig4d-label">{t('rig.topElev')}</span>
+                <Segmented
+                  block size="small"
+                  value={rig.elevationMaxDeg ?? 45}
+                  onChange={(v) => {
+                    setCustomCams(false);
+                    setRig((p) => ({
+                      ...p, elevationMaxDeg: Number(v),
+                      cameras: buildRigCameras('dome', p.cameraCount, p.elevationDeg, p.bandGapDeg, p.tierCount, Number(v)),
+                    }));
+                  }}
+                  options={TOP_ELEV.map((d) => ({ label: `${d}°`, value: d }))}
+                />
+              </label>
+            )}
+            <label className="oc-rig4d-field">
+              <span className="oc-rig4d-label">{t('rig.baseElev')}</span>
+              <Segmented
+                block size="small"
+                value={Math.abs(rig.elevationDeg)}
+                onChange={(v) => {
+                  const deg = Math.abs(Number(v));
+                  setCustomCams(false);
+                  setRig((p) => ({
+                    ...p, elevationDeg: deg,
+                    cameras: buildRigCameras(p.layout, p.cameraCount, deg, p.bandGapDeg, p.tierCount, p.elevationMaxDeg),
+                  }));
+                }}
+                options={ELEV_OPTIONS.map((d) => ({ label: `${d}°`, value: d }))}
+              />
+            </label>
+            <label className="oc-rig4d-field">
+              <span className="oc-rig4d-label">{t('rig.radiusOv')}</span>
+              <InputNumber
+                size="small" min={0} max={1000} step={0.5} value={rig.radiusOverride ?? 0}
+                addonAfter={rig.radiusOverride && rig.radiusOverride > 0 ? t('rig.radiusUnit') : t('rig.radiusAuto')}
+                onChange={(v) => setRig((p) => ({ ...p, radiusOverride: Math.max(0, Number(v ?? 0)) }))}
+              />
+            </label>
           </div>
-        )}
+          <div className="oc-rig4d-hint">
+            {rig.layout === 'dome'
+              ? t('rig.tierInfo', {
+                n: domeTierCount(plan.cams, rig.tierCount),
+                g: domeTierGap(rig.cameraCount, rig.elevationDeg, rig.bandGapDeg, rig.tierCount, rig.elevationMaxDeg).toFixed(0),
+              })
+              : t('rig.layoutRing')}
+            <button type="button" className="oc-rig4d-preset" title={t('rig.fullPresetHint')}
+              onClick={() => { setCustomCams(false); setRig((p) => applyFullDomePreset(p)); }}>
+              {t('rig.fullPreset')}
+            </button>
+          </div>
+        </div>
       </Group>
 
       {/* ③ 时间轴：时长/帧率 → 时刻数（结果在方案卡与组标题常驻） */}
@@ -567,10 +634,37 @@ function RigPanel({
               ))}
             </div>
           </Cell>
+          <Cell label={t('rig.startTime')}>
+            <InputNumber
+              size="small" min={0} max={3600} step={0.5} value={rig.startSec ?? 0}
+              addonAfter="s" title={t('rig.startHint')}
+              onChange={(v) => setRig((p) => ({ ...p, startSec: Math.max(0, Number(v ?? 0)) }))}
+            />
+          </Cell>
         </div>
         <div className="oc-rec-derived">
           {t('rig.momentsLine', { moments: plan.moments, sec: actualSec, fps: rig.timelineFps })}
         </div>
+        {segmentPlan && segmentPlan.segments.length > 1 && (
+          <div className="oc-seg-plan">
+            <span>
+              {t('rig.segPlan', {
+                n: segmentPlan.segments.length,
+                cur: segmentCur >= 0 ? segmentCur + 1 : '—',
+                a: (segmentPlan.segments[segmentCur]?.startSec ?? rig.startSec ?? 0).toFixed(2),
+                b: (segmentPlan.segments[segmentCur]?.endSec ?? 0).toFixed(2),
+              })}
+            </span>
+            <button type="button" disabled={segmentCur <= 0}
+              onClick={() => { const i = Math.max(0, segmentCur - 1); setRig((p) => ({ ...p, startSec: segmentPlan.segments[i].startSec })); }}>
+              ‹
+            </button>
+            <button type="button" disabled={segmentCur < 0 || segmentCur >= segmentPlan.segments.length - 1}
+              onClick={() => { const i = Math.min(segmentPlan.segments.length - 1, segmentCur + 1); setRig((p) => ({ ...p, startSec: segmentPlan.segments[i].startSec })); }}>
+              ›
+            </button>
+          </div>
+        )}
       </Group>
 
       {/* 机位微调：默认折叠，标题即「启用数/总数」；展开后只在清单内部滚动 */}
@@ -749,6 +843,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
         wrapClassName="oc-rec-wrap"
         // ★ §41：居中显示（原 top:5vh 偏上，遮挡顶部画幅胶囊面板 —— 用户实测反馈）
         centered
+        getContainer={ocPopupContainer}
         maskClosable
         // ★ 顶部「录制设置」标题栏去掉（用户实测：浪费一整行）——页签直接顶到最上面，
         //   关闭 X 仍保留；各页签/按钮的语义已自解释
@@ -799,7 +894,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               <div className="oc-q-group">
                 <span className="oc-q-label">{t('rec.quality')}</span>
                 <div className="oc-rec-pills">
-                  {QUALITIES.map((q) => (
+                  {QUALITIES.filter((q) => (!q.portraitOnly || aspect === '9:16') && !(aspect === '9:16' && q.key === 'hd')).map((q) => (
                     <Pill key={q.key} active={height === q.height} onClick={() => setHeight(q.height)}
                       title={q.height >= 2160 ? t('rec.q4KHint') : undefined}>{t(q.tKey)}</Pill>
                   ))}
@@ -809,7 +904,12 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                 <span className="oc-q-label">{t('rec.aspect')}</span>
                 <div className="oc-rec-pills">
                   {ASPECTS.map((a) => (
-                    <Pill key={a} active={aspect === a} onClick={() => setAspect(a)}>{a}</Pill>
+                    <Pill key={a} active={aspect === a} onClick={() => {
+                      setAspect(a);
+                      // 竖屏切到真正 1080p 高度；切回横屏恢复 1080 高
+                      if (a === '9:16' && height === 1080) setHeight(1920);
+                      if (a !== '9:16' && height === 1920) setHeight(1080);
+                    }}>{a}</Pill>
                   ))}
                 </div>
               </div>
@@ -883,7 +983,11 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
               motions={motions} height={height} bounds={bounds} aspect={aspect} fovDeg={options.fovDeg ?? 50}
               exportMode={exportMode} setExportMode={setExportMode}
               camVideo={camVideo} setCamVideo={setCamVideo}
-              videoSupport={videoSupport} t={t} />
+              videoSupport={videoSupport} t={t}
+              onUseWideAspect={() => {
+                setAspect('16:9');
+                if (height === 1920) setHeight(1080);
+              }} />
           )}
 
           <div className="oc-rec-actions">

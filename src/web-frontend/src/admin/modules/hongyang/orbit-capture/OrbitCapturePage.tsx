@@ -5,7 +5,7 @@
 //   黄色=计划机位/轨迹环，蓝色=已执行抽帧，当前执行机位亮蓝。
 // ★ 取景定调：抽帧时按「行业采集规范」自动取景（首帧实测覆盖率 → 反推距离），并逐帧质检。
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { message, notification } from 'antd';
+import { ConfigProvider, message, notification } from 'antd';
 import type { AspectRatio, CaptureOptions, CapturedFrame, ModelKind, TrajectoryConfig } from './core/types';
 import { planTrajectory, estimateFrameCount, aspectNum, orbitDistance, scalePoseDistance, ringSegments, effectiveTiers, effectiveBandGap, normalizeTraj, wayOfTraj, applyWay, type TrajWayKey } from './core/trajectory';
 import {
@@ -13,26 +13,34 @@ import {
 } from './core/extractor';
 import { buildDatasetZip, buildRigCameraZip, buildRigDatasetZip, buildRigPerCameraZips, datasetFilename } from './core/zip';
 import { triggerDownload } from './core/download';
-import { buildQualityReport, reportSummary } from './core/quality';
+import { buildQualityReport, reportSummary, QUALITY, QUALITY_4D } from './core/quality';
 import { buildVideoFromFrames, detectVideoSupport } from './core/video';
 import type { CaptureViewportHandle } from './CaptureViewport';
 import { CaptureViewport } from './CaptureViewport';
 import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
+import { FeatureClosureBadge } from '../../dev-knowledge/FeatureClosure';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
 import { ModelHubModal } from './ModelHubModal';
-import { buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
+import { applyFullDomePreset, FULL_DOME_PRESET, buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
 import { suggestFraming, type FramingSuggestion, type ShapeOverride } from './core/framingPreset';
 import { coverageGrid, type CoverageGrid } from './core/coverage';
 import type { MotionClip, MotionSettings } from './core/motion';
 import { defaultMotion, momentTimes, motionIsDynamic, preferredMotion, motionPeriodSec } from './core/motion';
-import { cacheModelBytes, fileCacheKey, getCachedModel, loadSession, saveSession, type OcSessionModel } from './core/session';
-import { loadVizSettings, saveVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
 import {
-  upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred,
+  cacheModelBytes, canonicalModelKey, fileContentKey, getCachedModel, loadSession, pinModelKey, saveSession, type OcSessionModel,
+} from './core/session';
+import { sanitizeOptions, sanitizeRecLike, sanitizeTrajectory } from './core/persistValidation';
+import { loadVizSettings, saveVizSettings, normalizeVizSettings, DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
+import { userScopedKey } from './core/userScope';
+import { ocPopupContainer } from './core/portal';
+import {
+  upsertProfile, makeThumb, MAX_GALLERY, setProfileStarred, loadProfiles,
   type OcProfile, type OcProfileSnapshot, type OcProfileSummary,
 } from './core/profiles';
+import { pushRemoteProfile, starRemoteProfile, syncRemoteProfiles } from './core/remoteProfiles';
+import { fetchRemoteState, pushRemoteState, type RemoteState } from './core/remoteState';
 import { useOrbitT } from './i18n';
 import { ocFail, ocSoft } from './core/diagnostics';
 import { loadLocks, saveLocks } from './core/locks';
@@ -100,6 +108,15 @@ export function OrbitCapturePage() {
   const captureConfigRef = useRef<OcProfileSnapshot | null>(null);
   /** 档案库重载令牌：每次录制完成 +1，抽屉里的档案列表立刻刷新 */
   const [profileToken, setProfileToken] = useState(0);
+  /** 远端档案只合并一次（同一页面生命周期） */
+  const remoteProfilesSyncedRef = useRef(false);
+  useEffect(() => {
+    if (remoteProfilesSyncedRef.current) return;
+    remoteProfilesSyncedRef.current = true;
+    void syncRemoteProfiles().then((list) => {
+      if (list) setProfileToken((v) => v + 1); // 远端档案合并进本地后刷新抽屉
+    });
+  }, []);
   /** 最近 8 帧的完成时间戳：ETA 用滑动平均，避免冷启动首帧把剩余时间放大到几十分钟 */
   const frameTimesRef = useRef<number[]>([]);
   /** ★ 弹框保存下来的参数：只有底栏「开始录制」会读它，弹框本身绝不触发抽帧 */
@@ -113,6 +130,8 @@ export function OrbitCapturePage() {
   const [modelKind, setModelKind] = useState<ModelKind>('gaussian');
   const [modelUrl, setModelUrl] = useState('');
   const [modelLoading, setModelLoading] = useState(false);
+  /** 舞台演员交接（?from=stage&model=…）：消费后跳过会话恢复，避免两个模型互相覆盖 */
+  const stageHandoffRef = useRef<{ url: string; name: string; done: boolean } | null>(null);
   const [currentModelLabel, setCurrentModelLabel] = useState('');
   const [modelLoaded, setModelLoaded] = useState(false);
 
@@ -202,7 +221,9 @@ export function OrbitCapturePage() {
     const patch: Record<string, unknown> = {};
     const willBeDome = can('layout') ? true : cur.rig.layout === 'dome';
     if (can('layout')) patch.layout = 'dome';
-    if (can('cameraCount')) patch.cameraCount = r.cameraCount;
+    // 自动填充不把已有高机位配置降级；显式「采用推荐」才允许重置到推荐值
+    if (can('cameraCount')) patch.cameraCount = onlyUnlocked
+      ? Math.max(cur.rig.cameraCount, r.cameraCount) : r.cameraCount;
     if (willBeDome) {
       if (can('elevationDeg')) patch.elevationDeg = r.elevationDeg;
       if (can('elevationMaxDeg')) patch.elevationMaxDeg = r.elevationMaxDeg;
@@ -270,11 +291,11 @@ export function OrbitCapturePage() {
    *   localStorage 记忆用户开关，尊重偏好。
    */
   const [autoFixParams, setAutoFixParams] = useState<boolean>(() => {
-    try { return localStorage.getItem('oc.autoFixParams') !== '0'; } catch { return true; }
+    try { return localStorage.getItem(userScopedKey('oc.autoFixParams')) !== '0'; } catch { return true; }
   });
   /** ★ §50 训练采集灯光（默认开）：金属去镜面+柔光，颜色视角稳定，适合 3DGS/4DGS 训练 */
   const [trainingLighting, setTrainingLighting] = useState<boolean>(() => {
-    try { return localStorage.getItem('oc.trainingLighting') !== '0'; } catch { return true; }
+    try { return localStorage.getItem(userScopedKey('oc.trainingLighting')) !== '0'; } catch { return true; }
   });
   /** 最近一次录制的自动取景修正（factor + 前后覆盖率），供录制完成后自动/一键修复使用 */
   const lastRetargetRef = useRef<{ factor: number; cover0: number; cover1: number; mode: RecMode } | null>(null);
@@ -451,7 +472,7 @@ export function OrbitCapturePage() {
       if (Object.keys(outPatch).length > 0) setOptionsState((prev) => ({ ...prev, ...outPatch }));
       if (!trainingLighting && !lockedOptionFieldsRef.current.has('trainingLighting')) {
         setTrainingLighting(true);
-        try { localStorage.setItem('oc.trainingLighting', '1'); } catch { /* noop */ }
+        try { localStorage.setItem(userScopedKey('oc.trainingLighting'), '1'); } catch { /* noop */ }
       }
     }
 
@@ -498,7 +519,9 @@ export function OrbitCapturePage() {
     if (recording) { message.warning(t('msg.locked')); return; }
     if (!modelUrl.trim()) { message.warning(t('msg.noModel')); return; }
     const u = modelUrl.trim();
-    pendingModelKeyRef.current = u;
+    // ★ 身份用规范化 URL（去 query/hash），fetch 仍用完整 URL：签名 URL 刷新不丢档案/缓存
+    const key = canonicalModelKey(u);
+    pendingModelKeyRef.current = key;
     const effKind = detectKind(u, modelKind);
     setModelKind(effKind);
     setModelLoading(true);
@@ -507,11 +530,12 @@ export function OrbitCapturePage() {
     setShapeOverride(null); // 新模型回到自动形态分类（D21）
     const ok = await viewportRef.current?.loadModel(u, effKind, u) ?? false;
     if (ok) {
-      sessionModelRef.current = { key: u, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
+      pinModelKey(key);
+      sessionModelRef.current = { key, name: u.split('/').pop() || u, kind: effKind, url: u, hint: u };
       void (async () => {
         try {
           const r = await fetch(u);
-          await cacheModelBytes(u, u.split('/').pop() || u, await r.arrayBuffer());
+          await cacheModelBytes(key, u.split('/').pop() || u, await r.arrayBuffer());
         } catch (e) { ocSoft('session', 'cacheModelBytes(url)', e); /* 恢复时在线兜底 */ }
         persistSession();
       })();
@@ -521,8 +545,11 @@ export function OrbitCapturePage() {
   const loadByFile = useCallback(async (file: File): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     const url = URL.createObjectURL(file);
-    const fileKey = fileCacheKey(file.name, file.size);
+    // ★ 同名同大小 ≠ 同一模型：用内容 SHA-256 作为身份，避免缓存/档案参数串模型
+    const buf = await file.arrayBuffer();
+    const fileKey = await fileContentKey(buf, file.name, file.size);
     pendingModelKeyRef.current = fileKey;
+    pinModelKey(fileKey);
     const effKind = detectKind(file.name, modelKind);
     setModelKind(effKind);
     setModelLoading(true);
@@ -533,10 +560,9 @@ export function OrbitCapturePage() {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     // ★ 本地文件也进字节缓存：blob URL 刷新即失效，只有落 IndexedDB 才能断网恢复
     if (ok) {
-      const key = fileKey;
-      sessionModelRef.current = { key, name: file.name, kind: effKind, hint: file.name };
+      sessionModelRef.current = { key: fileKey, name: file.name, kind: effKind, hint: file.name };
       void (async () => {
-        try { await cacheModelBytes(key, file.name, await file.arrayBuffer()); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
+        try { await cacheModelBytes(fileKey, file.name, buf); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
         persistSession();
       })();
     }
@@ -557,7 +583,9 @@ export function OrbitCapturePage() {
   const loadFromLibrary = useCallback(async (m: { modelUrl: string; name: string }): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     if (!m.modelUrl) { message.warning(t('msg.noModel')); return false; }
-    pendingModelKeyRef.current = m.modelUrl;
+    const key = canonicalModelKey(m.modelUrl);
+    pendingModelKeyRef.current = key;
+    pinModelKey(key);
     const effKind = detectKind(m.modelUrl, modelKind);
     setModelKind(effKind);
     setModelUrl(m.modelUrl);
@@ -569,18 +597,52 @@ export function OrbitCapturePage() {
     // ★ 会话持久化：加载成功后把模型字节落 IndexedDB（后台执行，不阻塞），
     //   刷新/断网后从本地缓存直接恢复，不再重新选模型
     if (ok) {
-      sessionModelRef.current = { key: m.modelUrl, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
+      sessionModelRef.current = { key, name: m.name, kind: effKind, url: m.modelUrl, hint: m.modelUrl };
       void (async () => {
         try {
           const r = await fetch(m.modelUrl);
           const buf = await r.arrayBuffer();
-          await cacheModelBytes(m.modelUrl, m.name, buf);
+          await cacheModelBytes(key, m.name, buf);
         } catch (e) { ocSoft('session', 'cacheModelBytes(picker)', e); /* 拉不到字节就只存引用，恢复时在线兜底 */ }
         persistSession();
       })();
     }
     return ok; // §43：告知弹窗加载结果
   }, [modelKind, detectKind, t, recording]);
+
+  // ★ 数字舞台 P1a：演员一键送录（/admin/media/orbit-capture?from=stage&model=…&name=…）
+  //   只接受 http(s)，消费后清掉 query，防止刷新时再次覆盖用户手动加载的模型。
+  //   StrictMode 会卸载重建视口：加载后校验 hasModel()，不在了就重试到新视口。
+  useEffect(() => {
+    if (!stageHandoffRef.current) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('from') !== 'stage') return;
+      const raw = params.get('model');
+      let url = '';
+      try {
+        const parsed = new URL(raw || '', window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.toString();
+      } catch { /* 非法 URL 直接忽略 */ }
+      window.history.replaceState(null, '', window.location.pathname);
+      if (!url) return;
+      stageHandoffRef.current = { url, name: params.get('name') || url.split('/').pop() || '舞台演员', done: false };
+    }
+    const pending = stageHandoffRef.current;
+    if (!pending || pending.done) return;
+    let cancelled = false;
+    void (async () => {
+      for (let i = 0; i < 4; i += 1) {
+        if (cancelled || pending.done) return;
+        if (viewportRef.current) {
+          const ok = await loadFromLibrary({ modelUrl: pending.url, name: pending.name });
+          if (cancelled) return;
+          if (ok && viewportRef.current?.hasModel()) { pending.done = true; return; }
+        }
+        await new Promise<void>((r) => { setTimeout(r, i === 0 ? 600 : 900); });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [loadFromLibrary]);
 
   /**
    * ★ §40 批量 URL 导入（模型中心 IMPORT 页签）：多行 URL 串行加载。
@@ -612,6 +674,37 @@ export function OrbitCapturePage() {
   useLayoutEffect(() => {
     liveStateRef.current = { options, traj, recMode, gridOn };
   }, [options, traj, recMode, gridOn]);
+
+  // ── 跨设备用户状态同步（会话参数 + 字段锁）──
+  const remoteStateReadyRef = useRef(false);
+  const remoteStateApplyingRef = useRef(false);
+  const remoteStateTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** 会影响出帧/界面效果的用户偏好，随会话一起跨设备 */
+  const uiPrefsRef = useRef({ autoFixParams, trainingLighting, viz });
+  useLayoutEffect(() => {
+    uiPrefsRef.current = { autoFixParams, trainingLighting, viz };
+  }, [autoFixParams, trainingLighting, viz]);
+  const scheduleRemotePush = useCallback(() => {
+    if (!remoteStateReadyRef.current || remoteStateApplyingRef.current) return;
+    clearTimeout(remoteStateTimerRef.current);
+    remoteStateTimerRef.current = setTimeout(() => {
+      const s = liveStateRef.current;
+      const p = uiPrefsRef.current;
+      void pushRemoteState(
+        {
+          options: s.options, traj: s.traj, rec: recSettingsRef.current, recMode: s.recMode, gridOn: s.gridOn,
+          viz: p.viz,
+          prefs: { autoFix: p.autoFixParams, trainingLighting: p.trainingLighting },
+        },
+        {
+          traj: [...lockedFieldsRef.current],
+          rig: [...lockedRigFieldsRef.current],
+          options: [...lockedOptionFieldsRef.current],
+        },
+      );
+    }, 1200);
+  }, []);
+
   const persistSession = useCallback(() => {
     const s = liveStateRef.current;
     saveSession({
@@ -622,12 +715,72 @@ export function OrbitCapturePage() {
       recMode: s.recMode,
       gridOn: s.gridOn,
     });
-  }, []);
+    scheduleRemotePush();
+  }, [scheduleRemotePush]);
   // 参数变化自动保存（防抖 400ms；rec 配置由保存弹框时显式调用）
   useEffect(() => {
     const h = setTimeout(persistSession, 400);
     return () => clearTimeout(h);
   }, [persistSession, options, traj, recMode, gridOn, rigVer]);
+
+  const applyRemoteState = useCallback((rs: RemoteState) => {
+    const sess = rs.session as Record<string, unknown>;
+    const o = sanitizeOptions(sess.options);
+    if (o) setOptionsState(o);
+    const t = sanitizeTrajectory(sess.traj);
+    if (t) setTraj(normalizeTraj(t));
+    const r = sanitizeRecLike(sess.rec);
+    if (r) recSettingsRef.current = r as unknown as RecSettings;
+    if (sess.recMode === '3dgs' || sess.recMode === '4dgs') setRecMode(sess.recMode);
+    if (typeof sess.gridOn === 'boolean') setGridOn(sess.gridOn);
+
+    const keys = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    const lk = rs.locks as Record<string, unknown>;
+    lockedFieldsRef.current = new Set(keys(lk.traj));
+    lockedRigFieldsRef.current = new Set(keys(lk.rig));
+    lockedOptionFieldsRef.current = new Set(keys(lk.options));
+    setLockedFraming([...lockedFieldsRef.current]);
+    setLockedRig([...lockedRigFieldsRef.current]);
+    setLockedOptions([...lockedOptionFieldsRef.current]);
+
+    if (sess.viz && typeof sess.viz === 'object') setViz(normalizeVizSettings(sess.viz));
+    const prefs = (sess.prefs || {}) as Record<string, unknown>;
+    if (typeof prefs.autoFix === 'boolean') {
+      setAutoFixParams(prefs.autoFix);
+      try { localStorage.setItem(userScopedKey('oc.autoFixParams'), prefs.autoFix ? '1' : '0'); } catch { /* noop */ }
+    }
+    if (typeof prefs.trainingLighting === 'boolean') {
+      setTrainingLighting(prefs.trainingLighting);
+      try { localStorage.setItem(userScopedKey('oc.trainingLighting'), prefs.trainingLighting ? '1' : '0'); } catch { /* noop */ }
+    }
+    setRigVer((v) => v + 1);
+  }, []);
+
+  /** 挂载后拉取一次远端状态：远端更新则应用，否则把本地种到服务端。 */
+  const remoteStateSyncedRef = useRef(false);
+  useEffect(() => {
+    if (remoteStateSyncedRef.current) return;
+    remoteStateSyncedRef.current = true;
+    const localSavedAt = loadSession()?.savedAt ?? 0;
+    void (async () => {
+      const rs = await fetchRemoteState();
+      if (!rs) { remoteStateReadyRef.current = true; return; } // 离线：只用本地
+      if (rs.clientSavedAt > localSavedAt + 1000) {
+        remoteStateApplyingRef.current = true;
+        applyRemoteState(rs);
+        remoteStateReadyRef.current = true;
+        setTimeout(() => { remoteStateApplyingRef.current = false; }, 0);
+      } else {
+        remoteStateReadyRef.current = true;
+        scheduleRemotePush(); // 本地更新或首次：同步到服务端
+      }
+    })();
+  }, [applyRemoteState, scheduleRemotePush]);
+
+  // 锁变化不一定会触发会话参数变化，单独推一次
+  useEffect(() => {
+    scheduleRemotePush();
+  }, [lockedFraming, lockedRig, lockedOptions, scheduleRemotePush]);
 
   // ★ 挂载时恢复会话：参数直接回填，模型优先走 IndexedDB 字节缓存（断网也能恢复）
   const restoreStartedRef = useRef(false);   // React.StrictMode 会双跑 effect，防止加载两次
@@ -648,6 +801,7 @@ export function OrbitCapturePage() {
   useEffect(() => {
     if (restoreStartedRef.current) return;
     restoreStartedRef.current = true;
+    if (stageHandoffRef.current) return; // 舞台演员交接优先于旧会话模型
     const s = loadSession();
     if (!s) { scheduleHubAutoOpen(); return; }
     try {
@@ -663,6 +817,7 @@ export function OrbitCapturePage() {
     if (!m) { scheduleHubAutoOpen(); return; }
     sessionModelRef.current = m;
     pendingModelKeyRef.current = m.key;
+    pinModelKey(m.key);
     restoringRef.current = true;
     void (async () => {
       setModelLoading(true);
@@ -698,6 +853,21 @@ export function OrbitCapturePage() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scheduleHubAutoOpen]);
+
+  /**
+   * ★ 换模型重置自动半径：自修复会把上一模型的 radiusOverride 写成正数；
+   *   换到另一个模型后若继续沿用，会把相机推到旧模型的尺度（X Bot 变成黑底小点）。
+   *   用户手动锁定的半径不重置；自动半径（未锁）归零，让新模型重新按包围盒推导。
+   */
+  useEffect(() => {
+    if (restoringRef.current) return;
+    if (lockedRigFieldsRef.current.has('radiusOverride')) return;
+    const cur = recSettingsRef.current;
+    if (!(cur.rig.radiusOverride && cur.rig.radiusOverride > 0)) return;
+    recSettingsRef.current = { ...cur, rig: { ...cur.rig, radiusOverride: 0 } };
+    setRigVer((v) => v + 1);
+    setTimeout(persistSession, 0);
+  }, [currentModelLabel, persistSession]);
 
   /** 打包元数据：把内参/背景/相机距离 + 抽帧当时的完整轨迹配置写入，保证素材可精确复现 */
   const datasetOpts = useCallback((o: CaptureOptions) => {
@@ -749,7 +919,7 @@ export function OrbitCapturePage() {
       };
     }
     try {
-      const report = buildQualityReport(list);
+      const report = buildQualityReport(list, undefined, mode === '4dgs' ? QUALITY_4D : QUALITY);
       // ★ §37 真 bug：必须读开拍冻结的 snap.rec.rig（与 metadata 同源），不能读实时 ref——
       //   writeProfile 在 await makeThumb 期间被用户改 rig 的话，摘要会用新 rig 算出与素材不符的参数。
       const rig = (snap.rec?.rig ?? recSettingsRef.current.rig) as typeof recSettingsRef.current.rig;
@@ -785,7 +955,7 @@ export function OrbitCapturePage() {
           try { return await makeThumb(u, 224); } catch (e) { ocSoft('profiles', 'makeThumb gallery', e); return ''; } finally { URL.revokeObjectURL(u); }
         }),
       )).filter(Boolean);
-      upsertProfile({
+      const saved = upsertProfile({
         modelKey: model.key,
         name: model.name,
         kind: model.kind,
@@ -798,6 +968,8 @@ export function OrbitCapturePage() {
         poster: poster || undefined,
         gallery,
       });
+      // 跨设备：本地先落盘，再后台推服务端（失败只降级为本地档案）
+      void pushRemoteProfile(saved, poster || undefined, gallery);
       setProfileToken((v) => v + 1);
     } catch (e) { ocSoft('profiles', 'writeProfile', e); /* 建档失败绝不阻塞录制 / 导出主链路 */ }
   }, [traj, options.aspect]);
@@ -865,17 +1037,26 @@ export function OrbitCapturePage() {
     //   出现「参数全变、模型没换、还提示成功」的半套用状态 → 直接拦截。
     if (recording) { message.warning(t('msg.locked')); return false; }
     const s = p.snapshot;
-    if (s.traj) {
-      const restored = normalizeTraj(s.traj);
+    // ★ 档案也是持久化 JSON：先做字段级校验，损坏/旧 schema 不允许半套用
+    const safeTraj = s.traj !== undefined ? sanitizeTrajectory(s.traj) : undefined;
+    const safeOpts = s.options !== undefined ? sanitizeOptions(s.options) : undefined;
+    const safeRec = s.rec !== undefined ? sanitizeRecLike(s.rec) : undefined;
+    if ((s.traj !== undefined && !safeTraj) || (s.options !== undefined && !safeOpts) || (s.rec !== undefined && !safeRec)) {
+      ocSoft('profiles', 'applyProfile(corrupt snapshot)', new Error('invalid snapshot'));
+      message.warning(t('msg.profileCorrupt'));
+      return false;
+    }
+    if (safeTraj) {
+      const restored = normalizeTraj(safeTraj);
       // ★ §48：档案带出自修复经验——用上次学到的最优距离系数（若有），下次同类模型不再重调
       if (s.autoFixed?.radiusScale && Math.abs(s.autoFixed.radiusScale - 1) > 0.001) {
         restored.radiusScale = s.autoFixed.radiusScale;
       }
       setTraj(restored);
     }
-    if (s.options) setOptionsState(s.options);
-    if (s.rec) {
-      const rec = s.rec as unknown as RecSettings;
+    if (safeOpts) setOptionsState(safeOpts);
+    if (safeRec) {
+      const rec = safeRec as unknown as RecSettings;
       // ★ §48：4D 档案带出修复后的阵列半径
       if (s.autoFixed?.rigRadiusM && s.autoFixed.rigRadiusM > 0) {
         rec.rig = { ...rec.rig, radiusOverride: s.autoFixed.rigRadiusM };
@@ -885,18 +1066,17 @@ export function OrbitCapturePage() {
     if (s.recMode) setRecMode(s.recMode);
     if (typeof s.gridOn === 'boolean') setGridOn(s.gridOn);
     // ★ 套用档案 = 用户显式选择：锁定这些参数，随后连模型加载时自动填不得覆盖
-    if (s.traj) lockFramingFields(Object.keys(s.traj));
-    if (s.options) lockOptionFields(Object.keys(s.options));
-    const recSnap = s.rec as unknown as RecSettings | undefined;
-    if (recSnap?.mode === '4dgs') {
+    if (safeTraj) lockFramingFields(Object.keys(safeTraj));
+    if (safeOpts) lockOptionFields(Object.keys(safeOpts));
+    if (safeRec?.mode === '4dgs') {
       lockRigFields(['layout', 'cameraCount', 'elevationDeg', 'elevationMaxDeg', 'tierCount', 'radiusOverride', 'durationSec', 'timelineFps']);
     }
     setRigVer((v) => v + 1); // 重画 3D 轨迹环 / 4D 阵列
     saveSession({
       model: sessionModelRef.current ?? undefined,
-      options: s.options,
-      traj: s.traj,
-      rec: s.rec,
+      options: safeOpts,
+      traj: safeTraj,
+      rec: safeRec,
       recMode: s.recMode,
       gridOn: s.gridOn,
     });
@@ -929,7 +1109,7 @@ export function OrbitCapturePage() {
   const ensureTrainingLightForCapture = useCallback(() => {
     if (!trainingLighting) {
       setTrainingLighting(true);
-      try { localStorage.setItem('oc.trainingLighting', '1'); } catch { /* noop */ }
+      try { localStorage.setItem(userScopedKey('oc.trainingLighting'), '1'); } catch { /* noop */ }
       viewportRef.current?.setShowcaseLighting(null);
       message.warning(t('msg.showcaseBlocked'));
     }
@@ -954,7 +1134,7 @@ export function OrbitCapturePage() {
     const dist = rec.rig.radiusOverride && rec.rig.radiusOverride > 0
       ? rec.rig.radiusOverride
       : orbitDistance(b, traj, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
-    const times = momentTimes(plan.moments, rec.rig.timelineFps);
+    const times = momentTimes(plan.moments, rec.rig.timelineFps, rec.rig.startSec ?? 0);
     const cameras = rigPoseList(rec.rig, b, dist);
     if (cameras.length === 0) { message.warning(t('msg.noModel')); return; }
 
@@ -1045,7 +1225,7 @@ export function OrbitCapturePage() {
     // ★ 采集成功即建档：同一模型只更新一条，参数与刚出的这批帧严格同源
     void writeProfile(captured, '4dgs', autoFixParams ? r4 : null);
     // ★ 抽帧完成立刻给出取景质检结论（覆盖 / 触边 / 模糊 / 合格率），不用等下载 ZIP
-    const report = buildQualityReport(captured);
+    const report = buildQualityReport(captured, undefined, QUALITY_4D);
     const qa = reportSummary(report);
     message.success(`${t('msg.captureDone')}: ${captured.length} · ${t('qa.summary', {
       cover: qa.cover, edge: qa.edge, blur: qa.blur, pass: Math.round(qa.pass * 100),
@@ -1502,7 +1682,10 @@ export function OrbitCapturePage() {
       // ★ 3D 保存绝不冻结画布动画：静止只发生在真正开拍瞬间（startCapture 显式切 static，
       //   抽完在 finally 里恢复）。之前「保存即冻结」是过度防御——用户只是改个分辨率/画幅，
       //   动态模型就僵在半空，预览全废（用户实测反馈）。这里主动恢复骨骼 clip 播放。
-      if (!autoSpin && motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
+      if (autoSpin) viewportRef.current?.setMotion(recSettingsRef.current.motion);
+      else if (motions.length > 0) viewportRef.current?.setMotion(preferredMotion(motions));
+      // ★ 3D 无可用 clip：明确回到 static，避免继承 4D 的程序化自转/骨骼状态
+      else viewportRef.current?.setMotion({ ...s.motion, source: 'static' });
       message.success(t('msg.settingsSaved'));
     }
   }, [t, persistSession, autoSpin, motions, lockOptionFields, lockRigFields, currentModelLabel]);
@@ -1561,7 +1744,7 @@ export function OrbitCapturePage() {
           motion: rs.motion,
           clips: motions,
           moments,
-          times: momentTimes(moments, rs.rig.timelineFps),
+          times: momentTimes(moments, rs.rig.timelineFps, rs.rig.startSec ?? 0),
         });
         message.success(t('msg.rigDone'));
       } else {
@@ -1708,8 +1891,10 @@ export function OrbitCapturePage() {
     ? execProj.points[Math.min(progress.done - 1, execProj.points.length - 1)]
     : null;
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const onFullscreen = useCallback(() => {
-    const el = stageRef.current;
+    // ★ 全屏必须包含顶部胶囊/左栏/底栏：只把中央舞台送全屏会把按钮裁在全屏元素之外。
+    const el = rootRef.current;
     if (!el) return;
     if (document.fullscreenElement) document.exitFullscreen();
     else el.requestFullscreen?.();
@@ -1764,6 +1949,16 @@ export function OrbitCapturePage() {
     //   3DGS 出帧前会被强制切回 static（见 startCapture），不会污染静态素材。
     if (clips.length > 0) viewportRef.current?.setMotion(preferredMotion(clips));
   }, []);
+
+  // ★ 3D↔4D 模式切换兜底：只要回到 3D 且模型有 clip，就恢复骨骼播放；
+  //   没有 clip 则回 static。避免从 4D 切回 3D 后停在末姿态、或残留程序化自转（“只转圈”）。
+  useEffect(() => {
+    if (!modelLoaded || recMode !== '3dgs' || autoSpin) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    if (motions.length > 0) vp.setMotion(preferredMotion(motions));
+    else vp.setMotion({ ...recSettingsRef.current.motion, source: 'static' });
+  }, [recMode, modelLoaded, motions, autoSpin]);
   const frameAspect = useMemo(() => aspectNum(options.aspect), [options.aspect]);
 
   /** 4D 阵列摘要（轨迹面板提示条用）：机位布局 + 台数 + 帧数；保存 4D 配置 / 切模式后刷新 */
@@ -1785,19 +1980,29 @@ export function OrbitCapturePage() {
     if (recording) return; // ★ 录制中统一守卫（§33 补齐：此前只靠 CSS 锁兜底）
     lockRigFields(['layout', 'cameraCount', 'elevationDeg', 'elevationMaxDeg', 'tierCount']);
     const cur = recSettingsRef.current;
-    const layout: 'ring' | 'dome' = style === 'plane' ? 'ring' : 'dome';
-    if (cur.rig.layout === layout) return;
+    if (style === 'sphere') {
+      // ★ 全包裹 = 明确的多层预设（24 台 / 4 层 / 顶层 60°），而不是只切 dome 后沿用 12 台自动 2 层。
+      //   12 台每层仅 6 台，做不出「好几层」；4D 实体机位需要足够台数支撑层覆盖。
+      const rig = applyFullDomePreset(cur.rig);
+      recSettingsRef.current = { ...cur, rig };
+      setRigVer((v) => v + 1);
+      setTimeout(persistSession, 0);
+      message.info(t('msg.rigFullPreset', {
+        cams: rig.cameraCount, tiers: FULL_DOME_PRESET.tierCount,
+        top: FULL_DOME_PRESET.elevationMaxDeg, sec: rig.durationSec,
+      }));
+      return;
+    }
+    if (cur.rig.layout === 'ring') return;
     const rig: typeof cur.rig = {
       ...cur.rig,
-      layout,
-      // ★ §47：补齐第 5/6 参（tierCount/elevationMaxDeg）——旧实现漏传导致切「球面」时
-      //   显式层数与俯仰上限丢失、退回默认，与 defaultRig 口径不一致
-      cameras: buildRigCameras(layout, cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg, cur.rig.tierCount, cur.rig.elevationMaxDeg),
+      layout: 'ring',
+      cameras: buildRigCameras('ring', cur.rig.cameraCount, cur.rig.elevationDeg, cur.rig.bandGapDeg, cur.rig.tierCount, cur.rig.elevationMaxDeg),
     };
     recSettingsRef.current = { ...cur, rig };
     setRigVer((v) => v + 1);
     setTimeout(persistSession, 0); // 阵列形状也是会话参数，刷新后必须保留
-    message.info(t('msg.rigShape', { shape: layout === 'ring' ? t('rig.layoutRing') : t('rig.layoutDome') }));
+    message.info(t('msg.rigShape', { shape: t('rig.layoutRing') }));
   }, [t, persistSession, recording, lockRigFields]);
 
   /**
@@ -1874,7 +2079,9 @@ export function OrbitCapturePage() {
   }, [modelLoaded, rigVer, recMode]);
 
   return (
-    <div className={'oc-root' + (recording ? ' is-recording' : '')}>
+    <ConfigProvider getPopupContainer={ocPopupContainer}>
+    <div className={'oc-root' + (recording ? ' is-recording' : '')} ref={rootRef}>
+      <div style={{ position: 'absolute', top: 72, left: 72, zIndex: 20 }}><FeatureClosureBadge featureKey="orbit-capture" /></div>
       {/* 顶部画幅胶囊 */}
       <TopCapsule
         aspect={options.aspect}
@@ -1998,9 +2205,9 @@ export function OrbitCapturePage() {
         traj={traj}
         setTraj={setTrajSafe}
         autoFixParams={autoFixParams}
-        setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem('oc.autoFixParams', v ? '1' : '0'); } catch { /* noop */ } }}
+        setAutoFixParams={(v) => { setAutoFixParams(v); try { localStorage.setItem(userScopedKey('oc.autoFixParams'), v ? '1' : '0'); } catch { /* noop */ } }}
         trainingLighting={trainingLighting}
-        setTrainingLighting={(v) => { lockOptionFields(['trainingLighting']); setTrainingLighting(v); try { localStorage.setItem('oc.trainingLighting', v ? '1' : '0'); } catch { /* noop */ } }}
+        setTrainingLighting={(v) => { lockOptionFields(['trainingLighting']); setTrainingLighting(v); try { localStorage.setItem(userScopedKey('oc.trainingLighting'), v ? '1' : '0'); } catch { /* noop */ } }}
         recMode={recMode}
         framing={framing}
         framingAutoApplied={framingAutoApplied}
@@ -2019,6 +2226,7 @@ export function OrbitCapturePage() {
         rigBrief={rigBrief}
         rigParams={rigParams}
         onRigGeomChange={updateRigGeometry}
+        onFullPreset={() => setRigLayoutStyle('sphere')}
         onOpenSettings={openSettings}
         onStyleChange={setRigLayoutStyle}
         options={options}
@@ -2086,8 +2294,10 @@ export function OrbitCapturePage() {
         profileToken={profileToken}
         onApplyProfile={applyProfile}
         onToggleStar={(id, v) => {
+          const target = loadProfiles().find((p) => p.id === id);
           setProfileStarred(id, v);
           setProfileToken((x) => x + 1); // 触发档案库重载（置顶排序立即生效）
+          if (target) void starRemoteProfile({ ...target, starred: v }, v);
         }}
         onFixFramingAndRecapture={fixFramingAndRecapture}
         t={t}
@@ -2107,6 +2317,7 @@ export function OrbitCapturePage() {
         t={t}
       />
     </div>
+    </ConfigProvider>
   );
 }
 

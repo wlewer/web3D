@@ -9,20 +9,31 @@ import { ContainerPlugin } from './layout/ContainerPlugin';
 import { RowPlugin } from './layout/RowPlugin';
 import { ColumnPlugin } from './layout/ColumnPlugin';
 import { SectionPlugin } from './layout/SectionPlugin';
+import { AccordionPlugin } from './layout/AccordionPlugin';
+import { TabsPlugin } from './layout/TabsPlugin';
+import { TimelinePlugin } from './layout/TimelinePlugin';
 
 // Basic UI plugins
 import { TextBlockPlugin } from './basic/TextBlockPlugin';
 import { ImageBlockPlugin } from './basic/ImageBlockPlugin';
 import { ButtonBlockPlugin } from './basic/ButtonBlockPlugin';
 import { VideoBlockPlugin } from './basic/VideoBlockPlugin';
+import { BadgePlugin } from './basic-ui/BadgePlugin';
+import { CardPlugin } from './basic-ui/CardPlugin';
 
 // 3D plugins
 import { ModelViewerPlugin } from './threed/ModelViewerPlugin';
 import { ModelCardGridPlugin } from './threed/ModelCardGridPlugin';
+import { ModelShowcasePlugin } from './threed/ModelShowcasePlugin';
 
 // Marketing plugins
 import { Hero3DCarouselPlugin } from './marketing/Hero3DCarouselPlugin';
 import { ContactFormPlugin } from './marketing/ContactFormPlugin';
+import { CTABannerPlugin } from './marketing/CTABannerPlugin';
+import { FeatureGridPlugin } from './marketing/FeatureGridPlugin';
+import { PricingTablePlugin } from './marketing/PricingTablePlugin';
+import { StatsCounterPlugin } from './marketing/StatsCounterPlugin';
+import { TestimonialPlugin } from './marketing/TestimonialPlugin';
 
 import type { IComponentPlugin } from '../types/plugin';
 
@@ -36,17 +47,28 @@ export const builtinPlugins: IComponentPlugin[] = [
   RowPlugin,
   ColumnPlugin,
   SectionPlugin,
+  AccordionPlugin,
+  TabsPlugin,
+  TimelinePlugin,
   // Basic UI
   TextBlockPlugin,
   ImageBlockPlugin,
   ButtonBlockPlugin,
   VideoBlockPlugin,
+  BadgePlugin,
+  CardPlugin,
   // 3D
   ModelViewerPlugin,
   ModelCardGridPlugin,
+  ModelShowcasePlugin,
   // Marketing
   Hero3DCarouselPlugin,
   ContactFormPlugin,
+  CTABannerPlugin,
+  FeatureGridPlugin,
+  PricingTablePlugin,
+  StatsCounterPlugin,
+  TestimonialPlugin,
 ];
 
 /**
