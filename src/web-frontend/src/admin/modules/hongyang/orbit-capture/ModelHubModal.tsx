@@ -14,7 +14,7 @@
  *   - 黄蓝语义：蓝=当前/主操作，黄=采集语义；本弹窗是模型选择，主色蓝。
  */
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { Modal, Input, InputNumber, Button, Spin, Empty, Tooltip, Select, Checkbox, message } from 'antd';
+import { Modal, Input, InputNumber, Button, Spin, Empty, Tooltip, Select, Checkbox, message, Segmented } from 'antd';
 import {
   CloudUploadOutlined, LinkOutlined, AppstoreOutlined, FolderOpenOutlined,
   PlusOutlined, SearchOutlined, UploadOutlined, CheckCircleFilled, InboxOutlined, ThunderboltOutlined, TeamOutlined,
@@ -37,7 +37,8 @@ import { assessTrainingGrade } from './core/trainingGrade';
 import { buildRigZipBlob } from './core/zip';
 import { rigTierOverlap } from './core/rig';
 import { triggerDownload } from './core/download';
-import { loadProfiles, getAssets, type OcProfile } from './core/profiles';
+import { loadProfiles, getAssets, setProfileTrain, type OcProfile } from './core/profiles';
+import { pushRemoteProfile } from './core/remoteProfiles';
 import { ocPopupContainer } from './core/portal';
 import { ocSoft } from './core/diagnostics';
 
@@ -54,6 +55,8 @@ interface LibItem {
   format: string;
   fileSize: number;
   thumbnailUrl?: string;
+  /** 训练模型卡片的参数摘要（步数/高斯/大小） */
+  metaLine?: string;
 }
 
 /** P1b 预览用示例演员（独立于用户场景；只支持网格） */
@@ -399,6 +402,23 @@ export function ModelHubModal(props: ModelHubProps) {
       const trainJson = await trainResp.json();
       const taskUid = trainJson?.uid || trainJson?.task_id;
       if (!taskUid) throw new Error('训练接口未返回任务 ID');
+      // 自动把「录制档案 ↔ 本地模型」关联起来（模型完成后可再补高斯/清晰度）
+      try {
+        const names = targets.map((a) => (a.name || '').toLowerCase()).filter(Boolean);
+        const prof = loadProfiles().find((p) => names.some((n) => (p.name || '').toLowerCase().includes(n)));
+        if (prof) {
+          const list = setProfileTrain(prof.id, {
+            platform: 'local',
+            modelUid: taskUid,
+            importUid: uid,
+            iters: trainPlan.iters,
+            seeds: trainPlan.maxPoints,
+            note: '多演员导入自动关联；模型完成后可在模型列表查看高斯/清晰度',
+          });
+          const updated = list.find((x) => x.id === prof.id);
+          if (updated) void pushRemoteProfile(updated);
+        }
+      } catch { /* 关联失败不阻塞训练 */ }
       window.open(`/admin/opensplat/generation?frames=${uid}&type=raw&task=${taskUid}`, '_blank');
       setSceneNote(t('hub.multiTrainingStarted', { uid: taskUid, n: payload?.data?.count ?? frames.length }));
     } catch (e) {
@@ -811,6 +831,8 @@ function HubLibrary({ t, activeName, locked, onPick }: {
   const [items, setItems] = useState<LibItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
+  /** 官方模型库（Model3D） / 本地训练模型（OpenSplat 列表） */
+  const [source, setSource] = useState<'library' | 'trained'>('library');
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** ★ §45：搜索令牌——await 中的旧请求返回后不得覆盖新关键词的结果 */
   const searchTokenRef = useRef(0);
@@ -821,11 +843,32 @@ function HubLibrary({ t, activeName, locked, onPick }: {
     timerRef.current = setTimeout(async () => {
       setLoading(true); setErr('');
       try {
-        const res = await axiosInstance.get<{ data: LibItem[] }>('/models/', {
-          params: { page: 1, page_size: 50, ...(keyword.trim() ? { name: keyword.trim() } : {}) },
-        });
-        if (token !== searchTokenRef.current) return; // 已过期（用户又改了关键词），丢弃旧结果
-        setItems((res.data?.data ?? []).filter((m) => LOADABLE.has((m.format || '').toLowerCase())));
+        if (source === 'trained') {
+          // 训练产物直连：录制棚可直接把 OpenSplat 模型加载进视口预览
+          const resp = await fetch(buildApiUrl('/api/v1/experimental/opensplat/models?limit=100'), { cache: 'no-store' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          if (token !== searchTokenRef.current) return;
+          const kw = keyword.trim().toLowerCase();
+          const list: LibItem[] = (data?.models ?? [])
+            .filter((m: any) => (m.name || '').toLowerCase().endsWith('.ply'))
+            .map((m: any) => ({
+              id: m.uid,
+              name: m.name,
+              modelUrl: buildApiUrl(m.result_url || `/static-models/opensplat/${m.name}`),
+              format: 'ply',
+              fileSize: Math.round((m.size_mb || 0) * 1048576),
+              metaLine: `${m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
+            }))
+            .filter((m: LibItem) => !kw || m.name.toLowerCase().includes(kw));
+          setItems(list);
+        } else {
+          const res = await axiosInstance.get<{ data: LibItem[] }>('/models/', {
+            params: { page: 1, page_size: 50, ...(keyword.trim() ? { name: keyword.trim() } : {}) },
+          });
+          if (token !== searchTokenRef.current) return; // 已过期（用户又改了关键词），丢弃旧结果
+          setItems((res.data?.data ?? []).filter((m) => LOADABLE.has((m.format || '').toLowerCase())));
+        }
       } catch (e) {
         if (token !== searchTokenRef.current) return;
         ocSoft('picker', 'hub.fetchList', e);
@@ -834,10 +877,21 @@ function HubLibrary({ t, activeName, locked, onPick }: {
       } finally { if (token === searchTokenRef.current) setLoading(false); }
     }, 300);
     return () => clearTimeout(timerRef.current);
-  }, [keyword]);
+  }, [keyword, source]);
 
   return (
     <div className="oc-hub-library">
+      <Segmented
+        block
+        size="small"
+        value={source}
+        onChange={(v) => setSource(v as 'library' | 'trained')}
+        options={[
+          { label: t('hub.srcLibrary'), value: 'library' },
+          { label: t('hub.srcTrained'), value: 'trained' },
+        ]}
+        style={{ marginBottom: 8 }}
+      />
       <Input prefix={<SearchOutlined />} placeholder={t('hub.search')} value={keyword}
         onChange={(e) => setKeyword(e.target.value)} allowClear size="small" />
       {loading && items.length === 0 && <div className="oc-hub-status"><Spin size="small" /></div>}
@@ -853,7 +907,14 @@ function HubLibrary({ t, activeName, locked, onPick }: {
               onClick={() => onPick({ modelUrl: m.modelUrl, name: m.name })}>
               {m.thumbnailUrl ? <img src={m.thumbnailUrl} alt="" loading="lazy" /> : <AppstoreOutlined />}
               <span className="oc-hub-poster-plus"><PlusOutlined /></span>
-              <span className="oc-hub-poster-name" title={m.name}>{m.name}</span>
+              <span className="oc-hub-poster-name" title={m.name}>
+                {m.name}
+                {m.metaLine && (
+                  <em style={{ display: 'block', fontStyle: 'normal', fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                    {m.metaLine}
+                  </em>
+                )}
+              </span>
             </button>
           </Tooltip>
         ))}

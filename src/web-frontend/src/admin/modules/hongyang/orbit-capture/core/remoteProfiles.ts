@@ -126,9 +126,14 @@ export async function syncRemoteProfiles(): Promise<OcProfile[] | null> {
     for (const r of remote) {
       const cur = localById.get(r.id);
       if (cur && cur.updatedAt > r.updatedAt) {
-        // 本地比服务端新（离线改过/刚录完）→ 保留本地并回写，避免被旧值覆盖
-        out.set(r.id, { ...cur, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
-        toPush.push({ ...cur, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
+        // 本地比服务端新（离线改过/刚录完）→ 保留本地并回写，避免被旧值覆盖；
+        // 但服务端新补的「训练关联」不能被旧本地快照抹掉（它描述的是已有训练产物）。
+        const remoteTrain = (r.snapshot as unknown as { train?: unknown })?.train;
+        const keep = remoteTrain
+          ? { ...cur, snapshot: { ...(cur.snapshot || {}), train: remoteTrain as never } }
+          : cur;
+        out.set(r.id, { ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
+        toPush.push({ ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
       } else {
         out.set(r.id, r);
       }

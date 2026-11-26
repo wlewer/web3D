@@ -477,7 +477,14 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           const m = totalMin % 60;
           return <Text style={{ fontSize: 12 }}>{h > 0 ? `${h}h${m}m` : `${m}m`}</Text>;
         }
-        // 无精确时间：从迭代步数粗估（假设 ~0.5s/步 CPU）
+        // 无任务起止时间：优先用训练管线写入的真实耗时（duration_sec），最后才估算
+        const durSec = Number(r.meta?.duration_sec || 0);
+        if (durSec > 0) {
+          const totalMin = Math.floor(durSec / 60);
+          const h = Math.floor(totalMin / 60);
+          const m = totalMin % 60;
+          return <Text style={{ fontSize: 12 }}>{h > 0 ? `${h}h${m}m` : `${m}m`}</Text>;
+        }
         const iters = t.iters || r.meta?.final_step || r.meta?.train_iters;
         if (iters) {
           const estMin = Math.round(Number(iters) * 0.5 / 60);

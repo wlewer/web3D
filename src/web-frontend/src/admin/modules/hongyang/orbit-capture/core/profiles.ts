@@ -30,6 +30,26 @@ export interface OcProfileWork {
   note?: string;
 }
 
+/** 训练关联：这条录制素材对应的本地/平台训练结果（用于追溯与对比） */
+export interface OcProfileTrain {
+  platform: 'local' | 'zhitianxia' | 'other';
+  /** 本地 OpenSplat 模型 uid（如 robot3000_150k） */
+  modelUid?: string;
+  /** 录制导入包 uid（orbit_xxx）或视频帧任务 id */
+  importUid?: string;
+  frameTask?: string;
+  iters?: number;
+  seeds?: number;
+  gauss?: number;
+  /** 相对浮点（>1.6×中位距离） */
+  relOutliers?: number;
+  /** viewer26 截图清晰度（Laplacian 方差） */
+  sharpness?: number;
+  grade?: 'ok' | 'warn' | 'fail';
+  previewUrl?: string;
+  note?: string;
+}
+
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
   traj?: TrajectoryConfig;
@@ -43,6 +63,8 @@ export interface OcProfileSnapshot {
    * 存在 snapshot JSON 里，随档案快照跨设备同步，不需要单独建表。
    */
   work?: OcProfileWork;
+  /** 训练关联：本地模型 uid / 导入包 / 步数种子高斯/质量（跨设备同步） */
+  train?: OcProfileTrain;
   /** 取景时的模型包围球半径，供「层高 ≈ X m」只读核对 */
   boundsRadius?: number;
   /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
@@ -388,6 +410,20 @@ export function setProfileWork(id: string, work: OcProfileWork | null): OcProfil
     const snapshot = { ...(list[idx].snapshot || {}) };
     if (work) snapshot.work = work;
     else delete snapshot.work;
+    list[idx] = { ...list[idx], snapshot, updatedAt: Date.now() };
+    persist(list);
+  }
+  return list;
+}
+
+/** 写入/清理训练关联（模型完成后补 gauss/清晰度；不覆盖 work 平台绑定） */
+export function setProfileTrain(id: string, train: OcProfileTrain | null): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    const snapshot = { ...(list[idx].snapshot || {}) };
+    if (train) snapshot.train = train;
+    else delete snapshot.train;
     list[idx] = { ...list[idx], snapshot, updatedAt: Date.now() };
     persist(list);
   }

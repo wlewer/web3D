@@ -8,13 +8,13 @@
 // ★ 去冗余：主列表只放「怎么取景」的 6 个决策字段，全量参数只在详情展开一次。
 // ★ 详细参数中文优先（用户定调）：中文 = 参数含义为主键；灰色英文键保留一行，
 //   与导出 ZIP 的 metadata.json 同名，QA 可直接对照。
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Image, Modal, Tooltip, message } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
   CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
   CheckCircleFilled, WarningFilled, CloseCircleFilled, ReloadOutlined, FullscreenOutlined,
-  InfoCircleOutlined,
+  InfoCircleOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
@@ -22,6 +22,7 @@ import {
 } from './core/profiles';
 import { deleteRemoteProfile, pushRemoteProfile } from './core/remoteProfiles';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
+import { buildApiUrl } from '@/utils/apiConfig';
 
 type View = 'list' | 'gallery' | 'detail';
 type Row = [string, unknown];
@@ -266,6 +267,59 @@ function WorkPanel({ p, t, onChange }: { p: OcProfile; t: Props['t']; onChange: 
   );
 }
 
+/** 训练关联：本地模型 / 平台作品 / 步数种子高斯清晰度，一条素材的完整训练去向 */
+function TrainPanel({ p }: { p: OcProfile }) {
+  const tr = p.snapshot?.train;
+  const openLocal = () => {
+    if (!tr?.modelUid) return;
+    const content = buildApiUrl(`/static-models/opensplat/${tr.modelUid}.ply`);
+    const settings = buildApiUrl('/app/supersplat-viewer26/settings.json');
+    const viewer = buildApiUrl('/app/supersplat-viewer26/index.html');
+    window.open(`${viewer}?content=${encodeURIComponent(content)}&settings=${encodeURIComponent(settings)}&brand=Viewer26`, '_blank');
+  };
+  const platform = tr?.platform === 'local' ? '本地训练' : tr?.platform === 'zhitianxia' ? '知天下训练' : '外部平台';
+  const gradeColor = tr?.grade === 'ok' ? '#16a34a' : tr?.grade === 'fail' ? '#dc2626' : '#f59e0b';
+  const cell = (k: string, v: ReactNode) => (
+    <div key={k} style={{ fontSize: 12 }}>
+      <span style={{ color: '#94a3b8', marginRight: 4 }}>{k}</span>
+      <b>{v}</b>
+    </div>
+  );
+  return (
+    <div className="oc-work-card">
+      <div className="oc-work-head">
+        <span className={'oc-work-logo' + (tr?.platform === 'local' ? '' : ' is-other')}>
+          {tr?.platform === 'local' ? '本' : tr?.platform === 'zhitianxia' ? '知' : 'W'}
+        </span>
+        <div className="oc-work-title-wrap">
+          <b>训练关联</b>
+          <span>{tr ? `${platform}${tr.modelUid ? ' · ' + tr.modelUid : ''}` : '未关联本地训练模型'}</span>
+        </div>
+        {tr?.platform === 'local' && tr.modelUid && (
+          <button type="button" className="oc-work-preview-btn" onClick={openLocal}>
+            <GlobalOutlined /> 预览模型
+          </button>
+        )}
+      </div>
+      {tr ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: 6, marginTop: 8 }}>
+          {tr.importUid ? cell('录制导入包', tr.importUid) : null}
+          {tr.frameTask ? cell('视频帧任务', tr.frameTask) : null}
+          {tr.iters != null ? cell('训练步数', tr.iters) : null}
+          {tr.seeds != null ? cell('种子点数', Number(tr.seeds).toLocaleString()) : null}
+          {tr.gauss != null ? cell('高斯点数', Number(tr.gauss).toLocaleString()) : null}
+          {tr.relOutliers != null ? cell('相对浮点', `${(tr.relOutliers * 100).toFixed(2)}%`) : null}
+          {tr.sharpness != null ? cell('清晰度', tr.sharpness.toFixed(1)) : null}
+          {tr.grade ? cell('判定', <span style={{ color: gradeColor }}>{tr.grade}</span>) : null}
+        </div>
+      ) : (
+        <div className="oc-work-hint">录制 → 导入训练 → 模型完成后，把本地球模型 uid 与参数写在这里，即可跨设备追溯。</div>
+      )}
+      {tr?.note && <div className="oc-work-hint" style={{ marginTop: 6 }}>{tr.note}</div>}
+    </div>
+  );
+}
+
 export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggleStar, onShowFrames }: Props) {
   // ★ hook 顺序铁律：全部 hook 先于任何条件 return，避免「Rendered more hooks」
   const [profiles, setProfiles] = useState<OcProfile[]>([]);
@@ -340,6 +394,11 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                       {p.snapshot?.work && (
                         <span className="oc-assets-work-badge" title={p.snapshot.work.url}>
                           <GlobalOutlined /> {p.snapshot.work.platform === 'zhitianxia' ? t('assets.workLogo') : t('assets.workOther')}
+                        </span>
+                      )}
+                      {p.snapshot?.train && (
+                        <span className="oc-assets-work-badge" title={`${p.snapshot.train.modelUid || ''} · ${p.snapshot.train.iters ?? '—'} 步 · ${p.snapshot.train.gauss?.toLocaleString() ?? '—'} 高斯`}>
+                          <ThunderboltOutlined /> {p.snapshot.train.platform === 'local' ? `本地 ${p.snapshot.train.iters ?? ''}步` : '平台'}
                         </span>
                       )}
                     </div>
@@ -560,6 +619,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
         </span>
       </div>
       <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
+      <TrainPanel p={selected} />
       <Section title={t('assets.groupRun')} rows={runRows} />
       <Section title={t('assets.groupLight')} rows={lightRows} />
       <Section title={t('assets.group3d')} rows={trajRows} />

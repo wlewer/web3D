@@ -1972,6 +1972,9 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'colmap_warning': _meta.get('colmap_warning'),
                     'max_image_size': _meta.get('max_image_size'),
                     'num_threads': _meta.get('num_threads'),
+                    'duration_sec': _meta.get('duration_sec'),
+                    'import_package': _meta.get('import_package'),
+                    'frame_source': _meta.get('frame_source'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
