@@ -7,7 +7,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "vendors" / "openSplat"))
 
-from known_poses import write_colmap_project, world_to_camera_matrix, _quat_from_matrix  # noqa: E402
+try:
+    from known_poses import write_colmap_project, world_to_camera_matrix, _quat_from_matrix  # noqa: E402
+except ModuleNotFoundError:  # 引擎仓未升级到含 known_poses 的版本：跳过而不是收集期 ERROR
+    import pytest
+    pytest.skip("vendors/openSplat 缺少 known_poses（引擎未升级）", allow_module_level=True)
 
 
 def _quat_to_rot(q):

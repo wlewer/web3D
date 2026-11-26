@@ -26,6 +26,10 @@ import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { boxSurfacePoints, buildTrainingRig, recommendTrainingPlan, viewsPerPoint, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
+
+// ★ 2026-11-26：vendors/openSplat 仍是 0af473d，不含 --poses_json（known_poses）实现，
+//   "导入训练"提交后必然失败；镜像重建并升级引擎后改为 true。
+const KNOWN_POSES_ENGINE_READY = false;
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
@@ -720,7 +724,7 @@ export function ModelHubModal(props: ModelHubProps) {
               </div>
               <div className="oc-multi-actions-primary">
                 <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
-                <Button loading={importTrainBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={t('hub.multiImportTip')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
+                <Button loading={importTrainBusy} disabled={!KNOWN_POSES_ENGINE_READY || !actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={KNOWN_POSES_ENGINE_READY ? t('hub.multiImportTip') : t('hub.multiImportDisabled')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
                 <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
