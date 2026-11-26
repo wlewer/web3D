@@ -322,7 +322,7 @@ function TrainPanel({ p, onLink, onUnlink }: { p: OcProfile; onLink?: (m: any) =
             optionFilterProp="label"
             options={models.map((m) => ({
               value: m.uid,
-              label: `${m.name} · ${m.meta?.train_iters ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
+              label: `${m.name} · ${m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
             }))}
             onChange={(uid) => { if (!uid) { onUnlink?.(); return; } const m = models.find((x) => x.uid === uid); if (m) onLink?.(m); }}
           />
@@ -386,7 +386,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
       modelUid: m.uid,
       importUid: m.meta?.import_package,
       frameTask: m.meta?.frame_source,
-      iters: m.meta?.train_iters ?? m.meta?.iters,
+      iters: m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters,
       gauss: m.gaussian_count,
       note: '手动从模型列表关联',
     });

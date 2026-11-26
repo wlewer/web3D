@@ -404,9 +404,15 @@ export function ModelHubModal(props: ModelHubProps) {
       if (!taskUid) throw new Error('训练接口未返回任务 ID');
       // 自动把「录制档案 ↔ 本地模型」关联起来（模型完成后可再补高斯/清晰度）
       try {
-        const names = targets.map((a) => (a.name || '').toLowerCase()).filter(Boolean);
-        const prof = loadProfiles().find((p) => names.some((n) => (p.name || '').toLowerCase().includes(n)));
-        if (prof) {
+        // 每个训练对象各自匹配档案；同名档案可能错配，详情页可手动改。
+        const profiles = loadProfiles();
+        const linked = new Set<string>();
+        for (const a of targets) {
+          const n = (a.name || '').toLowerCase();
+          if (!n) continue;
+          const prof = profiles.find((p) => (p.name || '').toLowerCase().includes(n));
+          if (!prof || linked.has(prof.id)) continue;
+          linked.add(prof.id);
           const list = setProfileTrain(prof.id, {
             platform: 'local',
             modelUid: taskUid,
