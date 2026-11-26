@@ -1253,6 +1253,13 @@ export interface SceneCard {
   occlusion: OverlayOcclusion;
   /** 卡片盒相对锚点的**世界米**偏移（★ 2026-11-14 起；渲染端随视深缩放，镜头拉远不漂移） */
   offsetPx?: [number, number];
+  /**
+   * ★ 2026-11-26 世界偏移（米·世界轴）：卡片中心 = 锚点 + 本向量。
+   *   为什么要有它：`offsetPx` 是**屏幕轴**偏移（右/下），镜头一转偏移方向跟着镜头转，
+   *   卡片就像绕着圆点摆（用户实测"固定贴墙怎么镜头转它也跟着转"）。
+   *   本字段一旦存在即优先于 offsetPx；新卡落位/拖动/贴墙都写它，老卡首次拖动时迁移。
+   */
+  offsetWorld?: Vec3;
   /** 距离显隐区间（米），照 Cesium `distanceDisplayCondition` 语义 */
   distanceDisplay?: [number, number];
   /** 允许与已占位卡片重叠（照 Mapbox `*-allow-overlap`） */
@@ -1394,6 +1401,10 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
     const dd = c.distanceDisplay;
     const near = Array.isArray(dd) ? clampCardNum(dd[0], 0, 5000, Number.NaN) : Number.NaN;
     const far = Array.isArray(dd) ? clampCardNum(dd[1], 0, 5000, 30) : Number.NaN;
+    const offW = Array.isArray(c.offsetWorld) && c.offsetWorld.length >= 3
+      && c.offsetWorld.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ? (c.offsetWorld as [number, number, number]).map((v) => clampCardNum(v, -40, 40, 0)) as Vec3
+      : null;
     out.push({
       id,
       kind: c.kind as SceneCardKind,
@@ -1422,6 +1433,7 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
       ...(offM
         ? { offsetPx: [clampCardNum(offM[0], -40, 40, 0), clampCardNum(offM[1], -40, 40, 0)] as [number, number] }
         : {}),
+      ...(offW ? { offsetWorld: offW } : {}),
       ...(Number.isFinite(near) && Number.isFinite(far)
         ? { distanceDisplay: [near, far > near ? far : 5000] as [number, number] }
         : {}),

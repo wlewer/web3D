@@ -14,7 +14,16 @@
  */
 import { message } from '@/shared/message';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+const RAW_API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+// ★ 2026-11-23：`.env.development` 把 VITE_API_BASE_URL 设成 `http://localhost:8000`
+//   （**只有主机，没有 /api/v1**），原先直接 `${API_BASE}${url}` 拼接会把 `/settings/...`
+//   打到 `http://localhost:8000/settings/...` ⇒ 404「Not Found」（上传向导切 LOD 开关时实锤：
+//   GET 静默失败显示成"默认手动"，PUT 直接弹「保存失败：Not Found」）。
+//   统一归一化：已带 `/api/vN` 的原样用，否则补 `/api/v1`。
+//   注意本文件所有调用方传的都是 `/settings/...`、`/system/...` 这类相对路径，不含 /api/v1。
+const API_BASE = /\/api\/v\d+\/?$/.test(RAW_API_BASE)
+  ? RAW_API_BASE.replace(/\/+$/, '')
+  : `${RAW_API_BASE.replace(/\/+$/, '')}/api/v1`;
 
 let refreshing: Promise<string> | null = null;
 

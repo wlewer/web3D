@@ -2127,8 +2127,8 @@ async def import_opensplat_model(
     if db_model_id:
         try:
             from app.services.auto_convert import schedule_auto_convert as _sac
-            _sac(db_model_id, str(target_path), auto_lod=True,
-                 expect_url=f"/static-models/opensplat/{target_name}")
+            await _sac(db_model_id, str(target_path), auto_lod=True,
+                       expect_url=f"/static-models/opensplat/{target_name}")
         except Exception as _e:  # noqa: BLE001
             logger.debug(f"[EXPERIMENTAL] 自动转码调度跳过: {_e}")
         try:
