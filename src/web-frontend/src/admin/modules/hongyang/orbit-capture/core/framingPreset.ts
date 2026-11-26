@@ -2,7 +2,7 @@
 // 施工规格：`.workbuddy/docs/orbit-capture-自动参数填充-社区对标与落地设计-2026-11-18.md` §4
 // 定位：前馈初值。只给建议、只填未锁定字段；出帧后的 autoFrame 闭环纠偏仍是兜底（规格 §2.2）。
 import type { ModelBounds, TrajectoryConfig } from './types';
-import { RIG_MAX_FRAMES, recommendRigTiming } from './rig';
+import { RIG_MAX_FRAMES, RIG_RECOMMENDED_CAMERAS, recommendRigTiming } from './rig';
 
 const EPS = 1e-6;
 /** 4D 推荐时刻数的基准帧率（与 defaultRig 的 10fps 同口径） */
@@ -124,9 +124,18 @@ export function suggestFraming(
   const suggestedAspect: FramingSuggestion['aspect'] =
     shape.kind === 'TALL' ? '9:16' : shape.kind === 'FLAT' ? '16:9' : aspect;
   const samplesPerRing = samplesForOverlap(OVERLAP_TARGET, fovDeg, aspectToNum(suggestedAspect), shape);
-  // ★ 4D 推荐下限 12 台：默认 2 层时必须 6+6 才有约 24% 层重叠；
-  //   8/10 台在两层下只能分到 4~5 台/层（0~9%），推荐值本身就不达可用口径。
-  const cameraCount = Math.max(12, Math.min(24, Math.round(samplesPerRing / 2)));
+  // ★ 4D 默认/推荐固定 24 台：对齐 N3DV 18~21、ENeRF 18、MobileStage 24 的密集阵列档；
+  //   3~4 台是 4C4D/SparseCam4D 的稀疏研究档，只允许用户手动降，不作为默认。
+  const cameraCount = RIG_RECOMMENDED_CAMERAS;
+  // 24 台 × 4 层 = 每层 6 台，层内约 24% 重叠；顶层 60° 是 4D 实体阵列上限。
+  const rigDome = {
+    cameraCount,
+    radiusOverride: 0,
+    elevationDeg: 15,
+    elevationMaxDeg: 60,
+    tierCount: 4,
+    timelineFps: DEFAULT_TIMELINE_FPS,
+  } satisfies FramingSuggestion['rig'];
 
   let traj: FramingSuggestion['traj'];
   let rig: FramingSuggestion['rig'];
@@ -135,25 +144,27 @@ export function suggestFraming(
   switch (shape.kind) {
     case 'TALL':
       traj = { mode: 'spherical', radiusScale: 1, samplesPerRing, elevationMinDeg: -60, elevationMaxDeg: 60, tierCount: 5 };
-      rig = { cameraCount, radiusOverride: 0, elevationDeg: -30, elevationMaxDeg: 75, tierCount: 4, timelineFps: DEFAULT_TIMELINE_FPS };
+      rig = { ...rigDome };
       reasonKey = 'framing.reasonTall';
       break;
     case 'FLAT':
       traj = { mode: 'spherical', radiusScale: 1, samplesPerRing, elevationMinDeg: 0, elevationMaxDeg: 60, tierCount: 3 };
-      rig = { cameraCount, radiusOverride: 0, elevationDeg: 15, elevationMaxDeg: 45, tierCount: 2, timelineFps: DEFAULT_TIMELINE_FPS };
+      rig = { ...rigDome };
       reasonKey = 'framing.reasonFlat';
       break;
     default:
-      // CUBIC：层数沿用现有自动推导（tierCount=0），画幅不改（避免无谓变更）
+      // CUBIC：3D 层数沿用自动；4D 统一用高覆盖 24 台/4 层默认值
       traj = { mode: 'spherical', radiusScale: 1, samplesPerRing, elevationMinDeg: -45, elevationMaxDeg: 45, tierCount: 0 };
-      rig = { cameraCount, radiusOverride: 0, elevationDeg: 0, elevationMaxDeg: 60, tierCount: 0, timelineFps: DEFAULT_TIMELINE_FPS };
+      rig = { ...rigDome };
       reasonKey = shape.wide ? 'framing.reasonWide' : 'framing.reasonCubic';
       break;
   }
 
   // 时刻数：只有拿到动作周期才推导（不臆测）；在 480 帧内保证覆盖完整周期，必要时降机位
   if (typeof motionPeriodSec === 'number' && isFinite(motionPeriodSec) && motionPeriodSec > 0) {
-    const timing = recommendRigTiming(cameraCount, motionPeriodSec, DEFAULT_TIMELINE_FPS, RIG_MAX_FRAMES);
+    const timing = recommendRigTiming(
+      cameraCount, motionPeriodSec, DEFAULT_TIMELINE_FPS, RIG_MAX_FRAMES, RIG_RECOMMENDED_CAMERAS,
+    );
     rig.cameraCount = timing.cameraCount;
     rig.moments = timing.moments;
     rig.timelineFps = timing.timelineFps;

@@ -1,0 +1,119 @@
+{
+  "gate": "G1b",
+  "name": "多演员 3D 舞台",
+  "date": "2026-11-23",
+  "status": "conditional-pass",
+  "decision": "conditional-pass",
+  "summary": "Owner 于 2026-11-23 签核 G1b 并授权进入 P2；技术验收已闭合（3 演员/480 帧/1080p/QC100%/T1）。前端/后端/QA 书面签核待补。",
+  "inputs": {
+    "previousGate": "G1a conditional-pass (owner 2026-11-22)",
+    "evidence": "p1b-progress-2026-11-23.json",
+    "commits": [
+      "126d03f",
+      "8e87f0a",
+      "3f81bc9",
+      "0676555"
+    ]
+  },
+  "scene": {
+    "id": "16906c1e-19c8-41cd-b8e5-e4fa499bcfe9",
+    "name": "P1b-专用测试-2026-11-23",
+    "actors": 3,
+    "note": "2×RobotExpressive + 展品；未使用现有用户场景"
+  },
+  "metrics": {
+    "frames": 480,
+    "cameras": 24,
+    "tiers": 4,
+    "moments": 20,
+    "resolution": "1920x1080",
+    "fps": 10,
+    "durationSec": 2,
+    "minOverlapPct": 24.4,
+    "qualityPassRatePct": 100,
+    "coveragePct": "4.0~6.5",
+    "temporalChangedCams": "24/24",
+    "trainingGrade": "T1",
+    "blockers": [],
+    "elapsedSec": 160,
+    "zipBytes": 53966092,
+    "zipSha256": "ceff71eabbacc027ee36b3ad8764e90c27cd85e6443a38c9b2add260aca6ec91",
+    "zipAudit": "verify-p1a-zip.mjs 16/16 PASS；指标可复现，字节哈希随运行有 1–2 字节差异（仅标识样本）"
+  },
+  "checks": [
+    {
+      "id": "adapter",
+      "status": "pass",
+      "note": "StageCaptureAdapter 读取 SceneDocument → 演员槽/环境/位姿/覆盖；4 项单测"
+    },
+    {
+      "id": "three-actors",
+      "status": "pass",
+      "note": "专用场景 3 演员同场，覆盖 3/3"
+    },
+    {
+      "id": "capture-t1",
+      "status": "pass",
+      "note": "480 帧/1080p/QC100%/T1；独立 ZIP 审计 16/16"
+    },
+    {
+      "id": "environment",
+      "status": "pass",
+      "note": "studio/stage/outdoor 地面 + 3 灯光 preset；预览可见，出帧隐藏以保 QC 口径"
+    },
+    {
+      "id": "perf",
+      "status": "pass",
+      "note": "3 演员 480 帧 1080p 159.2s，无 OOM（≤8 分钟）"
+    },
+    {
+      "id": "legacy",
+      "status": "pass",
+      "note": "单模型录制/Scene Composer 未改动；录制棚相关测试 141 通过"
+    },
+    {
+      "id": "fox-asset",
+      "status": "known-issue",
+      "note": "Fox 等异单位/绑定尺度资产会使包围盒失真；需入舞台前显式尺度校正（已记录，不掩盖）"
+    }
+  ],
+  "blockers": [
+    "前端/后端/QA 书面签核待补（Owner 已授权推进）"
+  ],
+  "rollback": {
+    "scope": "仅前端 P1b 路径：StageCaptureAdapter / StageMultiViewport / ModelHub 多演员页签 / stageEnvironment",
+    "db": "无表/列/迁移变更；专用测试场景可单独删除",
+    "legacy": "单模型录制与 Scene Composer 不受影响"
+  },
+  "approvers": {
+    "product": "approved 2026-11-23 (owner)",
+    "frontend": "pending",
+    "backend": "pending",
+    "qa": "pending"
+  },
+  "reproduce": [
+    "启动后端（cloud 模式、清理 NO_PROXY 的 [::1]）与前端 npm run dev",
+    "打开 /admin/media/orbit-capture → 打开模型中心 → 「多演员」",
+    "粘贴专用测试场景 ID：16906c1e-19c8-41cd-b8e5-e4fa499bcfe9 → 载入场景（应显示 3 位演员、覆盖 3/3）",
+    "点「1080p 打包」，等待约 160s；应显示 480 帧 / QC 100% / T1 / ZIP 约 51MB",
+    "独立校验：node stage-gates/verify-p1a-zip.mjs <zip>，应 16/16 PASS"
+  ],
+  "signoffChecklist": {
+    "product": [
+      "确认 P1b 范围：3 演员同场、480 帧 1080p T1",
+      "确认 G1b 通过后才启动 P2"
+    ],
+    "frontend": [
+      "复跑 StageCaptureAdapter.test / 录制棚 core",
+      "核对单模型录制与 Scene Composer 未受影响"
+    ],
+    "backend": [
+      "确认无表/列/迁移变更",
+      "确认专用测试场景可独立删除"
+    ],
+    "qa": [
+      "按 reproduce 步骤复跑 ZIP 并核对 sha256",
+      "核对 3 演员覆盖 3/3、QC 100%、T1"
+    ]
+  }
+}

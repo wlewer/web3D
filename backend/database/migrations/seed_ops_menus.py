@@ -30,11 +30,12 @@ async_session_maker = async_sessionmaker(engine, expire_on_commit=False)
 OPS_MENUS = [
     ("/admin/tasks-group", "任务管理", "Tasks", "ThunderboltOutlined", None, 0, 7),
     ("/admin/tasks", "任务管理", "Task Center", "ThunderboltOutlined", "TaskCenterPage", 1, 0),
+    ("/admin/dev-knowledge", "开发经验与规范", "Development Knowledge", "BookOutlined", "DevKnowledgePage", 1, 1),
     ("/admin/ops-group", "运维管理", "Ops", "CodeOutlined", None, 0, 8),
     ("/admin/ops", "运维管理", "Ops Center", "CodeOutlined", "OpsCenterPage", 1, 0),
 ]
 
-PARENT = {"/admin/tasks": "/admin/tasks-group", "/admin/ops": "/admin/ops-group"}
+PARENT = {"/admin/tasks": "/admin/tasks-group", "/admin/dev-knowledge": "/admin/tasks-group", "/admin/ops": "/admin/ops-group"}
 
 
 async def seed():

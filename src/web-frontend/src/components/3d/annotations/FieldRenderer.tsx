@@ -12,7 +12,7 @@
 import React, { createElement } from 'react';
 
 /** 字段渲染器注册表 */
-export type FieldDefType = 'text' | 'number' | 'color' | 'select' | 'image' | 'toggle';
+export type FieldDefType = 'text' | 'number' | 'color' | 'select' | 'image' | 'toggle' | 'tplTiles';
 
 /** 字段定义（与 TOOL_SETTINGS.fields 的 ToolField 兼容子集） */
 export interface FieldDef {

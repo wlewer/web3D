@@ -39,6 +39,7 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
+  '/admin/dev-knowledge': React.lazy(() => import('../../modules/dev-knowledge/DevKnowledgePage').then(m => ({ default: m.DevKnowledgePage }))),
   '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // ★ UI 架构库（与模板库同级）：技术栈 / 分层 / 设计 Token / Table·Tag·组件规范样板，
@@ -87,6 +88,7 @@ export const componentKeyToRoute: Record<string, string> = {
   PlatformHealthPage: '/admin/settings/platform-health',
   OutputsCleanupPage: '/admin/settings/outputs',
   TaskCenterPage: '/admin/tasks',
+  DevKnowledgePage: '/admin/dev-knowledge',
   OpsCenterPage: '/admin/ops',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',

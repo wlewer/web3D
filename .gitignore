@@ -329,3 +329,6 @@ tests/_tmp_*.mjs
 tests/h5-home.png
 src/web-frontend/scripts/_dbg-err2.mjs
 src/web-frontend/scripts/_probe3.mjs
+
+# research repos (code only, shallow cloned)
+research/virtual-human/repos/

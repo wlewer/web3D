@@ -107,6 +107,7 @@ export function clipCoverageAt(
   motion: MotionSettings,
   clips: MotionClip[],
   axisSec: number,
+  startSec = 0,
 ): { clipDurationSec: number | null; axisSec: number; holdLastSec: number } {
   const axis = isFinite(axisSec) && axisSec > 0 ? axisSec : 0;
   if (motion.source !== 'skeletal' || clips.length === 0) {
@@ -117,12 +118,19 @@ export function clipCoverageAt(
   if (typeof dur !== 'number' || !isFinite(dur) || dur <= 0) {
     return { clipDurationSec: null, axisSec: axis, holdLastSec: 0 };
   }
-  return { clipDurationSec: dur, axisSec: axis, holdLastSec: +Math.max(0, axis - dur).toFixed(3) };
+  const start = Number.isFinite(startSec) && startSec > 0 ? startSec : 0;
+  return {
+    clipDurationSec: dur,
+    axisSec: axis,
+    // 起始时间超出 clip 时整段都保持末姿态；hold 不能超过实际录像长度
+    holdLastSec: +Math.min(axis, Math.max(0, start + axis - dur)).toFixed(3),
+  };
 }
 
 /** 4D 时间轴：每个时刻的秒数（时刻数由采集配置决定，帧率与时间轴帧率严格同源） */
-export function momentTimes(moments: number, timelineFps: number): number[] {
+export function momentTimes(moments: number, timelineFps: number, startSec = 0): number[] {
   const n = Math.max(1, Math.round(moments));
   const fps = timelineFps > 0 ? timelineFps : 15;
-  return Array.from({ length: n }, (_, i) => +(i / fps).toFixed(6));
+  const start = Number.isFinite(startSec) && startSec > 0 ? startSec : 0;
+  return Array.from({ length: n }, (_, i) => +(start + i / fps).toFixed(6));
 }

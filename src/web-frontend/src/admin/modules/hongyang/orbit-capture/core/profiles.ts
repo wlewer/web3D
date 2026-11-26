@@ -16,6 +16,39 @@
 
 import type { CaptureOptions, ModelKind, TrajectoryConfig } from './types';
 import { ocSoft } from './diagnostics';
+import { ownerPrefix, userScopedKey } from './userScope';
+
+/** 训练作品绑定：平台作品链接 + 复查结论 */
+export interface OcProfileWork {
+  platform: 'zhitianxia' | 'other';
+  url: string;
+  workId?: string;
+  title?: string;
+  /** 绑定时间（ms） */
+  boundAt: number;
+  /** 人工复查结论：模型问题 / 下一轮素材要改什么 */
+  note?: string;
+}
+
+/** 训练关联：这条录制素材对应的本地/平台训练结果（用于追溯与对比） */
+export interface OcProfileTrain {
+  platform: 'local' | 'zhitianxia' | 'other';
+  /** 本地 OpenSplat 模型 uid（如 robot3000_150k） */
+  modelUid?: string;
+  /** 录制导入包 uid（orbit_xxx）或视频帧任务 id */
+  importUid?: string;
+  frameTask?: string;
+  iters?: number;
+  seeds?: number;
+  gauss?: number;
+  /** 相对浮点（>1.6×中位距离） */
+  relOutliers?: number;
+  /** viewer26 截图清晰度（Laplacian 方差） */
+  sharpness?: number;
+  grade?: 'ok' | 'warn' | 'fail';
+  previewUrl?: string;
+  note?: string;
+}
 
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
 export interface OcProfileSnapshot {
@@ -25,6 +58,13 @@ export interface OcProfileSnapshot {
   rec?: Record<string, unknown>;
   recMode?: '3dgs' | '4dgs';
   gridOn?: boolean;
+  /**
+   * 训练作品绑定：素材在某平台训练后，把作品链接挂在这条档案上。
+   * 存在 snapshot JSON 里，随档案快照跨设备同步，不需要单独建表。
+   */
+  work?: OcProfileWork;
+  /** 训练关联：本地模型 uid / 导入包 / 步数种子高斯/质量（跨设备同步） */
+  train?: OcProfileTrain;
   /** 取景时的模型包围球半径，供「层高 ≈ X m」只读核对 */
   boundsRadius?: number;
   /** 阵列实际半径（米），层高 = R ×(sin 上层 − sin 下层) */
@@ -96,6 +136,13 @@ export interface OcProfile {
   starred?: boolean;
   /** 标星时间（同分按新旧排序用） */
   starredAt?: number;
+  // ── 跨设备同步（服务端档案）──
+  /** 服务端档案 uuid；本地新建、尚未同步时为空 */
+  remoteId?: string;
+  remoteVersion?: number;
+  /** 服务端返回的最新海报/网格 dataURL（本地 IndexedDB 未命中时直接显示） */
+  posterData?: string;
+  galleryData?: string[];
 }
 
 export interface ProfileInput {
@@ -118,7 +165,7 @@ export interface ProfileInput {
 const KEY = 'oc.profiles.v1';
 const DB_NAME = 'oc-profiles-v1';
 const STORE = 'assets';
-/** 单模型最多保留 12 次采集；档案总数上限 40（按最近更新淘汰） */
+/** 单模型最多保留 12 次采集；普通档案上限 40（按最近更新淘汰，标星档案不计入淘汰） */
 const MAX_RUNS = 12;
 const MAX_PROFILES = 40;
 /** 网格缩略图最多 8 张，避免 IndexedDB 被长录制撑爆 */
@@ -126,16 +173,35 @@ export const MAX_GALLERY = 8;
 
 export function loadProfiles(): OcProfile[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(userScopedKey(KEY));
     if (!raw) return [];
     const list = JSON.parse(raw) as OcProfile[];
-    return Array.isArray(list) ? list.filter((p) => p?.v === 1 && !!p.id) : [];
+    return Array.isArray(list)
+      ? list.filter((p) => !!p && p.v === 1
+        && typeof p.id === 'string' && typeof p.modelKey === 'string'
+        && Array.isArray(p.runs) && !!p.snapshot && typeof p.snapshot === 'object')
+      : [];
   } catch (e) { ocSoft('profiles', 'loadProfiles(JSON解析)', e); return []; }
+}
+
+/** 远程同步合并后整体落盘（仍走标星保护/普通 40 条上限） */
+export function saveProfilesList(list: OcProfile[]): void {
+  const { kept } = trimProfiles(list);
+  persist(kept);
+}
+
+/** 更新同步元数据（remoteId/version/图片 dataURL），不改动参数快照 */
+export function patchProfileRemote(id: string, patch: Partial<OcProfile>): void {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx < 0) return;
+  list[idx] = { ...list[idx], ...patch };
+  persist(list);
 }
 
 /** ★ §60：返回是否写入成功——调用方据此决定是否回收旧图片（写失败时绝不能删图，否则引用仍在的图被删=数据丢失） */
 function persist(list: OcProfile[]): boolean {
-  try { localStorage.setItem(KEY, JSON.stringify(list)); return true; }
+  try { localStorage.setItem(userScopedKey(KEY), JSON.stringify(list)); return true; }
   catch (e) { ocSoft('profiles', 'persist(localStorage)', e); return false; }
 }
 
@@ -225,6 +291,25 @@ export function makeThumb(src: string, width = 640): Promise<string> {
 }
 
 /**
+ * 淘汰规则（纯函数，便于单测）：标星档案永不因数量淘汰；
+ * 普通档案最多 MAX_PROFILES 条，按 updatedAt 从旧到新淘汰。
+ * 这样「优质参数」不会因为一段时间没重采就被静默删掉。
+ */
+export function trimProfiles(list: OcProfile[]): { kept: OcProfile[]; evicted: OcProfile[] } {
+  const starred = list.filter((p) => p.starred);
+  const normal = list.filter((p) => !p.starred).sort((a, b) => b.updatedAt - a.updatedAt);
+  const kept = [...starred, ...normal.slice(0, MAX_PROFILES)].sort((a, b) => b.updatedAt - a.updatedAt);
+  return { kept, evicted: normal.slice(MAX_PROFILES) };
+}
+
+/** 新录制快照覆盖旧快照时，保留已绑定的训练作品（作品是模型级信息，不属于某次采集） */
+export function mergeSnapshotWork(prev: OcProfile | null, next: OcProfileSnapshot): OcProfileSnapshot {
+  const snapshot = { ...next };
+  if (prev?.snapshot?.work && !snapshot.work) snapshot.work = prev.snapshot.work;
+  return snapshot;
+}
+
+/**
  * 录制完成后写档案：同 modelKey 只更新一条，保留 createdAt；
  * 采集记录最新在前，超出 MAX_RUNS 的旧记录连同图片一起清掉。
  */
@@ -234,8 +319,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
   const idx = list.findIndex((p) => p.id === input.modelKey);
   const prev = idx >= 0 ? list[idx] : null;
   const id = input.modelKey;
-  const posterKey = input.poster ? `poster:${id}:${now}` : prev?.posterKey;
-  const galleryKey = input.gallery?.length ? `gallery:${id}:${now}` : undefined;
+  const ns = ownerPrefix();
+  const posterKey = input.poster ? `${ns}:poster:${id}:${now}` : prev?.posterKey;
+  const galleryKey = input.gallery?.length ? `${ns}:gallery:${id}:${now}` : undefined;
 
   const run: OcProfileRun = {
     at: now,
@@ -263,7 +349,7 @@ export function upsertProfile(input: ProfileInput): OcProfile {
     thumbnailUrl: input.thumbnailUrl ?? prev?.thumbnailUrl,
     runs,
     summary: input.summary,
-    snapshot: input.snapshot,
+    snapshot: mergeSnapshotWork(prev, input.snapshot),
     // ★ 标星是用户决策：重新采集（覆盖 summary/snapshot）绝不能弄丢「优质」标记
     starred: prev?.starred,
     starredAt: prev?.starredAt,
@@ -271,9 +357,9 @@ export function upsertProfile(input: ProfileInput): OcProfile {
 
   if (idx >= 0) list[idx] = profile;
   else list.unshift(profile);
-  const trimmed = list.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_PROFILES);
+  const { kept: trimmed, evicted: evictedProfiles } = trimProfiles(list);
   // 被淘汰档案的图片顺手回收
-  const evicted = list.slice(MAX_PROFILES).flatMap((p) => [
+  const evicted = evictedProfiles.flatMap((p) => [
     ...(p.posterKey ? [p.posterKey] : []),
     ...p.runs.map((r) => r.galleryKey).filter((k): k is string => !!k),
   ]);
@@ -311,6 +397,34 @@ export function setProfileStarred(id: string, starred: boolean): OcProfile[] {
   const idx = list.findIndex((p) => p.id === id);
   if (idx >= 0) {
     list[idx] = { ...list[idx], starred, starredAt: starred ? Date.now() : undefined };
+    persist(list);
+  }
+  return list;
+}
+
+/** 绑定/解绑训练作品：写入 snapshot.work，随档案快照同步到其他设备 */
+export function setProfileWork(id: string, work: OcProfileWork | null): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    const snapshot = { ...(list[idx].snapshot || {}) };
+    if (work) snapshot.work = work;
+    else delete snapshot.work;
+    list[idx] = { ...list[idx], snapshot, updatedAt: Date.now() };
+    persist(list);
+  }
+  return list;
+}
+
+/** 写入/清理训练关联（模型完成后补 gauss/清晰度；不覆盖 work 平台绑定） */
+export function setProfileTrain(id: string, train: OcProfileTrain | null): OcProfile[] {
+  const list = loadProfiles();
+  const idx = list.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    const snapshot = { ...(list[idx].snapshot || {}) };
+    if (train) snapshot.train = train;
+    else delete snapshot.train;
+    list[idx] = { ...list[idx], snapshot, updatedAt: Date.now() };
     persist(list);
   }
   return list;

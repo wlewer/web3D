@@ -1,0 +1,82 @@
+{
+  "gate": "G0",
+  "title": "契约基线",
+  "status": "conditional-pass",
+  "date": "2026-11-22",
+  "commit": "87719a1",
+  "commits": [
+    "d7cf408 feat(scene-composer): 数字舞台 G0 类型契约与归一化",
+    "34cd962 feat(scene-composer): 数字舞台演员数据操作",
+    "d2681f4 feat(scene-composer): 数字舞台最小面板与旧数据体检护栏",
+    "87719a1 feat(scene-composer): 模型库一键添加舞台演员"
+  ],
+  "artifacts": [
+    "scene-composer/types.ts",
+    "scene-composer/stage.ts",
+    "scene-composer/components/StagePlannerDrawer.tsx",
+    "scene-composer/types.stage.test.ts",
+    "scene-composer/stage.test.ts",
+    "probe: .workbuddy/tmp-probe/opensplat-sample/stage-actor-import.png"
+  ],
+  "metrics": {
+    "stageTypes": "StageConfig / StageActorMeta / StageTake / StageCameraPreset",
+    "tests": {
+      "stage_contract": 7,
+      "stage_data": 5,
+      "total": 12,
+      "passed": 12
+    },
+    "tsc": "0 errors (targeted scene-composer stage scope)",
+    "build": "vite production 15.47s",
+    "newTables": 0,
+    "newColumns": 0,
+    "migrations": 0,
+    "pageErrors": 0
+  },
+  "checks": [
+    {
+      "id": "legacy-scene",
+      "pass": true,
+      "evidence": "旧场景无 stage 时 normalize 不添加 stage；types.stage.test 覆盖"
+    },
+    {
+      "id": "stage-roundtrip",
+      "pass": true,
+      "evidence": "data.stage 保存/回读、环境/时间线/演员刷新保持；真实 UI 实测"
+    },
+    {
+      "id": "actor-single-source",
+      "pass": true,
+      "evidence": "演员为 SceneInstance.stageActor；未新增 actors[]；后端随 scene_instances.data 落库"
+    },
+    {
+      "id": "zero-migration",
+      "pass": true,
+      "evidence": "未新增表/列/接口；git diff 仅前端 types/stage/UI"
+    },
+    {
+      "id": "actor-import",
+      "pass": true,
+      "evidence": "模型库选择后演员数 1→2，刷新回读仍为 2"
+    },
+    {
+      "id": "health-guard",
+      "pass": true,
+      "evidence": "旧实例缺 info/fit 时 checkSceneHealth 不崩溃；新增回归测试"
+    }
+  ],
+  "knownIssues": [
+    "Gate 仍需产品/前端/后端/QA 正式签核，当前不标绿",
+    "AI 图片→3D 一键入舞台、单演员 4D 采集、StageCaptureAdapter 属于后续任务",
+    "计划看板为浏览器本地存储，尚未接团队/跨设备同步"
+  ],
+  "rollback": "回退 scene-composer types/stage/UI；无数据库迁移；旧场景无需处理",
+  "approvers": {
+    "product": "approved 2026-11-22 (owner)",
+    "frontend": "pending",
+    "backend": "pending",
+    "qa": "pending"
+  },
+  "decision": "conditional-pass",
+  "summary": "Owner 于 2026-11-22 随 G1a 授权接受 G0；其余角色书面签核待补。 Owner 单签=条件通过；前端/后端/QA 书面签核未齐。"
+}

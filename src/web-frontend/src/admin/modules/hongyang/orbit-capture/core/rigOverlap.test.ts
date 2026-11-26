@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildRigCameras, domeTierQuota, rigTierOverlap } from './rig';
+import { applyFullDomePreset, buildRigCameras, domeTierQuota, FULL_DOME_PRESET, rigTierOverlap } from './rig';
 
 const cam = (azimuthDeg: number, elevationDeg: number, enabled = true) => ({
   azimuthDeg, elevationDeg, distanceScale: 1, enabled,
@@ -47,5 +47,34 @@ describe('rigTierOverlap 4D 层内重叠', () => {
 
   it('8 台 2 层仍是 4/4（平均不足 5 台时退回可行下限）', () => {
     expect(domeTierQuota(8, [0, 45])).toEqual([4, 4]);
+  });
+});
+
+describe('applyFullDomePreset 4D 全包裹预设', () => {
+  const base = {
+    layout: 'ring' as const, cameraCount: 12, elevationDeg: 15, bandGapDeg: 30, tierCount: 0,
+    elevationMaxDeg: 45, durationSec: 2, timelineFps: 10, sync: 'virtual' as const,
+    cameras: buildRigCameras('ring', 12, 15, 30),
+  };
+
+  it('12 台 → 24 台 / 4 层 / 顶层 60°，每层至少 6 台', () => {
+    const r = applyFullDomePreset(base);
+    expect(r.layout).toBe('dome');
+    expect(r.cameraCount).toBe(FULL_DOME_PRESET.cameraCount);
+    expect(r.tierCount).toBe(4);
+    expect(r.elevationDeg).toBe(15);
+    expect(r.elevationMaxDeg).toBe(60);
+    expect(r.durationSec).toBe(2); // 24×20=480，2s@10fps
+    expect(r.cameras).toHaveLength(24);
+    const counts = new Map<number, number>();
+    for (const c of r.cameras) counts.set(c.elevationDeg, (counts.get(c.elevationDeg) ?? 0) + 1);
+    expect(Math.min(...counts.values())).toBeGreaterThanOrEqual(6);
+  });
+
+  it('已大于 24 台时保留原机位数', () => {
+    const r = applyFullDomePreset({ ...base, cameraCount: 48, cameras: buildRigCameras('ring', 48, 15, 30) });
+    expect(r.cameraCount).toBe(48);
+    expect(r.cameras).toHaveLength(48);
+    expect(r.durationSec).toBe(1); // 48×10=480，1s@10fps
   });
 });

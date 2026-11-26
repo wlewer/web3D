@@ -477,9 +477,9 @@
 .oc-frames-drawer .ant-drawer-title { color: #eaf0f6; }
 .oc-frames-drawer .ant-drawer-close { color: #9fb0c0; }
 .oc-frames-drawer .ant-empty-description { color: #6b7a8a; }
-/* ★ §48：导出条改为真正浮层——列表内容铺满（去掉原 padding-right:124px 让位留白），
-   按钮半透明悬浮在列表右侧边缘，不单独占一列。 */
-.oc-frames-drawer .ant-drawer-body { padding-right: 56px; }
+/* ★ §48：导出条改为真正浮层——列表内容铺满（不再预留右侧列），
+   按钮半透明悬浮在列表右侧上方，不挤压缩略图列宽。 */
+.oc-frames-drawer .ant-drawer-body { padding-right: 16px; }
 .oc-frames-drawer .ant-drawer-footer {
   position: absolute;
   right: 10px;
@@ -1022,6 +1022,7 @@
 .oc-framing-vals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
 .oc-framing-vals span { font-size: 10.5px; color: #b9c6d3; background: rgba(120,160,220,.1); border-radius: 5px; padding: 2px 6px; }
 .oc-framing-vals span.is-locked { color: #ffb26b; background: rgba(255,178,71,.1); box-shadow: inset 0 0 0 1px rgba(255,178,71,.35); }
+.oc-framing-vals span.is-warn { color: #ffb26b; background: rgba(255,178,71,.1); }
 .oc-framing-shape-row { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
 .oc-framing-shape-label { font-size: 10px; color: #7f8c99; flex: 0 0 auto; }
 .oc-framing-shapes { flex: 1; display: flex; gap: 4px; }
@@ -1315,9 +1316,9 @@
   background: rgba(9,13,19,.7); border: 1px solid rgba(120,160,220,.1); border-radius: 9px;
 }
 .oc-hub-tab {
-  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  padding: 7px 4px; border: none; border-radius: 6px; background: transparent;
-  color: #9fb0c0; font-size: 12px; cursor: pointer; transition: background .15s, color .15s;
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 7px 2px; border: none; border-radius: 6px; background: transparent;
+  color: #9fb0c0; font-size: 11.5px; white-space: nowrap; cursor: pointer; transition: background .15s, color .15s;
 }
 .oc-hub-tab:hover { color: #d5dde6; background: rgba(120,160,220,.08); }
 .oc-hub-tab.is-active { background: rgba(47,129,247,.18); color: #6fb2ff; font-weight: 600; }
@@ -1414,6 +1415,11 @@
 }
 .oc-rec-plan-meta { display: flex; gap: 12px; font-size: 10.5px; color: #7f8c99; font-variant-numeric: tabular-nums; }
 .oc-rec-plan-meta .is-warn { color: #ffb26b; }
+.oc-rec-grade-row { display: flex; align-items: baseline; gap: 6px; margin-top: 3px; font-size: 10.5px; color: #9fb0c0; }
+.oc-rec-grade-row b { font-size: 11px; color: #9ed0a0; }
+.oc-rec-grade-row.is-t0 b { color: #ffb26b; }
+.oc-rec-grade-row.is-reject b { color: #ff7b72; }
+.oc-rec-grade-note { color: #6f7d8b; font-size: 9.5px; }
 .oc-rec-plan-warn { font-size: 10.5px; color: #ffb26b; line-height: 1.45; }
 .oc-rec-plan-note { font-size: 10px; color: #9a8f6f; }
 .oc-rec-plan-ok { font-size: 11px; color: #9ed0a0; }
@@ -1475,3 +1481,421 @@
   color: #ffb26b;
 }
 .oc-rec-smart-btn.is-confirm:hover { background: rgba(255, 140, 60, .32); color: #ffd1a1; }
+
+/* ===== 4D 阵列卡：上面摘要 + 下面 2 列参数（不再一栏一行） ===== */
+.oc-rig4d-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 7px 9px;
+  background: rgba(47, 129, 247, .06);
+  border: 1px solid rgba(47, 129, 247, .18);
+  border-radius: 8px;
+}
+.oc-rig4d-sum {
+  font-size: 11px; font-weight: 600; color: #cfe3ff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rig4d-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px;
+}
+.oc-rig4d-field {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.oc-rig4d-label {
+  font-size: 9.5px; color: #7d8b99; line-height: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.oc-rig4d-field .ant-input-number,
+.oc-rig4d-field .ant-select { width: 100%; }
+.oc-rig4d-field .ant-segmented-item-label {
+  font-size: 10px; line-height: 20px; min-height: 20px; padding: 0 4px;
+}
+.oc-rig4d-hint {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 9.5px; color: #7f8c99;
+}
+.oc-rig4d-preset {
+  flex: 0 0 auto; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(47, 129, 247, .5); background: rgba(47, 129, 247, .15);
+  color: #8cc4ff; font-size: 10px; cursor: pointer;
+}
+.oc-rig4d-preset:hover { background: rgba(47, 129, 247, .3); color: #fff; }
+.oc-rig4d-wayhint {
+  font-size: 10px; line-height: 1.5; color: #7f8c99;
+  padding: 2px 0 4px;
+}
+
+/* 4D 阵列卡内控件统一暗色（右面板/弹框共用） */
+.oc-rig4d-field .ant-input-number { background: #131a23; border-color: rgba(120, 160, 220, .2); }
+.oc-rig4d-field .ant-input-number:hover { border-color: rgba(47, 129, 247, .45); }
+.oc-rig4d-field .ant-input-number input { background: transparent; color: #c7d0da; font-size: 11px; }
+.oc-rig4d-field .ant-input-number-handler-wrap { display: none; }
+.oc-rig4d-field .ant-input-number-group-addon { background: #10151c; border-color: rgba(120, 160, 220, .2); color: #7f8c99; font-size: 10px; padding: 0 5px; }
+.oc-rig4d-field .ant-select-selector {
+  background: #131a23 !important; border-color: rgba(120, 160, 220, .2) !important;
+  color: #c7d0da !important; min-height: 24px !important;
+}
+.oc-rig4d-field .ant-select-selection-item { color: #c7d0da !important; font-size: 11px; line-height: 22px !important; }
+.oc-rig4d-field .ant-select-arrow { color: #7f8c99; }
+
+/* 弹框/右面板的 4D 卡数字输入强制暗色（AntD 默认白底） */
+.oc-rec-body .oc-rig4d-field .ant-input-number,
+.oc-rightpanel .oc-rig4d-field .ant-input-number {
+  background: #131a23 !important;
+  border-color: rgba(120, 160, 220, .2) !important;
+}
+.oc-rec-body .oc-rig4d-field .ant-input-number input,
+.oc-rightpanel .oc-rig4d-field .ant-input-number input {
+  background: transparent !important; color: #c7d0da !important;
+}
+
+/* 全屏时整个工作台一起进入：顶部胶囊/左栏/底栏仍可见可点 */
+.oc-root:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  min-height: 0;
+  background: #0a0e14;
+}
+
+/* 4D 无标题栏：折叠按钮嵌在首个 Field 行尾，不再单独占一行 */
+.oc-field-label .oc-field-trailing { margin-left: auto; display: inline-flex; align-items: center; }
+.oc-panel-toggle.is-inline { width: 20px; height: 20px; border-radius: 6px; font-size: 10px; }
+.oc-seg-plan { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 10.5px; color: #9fb0c0; }
+.oc-seg-plan > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-seg-plan button { width: 22px; height: 20px; padding: 0; border: 1px solid rgba(120,160,220,.28); border-radius: 4px; background: rgba(120,160,220,.08); color: #cfe0f2; cursor: pointer; }
+.oc-seg-plan button:disabled { opacity: .35; cursor: default; }
+
+/* ===== 模型档案 · 训练作品绑定 / 预览 / 素材诊断 ===== */
+.oc-assets-work-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  font-size: 9.5px; font-weight: 600; color: #7fd4ff;
+  background: rgba(47, 160, 247, 0.14); border: 1px solid rgba(47, 160, 247, 0.35);
+}
+.oc-work-card {
+  margin: 10px 0 12px; padding: 12px;
+  border: 1px solid rgba(120, 160, 220, 0.18); border-radius: 12px;
+  background: linear-gradient(135deg, rgba(31, 51, 74, 0.55), rgba(20, 27, 36, 0.45));
+}
+.oc-work-head { display: flex; align-items: center; gap: 9px; }
+.oc-work-logo {
+  width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; font-weight: 700; color: #06121f;
+  background: linear-gradient(135deg, #7fd4ff, #2f9cf7);
+  box-shadow: 0 4px 14px rgba(47, 156, 247, 0.28);
+}
+.oc-work-logo.is-other { background: linear-gradient(135deg, #cfd8e3, #7e8b99); color: #141b24; }
+.oc-work-title-wrap { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.oc-work-title-wrap b { font-size: 12.5px; color: #eaf0f6; }
+.oc-work-title-wrap span { font-size: 10px; color: #8fb3cd; }
+.oc-work-preview-btn {
+  margin-left: auto; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  font-size: 11px; color: #cfe2ff; background: rgba(47, 129, 247, 0.18);
+  border: 1px solid rgba(47, 129, 247, 0.45);
+}
+.oc-work-preview-btn:hover { background: rgba(47, 129, 247, 0.3); color: #fff; }
+.oc-work-hint { margin: 8px 0; font-size: 10px; line-height: 1.5; color: #7f8c99; }
+.oc-work-bind { display: flex; gap: 6px; }
+.oc-work-bind input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 9px; border-radius: 7px;
+  color: #dbe7f3; background: rgba(9, 15, 23, 0.55);
+  border: 1px solid rgba(120, 160, 220, 0.22); outline: none; font-size: 11px;
+}
+.oc-work-bind input:focus { border-color: rgba(77, 163, 255, 0.65); }
+.oc-work-bind button, .oc-work-note button {
+  height: 30px; padding: 0 10px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+  font-size: 11px; color: #062033; background: #4da3ff; border: 1px solid #4da3ff;
+}
+.oc-work-bind button.is-ghost { color: #9fb0c0; background: transparent; border-color: rgba(120, 160, 220, 0.28); }
+.oc-work-error { margin-top: 6px; font-size: 10.5px; color: #ff8f8f; }
+.oc-work-meta { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 10.5px; color: #9fb0c0; }
+.oc-work-meta a { color: #7fd4ff; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-work-note { margin-top: 10px; display: flex; flex-direction: column; gap: 5px; }
+.oc-work-note label { font-size: 10.5px; color: #b9c6d3; }
+.oc-work-note textarea {
+  width: 100%; resize: vertical; padding: 7px 9px; border-radius: 7px;
+  color: #dbe7f3; background: rgba(9, 15, 23, 0.55); font-size: 11px; line-height: 1.5;
+  border: 1px solid rgba(120, 160, 220, 0.22); outline: none;
+}
+.oc-work-note button { align-self: flex-end; }
+.oc-work-diag { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 160, 220, 0.12); }
+.oc-work-diag-title { margin-bottom: 5px; font-size: 10.5px; font-weight: 600; color: #cfe0f2; }
+.oc-work-diag-row { display: flex; align-items: flex-start; gap: 6px; margin: 4px 0; font-size: 10.5px; line-height: 1.45; color: #a9b8c7; }
+.oc-work-diag-row .anticon { margin-top: 2px; }
+.oc-work-diag-row.is-ok .anticon { color: #7ddc9a; }
+.oc-work-diag-row.is-warn .anticon { color: #ffb547; }
+.oc-work-diag-row.is-bad .anticon { color: #ff7b72; }
+.oc-work-checklist { margin-top: 7px; font-size: 9.5px; line-height: 1.5; color: #6f7d8b; }
+.oc-work-preview-modal .ant-modal-content { background: #101720; }
+.oc-work-preview-modal .ant-modal-header { background: #101720; }
+.oc-work-preview-modal .ant-modal-title { color: #eaf0f6; }
+.oc-work-preview-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.oc-work-preview-head b { font-size: 13px; color: #eaf0f6; }
+.oc-work-preview-head a { margin-left: auto; color: #7fd4ff; font-size: 11px; text-decoration: none; }
+.oc-work-preview-frame {
+  display: block; width: 100%; height: min(72vh, 760px);
+  border: 1px solid rgba(120, 160, 220, 0.2); border-radius: 8px; background: #05080c;
+}
+.oc-work-preview-tip { margin-top: 6px; font-size: 10px; color: #6f7d8b; }
+
+/* ===== 作品卡紧凑化（2026-11-22 反馈） ===== */
+.oc-work-card { padding: 10px; }
+.oc-work-head { gap: 8px; }
+.oc-work-logo { width: 30px; height: 30px; flex-basis: 30px; font-size: 15px; border-radius: 9px; }
+.oc-work-title-wrap b { font-size: 12px; line-height: 1.2; }
+.oc-work-title-wrap span { font-size: 9.5px; line-height: 1.2; }
+.oc-work-bind { margin-top: 8px; }
+.oc-work-bind input { height: 28px; }
+.oc-work-bind button { height: 28px; }
+.oc-work-hint { margin: 6px 0 0; font-size: 9.5px; }
+.oc-work-meta { margin-top: 6px; gap: 6px; }
+.oc-work-unbind {
+  margin-left: auto; padding: 0; border: 0; background: none; cursor: pointer;
+  font-size: 9.5px; color: #7f8c99; text-decoration: underline; text-underline-offset: 2px;
+}
+.oc-work-unbind:hover { color: #ff9b9b; }
+.oc-work-note { margin-top: 7px; gap: 4px; }
+.oc-work-note textarea { padding: 6px 8px; }
+.oc-work-diag { margin-top: 7px; padding-top: 6px; }
+
+/* ===== 海报网格空位：本次采集摘要/入口卡 ===== */
+.oc-assets-run-fill {
+  min-height: 96px; display: flex; flex-direction: column; justify-content: center; gap: 5px;
+  padding: 10px 12px; border: 1px dashed rgba(120, 160, 220, 0.2); border-radius: 6px;
+  background: linear-gradient(135deg, rgba(47, 129, 247, 0.07), rgba(120, 160, 220, 0.03));
+}
+.oc-assets-run-fill b { font-size: 11px; color: #cfe0f2; }
+.oc-assets-run-fill > span { font-size: 9.5px; line-height: 1.45; color: #7f8c99; }
+.oc-assets-run-fill-actions { display: flex; gap: 6px; margin-top: 2px; }
+.oc-assets-run-fill-actions button {
+  padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 9.5px;
+  color: #cfe2ff; background: rgba(47, 129, 247, 0.16); border: 1px solid rgba(47, 129, 247, 0.35);
+}
+.oc-assets-run-fill-actions button:hover { background: rgba(47, 129, 247, 0.28); color: #fff; }
+
+/* ===== 作品预览：沉浸式全屏工具条（覆盖旧 head/frame 规则） ===== */
+.oc-work-preview-modal { max-width: 1500px; top: 0; }
+.oc-work-preview-modal .ant-modal-content { padding: 0; overflow: hidden; background: #05080c; border-radius: 12px; }
+.oc-work-preview-modal .ant-modal-body { padding: 0; }
+.oc-work-preview-modal .ant-modal-close {
+  top: 10px; right: 10px; z-index: 4; color: #c7d0da;
+  background: rgba(255, 255, 255, 0.08); border-radius: 8px;
+}
+.oc-work-preview-modal .ant-modal-close:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.oc-work-preview-shell {
+  display: flex; flex-direction: column; height: min(86vh, 900px);
+  background: #05080c; color: #eaf0f6;
+}
+.oc-work-preview-bar {
+  flex: 0 0 48px; display: flex; align-items: center; gap: 8px;
+  padding: 0 48px 0 12px; border-bottom: 1px solid rgba(120, 160, 220, 0.16);
+  background: #0d141d;
+}
+.oc-work-preview-bar .oc-work-logo { width: 28px; height: 28px; flex-basis: 28px; font-size: 14px; border-radius: 8px; }
+.oc-work-preview-name { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.oc-work-preview-name b { font-size: 12px; color: #eaf0f6; }
+.oc-work-preview-name span { font-size: 9.5px; color: #7f8c99; }
+.oc-work-preview-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.oc-work-preview-actions button, .oc-work-preview-actions a {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px;
+  border-radius: 7px; cursor: pointer; font-size: 10.5px; text-decoration: none;
+  color: #cfe2ff; background: rgba(47, 129, 247, 0.14); border: 1px solid rgba(47, 129, 247, 0.32);
+}
+.oc-work-preview-actions button:hover, .oc-work-preview-actions a:hover {
+  background: rgba(47, 129, 247, 0.28); color: #fff;
+}
+.oc-work-preview-frame {
+  flex: 1; width: 100%; min-height: 0; height: auto;
+  border: 0; border-radius: 0; background: #000;
+}
+.oc-work-preview-tip {
+  flex: 0 0 24px; display: flex; align-items: center; padding: 0 12px;
+  font-size: 9.5px; color: #6f7d8b; background: #0d141d;
+  border-top: 1px solid rgba(120, 160, 220, 0.12);
+}
+@media (max-width: 760px) {
+  .oc-work-preview-modal { width: 100vw !important; max-width: none; top: 0; padding-bottom: 0; margin: 0; }
+  .oc-work-preview-modal .ant-modal-content { border-radius: 0; height: 100vh; }
+  .oc-work-preview-shell { height: 100vh; }
+  .oc-work-preview-actions button, .oc-work-preview-actions a { padding: 0 7px; font-size: 9.5px; }
+  .oc-work-preview-actions button:first-child span, .oc-work-preview-actions a span { display: none; }
+}
+
+/* 全屏沉浸预览：盖住抽屉与工作台，只保留工具条 */
+.oc-work-preview-modal { width: 100vw !important; max-width: none !important; top: 0 !important; margin: 0 !important; padding-bottom: 0 !important; }
+.oc-work-preview-modal .ant-modal-content { height: 100vh; border-radius: 0 !important; }
+.oc-work-preview-shell { height: 100vh !important; }
+.oc-work-preview-frame { border-radius: 0; }
+
+/* 档案抽屉头部压缩 + 详情提示图标 */
+.oc-frames-drawer .ant-drawer-header { min-height: 40px; padding: 7px 12px; }
+.oc-frames-drawer .ant-drawer-title { font-size: 13px; }
+.oc-assets-info { margin-left: 5px; color: #6f7d8b; font-size: 11px; cursor: help; }
+.oc-assets-info:hover { color: #7fd4ff; }
+
+/* 作品卡绑定行：解除并入同一行；备注标题行带保存；诊断横向 chips */
+.oc-work-bind input { min-width: 0; }
+.oc-work-bind button.is-ghost { padding: 0 7px; color: #9fb0c0; border-color: rgba(120, 160, 220, 0.28); background: transparent; }
+.oc-work-note { margin-top: 6px; gap: 3px; }
+.oc-work-note-head { display: flex; align-items: center; justify-content: space-between; }
+.oc-work-note-head button {
+  height: 22px; padding: 0 8px; border-radius: 6px; font-size: 9.5px; cursor: pointer;
+  color: #cfe2ff; background: rgba(47, 129, 247, 0.16); border: 1px solid rgba(47, 129, 247, 0.32);
+}
+.oc-work-note textarea { min-height: 46px; }
+.oc-work-diag { margin-top: 6px; padding-top: 5px; }
+.oc-work-diag-list { display: flex; flex-wrap: wrap; gap: 5px 10px; }
+.oc-work-diag-row {
+  margin: 0; padding: 2px 6px; border-radius: 5px; font-size: 9.5px;
+  background: rgba(120, 160, 220, 0.06);
+}
+.oc-work-diag-row.is-ok { color: #9ed0a0; background: rgba(70, 190, 120, 0.08); }
+.oc-work-diag-row.is-warn { color: #e8c27a; background: rgba(255, 181, 71, 0.09); }
+.oc-work-diag-row.is-bad { color: #ff9b9b; background: rgba(255, 100, 100, 0.09); }
+.oc-work-diag-row .anticon { font-size: 10px; margin-top: 1px; }
+.oc-work-checklist { margin-top: 5px; font-size: 9px; }
+
+/* ===== 右侧面板统一深色设计规范（模型/画质/输出/显示） ===== */
+.oc-rightpanel .ant-btn {
+  height: 32px; border-radius: 8px;
+  background: rgba(120, 160, 220, 0.08) !important;
+  border: 1px solid rgba(120, 160, 220, 0.2) !important;
+  color: #c7d0da !important; box-shadow: none !important;
+  transition: background .15s, border-color .15s, color .15s, transform .1s;
+}
+.oc-rightpanel .ant-btn:hover:not(:disabled) {
+  background: rgba(77, 163, 255, 0.14) !important;
+  border-color: rgba(77, 163, 255, 0.48) !important;
+  color: #eaf0f6 !important;
+}
+.oc-rightpanel .ant-btn:active:not(:disabled) { transform: translateY(1px); }
+.oc-rightpanel .ant-btn > .anticon { color: #6fb2ff; }
+.oc-rightpanel .ant-btn-primary {
+  background: linear-gradient(135deg, #2f81f7, #4da3ff) !important;
+  border-color: #4da3ff !important; color: #fff !important;
+  box-shadow: 0 6px 18px rgba(47, 129, 247, 0.28) !important;
+}
+.oc-rightpanel .ant-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #3b8cff, #67b2ff) !important;
+  border-color: #67b2ff !important; color: #fff !important;
+}
+.oc-rightpanel .ant-btn-primary > .anticon { color: #fff; }
+.oc-rightpanel .ant-btn:disabled { opacity: .45; }
+
+/* 输入框 / 数字框 */
+.oc-rightpanel .ant-input,
+.oc-rightpanel .ant-input-number,
+.oc-rightpanel .ant-input-affix-wrapper {
+  background: rgba(8, 13, 20, 0.55) !important;
+  border-color: rgba(120, 160, 220, 0.22) !important;
+  border-radius: 8px !important;
+  color: #dbe7f3 !important;
+}
+.oc-rightpanel .ant-input:hover,
+.oc-rightpanel .ant-input-number:hover,
+.oc-rightpanel .ant-input-affix-wrapper:hover { border-color: rgba(77, 163, 255, 0.55) !important; }
+.oc-rightpanel .ant-input:focus,
+.oc-rightpanel .ant-input-number-focused,
+.oc-rightpanel .ant-input-affix-wrapper-focused { border-color: #4da3ff !important; box-shadow: 0 0 0 2px rgba(47, 129, 247, 0.12) !important; }
+.oc-rightpanel .ant-input-number-input { color: #dbe7f3 !important; }
+.oc-rightpanel .ant-input::placeholder { color: #5d6b7a; }
+
+/* 取色器（显示面板的 showText 仍保持深色） */
+.oc-rightpanel .ant-color-picker-trigger {
+  background: rgba(8, 13, 20, 0.55) !important;
+  border-color: rgba(120, 160, 220, 0.22) !important;
+  border-radius: 8px !important;
+  color: #c7d0da !important;
+}
+.oc-rightpanel .ant-color-picker-trigger:hover { border-color: rgba(77, 163, 255, 0.55) !important; }
+.oc-rightpanel .ant-color-picker-trigger-text { color: #c7d0da !important; }
+.oc-rightpanel .ant-color-picker-trigger .ant-color-picker-color-block { border-radius: 5px; }
+
+/* 滑块：深色轨道 + 蓝色进度，手柄保留白芯蓝环 */
+.oc-rightpanel .ant-slider-rail { background: rgba(120, 160, 220, 0.16) !important; }
+.oc-rightpanel .ant-slider-track { background: linear-gradient(90deg, #2f81f7, #4da3ff) !important; }
+.oc-rightpanel .ant-slider-handle::after {
+  box-shadow: 0 0 0 2px #4da3ff !important; background: #fff !important;
+}
+.oc-rightpanel .ant-slider:hover .ant-slider-handle::after { box-shadow: 0 0 0 3px rgba(77, 163, 255, 0.55) !important; }
+
+/* 分隔线与面板字段层级 */
+.oc-rightpanel .ant-divider { border-color: rgba(120, 160, 220, 0.14) !important; }
+.oc-rightpanel .oc-field-label { color: #8fa0b0; }
+.oc-rightpanel .oc-field-ctrl { color: #dbe7f3; }
+.oc-rightpanel .oc-field + .oc-field { margin-top: 1px; }
+
+/* 模型调整：2×2 工具卡 */
+.oc-transform-grid { gap: 7px; }
+.oc-rightpanel .oc-transform-grid .ant-btn {
+  height: 38px; justify-content: flex-start; padding: 0 10px;
+  background: rgba(120, 160, 220, 0.07) !important;
+  border-color: rgba(120, 160, 220, 0.18) !important;
+  font-weight: 500;
+}
+.oc-rightpanel .oc-transform-grid .ant-btn .anticon { font-size: 14px; }
+.oc-rightpanel .oc-transform-grid .ant-btn-primary {
+  background: linear-gradient(135deg, #2f81f7, #4da3ff) !important;
+  border-color: #4da3ff !important;
+}
+
+/* 模型/显示面板的整宽次级按钮 */
+.oc-rightpanel .oc-panel-block-btn { width: 100%; }
+.oc-rightpanel .oc-panel-block-btn .anticon { color: #6fb2ff; }
+
+/* 画质背景色块：选中加蓝环，未选保持深色边框 */
+.oc-bg-swatch { border-color: rgba(120, 160, 220, 0.28); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
+.oc-bg-swatch:hover { transform: translateY(-1px); }
+.oc-bg-picker .ant-color-picker-trigger { border-color: rgba(120, 160, 220, 0.28); }
+
+/* 面板头部与内容分隔更清晰 */
+.oc-rightpanel .oc-panel-head { padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid rgba(120, 160, 220, 0.1); }
+.oc-rightpanel .oc-panel-title { font-size: 13.5px; }
+
+/* 4D 方案卡：等级/推荐状态收成标题行右侧小图标 */
+.oc-rec-plan-line { flex: 1; min-width: 0; }
+.oc-rec-plan-health {
+  flex: 0 0 auto; display: inline-flex; align-items: center;
+  font-size: 13px; cursor: help; transform: translateY(1px);
+}
+.oc-rec-plan-health.is-ok { color: #7ddc9a; }
+.oc-rec-plan-health.is-warn { color: #ffb547; }
+.oc-rec-plan-health.is-bad { color: #ff7b72; }
+
+/* 模型中心暗色表单/按钮：防止 antd 默认白底白字与禁用按钮不可见 */
+.oc-hub-modal .ant-input {
+  background: rgba(255,255,255,.06);
+  color: #dbe6f2;
+  border-color: rgba(120,160,220,.22);
+}
+.oc-hub-modal .ant-input::placeholder { color: #6f8296; }
+.oc-hub-modal .ant-input:hover { border-color: rgba(95,156,245,.7); }
+.oc-hub-modal .ant-input:focus { background: rgba(255,255,255,.09); border-color: #5b9cf5; }
+.oc-hub-modal .ant-btn:disabled {
+  color: #71839a;
+  background: rgba(255,255,255,.06);
+  border-color: rgba(255,255,255,.12);
+}
+
+/* P1b 多演员：预设 / 演员表 / 状态 / 操作组 */
+.oc-multi-presets { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.oc-multi-presets .label { font-size: 11px; color: #8c8c8c; margin-right: 2px; }
+.oc-multi-options { margin-top: 8px; display: flex; align-items: center; flex-wrap: wrap; }
+.oc-multi-actor-grid { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.oc-multi-actor-head,
+.oc-multi-actor-row { display: grid; grid-template-columns: 100px minmax(0, 1fr) 78px 66px; gap: 8px; align-items: center; }
+.oc-multi-actor-head { font-size: 10.5px; color: #6f7f90; padding: 0 2px; }
+.oc-multi-name { font-size: 11px; color: #d9d9d9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-multi-status { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: #7d8ea0; line-height: 1.5; }
+.oc-multi-status .seg { white-space: nowrap; }
+.oc-multi-status .seg + .seg::before { content: '·'; margin-right: 8px; color: #4a5a6a; }
+.oc-multi-actions { margin-top: 10px; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.oc-multi-actions-secondary { display: flex; gap: 8px; flex-wrap: wrap; }
+.oc-multi-actions-primary { display: flex; gap: 8px; margin-left: auto; }
+@media (max-width: 560px) {
+  .oc-multi-actor-head,
+  .oc-multi-actor-row { grid-template-columns: 84px minmax(0, 1fr) 70px 60px; }
+  .oc-multi-actions-primary { margin-left: 0; }
+  .oc-multi-actions-primary .ant-btn-primary { flex: 1; }
+}

@@ -9,8 +9,9 @@ import { Drawer, Empty, Tooltip, Image } from 'antd';
 import { FileZipOutlined, VideoCameraOutlined, SafetyCertificateOutlined, ThunderboltFilled } from '@ant-design/icons';
 import type { CapturedFrame } from './core/types';
 import type { OcProfile } from './core/profiles';
-import { buildQualityReport, frameVerdict, reportSummary, suggestFramingFix } from './core/quality';
+import { buildQualityReport, frameVerdict, reportSummary, suggestFramingFix, QUALITY, QUALITY_4D } from './core/quality';
 import { AssetLibrary } from './AssetLibrary';
+import { ocPopupContainer } from './core/portal';
 
 const WIDTH_KEY = 'oc.drawer.width';
 const MIN_W = 360;
@@ -64,12 +65,16 @@ export function FramesDrawer({
   const widthRef = useRef(drawerWidth);
   const dragRef = useRef<{ x: number; w: number } | null>(null);
   const hasFrames = frames.length > 0;
+  // 4D 是全身体取景：覆盖门禁 3%，不能沿用 3D 的 15% 把合格帧判成不合格
+  const is4D = frames.some((f) => !!f.camId);
+  const thresholds = is4D ? QUALITY_4D : QUALITY;
   // ★ 取景质检：每帧的覆盖/触边/清晰度在出帧时已算好，这里只做汇总展示（不再重算像素）。
   //   必须 memo：抽屉拖拽调宽以 pointermove 频率重渲染，不 memo 会全量重算指纹比对（§33 修复）
-  const report = useMemo(() => (hasFrames ? buildQualityReport(frames) : null), [frames]);
+  const report = useMemo(() => (hasFrames ? buildQualityReport(frames, undefined, thresholds) : null), [frames, hasFrames, thresholds]);
   const qs = report && report.analyzed > 0 ? reportSummary(report) : null;
-  // ★ §56：从已拍帧反推最优距离（覆盖∝1/d²），质检条据此给"一键修正并重录"按钮
-  const framingFix = useMemo(() => (report ? suggestFramingFix(report) : null), [report]);
+  // ★ §56：从已拍帧反推最优距离（覆盖∝1/d²），质检条据此给"一键修正并重录"按钮。
+  //   4D 全身体不适用 3D 的 15~75% 目标，避免把合格帧误判后诱导拉近贴边。
+  const framingFix = useMemo(() => (report && !is4D ? suggestFramingFix(report) : null), [report, is4D]);
   // ★ 4D 帧带 camId → 按机位分组，每台相机可以单独导出成自己的素材包/视频
   const camGroups = useMemo(() => {
     const map = new Map<string, CapturedFrame[]>();
@@ -148,8 +153,13 @@ export function FramesDrawer({
 
   return (
     <Drawer
-      title={`${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
+      title={tab === 'assets'
+        ? t('assets.title')
+        : tab === 'cams'
+          ? `${t('drawer.byCam')} · ${camGroups.length}`
+          : `${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
       placement="right"
+      getContainer={ocPopupContainer}
       width={drawerWidth}
       open
       onClose={onClose}
@@ -178,7 +188,8 @@ export function FramesDrawer({
 
       {tab === 'assets' ? (
         <AssetLibrary t={t} activeModelKey={activeModelKey} refreshToken={profileToken}
-          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)} />
+          onApply={(p) => onApplyProfile?.(p)} onToggleStar={(id, v) => onToggleStar?.(id, v)}
+          onShowFrames={() => setTab('frames')} />
       ) : !hasFrames ? (
         /* ★ 空态紧凑 + 一键跳「模型档案」：不再是一整块空白 + 悬空导出条 */
         <div className="oc-drawer-empty">
@@ -226,7 +237,7 @@ export function FramesDrawer({
           <Image.PreviewGroup preview={{ rootClassName: 'oc-img-zoom' }}>
             <div className="oc-frames-grid">
               {frames.map((f, i) => {
-                const v = f.quality ? frameVerdict(f.quality) : { ok: true, reasons: [] as string[] };
+                const v = f.quality ? frameVerdict(f.quality, thresholds) : { ok: true, reasons: [] as string[] };
                 return (
                   <div key={f.name} className={'oc-frame-cell' + (v.ok ? '' : ' is-bad')}
                     title={v.ok ? '' : `${t('qa.reasons')}: ${v.reasons.join(', ')}`}>
