@@ -420,7 +420,10 @@ def _detect_gpu() -> dict:
 
 @router.post("/opensplat")
 async def opensplat_generate(
-    files: Optional[List[UploadFile]] = File(None),
+    # ★ 2026-11-26 实测：FastAPI 0.109 + pydantic 2.5 下 Optional[List[UploadFile]]=File(None)
+    #   会把重复的 files 字段坍缩成单个文件校验，多图上传直接 422（import-frames 的必填列表不受影响）。
+    #   改为显式默认空列表，保持「无文件 + import_uid」路径可用。
+    files: List[UploadFile] = File([]),
     device: str = Form("cpu"),
     num_threads: int = Form(4),
     max_image_size: int = Form(2000),
