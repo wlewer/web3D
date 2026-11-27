@@ -424,6 +424,10 @@ async def opensplat_generate(
     #   会把重复的 files 字段坍缩成单个文件校验，多图上传直接 422（import-frames 的必填列表不受影响）。
     #   改为显式默认空列表，保持「无文件 + import_uid」路径可用。
     files: List[UploadFile] = File([]),
+    # 主体掩码（可选）：与 files 同名 .png，白=主体；有掩码时训练只拟合主体
+    masks: List[UploadFile] = File([]),
+    # 服务器端自动抠图（rembg/u2netp）：视频抽帧等无掩码场景置 1
+    auto_segment: str = Form("0"),
     device: str = Form("cpu"),
     num_threads: int = Form(4),
     max_image_size: int = Form(2000),
@@ -497,6 +501,31 @@ async def opensplat_generate(
             video_count += 1
         elif ext_l in ('jpg', 'jpeg', 'png', 'bmp', 'webp'):
             image_count += 1
+    # ---- 主体掩码：优先使用上传的 masks（按上传顺序与 files 一一对应）----
+    masks_dir = upload_dir / "masks"
+    mask_saved = 0
+    if masks:
+        masks_dir.mkdir(parents=True, exist_ok=True)
+        from PIL import Image as _PILImage
+        import io as _io
+        for idx, mf in enumerate(masks):
+            try:
+                raw = await mf.read()
+                if not raw:
+                    continue
+                im = _PILImage.open(_io.BytesIO(raw))
+                if im.mode in ("RGBA", "LA"):
+                    alpha = im.split()[-1]
+                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
+                else:
+                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
+                bw.save(masks_dir / f"{idx}.png")
+                mask_saved += 1
+            except Exception as _me:
+                logger.warning(f"[OpenSplat] 掩码 #{idx} 解析失败: {_me}")
+        if mask_saved:
+            logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码")
+    auto_segment_on = str(auto_segment or "0") in ("1", "true", "True")
     logger.info(f"[OpenSplat] 收到 {len(saved)} 个输入文件 (图片={image_count}, 视频={video_count}), device={device}")
 
     # 关键校验：3D 高斯泼溅需要同物体不同角度的多张图片（≥2）才能重建。
@@ -574,6 +603,32 @@ async def opensplat_generate(
         script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
         if not script.exists():
             raise RuntimeError('train_pipeline.py 不存在')
+        # ---- 主体掩码：上传优先；否则按 auto_segment 在本地用 rembg 生成 ----
+        # 保留原始 RGB 参与 COLMAP（背景特征有助于定位姿），训练阶段再由 masks/ 忽略背景。
+        _use_masks_dir = ''
+        try:
+            if mask_saved > 0:
+                _use_masks_dir = str(masks_dir)
+            elif auto_segment_on and import_pkg is None:
+                _imgs = [p for p in upload_dir.iterdir()
+                         if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp')]
+                if _imgs:
+                    from rembg import new_session as _rb_session, remove as _rb_remove
+                    from PIL import Image as _PI
+                    _sess = _rb_session('u2netp')
+                    masks_dir.mkdir(parents=True, exist_ok=True)
+                    _n = 0
+                    for p in _imgs:
+                        rgba = _rb_remove(_PI.open(p), session=_sess, post_process_mask=True)
+                        a = rgba.split()[-1]
+                        bw = a.point(lambda v: 255 if v > 128 else 0)
+                        bw.save(masks_dir / (p.stem + '.png'))
+                        _n += 1
+                    if _n:
+                        _use_masks_dir = str(masks_dir)
+                        logger.info(f"[OpenSplat] auto_segment(rembg/u2netp) 生成 {_n} 张掩码")
+        except Exception as _se:
+            logger.warning(f"[OpenSplat] auto_segment 失败（将按全图训练）: {type(_se).__name__}: {_se}")
         # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000
         # ★ v1.7：用户明确初训默认 7000，不再按设备区分（CPU/GPU 都用 7000）。
         #   若需更大步数请用前端滑块（最大 30000）或环境变量 OPENSPLAT_ITERS。
@@ -603,6 +658,8 @@ async def opensplat_generate(
         ]
         if poses_json:
             cmd += ['--poses_json', poses_json]
+        if _use_masks_dir:
+            cmd += ['--masks_dir', _use_masks_dir]
         logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
         # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
         # 优先从 LLM 管理器读取（其配置可能已由 DB 动态刷新），兜底用 settings(.env)
