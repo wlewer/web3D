@@ -428,6 +428,8 @@ async def opensplat_generate(
     masks: List[UploadFile] = File([]),
     # 服务器端自动抠图（rembg/u2netp）：视频抽帧等无掩码场景置 1
     auto_segment: str = Form("0"),
+    # COLMAP 匹配器：视频帧用 sequential（带回环），环拍/无序用 exhaustive
+    matcher: str = Form(""),
     device: str = Form("cpu"),
     num_threads: int = Form(4),
     max_image_size: int = Form(2000),
@@ -688,6 +690,8 @@ async def opensplat_generate(
         ]
         if poses_json:
             cmd += ['--poses_json', poses_json]
+        if (matcher or "").lower() in ("exhaustive", "sequential"):
+            cmd += ['--matcher', matcher.lower()]
         if _use_masks_dir:
             cmd += ['--masks_dir', _use_masks_dir]
             if _seg_colmap_dir:

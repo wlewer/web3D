@@ -1000,6 +1000,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     // v1.3 原生精进参数（初训）
     form.append('sh_degree_interval', String(shDegreeInterval));
     form.append('downscale_factor', String(downscaleFactor));
+    // 视频抽帧序列有先后顺序：用顺序匹配 + 回环，比 exhaustive 更稳更省时
+    if (importInfo?.source === 'video') form.append('matcher', 'sequential');
     // ★ 清空上一次的 AI 筛选提示 + 清理自动隐藏定时器
     if (aiInfoTimerRef.current) clearTimeout(aiInfoTimerRef.current);
     setAiInfo(null);
