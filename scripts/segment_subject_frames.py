@@ -61,6 +61,8 @@ def main() -> int:
     ap.add_argument("--keep-bg", action="store_true", help="仅输出掩码，不涂黑背景")
     ap.add_argument("--rembg", action="store_true", help="用 rembg(u2netp) 语义抠图（适合彩色主体+杂物背景）")
     ap.add_argument("--rembg-model", default="u2netp")
+    ap.add_argument("--alpha-matting", action="store_true",
+                    help="rembg 三区图 alpha matting（前景/背景阈值 + 腐蚀），改善毛绒/发丝边缘")
     args = ap.parse_args()
 
     src = Path(args.src)
@@ -94,8 +96,19 @@ def main() -> int:
         if session is not None:
             from rembg import remove
             from PIL import Image
-            rgba = remove(Image.open(str(p)), session=session, post_process_mask=True)
+            _kw = {}
+            if args.alpha_matting:
+                _kw = dict(
+                    alpha_matting=True,
+                    alpha_matting_foreground_threshold=240,
+                    alpha_matting_background_threshold=10,
+                    alpha_matting_erode_size=10,
+                )
+            rgba = remove(Image.open(str(p)), session=session, post_process_mask=True, **_kw)
             alpha = np.array(rgba.split()[-1])
+            if args.alpha_matting:
+                # 细边缘：腐蚀 1px 去掉半透明毛边，再二值化
+                alpha = cv2.erode(alpha, np.ones((2, 2), np.uint8), iterations=1)
             mask = (alpha > 128).astype(np.uint8) * 255
         else:
             mask = build_mask(img, args.sat, args.val)
