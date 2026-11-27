@@ -629,6 +629,36 @@ async def opensplat_generate(
                         logger.info(f"[OpenSplat] auto_segment(rembg/u2netp) 生成 {_n} 张掩码")
         except Exception as _se:
             logger.warning(f"[OpenSplat] auto_segment 失败（将按全图训练）: {type(_se).__name__}: {_se}")
+        # ---- 标准配方：COLMAP 用“去背景图”定位姿（主体特征干净），训练用原图 + masks ----
+        # 这样避免 COLMAP 背景种子在训练中残留成浮点，同时保留原图颜色/边缘。
+        _seg_colmap_dir = ''
+        if _use_masks_dir and not poses_json and import_pkg is None:
+            try:
+                from PIL import Image as _PI2
+                import numpy as _np
+                _seg_colmap_dir = str(upload_dir / "colmap_seg")
+                (upload_dir / "colmap_seg").mkdir(parents=True, exist_ok=True)
+                _cnt = 0
+                for _p in upload_dir.iterdir():
+                    if _p.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
+                        continue
+                    _mk = Path(_use_masks_dir) / (_p.stem + '.png')
+                    if not _mk.exists():
+                        continue
+                    _im = _PI2.open(_p).convert('RGB')
+                    _mk_im = _PI2.open(_mk).convert('L').resize(_im.size)
+                    _arr = _np.array(_im)
+                    _marr = _np.array(_mk_im) > 128
+                    _arr[~_marr] = 0
+                    _PI2.fromarray(_arr).save(upload_dir / "colmap_seg" / _p.name)
+                    _cnt += 1
+                if _cnt:
+                    logger.info(f"[OpenSplat] 标准配方：生成去背景定位姿图 {_cnt} 张")
+                else:
+                    _seg_colmap_dir = ''
+            except Exception as _ce:
+                _seg_colmap_dir = ''
+                logger.warning(f"[OpenSplat] 去背景定位姿图生成失败（回退整图 COLMAP）: {_ce}")
         # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000
         # ★ v1.7：用户明确初训默认 7000，不再按设备区分（CPU/GPU 都用 7000）。
         #   若需更大步数请用前端滑块（最大 30000）或环境变量 OPENSPLAT_ITERS。
@@ -660,6 +690,9 @@ async def opensplat_generate(
             cmd += ['--poses_json', poses_json]
         if _use_masks_dir:
             cmd += ['--masks_dir', _use_masks_dir]
+            if _seg_colmap_dir:
+                cmd += ['--colmap_images_dir', _seg_colmap_dir]
+                cmd += ['--train_images_dir', str(upload_dir)]
         logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
         # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
         # 优先从 LLM 管理器读取（其配置可能已由 DB 动态刷新），兜底用 settings(.env)
