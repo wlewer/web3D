@@ -658,6 +658,10 @@ async def opensplat_generate(
                         _use_masks_dir = str(masks_dir)
                         logger.info(f"[OpenSplat] auto_segment(rembg/u2netp) 生成 {_n} 张掩码")
         except Exception as _se:
+            if auto_segment_on:
+                raise RuntimeError(
+                    f"auto_segment(rembg/u2netp) 抠图失败：{type(_se).__name__}: {_se}"
+                ) from _se
             logger.warning(f"[OpenSplat] auto_segment 失败（将按全图训练）: {type(_se).__name__}: {_se}")
         # ---- 标准配方：COLMAP 用“去背景图”定位姿（主体特征干净），训练用原图 + masks ----
         # 这样避免 COLMAP 背景种子在训练中残留成浮点，同时保留原图颜色/边缘。
