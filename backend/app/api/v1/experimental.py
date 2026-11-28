@@ -1818,6 +1818,27 @@ def _enforce_log_retention(max_logs: int = 50):
         logger.warning(f"[EXPERIMENTAL] 日志保留策略执行失败: {e}")
 
 
+def _is_opensplat_checkpoint(f: Path, opensplat_dir: Path) -> bool:
+    """判断 <base>_<step>.ply 是否为中间检查点；最终产物即使以步数结尾也不能误藏。"""
+    import re
+
+    match = re.match(r'(.+)_(\d{3,})$', f.stem)
+    if not match:
+        return False
+    base, step = match.group(1), int(match.group(2))
+    if (opensplat_dir / f'{base}.ply').exists():
+        return True
+    meta_file = opensplat_dir / f'{f.stem}.meta.json'
+    if not meta_file.exists():
+        return True
+    try:
+        meta = json.loads(meta_file.read_text(encoding='utf-8'))
+        planned = int(meta.get('train_iters') or 0)
+        return planned > step and not meta.get('early_stopped')
+    except Exception:
+        return True
+
+
 @router.get("/opensplat/models")
 async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoints: bool = False):
     """列出所有已生成的 OpenSplat 模型（扫描 models/opensplat/*.ply）。
@@ -1849,10 +1870,7 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 if abs(size - 987088) / 987088 < 0.05:
                     continue
 
-                # ★ 默认过滤精修中间检查点（文件名模式：xxx_NNNN，NNNN 为纯数字步数）
-                #   例如：opensplat_1ca090cd_700.ply, opensplat_1ca090cd_1400.ply 等
-                #   这些是训练过程的中间产物，不应污染主列表
-                is_checkpoint = bool(re.match(r'.+_\d{3,}$', f.stem))
+                is_checkpoint = _is_opensplat_checkpoint(f, opensplat_dir)
                 if is_checkpoint and not show_checkpoints:
                     continue
 
@@ -1975,6 +1993,8 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'duration_sec': _meta.get('duration_sec'),
                     'import_package': _meta.get('import_package'),
                     'frame_source': _meta.get('frame_source'),
+                    # 产物几何体检（训练结束由流水线写入：vertices/rel_outliers/d50/p99/abs3m）
+                    'quality': _meta.get('quality'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
@@ -2002,10 +2022,10 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     # ★ 无关联任务时，按文件名模式推断类型（精修中间产物/检查点）
                     _fname = f.stem.lower()
                     _inferred = 'train'
-                    if _fname.startswith('refine') or _fname.startswith('refined'):
-                        _inferred = 'refine'
-                    elif '_' in _fname and any(c.isdigit() for c in _fname.rsplit('_', 1)[-1]):
-                        # opensplat_xxx_7000 / opensplat_xxx_6650 等带步数后缀 → 精修检查点
+                    # 只按“精修元数据/命名前缀”判精修；不能用“末尾含数字”推断，
+                    # 否则 robot3000_150k、long_video_2fps_1500 这类最终产物会被误标精修。
+                    _is_refine_meta = bool(_meta.get('refine_source_ply') or _meta.get('refine_iters') or _meta.get('source_step'))
+                    if _fname.startswith(('refine', 'refined')) or _is_refine_meta:
                         _inferred = 'refine'
                     item['task'] = {
                         'status': None,

@@ -418,9 +418,53 @@ def _detect_gpu() -> dict:
     return {'available': False, 'backend': 'cpu', 'info': '未检测到 NVIDIA CUDA GPU（将使用 CPU 训练）'}
 
 
+async def _save_uploaded_masks(masks: List[UploadFile], image_paths: List[Path], masks_dir: Path) -> int:
+    """上传掩码按图片名配对，禁止用裸序号导致视频/解析失败后错位。失败即整单拒绝。"""
+    if not masks:
+        return 0
+    if not image_paths:
+        raise HTTPException(status_code=400, detail="导入包或纯视频模式不支持上传主体掩码")
+    if len(masks) != len(image_paths):
+        raise HTTPException(
+            status_code=400,
+            detail=f"主体掩码数量({len(masks)})与图片数量({len(image_paths)})不一致，请按图片顺序逐一提供",
+        )
+    from PIL import Image as _PILImage
+    import io as _io
+
+    masks_dir.mkdir(parents=True, exist_ok=True)
+    for idx, (mf, image_path) in enumerate(zip(masks, image_paths)):
+        try:
+            raw = await mf.read()
+            if not raw:
+                raise ValueError("空文件")
+            with _PILImage.open(_io.BytesIO(raw)) as im:
+                if im.mode in ("RGBA", "LA"):
+                    alpha = im.split()[-1]
+                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
+                else:
+                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
+                bw.save(masks_dir / f"{image_path.stem}.png")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400,
+                detail=f"主体掩码 {mf.filename or f'#{idx}'} 解析失败：{exc}",
+            ) from exc
+    return len(image_paths)
+
+
 @router.post("/opensplat")
 async def opensplat_generate(
-    files: Optional[List[UploadFile]] = File(None),
+    # ★ 2026-11-26 实测：FastAPI 0.109 + pydantic 2.5 下 Optional[List[UploadFile]]=File(None)
+    #   会把重复的 files 字段坍缩成单个文件校验，多图上传直接 422（import-frames 的必填列表不受影响）。
+    #   改为显式默认空列表，保持「无文件 + import_uid」路径可用。
+    files: List[UploadFile] = File([]),
+    # 主体掩码（可选）：与 files 同名 .png，白=主体；有掩码时训练只拟合主体
+    masks: List[UploadFile] = File([]),
+    # 服务器端自动抠图（rembg/u2netp）：视频抽帧等无掩码场景置 1
+    auto_segment: str = Form("0"),
+    # COLMAP 匹配器：视频帧用 sequential（带回环），环拍/无序用 exhaustive
+    matcher: str = Form(""),
     device: str = Form("cpu"),
     num_threads: int = Form(4),
     max_image_size: int = Form(2000),
@@ -494,6 +538,8 @@ async def opensplat_generate(
             video_count += 1
         elif ext_l in ('jpg', 'jpeg', 'png', 'bmp', 'webp'):
             image_count += 1
+    image_paths = [Path(p) for p in saved if Path(p).suffix.lower() in ('.jpg', '.jpeg', '.png', '.bmp', '.webp')]
+    auto_segment_on = str(auto_segment or "0") in ("1", "true", "True")
     logger.info(f"[OpenSplat] 收到 {len(saved)} 个输入文件 (图片={image_count}, 视频={video_count}), device={device}")
 
     # 关键校验：3D 高斯泼溅需要同物体不同角度的多张图片（≥2）才能重建。
@@ -512,6 +558,15 @@ async def opensplat_generate(
             status_code=400,
             detail='当前版本暂不支持仅视频输入，请上传多张图片，或将视频转为多视角图片后重试。'
         )
+
+    masks_dir = upload_dir / "masks"
+    try:
+        mask_saved = await _save_uploaded_masks(masks, image_paths, masks_dir)
+    except HTTPException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise
+    if mask_saved:
+        logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码（按图片名配对）")
 
     store = get_task_store()
     # 日志保留策略：opensplat logs 超过上限时清理最旧的，避免长期堆积
@@ -571,6 +626,69 @@ async def opensplat_generate(
         script = project_root / 'vendors' / 'openSplat' / 'train_pipeline.py'
         if not script.exists():
             raise RuntimeError('train_pipeline.py 不存在')
+        try:
+            _engine_src = script.read_text(encoding='utf-8', errors='ignore')
+        except Exception:
+            _engine_src = ''
+
+        def _engine_has(flag: str) -> bool:
+            return flag in _engine_src
+        # ---- 主体掩码：上传优先；否则按 auto_segment 在本地用 rembg 生成 ----
+        # 保留原始 RGB 参与 COLMAP（背景特征有助于定位姿），训练阶段再由 masks/ 忽略背景。
+        _use_masks_dir = ''
+        try:
+            if mask_saved > 0:
+                _use_masks_dir = str(masks_dir)
+            elif auto_segment_on and import_pkg is None:
+                _imgs = [p for p in upload_dir.iterdir()
+                         if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp')]
+                if _imgs:
+                    from rembg import new_session as _rb_session, remove as _rb_remove
+                    from PIL import Image as _PI
+                    _sess = _rb_session('u2netp')
+                    masks_dir.mkdir(parents=True, exist_ok=True)
+                    _n = 0
+                    for p in _imgs:
+                        rgba = _rb_remove(_PI.open(p), session=_sess, post_process_mask=True)
+                        a = rgba.split()[-1]
+                        bw = a.point(lambda v: 255 if v > 128 else 0)
+                        bw.save(masks_dir / (p.stem + '.png'))
+                        _n += 1
+                    if _n:
+                        _use_masks_dir = str(masks_dir)
+                        logger.info(f"[OpenSplat] auto_segment(rembg/u2netp) 生成 {_n} 张掩码")
+        except Exception as _se:
+            logger.warning(f"[OpenSplat] auto_segment 失败（将按全图训练）: {type(_se).__name__}: {_se}")
+        # ---- 标准配方：COLMAP 用“去背景图”定位姿（主体特征干净），训练用原图 + masks ----
+        # 这样避免 COLMAP 背景种子在训练中残留成浮点，同时保留原图颜色/边缘。
+        _seg_colmap_dir = ''
+        if _use_masks_dir and not poses_json and import_pkg is None:
+            try:
+                from PIL import Image as _PI2
+                import numpy as _np
+                _seg_colmap_dir = str(upload_dir / "colmap_seg")
+                (upload_dir / "colmap_seg").mkdir(parents=True, exist_ok=True)
+                _cnt = 0
+                for _p in upload_dir.iterdir():
+                    if _p.suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
+                        continue
+                    _mk = Path(_use_masks_dir) / (_p.stem + '.png')
+                    if not _mk.exists():
+                        continue
+                    _im = _PI2.open(_p).convert('RGB')
+                    _mk_im = _PI2.open(_mk).convert('L').resize(_im.size)
+                    _arr = _np.array(_im)
+                    _marr = _np.array(_mk_im) > 128
+                    _arr[~_marr] = 0
+                    _PI2.fromarray(_arr).save(upload_dir / "colmap_seg" / _p.name)
+                    _cnt += 1
+                if _cnt:
+                    logger.info(f"[OpenSplat] 标准配方：生成去背景定位姿图 {_cnt} 张")
+                else:
+                    _seg_colmap_dir = ''
+            except Exception as _ce:
+                _seg_colmap_dir = ''
+                logger.warning(f"[OpenSplat] 去背景定位姿图生成失败（回退整图 COLMAP）: {_ce}")
         # 迭代数优先级：前端传入 iters > 环境变量 OPENSPLAT_ITERS > 默认 7000
         # ★ v1.7：用户明确初训默认 7000，不再按设备区分（CPU/GPU 都用 7000）。
         #   若需更大步数请用前端滑块（最大 30000）或环境变量 OPENSPLAT_ITERS。
@@ -600,6 +718,24 @@ async def opensplat_generate(
         ]
         if poses_json:
             cmd += ['--poses_json', poses_json]
+        if (matcher or "").lower() in ("exhaustive", "sequential"):
+            if _engine_has('--matcher'):
+                cmd += ['--matcher', matcher.lower()]
+            else:
+                logger.warning("[OpenSplat] 当前引擎不支持 --matcher，已回退默认 exhaustive 匹配")
+        if _use_masks_dir:
+            required = ['--masks_dir']
+            if _seg_colmap_dir:
+                required += ['--colmap_images_dir', '--train_images_dir']
+            missing = [flag for flag in required if not _engine_has(flag)]
+            if missing:
+                raise RuntimeError(
+                    f"当前训练引擎不支持主体掩码参数 {', '.join(missing)}，请先升级 vendors/openSplat"
+                )
+            cmd += ['--masks_dir', _use_masks_dir]
+            if _seg_colmap_dir:
+                cmd += ['--colmap_images_dir', _seg_colmap_dir]
+                cmd += ['--train_images_dir', str(upload_dir)]
         logger.info(f"[OpenSplat] 调用真实训练: {' '.join(cmd)}")
         # 注入 LLM 配置给 train_pipeline 子进程（供参数顾问的 LLM 增强层使用）
         # 优先从 LLM 管理器读取（其配置可能已由 DB 动态刷新），兜底用 settings(.env)
