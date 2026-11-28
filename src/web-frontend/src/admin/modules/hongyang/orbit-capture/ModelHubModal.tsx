@@ -26,10 +26,6 @@ import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { boxSurfacePoints, buildTrainingRig, recommendTrainingPlan, viewsPerPoint, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
-
-// ★ 2026-11-26：vendors/openSplat 仍是 0af473d，不含 --poses_json（known_poses）实现，
-//   "导入训练"提交后必然失败；镜像重建并升级引擎后改为 true。
-const KNOWN_POSES_ENGINE_READY = false;
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
@@ -408,9 +404,15 @@ export function ModelHubModal(props: ModelHubProps) {
       if (!taskUid) throw new Error('训练接口未返回任务 ID');
       // 自动把「录制档案 ↔ 本地模型」关联起来（模型完成后可再补高斯/清晰度）
       try {
-        const names = targets.map((a) => (a.name || '').toLowerCase()).filter(Boolean);
-        const prof = loadProfiles().find((p) => names.some((n) => (p.name || '').toLowerCase().includes(n)));
-        if (prof) {
+        // 每个训练对象各自匹配档案；同名档案可能错配，详情页可手动改。
+        const profiles = loadProfiles();
+        const linked = new Set<string>();
+        for (const a of targets) {
+          const n = (a.name || '').toLowerCase();
+          if (!n) continue;
+          const prof = profiles.find((p) => (p.name || '').toLowerCase().includes(n));
+          if (!prof || linked.has(prof.id)) continue;
+          linked.add(prof.id);
           const list = setProfileTrain(prof.id, {
             platform: 'local',
             modelUid: taskUid,
@@ -724,7 +726,7 @@ export function ModelHubModal(props: ModelHubProps) {
               </div>
               <div className="oc-multi-actions-primary">
                 <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
-                <Button loading={importTrainBusy} disabled={!KNOWN_POSES_ENGINE_READY || !actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={KNOWN_POSES_ENGINE_READY ? t('hub.multiImportTip') : t('hub.multiImportDisabled')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
+                <Button loading={importTrainBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={t('hub.multiImportTip')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
                 <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();
@@ -856,14 +858,17 @@ function HubLibrary({ t, activeName, locked, onPick }: {
           const kw = keyword.trim().toLowerCase();
           const list: LibItem[] = (data?.models ?? [])
             .filter((m: any) => (m.name || '').toLowerCase().endsWith('.ply'))
-            .map((m: any) => ({
-              id: m.uid,
-              name: m.name,
-              modelUrl: buildApiUrl(m.result_url || `/static-models/opensplat/${m.name}`),
-              format: 'ply',
-              fileSize: Math.round((m.size_mb || 0) * 1048576),
-              metaLine: `${m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
-            }))
+            .map((m: any) => {
+              const src = m.result_url || `/static-models/opensplat/${m.name}`;
+              return {
+                id: m.uid,
+                name: m.name,
+                modelUrl: /^https?:\/\//i.test(src) ? src : buildApiUrl(src),
+                format: 'ply',
+                fileSize: Math.round((m.size_mb || 0) * 1048576),
+                metaLine: `${m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters ?? '—'} 步 · ${Number(m.gaussian_count || 0).toLocaleString()} 高斯 · ${m.size_mb ?? '?'} MB`,
+              };
+            })
             .filter((m: LibItem) => !kw || m.name.toLowerCase().includes(kw));
           setItems(list);
         } else {

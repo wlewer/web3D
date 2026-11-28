@@ -1028,6 +1028,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // 不再依赖调用方手动传入 isRefine 布尔，避免两类任务逻辑错位。
   const startPolling = (uid?: string) => {
     if (!uid) return;
+    // 入口幂等清理：调用方可能忘记 stopPolling（新训练/续训/精修三处），
+    // 直接覆盖 pollRef 会让旧 interval 失联并重复回调。
+    if (pollRef.current) window.clearInterval(pollRef.current);
     runningTaskUidRef.current = uid; // ★ v2.53 记录实际运行 uid
     lastKnownUidRef.current = uid;   // ★ v2.60 兜底：保留最后已知运行 uid
     pollRef.current = window.setInterval(async () => {

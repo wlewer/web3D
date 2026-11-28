@@ -432,16 +432,19 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         const t = r.task || {};
         let type: string = t.task_type || (t.refine ? 'refine' : 'train');
         if (!t.task_type && !t.refine) {
-          // 后端无类型信息时，按文件名推断
+          // 后端无类型信息时：仅按精修命名/精修元数据判断，不能按“末尾含数字”推断
           const fn = (r.name || '').toLowerCase();
-          if (fn.startsWith('refine') || fn.startsWith('refined')) type = 'refine';
-          else if (/_\d+$/.test(fn) && /\d/.test(fn.split('_').pop() || '')) type = 'refine';
+          const meta = r.meta || {};
+          if (fn.startsWith('refine') || fn.startsWith('refined')
+            || meta.refine_source_ply || meta.refine_iters != null || meta.source_step != null) {
+            type = 'refine';
+          }
+        }
+        // 检查点优先标“检查点”（初训/精修都可能有中间检查点）
+        if (r.is_checkpoint) {
+          return <Tag color="orange" style={{ margin: 0 }}>📋 检查点</Tag>;
         }
         if (type === 'refine') {
-          // ★ 区分「精修最终模型」和「精修中间检查点」
-          if (r.is_checkpoint) {
-            return <Tag color="orange" style={{ margin: 0 }}>📋 检查点</Tag>;
-          }
           return <Tag color="purple" style={{ margin: 0 }}>⚡ 精修</Tag>;
         }
         return <Tag color="geekblue" style={{ margin: 0 }}>🎯 初训</Tag>;
