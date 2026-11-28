@@ -46,9 +46,10 @@ export function pickTrainEnrich(tr: OcProfileTrain, models: TrainedModelItem[]):
     if (s != null && Number.isFinite(s)) patch.iters = s;
   }
   if (tr.relOutliers == null) {
-    const rel = Number(m.meta?.quality?.rel_outliers);
+    const raw = m.meta?.quality?.rel_outliers;
+    const rel = raw == null || raw === '' ? undefined : Number(raw);
     // meta 存百分数（12.5），档案存小数（0.125）；展示端统一 ×100
-    if (Number.isFinite(rel)) patch.relOutliers = rel / 100;
+    if (rel != null && Number.isFinite(rel)) patch.relOutliers = rel / 100;
   }
   return patch;
 }

@@ -66,6 +66,11 @@ describe('pickTrainEnrich', () => {
     expect(pickTrainEnrich(tr({ relOutliers: 0.05 }), [model({ meta: { final_step: 3000, quality: { rel_outliers: 20 } } })]))
       .toEqual({ gauss: 149815, iters: 3000 });
   });
+  it('rel_outliers 为 null/空串时不写假 0', () => {
+    const base = tr({ gauss: 1, iters: 2 });
+    expect(pickTrainEnrich(base, [model({ meta: { quality: { rel_outliers: null } } })])).toEqual({});
+    expect(pickTrainEnrich(base, [model({ meta: { quality: { rel_outliers: '' } } })])).toEqual({});
+  });
   it('无匹配返回空补丁', () => {
     expect(pickTrainEnrich(tr(), [])).toEqual({});
   });
