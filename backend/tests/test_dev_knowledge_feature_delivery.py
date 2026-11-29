@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.dev_knowledge import DevItem, DevProject, DevRelation, DevTag
+from database.migrations import seed_dev_knowledge_gaussian as history_seed
 from database.migrations.add_dev_item_feature_key import INDEX_NAME, migrate
 from database.migrations.seed_dev_knowledge_features import seed
 
@@ -58,4 +59,32 @@ async def test_feature_seed_creates_catalog_once_without_duplicates(tmp_path):
         rows = (await db.execute(select(DevItem).where(DevItem.feature_key.is_not(None)))).scalars().all()
         assert {row.feature_key for row in rows} == {"orbit-capture", "gaussian-generation"}
         assert all(row.stage == "scope" for row in rows)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_fresh_feature_then_history_seed_closes_orbit_once(tmp_path, monkeypatch):
+    url = f"sqlite+aiosqlite:///{(tmp_path / 'fresh-closure.db').as_posix()}"
+    features = await seed(url)
+    assert features["created"] == 2
+    assert features["relations_added"] == 22
+
+    monkeypatch.setattr(history_seed.settings, "DATABASE_URL", url)
+    first = await history_seed.seed()
+    second = await history_seed.seed()
+    assert first["records"] == 44
+    assert first["feature_closure_updated"] is True
+    assert second["created"] == 0
+    assert second["updated"] == 0
+    assert second["feature_closure_updated"] is False
+
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as db:
+        orbit = (await db.execute(
+            select(DevItem).where(DevItem.feature_key == "orbit-capture")
+        )).scalar_one()
+        assert orbit.stage == "verify"
+        assert orbit.decision
+        assert (await db.execute(text("PRAGMA integrity_check"))).scalar_one() == "ok"
     await engine.dispose()

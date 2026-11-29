@@ -764,6 +764,43 @@ RECORDS = [
     ),
 ]
 
+ORBIT_FEATURE_CLOSURE = {
+    "key": "feature:orbit-capture",
+    "title": "3D/4D 环绕录制棚 · 功能开发闭环",
+    "decision": (
+        "录制能力采用 3D 静物环绕与 4D 固定多机位时间采样双模式：轨迹、层数与帧数共用纯函数真源；"
+        "自动取景使用有界低分辨率预检并与正式出帧分离；正式帧统一执行 1080p 短边硬门槛；"
+        "GPU 队列、读回、编码与缩略图等待全部接入可取消竞速和 generation token；"
+        "开拍参数冻结为单一快照，实际相机半径同步写入 metadata 与档案；"
+        "功能清单自动关联前端、API、数据模型、测试、文档和官方仓库，业务页徽标深链回本任务。"
+    ),
+    "consequences": (
+        "3DGS 自动取景、1080p 正式帧、取消与真实半径已有自动化和真实浏览器证据；"
+        "4D 表示固定多机位动态素材采集，不等于端到端 4DGS 训练验收；"
+        "真实 4D 预检、侧视触边、暂停取消和实际出帧按钮级复验仍未完成，因此阶段保持 verify。"
+    ),
+    "attempts": [
+        attempt("自动取景直接复用正式全分辨率 SSAA", "failed", "3DGS 开拍后相机十余秒不动，预检成本与正式训练画质被混在同一链路。"),
+        attempt("仅统一页面层数与导出估算", "failed", "仍存在 4D 继承 3D 半径、自校只看首机位和异步取消不完整等真源问题。"),
+        attempt("有界低分辨率预检 + 1080p 统一出口 + 跨机位最坏样本", "succeeded", "预检性能、正式帧分辨率和 4D 构图决策形成独立且可回归的边界。"),
+        attempt("可取消等待 + generation token + 同步开拍锁 + 实际半径真源", "succeeded", "在途 GPU/编码/缩略图等待可释放，迟到任务不污染下一帧，metadata 与档案使用实际位姿。"),
+        attempt("真实 4D 浏览器按钮级复验", "inconclusive", "当前内置浏览器缺少可交互视口，未执行 4D 预检、侧视触边、暂停取消和实际出帧复验。"),
+    ],
+    "evidence": [
+        evidence("录制模块全量回归", "test", "passed", "2026-11-29 orbit-capture 30 files / 214 tests passed，覆盖预检上限、1080p、4D 距离、在途取消和缩略图永不返回负向回归。", ".workbuddy/capture-quality-module-thumbnail-20261129.log"),
+        evidence("完整前端测试、类型检查与生产构建", "test", "passed", "2026-11-29 无并发负载复跑 145 files passed / 2 skipped、1364 tests passed / 11 skipped；tsc -b 与 Vite build 通过。", ".workbuddy/capture-quality-full-vitest-thumbnail-final-20261129.log"),
+        evidence("3DGS 真实浏览器 138/138", "test", "passed", "前轮真实浏览器确认预检反馈、约 9 秒进入正式帧并完成 138/138；本轮结构快照再次确认闭环徽标与开始录制控件存在。", f"{FRONT}/INTEGRATION.md"),
+        evidence("真实 4D 按钮级浏览器复验", "test", "inconclusive", "当前会话 Browser 面板未提供可交互视口，未执行按钮级验证，不能以单测替代。", f"{FRONT}/INTEGRATION.md"),
+        evidence("真实库菜单、资产与完整性审计", "document", "passed", "两个菜单为同级可见项；录制/高斯功能任务和六类资产存在；SQLite integrity_check=ok。", ".workbuddy/dev-knowledge-final-state-audit-20261129.json"),
+    ],
+    "relations": [
+        relation("预检性能与 1080p 标准", "item", item="capture-preflight-1080p", relation_type="related"),
+        relation("录制核心质量复审", "item", item="capture-quality-audit-five-fixes", relation_type="related"),
+        relation("录制生命周期与史册增量复审", "item", item="capture-quality-audit-lifecycle", relation_type="related"),
+    ],
+    "provenance": "依据 2026-11-29 当前源码、真实测试日志、3DGS 前轮浏览器证据和真实库审计；4D 真机边界保持未验证。",
+}
+
 OFFICIAL_REPOS = [
     ("spark", "Spark", "https://github.com/sparkjsdev/spark", "前端高斯渲染；当前锁定 2.2.0。", "spark-calibration"),
     ("opensplat", "OpenSplat", "https://github.com/pierotofy/OpenSplat", "3DGS 训练与 known_poses 扩展。", "known-poses-contract"),
@@ -860,12 +897,57 @@ async def append_missing_history(db, item_id: str, data: dict) -> int:
     return added
 
 
+async def seed_orbit_feature_closure(db, project: DevProject) -> bool:
+    """把已核验的录制历史汇总到自动功能任务；仅对未人工修订的 scope 任务推进到 verify。"""
+    row = (await db.execute(select(DevItem).where(
+        DevItem.feature_key == "orbit-capture"
+    ).options(
+        selectinload(DevItem.attempts), selectinload(DevItem.evidence),
+        selectinload(DevItem.relations), selectinload(DevItem.comments),
+    ))).scalar_one_or_none()
+    if row is None:
+        raise RuntimeError("请先执行 seed_dev_knowledge_features.py 创建 orbit-capture 功能任务")
+    if row.project_id != project.id:
+        raise ValueError("orbit-capture 功能任务不属于 orbit-gaussian 项目")
+
+    pristine_scope = row.stage == "scope" and not row.decision.strip() and not row.attempts and not row.evidence
+    added = await append_missing_history(db, row.id, ORBIT_FEATURE_CLOSURE)
+    changed = added > 0
+    if pristine_scope:
+        if not row.decision.strip():
+            row.decision = ORBIT_FEATURE_CLOSURE["decision"]
+            row.consequences = ORBIT_FEATURE_CLOSURE["consequences"]
+            changed = True
+        errors = stage_errors(row, "verify")
+        if errors:
+            raise ValueError(f"orbit-capture 功能闭环进入 verify 门禁失败: {errors}")
+        row.stage = "verify"
+        row.version += 1
+        db.add(DevActivity(
+            id=stable("feature:orbit-capture:activity:closure"),
+            item_id=row.id, event_type="feature_closure_seeded",
+            from_stage="scope", to_stage="verify", actor=ACTOR,
+            detail={
+                "seed_version": 2,
+                "attempt_count": len(ORBIT_FEATURE_CLOSURE["attempts"]),
+                "evidence_count": len(ORBIT_FEATURE_CLOSURE["evidence"]),
+                "unverified": "真实 4D 浏览器按钮级复验",
+            },
+        ))
+        changed = True
+    if changed:
+        row.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+    return changed
+
+
 async def seed() -> dict:
     engine = create_async_engine(settings.DATABASE_URL, echo=False)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     created = 0
     skipped = 0
     updated = 0
+    feature_closure_updated = False
     try:
         async with sessions() as db:
             project = (await db.execute(select(DevProject).where(DevProject.key == "orbit-gaussian"))).scalar_one_or_none()
@@ -954,15 +1036,17 @@ async def seed() -> dict:
                 if errors:
                     raise ValueError(f"导入后 {row.title} 门禁失败: {errors}")
 
-            if created or updated:
+            feature_closure_updated = await seed_orbit_feature_closure(db, project)
+
+            if created or updated or feature_closure_updated:
                 project.updated_at = datetime.now(timezone.utc)
                 db.add(AuditLog(
                     user_id=None, username=ACTOR, action="history_import",
                     target_type="dev_knowledge", target_id=str(project.id), target_name=project.name,
-                    status="success", detail=json.dumps({"created": created, "updated": updated, "skipped": skipped, "records": len(RECORDS)}, ensure_ascii=False),
+                    status="success", detail=json.dumps({"created": created, "updated": updated, "skipped": skipped, "records": len(RECORDS), "feature_closure_updated": feature_closure_updated}, ensure_ascii=False),
                 ))
             await db.commit()
-            summary = {"project": project.name, "records": len(RECORDS), "created": created, "updated": updated, "skipped": skipped}
+            summary = {"project": project.name, "records": len(RECORDS), "created": created, "updated": updated, "skipped": skipped, "feature_closure_updated": feature_closure_updated}
             log.info("历史经验导入完成: %s", summary)
             return summary
     finally:

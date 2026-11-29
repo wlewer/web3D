@@ -106,10 +106,10 @@
 
 - 入口：后台「任务管理 → 开发经验与规范」，路由 `/admin/dev-knowledge`，与「任务管理」菜单同级。
 - 能力：项目→标签→经验任务；四阶段 `scope/decision/verify/reuse`；试错、决策、验证证据、防范规范、代码/官方仓库/插件/测试/文档/经验互链；看板拖拽、列表、详情抽屉、乐观锁和审计。
-- 后端：新增 9 张 `dev_*` 表、14 个 `/api/v1/dev-knowledge/*` 路径；写操作要求 admin，阶段门禁在服务端强制执行。
+- 后端：新增 9 张 `dev_*` 实体表与 1 张标签关联表、25 个 `/api/v1/dev-knowledge/*` 路径模板/31 个操作；写操作要求 admin，阶段门禁在服务端强制执行。
 - 自动功能闭环：`dev_items.feature_key` 唯一绑定内置功能；版本化清单自动 provision 项目、标签、scope 任务和六类资产，业务页徽标双向深链；功能详情可直达所属项目全部历史经验，不被自动任务过滤割裂；同步只补缺失关联，不覆盖人工决策/试错/证据。
 - 决策保护：进入 verify/reuse 后修改已填写决策必须提交变更原因；活动轨迹保留修订前后内容。功能任务离开 scope 前六类资产必须齐全。
-- 历史：`seed_dev_knowledge_gaussian.py` 导入 44 条录制与生成高斯系列经验；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖历史。
+- 历史：`seed_dev_knowledge_gaussian.py` 导入 44 条录制与生成高斯系列经验，并把已核验的录制历史汇总到 `orbit-capture` 自动任务 KB-0047（5 次试错、5 条证据、3 条历史关联，阶段 `verify`）；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖人工决策或阶段。
 - 设计参考：Plane 的任务流动、Backstage 软件资产目录/TechDocs、ADR 决策历史；只借鉴设计模式，未整套引入外部平台。
 - 完整表/字段/接口/部署/回滚见 [DB-CHANGES.md](./DB-CHANGES.md) §9；新增功能如何接入清单、开发阶段如何留痕见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
 - 当前验证：2026-11-26 推送后聚焦后端 API+种子+功能闭环组合 22 passed（含六类 `asset_kind` 门禁逐项负对照）、开发经验界面 16 passed、类型检查通过、生产构建 13.53s 通过；真实 Edge final25 完整验收通过（两个徽标真实点击、各 11 条资产、项目历史 43 卡片/四列、清单幂等同步、取消决策修订不改库、API/运行时错误 0）；22 项需求逐项审计通过。完整前端 1313 passed、11 skipped、1 failed（既有 pointCloudSkeleton 双射测试 120 秒超时，2 个 worker RPC 超时）；全量后端收集有 known_poses 与 _rank_provider 两个既有错误。上述全量缺口未修复，不宣称全量通过。
@@ -133,4 +133,5 @@
 - **质量门禁**：`tsc -b` 通过；本次 5 个修改文件 ESLint **0 error**（15 条既有 React Hook warning）；Vite production build 46.30s 通过。最终无并发负载完整前端 **145 files passed / 2 skipped，1364 tests passed / 11 skipped**，耗时 112.64s，原始日志已留存，未调整测试阈值。此前并发运行中 `App` 导入测试曾触发 120s 超时，单文件正对照 68.14s 通过，空载复跑通过；不把负载超时写成源码通过证据。全量 Lint 的 2 个 error 位于既有 `_patch-scenejson.mjs` 与 `answerCache.ts`，不在本次修改范围。
 - **浏览器边界**：当前会话 Browser 面板未提供可交互视口，本轮 4D 按钮级复验（预检文案、侧视触边、暂停取消、输出参数实帧）未执行，记 **inconclusive**；前轮 3DGS 138/138 浏览器结果仅作为上一版证据，不冒充本轮 4D 证据。
 - **经验史册**：保留首轮 `capture-quality-audit-five-fixes` 历史不覆写，`capture-quality-audit-lifecycle` 记录第二/三轮及种子增量修复共 14 次试错、8 条证据与 8 类关联；三条质量记录合计 22 次试错、16 条证据、18 条关联。种子只按稳定 UUID 追加缺失子记录，真实库人工字段核对不变、首次 `updated=1/skipped=43`、复跑 `updated=0/skipped=44`、`integrity_check=ok`；三条阶段均为 `verify`，真实浏览器项明确为 inconclusive。
+- **自动功能任务补闭环**：KB-0047 汇总 5 次试错、5 条证据（4 passed/1 inconclusive）与 3 条质量历史关联，进入 `verify`；仅原本未人工修订的 `scope` 任务自动推进，真实库除该任务 decision/consequences/stage 外零人工字段变化。首轮 `feature_closure_updated=true`、复跑 false；证据见 `.workbuddy/dev-knowledge-orbit-feature-closure-state-20261129.json`。
 - **回滚**：回退上述前端文件与种子脚本即可；业务数据库无 schema 变更。若要移除本地新增经验记录，先按稳定 UUID 备份对应 `dev_items` 及子表，不得直接删除整项目或既有历史。

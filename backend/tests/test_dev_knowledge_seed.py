@@ -3,9 +3,12 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
 from app.models.dev_knowledge import DevAttempt, DevEvidence, DevItem, DevProject
 from app.services.dev_knowledge import STAGES, stage_errors
+from app.services.dev_knowledge_catalog import FEATURE_MANIFESTS
+from app.services.dev_knowledge_features import sync_features
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -124,6 +127,71 @@ async def test_incremental_seed_only_appends_missing_children_and_is_idempotent(
     assert [child.title for child in loaded.evidence] == ["新增证据"]
     assert len(loaded.comments) == 1
     assert stage_errors(loaded, "verify") == []
+
+
+@pytest.mark.asyncio
+async def test_orbit_feature_closure_imports_real_history_once(db_session):
+    await sync_features(db_session, [FEATURE_MANIFESTS["orbit-capture"]], "feature-test")
+    project = (await db_session.execute(
+        select(DevProject).where(DevProject.key == "orbit-gaussian")
+    )).scalar_one()
+    for key in ("capture-preflight-1080p", "capture-quality-audit-five-fixes", "capture-quality-audit-lifecycle"):
+        db_session.add(DevItem(
+            id=seed.stable(f"item:{key}"), project_id=project.id,
+            title=key, kind="postmortem", context="背景", acceptance_criteria="口径",
+        ))
+    await db_session.flush()
+    row = (await db_session.execute(
+        select(DevItem).where(DevItem.feature_key == "orbit-capture")
+    )).scalar_one()
+    original_title = row.title
+    original_context = row.context
+
+    assert await seed.seed_orbit_feature_closure(db_session, project) is True
+    loaded = await seed.load_item(db_session, row.id)
+    assert loaded.stage == "verify"
+    assert loaded.decision == seed.ORBIT_FEATURE_CLOSURE["decision"]
+    assert loaded.title == original_title
+    assert loaded.context == original_context
+    assert len(loaded.attempts) == 5
+    assert len(loaded.evidence) == 5
+    assert sum(item.result == "passed" for item in loaded.evidence) == 4
+    assert any(item.result == "inconclusive" and "4D" in item.title for item in loaded.evidence)
+    assert len(loaded.relations) == 14
+    assert stage_errors(loaded, "verify") == []
+    assert await seed.seed_orbit_feature_closure(db_session, project) is False
+    await db_session.refresh(loaded, ["attempts", "evidence", "relations"])
+    assert len(loaded.attempts) == 5
+    assert len(loaded.evidence) == 5
+    assert len(loaded.relations) == 14
+
+
+@pytest.mark.asyncio
+async def test_orbit_feature_closure_does_not_override_human_decision_or_stage(db_session):
+    await sync_features(db_session, [FEATURE_MANIFESTS["orbit-capture"]], "feature-test")
+    project = (await db_session.execute(
+        select(DevProject).where(DevProject.key == "orbit-gaussian")
+    )).scalar_one()
+    for key in ("capture-preflight-1080p", "capture-quality-audit-five-fixes", "capture-quality-audit-lifecycle"):
+        db_session.add(DevItem(
+            id=seed.stable(f"item:{key}"), project_id=project.id,
+            title=key, kind="postmortem", context="背景", acceptance_criteria="口径",
+        ))
+    row = (await db_session.execute(
+        select(DevItem).where(DevItem.feature_key == "orbit-capture")
+    )).scalar_one()
+    row.title = "人工修订标题"
+    row.decision = "人工确认决策"
+    row.owner = "human"
+    await db_session.flush()
+
+    assert await seed.seed_orbit_feature_closure(db_session, project) is True
+    loaded = await seed.load_item(db_session, row.id)
+    assert loaded.stage == "scope"
+    assert loaded.title == "人工修订标题"
+    assert loaded.decision == "人工确认决策"
+    assert loaded.owner == "human"
+    assert len(loaded.attempts) == 5
 
 
 def test_every_seed_stage_passes_the_real_server_gate():
