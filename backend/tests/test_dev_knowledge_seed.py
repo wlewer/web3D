@@ -213,7 +213,7 @@ def test_module_history_is_stable_complete_and_passes_real_gate():
     previous = module_seed.RECORDS[2]
     assert final["failure_facts"] and final["root_cause"]
     assert final["prevention_rule"] and final["prevention_check"]
-    assert len(final["attempts"]) >= 14
+    assert len(final["attempts"]) >= 18
     assert {row["approach"] for row in final["attempts"]} >= {
         "仅在 feature 深链中设置 selectedId",
         "按 tr 总数和 tr:first-child 操作清单",
@@ -224,9 +224,15 @@ def test_module_history_is_stable_complete_and_passes_real_gate():
         "将长审计落盘为独立 Python 脚本后执行并保留 JSON",
         "未先确认测试解释器、工作目录与日志编码",
         "按既往日志锁定 .venv312 并用独立 UTF-8 脚本核对种子",
+        "补记：仅以资产数量判断自动功能任务已闭环",
+        "补记：把真实录制历史幂等汇总到功能任务",
+        "补记：用 replace_all 替换通用 dispose 尾锚点",
+        "补记：补全新库部署顺序与人工字段保护回归",
     }
     assert any(row["title"] == "推送后需求逐项审计" and row["result"] == "passed" for row in final["evidence"])
     assert any(row["title"] == "真实库模块史册追加与幂等" and row["result"] == "passed" for row in final["evidence"])
+    assert any(row["title"] == "自动功能任务真实库闭环" and row["result"] == "passed" for row in final["evidence"])
+    assert any(row["title"] == "当前完成审计与浏览器边界" and row["result"] == "inconclusive" for row in final["evidence"])
     assert any(row["approach"] == "补记：纠正业务徽标遮挡根因" for row in previous["attempts"])
     screenshot = [row for row in previous["evidence"] if row["kind"] == "screenshot"]
     assert any(row["title"] == "最终列表纯视觉截图" and row["result"] == "passed" for row in screenshot)
