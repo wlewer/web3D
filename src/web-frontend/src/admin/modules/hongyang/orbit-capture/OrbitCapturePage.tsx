@@ -44,6 +44,7 @@ import { fetchRemoteState, pushRemoteState, type RemoteState } from './core/remo
 import { useOrbitT } from './i18n';
 import { ocFail, ocSoft } from './core/diagnostics';
 import { loadLocks, saveLocks } from './core/locks';
+import { normalizeCaptureHeight } from './core/resolution';
 import './OrbitCapturePage.css';
 
 /** 视口可渲染的模型文件扩展名（与手动上传 accept 一致；.ply 有歧义，尊重用户类型选择再自动纠正） */
@@ -68,9 +69,8 @@ const DEFAULT_OPTIONS: CaptureOptions = {
   hideGridOnCapture: true,
   lighting: { ambient: 1, key: 1 },
   aspect: '16:9',
-  // ★ §38 P1：默认出帧分辨率 720p → 1080p 高清（「只往上不往下」）。
-  //   行业训练素材常见 800p 起步，1080p 是上沿且无损 PNG 不伤画质；
-  //   三档预设 SD720/HD1080/4K2160 仍可在录制弹框手动选，DEFAULT_REC.height 自动跟随此值。
+  // ★ 训练素材硬门槛：默认且最低 1080p（竖屏为 1080×1920），只允许往 4K 升。
+  //   统一钳制在 core/resolution.ts，UI、旧会话、档案套用与直接调用都不能绕过。
   captureHeight: 1080,
   fovDeg: 50,
 };
@@ -268,7 +268,7 @@ export function OrbitCapturePage() {
   const [previewing, setPreviewing] = useState(false);
   const [recording, setRecording] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [progress, setProgress] = useState({ done: 0, total: 0, startedAt: 0, el: 0, az: 0, moment: 0, moments: 0 });
+  const [progress, setProgress] = useState({ done: 0, total: 0, startedAt: 0, el: 0, az: 0, moment: 0, moments: 0, preflight: false });
   const [frames, setFrames] = useState<CapturedFrame[]>([]);
   /** 帧的权威引用：替换批次时先 revoke 上一批缩略图 objectURL，避免 4K 批次内存泄漏 */
   const framesRef = useRef<CapturedFrame[]>([]);
@@ -460,7 +460,7 @@ export function OrbitCapturePage() {
 
       // 输出类训练默认：1080p / PNG / 不透明 / 纯黑背景 / 训练灯光；用户改过的字段已锁定
       const outDefaults: Partial<CaptureOptions> = {
-        captureHeight: 1080, format: 'png', background: '#000000', transparent: false,
+        captureHeight: normalizeCaptureHeight(options.aspect, 1080), format: 'png', background: '#000000', transparent: false,
       };
       const outPatch: Partial<CaptureOptions> = {};
       for (const [k, v] of Object.entries(outDefaults)) {
@@ -1117,6 +1117,8 @@ export function OrbitCapturePage() {
 
   const startRigCapture = useCallback(async (rec: RecSettings) => {
     if (recording) return;
+    rec = { ...rec, height: normalizeCaptureHeight(rec.aspect, rec.height) };
+    recSettingsRef.current = rec;
     ensureTrainingLightForCapture();
     const vp = viewportRef.current;
     if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
@@ -1156,7 +1158,7 @@ export function OrbitCapturePage() {
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
-    setProgress({ done: 0, total: plan.frames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: plan.moments });
+    setProgress({ done: 0, total: plan.frames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: plan.moments, preflight: false });
     setTransformMode('none');
     vp.setTransformMode('none');
     setPanelCollapsed(true);
@@ -1196,7 +1198,7 @@ export function OrbitCapturePage() {
             el: info.pose.elevationDeg, az: info.pose.azimuthDeg,
             // ★ 4D 录制中把「当前时刻」显式显示出来：主画布上模型姿态随时刻变化是
             //   时间推进（真 4D 的必要条件），不是"模型乱跳"（用户实测反馈）
-            moment: info.moment + 1, moments: plan.moments,
+            moment: info.moment + 1, moments: plan.moments, preflight: false,
           });
         },
       });
@@ -1306,7 +1308,9 @@ export function OrbitCapturePage() {
     if (!vp?.hasModel()) { message.warning(t('msg.noModel')); return; }
     const b = vp.getBounds();
     if (!b) { message.error(t('msg.noModel')); return; }
+    if (rec) rec = { ...rec, height: normalizeCaptureHeight(rec.aspect, rec.height) };
     const effOpts: CaptureOptions = { ...options, ...override };
+    effOpts.captureHeight = normalizeCaptureHeight(effOpts.aspect, effOpts.captureHeight);
     // ★ §56：trajOverride 让"一键修正取景后重录"用新参数出帧，绕开 React state 异步闭包
     const effTraj = trajOverride ?? traj;
     // 开拍前就告知截断（与 4D 的 plan.truncated 同口径），而不是拍完才提示
@@ -1319,7 +1323,7 @@ export function OrbitCapturePage() {
     captureConfigRef.current = {
       traj: { ...effTraj },
       options: { ...effOpts, lighting: options.lighting ? { ...options.lighting } : undefined },
-      rec: JSON.parse(JSON.stringify(recSettingsRef.current)) as Record<string, unknown>,
+      rec: JSON.parse(JSON.stringify(rec ?? recSettingsRef.current)) as Record<string, unknown>,
       recMode: rec?.mode ?? recMode,
       gridOn,
       boundsRadius: b.radius,
@@ -1331,7 +1335,7 @@ export function OrbitCapturePage() {
     setRecording(true);
     setPaused(false);
     replaceFrames([]);
-    setProgress({ done: 0, total: estFrames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: 0 });
+    setProgress({ done: 0, total: estFrames, startedAt: progressStartedAtRef.current, el: 0, az: 0, moment: 0, moments: 0, preflight: false });
     // 录制前收起变换手柄（手柄本身拍摄时也会隐藏，这里一并复位交互状态）
     setTransformMode('none');
     vp.setTransformMode('none');
@@ -1363,6 +1367,13 @@ export function OrbitCapturePage() {
           lastRetargetRef.current = { factor: info.factor, cover0: info.cover0, cover1: info.cover1, mode: '3dgs' };
           message.info(t('msg.autoFrame', { v: Math.round(info.cover1 * 100) }));
         },
+        onPreflight: (pose, index) => {
+          // 预检也移动蓝色采集相机；观察相机仍固定，避免把“自动取景”误判为卡死
+          vp.setTrajectoryCursor(index);
+          setProgress((prev) => ({
+            ...prev, preflight: true, el: pose.elevationDeg, az: pose.azimuthDeg,
+          }));
+        },
         onProgress: (done, total, pose) => {
           const times = frameTimesRef.current;
           times.push(Date.now());
@@ -1370,7 +1381,7 @@ export function OrbitCapturePage() {
           setProgress({
             done, total, startedAt: progressStartedAtRef.current,
             el: pose?.elevationDeg ?? 0, az: pose?.azimuthDeg ?? 0,
-            moment: 0, moments: 0,
+            moment: 0, moments: 0, preflight: false,
           });
           vp.setTrajectoryProgress(done); // 蓝色已执行机位 + 采集相机跟随
         },
@@ -1500,8 +1511,12 @@ export function OrbitCapturePage() {
   const changeAspect = useCallback((a: AspectRatio, lock = true) => {
     if (recording) return;
     if (lock) lockFramingFields(['aspect']); // 用户手动切画幅 → 锁定，推荐不再改
-    setOptionsState((s) => ({ ...s, aspect: a }));
-    recSettingsRef.current = { ...recSettingsRef.current, aspect: a };
+    setOptionsState((s) => ({ ...s, aspect: a, captureHeight: normalizeCaptureHeight(a, s.captureHeight) }));
+    recSettingsRef.current = {
+      ...recSettingsRef.current,
+      aspect: a,
+      height: normalizeCaptureHeight(a, recSettingsRef.current.height),
+    };
     setTimeout(persistSession, 0);
   }, [recording, persistSession, lockFramingFields]);
 
@@ -1645,6 +1660,7 @@ export function OrbitCapturePage() {
 
   /** ★ 弹框保存：写入参数快照 + 同步全局选项，关闭弹框后等待用户点「开始录制」 */
   const onRecSave = useCallback((s: RecSettings) => {
+    s = { ...s, height: normalizeCaptureHeight(s.aspect, s.height) };
     const prev = recSettingsRef.current;
     // 弹框保存 = 用户显式决策：变化过的输出/4D 字段加入锁定，后续新模型自动填不覆盖
     const outMap: [keyof RecSettings, string][] = [
@@ -2273,6 +2289,7 @@ export function OrbitCapturePage() {
         el={progress.el}
         az={progress.az}
         momentText={progress.moments > 0 ? t('bar.moment', { m: progress.moment, n: progress.moments }) : ''}
+        statusText={recording && progress.preflight ? t('bar.preflight') : undefined}
         onOpenFrames={() => setDrawerOpen(true)}
         t={t}
       />

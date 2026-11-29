@@ -19,6 +19,7 @@ import type { FramingSuggestion, ShapeOverride } from './core/framingPreset';
 import type { CoverageGrid } from './core/coverage';
 import type { TabKey } from './Chrome';
 import { DEFAULT_VIZ_SETTINGS, type OcVizSettings } from './core/vizSettings';
+import { MAX_CAPTURE_HEIGHT, minCaptureHeight, normalizeCaptureHeight } from './core/resolution';
 
 interface PanelProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
@@ -965,8 +966,8 @@ function OutputPanel(p: PanelProps) {
       </Field>
       {/* 画幅入口：顶胶囊快捷切换 + 录制弹框 pills，双写同一真源（§33）；此处显示联动结果 */}
       <Field label={t('output.height')}>
-        <InputNumber min={256} max={4096} step={64} value={options.captureHeight} style={{ width: '100%' }}
-          onChange={(v) => setOptions({ captureHeight: v ?? 1080 })} />
+        <InputNumber min={minCaptureHeight(options.aspect)} max={MAX_CAPTURE_HEIGHT} step={1} value={options.captureHeight} style={{ width: '100%' }}
+          onChange={(v) => setOptions({ captureHeight: normalizeCaptureHeight(options.aspect, v ?? 1080) })} />
       </Field>
       <Divider style={{ margin: '12px 0' }} />
       <Button type="primary" block icon={<DownloadOutlined />} loading={packaging} onClick={onDownloadZip}>

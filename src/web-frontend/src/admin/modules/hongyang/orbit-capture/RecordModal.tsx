@@ -31,6 +31,7 @@ import { clipCoverageAt, defaultMotion, MOTION_BOB_OPTIONS, MOTION_SPIN_OPTIONS,
 import { suggestFraming } from './core/framingPreset';
 import { aspectNum } from './core/trajectory';
 import { ocPopupContainer } from './core/portal';
+import { normalizeCaptureHeight } from './core/resolution';
 
 export type RecOutput = 'frames' | 'dataset';
 /** 录制模式：3DGS 静态环绕 / 4DGS 多机位时序 */
@@ -64,7 +65,6 @@ export interface RecSettings {
 }
 
 const QUALITIES: { key: string; tKey: string; height: number; portraitOnly?: boolean }[] = [
-  { key: 'sd', tKey: 'rec.qSD', height: 720 },
   { key: 'hd', tKey: 'rec.qHD', height: 1080 },
   { key: 'uhd', tKey: 'rec.q4K', height: 2160 },
   // 9:16 竖屏的真正 1080p：1920 高 × 1080 宽（1080 高只会得到 608×1080）
@@ -769,10 +769,12 @@ function RigPanel({
 }
 
 export function RecordModal({ open, estFrames, options, initial, videoSupport, motions, bounds, onClose, onSave, t }: Props) {
+  const restoredAspect = initial?.aspect ?? options.aspect;
+  const restoredHeight = normalizeCaptureHeight(restoredAspect, initial?.height ?? options.captureHeight);
   const [mode, setMode] = useState<RecMode>(initial?.mode ?? '3dgs');
   const [output, setOutput] = useState<RecOutput>(initial?.output ?? 'frames');
-  const [height, setHeight] = useState(initial?.height ?? options.captureHeight);
-  const [aspect, setAspect] = useState<AspectRatio>(initial?.aspect ?? options.aspect);
+  const [height, setHeight] = useState(restoredHeight);
+  const [aspect, setAspect] = useState<AspectRatio>(restoredAspect);
   const [format, setFormat] = useState<'png' | 'jpeg'>(initial?.format ?? options.format ?? 'png');
   const [fps, setFps] = useState(initial?.fps ?? options.fps ?? 30);
   const [video, setVideo] = useState(initial?.video ?? false);
@@ -789,7 +791,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
     if (!open) return;
     setMode(initial?.mode ?? '3dgs');
     setOutput(initial?.output ?? 'frames');
-    setHeight(initial?.height ?? options.captureHeight);
+    setHeight(normalizeCaptureHeight(initial?.aspect ?? options.aspect, initial?.height ?? options.captureHeight));
     setAspect(initial?.aspect ?? options.aspect);
     setFormat(initial?.format ?? options.format ?? 'png');
     setFps(initial?.fps ?? options.fps ?? 30);
@@ -822,7 +824,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
 
   const submit = () => {
     onSave({
-      mode, output, height, aspect, format, fps, video,
+      mode, output, height: normalizeCaptureHeight(aspect, height), aspect, format, fps, video,
       transparent: transparent && format === 'png',
       rig,
       motion,
@@ -906,9 +908,10 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                   {ASPECTS.map((a) => (
                     <Pill key={a} active={aspect === a} onClick={() => {
                       setAspect(a);
-                      // 竖屏切到真正 1080p 高度；切回横屏恢复 1080 高
+                      // 竖屏必须达到 1080×1920；切回横屏/方图时恢复 1080 高。
                       if (a === '9:16' && height === 1080) setHeight(1920);
-                      if (a !== '9:16' && height === 1920) setHeight(1080);
+                      else if (a !== '9:16' && height === 1920) setHeight(1080);
+                      else setHeight((h) => normalizeCaptureHeight(a, h));
                     }}>{a}</Pill>
                   ))}
                 </div>

@@ -60,14 +60,23 @@ describe('持久化快照字段校验', () => {
     expect(sanitizeRecLike({ mode: '4dgs', motion: { source: 'bad' } })).toBeNull();
   });
 
-  it('Options：无关键字段拒绝；合法数值保留', () => {
+  it('Options：无关键字段拒绝；旧 720p 竖屏自动提升到 1080×1920', () => {
     expect(sanitizeOptions({})).toBeNull();
     const o = sanitizeOptions({ captureHeight: 720, aspect: '9:16', format: 'jpeg', fovDeg: 50, background: '#000' })!;
-    expect(o.captureHeight).toBe(720);
+    expect(o.captureHeight).toBe(1920);
     expect(o.aspect).toBe('9:16');
     expect(o.format).toBe('jpeg');
     expect(o.fovDeg).toBe(50);
     expect(o.background).toBe('#000');
+  });
+
+  it('Rec：旧 720p 会话按画幅提升，横屏到 1080、竖屏到 1920', () => {
+    const base = {
+      mode: '3dgs', rig: { layout: 'dome', cameraCount: 8, cameras: [] },
+      motion: { source: 'static' }, height: 720,
+    };
+    expect(sanitizeRecLike({ ...base, aspect: '16:9' })!.height).toBe(1080);
+    expect(sanitizeRecLike({ ...base, aspect: '9:16' })!.height).toBe(1920);
   });
 
   it('Motion：未知来源拒绝', () => {

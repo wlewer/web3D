@@ -5,12 +5,26 @@ import { planTrajectory, aspectNum, orbitDistance, scalePoseDistance } from './t
 import { RIG_MAX_FRAMES } from './rig';
 import { analyzeBitmap, QUALITY, isTallAsset } from './quality';
 import type { CaptureViewportHandle } from '../CaptureViewport';
+import { normalizeCaptureHeight } from './resolution';
 
-/** 由画幅 + 每帧高度推导输出像素尺寸（宽度按画幅自动推导） */
+/** 由画幅 + 每帧高度推导输出像素尺寸；正式出帧统一执行 1080p 短边下限。 */
 export function aspectDims(aspect: AspectRatio, height: number): { w: number; h: number } {
-  if (aspect === '1:1') return { w: height, h: height };
-  if (aspect === '9:16') return { w: Math.round((height * 9) / 16), h: height };
-  return { w: Math.round((height * 16) / 9), h: height }; // 16:9
+  const h = normalizeCaptureHeight(aspect, height);
+  if (aspect === '1:1') return { w: h, h };
+  if (aspect === '9:16') return { w: Math.round((h * 9) / 16), h };
+  return { w: Math.round((h * 16) / 9), h }; // 16:9
+}
+
+/**
+ * 自动取景预检尺寸：只看覆盖率/触边，不看清晰度，按长边 320px 采样即可。
+ * 旧实现沿用正式 1080p + SSAA 2×，首帧前会先渲染 12 张 4K 级画面，低端机器可停滞十多秒。
+ */
+export function probeDims(out: { w: number; h: number }, maxLongEdge = 320): { w: number; h: number } {
+  const scale = Math.min(1, maxLongEdge / Math.max(out.w, out.h));
+  return {
+    w: Math.max(1, Math.round(out.w * scale)),
+    h: Math.max(1, Math.round(out.h * scale)),
+  };
 }
 
 /** 帧数硬上限：防止 4K × 上千帧把浏览器打爆（超限自动停止并保留已拍帧） */
@@ -69,6 +83,8 @@ export interface RunCaptureArgs {
   autoFrame?: boolean;
   /** 修正回调（页面出 toast，说明"实测 x% → 已把距离修正到 y%"） */
   onRetarget?: (info: { cover0: number; cover1: number; factor: number }) => void;
+  /** 自动取景预检进度：页面据此移动蓝色采集相机，并显示预检阶段 */
+  onPreflight?: (pose: CameraPose, index: number, total: number) => void;
   onProgress?: (done: number, total: number, current?: CameraPose) => void;
   signal?: CaptureSignal;
 }
@@ -142,10 +158,11 @@ export function pickProbeIndices(poses: CameraPose[], maxProbes = 12): number[] 
 
 /** 执行完整抽帧流程，返回帧列表（按序号）。 */
 export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]> {
-  const { viewport, bounds, config, options, onProgress, signal, onRetarget } = args;
+  const { viewport, bounds, config, options, onProgress, signal, onRetarget, onPreflight } = args;
   const autoFrame = args.autoFrame !== false;
   const poses0 = planTrajectory(bounds, config);
   const out = aspectDims(options.aspect, options.captureHeight);
+  const probeOut = probeDims(out);
   // ★ 全貌安全距离 × 用户距离系数（竖幅 9:16 视野最窄 → 自动拉最远；滑杆 >1 再拉远）
   const fov = options.fovDeg ?? 50;
   const useDist = orbitDistance(bounds, config, fov, aspectNum(options.aspect));
@@ -155,16 +172,17 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
   const frames: CapturedFrame[] = [];
   const ext = options.format === 'jpeg' ? 'jpg' : 'png';
 
-  /** 预检：只出帧 + 质检，不留缩略图（自动取景用，避免每步多花一次 JPEG 编码） */
+  /** 预检：低分辨率出帧 + 质检，不留缩略图；正式输出仍保持用户选定的全分辨率 */
   const probe = async (pose: CameraPose) => {
     const blob = await viewport.captureFrame(pose, {
       background: options.background,
       hideGrid: options.hideGridOnCapture,
-      width: out.w,
-      height: out.h,
+      width: probeOut.w,
+      height: probeOut.h,
       format: options.format,
       transparent: options.transparent,
       fov,
+      ssaa: false,
     });
     const bmp = await createImageBitmap(blob);
     const q = analyzeBitmap(bmp, options.background, !!options.transparent);
@@ -190,7 +208,13 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
     for (let k = 0; k <= AUTO_MAX_STEPS; k++) {
       let edgeWorst = 0;
       let coverMin = 1;
-      for (const idx of idxs) {
+      for (let probeIndex = 0; probeIndex < idxs.length; probeIndex++) {
+        while (signal?.paused && !signal.cancelled) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+        if (signal?.cancelled) return frames;
+        const idx = idxs[probeIndex];
+        onPreflight?.(poses[idx], idx, idxs.length);
         // eslint-disable-next-line no-await-in-loop
         const q = await probe(poses[idx]);
         edgeWorst = Math.max(edgeWorst, q.edgeTouch);

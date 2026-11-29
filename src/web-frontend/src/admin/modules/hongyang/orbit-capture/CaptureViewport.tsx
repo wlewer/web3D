@@ -87,6 +87,8 @@ export interface CaptureViewportHandle {
   showTrajectoryViz: (poses: CameraPose[], rings?: [number, number, number][][]) => void;
   /** 已拍机位高亮：前 done 个点标成蓝色，并把蓝色采集相机移到当前执行机位 */
   setTrajectoryProgress: (done: number) => void;
+  /** 预检阶段只移动蓝色采集相机，不把采样点误标成“已出帧” */
+  setTrajectoryCursor: (poseIndex: number) => void;
   /**
    * ★ 4D 固定机位阵列可视化：把 N 台相机**全部摆出来并固定**（每台一个机身 + 视锥）。
    * 与 3DGS 的「一条环绕轨迹 + 一台飞行相机」是两套语义：
@@ -1641,6 +1643,10 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (p) (p.geometry as THREE.BufferGeometry).setDrawRange(0, n);
       // 当前执行机位：蓝色采集相机跟着走（不动观察相机 → 模型始终居中静止）
       moveRigTo(n > 0 ? vizPosesRef.current[n - 1] : undefined);
+    },
+    setTrajectoryCursor(poseIndex: number) {
+      const i = Math.max(0, Math.min(vizPosesRef.current.length - 1, Math.floor(poseIndex)));
+      moveRigTo(vizPosesRef.current[i]);
     },
     /** ★ 红外感应模式开关：开启后画布可点击机位查看拍摄范围；关闭时清除高亮 */
     setIrMode(on: boolean) {
