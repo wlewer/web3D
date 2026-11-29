@@ -23,6 +23,7 @@ import { captureDistance } from './core/trajectory';
 import { ocSoft, ocFail } from './core/diagnostics';
 import { loadVizSettings, type OcVizSettings } from './core/vizSettings';
 import { downsampleSrgb2x } from './core/supersample';
+import { waitForCaptureTask } from './core/extractor';
 
 /** 设置里的 hex 字符串 → THREE.Color（容错：解析不出回退默认色） */
 function vizColor(hex: string, fallback: number): THREE.Color {
@@ -127,13 +128,15 @@ export interface CaptureViewportHandle {
   setSuspended: (v: boolean) => void;
   /** 诊断/回归：观察相机是否可交互 + 当前位置（验证录制期间第三人称仍可自由拖拽） */
   getViewState: () => { enabled: boolean; position: [number, number, number] };
-  /** 抽一帧：用独立出帧相机渲染，直接返回 Blob（不走 base64 dataURL） */
+  /** 抽一帧：用独立出帧相机渲染，直接返回 Blob（不走 base64 dataURL）；取消中的在途帧返回 null */
   captureFrame: (pose: CameraPose, opts: {
     background?: string; hideGrid?: boolean; width?: number; height?: number;
     format?: 'png' | 'jpeg'; transparent?: boolean; fov?: number;
     /** Q1 真超采样：默认开（≤2.5MP 自动 2×）；显式 false 用于 A/B 对比探针 */
     ssaa?: boolean;
-  }) => Promise<Blob>;
+    /** 取消令牌：在 GPU 队列、像素读回、编码与观察重绘节点检查，不把在途帧混入素材 */
+    signal?: { cancelled: boolean };
+  }) => Promise<Blob | null>;
   /** 第三人称预览：观察相机不动，只让蓝色采集相机沿轨迹绕模型飞 */
   playPreview: (poses: CameraPose[], fps?: number) => void;
   stopPreview: () => void;
@@ -628,6 +631,7 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
   const modelIsGaussianRef = useRef(false);
   const renderingLockRef = useRef(false); // 帧同步锁：防 spark.update() 异步堆积耗尽累加器池（SparkViewer 同款防护）
   const sparkQueueRef = useRef<Promise<void>>(Promise.resolve()); // Spark 渲染串行队列（animate 与 captureFrame 共用）
+  const captureGenerationRef = useRef(0); // 取消/新采集使迟到 GPU 任务失效，避免污染下一帧
   const suspendRef = useRef(false); // 抽帧挂起：实时渲染让位给 captureFrame
   // ★ 离屏出帧（修复「录制时屏幕被拍照闪烁遮挡」）：出帧画面画进 RT，可见 canvas 全程只画观察相机
   const captureRTRef = useRef<THREE.WebGLRenderTarget | null>(null);
@@ -1840,9 +1844,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         running: action?.isRunning() ?? false,
       };
     },
-    async captureFrame(pose: CameraPose, opts): Promise<Blob> {
-      // ★ 只用出帧相机；观察相机（第三人称）完全不受影响
-      const cam = captureCameraRef.current;
+    async captureFrame(pose: CameraPose, opts): Promise<Blob | null> {
+      const generation = ++captureGenerationRef.current;
+      const isCurrent = () => !opts.signal?.cancelled && captureGenerationRef.current === generation;
+      if (!isCurrent()) return null;
+      // ★ 只用出帧相机；观察相机（第三人称）完全不受影响。
+      //   每帧克隆相机，取消后迟到的 Spark 任务不会读到下一帧改写的 pose/FOV。
+      const cam = captureCameraRef.current?.clone();
       const r = rendererRef.current;
       const sc = sceneRef.current;
       if (!cam || !r || !sc) throw new Error('viewport not ready');
@@ -1922,7 +1930,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       const rw = ssaa ? Math.round(w * 2) : Math.round(w);
       const rh = ssaa ? Math.round(h * 2) : Math.round(h);
       let rt = captureRTRef.current;
-      if (rt && (rt.width !== rw || rt.height !== rh)) { rt.dispose(); rt = null; captureRTRef.current = null; }
+      if (rt && (rt.width !== rw || rt.height !== rh)) {
+        const stale = rt;
+        rt = null;
+        captureRTRef.current = null;
+        // 取消后的旧 Spark 任务可能仍持有这个 RT；等串行队列真正空闲再释放，避免新尺寸帧 dispose 在途资源。
+        void sparkQueueRef.current.then(() => stale.dispose(), () => stale.dispose());
+      }
       if (!rt) {
         // ★ §38 P0：离屏出帧开 MSAA 抗锯齿（画质只往上、不往下）。
         //   观察画布 antialias:true，但出帧 RT 原本 samples=0 → 导出的帧反而有锯齿；
@@ -1947,15 +1961,18 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       //   改为：出帧每帧真试 spark，成功即清闩锁/计数；失败计数留痕并当帧回退普通渲染。
       const sparkAlive = modelIsGaussianRef.current && !!sparkRef.current;
       const renderToRT = () => {
+        if (!isCurrent()) return Promise.resolve();
         r.setRenderTarget(rt!);
         if (!sparkAlive) {
           r.render(sc, cam);
           return Promise.resolve();
         }
         const sp = sparkRef.current!;
-        return sp.update({ scene: sc, camera: cam }).then(() => sp.render(sc, cam))
-          .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
+        return sp.update({ scene: sc, camera: cam })
+          .then(() => (isCurrent() ? sp.render(sc, cam) : undefined))
+          .then(() => { if (isCurrent()) { sparkFailedRef.current = false; sparkFailCountRef.current = 0; } })
           .catch((e) => {
+            if (!isCurrent()) return;
             sparkFailCountRef.current += 1;
             // ★ §59：出帧路径（交付素材）与预览路径(self-heal)标准不同——
             //   普通 renderer 画不出 splat，回退渲染只会产出「纯背景空帧」，静默混入素材 = 训练废数据。
@@ -1967,7 +1984,8 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       };
       // 与 animate 共用串行队列：防 spark.update 并发冲突（累加器池耗尽）
       sparkQueueRef.current = sparkQueueRef.current.then(renderToRT, renderToRT);
-      await sparkQueueRef.current;
+      const rendered = await waitForCaptureTask(sparkQueueRef.current, opts.signal);
+      if (rendered === null || !isCurrent()) return null;
       r.setRenderTarget(null);
 
       // 读回像素（WebGL 帧缓冲行序自下而上）→ 翻转 / SSAA 盒式降采样 → 独立 2D canvas 合成
@@ -1992,20 +2010,27 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         }
       }
       ctx2d.putImageData(img, 0, 0);
+      if (opts.signal?.cancelled) return null;
 
       // ★ PNG/JPEG 本身就是压缩格式，避免 dataURL base64 再复制一份并二次解码
       const mime = transparent || opts.format !== 'jpeg' ? 'image/png' : 'image/jpeg';
-      const blob = await new Promise<Blob>((resolve, reject) => {
+      const encoded = new Promise<Blob>((resolve, reject) => {
         c2d.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('canvas.toBlob failed'))),
+          (b) => {
+            if (b) resolve(b);
+            else reject(new Error('canvas.toBlob failed'));
+          },
           mime,
           mime === 'image/jpeg' ? 0.92 : undefined,
         );
       });
+      const blob = await waitForCaptureTask(encoded, opts.signal);
+      if (!blob || !isCurrent()) return null;
 
       // 还原场景可见性与背景（离屏渲染不改可见 canvas 尺寸，无需还原分辨率）
       // 正常路径在这里还原一次，让紧随其后的观察重绘看到完整场景；异常则由 finally 兜底。
       restoreScene();
+      if (opts.signal?.cancelled) return null;
 
       // ★ 关键：把「世界坐标系观察视角」同步画回主 canvas 后才返回。
       //   若只排出帧相机画面，屏幕会跟着采集机位走 → 看起来像模型在自转 / 界面闪烁。
@@ -2016,10 +2041,13 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
       if (observeCam && r && sc) {
         if (modelIsGaussianRef.current && sp) {
           // ★ 观察重绘同样逐帧真试 spark（录制中唯一的实时画面来源，失败/成功都自愈并留痕）
-          const drawLive = () =>
-            sp.update({ scene: sc, camera: observeCam }).then(() => sp.render(sc, observeCam))
-              .then(() => { sparkFailedRef.current = false; sparkFailCountRef.current = 0; })
+          const drawLive = () => {
+            if (!isCurrent()) return Promise.resolve();
+            return sp.update({ scene: sc, camera: observeCam })
+              .then(() => (isCurrent() ? sp.render(sc, observeCam) : undefined))
+              .then(() => { if (isCurrent()) { sparkFailedRef.current = false; sparkFailCountRef.current = 0; } })
               .catch((e) => {
+                if (!isCurrent()) return;
                 sparkFailCountRef.current += 1;
                 if (sparkFailCountRef.current >= 8 && !sparkFailedRef.current) {
                   sparkFailedRef.current = true;
@@ -2027,13 +2055,15 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
                 }
                 r.render(sc, observeCam);
               });
+          };
           sparkQueueRef.current = sparkQueueRef.current.then(drawLive, drawLive);
-          await sparkQueueRef.current;
+          const observed = await waitForCaptureTask(sparkQueueRef.current, opts.signal);
+          if (observed === null || !isCurrent()) return null;
         } else {
           r.render(sc, observeCam);
         }
       }
-      return blob;
+      return isCurrent() ? blob : null;
       } finally {
         // ★ 异常兜底：任何一步抛错都完整还原场景（幂等，正常路径已提前还原一次）。
         //   保证录制中途即使某帧失败，后续观察画面与下一帧出帧仍是干净场景。

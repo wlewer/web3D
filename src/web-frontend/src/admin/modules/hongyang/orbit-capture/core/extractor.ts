@@ -44,7 +44,7 @@ export function humanBytes(n: number): string {
 
 /** 生成缩略图：从帧 Blob 直接解码，缩小到 160px，再产出小 JPEG Blob 的 objectURL。
  *  注意：返回的是 objectURL，调用方在替换/销毁帧列表时必须 revokeObjectURL。 */
-async function makeThumb(bitmap: ImageBitmap, maxW = 160): Promise<string> {
+async function makeThumb(bitmap: ImageBitmap, maxW = 160, signal?: Pick<CaptureSignal, 'cancelled'>): Promise<string | null> {
   const scale = Math.min(1, maxW / bitmap.width);
   const w = Math.max(1, Math.round(bitmap.width * scale));
   const h = Math.max(1, Math.round(bitmap.height * scale));
@@ -53,10 +53,10 @@ async function makeThumb(bitmap: ImageBitmap, maxW = 160): Promise<string> {
   c.height = h;
   const ctx = c.getContext('2d')!;
   ctx.drawImage(bitmap, 0, 0, w, h);
-  const small = await new Promise<Blob>((resolve, reject) => {
+  const small = await waitForCaptureTask(new Promise<Blob>((resolve, reject) => {
     c.toBlob((b) => (b ? resolve(b) : reject(new Error('thumb encode failed'))), 'image/jpeg', 0.7);
-  });
-  return URL.createObjectURL(small);
+  }), signal);
+  return small ? URL.createObjectURL(small) : null;
 }
 
 /** 释放一组帧的缩略图 objectURL（替换批次 / 卸载时调用） */
@@ -72,6 +72,45 @@ export interface CaptureSignal {
   paused?: boolean;
   /** 触发帧数上限时置 true，供 UI 提示 */
   limitHit?: boolean;
+}
+
+/**
+ * 可取消地等待出帧任务。Spark/Canvas 编码自身无法强制中止，但取消后不能让页面永久等下去；
+ * 调用方收到 null 立即释放 UI，迟到任务由 viewport 的 generation token 拦截后续副作用。
+ */
+export async function waitForCaptureTask<T>(
+  task: Promise<T>,
+  signal?: Pick<CaptureSignal, 'cancelled'>,
+): Promise<T | null> {
+  if (!signal) return task;
+  if (signal.cancelled) return null;
+  return new Promise<T | null>((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (value: T | null) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      resolve(value);
+    };
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      reject(error);
+    };
+    const timer = setInterval(() => {
+      if (signal.cancelled) finishResolve(null);
+    }, 16);
+    task.then(finishResolve, finishReject);
+  });
+}
+
+/** 所有采集阶段统一等待/取消语义，避免自动取景绕过暂停与停止。 */
+async function waitForCaptureResume(signal?: CaptureSignal): Promise<boolean> {
+  while (signal?.paused && !signal.cancelled) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  return !signal?.cancelled;
 }
 
 export interface RunCaptureArgs {
@@ -131,7 +170,7 @@ export function autoFrameStep(q: { cover: number; edgeTouch: number; heightFill?
  */
 export function pickProbeIndices(poses: CameraPose[], maxProbes = 12): number[] {
   const n = poses.length;
-  if (n === 0) return [];
+  if (n === 0 || maxProbes <= 0) return [];
   if (n <= maxProbes) return poses.map((_, i) => i);
   // 按俯仰角分组（保留原索引）
   const layers = new Map<number, number[]>();
@@ -142,9 +181,18 @@ export function pickProbeIndices(poses: CameraPose[], maxProbes = 12): number[] 
     layers.set(el, arr);
   });
   const layerKeys = [...layers.keys()].sort((a, b) => a - b);
-  const perLayer = Math.max(1, Math.floor(maxProbes / Math.max(1, layerKeys.length)));
+  // Fibonacci 轨迹几乎每点俯仰都不同；若仍逐层取样会突破上限，退化成数百帧预检。
+  // 层数超上限时按全轨迹俯仰分位数选层，确保最高/最低层都被覆盖。
+  const selectedLayers = layerKeys.length <= maxProbes
+    ? layerKeys
+    : maxProbes === 1
+      ? [layerKeys[Math.floor(layerKeys.length / 2)]]
+      : Array.from({ length: maxProbes }, (_, k) =>
+        layerKeys[Math.round(k * (layerKeys.length - 1) / (maxProbes - 1))],
+      );
+  const perLayer = Math.max(1, Math.floor(maxProbes / selectedLayers.length));
   const out: number[] = [];
-  for (const key of layerKeys) {
+  for (const key of selectedLayers) {
     const idxs = layers.get(key)!;
     // 层内按方位均匀取 perLayer 个（含首尾）
     const step = idxs.length / perLayer;
@@ -153,7 +201,7 @@ export function pickProbeIndices(poses: CameraPose[], maxProbes = 12): number[] 
       out.push(idxs[pos]);
     }
   }
-  return [...new Set(out)].sort((a, b) => a - b);
+  return [...new Set(out)].sort((a, b) => a - b).slice(0, maxProbes);
 }
 
 /** 执行完整抽帧流程，返回帧列表（按序号）。 */
@@ -183,8 +231,11 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
       transparent: options.transparent,
       fov,
       ssaa: false,
+      signal,
     });
+    if (!blob || signal?.cancelled) return null;
     const bmp = await createImageBitmap(blob);
+    if (signal?.cancelled) { bmp.close(); return null; }
     const q = analyzeBitmap(bmp, options.background, !!options.transparent);
     bmp.close();
     return q;
@@ -201,33 +252,40 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
     let firstCover = -1;
     // ★ §59：与 4D(runRigCapture) 对齐——用 autoFrameStep 决策（正确处理 cover 过大→拉远），
     //   并记录 best 解，避免"1帧触边→全局拉远→过小→拉近"震荡后停在未验证极端档。
-    //   评分：触边一律最差（10+edge），否则离目标覆盖越近越好。
-    const scoreOf = (edge: number, cover: number) => edge > QUALITY.edgeMax ? 10 + edge : Math.abs(cover - AUTO_TARGET_COVER);
+    //   触边一律最差；高瘦资产按 frameVerdict 同口径豁免，其余机位取偏离目标覆盖最远者。
+    //   不能只汇总 coverMin：高瘦人形天然面积覆盖低，丢掉 bboxW/bboxH/heightFill 会把它误判为过小。
     const basePoses = poses;
     let best = { cum: 1, score: Infinity, cover: 1 };
     for (let k = 0; k <= AUTO_MAX_STEPS; k++) {
-      let edgeWorst = 0;
-      let coverMin = 1;
+      const qualities: NonNullable<Awaited<ReturnType<typeof probe>>>[] = [];
       for (let probeIndex = 0; probeIndex < idxs.length; probeIndex++) {
-        while (signal?.paused && !signal.cancelled) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
-        }
-        if (signal?.cancelled) return frames;
+        if (!await waitForCaptureResume(signal)) return frames;
         const idx = idxs[probeIndex];
         onPreflight?.(poses[idx], idx, idxs.length);
-        // eslint-disable-next-line no-await-in-loop
         const q = await probe(poses[idx]);
-        edgeWorst = Math.max(edgeWorst, q.edgeTouch);
-        coverMin = Math.min(coverMin, q.cover);
+        if (!q) return frames;
+        qualities.push(q);
       }
+      const edgeWorst = Math.max(...qualities.map((q) => q.edgeTouch));
+      const coverMin = Math.min(...qualities.map((q) => q.cover));
       if (k === 0) firstCover = coverMin;
       // 记录当前档（预检已验证）为候选最优
-      const s = scoreOf(edgeWorst, coverMin);
-      if (s < best.score) best = { cum: totalFactor, score: s, cover: coverMin };
+      const score = edgeWorst > QUALITY.edgeMax
+        ? 10 + edgeWorst
+        : Math.max(...qualities.map((q) => isTallAsset(q) ? 0 : Math.abs(q.cover - AUTO_TARGET_COVER)));
+      if (score < best.score) best = { cum: totalFactor, score, cover: coverMin };
       if (k === AUTO_MAX_STEPS) break;
       // 决策用单一真源 autoFrameStep（与 autoFrameStep/4D 同口径）：
-      //   触边→拉远(1.22) / 过小→拉近(0.6) / 过大→拉远(1.22) / 合格→done
-      const step = autoFrameStep({ cover: coverMin, edgeTouch: edgeWorst });
+      //   触边→拉远(1.22) / 过小→拉近(0.6) / 过大→拉远(1.22) / 高瘦或合格→done
+      const worst = qualities.reduce((a, b) => {
+        if (a.edgeTouch > QUALITY.edgeMax || b.edgeTouch > QUALITY.edgeMax) {
+          return a.edgeTouch >= b.edgeTouch ? a : b;
+        }
+        const pa = isTallAsset(a) ? 0 : Math.abs(a.cover - AUTO_TARGET_COVER);
+        const pb = isTallAsset(b) ? 0 : Math.abs(b.cover - AUTO_TARGET_COVER);
+        return pa >= pb ? a : b;
+      });
+      const step = autoFrameStep(worst);
       if (step.done) break;
       poses = retargetPoses(basePoses, (totalFactor * step.factor));
       totalFactor *= step.factor;
@@ -250,11 +308,19 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
       format: options.format,
       transparent: options.transparent,
       fov, // 出帧相机 FOV 与轨迹安全距离计算保持同一真源
+      signal,
     });
+    if (!blob || signal?.cancelled) return null;
     // createImageBitmap 直接吃 Blob，避免 dataURL 二次解码；bitmap 用完立即 close 释放显存
     const bitmap = await createImageBitmap(blob);
+    if (signal?.cancelled) { bitmap.close(); return null; }
     const dims = { w: bitmap.width, h: bitmap.height };
-    const thumb = await makeThumb(bitmap);
+    const thumb = await makeThumb(bitmap, 160, signal);
+    if (!thumb || signal?.cancelled) {
+      bitmap.close();
+      if (thumb) URL.revokeObjectURL(thumb);
+      return null;
+    }
     // ★ 质检与缩略图共用同一次 decode：不再多解一次图，单帧只多 ~2ms
     const quality = analyzeBitmap(bitmap, options.background, !!options.transparent);
     bitmap.close();
@@ -263,12 +329,13 @@ export async function runCapture(args: RunCaptureArgs): Promise<CapturedFrame[]>
 
   for (let i = 0; i < total; i++) {
     // 暂停：每 120ms 轮询一次，不占 WebGL 渲染队列
-    while (signal?.paused && !signal.cancelled) {
-      await new Promise((r) => setTimeout(r, 120));
-    }
-    if (signal?.cancelled) break;
+    if (!await waitForCaptureResume(signal)) break;
     const pose = poses[i];
     const shot = await shoot(pose);
+    if (!shot || signal?.cancelled) {
+      if (shot) URL.revokeObjectURL(shot.thumb);
+      break;
+    }
     frames.push({
       name: `frame_${String(i + 1).padStart(4, '0')}.${ext}`,
       blob: shot.blob,
@@ -296,8 +363,11 @@ export function retargetPoses(poses: CameraPose[], factor: number): CameraPose[]
     const dy = p.position[1] - p.target[1];
     const dz = p.position[2] - p.target[2];
     const d = Math.hypot(dx, dy, dz);
-    if (!isFinite(d) || d <= 0) return p;
-    return scalePoseDistance(p, Math.max(0.02, d * factor));
+    const next = d * factor;
+    // 不设 0.02m 硬下限：自动取景写回档案的 radius=base×factor 必须与真实位姿一致，
+    // 否则极小模型会出现“档案可复现距离 > 实际出帧距离”的隐性失真。
+    if (!isFinite(next) || next <= 0) return p;
+    return scalePoseDistance(p, next);
   });
 }
 
@@ -324,6 +394,8 @@ export interface RunRigCaptureArgs {
   /** 自动取景：首帧实测覆盖率偏离行业区间时，整圈同比例推拉并重拍首帧（默认开启） */
   autoFrame?: boolean;
   onRetarget?: (info: { cover0: number; cover1: number; factor: number }) => void;
+  /** 低分辨率多机位预检进度，供界面显示前置阶段而非误判卡死 */
+  onPreflight?: (pose: CameraPose, index: number, total: number) => void;
   onProgress?: (done: number, total: number, info: RigProgressInfo) => void;
   signal?: CaptureSignal;
 }
@@ -339,9 +411,10 @@ export interface RunRigCaptureArgs {
  * 帧命名 = `<camId>/<moment:5>.png`，与 ZIP 内 images/cam_xx/ 结构一一对应。
  */
 export async function runRigCapture(args: RunRigCaptureArgs): Promise<CapturedFrame[]> {
-  const { viewport, times, options, onProgress, signal, onRetarget } = args;
+  const { viewport, times, options, onProgress, signal, onRetarget, onPreflight } = args;
   const autoFrame = args.autoFrame !== false;
   const out = aspectDims(options.aspect, options.captureHeight);
+  const probeOut = probeDims(out);
   const fov = options.fovDeg ?? 50;
   const cams = args.cameras.length;
   let camsList = args.cameras;
@@ -362,26 +435,100 @@ export async function runRigCapture(args: RunRigCaptureArgs): Promise<CapturedFr
       format: options.format,
       transparent: options.transparent,
       fov,
+      signal,
     });
+    if (!blob || signal?.cancelled) return null;
     const bitmap = await createImageBitmap(blob);
+    if (signal?.cancelled) { bitmap.close(); return null; }
     const dims = { w: bitmap.width, h: bitmap.height };
-    const thumb = await makeThumb(bitmap);
+    const thumb = await makeThumb(bitmap, 160, signal);
+    if (!thumb || signal?.cancelled) {
+      bitmap.close();
+      if (thumb) URL.revokeObjectURL(thumb);
+      return null;
+    }
     const quality = analyzeBitmap(bitmap, options.background, !!options.transparent);
     bitmap.close();
     return { blob, thumb, dims, quality };
   };
+
+  /** 自动取景预检只采样构图，不使用正式分辨率，也不产生训练帧。 */
+  const probe = async (pose: CameraPose) => {
+    const blob = await viewport.captureFrame(pose, {
+      background: options.background,
+      hideGrid: options.hideGridOnCapture,
+      width: probeOut.w,
+      height: probeOut.h,
+      format: options.format,
+      transparent: options.transparent,
+      fov,
+      ssaa: false,
+      signal,
+    });
+    if (!blob || signal?.cancelled) return null;
+    const bitmap = await createImageBitmap(blob);
+    if (signal?.cancelled) { bitmap.close(); return null; }
+    const quality = analyzeBitmap(bitmap, options.background, !!options.transparent);
+    bitmap.close();
+    return quality;
+  };
+
+  // 4D 自动取景必须在正式出帧前跨机位预检：只测首台会把侧视裁切误判为合格。
+  if (autoFrame && cams > 0 && times.length > 0) {
+    viewport.seekMotion(times[0]);
+    const baseCams = camsList;
+    const probeIndices = pickProbeIndices(baseCams.map((x) => x.pose), AUTO_MAX_PROBES);
+    let cum = 1;
+    let firstCover = -1;
+    let best = { cum: 1, score: Infinity, cover: 1 };
+    for (let k = 0; k <= AUTO_MAX_STEPS; k++) {
+      const qualities: NonNullable<Awaited<ReturnType<typeof probe>>>[] = [];
+      for (const idx of probeIndices) {
+        if (!await waitForCaptureResume(signal)) return frames;
+        const pose = camsList[idx].pose;
+        onPreflight?.(pose, idx, probeIndices.length);
+        const q = await probe(pose);
+        if (!q) return frames;
+        qualities.push(q);
+      }
+      const edgeWorst = Math.max(...qualities.map((q) => q.edgeTouch));
+      const coverMin = Math.min(...qualities.map((q) => q.cover));
+      if (k === 0) firstCover = coverMin;
+      const score = edgeWorst > QUALITY.edgeMax
+        ? 10 + edgeWorst
+        : Math.max(...qualities.map((q) => isTallAsset(q) ? 0 : Math.abs(q.cover - AUTO_TARGET_COVER)));
+      if (score < best.score) best = { cum, score, cover: coverMin };
+      if (k === AUTO_MAX_STEPS) break;
+      // 触边优先；无触边时取偏离目标最远的机位决定下一步，避免被平均值掩盖。
+      const worst = qualities.reduce((a, b) => {
+        if (a.edgeTouch > QUALITY.edgeMax || b.edgeTouch > QUALITY.edgeMax) {
+          return a.edgeTouch >= b.edgeTouch ? a : b;
+        }
+        const pa = isTallAsset(a) ? 0 : Math.abs(a.cover - AUTO_TARGET_COVER);
+        const pb = isTallAsset(b) ? 0 : Math.abs(b.cover - AUTO_TARGET_COVER);
+        return pa >= pb ? a : b;
+      });
+      const step = autoFrameStep(worst);
+      if (step.done) break;
+      cum *= step.factor;
+      camsList = baseCams.map((x) => ({ camId: x.camId, pose: retargetPoses([x.pose], cum)[0] }));
+    }
+    camsList = baseCams.map((x) => ({ camId: x.camId, pose: retargetPoses([x.pose], best.cum)[0] }));
+    if (best.cum !== 1) onRetarget?.({ cover0: firstCover, cover1: best.cover, factor: best.cum });
+  }
 
   for (let m = 0; m < moments; m++) {
     const tSec = times[m];
     // ① 把动态场景精确推到该时刻（骨骼动画 = mixer.setTime；程序化 = 按公式摆位）
     viewport.seekMotion(tSec);
     for (let c = 0; c < cams; c++) {
-      while (signal?.paused && !signal.cancelled) {
-        await new Promise((r) => setTimeout(r, 120));
-      }
-      if (signal?.cancelled) return frames;
+      if (!await waitForCaptureResume(signal)) return frames;
       const { camId, pose } = camsList[c];
       const shot = await shoot(pose);
+      if (!shot || signal?.cancelled) {
+        if (shot) URL.revokeObjectURL(shot.thumb);
+        return frames;
+      }
       frames.push({
         name: `${camId}/${String(m).padStart(5, '0')}.${ext}`,
         blob: shot.blob,
@@ -395,47 +542,6 @@ export async function runRigCapture(args: RunRigCaptureArgs): Promise<CapturedFr
         quality: shot.quality,
       });
       done++;
-
-      // ★ 4D 首帧闭环自动取景：整圈同比例推拉（保留各机位 distanceScale 差异）。
-      //   迭代过程中会在「裁切」与「过小」之间来回试探，因此**记录最优解**而不是停在最后一步：
-      //   否则震荡后的最后一次（通常是后退那次）会让主体变得很小。
-      if (autoFrame && m === 0 && c === 0 && shot.quality) {
-        const c0 = shot.quality.cover;
-        const camBase = camsList;
-        const scoreOf = (q: { cover: number; edgeTouch: number }) =>
-          q.edgeTouch > QUALITY.edgeMax ? 10 + q.edgeTouch : Math.abs(q.cover - AUTO_TARGET_COVER);
-        let best = { cum: 1, score: scoreOf(shot.quality), cover: c0 };
-        let q = shot.quality;
-        let cum = 1;
-        for (let k = 0; k < AUTO_MAX_STEPS; k++) {
-          const step = autoFrameStep(q);
-          if (step.done) break;
-          cum *= step.factor;
-          camsList = camBase.map((x) => ({ camId: x.camId, pose: retargetPoses([x.pose], cum)[0] }));
-          const shot2 = await shoot(camsList[0].pose);
-          q = shot2.quality;
-          const s = scoreOf(q);
-          if (s < best.score) best = { cum, score: s, cover: q.cover };
-          if (s < 0.02) break; // 已经非常接近目标，收手
-        }
-        // 回到最优那一档，并据此重拍首帧（保证第 0 帧与后续帧同一距离）
-        camsList = camBase.map((x) => ({ camId: x.camId, pose: retargetPoses([x.pose], best.cum)[0] }));
-        const finalShot = await shoot(camsList[0].pose);
-        releaseFrames([frames[0]]);
-        frames[0] = {
-          name: frames[0].name,
-          blob: finalShot.blob,
-          thumb: finalShot.thumb,
-          pose: camsList[0].pose,
-          width: finalShot.dims.w,
-          height: finalShot.dims.h,
-          camId,
-          moment: 0,
-          timeSec: tSec,
-          quality: finalShot.quality,
-        };
-        if (best.cum !== 1) onRetarget?.({ cover0: c0, cover1: finalShot.quality.cover, factor: best.cum });
-      }
 
       onProgress?.(done, total, { camId, camIndex: c, moment: m, timeSec: tSec, pose: camsList[c].pose });
       await new Promise((r) => setTimeout(r, 0));

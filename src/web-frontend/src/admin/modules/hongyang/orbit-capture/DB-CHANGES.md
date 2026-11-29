@@ -317,3 +317,14 @@ DROP TABLE IF EXISTS dev_projects;
 - 1080p 下限在前端统一执行：`core/resolution.ts` 为唯一真源；横屏最低 1920×1080、方图 1080×1080、竖屏 1080×1920。
 - 旧 `orbit_capture_user_state.session` 中的 `captureHeight/height` 在读取时自动钳制，不写回破坏原记录；旧档案套用与正式出帧同样执行下限，不需要数据清洗。
 - 回滚仅回退前端；数据库无需回滚。若回退前端，低分辨率输入能力会恢复，因此正式训练环境不建议回退到旧版本。
+
+## 11. 2026-11-29 录制质量复审与经验史册增量（业务零 schema 变更）
+
+- **业务数据库**：不新增表、字段、索引、迁移、接口或环境变量；`orbit_capture_profiles` / `orbit_capture_user_state` 结构不变。
+- **经验库数据**：`seed_dev_knowledge_gaussian.py` 新增三条确定性 UUID 历史记录，不修改既有 41 条录制/高斯经验：
+  - `capture-preflight-1080p`：预检 320px/SSAA 关闭/采样硬上限与正式帧 1080p 下限；3 次试错、4 条证据。
+  - `capture-quality-audit-five-fixes`：首轮 Fibonacci 采样、4D 距离真源、跨机位自校、暂停取消、输出参数同步五项复盘；5 次试错、4 条证据。该记录保留历史，不被后续复审覆写。
+  - `capture-quality-audit-lifecycle`：第二/三轮在途取消、generation token、RT 延迟释放、真实半径、输出 ref、同步锁、极小尺度、4D 距离、缩略图编码取消及历史种子增量保护；14 次试错、8 条证据、8 类关联。
+- **阶段口径**：三条均为 `verify`；核心测试/类型检查/构建记 passed，本轮 4D 浏览器复验因视口不可用记 inconclusive，不提前进入 reuse。
+- **本地导入证据**：导入前 SQLite backup `integrity_check=ok`；前两条首次 `records=43, created=2, skipped=41`、复跑 `created=0, skipped=43`；第三条首次 `records=44, created=1, skipped=43`、复跑 `created=0, skipped=44`。后续增量只追加缺失子记录：首次 `created=0, updated=1, skipped=43`、复跑 `created=0, updated=0, skipped=44`；导入后 `integrity_check=ok`，三条记录、22 次试错、16 条证据、18 条关联已逐项核对，人工标题/摘要/背景/验收/决策/失败事实/根因/阶段均保持不变。
+- **回滚**：业务库无需回滚。经验记录如需移除，按种子稳定 UUID 单条备份并删除其 `dev_attempts/dev_evidence/dev_relations/dev_comments/dev_activities/dev_item_tags` 后再删 `dev_items`；禁止删除整个项目或既有历史。

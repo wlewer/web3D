@@ -198,6 +198,18 @@ export function orbitDistance(
   return safe * k;
 }
 
+/** 4D 阵列基准距离只认舞台手动半径或自身安全距离，绝不继承 3D radiusScale。 */
+export function rigBaseDistance(
+  bounds: ModelBounds,
+  rig: { radiusOverride?: number },
+  fovDeg: number,
+  aspect: number,
+): number {
+  return rig.radiusOverride && rig.radiusOverride > 0
+    ? rig.radiusOverride
+    : captureDistance(bounds, fovDeg, aspect);
+}
+
 /** 把位姿按「target 方向」缩放到指定距离（保持方位/俯仰角不变，只改远近） */
 export function scalePoseDistance(pose: CameraPose, dist: number): CameraPose {
   const tx = pose.target[0], ty = pose.target[1], tz = pose.target[2];
