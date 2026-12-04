@@ -2,6 +2,14 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-11-30 · 4D 数据集粒度改为“一个动作一个包”
+
+- 文件名带动作片段标识：合并包 `模型-动作名-SxxofN-时间戳.zip`；每机位包 `模型-动作名-SxxofN-cam_XX-时间戳.zip`（长动作按 2s 分段时 Sxx/N 可辨）
+- 导出默认改为「合并数据集（一个动作一个包）」；「每机位独立」保留但标注“同一动作按机位拆”
+- metadata 新增 `recorded` 块：`clip / segment_index / segment_count / start_sec / end_sec / moments / cameras / cameras_kind / one_action_per_zip`；README 增加中英文粒度说明
+- 语义不变：一次录制仍只采一个 clip 的一个时间段，多个动作请分别录制并各自导出（12 个动作 = 12 个包，对应 12 个模型）
+- 新增 `core/rigClipTag.test.ts`（4 例）；tsc 通过，相关 vitest 22 例通过
+
 ## 2026-11-22 · 数字舞台阶段门禁与验收手册（规划，非功能变更）
 
 - 新增 [DIGITAL-STAGE-ACCEPTANCE.md](./DIGITAL-STAGE-ACCEPTANCE.md)：G0–G4 门禁、进入/退出条件、量化指标、证据包、命令、回滚、RACI、Gate Report 模板

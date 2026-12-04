@@ -75,6 +75,6 @@ describe('applyFullDomePreset 4D 全包裹预设', () => {
     const r = applyFullDomePreset({ ...base, cameraCount: 48, cameras: buildRigCameras('ring', 48, 15, 30) });
     expect(r.cameraCount).toBe(48);
     expect(r.cameras).toHaveLength(48);
-    expect(r.durationSec).toBe(1); // 48×10=480，1s@10fps
+    expect(r.durationSec).toBe(2); // 48×20=960，2s@10fps（1280 预算内）
   });
 });

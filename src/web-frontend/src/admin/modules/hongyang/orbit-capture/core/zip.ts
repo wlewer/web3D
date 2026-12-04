@@ -5,7 +5,8 @@
 // ★ 图像本身已是 PNG/JPEG 压缩格式，用 STORE 写入 ZIP，跳过 DEFLATE 的整体复制与 CPU 开销（4K 关键优化）。
 import JSZip from 'jszip';
 import type { CameraPose, CapturedFrame, TrajectoryConfig } from './types';
-import { domeTierCount, rigTierOverlap, type RigSettings } from './rig';
+import { domeTierCount, rigTierOverlap, rigCapturedSec, type RigSettings } from './rig';
+
 import { assessTrainingGrade } from './trainingGrade';
 import { planRigSegments } from './segments';
 import type { MotionClip, MotionSettings } from './motion';
@@ -369,6 +370,25 @@ export function datasetFilename(modelUrl: string, ext = 'zip', prefix = 'orbit')
   return `${prefix}-${safe}-${stamp}.${ext}`;
 }
 
+/**
+ * 一个 4D 包 = 一个动作片段（clip + 时间段）。文件名必须带 clip 名与分段号，
+ * 否则多个动作各自的包只差时间戳，训练时无法对应「这是第几个动作」。
+ */
+export function rigClipTag(opts: RigDatasetOptions): string {
+  const idx = Math.min(Math.max(0, opts.motion.clipIndex), Math.max(0, (opts.clips?.length ?? 1) - 1));
+  const clip = opts.clips?.[idx];
+  const base = clip?.name
+    || (opts.motion.source === 'procedural' ? 'procedural' : opts.motion.source === 'static' ? 'static' : 'clip');
+  const safe = base.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, '_').slice(0, 24) || 'clip';
+  const fps = opts.fps > 0 ? opts.fps : 15;
+  const capturedSec = rigCapturedSec(opts.moments, fps);
+  const startSec = Math.max(0, Number(opts.rig.startSec) || 0);
+  if (!clip?.durationSec) return safe;
+  const plan = planRigSegments(clip.durationSec, capturedSec, startSec, Math.min(2, capturedSec));
+  const total = plan.segments.length;
+  return total > 1 ? `${safe}-S${String(Math.max(0, plan.currentIndex) + 1).padStart(2, '0')}of${total}` : safe;
+}
+
 // ───────────────────────── 4D 多机位数据集 ─────────────────────────
 
 export interface RigDatasetOptions {
@@ -498,7 +518,7 @@ export async function buildRigDatasetZip(
   filename?: string,
 ): Promise<number> {
   const blob = await buildRigZipBlob(frames, opts);
-  triggerDownload(blob, filename ?? datasetFilename(opts.modelUrl, 'zip', '4d'));
+  triggerDownload(blob, filename ?? datasetFilename(`${opts.modelUrl}-${rigClipTag(opts)}`, 'zip', '4d'));
   return blob.size;
 }
 
@@ -541,8 +561,8 @@ export async function buildRigZipBlob(
   const fps = opts.fps > 0 ? opts.fps : 15;
   const camScales = new Map(opts.rig.cameras.map((c) => [c.id, c.distanceScale]));
   const radiusM = actualRadiusM(frames, camScales) ?? opts.radiusM ?? null;
-  // 实际采集时长：截断后以 moments/fps 为准，不能用配置时长判断「是否播完 clip」
-  const capturedSec = opts.moments / fps;
+  // 实际采集时长：24/30fps 端点采样为 (N-1)/fps；旧档保持 moments/fps
+  const capturedSec = rigCapturedSec(opts.moments, fps);
   const startSec = Math.max(0, Number(opts.rig.startSec) || 0);
   const segmentPlan = clip?.durationSec
     ? planRigSegments(clip.durationSec, capturedSec, startSec, Math.min(2, capturedSec))
@@ -659,6 +679,18 @@ export async function buildRigZipBlob(
           ? 'Procedural motion (program-generated rotation/bob), NOT real-world capture. Time axis is virtual and perfectly synced across cameras.'
           : 'Static scene: no time axis. This should not be used as 4D material.',
     },
+    // ★ 数据集粒度（训练侧一眼可辨）：一个包只对应一个动作片段；多动作请分多个包，禁止混训。
+    recorded: {
+      clip: clip?.name ?? null,
+      segment_index: segment?.index ?? null,
+      segment_count: segmentPlan?.segments.length ?? null,
+      start_sec: startSec,
+      end_sec: +(startSec + capturedSec).toFixed(3),
+      moments: opts.moments,
+      cameras: cams.length,
+      cameras_kind: opts.viewId ? 'single_view_pack' : 'merged_all_cameras',
+      one_action_per_zip: true,
+    },
     capture: {
       aspect: opts.aspect ?? '16:9',
       format: opts.format ?? 'png',
@@ -759,9 +791,11 @@ export async function buildRigZipBlob(
           '说明                 : 本包只含阵列中的这一台固定机位；其余机位是同批次导出的其他同名包。',
         ]
         : []),
-      `时刻 / moments      : ${opts.moments} @ ${fps}fps（实际 ${(opts.moments / fps).toFixed(2)}s / 配置 ${opts.rig.durationSec}s）`,
+      `时刻 / moments      : ${opts.moments} @ ${fps}fps（实际 ${capturedSec.toFixed(2)}s / 配置 ${opts.rig.durationSec}s）`,
       `起始时间 / start    : ${startSec.toFixed(3)}s（clip 内 ${startSec.toFixed(2)}~${(startSec + capturedSec).toFixed(2)}s）`,
       `帧数 / frames       : ${frames.length} = ${cams.length} × ${opts.moments}`,
+      '数据集粒度 / granularity: 一个 ZIP = 一个动作片段（clip + 分段）的全部机位与时刻；不同动作请分不同 ZIP，不要混训。',
+      'Granularity          : one ZIP = one action clip segment (all cameras × all moments). Use one ZIP per action; never mix actions in training.',
       `分辨率 / size       : ${meta.width}x${meta.height}`,
       `FOV(垂直)           : ${opts.fovDeg}°`,
       `动态来源 / motion   : ${motionDesc}`,
@@ -852,7 +886,7 @@ export async function buildRigCameraZip(
   if (own.length === 0) throw new Error(`no frames for ${camId}`);
   const times = own.map((f) => f.timeSec ?? 0);
   const blob = await buildRigZipBlob(own, { ...opts, moments: own.length, times, viewId: camId });
-  const filename = datasetFilename(`${opts.modelUrl}-${camId}`, 'zip', '4d');
+  const filename = datasetFilename(`${opts.modelUrl}-${rigClipTag(opts)}-${camId}`, 'zip', '4d');
   if (download) triggerDownload(blob, filename);
   return { camId, filename, size: blob.size, blob };
 }

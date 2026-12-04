@@ -10,7 +10,7 @@
 开始前先读取：
 - KB-0003：http://localhost:5173/admin/dev-knowledge?item=ae50c2e1-b6da-4c5c-a480-ac802aa99adb
 - KB-0005（外部开发者分支合并与引擎升级经验）：http://localhost:5173/admin/dev-knowledge?item=a9ef241d-7ab3-4202-9485-ce3aed513e94
-- docs/09-规范标准/三界面协作与合并规范-v1.1.md
+- docs/09-规范标准/作者全栈协作与合并规范-v1.2.md
 - web3d-change-gate Skill
 
 第一步先输出，不写代码：

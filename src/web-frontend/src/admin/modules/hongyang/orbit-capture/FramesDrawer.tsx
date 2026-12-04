@@ -153,11 +153,8 @@ export function FramesDrawer({
 
   return (
     <Drawer
-      title={tab === 'assets'
-        ? t('assets.title')
-        : tab === 'cams'
-          ? `${t('drawer.byCam')} · ${camGroups.length}`
-          : `${t('drawer.title')}（${t('drawer.count', { n: frames.length })})`}
+      title={null}
+      closable={false}
       placement="right"
       getContainer={ocPopupContainer}
       width={drawerWidth}
@@ -184,6 +181,7 @@ export function FramesDrawer({
             {t('drawer.byCam')} · {camGroups.length}
           </button>
         )}
+        <button type="button" className="oc-drawer-close" onClick={onClose} aria-label="关闭">×</button>
       </div>
 
       {tab === 'assets' ? (
