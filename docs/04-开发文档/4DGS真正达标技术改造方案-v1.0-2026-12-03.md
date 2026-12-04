@@ -2,7 +2,7 @@
 
 > 日期：2026-12-03
 > 范围：`orbit-capture` 4D 录制 → 4D 数据集 → 4D 训练 → 逐帧 PLY 交付 → `/submit`
-> 状态：**Stage 1 数据已准备（2026-12-04）；Stage 2 训练仍被 4GB GPU 阻塞**。按本方案的门禁逐阶段验证后再执行。
+> 状态：**Stage 1：1 个片段通过全量校验（2026-12-04）；Stage 2 训练仍被 4GB GPU 阻塞**。按本方案的门禁逐阶段验证后再执行。
 
 ## 0. 一页结论
 
@@ -467,5 +467,9 @@ README.txt                  # 范围、等级、目录说明
 - `scripts/bundle_4d_training.py` 实测：**495MB**（518,598,288 bytes），2385 文件，sha256 `e333f3095e73811775a9963086ea2bed35a92e515957eedf409ef79e829c73d1`。
 - Stage 2 环境门禁仍为 false：GTX 960M **4GB**，要求 24GB；本机不跑 canonical 4D 训练。
 - 说明：对输入数据集跑 `check_4d_delivery --deep` 会报“没有 time_*.ply”，这是**交付检查器**的预期行为，不代表输入数据缺失；Stage 3 导出后再用同一检查器验收。
-- 本地产物（不入库）：`.workbuddy/evidence/4d-prep-20261204/`、`.workbuddy/evidence/4d-bundle-20261204.zip`。
-- 结论：P0 训练输入契约已满足并可复现；尚未产生 4D 模型、逐帧 PLY 或时序指标，不能标为“4D 已训练”。
+- 本地产物（不入库）：`.workbuddy/evidence/4d-prep-20261204/`、`.workbuddy/evidence/4d-bundle-20261204.zip`、`.workbuddy/evidence/4d-capture-inventory-20261204.json`。
+- **全量 26 个 4D ZIP 审计**（`check_4d_capture.py`）：
+  - 仅 **1 个**通过完整 alpha 像素检查：`4d-BrainStem-animation_0-S02of18-20261204-021929.zip`（1176 帧，空 mask 0）。
+  - `...-014605.zip` 结构/flag 通过，但 **883/1176 张为空 mask**，不可用；`...-013148.zip`、`...-020906.zip` 为 24fps/49 时刻但 `alpha=false`。
+  - 其余 22 个为 10fps/480 帧（12 个 24 机位、8 个 48 机位）或 12 机位，不满足 P0 输入契约。
+- 结论：P0 训练输入契约在 **1 个片段**上已满足并可复现；Stage 2 可做单片段 50 帧技术试训，但做参数对比/质量结论前至少再补录 2 个不同动作并全量 alpha 验证。尚未产生 4D 模型、逐帧 PLY 或时序指标，不能标为“4D 已训练”。
