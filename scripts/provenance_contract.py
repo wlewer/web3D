@@ -6,6 +6,15 @@ from typing import Any
 CAPTURE_KEYS = ("cams", "fps", "moments", "duration_sec", "resolution", "has_alpha_mask")
 
 
+def has_alpha_mask(meta: dict[str, Any]) -> bool:
+    """Recorders have placed this flag at top level, under capture, or camera."""
+    return bool(
+        meta.get("has_alpha_mask")
+        or (meta.get("capture") or {}).get("has_alpha_mask")
+        or (meta.get("camera") or {}).get("has_alpha_mask")
+    )
+
+
 def zip_capture_provenance(
     meta: dict[str, Any],
     motion: dict[str, Any],
@@ -26,11 +35,7 @@ def zip_capture_provenance(
         window = float(end) - float(start)
     source_clip = float(motion.get("clip_duration_sec") or meta.get("duration_sec") or 0)
     duration = window or source_clip
-    alpha = bool(
-        meta.get("has_alpha_mask")
-        or (meta.get("capture") or {}).get("has_alpha_mask")
-        or (meta.get("camera") or {}).get("has_alpha_mask")
-    )
+    alpha = has_alpha_mask(meta)
     return {
         "cams": int((meta.get("rig") or {}).get("camera_count") or 0) or meta.get("cams"),
         "fps": float(fps) if fps else None,

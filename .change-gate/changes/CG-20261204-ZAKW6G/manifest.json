@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "id": "CG-20261204-ZAKW6G",
+  "title": "统一 alpha mask 判定位置",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "a5ee477d151434f6a7a2d5b22f5eb1325d952b5a",
+  "startedAt": "2026-12-04T09:27:01.264Z",
+  "closedAt": "2026-12-04T09:29:18.850Z",
+  "scope": {
+    "files": [
+      "scripts/provenance_contract.py",
+      "scripts/prepare_4d_training.py",
+      "scripts/check_4d_capture.py",
+      "backend/tests/test_provenance_contract.py"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"import sys; sys.path.insert(0,'.'); from scripts.provenance_contract import has_alpha_mask\"",
+    "expected": "缺少共享 alpha 判定；prepare_4d_training/check_4d_capture 只读 camera.has_alpha_mask",
+    "note": "",
+    "capturedAt": "2026-12-04T09:27:07.691Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "top-level/capture/camera 三处 alpha 标志在导入、4D准备、捕获检查中使用同一判定",
+    "nonGoals": [],
+    "acceptance": "4D准备不再只读 camera；三脚本共用 helper；单测覆盖三位置"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:29:18.851Z",
+  "verifiedAt": "2026-12-04T09:29:12.460Z",
+  "headCommit": "a5ee477d151434f6a7a2d5b22f5eb1325d952b5a"
+}

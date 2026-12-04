@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-ZAKW6G",
+  "tier": "L1",
+  "baseCommit": "a5ee477d151434f6a7a2d5b22f5eb1325d952b5a",
+  "headCommit": "a5ee477d151434f6a7a2d5b22f5eb1325d952b5a",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:29:12.460Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 42022,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-ZAKW6G/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "42022ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/provenance_contract.py": "sha256:e6eddbe3573cf86cc3bad319d0a5c80f9e16233a38fd88573d6f15ee39f64f69",
+    "scripts/prepare_4d_training.py": "sha256:40c690f978c5836da0c129ede7a8016fa63d2b5bb313d42311a721bce3ebe1cf",
+    "scripts/check_4d_capture.py": "sha256:3e0a54165181c34f8a3f81938ad67b6780705b81f2b6e7d35533b1a77b78e30d",
+    "backend/tests/test_provenance_contract.py": "sha256:8ddf11f2e4ad84d553194cfce4224f500711e4d6bce6f9df2d4d0d9b1e51e800"
+  },
+  "review": null
+}

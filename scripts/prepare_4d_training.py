@@ -23,6 +23,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+try:
+    from provenance_contract import has_alpha_mask
+except ImportError:  # imported as scripts.prepare_4d_training
+    from scripts.provenance_contract import has_alpha_mask
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -39,7 +44,7 @@ def main() -> int:
     cams = int(rig.get("camera_count") or 0)
     moments = int(rig.get("moment_count") or 0)
     fps = int(meta.get("timeline_fps") or 0)
-    alpha = bool((meta.get("camera") or {}).get("has_alpha_mask"))
+    alpha = has_alpha_mask(meta)
     if not alpha:
         print("FAIL capture has_alpha_mask=false; generate foreground masks first")
         return 1

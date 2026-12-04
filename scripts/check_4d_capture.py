@@ -12,6 +12,11 @@ from pathlib import Path
 
 from PIL import Image
 
+try:
+    from provenance_contract import has_alpha_mask
+except ImportError:  # imported as scripts.check_4d_capture
+    from scripts.provenance_contract import has_alpha_mask
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -45,7 +50,7 @@ def main() -> int:
         problems.append(f"moment_count={moments} != {args.frames}")
     if frames != cams * moments:
         problems.append(f"frameCount={frames} != {cams}×{moments}")
-    if not meta.get("camera", {}).get("has_alpha_mask"):
+    if not has_alpha_mask(meta):
         problems.append("has_alpha_mask=false（缺前景 mask）")
 
     names = z.namelist()
@@ -99,7 +104,7 @@ def main() -> int:
         "frames": frames,
         "fps": fps,
         "duration": round((times[-1] - times[0]) if times else 0, 6),
-        "alpha": bool(meta.get("camera", {}).get("has_alpha_mask")),
+        "alpha": has_alpha_mask(meta),
         "empty_alpha_frames": empty,
         "problems": problems,
     }

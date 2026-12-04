@@ -5,9 +5,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.provenance_contract import (
     duration_matches_moments,
+    has_alpha_mask,
     import_meta_provenance,
     zip_capture_provenance,
 )
+
+
+def test_alpha_flag_is_found_at_any_known_location():
+    assert has_alpha_mask({"has_alpha_mask": True}) is True
+    assert has_alpha_mask({"capture": {"has_alpha_mask": True}}) is True
+    assert has_alpha_mask({"camera": {"has_alpha_mask": True}}) is True
+    assert has_alpha_mask({}) is False
 
 
 def test_zip_provenance_keeps_real_fields():
