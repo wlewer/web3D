@@ -153,6 +153,13 @@ const injectCSS = () => {
   color: #3f6600; font-size: 11.5px;
 }
 .os-hw-rec .ant-btn { height: 20px; padding: 0 4px; font-size: 11.5px; }
+.os-runtime-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px;
+  padding: 6px 8px; border-radius: 7px; background: #f8fafc; border: 1px solid #e8eef7;
+  font-size: 12px;
+}
+.os-runtime-row .os-config-label { margin: 0; }
+.os-runtime-caps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .os-file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 10px; }
 .os-file-card {
   position: relative; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;
@@ -473,6 +480,7 @@ interface PersistedState {
   resultUrl: string | null;
   errorMsg: string | null;
   device: 'cpu' | 'gpu';
+  cpuRuntime?: 'docker' | 'native';
   phaseTimings?: Record<string, number>; // ★ v2.21 阶段开始时间戳
   ckptCount?: number; // ★ v2.23 磁盘已落盘周期检查点数量（各阶段可恢复资源）
   phase?: string; // ★ v2.56 后端真实阶段字段（colmap:xxx / opensplat:xxx）
@@ -502,12 +510,29 @@ interface PersistedState {
   downscaleFactor: number;
 }
 
+interface RuntimeCapability {
+  available: boolean;
+  mode?: string;
+  device?: string;
+  reason?: string;
+  images?: string[];
+  distro?: string;
+  scope?: string;
+  docker_version?: string;
+}
+
 /** 硬件审计推荐（/generation/opensplat/hardware-audit） */
 interface HwRecommendation {
   threads: number;
   res: number;
   iters_24v: number;
   iters_48v: number;
+  runtimes?: {
+    docker_cpu?: RuntimeCapability;
+    docker_gpu?: RuntimeCapability;
+    native_wsl?: RuntimeCapability;
+    default?: string;
+  };
 }
 
 /** 从 localStorage 恢复状态（返回 null 表示无缓存） */
@@ -632,11 +657,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const [importInfo, setImportInfo] = useState<{
     source: 'video' | 'orbit';
     taskId?: string;
+    importUid?: string;
     count: number;
     captureSessionId?: string;
     meta?: any;
   } | null>(null);
   const [device, setDevice] = useState<'cpu' | 'gpu'>(cached.current?.device ?? 'cpu');
+  const [cpuRuntime, setCpuRuntime] = useState<'docker' | 'native'>(
+    cached.current?.cpuRuntime === 'native' ? 'native' : 'docker',
+  );
   const [taskId, setTaskId] = useState<string | null>(cached.current?.taskId ?? null);
   const [status, setStatus] = useState<'idle' | 'uploading' | 'processing' | 'completed' | 'refining' | 'refined' | 'error' | 'lost' | 'cancelled'>(
     (cached.current?.status as any) ?? 'idle'
@@ -678,6 +707,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           res: Number(rec.res) || 960,
           iters_24v: Number(rec.iters_24v) || 1000,
           iters_48v: Number(rec.iters_48v) || 1500,
+          runtimes: d?.runtimes,
         });
       })
       .catch(() => { /* 审计失败不阻塞生成页 */ })
@@ -856,7 +886,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   useEffect(() => {
     if (!persistEnabled) return; // ★ 持久缓存关闭时不写入
     savePersistedState({
-      status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
+      status, taskId, progress, stepInfo, resultUrl, errorMsg, device, cpuRuntime,
       refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
       numThreads, maxImageSize, trainIters, paramsVersion: PARAMS_VERSION,
       aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
@@ -866,7 +896,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       phase, mode: taskMode, totalIters,
     });
   }, [
-    status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
+    status, taskId, progress, stepInfo, resultUrl, errorMsg, device, cpuRuntime,
     refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
     numThreads, maxImageSize, trainIters, keepCheckpoints,
     aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
@@ -913,6 +943,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         setTotalIters(Number(active.total_iters || active.iters || 0) || 0);
         setTaskMode(active.mode || 'train');
         if (String(active.device || '').toLowerCase().includes('gpu')) setDevice('gpu');
+        if (String(active.device || '').toLowerCase().includes('cpu-native')) setCpuRuntime('native');
         if (Number(active.total_iters) > 0) setTrainIters(Number(active.total_iters));
         setErrorMsg(null);
         startPolling(uid);
@@ -927,6 +958,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               setImportInfo({
                 source: 'orbit',
                 taskId: uid,
+                importUid,
                 count: Number(payload?.data?.count) || (payload?.data?.frames || []).length,
                 captureSessionId: payload?.data?.captureSessionId || '',
                 meta: meta ? { ...meta, trainIters: meta.trainIters || Number(active.total_iters) || 0 } : null,
@@ -1150,7 +1182,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         }
         setFiles(loaded);
         if (tid.startsWith('orbit_')) {
-          setImportInfo({ source: 'orbit', taskId: taskUid || undefined, count: loaded.length, captureSessionId: orbitCaptureSessionId, meta: orbitMeta });
+          setImportInfo({ source: 'orbit', taskId: taskUid || undefined, importUid: tid, count: loaded.length, captureSessionId: orbitCaptureSessionId, meta: orbitMeta });
           // 页面参数与本次自动训练保持一致，避免抽屉里仍显示上次的旧值
           const orbitIters = resolveTrainIters({
             cams: Number(orbitMeta?.trainCams) || 0,
@@ -1334,13 +1366,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       );
       return;
     }
-    setStatus('uploading');
-    setErrorMsg(null);
-    setResultUrl(null);
-    setProgress(8);
-
-    const form = new FormData();
-    files.forEach((f) => form.append('files', f));
     // 48v 录制包按 1500 步交付；包内显式步数优先，其次按机位数选档，最后用当前参数
     const submitIters = resolveTrainIters({
       cams: Number(importInfo?.meta?.trainCams) || 0,
@@ -1348,6 +1373,63 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       hw48: hwRec?.iters_48v,
       fallback: trainIters,
     });
+    const nativeCap = hwRec?.runtimes?.native_wsl;
+    const nativeEligible = device === 'cpu' && cpuRuntime === 'native'
+      && importInfo?.source === 'orbit' && !!importInfo.importUid && !!nativeCap?.available;
+    if (device === 'cpu' && cpuRuntime === 'native' && !nativeEligible) {
+      message.warning(nativeCap?.available
+        ? 'WSL 原生仅支持录制棚 known-pose 导入包，已改用 Docker CPU'
+        : `WSL 原生不可用：${nativeCap?.reason || '未检测到环境'}，已改用 Docker CPU`);
+      setCpuRuntime('docker');
+    }
+    if (nativeEligible) {
+      setStatus('processing');
+      setErrorMsg(null);
+      setResultUrl(null);
+      setProgress(2);
+      const fd = new FormData();
+      fd.append('import_uid', importInfo!.importUid!);
+      fd.append('iters', String(submitIters));
+      const allowedRes = [480, 960, 1440, 1920];
+      const nativeRes = allowedRes.includes(maxImageSize)
+        ? maxImageSize
+        : maxImageSize >= 1440 ? 1440 : 960;
+      fd.append('res', String(nativeRes));
+      fd.append('densify_until', '800');
+      fd.append('seed', 'auto');
+      try {
+        const resp = await fetch(buildApiUrl('/api/v1/generation/opensplat/cpu-native'), {
+          method: 'POST', body: fd, headers: authHeaders(),
+        });
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(txt || `HTTP ${resp.status}`);
+        }
+        const data = await resp.json();
+        const uid = data.uid || data.task_id || null;
+        setTaskId(uid);
+        setStatus('processing');
+        setProgress(0);
+        setStepInfo('');
+        setTotalIters(Number(data.total_iters) || submitIters);
+        onTrainingStart?.();
+        if (uid) startPolling(uid);
+        return;
+      } catch (err: any) {
+        setStatus('error');
+        setErrorMsg(err?.message || 'WSL 原生训练提交失败');
+        message.error(err?.message || 'WSL 原生训练提交失败');
+        return;
+      }
+    }
+
+    setStatus('uploading');
+    setErrorMsg(null);
+    setResultUrl(null);
+    setProgress(8);
+
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
     if (submitIters !== trainIters) setTrainIters(submitIters);
     form.append('device', device);
     form.append('num_threads', String(numThreads));
@@ -1384,7 +1466,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       // 记录后端 GPU 检测结果，供设置面板展示
       if (typeof data.gpu_available === 'boolean') setGpuSupported(data.gpu_available);
       if (data.gpu_info) setGpuInfo(data.gpu_info);
-      if (data.device) setDevice(data.device);
+      if (data.device) setDevice(String(data.device).toLowerCase().includes('gpu') ? 'gpu' : 'cpu');
+      if (String(data.device || '').toLowerCase().includes('cpu-native')) setCpuRuntime('native');
       setStatus('processing');
       setProgress(5);
       setStepInfo('');   // ★ 重置步数信息（新训练从零开始）
@@ -1883,6 +1966,16 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // 训练中以后端真实 total_iters 为准；空闲时显示待提交配置
   const liveTrainIters = status === 'processing' && totalIters > 0 ? totalIters : trainIters;
   const liveCams = Number(importInfo?.meta?.trainCams) || 0;
+  const dockerCpuCap = hwRec?.runtimes?.docker_cpu;
+  const nativeWslCap = hwRec?.runtimes?.native_wsl;
+  const nativeSelectable = !!nativeWslCap?.available && importInfo?.source === 'orbit' && !!importInfo?.importUid;
+  const effectiveCpuRuntime = cpuRuntime === 'native' && nativeSelectable ? 'native' : 'docker';
+  const runtimeCapIcon = (cap?: RuntimeCapability) => {
+    if (!cap) return <LoadingOutlined style={{ color: '#94a3b8' }} />;
+    return cap.available
+      ? <CheckCircleFilled style={{ color: '#52c41a' }} />
+      : <WarningOutlined style={{ color: '#faad14' }} />;
+  };
   const previewUrl = resultUrl || lastResultUrl;
   const previewingLast = !!previewUrl && !resultUrl;
   const previewLastLabel = (status === 'processing' || status === 'refining') ? '上一成品' : '最近成品';
@@ -2235,6 +2328,43 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <span className="os-config-value">{maxImageSize.toLocaleString()}<small>px</small></span>
               </div>
             </div>
+            {device === 'cpu' && (
+              <div className="os-runtime-row">
+                <span className="os-config-label">CPU 运行方式</span>
+                <Segmented
+                  size="small"
+                  value={effectiveCpuRuntime}
+                  onChange={(v) => setCpuRuntime(v as 'docker' | 'native')}
+                  options={[
+                    {
+                      value: 'docker',
+                      disabled: !!dockerCpuCap && !dockerCpuCap.available,
+                      label: <span>Docker {runtimeCapIcon(dockerCpuCap)}</span>,
+                    },
+                    {
+                      value: 'native',
+                      disabled: !nativeSelectable,
+                      label: <span>WSL 原生 {runtimeCapIcon(nativeWslCap)}</span>,
+                    },
+                  ]}
+                />
+                <span className="os-runtime-caps">
+                  <Tooltip title={dockerCpuCap?.reason || 'Docker CPU 已就绪'}>
+                    <Tag color={dockerCpuCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(dockerCpuCap)}>
+                      Docker CPU
+                    </Tag>
+                  </Tooltip>
+                  <Tooltip title={nativeWslCap?.reason || (nativeSelectable ? 'WSL 原生已就绪' : '仅录制棚 known-pose 导入包可用')}>
+                    <Tag color={nativeWslCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(nativeWslCap)}>
+                      WSL 原生
+                    </Tag>
+                  </Tooltip>
+                </span>
+                {cpuRuntime === 'native' && !nativeSelectable && (
+                  <span style={{ color: '#ad6800' }}>当前输入不支持 WSL 原生，提交时会改用 Docker CPU</span>
+                )}
+              </div>
+            )}
             {hwRec ? (
               <div className="os-hw-rec">
                 <SafetyCertificateOutlined />
@@ -2474,6 +2604,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             <div className="os-live-params">
               <Tag color="processing">训练中</Tag>
               <span>{device.toUpperCase()}</span>
+              <span>{device === 'gpu' ? 'Docker GPU' : (effectiveCpuRuntime === 'native' ? 'WSL 原生' : 'Docker CPU')}</span>
               {liveCams > 0 && <span>{liveCams} 机位</span>}
               <span>{numThreads} 线程</span>
               <span>{liveTrainIters} 步</span>
