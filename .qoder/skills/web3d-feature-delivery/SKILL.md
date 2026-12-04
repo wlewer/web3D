@@ -155,6 +155,7 @@ L2+ 用独立 Agent 只读复核：
 - 普通 merge/PR；已发布分支不 force push。
 - 外部开发者只改三界面；必要时维护者预解冲突分支，作者 `merge --ff-only`。
 - 官方同步只更新三个 UI 目录的当前版本；先 cherry-pick 作者纯 UI 提交，再把剩余共享文件按路径补齐，不整分支 merge `dev-one`。
+- 合并前用 `git merge-tree --write-tree` 只读试算；UI 目录外的冲突先停下列清单，不自行大面积覆盖。
 - 同步分支/PR 合并后重新验证目标分支。
 
 ### 8. 知识归档
