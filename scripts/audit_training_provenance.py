@@ -68,13 +68,48 @@ def _sessions(db_path: str) -> dict:
         return {}
     db = sqlite3.connect(db_path)
     out = {}
-    for import_uid, manifest in db.execute("select import_uid, manifest_json from orbit_capture_sessions"):
+    for import_uid, manifest, family_key in db.execute(
+        "select import_uid, manifest_json, family_key from orbit_capture_sessions"
+    ):
         try:
             m = json.loads(manifest or "{}")
         except Exception:
             m = {}
-        out[import_uid] = m
+        out[import_uid] = {"manifest": m, "family_key": family_key}
     return out
+
+
+def within_family_cells(metas: list[dict]) -> list[tuple]:
+    """同一家族、固定 seed/densify/res 下，按机位×迭代分组，分离混杂因素。"""
+    grouped = defaultdict(lambda: defaultdict(list))
+    for m in metas:
+        fam = m.get("family")
+        if not fam or m.get("holdout_psnr") is None:
+            continue
+        if m.get("views") in (None, "") or m.get("iters") in (None, ""):
+            continue
+        if m.get("seed") in (None, "") or m.get("densify_until") in (None, ""):
+            continue
+        combo = (str(m["seed"]), str(m["densify_until"]), str(m.get("resolution")))
+        grouped[fam][combo].append(m)
+    out = []
+    for fam, combos in grouped.items():
+        combo, runs = max(combos.items(), key=lambda kv: len(kv[1]))
+        if len(runs) < 2:
+            continue
+        cells = defaultdict(list)
+        for m in runs:
+            cells[(int(m["views"]), int(m["iters"]))].append(float(m["holdout_psnr"]))
+        out.append((fam, combo, cells))
+    return sorted(out)
+
+
+def _cell_delta(cells, a, b):
+    if a not in cells or b not in cells:
+        return None
+    na, nb = len(cells[a]), len(cells[b])
+    delta = statistics.median(cells[b]) - statistics.median(cells[a])
+    return delta, na, nb
 
 
 def main() -> int:
@@ -88,17 +123,20 @@ def main() -> int:
     sessions = _sessions(args.db)
     for m in metas:
         s = sessions.get(m["import_uid"] or "") or {}
+        sm = s.get("manifest") or {}
         prov = m.get("prov") or {}
+        family = s.get("family_key") or (m["raw"].get("capture_family_key")) or prov.get("clip")
+        m["family"] = family
         m["session"] = {
-            "cams": s.get("cams") or s.get("trainCams") or prov.get("cams"),
-            "fps": s.get("fps") or prov.get("fps"),
-            "duration_sec": s.get("duration_sec") or s.get("duration") or prov.get("duration_sec"),
-            "moments": s.get("moments") or prov.get("moments"),
-            "resolution": s.get("resolution") or prov.get("resolution"),
-            "has_alpha_mask": s.get("has_alpha_mask") if s.get("has_alpha_mask") is not None else prov.get("has_alpha_mask"),
-            "segment_index": s.get("segment_index") or prov.get("segment_index"),
-            "clip": s.get("clip") or prov.get("clip"),
-            "moment": s.get("moment") or prov.get("moment"),
+            "cams": sm.get("cams") or sm.get("trainCams") or prov.get("cams"),
+            "fps": sm.get("fps") or prov.get("fps"),
+            "duration_sec": sm.get("duration_sec") or sm.get("duration") or prov.get("duration_sec"),
+            "moments": sm.get("moments") or prov.get("moments"),
+            "resolution": sm.get("resolution") or prov.get("resolution"),
+            "has_alpha_mask": sm.get("has_alpha_mask") if sm.get("has_alpha_mask") is not None else prov.get("has_alpha_mask"),
+            "segment_index": sm.get("segment_index") or prov.get("segment_index"),
+            "clip": sm.get("clip") or prov.get("clip"),
+            "moment": sm.get("moment") or prov.get("moment"),
         }
 
     def group(keyfn, label):
@@ -127,6 +165,28 @@ def main() -> int:
     group(lambda m: m["iters"], "iters")
     group(lambda m: m["seed"], "seed")
     group(lambda m: m["densify_until"], "densify_until")
+
+    pairs = [
+        ("48v-24v @1500", (24, 1500), (48, 1500)),
+        ("48v-24v @1000", (24, 1000), (48, 1000)),
+        ("1500-1000 @24v", (24, 1000), (24, 1500)),
+        ("1500-1000 @48v", (48, 1000), (48, 1500)),
+        ("2000-1500 @48v", (48, 1500), (48, 2000)),
+    ]
+    family_rows = within_family_cells(metas)
+    print("\n[within-family fixed-condition]")
+    for fam, combo, cells in family_rows:
+        if len(cells) < 2:
+            continue
+        parts = [f"{v}v/{i} n={len(x)} med={statistics.median(x):.2f}"
+                 for (v, i), x in sorted(cells.items())]
+        print(f"  {fam} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
+        for label, a, b in pairs:
+            d = _cell_delta(cells, a, b)
+            if d:
+                delta, na, nb = d
+                low = " low-n" if min(na, nb) < 2 else ""
+                print(f"    {label}: {delta:+.2f} (n={na},{nb}){low}")
 
     mismatch = [m for m in metas if m["render_scale"] and abs(m["render_scale"] - 1.0) > 0.01]
     mask_bad = [m for m in metas if m["mask_count"] is not None and m["views"] and m["mask_count"] != m["views"]]

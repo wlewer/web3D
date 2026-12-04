@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-U6GQEC",
+  "tier": "L1",
+  "baseCommit": "85b7e5c757348b71ab703e6d966bd3305a21ad6a",
+  "headCommit": "85b7e5c757348b71ab703e6d966bd3305a21ad6a",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:07:41.244Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 47671,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-U6GQEC/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "47671ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/audit_training_provenance.py": "sha256:78d403c343d8a4b962b714465b5bc137b1ac2245566547cb31b8fde270254f98",
+    "docs/09-规范标准/录制训练参数与提升映射-v1.0.md": "sha256:8c877447d3c0c91725cd9eafc99f1aa40a9b230f59815d7fb26201a2996c0e4d"
+  },
+  "review": null
+}
