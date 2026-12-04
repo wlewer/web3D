@@ -1,0 +1,9 @@
+{
+  "recordings": 33,
+  "trainings": 334,
+  "with_psnr": 152,
+  "models": [
+    "BrainStem",
+    "RobotExpressive"
+  ]
+}
