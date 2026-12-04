@@ -335,3 +335,18 @@ research/virtual-human/repos/
 
 # Change Gate：原始日志不入库，变更单/证据摘要保留
 .change-gate/logs/
+
+# 2026-12-04 本地收口：研究/构建/数据库备份/调试产物不入库
+assets-tmp/
+oldfile/
+backend/static/_vrlab-assets/
+backend/static/_vrlab-verify/
+backend/static/web4d/
+backend/web3d.db.bak-*
+backend/web3d.db.tenant-*
+backend/static/supersplat/*.map
+scripts/_*.png
+scripts/_*.jpg
+scripts/_*.json
+scripts/_*.jsonl
+.workbuddy/artifacts/
