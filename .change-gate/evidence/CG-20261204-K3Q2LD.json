@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-K3Q2LD",
+  "tier": "L1",
+  "baseCommit": "63519449dc024d8213336843350f156249e11f17",
+  "headCommit": "63519449dc024d8213336843350f156249e11f17",
+  "branch": "integration-20261204b",
+  "createdAt": "2026-12-04T14:08:43.575Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 98679,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-K3Q2LD/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "98679ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/train_sequence_gated.py": "sha256:6ed023ca16cdb9c1708d3a0c645de6dee4d065dcb93b74507f7df1ecba256778",
+    "backend/tests/test_train_sequence_gated.py": "sha256:48457112bf39dddf91e16bc7acd413c9da837f83de200c627072ea6a32a9768f"
+  },
+  "review": null
+}
