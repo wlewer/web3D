@@ -16,12 +16,14 @@ agent_created: true
 1. 本次需求对应的 Issue / 用户验收口径。
 2. 知识库 `KB-0003`《三界面协作与合并规范 v1.1》：
    `http://localhost:5173/admin/dev-knowledge?item=ae50c2e1-b6da-4c5c-a480-ac802aa99adb`
-3. `docs/09-规范标准/三界面协作与合并规范-v1.1.md`
-4. `docs/09-规范标准/外部开发者功能提交与合并规范.md`
-5. 涉及训练/引擎时：`docs/09-规范标准/生成高斯界面与OpenSplat引擎升级规范-v1.0.md`
-6. 涉及生产代码时：`web3d-change-gate` Skill 与 `config/change-gate.json`
+3. 知识库 `KB-0005`《外部开发者分支合并与引擎升级经验》：
+   `http://localhost:5173/admin/dev-knowledge?item=a9ef241d-7ab3-4202-9485-ce3aed513e94`
+4. `docs/09-规范标准/三界面协作与合并规范-v1.1.md`
+5. `docs/09-规范标准/外部开发者功能提交与合并规范.md`
+6. 涉及训练/引擎时：`docs/09-规范标准/生成高斯界面与OpenSplat引擎升级规范-v1.0.md`
+7. 涉及生产代码时：`web3d-change-gate` Skill 与 `config/change-gate.json`
 
-当前 canonical 作者分支为 `dev-one-training-governance`；训练默认档为 CPU 1000 步 / 960px / 6 线程、48v 1500 步。新功能、合并和验收以 v1.1 与 KB-0003 为准。
+当前作者基线为 `dev-one`，功能分支按 `dev-hongyang-<主题>-<YYYYMMDD>` 命名；训练默认档以实际代码为准：录制小/中/大件 CPU 1000/2000/1500 步、GPU 3000，生成页初始 7000 步 / 2000px / 4 线程，视频导入 2000 步 / 2000px。新功能、合并和验收以 v1.1、KB-0003 与 KB-0005 为准。
 
 知识库是规范索引，不是代码真源；代码行为仍以当前仓库和实测为准。
 
