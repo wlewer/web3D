@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-7CVMC2",
+  "title": "审计自动输出同源不同机位delta",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "4491961d426a5a0a4a930b4076cbb14e32b88ff6",
+  "startedAt": "2026-12-04T10:46:51.609Z",
+  "closedAt": "2026-12-04T10:50:00.884Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"s=open('scripts/audit_training_provenance.py',encoding='utf-8').read(); print('dynamic view' in s)\"",
+    "expected": "审计只输出固定pair，25v/48v不自动给delta",
+    "note": "",
+    "capturedAt": "2026-12-04T10:46:58.459Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "同源同留出同iters下任意机位数差异自动给出PSNR/SSIM delta",
+    "nonGoals": [],
+    "acceptance": "25v/1000与48v/1000自动输出+1.97/SSIM delta"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T10:50:00.886Z",
+  "verifiedAt": "2026-12-04T10:49:53.766Z",
+  "headCommit": "4491961d426a5a0a4a930b4076cbb14e32b88ff6"
+}

@@ -184,6 +184,17 @@ def family_section(metas: list[dict], metric: str, title: str, digits: int) -> N
             print(f"    {name}: {delta:+.{digits}f} (n={na},{nb}){low}")
             if name.startswith("48v/1500-24v/1000"):
                 combined.append(delta)
+        for it in sorted({i for _, i in cells}):
+            views = sorted({v for v, i in cells if i == it})
+            for x, y in zip(views, views[1:]):
+                if (x, y) == (24, 48):
+                    continue
+                d = _cell_delta(cells, (x, it), (y, it))
+                if not d:
+                    continue
+                delta, na, nb = d
+                low = " low-n" if min(na, nb) < 2 else ""
+                print(f"    {y}v-{x}v @{it} (same source): {delta:+.{digits}f} (n={na},{nb}){low}")
     if combined:
         print(f"  combined default 24v/1000 -> 48v/1500 {title}: n={len(combined)} "
               f"med={statistics.median(combined):+.{digits}f} "
