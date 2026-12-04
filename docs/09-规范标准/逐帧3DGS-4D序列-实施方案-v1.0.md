@@ -83,6 +83,7 @@
 - 现有模型资产 API/播放器只接收单个 `model_url/stream_url`；没有 `time_*.ply` 序列索引。
 - 序列封装器已落地（2026-12-04）：`scripts/package_3dgs_sequence.py` 把逐时刻 PLY 封成 `time_*.ply + sequence.json`（支持 moment→time_sec 关键帧）；单测 2 项通过。
 - S06 小样已生成：4 帧、`times_sec=0/0.3/0.6/0.9`、149MB，路径 `.workbuddy/evidence/s06-seq-pilot/seq/`；仍是 4 关键帧，只能做切帧烟测。
+- 4 张 poster 的相邻差（PSNR 15.8–17.4、SSIM 0.40–0.59）主要反映 0.3s 间隔的姿态变化，**不能当闪烁指标**；闪烁/跳变必须用连续 24fps 帧或播放器截图序列测量。
 - 因此：
   - 4 个静态 PLY ≠ 可播放 4D 序列；
   - 当前最多做“切帧烟测”，验证切换/相机不重置；
