@@ -179,7 +179,7 @@ export function recommendTrainingPlan(opts: {
       : '大尺度（>3.0m）：遮挡与尺度大，需更多视角/步数';
   return {
     sizeClass, radiusM: radius, preset, cams: p.cams, tiers: p.tiers,
-    perRing: metrics.perRing, iters, maxPoints, maxImageSize: 1920, reason, metrics,
+    perRing: metrics.perRing, iters, maxPoints, maxImageSize: preset === 'hd96' ? 2560 : 1920, reason, metrics,
   };
 }
 

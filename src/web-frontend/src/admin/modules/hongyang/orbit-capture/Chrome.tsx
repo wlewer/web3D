@@ -36,7 +36,7 @@ function IconBtn({ active, title, onClick, children, disabled }: IconBtnProps & 
   );
 }
 
-export function LeftRail({ active, onChange, t, locked }: { active: TabKey; onChange: (k: TabKey) => void; t: (k: string) => string; locked?: boolean }) {
+export function LeftRail({ active, onChange, t, locked, extra }: { active: TabKey; onChange: (k: TabKey) => void; t: (k: string) => string; locked?: boolean; extra?: ReactNode }) {
   const items: { key: TabKey; icon: ReactNode; label: string }[] = [
     { key: 'model', icon: <BoxPlotOutlined />, label: t('rail.model') },
     { key: 'trajectory', icon: <AimOutlined />, label: t('rail.trajectory') },
@@ -52,6 +52,7 @@ export function LeftRail({ active, onChange, t, locked }: { active: TabKey; onCh
           {it.icon}
         </IconBtn>
       ))}
+      {extra}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { adminFetch } from '@/admin/core/utils/adminFetch';
 import type {
   ChangeGateDetail, ChangeGateItem, ChangeGateSummary, DevItem, FeatureStatus,
-  FeatureSyncResult, Project, Stats, Tag,
+  FeatureSyncResult, ModelComparison, ModelFamily, ModelRun, Project, Stats, Tag,
 } from './types';
 
 const base = '/dev-knowledge';
@@ -43,6 +43,40 @@ export const devKnowledgeApi = {
     adminFetch<{ id: string }>(`${base}/items/${id}/comments`, { method: 'POST', body: JSON.stringify({ content }) }),
   deleteItem: (id: string) => adminFetch<{ ok: boolean }>(`${base}/items/${id}`, { method: 'DELETE' }),
   stats: (projectId: string) => adminFetch<Stats>(`${base}/stats?project_id=${encodeURIComponent(projectId)}`),
+  modelRuns: (params: { family_key?: string; q?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== '' && value !== undefined) query.set(key, String(value));
+    });
+    return adminFetch<{ runs: ModelRun[]; families: ModelFamily[] }>(`${base}/model-runs?${query.toString()}`);
+  },
+  syncModelRuns: (uids: string[] = []) =>
+    adminFetch<{ imported: number; updated: number; skipped: number; scanned: number; errors: string[] }>(
+      `${base}/model-runs/sync`, { method: 'POST', body: JSON.stringify({ uids }) },
+    ),
+  updateModelRun: (id: string, body: Record<string, unknown>) =>
+    adminFetch<ModelRun>(`${base}/model-runs/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  compareModelRuns: (leftId: string, rightId: string) =>
+    adminFetch<ModelComparison>(`${base}/model-runs/compare?left_id=${encodeURIComponent(leftId)}&right_id=${encodeURIComponent(rightId)}`),
+  evaluateModelRun: (id: string) =>
+    adminFetch<ModelRun>(`${base}/model-runs/${id}/evaluate`, { method: 'POST' }),
+  promoteModelRun: (id: string, body: Record<string, unknown>) =>
+    adminFetch<ModelRun>(`${base}/model-runs/${id}/promotion`, { method: 'POST', body: JSON.stringify(body) }),
+  markModelBaseline: (id: string) =>
+    adminFetch<ModelRun>(`${base}/model-runs/${id}/baseline`, { method: 'POST' }),
+  modelCard: (id: string) =>
+    adminFetch<{ json: Record<string, unknown>; markdown: string }>(`${base}/model-runs/${id}/model-card`),
+  modelManifest: (id: string) =>
+    adminFetch<Record<string, unknown>>(`${base}/model-runs/${id}/manifest`),
+  modelProvenance: (id: string) =>
+    adminFetch<Record<string, unknown>>(`${base}/model-runs/${id}/provenance`),
+  exportModelGltf: (id: string) =>
+    adminFetch<{
+      uid: string; url: string; size_mb: number; format: string;
+      extension: string; validator: Record<string, unknown>;
+      official_validator?: { ok?: boolean; validator_version?: string };
+      cached: boolean;
+    }>(`${base}/model-runs/${id}/export/gltf`, { method: 'POST' }),
 };
 
 export interface ChangeGateQuery {

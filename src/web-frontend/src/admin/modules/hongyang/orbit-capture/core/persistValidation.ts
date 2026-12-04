@@ -182,7 +182,7 @@ export function sanitizeRecLike(raw: unknown): PersistedRecSettings | null {
     transparent: bool(raw.transparent, false),
     rig,
     motion,
-    exportMode: oneOf(raw.exportMode, ['merged', 'perCamera'] as const, 'perCamera'),
+    exportMode: oneOf(raw.exportMode, ['merged', 'perCamera'] as const, 'merged'),
     camVideo: bool(raw.camVideo, false),
   };
 }

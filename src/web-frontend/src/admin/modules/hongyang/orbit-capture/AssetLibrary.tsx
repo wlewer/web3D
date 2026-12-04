@@ -12,20 +12,31 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Image, Modal, Tooltip, message, Select } from 'antd';
 import {
   ArrowLeftOutlined, PictureOutlined, SettingOutlined, DeleteOutlined,
-  CheckOutlined, DatabaseOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
+  CheckOutlined, StarFilled, StarOutlined, GlobalOutlined, ExportOutlined,
   CheckCircleFilled, WarningFilled, CloseCircleFilled, ReloadOutlined, FullscreenOutlined,
-  InfoCircleOutlined, ThunderboltOutlined,
+  InfoCircleOutlined, ThunderboltOutlined, DownloadOutlined,
 } from '@ant-design/icons';
 import {
   loadProfiles, getAssets, removeProfile, fmtTime, physicalTierHeight,
-  sortProfiles, setProfileWork, setProfileTrain, type OcProfile, type OcProfileWork, type OcProfileTrain,
+  sortProfiles, setProfileWork, setProfileTrain, saveProfilesList,
+  type OcProfile, type OcProfileWork, type OcProfileTrain,
 } from './core/profiles';
 import { deleteRemoteProfile, pushRemoteProfile } from './core/remoteProfiles';
+import { axiosInstance } from '@/admin/core/providers';
 import { pickTrainEnrich } from './core/trainEnrich';
+import { matchProfileModels, pickCurrentModel } from './core/profileModels';
 import { effectiveTiers, effectiveBandGap } from './core/trajectory';
 import { buildApiUrl } from '@/utils/apiConfig';
 
 type View = 'list' | 'gallery' | 'detail';
+/** 用统一查看器打开本地训练成品 */
+function openPlyViewer(uid: string) {
+  if (!uid) return;
+  const content = buildApiUrl(`/static-models/opensplat/${uid}.ply`);
+  const settings = buildApiUrl('/app/supersplat-viewer26/settings.json');
+  const viewer = buildApiUrl('/app/supersplat-viewer26/index.html');
+  window.open(`${viewer}?content=${encodeURIComponent(content)}&settings=${encodeURIComponent(settings)}&brand=Viewer26`, '_blank');
+}
 type Row = [string, unknown];
 
 interface Props {
@@ -285,14 +296,9 @@ function TrainPanel({ p, onLink, onUnlink, onEnrich }: { p: OcProfile; onLink?: 
     if (!tr?.modelUid || !onEnrich || !models.length) return;
     const patch = pickTrainEnrich(tr, models);
     if (Object.keys(patch).length) onEnrich(patch);
-  }, [models, tr?.modelUid, tr?.gauss, tr?.iters, tr?.relOutliers]);
-  const openLocal = () => {
-    if (!tr?.modelUid) return;
-    const content = buildApiUrl(`/static-models/opensplat/${tr.modelUid}.ply`);
-    const settings = buildApiUrl('/app/supersplat-viewer26/settings.json');
-    const viewer = buildApiUrl('/app/supersplat-viewer26/index.html');
-    window.open(`${viewer}?content=${encodeURIComponent(content)}&settings=${encodeURIComponent(settings)}&brand=Viewer26`, '_blank');
-  };
+  }, [models, tr?.modelUid, tr?.gauss, tr?.iters]);
+  const openModel = (uid: string) => { openPlyViewer(uid); };
+  const openLocal = () => { if (tr?.modelUid) openModel(tr.modelUid); };
   const platform = tr?.platform === 'local' ? '本地训练' : tr?.platform === 'zhitianxia' ? '知天下训练' : '外部平台';
   const gradeColor = tr?.grade === 'ok' ? '#16a34a' : tr?.grade === 'fail' ? '#dc2626' : '#f59e0b';
   const cell = (k: string, v: ReactNode) => (
@@ -329,7 +335,7 @@ function TrainPanel({ p, onLink, onUnlink, onEnrich }: { p: OcProfile; onLink?: 
             optionFilterProp="label"
             options={models.map((m) => ({
               value: m.uid,
-              label: `${m.name} · ${m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
+              label: `${m.display_name || m.name} · ${m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
             }))}
             onChange={(uid) => { if (!uid) { onUnlink?.(); return; } const m = models.find((x) => x.uid === uid); if (m) onLink?.(m); }}
           />
@@ -360,6 +366,65 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
   const [assets, setAssets] = useState<Record<string, string | string[]>>({});
   const [view, setView] = useState<View>('list');
   const [selectedId, setSelectedId] = useState('');
+  /** 详情页一级页签：动作包·成品 / 帧网格 / 参数详情（首层页签，减少点击层级） */
+  const [detailTab, setDetailTab] = useState<'actions' | 'frames' | 'params'>('actions');
+  const [importItems, setImportItems] = useState<any[]>([]);
+  const [importsLoading, setImportsLoading] = useState(false);
+  const [importsTick, setImportsTick] = useState(0);
+  const [versionFilter, setVersionFilter] = useState('');
+  const [downloadState, setDownloadState] = useState<{ kind: '' | 'models' | 'profile'; pct: number }>({ kind: '', pct: 0 });
+  // ★ 2026-12-01 自动训练关联：导入包 → 训练成品回填档案，无需手动选择模型
+  const [modelList, setModelList] = useState<any[]>([]);
+  const autoLinkSig = useRef('');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(buildApiUrl('/api/v1/experimental/opensplat/models?limit=100'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d?.models) setModelList(d.models.filter((m: any) => (m.name || '').endsWith('.ply'))); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [refreshToken]);
+
+  useEffect(() => {
+    if (!modelList.length || !profiles.length) return;
+    const sig = profiles.map((p) => `${p.id}:${p.snapshot?.train?.importUid || ''}:${p.snapshot?.train?.modelUid || ''}`).join('|')
+      + '#' + modelList.map((m) => m.uid).join(',');
+    if (sig === autoLinkSig.current) return;
+    autoLinkSig.current = sig;
+    const changed: OcProfile[] = [];
+    const next = profiles.map((p) => {
+      const tr = p.snapshot?.train;
+      const cards = matchProfileModels(p, modelList);
+      if (!cards.length) return p;
+      // 当前关联指向：已有 uid 命中则保持；否则取最新完成的动作（列表末尾）
+      const cur = pickCurrentModel(cards, tr?.modelUid);
+      if (!cur) return p;
+      if (tr && tr.modelUid === cur.uid && tr.iters === cur.steps && tr.gauss === cur.gauss) return p;
+      const up: OcProfile = {
+        ...p,
+        snapshot: {
+          ...p.snapshot,
+          train: {
+            ...(tr || {}),
+            platform: 'local',
+            modelUid: cur.uid,
+            importUid: tr?.importUid || cur.importUid,
+            iters: cur.steps ?? tr?.iters,
+            gauss: cur.gauss ?? tr?.gauss,
+            note: tr?.modelUid ? tr.note : '训练完成自动关联（档案动作包匹配）',
+          },
+        },
+      };
+      changed.push(up);
+      return up;
+    });
+    if (changed.length) {
+      saveProfilesList(next);
+      setProfiles(next);
+      changed.forEach((u) => { void pushRemoteProfile(u); });
+    }
+  }, [modelList, profiles]);
 
   useEffect(() => {
     const list = loadProfiles();
@@ -375,6 +440,186 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     () => profiles.find((p) => p.id === selectedId) ?? null,
     [profiles, selectedId],
   );
+  /** 把档案当前关联切到指定动作成品 */
+  const linkFromCard = (uid: string) => {
+    if (!selected) return;
+    const m = modelList.find((x) => x.uid === uid);
+    const item = importItems.find((x: any) => x?.model?.uid === uid);
+    const list = setProfileTrain(selected.id, {
+      platform: 'local',
+      modelUid: uid,
+      importUid: (item?.import_uid || m?.meta?.import_uid || m?.meta?.import_package) as string | undefined,
+      iters: item?.model?.final_step,
+      gauss: item?.model?.gauss,
+      note: '从档案动作成品切换',
+    });
+    setProfiles(list);
+    const up = list.find((x) => x.id === selected.id);
+    if (up) void pushRemoteProfile(up);
+  };
+  /** 动作包列表（含已训练成品），进入详情页/刷新时拉取 */
+  useEffect(() => {
+    if (view !== 'detail' || !selected) return;
+    let cancelled = false;
+    setImportsLoading(true);
+    let fullDone = false;
+    // 先取最新版本 16 条让卡片立即可用；全量（用于版本时间轴）随后补齐，避免 90 条 N+1 阻塞首屏
+    axiosInstance.get('/generation/opensplat/imports', {
+      params: { profile_id: selected.remoteId || '', model_key: selected.modelKey || '', limit: 16 },
+    })
+      .then((r) => {
+        if (cancelled || fullDone) return;
+        setImportItems(Array.isArray(r.data?.imports) ? r.data.imports : []);
+        setImportsLoading(false);
+      })
+      .catch(() => { /* 全量请求兜底 */ });
+    axiosInstance.get('/generation/opensplat/imports', {
+      params: { profile_id: selected.remoteId || '', model_key: selected.modelKey || '', limit: 500 },
+    })
+      .then((r) => {
+        if (cancelled) return;
+        fullDone = true;
+        setImportItems(Array.isArray(r.data?.imports) ? r.data.imports : []);
+      })
+      .catch(() => { if (!cancelled && !fullDone) setImportItems([]); })
+      .finally(() => { if (!cancelled) setImportsLoading(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, selected?.id, selected?.remoteId, selected?.modelKey, refreshToken, importsTick]);
+
+  // ── 动作包海报（原画质首帧）与下载（2026-12-02）──
+  const apiPath = (u: string) => (u || '').replace(/^\/api\/v1/, '');
+  const [posterUrls, setPosterUrls] = useState<Record<string, string>>({});
+  const posterUrlsRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const active = versionFilter || (importItems.length ? String(importItems[0].version || '未标注') : '');
+    if (!active) return () => { cancelled = true; };
+    const wanted = active === '全部'
+      ? importItems
+      : importItems.filter((it: any) => String(it.version || '未标注') === active);
+    (async () => {
+      for (const it of wanted) {
+        const uid = it?.import_uid;
+        if (!uid || !it?.poster_url || posterUrlsRef.current[uid]) continue;
+        try {
+          const r = await axiosInstance.get(apiPath(it.poster_url), { responseType: 'blob' });
+          if (cancelled) return;
+          const url = URL.createObjectURL(r.data);
+          posterUrlsRef.current[uid] = url;
+          setPosterUrls({ ...posterUrlsRef.current });
+        } catch { /* 单张失败不阻塞 */ }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [importItems, versionFilter]);
+  useEffect(() => () => {
+    Object.values(posterUrlsRef.current).forEach((u) => URL.revokeObjectURL(u));
+    posterUrlsRef.current = {};
+  }, []);
+
+  // 按“动画片段”分组：40 个包 = 若干动作 × 时刻切片，不是 40 个不同动作
+  const CLIP_ORDER = ['Dance', 'Death', 'Idle', 'Jump', 'No', 'Punch', 'Running', 'Sitting', 'Standing'];
+  const clipOfImport = (im: any): string => {
+    if (im?.clip) return String(im.clip);
+    const text = `${im?.display_name || ''} ${im?.note || ''}`;
+    for (const c of CLIP_ORDER) {
+      if (new RegExp(`(^|[\s·])${c}([\s·]|$)`, 'i').test(text)) return c;
+    }
+    return '未记录动作（旧包）';
+  };
+  const versionStats = useMemo(() => {
+    const map = new Map<string, { count: number; actions: Set<string>; cams: Set<number>; newest: string }>();
+    for (const im of importItems) {
+      const v = String(im.version || '未标注');
+      const cur = map.get(v) || { count: 0, actions: new Set<string>(), cams: new Set<number>(), newest: '' };
+      cur.count += 1;
+      cur.actions.add(clipOfImport(im));
+      if (im.cams) cur.cams.add(Number(im.cams));
+      const at = String(im.created_at || '');
+      if (at > cur.newest) cur.newest = at;
+      map.set(v, cur);
+    }
+    const list = [...map.entries()].map(([version, st]) => ({ version, ...st }));
+    list.sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }));
+    return [
+      ...list,
+      { version: '全部', count: importItems.length, actions: new Set(importItems.map((im: any) => clipOfImport(im))), cams: new Set(importItems.map((im: any) => Number(im.cams || 0)).filter(Boolean)), newest: '' },
+    ];
+  }, [importItems]);
+  const latestVersion = versionStats.find((v) => v.version !== '全部')?.version || '全部';
+  const effectiveVersion = versionFilter || latestVersion;
+  const visibleItems = useMemo(() => {
+    if (!effectiveVersion) return [];
+    if (effectiveVersion === '全部') return importItems;
+    return importItems.filter((im: any) => String(im.version || '未标注') === effectiveVersion);
+  }, [importItems, effectiveVersion]);
+  const clipGroups = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const im of visibleItems) {
+      const c = clipOfImport(im);
+      if (!map.has(c)) map.set(c, []);
+      map.get(c)!.push(im);
+    }
+    const extra = [...map.keys()].filter((c) => !CLIP_ORDER.includes(c) && c !== '未记录动作（旧包）').sort();
+    return [...CLIP_ORDER, ...extra, '未记录动作（旧包）'].filter((c) => map.has(c)).map((c) => ({ clip: c, items: map.get(c)! }));
+  }, [visibleItems]);
+  const clipCount = clipGroups.filter((g) => g.clip !== '未记录动作（旧包）').length;
+
+  const downloadBlob = async (url: string, filename: string, kind: '' | 'models' | 'profile' = '') => {
+    if (kind) setDownloadState({ kind, pct: 0 });
+    try {
+      const r = await axiosInstance.get(url, {
+        responseType: 'blob',
+        timeout: 0,
+        onDownloadProgress: (evt: any) => {
+          if (!kind) return;
+          const total = Number(evt?.total || 0);
+          const loaded = Number(evt?.loaded || 0);
+          const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+          setDownloadState({ kind, pct });
+        },
+      });
+      const u = URL.createObjectURL(r.data);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 15000);
+    } catch (e: any) {
+      const detail = String(e?.code === 'ECONNABORTED' ? '请求超时' : (e?.message || e)).slice(0, 80);
+      message.error(`下载失败：${detail}`);
+    } finally {
+      if (kind) setDownloadState({ kind: '', pct: 0 });
+    }
+  };
+  const downloadOne = (im: any) => void downloadBlob(apiPath(im.download_url), `${im.import_uid}.zip`);
+  const downloadProfileZip = () => {
+    if (!selected) return;
+    const qs = `profile_id=${encodeURIComponent(selected.remoteId || '')}&model_key=${encodeURIComponent(selected.modelKey || '')}`;
+    void downloadBlob(`/generation/opensplat/imports/export?${qs}`, `动作包_${selected.name || 'export'}.zip`, 'profile');
+  };
+  const downloadTrainedModelsZip = () => {
+    if (!selected) return;
+    const ver = effectiveVersion || '全部';
+    const verQs = ver && ver !== '全部' ? `&version=${encodeURIComponent(ver)}` : '';
+    const qs = `profile_id=${encodeURIComponent(selected.remoteId || '')}&model_key=${encodeURIComponent(selected.modelKey || '')}${verQs}`;
+    const suffix = ver && ver !== '全部' ? `_${ver}` : '_全部版本';
+    void downloadBlob(`/generation/opensplat/models/export?${qs}`, `训练成品_${selected.name || 'models'}${suffix}_PLY参数海报.zip`, 'models');
+  };
+  const openPoster = (im: any) => {
+    const cached = posterUrlsRef.current[im.import_uid];
+    if (cached) { window.open(cached, '_blank'); return; }
+    axiosInstance.get(apiPath(im.poster_url), { responseType: 'blob' }).then((r) => {
+      const u = URL.createObjectURL(r.data);
+      posterUrlsRef.current[im.import_uid] = u;
+      setPosterUrls({ ...posterUrlsRef.current });
+      window.open(u, '_blank');
+    }).catch(() => message.warning(t('assets.originalFail')));
+  };
+
 
   const posterOf = (p: OcProfile): string => {
     const a = p.posterKey ? assets[p.posterKey] : undefined;
@@ -393,7 +638,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
       modelUid: m.uid,
       importUid: m.meta?.import_package,
       frameTask: m.meta?.frame_source,
-      iters: m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters,
+      iters: m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters,
       gauss: m.gaussian_count,
       note: '手动从模型列表关联',
     });
@@ -409,9 +654,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const tr = selected.snapshot?.train;
     if (!tr) return;
     const next: OcProfileTrain = { ...tr, ...patch };
-    const changed = Object.entries(patch)
-      .some(([k, v]) => (tr as unknown as Record<string, unknown>)[k] !== v);
-    if (!changed) return;
+    if (tr.gauss === next.gauss && tr.iters === next.iters) return;
     const list = setProfileTrain(selected.id, next);
     setProfiles(list);
     const up = list.find((x) => x.id === selected.id);
@@ -428,6 +671,39 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     message.success('已取消训练关联');
   };
 
+  /** 一键排队：本档案下所有已归档动作包串行训练（960/自动：24v 1000、48v 1500） */
+  const queueTrainAll = (p: OcProfile) => {
+    Modal.confirm({
+      title: '一键排队训练',
+      content: `将把「${p.name}」档案下所有已归档动作包加入训练队列（960p / 自动步数：24v 1000、48v 1500；串行执行，避免抢内存）。`,
+      okText: '开始排队',
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          const body = new URLSearchParams();
+          if (p.remoteId) body.set('profile_id', p.remoteId);
+          body.set('model_key', p.modelKey || p.name || '');
+          body.set('iters', '0');
+          body.set('res', '960');
+          body.set('densify_until', '800');
+          body.set('seed', 'auto');
+          body.set('only_missing', 'true');
+          const res = await axiosInstance.post(
+            '/generation/opensplat/cpu-native/queue/by-profile',
+            body,
+            { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
+          );
+          const d = res.data || {};
+          const skipped = d.skipped_trained ? `，跳过已训练 ${d.skipped_trained} 个` : '';
+          message.success(`已排队 ${d.count ?? 0} 个动作包${skipped}：${(d.import_uids || []).join('、') || '—'}（可在「模型日志」查看进度）`);
+          setImportsTick((v) => v + 1);
+        } catch (e: any) {
+          message.error(e?.response?.data?.detail || '排队失败：该档案可能还没有已归档的动作包');
+        }
+      },
+    });
+  };
+
   /** 绑定作品：先落本地档案，再异步推服务端；失败不回滚本地 */
   const bindWork = (p: OcProfile, work: OcProfileWork | null) => {
     const list = setProfileWork(p.id, work);
@@ -441,11 +717,6 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
   if (view === 'list' || !selected) {
     return (
       <div className="oc-assets">
-        <div className="oc-assets-head">
-          <span className="oc-assets-title"><DatabaseOutlined /> {t('assets.title')}</span>
-          <span className="oc-assets-count">{profiles.length}</span>
-        </div>
-        <div className="oc-assets-sub">{t('assets.sub')}</div>
         {profiles.length === 0 ? (
           <div className="oc-assets-empty">{t('assets.empty')}</div>
         ) : (
@@ -457,7 +728,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                 <div key={p.id}
                   className={'oc-assets-row' + (p.id === activeModelKey ? ' is-active' : '') + (p.starred ? ' is-starred' : '')}
                   title={t('assets.posterHint')}
-                  onClick={() => { setSelectedId(p.id); setView('gallery'); }}>
+                  onClick={() => { setSelectedId(p.id); setDetailTab('actions'); setView('detail'); }}>
                   <div className="oc-assets-poster">
                     {poster ? <img src={poster} alt="" /> : <PictureOutlined />}
                   </div>
@@ -664,10 +935,17 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
   return (
     <div className="oc-assets">
       <div className="oc-assets-nav">
-        <button type="button" className="oc-assets-back" onClick={() => setView('list')}>
-          <ArrowLeftOutlined /> {t('assets.back')}
+        <button type="button" className="oc-assets-back" title={t('assets.back')} aria-label={t('assets.back')} onClick={() => setView('list')}>
+          <ArrowLeftOutlined />
         </button>
-        <span className="oc-assets-nav-title">{selected.starred ? <StarFilled className="oc-assets-star" /> : null}{selected.name}</span>
+        <span className="oc-assets-nav-title" title={selected.name}>{selected.starred ? <StarFilled className="oc-assets-star" /> : null}{selected.name}</span>
+        <div className="oc-detail-tabs oc-detail-tabs-inline">
+          <button type="button" className={'oc-detail-tab' + (detailTab === 'actions' ? ' on' : '')} onClick={() => setDetailTab('actions')}>
+            动作包{importItems.length ? <span className="n">{importItems.length}</span> : null}
+          </button>
+          <button type="button" className={'oc-detail-tab' + (detailTab === 'frames' ? ' on' : '')} onClick={() => setDetailTab('frames')}>帧网格</button>
+          <button type="button" className={'oc-detail-tab' + (detailTab === 'params' ? ' on' : '')} onClick={() => setDetailTab('params')}>参数</button>
+        </div>
         <Tooltip title={t('assets.detailHint')} placement="bottom">
           <InfoCircleOutlined className="oc-assets-info" />
         </Tooltip>
@@ -678,8 +956,8 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
             onClick={() => onToggleStar(selected.id, !selected.starred)}>
             {selected.starred ? <StarFilled /> : <StarOutlined />}
           </button>
-          <button type="button" className="oc-assets-apply" onClick={() => onApply(selected)}>
-            <CheckOutlined /> {t('assets.apply')}
+          <button type="button" className="oc-assets-apply" title={t('assets.apply')} aria-label={t('assets.apply')} onClick={() => onApply(selected)}>
+            <CheckOutlined />
           </button>
           <button type="button" className="oc-assets-del" title={t('assets.delete')}
             onClick={async () => {
@@ -695,13 +973,154 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
           </button>
         </span>
       </div>
-      <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
-      <TrainPanel p={selected} onLink={linkTrainModel} onUnlink={unlinkTrainModel} onEnrich={enrichTrainModel} />
-      <Section title={t('assets.groupRun')} rows={runRows} />
-      <Section title={t('assets.groupLight')} rows={lightRows} />
-      <Section title={t('assets.group3d')} rows={trajRows} />
-      <Section title={t('assets.group4d')} rows={rigRows} />
-      <Section title={t('assets.groupQA')} rows={qaRows} />
+      {detailTab === 'actions' ? (
+        <div>
+          <div className="oc-actions-bar">
+            <Tooltip title="补齐该档案未训练的动作包；24v=1000、48v=1500，串行执行">
+              <button type="button" className="oc-work-preview-btn is-primary" onClick={() => queueTrainAll(selected)}>
+                <ThunderboltOutlined /> 一键训练
+              </button>
+            </Tooltip>
+            <span className="oc-spacer" />
+            <Tooltip title="训练包：按当前时间轴版本导出 PLY + 参数 meta + 海报；选“全部”才导出所有版本">
+              <button type="button" className="oc-work-preview-btn" disabled={downloadState.kind !== ''} onClick={() => downloadTrainedModelsZip()}>
+                <DownloadOutlined /> {downloadState.kind === 'models' ? `训练包 ${downloadState.pct ? `${downloadState.pct}%` : '打包中…'}` : '训练包'}
+              </button>
+            </Tooltip>
+            <Tooltip title="录制包：录制帧 + 位姿（训练输入），不是训练成品">
+              <button type="button" className="oc-work-preview-btn" disabled={downloadState.kind !== ''} onClick={() => downloadProfileZip()}>
+                <DownloadOutlined /> {downloadState.kind === 'profile' ? `录制包 ${downloadState.pct ? `${downloadState.pct}%` : '打包中…'}` : '录制包'}
+              </button>
+            </Tooltip>
+            <span className="oc-actions-count">动作切片 {visibleItems.length}（{clipCount} 个动作 × 时刻）· 成品 {visibleItems.filter((x) => x.model).length}</span>
+            <Tooltip title="一个源动作 ZIP = 一个动画片段（含多个时刻）；训练包=PLY+参数+海报；录制包=帧+位姿（训练输入）">
+              <InfoCircleOutlined className="oc-actions-info" />
+            </Tooltip>
+          </div>
+          {versionStats.length > 2 ? (
+            <div className="oc-version-timeline" role="tablist" aria-label="录制版本时间轴">
+              {versionStats.map((v, idx) => {
+                const role =
+                  v.version === '全部' ? '全部版本' :
+                  v.version === 'V1' ? '旧版' :
+                  v.version === 'V2' ? '新版标准' :
+                  v.version === 'V0' ? '测试参考' :
+                  /^S\d+/i.test(v.version) ? '标准版本' : '未标注';
+                const cams = [...v.cams].sort((a, b) => a - b).join('/');
+                const meta = v.version === '全部' ? `${v.count}片` : `${cams ? `${cams}v` : '—'} · ${v.count}片`;
+                const isLatest = idx === 0 && v.version !== '全部';
+                const badge = isLatest ? '最新' : v.version === 'V1' ? '旧版' : v.version === 'V0' ? '测试' : '';
+                const date = v.newest ? String(v.newest).slice(5, 10).replace('-', '/') : '';
+                return (
+                  <button
+                    key={v.version}
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveVersion === v.version}
+                    className={'oc-version-node' + (effectiveVersion === v.version ? ' is-on' : '') + (isLatest ? ' is-latest' : '')}
+                    onClick={() => setVersionFilter(v.version)}
+                    title={`${v.version} · ${role} · ${cams || '—'} · ${v.count} 个切片${date ? ` · ${date}` : ''}`}
+                  >
+                    <span className="oc-version-dot" />
+                    <span className="oc-version-title">{v.version}{badge ? <em className={v.version === 'V1' ? 'legacy' : ''}>{badge}</em> : null}</span>
+                    <span className="oc-version-meta">{meta}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {importsLoading && !importItems.length ? (
+            <div className="oc-work-hint">正在读取动作切片…</div>
+          ) : importItems.length === 0 ? (
+            <div className="oc-work-hint">该档案还没有可训练的动作包。从录制棚导出帧（导入包）后会自动出现在这里；训练完成的动作模型会显示「预览」。</div>
+          ) : (
+            <div className="oc-action-grid">
+              {clipGroups.flatMap((g) => [
+                <div key={`g-${g.clip}`} className="oc-action-group-title" style={{ gridColumn: '1 / -1' }}>
+                  {g.clip} · {g.items.length} 个时刻切片 · 成品 {g.items.filter((x) => x.model).length}
+                </div>,
+                ...g.items.map((im: any, i: number) => {
+                const mid = im.model?.uid;
+                const isCurrent = !!mid && mid === selected.snapshot?.train?.modelUid;
+                const poster = posterUrls[im.import_uid];
+                return (
+                  <div key={im.import_uid} className={'oc-action-card' + (im.model ? ' is-trained' : '') + (isCurrent ? ' is-current' : '')}>
+                    <button type="button" className="oc-action-poster" title="查看原图（高清）" onClick={() => openPoster(im)}>
+                      {poster ? <img src={poster} alt="" loading="lazy" /> : <span className="oc-action-poster-empty">无海报</span>}
+                      <span className="oc-action-no">{i + 1}</span>
+                    </button>
+                    <div className="oc-action-body">
+                      <div className="oc-action-name" title={im.display_name || im.import_uid}>
+                        {im.display_name || im.note || im.import_uid}
+                      </div>
+                      <div className="oc-action-meta">
+                        {im.cams ? `${im.cams}v · ` : ''}{im.frame_count ? `${im.frame_count}帧 · ` : ''}
+                        {String(im.created_at || '').replace('T', ' ').slice(0, 16)}
+                        {im.model?.final_step ? ` · ${im.model.final_step}步` : ''}
+                        {im.model?.gauss ? ` · ${Number(im.model.gauss).toLocaleString()}高斯` : ''}
+                        {im.model?.psnr ? ` · PSNR ${Number(im.model.psnr).toFixed(2)}` : ''}
+                      </div>
+                      <div className="oc-action-tags">
+                        <span className="oc-tag">{im.version || '旧版'}</span>
+                        {im.model ? <span className="oc-tag ok">已训练</span> : <span className="oc-tag none">未训练</span>}
+                        {isCurrent ? <span className="oc-tag cur">当前</span> : null}
+                      </div>
+                      <div className="oc-action-ops">
+                        {mid ? (
+                          <button type="button" className="is-preview" onClick={() => openPlyViewer(mid)}>预览</button>
+                        ) : null}
+                        <button type="button" onClick={() => downloadOne(im)}>下载</button>
+                        {mid && !isCurrent ? (
+                          <button type="button" onClick={() => linkFromCard(mid)}>设为当前</button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                );
+                }),
+              ])}
+            </div>
+          )}
+        </div>
+      ) : detailTab === 'frames' ? (
+        <div>
+          {selected.runs.length === 0 ? (
+            <div className="oc-work-hint">该档案还没有采集记录。</div>
+          ) : selected.runs.map((r) => {
+            const g = galleryOf(r.galleryKey).length
+              ? galleryOf(r.galleryKey)
+              : (r === selected.runs[0] && selected.galleryData?.length ? selected.galleryData : []);
+            const poster = posterOf(selected);
+            return (
+              <div className="oc-assets-run" key={`${r.at}-${r.galleryKey || ''}`}>
+                <div className="oc-assets-run-head">
+                  <span>{fmtTime(r.at)}</span>
+                  <span>{t('assets.frames', { n: r.frames })}</span>
+                  <span>{t('assets.pass', { v: Math.round(r.passRate * 100) })}</span>
+                </div>
+                <div className="oc-assets-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
+                  {g.length
+                    ? g.map((src, i) => (
+                      <Image key={i} src={src} wrapperClassName="oc-assets-cell" preview={{ mask: null, rootClassName: 'oc-img-zoom' }}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    ))
+                    : (poster ? <Image src={poster} width="100%" preview={{ mask: null, rootClassName: 'oc-img-zoom' }} /> : <span>{t('assets.noPoster')}</span>)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <>
+          <WorkPanel p={selected} t={t} onChange={(w) => bindWork(selected, w)} />
+          <TrainPanel p={selected} onLink={linkTrainModel} onUnlink={unlinkTrainModel} onEnrich={enrichTrainModel} />
+          <Section title={t('assets.groupRun')} rows={runRows} />
+          <Section title={t('assets.groupLight')} rows={lightRows} />
+          <Section title={t('assets.group3d')} rows={trajRows} />
+          <Section title={t('assets.group4d')} rows={rigRows} />
+          <Section title={t('assets.groupQA')} rows={qaRows} />
+        </>
+      )}
     </div>
   );
 }

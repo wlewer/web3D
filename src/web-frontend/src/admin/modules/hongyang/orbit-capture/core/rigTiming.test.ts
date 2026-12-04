@@ -1,6 +1,6 @@
 // P3 纯函数：动作周期推导 + 4D 时刻/机位联合求解
 import { describe, it, expect } from 'vitest';
-import { recommendRigTiming, buildRigCameras, defaultRig, domeTierGap, clampMomentsToFrames, rigMomentPlan } from './rig';
+import { recommendRigTiming, buildRigCameras, defaultRig, domeTierGap, clampMomentsToFrames, rigMomentPlan, rigMomentCount, rigCapturedSec, RIG_FRAME_BUDGET_4D } from './rig';
 import { motionPeriodSec, type MotionClip, type MotionSettings } from './motion';
 
 describe('rig 0° 俯仰不被默认成 15°', () => {
@@ -92,5 +92,41 @@ describe('recommendRigTiming 480 帧内保住完整周期', () => {
   });
   it('极短周期至少 8 时刻', () => {
     expect(recommendRigTiming(24, 0.2, 10).moments).toBe(8);
+  });
+});
+
+
+describe('P0 4D 24fps 端点采样', () => {
+  it('2s@24 = 49 时刻；24 台 = 1176 帧，在 4D 预算内不截断', () => {
+    const r = { ...defaultRig(), durationSec: 2, timelineFps: 24 };
+    expect(rigMomentCount(r)).toBe(49);
+    expect(rigMomentPlan(r, RIG_FRAME_BUDGET_4D)).toMatchObject({ cams: 24, moments: 49, frames: 1176, truncated: false });
+  });
+  it('8s@24 = 193 时刻；仍被 1280 预算截断，必须提示而非冒充 8s', () => {
+    const r = { ...defaultRig(), durationSec: 8, timelineFps: 24 };
+    expect(rigMomentCount(r)).toBe(193);
+    const plan = rigMomentPlan(r, RIG_FRAME_BUDGET_4D);
+    expect(plan.truncated).toBe(true);
+    expect(plan.frames).toBeLessThanOrEqual(RIG_FRAME_BUDGET_4D);
+  });
+  it('10fps 旧档保持 interval：2s=20 时刻，不改既有 T1 行为', () => {
+    const r = { ...defaultRig(), durationSec: 2, timelineFps: 10 };
+    expect(rigMomentCount(r)).toBe(20);
+  });
+  it('推荐 24fps 2s：24 台 × 49 = 1176 帧', () => {
+    const t = recommendRigTiming(24, 2, 24, RIG_FRAME_BUDGET_4D, 24);
+    expect(t).toMatchObject({ cameraCount: 24, moments: 49, reducedCameras: false });
+    expect(t.cameraCount * t.moments).toBe(1176);
+  });
+});
+
+
+describe('rigCapturedSec 时长口径', () => {
+  it('24fps 端点：49 帧 = 2.00s；193 帧 = 8.00s', () => {
+    expect(rigCapturedSec(49, 24)).toBe(2);
+    expect(rigCapturedSec(193, 24)).toBe(8);
+  });
+  it('旧 10fps interval：20 帧 = 2.00s，不改变既有 T1', () => {
+    expect(rigCapturedSec(20, 10)).toBe(2);
   });
 });
