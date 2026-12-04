@@ -177,6 +177,7 @@ def write_markdown(path: Path, recordings: list[dict], trainings: list[dict]) ->
         "",
         "> 自动生成：`python scripts/param_ledger.py`。每次新录制/新训练后重跑。",
         "> 机器可查：`docs/04-开发文档/参数台账/recordings.jsonl`、`trainings.jsonl`。",
+        "> 多工作区：加 `--extra-root <实验 worktree>`，否则 clean/seedmatch/densify 等实验 meta 不会入册。",
         "",
         "## 1. 模型标准速查（最新录制）",
         "",
@@ -236,7 +237,21 @@ def write_markdown(path: Path, recordings: list[dict], trainings: list[dict]) ->
         )
     lines += [
         "",
-        "## 4. 使用规则",
+        "## 4. 最近训练明细",
+        "",
+        "| 时间 | 模型 | 动作 | 机位 | 迭代 | densify | seed | PSNR | SSIM | 文件 |",
+        "|---|---|---|---:|---:|---:|---|---:|---:|---|",
+    ]
+    for row in sorted(trainings, key=lambda item: item["created_at"] or "", reverse=True)[:25]:
+        lines.append(
+            f"| {_md_cell(row['created_at'])} | {_md_cell(row['model'])} | {_md_cell(row['clip'])} | "
+            f"{_md_cell(row['cams'])} | {_md_cell(row['iters'])} | {_md_cell(row['densify_effective'])} | "
+            f"{_md_cell(row['seed'])} | {_md_cell(row['psnr'])} | {_md_cell(row['ssim'])} | "
+            f"{Path(row['file']).name} |"
+        )
+    lines += [
+        "",
+        "## 5. 使用规则",
         "",
         "- 同模型/动作先查“标准速查”；不同模型不要直接复制绝对半径，按 `H/(2·tan(vFov/2)·0.80)` 估下界，再按 edge-cut 3–5% 步进。",
         "- 4D 样片禁用 Idle：实测 `camsMoving=0/staticScene=true` 判废。",
@@ -252,18 +267,43 @@ def main() -> int:
     parser.add_argument("--root", default=".")
     parser.add_argument("--out-dir", default="docs/04-开发文档/参数台账")
     parser.add_argument("--md", default="docs/04-开发文档/录制训练参数台账-v1.0.md")
+    parser.add_argument("--extra-root", action="append", default=[], help="extra repo/worktree roots to index training metas")
     args = parser.parse_args()
     root = Path(args.root).resolve()
     zips = sorted(root.glob("tests/out/orbit/4d-*.zip")) + sorted(root.glob("models/opensplat/_captures/**/*.zip"))
-    recordings = [row for path in zips if (row := recording_row(path))]
+    recordings = []
+    seen_recordings = set()
+    for path in zips:
+        row = recording_row(path)
+        if not row:
+            continue
+        key = (row["model"], row["clip"], row["version"], row["created_at"], row["fps"], row["moments"],
+               row["radius_m"], row["pass_rate"], row["cover_min"], row["cover_max"], row["failed"])
+        if key not in seen_recordings:
+            seen_recordings.add(key)
+            recordings.append(row)
     recordings.sort(key=lambda row: (row["model"], row["clip"], row["version"], row["created_at"]))
-    metas = sorted(root.glob("models/opensplat/**/*.meta.json"))
+    roots = [root] + [Path(item).resolve() for item in args.extra_root]
+    metas: list[tuple[Path, Path]] = []
+    seen = set()
+    for base in roots:
+        for path in sorted(base.glob("models/opensplat/**/*.meta.json")):
+            marker = str(path.resolve())
+            if marker not in seen:
+                seen.add(marker)
+                metas.append((path, base))
     trainings = []
-    for path in metas:
+    seen_trainings = set()
+    for path, base in metas:
         try:
-            trainings.append(training_row(path, root))
+            row = training_row(path, base)
         except Exception as exc:
             print(f"skip {path}: {exc}", file=sys.stderr)
+            continue
+        key = (row["id"], row["import_uid"], row["moment"])
+        if key not in seen_trainings:
+            seen_trainings.add(key)
+            trainings.append(row)
     trainings.sort(key=lambda row: (row["model"], row["clip"], row["version"], row["created_at"]))
     out_dir = (root / args.out_dir)
     _jsonl(out_dir / "recordings.jsonl", recordings)
@@ -273,6 +313,7 @@ def main() -> int:
         "trainings": len(trainings),
         "with_psnr": sum(1 for row in trainings if row["psnr"] is not None),
         "models": sorted({row["model"] for row in recordings if row["model"]}),
+        "roots": [str(item) for item in roots],
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     write_markdown(root / args.md, recordings, trainings)
