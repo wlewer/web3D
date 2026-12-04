@@ -104,6 +104,15 @@ def main() -> int:
     motion = meta.get("motion") or {}
     clip = (motion.get("clip_name") or "clip").strip() or "clip"
     moments = parse_range(args.moments, moment_count, meta)
+    # 录制 provenance：真实存在才写，缺失留空，不猜
+    timeline_fps = meta.get("timeline_fps") or meta.get("fps") or 0
+    duration_sec = meta.get("duration_sec") or motion.get("clip_duration_sec") or 0
+    has_alpha_mask = bool(
+        meta.get("has_alpha_mask")
+        or (meta.get("capture") or {}).get("has_alpha_mask")
+        or (meta.get("camera") or {}).get("has_alpha_mask")
+    )
+    resolution = f"{width}x{height}"
     iters = args.iters if args.iters > 0 else (1500 if cams >= 48 else 1000)
     print(f"zip={Path(args.zip_path).name} clip={clip} cams={cams} moments={moments} iters={iters}")
 
@@ -155,6 +164,14 @@ def main() -> int:
                 "cams": cams,
                 "one_action_per_zip": True,
                 "source": "orbit-capture",
+                "fps": float(timeline_fps) if timeline_fps else None,
+                "moments": moment_count,
+                "duration_sec": float(duration_sec) if duration_sec else None,
+                "resolution": resolution,
+                "has_alpha_mask": has_alpha_mask,
+                "clip_start_sec": motion.get("clip_start_sec"),
+                "clip_end_sec": motion.get("clip_end_sec"),
+                "temporal_sequence": True,
             }
             if args.version:
                 meta_form["version"] = args.version
