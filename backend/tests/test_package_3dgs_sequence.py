@@ -59,3 +59,15 @@ def test_opacity_filter_rewrites_vertex_count(tmp_path):
     assert (original, kept) == (3, 2)
     header = destination.read_bytes().split(b"end_header\n", 1)[0].decode("ascii")
     assert "element vertex 2" in header
+
+def test_fixed_points_writes_delivery_manifest(tmp_path):
+    source = tmp_path / "m00.ply"
+    _write_binary_ply(source, [[0, 0, 0, 0.9], [1, 1, 1, 0.5], [2, 2, 2, 0.01]])
+    out = tmp_path / "seq"
+    manifest = package_sequence(out, [(0, source)], fps=10, fixed_points=2)
+    assert manifest["fixed_points"] == 2
+    assert manifest["frames"][0]["vertices"] == 2
+    delivery = json.loads((out / "delivery.json").read_text(encoding="utf-8"))
+    assert delivery["points"] == 2
+    assert delivery["frames"] == 1
+

@@ -17,7 +17,7 @@ import numpy as np
 SCHEMA = "web3d-3dgs-sequence/v1"
 
 
-def filter_ply_by_opacity(source: Path, destination: Path, min_opacity: float) -> tuple[int, int]:
+def filter_ply_by_opacity(source: Path, destination: Path, min_opacity: float, fixed_points: int = 0) -> tuple[int, int]:
     """Drop near-invisible floaters while preserving every remaining vertex property."""
     with open(source, "rb") as handle:
         header = b""
@@ -39,8 +39,14 @@ def filter_ply_by_opacity(source: Path, destination: Path, min_opacity: float) -
         if raw.size != count * len(properties):
             raise ValueError(f"PLY body does not match header: {source}")
         vertices = raw.reshape(count, len(properties))
-    keep = vertices[:, properties.index("opacity")] > min_opacity
-    kept = vertices[keep]
+    opacity = vertices[:, properties.index("opacity")]
+    kept = vertices[opacity > min_opacity]
+    if fixed_points > 0:
+        if len(kept) < fixed_points:
+            raise ValueError(f"only {len(kept)} vertices after opacity filter, need {fixed_points}: {source}")
+        if len(kept) > fixed_points:
+            order = np.argsort(opacity[opacity > min_opacity])[::-1][:fixed_points]
+            kept = kept[np.sort(order)]
     new_lines = [f"element vertex {len(kept)}" if line.startswith("element vertex ") else line
                  for line in lines]
     destination.write_bytes(("\n".join(new_lines) + "\n").encode("ascii"))
@@ -56,6 +62,7 @@ def package_sequence(
     action: str = "",
     copy: bool = True,
     min_opacity: float = 0.0,
+    fixed_points: int = 0,
 ) -> dict:
     if not frames:
         raise ValueError("frames is empty")
@@ -73,8 +80,8 @@ def package_sequence(
         name = f"time_{index:05d}.ply"
         destination = out / name
         original, kept = 0, 0
-        if min_opacity > 0:
-            original, kept = filter_ply_by_opacity(source, destination, min_opacity)
+        if min_opacity > 0 or fixed_points > 0:
+            original, kept = filter_ply_by_opacity(source, destination, min_opacity, fixed_points)
         elif copy:
             shutil.copy2(source, destination)
         else:
@@ -100,10 +107,28 @@ def package_sequence(
         "format": "ply",
         "coordinate_system": "three.js right-handed Y-up",
         "min_opacity": min_opacity,
+        "fixed_points": fixed_points,
         "frames": entries,
     }
     (out / "sequence.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    counts = {entry["vertices"] for entry in entries if entry["vertices"] is not None}
+    delivery = {
+        "schema": "web3d-4d-delivery/v1",
+        "action": action,
+        "fps": fps,
+        "frames": len(entries),
+        "duration": manifest["duration_sec"],
+        "points": fixed_points or (next(iter(counts)) if len(counts) == 1 else None),
+        "sh_degree": 3,
+        "coordinate_system": manifest["coordinate_system"],
+        "playback": "frame_swap",
+        "fixed_identity": False,
+        "export_script_version": "package_3dgs_sequence/v1",
+    }
+    (out / "delivery.json").write_text(
+        json.dumps(delivery, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return manifest
 
@@ -125,10 +150,12 @@ def main() -> int:
     ap.add_argument("--no-copy", action="store_true")
     ap.add_argument("--min-opacity", type=float, default=0.0,
                     help="drop vertices with opacity <= this value (binary PLY)")
+    ap.add_argument("--fixed-points", type=int, default=0,
+                    help="keep the top-N opacity vertices so every frame has the same N")
     args = ap.parse_args()
     manifest = package_sequence(
         Path(args.out), args.frame, args.fps, args.action,
-        copy=not args.no_copy, min_opacity=args.min_opacity,
+        copy=not args.no_copy, min_opacity=args.min_opacity, fixed_points=args.fixed_points,
     )
     print(json.dumps(manifest, ensure_ascii=False, indent=2))
     return 0
