@@ -16,6 +16,11 @@ import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 
+try:
+    from provenance_contract import duration_matches_moments
+except ImportError:
+    from scripts.provenance_contract import duration_matches_moments
+
 REQUIRED_META = (
     "capture_session_id", "import_uid", "image_count", "views", "mask_count",
     "seed", "iters", "densify_until", "resolution", "holdout_psnr",
@@ -126,8 +131,25 @@ def main() -> int:
     mismatch = [m for m in metas if m["render_scale"] and abs(m["render_scale"] - 1.0) > 0.01]
     mask_bad = [m for m in metas if m["mask_count"] is not None and m["views"] and m["mask_count"] != m["views"]]
     low = [m for m in metas if m["holdout_psnr"] is not None and float(m["holdout_psnr"]) < 25]
+    duration_checked = [
+        m for m in metas
+        if (m["session"] or {}).get("fps") and (m["session"] or {}).get("moments")
+        and (m["session"] or {}).get("duration_sec")
+    ]
+    duration_bad = [
+        m for m in duration_checked
+        if not duration_matches_moments(
+            m["session"]["fps"], m["session"]["moments"], m["session"]["duration_sec"]
+        )
+    ]
+    temporal_bad = [
+        m for m in metas
+        if m["temporal_sequence"] and int((m["session"] or {}).get("moments") or 0) <= 1
+    ]
     print("\n[flags]")
     print(f"  holdout render/GT resolution mismatch: {len(mismatch)}/{len(metas)}")
+    print(f"  capture duration != moments/fps: {len(duration_bad)}/{len(duration_checked)} joined sessions")
+    print(f"  temporal_sequence on single/unknown moment: {len(temporal_bad)}/{len(metas)}")
     print(f"  mask_count != views: {len(mask_bad)}/{len(metas)}")
     print(f"  PSNR < 25: {len(low)}/{len(metas)}")
     print(f"  provenance_complete: {sum(1 for m in metas if m['provenance_complete'])}/{len(metas)}")
@@ -140,6 +162,9 @@ def main() -> int:
         "missing_meta": {k: sum(1 for m in metas if m.get(k) in (None, "", [], [None, None])) for k in REQUIRED_META},
         "missing_session": {k: sum(1 for m in metas if (m["session"] or {}).get(k) in (None, "")) for k in REQUIRED_SESSION},
         "holdout_resolution_mismatch": len(mismatch),
+        "duration_moments_mismatch": len(duration_bad),
+        "duration_checked": len(duration_checked),
+        "temporal_on_single_moment": len(temporal_bad),
         "mask_mismatch": len(mask_bad),
         "low_psnr": len(low),
         "provenance_complete": sum(1 for m in metas if m["provenance_complete"]),

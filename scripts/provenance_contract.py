@@ -13,13 +13,19 @@ def zip_capture_provenance(
     height: int,
     moment_count: int,
 ) -> dict[str, Any]:
-    """从 4D ZIP metadata 提取真实存在的字段；缺失留 None，不猜。"""
+    """从 4D ZIP metadata 提取真实存在的字段；缺失留 None，不猜。
+
+    duration_sec 必须描述这个包实际覆盖的时长（clip_end - clip_start），
+    否则 2s 录制窗口会被整段 clip 时长（如 34.88s）覆盖，和 moments/fps 对不上。
+    """
     fps = meta.get("timeline_fps") or meta.get("fps") or 0
-    duration = meta.get("duration_sec") or motion.get("clip_duration_sec") or 0
-    if not duration:
-        start = float(motion.get("clip_start_sec") or 0)
-        end = float(motion.get("clip_end_sec") or 0)
-        duration = end - start if end > start else 0
+    start = motion.get("clip_start_sec")
+    end = motion.get("clip_end_sec")
+    window = 0.0
+    if start is not None and end is not None and float(end) > float(start):
+        window = float(end) - float(start)
+    source_clip = float(motion.get("clip_duration_sec") or meta.get("duration_sec") or 0)
+    duration = window or source_clip
     alpha = bool(
         meta.get("has_alpha_mask")
         or (meta.get("capture") or {}).get("has_alpha_mask")
@@ -30,12 +36,28 @@ def zip_capture_provenance(
         "fps": float(fps) if fps else None,
         "moments": int(moment_count) if moment_count else None,
         "duration_sec": round(float(duration), 6) if duration else None,
+        "source_clip_duration_sec": round(source_clip, 6) if source_clip else None,
         "resolution": f"{int(width)}x{int(height)}" if width and height else None,
         "has_alpha_mask": alpha,
-        "clip_start_sec": motion.get("clip_start_sec"),
-        "clip_end_sec": motion.get("clip_end_sec"),
-        "temporal_sequence": True,
+        "clip_start_sec": start,
+        "clip_end_sec": end,
+        "temporal_sequence": int(moment_count or 0) > 1,
     }
+
+
+def duration_matches_moments(
+    fps: Any, moments: Any, duration_sec: Any, tolerance_frames: float = 1.5
+) -> bool:
+    """录制窗口、fps、时刻数必须互相自洽：moments ≈ duration * fps + 1。"""
+    try:
+        fps_f = float(fps)
+        moments_i = int(moments)
+        duration_f = float(duration_sec)
+    except (TypeError, ValueError):
+        return False
+    if fps_f <= 0 or moments_i <= 0 or duration_f <= 0:
+        return False
+    return abs(duration_f * fps_f + 1 - moments_i) <= tolerance_frames
 
 
 def import_meta_provenance(import_meta: dict[str, Any]) -> tuple[dict[str, Any], bool, bool]:
@@ -53,6 +75,9 @@ def import_meta_provenance(import_meta: dict[str, Any]) -> tuple[dict[str, Any],
         "duration_sec": cm.get("duration_sec"),
         "resolution": cm.get("resolution"),
         "has_alpha_mask": cm.get("has_alpha_mask"),
+        "clip_start_sec": cm.get("clip_start_sec"),
+        "clip_end_sec": cm.get("clip_end_sec"),
+        "source_clip_duration_sec": cm.get("source_clip_duration_sec"),
         "segment_index": cm.get("segment_index"),
         "segment_count": cm.get("segment_count"),
         "moment": cm.get("moment"),
