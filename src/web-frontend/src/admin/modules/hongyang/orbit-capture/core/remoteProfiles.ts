@@ -136,6 +136,11 @@ export async function syncRemoteProfiles(): Promise<OcProfile[] | null> {
           : cur;
         out.set(r.id, { ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
         toPush.push({ ...keep, remoteId: r.remoteId, remoteVersion: r.remoteVersion });
+      } else if (!remoteTrain && localTrain) {
+        // 服务端更新但没带 train（例如另一台设备只改了取景参数）→ 保留本地训练关联并回写
+        const merged = { ...r, snapshot: { ...(r.snapshot || {}), train: localTrain } };
+        out.set(r.id, merged);
+        toPush.push(merged);
       } else {
         out.set(r.id, r);
       }

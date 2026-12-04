@@ -106,10 +106,32 @@
 
 - 入口：后台「任务管理 → 开发经验与规范」，路由 `/admin/dev-knowledge`，与「任务管理」菜单同级。
 - 能力：项目→标签→经验任务；四阶段 `scope/decision/verify/reuse`；试错、决策、验证证据、防范规范、代码/官方仓库/插件/测试/文档/经验互链；看板拖拽、列表、详情抽屉、乐观锁和审计。
-- 后端：新增 9 张 `dev_*` 表、14 个 `/api/v1/dev-knowledge/*` 路径；写操作要求 admin，阶段门禁在服务端强制执行。
+- 后端：新增 9 张 `dev_*` 实体表与 1 张标签关联表、25 个 `/api/v1/dev-knowledge/*` 路径模板/31 个操作；写操作要求 admin，阶段门禁在服务端强制执行。
 - 自动功能闭环：`dev_items.feature_key` 唯一绑定内置功能；版本化清单自动 provision 项目、标签、scope 任务和六类资产，业务页徽标双向深链；功能详情可直达所属项目全部历史经验，不被自动任务过滤割裂；同步只补缺失关联，不覆盖人工决策/试错/证据。
 - 决策保护：进入 verify/reuse 后修改已填写决策必须提交变更原因；活动轨迹保留修订前后内容。功能任务离开 scope 前六类资产必须齐全。
-- 历史：`seed_dev_knowledge_gaussian.py` 导入 41 条录制与生成高斯系列经验；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖历史。
+- 历史：`seed_dev_knowledge_gaussian.py` 导入 44 条录制与生成高斯系列经验，并把已核验的录制历史汇总到 `orbit-capture` 自动任务 KB-0047（5 次试错、5 条证据、3 条历史关联，阶段 `verify`）；`seed_dev_knowledge_module.py` 在独立项目写入 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；均为 UUID5 幂等，已有记录只追加缺失试错/证据，不覆盖人工决策或阶段；本次自动闭环修复与 `replace_all` 误插入测试的教训也追加到模块自身记录，真实库首轮 `synced=1`、复跑 `synced=0`。
 - 设计参考：Plane 的任务流动、Backstage 软件资产目录/TechDocs、ADR 决策历史；只借鉴设计模式，未整套引入外部平台。
 - 完整表/字段/接口/部署/回滚见 [DB-CHANGES.md](./DB-CHANGES.md) §9；新增功能如何接入清单、开发阶段如何留痕见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
 - 当前验证：2026-11-26 推送后聚焦后端 API+种子+功能闭环组合 22 passed（含六类 `asset_kind` 门禁逐项负对照）、开发经验界面 16 passed、类型检查通过、生产构建 13.53s 通过；真实 Edge final25 完整验收通过（两个徽标真实点击、各 11 条资产、项目历史 43 卡片/四列、清单幂等同步、取消决策修订不改库、API/运行时错误 0）；22 项需求逐项审计通过。完整前端 1313 passed、11 skipped、1 failed（既有 pointCloudSkeleton 双射测试 120 秒超时，2 个 worker RPC 超时）；全量后端收集有 known_poses 与 _rank_provider 两个既有错误。上述全量缺口未修复，不宣称全量通过。
+
+## 十一、录制反馈与 1080p 硬下限（2026-11-29）
+
+- **问题与修复**：3DGS 开拍后先执行全分辨率 SSAA 自动取景预检，蓝色采集相机十余秒不动。现预检长边限制为 320px、关闭 SSAA，并在预检阶段驱动采集相机；底栏明确显示“自动取景预检”，支持暂停/取消。正式出帧仍保持目标分辨率与 SSAA。
+- **硬门槛**：训练素材短边不得低于 1080px；横屏最低 1920×1080、方图 1080×1080、竖屏 1080×1920。`core/resolution.ts` 是唯一真源，UI 预设、输出面板、旧会话/档案恢复、3DGS/4DGS 直接出帧入口统一钳制；SD720 预设已移除。
+- **数据库/接口**：无表、字段、迁移或接口变更；旧会话恢复时自动提升 `captureHeight/height`，不需要数据清洗。
+- **验证**：orbit-capture core 29 files / 198 tests passed；TypeScript、ESLint、Vite production build 通过；真实浏览器确认横竖屏仅提供 1080p 及以上档位，3DGS 开拍约 1 秒显示预检并推进，约 9 秒进入正式帧，最终完成 138/138 帧。
+- **回滚**：回退本次前端模块即可；数据库无变更。回滚后会恢复旧的预检行为与低分辨率输入能力，不建议用于正式训练。
+
+## 十二、录制核心质量复审与三轮闭环（2026-11-29）
+
+- **问题全集**：首轮修复 Fibonacci 预检采样失控、4D 误继承 3D `traj.radiusScale`、4D 自校只看首台相机、自校绕过暂停/取消、输出面板与正式开拍快照不同源。第二/三轮继续发现高瘦资产预检字段丢失、在途帧无法取消、3D 实际半径未回写、4D 距离公式与旧闭包、输出 ref 不同步、延迟重录竞态、永不返回的 GPU/编码等待、0.02m 极小模型截断、4D 距离回归覆盖不足、正式帧后的缩略图 `toBlob` 不可取消，以及历史种子整条跳过导致后续试错无法补录。
+- **最终决策**：`pickProbeIndices` 按俯仰分位数选层并限制总预检数；`rigBaseDistance` 作为 3D/4D 距离边界纯函数；4D 跨机位 320px 低分辨率预检并按最坏触边/覆盖率决策，高瘦资产保留完整质量样本；`withOutputOptions` 统一输出真源，`setOptions` 同步 `recSettingsRef`；`captureBusyRef` 同步锁覆盖全部开拍入口；`onRetarget` 同步冻结轨迹、实际 `rigRadiusM` 与档案。
+- **取消与 WebGL 生命周期**：所有 `captureFrame` 调用传入 `signal`；新增 `waitForCaptureTask` 可取消竞速，取消后立即返回 `null`，正常 void 完成仍返回 `undefined`；正式帧后的缩略图 `canvas.toBlob` 也使用同一竞速，返回后复查 signal，关闭 bitmap 且不创建半成品 objectURL；viewport 使用 generation token 和每帧克隆相机，迟到 Spark 渲染、像素后续处理与观察重绘失效；尺寸变化的 RT 等串行队列真正空闲后再释放，避免释放仍在途的资源。该方案取消的是外层等待与产物写入，不假称能物理中止已经进入 GPU/浏览器的任务。
+- **元数据一致性**：3D 正式轨迹、`captureTrajRef`、`captureConfigRef.traj/rigRadiusM` 与档案使用自动取景后的实际值；4D ZIP `radiusM` 与档案 `autoFixed.rigRadiusM` 使用冻结实际半径；`retargetPoses` 移除 0.02m 硬下限，极小模型也按真实倍率缩放。
+- **代码范围**：前端 `core/extractor.ts`、`CaptureViewport.tsx`、`core/trajectory.ts`、`OrbitCapturePage.tsx`、`core/trajectory.test.ts`；史册 `backend/database/migrations/seed_dev_knowledge_gaussian.py`、`backend/tests/test_dev_knowledge_seed.py`；无后端 API、表、字段、迁移或环境变量变更。
+- **自动回归**：新增 Fibonacci 200 点预检上限、4D 侧视触边、4D 预检暂停取消、高瘦资产豁免、3D/4D 在途取消、永不返回等待取消、正常 void 完成、极小半径、4D 距离真源、4D 低覆盖平方根缩放、缩略图编码永不返回取消等测试；orbit-capture **30 files / 214 tests passed**。
+- **质量门禁**：`tsc -b` 通过；本次 5 个修改文件 ESLint **0 error**（15 条既有 React Hook warning）；Vite production build 46.30s 通过。最终无并发负载完整前端 **145 files passed / 2 skipped，1364 tests passed / 11 skipped**，耗时 112.64s，原始日志已留存，未调整测试阈值。此前并发运行中 `App` 导入测试曾触发 120s 超时，单文件正对照 68.14s 通过，空载复跑通过；不把负载超时写成源码通过证据。全量 Lint 的 2 个 error 位于既有 `_patch-scenejson.mjs` 与 `answerCache.ts`，不在本次修改范围。
+- **浏览器边界**：当前会话 Browser 面板未提供可交互视口，本轮 4D 按钮级复验（预检文案、侧视触边、暂停取消、输出参数实帧）未执行，记 **inconclusive**；前轮 3DGS 138/138 浏览器结果仅作为上一版证据，不冒充本轮 4D 证据。
+- **经验史册**：保留首轮 `capture-quality-audit-five-fixes` 历史不覆写，`capture-quality-audit-lifecycle` 记录第二/三轮及种子增量修复共 14 次试错、8 条证据与 8 类关联；三条质量记录合计 22 次试错、16 条证据、18 条关联。种子只按稳定 UUID 追加缺失子记录，真实库人工字段核对不变、首次 `updated=1/skipped=43`、复跑 `updated=0/skipped=44`、`integrity_check=ok`；三条阶段均为 `verify`，真实浏览器项明确为 inconclusive。
+- **自动功能任务补闭环**：KB-0047 汇总 5 次试错、5 条证据（4 passed/1 inconclusive）与 3 条质量历史关联，进入 `verify`；仅原本未人工修订的 `scope` 任务自动推进，真实库除该任务 decision/consequences/stage 外零人工字段变化。首轮 `feature_closure_updated=true`、复跑 false；证据见 `.workbuddy/dev-knowledge-orbit-feature-closure-state-20261129.json`。
+- **回滚**：回退上述前端文件与种子脚本即可；业务数据库无 schema 变更。若要移除本地新增经验记录，先按稳定 UUID 备份对应 `dev_items` 及子表，不得直接删除整项目或既有历史。
