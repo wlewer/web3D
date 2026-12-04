@@ -36,6 +36,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
   // [HONGYANG] 宏阳独立模块：模型环绕录制抽帧（与 video-imgs 同级，零官方耦合）
   '/admin/media/orbit-capture': React.lazy(() => import('../../modules/hongyang/orbit-capture/OrbitCapturePage').then(m => ({ default: m.OrbitCapturePage }))),
+  // 骨骼动态体系：绑骨人体 GLB + 动作库，点击即播（与 orbit-capture 同级）
+  '/admin/media/skeleton-motion': React.lazy(() => import('../../modules/media/skeleton-motion/SkeletonMotionPage').then(m => ({ default: m.default }))),
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
@@ -95,6 +97,7 @@ export const componentKeyToRoute: Record<string, string> = {
   VideoToImgsPage: '/admin/media/video-imgs',
   // [HONGYANG] 宏阳模块入口 key（后端 nav_menus 可挂此 component_key）
   OrbitCapture: '/admin/media/orbit-capture',
+  SkeletonMotion: '/admin/media/skeleton-motion',
   MobileManagement: '/admin/mobile',
   DashboardTemplates: '/admin/dashboard-templates',
   UIArchitecture: '/admin/ui-architecture',

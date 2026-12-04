@@ -243,6 +243,13 @@ await cdp.send('Input.dispatchMouseEvent', {
         usage: '参考：无 GPU 环境下评估后保持版本并降级功能',
         status: 'reference',
       },
+      {
+        name: 'PhysAg3D',
+        summary: '单图 → 带物理交互的 3D 资产（铰链开合/滑块抽拉/软垫回弹）。VLM 智能体 + TRELLIS.2（同款底座）+ 几何/仿真工具 + 渲染观测修订闭环。北大/华为/武大 2026-10。',
+        repo: 'github.com/Supra-3D/PhysAg3D',
+        usage: 'vendors/PhysAg3D（已克隆，MIT）；学习重点：method/WORKER_PROMPT.md 智能体协议、分层交互表示、修订预算。生成主机需 ≥28GiB 显存 Linux GPU',
+        status: 'reference',
+      },
     ],
   },
   {

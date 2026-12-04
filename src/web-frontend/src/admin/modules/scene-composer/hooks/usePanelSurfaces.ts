@@ -11,7 +11,7 @@
  *
  * @date 2026-09-19
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import * as THREE from 'three';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
@@ -57,6 +57,12 @@ export interface UsePanelSurfacesOptions {
    *   热区外行为零变化。编辑器视频是首帧预览，拖拽验证的是交互链路；真实可拖在展厅。
    */
   enableVideoScrub?: boolean;
+  /**
+   * ★ 2026-11-26 操控性能：正在被 Gizmo 拖拽的面板 id。
+   *   拖拽期文档预览是**降频**的（网格才是视觉真源），若这里仍按滞后锚点 setAnchor，
+   *   会把被拖的网格往回拽（和手柄打架）⇒ 跳过它；松手后（ref 清空）再按终态对齐。
+   */
+  skipAnchorIdRef?: React.RefObject<string | null>;
 }
 
 /** 拾取接口：画布 select 模式优先拾取面板（真 3D 贴片可能挡在商品前） */
@@ -70,7 +76,7 @@ export interface PanelSurfacePickApi {
  * 挂载数据面板真 3D 渲染（编辑器画布），并暴露拾取接口供画布点选面板。
  * 面板数量/纹理预算若需展示，在需要时另行通过渲染器实例读取（当前暂无消费方，不做 YAGNI 预留）。
  */
-export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, containerRef, enableVideoScrub }: UsePanelSurfacesOptions): PanelSurfacePickApi {
+export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, containerRef, enableVideoScrub, skipAnchorIdRef }: UsePanelSurfacesOptions): PanelSurfacePickApi {
   const rendererRef = useRef<PanelSurfaceRenderer | null>(null);
   /** 每面板的同步签名：structural=结构（尺寸/组件/标题/字段），anchor=世界锚点 */
   const sigRef = useRef<Map<string, { structural: string; anchor: string }>>(new Map());
@@ -181,8 +187,11 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
         });
         sigRef.current.set(p.id, { structural, anchor: anchorKey });
       } else if (prev.anchor !== anchorKey) {
-        renderer.setAnchor(p.id, new THREE.Vector3(...worldAnchor));
-        prev.anchor = anchorKey;
+        // ★ Gizmo 拖拽期间：网格由手柄驱动、文档预览降频 ⇒ 不按滞后锚点回拽
+        if (p.id !== (skipAnchorIdRef?.current ?? null)) {
+          renderer.setAnchor(p.id, new THREE.Vector3(...worldAnchor));
+          prev.anchor = anchorKey;
+        }
       }
     }
     // 删除已从文档中移除的面板（含实例被删后重建文档的情形）
@@ -240,6 +249,9 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
 
   // ★ 视频屏 hover 进度条 + 拖拽 seek（2026-10-01 抽离到 useVideoScrub，编辑器/展厅共用）：
   //   命中条带热区 capture 阶段拦截，先于选中/Gizmo，避免与 XYZ 移动冲突；热区外零变化。
+  // ★ 2026-11-26 操控性能：场景里没有视频屏时整条 hover 拾取不必存在。
+  //   实测（CPU profile）无视频场景每次悬停移动仍做一次 pickDetail + 读容器矩形（~10ms 累计）。
+  const hasVideoPanel = useMemo(() => panels.some((p) => p.component === 'video'), [panels]);
   useVideoScrub({
     ready,
     containerRef,
@@ -247,7 +259,7 @@ export function usePanelSurfaces({ viewerRef, ready, panels, instances, cullM, c
     rendererRef,
     // ★ 严格等价原语义：未显式开启（undefined/false）即禁用拖拽，仅 true 启用
     //   （Hook 内 enabled 默认 true，必须这里把 undefined 归一成 false，否则会误启用）
-    enabled: enableVideoScrub === true,
+    enabled: enableVideoScrub === true && hasVideoPanel,
   });
 
   // 画布拾取（select 模式优先于实例拾取）：引用稳定，无重渲染负担

@@ -691,6 +691,15 @@ def build_cards(scene: Any, instances: List[Dict[str, Any]]) -> List[Dict[str, A
                     v = v / 60.0
                 return _clamp_num(v, -40, 40, 0.0)
             item["offsetPx"] = [_offset_m(off[0]), _offset_m(off[1])]
+        # ★ 2026-11-26 世界轴偏移（卡片中心 = worldAnchor + 本向量）：与编辑器同口径透传。
+        #   存在即由前端优先使用（offsetPx 是屏幕轴偏移，镜头一转卡片会绕圆点摆）。
+        ow = c.get("offsetWorld")
+        if isinstance(ow, (list, tuple)) and len(ow) >= 3:
+            item["offsetWorld"] = _round3([
+                _clamp_num(ow[0], -40, 40, 0.0),
+                _clamp_num(ow[1], -40, 40, 0.0),
+                _clamp_num(ow[2], -40, 40, 0.0),
+            ])
         dd = c.get("distanceDisplay")
         if isinstance(dd, (list, tuple)) and len(dd) >= 2:
             near = _clamp_num(dd[0], 0, 5000, 0.0)

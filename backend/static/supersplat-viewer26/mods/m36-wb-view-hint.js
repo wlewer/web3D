@@ -9,7 +9,8 @@
  *   雅鹿 0.92（同源）/ 园博园 0.43 / 深圳北站 0.11。NCC < 0.55 ⇒ 显示提示胶囊：
  *   「机位与海报不一致 · 重新取景」。点击后按内容包围球做全幅取景（d = R / tan(vfov/2) × 1.15）。
  *
- * 【安全】只在数据就绪且不在演出中检测一次；提示只是 UI，不点不动相机；`?wbviewhint=0` 关闭。
+ * 【安全】只在数据就绪且不在演出中检测一次；提示只是 UI，不点不动相机。
+ *   ★ 2026-11-22 用户裁决：默认**不显示任何 UI**（仅控制台留痕），`?wbviewhint=1` 才显示重新取景按钮；`=0` 彻底关闭检测。
  *   观测：window.__wbViewHint.state() → {ncc, hinted, reframed, fit}
  */
 (function () {
@@ -18,7 +19,7 @@
     var TAG = '[wb:viewhint]';
     if (window.__wbViewHint && window.__wbViewHint.__installed) return;
 
-    var API = { __installed: true, version: '20261121a', ncc: null, hinted: false, reframed: false, fit: null, err: '', reason: '' };
+    var API = { __installed: true, version: '20261122r', ncc: null, hinted: false, reframed: false, fit: null, err: '', reason: '' };
     API.state = function () { return { ncc: API.ncc, hinted: API.hinted, reframed: API.reframed, fit: API.fit, err: API.err, reason: API.reason }; };
     window.__wbViewHint = API;
 
@@ -28,6 +29,17 @@
         return false;
     }
     if (disabledByUrl()) { API.reason = 'disabled'; return; }
+
+    /**
+     * ★★ 2026-11-22 用户裁决：前端用户界面不再出现任何提示胶囊。
+     *   检测/NCC 仍在跑（仅供控制台排障与后台后续接入），但**默认不创建 DOM**；
+     *   只有显式 `?wbviewhint=1`（iframe 或父页）才显示「重新取景」按钮。
+     */
+    function uiEnabled() {
+        try { if (/[?&]wbviewhint=1\b/.test(location.search)) return true; } catch (e) { /* ignore */ }
+        try { if (window.parent !== window && /[?&]wbviewhint=1\b/.test(window.parent.location.search)) return true; } catch (e) { /* 跨域忽略 */ }
+        return false;
+    }
 
     var ZH = false;
     try { ZH = /^zh/i.test(navigator.language || ''); } catch (e) { /* ignore */ }
@@ -117,6 +129,11 @@
         if (API.hinted) return;
         API.hinted = true;
         API.reason = 'mismatch';
+        if (!uiEnabled()) {
+            // 用户界面不提示：只留控制台证据（NCC 数值可回溯），由后台/巡检决定是否修复机位
+            console.warn(TAG + ' 机位与海报不一致（NCC=' + API.ncc + '）；UI 默认关闭，?wbviewhint=1 可显示重新取景');
+            return;
+        }
         try {
             el = document.createElement('div');
             el.id = 'wb-view-hint';

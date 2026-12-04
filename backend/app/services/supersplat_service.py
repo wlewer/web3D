@@ -963,7 +963,11 @@ async def _run_splat_transform(meta_path: Path, ply_path: Path) -> tuple[bool, s
         import subprocess
         splat_bin = _find_splat_transform()
         result = subprocess.run(
-            [splat_bin, str(meta_path), str(ply_path), "-w"],
+            # ★ 2026-12-01：必须加 --ply-logit-opacity。splat-transform 3.12 对 SOG v3
+            #   （含 opacity>1）默认写 opacity_linear，viewer26 的 PlayCanvas 2.20.6
+            #   只认 opacity ⇒ GSplatResource.updateColorData 读 undefined 崩掉 = 黑屏。
+            #   加该参数强制写标准 logit（>1 部分钳到 1），与引擎/其它工具兼容。
+            [splat_bin, str(meta_path), str(ply_path), "-w", "--ply-logit-opacity"],
             # ★ 2026-11-08：必须显式 utf-8 —— Windows 默认按 GBK 解码子进程输出，
             #   splat-transform 的进度/报错含 UTF-8 字符，会让读取线程抛 UnicodeDecodeError，
             #   结果 stdout/stderr 全空 ⇒ 界面只剩“PLY 转换失败”，真实原因（如 SOG v3 不支持）丢失。

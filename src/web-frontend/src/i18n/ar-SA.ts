@@ -296,6 +296,8 @@ export const arSA = {
     catStreaming: '& جاري',
     catStatic: 'ثابت ثابت',
     loadingList: 'قائمة النماذج ...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'لا توجد نماذج حتى الآن',
     loading: 'يجري تحميل...',
     loadingPercent: 'تحميل... { {} pro/ pro/ %%',

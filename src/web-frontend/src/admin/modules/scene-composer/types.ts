@@ -1800,6 +1800,7 @@ export function normalizeSceneData(raw: unknown, legacyCullM?: unknown): SceneDa
   return out;
 }
 
+
 /** 环绕范围归一：非法/缺圆心/半径≤0 ⇒ null（不落键） */
 export function sanitizeOrbitBound(raw: unknown): OrbitBound | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -2045,14 +2046,14 @@ export function copySceneInstance(
       ],
     },
     hotspot: inst.hotspot ? { ...inst.hotspot, seq: 0 } : null,
-    notes: inst.notes.map((n, i) => ({
+    notes: (inst.notes ?? []).map((n, i) => ({
       ...n,
       id: `note-${stamp}-${i}-${Math.floor(Math.random() * 1e4).toString(36)}`,
     })),
-    fit: { ...inst.fit },
+    fit: { ...(inst.fit ?? {}) },
     info: {
-      ...inst.info,
-      specs: inst.info.specs.map(([k, v]) => [k, v]),
+      ...(inst.info ?? {}),
+      specs: (inst.info?.specs ?? []).map(([k, v]) => [k, v]),
     },
   };
   if (inst.motion) {

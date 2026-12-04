@@ -13,6 +13,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {fixtureUrl, fixtureDisk, fixtureCamera } from './lib/fixtures.mjs';
 import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -25,7 +26,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fails = [];
 const need = (c, m) => { if (!c) fails.push(m); };
 
-const MF = process.env.MF || '/vrlab-tiles/euro-living/webgpu-tiles.json';
+const MF = process.env.MF || fixtureUrl('gpu');
+const CAM = process.env.CAM || fixtureCamera(MF);
 const MBPS = Number(process.env.MBPS || 8);
 const HEADFUL = process.env.HEADFUL === '1';
 
@@ -55,7 +57,7 @@ async function takeTokens(bytes) {
   await sleep(needMs);
 }
 // 清单 → 每块字节数（v3：33B/高斯 + 40B 头）
-const mfJson = JSON.parse(readFileSync(resolve('public', MF.replace(/^\//, '')), 'utf8'));
+const mfJson = JSON.parse(readFileSync(fixtureDisk(MF || TILES), 'utf8'));
 const sizeByKey = new Map();
 for (const t of mfJson.tiles) {
   for (const l of t.levels) {
@@ -70,7 +72,7 @@ await page.route('**/webgpu/*.bin', async (route) => {
 });
 
 const t0 = Date.now();
-await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=1.35,1.51,4.59,4.49,1.51,-1.72&fov=75&dpr=1&t=${Date.now()}`,
+await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=${CAM}&fov=75&dpr=1&t=${Date.now()}`,
   { waitUntil: 'domcontentloaded', timeout: 180_000 });
 
 // 等渲染器就绪（页面初始化单独计时，不计入 TTFF）

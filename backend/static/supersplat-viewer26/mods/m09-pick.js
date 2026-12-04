@@ -265,6 +265,15 @@ const INNER_OUTER_RATIO = 0.17 / 0.2;
 // units would eat too much of the scene. Selection happens in
 // screenPixelsForRing(), keyed on state.walkAllowed.
 const SCREEN_OUTER_PIXELS = 48;
+// ★ 2026-11-19 光圈停留时长（产品口径 = 用户实测的官方观感）：
+//   点击后目标环出现，约 2s 收回，不长期驻留挡视线；再次点击会重新计时。
+//   导航中（fly/walk 的 navigateTo）先保留，navigateComplete 走 clearTarget 立即收。
+//   ⚠️ 官方 1.29/1.43 的 NavCursor 本身没有这个定时器——这是本项目补充项，
+//   改动此处请同步 CUSTOM_PATCHES.md（改动 20），不要误以为官方有而删掉。
+const RING_HOLD_MS = (() => {
+    const n = (typeof window !== 'undefined') ? Number(window.__wbRingHoldMs) : NaN;
+    return Number.isFinite(n) && n >= 0 ? n : 2000;
+})();
 const BEZIER_K = 1 / 6;
 const NORMAL_SMOOTH_FACTOR = 0.25;
 const NORMAL_SNAP_ANGLE = Math.PI / 4;
@@ -455,6 +464,7 @@ class NavCursor {
     // fly/orbit only show the target ring on click.
     hoverActive = false;
     navigating = false;
+    _ringTimer = 0;      // ★ 2026-11-19：目标环收回计时（见 RING_HOLD_MS）
     targetPos = null;
     targetNormal = null;
     targetMode = null;
@@ -553,8 +563,19 @@ class NavCursor {
         this.targetMode = mode;
         this.hoverRing.hide();
         this.targetRing.hide();
+        // ★ 2026-11-19：从本次点击起算 2s 收回；导航中不抢（navigateComplete 会清）
+        clearTimeout(this._ringTimer);
+        if (RING_HOLD_MS > 0) {
+            this._ringTimer = setTimeout(() => {
+                this._ringTimer = 0;
+                if (this.navigating) return;
+                this.clearTarget();
+            }, RING_HOLD_MS);
+        }
     }
     clearTarget() {
+        clearTimeout(this._ringTimer);
+        this._ringTimer = 0;
         this.targetPos = null;
         this.targetNormal = null;
         this.targetMode = null;
@@ -602,6 +623,9 @@ class NavCursor {
         this.targetRing.render(this.targetPos, this.targetNormal, this.screenPixelsForRing());
     }
     destroy() {
+        // ★ 2026-11-19：2s 收回计时器必须随实例销毁清理，避免切模型后残留定时器回调
+        clearTimeout(this._ringTimer);
+        this._ringTimer = 0;
         this.app.off('prerender', this.onPrerender);
         this.canvas.removeEventListener('pointermove', this.onPointerMove);
         this.canvas.removeEventListener('pointerleave', this.onPointerLeave);

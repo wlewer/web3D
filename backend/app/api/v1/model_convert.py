@@ -139,6 +139,34 @@ def _reset_task_attempt(task_id: str, reason: str = "") -> None:
         logger.info(f"[{task_id}] {reason or '新一次尝试'}：已清理上次遗留标记 {', '.join(cleared)}")
 
 
+async def _set_lod_deferred(model_id: str, deferred: bool) -> bool:
+    """写/清 models_3d.metadata_json.lod_deferred（★ 2026-11-23「暂不转换」标记）。
+
+    True  ⇒ 用户明确「这次不转 LOD」，服务重启的孤儿清理不得自动重排它的 auto-lod 任务；
+    False ⇒ 用户显式点了「建造 LOD/重试」，恢复可重排语义。
+    任何异常只告警不抛：该标记是优化项，绝不能把转换主流程带崩。
+    """
+    from sqlalchemy import select as _sel
+    from app.database import async_session_maker
+    from app.models.model import Model3D as _M3D
+    try:
+        async with async_session_maker() as db:
+            row = (await db.execute(_sel(_M3D).where(_M3D.id == model_id))).scalar_one_or_none()
+            if row is None:
+                return False
+            meta = dict(row.metadata_json or {})
+            if deferred:
+                meta["lod_deferred"] = True
+            else:
+                meta.pop("lod_deferred", None)
+            row.metadata_json = meta
+            await db.commit()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[lod-deferred] 标记写入失败（忽略） model_id={model_id}: {e}")
+        return False
+
+
 @router.post("/model-convert/cancel/{task_id}")
 async def cancel_task(task_id: str):
     """取消/停止转换任务：排队中的任务直接出队，运行中的任务终止子进程。"""
@@ -307,6 +335,71 @@ async def force_start_task(task_id: str):
     raise HTTPException(status_code=400, detail=f"任务 {task_id} 不处于排队状态（当前: {st or 'unknown'}）")
 
 
+@router.post("/model-convert/defer-lod/{model_id}", summary="暂不转换 LOD（取消自动排队 + 不再自动重排）")
+async def defer_lod_build(
+    model_id: str,
+    current_user: User = Depends(require_role("admin")),
+):
+    """上传向导第 3/4 步的「暂不转换」：把该模型入库时自动排上的分级 LOD 建造立刻停掉。
+
+    ★ 2026-11-23（用户诉求：电脑扛不住每个模型提交后都自动转换，几小时才知道转不完）：
+      · 排队中的 auto-lod-* 会在机器级锁第一行判到取消标记并退出（不再白占全机串行通道）；
+      · 正在跑的会先 SIGTERM 再杀进程树；
+      · 落一条「已按要求暂不转换」转换记录，列表/转换页不再是莫名其妙的空白或假死；
+      · metadata_json.lod_deferred=True ⇒ 服务重启的孤儿清理**不再自动重排**它
+        （否则点完「暂不转换」，重启一次又悄悄开始烧几小时）。
+      随时点「建造 LOD」（走 batch-lod）会清掉该标记，语义为「我现在要转了」。
+    """
+    task_id = f"auto-lod-{model_id[:8]}"
+    cancel_msg = ""
+    try:
+        res = await cancel_task(task_id)
+        cancel_msg = str(res.get("message") or "")
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[{task_id}] 暂不转换：取消通道异常（仍会落 deferred 标记）: {e}")
+        cancel_msg = "取消通道异常，已标记暂不转换"
+    # ★ 2026-11-23：该模型也可能是被「立即转换/批量转 LOD」的 batch-lod-<批次>-<序号> 在跑，
+    #   这个 task_id 推不出来 ⇒ 按 DB 反查它所有活跃任务逐个停止。否则用户点了「本批暂不转换」，
+    #   正在跑的那一项照转不误，按钮等于没生效。
+    extra_stopped = 0
+    try:
+        from sqlalchemy import select as _sel_d
+        from app.database import async_session_maker as _asm_d
+        from app.models.convert_task import ConvertTask as _CT_d
+        async with _asm_d() as _db_d:
+            _tids = (await _db_d.execute(_sel_d(_CT_d.task_id).where(
+                _CT_d.model_id == model_id,
+                _CT_d.status.in_(("queued", "running", "paused")),
+            ))).scalars().all()
+        for _tid in _tids:
+            if _tid == task_id:
+                continue
+            try:
+                await cancel_task(_tid)
+                extra_stopped += 1
+            except Exception as _ce:  # noqa: BLE001
+                logger.warning(f"[{task_id}] 暂不转换：停止批次任务 {_tid} 失败: {_ce}")
+    except Exception as _de:  # noqa: BLE001
+        logger.warning(f"[{task_id}] 暂不转换：反查在跑任务失败（忽略）: {_de}")
+    try:
+        _write_status(task_id, "failed", 0, f"已按要求暂不转换（{cancel_msg or '已出队'}）")
+        await _upsert_db_record(task_id, "failed", 0, f"已按要求暂不转换（{cancel_msg or '已出队'}）")
+    except Exception:  # noqa: BLE001
+        pass
+    marked = await _set_lod_deferred(model_id, True)
+    return {
+        "success": True,
+        "task_id": task_id,
+        "deferred": marked,
+        "stopped_batch_tasks": extra_stopped,
+        "message": "已暂不转换 LOD：" + (cancel_msg or "任务已出队")
+                   + (f"（另停止批次任务 {extra_stopped} 个）" if extra_stopped else "")
+                   + "（稍后可随时点「建造 LOD」）",
+    }
+
+
 @router.post("/model-convert/retry/{task_id}")
 async def retry_partial_task(
     task_id: str,
@@ -359,6 +452,8 @@ async def retry_partial_task(
                 detail=f"任务目录无保留的源文件，且 models/ztx、uploads 下找不到 {_row.file_name}（需重新上传）")
         if task_id.startswith("auto-lod-") and _row.model_id:
             from app.services.auto_convert import _lod_task
+            # ★ 2026-11-23：重试 = 用户显式要转 ⇒ 清「暂不转换」标记（否则会挡住后续自动重排）
+            await _set_lod_deferred(_row.model_id, False)
             _write_status(task_id, "queued", 0, "重新排队（断点续做：复用已完成粗档，只补未完成层级）...")
             await _upsert_db_record(task_id, "queued", 0, "重新排队（断点续做）")
             asyncio.create_task(_lod_task(_row.model_id, str(_src)))
@@ -963,7 +1058,33 @@ async def _cleanup_orphan_tasks():
                                 _sel(_M3D).where(_M3D.id == _mid)
                             )).scalar_one_or_none()
                     _requeued = False
-                    if _mdl is not None:
+                    # ★ 2026-11-23（用户诉求「避免启动服务又自动启动转换」）：
+                    #   重启自动重排队必须受「入库自动/手动 LOD」开关门控。手动模式下哪怕
+                    #   任务文件还躺在磁盘上，也一律不自动拉起、落终态并提示手动「建造 LOD」——
+                    #   否则用户把开关切到手动，重启一次服务又开始闷头烧几小时。
+                    #   读开关失败按手动处理（与开关兜底同口径）。
+                    _policy_auto = True
+                    try:
+                        from app.services import auto_convert as _ac0
+                        _policy_auto = await _ac0.auto_lod_on_upload()
+                    except Exception as _pe0:  # noqa: BLE001
+                        logger.warning(f"[{tid}] 读 LOD 开关失败，按手动处理（不自动重排）: {_pe0}")
+                        _policy_auto = False
+                    # ★ 2026-11-23：用户点过「暂不转换」的模型不再自动重排（否则重启一次
+                    #   就悄悄开始烧几小时，正好是用户要避开的事）；显式点「建造 LOD」会清标记。
+                    _deferred = bool(
+                        _mdl is not None
+                        and isinstance(_mdl.metadata_json, dict)
+                        and _mdl.metadata_json.get("lod_deferred")
+                    )
+                    if not _policy_auto:
+                        _write_status(tid, "failed", 0, "重启后未自动重排（当前为手动 LOD 模式，可点「建造 LOD」）")
+                        await _upsert_db_record(tid, "failed", 0, "重启后未自动重排（当前为手动 LOD 模式）")
+                        logger.info(f"[{tid}] 手动 LOD 模式：跳过重启自动重排队 (model_id={_mid})")
+                    elif _deferred:
+                        _write_status(tid, "failed", 0, "已按要求暂不转换（服务重启后也不自动重排）")
+                        logger.info(f"[{tid}] 模型标记「暂不转换」，跳过重启自动重排队 (model_id={_mid})")
+                    elif _mdl is not None:
                         from app.services import auto_convert as _ac
                         if tid.startswith("auto-lod-"):
                             _src_url = _mdl.model_url or _mdl.model_url_fallback
@@ -2860,6 +2981,9 @@ _FALLBACK_LOD_CONVERT_DEFAULTS = {
     #   旧默认 'cpu'(WARP 软件渲染) 大模型小时级，仅排障用。
     "gpu_mode": "auto",
     "webp_effort": 4,
+    # ★ 2026-11-23：与 settings.BUILTIN_LOD_CONVERT_DEFAULTS 同步——DB 读不到时按「手动 LOD」，
+    #   绝不在兜底路径悄悄恢复「每个入库模型都自动建 LOD」的历史行为。
+    "auto_lod_on_upload": False,
 }
 
 
@@ -5931,6 +6055,18 @@ async def _batch_lod_runner(batch_id: str, model_ids: list[str], only_missing: b
                     file_name=f"{mid}_LOD建造", target_format="lod-sog", model_id=mid,
                 )
                 continue
+            # ★ 2026-11-23（用户诉求）：批次中途点「暂不转换」后，未开始的项必须真跳过。
+            #   这里**不能**清标记（此前版本在 runner 里清 ⇒ 用户点了暂不转换，下一项又把标记
+            #   抹掉继续转，按钮形同虚设）；清标记只发生在用户显式提交批次的入口（batch_build_lod）。
+            if isinstance(_mdl.metadata_json, dict) and _mdl.metadata_json.get("lod_deferred"):
+                skipped += 1
+                _mark(skipped=skipped, last_error=f"{_mdl.name}: 已标记暂不转换，跳过")
+                logger.info(f"[batch-lod] 跳过（用户已标记暂不转换）: {mid} {_mdl.name}")
+                await _upsert_db_record(
+                    btask, "failed", 0, "已按要求暂不转换（批次内跳过）",
+                    file_name=f"{_mdl.name}_LOD建造", target_format="lod-sog", model_id=mid,
+                )
+                continue
             abs_p = None
             for u in (_mdl.model_url, _mdl.stream_url):
                 if u and str(u).startswith("/static-models/"):
@@ -6066,6 +6202,11 @@ async def batch_build_lod(
     """
     body = await request.json()
     model_ids = body.get("model_ids") or []
+    # ★ 2026-11-23：用户**显式**提交这批模型建造 LOD ⇒ 清掉「暂不转换」标记（语义：我现在要转了）。
+    #   注意只在显式传了 model_ids 时清；空 model_ids 是"自动挑全库"，绝不能把别人标记的也清掉。
+    if model_ids:
+        for _mid0 in model_ids:
+            await _set_lod_deferred(str(_mid0), False)
     only_missing = bool(body.get("only_missing", True))
     # ★ 可选：本批次覆盖 webp 质量（0-9），用于「重导 LOD」修复近景涂抹；缺省回落全局默认
     lod_quality = body.get("webp_effort")

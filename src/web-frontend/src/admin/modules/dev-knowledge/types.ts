@@ -77,8 +77,7 @@ export interface DevItem {
   title: string;
   summary: string;
   kind: Kind;
-  priority: Priority;
-  stage: Stage;
+  priority: Priority;  stage: Stage;
   owner: string;
   due_date?: string | null;
   context: string;
@@ -149,4 +148,103 @@ export interface Stats {
   by_stage: Record<Stage, number>;
   evidence: number;
   passed_evidence: number;
+}
+
+export interface ChangeGateEvent {
+  ts: string;
+  event: string;
+  actor?: string;
+  detail?: Record<string, unknown>;
+  run_id?: string;
+}
+
+export interface ChangeGateManifest {
+  id?: string;
+  title?: string;
+  tier?: string;
+  status?: string;
+  intent?: string;
+  owner?: string;
+  branch?: string;
+  baseCommit?: string;
+  headCommit?: string;
+  startedAt?: string;
+  closedAt?: string;
+  notes?: string;
+  scope?: { files?: string[]; outOfScope?: string[] };
+  spec?: { goal?: string; nonGoals?: string[]; acceptance?: string } | null;
+  plan?: { steps?: string[] } | null;
+  baseline?: {
+    kind?: string; command?: string; expected?: string; note?: string;
+    capturedAt?: string; exit?: number | null; tail?: string;
+  } | null;
+  review?: { reviewer?: string; verdict?: string; note?: string; at?: string } | null;
+}
+
+export interface ChangeGateEvidence {
+  headCommit?: string;
+  createdAt?: string;
+  commands?: { id: string; cmd: string; exit: number | null; ms?: number; tail?: string }[];
+  checks?: { id: string; required: boolean; status: string; detail?: string }[];
+  filesHash?: Record<string, string>;
+  review?: { reviewer?: string; verdict?: string; note?: string } | null;
+}
+
+export interface ChangeGateItem {
+  change_id: string;
+  title: string;
+  tier: string;
+  status: string;
+  intent?: string;
+  owner?: string;
+  branch?: string;
+  base_commit?: string;
+  head_commit?: string;
+  started_at?: string;
+  closed_at?: string;
+  manifest_hash?: string;
+  evidence_hash?: string;
+  evidence_status: 'pass' | 'fail' | 'missing' | string;
+  gates: string[];
+  scope_files: string[];
+  drift_files: string[];
+  dev_item_id?: string | null;
+  reviewer?: string;
+  review_verdict?: string;
+  audit_status?: 'ok' | 'warn' | 'fail' | string;
+  last_synced_at?: string;
+  last_audited_at?: string;
+  source_missing: boolean;
+  sync_state?: string;
+  sync_error?: string;
+  updated_at: string;
+}
+
+export interface ChangeGateDetail extends ChangeGateItem {
+  manifest: ChangeGateManifest | null;
+  evidence: ChangeGateEvidence | null;
+  events: ChangeGateEvent[];
+}
+
+export interface ChangeGateCoverage {
+  checked: number;
+  with_gate: number;
+  missing: number;
+  percent: number;
+  since: string;
+  checked_at?: string | null;
+  missing_commits: { commit: string; subject: string }[];
+}
+
+export interface ChangeGateSummary {
+  total: number;
+  by_status: Record<string, number>;
+  by_tier: Record<string, number>;
+  source_missing: number;
+  sync_error: number;
+  audit_fail: number;
+  audit_warn: number;
+  last_synced_at?: string | null;
+  last_audited_at?: string | null;
+  coverage?: ChangeGateCoverage;
 }

@@ -835,7 +835,6 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
                   className="h-full w-full"
                   viewerBase={resolvedViewer.resolved.viewerPath || undefined}
                   brand={resolvedViewer.resolved.displayName || undefined}
-                  showStats
                 />
               ) : (
                 <UniversalGaussianCardV3

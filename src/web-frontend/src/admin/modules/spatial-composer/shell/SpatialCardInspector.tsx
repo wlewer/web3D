@@ -12,29 +12,39 @@
  *
  * 结构规范与面板一致：页签（内容 / 呈现）→ 分组（对象 → 内容 → 读数 / 尺寸与呈现）→ 底部操作条。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KIND_LABEL } from '../../scene-composer/components/CardInspector';
+import { SpatialCoords } from './SpatialCoords';
 import { cardWorldAnchor, worldToInstanceAnchor, MAX_CARDS_PER_INSTANCE, type SceneCard, type SceneCardKind, type SceneInstance } from '../../scene-composer/types';
 import { tf } from '@/i18n/dict';
 
 const KIND_OPTIONS = Object.keys(KIND_LABEL) as SceneCardKind[];
 
-type Tab = 'content' | 'presentation';
+type Tab = 'object' | 'content' | 'presentation';
 
 export function SpatialCardInspector({
   card,
   total,
   instances = [],
   onPatch,
+  onSnap,
   onDelete,
 }: {
   card: SceneCard;
   total: number;
   instances?: SceneInstance[];
   onPatch: (patch: Partial<SceneCard>) => void;
+  /** ★ 2026-11-26：把圆点吸到卡片附近的真实表面（与卡上 pin 图标同一执行器） */
+  onSnap?: () => void;
   onDelete: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>('content');
+  const [tab, setTab] = useState<Tab>('object');
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  // 切卡/切页签后回到顶部：右栏 body 是滚动容器，子组件自己负责这一步
+  useEffect(() => {
+    const body = tabsRef.current?.closest('.sp-panel__body') as HTMLElement | null;
+    if (body) body.scrollTop = 0;
+  }, [tab, card.id]);
   // ★ 就地编辑会直接改文档；标题框必须跟着文档走，否则右栏还显示旧标题（2026-11-13 实测）
   const [titleDraft, setTitleDraft] = useState(card.title ?? '');
   useEffect(() => { setTitleDraft(card.title ?? ''); }, [card.title, card.id]);
@@ -68,8 +78,8 @@ export function SpatialCardInspector({
 
   return (
     <>
-      <div className="sp-rpane-tabs" role="tablist" aria-label={tf('标签卡页签')}>
-        {([['content', '内容'], ['presentation', '呈现']] as Array<[Tab, string]>).map(([id, label]) => (
+      <div className="sp-rpane-tabs sp-rpane-tabs--panel" ref={tabsRef} role="tablist" aria-label={tf('标签卡页签')}>
+        {([['object', '对象'], ['content', '内容'], ['presentation', '呈现']] as Array<[Tab, string]>).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className="sp-rpane-tab" onClick={() => setTab(id)}>
             {label}
           </button>
@@ -77,8 +87,9 @@ export function SpatialCardInspector({
         <span className="sp-rpane-ctx" title={tf('当前场景卡片数 / 上限')}>{tf('标签卡')} {total}/240</span>
       </div>
 
-      {tab === 'content' && (
+      {tab === 'object' && (
         <>
+          <SpatialCoords cardId={card.id} defaultOpen />
           <div className="sp-prop">
             <div className="sp-prop__t">{tf('对象')}</div>
             <div className="sp-field">
@@ -108,7 +119,11 @@ export function SpatialCardInspector({
             </div>
             {card.instanceId && <p className="sp-coord__hint" title={tf('坐标是实例局部坐标，移动设备时卡片跟随。')}>{tf('挂实例：坐标随设备移动。')}</p>}
           </div>
+        </>
+      )}
 
+      {tab === 'content' && (
+        <>
           {(supportsText || isTableish || isGauge) && (
             <div className="sp-prop">
               <div className="sp-prop__t">{isGauge ? tf('读数') : isTableish ? tf('内容行') : tf('正文')}</div>
@@ -242,10 +257,15 @@ export function SpatialCardInspector({
                 { value: 'billboard', label: tf('跟随镜头') },
                 { value: 'screen-edge', label: tf('屏幕边缘') },
               ], card.placement, (v) => onPatch({ placement: v }))}
-              {/* ★ 2026-11-22 三态语义说明（用户实测"按钮没逻辑"）：卡片是屏幕浮层，
-                  三态的差别不在"屏幕上动不动"（都钉在锚点的屏幕投影上），而在可见性： */}
+              {onSnap && (
+                <button className="sp-btn sp-btn--ghost" style={{ marginTop: 8 }} onClick={onSnap} title={tf('把引线圆点吸到卡片附近的模型表面（卡的位置不变）')}>
+                  {tf('把圆点吸到模型表面')}
+                </button>
+              )}
+              {/* ★ 2026-11-26 语义更新：固定 = 卡片中心钉在**世界**同一侧（偏移写 offsetWorld），
+                  转镜头有视差；三态差别仍在可见性（遮挡/背后/贴边）。 */}
               <p className="sp-coord__hint" style={{ marginTop: 6 }}>
-                固定＝钉在模型表面，被模型挡住时按下方"被挡时"处理；跟随镜头＝无视遮挡、转到模型背后也始终可见；屏幕边缘＝锚点出画面时贴边显示并引线指回。
+                固定＝卡片钉在模型的同一侧，转镜头有视差（不再绕圆点摆）；跟随镜头＝无视遮挡、转到模型背后也始终可见；屏幕边缘＝锚点出画面时贴边显示并引线指回。
               </p>
             </div>
             <div className="sp-field">

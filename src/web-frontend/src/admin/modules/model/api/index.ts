@@ -210,12 +210,14 @@ export const modelApi = {
    * only_missing=true 幂等：已建 LOD 的自动跳过，与「批量转 LOD」按钮的批量语义一致
    * （单模型 buildLod 用 false 是显式重建，语义不同，见其注释）。
    */
-  buildLodBatch: (ids: string[], opts?: { webp_effort?: number; keep_intermediates?: boolean }) => {
+  buildLodBatch: (ids: string[], opts?: { webp_effort?: number; keep_intermediates?: boolean; onlyMissing?: boolean }) => {
     return axiosInstance.post<{ batch_id: string; message: string; total: number }>(
       '/settings/model-convert/batch-lod',
       {
         model_ids: ids,
-        only_missing: true,
+        // ★ 2026-11-23：上传向导「本批立即转换」是用户显式指定 ⇒ 必须强制重建，
+        //   否则目录里残留上次中断的残缺 lod-meta 时 only_missing=true 会静默跳过（假死）。
+        only_missing: opts?.onlyMissing !== false,
         webp_effort: opts?.webp_effort,
         keep_intermediates: opts?.keep_intermediates,
       },
@@ -229,6 +231,18 @@ export const modelApi = {
   lodStatus: () => {
     return axiosInstance.get<{ batches: Array<Record<string, unknown>> }>(
       '/settings/model-convert/batch-lod/status',
+    );
+  },
+
+  /**
+   * ★ 2026-11-23「暂不转换 LOD」：停掉该模型入库时自动排上的分级 LOD 建造（排队中直接出队、
+   * 运行中终止子进程），并落 metadata_json.lod_deferred ⇒ 服务重启的孤儿清理不再自动重排它。
+   * 用户诉求：批量提交时不想每个模型都去烧几小时转换，先入库、随时再点「立即转换」。
+   * 后端任务 id 规则 = `auto-lod-` + model_id 前 8 位（与 auto_convert._lod_task 同源）。
+   */
+  deferLod: (id: string) => {
+    return axiosInstance.post<{ success: boolean; task_id: string; deferred: boolean; message: string }>(
+      `/settings/model-convert/defer-lod/${id}`,
     );
   },
 

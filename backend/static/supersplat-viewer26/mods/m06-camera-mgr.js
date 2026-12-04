@@ -320,12 +320,33 @@ class CameraManager {
             //   且每次飞转都会再偏一点（5 次往返 209.92→310.63）。
             //   故引入 needsOrbitPivotAlign 闸门：只有「视轴严重偏离中心」或「半径与投影
             //   严重不符」这两类退化才对齐；正常构图/正常半径一律不碰。
+            // ★★ 2026-11-28（用户实锤：飞行切环绕镜头自动变动）：
+            //   这里只允许改「环绕枢轴的深度 distance」，绝不改 position / angles。
+            //   旧实现走 alignOrbitPivotToScene：视轴偏离时会 cam.look(中心) + snap，
+            //   画面直接换朝向 ⇒ 用户看到“只是切模式，镜头却动了”。
+            //   新做法保持当前机位与朝向，沿当前视线把枢轴放到模型中心投影 t 处；
+            //   相机位置 = 枢轴 + 视线 × distance，仍等价于原机位。t 不合法就不动。
             if (value === 'orbit' && prev !== 'orbit' && window.__wbSceneBound) {
                 try {
-                    const why = needsOrbitPivotAlign(this, window.__wbSceneBound);
-                    if (why.need) {
-                        console.log('[engine] 切入环绕：枢纽需要重对齐', JSON.stringify(why));
-                        alignOrbitPivotToScene(this, window.__wbSceneBound);
+                    const ctr = window.__wbSceneBound.center;
+                    const cam = this.camera;
+                    if (ctr && cam) {
+                        const fwd = new Vec3();
+                        cam.calcFocusPoint(fwd);
+                        fwd.sub(cam.position);
+                        if (fwd.lengthSq() > 1e-12) {
+                            fwd.normalize();
+                            const t = (ctr.x - cam.position.x) * fwd.x
+                                + (ctr.y - cam.position.y) * fwd.y
+                                + (ctr.z - cam.position.z) * fwd.z;
+                            if (Number.isFinite(t) && t > 0.05) {
+                                cam.distance = t;
+                                controllers.orbit.goto(cam);
+                                this.snap();
+                                console.log('[engine] 切环绕：仅对齐枢轴深度 distance=', t.toFixed(3),
+                                    '；机位/朝向保持不变');
+                            }
+                        }
                     }
                 }
                 catch (_e) { /* 对齐失败不影响模式切换本身 */ }
@@ -340,6 +361,11 @@ class CameraManager {
         });
         // handle user picking in the scene
         events.on('pick', (position) => {
+            // ★★ 2026-11-20（用户实锤：进步行后点地面被弹回环绕，走不动 / 光圈乱跑）：
+            //   walk 模式下 pick 不得改模式。官方语义：walk 单击 = 走过去（m08 fire navigateTo，
+            //   不 fire pick）；只有 fly 双击才需要 pick 把它切回 orbit。
+            //   若调用方确实想从 walk 切 orbit，应先显式改 state.cameraMode。
+            if (state.cameraMode === 'walk') return;
             // ★ 2026-11-06 自驱动缓动（官方语义：点击⇒把环绕中心平滑落到该点）。
             //   为什么不复用引擎的 startTransition：它就绪后是"按需渲染"（app.autoRender=false），
             //   过渡只在 update() 里推进，而 update 只在出帧时跑 ⇒ 实测 pick 后相机一帧都不动
@@ -356,6 +382,10 @@ class CameraManager {
             const elev = Math.asin(Math.max(-1, Math.min(1, dir.y))) * 180 / Math.PI;
             const azim = Math.atan2(-dir.x, -dir.z) * 180 / Math.PI;
             const a0x = cam.angles.x, a0y = cam.angles.y, d0 = cam.distance;
+            // ★★ 2026-11-19 回滚"单击自动推进"（用户实测：点几下载体会被"击穿"，镜头穿到模型外面）：
+            //   官方单击语义就是**只对准**——相机位置不动，只把朝向/半径转到点击点。
+            //   深入场景请用：滚轮前进（朝枢轴 dolly）、或双击（官方 orbit/walk → 切 fly 飞近，
+            //   步行模式自带碰撞与停距，不会穿墙）。自动推进没有碰撞信息，必然存在穿模。
             let dy = azim - a0y;
             while (dy > 180) dy -= 360;
             while (dy < -180) dy += 360;
@@ -364,9 +394,13 @@ class CameraManager {
             const gen = (this._focusGen || 0) + 1;   // ★ 连点/双击：让旧缓动自己退出，避免两段插值打架
             this._focusGen = gen;
             let done = false;
+            // ★ 2026-11-19：暴露"对焦动画中"标志——截图（海报+camera_params）必须等它落定，
+            //   否则快照与真正渲染的那一帧来自不同姿态（用户实锤"海报好好的、进来却糊成一团"）。
+            try { window.__wbFocusAnimating = true; } catch (_e) { /* ignore */ }
             const finish = () => {
-                if (done || this._focusGen !== gen) return;
+                if (done || this._focusGen !== gen) { try { window.__wbFocusAnimating = false; } catch (_e) { } return; }
                 done = true;
+                try { window.__wbFocusAnimating = false; } catch (_e) { /* ignore */ }
                 cam.angles.x = elev;
                 cam.angles.y = azim;
                 cam.distance = dist;

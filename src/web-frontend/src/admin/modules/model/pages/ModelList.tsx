@@ -1215,6 +1215,17 @@ export const ModelList: React.FC = () => {
   // ★ 外部来源元信息（generator + 原始 xyz 包围盒）：仅供人工判断朝向，不自动改旋转（2026-10-28）
   const [editSourceMeta, setEditSourceMeta] = useState<ExternalSourceMeta | null>(null);
   const [editTransformEnabled, setEditTransformEnabled] = useState(false);
+  // ★ 2026-11-22 模型级 L1-L4 特效档案（写 renderConfig.effects.profile；留空=跟随上层）
+  const [editFxKey, setEditFxKey] = useState('');
+  const [fxProfiles, setFxProfiles] = useState<{ key: string; name: string; version: number }[]>([]);
+  useEffect(() => {
+    let token = '';
+    try { token = localStorage.getItem('access_token') || ''; } catch { /* ignore */ }
+    fetch('/api/v1/system/effects/profiles', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then((d) => setFxProfiles(d?.items || []))
+      .catch(() => { /* 档案接口不可用不影响模型管理 */ });
+  }, []);
   // ★ 保存编辑时从 API 获取的完整 metadataJson（列表页不包含该字段）
   const editMetadataRef = useRef<Record<string, any>>({});
 
@@ -1651,6 +1662,7 @@ export const ModelList: React.FC = () => {
       //   但为了兼容各种运行环境，这里同时读 snake/camel 两种 key。
       const meta = (fullModel as any).metadataJson || (fullModel as any).metadata_json || {};
       editMetadataRef.current = meta;  // ★ 保存到 ref，供 save 时使用
+      setEditFxKey((meta.renderConfig?.effects?.profile) || (meta.render_config?.effects?.profile) || '');
       const transform = meta.renderConfig?.modelTransform;
       // ★ 开关状态必须和数据库里 modelTransform 是否存在严格对应：
       //   只要数据库里存在 modelTransform（无论 rotation 是否为 0），就开启开关并完整回显。
@@ -1703,6 +1715,7 @@ export const ModelList: React.FC = () => {
       setEditTransformEnabled(false);
       setEditCameraParams(null);
       setEditSourceMeta(null);
+      setEditFxKey('');
     }
     setEditModalVisible(true);
   }, []);
@@ -1736,6 +1749,10 @@ export const ModelList: React.FC = () => {
         delete newRenderConfig.modelTransform;
       }
 
+      // ★ L1-L4 特效档案（模型级覆盖；留空=跟随上层）
+      if (editFxKey) newRenderConfig.effects = { ...(newRenderConfig.effects || {}), profile: editFxKey };
+      else delete newRenderConfig.effects;
+
       // 如果 renderConfig 没有任何字段，删除整个 renderConfig
       const payload: any = {
         category: editCategory,
@@ -1768,7 +1785,7 @@ export const ModelList: React.FC = () => {
       console.error('保存失败:', err);
       message.error(tf('保存失败，请查看控制台'));
     }
-  }, [editingModel, editCategory, editDescription, editTags, editDisplayName, editIcon, editColorHex, editSortOrder, editTransformEnabled, editRotX, editRotY, editRotZ, editPosX, editPosY, editPosZ, editScale]);
+  }, [editingModel, editCategory, editDescription, editTags, editDisplayName, editIcon, editColorHex, editSortOrder, editTransformEnabled, editRotX, editRotY, editRotZ, editPosX, editPosY, editPosZ, editScale, editFxKey]);
 
   // ----- 替换模型文件 -----
   const handleReplaceFile = useCallback((record: IModel) => {
@@ -2385,15 +2402,8 @@ export const ModelList: React.FC = () => {
   };
 
   // ----- 上传 -----
-  // ★ 2026-11-10：旧上传弹窗已被 UploadWizard（分步 + 批量队列）取代，
-  //   handleOpenUpload 成了无引用的孤儿（noUnusedLocals 直接报错），删除以恢复 typecheck。
-  // 旧版上传（非泼溅格式兜底）：由 UploadWizard 的「其他格式走旧版上传」调用
-  const handleOpenUpload = () => {
-    setUploadModalVisible(true);
-    setUploadFileList([]);
-    setUploadCategory('other');
-  };
-
+  // ★ 2026-12-01：工具栏「旧版上传」入口按用户要求移除（与向导重复、无实际用途）。
+  //   弹窗本体保留（非泼溅格式兜底），但不再从列表页暴露入口。
   const handleUploadCancel = () => {
     setUploadModalVisible(false);
     setUploadFileList([]);
@@ -3480,7 +3490,6 @@ export const ModelList: React.FC = () => {
                 <Button size="small" onClick={() => { setTypeManageOpen(true); void loadTypeRows(); }}>
                   {tf('类型管理')}
                 </Button>
-                <Button size="small" onClick={handleOpenUpload}>{tf('旧版上传')}</Button>
                 {/* ★ 2026-10-30：生成/转换的统一入口（常驻可见，不依赖选中行）
                     P7 审查修复：① 每个动作语义唯一（不再"勾选后全库变选中"）
                                 ② 会跑分钟级/占 GPU 的动作一律二次确认
@@ -3981,6 +3990,22 @@ export const ModelList: React.FC = () => {
               onChange={(e) => setEditDescription(e.target.value)}
               autoSize={{ minRows: 1, maxRows: 3 }}
               placeholder={tf('模型描述信息')}
+            />
+          </Col>
+        </Row>
+
+        {/* ★ 模型级 L1-L4 特效档案（解析：模型 > 菜单 > 引擎 > 内置） */}
+        <Row gutter={8} style={{ marginBottom: 10 }}>
+          <Col span={24}>
+            <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>{tf('L1-L4 特效档案（模型级）')}</div>
+            <Select
+              allowClear
+              size="small"
+              style={{ width: '100%' }}
+              value={editFxKey || undefined}
+              placeholder={tf('跟随上层（菜单 / 引擎默认）')}
+              onChange={(v) => setEditFxKey(v || '')}
+              options={fxProfiles.map((p) => ({ value: p.key, label: `${p.name} (${p.key}@${p.version})` }))}
             />
           </Col>
         </Row>

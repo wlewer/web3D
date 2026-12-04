@@ -31,6 +31,7 @@ from app.api.v1 import platform_health as platform_health_router
 from app.api.v1 import db_migrate as db_migrate_router
 from app.api.v1 import ops as ops_router
 from app.api.v1 import dev_knowledge as dev_knowledge_router
+from app.api.v1 import change_gate as change_gate_router
 from app.api.v1 import preview as preview_router
 from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
@@ -463,6 +464,7 @@ def create_application() -> FastAPI:
     # 运维中心（任务管理 / 运维管理：定时任务 + 一键打包 + 迁移/数据库状态）
     application.include_router(ops_router.router, prefix="/api/v1", tags=["运维中心"])
     application.include_router(dev_knowledge_router.router, prefix="/api/v1", tags=["开发经验与规范"])
+    application.include_router(change_gate_router.router, prefix="/api/v1", tags=["变更闸门"])
 
     # 审计日志路由（仪表盘最近活动）
     application.include_router(audit_logs_router.router, prefix="/api/v1/audit-logs", tags=["审计日志"])

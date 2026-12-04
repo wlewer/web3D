@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { Ic } from './icons';
 import { useComposer } from '../../scene-composer/store';
+import type { EditorPrefs } from '../../scene-composer/editorPrefs';
 import { tf } from '@/i18n/dict';
 
 interface Props {
@@ -24,6 +25,9 @@ interface Props {
   bgPalette: Array<{ id: string; label: string; color: string; transparent?: boolean }>;
   bgId: string;
   onBgId: (id: string) => void;
+  /** ★ 2026-11-27：操控偏好（吸附/坐标/网格/灵敏度…）——全部直接喂给画布内核 */
+  editor: EditorPrefs;
+  onEditor: (patch: Partial<EditorPrefs>) => void;
   /** ★ 底模点数（真实统计）：渲染页签据此给出"规模/预计流畅度"，避免把"千万点掉帧"当成编辑器坏了 */
   getPointCount?: () => number;
   onClose: () => void;
@@ -31,15 +35,42 @@ interface Props {
 
 const COLORS = ['#3b82f6', '#10b981', '#f97316', '#8b5cf6'];
 const SHORTCUTS: Array<[string, string]> = [
-  ['移动物体', 'W'], ['旋转物体', 'E'], ['缩放物体', 'R'],
-  ['聚焦选中（镜头飞过去）', 'F'], ['取消选中 / 退出落位', 'Esc'],
-  ['撤销', 'Ctrl+Z'], ['重做', 'Ctrl+Shift+Z'],
+  ['移动物体', 'W / G'], ['旋转物体', 'E'], ['缩放物体', 'R / S'],
+  ['移动/旋转/缩放数字键', '1 / 2 / 3'],
+  ['世界 / 局部坐标系', 'X'],
+  ['聚焦选中（镜头飞过去）', 'F'],
+  ['微调选中对象', '方向键（Shift=大步）'],
+  ['全选商品实例', 'Ctrl+A'],
+  ['群组旋转 / 缩放（多选）', '[ ] / - ='],
+  ['调高度', 'PageUp / PageDown'],
+  ['俯瞰（再按还原）', 'O'],
+  ['巡航编辑开关（有航点时）', 'T'],
+  ['交互预览（有动作面板时）', 'K'],
+  ['删除选中商品', 'Delete'],
+  ['复制选中商品', 'Ctrl+D'],
+  ['取消选中 / 退出落位', 'Esc'],
+  ['撤销', 'Ctrl+Z'], ['重做', 'Ctrl+Shift+Z / Ctrl+Y'],
 ];
 
-export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQuality, onRenderQuality, detailQuality, onDetailQuality, bgPalette, bgId, onBgId, getPointCount, onClose }: Props) {
+export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQuality, onRenderQuality, detailQuality, onDetailQuality, bgPalette, bgId, onBgId, editor, onEditor, getPointCount, onClose }: Props) {
   const { doc, sceneId, commit } = useComposer();
-  const [tab, setTab] = useState<'general' | 'render' | 'theme' | 'keys'>('general');
+  const [tab, setTab] = useState<'general' | 'interaction' | 'render' | 'theme' | 'keys'>('general');
   if (!open) return null;
+
+  const sw = (key: 'showGrid' | 'showAxes' | 'showTrack' | 'roomOccluder' | 'clickToOrient' | 'orbitSelected', label: string) => (
+    <div className="sp-field sp-field--inline">
+      <label style={{ marginBottom: 0 }}>{label}</label>
+      <button
+        type="button"
+        className="sp-toggle"
+        role="switch"
+        aria-checked={editor[key]}
+        aria-pressed={editor[key]}
+        aria-label={label}
+        onClick={() => onEditor({ [key]: !editor[key] } as Partial<EditorPrefs>)}
+      />
+    </div>
+  );
 
   return (
     <div className="sp-mask" onClick={onClose} role="presentation">
@@ -53,7 +84,7 @@ export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQu
 
         <div className="sp-modal__bd">
           <div className="sp-modal__tabs" role="tablist">
-            {([['general', '通用设置'], ['render', '渲染画质'], ['theme', '外观主题'], ['keys', '快捷键']] as const).map(([k, label]) => (
+            {([['general', '通用设置'], ['interaction', '操控'], ['render', '渲染画质'], ['theme', '外观主题'], ['keys', '快捷键']] as const).map(([k, label]) => (
               <button
                 key={k}
                 type="button"
@@ -128,6 +159,81 @@ export function SettingsModal({ open, theme, accent, onTheme, onAccent, renderQu
                     </div>
                   );
                 })()}
+              </>
+            )}
+
+            {tab === 'interaction' && (
+              <>
+                <div className="sp-prop__t">{tf('变换与吸附')}</div>
+                <p className="sp-coord__hint" style={{ margin: '0 0 10px' }}>
+                  {tf('这些开关直接作用于画布内核：改完立即生效，刷新后保留。')}
+                </p>
+
+                <div className="sp-field">
+                  <label>{tf('坐标系')}</label>
+                  <div className="sp-seg">
+                    {([['world', tf('世界')], ['local', tf('局部')]] as const).map(([v, l]) => (
+                      <button
+                        key={v} type="button" className={`sp-chipbtn${editor.coordSpace === v ? ' is-on' : ''}`}
+                        aria-pressed={editor.coordSpace === v} onClick={() => onEditor({ coordSpace: v })}
+                      >{l}</button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sp-field sp-field--inline">
+                  <label style={{ marginBottom: 0 }}>{tf('吸附（Gizmo 按步进/角度对齐）')}</label>
+                  <button
+                    type="button" className="sp-toggle" role="switch"
+                    aria-checked={editor.snapEnabled} aria-pressed={editor.snapEnabled} aria-label={tf('吸附')}
+                    onClick={() => onEditor({ snapEnabled: !editor.snapEnabled })}
+                  />
+                </div>
+
+                <div className="sp-field">
+                  <label>{tf('角度吸附')}</label>
+                  <div className="sp-seg">
+                    {([['15', '15°'], ['45', '45°'], ['off', tf('关')]] as const).map(([v, l]) => (
+                      <button
+                        key={v} type="button" className={`sp-chipbtn${editor.snapAngle === v ? ' is-on' : ''}`}
+                        aria-pressed={editor.snapAngle === v} onClick={() => onEditor({ snapAngle: v })}
+                      >{l}</button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sp-field">
+                  <label>{tf('平移步进')}</label>
+                  <div className="sp-seg">
+                    {([['0.1', '0.1m'], ['0.5', '0.5m'], ['1', '1m'], ['5', '5m']] as const).map(([v, l]) => (
+                      <button
+                        key={v} type="button" className={`sp-chipbtn${editor.step === v ? ' is-on' : ''}`}
+                        aria-pressed={editor.step === v} onClick={() => onEditor({ step: v })}
+                      >{l}</button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sp-prop__t" style={{ marginTop: 18 }}>{tf('视图显示')}</div>
+                {sw('showGrid', tf('地面网格'))}
+                {sw('showAxes', tf('世界坐标轴'))}
+                {sw('showTrack', tf('巡航轨迹（非巡航工具下）'))}
+                {sw('roomOccluder', tf('空间遮挡壳（防点云穿帮）'))}
+
+                <div className="sp-prop__t" style={{ marginTop: 18 }}>{tf('相机')}</div>
+                <div className="sp-field">
+                  <label>{tf('编辑态灵敏度')}</label>
+                  <div className="sp-seg">
+                    {([['low', tf('慢')], ['mid', tf('中')], ['high', tf('快')]] as const).map(([v, l]) => (
+                      <button
+                        key={v} type="button" className={`sp-chipbtn${editor.sensLevel === v ? ' is-on' : ''}`}
+                        aria-pressed={editor.sensLevel === v} onClick={() => onEditor({ sensLevel: v })}
+                      >{l}</button>
+                    ))}
+                  </div>
+                </div>
+                {sw('clickToOrient', tf('单击空白时镜头朝向点击处'))}
+                {sw('orbitSelected', tf('环绕中心跟随选中对象'))}
               </>
             )}
 

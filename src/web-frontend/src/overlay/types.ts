@@ -109,6 +109,12 @@ export interface OverlaySpec {
   priority: number;
   /** 屏幕偏移（★ 2026-11-14 起为**世界米**偏移，渲染端随视深缩放 —— 钉在模型锚点旁，镜头拉远不漂移） */
   offsetPx: [number, number];
+  /**
+   * ★ 2026-11-26 世界轴偏移（场景单位·米）：卡片中心 = anchor + 本向量。
+   *   存在即优先于 offsetPx —— offsetPx 是屏幕轴偏移，镜头一转方向就跟着转（卡片绕圆点摆）；
+   *   本字段让卡片钉在模型的同一侧（"固定贴墙"）。
+   */
+  offsetWorld?: [number, number, number] | null;
   /** 距离显隐区间（米），照 Cesium distanceDisplayCondition */
   distanceDisplay: [number, number];
   /** 远端透明度（照 Cesium translucencyByDistance：只改透明度，绝不改字号） */
@@ -137,6 +143,12 @@ export interface OverlayHost {
   getCamera: () => Camera | null;
   /** 承载 DOM 的容器（尺寸基准） */
   getContainer: () => HTMLElement | null;
+  /**
+   * ★ 2026-11-26 操控性能：容器尺寸缓存（宽/高即可，容器是坐标原点，left/top 不参与投影）。
+   *   内核每 tick 都要它；直接 getBoundingClientRect 会在拖拽期反复触发样式/布局计算。
+   *   宿主用 ResizeObserver 维护；缺省则回退到 getBoundingClientRect（行为不变）。
+   */
+  getContainerRect?: () => { width: number; height: number } | null;
   /** 规格表（引用变化即重建节点集合） */
   getSpecs: () => OverlaySpec[];
   /** 元素表：id → 根节点（由 React 渲染后回填 ref） */

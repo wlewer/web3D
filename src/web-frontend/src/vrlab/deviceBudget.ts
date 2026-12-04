@@ -48,7 +48,13 @@ export interface VrBudget {
 export const BUDGET_PRESETS: Record<string, VrBudget> = {
   desktop: {
     profile: 'desktop',
-    lodSplatCount: 2_500_000, // Spark 桌面默认；PlayCanvas 2M(性能)/4M
+    /**
+     * 瓦片路径的**全局 N 预算**（2026-11-28 实测校准）。
+     * 2.5M（Spark 桌面默认）对瓦片偏紧：千年处州默认视角中心 SSIM 只有 0.9659（目标 0.98）。
+     * 3.5M ⇒ 中心 0.9821 / 整体 0.9934 / 带宽 13%（与未加预算时一致），且近景有裁决兜底不会爆。
+     */
+    lodSplatCount: 3_500_000, // 瓦片路径按 3.5M 校准；Spark paged 路径不受影响（不同入口）
+
     lodSplatScale: 1.0,
     lodRenderScale: 1.0,
     maxPagedSplats: 16_777_216,
@@ -189,7 +195,7 @@ export interface VrLabConfig {
   tierAuto: boolean;
   /** 相机模式（?cam=orbit|walk|fly）：环绕 / 行走（定高）/ 飞行 */
   cam: 'orbit' | 'walk' | 'fly';
-  /** 遮挡判定方式：hiz（GPU 深度金字塔，默认）/ ay（v1 盒子射线） */
+  /** 遮挡判定方式：hiz（GPU 深度金字塔，默认）/ay（v1 盒子射线） */
   occMode: 'hiz' | 'ray';
   /** `?gpu=1`：在本实验台内切到 WebGPU 渲染路径（实验，需浏览器支持） */
   gpu: boolean;
@@ -310,11 +316,14 @@ export function parseVrLabConfig(search: string, serverConfig?: Record<string, u
   //   且对 budget/renderScale/构建算法都不敏感 ⇒ 是"合并层"的结构性变糊，不是可调的画质旋钮）。
   //   需要用 ?lod=1 显式开启，并按资产验证通过后才上。
   const enableLod = vr && bool(q.get('lod'), sBool('lod', false));
+  // 瓦片 + 流式：闭环调度默认开启（需要这两项都成立才有"预算"可调）
+  const tilesParam = q.get('tiles') || sStr('tiles', '') || null;
+  const streamFlag = vr && bool(q.get('stream'), sBool('stream', false));
 
   return {
     vr,
     model: q.get('model') || sStr('model', '/models/butterfly-ai.spz'),
-    tiles: q.get('tiles') || sStr('tiles', '') || null,
+    tiles: tilesParam,
     grid: Math.max(1, Math.min(5, Math.round(num(q.get('grid'), sNum('grid', 1))))),
     // ★ 默认**不建 LoD 树**（见上方 enableLod 的说明）：?lod=1 才建
     enableLod,
@@ -325,7 +334,12 @@ export function parseVrLabConfig(search: string, serverConfig?: Record<string, u
     // ★ 固定机位时强制关自动环绕：否则两档渲染的不是同一帧，画质门禁无意义
     autoOrbit: pose ? false : bool(q.get('orbit'), sBool('orbit', true)),
     probe: bool(q.get('probe'), sBool('probe', true)),
-    auto: vr && bool(q.get('auto'), sBool('auto', false)),
+    /**
+   * ★ 2026-11-28：瓦片+流式模式**默认开启**闭环调度（帧时间驱动，可 ?auto=0 关闭）。
+   *   原因：瓦片路径此前没有全局预算，近景会掉到 14fps；接入预算后仍需"按设备自动松紧"，
+   *   否则每台机器都要手调 budget。
+   */
+    auto: vr && bool(q.get('auto'), sBool('auto', Boolean(tilesParam && streamFlag))),
     targetFrameMs: parseTargetFrameMs(search || ''),
     pose,
     fov,
@@ -467,7 +481,3 @@ export function parsePose(raw: string | null): VrPose | null {
     target: [parts[3], parts[4], parts[5]],
   };
 }
-
-
-
-

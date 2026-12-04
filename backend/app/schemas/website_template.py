@@ -372,6 +372,7 @@ class ComponentCreate(BaseModel):
     icon: Optional[str] = None
     category: str
     prop_schema: Dict[str, Any] = {}
+    tech_doc: Dict[str, Any] = {}
     is_builtin: bool = False
     is_active: bool = True
 
@@ -383,6 +384,7 @@ class ComponentUpdate(BaseModel):
     icon: Optional[str] = None
     category: Optional[str] = None
     prop_schema: Optional[Dict[str, Any]] = None
+    tech_doc: Optional[Dict[str, Any]] = None
     is_active: Optional[bool] = None
 
 
@@ -395,6 +397,7 @@ class ComponentResponse(BaseModel):
     icon: Optional[str] = None
     category: str
     prop_schema: Dict[str, Any] = {}
+    tech_doc: Optional[Dict[str, Any]] = {}
     is_builtin: bool = True
     is_active: bool = True
     created_at: Optional[datetime] = None
@@ -403,6 +406,7 @@ class ComponentResponse(BaseModel):
         from_attributes = True
 
     _parse_prop_schema = validator('prop_schema', pre=True, allow_reuse=True)(parse_json_field)
+    _parse_tech_doc = validator('tech_doc', pre=True, allow_reuse=True)(parse_json_field)
 
 
 class ComponentListResponse(BaseModel):

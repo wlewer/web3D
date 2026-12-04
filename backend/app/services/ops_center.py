@@ -205,11 +205,39 @@ def _h_health_check(params: dict) -> dict:
     return {"status": rep.get("status"), "issues": (rep.get("counts") or {}).get("total")}
 
 
+def _h_change_gate_sync(params: dict) -> dict:
+    """只读 .change-gate，有界写投影；无仓库时 skipped，不误报。"""
+    from app.services import change_gate
+    result = change_gate.sync(
+        limit=int(params.get("limit") or 500),
+        dry_run=bool(params.get("dry_run")),
+        run_id=str(params.get("_run_id") or ""),
+    )
+    if not result.get("ok") and not result.get("skipped"):
+        raise RuntimeError(result.get("error") or "change_gate_sync failed")
+    return result
+
+
+def _h_change_gate_audit(params: dict) -> dict:
+    """只读判定过期/失败/漂移；clean=false 不代表任务失败。"""
+    from app.services import change_gate
+    result = change_gate.audit(
+        limit=int(params.get("limit") or 200),
+        max_age_hours=int(params.get("max_age_hours") or 48),
+        run_id=str(params.get("_run_id") or ""),
+    )
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error") or "change_gate_audit failed")
+    return result
+
+
 HANDLERS: dict[str, tuple[str, Callable[[dict], dict]]] = {
     "log_cleanup": ("日志保留清理", _h_log_cleanup),
     "tech_radar": ("技术雷达抓取", _h_tech_radar),
     "temp_cleanup": ("临时产物清理", _h_temp_cleanup),
     "health_check": ("平台健康巡检", _h_health_check),
+    "change_gate_sync": ("Agent 变更闸门同步", _h_change_gate_sync),
+    "change_gate_audit": ("Agent 变更闸门审计", _h_change_gate_audit),
 }
 
 # 首启幂等种子：这就是"咱们真实的定时任务"，不是示例
@@ -218,6 +246,10 @@ _SEED_TASKS = [
     ("tech_radar", "技术雷达抓取", None, "tech_radar", {}, 1),          # 由 tech_radar 自己的 3 天节奏控制
     ("temp_cleanup", "临时产物清理", "0 4 * * *", "temp_cleanup", {}, 1),
     ("health_check", "平台健康巡检", "*/30 * * * *", "health_check", {"persist": True}, 1),
+    ("change_gate_sync", "Agent 变更闸门同步", "50 8 * * *", "change_gate_sync",
+     {"limit": 500}, 1),
+    ("change_gate_audit", "Agent 变更闸门审计", "0 9 * * *", "change_gate_audit",
+     {"limit": 200, "max_age_hours": 48}, 1),
 ]
 
 
@@ -325,6 +357,7 @@ def run_task(task_id_or_code: str, mode: str = "manual") -> dict:
     try:
         if handler_key in HANDLERS:
             params = json.loads(task.get("params") or "{}")
+            params["_run_id"] = rid
             _log(f"开始执行处理器 {handler_key}，参数 {json.dumps(params, ensure_ascii=False)}")
             result = HANDLERS[handler_key][1](params) or {}
             _log("处理器返回：" + json.dumps(result, ensure_ascii=False)[:2000])

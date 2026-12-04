@@ -200,6 +200,67 @@ describe('kernel —— 投影落地', () => {
     expect(occludedIds.length).toBeGreaterThan(0);
     expect(occludedIds.length).toBeLessThanOrEqual(OCCLUSION_MAX_PER_TICK);
   });
+
+  it('★ 宿主提供容器尺寸缓存时不再读 DOM（拖拽期每帧省一次布局）', () => {
+    const h = harness([spec()]);
+    let reads = 0;
+    h.container.getBoundingClientRect = () => { reads += 1; return rectOf(1280, 720) as unknown as DOMRect; };
+    h.host.getContainerRect = () => ({ width: 1280, height: 720 });
+    const k = new OverlayKernel(h.host, 'test');
+    k.runOnce(0);
+    k.invalidate();
+    k.runOnce(FRAME_MS);
+    expect(reads).toBe(0);
+    // 仍按缓存尺寸投影：锚点(0,0,-5) → 视口中心
+    expect(k.stateOf('c0')!.ax).toBeCloseTo(640, 1);
+  });
+
+  it('★ offsetWorld：卡片中心 = 投影(锚点 + 世界向量)，引线仍指锚点', () => {
+    const h = harness([spec({ anchor: [0, 0, -6], offsetWorld: [1, 0, 0] })]);
+    const k = new OverlayKernel(h.host, 'test');
+    k.runOnce(0);
+    const st = k.stateOf('c0')!;
+    const v = new THREE.Vector3(1, 0, -6).project(h.cam);
+    const cx = (v.x * 0.5 + 0.5) * 1280;
+    const cy = (-v.y * 0.5 + 0.5) * 720;
+    expect(st.x + 100).toBeCloseTo(cx, 1);
+    expect(st.y + 50).toBeCloseTo(cy, 1);
+    // 圆点/引线仍指回锚点（不能被世界偏移带跑）
+    expect(st.ax).toBeCloseTo(640, 1);
+    expect(st.ay).toBeCloseTo(360, 1);
+  });
+
+  it('★ offsetWorld 存在时 offsetPx 不再叠加（老偏移不会算两遍）', () => {
+    const h = harness([spec({ anchor: [0, 0, -6], offsetWorld: [1, 0, 0], offsetPx: [80, 0] })]);
+    const k = new OverlayKernel(h.host, 'test');
+    k.runOnce(0);
+    const st = k.stateOf('c0')!;
+    const v = new THREE.Vector3(1, 0, -6).project(h.cam);
+    expect(st.x + 100).toBeCloseTo((v.x * 0.5 + 0.5) * 1280, 1);
+  });
+
+  it('★ 转镜头：世界偏移的屏幕投影随相机变（"固定贴墙"不是把卡钉在屏幕同一侧）', () => {
+    const h = harness([spec({ anchor: [0, 0, -6], offsetWorld: [1, 1, 0] })]);
+    const k = new OverlayKernel(h.host, 'test');
+    k.runOnce(0);
+    const s0 = k.stateOf('c0')!;
+    const dx0 = s0.x + 100 - s0.ax;
+    const dy0 = s0.y + 50 - s0.ay;
+    const a0 = Math.atan2(dy0, dx0);
+    // 绕锚点水平转 45°：世界固定的卡在屏幕上必须出现视差（旧屏幕偏移实现 Δ≈0）
+    const target = new THREE.Vector3(0, 0, -6);
+    const pos = new THREE.Vector3(0, 0, 0).sub(target).applyAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4).add(target);
+    h.cam.position.copy(pos);
+    h.cam.lookAt(target);
+    h.cam.updateMatrixWorld(true);
+    k.runOnce(FRAME_MS * 2);
+    const s1 = k.stateOf('c0')!;
+    const dx1 = s1.x + 100 - s1.ax;
+    const dy1 = s1.y + 50 - s1.ay;
+    const a1 = Math.atan2(dy1, dx1);
+    expect(Math.abs(a1 - a0)).toBeGreaterThan(0.08);       // 角度变了（≈10°）
+    expect(Math.abs(dx1 - dx0)).toBeGreaterThan(2);        // 屏幕偏移不是恒定像素
+  });
 });
 
 describe('kernel —— 循环生命周期', () => {

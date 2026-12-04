@@ -296,6 +296,8 @@ export const koKR = {
     catStreaming: '스트리밍',
     catStatic: '정적',
     loadingList: '모델 목록 불러오는 중...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: '모델 없음',
     loading: '불러오는 중...',
     loadingPercent: '불러오는 중... {{progress}}%',

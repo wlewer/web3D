@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "change-gate.evidence.schema.json",
+  "title": "Web3D Change Gate Evidence",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["version", "changeId", "tier", "createdAt", "headCommit", "commands", "filesHash"],
+  "properties": {
+    "version": { "const": 1 },
+    "changeId": { "type": "string", "pattern": "^CG-[0-9]{8}-[A-Za-z0-9]{6}$" },
+    "tier": { "enum": ["L0", "L1", "L2", "L3"] },
+    "baseCommit": { "type": "string" },
+    "headCommit": { "type": "string" },
+    "branch": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "env": { "type": "object", "additionalProperties": true },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "cmd", "exit"],
+        "properties": {
+          "id": { "type": "string" },
+          "cmd": { "type": "string" },
+          "cwd": { "type": "string" },
+          "exit": { "type": ["integer", "null"] },
+          "ms": { "type": "integer" },
+          "tail": { "type": "string" },
+          "logSha256": { "type": "string" },
+          "logPath": { "type": "string" }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "required", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "required": { "type": "boolean" },
+          "status": { "enum": ["pass", "fail", "skip"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "filesHash": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "review": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    }
+  }
+}

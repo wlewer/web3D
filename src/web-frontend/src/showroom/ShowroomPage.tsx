@@ -228,6 +228,7 @@ function manifestFromDoc(doc: SceneDocument): SceneManifest {
       placement: c.placement,
       occlusion: c.occlusion,
       ...(c.offsetPx ? { offsetPx: c.offsetPx } : {}),
+      ...(c.offsetWorld ? { offsetWorld: c.offsetWorld } : {}),
       ...(c.distanceDisplay ? { distanceDisplay: c.distanceDisplay } : {}),
       ...(c.allowOverlap ? { allowOverlap: true } : {}),
       ...(c.ignorePlacement ? { ignorePlacement: true } : {}),

@@ -93,6 +93,13 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     #   official = 质量优先/官方：512K/块、extent 16m、min 8K（官方 --help 默认；块少、体积小，需好 GPU）
     #   自定义（面板直接改 chunk_count/extent/min）时置为 custom，后端不再套模板。
     "chunk_profile": "safe",
+    # ★ 2026-11-23（用户诉求「避免每个模型提交后都去自动转换，电脑扛不住几小时的 LOD 建造」）：
+    #   入库自动/手动 LOD 总开关。
+    #   True  = 自动：上传/替换/导入入库后，≥30MB 源照旧自动排分级 LOD 建造（历史行为）。
+    #   False = 手动（**新默认**）：入库只做廉价单级流式（SOG 转换/解包），
+    #           分钟~小时级的 LOD 建造一律等人工点「建造 LOD」（模型列表 / 上传向导第 3、4 步）。
+    #   客户端上传时传的 auto_lod 只表达「这一次要不要 LOD」，与本开关**都为真**才派发重通道。
+    "auto_lod_on_upload": False,
 }
 LOD_CONVERT_KEY = "lod_convert_defaults"
 
@@ -563,6 +570,9 @@ def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
 
     out["scale_split_enabled"] = bool(out.get("scale_split_enabled", False))
     out["keep_intermediates"] = bool(out.get("keep_intermediates", False))
+    # ★ 2026-11-23：入库自动/手动 LOD 总开关（缺字段=内置默认 False=手动，脏值同样回退默认，
+    #   绝不因脏配置让上传悄悄走重通道——用户实锤「每个模型提交后都自动转换，电脑没法用了」）
+    out["auto_lod_on_upload"] = bool(out.get("auto_lod_on_upload", False))
     # ★ 2026-11-20：cfg_version 也必须清洗——历史/手改配置若写成非数字，
     #   下面 `int(value.get("cfg_version"))` 会直接 500，LOD 配置页整页打不开。
     try:
@@ -682,7 +692,7 @@ async def update_lod_convert_defaults(
                      "chunk_count": int, "chunk_extent": float,
                      "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int,
                      "lod_chunk_min": int, "webp_effort": int, "gpu_mode": "auto"|"cpu"|"<索引>",
-                     "keep_intermediates": bool}}
+                     "keep_intermediates": bool, "auto_lod_on_upload": bool}}
 
     非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
     gpu_mode 仅接受 auto/cpu/数字索引，非法值回退 auto（绝不把非法串传给官方 CLI）。
@@ -709,6 +719,13 @@ async def update_lod_convert_defaults(
 
         await db.commit()
         await db.refresh(setting)
+        # ★ 2026-11-23：改了「自动/手动 LOD」开关必须立刻影响下一次入库——
+        #   auto_convert 有 30s TTL 缓存，这里显式失效，避免「面板已切手动，上传还在自动建 LOD」。
+        try:
+            from app.services.auto_convert import invalidate_auto_lod_policy
+            invalidate_auto_lod_policy()
+        except Exception as _pe:  # noqa: BLE001
+            logger.warning(f"LOD 开关缓存失效跳过（忽略）: {_pe}")
         logger.info(f"LOD convert defaults updated by {current_user.username}: {value}")
         return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
     except HTTPException:

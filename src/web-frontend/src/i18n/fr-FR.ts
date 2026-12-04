@@ -296,6 +296,8 @@ export const frFR = {
     catStreaming: 'Streaming',
     catStatic: 'Statique',
     loadingList: 'Chargement de la liste des modèles...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'Pas encore de modèles',
     loading: 'Chargement...',
     loadingPercent: 'Chargement... {{progress}}%',

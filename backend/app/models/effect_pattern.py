@@ -18,6 +18,10 @@ class EffectPattern(Base):
     label = Column(String(120), nullable=False, default="")
     hint = Column(String(200), nullable=True)
     kind = Column(String(32), nullable=True)
+    # ★ 2026-11-25 后台预设：非空 = 该行是「基准算法 + 参数」的变体（无需改渲染引擎代码）
+    base = Column(String(64), nullable=True)
+    # ★ 2026-11-25 viewer 上报：该图案在 LOD(WebGPU) 路线是否有确切语义（供后台展示）
+    lod = Column(Boolean, nullable=True)
     knobs = Column(JSON, nullable=True)
     enabled = Column(Boolean, nullable=False, default=True)
     sort = Column(Integer, nullable=True)

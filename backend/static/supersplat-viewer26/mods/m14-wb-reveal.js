@@ -175,11 +175,18 @@
         if (!src || src.indexOf('uWbSkelK') >= 0) return null;         // 已打过补丁
         var out = src;
         // (a) uniform 声明：插在 discardVec 之前（主 VS 顶层固定锚点）
+        // ★★ 2026-11-20 编译失败修复（SOG 全黑）：discardVec 位于 `#include "gsplatCommonVS"`
+        //   之后，而 gsplatCornerVS（common 内部）也用 uWbColorMix ⇒ 声明晚于使用
+        //   = GLSL「undeclared identifier」⇒ 顶点着色器编译失败 ⇒ SOG/quad 路线整屏黑。
+        //   修法：两处声明用同一个 #ifndef 宏闸，corner 在自身 chunk 顶部先声明（早于一切使用），
+        //   主 VS 这份只是 corner 补丁万一失配时的兜底（宏已定义则自动跳过，不会重复声明）。
         var decl = /([ \t]*)mediump vec4 discardVec/.exec(out);
         if (!decl) { console.warn(TAG + ' ⚠️ 主 VS 缺 discardVec 锚点，跳过色调声明'); return null; }
         out = out.replace(
             /([ \t]*)mediump vec4 discardVec/,
-            'uniform float uWbSkelK;\nuniform float uWbTone;\nuniform float uWbAlpha;\nuniform float uWbColorMix;\n$1mediump vec4 discardVec'
+            'uniform float uWbSkelK;\nuniform float uWbTone;\nuniform float uWbAlpha;\nuniform float uWbSrcOn;\n'
+            + '#ifndef WB_COLOR_MIX_DECL\n#define WB_COLOR_MIX_DECL\nuniform float uWbColorMix;\n#endif\n'
+            + '$1mediump vec4 discardVec'
         );
         if (out === src) return null;
         // (b) 色调调制：挂到 gaussianColor 最终赋值之后（prepareOutputFromGamma 之后）
@@ -207,9 +214,10 @@
                 // ★ 2026-11-20 视深分层（近亮远暗 + 近处先上色）
                 + '$1float wbDn = clamp((-center.view.z) / ((-center.view.z) + 2.0), 0.0, 1.0);\n'
                 + '$1float wbNear = 1.0 - wbDn;\n'
+                + '$1float wbSrcK = step(0.5, uWbSrcOn);\n'
                 + '$1float wbLayerMix = mix(uWbColorMix * mix(0.35, 1.0, wbNear), uWbColorMix, smoothstep(0.85, 1.0, uWbColorMix));\n'
-                + '$1gaussianColor.rgb = mix(vec3(0.45, 0.455, 0.46), gaussianColor.rgb, wbLayerMix);\n'
-                + '$1gaussianColor.rgb *= uWbTone * mix(0.55, 1.18, wbNear);\n'
+                + '$1gaussianColor.rgb = mix(vec3(0.45, 0.455, 0.46), gaussianColor.rgb, mix(wbLayerMix, 1.0, wbSrcK));\n'
+                + '$1gaussianColor.rgb *= mix(uWbTone, 1.0, wbSrcK) * mix(0.55, 1.18, wbNear);\n'
                 // ★★ alpha 调制（2026-09-30 校准：0.85→0.50→0.60，出帧量化取证迭代）：
                 //   demo 观感要素 = 半透明叠层成膜：`dotTuning.ts DUST_OPACITY=0.5` ⇒ 单层 50%
                 //   alpha，2~3 层才接近不透明，**间隙保持暗** ⇒ 实测 grain 0.545 / 均亮 115。
@@ -224,7 +232,7 @@
                 //     均匀尘埃、到末期快速转写实** ⇒ 交接窗后移到 L2 末段。
                 //     L1（skelScale=0.05）与 L4（=1.0）两端完全不受影响；尺寸与透明度仍**同窗
                 //     同步**交还（0.60→0.95），不产生「尺寸已写实但仍半透」的割裂态。
-                + '$1gaussianColor.a *= mix(0.60, 1.0, smoothstep(0.60, 0.95, uWbAlpha));'
+                + '$1gaussianColor.a *= mix(mix(0.60, 1.0, smoothstep(0.60, 0.95, uWbAlpha)), 1.0, wbSrcK);'
             );
         } else {
             console.warn(TAG + ' ⚠️ 色调锚点缺失，跳过色调调制（仅影响 L3 色调）');
@@ -407,6 +415,14 @@
         if (!anchor.test(src)) { console.warn(TAG + ' ⚠️ initCorner scale 锚点缺失，跳过中心优先闸门（仅影响显形顺序）'); return null; }
         var out = src.replace(anchor,
             '$1vec3 scale = getScale();\n'
+            // ★★ 2026-11-24 用户定案「镜头正面优先、由近及远」：显形 = 以相机为球心的
+            //   可见半径 uWbFront 从近处向外扩张。不用屏幕径向——屏幕径向会把画面正中的
+            //   猫脸留到最后（实诉「从外往内」）。length(center.view) 即 splat 到相机世界距离；
+            //   uWbDepthOn=0（默认/L4）⇒ 不裁任何点，零回归。
+            + '$1vec2 wbNdc = center.proj.xy / max(abs(center.proj.w), 0.0001);\n'
+            + '$1float wbScr = length(wbNdc);\n'
+            + '$1float wbHidden = (uWbDepthOn > 0.5 && wbScr > uWbScreenR) ? 1.0 : 0.0;\n'
+            + '$1float wbSoft = mix(1.0, 1.0 - smoothstep(uWbScreenR - 0.05, uWbScreenR, wbScr), step(0.5, uWbDepthOn));\n'
             // ★ 球外降级不隐藏：球内=全尺寸写实(1.0)，球外=uWbDust（当前尘埃系数）。
             //   ⚠ 不可引用 uWbSkelScale（声明在格式 read chunk，而 gsplatCornerVS 也会被
             //     work-buffer 变体等不含该 read chunk 的 shader 引用 ⇒ undeclared ⇒ 编译
@@ -420,7 +436,8 @@
             + '$1float wbD = uWbDust;\n'
             + '$1wbD = min(1.0, wbD * mix(1.0, 1.6, (distance(center.modelCenterModified, uWbFocus) <= uWbRadius) ? 1.0 : 0.0));\n'
             + '$1float wbL3Grow = 1.0 + 0.15 * smoothstep(0.45, 0.90, uWbColorMix);\n'
-            + '$1scale = mix(vec3(wbDepth * ' + DUST_K.toFixed(6) + ' * wbL3Grow), scale, smoothstep(0.60, 0.95, wbD));'
+            + '$1scale = mix(vec3(wbDepth * ' + DUST_K.toFixed(6) + ' * wbL3Grow), scale, smoothstep(0.60, 0.95, wbD));\n'
+            + '$1scale *= (1.0 - wbHidden) * wbSoft;'
             // ★ 0.0009 实测标定（2026-09-30 · 真实出帧量化定案，非推断）：
             //   根因纠正——前几轮把「实心平涂」误判为「深度比例尺寸→远机位巨点」，
             //   但 `screen_px = scale_world×focalPx/wbDepth = 0.0016×focalPx` 与深度
@@ -440,7 +457,14 @@
             //   L1 期全场同为尘埃（中心仅 1.6× 微强调，分幕干净）；L2 中段起中心先到写实、
             //   外围仍按幕推进（中心先写实 ✓）；L4 全场 1.0。
         );
-        out = out.replace(/^/, 'uniform vec3 uWbFocus;\nuniform float uWbRadius;\nuniform float uWbDust;\n');
+        // ★★ uWbColorMix 必须在此声明（2026-11-20 编译失败修复）：本 chunk 属于
+        //   gsplatCommonVS，**先于** gsplatVS 主体（discardVec 处）被拼进着色器；
+        //   若只在主 VS 声明 ⇒ 本 chunk 的 wbL3Grow 用到它时符号尚未声明 ⇒
+        //   GLSL「undeclared identifier」⇒ 编译失败 ⇒ SOG/quad 路线整屏黑（已实机复现）。
+        //   #ifndef 宏与主 VS 那份互斥，保证任何补丁成功组合下都只声明一次。
+        out = out.replace(/^/, 'uniform vec3 uWbFocus;\nuniform float uWbRadius;\nuniform float uWbDust;\n'
+            + 'uniform float uWbDepthOn;\nuniform float uWbFront;\nuniform float uWbSolidK;\nuniform float uWbScreenR;\n'
+            + '#ifndef WB_COLOR_MIX_DECL\n#define WB_COLOR_MIX_DECL\nuniform float uWbColorMix;\n#endif\n');
         return out === src ? null : out;
     }
 
@@ -700,7 +724,17 @@
                 //   旧调用不传参 ⇒ 本层淡出期 splat 仍被隐藏 ⇒ 两边都不画 = 黑屏（用户实测）。
                 if (pts && typeof pts.overrideRevealK === 'function') ovr = pts.overrideRevealK(stats.revealK);
             } catch (e) { ovr = null; }
-            mat.setParameter('uRevealK', (ovr != null) ? ovr : stats.revealK);
+            // ★★ 2026-11-21 四层观感前重做（用户实锤 L1 黑屏不可观赏）：L1~L3 不再用「水位」
+            //   隐藏点（大模型只有 ~1% 点亮 = 黑底星点）。与 m27 同口径：整模全量显形，
+            //   层级观感交给 uWbSkelScale/uWbColorMix/uWbTone + m33/m34 调色层。
+            //   m31 POINTS 微尘层接管期（其 state().active）不强制——那条链有自己的并集不变量。
+            var _phNow = (typeof window !== 'undefined') ? (window.__wbPhase || null) : null;
+            var _phName = _phNow && _phNow.phase;
+            var _ptsOn = false;
+            try { var _ps0 = window.__wbPoints && window.__wbPoints.state ? window.__wbPoints.state() : null; _ptsOn = !!(_ps0 && _ps0.active); } catch (e0) { _ptsOn = false; }
+            // ★ 有图案时不能全开：显形序归排序纹理（uWbOrder/uRevealK）。
+            var _wbFullGate = !_ptsOn && !radial.patternOn && (_phName === 'L1' || _phName === 'L2' || _phName === 'L3');
+            mat.setParameter('uRevealK', _wbFullGate ? timeline.count : ((ovr != null) ? ovr : stats.revealK));
             // ★ P2（m22-wb-ordertex）：独立序纹理通道就绪 ⇒ 闸门改走查表。
             //   未就绪（默认开关关着 / 建纹理失败 / 超内存上限）恒为 0 ⇒ 闸门分支 ②③ 照旧，
             //   与本次改动前**逐帧一致**（零回归）。
@@ -721,18 +755,18 @@
             //   ★ 注意：uWbOrderReady 高优先级 ⇒ 此时 uWbHash/uRevealP 即使置位也不生效（分支 ① 先走）。
             var useHash = !stats.dataReady;
             mat.setParameter('uWbHash', useHash ? 1 : 0);
-            mat.setParameter('uRevealP', timeline.count ? Math.max(0, Math.min(1, stats.revealK / timeline.count)) : 0);
+            mat.setParameter('uRevealP', _wbFullGate ? 1 : (timeline.count ? Math.max(0, Math.min(1, stats.revealK / timeline.count)) : 0));
             // ★ 微尘剪影尺寸：默认 1.0（不收细）；仅引擎四层渐进期由 m15 经 window.__wbPhase
             //   下发 <1 的尘埃系数。安全默认 1.0 ⇒ 即便 m15 未就绪/已退场也不会把高斯缩成 0（黑屏）。
             var ph = (typeof window !== 'undefined' && window.__wbPhase) || null;
             var sk = ph && ph.skelScale;
-            mat.setParameter('uWbSkelScale', (sk && sk > 0.001) ? sk : 1.0);
+            mat.setParameter('uWbSkelScale', _wbFullGate ? 1.0 : ((sk && sk > 0.001) ? sk : 1.0));
             // ★ 角落 chunk 径向降级用的尘埃系数（与 uWbSkelScale 同值；独立 uniform 防跨 chunk 编译失败）
-            mat.setParameter('uWbDust', (sk && sk > 0.001) ? sk : 1.0);
+            mat.setParameter('uWbDust', _wbFullGate ? 1.0 : ((sk && sk > 0.001) ? sk : 1.0));
             // ★ 尘埃期半透明成膜系数（与 uWbDust 同值；独立 uniform 防跨 chunk 编译失败）：
             //   shader 内 `a *= mix(0.60, 1.0, smoothstep(0.05, 0.7, uWbAlpha))`（0.85→0.50→0.60 出帧标定）。
             //   默认 1.0 ⇒ 完全不调 alpha ⇒ 非四层路径零影响（安全默认，与 uWbSkelScale 同款）。
-            mat.setParameter('uWbAlpha', (sk && sk > 0.001) ? sk : 1.0);
+            mat.setParameter('uWbAlpha', _wbFullGate ? 1.0 : ((sk && sk > 0.001) ? sk : 1.0));
             // ★ 微尘期灰白基色混合（对应 demo L1/L2 薄膜 DUST_COLOR_LINEAR 固定灰白）：
             //   colorMix=0 → 纯灰白微尘（非真实色），colorMix=1 → 真实色。
             //   安全默认 1.0 ⇒ 非四层路径（m15 未激活/未就绪）= 真实色，零影响（防全灰白）。
@@ -742,10 +776,19 @@
             //   sk 越小（越尘）裁剪越高（点越硬）；sk≥0.95（写实）clip=0 ⇒ 引擎原生。
             //   注意加法中性元是 **0**（不是 1.0）——非四层路径下发 0 = 逐位原生零回归。
             var skv = (sk && sk > 0.001) ? sk : 1.0;
-            mat.setParameter('uWbDustClip', DUST_CLIP * (1 - wbSstep(0.60, 0.95, skv)));
+            // ★ 2026-11-21 全量显形期关掉尘埃硬化裁剪：0.35 的 alpha 裁剪会把软高斯边缘整圈剥掉，
+            //   实测 SOG L1 覆盖率只剩 22%（均亮 11）——四层演出期要的是完整剪影，不是硬点。
+            mat.setParameter('uWbDustClip', _wbFullGate ? 0 : DUST_CLIP * (1 - wbSstep(0.60, 0.95, skv)));
             // ★ 中心优先径向闸门：radius=1e9 表示「失效=不裁剪任何点」（与 uRevealK 初值同款安全设计）
             mat.setParameter('uWbFocus', radial.focus);
             mat.setParameter('uWbRadius', radial.radius);
+            // ★ 2026-11-24：近→远显形闸门参数（见 injectCornerVS 同名注释）
+            mat.setParameter('uWbDepthOn', radial.depthOn);
+            mat.setParameter('uWbFront', radial.front);
+            mat.setParameter('uWbSolidK', radial.solidK);
+            mat.setParameter('uWbDepthOn', radial.wipeOn);
+            mat.setParameter('uWbScreenR', radial.screenR);
+            mat.setParameter('uWbSrcOn', radial.srcOn);
         } catch (e) { /* ignore */ }
     }
 
@@ -761,13 +804,26 @@
      *   ★ P2-1/P2-2：组件查询缓存（30 帧刷新一次），不再每帧递归遍历场景图。
      *   拿不到相机/逆变换失败 ⇒ radius=1e9（闸门失效，零回归）。
      */
-    var radial = { focus: [0, 0, 0], radius: 1e9 };
+    var radial = { focus: [0, 0, 0], radius: 1e9, front: 1e9, depthOn: 0, solidK: 0, wipeOn: 0, screenR: 9.0, srcOn: 0, patternOn: 0 };
+    // ★★ 2026-11-24 源画质擦拭（用户定案）：显形=屏幕正中心向外扩散，全程源画质。
+    //   ?wbwipe=0 回到旧四层水位；?wbwipe=<ms> 改擦拭时长（默认 5000）。仅 quad 路线生效。
+    var WB_WIPE = !/[?&]wbwipe=0\b/.test(location.search);
+    var WIPE_MS = (function () { var m = /[?&]wbwipe=(\d+)/.exec(location.search); if (!m) return 0; return Math.max(1200, Math.min(20000, parseInt(m[1], 10))); })();
+    var _wipeT0 = 0;
+    // ★★ 2026-11-25 擦拭起表时刻 = 父页揭帖（竖屏实测：档进度在海报后面已跑完 ⇒ 用户看不到）
+    var _quadPosterLiftedAt = 0;
+    try {
+        window.addEventListener('message', function (ev) {
+            if (ev && ev.data === 'wb:poster-lifted') { _quadPosterLiftedAt = performance.now(); _wipeT0 = 0; }
+        });
+    } catch (e0) { /* ignore */ }
     var _radCache = { app: null, cam: null, ent: null, tick: -99 };
     var _radMat = null;              // 惰性 scratch（避免每帧分配 Mat4/Vec3）
     var _radVec = null;              // 物体空间相机位置 scratch
     var _radVec2 = null;             // 镜头视点（世界→物体）scratch（#颗粒膜 第四刀）
     function updateRadial() {
         try {
+            radial.wipeOn = 0; radial.screenR = 9.0; radial.srcOn = 0;
             if (!timeline.count) { radial.radius = 1e9; return; }       // ★ P0-1：数据未就绪 ⇒ 不裁剪
             var gaf = (typeof getApplication === 'function') ? getApplication
                     : (typeof window !== 'undefined' && typeof window.getApplication === 'function' ? window.getApplication : null);
@@ -856,6 +912,52 @@
             } else {
                 radial.focus = [0, 0, 0];                               // 兜底②：旧语义（模型原点）
             }
+            // ★★ 2026-11-24 近→远显形前沿：与 injectCornerVS 同一口径。
+            //   front = 相机到最远内容的距离 × 揭幕进度（revealK）0→1）；
+            //   四层之外/L4 默认 depthOn=0 ⇒ 不裁点。取不到 sceneBound ⇒ 回退 d×1.6。
+            var _phR = (typeof window !== 'undefined') ? window.__wbPhase : null;
+            var _phN = _phR && _phR.phase;
+            var _live = !!(_phN === 'L1' || _phN === 'L2' || _phN === 'L3');
+            var _rk = (_phR && isFinite(_phR.revealK)) ? Math.max(0, Math.min(1, _phR.revealK)) : 0;
+            var _farR = 0;
+            var _dCamC = 0;
+            var _sb3 = (typeof window !== 'undefined') ? window.__wbSceneBound : null;
+            if (_sb3 && _sb3.center && _sb3.halfExtents) {
+                var _dcx = _sb3.center.x - wpWorld.x, _dcy = _sb3.center.y - wpWorld.y, _dcz = _sb3.center.z - wpWorld.z;
+                var _hx = _sb3.halfExtents.x, _hy = _sb3.halfExtents.y, _hz = _sb3.halfExtents.z;
+                _dCamC = Math.sqrt(_dcx * _dcx + _dcy * _dcy + _dcz * _dcz);
+                _farR = _dCamC + Math.sqrt(_hx * _hx + _hy * _hy + _hz * _hz);
+            } else {
+                _farR = d * 1.6;
+            }
+            if (!(_farR > 0.5) || !isFinite(_farR)) _farR = Math.max(1, d * 1.6);
+            if (!(_dCamC > 0.2)) _dCamC = Math.max(0.5, _farR * 0.3);
+            radial.front = _dCamC + Math.max(0, _farR - _dCamC) * Math.pow(_rk, 0.9);
+            radial.depthOn = _live ? 1 : 0;
+            radial.solidK = 0;
+            // ★★ 源画质擦拭时钟（与 revealK 时长解耦：到点就全开，不陪跑完 15s 时间轴）
+            // ★★ 2026-11-24 选了图案（m23 策略）时走排序纹理显形，不做屏幕径向擦拭
+            var _stPat = (typeof window !== 'undefined' && window.__wbStrategiesState) ? window.__wbStrategiesState() : null;
+            radial.patternOn = (_stPat && _stPat.strategy) ? 1 : 0;
+            if (WB_WIPE && !radial.patternOn) {
+                var _phW = (typeof window !== 'undefined') ? window.__wbPhase : null;
+                var _phNW = _phW && _phW.phase;
+                if (_phNW === 'L1' || _phNW === 'L2' || _phNW === 'L3') {
+                    if (!_wipeT0) _wipeT0 = performance.now();
+                    // ★ 优先级：URL ?wbwipe=<ms> > 档案 durations.wipeMs > 自适应(3.2~6s)
+                    var _arcMs = (typeof window !== 'undefined' && isFinite(window.__wbWipeMs) && window.__wbWipeMs > 0) ? window.__wbWipeMs : 0;
+                    var _wms = WIPE_MS > 0 ? WIPE_MS : (_arcMs > 0 ? _arcMs : Math.max(3200, Math.min(6000, 4200 + (timeline.count || 0) / 1e6 * 450)));
+                    var _pwt = Math.max(0, Math.min(1, (performance.now() - _wipeT0) / _wms));
+                    radial.wipeOn = 1;
+                    var _pwe = 1 - Math.pow(1 - _pwt, 3);   // easeOutCubic：起手快、收尾稳（观赏节奏）
+                    radial.screenR = 0.02 + 1.55 * _pwe;
+                    // ★ 后台档案可按档位选择「不源画质」（tiers[].source=false）默认仍源画质
+                    var _srcOff = (typeof window !== 'undefined' && window.__wbSourceOffTiers) ? window.__wbSourceOffTiers : null;
+                    radial.srcOn = (_srcOff && _srcOff[_phNW]) ? 0 : 1;
+                } else {
+                    _wipeT0 = 0;
+                }
+            }
         } catch (e) { radial.radius = 1e9; }                            // 任何异常 ⇒ 闸门失效
     }
 
@@ -874,6 +976,8 @@
             try {
                 if (window.__wbIsOctreeRoute && window.__wbIsOctreeRoute(this)) return;
             } catch (e) { /* 判定失败按非 octree 走原逻辑 */ }
+            // ★ 2026-11-24：quad 路线标记 ⇒ m33/m34 不再套相位调色/光晕（源画质擦拭）
+            window.__wbWipeSource = WB_WIPE;
 
             // ① 数据就绪？ splatId 现在是显形序（ready()=重排成功过）
             if (this.__wbCount && !timeline.count) {
@@ -897,7 +1001,14 @@
             try {
                 var _P = (typeof window !== 'undefined') ? window.__wbProgressive : null;
                 if (_P && typeof _P.setLimit === 'function' && timeline.count) {
-                    _P.setLimit(stats.done
+                    // ★★ 2026-11-24 根因修正（用户实诉「从外往内」）：引擎的 splat 排序是
+                    //   由远到近（alpha 混合需求）， numSplats ✂ 掉尾部 = ✂ 掉最近的内容
+                    //   ⇒ 四层期间先画出来的恰恰是远处树/墙，猫脸最后才出。
+                    //   现改为四层期间不限庈点数，裁点交给 injectCornerVS 的
+                    //   uWbFront（相机球心、由近及远）；非四层路径保持原引擎行为。
+                    var _phL = (typeof window !== 'undefined') ? window.__wbPhase : null;
+                    var _layerShaping = !!(_phL && (_phL.phase === 'L1' || _phL.phase === 'L2' || _phL.phase === 'L3'));
+                    _P.setLimit((stats.done || _layerShaping)
                         ? 0
                         : Math.min(timeline.count, Math.ceil(stats.revealK * 1.15) + 200000));
                 }

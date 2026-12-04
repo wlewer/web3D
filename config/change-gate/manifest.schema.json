@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "change-gate.manifest.schema.json",
+  "title": "Web3D Change Gate Manifest",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["version", "id", "title", "tier", "status", "owner", "startedAt", "scope"],
+  "properties": {
+    "version": { "const": 1 },
+    "id": { "type": "string", "pattern": "^CG-[0-9]{8}-[A-Za-z0-9]{6}$" },
+    "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+    "tier": { "enum": ["L0", "L1", "L2", "L3"] },
+    "status": {
+      "enum": ["draft", "spec", "plan", "implement", "verify", "review", "closed", "blocked", "rolled-back"]
+    },
+    "intent": { "type": "string", "maxLength": 40 },
+    "owner": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "branch": { "type": "string", "maxLength": 200 },
+    "baseCommit": { "type": "string", "maxLength": 64 },
+    "startedAt": { "type": "string" },
+    "closedAt": { "type": ["string", "null"] },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["files"],
+      "properties": {
+        "files": { "type": "array", "items": { "type": "string" } },
+        "outOfScope": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "baseline": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "kind": { "enum": ["probe", "test", "metric", "manual"] },
+        "command": { "type": "string" },
+        "expected": { "type": "string" },
+        "note": { "type": "string" },
+        "capturedAt": { "type": "string" },
+        "exit": { "type": ["integer", "null"] },
+        "tail": { "type": "string" }
+      }
+    },
+    "spec": { "type": ["object", "null"], "additionalProperties": true },
+    "plan": { "type": ["object", "null"], "additionalProperties": true },
+    "gates": { "type": "array", "items": { "type": "string" } },
+    "review": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "reviewer": { "type": "string" },
+        "verdict": { "enum": ["pass", "fail"] },
+        "note": { "type": "string" },
+        "at": { "type": "string" }
+      }
+    },
+    "rollback": { "type": "string" },
+    "notes": { "type": "string" }
+  }
+}

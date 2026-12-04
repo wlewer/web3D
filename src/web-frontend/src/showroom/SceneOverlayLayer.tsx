@@ -119,7 +119,14 @@ export function SceneOverlayLayer({ manifest, viewerRef, containerRef, modeFilte
 
   const applyFrame = (panelId: string, payload: PanelFramePayload, fields: Array<{ label: string; path: string }>) => {
     const frame: Record<string, unknown> = {};
-    for (const f of fields) frame[f.label] = readPath(payload.data ?? payload.raw, f.path);
+    for (const f of fields) {
+      // ★ 2026-11-22 取数口径根修：帧 data 的键=显示名(label)，raw 的键=JSON 路径(path)。
+      //   此前按 path 读 data（label 键的 map）→ 恒 undefined → 展厅浮层数据面板永远显示「—」。
+      //   与贴片层 ScenePanelSurfaceLayer 同一把尺子：先 label 读 data，再回退 path 读 raw。
+      const mapped = payload.data ? readPath(payload.data, f.label) : undefined;
+      const v = mapped !== undefined && mapped !== null ? mapped : payload.raw ? readPath(payload.raw, f.path) : undefined;
+      frame[f.label] = v;
+    }
     setFrames((prev) => ({ ...prev, [panelId]: { frame, at: performance.now(), error: payload.error ?? null } }));
   };
 

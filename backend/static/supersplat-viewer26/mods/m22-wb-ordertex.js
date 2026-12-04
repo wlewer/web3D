@@ -36,7 +36,9 @@
  *  随机置换对任意前缀给出的都是**数据下标上的均匀随机子集**；
  *  而数据下标本身在点集里与空间强相关（.splat 是 Morton 序、SOG 是行主序）
  *  ⇒ 随机子集 ⇒ 空间上均匀铺开，与「空间 stripe」观感等价，却**零位置读取、零排序**。
- *  好处：不碰数据、不限格式、O(N) 无排序开销（8M 点约几十毫秒）。
+ *  好处：不碰数据、不限格式、O(N) 无位置读取。
+ *  ★ 实测 7M 点仍需约 2s（洗牌 + 全域混合 + 量化）；若叠加 radial 策略键则约 6.5s
+ *    ⇒ 2026-11-21 起改为「海报撤下后异步分帧构建」，不再阻塞首帧（详见 attach 注释）。
  *  ★ 未来 P3 策略（radial/noise/heart…）只需注册 `window.__wbOrderTexGen`，
  *    返回同口径的 rankBySlot，本模块与 shader 一行都不用改（可插拔底座的落点）。
  */
@@ -63,7 +65,8 @@
         installed: false,
         state: function () {
             return {
-                installed: stats.installed, ready: stats.ready, samplerBound: stats.samplerBound,
+                installed: stats.installed, ready: stats.ready, building: stats.building,
+                samplerBound: stats.samplerBound,
                 count: stats.count, texW: stats.texW, texH: stats.texH, bytes: stats.bytes,
                 seed: stats.seed, reason: stats.reason
             };
@@ -129,13 +132,38 @@
         return;
     }
 
+    // ★★ 2026-11-21 分帧切片底座（与 m23 同一套驱动）：7M 点构建在首帧前同步跑会阻塞 7.3s。
+    //    SLICE_POINTS=128K ⇒ 每片约 70~120ms；让出用 MessageChannel（无 setTimeout 4ms 钳制，
+    //    64K+setTimeout 实测把墙钟从 6.5s 拉到 30s）。
+    var SLICE_POINTS = 131072;
+    function driveSync(gen) { var r; for (;;) { r = gen.next(); if (r.done) return r.value; } }
+    async function driveAsync(gen, yieldFn) {
+        var r = gen.next();
+        while (!r.done) { await yieldFn(); r = gen.next(); }
+        return r.value;
+    }
+    var _mc = (typeof MessageChannel !== 'undefined') ? new MessageChannel() : null;
+    var _mcQ = [];
+    if (_mc) _mc.port1.onmessage = function () { var f = _mcQ.shift(); if (f) f(); };
+    function nextTick() {
+        return new Promise(function (res) {
+            if (_mc) { _mcQ.push(res); _mc.port2.postMessage(0); }
+            else setTimeout(res, 0);
+        });
+    }
+    function atSlice(i) { return (i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1); }
+
     /** rank(0..count-1) → 16 位归一化码；多出来的槽位保持 0（shader 先按 splatId<count 过滤，不会渲染） */
-    function quantize16(rank, count, w, h) {
+    function* quantize16Steps(rank, count, w, h) {
         var buf = new Uint16Array(w * h);
         var scale = count > 1 ? 65535 / (count - 1) : 0;
-        for (var i = 0; i < count; i++) buf[i] = Math.round(rank[i] * scale);
+        for (var i = 0; i < count; i++) {
+            buf[i] = Math.round(rank[i] * scale);
+            if (atSlice(i)) yield 0;
+        }
         return buf;
     }
+    function quantize16(rank, count, w, h) { return driveSync(quantize16Steps(rank, count, w, h)); }
     /** 默认随机种子（可 ?wfbo=seed=123 覆盖 ⇒ 同种子同序，便于 A/B 复现） */
     var DEFAULT_SEED = 0x9e3779b9;
 
@@ -158,11 +186,14 @@
      *   现改为：shuffle 只作用在 `order[]`（待揭示的 splatId 序列）的值上，
      *   再反推 `rank[order[p]] = p` ⇒ 索引空间与 m23 完全一致、seed 可复现。
      */
-    function buildRankById(count, seed) {
+    function* buildRankByIdSteps(count, seed) {
         if (!(count > 0)) return null;
         var order = new Uint32Array(count);
         var i;
-        for (i = 0; i < count; i += 1) order[i] = i >>> 0;
+        for (i = 0; i < count; i += 1) {
+            order[i] = i >>> 0;
+            if (atSlice(i)) yield 0;
+        }
         // ★ Xorshift32 + Fisher-Yates（纯整数、可复现、不碰 Math.random ⇒ 同种子同序）
         var s = seed >>> 0 || 1;
         for (i = count - 1; i > 0; i -= 1) {
@@ -171,6 +202,7 @@
             s ^= s << 5; s >>>= 0;
             var j = s % (i + 1);
             var t = order[i]; order[i] = order[j]; order[j] = t;
+            if (((count - i) & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
         }
         // order[p] = 第 p 个显形的 splatId ⇒ rank[order[p]] = p
         var rank = new Uint32Array(count);
@@ -178,12 +210,15 @@
             var v = order[i];
             if (v >= count) return null;                // 越界（Fisher-Yates 结构上不会，防御式）
             rank[v] = i;
+            if (atSlice(i)) yield 0;
         }
         for (i = 0; i < count; i += 1) {               // ★ 非双射 ⇒ 绝不启用
             if (rank[i] >= count || order[rank[i]] !== i) return null;
+            if (atSlice(i)) yield 0;
         }
         return rank;
     }
+    function buildRankById(count, seed) { return driveSync(buildRankByIdSteps(count, seed)); }
 
     /**
      * 外部策略（P3 接入点）：返回同口径 rankBySlot，不返回则用上面的随机置换。
@@ -226,32 +261,44 @@
      * @param {Uint32Array} rank 纯图案序（rank[splatId] = 第几个显形）
      * @returns {Uint32Array|null} 混合后的 rank；null = 失败（调用方应保留原 rank）
      */
-    function mixRank(rank, count) {
+    function* mixRankSteps(rank, count) {
         if (!rank || rank.length !== count) return null;
         try {
-            var _rnd = buildRankById(count, stats.seed);          // 随机排列（固定种子，观感可复现）
+            var _rnd = yield* buildRankByIdSteps(count, stats.seed);   // 随机排列（固定种子，观感可复现）
+            if (!_rnd) return null;
             var _rndPos = new Uint32Array(count);
             var _i, _j;
-            for (_i = 0; _i < count; _i += 1) _rndPos[_rnd[_i]] = _i;
+            for (_i = 0; _i < count; _i += 1) {
+                _rndPos[_rnd[_i]] = _i;
+                if (atSlice(_i)) yield 0;
+            }
             var _B = 1024, _cnt = new Uint32Array(_B), _key = new Uint16Array(count);
             for (_j = 0; _j < count; _j += 1) {
                 var _kb = Math.floor((0.65 * (rank[_j] / count) + 0.35 * (_rndPos[_j] / count)) * _B);
                 if (_kb >= _B) _kb = _B - 1;
                 _key[_j] = _kb;
                 _cnt[_kb] += 1;
+                if (atSlice(_j)) yield 0;
             }
             var _start = new Uint32Array(_B), _acc = 0;
             for (_i = 0; _i < _B; _i += 1) { _start[_i] = _acc; _acc += _cnt[_i]; }
             var _ord = new Uint32Array(count), _fill = _start.slice();
-            for (_j = 0; _j < count; _j += 1) _ord[_fill[_key[_j]]++] = _j;
+            for (_j = 0; _j < count; _j += 1) {
+                _ord[_fill[_key[_j]]++] = _j;
+                if (atSlice(_j)) yield 0;
+            }
             var _rank2 = new Uint32Array(count);                  // 转回 rank 语义
-            for (_i = 0; _i < count; _i += 1) _rank2[_ord[_i]] = _i;
+            for (_i = 0; _i < count; _i += 1) {
+                _rank2[_ord[_i]] = _i;
+                if (atSlice(_i)) yield 0;
+            }
             return _rank2;
         } catch (eMx) {
             console.warn(TAG + ' ⚠️ 混合序失败（用纯图案序，可能出现区域黑块）: ' + (eMx && eMx.message));
             return null;
         }
     }
+    function mixRank(rank, count) { return driveSync(mixRankSteps(rank, count)); }
 
     /**
      * ★ 绑定 tex 到材质 —— **与 shader 声明成对的关键一步**。
@@ -287,18 +334,44 @@
      *     （第一版按 Vec2 取 size.x ⇒ w=0 ⇒ bad-texture-size，真实浏览器实测坐实）
      */
     var lastRenderer = null;      // ★ attach 里记下 renderer，供运行时重建（__wbOrderTexRebuild）用
-    function attach(renderer, count, size) {
+    var buildSeq = 0;             // ★ 2026-11-21 竞态守卫：模型切换/重新构建时，旧异步结果不得绑定
+    /**
+     * ★★ 2026-11-21 attach 改为**异步分帧**（返回 Promise<boolean>）：
+     *   旧实现把 gen(4.3s)+mix(2.1s)+quant 全塞在首帧的 update() 里 ⇒ 7M 点模型首帧被推迟 7.3s
+     *   （海报要多盖 7s）。现在生成/混合/量化都经 generator 分片，每 64K 点让出一次主线程；
+     *   构建期间 uWbOrderReady=0（m14 走哈希/原分支），纹理就绪后再绑定。
+     *   ★ 质量不变：算法与顺序完全同前，只是把长任务切开。
+     */
+    async function attach(renderer, count, size) {
         if (!renderer || !renderer._material || !renderer.device) { stats.reason = 'no-material'; return false; }
+        var mySeq = ++buildSeq;
         lastRenderer = renderer;
         var w = Number(size);
         if (!(w > 0)) w = Math.ceil(Math.sqrt(count));   // 兜底走引擎同公式（vendor:4509 calcTextureSize）
         var h = Math.ceil(count / w);
         if (!(h > 0) || w * h < count) { stats.reason = 'bad-texture-size'; return false; }
 
+        // ★ 2026-11-21 分段计时（永久诊断）：7M 点曾在这段同步代码里阻塞首帧 7.3s，
+        //   必须能一眼看出是「策略生成 / 混合 / 量化上传」哪一段，而不是再靠猜。
+        var _tGen = performance.now();
         // ★ 降级路径用**按数据下标**的随机置换（与 m23 策略路径同口径，见 buildRankById 注释）
-        var rank = buildFromStrategy(count) || buildRankById(count, stats.seed);
+        var rank = null;
+        try {
+            rank = (typeof window.__wbOrderTexGenAsync === 'function')
+                ? await window.__wbOrderTexGenAsync(count, nextTick)
+                : (buildFromStrategy(count) || buildRankById(count, stats.seed));
+        } catch (eG) {
+            console.warn(TAG + ' ⚠️ 策略异步生成异常，回落随机置换: ' + (eG && eG.message));
+            rank = null;
+        }
+        if (mySeq !== buildSeq) return false;
+        if (!rank) rank = await driveAsync(buildRankByIdSteps(count, stats.seed), nextTick);
+        var _tMix = performance.now();
         // ★★ 2026-10-21 全域渐密混合（详见 mixRank 注释：attach 与 rebuild 两条路径**都必须**走）
-        rank = mixRank(rank, count) || rank;
+        var mixed = await driveAsync(mixRankSteps(rank, count), nextTick);
+        rank = (mixed && mixed.length === count) ? mixed : rank;
+        var _tQuant = performance.now();
+        if (mySeq !== buildSeq) return false;
         // ★★ 2026-10-20 图案序复用出口：把 CPU 侧 rank 暴露给 m31 POINTS 微尘层。
         //   rank 语义 = `rank[splatId] = 第几个显形`（已混合），m31 取逆排列即得显形顺序；
         //   ★ 每次重建都会生成**新数组引用** ⇒ m31 以引用比较即可感知「图案被切换」。
@@ -323,18 +396,23 @@
         }
         // 补零到纹理整幅（引擎可能按 2 的幂/块对齐给出比 count 大的纹理；
         // 多出来的位置 slot ≥ count 永远不会渲染，因为 shader 先判 `source.order >= numSplats`）
-        var buf = quantize16(rank, count, w, h);
+        var buf = await driveAsync(quantize16Steps(rank, count, w, h), nextTick);
+        if (mySeq !== buildSeq) return false;
         if (!makeTex(renderer, w, h, buf, 'uWbOrder')) {
             stats.reason = 'texture-create-failed';
             return false;
         }
+        var _tTex = performance.now();
         stats.ready = true;
+        stats.reason = '';           // ★ 成功即清空历史失败原因，state() 不再误导排障
         stats.count = count;
         stats.texW = w;
         stats.texH = h;
         stats.bytes = buf.byteLength;
         console.log(TAG + ' ✅ uWbOrder 纹理就绪 count=' + count + ' 尺寸=' + w + '×' + h +
             ' 显存≈' + Math.round(stats.bytes / 1048576) + 'MB（显形闸门改走查表，splatOrder 未动）');
+        console.log(TAG + ' ⏱ 序纹理构建（分帧墙钟）gen=' + Math.round(_tMix - _tGen) + 'ms mix=' +
+            Math.round(_tQuant - _tMix) + 'ms quant=' + Math.round(_tTex - _tQuant) + 'ms');
         return true;
     }
 
@@ -360,6 +438,8 @@
                 priority: 10,
                 isActive: function () { return !!(stats && stats.ready) && !!lastRenderer; },
                 setStrategy: function (key, payload) {
+                    // ★ 2026-11-21：用户主动切图案 ⇒ 不再等海报，立刻催建（构建仍分帧）
+                    try { startPendingBuild(); } catch (eK) { /* ignore */ }
                     return (typeof window.__wbStrategiesSetStrategy === 'function')
                         ? window.__wbStrategiesSetStrategy(key, payload)
                         : { ok: false, reason: 'legacy-strategy-missing' };
@@ -415,6 +495,12 @@
     //     否则**保留旧纹理**（而不是降级随机）——「切了个非法策略」不该把正在放的特效弄坏。
     window.__wbOrderTexRebuild = function () {
         if (!lastRenderer || !stats.ready) {
+            // ★ 2026-11-21 首建尚未完成：排队到完成后再跑一次（否则切图案静默失效）
+            if (stats.building || pendingBuild) {
+                pendingRebuild = true;
+                startPendingBuild();
+                return { ok: false, reason: 'building' };
+            }
             return { ok: false, reason: 'not-ready' };
         }
         var count = stats.count;
@@ -459,6 +545,55 @@
         };
     }
 
+    // ★★ 2026-11-21 构建调度（冷启动优化）：不在首帧 update() 里同步建（7M 点阻塞 7.3s），
+    //    改为「待建」→ 等父页海报撤下（'wb:poster-lifted'）再后台分帧构建；无海报/direct
+    //    模式用 8s 兜底。用户切图案（setStrategy）会立刻催建，重建请求排队到构建完成后补跑。
+    var pendingBuild = null;
+    var pendingRebuild = false;
+    var posterLifted = false;     // 海报已撤（消息可能早于 pendingBuild）
+    var fallbackArmed = false;    // 8s 兜底从「登记待建」起算（不是模块加载）
+    var lastBuildFailAt = 0;      // ★ 失败冷却：避免「每帧重试 + 每帧告警」刷屏（旧行为已存在）
+    function startPendingBuild() {
+        if (!pendingBuild || stats.ready || stats.building) return;
+        var p = pendingBuild;
+        pendingBuild = null;
+        if (!p.renderer || !p.renderer._material) return;
+        stats.building = true;
+        attach(p.renderer, p.count, p.size).then(function (ok) {
+            stats.building = false;
+            if (!ok) {
+                lastBuildFailAt = performance.now();
+                console.warn(TAG + ' ⚠️ attach 失败，显形闸门回落原分支（uWbOrderReady=0；5s 内不重试）');
+                return;
+            }
+            if (pendingRebuild) {
+                // ★ 2026-11-21 排队重建改异步：旧路径在这里同步跑 __wbOrderTexRebuild()，
+                //   7M 点会再卡 ~6.5s。旧纹理在构建期间保持绑定，无需先摘掉。
+                pendingRebuild = false;
+                stats.building = true;
+                attach(p.renderer, p.count, p.size).then(function (ok2) {
+                    stats.building = false;
+                    if (!ok2) console.warn(TAG + ' ⚠️ 排队重建失败（保留旧纹理）');
+                }, function (eRb) {
+                    stats.building = false;
+                    console.warn(TAG + ' ⚠️ 排队重建异常（保留旧纹理）: ' + (eRb && eRb.message));
+                });
+            }
+        }, function (eA) {
+            stats.building = false;
+            lastBuildFailAt = performance.now();
+            stats.reason = 'attach-error';
+            console.warn(TAG + ' ⚠️ 异步 attach 异常，uWbOrder 通道不启用: ' + (eA && eA.message));
+        });
+    }
+    try {
+        window.addEventListener('message', function (ev) {
+            try {
+                if (ev && ev.data === 'wb:poster-lifted') { posterLifted = true; startPendingBuild(); }
+            } catch (e) { /* ignore */ }
+        });
+    } catch (e) { /* ignore */ }
+
     var origUpdate = proto.update;
     proto.update = function (count, textureSize) {
         // ★ 先让原钩子跑（m13 靠它写 numSplats/instancingCount，顺序不能反）
@@ -473,11 +608,15 @@
                     stats.reason = 'over-limit';
                     return ret;
                 }
-                stats.building = true;
-                // ★ 只建一次（count/textureSize 在整次加载里基本不变；重入由 building+ready 守卫）
-                var ok = false;
-                try { ok = attach(this, c, textureSize); } finally { stats.building = false; }
-                if (!ok) console.warn(TAG + ' ⚠️ attach 失败，显形闸门回落原分支（uWbOrderReady=0）');
+                // ★ 2026-11-21 只登记待建，不在本帧同步建（旧实现在这里卡 7.3s）。
+                //   等海报撤下后由 startPendingBuild() 分帧构建；期间 uWbOrderReady=0。
+                // ★ 冷却只对「真正失败过」生效：lastBuildFailAt=0 时首次登记必须立刻放行，
+                //   否则小模型数据到得早（<5s）、之后按需渲染不再调 update ⇒ 永远不建（实测踩中）。
+                if (!pendingBuild && (!lastBuildFailAt || (performance.now() - lastBuildFailAt) > 5000)) {
+                    pendingBuild = { renderer: this, count: c, size: textureSize };
+                    if (posterLifted) startPendingBuild();
+                    else if (!fallbackArmed) { fallbackArmed = true; setTimeout(startPendingBuild, 8000); }
+                }
             }
         } catch (e) {
             console.warn(TAG + ' ⚠️ update 钩子异常，uWbOrder 通道不启用: ' + (e && e.message));

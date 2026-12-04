@@ -17,9 +17,10 @@ import EngineVersionManagement from './EngineVersionManagement';
 import TemplateListManagement from './TemplateListManagement';
 import ComponentRegistryManagement from './ComponentRegistryManagement';
 import OfficialReposManagement from './OfficialReposManagement';
+import { EffectsCenterPanel } from './EffectsCenterPanel';
 import { tf } from '@/i18n/dict';
 
-type TabKey = 'engines' | 'templates' | 'components' | 'official';
+type TabKey = 'engines' | 'templates' | 'components' | 'official' | 'effects';
 
 export default function AssetCenter() {
   const [tab, setTab] = useState<TabKey>('engines');
@@ -44,6 +45,11 @@ export default function AssetCenter() {
       key: 'official',
       label: tf('官方套件'),
       children: <OfficialReposManagement />,
+    },
+    {
+      key: 'effects',
+      label: tf('视觉特效'),
+      children: <EffectsCenterPanel />,
     },
   ];
 

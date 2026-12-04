@@ -27,7 +27,7 @@
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <base href="">
-        <link rel="stylesheet" href="./index.css">
+        <link rel="stylesheet" href="./index.css?v=20261122v">
         <script>
             const createImage = (url) => {
                 const img = new Image();
@@ -790,7 +790,7 @@
         })();
         </script>
         <script src="./mods/m30-wb-early-preload.js?_cb=20261018b"></script>
-        <script src="./mods/vendor-engine.js?_cb=20261021g"></script>
+        <script src="./mods/vendor-engine.js?_cb=20261122q"></script>
         <!-- ★ 自研：LOD 粗瓦片「网络预热」（2026-10-14）。在引擎 boot 期间并行把最粗 LOD 瓦片
              预热进 HTTP 缓存（URL 规则与 vendor:57898 逐字一致），使引擎首帧 updateLod/m16 预取
              的网络请求命中缓存、跳过等待 ⇒ 揭幕提前。仅发只读 fetch，不碰 octree/queue/材质，
@@ -801,16 +801,16 @@
         <script src="./mods/m03-ui.js?_cb=20261004"></script>
         <script src="./mods/m04-annotations.js?_cb=20261004"></script>
         <script src="./mods/m05-camera.js?_cb=20261120c"></script>
-        <script src="./mods/m06-camera-mgr.js?_cb=20261120a"></script>
+        <script src="./mods/m06-camera-mgr.js?_cb=20261128b"></script>
         <script src="./mods/m07-debug.js?_cb=20261004"></script>
         <script src="./mods/m08-navigation.js?_cb=20261120a"></script>
         <script src="./mods/m09-pick.js?_cb=20261120a"></script>
-        <script src="./mods/m10-renderer.js?_cb=20261112e"></script>
+        <script src="./mods/m10-renderer.js?_cb=20261128b"></script>
         <script src="./mods/m11-xr.js?_cb=20261004"></script>
         <!-- ★ 官方 PlayCanvas 旋转 gizmo（原样搬运，生成器 backend/scripts/build_official_gizmo.mjs）
              仅定义类，不依赖运行时；必须排在 vendor-engine 之后、m12 之前。 -->
         <script src="./mods/m32-wb-official-gizmo.js?_cb=20261112b"></script>
-        <script src="./mods/m12-entry.js?_cb=20261120c"></script>
+        <script src="./mods/m12-entry.js?_cb=20261128b"></script>
         <!-- ★ 行走 A* 路径规划：碰撞体素栅格 + A* + 拉直（m06 navigateTo 调用） -->
         <script src="./mods/m28-walk-nav.js?_cb=20261120a1"></script>
         <!-- ★ 自研：四层渐进渲染显形水位闸门（★.17 引擎融合）。必须排在 m12 之后，
@@ -820,7 +820,7 @@
         <!-- ★ 自研：四层渐进「显形序」融合（★.17 §9）。m13 只给了「序索引」阀门，
              但那是 front-to-back 前缀（实测空间偏斜 54.7，见验收 §7.2），必须靠 m14 解耦。
              加载顺序：core（纯算法）→ reveal（注入 + 时间轴），reveal 依赖 core 的 window.__wbCore。 -->
-        <script src="./mods/m14-wb-core.js?_cb=20260930b"></script>
+        <script src="./mods/m14-wb-core.js?_cb=20261124b"></script>
         <script src="./mods/m14-wb-order.js?_cb=20261001a"></script>
         <!-- ★ P2（2026-10-02）：**独立** uWbOrder 显形序纹理通道。
              必须排在 m14-wb-reveal **之前**：reveal 每帧从 window.__wbOrderTex.state() 读
@@ -839,9 +839,9 @@
              面板(m24)只调 setStrategy/rebuild，门面按 active 路线分发 ⇒ 新增渲染技术只 register、
              不重接管线。门面缺失时各 mod 自动回落 legacy 全局，向后兼容。 -->
         <script src="./mods/m28-wb-pattern-dispatch.js?_cb=20261101za"></script>
-        <script src="./mods/m23-wb-strategies.js?_cb=20261103d"></script>
-        <script src="./mods/m22-wb-ordertex.js?_cb=20261101z1"></script>
-        <script src="./mods/m14-wb-reveal.js?_cb=20261120f"></script>
+        <script src="./mods/m23-wb-strategies.js?_cb=20261125b"></script>
+        <script src="./mods/m22-wb-ordertex.js?_cb=20261121y"></script>
+        <script src="./mods/m14-wb-reveal.js?_cb=20261125j"></script>
         <!-- ★ 自研：引擎页「显形特效」选择面板（2026-10-02）。右侧竖排透明圆形图标，
              点开是形状网格（矩形块/同心环/磁盘/扇形/中心扩散/爱心/噪声/随机/文件序），
              选中即重建 uWbOrder 纹理并把水位打回 0 重播。
@@ -849,13 +849,13 @@
              __wbOrderTexRebuild（m22 提供）、__wbReveal.setProgress/auto（m14 提供）。
              面板文案一律英文（零中文硬要求），标签直接用策略英文名。
              升级 bundle 后若面板不出现，先确认本行仍在。 -->
-        <script src="./mods/m24-fx-panel.js?_cb=20261020e"></script>
+        <script src="./mods/m24-fx-panel.js?_cb=20261125b"></script>
         <script src="./mods/m25-fit.js?_cb=20261004"></script>
         <!-- ★ 自研：四层渐进「L1 骨架 → L2 填充 → L3 色调 → L4 接管」分段编排（★.17 步骤 3）。
              必须排在 m14-wb-reveal 之后：它向 reveal 注册外部时间轴 driver，并每帧推
              uWbSkelK / uWbTone（这两个 uniform 由 m14 的 injectSource 一并注入）。
              升级 bundle 后若四层节奏失效，先确认本行仍在。 -->
-        <script src="./mods/m15-wb-skeleton.js?_cb=20261120i"></script>
+        <script src="./mods/m15-wb-skeleton.js?_cb=20261128b"></script>
         <!-- ★ 自研：四层渐进「octree 流式分支」（2026-09-30）。streaming 模型 = lod-meta.json
              → GSplatOctreeParser → GSplatHybridRenderer（WGSL gsplatHybridVS），m13~m15 的
              GSplatQuadRenderer/GLSL 链路对其零接管 ⇒ 首帧自动预取全树最粗 LOD（L1 剪影
@@ -870,21 +870,37 @@
              注册 octree handler（quad/GLSL 路线由 m22 注册的 handler 接管，门面按 active 分发）。
              fail-soft：门面缺失时回落 hookPanelBridgeLegacy（原全局 wrap）；任一步失败回退引擎原生。
              必须排在 m28（门面）/m22/m24（register 目标）与 m16（octree 预取）之后。 -->
-        <script src="./mods/m27-wb-octree-fx.js?_cb=20261120n"></script>
+        <script src="./mods/m27-wb-octree-fx.js?_cb=20261128b"></script>
+        <!-- ★ 自研：分阶段「观感调色」独立层（m33，2026-11-20）。只读相位类 wb-l1..l4，
+             给 canvas 套分级 filter；不碰渲染内核，官方升级覆盖 index.css 也不受影响。
+             扩展点 __wbStageLook.registerEffect（未来图案皮肤/后处理代理只注册不改本文件）。
+             ★ 2026-11-22：L4 = 最终写实帧不再调色（原色输出），L1-L3 保留揭幕显形。
+             ?wblook=0 可整体关闭。 -->
+        <script src="./mods/m33-wb-stage-look.js?_cb=20261125f"></script>
+        <!-- ★ 自研：L4 官方后处理档位（m34，2026-11-20）。默认关闭，保持 settings.json 官方档；
+             仅 ?wbpostfx=1 时才在 L4 覆盖 Bloom/锐化/暗角/colorEnhance（会改变色调，排障用）。 -->
+        <script src="./mods/m34-wb-postfx.js?_cb=20261125f"></script>
+        <!-- ★ 2026-11-21 海报/机位不同源提示 + 手动重新取景；?wbviewhint=0 关闭。 -->
+        <script src="./mods/m36-wb-view-hint.js?_cb=20261122r"></script>
+        <!-- ★ 2026-11-22 L1-L4 特效档案消费层（只读；/system/effects/profile；失败回退内置默认） -->
+        <script src="./mods/m38-wb-effects.js?_cb=20261125i"></script>
+        <!-- ★ 2026-11-21 冷启动里程碑（只读）：firstCount/firstFrame/L1/L4/海报撤下 + 主线程最长停顿。
+             把「8s 演出」与「点击→可看」分开计量；?wbcold=0 关闭。 -->
+        <script src="./mods/m37-wb-coldstart.js?_cb=20261121w"></script>
         <!-- ★ 自研：微尘颗粒点云层（引擎内原生 POINTS 网格，2026-10-19 #颗粒膜）。
              职责边界：只负责「已显形的点长什么样」——屏幕恒定硬点（minPx~maxPx 双钳制）+ 圆盘 mask
              + 均匀生长（洗牌索引逐帧推进）+ 与 splat 层交叉淡化。
              ⚠️ 不动图案系统（m22 序纹理 / m23 策略 / m28 门面）：图案决定「哪些点先显形」，
              两层正交、互不覆盖（分支①=序，分支④=尘化尺寸）。
              ★ 必须排在 m14（让位钩在 pushUniform 里读 __wbPoints）与 m15（时间轴真源）之后。 -->
-        <script src="./mods/m31-wb-points.js?_cb=20261102b"></script>
+        <script src="./mods/m31-wb-points.js?_cb=20261124a"></script>
         <!-- ★ 自研：四层渐进「渲染循环接管」（2026-09-30）。m10 首帧就绪后 autoRender=false 按需渲染，
              四层时间线挂在 renderer.frameUpdate 上 ⇒ 不动相机不出帧 ⇒ 时间线冻结（点击才推进）。
              m17 在 wb 会话四层未完成期间每 rAF 拉 renderNextFrame ⇒ 时间线走真实时间 ⇒ L4 自动填充。 -->
         <script src="./mods/m17-wb-loop.js?_cb=20261019e"></script>
         <!-- ★ 自研：四层渐进「数据到齐快进」（2026-09-30）。流式模型 count 停止增长 ~60 帧后
              setProgress(1) 锁定 L4 ⇒ 数据下完不陪时间线干等；SOG 一次到位模型不触发。 -->
-        <script src="./mods/m18-wb-adaptive.js?_cb=20261001b"></script>
+        <script src="./mods/m18-wb-adaptive.js?_cb=20261121p"></script>
         <!-- ★ 自研：渲染路径守卫 / 运行时诊断（2026-09-30 P0）。引擎有 GLSL(GSplatQuadRenderer)
              与 WGSL(GSplatHybridRenderer) 两条互不相通的 gsplat 路径，而 m13~m18 只注入 GLSL；
              跑在 WebGPU 上时四层**整链零接管**且画面看起来「像加载了但观感不对」，极易误判。

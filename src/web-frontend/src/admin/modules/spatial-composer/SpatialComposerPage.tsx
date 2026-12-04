@@ -48,7 +48,9 @@ import { ToolDock } from './shell/ToolDock';
 import { CruiseTimeline } from './shell/CruiseTimeline';
 import { SettingsModal } from './shell/SettingsModal';
 import { OrbitBoundSection } from './shell/OrbitBoundSection';
-import { Ic } from './shell/icons';
+import { CruiseSettings } from './shell/CruiseSettings';
+import { HealthPanel } from './shell/HealthPanel';
+import { Ic, type IconName } from './shell/icons';
 import '../scene-composer/styles.css';
 import './styles/spatial.css';
 import { tf } from '@/i18n/dict';
@@ -79,7 +81,7 @@ const FLYOUT_TITLE: Record<'models' | 'refs' | 'lib', string> = {
 };
 
 function SpatialShell() {
-  const { doc, loading, clearSelection, selected, selectedId, updatePanel, updateCard, removeCard, removePanel, commit, sceneId, setRoom, setRoomOverrideTransform, syncModelRefs, addInstance } = useComposer();
+  const { doc, loading, clearSelection, selected, selectedId, selectedIds, lockedIds, hiddenIds, toggleLocked, toggleHidden, updatePanel, updateCard, updateTransform, removeCard, removePanel, commit, sceneId, setRoom, setRoomOverrideTransform, syncModelRefs, addInstance, duplicateInstance, duplicateInstances, nudgeInstances, rotateInstances, scaleInstances, selectAll } = useComposer();
 
   const [tool, setTool] = useState<CanvasTool>('select');
   const [mode, setMode] = useState<TransformMode>('translate');
@@ -103,6 +105,7 @@ function SpatialShell() {
   const viewportBg = bgOption.color;
   const viewportTransparent = !!(bgOption as { transparent?: boolean }).transparent;
   const selectedPanel = panelId ? (doc.panels ?? []).find((p) => p.id === panelId) ?? null : null;
+  const selectedCard = cardId ? (doc.data?.cards ?? []).find((c) => c.id === cardId) ?? null : null;
   /** 2D 浏览目标：当前选中/第一个网页面板（有大屏资源才算） */
   const browsePanel = useMemo(() => {
     if (view !== '2d') return null;
@@ -113,17 +116,26 @@ function SpatialShell() {
   }, [panelId, doc.panels]);
   /** ★ 窄屏（手机/竖屏平板）：右栏默认收起、弹框默认关闭——画布优先，按需再开 */
   const narrow = typeof window !== 'undefined' && window.innerWidth <= 900;
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(!narrow);
+  const [leftOpen, setLeftOpen] = useState(() => (narrow ? true : !editor.leftCollapsed));
+  const [rightOpen, setRightOpen] = useState(() => (narrow ? false : !editor.rightCollapsed));
+  /** 右栏真实宽度（ResizeObserver）：CSS 断点会改宽，居中变量不能再写死 336 */
+  const [rightPanelW, setRightPanelW] = useState(320);
+  /** 右栏偏好宽度（可拖拽；300~460） */
+  const [rightWidth, setRightWidth] = useState(() => Math.max(300, Math.min(460, editor.rightWidth || 320)));
+  const rightWidthRef = useRef(rightWidth);
+  rightWidthRef.current = rightWidth;
+  const rightResizeRef = useRef<{ x0: number; w0: number } | null>(null);
+  const rightPanelRef = useRef<HTMLElement | null>(null);
+  const rightBodyRef = useRef<HTMLDivElement | null>(null);
   /** ★ 2026-11-09：左栏收起后保留一条图标快捷栏（参考主流编辑器的 rail），也可彻底展开成全屏 */
   /** ★ 左栏弹框（rail + 右侧带边框弹框）：一次只开一个 */
   const [flyout, setFlyout] = useState<'models' | 'refs' | 'lib' | null>(narrow ? null : 'models');
   /** 模型库抽屉（给「模型实例 +」用；与底模选择分开） */
   const [instPickerOpen, setInstPickerOpen] = useState(false);
-  /** 右栏页签：底模 / 环绕 / 概览（仅在"未选中任何对象"时出现） */
-  const [rightTab, setRightTab] = useState<'base' | 'orbit'>('base');
-  /** ★ 2026-11-10 模板引用右栏页签（内容/交互/呈现）——与场景设置页签同一套规范 */
-  const [panelTab, setPanelTab] = useState<'content' | 'interaction' | 'presentation'>('content');
+  /** 右栏页签：底模 / 环绕 / 巡航 / 体检（仅在"未选中任何对象"时出现） */
+  const [rightTab, setRightTab] = useState<'base' | 'orbit' | 'cruise' | 'health'>('base');
+  /** ★ 2026-11-27：右栏补「对象」页签（变换块置顶）——选中对象后不必再开左栏改坐标 */
+  const [panelTab, setPanelTab] = useState<'object' | 'content' | 'interaction' | 'presentation'>('object');
   /** 底模世界包围盒取用器（由 SceneCanvas 注册；环绕范围面板用） */
   const roomBoundsRef = useRef<(() => { center: [number, number, number]; size: [number, number, number]; minY: number } | null) | null>(null);
   /** 卡片「一键贴墙」：由 SceneCanvas 注册（圆点吸到卡中心视线下的模型表面） */
@@ -182,6 +194,7 @@ function SpatialShell() {
   const [tlOpen, setTlOpen] = useState(false);
 
   const viewerRef = useRef<Base3DViewerRef>(null);
+  /** 平面视图强制显示地面网格（不改用户偏好；SceneCanvas 的 topView 副作用会抢相机，故不用它） */
   /** ★ 2026-11-12 内存自保：后台满 60s 卸载 3D 画布并清模型缓存（与展厅编排共用同一守卫） */
   const { suspended: canvasSuspended, resume: resumeCanvas } = useHiddenRelease();
   const viewPresetRef = useRef<((p: 'top' | 'front' | 'left' | 'right') => boolean) | null>(null);
@@ -206,6 +219,43 @@ function SpatialShell() {
   }
 
   useEffect(() => { saveEditorPrefs(editor); }, [editor]);
+
+  /** 右栏占用宽 = 视口右缘到面板左缘（含 16px 外边距）：Dock 居中要的是「可视画布边界」 */
+  useEffect(() => {
+    if (!rightOpen) return;
+    const el = rightPanelRef.current;
+    if (!el) return;
+    const apply = () => {
+      const occupied = Math.round(window.innerWidth - el.getBoundingClientRect().left);
+      if (occupied > 0) setRightPanelW((prev) => (Math.abs(prev - occupied) < 0.5 ? prev : occupied));
+    };
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply);
+    ro?.observe(el);
+    apply();
+    window.addEventListener('resize', apply);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', apply); };
+  }, [rightOpen]);
+
+  /** 布局开合持久化（手机端不写，避免把桌面偏好覆盖成「全开」） */
+  useEffect(() => {
+    if (narrow) return;
+    setEditor((p) => {
+      const leftCollapsed = !leftOpen;
+      const rightCollapsed = !rightOpen;
+      return p.leftCollapsed === leftCollapsed && p.rightCollapsed === rightCollapsed
+        ? p
+        : { ...p, leftCollapsed, rightCollapsed };
+    });
+  }, [leftOpen, rightOpen, narrow]);
+
+  /** 切换对象/页签后检查器从顶部开始（此前会停在上一个对象滚到的位置） */
+  useEffect(() => {
+    const body = rightBodyRef.current;
+    if (!body) return;
+    body.scrollTop = 0;
+    const inner = body.querySelector<HTMLElement>('.sp-rpane-body');
+    if (inner) inner.scrollTop = 0;
+  }, [panelId, cardId, waypointId, selectedId, rightTab, panelTab]);
 
 
   // 画布背景配色盘：后台配置为准（失败静默用兜底色板，不影响编辑器启动）
@@ -454,12 +504,58 @@ function SpatialShell() {
     }
   }, [doc.room?.model]);
 
+  /** ★ 2026-11-27 发布闭环：把当前镜头记成场景默认机位（展厅入口视角） */
+  const recordDefaultCamera = useCallback(() => {
+    const pose = (() => {
+      try { return viewerRef.current?.saveCameraConfig?.() ?? null; } catch { return null; }
+    })();
+    if (!pose) { message.warning(tf('拿不到当前机位（底模可能还在加载）')); return; }
+    const r3 = (v: number) => Number(v.toFixed(3));
+    commit((d) => (d.room
+      ? {
+        ...d,
+        room: {
+          ...d.room,
+          defaultCamera: {
+            id: `cam-${Date.now().toString(36)}`,
+            label: tf('进入机位'),
+            position: [r3(pose.position[0]), r3(pose.position[1]), r3(pose.position[2])],
+            target: [r3(pose.target[0]), r3(pose.target[1]), r3(pose.target[2])],
+            ...(typeof pose.zoom === 'number' ? { zoom: pose.zoom } : {}),
+            ...(typeof pose.fov === 'number' ? { fov: pose.fov } : {}),
+          },
+        },
+      }
+      : d));
+    message.success(tf('已记录默认机位：观众进入展厅将按此视角打开'));
+  }, [commit]);
+
+  const gotoDefaultCamera = useCallback(() => {
+    const pose = doc.room?.defaultCamera;
+    if (!pose) { message.info(tf('尚未记录默认机位')); return; }
+    gotoCameraPoseRef.current?.(pose.position, pose.target);
+    const cam = viewerRef.current?.getCamera() as { fov?: number; updateProjectionMatrix?: () => void } | null;
+    if (cam && typeof pose.fov === 'number') {
+      cam.fov = pose.fov;
+      cam.updateProjectionMatrix?.();
+      viewerRef.current?.requestRender?.();
+    }
+    setTopView(false);
+  }, [doc.room?.defaultCamera]);
+
+  const clearDefaultCamera = useCallback(() => {
+    if (!doc.room?.defaultCamera) return;
+    commit((d) => (d.room ? { ...d, room: { ...d.room, defaultCamera: null } } : d));
+    message.success(tf('已清除默认机位：前台将回落到引擎自动取景'));
+  }, [commit, doc.room?.defaultCamera]);
+
   const resetCamera = useCallback(() => {
     const pose = doc.room?.model ? cameraPoseFromModel(doc.room.model) : null;
     if (!pose) return;
     gotoCameraPoseRef.current?.(pose.position, pose.target);
     setTopView(false);
   }, [doc.room?.model]);
+
   /**
    * 俯瞰（顶视）：记当前机位 → 正上方取景；再点还原。
    * ★ 壳自管，不走内核 topView 副作用（那套只在轨道工具里成立，壳里会被自动退出）。
@@ -599,7 +695,8 @@ function SpatialShell() {
     commit((d) => ({
       ...d,
       cruise: {
-        ...(d.cruise ?? { enabled: false, intervalMs: 3000, loop: false }),
+        ...(d.cruise ?? { intervalMs: 3000, loop: false }),
+        enabled: true,
         mode: 'path',
         waypoints: [...(d.cruise?.waypoints ?? []), wp],
       },
@@ -817,7 +914,7 @@ function SpatialShell() {
     }
   }, [flyout]);
 
-  useEffect(() => { setPanelTab('content'); }, [panelId]);
+  useEffect(() => { setPanelTab('object'); }, [panelId]);
 
   /** 选中画布里的面板/卡片时：若左栏弹框正开着，自动切到「标注」并滚到该行 */
   useEffect(() => {
@@ -910,6 +1007,7 @@ function SpatialShell() {
     setTool(t);
     if (t === 'select') setPlaying(false);
   }, []);
+
 
   /**
    * 画布选中/落位回调（SceneCanvas 在点击面板与落位成功后都会调）。
@@ -1031,12 +1129,8 @@ function SpatialShell() {
     return { kind: 'sign' as const, title: p.title ?? '', body: p.text ?? '', bodyLabel: tf('展签正文'), titleMaxLength: undefined };
   }, [inlineEdit, doc.data, doc.panels]);
 
-  /** ★ 方向键微调选中对象（卡片/面板通用：屏幕平面 5cm/次，Shift 20cm；PageUp/Down 调高度） */
+  /** ★ 方向键微调选中对象（实例/卡片/面板：屏幕平面 5cm/次，Shift 20cm；PageUp/Down 调高度） */
   const nudgeSelected = useCallback((axis: 'x' | 'y' | 'z', dir: 1 | -1, big: boolean) => {
-    if (!cardId && !panelId) return;
-    const c = cardId ? cardsOf(doc.data).find((x) => x.id === cardId) : undefined;
-    const pn = !c && panelId ? (doc.panels ?? []).find((x) => x.id === panelId) : undefined;
-    if (!c && !pn) return;
     const step = big ? 0.2 : 0.05;
     let delta = new THREE.Vector3();
     if (axis === 'y') {
@@ -1048,6 +1142,28 @@ function SpatialShell() {
       const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
       delta = (axis === 'x' ? right : up).multiplyScalar(dir * step);
     }
+    // ★ 2026-11-27 多选：方向键一次移动整组（一次 commit，撤销一步）；锁定成员不动
+    if (selectedIds.length > 0) {
+      const movable = selectedIds.filter((id) => !lockedIds.includes(id));
+      if (!movable.length) return;
+      if (movable.length === 1) {
+        const t = doc.instances.find((i) => i.instanceId === movable[0])?.transform.position;
+        if (t) updateTransform(movable[0], { position: [t[0] + delta.x, t[1] + delta.y, t[2] + delta.z] });
+      } else {
+        nudgeInstances(movable, [delta.x, delta.y, delta.z]);
+      }
+      return;
+    }
+    // ★ 2026-11-22 商品（实例）微调：与卡片/面板同口径，选中商品后方向键即微调世界坐标
+    if (selected) {
+      if (lockedIds.includes(selected.instanceId)) return;
+      const t = selected.transform.position;
+      updateTransform(selected.instanceId, { position: [t[0] + delta.x, t[1] + delta.y, t[2] + delta.z] });
+      return;
+    }
+    const c = cardId ? cardsOf(doc.data).find((x) => x.id === cardId) : undefined;
+    const pn = !c && panelId ? (doc.panels ?? []).find((x) => x.id === panelId) : undefined;
+    if (!c && !pn) return;
     const owner = c ?? pn!;
     const w = c ? cardWorldAnchor(c, doc.instances) : panelWorldAnchor(pn!, doc.instances);
     const target: [number, number, number] = [w[0] + delta.x, w[1] + delta.y, w[2] + delta.z];
@@ -1055,7 +1171,7 @@ function SpatialShell() {
     const anchor = inst ? worldToInstanceAnchor(target, inst) : target;
     if (c) updateCard(c.id, { anchor });
     else updatePanel(pn!.id, { anchor });
-  }, [cardId, panelId, doc.data, doc.instances, doc.panels, updateCard, updatePanel, viewerRef]);
+  }, [selected, selectedIds, lockedIds, cardId, panelId, doc.data, doc.instances, doc.panels, updateCard, updatePanel, updateTransform, nudgeInstances, viewerRef]);
 
   /** 卡片操作条：复制（同内容、右移一点）/ 对准（飞过去）——编辑与删除复用既有入口 */
   const duplicateCard = useCallback((id: string) => {
@@ -1234,8 +1350,34 @@ function SpatialShell() {
         if (k === 'k' && hasPanelAction) { e.preventDefault(); e.stopPropagation(); setInteractMode((v) => !v); return; }
         if (k === 't' && hasWaypoints) { e.preventDefault(); e.stopPropagation(); setTool((prev) => (prev === 'track' ? 'select' : 'track')); return; }
       }
-      // ★ 方向键微调选中卡片（输入框内不触发；相机/工具不动）
-      if ((cardId || panelId) && !inlineEdit && !pending && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) {
+      // ★ 2026-11-27 多选：Ctrl+A 全选商品实例（输入框内不抢）
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPanelId(null);
+        setCardId(null);
+        setWaypointId(null);
+        selectAll();
+        return;
+      }
+      // ★ 多选：方向键移动 · [ ] 绕质心旋转 · - = 等比缩放（都一次 commit）
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && selectedIds.length > 1) {
+        const movable = selectedIds.filter((id) => !lockedIds.includes(id));
+        if (movable.length > 1 && (e.key === '[' || e.key === ']')) {
+          e.preventDefault();
+          e.stopPropagation();
+          rotateInstances(movable, e.key === ']' ? 15 : -15);
+          return;
+        }
+        if (movable.length > 1 && (e.key === '-' || e.key === '_' || e.key === '=' || e.key === '+')) {
+          e.preventDefault();
+          e.stopPropagation();
+          scaleInstances(movable, e.key === '-' || e.key === '_' ? 1 / 1.1 : 1.1);
+          return;
+        }
+      }
+      // ★ 方向键微调选中对象（实例/卡片/面板；输入框内不触发；相机/工具不动）
+      if ((cardId || panelId || selected) && !inlineEdit && !pending && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)) {
         e.preventDefault();
         e.stopPropagation();
         const big = e.shiftKey;
@@ -1276,18 +1418,97 @@ function SpatialShell() {
     // capture：先于画布内核的 window 冒泡监听执行（Esc 关弹框时不被它清选中）
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [clearSelection, exitDrop, pending, immersive, toggleImmersive, orbitDrawMode, finishOrbitDraw, cancelOrbitDraw, flyout, view, switchView, tool, toggleTopView, hasPanelAction, hasWaypoints, browseOpen, cardId, panelId, inlineEdit, nudgeSelected]);
+  }, [clearSelection, exitDrop, pending, immersive, toggleImmersive, orbitDrawMode, finishOrbitDraw, cancelOrbitDraw, flyout, view, switchView, tool, toggleTopView, hasPanelAction, hasWaypoints, browseOpen, cardId, panelId, selected, selectedIds, lockedIds, inlineEdit, nudgeSelected, selectAll, rotateInstances, scaleInstances]);
 
-  // 悬浮胶囊按「已打开面板之间的可视画布」居中（左 300+16 / 右 320+16），不再被面板挤偏
+  // 右栏对象头：身份 + 聚焦/复制（删除仍只保留底部一处，避免双入口）
+  type HeaderAction = { icon: IconName; label: string; onClick: () => void };
+  const selectionHeader: { icon: IconName; name: string; meta: string; actions: HeaderAction[] } | null = (() => {
+    if (selected) {
+      const multi = selectedIds.length > 1;
+      return {
+        icon: 'box',
+        name: multi ? `${tf('已选')} ${selectedIds.length} ${tf('个实例')}` : (selected.alias || tf('未命名实例')),
+        meta: multi ? tf('多选') : `${selected.model.format || 'model'} · ${tf('商品实例')}`,
+        actions: multi
+          ? [
+            {
+              icon: 'copy',
+              label: tf('复制全部'),
+              onClick: () => { duplicateInstances(selectedIds); message.success(`${tf('已复制')} ${selectedIds.length} ${tf('个实例')}`); },
+            },
+            { icon: 'close', label: tf('取消多选'), onClick: clearSelection },
+          ]
+          : [
+            { icon: 'target', label: tf('聚焦'), onClick: () => focusInstance(selected.instanceId) },
+            {
+              icon: 'copy',
+              label: tf('复制实例'),
+              onClick: () => { duplicateInstance(selected.instanceId); message.success(tf('已复制实例（可 Ctrl+Z 撤销）')); },
+            },
+            // ★ 2026-11-28：对象头补齐锁/眼（与左栏行同一 store 状态，不是第二套实现）
+            {
+              icon: lockedIds.includes(selected.instanceId) ? 'lock' : 'key',
+              label: lockedIds.includes(selected.instanceId) ? tf('解锁（允许移动）') : tf('锁定（防误拖，不进文档）'),
+              onClick: () => toggleLocked(selected.instanceId),
+            },
+            {
+              icon: 'eye',
+              label: hiddenIds.includes(selected.instanceId) ? tf('显示该实例') : tf('隐藏该实例（仅编辑器）'),
+              onClick: () => toggleHidden(selected.instanceId),
+            },
+          ],
+      };
+    }
+    if (selectedPanel) {
+      const icon: IconName = selectedPanel.component === 'sign' ? 'sign'
+        : selectedPanel.component === 'image' ? 'image'
+          : selectedPanel.component === 'video' ? 'video' : 'chart';
+      return {
+        icon,
+        name: selectedPanel.title || tf('模板引用'),
+        meta: `${selectedPanel.component} · ${tf('模板引用')}`,
+        actions: [
+          { icon: 'target', label: tf('聚焦'), onClick: () => focusPanelAction(selectedPanel.id) },
+          { icon: 'copy', label: tf('复制'), onClick: () => duplicatePanel(selectedPanel.id) },
+        ],
+      };
+    }
+    if (selectedCard) {
+      return {
+        icon: 'idcard',
+        name: selectedCard.title || tf('标签卡'),
+        meta: `${selectedCard.kind} · ${tf('浮层卡')}`,
+        actions: [
+          { icon: 'target', label: tf('聚焦'), onClick: () => focusCard(selectedCard.id) },
+          { icon: 'copy', label: tf('复制'), onClick: () => duplicateCard(selectedCard.id) },
+        ],
+      };
+    }
+    const wi = waypointId ? waypoints.findIndex((w) => w.id === waypointId) : -1;
+    const wp = wi >= 0 ? waypoints[wi] : null;
+    if (wp) {
+      return {
+        icon: 'pin',
+        name: wp.label || `${tf('航点')} ${wi + 1}`,
+        meta: `${tf('巡航航点')} ${wi + 1}`,
+        actions: [{ icon: 'target', label: tf('飞过去'), onClick: () => jumpToWaypoint(wi) }],
+      };
+    }
+    return null;
+  })();
+
+  // 悬浮胶囊按「已打开面板之间的可视画布」居中：宽度/左栏占位都取真实布局，不再写死
   const rootStyle = {
     ['--sp-accent' as string]: accent,
     // ★ 画布背景（后台配色盘 → 用户选择）：用于画布加载前/透明的底层，与 THREE 背景同色
     ['--sp-canvas-bg' as string]: viewportBg,
     // 透明档：画布 alpha=0，宿主用统一渐变承接（面板玻璃与画布同一底色，不再一块纯黑）
     ...(viewportTransparent ? { ['--sp-canvas-glass' as string]: '1' } : {}),
-    // 左栏改为浮层弹框，不再挤压画布
-    ['--sp-lw' as string]: '0px',
-    ['--sp-rw' as string]: rightOpen ? '336px' : '0px',
+    // 左栏是浮层：图标栏占 76px（12+64），弹框占 408px（84+324）；手机端不参与居中
+    ['--sp-lw' as string]: narrow || immersive || !leftOpen ? '0px' : flyout ? '408px' : '76px',
+    // 右栏宽度以 ResizeObserver 读数为准（CSS 断点 ≤1280 会变 292）
+    ['--sp-rw' as string]: narrow || !rightOpen ? '0px' : `${Math.round(rightPanelW)}px`,
+    ['--sp-right-w' as string]: `${rightWidth}px`,
     // 巡航条收起时把 88px 还一部分给画布
     ['--sp-timeline' as string]: (immersive || (browseOpen && browsePanel)) ? '0px' : (tlOpen ? '88px' : '46px'),
   } as CSSProperties;
@@ -1416,6 +1637,7 @@ function SpatialShell() {
             <div><i />{tf('正在载入场景…')}</div>
           </div>
         )}
+
       </div>
 
       {/* ★ 2026-11-09（用户：左侧每个菜单按钮都要"右侧带边框弹框"）：图标栏 + 弹框，不再是一条长面板 */}
@@ -1494,36 +1716,86 @@ function SpatialShell() {
         </div>
       )}
 
-      <aside className="sp-panel sp-panel--r" data-open={rightOpen ? '1' : '0'} aria-label={tf('属性')}>
+      <aside className="sp-panel sp-panel--r" ref={rightPanelRef} data-open={rightOpen ? '1' : '0'} aria-label={tf('属性')}>
+        <div
+          className="sp-panel__resizer"
+          role="separator"
+          aria-label={tf('拖拽调整右栏宽度')}
+          title={tf('拖拽调整宽度（300~460）')}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            rightResizeRef.current = { x0: e.clientX, w0: rightWidthRef.current };
+            try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+          }}
+          onPointerMove={(e) => {
+            const r = rightResizeRef.current;
+            if (!r) return;
+            const next = Math.round(Math.max(300, Math.min(460, r.w0 + (r.x0 - e.clientX))));
+            setRightWidth(next);
+          }}
+          onPointerUp={() => {
+            if (!rightResizeRef.current) return;
+            rightResizeRef.current = null;
+            setEditor((p) => ({ ...p, rightWidth: rightWidthRef.current }));
+          }}
+          onPointerCancel={() => { rightResizeRef.current = null; }}
+        />
         {/* ★ 2026-11-10：标题栏重复且占高 → 移除；收起改为悬浮按钮（不占内容空间） */}
         <button className="sp-panel__fold" title={tf('收起')} aria-label={tf('收起右栏')} onClick={() => setRightOpen(false)}>
           <Ic name="chevR" size={14} />
         </button>
+        {/* ★ 2026-11-28 布局一致性：无选中（场景设置）也要有对象头 —— 否则切选中/取消选中时
+            右栏顶部整体上下跳一个头高，且收起按钮悬空。这里给同一套头：谁 + 规模。 */}
+        {selectionHeader ? (
+          <div className="sp-panel__hd sp-panel__hd--r">
+            <span className="sp-panel__ico"><Ic name={selectionHeader.icon} size={16} /></span>
+            <span className="sp-panel__title" title={selectionHeader.name}>{selectionHeader.name}</span>
+            <span className="sp-panel__meta" title={selectionHeader.meta}>{selectionHeader.meta}</span>
+            <span style={{ flex: 1 }} />
+            {selectionHeader.actions.map((a) => (
+              <button
+                key={a.label}
+                type="button"
+                className="sp-ibtn"
+                style={{ width: 28, height: 28 }}
+                title={a.label}
+                aria-label={a.label}
+                onClick={a.onClick}
+              >
+                <Ic name={a.icon} size={15} />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="sp-panel__hd sp-panel__hd--r">
+            <span className="sp-panel__ico"><Ic name="layers" size={16} /></span>
+            <span className="sp-panel__title">{tf('场景')}</span>
+            <span className="sp-panel__meta">{`${doc.instances.length} ${tf('实例')} · ${doc.panels.length + (doc.data?.cards ?? []).length} ${tf('点位')}`}</span>
+            <span style={{ flex: 1 }} />
+          </div>
+        )}
         {/* ★ 2026-11-10 审查修复：选中**实例**时也属于"改某个对象"，不能显示「底模/环绕/概览」页签
             （旧的判定漏了"实例选中" ⇒ 选商品后右栏顶部还挂着三个场景级页签，切页签又不动内容 = 串台）
             ★ 注意用 selected（实例对象）而不是 selectedId：底模选中用的是 ROOM_SELECTION_ID 哨兵，
               它必须继续显示「底模/环绕/概览」页签，不能一起被挡掉。 */}
-        <div className="sp-panel__body" data-base={(!panelId && !cardId && !waypointId && !selected) ? '1' : '0'} data-panel-tab={panelId ? panelTab : undefined}>
+        <div className="sp-panel__body" ref={rightBodyRef} data-base={(!panelId && !cardId && !waypointId && !selected) ? '1' : '0'} data-panel-tab={panelId ? panelTab : undefined}>
           {/* ★ 模板引用页签：与「底模/环绕/概览」同一套 pill 规范（sticky，滚动不丢） */}
           {panelId && !cardId && (
             <div className="sp-rpane-tabs sp-rpane-tabs--panel" role="tablist" aria-label={tf('模板引用页签')}>
-              {((
-                selectedPanel?.component === 'sign'
-                  ? [['content', '内容'], ['presentation', '呈现']]
-                  : [['content', '内容'], ['interaction', '交互'], ['presentation', '呈现']]
-              ) as Array<['content' | 'interaction' | 'presentation', string]>).map(([id, label]) => (
+              {([['object', '对象'], ['content', '内容'], ['interaction', '交互'], ['presentation', '呈现']] as Array<['object' | 'content' | 'interaction' | 'presentation', string]>).map(([id, label]) => (
                 <button key={id} type="button" role="tab" aria-selected={panelTab === id} className="sp-rpane-tab" onClick={() => setPanelTab(id)}>
                   {label}
                 </button>
               ))}
-              <span className="sp-rpane-ctx">{tf('模板引用')}</span>
+              <span className="sp-rpane-ctx" title={selectedPanel?.title || ''}>{selectedPanel?.title || tf('模板引用')}</span>
             </div>
           )}
           {!panelId && !cardId && !waypointId && !selected ? (
             <div className="sp-rpane">
               {/* ★ 2026-11-09（用户：底模信息放第一页签，后面是各设定参数）：右栏页签化 */}
               <div className="sp-rpane-tabs" role="tablist" aria-label={tf('场景设置页签')}>
-                {([['base', '底模'], ['orbit', '环绕']] as Array<['base' | 'orbit', string]>).map(([id, label]) => (
+                {([['base', '底模'], ['orbit', '环绕'], ['cruise', '巡航'], ['health', '体检']] as Array<['base' | 'orbit' | 'cruise' | 'health', string]>).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
@@ -1538,18 +1810,23 @@ function SpatialShell() {
               </div>
               <div className="sp-rpane-body">
                 {rightTab === 'base' && (
-                  <InspectorPanel
-                    section="base"
-                    selectedPanelId={null}
-                    waypointId={null}
-                    onTestInteraction={(id) => runPanelAction(id)}
-                    roomLocked={editor.roomAsWorldAnchor !== false}
-                    onToggleRoomLock={(locked) => setEditor((p) => ({ ...p, roomAsWorldAnchor: locked }))}
-                    onPickRoom={() => setRoomPickerOpen(true)}
-                    onFlipRoom={flipRoom}
-                    onResetRoomOrientation={resetRoomOrientation}
-                    onResetToModelCamera={resetToModelCamera}
-                  />
+                  <>
+                    <InspectorPanel
+                      section="base"
+                      selectedPanelId={null}
+                      waypointId={null}
+                      onTestInteraction={(id) => runPanelAction(id)}
+                      roomLocked={editor.roomAsWorldAnchor !== false}
+                      onToggleRoomLock={(locked) => setEditor((p) => ({ ...p, roomAsWorldAnchor: locked }))}
+                      onPickRoom={() => setRoomPickerOpen(true)}
+                      onFlipRoom={flipRoom}
+                      onResetRoomOrientation={resetRoomOrientation}
+                      onResetToModelCamera={resetToModelCamera}
+                      onRecordDefaultCamera={recordDefaultCamera}
+                      onGotoDefaultCamera={gotoDefaultCamera}
+                      onClearDefaultCamera={clearDefaultCamera}
+                    />
+                  </>
                 )}
                 {rightTab === 'orbit' && (
                   <OrbitBoundSection
@@ -1563,6 +1840,13 @@ function SpatialShell() {
                     onUndoPoint={undoOrbitPoint}
                   />
                 )}
+                {rightTab === 'cruise' && <CruiseSettings />}
+                {rightTab === 'health' && (
+                  <HealthPanel
+                    onLocatePanel={(id) => { clearSelection(); setPanelId(id); setWaypointId(null); setCardId(null); }}
+                    onGoBase={() => setRightTab('base')}
+                  />
+                )}
               </div>
             </div>
           ) : cardId && (doc.data?.cards ?? []).some((c) => c.id === cardId) ? (
@@ -1571,22 +1855,31 @@ function SpatialShell() {
               total={(doc.data?.cards ?? []).length}
               instances={doc.instances}
               onPatch={(patch) => updateCard(cardId, patch)}
+              onSnap={() => {
+                const ok = snapCardRef.current?.(cardId) ?? false;
+                if (!ok) message.warning(tf('卡片附近没有模型表面：先把卡移到模型上再点'));
+                else message.success(tf('已贴墙：圆点吸到模型表面'));
+              }}
               onDelete={() => { removeCard(cardId); setCardId(null); }}
             />
           ) : (
-            <InspectorPanel
-              selectedPanelId={panelId}
-              waypointId={waypointId}
-              onUpdateWaypointPose={updateWaypointPose}
-              onDeleteWaypoint={deleteWaypoint}
-              onTestInteraction={(id) => runPanelAction(id)}
-              roomLocked={editor.roomAsWorldAnchor !== false}
-              onToggleRoomLock={(locked) => setEditor((p) => ({ ...p, roomAsWorldAnchor: locked }))}
-              onPickRoom={() => setRoomPickerOpen(true)}
-              onFlipRoom={flipRoom}
-              onResetRoomOrientation={resetRoomOrientation}
-              onResetToModelCamera={resetToModelCamera}
-            />
+            <>
+              {panelId && panelTab === 'object' && <SpatialCoords panelId={panelId} defaultOpen />}
+              {!panelId && selected && <SpatialCoords defaultOpen locked={lockedIds.includes(selected.instanceId)} />}
+              <InspectorPanel
+                selectedPanelId={panelId}
+                waypointId={waypointId}
+                onUpdateWaypointPose={updateWaypointPose}
+                onDeleteWaypoint={deleteWaypoint}
+                onTestInteraction={(id) => runPanelAction(id)}
+                roomLocked={editor.roomAsWorldAnchor !== false}
+                onToggleRoomLock={(locked) => setEditor((p) => ({ ...p, roomAsWorldAnchor: locked }))}
+                onPickRoom={() => setRoomPickerOpen(true)}
+                onFlipRoom={flipRoom}
+                onResetRoomOrientation={resetRoomOrientation}
+                onResetToModelCamera={resetToModelCamera}
+              />
+            </>
           )}
         </div>
       </aside>
@@ -1665,6 +1958,8 @@ function SpatialShell() {
         bgPalette={bgPalette.backgrounds}
         bgId={bgOption.id}
         onBgId={(id) => setEditor((p) => ({ ...p, viewportBgId: id }))}
+        editor={editor}
+        onEditor={(patch) => setEditor((p) => ({ ...p, ...patch }))}
         getPointCount={() => viewerRef.current?.getStats?.()?.pointCount ?? 0}
         onClose={() => setSettingsOpen(false)}
       />

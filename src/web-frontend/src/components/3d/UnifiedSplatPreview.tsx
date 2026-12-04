@@ -117,14 +117,12 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const plyUrl = useMemo(() => getPlyUrl(model?.ply_path, model?.output_dir), [model]);
   const hasPly = !!model?.ply_path;
-  // ★ 2026-11-21：SOG meta v3（新版 SuperSplat 导出）当前 vendor-engine 的 SogParser 不支持，
-  //   硬加载会在 iframe 内抛错并退回“打开文件”落地页（用户观感=点了路径出现文件夹）。
-  //   没有 PLY 时先明确提示去转换，不再盲目加载。
-  const sogV3Unsupported = !hasPly && Number(model?.meta_version || 0) >= 3;
+  // ★ 2026-12-01：SOG meta v3 已由 viewer26 支持（11-21 起版本判定 >=2 走 codebook）。
+  //   v3 的 meta.json + webp 通常只有 PLY 的 1/10（236MB→22MB），预览优先流式，黑屏等待数倍缩短。
+  const preferStream = Number(model?.meta_version || 0) >= 3;
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
-    if (sogV3Unsupported) return '';
     // ★ Hook 已返回含入口的完整路径；解析完成前 base 为空，等待 loading 守卫
     if (!resolvedViewerBase) return '';
     // ★ 2026-10-14 本地预览"半加载"根治（实证 c2b21388）：
@@ -133,10 +131,15 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     //   ② LOD 流式还把 lodRangeMin=Max=lodLevels-1 锁单层（285万=190万L0+95万L1，
     //      只出 190万=67%）。两条路径都"半加载"。fullload=1 ⇒ 全层级 + splatBudget 生效；
     //   ③ budget=16 ⇒ 上限 1600万点，覆盖大模型。
-    //   ④ 已转换 output.ply 的任务直连 PLY（全量点数、与任务行"285.3万点"一致），
-    //     无 PLY（下载中/未转换）才回退 lod-meta/meta 流式渐进加载。
-    const q = 'ministats=true&fullload=1&budget=16';
-    if (hasPly) {
+    //   ④ 已转换 output.ply 的任务默认直连 PLY（全量点数、与任务行"285.3万点"一致）；
+    //      ★ v3 例外：优先 meta.json 流式（体积约 1/10），无 PLY 时也走流式。
+    // ★ 2026-12-01：不再传 ministats=true —— 左下角 Splats/Frame/GPU/VRAM 是调试统计，
+    //   不反映"是否真正出画"（解析失败时仍可能显示点数/显存），且会与页面自绘信息重叠。
+    //   预览健康度以首帧事件 + 画面像素为准（无 ministats 时引擎只在相机/数据变化时出帧）。
+    //   ★ 2026-12-01：带 noui=1 —— 弹框已有自己的复制/刷新/下载/全屏工具条；
+    //     隐藏 iframe 内重复的工具条与 v3 流式下出现的空时间轴（无动画也显示播放/进度 = 无效控件）。
+    const q = 'fullload=1&budget=16&noui=1';
+    if (hasPly && !preferStream) {
       return `${resolvedViewerBase}?content=${encodeURIComponent(plyUrl)}&${q}`;
     }
     // 流式加载：按任务格式选择入口文件
@@ -152,7 +155,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       : '/meta.json';
     const streamUrl = plyUrl.replace('/output.ply', streamFile);
     return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
-  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly, sogV3Unsupported]);
+  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly, preferStream]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
@@ -370,21 +373,6 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
             <LoadingOutlined style={{ fontSize: 32, color: '#667eea' }} />
             <span style={{ fontSize: 13 }}>{tf('渲染引擎解析中...')}</span>
           </div>
-        ) : sogV3Unsupported ? (
-          <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 12, padding: 24 }}>
-            <div style={{ fontSize: 44 }}>🧩</div>
-            <div style={{ fontSize: 16, color: '#fbbf24' }}>该模型为 SOG v3 新格式，当前预览引擎暂不支持</div>
-            <div style={{ fontSize: 13, color: '#999', maxWidth: 520, textAlign: 'center', lineHeight: 1.8 }}>
-              已下载的分片是完整的，只是新版 SOG 需要先转成 PLY 才能预览。
-              请回到列表点该行的「重试转换 PLY」（转换工具已升级），完成后即可正常预览；
-              也可点下方「查看官网」在原站查看。
-            </div>
-            <Space>
-              <Button icon={<InfoCircleOutlined />} onClick={() => window.open(`https://superspl.at/s?id=${model.model_id}`, '_blank')}>
-                {t.viewer.viewOfficial}
-              </Button>
-            </Space>
-          </div>
         ) : loadFailed ? (
           /* ★ 加载失败兜底：入口文件不可达/不完整/格式不支持（.spz 等）——明确告知 + 重试，不黑屏 */
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 16 }}>
@@ -463,17 +451,6 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               <Tooltip title={isFullscreen ? t.viewer.exitFullscreen : t.viewer.enterFullscreen}>
                 <Button type="text" size="small" icon={isFullscreen ? <CompressOutlined /> : <ExpandOutlined />} onClick={handleFullscreen} style={{ color: '#ccc' }} />
               </Tooltip>
-            </div>
-
-            {/* ===== 模型信息浮标 — 左下 ===== */}
-            <div style={{
-              position: 'absolute', bottom: 14, left: 10, padding: '5px 10px',
-              background: 'rgba(0,0,0,0.5)', borderRadius: 6, backdropFilter: 'blur(6px)',
-              zIndex: 100, fontSize: 11, color: '#aaa', lineHeight: 1.5, pointerEvents: 'none',
-            }}>
-              {model.gaussian_count && <div>{t.viewer.gaussianPoints}: {fmtNum(model.gaussian_count)}</div>}
-              {model.compressed_size && <div>{t.viewer.compressed}: {fmtSize(model.compressed_size)}</div>}
-              {model.ply_size && <div>PLY: {fmtSize(model.ply_size)}</div>}
             </div>
           </>
         ) : (

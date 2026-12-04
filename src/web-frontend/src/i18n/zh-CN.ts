@@ -327,6 +327,8 @@ export const zhCN = {
     catAll: '全部',
     catStreaming: '流式',
     catStatic: '静态',
+    loadFailed: '模型列表加载失败',
+    retry: '重试',
     loadingList: '加载模型列表...',
     emptyModels: '暂无模型',
     loading: '加载中...',

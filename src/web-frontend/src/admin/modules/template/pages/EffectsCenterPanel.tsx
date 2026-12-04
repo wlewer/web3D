@@ -6,7 +6,7 @@
  * 只读写声明式档案，不包含任何引擎渲染实现。
  */
 import React from 'react';
-import { App as AntApp, Button, Card, Empty, Input, InputNumber, Modal, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App as AntApp, Button, Card, Empty, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { EffectsProfileDrawer } from '../components/EffectsProfileDrawer';
@@ -50,6 +50,9 @@ interface PatternRow {
   sort?: number | null;
   default_params?: Record<string, unknown>;
   knobs?: unknown[];
+  base?: string | null;
+  is_preset?: boolean;
+  lod?: boolean | null;
 }
 interface AuditRow {
   id: number;
@@ -69,6 +72,13 @@ export const EffectsCenterPanel: React.FC = () => {
   const [patEdit, setPatEdit] = React.useState<PatternRow | null>(null);
   const [patJson, setPatJson] = React.useState('');
   const [patSaving, setPatSaving] = React.useState(false);
+  const [preOpen, setPreOpen] = React.useState(false);
+  const [preLabel, setPreLabel] = React.useState('');
+  const [preKey, setPreKey] = React.useState('');
+  const [preBase, setPreBase] = React.useState('');
+  const [preJson, setPreJson] = React.useState('{}');
+  const [preSort, setPreSort] = React.useState<number | null>(null);
+  const [preSaving, setPreSaving] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [drawerKey, setDrawerKey] = React.useState<string | null>(null);
   const [newOpen, setNewOpen] = React.useState(false);
@@ -130,6 +140,48 @@ export const EffectsCenterPanel: React.FC = () => {
       message.success(tf('图案覆盖已保存（下次打开模型生效）'));
     } catch (e: any) { message.error(String(e?.message || e)); }
   };
+  const openPreset = () => {
+    const base = patterns.find((x) => !x.base);
+    setPreLabel('');
+    setPreKey('preset:');
+    setPreBase(base?.key || '');
+    setPreSort(null);
+    const dflt: Record<string, number> = {};
+    ((base?.knobs || []) as any[]).forEach((k) => { if (k && k.k && typeof k.dflt === 'number') dflt[k.k] = k.dflt; });
+    setPreJson(JSON.stringify(dflt, null, 2));
+    setPreOpen(true);
+  };
+  const pickBase = (key: string) => {
+    setPreBase(key);
+    const b = patterns.find((x) => x.key === key);
+    const dflt: Record<string, number> = {};
+    ((b?.knobs || []) as any[]).forEach((k) => { if (k && k.k && typeof k.dflt === 'number') dflt[k.k] = k.dflt; });
+    setPreJson(JSON.stringify(dflt, null, 2));
+  };
+  const createPreset = async () => {
+    const key = preKey.trim();
+    if (!/^[A-Za-z0-9_:-]{1,64}$/.test(key)) { message.warning(tf('key 只能包含字母/数字/_/-/:，且不超过 64 字符')); return; }
+    if (!preBase) { message.warning(tf('请选择基准算法')); return; }
+    let params: Record<string, unknown>;
+    try { params = JSON.parse(preJson || '{}'); } catch { message.error(tf('JSON 格式不合法')); return; }
+    setPreSaving(true);
+    try {
+      await jfetch('/system/effects/patterns/presets', {
+        method: 'POST',
+        body: JSON.stringify({ key, label: preLabel.trim() || key, base: preBase, default_params: params, enabled: true, sort: preSort }),
+      });
+      message.success(tf('预设已创建（打开模型即出现在图案面板）'));
+      setPreOpen(false);
+      await load();
+    } catch (e: any) { message.error(String(e?.message || e)); } finally { setPreSaving(false); }
+  };
+  const deletePreset = async (key: string) => {
+    try {
+      await jfetch(`/system/effects/patterns/presets/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      message.success(tf('预设已删除'));
+      await load();
+    } catch (e: any) { message.error(String(e?.message || e)); }
+  };
   const openPatParams = (r: PatternRow) => { setPatEdit(r); setPatJson(JSON.stringify(r.default_params || {}, null, 2)); };
   const savePatParams = async () => {
     let obj: Record<string, unknown>;
@@ -140,7 +192,16 @@ export const EffectsCenterPanel: React.FC = () => {
   };
 
   const patternCols = [
-    { title: 'key', dataIndex: 'key', width: 130, render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+    { title: 'key', dataIndex: 'key', width: 170, render: (v: string) => <Typography.Text code>{v}</Typography.Text> },
+    {
+      title: tf('类型'), dataIndex: 'is_preset', width: 76,
+      render: (v: boolean) => (v ? <Tag color="purple">{tf('预设')}</Tag> : <Tag>{tf('内置')}</Tag>),
+    },
+    { title: tf('基准'), dataIndex: 'base', width: 90, render: (v?: string | null) => (v ? <Typography.Text code>{v}</Typography.Text> : '—') },
+    {
+      title: 'LOD', dataIndex: 'lod', width: 70,
+      render: (v?: boolean | null) => (v === true ? <Tag color="green">✓</Tag> : v === false ? <Tag>{tf('降级')}</Tag> : '—'),
+    },
     { title: tf('名称'), dataIndex: 'label', ellipsis: true },
     {
       title: tf('启用'), dataIndex: 'enabled', width: 80,
@@ -164,6 +225,14 @@ export const EffectsCenterPanel: React.FC = () => {
       ),
     },
     { title: tf('旋钮'), width: 70, render: (_: unknown, r: PatternRow) => (r.knobs || []).length },
+    {
+      title: tf('操作'), width: 90,
+      render: (_: unknown, r: PatternRow) => (r.base ? (
+        <Popconfirm title={tf('删除该预设？')} onConfirm={() => void deletePreset(r.key)} okText={tf('删除')} cancelText={tf('取消')}>
+          <Button size="small" danger>{tf('删除')}</Button>
+        </Popconfirm>
+      ) : '—'),
+    },
   ];
 
   const profileCols = [
@@ -227,11 +296,16 @@ export const EffectsCenterPanel: React.FC = () => {
 
       <Card
         size="small"
-        title={tf('图案目录与覆盖（viewer 上报，后台启停/排序/默认参数）')}
-        extra={<Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>{tf('刷新')}</Button>}
+        title={tf('图案目录与覆盖（viewer 上报；后台启停/排序/默认参数/预设扩展）')}
+        extra={(
+          <Space>
+            <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>{tf('刷新')}</Button>
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openPreset}>{tf('新建预设')}</Button>
+          </Space>
+        )}
       >
         <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>
-          {tf('目录由 viewer 自动上报（打开任意模型即同步）。后台只存覆盖，不下发代码；新增图案仍走代码注册。')}
+          {tf('目录由 viewer 自动上报（打开任意模型即同步）。后台可停用/排序/改默认参数；「新建预设」= 选基准算法 + 参数合成新卡片，不改引擎代码即可扩展。')}
         </div>
         <Table
           size="small"
@@ -271,6 +345,45 @@ export const EffectsCenterPanel: React.FC = () => {
           <div>
             <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('名称')}</div>
             <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={tf('例如 夜间展馆')} />
+          </div>
+        </Space>
+      </Modal>
+
+      <Modal
+        title={tf('新建图案预设（基准算法 + 参数）')}
+        open={preOpen}
+        onOk={createPreset}
+        confirmLoading={preSaving}
+        onCancel={() => setPreOpen(false)}
+        okText={tf('创建')}
+        cancelText={tf('取消')}
+        width={560}
+      >
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('名称（面板显示的卡片名）')}</div>
+            <Input value={preLabel} onChange={(e) => setPreLabel(e.target.value)} placeholder="例如 Cherry ripple" />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>key（建议 preset:xxx）</div>
+            <Input value={preKey} onChange={(e) => setPreKey(e.target.value)} placeholder="preset:cherry_ring" />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('基准算法（内置）')}</div>
+            <Select
+              style={{ width: '100%' }}
+              value={preBase || undefined}
+              onChange={(v) => pickBase(v)}
+              options={patterns.filter((x) => !x.base).map((x) => ({ value: x.key, label: `${x.label || x.key}（${x.key}）` }))}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('参数（JSON，键=旋钮名）')}</div>
+            <Input.TextArea rows={6} value={preJson} onChange={(e) => setPreJson(e.target.value)} />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{tf('排序（数字小的靠前，留空=末尾）')}</div>
+            <InputNumber style={{ width: 140 }} value={preSort ?? undefined} onChange={(v) => setPreSort(typeof v === 'number' ? v : null)} />
           </div>
         </Space>
       </Modal>

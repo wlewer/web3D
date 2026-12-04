@@ -867,7 +867,8 @@ const ModelConvertPage: React.FC = () => {
     // ★ 引擎入口与全站一致：动态解析（Hook 已返回含入口的完整路径，解析完成前 base 为空）
     //   不再剥离 /index.html 重拼 —— 对任意引擎入口（index.html / viewer.html / 无尾页）都健壮
     if (!resolvedViewerBase) return '';
-    return `${resolvedViewerBase}?content=${encodeURIComponent(relativeUrl)}&ministats=true`;
+    // ★ 2026-12-01：预览不再带 ministats（左下 Splats/Frame/GPU/VRAM 属调试信息，用户已要求移除）
+    return `${resolvedViewerBase}?content=${encodeURIComponent(relativeUrl)}`;
   };
 
   const handlePreview = (record: ConvertRecord) => {
@@ -1404,21 +1405,12 @@ const ModelConvertPage: React.FC = () => {
     },
   ];
 
-  const viewerUrl = previewRecord ? buildViewerUrl(previewRecord) : '';
-
-  return (
-    <div style={{ padding: '0 12px 24px 12px' }}>
-      {/* ========== 顶部操作条（单行紧凑 + 标题合并） ========== */}
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-        padding: '8px 12px', marginBottom: 10,
-        background: '#fff', borderRadius: 8, border: '1px solid #f0f0f0',
-      }}>
+  /* 顶部操作条：整体并入 UnifiedTable.toolbar（单行卡片，⚙设置列同排） */
+  const convertToolbar = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         {/* 左侧：标题 + 记录数（替代原 UnifiedTable toolbar 行）*/}
         <Space size={6}>
-          <SwapOutlined style={{ color: token.colorPrimary }} />
-          <Text strong style={{ fontSize: 14 }}>{tf('转换记录')}</Text>
-          <Text type="secondary" style={{ fontSize: 11 }}>({records.length} 条)</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>{records.length} 条</Text>
           {(() => {
             const fails = records.filter((r) => r.status === 'failed' || r.status === 'error');
             if (!fails.length && memAvailMb == null) return null;
@@ -1477,7 +1469,7 @@ const ModelConvertPage: React.FC = () => {
 
         {/* 格式：默认流式，直接显示当前值 */}
         <Select value={targetFormat} onChange={handleFormatChange}
-          size="small" style={{ width: 160 }}
+          size="small" style={{ width: 148 }}
           styles={{ popup: { root: { minWidth: 220 } } }}>
           {FORMAT_OPTIONS.map(f => (
             <Option key={f.value} value={f.value}>
@@ -1488,15 +1480,13 @@ const ModelConvertPage: React.FC = () => {
 
         {/* ★ 当前 LOD 转换生效参数（点击标签 → 右侧抽屉显示完整配置表单） */}
         {lodCfg && (
-          <Tooltip title={tf('点击打开抽屉：编辑 LOD 转换参数（chunk 粒度 / 比例 / 超时 / 最小分块 / 设备模式 / 规模分流）')}>
-            <Tag
+          <Tooltip title={tf('LOD 转换参数（chunk 粒度 / 比例 / 超时 / 最小分块 / 设备模式 / 规模分流）')}>
+            <Button
+              size="small"
               icon={<ExperimentOutlined />}
-              color="processing"
-              style={{ cursor: 'pointer', fontSize: 12 }}
               onClick={() => setShowLodDrawer(true)}
-            >
-              LOD 参数 分流={lodCfg.scale_split_enabled ? '开' : '关'} · GPU={lodCfg.gpu_mode || 'auto'} · ⚙ 点击编辑
-            </Tag>
+              aria-label={tf('LOD 转换参数')}
+            />
           </Tooltip>
         )}
 
@@ -1506,31 +1496,40 @@ const ModelConvertPage: React.FC = () => {
           转换 {fileList.length > 0 ? `(${fileList.length})` : ''}
         </Button>
 
-        <div style={{ flex: 1 }} />
+    </div>
+  );
 
-        {/* 右侧次要动作 */}
-        <Button size="small" icon={<DatabaseOutlined />}
-          onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}>{tf('模型库')}</Button>
+  /* 右侧：导入来源 / 内存策略（⚙设置列由 UnifiedTable 固定在最右） */
+  const convertActions = (
+    <>
+      <Button size="small" icon={<DatabaseOutlined />}
+        onClick={() => { setLibraryModalOpen(true); fetchLibraryModels(); }}>{tf('模型库')}</Button>
+      <Tooltip title={tf('本地模型库')}>
         <Button size="small" icon={<FolderOpenOutlined />}
-          onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }}>{tf('本地模型库')}</Button>
+          onClick={() => { setLocalSelectedFile(null); loadLocalDirs(); setLocalPathModal(true); }}>{tf('本地库')}</Button>
+      </Tooltip>
+      <Divider type="vertical" style={{ margin: '0 2px', height: 18 }} />
+      {/* 大文件串行开关：默认开启（防 OOM）；客户点开「暂停串行」后改并行，自行权衡内存风险 */}
+      <Tooltip title={serializeLarge
+        ? '大文件(>50MB)已自动串行，防止内存溢出崩溃。点击可「暂停串行」改为并行'
+        : '已暂停串行：大文件将并行转换，速度更快但可能内存溢出。点击恢复串行'}>
+        <Button
+          size="small"
+          type={serializeLarge ? 'default' : 'primary'}
+          danger={!serializeLarge}
+          icon={<ClockCircleOutlined />}
+          onClick={() => handleToggleSerialize(!serializeLarge)}
+        >
+          {serializeLarge ? '串行防溢出' : '⚡并行模式'}
+        </Button>
+      </Tooltip>
+    </>
+  );
 
-        <Divider type="vertical" style={{ margin: '0 4px', height: 18 }} />
+  const viewerUrl = previewRecord ? buildViewerUrl(previewRecord) : '';
 
-        {/* 大文件串行开关：默认开启（防 OOM）；客户点开「暂停串行」后改并行，自行权衡内存风险 */}
-        <Tooltip title={serializeLarge
-          ? '大文件(>50MB)已自动串行，防止内存溢出崩溃。点击可「暂停串行」改为并行'
-          : '已暂停串行：大文件将并行转换，速度更快但可能内存溢出。点击恢复串行'}>
-          <Button
-            size="small"
-            type={serializeLarge ? 'default' : 'primary'}
-            danger={!serializeLarge}
-            icon={<ClockCircleOutlined />}
-            onClick={() => handleToggleSerialize(!serializeLarge)}
-          >
-            {serializeLarge ? '串行防溢出' : '⚡并行模式'}
-          </Button>
-        </Tooltip>
-      </div>
+  return (
+    <div style={{ padding: '0 12px 24px 12px' }}>
 
       {/* ========== 模型库选择弹窗 ========== */}
       <Modal title={
@@ -1773,6 +1772,9 @@ const ModelConvertPage: React.FC = () => {
 
       <UnifiedTable
         storageKey="admin_model_convert"
+        toolbarCard
+        toolbar={convertToolbar}
+        actions={convertActions}
         size="small"
         rowKey="id"
         columns={columns}

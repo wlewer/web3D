@@ -17,6 +17,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import {fixtureUrl, fixtureDisk, fixtureCamera } from './lib/fixtures.mjs';
 import { resolve } from 'node:path';
 import { devices } from 'playwright-core';
 
@@ -30,7 +31,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fails = [];
 const need = (c, m) => { if (!c) fails.push(m); };
 
-const MF = process.env.MF || '/vrlab-tiles/euro-living/webgpu-tiles.json';
+const MF = process.env.MF || fixtureUrl('gpu');
+const CAM = process.env.CAM || fixtureCamera(MF);
 const DEVICE = process.env.DEVICE || 'iPhone 13';
 const HEADFUL = process.env.HEADFUL === '1';
 
@@ -51,7 +53,7 @@ const errs = [];
 page.on('pageerror', (e) => errs.push(String(e)));
 
 const t0 = Date.now();
-await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=1.35,1.51,4.59,4.49,1.51,-1.72&fov=75&devtier=mobileHigh&t=${Date.now()}`,
+await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=${CAM}&fov=75&devtier=mobileHigh&t=${Date.now()}`,
   { waitUntil: 'domcontentloaded', timeout: 180_000 });
 await page.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 180_000, polling: 200 });
 const readyMs = Date.now() - t0;

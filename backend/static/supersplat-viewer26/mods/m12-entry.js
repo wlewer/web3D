@@ -63,6 +63,7 @@ const loadGsplat = async (app, config, progressCallback) => {
             // ★ 2026-11-11：暴露给后台向导的"旋转工具"（拖动实时转，松手再落库）
             //   角度单位为度（与 setLocalEulerAngles 一致）；读取同样返回度
             window.__wbEntity = entity;
+            window.__wbGridLocalBox = null;   // 换模型：网格局部盒缓存失效
             window.__wbSetModelRotation = (x, y, z) => {
                 try { entity.setLocalEulerAngles(x, y, z); } catch (e) { /* ignore */ }
             };
@@ -81,6 +82,8 @@ const loadGsplat = async (app, config, progressCallback) => {
                     if (Array.isArray(pos) && pos.length === 3) {
                         entity.setLocalPosition(pos[0], pos[1], pos[2]);
                     }
+                    // 姿态改了 ⇒ 网格要跟着落回新的世界地面/中心（仅编辑网格开启时）
+                    if (window.__wbGridOn) { try { window.__wbSetGridVisible(true); } catch (_e2) { /* ignore */ } }
                     return true;
                 } catch (e) { return false; }
             };
@@ -185,28 +188,105 @@ const createApp = async (canvas, config) => {
     //     · 每档在半径 70% 处开始逐顶点 alpha 淡出到 0 ⇒ 看不到边界，也没有白带；
     //     · 顶点色同时承载颜色与 alpha（emissiveVertexColor='rgb' + opacityVertexColor='a'）。
     let _wbGridEntity = null;
+    /**
+     * ★ 2026-11-22：网格必须落在“当前姿态下的世界 AABB”上。
+     *   sceneBound（m10）是**加载时**的 world AABB；用户在第二步拖动/旋转模型后它就是旧值，
+     *   网格会留在原地（用户截图「网格乱跑、没盖住模型」的一种成因）。
+     *   做法：首次把 world AABB 的 8 角反变换回实体局部空间缓存；之后每次重建时再用
+     *   当前 getWorldTransform() 正变换回来 ⇒ 网格中心/地面/尺度始终跟随模型。
+     */
+    function _wbGridWorldBox(sb) {
+        const ent = window.__wbEntity;
+        if (!sb || !sb.center || !sb.halfExtents || !ent) return sb;
+        try {
+            const wtm = ent.getWorldTransform();
+            const corners = (m, c, h) => {
+                let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+                for (let ix = 0; ix < 2; ix++) for (let iy = 0; iy < 2; iy++) for (let iz = 0; iz < 2; iz++) {
+                    const p = m.transformPoint(new Vec3(
+                        c.x + (ix ? h.x : -h.x), c.y + (iy ? h.y : -h.y), c.z + (iz ? h.z : -h.z)
+                    ), new Vec3());
+                    if (p.x < mn[0]) mn[0] = p.x; if (p.x > mx[0]) mx[0] = p.x;
+                    if (p.y < mn[1]) mn[1] = p.y; if (p.y > mx[1]) mx[1] = p.y;
+                    if (p.z < mn[2]) mn[2] = p.z; if (p.z > mx[2]) mx[2] = p.z;
+                }
+                return {
+                    center: { x: (mn[0] + mx[0]) / 2, y: (mn[1] + mx[1]) / 2, z: (mn[2] + mx[2]) / 2 },
+                    halfExtents: { x: (mx[0] - mn[0]) / 2, y: (mx[1] - mn[1]) / 2, z: (mx[2] - mn[2]) / 2 }
+                };
+            };
+            if (!window.__wbGridLocalBox) {
+                window.__wbGridLocalBox = corners(wtm.clone().invert(), sb.center, sb.halfExtents);
+            }
+            const lb = window.__wbGridLocalBox;
+            return corners(wtm, lb.center, lb.halfExtents);
+        } catch (_e) { return sb; }
+    }
+    /**
+     * ★★ 2026-11-22：父页 `wb:grid` 往往早于模型加载完成（向导点开旋转工具即可下发），
+     *   此时 `__wbSceneBound` 还不存在 ⇒ 网格会按默认 1m/180m 建好并**永久留在那儿**
+     *   （用户截图「网格没盖住模型」的第二成因）。这里在包围盒缺席时挂一个低频观察，
+     *   一旦 m10 写入 sceneBound 就按真实足印重建一次；关闭网格/离页自动清理。
+     */
+    let _wbGridWaitTimer = null;
+    let _wbGridWaitSince = 0;
+    function _wbGridStopWatch() {
+        if (_wbGridWaitTimer) { clearInterval(_wbGridWaitTimer); _wbGridWaitTimer = null; }
+    }
+    function _wbGridWatchBound() {
+        if (_wbGridWaitTimer) return;
+        _wbGridWaitSince = performance.now();
+        _wbGridWaitTimer = setInterval(() => {
+            if (!window.__wbGridOn) { _wbGridStopWatch(); return; }
+            if (performance.now() - _wbGridWaitSince > 120000) { _wbGridStopWatch(); return; }
+            const s = window.__wbSceneBound;
+            if (s && s.center && s.halfExtents) {
+                _wbGridStopWatch();
+                try { window.__wbSetGridVisible(true); } catch (_e) { /* ignore */ }
+            }
+        }, 400);
+    }
+    function _wbGridSig(sb) {
+        if (!sb || !sb.center || !sb.halfExtents) return '';
+        return [sb.center.x, sb.center.y, sb.center.z, sb.halfExtents.x, sb.halfExtents.y, sb.halfExtents.z]
+            .map((v) => (Math.round(v * 1000) / 1000)).join(',');
+    }
     window.__wbSetGridVisible = (on) => {
         try {
             if (_wbGridEntity) { _wbGridEntity.destroy(); _wbGridEntity = null; }
             // 编辑模式标志：m10 的 applyCamera 据此放宽远平面（网格不会被 farClip 裁出硬边）
             window.__wbEditGridOn = !!on;
-            if (!on) { window.__wbGridOn = false; return false; }
-            const sb = window.__wbSceneBound;
+            if (!on) { window.__wbGridOn = false; _wbGridStopWatch(); return false; }
+            const _sbRaw = window.__wbSceneBound;
+            // m10 的 sceneBound 若更新过（如 LOD 紧凑化），局部盒缓存必须重取
+            const _sig = _wbGridSig(_sbRaw);
+            if (_sig && window.__wbGridBoundSig !== _sig) {
+                window.__wbGridBoundSig = _sig;
+                window.__wbGridLocalBox = null;
+            }
+            const sb = _wbGridWorldBox(_sbRaw);
             // sceneBound 是 AABB（没有 .min）⇒ 最低点 = center.y - halfExtents.y
             const y0 = (sb && sb.center && sb.halfExtents)
                 ? (sb.center.y - sb.halfExtents.y + 0.002)
                 : 0;
             const cx = Math.round(sb && sb.center ? sb.center.x : 0);
             const cz = Math.round(sb && sb.center ? sb.center.z : 0);
+            // ★★ 2026-11-22 自适应尺度：旧网格半径写死 44/100/180m，几百米~公里的
+            //   大场景只盖住一小块（用户截图实证）。这里按包围盒半对角线放大：
+            //   · 用半对角线（不是 max(hx,hz)）⇒ 模型任意偏航旋转后仍在圆内；
+            //   · 外圈 180×s ≥ 1.125×半对角线 ⇒ 网格完整涵盖模型；
+            //   · 小模型（≤320m 半对角）s=1，保持原 1m/5m/25m 十年层观感。
+            const he = (sb && sb.halfExtents) || null;
+            const foot = he ? Math.hypot(Math.abs(he.x), Math.abs(he.z)) : 0;
+            const gs = foot > 0 ? Math.max(1, foot / 160) : 1;
             const pos = [];
             const col = [];
             const idx = [];
-            // 一条线按 sub 米分段，逐顶点算径向淡出（超过 70% 半径后线性淡到 0）
+            // 一条线按 sub 米分段，逐顶点算径向淡出（超过 fade0 后线性淡到 0）
             // 颜色在顶点上直接给出"实际亮度"（不透明度用抖动实现，见材质处）；alpha 只承载径向淡出
-            const emit = (x1, z1, x2, z2, rgb, k, R, sub) => {
+            const emit = (x1, z1, x2, z2, rgb, k, R, sub, fade0) => {
                 const len = Math.hypot(x2 - x1, z2 - z1);
                 const n = Math.max(1, Math.ceil(len / sub));
-                const fade0 = R * 0.55;
                 let prev = -1;
                 for (let i = 0; i <= n; i++) {
                     const t = i / n;
@@ -226,23 +306,28 @@ const createApp = async (canvas, config) => {
                 }
             };
             const bands = [
-                { step: 1, R: 44, rgb: [0.68, 0.73, 0.80], k: 0.52, sub: 2 },
-                { step: 5, R: 100, rgb: [0.74, 0.79, 0.86], k: 0.56, sub: 10 },
-                { step: 25, R: 180, rgb: [0.80, 0.85, 0.92], k: 0.60, sub: 25 }
+                { step: 1 * gs, R: 44 * gs, rgb: [0.68, 0.73, 0.80], k: 0.52, sub: 2 * gs },
+                { step: 5 * gs, R: 100 * gs, rgb: [0.74, 0.79, 0.86], k: 0.56, sub: 10 * gs },
+                { step: 25 * gs, R: 180 * gs, rgb: [0.80, 0.85, 0.92], k: 0.60, sub: 25 * gs }
             ];
+            // 淡出起点：至少要盖到模型足印（否则外圈还没到模型边缘就消失了），
+            // 但不超过本圈半径的 92%（保住"看不到硬边界"的原始设计）。
+            const fadeStart = (R) => Math.min(R * 0.92, Math.max(R * 0.55, foot * 0.9));
             for (let k = 0; k < bands.length; k++) {
                 const bd = bands[k];
                 const n = Math.floor(bd.R / bd.step);
+                const fd = fadeStart(bd.R);
                 for (let i = -n; i <= n; i++) {
                     if (i === 0) continue; // 主轴单独用彩色线画
                     const off = i * bd.step;
-                    emit(cx - bd.R, cz + off, cx + bd.R, cz + off, bd.rgb, bd.k, bd.R, bd.sub);
-                    emit(cx + off, cz - bd.R, cx + off, cz + bd.R, bd.rgb, bd.k, bd.R, bd.sub);
+                    emit(cx - bd.R, cz + off, cx + bd.R, cz + off, bd.rgb, bd.k, bd.R, bd.sub, fd);
+                    emit(cx + off, cz - bd.R, cx + off, cz + bd.R, bd.rgb, bd.k, bd.R, bd.sub, fd);
                 }
             }
             // 红 X / 蓝 Z 轴：穿过模型中心，端点同样淡出，不会在画面里突然断头
-            emit(cx - 200, cz, cx + 200, cz, [0.96, 0.30, 0.30], 1.0, 200, 20);
-            emit(cx, cz - 200, cx, cz + 200, [0.32, 0.54, 1.0], 1.0, 200, 20);
+            const axR = 200 * gs, axSub = 20 * gs, axFade = fadeStart(axR);
+            emit(cx - axR, cz, cx + axR, cz, [0.96, 0.30, 0.30], 1.0, axR, axSub, axFade);
+            emit(cx, cz - axR, cx, cz + axR, [0.32, 0.54, 1.0], 1.0, axR, axSub, axFade);
 
             const mesh = new Mesh(app.graphicsDevice);
             mesh.clear(true, false);
@@ -278,9 +363,12 @@ const createApp = async (canvas, config) => {
             _wbGridEntity = ent;
             window.__wbGridOn = true;
             window.__wbGridInfo = {
-                unit: 1, majorEvery: 5, extent: 180, y: y0,
-                bands: bands.map(b => ({ step: b.step, extent: b.R }))
+                unit: +gs.toFixed(3), majorEvery: 5,
+                extent: Math.round(180 * gs), footprint: Math.round(foot), y: y0,
+                bands: bands.map(b => ({ step: +b.step.toFixed(3), extent: Math.round(b.R) }))
             };
+            // 包围盒缺席 ⇒ 先按默认网格顶上，等 m10 写入真实 AABB 后自动重建
+            if (!(foot > 0)) _wbGridWatchBound(); else _wbGridStopWatch();
             return true;
         } catch (err) {
             console.log('[wb-grid] failed', err);
@@ -383,6 +471,8 @@ const createApp = async (canvas, config) => {
                     }, '*');
                 } catch (_e) { /* ignore */ }
             }
+            // 拖拽结束 ⇒ 模型世界 AABB 变了，网格（若开着）跟着重算
+            if (window.__wbGridOn) { try { window.__wbSetGridVisible(true); } catch (_e3) { /* ignore */ } }
         });
         return g;
     };
@@ -985,6 +1075,16 @@ const main = async (canvas, settingsJson, config) => {
         const _icWasEnabled = _ic?.enabled;
         if (_ic)
             _ic.enabled = false;
+        // ★ 2026-11-19：先等"单击对焦+推进"的 280ms 缓动落定（最多 900ms）。
+        //   否则快照读的是动画中途姿态、而 captureFrame 渲染的是落定姿态 ⇒ 海报与
+        //   camera_params 不同源，重开就是"海报好好的、模型糊成一团"。
+        try {
+            const _t0 = Date.now();
+            // pending = 延迟/拾取未完成；animating = 缓动未结束。两者都等，最多 2600ms。
+            while ((window.__wbFocusPending || window.__wbFocusAnimating) && Date.now() - _t0 < 2600) {
+                await new Promise((r) => setTimeout(r, 30));
+            }
+        } catch (_e) { /* ignore */ }
         // 1. 在禁用输入的同一同步块内读取相机状态——保证是用户点击保存那一瞬间的相机
         const cam = viewer.cameraManager.camera;
         const _snapObj = captureCameraState(viewer.cameraManager, global.state);
@@ -1000,6 +1100,35 @@ const main = async (canvas, settingsJson, config) => {
                 ? (2 * Math.atan(Math.tan((cam.fov * Math.PI) / 360)) / _aspect) * (180 / Math.PI)
                 : cam.fov;
         } catch (_e) { /* 取不到画布/相机就只存 fov（旧口径） */ }
+        // ★ 2026-11-25 保存机位合理性检查（只告警、不拦截）：
+        //   轨道枢轴 = 相机位置 + 前向×distance。若枢轴落在内容包围盒外 0.5 个对角，
+        //   或距盒心 > 1.2 个对角，说明镜头对着空处（用户在别处摆好镜头再回来保存的典型后果）。
+        //   消费端（上传向导）弹提示让用户先「自动取景」，避免把这类机位写进库当作开场画面。
+        //   内景模型枢轴天然在盒内，不会误报（历史上按 r=d/halfLen 拦截曾误杀内景，已否决）。
+        try {
+            const _sbx = window.__wbSceneBound;
+            const _ent2 = (global && global.camera) || (_app && _app.root.findByName('camera'));
+            const _fw = _ent2 && _ent2.forward;
+            if (_sbx && _sbx.center && _sbx.halfExtents && _fw && cam.distance > 0) {
+                const _c = _sbx.center, _h = _sbx.halfExtents;
+                const _px = cam.position.x + _fw.x * cam.distance;
+                const _py = cam.position.y + _fw.y * cam.distance;
+                const _pz = cam.position.z + _fw.z * cam.distance;
+                const _diag = 2 * Math.sqrt(_h.x * _h.x + _h.y * _h.y + _h.z * _h.z);
+                const _dx = _px - _c.x, _dy = _py - _c.y, _dz = _pz - _c.z;
+                const _outside = Math.abs(_dx) > _h.x + 0.5 * _diag
+                    || Math.abs(_dy) > _h.y + 0.5 * _diag
+                    || Math.abs(_dz) > _h.z + 0.5 * _diag;
+                const _far = Math.sqrt(_dx * _dx + _dy * _dy + _dz * _dz) > 1.2 * _diag;
+                if (_diag > 0.001 && (_outside || _far)) {
+                    window.parent.postMessage('camera-warn:' + JSON.stringify({
+                        reason: _far ? 'pivot-far-from-content' : 'pivot-outside-content',
+                        diag: +_diag.toFixed(2),
+                        offset: +Math.sqrt(_dx * _dx + _dy * _dy + _dz * _dz).toFixed(2),
+                    }), '*');
+                }
+            }
+        } catch (_e) { /* 取不到包围盒/前向就不检查：保存流程不因此失败 */ }
         const snapshot = JSON.stringify(_snapObj);
         let dataUrl = '';
         // 2. 防御性保存相机完整位姿 + FOV
@@ -1095,6 +1224,9 @@ const main = async (canvas, settingsJson, config) => {
     let pickMode = false;
     let pickOnce = false; // 单次拾取后自动退出
     // ★ E2：把拾取到的世界法线转换为「模型局部法线」（方向向量），供前端按表面朝向倾斜 pin（真实贴墙）。
+    // ★ 2026-11-15：worldNormalToLocal 返回数组（给 postMessage 用），但内部事件
+    //   orbitTarget:set 的消费方 m09 会 normal.clone() ⇒ 必须转成 Vec3，否则单击聚焦抛错、光圈完全不动。
+    const normalToVec3 = (n) => (n ? new Vec3(n[0], n[1], n[2]) : null);
     const worldNormalToLocal = (wn) => {
         try {
             const me = viewer.modelEntity;
@@ -1136,18 +1268,40 @@ const main = async (canvas, settingsJson, config) => {
             //   超时 1.2s 放弃精准拾取、落到包围盒级结果（镜头先动起来），后台预热
             //   （见 pickAt 分支 __wbPickWarm）建树完成后恢复精准命中。
             const picker = viewer.picker;
-            if (!fast && picker && typeof picker.pickSurface === 'function') {
+            // ★ 2026-11-15：对齐官方顺序 —— 官方点击链是 collision.queryRay → picker.pickSurface。
+            //   有碰撞体时先走碰撞（体素表面最稳）；无碰撞体（本项目的 LOD/streaming 花园、展览等）
+            //   才在这里直接 splat 拾取，避免落到 AABB 盒面（光圈悬空）。
+            const hasCollision = !!(viewer.collision && typeof viewer.collision.queryRay === 'function');
+            if (!hasCollision && picker && typeof picker.pickSurface === 'function' && !window.__wbPickSlow) {
+                const pickTimeout = fast ? 450 : 1200;
+                const _pt0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
                 const hit = await Promise.race([
                     Promise.resolve(picker.pickSurface(nx, ny)),
-                    new Promise((res) => setTimeout(() => res(null), 1200)),
+                    new Promise((res) => setTimeout(() => res(null), pickTimeout)),
                 ]);
+                // ★ 超大点云首调建树会同步阻塞（实测 500K~1000 万点 1.7~3.4s）：
+                //   首调虽然慢，但建树完成后后续点击只有几百毫秒 ⇒ **不能一慢就永久关掉精准拾取**。
+                //   只在「阻塞很久且仍没拿到结果」或「连续两次 >2.5s」时降级，避免每次点击都卡死。
+                const _ptMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - _pt0;
+                if (_ptMs > 2500 && !hit) {
+                    window.__wbPickSlow = true;
+                    console.warn('[m12] ⚠️ splat 拾取阻塞 ' + Math.round(_ptMs) + 'ms 且未返回 ⇒ 本会话导航改用 AABB 内容中心');
+                } else if (_ptMs > 2500) {
+                    window.__wbPickSlowN = (window.__wbPickSlowN || 0) + 1;
+                    if (window.__wbPickSlowN >= 2) {
+                        window.__wbPickSlow = true;
+                        console.warn('[m12] ⚠️ splat 拾取连续 ' + window.__wbPickSlowN + ' 次 >2.5s ⇒ 降级为 AABB 内容中心');
+                    }
+                }
                 if (hit && hit.position && hit.position.x !== undefined) {
                     // pickSurface 返回世界坐标；当前 viewer 无 modelEntity，父页面 modelWorld 为单位阵，直接当局部坐标用
                     const pos = new Vec3(hit.position.x, hit.position.y, hit.position.z);
                     // ★ E2：回传模型局部法线（用于前端按墙面法线倾斜 logo/海报，真实贴墙）
                     const normal = hit.normal ? worldNormalToLocal(hit.normal) : null;
-                    window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
-                    return { position: pos, normal };
+                    // fast 为纯内部导航用途，不向父页广播（避免污染标注拾取链路）
+                    if (!fast)
+                        window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
+                    return { position: pos, normal: normal ? normalToVec3(normal) : null };
                 }
             }
 
@@ -1168,7 +1322,7 @@ const main = async (canvas, settingsJson, config) => {
                             const normal = h.normal ? worldNormalToLocal(h.normal) : null;
                             if (!fast)
                                 window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
-                            return { position: pos, normal };
+                            return { position: pos, normal: normal ? normalToVec3(normal) : null };
                         }
                     } catch (e) { /* 回退失败继续 */ }
                 }
@@ -1195,7 +1349,7 @@ const main = async (canvas, settingsJson, config) => {
                             const normal = h.normal ? worldNormalToLocal(h.normal) : null;
                             if (!fast)
                                 window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
-                            return { position: pos, normal };
+                            return { position: pos, normal: normal ? normalToVec3(normal) : null };
                         }
                     } catch (e) { /* 回退失败继续 */ }
                 }
@@ -1222,6 +1376,23 @@ const main = async (canvas, settingsJson, config) => {
                 }
             }
             if (!hit) {
+                // ★ 2026-11-15：碰撞未命中（有碰撞体但射线打空/体素未就绪）时，按官方顺序先尝试
+                //   splat 表面，再退 AABB。否则会直接落到盒面/盒心，点击位置与真实表面对不上。
+                if (picker && typeof picker.pickSurface === 'function' && !window.__wbPickSlow) {
+                    try {
+                        const h = await Promise.race([
+                            Promise.resolve(picker.pickSurface(nx, ny)),
+                            new Promise((res) => setTimeout(() => res(null), fast ? 450 : 1200)),
+                        ]);
+                        if (h && h.position && h.position.x !== undefined) {
+                            const pos = new Vec3(h.position.x, h.position.y, h.position.z);
+                            const normal = h.normal ? worldNormalToLocal(h.normal) : null;
+                            if (!fast)
+                                window.parent.postMessage({ type: 'pick:result', position: [pos.x, pos.y, pos.z], normal }, '*');
+                            return { position: pos, normal: normal ? normalToVec3(normal) : null };
+                        }
+                    } catch (_e) { /* fail-soft 继续 AABB */ }
+                }
                 // ★ 修「部分模型(巨石阵等)单击/双击无效」：m10 仅给全局 window.__wbSceneBound
                 //   赋值，某些模型/路径下 viewer.sceneBound 为 undefined ⇒ 降级链被跳过 ⇒ 命中恒 null。
                 //   优先 viewer.sceneBound，缺失时回退全局（m10 在 octree 路径捕获，必有效）。
@@ -1270,28 +1441,18 @@ const main = async (canvas, settingsJson, config) => {
                         }
                     }
                     if (ok && Number.isFinite(tmax) && tmax >= Math.max(tmin, 0)) {
-                        // 相机在盒内时 tmin<0：取「射线到盒心的最近点」作为目标深度（落在模型内部），
-                        // 否则取进入面。避免把目标点落到相机自己身上（t=0）或盒的远端背面。
-                        let t;
-                        if (tmin > 0) {
-                            t = tmin;
-                        }
-                        else {
-                            // 盒心缺失时用 min/max 中点（用世界原点当盒心会把目标点拉到错误深度）
-                            const ctr = sb.center || {
-                                x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2, z: (lo.z + hi.z) / 2,
-                            };
-                            t = (ctr.x - o[0]) * d[0] + (ctr.y - o[1]) * d[1] + (ctr.z - o[2]) * d[2];
-                            // ★ 2026-11-04 修复「环绕退化成原地摇头」（用户实测：无碰撞体模型点击后
-                            //   光圈贴着相机、轨道半径≈0，左右只摇镜头）：
-                            //   盒心在射线**背后**时 t≤0，旧代码 Math.max(0,…) 会把目标钳到 t=0
-                            //   ⇒ 命中点 = 相机自身 ⇒ orbitTarget 把枢纽设在相机上 ⇒ 半径 0。
-                            //   改为取 **出口面 tmax**（相机在盒内时 tmax = 正对着的那面墙/天花板），
-                            //   保证目标点永远落在场景尺度上、且在视线前方。
-                            //   有碰撞体的模型走 queryRay 命中真实表面，根本进不到这里 ⇒ 互不影响。
-                            if (!(t > 1e-3)) t = tmax;
-                            t = Math.min(t, tmax);
-                        }
+                        // ★ 2026-11-15（用户实锤"光圈一直在空中悬空、进不到最里面"）：
+                        //   旧逻辑相机在盒外时取 tmin = **盒进入面** ⇒ 目标点落在场景外层空气里，
+                        //   每次点击都停在同一张"看不见的墙"上，永远深入不到房子内部。
+                        //   改为取「射线与内容中心的最近点」（夹在盒内）：目标落在场景内部，
+                        //   至少能围着实际内容转；有 splat 拾取时上面已返回真实表面点，走不到这里。
+                        const ctr = sb.center || {
+                            x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2, z: (lo.z + hi.z) / 2,
+                        };
+                        const tCenter = (ctr.x - o[0]) * d[0] + (ctr.y - o[1]) * d[1] + (ctr.z - o[2]) * d[2];
+                        const tLow = Math.max(tmin, 0) + 1e-3;
+                        let t = Math.min(Math.max(tCenter, tLow), tmax);
+                        if (!(t > 1e-3)) t = tmax;
                         hit = { point: new Vec3(o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t) };
                     }
                 }
@@ -1313,7 +1474,7 @@ const main = async (canvas, settingsJson, config) => {
                             const normal2 = h2.normal ? worldNormalToLocal(h2.normal) : null;
                             if (!fast)
                                 window.parent.postMessage({ type: 'pick:result', position: [pos2.x, pos2.y, pos2.z], normal: normal2 }, '*');
-                            return { position: pos2, normal: normal2 };
+                            return { position: pos2, normal: normal2 ? normalToVec3(normal2) : null };
                         }
                     } catch (e) { /* fail-soft 落回 null */ }
                 }
@@ -1778,15 +1939,31 @@ const main = async (canvas, settingsJson, config) => {
             //     不要再用 r 值在这里二次拦截。
             if (msgContent) {
                 try {
+                    // ★★ 2026-11-24 最新机位：带完整角度/距离/FOV 时走与 URL ?camera= 同效的适配
+                    const _c = msgContent.camera;
+                    const _cm = viewer.cameraManager;
+                    if (_c && Array.isArray(_c.angles) && _c.angles.length >= 3
+                        && typeof _c.distance === 'number' && isFinite(_c.distance) && _c.distance > 0
+                        && _cm && _cm.camera && Array.isArray(_c.position)) {
+                        _cm.camera.position.set(_c.position[0] || 0, _c.position[1] || 0, _c.position[2] || 0);
+                        _cm.camera.angles.set(_c.angles[0] || 0, _c.angles[1] || 0, _c.angles[2] || 0);
+                        _cm.camera.distance = _c.distance;
+                        const _f = (typeof _c.vfov === 'number' && isFinite(_c.vfov)) ? _c.vfov
+                            : (typeof _c.fov === 'number' && isFinite(_c.fov) ? _c.fov : null);
+                        if (_f) _cm.camera.fov = _f;
+                        _cm.snap();
+                        console.log('[engine] ✅ 最新机位（角度/距离/FOV）已应用');
+                        return;
+                    }
                     const pos = new Vec3(msgContent.position?.[0] ?? 0, msgContent.position?.[1] ?? 0, msgContent.position?.[2] ?? 0);
                     const target = new Vec3(msgContent.target?.[0] ?? 0, msgContent.target?.[1] ?? 0, msgContent.target?.[2] ?? 0);
                     viewer.cameraManager.camera.look(pos, target);
                     viewer.cameraManager.snap();
-                    // ★ 2026-10-29 枢纽对齐模型中心：父页 target 来自 overlay 机位（可能就是
-                    //   保存的旧枢纽），不纠正则「环绕像飞行」在此复现。只改 distance，构图不动。
-                    if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
-                        alignOrbitPivotToScene(viewer.cameraManager, viewer.sceneBound || window.__wbSceneBound);
-                    }
+                    // ★ 2026-11-28：显式 restore-camera 的 fallback 分支也不做枢纽对齐。
+                    //   alignOrbitPivotToScene 在视轴偏离 sceneBound 中心时会 cam.look(中心)，
+                    //   塔山公园实测保存镜头 [0.66,0.48,1.04]/d0.77 在 L3 被改成 yaw75.5/d2.28，
+                    //   表现为“模型突然跳一下”。机位/朝向必须原样尊重。
+                    console.log('[engine] restore-camera fallback：保留保存机位，不做 pivot 对齐');
                 }
                 catch { /* ignore */ }
             }
@@ -2273,6 +2450,9 @@ const main = async (canvas, settingsJson, config) => {
     window.__wbGlobal = () => viewer.global;
     // ★ __wbCamMgr：CameraManager 句柄（m08 双击「orbit 内飞近」走 flyTo；只读转发）
     window.__wbCamMgr = () => viewer.cameraManager;
+    // ★ __wbPicker：splat 表面拾取器句柄（只读，验收/排障用）。直调 pickSurface 可绕过
+    //   doPick 的降级链，量出"真实表面点"与最终落点的偏差（深度是否贴面）。
+    window.__wbPicker = () => viewer.picker;
     // ★ __wbCollision：碰撞体句柄（只读，验收/排障用）。__wbPickAt 未命中时会走 1.2s
     //   pickSurface 兜底 ⇒ 网格扫描一次几十秒；直查 queryRay/querySurfaceNormal 可同步量停距。
     window.__wbCollision = () => viewer.collision;

@@ -15,6 +15,7 @@ import {
 } from '@dnd-kit/core';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { devKnowledgeApi } from './api';
+import { ChangeGatePanel } from './ChangeGatePanel';
 import { formatDate, KIND_LABELS, PRIORITY_LABELS, STAGES } from './constants';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
 import { FeatureCatalogModal } from './FeatureClosure';
@@ -227,6 +228,7 @@ function KanbanColumn({ stage, items, onOpen }: {
 export function DevKnowledgePage() {
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+  const viewMode = searchParams.get('view') === 'gate' ? 'gate' : 'knowledge';
   const featureKey = searchParams.get('feature') || '';
   const requestedProjectId = searchParams.get('project') || '';
   const requestedItemId = searchParams.get('item') || '';
@@ -269,21 +271,22 @@ export function DevKnowledgePage() {
     finally { setLoading(false); }
   }, [projectId, featureKey, tagId, query, onlyMine, message]);
 
-  useEffect(() => { void loadProjects(); }, [loadProjects]);
+  useEffect(() => { if (viewMode === 'knowledge') void loadProjects(); }, [loadProjects, viewMode]);
   useEffect(() => { setSelectedId(requestedItemId); }, [requestedItemId]);
   useEffect(() => {
-    if (!requestedProjectId || featureKey || !projects.length) return;
+    if (viewMode === 'gate' || !requestedProjectId || featureKey || !projects.length) return;
     if (!projects.some((project) => project.id === requestedProjectId)) return;
     setProjectId(requestedProjectId);
     setTagId('all');
     setSelectedId('');
-  }, [requestedProjectId, featureKey, projects]);
+  }, [requestedProjectId, featureKey, projects, viewMode]);
   useEffect(() => {
+    if (viewMode === 'gate') return;
     const timer = window.setTimeout(() => { void loadData(); }, query ? 250 : 0);
     return () => window.clearTimeout(timer);
-  }, [loadData, query]);
+  }, [loadData, query, viewMode]);
   useEffect(() => {
-    if (!featureKey || !projects.length) return;
+    if (viewMode === 'gate' || !featureKey || !projects.length) return;
     let active = true;
     void devKnowledgeApi.features().then((data) => {
       if (!active) return;
@@ -298,6 +301,18 @@ export function DevKnowledgePage() {
   const closeFeatureCatalog = () => {
     setFeatureModal(false);
     if (featureKey && !requestedItemId) setSearchParams({});
+  };
+
+  const switchView = (next: 'knowledge' | 'gate') => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'gate') {
+      params.set('view', 'gate');
+      params.delete('feature');
+      params.delete('item');
+    } else {
+      params.delete('view');
+    }
+    setSearchParams(params);
   };
 
   const onFeaturesSynced = async (result: FeatureSyncResult) => {
@@ -367,6 +382,29 @@ export function DevKnowledgePage() {
     { title: '更新', dataIndex: 'updated_at', width: 120, render: (value: string) => formatDate(value) },
   ];
 
+  if (viewMode === 'gate') {
+    return (
+      <div className="devkb-page">
+        <style>{`
+          .devkb-page{display:flex;flex-direction:column;gap:10px;min-width:0}
+          .devkb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;background:#fff;border:1px solid #edf0f5;border-radius:10px}
+          .devkb-search{width:260px}
+          .devkb-empty{background:#fff;border:1px solid #edf0f5;border-radius:10px;padding:56px 20px}
+          @media(max-width:1100px){.devkb-search{width:220px}}
+        `}</style>
+        <div className="devkb-toolbar">
+          <Radio.Group value="gate" onChange={(event) => switchView(event.target.value as 'knowledge' | 'gate')}>
+            <Radio.Button value="knowledge">经验闭环</Radio.Button>
+            <Radio.Button value="gate">变更闸门</Radio.Button>
+          </Radio.Group>
+          <span style={{ flex: 1 }} />
+          <Text type="secondary">本地文件为真源；后台只读投影，关闭/复核仍由 CLI 完成</Text>
+        </div>
+        <ChangeGatePanel />
+      </div>
+    );
+  }
+
   return (
     <div className="devkb-page">
       <style>{`
@@ -396,6 +434,10 @@ export function DevKnowledgePage() {
       `}</style>
 
       <div className="devkb-toolbar">
+        <Radio.Group value="knowledge" onChange={(event) => switchView(event.target.value as 'knowledge' | 'gate')}>
+          <Radio.Button value="knowledge">经验闭环</Radio.Button>
+          <Radio.Button value="gate">变更闸门</Radio.Button>
+        </Radio.Group>
         <Select
           value={projectId || undefined}
           placeholder="选择项目"

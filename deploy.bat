@@ -1,5 +1,8 @@
 @echo off
 chcp 65001 >nul
+
+REM Unblock delivery scripts so Windows stops warning "unknown publisher" next time
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$r='%~dp0'; Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(bat|cmd|ps1|exe|msi|zip)$' } | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 REM =====================================================================
 REM Web3D offline one-click deploy script (Mode B: image tars + prebuilt dist, no source)
 REM

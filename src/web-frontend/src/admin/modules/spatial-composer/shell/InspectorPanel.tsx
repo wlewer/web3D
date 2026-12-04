@@ -37,6 +37,10 @@ interface Props {
   onFlipRoom?: () => void;
   onResetRoomOrientation?: () => void;
   onResetToModelCamera?: () => void;
+  /** ★ 2026-11-27 默认机位（展厅入口视角）：记录当前 / 回到 / 清除 */
+  onRecordDefaultCamera?: () => void;
+  onGotoDefaultCamera?: () => void;
+  onClearDefaultCamera?: () => void;
   /** ★ 右栏页签化（2026-11-09）：'base' 只显示底模信息；'overview' 只显示场景概览 */
   section?: 'all' | 'base' | 'overview';
 }
@@ -52,7 +56,7 @@ const ACTION_LABEL: Record<PanelClickAction, string> = {
   focusWaypoint: '镜头飞到航点',
 };
 
-export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWaypointPose, onDeleteWaypoint, onTestInteraction, roomLocked = true, onToggleRoomLock, onPickRoom, onFlipRoom, onResetRoomOrientation, onResetToModelCamera, section = 'all' }: Props) {
+export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWaypointPose, onDeleteWaypoint, onTestInteraction, roomLocked = true, onToggleRoomLock, onPickRoom, onFlipRoom, onResetRoomOrientation, onResetToModelCamera, onRecordDefaultCamera, onGotoDefaultCamera, onClearDefaultCamera, section = 'all' }: Props) {
   const { doc, selected, updateAlias, removeInstance, updatePanel, removePanel, commit } = useComposer();
   const panel = selectedPanelId ? doc.panels.find((p) => p.id === selectedPanelId) ?? null : null;
   const base = doc.room?.model;
@@ -108,6 +112,34 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
               </div>
             </div>
           ))}
+          <div className="sp-field" key="wp-dwell">
+            <label>{tf('停留（秒，留空=继承全局）')}</label>
+            <input
+              className="sp-input" type="number" min={0} max={600} step={0.5}
+              key={`wp-dwell-${wp.id}`}
+              defaultValue={typeof wp.dwellMs === 'number' ? +(wp.dwellMs / 1000).toFixed(1) : ''}
+              onBlur={(e) => {
+                const raw = e.target.value.trim();
+                const v = Number(raw);
+                patchWp({ dwellMs: raw && Number.isFinite(v) ? Math.round(Math.max(0, Math.min(600, v)) * 1000) : undefined });
+              }}
+              onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+            />
+          </div>
+          <div className="sp-field" key="wp-fov">
+            <label>{tf('视野 FOV（度，留空=继承）')}</label>
+            <input
+              className="sp-input" type="number" min={10} max={120} step={1}
+              key={`wp-fov-${wp.id}`}
+              defaultValue={typeof wp.fov === 'number' ? wp.fov : ''}
+              onBlur={(e) => {
+                const raw = e.target.value.trim();
+                const v = Number(raw);
+                patchWp({ fov: raw && Number.isFinite(v) ? Math.max(10, Math.min(120, v)) : undefined });
+              }}
+              onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+            />
+          </div>
           <p className="sp-coord__hint" title={tf('数值可精确修正；画布上「巡航编辑」里点/拖数字牌也可粗调（Shift+拖 = 调高度）。')}>
             {tf('画布「巡航编辑」可点/拖数字牌（Shift=高度）。')}
           </p>
@@ -139,10 +171,7 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
       <>
         <div className="sp-prop">
           <div className="sp-prop__t">{tf('对象')}</div>
-          <div className="sp-field">
-            <label>{tf('类型')}</label>
-            <input className="sp-input" value="商品实例（MESH / GAUSSIAN）" readOnly />
-          </div>
+          <div className="sp-kv"><span>{tf('类型')}</span><b>商品实例（MESH / GAUSSIAN）</b></div>
           <div className="sp-field">
             <label>{tf('别名')}</label>
             <input
@@ -236,10 +265,40 @@ export function InspectorPanel({ selectedPanelId, waypointId = null, onUpdateWay
         <div className="sp-kv"><span>{tf('文件')}</span><b title={base?.url || ''} style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {base ? decodeURIComponent((base.url.split('?')[0].split('/').pop() as string) || '') : '—'}
         </b></div>
+        {/* ★ 2026-11-28 布局收敛（底模页曾出现两个同级蓝色主按钮）：
+            「换底模」属于底模本身，紧跟在文件行后面，已有底模时降为次级按钮；
+            「记录默认机位」是这一页真正的主操作，单独成段（与「方向与机位」同档小标题）。 */}
         {onPickRoom && (
-          <button className="sp-btn" style={{ marginTop: 8 }} onClick={onPickRoom}>
+          <button
+            className={`sp-btn${base ? ' sp-btn--ghost' : ''}`}
+            style={{ marginTop: 8 }}
+            onClick={onPickRoom}
+          >
             {base ? tf('更换底模') : tf('从模型库选择底模')}
           </button>
+        )}
+        {onRecordDefaultCamera && (
+          <div style={{ marginTop: 10 }}>
+            {/* 状态并进分组标题：省一行 KV —— 1280×720 下原布局底模页超出 24px，
+                最后一行概览被裁且无可见滚动条（实测）。 */}
+            <div className="sp-prop__t" style={{ fontSize: 12, opacity: .8 }}>
+              {tf('默认机位')}
+              <span className="sp-hint" style={{ fontWeight: 400, marginLeft: 6 }}>
+                {doc.room?.defaultCamera ? tf('已记录 · 观众进入时使用') : tf('自动取景')}
+              </span>
+            </div>
+            <button className="sp-btn" style={{ marginTop: 6 }} disabled={!base} onClick={onRecordDefaultCamera}>
+              {tf('记录当前视角为默认机位')}
+            </button>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 6 }}>
+              <button className="sp-btn sp-btn--ghost" style={{ height: 30, fontSize: 12 }} disabled={!doc.room?.defaultCamera} onClick={onGotoDefaultCamera}>
+                {tf('回到默认机位')}
+              </button>
+              <button className="sp-btn sp-btn--ghost" style={{ height: 30, fontSize: 12 }} disabled={!doc.room?.defaultCamera} onClick={onClearDefaultCamera}>
+                {tf('清除（自动取景）')}
+              </button>
+            </div>
+          </div>
         )}
         {base && (
           <div style={{ marginTop: 12 }}>
@@ -364,13 +423,11 @@ function PanelInspector({
 
   return (
     <>
-      {/* ① 对象 */}
-      <div className="sp-prop" data-tab="content">
+      {/* ① 对象（变换块由壳层 SpatialCoords 置顶，这里只留身份/挂载） */}
+      <div className="sp-prop" data-tab="object">
         <div className="sp-prop__t">{tf('对象')}</div>
-        <div className="sp-field">
-          <label>{tf('类型')}</label>
-          <input className="sp-input" value={`${PANEL_LABEL[panel.component] || panel.component} · PANEL`} readOnly />
-        </div>
+        {/* ★ 2026-11-26 布局规范：只读信息用 KV 行（不再伪装成输入框），可编辑的才占一整行 */}
+        <div className="sp-kv"><span>{tf('类型')}</span><b>{`${PANEL_LABEL[panel.component] || panel.component} · PANEL`}</b></div>
         <div className="sp-field">
           <label>{tf('标题')}</label>
           <input
@@ -389,7 +446,7 @@ function PanelInspector({
         <div className="sp-prop" data-tab="content">
           <div className="sp-prop__t">{isWeb ? '网页地址（整块 iframe）' : isVideo ? '视频源' : '海报图片'}</div>
           <div className="sp-field">
-            <label>{isVideo ? '视频地址（mp4 / HLS 直链）' : '图片地址（JPG / PNG）'}</label>
+            <label>{isVideo ? '视频地址（mp4 / HLS 直链）' : '图片地址（JPG / PNG / WebP，≤2MB）'}</label>
             <input
               className="sp-input"
               value={resource}
@@ -409,12 +466,30 @@ function PanelInspector({
               {uploading ? '上传中…' : `上传本地${isVideo ? '视频' : '图片'}`}
               <input
                 type="file"
-                accept={isVideo ? 'video/mp4,video/webm,video/quicktime' : 'image/*'}
+                accept={isVideo ? 'video/mp4,video/webm' : 'image/png,image/jpeg,image/webp'}
                 style={{ display: 'none' }}
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
                   e.target.value = '';
                   if (!f) return;
+                  // ★ 2026-11-26：先判类型/大小再发请求 —— GIF 在贴片纹理里只会定格首帧，后端也会 400；
+                  //   此前是「全局拦截器弹后端 detail」+「本地 catch 再弹一条」两条错误提示。
+                  const okImage = /^image\/(png|jpeg|webp)$/i.test(f.type);
+                  const okVideo = /^video\/(mp4|webm)$/i.test(f.type);
+                  if (isVideo ? !okVideo : !okImage) {
+                    message.warning(
+                      isVideo
+                        ? '仅支持 MP4 / WebM 视频（MOV 等请先转码）'
+                        : /^image\/gif$/i.test(f.type)
+                          ? '海报不支持 GIF 动图（贴片纹理只会显示首帧）：请用 PNG / JPEG / WebP，或改用「视频面板」'
+                          : `仅支持 PNG / JPEG / WebP 图片（收到 ${f.type || '未知类型'}）`,
+                    );
+                    return;
+                  }
+                  if (isVideo ? f.size > 200 * 1024 * 1024 : f.size > 2 * 1024 * 1024) {
+                    message.warning(isVideo ? '视频不能超过 200MB' : '图片不能超过 2MB：请压缩后再上传');
+                    return;
+                  }
                   setUploading(true);
                   try {
                     const url = isVideo ? await uploadNoteVideo(f) : await uploadNoteImage(f);
@@ -422,7 +497,10 @@ function PanelInspector({
                     onPatch({ binding: { ...panel.binding, resource: url } });
                     message.success(`已上传并应用（${(f.size / 1024 / 1024).toFixed(1)} MB）`);
                   } catch (err) {
-                    message.error(`上传失败：${err instanceof Error ? err.message : String(err)}`);
+                    // 4xx/5xx 的 detail 已由全局拦截器提示，这里只补「网络/无响应」类错误，避免双弹窗
+                    if (!(err as { response?: unknown })?.response) {
+                      message.error(`上传失败：${err instanceof Error ? err.message : String(err)}`);
+                    }
                   } finally {
                     setUploading(false);
                   }
@@ -603,40 +681,46 @@ function PanelInspector({
             </p>
           )}
           <div className="sp-field" style={{ display: panel.binding?.datasourceId ? undefined : 'none' }}>
-            <label>{tf('字段（显示名 / 数据路径 / 单位）')}</label>
+            <label>{tf('字段（显示名 · 单位 · 数据路径）')}</label>
             {(panel.binding?.fields ?? []).map((f, i) => (
-              <div className="sp-row" key={`${panel.id}-f${i}`} style={{ gap: 6, marginBottom: 6 }}>
+              <div
+                key={`${panel.id}-f${i}`}
+                style={{ border: '1px solid var(--sp-line)', borderRadius: 8, padding: 8, marginBottom: 8 }}
+              >
+                <div className="sp-row" style={{ gap: 6 }}>
+                  <input
+                    className="sp-input" style={{ flex: 1 }}
+                    defaultValue={f.label} placeholder={tf('显示名')}
+                    onBlur={(e) => {
+                      const fields = (panel.binding?.fields ?? []).map((x, j) => (j === i ? { ...x, label: e.target.value.trim() || x.label } : x));
+                      onPatch({ binding: { ...panel.binding, fields } });
+                    }}
+                  />
+                  <input
+                    className="sp-input" style={{ width: 54, flex: 'none' }}
+                    defaultValue={f.unit ?? ''} placeholder={tf('单位')}
+                    onBlur={(e) => {
+                      const fields = (panel.binding?.fields ?? []).map((x, j) => (j === i ? { ...x, unit: e.target.value.trim() || undefined } : x));
+                      onPatch({ binding: { ...panel.binding, fields } });
+                    }}
+                  />
+                  <button
+                    className="sp-mini sp-mini--danger" title={tf('删除该字段')} aria-label={tf('删除该字段')}
+                    onClick={() => {
+                      const fields = (panel.binding?.fields ?? []).filter((_, j) => j !== i);
+                      onPatch({ binding: { ...panel.binding, fields } });
+                    }}
+                  >×</button>
+                </div>
                 <input
-                  className="sp-input" style={{ flex: 1 }}
-                  defaultValue={f.label} placeholder={tf('显示名')}
-                  onBlur={(e) => {
-                    const fields = (panel.binding?.fields ?? []).map((x, j) => (j === i ? { ...x, label: e.target.value.trim() || x.label } : x));
-                    onPatch({ binding: { ...panel.binding, fields } });
-                  }}
-                />
-                <input
-                  className="sp-input" style={{ flex: 1.3 }}
+                  className="sp-input" style={{ marginTop: 6 }}
                   defaultValue={f.path} placeholder="$.value"
+                  title={tf('数据路径（如 $.value / $.items[0].temp）')}
                   onBlur={(e) => {
                     const fields = (panel.binding?.fields ?? []).map((x, j) => (j === i ? { ...x, path: e.target.value.trim() } : x));
                     onPatch({ binding: { ...panel.binding, fields } });
                   }}
                 />
-                <input
-                  className="sp-input" style={{ width: 54, flex: 'none' }}
-                  defaultValue={f.unit ?? ''} placeholder={tf('单位')}
-                  onBlur={(e) => {
-                    const fields = (panel.binding?.fields ?? []).map((x, j) => (j === i ? { ...x, unit: e.target.value.trim() || undefined } : x));
-                    onPatch({ binding: { ...panel.binding, fields } });
-                  }}
-                />
-                <button
-                  className="sp-mini sp-mini--danger" title={tf('删除该字段')} aria-label={tf('删除该字段')}
-                  onClick={() => {
-                    const fields = (panel.binding?.fields ?? []).filter((_, j) => j !== i);
-                    onPatch({ binding: { ...panel.binding, fields } });
-                  }}
-                >×</button>
               </div>
             ))}
             <button

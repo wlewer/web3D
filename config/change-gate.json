@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "defaultTier": "L2",
+  "tiers": {
+    "L0": {
+      "paths": ["docs/**", "**/*.md", "**/*.txt"]
+    },
+    "L1": {
+      "paths": [
+        "src/web-frontend/src/components/**",
+        "src/web-frontend/src/hooks/**",
+        "src/web-frontend/src/utils/**",
+        "backend/app/services/**",
+        "scripts/**",
+        "tests/**"
+      ]
+    },
+    "L2": {
+      "paths": [
+        "src/web-frontend/src/admin/**",
+        "backend/app/api/**",
+        "backend/app/schemas/**",
+        "mobile-apps/**",
+        "config/**"
+      ]
+    },
+    "L3": {
+      "paths": [
+        "**/SceneCanvas.tsx",
+        "**/Base3DViewer*",
+        "backend/app/models/**",
+        "backend/app/services/scene_manifest.py",
+        "backend/app/services/collision_convert.py",
+        "backend/app/services/lod_*",
+        "backend/app/services/model_convert*",
+        "backend/app/services/opensplat*",
+        "backend/app/api/v1/auth.py",
+        "backend/app/core/security.py",
+        "src/web-frontend/src/viewer26/**",
+        "src/web-frontend/src/components/3d/viewer26/**"
+      ]
+    }
+  },
+  "gates": {
+    "typecheck": {
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "timeoutMs": 420000
+    },
+    "guard:editor": {
+      "cmd": "npm run guard:editor",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "guard:editor-manip": {
+      "cmd": "npm run guard:editor-manip",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "guard:official": {
+      "cmd": "npm run guard:official",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "guard:showcase-ui": {
+      "cmd": "npm run guard:showcase-ui",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "guard:lod-policy": {
+      "cmd": "npm run guard:lod-policy",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "guard:collision-claims": {
+      "cmd": "npm run guard:collision-claims",
+      "cwd": ".",
+      "timeoutMs": 180000
+    },
+    "verify:v26-camera": {
+      "cmd": "npm run verify:v26-camera",
+      "cwd": ".",
+      "timeoutMs": 300000
+    },
+    "verify:v26-all": {
+      "cmd": "npm run verify:v26-all",
+      "cwd": ".",
+      "timeoutMs": 1800000
+    }
+  },
+  "tierGates": {
+    "L0": [],
+    "L1": ["typecheck"],
+    "L2": ["typecheck", "guard:editor"],
+    "L3": ["typecheck", "guard:official", "verify:v26-camera"]
+  },
+  "requireBaseline": ["L1", "L2", "L3"],
+  "requireReview": ["L2", "L3"],
+  "reviewerNotOwner": ["L2", "L3"],
+  "scopeIgnore": [
+    "**/*.lock",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    ".change-gate/**",
+    "docs/04-开发文档/change-evidence/**"
+  ],
+  "staleHours": 48,
+  "openTooLongHours": {
+    "L1": 72,
+    "L2": 168,
+    "L3": 168
+  },
+  "scopeDrift": "fail",
+  "commitTrailer": "Change-Gate",
+  "commitAudit": {
+    "enabled": true,
+    "trailerSince": "2026-11-28",
+    "lookbackDays": 7
+  },
+  "hooks": {
+    "enforce": "warn",
+    "install": false
+  },
+  "backend": {
+    "syncTaskCode": "change_gate_sync",
+    "auditTaskCode": "change_gate_audit",
+    "remotePush": false
+  }
+}

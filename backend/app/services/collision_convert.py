@@ -4749,6 +4749,14 @@ async def _stream_then_collision(relay: list) -> None:
     from app.services.auto_convert import _lod_task
     for _mid, _abs, _expect, _name in relay:
         try:
+            # ★ 2026-11-23：用户提交碰撞体 = 明确要这条链路跑完。若该模型之前被标过
+            #   「暂不转换 LOD」（上传向导的暂不转换），这里清掉标记，否则服务重启后
+            #   接力任务会被永久跳过 ⇒ 碰撞体再也生不出来（海报/碰撞必须自动生成，不受 LOD 开关影响）。
+            try:
+                from app.api.v1.model_convert import _set_lod_deferred
+                await _set_lod_deferred(_mid, False)
+            except Exception as _de:  # noqa: BLE001
+                logger.debug(f"[collision] 清「暂不转换」标记跳过（{_name}）: {_de}")
             await _lod_task(_mid, _abs, _expect)
         except Exception as e:  # noqa: BLE001 —— 单个模型失败不影响后续模型
             logger.warning(f"[collision] 接力转流式异常（{_name}）: {e}")

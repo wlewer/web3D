@@ -93,6 +93,8 @@ export const LegacyPage: React.FC<LegacyPageProps> = ({ pageComponent, onNavigat
     pageConfig: config,
     // ★ 菜单级引擎选配：页面组件调用 resolveViewer({ menuEngine }) 使菜单版本生效
     menuEngine,
+    // ★ 菜单 id：L1-L4 特效档案的菜单级覆盖解析（viewer 通过 wbeffmenu 透传）
+    menuId: navItem?.id,
   };
 
   return (

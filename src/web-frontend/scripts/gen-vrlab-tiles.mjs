@@ -51,12 +51,12 @@ const srcAbs = resolve(IN);
 let plyPath = srcAbs;
 if (!/\.ply$/i.test(srcAbs)) {
   plyPath = join(WORK, 'src.ply');
-  st([srcAbs, plyPath, '--max-workers=0'], `转 PLY：${IN}`);
+  st([srcAbs, plyPath, '--max-workers=0', '-w'], `转 PLY：${IN}`);
 }
 
 // ② PLY → Streamed SOG（空间分块）
 const lodsPath = join(WORK, 'lod-meta.json');
-st([plyPath, lodsPath, `--lod-chunk-count=${CHUNK}`, `--lod-chunk-extent=${EXTENT}`, `--lod-chunk-min=${MIN}`, '--max-workers=0'], `空间分块（${CHUNK}K/块，${EXTENT}m）`);
+st([plyPath, lodsPath, `--lod-chunk-count=${CHUNK}`, `--lod-chunk-extent=${EXTENT}`, `--lod-chunk-min=${MIN}`, '--max-workers=0', '-w'], `空间分块（${CHUNK}K/块，${EXTENT}m）`);
 
 const lods = JSON.parse(readFileSync(lodsPath, 'utf8'));
 const files = lods.filenames || [];

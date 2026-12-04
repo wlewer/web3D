@@ -311,20 +311,26 @@ class NavInteraction {
         }
     }
     async _focusPickedPosition(offsetX, offsetY) {
-        const global = this._global;
-        if (!global || global.state.cameraMode !== 'orbit') {
-            console.debug('[m08] focus 跳过（mode!=orbit）', global?.state?.cameraMode);
-            return;
-        }
-        console.debug('[m08] focus 拾取中', offsetX, offsetY);
-        const request = ++this._targetPickRequest;
-        const target = await this._pickSceneTarget(offsetX, offsetY, true); // ★ 单击聚焦=镜头导航 ⇒ fast
-        console.debug('[m08] focus 拾取结果', target ? ('命中 normal=' + (target.normal ? '有' : 'null')) : '未命中', 'req有效=', request === this._targetPickRequest);
-        if (target && request === this._targetPickRequest && this._global?.state.cameraMode === 'orbit') {
-            const { events } = this._global;
-            events.fire('orbitTarget:set', target.position, target.normal);
-            events.fire('pick', target.position);
-            console.debug('[m08] 已 fire orbitTarget:set + pick ⇒', target.position.x.toFixed(2), target.position.y.toFixed(2), target.position.z.toFixed(2));
+        // ★ 2026-11-19：__wbFocusPending 覆盖"延迟 230ms + 拾取 1.2s"整段，
+        //   截图流程据此等待——否则用户"点一下立刻拍"会拍到旧姿态（海报/机位不同源）。
+        try {
+            const global = this._global;
+            if (!global || global.state.cameraMode !== 'orbit') {
+                console.debug('[m08] focus 跳过（mode!=orbit）', global?.state?.cameraMode);
+                return;
+            }
+            console.debug('[m08] focus 拾取中', offsetX, offsetY);
+            const request = ++this._targetPickRequest;
+            const target = await this._pickSceneTarget(offsetX, offsetY, true); // ★ 单击聚焦=镜头导航 ⇒ fast
+            console.debug('[m08] focus 拾取结果', target ? ('命中 normal=' + (target.normal ? '有' : 'null')) : '未命中', 'req有效=', request === this._targetPickRequest);
+            if (target && request === this._targetPickRequest && this._global?.state.cameraMode === 'orbit') {
+                const { events } = this._global;
+                events.fire('orbitTarget:set', target.position, target.normal);
+                events.fire('pick', target.position);
+                console.debug('[m08] 已 fire orbitTarget:set + pick ⇒', target.position.x.toFixed(2), target.position.y.toFixed(2), target.position.z.toFixed(2));
+            }
+        } finally {
+            try { window.__wbFocusPending = false; } catch (_e) { /* ignore */ }
         }
     }
     _onPointerDown = (event) => {
@@ -398,7 +404,12 @@ class NavInteraction {
                     this._flyToPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY, event);
                 }
                 else if (state.cameraMode === 'orbit') {
-                    this._focusPickedPosition(this._lastPointerOffsetX, this._lastPointerOffsetY);
+                    // ★ 2026-11-19：延迟 230ms 再对焦——双击会先来两次 pointerup，
+                    //   若立即执行"单击推进"就会先 zoom 两次再飞。dblclick 会取消这个挂起任务。
+                    const _ox = this._lastPointerOffsetX, _oy = this._lastPointerOffsetY;
+                    clearTimeout(this._orbitClickTimer);
+                    try { window.__wbFocusPending = true; } catch (_e) { /* ignore */ }
+                    this._orbitClickTimer = setTimeout(() => this._focusPickedPosition(_ox, _oy), 230);
                 }
             }
         }
@@ -414,23 +425,34 @@ class NavInteraction {
         if (!(event instanceof MouseEvent))
             return;
         const { events, state } = global;
-        // ★ 2026-11-06 对齐官方（实测 superspl.at 当前线上 bundle）：
-        //   双击在 walk ⇒ navigateTo(×2)；在 orbit/fly ⇒ 只发 `pick` + `orbitTarget:set`。
-        //   官方**没有**"双击飞近"，也不因双击切模式——单击/双击效果一致。
-        //   （此前 2026-10-07 的"orbit 内飞近"与"fly 双击切 orbit"都属自研偏离，已撤掉。）
+        // ★ 2026-11-19（产品口径，用户实锤）：环绕模式下双击**不换工具**——仍以点位为
+        //   环绕中心（与单击同语义）；只有飞行模式双击才切回环绕（pick 内部置 orbit）。
+        //   官方 bundle 的 _onInputEvent 是「orbit ⇒ 切 fly 飞过去」，但真机交互上
+        //   用户明确要求环绕态双击保持环绕工具（walk 仍保留官方"切 fly 走过去"）。
+        //   同时取消挂起的单击对焦，避免双击先对焦两次。
+        clearTimeout(this._orbitClickTimer);
+        try { window.__wbFocusPending = false; } catch (_e) { /* ignore */ }
         const request = ++this._targetPickRequest;
         const target = await this._pickSceneTarget(event.offsetX, event.offsetY, true);
         if (!target || request !== this._targetPickRequest)
             return;
         const currentMode = this._global?.state.cameraMode;
-        if (currentMode === 'walk') {
+        if (currentMode === 'fly') {
+            // 飞行模式双击 ⇒ 切回环绕并对准点位（pick 的 handler 置 cameraMode='orbit'）
+            events.fire('pick', target.position);
+            events.fire('orbitTarget:set', target.position, target.normal);
+        }
+        else if (currentMode === 'walk') {
+            // 步行模式保留官方：切飞行并走过去（walk 有碰撞，不会穿墙）
             if (!state.gamingControls) {
-                events.fire('navigateTo', target.position, target.normal, 2);
+                state.cameraMode = 'fly';
+                events.fire('navigateTo', target.position, target.normal, computeClickSpeedMul(event, 'fly'));
             }
         }
         else {
-            events.fire('pick', target.position);
+            // 环绕模式双击 ⇒ 仍用环绕工具：把枢轴放到点击点上并推进到该点（不换模式）
             events.fire('orbitTarget:set', target.position, target.normal);
+            events.fire('pick', target.position);
         }
     };
     _onMobileTap = () => {

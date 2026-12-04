@@ -1,0 +1,218 @@
+# 生成高斯界面与 OpenSplat 引擎升级规范
+
+> 版本：v1.0（2026-11-24）
+> 适用对象：HONGYANG（`dev-one` 分支）/ 项目维护者
+> 关联文档：[外部开发者功能提交与合并规范](外部开发者功能提交与合并规范.md)（提交流程、模块自包含、禁止入库清单等仍以该文档为准）
+
+---
+
+## 一、背景
+
+### 1.1 现状（2026-11-24 实测）
+
+| 项 | 现状 |
+|---|---|
+| 前端页面 | `/admin/opensplat/generation` 三页签（生成 / 模型列表 / 日志），CPU/GPU 切换、默认 7000 步、AI 三层（图片筛选 / 收敛早停 / 参数顾问）、断点续训、迭代精修 |
+| 训练链路 | `backend/app/api/v1/generation.py` → `vendors/openSplat/train_pipeline.py` → Docker 镜像 `colmap:cpu` + `opensplat:cpu` |
+| 引擎版本 | 上游基线 2025-02-01（1b7dd07）+ 本侧 P0 补丁 2026-08-14（0af473d），此后未升级 |
+| 上游最新 | 仓库已迁移至 `WebODM/OpenSplat`，最新提交 2026-11-23；我们**落后 101 个提交 / 149 个文件** |
+| 运行环境 | **Docker Desktop 于 2026-08-31 被卸载**；最后一次成功训练 2026-08-13；2026-08-28、10-16 两次失败均为"连不上 docker API" |
+
+> 结论：本地训练目前**不可运行**（缺 Docker 引擎）。升级/恢复训练前必须先恢复构建环境。
+
+### 1.2 本次目标
+
+1. 引擎升级到 `WebODM/OpenSplat main`，同时**保住现有训练功能零退化**（这是第一优先级，不是"顺便升级"）；
+2. 明确职责范围与改动界限，避免升级波及主框架与既定训练契约；
+3. 用可验收的数据闭环（A/B + 回归），不达标即回退。
+
+---
+
+## 二、升级价值（为什么值得做）
+
+| 上游能力 | 时间 | 对我们的价值 | 验收方式 |
+|---|---|---|---|
+| **2D masks**（`masks/` 目录自动识别，`--no-masks` 关闭） | 2026-08 | 与既有"抠图"能力直接对接；背景不参与 SfM 与训练，物体边缘/细节显著改善 | 同一场景开/关 mask 各训一次，对比物体边缘与 PSNR |
+| **.rad / .spz 直出**（按 `-o` 扩展名） | 2026-08 | .rad 即 PlayCanvas/SuperSplat 生态压缩格式，可省掉 PLY→转换 链路；.spz 为 Niantic 压缩格式 | 产出 .rad 后 viewer 实测加载/对比体积 |
+| **tile-bin 溢出崩溃修复 + 压缩图片内存缓存** | 2026-09 | 直接对症 CPU 训练的 SIGKILL/OOM（当前靠 `--shm-size 8g` 硬扛） | 峰值内存、退出码、`dmesg`/日志无 137 |
+| **剔除无可见点相机** | 2026-09 | 采集构图差（空拍/遮挡）时训练更稳 | 坏图混入场景的鲁棒性回归 |
+| **`--max-gaussians` 硬上限** | 2026-08 | CPU 训练防 OOM 的确定性闸门 | 与不限流对比，超限时正常收尾不崩 |
+| **`--densify-from/until`、`--loss-thresh`、`--no-edge-guidance`** | 2026-08 | 分裂窗口/重要性判定可控，CPU 可省算力 | 耗时不增、画质不降 |
+| `--center`、`--output-cameras`、ZIP 输入、OpenMVG/ODX 读取 | 2025~2026 | 管线便利性与数据源扩展 | 冒烟即可 |
+| GPU 生态（cu124、ROCm 6.3/6.4/7.0、RTX 5090 sm_120、Metal 修复） | 2025~2026 | 将来上 GPU 服务器不被卡 | 有 GPU 环境时另行验收 |
+
+**必须保留的本侧独有能力**（已核实上游没有，丢失即视为退化）：
+
+| 补丁 | 作用 | 反证方法 |
+|---|---|---|
+| Mip 2D 抗锯齿（`rasterizer/gsplat-cpu/gsplat_cpu.cpp`） | CPU 光栅化抗锯齿，抑制远处闪烁/摩尔纹 | `grep -c mip gsplat_cpu.cpp` > 0 |
+| NaN 防护 / best checkpoint / 优化器状态重置（`model.cpp`、`opensplat.cpp`） | CPU 优化器数值稳定性、自动选最优存档 | `grep -ci isnan model.cpp` > 0 且 eval 钩子在 |
+
+> 注意：上游 CPU 光栅器与训练主循环已大幅重写，P0 补丁必须**重放**到新代码上，不能直接 `git cherry-pick` 了事。
+
+---
+
+## 三、职责范围（硬性）
+
+### 3.1 开发者（HONGYANG / `dev-one`）
+
+自本规范起，**只负责以下两类更新**，其余模块一律不提：
+
+| 范围 | 路径 |
+|---|---|
+| ① 录制界面（orbit-capture） | `src/web-frontend/src/admin/modules/hongyang/orbit-capture/**` |
+| ② 生成高斯界面（前端） | `src/web-frontend/src/admin/modules/opensplat/**` |
+| ③ 引擎升级（本次专项） | `vendors/openSplat/`（见 §5.1 允许改动范围） |
+
+### 3.2 维护者（项目侧）
+
+| 范围 | 路径 |
+|---|---|
+| 生成后端 API | `backend/app/api/v1/generation.py`（请求/响应契约、轮询、错误语义） |
+| 训练编排 | `vendors/openSplat/train_pipeline.py`（调用参数、阶段快照、断点恢复、进度解析） |
+| AI 智能层 | `vendors/openSplat/ai/**`（早停 / 参数顾问 / 图片筛选 / 预处理） |
+| 平台其他 | 数据库表、菜单、其他 admin 模块、首页/展厅、认证、上传向导、LOD/碰撞 |
+
+### 3.3 跨边界规则
+
+需要改动对方范围时：**先提说明（PR 描述或 Issue），维护者确认后再动**；不允许"顺手改了"。
+
+---
+
+## 四、改动界限（红线清单）
+
+### 4.1 本次升级期间禁止
+
+1. 修改 `generation.py` 的请求/响应字段名、轮询路径、错误语义；
+2. **覆盖** `train_pipeline.py` 与 `ai/**`（如确需修改，提交 patch + 改动理由，由维护者合并）；
+3. 修改数据库表结构、菜单定义、其他 admin 模块、首页/展厅；
+4. 删除 / 重命名既有文件、镜像 tag、产物命名；
+5. 以"降画质 / 降档位 / 关功能"作为修复手段（修不好就带证据交回，不做降级）；
+6. 引入新的运行时依赖（除引擎自身要求外），如有须在交付说明中提前声明并经确认。
+
+### 4.2 允许
+
+1. `vendors/openSplat` 的 C++ 源码升级与 P0 补丁重放；
+2. `vendors/openSplat/Dockerfile.cpu` 内部调整（**镜像 tag 保持 `opensplat:cpu` 不变**）；
+3. `modules/opensplat` 前端的交互、布局、文案、i18n；
+4. 新增可选 UI（如 mask 开关、.rad 输出选项），**默认关闭**，不改变既有默认行为。
+
+---
+
+## 五、接口契约（升级前后必须一致）
+
+### 5.1 镜像与调用
+
+| 契约 | 要求 |
+|---|---|
+| 镜像 tag | `colmap:cpu`、`opensplat:cpu`（不得改名/加后缀） |
+| 容器名 | `opensplat_<uid>`（取消/清理逻辑依赖，见 `experimental.py`） |
+| 运行参数 | `--shm-size 8g`、`-v` 挂载、`-e OMP_NUM_THREADS/MKL_NUM_THREADS/OPENBLAS_NUM_THREADS/TORCH_NUM_THREADS` |
+| 退出语义 | 失败非 0 退出 + stderr 可读错误；禁止静默产出占位模型 |
+
+### 5.2 CLI 参数兼容对照（关键）
+
+**上游仍保留（可直接用）**：
+`-i/--input`、`-o/--output`、`-n/--num-iters`、`--save-every`、`--resume`、`--val`、`--val-image`、`--val-render`、`--cpu`、`--sh-degree`、`--sh-degree-interval`、`--ssim-weight`、`--refine-every`、`--downscale-factor`、`--num-downscales`
+
+**上游已删除（继续传会直接报错退出，必须逐项处理）**：
+
+| 旧参数 | 我们的用法 | 处理要求 |
+|---|---|---|
+| `--warmup-length` | 续训立即允许分裂（=0） | 映射到 `--densify-from`，语义变化需 A/B 说明 |
+| `--densify-grad-thresh` | 精修捕捉弱梯度（0.0001） | 上游改为 `--loss-thresh` / 边缘引导机制，需给替代方案或明确废弃并说明画质影响 |
+| `--reset-alpha-every` | 周期性重置 opacity | 上游无直接替代，需 A/B 评估后给结论 |
+| `--split-screen-size` / `--stop-screen-size-at` | 按屏幕占比分裂糊斑 | 上游无直接替代，同上 |
+
+> 原则：**任何"没有替代"的参数，不允许静默丢弃**。交付说明里逐条写清"映射到哪个新参数 / 或废弃 + 画质实测结论"，维护者确认后才算通过。
+
+**新增可用（按需接入）**：`--max-gaussians`、`--densify-from`、`--densify-until`、`--loss-thresh`、`--no-edge-guidance`、`--no-masks`、`--center`、`--output-cameras`、`--resolution-schedule`
+
+### 5.3 产物与日志契约（train_pipeline 依赖，不得变更）
+
+| 契约 | 说明 |
+|---|---|
+| 最终产物 | `<uid>.ply`（放在挂载的 `/out`） |
+| 周期检查点 | `<uid>_<step>.ply`（正则 `_(\d+)\.ply` 解析，断点恢复依赖） |
+| PLY 头注释 | 保留 `Generated by opensplat at iteration N`（续训/源步数判定依赖） |
+| 进度输出 | stdout 保留 `PROGRESS=` 行格式（后端解析驱动进度条） |
+| 输出位置 | 行为需与现有挂载一致：产物写入 `/out`，不外溢到 `/data` 之外 |
+
+---
+
+## 六、交付物清单（引擎升级）
+
+1. **分支**：Gitee `kk357924266/OpenSplat` 仓库新分支 `upgrade/main-2026-11`
+   - 基于 `WebODM/OpenSplat main`（2b90bb4）
+   - 重放 P0 三件套（Mip 2D / NaN+best checkpoint / opt-state reset）
+   - **不要动该仓的 `main` 分支**（保留开源原样），PR 目标为内部 `dev` 分支
+2. **P0 反证输出**：`grep -c mip rasterizer/gsplat-cpu/gsplat_cpu.cpp`、`grep -ci isnan model.cpp` 的终端输出
+3. **构建证据**：`docker build` 成功日志；镜像 `opensplat:cpu` 可启动
+4. **冒烟数据表**（同一场景 7000 步，与 2026-08-13 基线对比）：
+
+   | 指标 | 基线（2026-08-13） | 升级后 | 判定阈值 |
+   |---|---|---|---|
+   | PSNR / 视觉质量 | （记录实测值） | （记录实测值） | ≥ 基线 −0.2 dB，且无明显 floaters 增加 |
+   | 训练耗时 | （记录实测值） | （记录实测值） | ≤ 基线 +10% |
+   | 峰值内存 | （记录实测值） | （记录实测值） | ≤ 基线 |
+   | 高斯数 | （记录实测值） | （记录实测值） | 同级数量级，不塌不炸 |
+
+5. **参数映射说明表**：§5.2 中 5 个被删参数逐条给出"映射 / 废弃 + 依据"
+6. **变更说明**：新增/删除能力、构建方式变化（libtorch / OpenCV / C++ 标准）
+
+> 前置条件：构建机器必须有可用的 Docker（本机 Docker 已于 2026-08-31 卸载）。若开发者使用其他机器构建，需在交付说明中写明构建环境（OS / libtorch 版本 / 镜像 tar 产出方式）。
+
+---
+
+## 七、验收闸门（维护者执行，任一不过即回退）
+
+1. **参数对账**：`train_pipeline.py` 发出的全部 CLI 参数在上游均可解析（无未知参数退出）；
+2. **P0 反证**：mip / isnan / best-checkpoint 钩子存在且生效；
+3. **构建与启动**：镜像构建成功、容器可跑；
+4. **A/B 四项指标**：PSNR / 耗时 / 峰值内存 / 高斯数，按 §6.4 阈值判定；
+5. **链路回归**：初训 → 断点续训 → 迭代精修 → 检查点恢复，四条路径全部跑通；
+6. **页面 E2E**：`/admin/opensplat/generation` 上传 → 训练 → 进度 → 预览 → 精修，前端进度条/阶段/日志正常。
+
+---
+
+## 八、排期与提交
+
+| 阶段 | 内容 | 归属 |
+|---|---|---|
+| P0 | 恢复 Docker 环境；`train_pipeline` 增加 docker 预检（缺失时给中文明确提示） | 维护者 |
+| P1 | 引擎升级分支 + P0 补丁重放 + 构建 | 开发者 |
+| P2 | 参数映射改造（§5.2）；masks 接入（抠图产物 → `masks/`）；`.rad` 直出试点（默认关） | 维护者 + 开发者前端配合 |
+| P3 | A/B 实测与验收切换 | 维护者 |
+
+提交仍按《外部开发者功能提交与合并规范》执行（PR 制、`feat(<模块>): … [AUTHOR]`、模块自包含）。本次涉及两个仓库，分别提 PR：
+
+1. 主仓（Gitee `web3D`）：前端 `modules/opensplat` 改动 → 目标 `dev`；
+2. 引擎仓（Gitee `OpenSplat`）：`upgrade/main-2026-11` → 目标 `dev`。
+
+---
+
+## 九、回退方案
+
+| 层 | 回退动作 |
+|---|---|
+| 引擎 | 重建前先 `docker tag opensplat:cpu opensplat:cpu-old`；不达标时切回旧 tag，源码回到 `0af473d` |
+| 前端 | 使用 `.backups/` 快照或 `git revert` 对应合并提交 |
+| 数据 | 训练产物（PLY/meta）格式不变，历史模型继续可用，无需迁移 |
+
+---
+
+## 十、附录：职责边界示意
+
+```
+web3D/
+├── backend/app/api/v1/generation.py          ← 维护者（契约，冻结尾于升级）
+├── vendors/openSplat/
+│   ├── train_pipeline.py                     ← 维护者（开发者只提 patch）
+│   ├── ai/**                                 ← 维护者（禁止覆盖）
+│   ├── Dockerfile.cpu                        ← 开发者（tag 固定 opensplat:cpu）
+│   └── *.cpp / rasterizer/**                 ← 开发者（升级 + P0 重放）
+└── src/web-frontend/src/admin/modules/
+    ├── hongyang/orbit-capture/**             ← 开发者（录制界面）
+    ├── opensplat/**                          ← 开发者（生成高斯界面）
+    └── 其他模块                                ← 维护者（开发者不得触碰）
+```

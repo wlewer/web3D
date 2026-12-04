@@ -68,8 +68,16 @@
     //      没有观赏价值」。12s 下限保住 L1 微尘→L2 填充→L3 上色→L4 接管的完整观感；
     //      上限 15s→45s 同步放宽（慢网模型不再被过度压缩，但也绝不陪跑满 36s 基准）。
     function resolveDurSec() {
+        // ★ 2026-11-21 单一真源：URL > 父页 URL > localStorage，统一在 m14-wb-core
+        var k = (typeof window !== 'undefined') ? window.__wbCore : null;
+        if (k && typeof k.wbResolveDurSec === 'function') return k.wbResolveDurSec();
+        // —— 以下仅为 core 未加载时的同值兜底 ——
         var m = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec(location.search);
         if (m) return Number(m[1]);
+        try {
+            var pm = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec((window.parent !== window) ? window.parent.location.search : '');
+            if (pm) return Number(pm[1]);
+        } catch (e0) { /* 跨域忽略 */ }
         try {
             var ls = localStorage.getItem('wb:fxdur');
             if (ls && Number(ls) > 0) return Number(ls);

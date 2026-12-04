@@ -250,6 +250,18 @@
     };
     /** ★ 旋钮规格只读入口（m24 面板消费）。唯一真源 = 各策略的 pnum 调用处。 */
     window.__wbStrategiesKnobs = function () { return materializeKnobs(); };
+    /** ★ 2026-11-22 图案目录单一真源：注册表里的全部策略 + 自动提取的旋钮规格。
+     *  面板/后台从这里取目录，新增图案只需 registerStrategy。 */
+    /** ★ 2026-11-22 公开注册入口：新增图案只调这里（自动提取旋钮规格并进目录） */
+    window.__wbStrategiesRegister = registerStrategy;
+
+    window.__wbStrategiesList = function () {
+        return Object.keys(registry).map(function (k) {
+            return { key: k, knobs: knobSpecs[k] || [] };
+        });
+    };
+    // ★ 唯一目录名（捕获本次对象版；m23 末尾会把 __wbStrategiesList 重定义为字符串数组）
+    window.__wbStrategiesCatalog = window.__wbStrategiesList;
 
     // ── 工具 ────────────────────────────────────────────────────────────────
     /** ★ 2026-10-04 实测纠正：引擎侧 gsplat resource.centers 是**真实坐标**（西红柿首富
@@ -292,7 +304,6 @@
     //   代价 3 趟 n log n，n=177k 实测十几毫秒，换来的是**数学上精确、无分位偏移**，
     //   且 scratch 只分配一次后复用（峰值内存 = count×4B，我们不额外存 positions 以外的东西）。
     var posCache = null;   // { ok, positions, center, radius, reason, box, inside }
-    var sortScratch = null;
     var _lastPosWarnAt = 0;   // ★ 2026-10-13：位置告警节流（自愈轮询会反复触发 acquirePositions）
     var _degrade = null;      // ★ 2026-10-13：位置类策略被降级 random 时记录原诉求（自愈用）
 
@@ -319,7 +330,7 @@
         }
         var lo = [0, 0, 0], hi = [0, 0, 0];
         for (k = 0; k < 3; k += 1) {
-            var q = axisQuantilePair(src, count, k);
+            var q = axisQuantilePair(src, count, k, mn[k], mx[k]);
             lo[k] = q.lo;
             hi[k] = q.hi;
         }
@@ -347,31 +358,77 @@
     window.__wbStrategiesDenseBox = denseBox;   // 供 _check-inject.mjs 单独验证（纯函数，无引擎依赖）
 
     /**
-     * 逐轴**一次排序**同时取 2% / 98% 分位（q∈[0,1]，线性插值 ⇒ 与真分位一致）。
-     *
-     * ★ 2026-10-06 性能修正（CPU 采样实测：axisQuantile = 851ms / 占加载全程 16.0%，
-     *   是四层自研代码里唯一的最大热点，比引擎自己的 readPly 解码 591ms 还高 44%）：
-     *   旧写法对同一轴排了**两次**完整序（lo 一次、hi 一次），而两者的输入数据
-     *   `src[3*i+k]` 完全相同 ⇒ 3 轴 × 2 次 = **6 次 O(n log n) 全量排序**，
-     *   其中有一半是纯浪费。现在改成「排一次序、取两个分位」= 3 次排序，
-     *   **结果与旧写法逐位相同**（同一有序数组上插值），零行为变更。
-     *   —— 刻意保留排序而非改直方图：直方图版本被极端离群点打爆过（见上方注释）。
+     * ★★ 2026-11-22 大模型冷启动：分位从「全量排序」改为「两级直方图」，O(n) 无长任务。
+     *   病根（车八岭 15M 点实测）：denseBox 在序纹理启动时对每轴 `Float32Array.sort()` 全量排序，
+     *   3 轴各排 1500 万 ⇒ 主线程独占 ~10s；它发生在「海报已揭」之后，把父页 300ms 的
+     *   摘海报计时器一起饿死（揭幕信号 22.5s → 海报纸实际 33.4s 才移除）。
+     *   算法：先在 [min,max] 上做 4096 桶（离群点只影响桶宽，不影响定位），
+     *   再在 2%~98% 区间内二次 4096 桶细化 ⇒ 分辨率 = 中央跨度/4096（大场景 ≈ 厘米级）。
+     *   ★ 语义仍是「逐轴 2%/98% 分位密集盒」，与旧排序版观感一致；只是不再精确到浮点最后一位。
      */
-    function axisQuantilePair(src, count, k) {
+    function axisQuantilePair(src, count, k, mnIn, mxIn) {
         if (!(count > 0)) return { lo: 0, hi: 0 };
-        if (!sortScratch || sortScratch.length < count) sortScratch = new Float32Array(count);
-        var a = sortScratch.subarray(0, count);            // 复用同一段缓冲，拷贝进
-        for (var i = 0; i < count; i += 1) a[i] = src[3 * i + k];
-        a.sort();
-        if (count === 1) return { lo: a[0], hi: a[0] };
-        return { lo: quantileSorted(a, count, 0.02), hi: quantileSorted(a, count, 0.98) };
+        var i, v;
+        var mn = (typeof mnIn === 'number') ? mnIn : Infinity;
+        var mx = (typeof mxIn === 'number') ? mxIn : -Infinity;
+        if (!isFinite(mn) || !isFinite(mx)) {
+            for (i = k; i < count * 3; i += 3) {
+                v = src[i];
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        var span = mx - mn;
+        if (!(span > 1e-9)) return { lo: mn, hi: mx };
+        var B1 = 4096, B2 = 16384;
+        var h = new Uint32Array(B1);
+        var step1 = span / B1;
+        for (i = k; i < count * 3; i += 3) {
+            var b = ((src[i] - mn) / step1) | 0;
+            if (b < 0) b = 0; else if (b >= B1) b = B1 - 1;
+            h[b] += 1;
+        }
+        var tLo = Math.max(0, Math.min(count - 1, Math.round(count * 0.02)));
+        var tHi = Math.max(0, Math.min(count - 1, Math.round(count * 0.98)));
+        var qLo = _quantFromHist(h, B1, mn, step1, tLo);
+        var qHi = _quantFromHist(h, B1, mn, step1, tHi);
+        // ★ 二次窗口必须**外扩 2 个粗桶**：离群点会把粗桶撑到百米级，若窗口恰好从
+        //   “近似 qLo” 起，真分位可能落在窗口外（实测 x 轴带 0.1% 1e6 离群点时误差 0.12%）。
+        var lo2 = Math.max(mn, qLo - 2 * step1);
+        var hi2 = Math.min(mx, qHi + 2 * step1);
+        var span2 = hi2 - lo2;
+        if (span2 > 0) {
+            var h2 = new Uint32Array(B2);
+            var step2 = span2 / B2;
+            var below = 0;
+            for (i = k; i < count * 3; i += 3) {
+                v = src[i];
+                if (v < lo2) { below += 1; continue; }
+                if (v > hi2) continue;
+                var bb = ((v - lo2) / step2) | 0;
+                if (bb >= B2) bb = B2 - 1;
+                h2[bb] += 1;
+            }
+            var tLo2 = tLo - below, tHi2 = tHi - below;
+            if (tLo2 >= 0) qLo = _quantFromHist(h2, B2, lo2, step2, tLo2);
+            if (tHi2 >= 0) qHi = _quantFromHist(h2, B2, lo2, step2, tHi2);
+        }
+        return { lo: qLo, hi: qHi };
     }
+    window.__wbStrategiesQuantile = axisQuantilePair;   // 供探针做「直方图 vs 排序」误差对照
 
-    /** 已在升序数组上求分位（不再排序） */
-    function quantileSorted(a, count, q) {
-        var pos = q * (count - 1);
-        var lo = Math.floor(pos), hi = Math.min(count - 1, lo + 1);
-        return a[lo] + (a[hi] - a[lo]) * (pos - lo);
+    /** 直方图累计定位 target（0-based）⇒ 桶内线性插值；精度 = 1 桶宽 */
+    function _quantFromHist(h, B, base, step, target) {
+        var acc = 0;
+        for (var b = 0; b < B; b += 1) {
+            var n = h[b];
+            if (acc + n > target) {
+                var frac = n ? (target - acc) / n : 0;
+                return base + (b + frac) * step;
+            }
+            acc += n;
+        }
+        return base + B * step;
     }
 
     function acquirePositions(count) {
@@ -457,6 +514,32 @@
      *   取「垂距 < 0.5×密集半径」的点集的**视线参数中位** ⇒ 视线上的点密处 = 注视点。
      *   缓存 1.5s（防每帧重算 596 万点投影）；相机不可用/样本不足 ⇒ null（回落密集盒中心）。
      */
+    // ★ 2026-11-23：相机基（右/上/前）缓存 1.5s —— radialcam 用（与 computeViewCenter 同源取相机）
+    var camBasisCache = { at: 0, b: null };
+    function computeCamBasis() {
+        if (camBasisCache.b && performance.now() - camBasisCache.at < 1500) return camBasisCache.b;
+        try {
+            var gaf = (typeof getApplication === 'function') ? getApplication
+                : (typeof window.getApplication === 'function' ? window.getApplication : null);
+            if (!gaf) return null;
+            var app = gaf();
+            if (!app || !app.root) return null;
+            var cams = app.root.findComponents('camera') || [];
+            var cam = null;
+            for (var ci = 0; ci < cams.length; ci += 1) {
+                if (cams[ci].enabled !== false && cams[ci].entity && cams[ci].entity.enabled !== false) { cam = cams[ci]; break; }
+            }
+            if (!cam || !cam.entity) return null;
+            var wtm = cam.entity.getWorldTransform ? cam.entity.getWorldTransform() : null;
+            if (!wtm || !wtm.data) return null;
+            var dta = wtm.data;
+            var r = [dta[0], dta[1], dta[2]], u = [dta[4], dta[5], dta[6]], f = [-dta[8], -dta[9], -dta[10]];
+            var p0 = cam.entity.getPosition();
+            var b = { p: [p0.x, p0.y, p0.z], f: f, r: r, u: u };
+            camBasisCache = { at: performance.now(), b: b };
+            return b;
+        } catch (e) { return null; }
+    }
     var viewCenterCache = { at: 0, center: null };
     function computeViewCenter(pos, count, force) {
         if (!force && viewCenterCache.center && performance.now() - viewCenterCache.at < 1500) {
@@ -741,6 +824,49 @@
         var dz = p[3 * i + 2] - ctx.center[2];
         var d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         return ctx.radius > 0 ? d / ctx.radius : 0;
+    });
+    /**
+     * radialcam（2026-11-23 用户核心口径）：**相机中心/屏幕系径向** —— 从视点出发，
+     * 按『屏幕半径角』sqrt((v·right)²+(v·up)²)/depth 排序：中心先实、向四周扩散。
+     * 与 `radial`（到密集盒中心的三维距离）的区别：圆心永远是**用户正在看的视点**，
+     * 因此镜头对着哪，哪块就先成形（观众角度优先）。相机取不到时自动退回 radial。
+     */
+    registerStrategy('radialcam', function (i, ctx) {
+        var p = ctx.positions;
+        if (!p) return hash01(i, 0x517cc1b7);
+        var b = computeCamBasis();
+        if (!b) {
+            if (!ctx.center) return hash01(i, 0x517cc1b7);
+            var dx = p[3 * i] - ctx.center[0], dy = p[3 * i + 1] - ctx.center[1], dz = p[3 * i + 2] - ctx.center[2];
+            return Math.sqrt(dx * dx + dy * dy + dz * dz) / (ctx.radius > 0 ? ctx.radius : 1);
+        }
+        var vx = p[3 * i] - b.p[0], vy = p[3 * i + 1] - b.p[1], vz = p[3 * i + 2] - b.p[2];
+        var t = vx * b.f[0] + vy * b.f[1] + vz * b.f[2];
+        if (!(t > 1e-4)) return 1e9;              // 相机背后/过近 ⇒ 最后显形
+        var sx = vx * b.r[0] + vy * b.r[1] + vz * b.r[2];
+        var sy = vx * b.u[0] + vy * b.u[1] + vz * b.u[2];
+        return Math.sqrt(sx * sx + sy * sy) / t;  // 屏幕系径向（角半径的正切）
+    });
+
+    /**
+     * depthfirst（2026-11-24 用户口径）：**从前往后**——按视线方向上的深度 t 排序，
+     * 离镜头最近的先显形（镜头前最前面的物体最先出来），越远越晚。
+     * 与 radialcam（屏幕角半径：中心先）的区别：看哪儿不重要，**近处先**；
+     * 相机取不到时退回 radial（模型中心距离）。
+     */
+    registerStrategy('depthfirst', function (i, ctx) {
+        var p = ctx.positions;
+        if (!p) return hash01(i, 0x517cc1b7);
+        var b = computeCamBasis();
+        if (!b) {
+            if (!ctx.center) return hash01(i, 0x517cc1b7);
+            var dx = p[3 * i] - ctx.center[0], dy = p[3 * i + 1] - ctx.center[1], dz = p[3 * i + 2] - ctx.center[2];
+            return Math.sqrt(dx * dx + dy * dy + dz * dz) / (ctx.radius > 0 ? ctx.radius : 1);
+        }
+        var vx = p[3 * i] - b.p[0], vy = p[3 * i + 1] - b.p[1], vz = p[3 * i + 2] - b.p[2];
+        var t = vx * b.f[0] + vy * b.f[1] + vz * b.f[2];
+        if (!(t > 1e-4)) return 1e9;   // 相机背后 ⇒ 最后
+        return t;
     });
 
     /**
@@ -1248,6 +1374,20 @@
     // ── 键 → 秩：计数排序（构造性双射 + O(n) 双射校验）──────────────────────
     var BUCKETS = 65536;
 
+    // ★★ 2026-11-21 分帧切片底座（7M 点实测 gen=4.3s 会整体阻塞首帧）：
+    //    同一套算法写成 generator，同步/异步两种驱动 —— 禁止再写第二份算法。
+    //    SLICE_POINTS=128K ⇒ 每片约 70~120ms；7M 点约 55 次让出（64K 实测让出过密，墙钟翻倍）。
+    var SLICE_POINTS = 131072;
+    function driveSync(gen) {
+        var r;
+        for (;;) { r = gen.next(); if (r.done) return r.value; }
+    }
+    async function driveAsync(gen, yieldFn) {
+        var r = gen.next();
+        while (!r.done) { await yieldFn(); r = gen.next(); }
+        return r.value;
+    }
+
     /**
      * ★ 红线实现：返回 `rankBySplat`（长度 count），`rankBySplat[splatId]` =
      *   该点的显形序 ∈ [0,count)。必须是严格双射。
@@ -1260,7 +1400,7 @@
      *   · 再按桶计数排序：同桶内按下标递增分配游标 ⇒ **构造上互异**
      *   · 最后 O(n) 全量双射校验（seen 表），任一丝毫异常 ⇒ return null 让调用方降级
      */
-    function buildRankFromKeys(keys, count) {
+    function* buildRankFromKeysSteps(keys, count) {
         if (!keys || count <= 0 || keys.length < count) return null;
         var i, q;
         // ① 归一化：min/max 两遍
@@ -1270,11 +1410,15 @@
             if (!isFinite(v)) { v = 0; keys[i] = 0; }
             if (v < mn) mn = v;
             if (v > mx) mx = v;
+            if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
         }
         var span = mx - mn;
         var norm = (span > 1e-9) ? new Float32Array(count) : null;
         if (norm) {
-            for (i = 0; i < count; i += 1) norm[i] = (keys[i] - mn) / span;
+            for (i = 0; i < count; i += 1) {
+                norm[i] = (keys[i] - mn) / span;
+                if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
+            }
         }
         var src = norm || keys;
         // ② 计数排序
@@ -1283,6 +1427,7 @@
             q = (src[i] * BUCKETS) | 0;
             if (q < 0) q = 0; else if (q >= BUCKETS) q = BUCKETS - 1;
             counts[q + 1] += 1;
+            if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
         }
         for (q = 0; q < BUCKETS; q += 1) counts[q + 1] += counts[q];
         var cursor = new Uint32Array(BUCKETS);
@@ -1292,6 +1437,7 @@
             q = (src[i] * BUCKETS) | 0;
             if (q < 0) q = 0; else if (q >= BUCKETS) q = BUCKETS - 1;
             rank[i] = cursor[q]++;
+            if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
         }
         // ③ 双射校验（红线：非双射 = 永远有点不显示 ⇒ 宁可降级）
         var seen = new Uint32Array(count);
@@ -1299,9 +1445,11 @@
             var r = rank[i];
             if (r >= count || seen[r] !== 0) return null;
             seen[r] = 1;
+            if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
         }
         return rank;
     }
+    function buildRankFromKeys(keys, count) { return driveSync(buildRankFromKeysSteps(keys, count)); }
 
     // ── URL 配置 ────────────────────────────────────────────────────────────
     function q(name, dflt) {
@@ -1365,7 +1513,7 @@
     var lastCtx = null;
     window.__wbStrategiesProbeCtx = function () { return lastCtx; };
 
-    function generate(count) {
+    function* generateSteps(count) {
         if (!(count > 0)) return null;
         var names = Object.keys(registry);
         function pick(name) {
@@ -1385,10 +1533,14 @@
         //   中心核心可能最后才亮**（镜头永远对着中心，用户实测后否决）；
         //   radial=**核心中心向外连续波**——与镜头注视点一致，首屏即见核心成形。
         //   面板仍可随时切 block/其它。位置取不到时 generate 自动降级 random（安全网不变）。
-        if (!pName) pName = sName || 'radial';
+        // ★ 2026-11-24 默认排序仍为 depthfirst，但**不再冲当「用户选择」**写进 stats.strategy：
+        //   m14 根据「是否有显式策略」决定走屏幕中心擦拭还是排序显形；
+        //   默认值写成 'depthfirst' 会把中心擦拭永远旁路（实测认证会退）。
+        var _explicitStrategy = !!pName;
+        if (!pName) pName = sName || 'depthfirst';
         if (!sName) sName = '';
 
-        stats.strategy = pName;
+        stats.strategy = _explicitStrategy ? pName : '';
         stats.secondary = sName;
         stats.reason = '';
 
@@ -1451,12 +1603,16 @@
         lastCtx = ctx;   // ★ 可测性：验收脚本用**真身 ctx** 跑真身策略函数（见 __wbStrategiesProbeCtx）
         var i;
         try {
-            for (i = 0; i < count; i += 1) keys[i] = fn(i, ctx);
+            for (i = 0; i < count; i += 1) {
+                keys[i] = fn(i, ctx);
+                if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
+            }
             if (fn2) {
                 for (i = 0; i < count; i += 1) {
                     var k2 = fn2(i, ctx);
                     if (!isFinite(k2)) k2 = 0;
                     keys[i] = keys[i] * (1 - cfg.weight) + k2 * cfg.weight;
+                    if ((i & (SLICE_POINTS - 1)) === (SLICE_POINTS - 1)) yield 0;
                 }
             }
         } catch (e) {
@@ -1464,13 +1620,13 @@
             keys = null;
             pName = 'random';
         }
-        var rank = keys ? buildRankFromKeys(keys, count) : null;
+        var rank = keys ? yield* buildRankFromKeysSteps(keys, count) : null;
         if (!rank) {
             stats.reason = 'rank-not-bijective';
             console.warn(TAG + ' ⛔ 策略「' + pName + '」产出的置换非双射（红线）⇒ 降级 m22 随机置换');
             return null;
         }
-        stats.strategy = pName;
+        stats.strategy = _explicitStrategy ? pName : '';   // 默认排序不冒充用户选择（m14 据此选擦拭/排序显形）
         console.log(TAG + ' ✅ 策略「' + pName + (sName ? ' + ' + sName + '（w=' + cfg.weight + '）' : '') +
             '」已生效 count=' + count +
             (pos ? ' 密集盒内=' + pos.inside + '/' + count + ' 盒半径=' + stats.radius.toFixed(3) : ' 位置不可用') +
@@ -1478,12 +1634,36 @@
         return rank;
     }
 
+    function generate(count) { return driveSync(generateSteps(count)); }
+
     /** ★ 单例注册：m22 每次都调 `__wbOrderTexGen(count)`，不能让策略被跑了第二次 */
     window.__wbOrderTexGen = function (count) {
         if (generate.__ran) return generate.__last || null;
         generate.__ran = true;
         generate.__last = generate(count);
         return generate.__last;
+    };
+    /**
+     * ★★ 2026-11-21 异步版（大模型冷启动专用）：同一 generateSteps，分片让出主线程。
+     *   契约与同步版完全一致：Promise<Uint32Array|null>，rank[splatId] = 显形序。
+     *   ★ 单例语义共享 generate.__ran：异步跑过之后，同步调用直接拿结果（反之亦然），
+     *     避免同一策略被跑第二次（7M 点一次 4s+）。
+     */
+    window.__wbOrderTexGenAsync = function (count, yieldFn) {
+        if (generate.__ran) return Promise.resolve(generate.__last || null);
+        generate.__ran = true;
+        var y = (typeof yieldFn === 'function') ? yieldFn : function () {
+            return new Promise(function (res) { setTimeout(res, 0); });
+        };
+        var g = generateSteps(count);
+        return driveAsync(g, y).then(function (rank) {
+            generate.__last = rank;
+            return rank;
+        }, function (e) {
+            generate.__ran = false;
+            console.warn(TAG + ' ⚠️ 异步序生成失败（下次重试）: ' + (e && e.message));
+            return null;
+        });
     };
 
     // ── 运行时切换（2026-10-02 新增，供引擎页特效面板用）───────────────────
@@ -1533,6 +1713,46 @@
             available: Object.keys(registry),
         };
     };
+    // ── 2026-11-25 社区常用补位：Morton(Z-order) / 屏幕幕帘 ───────────────
+    /** 3D 位交错（10 bits/轴 ⇒ 30-bit Morton 码）。点云/高斯流社区最常用的空间连贯序。 */
+    function spread3(n) {
+        n = (n | (n << 16)) & 0x030000FF;
+        n = (n | (n << 8)) & 0x0300F00F;
+        n = (n | (n << 4)) & 0x030C30C3;
+        n = (n | (n << 2)) & 0x09249249;
+        return n >>> 0;
+    }
+    registerStrategy('morton', function (i, ctx) {
+        var p = ctx.positions, bb = ctx.bbox;
+        if (!p || !bb || !bb.min || !bb.max) return hash01(i, 0x9e3779b9);
+        var sx = bb.max[0] - bb.min[0], sy = bb.max[1] - bb.min[1], sz = bb.max[2] - bb.min[2];
+        if (!(sx > 0) || !(sy > 0) || !(sz > 0)) return hash01(i, 0x9e3779b9);
+        var qx = Math.min(1023, Math.max(0, Math.floor((p[3 * i] - bb.min[0]) / sx * 1024)));
+        var qy = Math.min(1023, Math.max(0, Math.floor((p[3 * i + 1] - bb.min[1]) / sy * 1024)));
+        var qz = Math.min(1023, Math.max(0, Math.floor((p[3 * i + 2] - bb.min[2]) / sz * 1024)));
+        var code = (spread3(qx) | (spread3(qy) << 1) | (spread3(qz) << 2)) >>> 0;
+        return code / 1073741824 + hash01(i, 0x27d4eb2f) / 1073741824;   // 格内柔化
+    });
+    /** curtain：屏幕系单轴幕帘（左→右 / 上→下），像拉开幕布一样整幅显形 */
+    registerStrategy('curtain', function (i, ctx) {
+        var p = ctx.positions;
+        if (!p) return hash01(i, 0x51ed270b);
+        var pr = ctx.params || {};
+        var down = pnum(pr, 'cd', 0, 0, 1) >= 0.5;
+        var u = 0.5;
+        var fr = ctx.frame;
+        if (fr && fr.right && fr.up && fr.center && ctx.radius > 0) {
+            var dx = p[3 * i] - fr.center[0], dy = p[3 * i + 1] - fr.center[1], dz = p[3 * i + 2] - fr.center[2];
+            var ax = down ? fr.up : fr.right;
+            u = 0.5 + 0.5 * ((dx * ax[0] + dy * ax[1] + dz * ax[2]) / ctx.radius);
+        } else if (ctx.bbox && ctx.bbox.min && ctx.bbox.max) {
+            var kk = down ? 1 : 0, lo = ctx.bbox.min[kk], sp = ctx.bbox.max[kk] - lo;
+            u = sp > 0 ? (p[3 * i + kk] - lo) / sp : 0.5;
+        } else return hash01(i, 0x51ed270b);
+        if (!(u >= 0)) u = 0; else if (u > 1) u = 1;
+        return u + hash01(i, 0x51ed270b) * 1e-6;
+    });
+
     /** 只读列举（UI 初始化用，不改任何状态） */
     window.__wbStrategiesList = function () { return Object.keys(registry); };
 

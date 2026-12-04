@@ -17,6 +17,7 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {fixtureUrl, fixtureDisk, fixtureCamera } from './lib/fixtures.mjs';
 import { resolve } from 'node:path';
 import { measureFps } from './lib/fps.mjs';
 
@@ -30,11 +31,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fails = [];
 const need = (c, m) => { if (!c) fails.push(m); };
 
-const MF = process.env.MF || '/vrlab-tiles/euro-living-scale/webgpu-tiles.json';
+const MF = process.env.MF || fixtureUrl('gpu-scale');
+const CAM = process.env.CAM || fixtureCamera(MF);
 const HEADFUL = process.env.HEADFUL === '1';
 
 // 夹具总量（从清单直接读，不用起浏览器）
-const mfLocal = JSON.parse(readFileSync(resolve('public', MF.replace(/^\//, '')), 'utf8'));
+const mfLocal = JSON.parse(readFileSync(fixtureDisk(MF || TILES), 'utf8'));
 const totalSplats = mfLocal.totalSplats ?? 0;
 const totalTiles = mfLocal.tiles.length;
 
@@ -49,7 +51,7 @@ page.on('pageerror', (e) => errs.push(String(e)));
 page.on('console', (m) => { if (/WGSL|Invalid/i.test(m.text())) errs.push(m.text().slice(0, 160)); });
 
 const t0 = Date.now();
-await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=1.35,1.51,4.59,4.49,1.51,-1.72&fov=75&dpr=1&gpuprof=1&t=${Date.now()}`,
+await page.goto(`${BASE}/gpu-lab?wgTiles=${encodeURIComponent(MF)}&cam=${CAM}&fov=75&dpr=1&gpuprof=1&t=${Date.now()}`,
   { waitUntil: 'domcontentloaded', timeout: 180_000 });
 await page.waitForFunction(() => window.__splatReady === true, undefined, { timeout: 180_000, polling: 300 });
 const readyMs = Date.now() - t0;

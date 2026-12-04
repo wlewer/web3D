@@ -1,0 +1,23 @@
+import { chromium } from 'playwright';
+const url = process.env.URL;
+const b=await chromium.launch({headless:false,args:['--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist']});
+const p=await (await b.newContext({viewport:{width:1300,height:850}})).newPage();
+p.on('console',m=>{const t=m.text();if(/collision|walk|navigate|plan/i.test(t))console.log('C',t.slice(0,160));});
+await p.goto(url,{waitUntil:'domcontentloaded'}); await p.waitForTimeout(25000);
+const f=p.frames().find(fr=>/supersplat-viewer26/.test(fr.url())) || p.mainFrame();
+const out=await f.evaluate(async()=>{
+  const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));
+  const g=window.__wbGlobal&&window.__wbGlobal(); if(!g) return {err:'no-global'};
+  g.events.fire('inputEvent','toggleWalk'); await sleep(1500);
+  const cm=window.__wbCamMgr&&window.__wbCamMgr(); const cam=cm&&cm.camera; if(!cam) return {err:'no-cam',mode:g.state&&g.state.cameraMode};
+  if(g.state.cameraMode!=='walk') return {err:'not-walk',mode:g.state.cameraMode};
+  const yaw=cam.angles.y*Math.PI/180; const pos=cam.position;
+  const v=pos.clone(); v.x=pos.x-Math.sin(yaw)*8; v.z=pos.z-Math.cos(yaw)*8; v.y=pos.y-1.5+0.3;
+  g.events.fire('navigateTo',v,null,1); await sleep(1500);
+  const dbg=window.__wbPlanWalkPath&&window.__wbPlanWalkPath.debug?window.__wbPlanWalkPath.debug():null;
+  const ws=cm.walkSource; const s0={x:+pos.x.toFixed(2),z:+pos.z.toFixed(2)};
+  await sleep(5000);
+  const s1={x:+pos.x.toFixed(2),z:+pos.z.toFixed(2)};
+  return {dbg,pathN:ws&&ws._path?ws._path.length:null,avoid:ws?+ws._avoid.toFixed(1):null,detour:ws?+ws._detour.toFixed(2):null,moved:+Math.hypot(s1.x-s0.x,s1.z-s0.z).toFixed(2),mode:g.state.cameraMode};
+});
+console.log(JSON.stringify(out).slice(0,1200)); await b.close();

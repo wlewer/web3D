@@ -11,10 +11,9 @@
  * 【扩展点】window.__wbStageLook.registerEffect(name, fn)：
  *   未来「图案皮肤 / 后处理代理」只注册回调（每 100ms 收到 {phase,grade}），不改本文件。
  *
- * 【调色依据】同页面 A/B（卓别林雕像，1300×762，L4）：
- *   原档 saturate(1.10) contrast(1.02)：均亮 130.6 / 饱和 0.136 / 彩像素 18.7%
- *   本档 contrast(1.18) brightness(0.97) saturate(1.10)：饱和 +10%、对比 +18%，
- *   室内模型回归（鹅绒羽绒服）：L3 13.1/0.200/3.6% 与改动前逐位一致，L4 饱和 0.385→0.439。
+ * 【调色依据】L1-L3 保留揭幕期的艺术化显形（灰膜/暖填充/彩层）。
+ *   ★ 2026-11-22：L4 = 最终写实帧，必须 1:1 还原源文件色调，**不再套任何 filter**
+ *   （旧档 contrast1.18/brightness0.97 会让成片整体压暗、绿植过饱和，与官方源文件对照偏色）。
  */
 (function () {
     'use strict';
@@ -34,7 +33,7 @@
         L1: 'grayscale(0.85) contrast(1.10) brightness(1.02)',
         L2: 'sepia(0.42) contrast(1.12) brightness(0.98)',
         L3: 'saturate(1.40) brightness(1.12)',
-        L4: 'contrast(1.18) brightness(0.97) saturate(1.10)'
+        L4: ''   // ★ 最终帧不改色：clear inline filter，回落到 index.css 的 none
     };
 
     var effects = [];
@@ -56,7 +55,14 @@
     function applyLook() {
         if (!canvas) canvas = document.getElementById('application-canvas');
         if (!canvas) return;
+        // ★★ 2026-11-24 源画质擦拭模式：不做任何相位调色（用户实诉「开始黑白/昏暗」）
         var ph = phaseFromBody();
+        // ★ 源画质旁路按档位生效：只有当前档在「不源画质」名单里时才应用旧调色
+        var _srcOff33 = (typeof window !== 'undefined' && window.__wbSourceOffTiers) ? window.__wbSourceOffTiers : null;
+        if (window.__wbWipeSource && !(_srcOff33 && _srcOff33[ph])) {
+            if (curGrade !== '') { canvas.style.filter = ''; curGrade = ''; }
+            return;
+        }
         var grade = PRESETS[ph] || '';
         if (grade !== curGrade) {
             canvas.style.filter = grade;
@@ -78,7 +84,7 @@
 
     window.__wbStageLook = {
         __installed: true,
-        version: '20261120a',
+        version: '20261122v',
         state: function () {
             return { phase: lastPhase, grade: curGrade, effects: effects.map(function (e) { return e.name; }) };
         },

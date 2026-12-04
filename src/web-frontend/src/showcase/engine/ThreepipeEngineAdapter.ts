@@ -49,6 +49,8 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
       msaa: this.deviceTier === 'high',
       rgbm: true,
       tonemap: true,
+      // ★ 与 Spark 统一深色画布，避免右上角切引擎时背景从深色跳成浅灰。
+      backgroundColor: '#0b0d17',
       // 根据设备等级设置像素比
       renderScale: this.deviceTier === 'high' ? 2 : this.deviceTier === 'medium' ? 1.5 : 1,
     });
@@ -67,6 +69,8 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
 
     // ✅ 添加基础灯光系统，避免 GLB/PBR 模型呈现全黑
     const scene = this.viewer.scene;
+    // ★ 与 Spark 同色画布（backgroundColor 构造项在 0.5.x 未生效，显式写 scene）。
+    try { (scene as unknown as { backgroundColor: THREE.Color }).backgroundColor = new THREE.Color('#0b0d17'); } catch { /* ignore */ }
     const ambient = new THREE.AmbientLight(0xffffff, 0.7);
     ambient.name = 'threepipe_ambient';
     scene.add(ambient);
@@ -86,6 +90,8 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
     rim.name = 'threepipe_rim';
     scene.add(rim);
 
+    // ★ 排障句柄（仅 ?tpdebug=1）：供探针看场景/相机/环境
+    try { if (/[?&]tpdebug=1/.test(location.search)) (window as any).__tpViewer = this.viewer; } catch (e0) { /* ignore */ }
     this._isReady = true;
   }
 
@@ -99,6 +105,26 @@ export class ThreepipeEngineAdapter implements EngineAdapter {
     try {
       // ThreeViewer.load() 会根据文件扩展名自动选择加载器
       await this.viewer.load(url);
+      // ★★ 2026-11-25 「模型只占屏幕 3%」根因：threepipe 加载后不取景
+      //   ⇒ 按回归包围盒 fit（fitOffset 1.3 留边）；无 API 时安静退化。
+      try {
+        const v: any = this.viewer;
+        const scene: any = v.scene;
+        const mc: any = scene && scene.mainCamera;
+        const root = scene && scene.modelRoot;
+        // 优先直接调 TPCamera.fitObject（fitToView 依赖 FitToViewPlugin，未装就是空操作）
+        if (mc && typeof mc.fitObject === 'function' && root) {
+          mc.fitObject([root], 1.3, { min: 0.5, max: 1000 });
+          console.log('[Threepipe] ✅ fitObject 取景完成');
+        } else if (typeof v.fitToView === 'function') {
+          await v.fitToView(undefined, 1.3, 0);
+          console.log('[Threepipe] ✅ fitToView 取景完成');
+        } else {
+          console.warn('[Threepipe] ⚠ 无取景 API（mainCamera/modelRoot 缺失）');
+        }
+      } catch (eFit) {
+        console.warn('[Threepipe] ⚠ 取景失败：', eFit);
+      }
       this.loadedObjects.add(url);
     } catch (e) {
       if (signal?.aborted) {

@@ -229,6 +229,8 @@ interface CardSpecParts {
   placement?: OverlayPlacement;
   occlusion?: OverlayOcclusion;
   offsetPx?: [number, number];
+  /** ★ 2026-11-26 世界轴偏移（优先于 offsetPx；见 overlay/types.ts） */
+  offsetWorld?: [number, number, number] | null;
   distanceDisplay?: [number, number];
   allowOverlap?: boolean;
   ignorePlacement?: boolean;
@@ -269,6 +271,7 @@ function cardSpec(c: CardSpecParts, badge?: string): OverlaySpec | null {
     collapsedHPx: def.collapsedHPx,
     priority: c.priority ?? def.defaultPriority,
     offsetPx: c.offsetPx ?? [0, 0],
+    offsetWorld: c.offsetWorld ?? null,
     // 卡片自带区间优先；没配则**不跟看板阈值走**（cullM 语义是"看板剔除"，
     // 参考帧那几十个温度圆牌在近处远处都要在场，密度由避让而不是剔除控制）
     distanceDisplay: c.distanceDisplay ?? [0, FAR_MAX],
@@ -315,6 +318,9 @@ export function buildOverlaySpecs(input: BuildOverlaySpecsInput = {}): OverlaySp
       anchor: p.worldAnchor,
       sizeM: p.size,
       fields: fieldsOf(p.binding),
+      // ★ 2026-11-22 与 doc 分支同口径：逐面板 renderMode 必须透传，否则 manifest 里
+      //   sign=屏幕浮层 的面板在此被 resolve 成 surface → active:false → 展厅静默消失。
+      renderMode: p.renderMode ?? null,
       webUrl: p.binding?.resource,
     }, panelMode, cullFar, view, badge));
   }

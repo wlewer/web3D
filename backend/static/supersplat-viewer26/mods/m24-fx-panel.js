@@ -40,6 +40,16 @@
             icon: '<rect x="1.2" y="1.2" width="4" height="4" rx=".6"/><rect x="6.8" y="1.2" width="4" height="4" rx=".6" opacity=".55"/><rect x="1.2" y="6.8" width="4" height="4" rx=".6" opacity=".55"/><rect x="6.8" y="6.8" width="4" height="4" rx=".6" opacity=".3"/>',
         },
         {
+            key: 'morton', label: 'Morton sweep',
+            hint: 'Z-order spatial locality',
+            icon: '<path d="M1.5 1.5h4v4h4v4h-4v-4h-4z" fill-opacity=".85"/><path d="M6.5 6.5h4v4h-4z" opacity=".45"/>',
+        },
+        {
+            key: 'curtain', label: 'Curtain',
+            hint: 'Sweep across the screen',
+            icon: '<rect x="1.2" y="1.2" width="2.2" height="9.6" rx=".7"/><rect x="4.9" y="1.2" width="2.2" height="9.6" rx=".7" opacity=".6"/><rect x="8.6" y="1.2" width="2.2" height="9.6" rx=".7" opacity=".3"/>',
+        },
+        {
             key: 'ring', label: 'Concentric rings',
             hint: 'Ring cells push outward',
             icon: '<circle cx="6" cy="6" r="1.1"/><circle cx="6" cy="6" r="2.9" opacity=".7"/><circle cx="6" cy="6" r="4.7" opacity=".42"/><circle cx="6" cy="6" r="6.4" stroke-dasharray="1.4 1.1" opacity=".7"/>',
@@ -398,9 +408,16 @@
     var DUR_LS_KEY = 'wb:fxdur';
 
     function readDurSec() {
+        // ★ 2026-11-21 单一真源：URL > 父页 URL > localStorage（m14-wb-core）
+        var k = (typeof window !== 'undefined') ? window.__wbCore : null;
+        if (k && typeof k.wbResolveDurSec === 'function') return k.wbResolveDurSec();
         try {
             var m = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec(location.search);
             if (m) return Number(m[1]);
+            try {
+                var pm = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec((window.parent !== window) ? window.parent.location.search : '');
+                if (pm) return Number(pm[1]);
+            } catch (e0) { /* 跨域忽略 */ }
             var ls = localStorage.getItem(DUR_LS_KEY);
             if (ls && Number(ls) > 0) return Number(ls);
         } catch (e) { /* ignore */ }
@@ -443,7 +460,37 @@
     var pref = { last: '', usage: {}, mix: { secondary: '', weight: 0.5 }, knobs: {} };
     /** 原始下标：稳定排序的 tiebreak（按用户既定的艺术顺序，不另造一套） */
     var artOrder = {};
-    SHAPES.forEach(function (s, i) { artOrder[s.key] = i; });
+    var patternManifest = {};   // ★ 2026-11-22 后台覆盖：key → {enabled, sort, default_params}
+    // ★ 2026-11-22 图案目录扩展：注册表里有、SHAPES 未编排的策略自动追加
+    //   （label 回退 key、默认图标）；排序/图标仍由 SHAPES 维护。新增算法不改本文件。
+    function allShapes() {
+        var out = SHAPES.slice();
+        var seen = {};
+        SHAPES.forEach(function (s) { seen[s.key] = 1; });
+        var list = (typeof window.__wbStrategiesCatalog === 'function') ? window.__wbStrategiesCatalog() : [];
+        list.forEach(function (x) {
+            if (x && x.key && !seen[x.key]) {
+                out.push({ key: x.key, label: x.key, hint: 'Custom strategy', icon: '<circle cx="6" cy="6" r="4"/>' });
+                seen[x.key] = 1;
+            }
+        });
+        // ★★ 2026-11-25 后台预设（base 非空）：不改引擎代码就能新增图案卡片
+        Object.keys(patternManifest).forEach(function (pk) {
+            var mf = patternManifest[pk];
+            if (!mf || !mf.base || seen[pk]) return;
+            var icon = '<circle cx="6" cy="6" r="4"/>';
+            SHAPES.forEach(function (sp) { if (sp.key === mf.base) icon = sp.icon; });
+            out.push({ key: pk, label: mf.label || pk, hint: 'Preset · ' + mf.base, icon: icon });
+            seen[pk] = 1;
+        });
+        // ★ 后台覆盖：disabled 的图案不进目录（内置默认=全启用，行为不变）
+        out = out.filter(function (s2) {
+            var mf = patternManifest[s2.key];
+            return !(mf && mf.enabled === false);
+        });
+        return out;
+    }
+    allShapes().forEach(function (s, i) { artOrder[s.key] = i; });
 
     function readPref() {
         try {
@@ -523,7 +570,7 @@
     function applyPrefToUi() {
         var pop = document.getElementById('wb-fx-pop');
         if (!pop) return;
-        orderPopByUsage(pop);
+        if (!manifestHasSort()) orderPopByUsage(pop);   // 后台排序优先；无覆盖时保持“常用在前”
         var k = pref.last || state().strategy;
         if (k) { mark(k); lastKey = k; if (pop.classList.contains('wb-fx-open')) renderKnobs(k); }
     }
@@ -575,6 +622,8 @@
         var list = KNOBS(key) || [];
         var o = {};
         list.forEach(function (k) { o[k.k] = k.d; });
+        var dp = (patternManifest[key] && patternManifest[key].default_params) || {};
+        Object.keys(dp).forEach(function (k2) { if (k2 in o) o[k2] = dp[k2]; });
         return o;
     }
     function knobsFor(key) {
@@ -626,6 +675,30 @@
         return parseFloat(n.toFixed(4));
     }
 
+    function manifestHasSort() {
+        return Object.keys(patternManifest).some(function (k) { return typeof patternManifest[k].sort === 'number'; });
+    }
+    function buildShapeCards(pop) {
+        Array.prototype.slice.call(pop.querySelectorAll('button[data-fx]')).forEach(function (b) { b.remove(); });
+        var list = allShapes();
+        if (manifestHasSort()) {
+            list.sort(function (a, b) {
+                var sa = patternManifest[a.key] && patternManifest[a.key].sort;
+                var sb = patternManifest[b.key] && patternManifest[b.key].sort;
+                sa = (typeof sa === 'number') ? sa : 1e9;
+                sb = (typeof sb === 'number') ? sb : 1e9;
+                return sa - sb;
+            });
+        }
+        list.forEach(function (s) {
+            var b = document.createElement('button');
+            b.title = s.label;
+            b.setAttribute('aria-label', s.label);
+            b.dataset.fx = s.key;
+            b.innerHTML = svg(s.icon) + '<span class="wb-fx-lab">' + s.label + '</span>';
+            pop.appendChild(b);
+        });
+    }
     function svg(inner) {
         return '<svg viewBox="0 0 12 12" aria-hidden="true">' + inner + '</svg>';
     }
@@ -671,14 +744,7 @@
         readPref();
         if (pref.mix && typeof pref.mix.secondary === 'string') mixState.secondary = pref.mix.secondary;
         if (pref.mix && typeof pref.mix.weight === 'number') mixState.weight = pref.mix.weight;
-        SHAPES.forEach(function (s) {
-            var b = document.createElement('button');
-            b.title = s.label;
-            b.setAttribute('aria-label', s.label);
-            b.dataset.fx = s.key;
-            b.innerHTML = svg(s.icon) + '<span class="wb-fx-lab">' + s.label + '</span>';
-            pop.appendChild(b);
-        });
+        buildShapeCards(pop);
 
         // ★ 手机端形态判定（与上方 @media 判据同源，且**必须是运行时判定**）：
         //   CSS 的 media query 无法改 DOM 归属，而 pop 一旦留在 panel 里就会继承
@@ -731,7 +797,7 @@
             });
             // 混合行：secondary（下拉）+ weight（滑杆）
             var optsHtml = '<option value="">— none —</option>';
-            SHAPES.forEach(function (s2) {
+            allShapes().forEach(function (s2) {
                 if (s2.key === key) return;                 // 不能和自己混（双份同图案 = 纯浪费）
                 var sel = mixState.secondary === s2.key ? ' selected' : '';
                 optsHtml += '<option value="' + s2.key + '"' + sel + '>' + s2.label + '</option>';
@@ -888,9 +954,14 @@
             //   ⇒ 面板显示 8s 而实际演 20s+。这里同步给 m27 并重播，两条路线口径一致。
             try {
                 var ox = window.__wbOctreeFx;
-                if (ox && typeof ox.setDuration === 'function' && ox.active) {
+                // ★★ 2026-11-21 修复：不再用 `ox.active` 闸住 setDuration。
+                //   LOD 模型加载中「count>0 但 active=false」时点档位会被静默丢弃
+                //   （实测北站切 30s 后 ocDur 仍为 0，演出按旧时长跑）。
+                //   setDuration 只是写 DUR_TOTAL_MS，提前写是安全的；激活后即按新档位。
+                //   仅「重播」仍要求 active（否则会在数据未就绪时起播）。
+                if (ox && typeof ox.setDuration === 'function') {
                     ox.setDuration(next);
-                    if (next > 0 && typeof ox.auto === 'function') { ox.auto(); replayed = true; }
+                    if (next > 0 && ox.active && typeof ox.auto === 'function') { ox.auto(); replayed = true; }
                 }
             } catch (err) { /* 未走 octree 路线 ⇒ 静默 */ }
             console.log(TAG + ' ⏱ 观赏时长 → ' + durLabel(next) + (replayed ? '（已重播）' : '（下次加载生效）'));
@@ -920,7 +991,7 @@
         //     避免覆盖掉 URL 的显式选择（那是别人分享的意图）。
         var urlPicked = /[?&]wbfx=([\w:]+)/.exec(location.search);
         var usePref = !urlPicked && !st2.strategy && pref.last &&
-            SHAPES.some(function (s) { return s.key === pref.last; });
+            allShapes().some(function (s) { return s.key === pref.last; });
         if (usePref) {
             try {
                 var r0 = __wbPatternSet(pref.last, {
@@ -1021,6 +1092,16 @@
      *   最后重播（否则会在旧 rank 上把水位打回 0，看到的还是旧图案）。
      */
     function apply(key, opts) {
+        // ★ 预设解析：点的是 preset key ⇒ 实际下发 base，参数 = base 默认 + 后台 default_params 覆盖
+        var _dispKey = key;
+        var _mf0 = patternManifest[key];
+        if (_mf0 && _mf0.base) {
+            var _pd0 = {};
+            try { var _kn0 = knobsFor(_mf0.base); Object.keys(_kn0).forEach(function (k2) { _pd0[k2] = _kn0[k2]; }); } catch (e0) { /* ignore */ }
+            Object.keys(_mf0.default_params || {}).forEach(function (k2) { _pd0[k2] = _mf0.default_params[k2]; });
+            key = _mf0.base;
+            opts = Object.assign({}, opts || {}, { params: _pd0 });
+        }
         var s = state();
         if (!__wbPatternAvailable()) {
             s.error = 'pattern-dispatch-unavailable';
@@ -1105,6 +1186,26 @@
                 }
                 var b = __wbPatternRebuild();
                 if (!b || !b.ok) {
+                    // ★★ 2026-11-24 「点图案没反应」根因：首次排序纹理还在建（m22 已将本次切换排队），
+                    //   面板却直接放弃 ⇒ 状态切了、贴图未换、也不重播 = 看不出图案价值。
+                    //   现在：等建完后自动重试整次切换（含 hold/replay），有界不死循环。
+                    if (b && b.reason === 'building') {
+                        if (sk && typeof sk.endHold === 'function') { try { sk.endHold(); } catch (e) {} }
+                        var _k0 = key, _o0 = o;
+                        var _t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                        apply._retry = (apply._retry || 0) + 1;
+                        var _again = function () {
+                            var ot = (window.__wbOrderTex && typeof window.__wbOrderTex.state === 'function') ? window.__wbOrderTex.state() : null;
+                            var busy = !!(ot && (ot.building || ot.pending));
+                            var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                            if (busy && now - _t0 < 8000 && apply._retry <= 3) { setTimeout(_again, 250); return; }
+                            apply._retry = 0;
+                            apply(_k0, _o0);
+                        };
+                        setTimeout(_again, 250);
+                        console.log(TAG + ' ⏳ 贴图首建中，已排队建完后重试切换：' + key);
+                        return;
+                    }
                     console.warn(TAG + ' ⚠️ 纹理重建失败，保持原状态: rebuild:' + ((b && b.reason) || 'unknown'));
                     if (sk && typeof sk.endHold === 'function') { try { sk.endHold(); } catch (e) {} }
                     return;
@@ -1134,7 +1235,7 @@
                     }
                     if (rv && typeof rv.auto === 'function') { try { rv.auto(); } catch (e) {} }
                 }
-                mark(r.strategy);
+                mark(_dispKey);
                 // ★ 日志语义必须与真实行为一致（审查 P2）：octree 路线既没 replay 也没重置，
                 //   水位由 m27 自管；写成「水位已重置」会误导后续取证。
                 console.log(TAG + ' ✅ 已切到策略「' + r.strategy + '」'
@@ -1175,7 +1276,7 @@
     function state() {
         var st = {
             installed: true, mounted: false, strategy: '', available: [], error: '',
-            shapes: SHAPES.map(function (x) { return { key: x.key, label: x.label, hint: x.hint }; }),
+            shapes: allShapes().map(function (x) { return { key: x.key, label: x.label, hint: x.hint }; }),
         };
         try {
             var ss = window.__wbStrategiesState ? window.__wbStrategiesState() : null;
@@ -1201,12 +1302,48 @@
         st.popOrder = popEl
             ? [].map.call(popEl.querySelectorAll('button[data-fx]'), function (b) { return b.dataset.fx; })
             : [];
-        st.artOrder = SHAPES.map(function (s) { return s.key; });
+        st.artOrder = allShapes().map(function (s) { return s.key; });
+        st.durSteps = DUR_STEPS.slice(0);
         return st;
     }
     window.__wbFxPanel = {
         apply: apply, state: state,
-        list: function () { return SHAPES.slice(); },
+        list: function () { return allShapes(); },
+        /** ★ 2026-11-22 档案覆盖时长档位（默认 [8,15,30]，行为不变） */
+        setDurationPresets: function (presets) {
+            var arr = (Array.isArray(presets) ? presets : []).map(Number).filter(function (v) {
+                return isFinite(v) && v > 0 && v <= 600;
+            });
+            if (!arr.length || arr.length > 8) return false;
+            DUR_STEPS = arr;
+            var btn = document.getElementById('wb-fx-dur');
+            if (btn) btn.textContent = durLabel(readDurSec());
+            console.log(TAG + ' ⏱ 时长档位覆盖 ' + arr.join('/'));
+            return true;
+        },
+        /** ★ 2026-11-22 后台图案清单覆盖：启停/排序/默认参数（失败不影响渲染） */
+        setPatternManifest: function (items) {
+            patternManifest = {};
+            (Array.isArray(items) ? items : []).forEach(function (it) {
+                if (it && it.key) patternManifest[it.key] = {
+                    enabled: it.enabled !== false,
+                    sort: (typeof it.sort === 'number') ? it.sort : null,
+                    default_params: (it.default_params && typeof it.default_params === 'object') ? it.default_params : {},
+                    // ★ 2026-11-25 后台预设：base 非空 ⇒ 渲染一张卡片，点击时映射到 base + params
+                    label: it.label || it.key,
+                    base: (typeof it.base === 'string' && it.base) ? it.base : '',
+                    hint: it.hint || '',
+                };
+            });
+            var pop = document.getElementById('wb-fx-pop');
+            if (pop) {
+                buildShapeCards(pop);
+                if (!manifestHasSort()) orderPopByUsage(pop);
+                try { var cur = state().strategy; if (cur) mark(cur); } catch (e) { /* ignore */ }
+            }
+            console.log(TAG + ' 🧩 图案清单覆盖已应用（' + Object.keys(patternManifest).length + ' 项）');
+            return true;
+        },
         /** 旋钮元数据（取证用：核对面板声明的范围与 m23 的 pnum 是否同口径） */
         knobs: function () { return KNOBS; },
         knobState: function () { return knobState; },
@@ -1238,7 +1375,7 @@
         if (mount()) {
             var s = state();
             // 用一个一次性探针把「strategy」字段填上（state() 里若为空则从 m22 兜底）
-            console.log(TAG + ' ✅ 特效面板就绪（' + SHAPES.length + ' shapes, labels in English）'
+            console.log(TAG + ' ✅ 特效面板就绪（' + allShapes().length + ' shapes, labels in English）'
                 + (s.strategy ? ' current=' + s.strategy : ''));
         } else {
             console.log(TAG + ' ⓘ 未找到宿主容器，面板不挂载（不影响渲染）');

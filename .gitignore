@@ -332,3 +332,6 @@ src/web-frontend/scripts/_probe3.mjs
 
 # research repos (code only, shallow cloned)
 research/virtual-human/repos/
+
+# Change Gate：原始日志不入库，变更单/证据摘要保留
+.change-gate/logs/

@@ -11,8 +11,9 @@
  * 这里做两件"稳"的事，都不碰业务逻辑：
  *   ① HMR 失败自愈：出现 Vite 错误浮层（vite-error-overlay）时，**整页重载一次**
  *      （10s 内不重复、1 分钟最多 3 次），把半成品模块图整个丢掉，避免脏状态累积；
- *   ② 内存护栏：每 10s 读 performance.memory，超过 1.1GB 就显示一条可关闭提示
- *      （带「立即重载」按钮），连续 60s 超 1.3GB 自动重载一次——在 Chrome 杀进程前先自己收手。
+ *   ② 内存护栏：每 10s 读 performance.memory；**不在页面上显示任何提示**
+ *      （2026-11-22 用户裁决：前端界面不允许提示，告警归后台仪表盘/巡检）。
+ *      只在连续 60s 超 1.3GB 时静默自愈重载一次，避免 Chrome 直接回收渲染进程。
  *
  * 只在 `apply: 'serve'`（dev）注入；生产构建完全不受影响。
  */
@@ -67,61 +68,24 @@ const CLIENT = String.raw`
     }
   } catch (e) {}
 
-  // ── ② 渲染进程内存护栏 ───────────────────────────────────────────────
-  const LIMIT_WARN = 1100 * 1024 * 1024;   // 1.1GB
-  const LIMIT_HARD = 1300 * 1024 * 1024;   // 1.3GB → 自动重载
-  if (IS_PROBE) { return; }                // 探针：内存护栏整段跳过（不做提示、不自愈）
+  // ── ② 渲染进程内存护栏（无任何页面提示）──────────────────────────────
+  //   用户裁决（2026-11-22）：前端界面不允许出现提示条/按钮；内存告警统一由后台仪表盘负责。
+  //   这里只保留硬阈值持续 60s 的静默自愈重载，避免 dev 下渲染进程被 Chrome 回收。
+  const LIMIT_HARD = 1300 * 1024 * 1024;
+  if (IS_PROBE) { return; }                // 探针：整段跳过（不自愈）
   let overSince = 0;
-  let banner = null;
-
-  function showBanner(mb) {
-    if (banner) {
-      banner.textContent = '';
-    } else {
-      banner = document.createElement('div');
-      banner.style.cssText = [
-        'position:fixed', 'right:16px', 'bottom:76px', 'z-index:2147483000',
-        'background:#fff7e6', 'border:1px solid #ffd591', 'border-radius:8px',
-        'padding:8px 12px', 'font-size:12px', 'color:#874d00',
-        'box-shadow:0 2px 8px rgba(0,0,0,.08)', 'max-width:300px', 'line-height:1.6',
-      ].join(';');
-      document.body.appendChild(banner);
-    }
-    // 只用 textContent 拼（mb 是数字，但保持"不解析 HTML"的纪律）
-    const line1 = document.createElement('div');
-    line1.textContent = '当前渲染进程 JS 堆约 ' + mb + 'MB（dev 模式）';
-    const line2 = document.createElement('div');
-    line2.textContent = '继续涨会被浏览器回收导致页面崩溃。';
-    banner.replaceChildren(line1, line2);
-    const btn = document.createElement('button');
-    btn.textContent = '立即重载释放内存';
-    btn.style.cssText = 'margin-top:6px;padding:2px 10px;font-size:12px;cursor:pointer;border-radius:4px;border:1px solid #d9d9d9;background:#fff;';
-    btn.onclick = () => location.reload();
-    banner.appendChild(btn);
-  }
-
-  function hideBanner() {
-    if (banner) { banner.remove(); banner = null; }
-  }
-
   setInterval(() => {
     const mem = performance.memory;
     if (!mem) return;
     const used = mem.usedJSHeapSize || 0;
-    if (used >= LIMIT_WARN) {
-      showBanner(Math.round(used / 1048576));
-      if (used >= LIMIT_HARD) {
-        if (!overSince) overSince = now();
-        if (now() - overSince > 60000) {
-          overSince = 0;
-          reloadOnce('JS 堆连续 60s 超过 1.3GB（内存护栏）');
-        }
-      } else {
+    if (used >= LIMIT_HARD) {
+      if (!overSince) overSince = now();
+      if (now() - overSince > 60000) {
         overSince = 0;
+        reloadOnce('JS 堆连续 60s 超过 1.3GB（内存护栏）');
       }
     } else {
       overSince = 0;
-      hideBanner();
     }
   }, 10000);
 })();

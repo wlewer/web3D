@@ -1,0 +1,408 @@
+[
+ {
+  "id": "A_TPose",
+  "category": "daily",
+  "label": "A TPose",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "A_TPose.001",
+  "category": "daily",
+  "label": "A TPose.001",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Chest_Open",
+  "category": "daily",
+  "label": "Chest Open",
+  "frames": 41,
+  "fps": 30
+ },
+ {
+  "id": "Consume",
+  "category": "daily",
+  "label": "Consume",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Crouch_Fwd_Loop",
+  "category": "locomotion",
+  "label": "Crouch Fwd Loop",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "Crouch_Idle_Loop",
+  "category": "locomotion",
+  "label": "Crouch Idle Loop",
+  "frames": 88,
+  "fps": 30
+ },
+ {
+  "id": "Death01",
+  "category": "daily",
+  "label": "Death01",
+  "frames": 72,
+  "fps": 30
+ },
+ {
+  "id": "Driving_Loop",
+  "category": "daily",
+  "label": "Driving Loop",
+  "frames": 50,
+  "fps": 30
+ },
+ {
+  "id": "Farm_Harvest",
+  "category": "daily",
+  "label": "Farm Harvest",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Farm_PlantSeed",
+  "category": "daily",
+  "label": "Farm PlantSeed",
+  "frames": 83,
+  "fps": 30
+ },
+ {
+  "id": "Farm_Watering",
+  "category": "daily",
+  "label": "Farm Watering",
+  "frames": 114,
+  "fps": 30
+ },
+ {
+  "id": "Fixing_Kneeling",
+  "category": "daily",
+  "label": "Fixing Kneeling",
+  "frames": 156,
+  "fps": 30
+ },
+ {
+  "id": "Idle_FoldArms_Loop",
+  "category": "locomotion",
+  "label": "Idle FoldArms Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Lantern_Loop",
+  "category": "locomotion",
+  "label": "Idle Lantern Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Loop",
+  "category": "locomotion",
+  "label": "Idle Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_No_Loop",
+  "category": "locomotion",
+  "label": "Idle No Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Rail_Call",
+  "category": "locomotion",
+  "label": "Idle Rail Call",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Rail_Loop",
+  "category": "locomotion",
+  "label": "Idle Rail Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Shield_Loop",
+  "category": "kungfu",
+  "label": "Idle Shield Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Idle_TalkingPhone_Loop",
+  "category": "locomotion",
+  "label": "Idle TalkingPhone Loop",
+  "frames": 88,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Talking_Loop",
+  "category": "locomotion",
+  "label": "Idle Talking Loop",
+  "frames": 88,
+  "fps": 30
+ },
+ {
+  "id": "Idle_Torch_Loop",
+  "category": "locomotion",
+  "label": "Idle Torch Loop",
+  "frames": 38,
+  "fps": 30
+ },
+ {
+  "id": "Interact",
+  "category": "daily",
+  "label": "Interact",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "Jump_Land",
+  "category": "locomotion",
+  "label": "Jump Land",
+  "frames": 38,
+  "fps": 30
+ },
+ {
+  "id": "Jump_Loop",
+  "category": "locomotion",
+  "label": "Jump Loop",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Jump_Start",
+  "category": "locomotion",
+  "label": "Jump Start",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "LayToIdle",
+  "category": "locomotion",
+  "label": "LayToIdle",
+  "frames": 46,
+  "fps": 30
+ },
+ {
+  "id": "NinjaJump_Idle_Loop",
+  "category": "locomotion",
+  "label": "NinjaJump Idle Loop",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "NinjaJump_Land",
+  "category": "locomotion",
+  "label": "NinjaJump Land",
+  "frames": 38,
+  "fps": 30
+ },
+ {
+  "id": "OverhandThrow",
+  "category": "kungfu",
+  "label": "OverhandThrow",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Pistol_Idle_Loop",
+  "category": "locomotion",
+  "label": "Pistol Idle Loop",
+  "frames": 50,
+  "fps": 30
+ },
+ {
+  "id": "Pistol_Reload",
+  "category": "daily",
+  "label": "Pistol Reload",
+  "frames": 50,
+  "fps": 30
+ },
+ {
+  "id": "Push_Loop",
+  "category": "daily",
+  "label": "Push Loop",
+  "frames": 80,
+  "fps": 30
+ },
+ {
+  "id": "Roll",
+  "category": "daily",
+  "label": "Roll",
+  "frames": 44,
+  "fps": 30
+ },
+ {
+  "id": "Sitting_Enter",
+  "category": "locomotion",
+  "label": "Sitting Enter",
+  "frames": 39,
+  "fps": 30
+ },
+ {
+  "id": "Sitting_Idle_Loop",
+  "category": "locomotion",
+  "label": "Sitting Idle Loop",
+  "frames": 50,
+  "fps": 30
+ },
+ {
+  "id": "Sitting_Talking_Loop",
+  "category": "daily",
+  "label": "Sitting Talking Loop",
+  "frames": 88,
+  "fps": 30
+ },
+ {
+  "id": "Slide_Loop",
+  "category": "locomotion",
+  "label": "Slide Loop",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "Spell_Simple_Idle_Loop",
+  "category": "locomotion",
+  "label": "Spell Simple Idle Loop",
+  "frames": 62,
+  "fps": 30
+ },
+ {
+  "id": "Swim_Fwd_Loop",
+  "category": "daily",
+  "label": "Swim Fwd Loop",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Swim_Idle_Loop",
+  "category": "locomotion",
+  "label": "Swim Idle Loop",
+  "frames": 100,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Attack",
+  "category": "kungfu",
+  "label": "Sword Attack",
+  "frames": 46,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Block",
+  "category": "kungfu",
+  "label": "Sword Block",
+  "frames": 37,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Dash",
+  "category": "kungfu",
+  "label": "Sword Dash",
+  "frames": 47,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Heavy_Combo",
+  "category": "kungfu",
+  "label": "Sword Heavy Combo",
+  "frames": 130,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Idle",
+  "category": "kungfu",
+  "label": "Sword Idle",
+  "frames": 50,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Regular_C",
+  "category": "kungfu",
+  "label": "Sword Regular C",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "Sword_Regular_Combo",
+  "category": "kungfu",
+  "label": "Sword Regular Combo",
+  "frames": 90,
+  "fps": 30
+ },
+ {
+  "id": "Walk_Carry_Loop",
+  "category": "locomotion",
+  "label": "Walk Carry Loop",
+  "frames": 60,
+  "fps": 30
+ },
+ {
+  "id": "Walk_Formal_Loop",
+  "category": "locomotion",
+  "label": "Walk Formal Loop",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Walk_Loop",
+  "category": "locomotion",
+  "label": "Walk Loop",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Yes",
+  "category": "daily",
+  "label": "Yes",
+  "frames": 75,
+  "fps": 30
+ },
+ {
+  "id": "Zombie_Idle_Loop",
+  "category": "locomotion",
+  "label": "Zombie Idle Loop",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "Zombie_Scratch",
+  "category": "daily",
+  "label": "Zombie Scratch",
+  "frames": 54,
+  "fps": 30
+ },
+ {
+  "id": "Zombie_Walk_Fwd_Loop",
+  "category": "locomotion",
+  "label": "Zombie Walk Fwd Loop",
+  "frames": 40,
+  "fps": 30
+ },
+ {
+  "id": "taichi.form_set",
+  "category": "taichi",
+  "label": "太极·杨式套路(30s)",
+  "frames": 901,
+  "fps": 30
+ },
+ {
+  "id": "radiogym.set_a",
+  "category": "radiogym",
+  "label": "广播体操·A",
+  "frames": 901,
+  "fps": 30
+ },
+ {
+  "id": "radiogym.set_b",
+  "category": "radiogym",
+  "label": "广播体操·B",
+  "frames": 901,
+  "fps": 30
+ }
+]
