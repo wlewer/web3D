@@ -105,3 +105,11 @@
 - `check_4d_delivery.py` 是 canonical/web4D 旧交付侧门禁，**不是供应商这条路的验收条件**；不得用它判 3DGS 帧不合格。
 - 当前差距：只有 4 帧，需补到 13/25 帧；70k 点低于建议，可放宽 opacity 阈值或增加训练点。
 
+## 9. 13 帧正式样片队列（2026-12-04，已准备未开跑）
+
+- 数据：T0 `4d-BrainStem-animation_0-S02of18-20261204-021929.zip`（24fps/49 时刻/24 机位/alpha）；按 12fps 抽 13 帧（m0,2,…,24）。
+- 已导入 13 个包（每帧 24 图），复制到工作区 `models/opensplat/_imports/`；队列：`.workbuddy/evidence/s02-12fps/run_queue.sh`，清单 `.workbuddy/evidence/s02-12fps-queue.json`。
+- 配置：24v / 1000 步 / 960 / densify800 / mask-hull；预计 ~16 分钟/帧、**~3.2 小时**总；输出 `models/opensplat/s02_12fps/m000.ply…m024.ply`。
+- 交付口径按供应商单：原始帧约 150k 点/帧（建议 100–160k），不做 fixed identity/同点序；opacity 清理版约 70k，仅作诊断，不建议作为正式交付（低于建议）。
+- 注意：T0 取景 96.6%<99%，每帧仍要跑 `check_frame_swap_sequence.py` + 原始单帧质检；3.2 小时 CPU 队列需确认后再启动。
+
