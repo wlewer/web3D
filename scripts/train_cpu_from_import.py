@@ -20,6 +20,11 @@ import sys
 import time
 from pathlib import Path
 
+try:
+    from provenance_contract import import_meta_provenance
+except ImportError:  # imported as scripts.train_cpu_from_import
+    from scripts.provenance_contract import import_meta_provenance
+
 ROOT = Path(__file__).resolve().parents[1]
 OPENSPLAT = ROOT / "models" / "opensplat"
 WSL = ["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc"]
@@ -403,26 +408,10 @@ def main() -> int:
             meta["capture_session_id"] = import_meta.get("captureSessionId") or import_meta.get("capture_session_id")
             meta["capture_family_key"] = import_meta.get("family_key") or import_meta.get("familyKey")
             meta["import_artifact_sha256"] = import_meta.get("artifact_sha256")
-            cm = import_meta.get("meta") or {}
-            prov = {
-                "source": cm.get("source") or import_meta.get("source"),
-                "cams": cm.get("cams"),
-                "fps": cm.get("fps") or cm.get("timeline_fps"),
-                "moments": cm.get("moments"),
-                "duration_sec": cm.get("duration_sec"),
-                "resolution": cm.get("resolution"),
-                "has_alpha_mask": cm.get("has_alpha_mask"),
-                "segment_index": cm.get("segment_index"),
-                "segment_count": cm.get("segment_count"),
-                "moment": cm.get("moment"),
-                "clip": cm.get("clip"),
-            }
-            meta["provenance"] = {k: v for k, v in prov.items() if v not in (None, "")}
-            meta["provenance_complete"] = all(
-                prov.get(k) not in (None, "")
-                for k in ("cams", "fps", "moments", "duration_sec", "resolution", "has_alpha_mask")
-            )
-            meta["temporal_sequence"] = bool(prov.get("fps") and int(prov.get("moments") or 0) > 1)
+            prov, complete, temporal = import_meta_provenance(import_meta)
+            meta["provenance"] = prov
+            meta["provenance_complete"] = complete
+            meta["temporal_sequence"] = temporal
         except Exception:
             pass
         # 采集护照血缘：import-frames 会创建 session；关联后门禁不再误报 capture_missing，
