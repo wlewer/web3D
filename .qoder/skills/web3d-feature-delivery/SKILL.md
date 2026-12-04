@@ -52,6 +52,7 @@ agent_created: true
 9. **L2+ 必须独立复核**，复核人不能是 owner；复核失败先修再重跑。
 10. **完成后写知识库**：任务、背景、决策、试错、证据、预防规则、关联；达到 `reuse` 才能说可复用。
 11. **作者 `dev-one` 是唯一全栈功能来源**：前后端功能先合入 `dev-one`，官方从 `dev-one` 接收；功能分支先合 `dev-one`，不整分支覆盖、不 force push；后端/DB/迁移仍需独立门禁和独立复核。
+12. **数据只增不改**：训练表与任务经验表分组隔离；种子/迁移幂等，禁止 DELETE/TRUNCATE/INSERT OR REPLACE 和覆盖人工字段；第二次 seed 期望 created=0；迁移前备份并跑 integrity_check。
 
 ## 端到端流程
 
