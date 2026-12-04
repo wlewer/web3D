@@ -461,6 +461,7 @@ README.txt                  # 范围、等级、目录说明
 
 - 输入样片：`tests/out/orbit/4d-BrainStem-animation_0-S02of18-20261204-021929.zip`。
 - `scripts/prepare_4d_training.py` 实测产出：24 机位 / 49 时刻 / **1176 帧** / 24fps / **2.0s** / 1920×1080 / mask 1176；`dataset_manifest` schema `web3d-4d-training-dataset/v1`，布局含 `images/cam_XX + masks/cam_XX + sparse/0 + times.txt`。
+- 时间轴核对：`frame_timestamps.json` = 49 帧、fps 24、start 2.0s、end 4.0s；`times.txt` 49 个数值（含表头）+ 24 个 pose 文件；`transforms_train.json` 1176 帧，逐帧 `time` 归一化 0..1、`cam_id` 0..23。
 - `scripts/bundle_4d_training.py` 实测：**495MB**（518,598,288 bytes），2385 文件，sha256 `e333f3095e73811775a9963086ea2bed35a92e515957eedf409ef79e829c73d1`。
 - Stage 2 环境门禁仍为 false：GTX 960M **4GB**，要求 24GB；本机不跑 canonical 4D 训练。
 - 说明：对输入数据集跑 `check_4d_delivery --deep` 会报“没有 time_*.ply”，这是**交付检查器**的预期行为，不代表输入数据缺失；Stage 3 导出后再用同一检查器验收。
