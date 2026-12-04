@@ -18,8 +18,10 @@ from pathlib import Path
 
 try:
     from provenance_contract import duration_matches_moments
+    from training_schedule import effective_densify_until
 except ImportError:
     from scripts.provenance_contract import duration_matches_moments
+    from scripts.training_schedule import effective_densify_until
 
 REQUIRED_META = (
     "capture_session_id", "import_uid", "image_count", "views", "mask_count",
@@ -38,6 +40,16 @@ def _meta_record(path: Path) -> dict:
     hold = d.get("holdout_eval") or {}
     seed = data.get("seed") if isinstance(data.get("seed"), dict) else {}
     prov = d.get("provenance") or {}
+    iters = args.get("iters") or d.get("train_iters") or d.get("iters")
+    dens_req = args.get("densify_until")
+    if dens_req is None:
+        dens_req = d.get("densify_until")
+    if d.get("densify_until_effective") is not None:
+        dens_eff = d.get("densify_until_effective")
+    elif dens_req is not None:
+        dens_eff = effective_densify_until(dens_req, iters)
+    else:
+        dens_eff = None
     return {
         "uid": d.get("uid") or path.name.replace(".meta.json", ""),
         "prov": prov,
@@ -50,8 +62,9 @@ def _meta_record(path: Path) -> dict:
         "mask_count": data.get("mask_count"),
         "seed": seed.get("source") or args.get("seed"),
         "seed_points": seed.get("points"),
-        "iters": args.get("iters") or d.get("train_iters") or d.get("iters"),
-        "densify_until": args.get("densify_until"),
+        "iters": iters,
+        "densify_until": dens_eff,
+        "densify_until_requested": dens_req,
         "resolution": data.get("resolution"),
         "holdout_psnr": hold.get("psnr"),
         "holdout_ssim": hold.get("ssim"),

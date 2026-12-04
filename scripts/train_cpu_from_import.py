@@ -22,8 +22,10 @@ from pathlib import Path
 
 try:
     from provenance_contract import import_meta_provenance
+    from training_schedule import effective_densify_until
 except ImportError:  # imported as scripts.train_cpu_from_import
     from scripts.provenance_contract import import_meta_provenance
+    from scripts.training_schedule import effective_densify_until
 
 ROOT = Path(__file__).resolve().parents[1]
 OPENSPLAT = ROOT / "models" / "opensplat"
@@ -179,6 +181,7 @@ def main() -> int:
                         help="auto=import points if present else mask-hull; hull=force mask back-projection")
         ap.add_argument("--out", default="")
         args = ap.parse_args()
+        densify_effective = effective_densify_until(args.densify_until, args.iters)
 
         import_dir = OPENSPLAT / "_imports" / args.import_uid
         poses = import_dir / "poses.json"
@@ -345,6 +348,7 @@ def main() -> int:
                 "runner_sha256": sha256_file(ROOT / "scripts" / "native_cpu_train.sh"),
                 "wrapper_sha256": sha256_file(Path(__file__)),
                 "script_args": {"iters": args.iters, "res": args.res, "val_image": val_name, "densify_until": int(args.densify_until or 0),
+                                "densify_until_effective": densify_effective,
                                 "seed": args.seed,
                                 },
             },
@@ -378,6 +382,8 @@ def main() -> int:
             "import_uid": args.import_uid,
             "iters": args.iters,
             "train_iters": args.iters,
+            "densify_until": int(args.densify_until or 0),
+            "densify_until_effective": densify_effective,
             "final_step": (log_info.get("timing") or {}).get("last_step") or args.iters,
             "image_count": copied,
             "num_downscales": 2 if args.res == 480 else (0 if args.res in (1440, 1920) else 1),
