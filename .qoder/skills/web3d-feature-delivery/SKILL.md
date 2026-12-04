@@ -14,12 +14,14 @@ agent_created: true
 开始前按顺序读取：
 
 1. 本次需求对应的 Issue / 用户验收口径。
-2. 知识库 `KB-0003`《外部开发者合并与统一协作规范（2026-12-04）》：
+2. 知识库 `KB-0003`《三界面协作与合并规范 v1.1》：
    `http://localhost:5173/admin/dev-knowledge?item=ae50c2e1-b6da-4c5c-a480-ac802aa99adb`
-3. `docs/09-规范标准/致宏阳-同步最新dev与录制训练协作边界-2026-12-04.md`
+3. `docs/09-规范标准/三界面协作与合并规范-v1.1.md`
 4. `docs/09-规范标准/外部开发者功能提交与合并规范.md`
 5. 涉及训练/引擎时：`docs/09-规范标准/生成高斯界面与OpenSplat引擎升级规范-v1.0.md`
 6. 涉及生产代码时：`web3d-change-gate` Skill 与 `config/change-gate.json`
+
+当前 canonical 作者分支为 `dev-one-training-governance`；训练默认档为 CPU 1000 步 / 960px / 6 线程、48v 1500 步。新功能、合并和验收以 v1.1 与 KB-0003 为准。
 
 知识库是规范索引，不是代码真源；代码行为仍以当前仓库和实测为准。
 

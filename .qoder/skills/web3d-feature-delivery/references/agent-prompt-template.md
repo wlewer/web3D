@@ -9,7 +9,7 @@
 
 开始前先读取：
 - KB-0003：http://localhost:5173/admin/dev-knowledge?item=ae50c2e1-b6da-4c5c-a480-ac802aa99adb
-- docs/09-规范标准/致宏阳-同步最新dev与录制训练协作边界-2026-12-04.md
+- docs/09-规范标准/三界面协作与合并规范-v1.1.md
 - web3d-change-gate Skill
 
 第一步先输出，不写代码：
