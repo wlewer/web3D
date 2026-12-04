@@ -390,6 +390,8 @@ export interface RunRigCaptureArgs {
   cameras: { camId: string; pose: CameraPose }[];
   /** 每个时刻的秒数（长度 = 时刻数） */
   times: number[];
+  /** 4D 帧预算；缺省沿用 480（3D/旧路径） */
+  maxFrames?: number;
   options: CaptureOptions;
   /** 自动取景：首帧实测覆盖率偏离行业区间时，整圈同比例推拉并重拍首帧（默认开启） */
   autoFrame?: boolean;
@@ -418,7 +420,7 @@ export async function runRigCapture(args: RunRigCaptureArgs): Promise<CapturedFr
   const fov = options.fovDeg ?? 50;
   const cams = args.cameras.length;
   let camsList = args.cameras;
-  const moments = Math.max(1, Math.min(times.length, Math.floor(RIG_MAX_FRAMES / Math.max(1, cams))));
+  const moments = Math.max(1, Math.min(times.length, Math.floor((args.maxFrames ?? RIG_MAX_FRAMES) / Math.max(1, cams))));
   const total = cams * moments;
   if (times.length > moments && signal) signal.limitHit = true;
   const frames: CapturedFrame[] = [];
@@ -528,6 +530,11 @@ export async function runRigCapture(args: RunRigCaptureArgs): Promise<CapturedFr
       if (!shot || signal?.cancelled) {
         if (shot) URL.revokeObjectURL(shot.thumb);
         return frames;
+      }
+      // 透明/mask 帧若渲染为空，绝不能静默混入训练素材（浏览器后台/上下文丢失是已知诱因）
+      if (options.transparent && shot.quality.cover < 0.001) {
+        URL.revokeObjectURL(shot.thumb);
+        throw new Error(`空帧：${camId} moment ${m}（请保持录制页在前台后重录）`);
       }
       frames.push({
         name: `${camId}/${String(m).padStart(5, '0')}.${ext}`,

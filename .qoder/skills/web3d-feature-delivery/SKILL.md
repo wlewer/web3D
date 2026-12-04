@@ -14,16 +14,16 @@ agent_created: true
 开始前按顺序读取：
 
 1. 本次需求对应的 Issue / 用户验收口径。
-2. 知识库 `KB-0003`《三界面协作与合并规范 v1.1》：
+2. 知识库 `KB-0003`《作者全栈协作与合并规范 v1.2》：
    `http://localhost:5173/admin/dev-knowledge?item=ae50c2e1-b6da-4c5c-a480-ac802aa99adb`
 3. 知识库 `KB-0005`《外部开发者分支合并与引擎升级经验》：
    `http://localhost:5173/admin/dev-knowledge?item=a9ef241d-7ab3-4202-9485-ce3aed513e94`
-4. `docs/09-规范标准/三界面协作与合并规范-v1.1.md`
+4. `docs/09-规范标准/作者全栈协作与合并规范-v1.2.md`
 5. `docs/09-规范标准/外部开发者功能提交与合并规范.md`
 6. 涉及训练/引擎时：`docs/09-规范标准/生成高斯界面与OpenSplat引擎升级规范-v1.0.md`
 7. 涉及生产代码时：`web3d-change-gate` Skill 与 `config/change-gate.json`
 
-当前作者基线为 `dev-one`，功能分支按 `dev-hongyang-<主题>-<YYYYMMDD>` 命名；训练默认档以实际代码为准：录制小/中/大件 CPU 1000/2000/1500 步、GPU 3000，生成页初始 7000 步 / 2000px / 4 线程，视频导入 2000 步 / 2000px。新功能、合并和验收以 v1.1、KB-0003 与 KB-0005 为准。
+当前作者全栈集成分支为 `dev-one`，功能分支按 `dev-hongyang-<主题>-<YYYYMMDD>` 命名，先合入 `dev-one`；官方只从 `dev-one` 接收前后端功能。训练默认档以实际代码为准：录制小/中/大件 CPU 1000/2000/1500 步、GPU 3000；生成页本机 CPU 预览 1000 步 / 960px / 6 线程，视频导入 1000/960，48v 最低 1500；7000/2000/4 保留为通用/GPU/离线档。新功能、合并和验收以 v1.2、KB-0003 与 KB-0005 为准。
 
 知识库是规范索引，不是代码真源；代码行为仍以当前仓库和实测为准。
 
@@ -51,6 +51,8 @@ agent_created: true
 8. **没有真实证据不写“通过”**：clean clone、类型、测试、构建、浏览器/数据库/远端至少覆盖本次改动面。
 9. **L2+ 必须独立复核**，复核人不能是 owner；复核失败先修再重跑。
 10. **完成后写知识库**：任务、背景、决策、试错、证据、预防规则、关联；达到 `reuse` 才能说可复用。
+11. **作者 `dev-one` 是唯一全栈功能来源**：前后端功能先合入 `dev-one`，官方从 `dev-one` 接收；功能分支先合 `dev-one`，不整分支覆盖、不 force push；后端/DB/迁移仍需独立门禁和独立复核。
+12. **数据只增不改**：训练表与任务经验表分组隔离；种子/迁移幂等，禁止 DELETE/TRUNCATE/INSERT OR REPLACE 和覆盖人工字段；第二次 seed 期望 created=0；迁移前备份并跑 integrity_check。
 
 ## 端到端流程
 
@@ -152,8 +154,10 @@ L2+ 用独立 Agent 只读复核：
 
 - 先 `git fetch origin`，基于最新 `dev` 做 merge-base 三点 diff。
 - 普通 merge/PR；已发布分支不 force push。
-- 外部开发者只改三界面；必要时维护者预解冲突分支，作者 `merge --ff-only`。
-- 同步分支/PR 合并后重新验证目标分支。
+- 作者负责三界面及对应前后端；功能分支先合最新 `dev`，再合入 `dev-one`，必要时维护者预解冲突分支。
+- 作者先把最新 `dev`、UI 分支、后端分支合入 `dev-one`；官方从 `dev-one` 接收前后端功能，不整分支覆盖。
+- 合并前用 `git merge-tree --write-tree` 只读试算；除 `DB-CHANGES.md` 外的冲突退回作者在 `dev-one` 解决。
+- 普通 merge/PR 合入 `dev`，保留作者提交；合并后复验并让作者把 `dev` 合回 `dev-one`。
 
 ### 8. 知识归档
 

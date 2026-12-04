@@ -23,7 +23,7 @@ import { planRigSegments } from './core/segments';
 import type { RigCamera, RigLayout, RigSettings } from './core/rig';
 import {
   applyFullDomePreset, buildRigCameras, defaultRig, nextRigCamera, RIG_DURATION_OPTIONS,
-  RIG_MAX_FRAMES, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS, clampMomentsToFrames,
+  RIG_FRAME_BUDGET_4D, RIG_TIMELINE_FPS_OPTIONS, RIG_TIER_OPTIONS, RIG_TOP_ELEV_OPTIONS, clampMomentsToFrames,
   domeTierCount, domeTierGap, rigMomentPlan, rigTierOverlap,
 } from './core/rig';
 import type { MotionClip, MotionSettings, MotionSource } from './core/motion';
@@ -178,7 +178,7 @@ function RigPanel({
   const [customCams, setCustomCams] = useState(false);
   /** 手改机位后「采用推荐」需两段确认，避免误点直接覆盖 */
   const [confirmSmart, setConfirmSmart] = useState(false);
-  const plan = rigMomentPlan(rig);
+  const plan = rigMomentPlan(rig, RIG_FRAME_BUDGET_4D);
   const memText = useMemo(
     // 4D 估算必须跟随弹框内画幅：9:16 的像素量只有 16:9 的 56%，写死 16:9 会虚高
     () => humanBytes(estimateFrameBytes(aspectDims(aspect, height).w, height, plan.frames)),
@@ -212,7 +212,7 @@ function RigPanel({
   const tierOv = rigTierOverlap(rig.cameras, fovDeg, aspectNum(aspect));
   const minOverlap = tierOv.length ? Math.min(...tierOv.map((x) => x.overlap)) : 0;
   const clipCov = clipCoverageAt(motion, motions, rig.durationSec, rig.startSec ?? 0);
-  const actualSec = +(plan.moments / Math.max(1, rig.timelineFps)).toFixed(2);
+  const actualSec = +(((rig.timelineFps >= 24 ? Math.max(1, plan.moments - 1) : plan.moments)) / Math.max(1, rig.timelineFps)).toFixed(2);
   // 录制前预检：假设取景质检全过；真实等级在导出 ZIP 时按质检结果重新计算
   const preflight = useMemo(() => {
     const w = aspectDims(aspect, height).w;
@@ -239,13 +239,13 @@ function RigPanel({
   const recommendationValid = preflight.grade === 'T1' || preflight.grade === 'T2';
   const healthLevel = plan.truncated || preflight.grade === 'T0' ? 'warn' : preflight.grade === 'reject' ? 'bad' : 'ok';
   const healthTitle = [
-    plan.truncated ? t('rig.truncated', { n: RIG_MAX_FRAMES }) : '',
+    plan.truncated ? t('rig.truncated', { n: RIG_FRAME_BUDGET_4D }) : '',
     `${t('rig.preflight')}: ${preflight.grade}`,
     ...preflight.blockers,
     ...preflight.warnings,
     sameAsRecommended && recommendationValid ? t('framing.rigIsRecommended') : '',
   ].filter(Boolean).join('；');
-  const limitPct = Math.round((plan.frames / RIG_MAX_FRAMES) * 100);
+  const limitPct = Math.round((plan.frames / RIG_FRAME_BUDGET_4D) * 100);
   const clipSel = motion.source === 'skeletal' && motions.length > 0
     ? motions[Math.max(0, Math.min(motion.clipIndex, motions.length - 1))]
     : null;
@@ -276,7 +276,7 @@ function RigPanel({
     setCustomCams(false);
     setConfirmSmart(false);
     // 推荐时刻数受 480 帧硬上限约束（机位×时刻）；避免保存后才被静默截断
-    const moments = r.moments ? clampMomentsToFrames(r.moments, r.cameraCount, RIG_MAX_FRAMES) : 0;
+    const moments = r.moments ? clampMomentsToFrames(r.moments, r.cameraCount, RIG_FRAME_BUDGET_4D) : 0;
     const next: RigSettings = {
       ...rig,
       layout: 'dome',
@@ -288,7 +288,7 @@ function RigPanel({
       radiusOverride: rig.radiusOverride && rig.radiusOverride > 0 ? rig.radiusOverride : r.radiusOverride,
       timelineFps: r.timelineFps,
       durationSec: moments
-        ? Math.max(1, Math.round((moments / r.timelineFps) * 100) / 100)
+        ? Math.max(1, Math.round((((r.timelineFps >= 24 ? Math.max(1, moments - 1) : moments)) / r.timelineFps) * 100) / 100)
         : rig.durationSec,
     };
     next.cameras = buildRigCameras('dome', next.cameraCount, next.elevationDeg, next.bandGapDeg, next.tierCount, next.elevationMaxDeg);
@@ -354,7 +354,7 @@ function RigPanel({
         </div>
         <div className="oc-rec-plan-meta">
           <span className={plan.truncated ? 'is-warn' : ''}>
-            {t('rig.limitPct', { n: RIG_MAX_FRAMES, pct: limitPct })}
+            {t('rig.limitPct', { n: RIG_FRAME_BUDGET_4D, pct: limitPct })}
             {plan.truncated ? ` · ${t('rig.truncatedShort')}` : ''}
           </span>
           <span className={minOverlap < 0.15 ? 'is-warn' : ''} title={t('rig.overlapHint')}>
@@ -751,7 +751,7 @@ function RigPanel({
         </span>
         <Tooltip
           title={plan.truncated
-            ? t('rig.truncated', { n: RIG_MAX_FRAMES })
+            ? t('rig.truncated', { n: RIG_FRAME_BUDGET_4D })
             : exportMode === 'perCamera'
               ? t('rig.perCamHint')
               : motion.source === 'procedural'
@@ -783,7 +783,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
   const [motion, setMotionState] = useState<MotionSettings>(initial?.motion ?? defaultMotion());
   // 4D 导出方式：默认「每机位独立」——用户要的就是「每台相机一个素材包」，
   // 合并包仍保留（试训/归档时一个文件更省事）
-  const [exportMode, setExportMode] = useState<RigExportMode>(initial?.exportMode ?? 'perCamera');
+  const [exportMode, setExportMode] = useState<RigExportMode>(initial?.exportMode ?? 'merged');
   const [camVideo, setCamVideo] = useState(initial?.camVideo ?? false);
 
   // 每次打开时回填「上次保存的参数」（视频/数据集开关不在全局 options 里，必须单独回填）
@@ -799,7 +799,7 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
     setTransparent(initial?.transparent ?? options.transparent ?? false);
     setRigState(initial?.rig ?? defaultRig());
     setMotionState(initial?.motion ?? defaultMotion());
-    setExportMode(initial?.exportMode ?? 'perCamera');
+    setExportMode(initial?.exportMode ?? 'merged');
     setCamVideo(initial?.camVideo ?? false);
   }, [open, initial, options]);
 
@@ -924,6 +924,11 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                 </div>
               </div>
             </div>
+            <div className="oc-rec-switch" style={{ marginTop: 6 }}>
+              <Switch size="small" aria-label={t('rec.alpha')} checked={transparent && format === 'png'} disabled={format !== 'png'} onChange={setTransparent} />
+              <span className="oc-rec-sub">{t('rec.alpha')}</span>
+              <span className="oc-rec-sub">{t('rec.alphaHint')}</span>
+            </div>
             {(format === 'jpeg' || height >= 2160) && (
               <div className="oc-rec-warn">
                 {format === 'jpeg' ? t('rec.jpegHint') : t('rec.q4KHint')}
@@ -959,12 +964,6 @@ export function RecordModal({ open, estFrames, options, initial, videoSupport, m
                     <div className="oc-rec-switch">
                       <Switch size="small" checked={video} disabled={!videoSupport.supported} onChange={setVideo} />
                       <span className="oc-rec-sub">{videoSupport.supported ? videoSupport.label : t('msg.videoUnsupported')}</span>
-                    </div>
-                  </Cell>
-                  <Cell label={t('rec.alpha')}>
-                    <div className="oc-rec-switch">
-                      <Switch size="small" checked={transparent && format === 'png'} disabled={format !== 'png'} onChange={setTransparent} />
-                      <span className="oc-rec-sub">{t('rec.alphaHint')}</span>
                     </div>
                   </Cell>
                 </div>

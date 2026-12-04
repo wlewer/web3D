@@ -95,20 +95,19 @@ describe('suggestFraming 参数档位', () => {
   it('无动作周期时不臆测时刻数', () => {
     expect(suggestFraming(boundsOf([2, 2, 2]), 50, '16:9')!.rig.moments).toBeUndefined();
   });
-  it('有动作周期时按周期×基准帧率推导，并受 480 帧上限钳制', () => {
+  it('有动作周期时按周期×基准帧率推导，并受 4D 1280 帧预算钳制', () => {
     const s = suggestFraming(boundsOf([2, 2, 2]), 50, '16:9', 2);
     expect(s!.rig.moments).toBe(20);
     const long = suggestFraming(boundsOf([2, 2, 2]), 50, '16:9', 60);
-    expect(long!.rig.moments).toBeLessThanOrEqual(Math.floor(480 / long!.rig.cameraCount));
+    expect(long!.rig.moments).toBeLessThanOrEqual(Math.floor(1280 / long!.rig.cameraCount));
   });
-  it('480 帧放不下时保 24 台高覆盖，周期截到 20 时刻', () => {
-    // 4s@10fps = 40 时刻；24 台 × 40 = 960 超限 → 保 24 台，时刻截到 20
+  it('4D 1280 预算内保 24 台高覆盖，4s@10fps=960 帧不截断', () => {
     const s = suggestFraming(boundsOf([1, 3, 1]), 50, '16:9', 4)!;
     expect(s.rig.cameraCount).toBe(24);
-    expect(s.rig.moments).toBe(20);
+    expect(s.rig.moments).toBe(40);
     expect(s.rig.wantedMoments).toBe(40);
     expect(s.rig.reducedCameras).toBe(false);
-    expect(s.rig.cameraCount * (s.rig.moments ?? 0)).toBeLessThanOrEqual(480);
+    expect(s.rig.cameraCount * (s.rig.moments ?? 0)).toBeLessThanOrEqual(1280);
   });
 });
 

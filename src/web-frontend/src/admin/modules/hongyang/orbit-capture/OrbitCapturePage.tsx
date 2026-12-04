@@ -18,12 +18,13 @@ import { buildVideoFromFrames, detectVideoSupport } from './core/video';
 import type { CaptureViewportHandle } from './CaptureViewport';
 import { CaptureViewport } from './CaptureViewport';
 import { BottomBar, LeftRail, TopCapsule, type TabKey } from './Chrome';
+import { HardwareAuditButton } from './HardwareAuditButton';
 import { FeatureClosureBadge } from '../../dev-knowledge/FeatureClosure';
 import { RightPanel } from './Panels';
 import { FramesDrawer } from './FramesDrawer';
 import { RecordModal, type RecMode, type RecSettings } from './RecordModal';
 import { ModelHubModal } from './ModelHubModal';
-import { applyFullDomePreset, FULL_DOME_PRESET, buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_MAX_FRAMES, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
+import { applyFullDomePreset, FULL_DOME_PRESET, buildRigCameras, defaultRig, rigMomentPlan, rigPoseList, rigSummary, RIG_FRAME_BUDGET_4D, clampMomentsToFrames, domeTierCount, domeTierGap, rigEnabledCameras, wayFromLayout } from './core/rig';
 import { suggestFraming, type FramingSuggestion, type ShapeOverride } from './core/framingPreset';
 import { coverageGrid, type CoverageGrid } from './core/coverage';
 import type { MotionClip, MotionSettings } from './core/motion';
@@ -87,7 +88,7 @@ const DEFAULT_REC: RecSettings = {
   transparent: false,
   rig: defaultRig(),
   motion: defaultMotion(),
-  exportMode: 'perCamera',
+  exportMode: 'merged',
   camVideo: false,
 };
 
@@ -252,7 +253,7 @@ export function OrbitCapturePage() {
       // 否则会写出 16 台×40 时刻=640 帧的配置，录制时被静默截断。
       const effectiveFps = (patch.timelineFps as number | undefined) ?? cur.rig.timelineFps;
       const effectiveCams = (patch.cameraCount as number | undefined) ?? cur.rig.cameraCount;
-      const moments = clampMomentsToFrames(r.moments, effectiveCams, RIG_MAX_FRAMES);
+      const moments = clampMomentsToFrames(r.moments, effectiveCams, RIG_FRAME_BUDGET_4D);
       patch.durationSec = Math.max(1, Math.round((moments / effectiveFps) * 100) / 100);
     }
     if (!Object.keys(patch).length) return false;
@@ -341,7 +342,7 @@ export function OrbitCapturePage() {
    *   3DGS = 环绕轨迹帧数；4D = 机位 × 时刻。否则 24 台 × 20 时刻的配置会显示 0/80，看着就不对。
    */
   const plannedFrames = useMemo(
-    () => (recMode === '4dgs' ? rigMomentPlan(recSettingsRef.current.rig).frames : estFrames),
+    () => (recMode === '4dgs' ? rigMomentPlan(recSettingsRef.current.rig, RIG_FRAME_BUDGET_4D).frames : estFrames),
     [recMode, estFrames, rigVer],
   );
 
@@ -1142,9 +1143,9 @@ export function OrbitCapturePage() {
       ...options, aspect: rec.aspect, captureHeight: rec.height,
       format: rec.format, fps: rec.rig.timelineFps, transparent: rec.transparent && rec.format === 'png',
     };
-    const plan = rigMomentPlan(rec.rig);
-    // ★ 480 帧截断必须在开拍时也明确告知（档案/旧配置可能没经过弹框的 truncated 提示）
-    if (plan.truncated) message.warning(t('rig.truncated', { n: RIG_MAX_FRAMES }));
+    const plan = rigMomentPlan(rec.rig, RIG_FRAME_BUDGET_4D);
+    // ★ 4D 帧预算截断必须在开拍时明确告知
+    if (plan.truncated) message.warning(t('rig.truncated', { n: RIG_FRAME_BUDGET_4D }));
     // ★ 阵列半径：舞台模式填了米数则直接用（机位固定在该半径球面），否则按包围球推导
     const dist = rigBaseDistance(b, rec.rig, effOpts.fovDeg ?? FOV_DEG, aspectNum(rec.aspect));
     const times = momentTimes(plan.moments, rec.rig.timelineFps, rec.rig.startSec ?? 0);
@@ -1188,6 +1189,7 @@ export function OrbitCapturePage() {
         viewport: vp,
         cameras,
         times,
+        maxFrames: RIG_FRAME_BUDGET_4D,
         options: effOpts,
         signal: cancelRef.current,
         // ★ 用户显式填了舞台半径时关掉自动取景；3D 的 radiusScale 与 4D 阵列无关。
@@ -1238,7 +1240,7 @@ export function OrbitCapturePage() {
       setPaused(false);
     }
     replaceFrames(captured);
-    if (cancelRef.current.limitHit) message.warning(t('msg.frameLimit', { n: RIG_MAX_FRAMES }));
+    if (cancelRef.current.limitHit) message.warning(t('msg.frameLimit', { n: RIG_FRAME_BUDGET_4D }));
     if (cancelRef.current.cancelled) {
       message.warning(t('msg.cancelled', { n: captured.length }));
       return;
@@ -2058,7 +2060,7 @@ export function OrbitCapturePage() {
   /** 4D 阵列摘要（轨迹面板提示条用）：机位布局 + 台数 + 帧数；保存 4D 配置 / 切模式后刷新 */
   const rigBrief = useMemo(() => {
     const rig = recSettingsRef.current.rig;
-    const plan = rigMomentPlan(rig);
+    const plan = rigMomentPlan(rig, RIG_FRAME_BUDGET_4D);
     return { layout: rig.layout, cams: plan.cams, frames: plan.frames };
   }, [recMode, rigVer]);
   /** 是否存在任何手动锁（3D/4D/输出）——> 面板显示「恢复智能自动填充」入口 */
@@ -2192,7 +2194,7 @@ export function OrbitCapturePage() {
       />
 
       {/* 左栏图标条 */}
-      <LeftRail active={tab} onChange={changeTab} t={t} locked={recording} />
+      <LeftRail active={tab} onChange={changeTab} t={t} locked={recording} extra={<HardwareAuditButton compact />} />
 
       {/* 中央舞台（含世界网格视口 + 画幅比例）；★ 支持模型文件直接拖进来导入 */}
       <div

@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   App as AntApp, Button, Card, Empty, Form, Input, Modal, Progress, Radio,
-  Select, Space, Table, Tag, Tooltip, Typography,
+  Segmented, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import type { TableProps } from 'antd';
 import {
-  AppstoreAddOutlined, BarsOutlined, ClusterOutlined,
+  AppstoreAddOutlined, BarsOutlined, ClusterOutlined, HistoryOutlined,
   LinkOutlined, ProjectOutlined, ReloadOutlined, SearchOutlined,
   TagsOutlined, TeamOutlined,
 } from '@ant-design/icons';
@@ -19,6 +19,7 @@ import { ChangeGatePanel } from './ChangeGatePanel';
 import { formatDate, KIND_LABELS, PRIORITY_LABELS, STAGES } from './constants';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
 import { FeatureCatalogModal } from './FeatureClosure';
+import { ModelHistoryPanel } from './ModelHistoryPanel';
 import type { DevItem, FeatureSyncResult, Kind, Priority, Project, Stage, Tag as ProjectTag } from './types';
 
 const { Text, Paragraph } = Typography;
@@ -232,6 +233,10 @@ export function DevKnowledgePage() {
   const featureKey = searchParams.get('feature') || '';
   const requestedProjectId = searchParams.get('project') || '';
   const requestedItemId = searchParams.get('item') || '';
+  const requestedModelUid = searchParams.get('model') || '';
+  const [workspace, setWorkspace] = useState<'knowledge' | 'models'>(
+    requestedModelUid || searchParams.get('models') === '1' ? 'models' : 'knowledge',
+  );
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState('');
   const [tags, setTags] = useState<ProjectTag[]>([]);
@@ -273,6 +278,7 @@ export function DevKnowledgePage() {
 
   useEffect(() => { if (viewMode === 'knowledge') void loadProjects(); }, [loadProjects, viewMode]);
   useEffect(() => { setSelectedId(requestedItemId); }, [requestedItemId]);
+  useEffect(() => { if (requestedModelUid) setWorkspace('models'); }, [requestedModelUid]);
   useEffect(() => {
     if (viewMode === 'gate' || !requestedProjectId || featureKey || !projects.length) return;
     if (!projects.some((project) => project.id === requestedProjectId)) return;
@@ -311,6 +317,7 @@ export function DevKnowledgePage() {
       params.delete('item');
     } else {
       params.delete('view');
+      setWorkspace('knowledge');
     }
     setSearchParams(params);
   };
@@ -434,10 +441,20 @@ export function DevKnowledgePage() {
       `}</style>
 
       <div className="devkb-toolbar">
-        <Radio.Group value="knowledge" onChange={(event) => switchView(event.target.value as 'knowledge' | 'gate')}>
-          <Radio.Button value="knowledge">经验闭环</Radio.Button>
-          <Radio.Button value="gate">变更闸门</Radio.Button>
-        </Radio.Group>
+        <Segmented
+          value={workspace}
+          onChange={(value) => {
+            if (value === 'gate') { switchView('gate'); return; }
+            setWorkspace(value as 'knowledge' | 'models');
+          }}
+          options={[
+            { value: 'knowledge', label: <span><ClusterOutlined /> 经验闭环</span> },
+            { value: 'models', label: <span><HistoryOutlined /> 模型履历</span> },
+            { value: 'gate', label: '变更闸门' },
+          ]}
+        />
+        {workspace === 'knowledge' ? (
+        <>
         <Select
           value={projectId || undefined}
           placeholder="选择项目"
@@ -478,9 +495,17 @@ export function DevKnowledgePage() {
         <Tooltip title="刷新">
           <Button className="devkb-icon-btn" aria-label="刷新" icon={<ReloadOutlined />} loading={loading} onClick={() => void loadData()} />
         </Tooltip>
+        </>
+        ) : (
+          <span style={{ color: '#64748b', fontSize: 12 }}>
+            按模型家族回溯参数、几何质量、缺陷、修正记录和下一轮突破方向
+          </span>
+        )}
       </div>
 
-      {!projects.length && !loading ? (
+      {workspace === 'models' ? (
+        <ModelHistoryPanel initialUid={requestedModelUid || undefined} />
+      ) : !projects.length && !loading ? (
         <Card className="devkb-empty">
           <Empty description="还没有闭环项目" image={Empty.PRESENTED_IMAGE_SIMPLE}>
             <Button type="primary" icon={<ProjectOutlined />} onClick={() => setProjectModal(true)}>创建第一个项目</Button>
