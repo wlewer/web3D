@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-7ESFB7",
+  "tier": "L1",
+  "baseCommit": "e4e5b0f4aeafb54161fe15032def307848a10c01",
+  "headCommit": "e4e5b0f4aeafb54161fe15032def307848a10c01",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:56:26.186Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 87227,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-7ESFB7/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "87227ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/audit_training_provenance.py": "sha256:2a007e6e32fbaa7c816dc115147343dac06c3053b33229b8b3b4100af1391d05"
+  },
+  "review": null
+}

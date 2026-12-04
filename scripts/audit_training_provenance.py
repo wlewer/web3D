@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import sqlite3
@@ -129,15 +130,29 @@ def _cell_delta(cells, a, b):
     return delta, na, nb
 
 
-def import_source(meta_dir: str, import_uid: str | None) -> tuple[str, object]:
-    path = Path(meta_dir) / "_imports" / str(import_uid or "") / "meta.json"
+def import_source(meta_dir: str, import_uid: str | None, holdout_image: str | None) -> tuple[str, object, str | None]:
+    base = Path(meta_dir) / "_imports" / str(import_uid or "")
+    path = base / "meta.json"
     if not path.is_file():
-        return "", None
+        return "", None, None
     try:
         meta = (json.loads(path.read_text(encoding="utf-8")).get("meta") or {})
     except Exception:
-        return "", None
-    return meta.get("source_zip") or "", meta.get("segment_index")
+        return "", None, None
+    pose_sha = None
+    poses_path = base / "poses.json"
+    if holdout_image and poses_path.is_file():
+        try:
+            images = json.loads(poses_path.read_text(encoding="utf-8")).get("images") or []
+            hit = next((x for x in images if x.get("name") == holdout_image), None)
+            if hit:
+                pose = {k: hit.get(k) for k in ("position", "target", "up")}
+                pose_sha = hashlib.sha256(
+                    json.dumps(pose, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+        except Exception:
+            pose_sha = None
+    return meta.get("source_zip") or "", meta.get("segment_index"), pose_sha
 
 
 def family_section(metas: list[dict], metric: str, title: str, digits: int) -> None:
@@ -184,8 +199,11 @@ def main() -> int:
 
     metas = [_meta_record(Path(p)) for p in glob.glob(os.path.join(args.meta_dir, "*.meta.json"))]
     for m in metas:
-        m["source_zip"], m["segment"] = import_source(args.meta_dir, m.get("import_uid"))
+        m["source_zip"], m["segment"], derived_sha = import_source(
+            args.meta_dir, m.get("import_uid"), m.get("holdout_image")
+        )
         m["source_zip"] = m.get("source_zip_meta") or m["source_zip"]
+        m["holdout_pose_sha256"] = m.get("holdout_pose_sha256") or derived_sha
     sessions = _sessions(args.db)
     for m in metas:
         s = sessions.get(m["import_uid"] or "") or {}
