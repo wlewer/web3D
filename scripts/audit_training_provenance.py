@@ -32,8 +32,12 @@ def _meta_record(path: Path) -> dict:
     args = env.get("script_args") or {}
     hold = d.get("holdout_eval") or {}
     seed = data.get("seed") if isinstance(data.get("seed"), dict) else {}
+    prov = d.get("provenance") or {}
     return {
         "uid": d.get("uid") or path.name.replace(".meta.json", ""),
+        "prov": prov,
+        "provenance_complete": bool(d.get("provenance_complete")),
+        "temporal_sequence": bool(d.get("temporal_sequence")),
         "capture_session_id": d.get("capture_session_id"),
         "import_uid": d.get("import_uid"),
         "image_count": d.get("image_count"),
@@ -79,16 +83,17 @@ def main() -> int:
     sessions = _sessions(args.db)
     for m in metas:
         s = sessions.get(m["import_uid"] or "") or {}
+        prov = m.get("prov") or {}
         m["session"] = {
-            "cams": s.get("cams") or s.get("trainCams"),
-            "fps": s.get("fps"),
-            "duration_sec": s.get("duration_sec") or s.get("duration"),
-            "moments": s.get("moments"),
-            "resolution": s.get("resolution"),
-            "has_alpha_mask": s.get("has_alpha_mask"),
-            "segment_index": s.get("segment_index"),
-            "clip": s.get("clip"),
-            "moment": s.get("moment"),
+            "cams": s.get("cams") or s.get("trainCams") or prov.get("cams"),
+            "fps": s.get("fps") or prov.get("fps"),
+            "duration_sec": s.get("duration_sec") or s.get("duration") or prov.get("duration_sec"),
+            "moments": s.get("moments") or prov.get("moments"),
+            "resolution": s.get("resolution") or prov.get("resolution"),
+            "has_alpha_mask": s.get("has_alpha_mask") if s.get("has_alpha_mask") is not None else prov.get("has_alpha_mask"),
+            "segment_index": s.get("segment_index") or prov.get("segment_index"),
+            "clip": s.get("clip") or prov.get("clip"),
+            "moment": s.get("moment") or prov.get("moment"),
         }
 
     def group(keyfn, label):
@@ -125,6 +130,8 @@ def main() -> int:
     print(f"  holdout render/GT resolution mismatch: {len(mismatch)}/{len(metas)}")
     print(f"  mask_count != views: {len(mask_bad)}/{len(metas)}")
     print(f"  PSNR < 25: {len(low)}/{len(metas)}")
+    print(f"  provenance_complete: {sum(1 for m in metas if m['provenance_complete'])}/{len(metas)}")
+    print(f"  temporal_sequence: {sum(1 for m in metas if m['temporal_sequence'])}/{len(metas)}")
     print("  true 4D canonical/time fields: 0 (current runs are static 3DGS slices)")
 
     result = {
@@ -135,6 +142,8 @@ def main() -> int:
         "holdout_resolution_mismatch": len(mismatch),
         "mask_mismatch": len(mask_bad),
         "low_psnr": len(low),
+        "provenance_complete": sum(1 for m in metas if m["provenance_complete"]),
+        "temporal_sequence": sum(1 for m in metas if m["temporal_sequence"]),
         "true_4d_fields": 0,
     }
     if args.json:
