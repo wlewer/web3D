@@ -131,6 +131,84 @@ def _wsl() -> dict:
     return res
 
 
+def _image_available(image: str) -> bool:
+    try:
+        p = subprocess.run(
+            ["docker", "images", "-q", image],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15,
+        )
+        return p.returncode == 0 and bool((p.stdout or "").strip())
+    except Exception:
+        return False
+
+
+def _docker_runtimes() -> dict:
+    """Docker daemon + CPU/GPU 训练镜像是否就绪。"""
+    version = ""
+    daemon_ok = False
+    try:
+        p = subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15,
+        )
+        daemon_ok = p.returncode == 0
+        version = (p.stdout or "").strip()
+    except Exception:
+        pass
+    cpu_image = os.getenv("OPENSPLAT_IMAGE", "opensplat:cpu")
+    gpu_image = os.getenv("OPENSPLAT_GPU_IMAGE", "opensplat:cuda")
+    colmap_cpu = os.getenv("COLMAP_IMAGE", "colmap:cpu")
+    colmap_gpu = os.getenv("COLMAP_GPU_IMAGE", "colmap:cuda")
+    cpu_ok = daemon_ok and _image_available(cpu_image) and _image_available(colmap_cpu)
+    gpu_ok = daemon_ok and _image_available(gpu_image) and _image_available(colmap_gpu)
+    def reason(ok: bool, images: list[str]) -> str:
+        if not daemon_ok:
+            return "Docker daemon 未连接"
+        if not ok:
+            return "缺少镜像: " + ", ".join(images)
+        return ""
+    return {
+        "docker_cpu": {
+            "available": cpu_ok, "mode": "docker", "device": "cpu",
+            "images": [cpu_image, colmap_cpu], "docker_version": version,
+            "reason": reason(cpu_ok, [cpu_image, colmap_cpu]),
+        },
+        "docker_gpu": {
+            "available": gpu_ok, "mode": "docker", "device": "gpu",
+            "images": [gpu_image, colmap_gpu], "docker_version": version,
+            "reason": reason(gpu_ok, [gpu_image, colmap_gpu]),
+        },
+    }
+
+
+def _native_runtime(wsl: dict) -> dict:
+    """WSL 本机原生 CPU（仅 Windows 开发机；只接受录制棚 known-pose 导入包）。"""
+    root = Path(__file__).resolve().parents[3]
+    script = root / "scripts" / "native_cpu_train.sh"
+    is_windows = platform.system().lower() == "windows"
+    probe_ok = bool(wsl.get("probe_ok"))
+    script_ok = script.is_file()
+    available = is_windows and probe_ok and script_ok
+    if not is_windows:
+        reason = "仅 Windows/WSL 开发机可用；Docker 用户请用 Docker CPU"
+    elif not probe_ok:
+        reason = f"WSL 发行版 {wsl.get('distro') or 'Ubuntu-24.04'} 未探测到"
+    elif not script_ok:
+        reason = "缺少 scripts/native_cpu_train.sh"
+    else:
+        reason = ""
+    return {
+        "native_wsl": {
+            "available": available, "mode": "native_wsl", "device": "cpu",
+            "distro": wsl.get("distro") or "Ubuntu-24.04",
+            "scope": "known_poses_import_only",
+            "reason": reason,
+        }
+    }
+
+
 def _vhdx_info() -> dict:
     info = {"ubuntu_path": "", "ubuntu_gb": None, "docker_data_path": "", "docker_data_gb": None}
     try:
@@ -202,13 +280,14 @@ def get_hardware_audit(force: bool = False) -> dict:
     if not force and _CACHE["data"] and now - _CACHE["t"] < _TTL:
         return _CACHE["data"]
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=5) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         futs = {
             "cpu": ex.submit(_cpu),
             "memory_gb": ex.submit(_ram_gb),
             "gpus": ex.submit(_gpus),
             "wsl": ex.submit(_wsl),
             "vhdx": ex.submit(_vhdx_info),
+            "docker": ex.submit(_docker_runtimes),
         }
         def val(k, default):
             try:
@@ -227,6 +306,11 @@ def get_hardware_audit(force: bool = False) -> dict:
                 "D": round(shutil.disk_usage("D:\\").free / (1024 ** 3), 1),
             },
         }
+    runtimes = {}
+    runtimes.update(val("docker", {}))
+    runtimes.update(_native_runtime(hw.get("wsl") or {}))
+    runtimes["default"] = "docker_cpu"
+    hw["runtimes"] = runtimes
     hw["recommended"] = recommend_config(hw)
     if hw.get("wsl", {}).get("probe_ok"):
         _CACHE.update({"t": now, "data": hw})
