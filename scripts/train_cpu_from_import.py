@@ -249,6 +249,10 @@ def main() -> int:
             val_name = args.val_image
         else:
             val_name = "cam_24.png" if (project / "images" / "cam_24.png").is_file() else images_sorted[len(images_sorted) // 2]
+        holdout_pose = None
+        hit = next((x for x in (spec.get("images") or []) if x.get("name") == val_name), None)
+        if hit:
+            holdout_pose = {k: hit.get(k) for k in ("position", "target", "up")}
 
         out = Path(args.out).resolve() if args.out else OPENSPLAT / f"{args.import_uid}_cpu{args.res}.ply"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -388,6 +392,12 @@ def main() -> int:
             "image_count": copied,
             "num_downscales": 2 if args.res == 480 else (0 if args.res in (1440, 1920) else 1),
             "resolution_schedule": 100000,
+            "holdout_image": val_name,
+            "holdout_pose": holdout_pose,
+            "holdout_pose_sha256": (
+                hashlib.sha256(json.dumps(holdout_pose, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+                if holdout_pose else None
+            ),
             "device": "cpu-native",
             "engine": "opensplat 1.2.2 p0-replay",
             "holdout_eval": result,
@@ -409,6 +419,7 @@ def main() -> int:
         meta["provenance"] = {}
         meta["provenance_complete"] = False
         meta["temporal_sequence"] = False
+        import_meta = None
         try:
             import_meta = json.loads((import_dir / "meta.json").read_text(encoding="utf-8"))
             meta["capture_session_id"] = import_meta.get("captureSessionId") or import_meta.get("capture_session_id")
@@ -420,6 +431,10 @@ def main() -> int:
             meta["temporal_sequence"] = temporal
         except Exception:
             pass
+        if import_meta:
+            im = import_meta.get("meta") or {}
+            meta["source_zip"] = im.get("source_zip")
+            meta["segment_index"] = im.get("segment_index")
         # 采集护照血缘：import-frames 会创建 session；关联后门禁不再误报 capture_missing，
         # 同导入包的多次运行共享 family_key，可用于基线与稳定性比较。
         try:

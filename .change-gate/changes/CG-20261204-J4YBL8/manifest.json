@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-J4YBL8",
+  "title": "训练meta记录来源片段与留出机位指纹",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "926e4bd23437589df58d994ea85341cc631b8671",
+  "startedAt": "2026-12-04T09:49:29.155Z",
+  "closedAt": "2026-12-04T09:52:55.536Z",
+  "scope": {
+    "files": [
+      "scripts/train_cpu_from_import.py",
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"import json; d=json.load(open('models/opensplat/densify_ab/effective_probe.meta.json',encoding='utf-8')); print('source_zip' in d, 'holdout_pose_sha256' in d)\"",
+    "expected": "训练meta缺source_zip与holdout_pose_sha，审计仍需回读导入包",
+    "note": "",
+    "capturedAt": "2026-12-04T09:49:36.241Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "未来run自带source_zip/segment/holdout_pose_sha，审计无需回读导入包即可防跨来源比较",
+    "nonGoals": [],
+    "acceptance": "2步真实训练meta含source_zip/segment/holdout_pose_sha；审计优先用指纹分组"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:52:55.537Z",
+  "verifiedAt": "2026-12-04T09:52:47.744Z",
+  "headCommit": "926e4bd23437589df58d994ea85341cc631b8671"
+}

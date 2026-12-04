@@ -69,6 +69,8 @@ def _meta_record(path: Path) -> dict:
         "holdout_psnr": hold.get("psnr"),
         "holdout_ssim": hold.get("ssim"),
         "holdout_image": hold.get("holdout_image"),
+        "holdout_pose_sha256": d.get("holdout_pose_sha256"),
+        "source_zip_meta": d.get("source_zip"),
         "render_resolution": [hold.get("render_width"), hold.get("render_height")],
         "gt_resolution": [hold.get("gt_width"), hold.get("gt_height")],
         "render_scale": (hold.get("render_width") or 0) / (hold.get("gt_width") or 1),
@@ -105,7 +107,8 @@ def within_family_cells(metas: list[dict], metric: str = "holdout_psnr") -> list
         if m.get("seed") in (None, "") or m.get("densify_until") in (None, ""):
             continue
         combo = (str(m["seed"]), str(m["densify_until"]), str(m.get("resolution")))
-        grouped[(fam, m.get("source_zip") or "", m.get("holdout_image") or "")][combo].append(m)
+        holdout_key = m.get("holdout_pose_sha256") or m.get("holdout_image") or ""
+        grouped[(fam, m.get("source_zip") or "", holdout_key)][combo].append(m)
     out = []
     for key, combos in grouped.items():
         combo, runs = max(combos.items(), key=lambda kv: len(kv[1]))
@@ -151,7 +154,9 @@ def family_section(metas: list[dict], metric: str, title: str, digits: int) -> N
     for group, combo, cells in within_family_cells(metas, metric):
         if len(cells) < 2:
             continue
-        label = f"{group[0]} | {os.path.basename(group[1]) or '(no source)'} | holdout={group[2] or '?'}"
+        holdout = (group[2] or "?")
+        holdout = holdout[:12] if len(holdout) > 20 else holdout
+        label = f"{group[0]} | {os.path.basename(group[1]) or '(no source)'} | holdout={holdout}"
         parts = [f"{v}v/{i} n={len(x)} med={statistics.median(x):.{digits}f}"
                  for (v, i), x in sorted(cells.items())]
         print(f"  {label} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
@@ -180,6 +185,7 @@ def main() -> int:
     metas = [_meta_record(Path(p)) for p in glob.glob(os.path.join(args.meta_dir, "*.meta.json"))]
     for m in metas:
         m["source_zip"], m["segment"] = import_source(args.meta_dir, m.get("import_uid"))
+        m["source_zip"] = m.get("source_zip_meta") or m["source_zip"]
     sessions = _sessions(args.db)
     for m in metas:
         s = sessions.get(m["import_uid"] or "") or {}
