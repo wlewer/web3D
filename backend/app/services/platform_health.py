@@ -876,11 +876,34 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
                 and (not kinds or c["name"] in kinds)
                 and (deep or not c["only_deep"])
                 and (full_scan or not c.get("full_scan"))]
-    # 因未开全量而被跳过的检查项（如实披露；全量模式下为空）
+    # ★ 2026-11-23（闭环缺口实测：route_shadow 的高危 unverified 挂了 12 天无人闭环）：
+    #   把「unverified 超过 24h」的检查项定向补跑一次——full_scan/only_deep 项在常规巡检里被跳过，
+    #   不补跑就永远等不到 resolved。
+    #   · 只补 non-only_deep（tsc 级分钟重活仍只在 deep 巡检跑，不拖慢常规轮次）
+    #   · 尊重 scope/kinds 过滤；每轮最多补跑 3 项；报告 rescued_checks 如实披露
+    rescued: list = []
+    try:
+        from app.services import health_state as _hstate_r
+        _stale = set(_hstate_r.stale_unverified(24 * 3600))
+    except Exception as _e:  # noqa: BLE001
+        _stale = set()
+        audit([f"[WARN] 读取未验证名单失败（本轮不补跑）：{type(_e).__name__}: {_e}"])
+    if _stale:
+        _names = {c["name"] for c in selected}
+        for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"])):
+            if len(rescued) >= 3:
+                break
+            if (c["name"] in _stale and c["name"] not in _names and not c["only_deep"]
+                    and (not scope or c["scope"] == scope)
+                    and (not kinds or c["name"] in kinds)):
+                selected.append(c)
+                rescued.append(c["name"])
+    # 因未开全量而被跳过、且本轮也没补跑的检查项（如实披露；全量模式下为空）
+    _ran_names = {c["name"] for c in selected}
     skipped_full = [] if full_scan else [
         c["name"] for c in sorted(_CHECKS.values(), key=lambda x: (x["scope"], x["order"]))
         if c.get("full_scan") and (not scope or c["scope"] == scope)
-        and (not kinds or c["name"] in kinds)]
+        and (not kinds or c["name"] in kinds) and c["name"] not in _ran_names]
 
     # 源码签名惰性计算：只在需要"全量扫描复用/写入"时算一次；未开全量则零成本
     _sig_holder = {"v": None}
@@ -1046,7 +1069,12 @@ async def run_checks(*, deep: bool = False, fix: bool = False,
         "audit_lines": lines,
         "cached_checks": cached_names,   # 本轮复用 TTL 缓存的检查项（UI 可据此标注"缓存 Ns"）
         "full_scan": bool(full_scan),    # 本轮是否含全量扫描
+        # ★ 2026-11-23：定向巡检（scope/kinds）不得把没选中的检查项打成"未验证"——
+        #   否则做一次 kinds=dependency_cve 复核，全库活跃问题都会被翻成 unverified（状态抖动）。
+        #   只有**全量**巡检（无 scope/kinds 过滤）才做"未跑的检查项降级为 unverified"。
+        "targeted": bool(scope or kinds),
         "skipped_full": skipped_full,    # 未开全量而被跳过的检查项（如实披露）
+        "rescued_checks": rescued,       # ★ 本轮为闭环而定向补跑的"超龄未验证"检查项
     }
     # 进程自证（只读）：供页面显示"后端已运行多久 / 第几次启动"，避免"偷偷重启还显示绿"
     try:

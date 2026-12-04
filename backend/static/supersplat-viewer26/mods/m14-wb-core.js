@@ -349,7 +349,7 @@
 
     var RAMP_STEPS = 120;
     var FILL_WATER_HEAD = 0.1;
-    var FILL_TONE_MIN = 0.4;
+    var FILL_TONE_MIN = 0.55;
     var FILL_TONE_MS = 5000;
 
     /** 渐现总时长：≥4e6 → 9s / ≥1.5e6 → 6s / 其余 3.8s */
@@ -364,6 +364,61 @@
 
     /** 点径标定：密集盒对角线 × 0.0058（dotTuning.ts:137） */
     function calibrateSkeletonPointSize(diag) { return diag * 0.0058; }
+
+    // ==================================================================
+    // 5. 观赏时长单一真源（2026-11-21）
+    //   背景：m18（自动节奏）/ m24（面板圆钮）/ m27（LOD 总时长）各抄了一份
+    //   `?wbdur=` 解析；补「父页同源」时三处各改一遍 —— 漏一处就是「面板显示 8s、
+    //   实际演 20s」。此后只准调这里，本地只保留**同值兜底**（core 未加载时）。
+    //   优先级：本页 URL > 父页 URL（showcase 外层传参，iframe 自身 URL 没有）>
+    //   localStorage['wb:fxdur']（面板记忆）。跨域读 parent 失败按未命中处理。
+    // ==================================================================
+    var WB_DUR_LS_KEY = 'wb:fxdur';
+    var WB_DUR_RE = /[?&]wbdur=(\d+(?:\.\d+)?)\b/;
+    var WB_L1_MAX_MS = 3000;
+    var WB_L1_MIN_MS = 800;
+    /** ★ 2026-11-24 用户口径：未定档（auto）时模型出来就立刻开始显形，不空等 3s。
+     *  600ms 仍保留「首帧内容提交 + 数据沉降」的最短窗口；`?wbhold=<ms>` 可覆盖。 */
+    var WB_L1_AUTO_MS = (function () {
+        try {
+            var m = /[?&]wbhold=(\d+)/.exec(location.search);
+            if (m) { var v = parseInt(m[1], 10); return Math.max(200, Math.min(5000, v)); }
+        } catch (e) { /* ignore */ }
+        return 600;
+    })();
+
+    function wbDurFrom(url) {
+        try {
+            var m = WB_DUR_RE.exec(url || '');
+            if (m) { var v = Number(m[1]); if (v > 0) return v; }
+        } catch (e) { /* ignore */ }
+        return 0;
+    }
+
+    function wbResolveDurSec() {
+        var s = wbDurFrom((typeof location !== 'undefined') ? location.search : '');
+        if (!(s > 0)) {
+            try {
+                if (typeof window !== 'undefined' && window.parent !== window) {
+                    s = wbDurFrom(window.parent.location.search);
+                }
+            } catch (e0) { /* 跨域 ⇒ 未命中 */ }
+        }
+        if (!(s > 0)) {
+            try {
+                var ls = window.localStorage.getItem(WB_DUR_LS_KEY);
+                if (ls && Number(ls) > 0) s = Number(ls);
+            } catch (e1) { /* 隐私模式/禁用 ⇒ 未命中 */ }
+        }
+        return (s > 0) ? s : 0;
+    }
+
+    /** L1 平台时长（ms）：定档取 min(3s, 25% 总时长) 且 ≥800ms；未定档 = 3s（auto 档基准） */
+    function wbL1CapMs(durTotalMs) {
+        return (durTotalMs > 0)
+            ? Math.max(WB_L1_MIN_MS, Math.min(WB_L1_MAX_MS, durTotalMs * 0.25))
+            : WB_L1_AUTO_MS;
+    }
 
     // ==================================================================
     // ★★ 总开关（index.html head 计算 window.__wbM14）：默认关闭。
@@ -394,7 +449,9 @@
         identityOrder: identityOrder,
         rampMsFor: rampMsFor,
         revealEase: revealEase,
-        calibrateSkeletonPointSize: calibrateSkeletonPointSize
+        calibrateSkeletonPointSize: calibrateSkeletonPointSize,
+        wbResolveDurSec: wbResolveDurSec,
+        wbL1CapMs: wbL1CapMs
     };
     console.log(TAG + (enabled ? ' ✅ 已启用' : ' ⏸ 已加载但未启用（默认关闭；加 ?wb=1 开启）')
         + '（显形序纯算法核心，port from bitReverse.ts @ 2026-09-28）');

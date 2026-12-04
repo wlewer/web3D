@@ -70,6 +70,8 @@ export interface VrKnobs {
   govHoldMs: number;
   /** 熔断倍率 */
   govEmergency: number;
+  /** 允许自动降档降到的**最差档位**（0=L0 不降；1=最多 L1；2=最多 L2；3=允许 L3） */
+  govMin: number;
 
   // ── 包围盒 / HUD / A-B ──────────────────────────────────────────────
   /** 点数超过该值用大步长采样 */
@@ -100,7 +102,13 @@ export const KNOB_DEFAULTS: VrKnobs = {
   lodFadeMs: 250,
   lodDwellMs: 600,
   firstPaintRatio: 25,
-  lodAreaHi: 420,
+  /**
+   * 选层阈值（块屏幕高度 px 达到该值 ⇒ 用 100% 档）。
+   * ★ 2026-11-28 实测（千年处州 750 万/86 块，1280×820，orbit=0，同机位 vs 全量）：
+   *   420（原默认）SSIM 0.9781 / 11.3MB；200 ⇒ SSIM **0.9917** / 13.4MB（+19% 带宽），fps 57 不变。
+   *   方案要求 SSIM ≥0.985 ⇒ 默认改为 200（画质优先）；省流量场景可显式 ?lah=420 回退。
+   */
+  lodAreaHi: 200,
   lodAreaLo: 140,
   occlusion: 0,
   occlusionMargin: 0.05,
@@ -115,6 +123,11 @@ export const KNOB_DEFAULTS: VrKnobs = {
   govFreezeMs: 300,
   govHoldMs: 1500,
   govEmergency: 3,
+  /**
+   * ★ 2026-11-28：画质下限。实测 L3（pixelRatio 0.65 + 档位上限 25%）画面明显变软，
+   *   默认只允许降到 L2（0.8 DPR / 25% 档上限 / 预算 0.65×），需要极限保帧率时显式 ?gm=3。
+   */
+  govMin: 2,
   boundsBigN: 200_000,
   boundsStrideBig: 8,
   boundsMidN: 50_000,
@@ -177,6 +190,7 @@ export const KNOB_DOCS: Record<keyof VrKnobs, { url: string; server: string; cn:
   govRecover: { url: 'gr', server: 'gov_recover', cn: '恢复阈值倍率（低于目标多少倍才升）', min: 0.1, max: 1 },
   govFreezeMs: { url: 'gf', server: 'gov_freeze_ms', cn: '切换冻结窗 ms（防抖）', min: 0, max: 5000 },
   govHoldMs: { url: 'gh', server: 'gov_hold_ms', cn: '恢复确认时长 ms（连续达标多久才升档）', min: 0, max: 20000 },
+  govMin: { url: 'gm', server: 'gov_min', cn: '自动降档最差档位（0=L0 不降…3=允许L3；默认2）', min: 0, max: 3 },
   govEmergency: { url: 'ge', server: 'gov_emergency', cn: '熔断倍率（超目标多少倍直接跳最低档）', min: 1, max: 20 },
   boundsBigN: { url: 'bbn', server: 'bounds_big_n', cn: '大步长采样的点数阈值', min: 1000, max: 10_000_000 },
   boundsStrideBig: { url: 'bsb', server: 'bounds_stride_big', cn: '大步长（1=全量；8=每 8 点取 1）', min: 1, max: 64 },

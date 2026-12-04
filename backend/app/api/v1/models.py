@@ -5,7 +5,7 @@ Web3D Backend - 3D模型API路由
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
-from sqlalchemy import or_, func, select, func as sa_func
+from sqlalchemy import or_, and_, func, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import NoSuchTableError, OperationalError, ProgrammingError, DataError
 from typing import List, Optional, Dict, Any
@@ -44,7 +44,7 @@ from app.dependencies import get_current_user, require_role
 from app.core.quota_guard import require_model_quota
 from app.utils.model_path import (
     get_models_root, detect_collision_url, resolve_collision_dir,
-    lod_bundle_bytes, static_model_dir,
+    lod_bundle_bytes, static_model_dir, resolve_stream_base,
 )
 from app.api.v1.settings import _load_model_protection
 from app.config import settings
@@ -434,13 +434,20 @@ async def list_public_models(
                     #   URL 仍按原始编码串构造，只有"文件在不在"这一步走解码。
                     _fs_dir = static_model_dir(raw_url) or model_dir
                     resp.has_streaming = (_fs_dir / "meta.json").exists()
-                    resp.has_lod = (_fs_dir / "lod-meta.json").exists()
-                    resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
+                    # ★ 2026-11-25：流式/LOD 产物的基址以 DB 记录的 stream_url 为准，
+                    #   仅当它指向真实存在的 meta.json/lod-meta.json（见 resolve_stream_base）。
+                    #   model_url 指向共享转换目录时，旧逻辑会把别人的产物当成本模型的入口
+                    #   ⇒ public 接口改写 stream_url，前台打开是另一个模型（丽水等 4 条实测黑屏）。
+                    _base_dir, _base_rel, _ = resolve_stream_base(raw_url, model.stream_url)
+                    _base_dir = _base_dir or _fs_dir
+                    if _base_rel is None:
+                        _base_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                    resp.has_lod = (_base_dir / "lod-meta.json").exists()
+                    resp.lod_size_bytes = lod_bundle_bytes(_base_dir) or None
                     # ★ 2026-10-29 行走模式：碰撞体（scene.voxel.json/.bin 或 .collision.glb）
                     #   就绪则下发 collision_url ⇒ 前端透传 ?collision= ⇒ 引擎 walkAllowed 可为真
                     #   （另有场景水平 ≥5m 门槛，由引擎侧自行判定）。
                     #   目录口径见 utils.model_path.resolve_collision_dir（与生成端同源）
-                    meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
                     resp.collision_url = detect_collision_url(
                         resolve_collision_dir(model.id, raw_url)
                     )
@@ -455,12 +462,12 @@ async def list_public_models(
                     suffix = (
                         "lod-meta.json" if resp.has_lod
                         else "meta.json" if resp.has_streaming
-                        else "model.sog" if (model_dir / "model.sog").exists()
+                        else "model.sog" if (_base_dir / "model.sog").exists()
                         else None
                     )
                     if suffix:
-                        # ★ 同列表端点：用 rel_path 取父目录，避免 relative_to 在 Windows 下抛 ValueError 被吞
-                        resp.stream_url = f"/static-models/{meta_rel}/{suffix}"
+                        # ★ 基址用 _base_rel（与探盘目录同源），不要再用 model_url 的 rel_path
+                        resp.stream_url = f"/static-models/{_base_rel}/{suffix}"
                 return ModelListResponse(data=[resp], total=1, page=1, page_size=1, total_pages=1)
             return ModelListResponse(data=[], total=0, page=1, page_size=1, total_pages=0)
 
@@ -511,11 +518,16 @@ async def list_public_models(
                 #   isStreaming 变化 0 条、内容 URL 改写 1 条（该条本就该走 LOD）。
                 _fs_dir = static_model_dir(raw_url) or model_dir
                 resp.has_streaming = (_fs_dir / "meta.json").exists()
-                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
+                # ★ 2026-11-25：基址优先 DB stream_url（同 /public?id=，见 resolve_stream_base）
+                _base_dir, _base_rel, _ = resolve_stream_base(raw_url, model.stream_url)
+                _base_dir = _base_dir or _fs_dir
+                if _base_rel is None:
+                    _base_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+                resp.has_lod = (_base_dir / "lod-meta.json").exists()
                 # ★ 前台徽标要用「LOD 包」体积：file_size 是源包（实测丽水 162.3MB = SOG 束本体），
                 #   而 LOD 通道真正下载的是 lod-meta.json + 按需取的分块（同目录实测 80.5MB）。
                 #   两个口径共用一个数字，用户就会拿源体积去预估 LOD 的加载时长。
-                resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
+                resp.lod_size_bytes = lod_bundle_bytes(_base_dir) or None
                 # ★ 2026-10-29 行走模式：碰撞体就绪则下发 collision_url（前端透传 ?collision=）。
                 #   与 /public?id= 单条分支同源；目录口径见 resolve_collision_dir（扁平上传走专用目录）
                 _meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
@@ -534,17 +546,15 @@ async def list_public_models(
                 suffix = (
                     "lod-meta.json" if resp.has_lod
                     else "meta.json" if resp.has_streaming
-                    else "model.sog" if (model_dir / "model.sog").exists()
+                    else "model.sog" if (_base_dir / "model.sog").exists()
                     else None
                 )
                 if suffix:
-                    # ★ 用 rel_path 直接取父目录，避免 Path.relative_to 在 Windows 大小写/挂载差异下
-                    #   抛 ValueError 被静默吞掉（曾导致 stream_url 不重写 → 前端 isStreaming=False
-                    #   → 不走 octree 分级通道，iframe content 回退裸 .ply）。
-                    meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
-                    meta_url = f"/static-models/{meta_rel}/{suffix}"
+                    # ★ 基址用 _base_rel（与探盘目录同源；model_url 可能指向共享目录）
+                    meta_url = f"/static-models/{_base_rel}/{suffix}"
                     current_stream = resp.stream_url or ""
-                    if not current_stream.endswith(f"/{suffix}"):
+                    # ★ 逐字比较（不是 only-suffix）：DB 里存未编码中文时 suffix 相同但 URL 会 404
+                    if current_stream != meta_url:
                         resp.stream_url = meta_url
             model_responses.append(resp)
 
@@ -602,7 +612,9 @@ async def list_homepage_models(
                 #   下面构造 stream_url 仍用原始 model_dir，保持入库 URL 形态不变。
                 _fs_dir = static_model_dir(raw_url) or model_dir
                 resp.has_streaming = (_fs_dir / "meta.json").exists()
-                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
+                # ★ 2026-11-25：LOD 标记按 DB stream_url 目录探（model_url 可能指向共享目录）
+                _base_dir, _, _ = resolve_stream_base(raw_url, model.stream_url)
+                resp.has_lod = ((_base_dir or _fs_dir) / "lod-meta.json").exists()
                 if resp.has_streaming:
                     try:
                         meta_rel = model_dir.relative_to(project_root / "models").as_posix()
@@ -653,6 +665,18 @@ async def publish_homepage(
     _homepage_version = int(datetime.utcnow().timestamp())
     logger.info(f"Homepage published by {current_user.username}, version={_homepage_version}")
     return {"version": _homepage_version, "message": "首页配置已发布"}
+
+
+def _incomplete_draft_cond():
+    """「未完成上传」判据：pending 且没有海报（向导里没走完第 2 步拍照就关掉了）。
+
+    ★ 2026-11-23（用户口径「没有拍照进入第二步骤没必要显示在列表当中」）：
+      发布硬性要求海报（见 _publish_blockers），因此 pending + 无海报 = 永远发不出去的半成品。
+      它们只在向导「已恢复的草稿」里继续处理，不进模型列表、不计入统计，
+      避免用户看到一堆"没法编辑、只能删"的垃圾（向导垃圾桶此前只移出队列、不删库）。
+    """
+    return and_(Model3D.status == "pending",
+                or_(Model3D.thumbnail_url.is_(None), Model3D.thumbnail_url == ""))
 
 
 @router.get("", response_model=ModelListResponse)
@@ -731,6 +755,13 @@ async def list_models(
         # 非管理员只能看到已审核通过的模型
         if current_user.role not in ["admin", "editor"]:
             query = query.where(Model3D.status == "approved")
+
+        # ★ 2026-11-23（用户实锤：列表里一堆没法编辑、只能删的半成品）：
+        #   默认隐藏「未完成上传」的模型 —— status=pending 且没有海报 ⇒ 说明在向导里
+        #   上传后没走完第 2 步拍照就关掉了。它们只该出现在向导「已恢复的草稿」里；
+        #   混进列表既不能发布（发布硬性要求海报），用户以为删掉了（向导垃圾桶只移出队列）
+        #   却一直挂在库里。显式按 pending 筛选也排除，保证「待审核」计数与列表同口径。
+        query = query.where(~_incomplete_draft_cond())
 
         # ★ 服务端排序（白名单校验，非法字段静默回退默认序）
         #   默认：sort_order 降序（支持拖拽持久化），同权重按 created_at 降序
@@ -831,7 +862,9 @@ async def list_models(
                 #   直接拼必然不命中（与 /public 同一修正口径；has_streaming 由
                 #   _dir_has_streamable 自带兜底，所以只有这个标记在后台一直显示"未生成"）
                 _fs_dir = static_model_dir(raw_url) or model_dir
-                resp.has_lod = (_fs_dir / "lod-meta.json").exists()
+                # ★ 2026-11-25：按 DB stream_url 目录探 LOD（model_url 可能指向共享目录）
+                _base_dir, _, _ = resolve_stream_base(raw_url, model.stream_url)
+                resp.has_lod = ((_base_dir or _fs_dir) / "lod-meta.json").exists()
                 # ★ 2026-10-29 碰撞体（行走模式）：产物存在即「已就绪」；候选标记读上传时
                 #   探针缓存（metadata_json.collision），列表不做 PLY 采样 ⇒ 不拖慢接口。
                 meta_rel = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
@@ -926,12 +959,12 @@ async def get_model_stats(
     
     # 使用异步查询
     total_result = await db.execute(
-        select(func.count(Model3D.id))
+        select(func.count(Model3D.id)).where(~_incomplete_draft_cond())
     )
     total = total_result.scalar() or 0
     
     pending_result = await db.execute(
-        select(func.count(Model3D.id)).where(Model3D.status == "pending")
+        select(func.count(Model3D.id)).where(Model3D.status == "pending", ~_incomplete_draft_cond())
     )
     pending = pending_result.scalar() or 0
     
@@ -955,15 +988,18 @@ async def get_model_stats(
     )
     disabled = disabled_result.scalar() or 0
     
-    # 按分类统计
+    # 按分类统计（★ 2026-11-23：与 total/pending 同口径，排除「未完成上传」的草稿，
+    #   否则列表看不到它们，分类数/总大小却把它们算进去 ⇒ 数字对不上）
     category_result = await db.execute(
-        select(Model3D.category, func.count(Model3D.id)).group_by(Model3D.category)
+        select(Model3D.category, func.count(Model3D.id))
+        .where(~_incomplete_draft_cond())
+        .group_by(Model3D.category)
     )
     by_category = {cat: count for cat, count in category_result.all()}
     
-    # 总文件大小
+    # 总文件大小（同上口径）
     size_result = await db.execute(
-        select(func.sum(Model3D.file_size))
+        select(func.sum(Model3D.file_size)).where(~_incomplete_draft_cond())
     )
     total_size = size_result.scalar() or 0
     
@@ -1103,8 +1139,11 @@ async def get_model(
         resp.has_streaming = _dir_has_streamable(model_dir, model)
         # ★ 同 /public：探盘必须解码（中文目录用编码路径拼必然不命中）
         _fs_dir = static_model_dir(raw_url) or model_dir
-        resp.has_lod = (_fs_dir / "lod-meta.json").exists()
-        resp.lod_size_bytes = lod_bundle_bytes(_fs_dir) or None
+        # ★ 2026-11-25：按 DB stream_url 目录探 LOD（model_url 可能指向共享目录）
+        _base_dir, _, _ = resolve_stream_base(raw_url, model.stream_url)
+        _base_dir = _base_dir or _fs_dir
+        resp.has_lod = (_base_dir / "lod-meta.json").exists()
+        resp.lod_size_bytes = lod_bundle_bytes(_base_dir) or None
         resp.collision_url = detect_collision_url(resolve_collision_dir(model.id, raw_url))
         resp.has_collision = bool(resp.collision_url)
         _meta = model.metadata_json if isinstance(model.metadata_json, dict) else {}
@@ -2141,7 +2180,7 @@ async def replace_model_file(
         logger.info(f"Stale converted dir of replaced file removed: {new_conv_dir}")
     from app.services.auto_convert import schedule_auto_convert
     # expect_url = 刚写入的新文件 URL：后台任务落库前校验，防并发替换竞态覆盖
-    schedule_auto_convert(str(model.id), file_path, auto_lod=True, expect_url=model.model_url)
+    await schedule_auto_convert(str(model.id), file_path, auto_lod=True, expect_url=model.model_url)
     # ★ 2026-10-29 碰撞体候选探针（只分析打标记，不自动生成；异常全吞不影响替换）
     try:
         from app.services.collision_convert import schedule_collision_probe
@@ -2361,7 +2400,7 @@ async def upload_model(
         _abs = os.path.join(models_dir, safe_filename)
     from app.services.auto_convert import schedule_auto_convert
     # expect_url：新建行无并发替换，但统一口径传快照，行为一致便于排查
-    schedule_auto_convert(str(new_model.id), _abs, auto_lod=auto_lod, expect_url=model_url)
+    await schedule_auto_convert(str(new_model.id), _abs, auto_lod=auto_lod, expect_url=model_url)
     # ★ 2026-10-29 碰撞体候选探针（上传即分析：列表直接显示「可生成 / 不适用」标记）
     try:
         from app.services.collision_convert import schedule_collision_probe
@@ -2614,7 +2653,7 @@ async def import_model_by_path(
         from app.services.auto_convert import model_url_to_abs, schedule_auto_convert
         _abs = model_url_to_abs(model_url)
         if _abs and os.path.exists(_abs):
-            schedule_auto_convert(str(new_model.id), _abs)
+            await schedule_auto_convert(str(new_model.id), _abs)
             # ★ 2026-10-29 碰撞体候选探针（导入即分析，列表打标记）
             try:
                 from app.services.collision_convert import schedule_collision_probe

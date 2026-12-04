@@ -224,6 +224,19 @@ class RegisteredComponent(Base):
     # { "props": [{ "key": "autoPlay", "type": "boolean", "label": "...", "default": true }] }
     prop_schema = Column(JSON, nullable=False, default=dict)
 
+    # 技术档案（可追溯的实现依据 + 踩坑记录）。后台组件页展开行直接展示。
+    # {
+    #   "tags": ["viewer26","LOD","海报"],
+    #   "summary": "一句话功能点",
+    #   "files": [{"path": "...", "role": "..."}],
+    #   "points": ["实现要点/不变量"],
+    #   "pitfalls": [{"symptom":"...","cause":"...","fix":"...","date":"2026-11-19"}],
+    #   "verify": ["node scripts/..."],
+    #   "upstream": "官方基线 + 升级后如何核对/恢复",
+    #   "version_stamp": "index.html ?_cb=... + VIEWER_VERSION"
+    # }
+    tech_doc = Column(JSON, nullable=False, default=dict)
+
     is_builtin = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

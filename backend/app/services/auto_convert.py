@@ -18,6 +18,7 @@
 import asyncio
 import logging
 import os
+import time
 import urllib.parse
 import zipfile
 from datetime import datetime
@@ -73,10 +74,55 @@ def should_build_lod(abs_path: str) -> bool:
         return False
 
 
-def schedule_auto_convert(
+# ★★ 2026-11-23（用户诉求：「避免每个模型提交后都去自动转换——电脑扛不住动不动几小时的 LOD 建造」）：
+#   入库自动/手动 LOD 总开关。开关值来自后台「LOD 转换参数」（settings.BUILTIN_LOD_CONVERT_DEFAULTS
+#   .auto_lod_on_upload，**新默认 = False 手动**），面板与上传向导第 3/4 步同源可改。
+#     · True  自动：≥30MB 源入库即排分级 LOD 建造（历史行为）。
+#     · False 手动：入库只做廉价单级流式（SOG 转换/解包），LOD 等人工点「建造 LOD」。
+#   客户端上传时传的 auto_lod 只表达「这一次要不要 LOD」，与本开关**同为真**才派发重通道；
+#   开关读不到（DB 异常）按手动处理——宁可少转一次（随时可手动补），绝不多烧几小时 GPU。
+_POLICY_TTL_SEC = 30.0
+_policy_cache: dict = {"value": None, "ts": 0.0}
+
+
+async def auto_lod_on_upload() -> bool:
+    """读「入库自动建造 LOD」开关（30s TTL 缓存；异常/未初始化 → 手动 False）"""
+    now = time.monotonic()
+    cached = _policy_cache.get("value")
+    if cached is not None and (now - float(_policy_cache.get("ts") or 0.0)) < _POLICY_TTL_SEC:
+        return bool(cached)
+    value = False
+    try:
+        from app.database import async_session_maker
+        # 延迟 import：models.py → 本模块，顶层 import settings 会形成循环依赖
+        from app.api.v1.settings import _load_lod_convert_defaults
+
+        async with async_session_maker() as db:
+            cfg = await _load_lod_convert_defaults(db)
+        value = bool(cfg.get("auto_lod_on_upload", False))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[auto-convert] 读取 LOD 自动/手动开关失败，本次按手动模式（不自动建 LOD）: {e}")
+        if cached is not None:
+            value = bool(cached)
+    _policy_cache["value"] = value
+    _policy_cache["ts"] = now
+    return value
+
+
+def invalidate_auto_lod_policy() -> None:
+    """配置保存后立即失效缓存，下一次入库就用新开关（不必等 TTL）。"""
+    _policy_cache["value"] = None
+    _policy_cache["ts"] = 0.0
+
+
+async def schedule_auto_convert(
     model_id: str, abs_path: str, auto_lod: bool = True, expect_url: Optional[str] = None
 ) -> None:
     """入库后调度后台处理（fire-and-forget；绝不抛出、绝不阻塞响应）
+
+    ★ 2026-11-23：因需读后台「自动/手动 LOD」开关，本函数改为 **async**，调用点必须 await。
+      开关=手动（新默认）时，即便 auto_lod=True 也只走下面 auto_lod=False 的廉价路径 ⇒
+      上传/替换/导入不再每个模型都自动排队几小时的 LOD 建造；随时手动「建造 LOD」即可。
 
     auto_lod=True（单传）：≥30MB 的 SOG/PLY/SPZ 等直接建造分级 LOD（两步归一化）；
     <30MB 则维持单级流式（SOG 廉价解包 / PLY·SPLAT 转 SOG）。
@@ -95,20 +141,37 @@ def schedule_auto_convert(
     """
     try:
         ext = os.path.splitext(abs_path)[1].lower()
+        # ★ 2026-11-23：分钟~小时级 LOD 重通道要「客户端要 + 后台开关=自动」两者都为真才派发；
+        #   手动模式下退化成与 auto_lod=False 完全相同的廉价路径（SOG 转换/解包，单级流式）。
+        want_lod = bool(auto_lod) and await auto_lod_on_upload()
+        if want_lod:
+            # ★ 2026-11-23：清掉上一次「暂不转换/停止」留下的取消标记。task_id 由 model_id 前 8 位
+            #   生成，同一模型重新上传/替换后仍是同一个 id，旧标记会让新任务在拿锁第一行就判
+            #   "任务已取消"而秒退（静默失败，列表里只看到一条莫名其妙的失败记录）。
+            try:
+                from app.api.v1.model_convert import _CANCELLED_TASKS as _CAN
+                _CAN.discard(f"auto-lod-{model_id[:8]}")
+            except Exception:  # noqa: BLE001
+                pass
+        if bool(auto_lod) and not want_lod and should_build_lod(abs_path):
+            logger.info(
+                f"[auto-lod] 入库自动转换=手动模式，跳过 LOD 建造: {os.path.basename(abs_path)}"
+                f"（随时可在模型列表/上传向导点「建造 LOD」）"
+            )
         if ext == '.sog' and should_unpack_sog(abs_path):
-            # SOG：单传 ≥30MB 建造分级 LOD；批量(auto_lod=False) 降级廉价解包（单级流式，不占重通道）
-            if should_build_lod(abs_path) and auto_lod:
+            # SOG：单传 ≥30MB 建造分级 LOD；批量/手动模式 降级廉价解包（单级流式，不占重通道）
+            if should_build_lod(abs_path) and want_lod:
                 _spawn(_lod_task(model_id, abs_path, expect_url))
             else:
                 _spawn(_unpack_task(model_id, abs_path, expect_url))
         elif should_build_lod(abs_path):  # ≥30MB 高斯源
-            if auto_lod:
+            if want_lod:
                 # ★ 单传自动闭环：≥30MB 高斯源直出官方分级 LOD
                 _spawn(_lod_task(model_id, abs_path, expect_url))
             elif should_auto_convert(abs_path):
-                # ★ 批量：跳过分钟级 LOD 重通道，仍走 SOG 廉价转换（经 _CONVERT_GATE 串行）
+                # ★ 批量/手动：跳过分钟级 LOD 重通道，仍走 SOG 廉价转换（经 _CONVERT_GATE 串行）
                 _spawn(_convert_task(model_id, abs_path, expect_url))
-            # else（如 .spz 无廉价转换通道）：批量不自动处理，等「批量转 LOD」按钮统一触发
+            # else（如 .spz 无廉价转换通道）：不自动处理，等「批量转 LOD」按钮统一触发
         elif should_auto_convert(abs_path):
             _spawn(_convert_task(model_id, abs_path, expect_url))
     except Exception as e:  # noqa: BLE001
@@ -389,7 +452,21 @@ async def _lod_task(model_id: str, abs_path: str, expect_url: Optional[str] = No
             #   同卷 rename（O(1)），失败仅告警，绝不影响 LOD 主流程。
             try:
                 from app.services.collision_convert import migrate_collision
-                migrate_collision(old_url, lod_meta_url, row.id)
+                if migrate_collision(old_url, lod_meta_url, row.id):
+                    # ★ 2026-11-23（用户实锤「标记有碰撞体但产物缺失」的根因复盘）：
+                    #   搬家只挪了 scene.voxel.* 文件、**没改 metadata.collision.url**
+                    #   ⇒ 巡检按旧地址判「产物缺失(高)」，前端 ?collision 也可能 404。
+                    #   文件搬到哪，地址就指到哪：这里同步回填并重记 probed_at。
+                    _col = meta.get('collision')
+                    if isinstance(_col, dict) and _col.get('has_collision'):
+                        _col = dict(_col)
+                        _col['url'] = ("/static-models/"
+                                       + urllib.parse.quote('converted/' + stem + '/scene.voxel.json'))
+                        _col['probed_at'] = datetime.utcnow().isoformat()
+                        meta['collision'] = _col
+                        # ★ JSON 列没有变更跟踪：原地改完后必须重新赋值才会发 UPDATE
+                        row.metadata_json = meta
+                        logger.info(f"[auto-lod] 碰撞体地址已随迁移回填: {_col['url']}")
             except Exception as _ce:  # noqa: BLE001
                 logger.warning(f"[auto-lod] 碰撞体迁移跳过（忽略）: {_ce}")
             logger.info(

@@ -36,6 +36,9 @@ from app.models.llm_model import LLMModelConfig  # noqa: F401
 from app.models.scene import Scene, SceneInstance, SceneAnnotation  # noqa: F401
 # 模型类型字典（后台可增改排序停用；遗漏 import 会导致 schema_sync 不建表）
 from app.models.model_category import ModelCategoryDict  # noqa: F401
+# L1-L4 视觉特效档案（遗漏 import ⇒ schema_sync 不建表）
+from app.models.effect_profile import EffectProfile  # noqa: F401
+from app.models.effect_pattern import EffectPattern  # noqa: F401
 # 3D/4D 录制棚跨设备持久化（档案 + 用户状态）；遗漏 import 会不建表
 from app.models.orbit_capture import OrbitCaptureProfile, OrbitCaptureUserState  # noqa: F401
 

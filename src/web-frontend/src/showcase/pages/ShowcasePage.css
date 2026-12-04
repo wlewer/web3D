@@ -160,13 +160,16 @@
   background: rgba(0, 0, 0, 0.3);
 }
 
-/* 缩略图 img 铺满预览区（★ 改用 <img> 后必须用 object-fit: cover 防变形） */
+/* 缩略图 img 铺满预览区（★ 改用 <img> 后必须用 object-fit 防变形）
+   ★ 2026-11-15：必须 contain —— 海报是截图时 viewer 的**正方形**画幅（实测 768×768），
+     卡片预览区是 331×280（≈1.18:1）⇒ cover 会上下各裁 ~8%（头顶/底座被切，用户实锤"没有居中"）。
+     contain + 黑底与海报背景同色，等比完整显示、天然居中。 */
 .showcase-card-preview img.showcase-card-thumb {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  background: #0f0f1a;
+  object-fit: contain;
+  background: transparent; /* 不能铺不透明底色，否则会盖住后层模糊填充（又变成黑边） */
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -864,8 +867,11 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  /* ★ 同上：海报是正方形画幅，全屏层是 16:9 ⇒ cover 会裁掉 ~42%（用户实锤"再次进来海报被切半"） */
+  object-fit: contain;
+  background: transparent;
   opacity: 0.85;
+  z-index: 3; /* 必须高于 .poster-blurfill(2)，否则整屏只剩模糊底 */
 }
 
 .sg-modal-poster-fallback {
@@ -895,6 +901,18 @@
 
 .sg-modal-canvas-container canvas {
   display: block;
+}
+
+/* ★ 2026-11-28：静态共享 viewer 的海报必须压在 canvas 下面。
+   Spark GLB 实测 ready 事件会漏 ⇒ 海报留在 canvas 上层（元素命中是 poster-img），
+   画面像“重影海报/网格”，且 OrbitControls 收不到拖拽。海报只作加载底色，不能挡交互。 */
+.sg-modal-static-layer .sg-modal-poster {
+  z-index: 1;
+  pointer-events: none;
+}
+.sg-modal-static-layer .sg-modal-canvas-container {
+  position: relative;
+  z-index: 2;
 }
 
 /* 加载中遮罩（iframe 引擎） */
@@ -1206,3 +1224,63 @@
   .sg-modal-footer { height: 44px; gap: 10px; padding: 0 10px; }
   .sg-modal-expanded-bar { height: 52px; padding: 0 10px; }
 }
+
+/* 2026-11-21 海报期高精度细化进度（大 LOD 细节闸门期间）：诚实反馈，不遮挡海报内容 */
+.sg-modal-refine {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.42);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.3px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.sg-modal-refine-bar {
+  width: 72px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+.sg-modal-refine-bar > i {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transition: width 0.3s ease;
+}
+
+/* ★ 2026-11-21 首屏骨架 + 手动重试（性能优化：避免空屏/0 个假死） */
+.showcase-card--skeleton {
+  pointer-events: none;
+  min-height: 260px;
+  border-color: rgba(255, 255, 255, 0.06) !important;
+  background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.09) 37%, rgba(255,255,255,0.04) 63%) !important;
+  background-size: 200% 100% !important;
+  animation: showcase-skeleton 1.2s ease-in-out infinite;
+}
+@keyframes showcase-skeleton {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.showcase-loading-retry {
+  margin-left: 10px;
+  padding: 4px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.22);
+  background: rgba(255,255,255,0.08);
+  color: inherit;
+  cursor: pointer;
+}
+.showcase-loading-retry:hover { background: rgba(255,255,255,0.16); }

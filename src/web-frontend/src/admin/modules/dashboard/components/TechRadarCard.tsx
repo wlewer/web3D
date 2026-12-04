@@ -9,7 +9,7 @@
  */
 import React from 'react';
 import { App as AntApp, Button, Card, Empty, Spin, Tabs, Tag, Tooltip, Typography } from 'antd';
-import { ForkOutlined, GithubOutlined, ReloadOutlined, StarFilled, SyncOutlined } from '@ant-design/icons';
+import { ForkOutlined, GithubOutlined, LeftOutlined, ReloadOutlined, RightOutlined, StarFilled, SyncOutlined } from '@ant-design/icons';
 import { axiosInstance } from '@/admin/core/providers';
 import dayjs from 'dayjs';
 import { tf } from '@/i18n/dict';
@@ -35,6 +35,8 @@ interface RadarItem {
   is_fork?: boolean;
   local_version?: string;
   has_update?: boolean;
+  stars_history?: [string, number][];   // 最近 12 次快照（旧→新）
+  history_count?: number;
 }
 interface Category { key: string; label: string }
 interface Detail { ok: number; skipped: boolean; error?: string; min_stars?: number }
@@ -61,11 +63,15 @@ interface Stats {
 const fmtStars = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
 const formatNum = (n: number) => Number(n || 0).toLocaleString('en-US');
 
+/** 每页 6 条 = 仪表盘卡片两行高度，翻页不改变卡片高度 */
+const PAGE_SIZE = 6;
+
 export const TechRadarCard: React.FC = () => {
   const { message } = AntApp.useApp();
   const [items, setItems] = React.useState<RadarItem[]>([]);
   const [stats, setStats] = React.useState<Stats | null>(null);
   const [tab, setTab] = React.useState('');
+  const [page, setPage] = React.useState(1);
   const [loading, setLoading] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
 
@@ -79,10 +85,16 @@ export const TechRadarCard: React.FC = () => {
       setStats(data?.stats || null);
     } catch {
       setItems([]);
-    } finally { setLoading(false); }
+    } finally {
+      setLoading(false);
+    }
   }, [tab]);
 
-  React.useEffect(() => { void load(tab); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tab]);
+  React.useEffect(() => {
+    // 仅在切换分类时回到第 1 页；普通重取（刷新/重复请求）不得打断用户正在看的页
+    setPage(1);
+    void load(tab); /* eslint-disable-next-line react-hooks/exhaustive-deps */
+  }, [tab]);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -102,8 +114,14 @@ export const TechRadarCard: React.FC = () => {
 
   const cat = stats?.categories || [];
   const detail = tab ? stats?.details?.[tab] : undefined;
-  // 仪表盘只放 6 个（2 列 × 3 行），其余请进分类页签/巡检中心查看
-  const shown = items.slice(0, 6);
+  // 每页 6 条（2 列 × 3 行），避免卡片随条目数变高；用左右按钮翻页看其余仓库
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const safePage = Math.min(page, pages);
+  // 数据变少（刷新后条数下降）时把页码收回有效范围
+  React.useEffect(() => {
+    if (page > pages) setPage(pages);
+  }, [page, pages]);
+  const shown = items.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const lastAt = stats?.last_refresh_at ? dayjs(stats.last_refresh_at).fromNow() : '尚未抓取';
   const now = dayjs();
   // 限流退避 / 手动冷却：两者任一未过期就不该再打 GitHub（后端也会拦）
@@ -171,6 +189,30 @@ export const TechRadarCard: React.FC = () => {
         )}
         {it.has_update && <Tag color="red" style={{ marginInlineEnd: 0, fontSize: 10 }}>{tf('有更新')}</Tag>}
         {it.is_fork && <Tag style={{ marginInlineEnd: 0, fontSize: 10 }}>fork</Tag>}
+        {/* ★ 2026-11-22 星标趋势：历史快照累加后（≥2 次）画迷你折线；不足 2 次如实标次数 */}
+        {it.stars_history && it.stars_history.length >= 2 && (() => {
+          const pts = it.stars_history.slice(-12);
+          const vals = pts.map((p) => p[1]);
+          const min = Math.min(...vals), max = Math.max(...vals);
+          const W = 64, H = 15;
+          const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${(i / (pts.length - 1)) * W},${H - ((p[1] - min) / (max - min || 1)) * H}`).join(' ');
+          const delta = vals[vals.length - 1] - vals[0];
+          return (
+            <Tooltip title={`${tf('历史')} ${it.history_count} ${tf('次')} · ${pts[0][0]} → ${pts[pts.length - 1][0]}`}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none' }}>
+                <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+                  <path d={d} fill="none" stroke={delta >= 0 ? '#52c41a' : '#ff4d4f'} strokeWidth="1.2" strokeLinejoin="round" />
+                </svg>
+                <span style={{ color: delta >= 0 ? '#52c41a' : '#ff4d4f', fontSize: 10 }}>{delta >= 0 ? '+' : ''}{delta}</span>
+              </span>
+            </Tooltip>
+          );
+        })()}
+        {it.history_count != null && it.history_count > 0 && (!it.stars_history || it.stars_history.length < 2) && (
+          <Tooltip title={tf('每次抓取累加一条历史，满 2 次后显示星标趋势')}>
+            <span style={{ flex: 'none', fontSize: 10, color: '#d9d9d9' }}>{tf('历史')} {it.history_count} {tf('次')}</span>
+          </Tooltip>
+        )}
         {/* "把地址赋予上"：直接可复制仓库地址，不打断跳转 */}
         <span
           role="button"
@@ -272,6 +314,32 @@ export const TechRadarCard: React.FC = () => {
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: 6 }}>
             {shown.map(itemNode)}
+          </div>
+          <div
+            data-block="radar-pager"
+            style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}
+          >
+            <Button
+              size="small"
+              data-pager="prev"
+              disabled={safePage <= 1}
+              onClick={() => setPage(Math.max(1, safePage - 1))}
+            >
+              <LeftOutlined /> {tf('上一页')}
+            </Button>
+            <Tooltip title={`${tf('共')} ${items.length} ${tf('个')}`}>
+              <Text type="secondary" style={{ fontSize: 11, flex: 1, textAlign: 'center', cursor: 'default' }}>
+                {safePage} / {pages}
+              </Text>
+            </Tooltip>
+            <Button
+              size="small"
+              data-pager="next"
+              disabled={safePage >= pages}
+              onClick={() => setPage(Math.min(pages, safePage + 1))}
+            >
+              {tf('下一页')} <RightOutlined />
+            </Button>
           </div>
           {stats?.last_error && items.length === 0 && (
             <div style={{ fontSize: 11, color: '#bfbfbf' }}>{tf('最近错误')}：{stats.last_error}</div>

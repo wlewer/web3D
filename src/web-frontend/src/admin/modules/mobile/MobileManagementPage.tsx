@@ -337,7 +337,8 @@ export const MobileManagementPage: React.FC = () => {
    *   其他格式（SOG/GLB）→ 走 useResolvedViewerBase 动态解析
    *   原因：后台可能配置了 iframe-stable 作为全局 stable，它没有 SPZ 解析器 → 卡在加载
    *
-   * 参数对齐 PC 后台：ministats=true（去掉旧的 noui/noanim/webgl）
+   * ★ 2026-12-01：不再带 ministats=true（左下调试统计对用户无用，且会与画面重叠）；
+   *   预览健康度看首帧与画面本身，不看帧统计。
    * 新增：frame 命令自动居中镜头（与 ModelPreviewModal 对齐）
    *
    * ★★ 2026-10-05 补 wb=1 / webgl=1（此前后台手机预览**看不到**四层与模板面板）：
@@ -359,7 +360,6 @@ export const MobileManagementPage: React.FC = () => {
     if (!base) return '';
     const params = new URLSearchParams({
       content,
-      ministats: 'true',
       wb: '1',        // 四层渐进 + m24 模板面板总开关（对齐用户端 showcase 观感）
       webgl: '1',     // 显式锁 WebGL：navigator.gpu 存在也不掉 WGSL（GLSL 注入才接管）
     });

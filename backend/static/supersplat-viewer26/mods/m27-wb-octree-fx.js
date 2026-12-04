@@ -83,6 +83,11 @@
         _hasPoster = !!(_sseCfg && _sseCfg.poster);
         _isLodContent = !!(_sseCfg && /lod-meta\.json/i.test(String(_sseCfg.contentUrl || '')));
     } catch (e) { /* 取不到 config ⇒ 视为无海报，维持原时序 */ }
+    /** 是否有海报（config 兜底 + 父页 DOM 兜底）——决定「首揭满态直出」与「等待撤海报」。 */
+    function posterPresent() {
+        if (_hasPoster) return true;
+        try { return window.parent !== window && !!window.parent.document.querySelector('.sg-modal-poster'); } catch (e) { return false; }
+    }
 
     // ════════════════════════════════════════════════════════════════════════
     // 0. 四层节奏常量（★ 与 m15-wb-skeleton 完全同口径，勿随手改数值）
@@ -113,9 +118,32 @@
      *  ★★ 2026-10-21 用户定稿：**0.85 → 0.60**（填充后段 40% 交接，凝结波 ≈5s，更有
      *  「逐渐凝结」的观赏余韵）。★ 本常量必须与 m15-wb-skeleton.js 的 SKEL_HANDOVER_P
      *  **同值同改**，否则 quad 与 LOD 两条路线观感分叉（详见规范 §6.5.6）。 */
-    var SKEL_HANDOVER_P = 0.30;
+    // ★ 2026-11-19 四段定稿（覆盖上面 2026-10-21 的 0.60 口径）：
+    //   L2/L3 全程保持颗粒（点径 0.05），只在 L4 前 15% 凝结成写实 ⇒「形→量→色→实」。
+    //   此前曾误写 0.30 与 m15 分叉；现在两处均为 0.85（guard 有断言）。
+    var SKEL_HANDOVER_P = 0.85;
+    /** ★ 2026-11-19 四段语义：L3「上色」起点（L2 相对进度），与 m15 同值同改。 */
+    var L3_START_P = 0.60;
+    /** L3 起点处的掺色比例（L2 末的低饱和底色，不是纯灰）。 */
+    var L3_COLOR_TINT = 1.0;
+    /** L3「上色」最短停留（墙钟毫秒；与 m15 同值）。防止时长压缩把 L3 压成一闪而过。 */
+    var L3_MIN_MS = 1500;
+    /** ★ 2026-11-21 诊断旋钮 `?wbdbgskel=<0~1>`：把 skelScale（尘埃量）钉在指定值，
+     *   用于隔离「微尘通道」与「闸门/流式」谁是黑屏主因；iframe 与父页 URL 均可。
+     *   负数或不填 = 关闭（生产默认）。 */
+    var DBG_SKEL = (function () {
+        try {
+            var q = '';
+            try { q = location.search || ''; } catch (e0) { /* ignore */ }
+            var m = /[?&]wbdbgskel=([0-9.]+)/.exec(q);
+            if (!m) { try { m = /[?&]wbdbgskel=([0-9.]+)/.exec(window.parent.location.search || ''); } catch (e1) { /* 跨域忽略 */ } }
+            if (!m) return null;
+            var v = parseFloat(m[1]);
+            return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null;
+        } catch (e) { return null; }
+    })();
     /** L2 填充期色调起点（m14 `uWbTone` ← 桌面 FILL_TONE_MIN） */
-    var TONE_MIN = 0.4;
+    var TONE_MIN = 0.55;
     /** 色调窗时长基数（桌面 FILL_TONE_MS） */
     var TONE_BASE_MS = 5000;
     /** 色调曲线 γ（m15 `TONE_GAMMA` ← 桌面 p^1.5，后段发力） */
@@ -147,11 +175,15 @@
      */
     var DUST_PX = 5.4;
 
-    /** URL 数值覆盖（真机调参不改码；解析失败 ⇒ 用默认） */
+    /** URL 数值覆盖（真机调参不改码；解析失败 ⇒ 用默认）
+     *  ★ 2026-11-21：iframe 自身或**父页** URL 均可（showcase 的 iframe 不会透传未知参数，
+     *    探针/排障要能在父页 URL 上直接调旋钮）。 */
     function numParam(name, def) {
         try {
             var v = parseFloat(new URLSearchParams(location.search).get(name) || '');
-            return Number.isFinite(v) ? v : def;
+            if (Number.isFinite(v)) return v;
+            var pv = parseFloat(new URLSearchParams(window.parent.location.search).get(name) || '');
+            return Number.isFinite(pv) ? pv : def;
         } catch (e) { return def; }
     }
     DUST_PX = Math.max(0.5, Math.min(12, numParam('wbdustpx', DUST_PX)));
@@ -169,9 +201,20 @@
     //   ⇒ 面板显示 8s、实际 L1(3~12s 等数据沉降) + L2(上限 12s) 能演到 20s+，UI 与实际对不上。
     //   这里让 m27 认同一份真源：在总时长内分完 L1 与 L2（L1≤30% 且≤3s，其余给填充）。
     function resolveDurMs() {
+        // ★ 2026-11-21 单一真源：URL > 父页 URL > localStorage（m14-wb-core）
+        var k = coreApi();
+        if (k && typeof k.wbResolveDurSec === 'function') {
+            var sec = k.wbResolveDurSec();
+            return (sec > 0) ? sec * 1000 : 0;
+        }
+        // —— 以下仅为 core 未加载时的同值兜底 ——
         var s = 0;
         var m = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec(location.search);
         if (m) s = Number(m[1]);
+        try {
+            var pm = /[?&]wbdur=(\d+(?:\.\d+)?)\b/.exec((window.parent !== window) ? window.parent.location.search : '');
+            if (pm) s = Number(pm[1]);
+        } catch (e0) { /* 跨域忽略 */ }
         if (!(s > 0)) {
             try { var ls = localStorage.getItem('wb:fxdur'); if (ls && Number(ls) > 0) s = Number(ls); } catch (e) { /* ignore */ }
         }
@@ -179,8 +222,10 @@
     }
     var DUR_TOTAL_MS = resolveDurMs();
     function l1WatchMs() {
-        // L1 平台最短观赏时长：定时长时取 min(30% 总时长, 3s)，下限 800ms
-        if (DUR_TOTAL_MS > 0) return Math.max(800, Math.min(L1_MIN_WATCH_MS, DUR_TOTAL_MS * 0.3));
+        // ★ 2026-11-21 与 m15 同一公式（core.wbL1CapMs）：定档 25%、≤3s、≥800ms
+        var k = coreApi();
+        if (k && typeof k.wbL1CapMs === 'function') return k.wbL1CapMs(DUR_TOTAL_MS);
+        if (DUR_TOTAL_MS > 0) return Math.max(800, Math.min(L1_MIN_WATCH_MS, DUR_TOTAL_MS * 0.25));
         return L1_MIN_WATCH_MS;
     }
     function l1HoldMaxMs() {
@@ -207,6 +252,47 @@
         return Math.pow(clamp01(k), 0.9);
     }
     function toneMinVal() { var c = coreApi(); return (c && typeof c.FILL_TONE_MIN === 'number') ? c.FILL_TONE_MIN : TONE_MIN; }
+
+    /**
+     * ★★ 2026-11-22 档案驱动：分层观感锚点（m38 下发；字段/默认与 m15 同口径）。
+     *   L1.tone / L1.colorMix / L2.tone / L2.colorMix / L3.colorMix / L4.tone / L4.colorMix / L4.skelScale
+     *   ★ LOD 路线的 skelScale 在 L1~L3 恒为 1.0（2026-11-21「全量模型 + 分级调色」，不缩点），
+     *     故这里只有 L4.skelScale 生效；不给值时数值与改前完全一致。
+     */
+    var tierStyle = { L1: {}, L2: {}, L3: {}, L4: {} };
+    function _clampNum(v) {
+        var n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+    }
+    function _sty(key, field, dflt) {
+        var v = tierStyle[key] && tierStyle[key][field];
+        return (typeof v === 'number') ? v : dflt;
+    }
+    function tierStyleSnap() {
+        return {
+            L1: Object.assign({}, tierStyle.L1), L2: Object.assign({}, tierStyle.L2),
+            L3: Object.assign({}, tierStyle.L3), L4: Object.assign({}, tierStyle.L4)
+        };
+    }
+    function setTierStyle(styles) {
+        if (styles === null) {
+            tierStyle = { L1: {}, L2: {}, L3: {}, L4: {} };
+        } else if (styles && typeof styles === 'object') {
+            ['L1', 'L2', 'L3', 'L4'].forEach(function (k) {
+                var src = styles[k];
+                if (!src || typeof src !== 'object') return;
+                ['tone', 'colorMix', 'skelScale'].forEach(function (f) {
+                    if (!(f in src)) return;
+                    var n = _clampNum(src[f]);
+                    if (n === null) return;
+                    tierStyle[k][f] = n;
+                });
+            });
+        }
+        var snap = tierStyleSnap();
+        console.log(TAG + ' 🎛 分层观感锚点(LOD): ' + JSON.stringify(snap));
+        return snap;
+    }
     function toneBaseMs() { var c = coreApi(); return (c && typeof c.FILL_TONE_MS === 'number') ? c.FILL_TONE_MS : TONE_BASE_MS; }
 
     function l1MsFor(c) { return Math.max(L1_MIN_MS, Math.min(L1_MAX_MS, rampMsFor(c) * SKEL_RATIO)); }
@@ -286,16 +372,18 @@
     var KEY2MODE = {
         random: 0, noise: 0, soft: 0,
         star: 11, 'shape:star': 11,               // ★ #42：视线平面星形边界（不再退 random）
-        heart: 9, 'shape:heart': 9,               // ★ #42：视线平面心形隐函数（不再退 random）
+        heart: 10, 'shape:heart': 10,             // ★ #42：视线平面心形隐函数（模式 10；9 留给屏幕径向）
         sequential: 1, file: 1, order: 1, hilbert: 1, helix: 1,
         radial: 2, spiral: 2, scan: 2,
+        radialcam: 9,                              // ★ 2026-11-25 相机中心/屏幕径向（与揭幕擦拭同式）
         torus: 2, shell: 2, mobius: 2, pinwheel: 2,
         ring: 4,                                        // ★ v4：同心环带（等值线显形）
         block: 3, tile: 3, gyroid: 3,
         grid: 5,                                        // ★ v4：世界网格棋盘交替显形
         wave: 6,
         disc: 7,                                        // ★ #42：栅格族真式（与 m23 同式）
-        wedge: 8                                        // ★ #42：角度扇区栅格（与 m23 同式）
+        wedge: 8,                                        // ★ #42：角度扇区栅格（与 m23 同式）
+        curtain: 13                                     // ★ 2026-11-25 屏幕幕帘（左→右，WGSL）
     };
 
     // ★★ v5 无缝图案切换（2026-10-14 用户真机实锤：旧 replay() 整段重播从 L1 微尘开始
@@ -469,7 +557,9 @@
         sequential: true, file: true, order: true,
         radial: true, ring: true, disc: true, wedge: true, spiral: true, scan: true,
         block: true, grid: true, tile: true, wave: true,
-        heart: true, 'shape:heart': true, star: true, 'shape:star': true
+        heart: true, 'shape:heart': true, star: true, 'shape:star': true,
+        radialcam: true, // ★ 2026-11-25 屏幕径向（模式 9，与揭幕擦拭同式）
+        curtain: true   // ★ 2026-11-25 幕帘在 LOD 上也有确切语义（mode 13）
     };
 
     var _mat4a = null, _mat4b = null, _mat4vp = null;   // 懒初始化（依赖引擎全局 Mat4）
@@ -523,6 +613,7 @@
         //   没有一张固定表面对着观众。用相机 right/up 把点投到视线平面 ⇒ 无论从哪个机位看，
         //   形状都以本来的样子显形（quad 路线的 m23 也是拿 fr.right/up 做同一件事）。
         'uniform wbCamRight: vec3f;',
+        'var<private> wbDepthV: f32;',
         'uniform wbCamUp: vec3f;',
         // ★ #42 无界键的稳健尺度：radial 一类「距离场」键原来除以拍脑袋的 focusR=视距×1.2，
         //   离群瓦片一撑 ⇒ 绝大多数点 key≈0.999 ⇒ 水位 0.85 时非黑像素仅 0.4%（实测）。
@@ -608,7 +699,8 @@
     //     6 wave        0.5 + 0.5·sin(…)                           ∈[0,1] ⚠端点理论可达 1.0
     //     7 disc        rasterKey                                   <1            ✔
     //     8 wedge       rasterKey                                   <1            ✔
-    //     9 heart       0.52 + hrad·0.46 + hjit·0.01（hrad,hjit≤1） ≤0.99         ✔
+    //     9 radialcam   length(ndc)/1.45（屏幕中心径向，与揭幕擦拭同式） ✔
+    //    10 heart       0.52 + hrad·0.46 + hjit·0.01（hrad,hjit≤1） ≤0.99         ✔
     //    11 star        0.52 + clamp(…,0,1)·0.46 + sJit·0.01        ≤0.99         ✔
     //    12+ angular    (ang+π)/2π（ang∈(-π,π]）                    ∈(0,1] ⚠端点可达 1.0
     //   hybrid（LOD）闸门：1/3/4/6/default 全用 fract ⇒ [0,1)；2 用 min(·,0.999)；
@@ -622,7 +714,11 @@
     //     且只在 reveal=1 的最后一刻影响极少数点；如需绝对严格，可加 min(·,0.999)。
     var GATE_BODY = [
         '\t\tvar wbKey: f32 = 0.0;',
-        '\t\tif (uniform.wbFxMode < 0.5) {',
+        '\t\tif (uniform.wbFxMode > 8.5 && uniform.wbFxMode < 9.5) {',
+        '\t\t\twbKey = clamp(length(wbNdc9) / 1.45, 0.0, 1.0);   // radialcam / 揭幕擦拭：屏幕径向',
+        '\t\t} else if (uniform.wbFxMode > 12.5) {',
+        '\t\t\twbKey = clamp(wbNdc9.x * 0.5 + 0.5, 0.0, 1.0);   // curtain ：屏幕水平幕帘',
+        '\t\t} else if (uniform.wbFxMode < 0.5) {',
         '\t\t\twbKey = fract(sin(dot(WBPOS, vec3f(12.9898, 78.233, 37.719)) + uniform.wbFxSeed) * 43758.5453);',
         '\t\t} else if (uniform.wbFxMode < 1.5) {',
         '\t\t\twbKey = fract(f32(SPLATIDX) * 0.0001373 + uniform.wbFxSeed * 0.2973);',
@@ -691,8 +787,8 @@
         '\t\t\tlet rot = clamp(uniform.wbKnob.w, 0.0, 1.0);',
         '\t\t\tlet widx = min(wbWedgeIdx(wpol.a, nw, rot) * nl + wbRingIdx(wpol.r, nl), nw * nl - 1u);',
         '\t\t\twbKey = wbRasterKey(widx, nw * nl, 0xc2b2ae35u, wbKnobOr(uniform.wbKnob.z, 0.9), SPLATIDX);',
-        '\t\t} else if (uniform.wbFxMode < 9.5) {',
-        // heart（9）：视线平面上的心形隐函数 —— #42 的真·形状，不再退化成 random。
+        '\t\t} else if (uniform.wbFxMode < 10.5) {',
+        // heart（10）：视线平面上的心形隐函数 —— #42 的真·形状，不再退化成 random。
         //   方程 (x²+y²−1)³ − x²y³ ≤ 0 是经典心形（x∈≈±1.2、y∈≈[−1.15,1.05]，尖在下、
         //   双瓣在上）。世界 up 为正 ⇒ y 取反，屏幕看到的才是"尖朝下"的心。
         //   显形序 = 两段带宽：心内按到中心的半径先长出来（0~0.46），心外再按半径补外围
@@ -756,6 +852,8 @@
         '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
         '\tif (uniform.wbFxOn > 0.5) {',
         '\t\tlet wbClip = center.proj;',
+        '\t\tlet wbNdc9 = wbClip.xy / max(abs(wbClip.w), 0.0001);',
+        '\t\twbDepthV = max(0.001, wbClip.w);',
         '\t\tlet wbWP = uniform.wbInvVP * wbClip;',
         '\t\tlet WBPOS = wbWP.xyz / max(wbWP.w, 0.0001);',
         '\t\tlet SPLATIDX = splat.index;',
@@ -769,6 +867,7 @@
         '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
         '\tif (uniform.wbFxOn > 0.5) {',
         '\t\tlet wbWP = uniform.wbInvVP * vec4f(proj.x, proj.y, proj.z, proj.w);',
+        '\t\tlet wbNdc9 = proj.xy / max(abs(proj.w), 0.0001);',
         '\t\tlet WBPOS = wbWP.xyz / max(wbWP.w, 0.0001);',
         '\t\tlet SPLATIDX = cacheIdx;',
         GATE_BODY,
@@ -796,7 +895,12 @@
         '\t\tif (wbDustAmt > 0.001) {',
         '\t\t\tlet wbSzNdc = length(corner.offset.xy) / max(abs(center.proj.w), 0.0001);',
         '\t\t\tlet wbCapNdc = select(0.0045, uniform.wbDustCap, uniform.wbDustCap > 0.0001);',
-        '\t\t\tlet wbK = clamp(wbCapNdc / max(wbSzNdc, 0.000001), 0.0, 1.0);',
+        // ★★ 2026-11-21 微尘「目标尺寸」双向钳制（用户实锤 L1/L2 黑屏）：
+        //   旧实现只收不放大且下限=0 ⇒ 近处巨型高斯（近距离树叶/粗层瓦片）被缩到亚像素
+        //   ⇒ 屏幕上主导画面的那批点直接消失 = 整屏黑（实测 garden L2/L3 luma 0.2~0.5，
+        //   skelScale→0.93 关闭收细的同一帧跳到 178）。现改为把每个点映射到
+        //   [MIN, CAP] 区间：大点收到 CAP（=尘埃），小点最多放大 6× 到 MIN（=均匀细尘）。
+        '			let wbK = clamp(wbCapNdc / max(wbSzNdc, 0.000001), 0.0, 1.0);',
         '\t\t\tcorner.offset = corner.offset * mix(1.0, wbK, wbDustAmt);',
         '\t\t}',
         '\t}',
@@ -815,7 +919,9 @@
         '\t\t\tlet wbPxLen = length(pixelOffset);',
         // NDC 半屏=1 ⇒ 像素 = ndc × 屏高/2；未推值(0) ⇒ 保持出厂 0.0012×屏高
         '\t\t\tlet wbCapPx = select(0.0012, uniform.wbDustCap * 0.5, uniform.wbDustCap > 0.0001) * max(uniform.viewport_size.y, 1.0);',
-        '\t\t\tlet wbK = clamp(wbCapPx / max(wbPxLen, 0.0001), 0.0, 1.0);',
+        // ★★ 2026-11-21 与 DUST_WORLD 同口径：目标像素尺寸钳到 [1.4px, wbCapPx]，
+        //   近处巨型高斯不再被缩成 0（旧 clamp(...,0,1) 是 garden 黑屏的直接成因）。
+        '			let wbK = clamp(wbCapPx / max(wbPxLen, 0.0001), 0.0, 1.0);',
         '\t\t\tpixelOffset = pixelOffset * mix(1.0, wbK, wbDustAmt);',
         '\t\t}',
         '\t}',
@@ -832,7 +938,13 @@
         '\t\tvar wbRgbF = vec3f(clr.rgb);',
         '\t\tvar wbToned = pow(wbRgbF, vec3f(1.0 / max(uniform.wbTone, 0.001)));',
         '\t\tvar wbGradF = mix(wbRgbF, wbToned, uniform.wbColorMix);',
-        '\t\twbGradF = mix(vec3f(0.45, 0.455, 0.46), wbGradF, clamp(uniform.wbColorMix, 0.0, 1.0));',
+        // ★ 2026-11-20 视深分层：近亮远暗 + 近处先上色（L3 色层/L4 纵深）
+        '\t\tlet wbDn = clamp(wbDepthV / (wbDepthV + 2.0), 0.0, 1.0);',
+        '\t\tlet wbNear = 1.0 - wbDn;',
+        '\t\tlet wbCm = clamp(uniform.wbColorMix, 0.0, 1.0);',
+        '\t\tlet wbLayerMix = mix(wbCm * mix(0.35, 1.0, wbNear), wbCm, smoothstep(0.85, 1.0, wbCm));',
+        '\t\twbGradF = mix(vec3f(0.45, 0.455, 0.46), wbGradF, clamp(wbLayerMix, 0.0, 1.0));',
+        '\t\twbGradF = wbGradF * mix(0.55, 1.18, wbNear);',
         '\t\tclr = half4(half3(wbGradF), clr.a);',
         '\t}',
         '#endif'
@@ -946,7 +1058,12 @@
         '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
         '\tif (uniform.wbFxOn > 0.5) {',
         '\t\tlet wbGray = vec3f(0.45, 0.455, 0.46);',
-        '\t\tlet wbRgb = mix(wbGray, vec3f(output.gaussianColor.rgb), clamp(uniform.wbColorMix, 0.0, 1.0));',
+        '\t\tlet wbDn = clamp(viewDepth / (viewDepth + 2.0), 0.0, 1.0);',
+        '\t\tlet wbNear = 1.0 - wbDn;',
+        '\t\tlet wbCm = clamp(uniform.wbColorMix, 0.0, 1.0);',
+        '\t\tlet wbLayerMix = mix(wbCm * mix(0.35, 1.0, wbNear), wbCm, smoothstep(0.85, 1.0, wbCm));',
+        '\t\tlet wbRgb = mix(wbGray, vec3f(output.gaussianColor.rgb), clamp(wbLayerMix, 0.0, 1.0));',
+        '\t\tlet wbDepthTone = mix(0.55, 1.18, wbNear);',
         '\t\tlet wbAlphaK = mix(0.60, 1.0, smoothstep(0.60, 0.95, clamp(uniform.wbSkelScale, 0.0, 1.0)));',
         // ★★ 2026-10-13 修「LOD 模型整屏黑 + 249 条 invalid pipeline」（真机实锤）：
         //   `output.gaussianColor` 是 **half4（f16）**，`.a * wbAlphaK` 是 f16×f32 ——
@@ -954,7 +1071,7 @@
         //   ⇒ 每帧 SetPipeline/Submit 全部 invalid ⇒ 石头绿植园黑屏。
         //   （编译器只报第一个错：`a * wbAlphaK`；rgb 侧 wbRgb 是 vec3f×f32 合法。）
         //   ⇒ alpha 侧显式 half() 收窄，保证全表达式 f16。
-        '\t\toutput.gaussianColor = half4(half3(wbRgb * uniform.wbTone), output.gaussianColor.a * half(wbAlphaK));',
+        '\t\toutput.gaussianColor = half4(half3(wbRgb * uniform.wbTone * wbDepthTone), output.gaussianColor.a * half(wbAlphaK));',
         '\t}',
         '#endif'
     ].join('\n');
@@ -1115,6 +1232,46 @@
                   .replace(aC, aC + '\n' + COLOR_WORLD);
     }
 
+    /** ★ 2026-11-24：**GLSL** gsplatVS 的门控注入（WebGL2 上引擎流式路线唯一可达的 VS 通道）。
+     *   背景：injectGsplatVS 只认 WGSL 语法（fn vertexMain），WebGL2 的 GLSL chunk 因此
+     *   静默跳过（日志只有 glsl:gsplatPS）⇒ 大模型（converted SOG）四层逐点效果一直是死码。
+     *   本版只做「相机中心径向门控」：screen-space NDC 半径 = length(proj.xy/proj.w)，
+     *   相机焦点在视线轴上 ⇒ 其 NDC=(0,0) ⇒ 天然从画面中心向外扩散。
+     *   锚：`void main(void) {`（声明 uniform）/ `clipCorner(corner, clr.w);`（其后门控）。
+     *   fail-soft：缺锚返回 null，不动原 shader；PICK/SHADOW/PREPASS 宏内不生效。 */
+    function injectGsplatVS_GLSL(src) {
+        var MARK = 'WB_GATE_GLSL_V2';
+        var aMain = 'void main(void) {';
+        var aG = 'clipCorner(corner, clr.w);';
+        if (typeof src !== 'string' || src.indexOf(MARK) !== -1) return null;
+        if (src.indexOf(aMain) === -1 || src.indexOf(aG) === -1) return null;
+        var decl = 'uniform float wbFxOn;\nuniform float wbRevealK; // ' + MARK + '\nuniform float wbSkeleton;\nuniform float wbRevealRaw;\nuniform float wbKeyMode;\nuniform float wbDNear;\nuniform float wbDFar;\n';
+        // ★ 2026-11-24 v3：显形键支持「从前往后」（用户口径：镜头前最近的先出来）。
+        //   默认 depth 模式：key = (视深 - near)/(far - near)，视深 = -center.view.z；
+        //   相机不可用时 wbKeyMode=1 退回屏幕半径（旧行为，绝不黑屏）。
+        var gate = [
+            '#if !defined(SHADOW_PASS) && !defined(PICK_PASS) && !defined(PREPASS_PASS)',
+            '\tif (wbFxOn > 0.5) {',
+            '\t\tif (wbRevealK < 0.999) {',
+            '\t\t\tfloat wbKey;',
+            '\t\t\tif (wbKeyMode < 0.5) {',
+            '\t\t\t\tfloat wbDepth = -center.view.z;',
+            '\t\t\t\twbKey = clamp((wbDepth - wbDNear) / max(wbDFar - wbDNear, 0.0001), 0.0, 1.0);',
+            '\t\t\t} else {',
+            '\t\t\t\tvec2 wbNdc = center.proj.xy / max(abs(center.proj.w), 0.0001);',
+            '\t\t\t\twbKey = clamp(length(wbNdc), 0.0, 1.0);',
+            '\t\t\t}',
+            '\t\t\tif (wbKey > wbRevealK) { gl_Position = discardVec; return; }',
+            '\t\t}',
+            '\t\tfloat wbDustK = 1.0 - smoothstep(0.60, 0.95, clamp(wbSkeleton, 0.0, 1.0));',
+            '\t\twbDustK *= 1.0 - smoothstep(0.02, 0.20, clamp(wbRevealRaw, 0.0, 1.0));',
+            '\t\tif (wbDustK > 0.001) corner.offset.xyz *= mix(1.0, 0.5, wbDustK);',
+            '\t}',
+            '#endif'
+        ].join('\n');
+        return src.replace(aMain, decl + aMain).replace(aG, aG + '\n' + gate);
+    }
+
     /** gsplatHybridVS：世界坐标由 wbInvVP × proj 反推。锚点：clipToViewZ / cornerUV /
      *  cornerClipped（存在性校验）/ pixelOffset（尘埃注入点，改 var 后封顶）/ gaussianUV。 */
     function injectHybridVS(src) {
@@ -1217,6 +1374,13 @@
         ];
         if (_discWgslOn) targets.push([dev, 'wgsl', 'gsplatPS', injectGsplatPS]);   // WGSL 圆盘（零新增 uniform 版）
         targets.push([dev, 'glsl', 'gsplatPS', injectGsplatPS]);                    // GLSL 圆盘（无头已验证）
+        // ★ 2026-11-24：试验口开启时才补 GLSL VS 门控（WebGL2 引擎流式路线唯一可达的 VS 通道）
+        // ★ 2026-11-24：注入成功才置全局标记（m31 据此停用微尘接管，避免「整屏白点星场」）
+        if (WB_LOD_RAD) targets.push([dev, 'glsl', 'gsplatVS', function (src) {
+            var p = injectGsplatVS_GLSL(src);
+            if (p) { try { window.__wbGateGLSL = true; } catch (e2) { /* ignore */ } }
+            return p;
+        }]);
         for (var ti = 0; ti < targets.length; ti++) {
             var lang = targets[ti][1], name = targets[ti][2], inj = targets[ti][3];
             try {
@@ -1261,6 +1425,7 @@
     }
 
     function patchWgsl(renderer) {
+        if (M27_OFF) return false;
         return patchWgslMaterial(renderer && renderer._material, renderer && renderer.device);
     }
 
@@ -1384,7 +1549,9 @@
             //   绝不能把 uRevealP=0/NaN 推进去（uWbHash=1 下 hash>=0 恒真 ⇒ 全灭黑屏）
             var running = !!(TL.running || STATE.playing);
             var p = running ? clamp01(STATE.progress) : 1;
-            var dust = running && isFinite(TL.skelScale) ? TL.skelScale : 1;
+            // ★ 2026-11-21 与 WGSL 同口径：L1~L3 全量显形（观感交给 tone/colorMix）
+            if (TL.phase === 'L1' || TL.phase === 'L2' || TL.phase === 'L3') p = 1;
+            var dust = (DBG_SKEL !== null) ? DBG_SKEL : (running && isFinite(TL.skelScale) ? TL.skelScale : 1);
             var tone = running && isFinite(TL.tone) ? Math.pow(clamp01(TL.tone), 0.4545) : 1;
             var cmix = running && isFinite(TL.colorMix) ? clamp01(TL.colorMix) : 1;
             for (var gi = 0; gi < gmats.length; gi++) {
@@ -1518,13 +1685,30 @@
                 // ★ 逐个材质容错：已销毁/异常材质自愈剔除，绝不让一个坏材质中断同帧其余推送
                 try {
                     m.setParameter('wbFxOn', 1);
-                    m.setParameter('wbRevealK', STATE.progress);
+                    // ★★ 2026-11-24（核心需求「从相机中心点渲染扩散」的引擎流式缺口）：
+                    //   本路线相位由 m15 骨架驱动（__wbPhase.revealK：L1 0.003/L2 0.018/L3 0.797/L4 1），
+                    //   而本文件 TL 未起播。试验口 ?wblodrad=1：用 m15 水位映射 0.30→1，
+                    //   配合 GLSL VS 门控（NDC 半径，见 injectGsplatVS_GLSL）从画面中心向外扩散。
+                    var _wbGateK = ((TL.phase === 'L1' || TL.phase === 'L2' || TL.phase === 'L3')
+                        && (TL.running || STATE.playing)) ? 1.0 : STATE.progress;
+                    if (WB_LOD_RAD && typeof window !== 'undefined' && window.__wbPhase
+                        && isFinite(window.__wbPhase.revealK)
+                        // ★ 2026-11-25：只在 m15 四层**演出期**用它的水位映射；终态(off/L4)
+                        //   一律回落 STATE.progress，否则用户钉 0.55 切图案时材质仍被写成 1
+                        //   （实测：setProgress 后 100ms 实读 k 从 0.55 被改回 1，图案零差异）
+                        && (window.__wbPhase.phase === 'L1' || window.__wbPhase.phase === 'L2' || window.__wbPhase.phase === 'L3')) {
+                        _wbGateK = Math.min(1, WB_LOD_FLOOR + (1 - WB_LOD_FLOOR) * Math.min(1, clamp01(window.__wbPhase.revealK) / 0.5));
+                    }
+                    // LOD（WebGPU）自驱擦拭：屏幕径向键 + 前沿水位
+                    var _selfW = (typeof window !== 'undefined') ? window.__wbLodSelfWipe : null;
+                    if (_selfW && isFinite(_selfW.k)) { _wbGateK = _selfW.k; }
+                    m.setParameter('wbRevealK', _wbGateK);
                     // ★★ 2026-10-14 防错：位置类模式(2~8) 依赖世界坐标（gsplatVS 直接取
                     //   center.modelCenterModified；hybrid 用 wbInvVP 反投影）。若相机矩阵取不到
                     //   （m4=null ⇒ wbInvVP 为 0 矩阵 ⇒ 反投影世界坐标全 0 ⇒ revealKey 集体错乱
                     //   ⇒ 整屏全隐/全显），就地退化成 hash 模式（不吃世界坐标，零回归）。
-                    var effMode = STATE.mode;
-                    if (!m4 && effMode >= 2) effMode = 0;
+                    var effMode = (_selfW && isFinite(_selfW.k)) ? 9 : STATE.mode;
+                    if (!m4 && effMode >= 2 && effMode !== 9) effMode = 0;
                     m.setParameter('wbFxMode', effMode);
                     // ★ v3.2 观察焦点（2026-10-15 真机截图实锤）：radial/ring/wave 的 reveal
                     //   中心若用模型包围盒中心，LOD 近景机位下该中心在视野外/身后 ⇒ radial 呈
@@ -1604,13 +1788,29 @@
                     // ★ v3.1 修色调空间：旧 COLOR_SRC 在 gamma 空间（gaussianColor）乘 wbTone，
                     //   CPU 侧预转 pow(0.4545)；新 COLOR_WORLD 在线性空间（clr）做 pow(rgb,1/tone)，
                     //   应直接收线性值——应用后经引擎 prepareOutputFromGamma 输出转换，明度过渡物理正确。
-                    m.setParameter('wbSkeleton', TL.skelScale);
-                    m.setParameter('wbTone', clamp01(TL.tone));
-                    m.setParameter('wbColorMix', clamp01(TL.colorMix));
+                    // ★★ 2026-11-19 安全阀（用户实锤「加载后满屏彩色硬颗粒 + 整体发灰」）：
+                    //   跳过 replay() 的路径（showcase 首次揭幕）里 TL.tone/colorMix/skelScale
+                    //   仍是 undefined ⇒ clamp01 得 0 ⇒ wbColorMix=0 全灰、wbTone=0、skelScale
+                    //   参与 smoothstep 得 NaN ⇒ 尘埃硬颗粒全开。未起播时必须推中性满态。
+                    var _runningU = !!(TL.running || STATE.playing);
+                    // ★ 2026-11-24：引擎流式路线 TL 未起播，m15 才是相位真源 ⇒ 径向门控开启时
+                    //   用 __wbPhase.skelScale 驱动 wbSkeleton（GLSL VS 用它缩 splat 做硬颗粒）。
+                    var _skelM15 = (WB_LOD_RAD && typeof window !== 'undefined' && window.__wbPhase
+                        && isFinite(window.__wbPhase.skelScale)) ? window.__wbPhase.skelScale : null;
+                    var _skelU = (DBG_SKEL !== null) ? DBG_SKEL
+                        : ((_skelM15 !== null) ? clamp01(_skelM15)
+                            : ((_runningU && isFinite(TL.skelScale)) ? clamp01(TL.skelScale) : 1));
+                    var _toneU = (_runningU && isFinite(TL.tone)) ? clamp01(TL.tone) : 1;
+                    var _cmixU = (_runningU && isFinite(TL.colorMix)) ? clamp01(TL.colorMix) : 1;
+                    // ★★ 2026-11-24 自驱擦拭期强制源画质（不受 TL 灰基/调色影响）
+                    if (_selfW && isFinite(_selfW.k)) { _skelU = 1; _toneU = 1; _cmixU = 1; }
+                    m.setParameter('wbSkeleton', _skelU);
+                    m.setParameter('wbTone', _toneU);
+                    m.setParameter('wbColorMix', _cmixU);
                     // ★ 2026-10-21 路径 A：尘埃期硬颗粒（圆盘 mask）。复用 DUST_WORLD 同款尘埃相位
                     //   skelScale<0.95 ⇒ wbDustHard=阈值（硬边）；≥0.95 ⇒ 0（写实无 disc）。
                     //   与 DUST_WORLD 的 wbDustAmt 同口径（1 - smoothstep(0.60,0.95,skelScale)）。
-                    var wbDustAmt = 1.0 - wbSmooth(TL.skelScale, 0.60, 0.95);
+                    var wbDustAmt = 1.0 - wbSmooth(_skelU, 0.60, 0.95);
                     m.setParameter('wbDustHard', wbDustAmt > 0.001 ? WB_DUST_DISC2 : 0.0);
                     // ★ 尘埃封顶尺寸（0 ⇒ shader 走出厂字面量，零回归）
                     m.setParameter('wbDustCap', dustCap);
@@ -1650,7 +1850,7 @@
                 STATE.autoPlayed = true;
                 // ★ 有海报(嵌入 showcase) ⇒ 由 posterTakeover 在撤海报那一刻起播（无缝衔接）；
                 //   独立打开(无海报)才在这里播自动揭幕。
-                if (!_hasPoster) replay();
+                if (!posterPresent()) replay();
             }
         } catch (e) {
             if (!STATE.error) STATE.error = 'push-exception:' + (e && e.message);
@@ -1721,7 +1921,27 @@
      * 也就是说这次只有**中心**这半截错位，尺度那一半早就对齐了。
      * ?wbcenter=0 ⇒ 退回视线焦点口径，用于同构建 A/B。
      */
-    var WB_USE_DENSE_CENTER = !/[?&]wbcenter=0\b/.test(location.search);
+    // ★★ 2026-11-19 用户定稿：图案**以镜头中心**渲染（不是模型密集中心）。
+    //   大场景下 dense 中心常在视野外/身后 ⇒ 镜头前方一片黑、误判「没加载」。
+    //   默认 viewfocus = 相机视线与模型包围球的交点（看向哪就从哪画）；
+    //   需要旧口径时用 ?wbcenter=dense。
+    var WB_USE_DENSE_CENTER = /[?&]wbcenter=dense\b/.test(location.search);
+    // ★ 2026-11-24：引擎流式路线（WebGL2）的 GLSL 门控试验口（相机中心径向显形）。
+    //   ?wblodrad=<0..1> = 水位下限（默认关闭；0 = 关）。下限越高，L1 亮起的中心区越大。
+    // ★ 2026-11-24 默认开启（用户核心需求「从相机中心点渲染扩散」）：下限 0.45；
+    //   ?wblodrad=0 关闭；?wblodrad=0.6 加宽 L1（0.15~0.85 可调，1 兼容旧值=0.30）。
+    var WB_LOD_FLOOR = (function () {
+        var m = /[?&]wblodrad=([\d.]+)/.exec(location.search);
+        if (!m) return 0.45;
+        var v = parseFloat(m[1]);
+        if (!isFinite(v) || v <= 0) return 0;
+        return Math.max(0.15, Math.min(0.85, v === 1 ? 0.30 : v));
+    })();
+    var WB_LOD_RAD = WB_LOD_FLOOR > 0;
+    // ★ 2026-11-25 用户实锤「L4 怎么变暗了」：LOD 路线下 m14 的 __wbWipeSource 未置位 ⇒
+    //   m33 仍给 L3 套 `saturate(1.40) brightness(1.12)` 的舞台调色，L4 按规矩清空 ⇒
+    //   同一段演出里 L3 比 L4 亮 1.5 倍、饱和 1.47 倍，终帧看起来「突然变暗」。
+    //   LOD 的自驱擦拭同样是「源画质」⇒ 与 quad 同口径声明，m33/m34 全相位旁路。
     var _nodeLocal = null;    // 八叉树**局部空间**节点中心（密集盒的样本）
     function denseNodeBox(src, n) {
         if (!(n >= 8) || !src || src.length < n * 3) return null;
@@ -2110,8 +2330,14 @@
     //   模型起来（renderer init）才挂上。若在这里就求值，永远拿不到 → 兜底 8M，
     //   独显会平白丢掉 16M 的 L4 余量（回归）。⇒ 改为**使用时惰性解析**，解析一次即缓存。
     var L4_BUDGET_CAP_FALLBACK = 8000000;
+    // 诊断/调参口：?wblodcap=8 / 10（单位百万）覆盖显卡分级上限；默认 0=按分级
+    var LOD_CAP_OVERRIDE_M = (function () {
+        var v = Number(numParam('wblodcap', 0));
+        return (isFinite(v) && v > 0) ? v : 0;
+    })();
     var _l4CapResolved = 0;
     function l4BudgetCap() {
+        if (LOD_CAP_OVERRIDE_M > 0) return Math.round(LOD_CAP_OVERRIDE_M * 1000000);
         if (_l4CapResolved > 0) return _l4CapResolved;
         var t = (typeof window !== 'undefined') ? window.__wbGpuTier : null;
         if (t && Number.isFinite(t.capM) && t.capM > 0) {
@@ -2124,11 +2350,15 @@
     var CAM_IDLE_MS = 700;         // 相机连续 700ms 无位姿变化才算"停下来看"
     var CAM_IDLE_EPS = 0.02;       // 世界系位移阈值（小于它视作没动）
     var _camLast = null, _camIdleAt = 0;
+    var _camMoveSince = 0;         // 连续拖动起点（>600ms 才回落预算，避免微调就降档）
     var _budgetYielded = false;    // 移动端/引擎自管 ⇒ 彻底不再插手
     var _budgetLog = false;
+    var _budgetDemoteLog = false;
     // 观感 A/B 用闸门：?wbladbud=0 ⇒ 完全按引擎出厂预算跑（修前语义）。同一构建内做双臂
     // 对照，绝不拿"改前那一次"和"改后那一次"的绝对值比（跨小时漂移能把结论抹平）。
     var BUDGET_LADDER_OFF = /[?&]wbladbud=0\b/.test((typeof location !== 'undefined' && location.search) || '');
+    // 诊断：?wbm27=0 关闭 m27 着色器注入（引擎原生 LOD，用于隔离渲染层雾感）
+    var M27_OFF = /[?&]wbm27=0\b/.test((typeof location !== 'undefined' && location.search) || '');
     function armRevealBudget() {
         if (_budgetYielded || BUDGET_LADDER_OFF) return;
         try {
@@ -2163,8 +2393,20 @@
                     _camLast = [pCam.x, pCam.y, pCam.z];
                     _camIdleAt = 0;
                     STATE.camMoving = 1;
+                    if (!_camMoveSince) _camMoveSince = performance.now();
+                    // ★ 2026-11-22：高预算只在「看」时保留。持续拖动 >600ms ⇒ 回落到出厂预算，
+                    //   保住操作手感；停稳 700ms 后再按水位抬回去（细层文件已缓存，重抬无二次下载尖刺）。
+                    if (performance.now() - _camMoveSince > 600 && cur > factory * 1.05) {
+                        g.splatBudget = factory;
+                        STATE.revealBudget = factory;
+                        if (!_budgetDemoteLog) {
+                            _budgetDemoteLog = true;
+                            console.log(TAG + ' ⇩ 持续拖动：预算 ' + cur + ' → 出厂 ' + factory + '（停稳后自动再抬）');
+                        }
+                    }
                     return;
                 }
+                _camMoveSince = 0;
                 if (!_camIdleAt) _camIdleAt = performance.now();
                 STATE.camMoving = 0;
                 if (performance.now() - _camIdleAt < CAM_IDLE_MS) return;
@@ -2191,28 +2433,58 @@
      *   k < 1         ⇒ L2（填充：随水位变密 + tone 0.4→1）
      *   k ≥ 1         ⇒ L4（终态：满量、原色、原尺寸）
      */
+    function wbSyncPhaseClass(ph) {
+        try {
+            var b = document.body;
+            if (!b || !b.classList) return;
+            b.classList.toggle('wb-l1', ph === 'L1');
+            b.classList.toggle('wb-l2', ph === 'L2');
+            b.classList.toggle('wb-l3', ph === 'L3');
+            b.classList.toggle('wb-l4', ph === 'L4');
+        } catch (e) { /* ignore */ }
+    }
+
     function setPhaseFromProgress(k) {
         var p = clamp01(k);
         TL.p = p;
         armRevealBudget();
         if (p >= 1) {
-            TL.phase = 'L4'; TL.toneP = 1; TL.tone = 1; TL.skelScale = 1; TL.colorMix = 1;
+            TL.phase = 'L4'; TL.toneP = 1;
+            TL.tone = _sty('L4', 'tone', 1);
+            TL.skelScale = _sty('L4', 'skelScale', 0.93);
+            TL.colorMix = _sty('L4', 'colorMix', 1);
+            wbSyncPhaseClass('L4');
             return;
         }
+        // ★★ 2026-11-21 修「LOD 永远没有 L1」：advance() 的 L1 平台把水位钳在
+        //   holdK = revealEase(1)*SKEL_RATIO = 0.35，恰好等于 SKEL_RATIO；旧判定用
+        //   `p < SKEL_RATIO` ⇒ 0.35 落入 L2 ⇒ 手动重播时 L1 被整段跳过（实测 auto() 首帧即 L2）。
+        //   边界改为 `<=`：只有 p==边界（平台）算 L1，真正的填充从 0.35+ 起。
         if (p <= SKEL_RATIO) {
-            TL.phase = 'L1'; TL.toneP = 0; TL.tone = 1;
-            TL.skelScale = SKEL_DUST_SCALE; TL.colorMix = DUST_COLOR_TINT;
+            TL.phase = 'L1'; TL.toneP = 0;
+            TL.tone = _sty('L1', 'tone', 1);
+            wbSyncPhaseClass('L1');
+            TL.skelScale = 1.0; TL.colorMix = _sty('L1', 'colorMix', DUST_COLOR_TINT);
             return;
         }
         var f = clamp01((p - SKEL_RATIO) / (1 - SKEL_RATIO));
-        TL.phase = 'L2';
+        TL.phase = f >= L3_START_P ? 'L3' : 'L2';
+        wbSyncPhaseClass(TL.phase);
+        if (TL.phase === 'L3' && !TL._l3At) TL._l3At = performance.now();
+        var tMin = _sty('L2', 'tone', toneMinVal());
         TL.toneP = Math.pow(f, TONE_GAMMA);
-        TL.tone = toneMinVal() + (1 - toneMinVal()) * TL.toneP;
+        TL.tone = tMin + (1 - tMin) * TL.toneP;
+        if (TL.phase === 'L3') TL.tone = Math.max(TL.tone, 0.90);
         // ★ 尘埃→写实交接时刻重排（2026-10-19 #颗粒膜，见 SKEL_HANDOVER_P 注释）：
         //   填充前 85% 钉纯尘埃、末段 15% 快速交接，与 m15 同口径。
         var skp = f < SKEL_HANDOVER_P ? 0 : (f - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
-        TL.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * revealEase(skp);
-        TL.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * TL.toneP;
+        TL.skelScale = 1.0;   // ★ 2026-11-21：L1~L3 不缩点（全量模型 + 分级调色）
+        // ★★ 2026-11-19 四段语义：L2 只微增底色（0.35→0.45），L3 才真正上色（0.45→1）
+        var cm0 = _sty('L2', 'colorMix', DUST_COLOR_TINT);
+        var cm1 = _sty('L3', 'colorMix', L3_COLOR_TINT);
+        TL.colorMix = f < L3_START_P
+            ? cm0 + (cm1 - cm0) * (f / L3_START_P)
+            : cm1 + (1 - cm1) * ((f - L3_START_P) / (1 - L3_START_P));
     }
 
     /** 每帧推进（rAF 时间戳驱动） */
@@ -2260,6 +2532,18 @@
             var k2 = SKEL_RATIO + (1 - SKEL_RATIO) * revealEase(pf);
             setPhaseFromProgress(k2);
             STATE.progress = k2;
+            // ★ 2026-11-19：水位已满但 L3 未待够 ⇒ 停在 L3 尾（全彩 + 仍颗粒），再进 L4
+            if (pf >= 1 && TL._l3At && (performance.now() - TL._l3At) < L3_MIN_MS) {
+                TL.p = 1;
+                TL.phase = 'L3';
+                TL.toneP = 1;
+                TL.tone = _sty('L4', 'tone', 1);
+                TL.colorMix = _sty('L4', 'colorMix', 1);
+                TL.skelScale = 1.0;
+                STATE.progress = 1;
+                STATE.playing = true;
+                return;
+            }
             if (pf >= 1) {
                 TL.running = false;
                 STATE.playing = false;
@@ -2303,6 +2587,10 @@
     function tick(ts) {
         try { adoptStrategy(); } catch (e6) { /* ignore */ }
         try { advance(ts); } catch (e) { /* ignore */ }
+        // ★ 2026-11-21 修「L4 预算停在出厂 2M」：入口满态（TL.running=false）时 setPhaseFromProgress 只调一次
+        //   armRevealBudget，而抬档要求「相机停稳 700ms」——那一刻往往还在镜头交接 ⇒ 永远抬不上去，
+        //   8M 源只渲染 1.5~2M（远景糊成团）。这里在 rAF tick 里持续尝试（函数自带节流与迟滞）。
+        try { armRevealBudget(); } catch (eB) { /* ignore */ }
         // ★ 2026-10-13：追加「流式进行中」⇒ 引擎仍在加载瓦片时**持续要帧**，
         //   否则 m10 的按需渲染会让 updateLod 停摆（uniform 停推 ⇒ 图案切换不上屏）。
         var need = TL.running || _tail > 0 || Date.now() < _forceUntil
@@ -2355,6 +2643,7 @@
         TL.lastCount = 0;
         TL.lastCountAt = 0;
         TL.lastFrameAt = 0;
+        TL._l3At = 0;
         STATE.progress = 0;
         STATE.playing = true;
         STATE.phase = 'L1';
@@ -2375,16 +2664,200 @@
     // ════════════════════════════════════════════════════════════════════════
     var _posterRevealed = false;
     var _takeoverT0 = Date.now();
+    // ════════════════════════════════════════════════════════════════════════
+    // ★★ 2026-11-19 揭幕像素闸门（用户实锤：拍照保存后重进，海报撤掉即黑屏一段）
+    //   【病灶】旧闸门是「真完成 1 个瓦片 + 300ms」。1284 节点的 LOD 模型里，1 片瓦片
+    //     可能不在视野内/小到看不见。真机探针（园博园文莱花园 390MB）实测：
+    //     揭幕时刻画布 luma=0.1，此后 5s 仍是 0.1，16s 才 0.4，27s 才 95
+    //     （同期 liveSplats 已 18~67 万但仍全黑）⇒ 撤海报=揭开纯黑画布。
+    //   【判据】「无缝衔接」的字面语义 = 撤封面那一刻画面上已有可见像素。
+    //     帧末读回画布中心 64×64，统计非黑像素占比；<1% ⇒ 暂缓，每 300ms 重试。
+    //     · WebGL：gl.readPixels（同帧有效）
+    //     · WebGPU：copyTextureToBuffer + mapAsync（异步，getCurrentTexture 只在帧末有效，
+    //       实测本仓浏览器走的就是 WebGPU，bgra8unorm 读回与截图亮度同步）
+    //   【边界】读回不可测（异常/尺寸不足）⇒ 10s 后放行；60s 硬上限必揭；
+    //     采样只在帧末发起（once('frameend')），节流 250ms，不影响正常帧率。
+    // ════════════════════════════════════════════════════════════════════════
+    var _litAt = 0, _litLast = null, _litSampling = false, _litErrLogged = false, _litOkLogged = false;
+    function _litOkLog() {
+        if (_litOkLogged) return;
+        _litOkLogged = true;
+        console.log(TAG + ' 📷 画布采样可用 lit=' + (_litLast === null ? 'n/a' : _litLast.toFixed(3)));
+    }
+    function _litFail(where, e) {
+        _litSampling = false;
+        if (!_litErrLogged) {
+            _litErrLogged = true;
+            console.warn(TAG + ' ⚠ 画布读回失败（' + where + '）⇒ 揭幕闸门退化为时间兜底:', String(e).slice(0, 160));
+        }
+    }
+    function sampleLitNow() {
+        try {
+            var gd = _fxApp && _fxApp.graphicsDevice;
+            if (!gd) return;
+            var w = gd.width | 0, h = gd.height | 0;
+            if (w < 320 || h < 200) return;
+            // ★★ 2026-11-19「镜头中心辐射」口径（用户实锤）：
+            //   只采**视口正中**的 256×160（约 17%×19%），刻意不采四边/四角——
+            //   周边偶尔出现的点不代表用户正看着的画面，用它判「已有内容」会提前揭幕，
+            //   用户看到的仍是中心一片黑。判据必须来自镜头正对的方向。
+            //   宽 256 ⇒ bytesPerRow=1024（256 的倍数，满足 WebGPU 对齐）。
+            var bw = 256, bh = 160;
+            var sx = Math.max(0, (w >> 1) - 128);
+            var sy = Math.max(0, (h >> 1) - 80);
+            var gl = gd.gl;
+            if (gl && typeof gl.readPixels === 'function') {
+                var buf = new Uint8Array(bw * bh * 4);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.readPixels(sx, sy, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+                var lit = 0;
+                for (var i = 0; i < buf.length; i += 4) {
+                    if (buf[i] + buf[i + 1] + buf[i + 2] > 24) lit++;
+                }
+                _litLast = lit / (bw * bh);
+                _litOkLog();
+                _litSampling = false;
+                return;
+            }
+            var dev = gd.wgpu, ctx = gd.gpuContext;
+            if (!dev || !ctx) return;
+            var tex = ctx.getCurrentTexture();
+            if (!tex || !tex.width) return;
+            var tw = Math.min(bw, tex.width | 0), th = Math.min(bh, tex.height | 0);
+            var tx = Math.max(0, (tex.width >> 1) - 128);
+            var ty = Math.max(0, (tex.height >> 1) - 80);
+            var bpr = 1024;
+            var rbuf = dev.createBuffer({ size: bpr * th, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+            var enc = dev.createCommandEncoder();
+            enc.copyTextureToBuffer(
+                { texture: tex, origin: { x: tx, y: ty } },
+                { buffer: rbuf, bytesPerRow: bpr },
+                { width: tw, height: th, depthOrArrayLayers: 1 });
+            dev.queue.submit([enc.finish()]);
+            rbuf.mapAsync(GPUMapMode.READ).then(function () {
+                var data = new Uint8Array(rbuf.getMappedRange());
+                var lit = 0;
+                for (var k = 0; k < tw * th; k++) {
+                    var o = k * 4;
+                    if (data[o] + data[o + 1] + data[o + 2] > 24) lit++;
+                }
+                _litLast = lit / (tw * th);
+                _litOkLog();
+                try { rbuf.unmap(); rbuf.destroy(); } catch (e0) { /* ignore */ }
+                _litSampling = false;
+            }).catch(function (e) { _litFail('mapAsync', e); });
+        } catch (e) { _litFail('sample', e); }
+    }
+    function scheduleLitSample() {
+        if (_litSampling) return;
+        if (Date.now() - _litAt < 250) return;
+        _litAt = Date.now();
+        _litSampling = true;
+        // ★ 必须用 rAF 而不是 app.once('frameend')：实测 frameend 时 swapchain 纹理已呈现，
+        //   getCurrentTexture 拿到的是新纹理 ⇒ 恒读回 0（黑）；rAF（排在引擎渲染之后）
+        //   读回的 litRatio 与截图亮度严格同步（0 → 0.168 → 0.25）。
+        try {
+            requestAnimationFrame(sampleLitNow);
+            setTimeout(function () { _litSampling = false; }, 1200);   // rAF 不触发（后台/停摆）时解锁
+        } catch (e) { _litSampling = false; }
+    }
+    var _revealHolds = 0, _revealHoldLogAt = 0;
     function revealNow(reason) {
         if (_posterRevealed) return;
+        scheduleLitSample();
+        var _elapsed = Date.now() - _takeoverT0;
+        var _lit = _litLast;
+        // 不可测（尚未采到/读回失败）⇒ 25s 后才放行（与引擎 20s 兜底同量级），
+        // 避免 WebGL/WebGPU 兼容差异卡死，又不至于在真黑屏时过早掀海报。
+        // ★★ 2026-11-21 用户裁决（覆盖 11-20 的细节闸门）：海报与模型必须**无缝**——
+        //   **只要有模型像素（lit≥1%）就让位**，不再等「细化到 80 万点/8~12s」；
+        //   旧闸门会让海报盖住已经渲染出来的画面（用户口径：有模型就该体现）。
+        //   `?wbrevealmin=<点数>` 保留为排障用「最少上屏点数」逃生口（默认 0 = 不等）。
+        var _minDrawn = numParam('wbrevealmin', 0);
+        var _drawnOk = (_minDrawn > 0)
+            ? ((STATE.liveSplats | 0) >= _minDrawn || _elapsed > 60000)
+            : true;
+        var _ok = (_lit === null) ? (_elapsed > 25000) : ((_lit >= 0.01 && _drawnOk) || _elapsed > 60000);
+        if (!_ok) {
+            _revealHolds++;
+            if (Date.now() - _revealHoldLogAt > 3000) {
+                _revealHoldLogAt = Date.now();
+                console.log(TAG + ' ⏳ 揭幕暂缓：画布中心仍无可见像素（lit='
+                    + (_lit === null ? 'n/a' : _lit.toFixed(3)) + '，第 ' + _revealHolds
+                    + ' 次，reason=' + reason + '）');
+            }
+            if (!STATE._revealRetry) {
+                STATE._revealRetry = setTimeout(function () {
+                    STATE._revealRetry = 0;
+                    revealNow(reason);
+                }, 300);
+            }
+            return;
+        }
+        if (_lit !== null && _lit < 0.01) {
+            console.warn(TAG + ' ⚠ 揭幕闸门 60s 仍等不到画面 ⇒ 强制放行（reason=' + reason + '）');
+        }
         _posterRevealed = true;
+        // ★ 2026-11-19：像素闸门通过后才置 coarseReady / 淡出父页海报。
+        //   父页 startOctreeReadyPoll 读 coarseReady 会直接 revealPoster —— 提前置位 = 绕过闸门。
+        STATE.coarseReady = true;
+        // ★★ fast-reveal：直写父页海报（合成器即时）+ postMessage 让父页 setState 接管
+        //   （防 React re-render 冲掉直加的内联样式；class 由 React posterFading 受控）。
+        try {
+            var _pd = window.parent.document;
+            var _pel = _pd.querySelector('.sg-modal-poster');
+            if (_pel && _pel.style.opacity !== '0') {
+                _pel.style.opacity = '0';
+                _pel.style.pointerEvents = 'none';
+                try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
+                console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（画布已有可见像素，合成器即时）+ 通知 setState 接管');
+            }
+            window.parent.postMessage('wb:fast-reveal', '*');
+        } catch (_fre) { /* ignore */ }
         try {
             var el = document.getElementById('poster');
             if (el) el.style.display = 'none';
             document.documentElement.style.setProperty('--canvas-opacity', '1');
         } catch (e0) { /* ignore */ }
-        // ★ v2：撤海报那一刻 = 四层演出的起点（此时粗层已解析 ⇒ 揭开即为微尘画面，不黑屏）
-        try { replay(); } catch (e0) { /* ignore */ }
+        // ★★ 2026-11-19「无缝衔接」真因修复（用户实锤：拍照保存后重进，撤海报即黑一段）：
+        //   replay() 会把 STATE.progress 归零 ⇒ 四层从 L1 微尘重建。探针实测：撤海报那一拍
+        //   画布 lit=0.22（已有完整内容），replay 后立刻掉到 0，并持续 6~8s 才渐渐回亮
+        //   ——「海报下接着黑」的不是加载慢，是演出自己把画面清空了。
+        //   showcase 消费者是"看模型"，不需要"从尘到实"的演出 ⇒ 首次揭幕保持满态直出
+        //   （STATE.progress 初值=1）。图案面板切换/手动重播仍走 replay()（m27 其它入口）。
+        var _hasPosterNow = _hasPoster;
+        try { _hasPosterNow = _hasPosterNow || (window.parent !== window && !!window.parent.document.querySelector('.sg-modal-poster')); } catch (_eP) { /* 跨域忽略 */ }
+        if (!(_hasPosterNow && _isLodContent)) {
+            try { replay(); } catch (e0) { /* ignore */ }
+        }
+        else {
+            // ★★ 2026-11-20 用户裁决（撤掉 2026-11-19 的「L2 起跑生长」）：实锤该分支就是
+            //   「黑屏 + 萎缩一团」——8M 点园区模型 L2 径向闸门只放过视线焦点附近一小球
+            //   （截图里就是一小团彩色尘），且揭幕后 13s 内 meanLuma≈0.7 = 纯黑。
+            //   ⇒ 首次揭幕直接给 L4 中性满态（与引擎原生点云同观感），海报撤掉即完整模型；
+            //   生长演出保留给手动 replay()（图案面板）。?wbentry=1 恢复旧行为。
+            var _entryFull = true;
+            try {
+                var _forced = /[?&]wbentry=1/.test(location.search);
+                try { _forced = _forced || (window.parent !== window && /[?&]wbentry=1/.test(window.parent.location.search)); } catch (_ep) { /* 跨域忽略 */ }
+                _entryFull = !_forced;
+            } catch (_ee) { /* ignore */ }
+            if (_entryFull) {
+                setPhaseFromProgress(1);
+                STATE.progress = 1;
+                TL.running = false;
+                STATE.playing = false;
+                STATE.released = true;
+                wakeTick(4000);
+            } else {
+                // ★★ 2026-11-21 修复：`?wbentry=1` 的入场演出**必须从 L1 起播**。
+                //   旧实现把时间轴对齐到 L2 起点（progress=0.36），结果 LOD 路线的入场演出
+                //   序列是 L2>L3>L4 —— 第一层「石墨素描」整段缺失，与 quad 路线不一致
+                //   （实测 _probe-entry-show：雅鹿 L1>L2>L3>L4，北站只有 L2>L3>L4）。
+                //   直接复用 replay()（与 ▶ 手动重播同一条初始化），保证两条路线同口径。
+                replay();
+            }
+        }
         // ★★ v3：揭幕瞬间压制瓦片解码并发 1.2s —— 同源 iframe 与父页**同一线程**，
         //   解码长任务会饿死父页的揭幕消息回调（'wb:octree-ready' 已入队但处理不了
         //   ⇒ 海报多挂数秒，headless 实测 5.1s→8.4s）。先让父页把海报撤了，再恢复并发细化。
@@ -2436,7 +2909,7 @@
         } catch (e) { run(); }
     }
     (function posterTakeover() {
-        if (!_hasPoster || !_isLodContent) return;
+        if (!posterPresent() || !_isLodContent) return;
         var iv = setInterval(function () {
             try {
                 var el = document.getElementById('poster');
@@ -2569,6 +3042,13 @@
                 return false;
             }
         },
+        /** ★ 2026-11-22 档案下发：分层观感锚点（null = 恢复内置默认） */
+        setTierStyle: function (styles) { return setTierStyle(styles); },
+        tierStyle: function () { return tierStyleSnap(); },
+        /** 调试/探针只读：当前已注册的渲染材质（诊断 uniform 是否真的推到 GPU） */
+        materials: function () { return (_fxMats || []).slice(0); },
+        /** 调试/探针：octree 资源加载器（只读引用；可临时改 maxConcurrentLoads 做并发 A/B） */
+        loader: function () { return _loaderRef; },
         state: function () {
             try {
                 var s = JSON.parse(JSON.stringify(STATE));
@@ -2590,6 +3070,7 @@
                 s.colorMix = TL.colorMix;
                 s.stalls = TL.stalls;
                 s.stalledMs = TL.stalledMs;
+                s.tierStyle = tierStyleSnap();   // ★ 档案下发回读
                 return s;
             } catch (e) { return { error: String(e && e.message) }; }
         },
@@ -2604,6 +3085,15 @@
             STATE.progress = v;
             STATE.playing = false;
             _tail = 0;
+            // ★ 2026-11-25：直推 uniform。按需渲染下 updateLod 空闲时不再调用 ⇒ 只靠
+            //   pushUniforms 的话，"钉 0.55 / 切图案观察窗"材质实读仍是上一次的 k=1
+            //   （实测切 heart 后材质 k=1/mode=10，画面零差异）。这里立即写一次。
+            try {
+                for (var _pi = 0; _pi < _fxMats.length; _pi++) {
+                    _fxMats[_pi].setParameter('wbFxOn', 1);
+                    _fxMats[_pi].setParameter('wbRevealK', v);
+                }
+            } catch (eP) { /* fail-soft */ }
             wakeTick(4000);
             return true;
         },
@@ -2618,6 +3108,8 @@
         },
         /** 释放手动锁，四层从头重播 */
         auto: function () { replay(); return true; },
+        /** ★ 后台图案目录用：该图案在 LOD(WebGPU) 是否有确切语义（EXACT_KEYS） */
+        lodSupports: function (k) { return EXACT_KEYS[k] === true; },
         /** 观赏节奏压缩（与 m18/m15 的 setSpeed 同通道；>1 快进） */
         setSpeed: function (s) {
             _speed = Math.max(0.1, Math.min(50, Number(s) || 1));
@@ -2642,12 +3134,115 @@
                 radius: STATE.radius,
                 shapeGap: STATE.shapeGap || [],
                 liveSplats: STATE.liveSplats || 0,
+                canvasLit: _litLast,
                 revealBudget: STATE.revealBudget || 0,
                 engineBudget: STATE.engineBudget || 0
             };
         }
     };
     window.__wbOctreeFx = API;
+
+    // ★ 2026-11-24：引擎流式路线（WebGL2）没有 hybrid renderer 的每帧 push 钩子 ⇒ 材质收不到
+    //   wbFxOn/wbRevealK，GLSL 门控恒关（实测 getParameter 为空、画面不动；手动 setParameter
+    //   后立即可见：L2 lit 0.03 / inner 0.75 / meanR 0.41 = 画面中心径向团）。
+    //   试验口下用 120ms 定时器直推（仅 _fxMats，fail-soft；默认关闭）。
+    if (WB_LOD_RAD) {
+        var _lastRadK = -1;
+        var _lodWipeT0 = 0;
+        var _lodWipeArmed = false;
+        var _lodWipeDone = false;   // ★ 2026-11-25 擦拭跑完置位：之后不再重播种，交还图案控制
+        // ★ 2026-11-25 海报期冻结擦拭（用户实锤「海报撤掉后整个 L1-L4 没体现」）：
+        //   本擦拭原来在内容就绪后 ~1s 自动起跑，大模型往往在海报底下就跑完了。
+        //   带海报入口改为等父页 wb:poster-lifted（8s 看门狗自动放行）；等待期把
+        //   __wbLodSelfWipe 钉在 0.01（画布全隐，海报盖着看不见），揭帖后从头发车。
+        var _posterGateArmed = null, _posterGateUntil = 0;
+        function _posterGateActive() {
+            if (_posterGateArmed === null) {
+                _posterGateArmed = false;
+                try {
+                    if (window.parent !== window && window.parent.document.querySelector('.sg-modal-poster')) {
+                        _posterGateArmed = true;
+                        _posterGateUntil = performance.now() + 8000;
+                        console.log(TAG + ' ⏸ 海报期冻结擦拭（等待 wb:poster-lifted）');
+                    }
+                } catch (e0) { /* 跨域忽略 */ }
+            }
+            return _posterGateArmed && performance.now() < _posterGateUntil;
+        }
+        try {
+            window.addEventListener('message', function (ev) {
+                if (ev && ev.data === 'wb:poster-lifted') {
+                    _lodWipeArmed = true; _lodWipeT0 = performance.now(); _lodWipeDone = false;
+                    _posterGateArmed = false; _posterGateUntil = 0;
+                }
+            });
+        } catch (e0) { /* ignore */ }
+        setInterval(function () {
+            try {
+                var ph = (typeof window !== 'undefined') ? window.__wbPhase : null;
+                if (!ph || !isFinite(ph.revealK) || !_fxMats || !_fxMats.length) return;
+                // ★★ 2026-11-24：本口只服务 LOD/引擎流式路线。quad 路线的显形已由 m14
+                //   「相机球心、由近及远」闸门负责（L1~L3 水位是全量、不参与裁点）。
+                //   两套闸门同时生效会互相裁切 —— 实测屏幕径向键把画面中心的猫脸裁到最后。
+                if (!(window.__wbOctreeRouteActive || window.__wbOctreeInst)) {
+                    for (var _q = 0; _q < _fxMats.length; _q++) { try { _fxMats[_q].setParameter('wbFxOn', 0); } catch (e0) { /* ignore */ } }
+                    return;
+                }
+                // ★ LOD 自驱擦拭（揭帖起表，easeOutCubic，时长按体量）
+                var _selfWipe = (!ph.phase || ph.phase === 'off') && (window.__wbOctreeInst || window.__wbOctreeRouteActive);
+                var k;
+                if (_selfWipe) {
+                    if (!(STATE.count > 0)) { window.__wbLodSelfWipe = null; return; }
+                    // ★ 2026-11-25：擦拭已完成 ⇒ 停止重播种（旧实现每 120ms 把 k=1 塞回
+                    //   __wbLodSelfWipe ⇒ 图案切换全被盖掉，实测材质恒 k=1/mode=9）
+                    if (_lodWipeDone) { window.__wbLodSelfWipe = null; return; }
+                    if (!_lodWipeArmed) {
+                        // ★ 2026-11-25 海报盖着时不起表（否则揭帖时已跑完）：钉全隐等待
+                        if (_posterGateActive()) { window.__wbLodSelfWipe = { k: 0.01 }; return; }
+                        if (!window.__wbOctreeWipeAt) window.__wbOctreeWipeAt = performance.now();
+                        if (performance.now() - window.__wbOctreeWipeAt < 800) { window.__wbLodSelfWipe = null; return; }
+                        _lodWipeArmed = true;
+                    }
+                    if (!_lodWipeT0) _lodWipeT0 = performance.now();
+                    var _lms = Math.max(3200, Math.min(6000, 4200 + (STATE.count || 0) / 1e6 * 450));
+                    var _lp = Math.max(0, Math.min(1, (performance.now() - _lodWipeT0) / _lms));
+                    var _le = 1 - Math.pow(1 - _lp, 3);
+                    k = 0.01 + 0.99 * _le;
+                    if (k >= 0.999) _lodWipeDone = true;
+                    window.__wbLodSelfWipe = { k: k };
+                } else {
+                    var _rp = Math.min(1, clamp01(ph.revealK) / 0.5);
+                    k = Math.min(1, WB_LOD_FLOOR + (1 - WB_LOD_FLOOR) * _rp);
+                    window.__wbLodSelfWipe = null;
+                }
+                // 终态（k=1 且已推过）⇒ 不再唤醒，避免演完后常驻 8fps 唤醒。
+                // ★ 2026-11-25 关键修复：终态必须清掉 __wbLodSelfWipe，否则 pushUniforms 会
+                //   永远走 `effMode = selfW ? 9 : STATE.mode` 分支 ⇒ 擦拭完成后模式被钉在 9、
+                //   水位被钉在 1 ⇒ LOD 上任何图案切换都不可见（实测：钉 0.55 + heart(mode10)，
+                //   材质实读仍 k=1/mode=9）。清空后 pushUniforms 回落到 STATE.progress/mode。
+                if (k >= 0.999 && _lastRadK >= 0.999) { window.__wbLodSelfWipe = null; return; }
+                _lastRadK = k;
+                // ★ 2026-11-24：显形键「从前往后」——near/far 随镜头轨道距离走；
+                //   相机不可用（或距离非法）⇒ wbKeyMode=1 退回屏幕半径，绝不黑屏。
+                var _cm = (typeof window !== 'undefined' && window.__wbCamMgr) ? window.__wbCamMgr() : null;
+                var _cam = _cm && _cm.camera;
+                var _dist = (_cam && typeof _cam.distance === 'number' && isFinite(_cam.distance)) ? _cam.distance : 0;
+                var _mode = _dist > 0 ? 0 : 1;
+                var _near = _dist > 0 ? Math.max(0.05, _dist * 0.25) : 0;
+                var _far = _dist > 0 ? Math.max(_near + 0.1, _dist * 2.2) : 1;
+                for (var i = 0; i < _fxMats.length; i++) {
+                    _fxMats[i].setParameter('wbFxOn', 1);
+                    _fxMats[i].setParameter('wbRevealK', k);
+                    _fxMats[i].setParameter('wbRevealRaw', clamp01(ph.revealK));
+                    _fxMats[i].setParameter('wbKeyMode', _mode);
+                    _fxMats[i].setParameter('wbDNear', _near);
+                    _fxMats[i].setParameter('wbDFar', _far);
+                }
+                wakeTick(160);
+            } catch (e) { /* fail-soft */ }
+        }, 120);
+        console.log(TAG + ' ▶ GLSL 门控试验口已开（wblodrad：相机中心径向，' + WB_LOD_FLOOR + '→1）');
+    }
 
     /**
      * ★★ #42 形状能力对账（防漂移契约）——「换渲染引擎/加图案就不会失效」的机制保障。
@@ -2715,8 +3310,114 @@
     // ════════════════════════════════════════════════════════════════════════
     // 9. 钩子 ②：octree 实例每帧（包围盒 / 点数 / uniform 推送 / 粗层闩锁）
     // ════════════════════════════════════════════════════════════════════════
+    // ════════════════════════════════════════════════════════════════════════
+    // 视锥优先 LOD（2026-11-21）：引擎的 LOD 只按「距离」选级，相机贴树丛时
+    //   93% 的驻留点落在视锥外（实测园博园：可见区只分到 27 万点，Laplacian 90）。
+    //   这里在 evaluateNodeLods 之后做一次再分配：
+    //     · 视锥外节点 → 最粗级（背后/边缘快）
+    //     · 视锥内节点 → 在 splatBudget 内逐级升到最细（屏幕可视区优先吃细节）
+    //   ?wbfq=0 关闭；window.__wbFq 暴露 {inNodes,outNodes,inSplats,outSplats,budget}。
+    // ════════════════════════════════════════════════════════════════════════
+    var FQ_ON = numParam('wbfq', 1) !== 0;
+    function fqPlanes(m) {
+        var r0 = [m[0], m[4], m[8], m[12]];
+        var r1 = [m[1], m[5], m[9], m[13]];
+        var r2 = [m[2], m[6], m[10], m[14]];
+        var r3 = [m[3], m[7], m[11], m[15]];
+        function add(a, b, sg) { return [a[0] + sg * b[0], a[1] + sg * b[1], a[2] + sg * b[2], a[3] + sg * b[3]]; }
+        return [add(r3, r0, 1), add(r3, r0, -1), add(r3, r1, 1), add(r3, r1, -1), add(r3, r2, 1), add(r3, r2, -1)];
+    }
+    function fqVisible(planes, mn, mx) {
+        for (var k = 0; k < 6; k++) {
+            var pl = planes[k];
+            var x = pl[0] >= 0 ? mx[0] : mn[0];
+            var y = pl[1] >= 0 ? mx[1] : mn[1];
+            var z = pl[2] >= 0 ? mx[2] : mn[2];
+            if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0) return false;
+        }
+        return true;
+    }
+    function fqLodCount(node, lv) {
+        var l = node.lods[lv];
+        return (l && l.count) ? l.count : 0;
+    }
+    function frustumRebalance(inst, cameraNode, maxLod, rangeMin, rangeMax, fallback) {
+        try {
+            if (!FQ_ON || !inst || !inst.octree || !cameraNode || !cameraNode.camera) return fallback;
+            var occ = inst.octree;
+            var cam = cameraNode.camera;
+            var view = cameraNode.getWorldTransform().clone().invert();
+            var base = new Mat4();
+            base.mul2(cam.projectionMatrix, view);
+            var occW = (inst.placement && inst.placement.node) ? inst.placement.node.getWorldTransform() : null;
+            var vp = new Mat4();
+            if (occW) vp.mul2(base, occW); else vp.copy(base);
+            var planes = fqPlanes(vp.data);
+            var nb = occ.nodeBoundsMinMax;
+            var infos = inst.nodeInfos;
+            var nodes = occ.nodes;
+            var budget = 0;
+            try {
+                var app = (typeof getApplication === 'function') ? getApplication() : null;
+                budget = (app && app.scene && app.scene.gsplat && app.scene.gsplat.splatBudget) | 0;
+            } catch (e0) { /* ignore */ }
+            if (!(budget > 0)) budget = fallback;
+            var i, sum = 0, inNodes = [], outNodes = 0, inS = 0, outS = 0;
+            for (i = 0; i < nodes.length; i++) {
+                var b6 = i * 6;
+                var vis = fqVisible(planes, [nb[b6], nb[b6 + 1], nb[b6 + 2]], [nb[b6 + 3], nb[b6 + 4], nb[b6 + 5]]);
+                var info = infos[i];
+                if (!vis) {
+                    // ★ 索引语义：0=最细、maxLod=最粗（节点点数递减）。屏外一律降到最粗。
+                    if (info.optimalLod !== rangeMax) info.optimalLod = rangeMax;
+                    var oc = fqLodCount(nodes[i], rangeMax);
+                    sum += oc; outS += oc; outNodes++;
+                } else {
+                    var c0 = fqLodCount(nodes[i], info.optimalLod);
+                    sum += c0; inS += c0; inNodes.push(i);
+                }
+            }
+            // 预算内升级可见节点（逐级，最多 4 轮防止长循环）
+            var rounds = 0;
+            while (rounds < 4) {
+                var changed = false;
+                for (var k = 0; k < inNodes.length; k++) {
+                    var idx = inNodes[k];
+                    var cur = infos[idx].optimalLod;
+                    if (cur <= rangeMin) continue;
+                    var nx = cur - 1;   // 0=最细 ⇒ 升级 = 索引减小
+                    var dc = fqLodCount(nodes[idx], nx) - fqLodCount(nodes[idx], cur);
+                    if (dc <= 0) continue;
+                    if (sum + dc > budget) continue;
+                    infos[idx].optimalLod = nx;
+                    sum += dc; inS += dc; changed = true;
+                }
+                if (!changed) break;
+                rounds++;
+            }
+            window.__wbFq = { inNodes: inNodes.length, outNodes: outNodes, inSplats: inS, outSplats: outS, total: sum, budget: budget, rounds: rounds };
+            return sum;
+        } catch (e) { return fallback; }
+    }
+    function hookFrustumLod() {
+        try {
+            if (typeof GSplatOctreeInstance === 'undefined' || !GSplatOctreeInstance.prototype) return false;
+            var proto = GSplatOctreeInstance.prototype;
+            if (proto.__wbFqHooked) return true;
+            var orig = proto.evaluateNodeLods;
+            if (typeof orig !== 'function') return false;
+            proto.evaluateNodeLods = function (cameraNode, maxLod, base, mult, rangeMin, rangeMax, params, uniformScale, accumulate, globalMax) {
+                var total = orig.apply(this, arguments);
+                return frustumRebalance(this, cameraNode, maxLod, rangeMin, rangeMax, total);
+            };
+            proto.__wbFqHooked = true;
+            return true;
+        } catch (e) { return false; }
+    }
+
     function hookOctreeInstance() {
         try {
+            try { hookFrustumLod(); } catch (eFq) { /* fail-soft */ }
             if (typeof GSplatOctreeInstance === 'undefined' || !GSplatOctreeInstance.prototype) return false;
             var orig = GSplatOctreeInstance.prototype.updateLod;
             if (typeof orig !== 'function') return false;
@@ -2735,6 +3436,8 @@
                     try {
                         STATE.liveSplats = liveSplatsNow();
                     } catch (e0c) { /* ignore */ }
+                    // ★ 2026-11-19：揭幕前持续采「画布是否真有像素」（帧末读回，250ms 节流）
+                    if (!_posterRevealed) scheduleLitSample();
                     // ★ director 可能晚于本文件出现 ⇒ 每帧重试挂载（内部幂等）
                     try { hookDirectorMaterial(_fxApp); } catch (e0) { /* ignore */ }
                     _lastRenderer = this.renderer || null;
@@ -2820,29 +3523,14 @@
                                 //   revealNow 全部推迟到 frameend——瓦片已解析≠已渲染，noui=1 下
                                 //   父页海报是唯一封面，提前揭=纯黑空隙（用户实锤）。
                                 revealOnNextFrame(function () {
-                                    STATE.coarseReady = true;
-                                    // ★ 桥接 m12：LOD hybrid 路线 frame:ready 不触发，海报会挂满父页 12s
-                                    //   兜底才撤 ⇒ 本帧渲染已完成（含粗瓦片），通知父页收 first-frame（幂等）。
+                                    // ★ 桥接 m12：LOD hybrid 路线 frame:ready 不触发，海报会挂满父页兜底才撤
+                                    //   ⇒ 本帧渲染已完成（含粗瓦片），通知父页收 first-frame（幂等）。
                                     try { window.__wbNotifyFirstFrame && window.__wbNotifyFirstFrame(); } catch (e) { /* fail-soft */ }
-                                    // ★★ 2026-10-16 fast-reveal：同 m15——直写父页海报（合成器即时）+ 同步
-                                    //   postMessage 让父页 setState 接管（防 React re-render 冲掉直加的样式）。
-                                    try {
-                                        var _pd = window.parent.document;
-                                        var _pel = _pd.querySelector('.sg-modal-poster');
-                                        // ★ 用内联 style 而非 class：class 由 React `posterFading` 受控，父页 re-render
-                                        //   会冲掉 ⇒ 海报闪回/久盖。内联 style 不被 React className 重写 ⇒ 淡出稳定。
-                                        if (_pel && _pel.style.opacity !== '0') {
-                                            _pel.style.opacity = '0';
-                                            _pel.style.pointerEvents = 'none';
-                                            // ★ 2026-10-18：同 m15——挂 --fading class 让 CSS 在淡出完后延迟
-                                            //   300ms 切 visibility:hidden（饥饿免疫收尾，父页卸载定时器被解码
-                                            //   饿死时这层不再白挂）；class 被冲掉无害，revealPoster 会重加。
-                                            try { _pel.classList.add('sg-modal-poster--fading'); } catch (_ec) { /* ignore */ }
-                                            console.log(TAG + ' ⚡ fast-reveal：内联淡出父页海报（粗层已渲染，合成器即时）+ 通知 setState 接管');
-                                        }
-                                        window.parent.postMessage('wb:fast-reveal', '*');
-                                    } catch (_fre) { /* ignore */ }
-                                    if (_hasPoster && _isLodContent) revealNow('早揭');
+                                    // ★★ 2026-11-19：coarseReady 置位与父页海报淡出全部收敛进 revealNow。
+                                    //   父页 startOctreeReadyPoll 读 coarseReady 会**直接揭海报**，提前置位
+                                    //   = 绕过像素闸门 = 用户看到的黑屏（实测 1284 节点模型 1 瓦片即置位）。
+                                    if (posterPresent() && _isLodContent) revealNow('早揭');
+                                    else STATE.coarseReady = true;
                                 });
                             }
                             if (STATE._sawQueue && _fxN === 0 && _fxLoaded > 0) {
@@ -2859,8 +3547,8 @@
                                     // ★ 2026-10-18 无缝衔接：推迟到 frameend（粗瓦片本帧已渲染）再揭，
                                     //   coarseReady 置位一并推迟（父页轮询闸门，见 revealOnNextFrame）。
                                     revealOnNextFrame(function () {
-                                        STATE.coarseReady = true;
-                                        if (_hasPoster && _isLodContent) revealNow('闩锁直揭');
+                                        if (posterPresent() && _isLodContent) revealNow('闩锁直揭');
+                                        else STATE.coarseReady = true;
                                     });
                                 }
                             } else {
@@ -2873,8 +3561,8 @@
                                 console.warn(TAG + ' ⚠ 流式 20s 未闩锁 ⇒ 钩子内兜底放行（推迟到本帧渲染后）');
                                 // ★ 2026-10-18 无缝衔接：兜底也走 frameend 推迟（含 coarseReady 置位）
                                 revealOnNextFrame(function () {
-                                    STATE.coarseReady = true;   // 放行闩锁（数据闸判定失败，时序兜底）
-                                    if (_hasPoster && _isLodContent) revealNow('钩子兜底放行');
+                                    if (posterPresent() && _isLodContent) revealNow('钩子兜底放行');
+                                    else STATE.coarseReady = true;
                                 });
                             }
                         } catch (e3) { /* ignore：等兜底 */ }

@@ -215,7 +215,7 @@ export const ModelDetail: React.FC = () => {
                   splatUrl={model.modelUrl}
                   autoRotate={false}
                   enableControls={true}
-                  showStats={true}
+                  showStats={false}
                 />
               ) : (
                 <div

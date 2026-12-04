@@ -14,6 +14,9 @@
  */
 import React, { useEffect, useRef } from 'react';
 import { getT } from '../i18n';
+// ★ 2026-11-22 组件自带轨道样式：此前样式只在 GalleryPage.css，SOG 实验室直开
+//   未加载该 CSS ⇒ 轨道退化成无样式大图、盖住全屏画布。这里显式引入，保证任意入口一致。
+import '../pages/Gallery/GalleryPage.css';
 
 export interface ModelRailItem {
   id: string;

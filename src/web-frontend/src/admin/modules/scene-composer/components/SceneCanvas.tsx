@@ -487,13 +487,21 @@ export function SceneCanvas({
   exitFlyRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   const {
-    doc, selectedId, selectSource, selectSeq, select, clearSelection, silent, commit, undo, redo,
+    doc, selectedId, selectedIds, lockedIds, hiddenIds, selectSource, selectSeq, select, toggleSelected, setSelection, clearSelection, silent, commit, undo, redo,
     canUndo, canRedo,
     duplicateInstance, removeInstance, removePanel,
   } = useComposer();
+  // ★ 仅 DEV：渲染计数（操控探针据此证明"拖动期不再 10Hz 整树重渲染"）
+  if (import.meta.env.DEV) {
+    const w = window as unknown as { __scRenders?: number };
+    w.__scRenders = (w.__scRenders ?? 0) + 1;
+  }
   const internalRef = useRef<Base3DViewerRef>(null);
   const viewerRef = externalRef ?? internalRef;
   const stageRef = useRef<HTMLDivElement>(null);
+  /** ★ 2026-11-26：面板拖拽预览节流策略用（2D 浮层要跟手 33ms；3D 贴片可用 150ms） */
+  const twoDModeRef = useRef(false);
+  twoDModeRef.current = twoDMode === true;
   const [ready, setReady] = useState(false);
   // ── Fly 模式（P2-3）：WASD 漫游 + 右键拖拽看向 ──
   //   ★ 复用引擎原生飞行模式（Base3DViewer.setCameraMode('fly')），但关闭引擎自带
@@ -747,6 +755,14 @@ export function SceneCanvas({
   const tcHelperRef = useRef<THREE.Object3D | null>(null);
   const tcAttachedRef = useRef<string | null>(null);
   const draggingRef = useRef(false);
+  /** ★ 2026-11-26 实例/底模拖拽代次（同面板）：作废松手后迟到的过渡预览，防「松手弹回原位」 */
+  const instDragGenRef = useRef(0);
+  /**
+   * ★ 2026-11-26 操控性能：实例/底模拖拽预览写库节流（150ms）。
+   *   3D 对象是唯一真源，`isTransformOwner` 已在拖拽期挡掉 doc→对象回灌 ⇒ 不会回拽；
+   *   HUD 读数 6.7Hz 刷新足够，换来拖拽期提交次数约 4 倍下降。
+   */
+  const instPreviewAtRef = useRef(0);
   /** 拖拽起点文档快照：拖拽中逐帧 silent() 改写 live doc，松手 commit 必须拿这个快照入撤销栈，
    *  否则 past==新态，Ctrl+Z 等于没撤（取证 tests/_gizmo_undo_probe.mjs） */
   const dragBaselineRef = useRef<typeof doc | null>(null);
@@ -756,6 +772,10 @@ export function SceneCanvas({
   const gizmoHitAtRef = useRef(0);
   /** 画布本轮按下点：handleStageClick 用它判「拖过一段距离 ≠ 点击」（见该函数位移守卫） */
   const stagePointerDownRef = useRef<{ x: number; y: number } | null>(null);
+  /** 框选：Shift+空白处拖拽的屏幕矩形（client 坐标）；null=未在框选 */
+  const [boxSel, setBoxSel] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const boxSelRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const boxSelPrevEnabledRef = useRef<boolean>(true);
   /**
    * ★ P2-4 本体直拖（社区共识清单里唯一空缺项，Blender 式 Alt+拖拽）。
    *
@@ -776,6 +796,8 @@ export function SceneCanvas({
     obj: THREE.Object3D;
     /** 按下瞬间 obj 的父级局部位置（拖动时以此为基准，避免逐帧累加漂移） */
     startLocal: THREE.Vector3;
+    /** ★ 2026-11-27 整组拖拽：多选时同组对象一起按同一世界位移移动 */
+    group: Array<{ id: string; obj: THREE.Object3D; startWorld: THREE.Vector3; startLocal: THREE.Vector3 }>;
     moved: boolean;
     /** ★ Shift+Alt = 沿地面(XZ) 拖拽；纯 Alt = 沿屏幕平面拖拽（Blender 式） */
     ground: boolean;
@@ -787,8 +809,26 @@ export function SceneCanvas({
   } | null>(null);
   /** ★ 本体直拖结束时刻：用于吞掉浏览器补发的 click（否则拖完会又触发一次「选中」） */
   const bodyDragEndAtRef = useRef(0);
+  /** 多选集快照（Alt 拖拽在捕获监听里读，避免闭包陈旧） */
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  /** 锁定集快照（Alt 拖拽/Gizmo 挂载读） */
+  const lockedIdsRef = useRef(lockedIds);
+  lockedIdsRef.current = lockedIds;
+  /** 隐藏集快照（框选投影读） */
+  const hiddenIdsRef = useRef(hiddenIds);
+  hiddenIdsRef.current = hiddenIds;
   /** 本次按下后 Gizmo 是否真实移动过（objectChange 触发过）——区分「点击」与「拖拽」，防 commit 污染 undo 栈 */
   const movedRef = useRef(false);
+  /** ★ 2026-11-27 群组 Gizmo（质心代理）：Tt 挂代理，增量矩阵套到所有选中实例 */
+  const groupTcRef = useRef<TransformControls | null>(null);
+  const groupProxyRef = useRef<THREE.Group | null>(null);
+  const groupTcHelperRef = useRef<THREE.Object3D | null>(null);
+  const groupDraggingRef = useRef(false);
+  const groupMovedRef = useRef(false);
+  const groupBaselineRef = useRef<typeof doc | null>(null);
+  const groupStartRef = useRef<{ invStart: THREE.Matrix4; members: Array<{ id: string; obj: THREE.Object3D; world: THREE.Matrix4 }> } | null>(null);
+  const groupMemberIdsRef = useRef<Set<string>>(new Set());
   /**
    * ★ 变换归属（任务#5 配套，2026-10-29）：某对象正被手拖时，doc→对象的回写必须给它让位。
    *
@@ -801,7 +841,8 @@ export function SceneCanvas({
   const isTransformOwner = useCallback(
     (instanceId: string): boolean =>
       (draggingRef.current && tcAttachedRef.current === instanceId)
-      || bodyDragRef.current?.id === instanceId,
+      || bodyDragRef.current?.id === instanceId
+      || (groupDraggingRef.current && groupMemberIdsRef.current.has(instanceId)),
     [],
   );
   /** 变换模式镜像（TC 事件注册在空依赖 effect 中，直接读 prop 会拿到过期值） */
@@ -865,45 +906,88 @@ export function SceneCanvas({
   }, [doc.data?.overlay, roomSpanM]);
 
   /* ── 选中面板的就地操作条定位（2026-11-13）：世界锚点 → 屏幕，相机/拖拽变化时跟随 ── */
-  const [panelActionsPos, setPanelActionsPos] = useState<{ x: number; y: number } | null>(null);
+  /**
+   * ★ 2026-11-26 操控性能：跟随循环**直接写 DOM**，不再每帧 setState。
+   *   旧实现环绕/拖拽时投影键每帧都变 → 每帧一次整编辑器重渲染（选中面板时"越转越卡"的来源）。
+   *   纪律与 overlay/kernel 一致：位置/角度/显隐只走 style，React 只负责节点存在与内容。
+   */
+  const panelActionsElRef = useRef<HTMLDivElement | null>(null);
   /** 2D 内容模式：可 DOM 化的面板本身有浮层节点 ⇒ 操作条贴在节点上，不再走世界锚点投影 */
   const panelActionsInNode = useMemo(() => {
     if (!twoDMode || !selectedPanelId) return false;
     const pn = (doc.panels ?? []).find((x) => x.id === selectedPanelId);
     return !!pn && resolvePanelRenderMode(pn.component, 'overlay', pn.renderMode) === 'overlay';
   }, [twoDMode, selectedPanelId, doc.panels]);
+  const panelActionsMounted = !!renderPanelActions && !!selectedPanelId && !panelActionsInNode;
   useEffect(() => {
-    if (!renderPanelActions || !selectedPanelId || panelActionsInNode) { setPanelActionsPos(null); return; }
+    if (!panelActionsMounted) return;
     let raf = 0;
     let lastKey = '';
+    /** ★ 容器矩形缓存：跟随循环每帧读 getBoundingClientRect 会反复触发布局计算；只在尺寸变化时失效 */
+    let rectCache: DOMRect | null = null;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && stageRef.current) {
+      ro = new ResizeObserver(() => { rectCache = null; });
+      ro.observe(stageRef.current);
+    }
     const tick = () => {
       const el = stageRef.current;
+      const node = panelActionsElRef.current;
       const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
       const pn = (docRef.current.panels ?? []).find((x) => x.id === selectedPanelId);
-      if (!el || !cam || !pn || panelDraggingRef.current) {
-        if (lastKey !== '') { lastKey = ''; setPanelActionsPos(null); }
+      if (!el || !node || !cam || !pn || panelDraggingRef.current) {
+        if (lastKey !== '' && node) { node.style.display = 'none'; lastKey = ''; }
       } else {
         const w = panelWorldAnchor(pn, docRef.current.instances);
         // ★ 贴到面板**上沿**（不是中心）：实例缩放同样作用到高度
         const inst = pn.instanceId ? docRef.current.instances.find((i) => i.instanceId === pn.instanceId) : null;
         const sc = inst?.transform?.scale ?? 1;
-        const topY = w[1] + ((pn.size?.h ?? 0.3) / 2) * sc;
-        const v = new THREE.Vector3(w[0], topY, w[2]).project(cam);
-        const r = el.getBoundingClientRect();
-        const x = (v.x * 0.5 + 0.5) * r.width;
-        const y = (-v.y * 0.5 + 0.5) * r.height;
-        const off = v.z > 1 || x < 0 || x > r.width || y < 0 || y > r.height;
-        const key = off ? 'off' : `${Math.round(x)},${Math.round(y)}`;
+        const yaw = ((pn.rotationY ?? 0) * Math.PI) / 180;
+        // 上沿的右方向（绕 Y）：与 panelNormalOfYaw 的正面法向 [sin,0,cos] 垂直
+        const rx = Math.cos(yaw);
+        const rz = -Math.sin(yaw);
+        const halfW = (pn.size?.w ?? 0.66) / 2;
+        const halfH = ((pn.size?.h ?? 0.3) / 2) * sc;
+        const r = rectCache ?? (rectCache = el.getBoundingClientRect());
+        // ★ 2026-11-26：投**左右两个角**而非中心点 —— 面板是竖在空间里的，
+        //   上沿在屏幕上通常有斜率；只投中心再横着放条，面板一斜就"分离"（用户实测）。
+        const project = (x: number, y: number, z: number) => {
+          const v = new THREE.Vector3(x, y, z).project(cam);
+          return { x: (v.x * 0.5 + 0.5) * r.width, y: (-v.y * 0.5 + 0.5) * r.height, z: v.z };
+        };
+        const tl = project(w[0] - rx * halfW, w[1] + halfH, w[2] - rz * halfW);
+        const tr = project(w[0] + rx * halfW, w[1] + halfH, w[2] + rz * halfW);
+        const x = (tl.x + tr.x) / 2;
+        const y = (tl.y + tr.y) / 2;
+        let rot = (Math.atan2(tr.y - tl.y, tr.x - tl.x) * 180) / Math.PI;
+        if (rot > 90) rot -= 180;
+        else if (rot < -90) rot += 180;
+        const off = tl.z > 1 || tr.z > 1 || x < 0 || x > r.width || y < 0 || y > r.height;
+        // ★ 2026-11-22 贴合根修：操作条底边钉在面板上沿（translate(-50%,-100%)）。
+        //   面板顶边一旦投到 stage 上方、操作条会被 overflow:hidden 裁掉，就翻到顶边**下方**。
+        const H = 28, M = 8;
+        const flip = y < H + M;
+        // 内容为空（如切到非 select 工具）时不显示空壳
+        const hasKids = node.childElementCount > 0;
+        const key = off ? 'off' : `${Math.round(x)},${Math.round(y)},${Math.round(rot)},${flip ? 1 : 0},${hasKids ? 1 : 0}`;
         if (key !== lastKey) {
           lastKey = key;
-          setPanelActionsPos(off ? null : { x, y: Math.max(44, y) });
+          if (off || !hasKids) {
+            node.style.display = 'none';
+          } else {
+            node.style.display = '';
+            node.style.left = `${x}px`;
+            node.style.top = `${flip ? Math.max(M, y) : y}px`;
+            node.style.setProperty('--sp-pa-rot', `${rot}deg`);
+            node.dataset.flip = flip ? '1' : '0';
+          }
         }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [selectedPanelId, renderPanelActions, panelActionsInNode]);
+    return () => { cancelAnimationFrame(raf); ro?.disconnect(); };
+  }, [selectedPanelId, panelActionsMounted]);
 
   /* ── 卡片拖动（2026-11-13）：屏幕位移 → 世界锚点（挂实例折回局部）；拖动中静默、松手一次入栈 ── */
   /** ★ 拖拽中的卡片 id（ref 而非 state：setState 会触发 6694 行组件整树重渲染，拖拽起手长帧来源） */
@@ -911,6 +995,10 @@ export function SceneCanvas({
   const cardDragRef = useRef<null | {
     id: string; pointerId: number; startX: number; startY: number;
     startWorld: Vec3; moved: boolean; baseline: typeof doc; kind: 'card' | 'panel';
+    /** ★ 2026-11-26 按下瞬间卡片中心相对锚点的世界偏移（松手不变量：中心=锚点+偏移） */
+    startOffsetWorld?: Vec3;
+    /** 按下瞬间卡片中心的世界坐标（= startWorld + startOffsetWorld） */
+    startCenterWorld?: Vec3;
     /** 按下瞬间的实例快照（自动适配 scale 可能在拖拽中途变化；换算必须与起点同一份） */
     instSnapshot?: (typeof doc)['instances'][number];
     /** 最近一次指针屏幕坐标（松手时按指针下方真实表面吸附） */
@@ -918,7 +1006,12 @@ export function SceneCanvas({
     /** 本次拖动是否用了 Shift（=只改高度）⇒ 不许表面吸附，否则 X/Z 会被改写 */
     shiftOnly?: boolean;
   }>(null);
-  const [dragCardPos, setDragCardPos] = useState<Vec3 | null>(null);
+  /**
+   * ★ 2026-11-26 操控性能：拖动/改尺寸的坐标 HUD 直接写 DOM（ref），
+   *   不再每 10Hz setState —— 旧写法每秒 10 次整编辑器重渲染，和 GPU 抢主线程。
+   */
+  const dragHudRef = useRef<HTMLDivElement | null>(null);
+  const dragHudValRef = useRef<HTMLSpanElement | null>(null);
   /** ★ 瞬态拖拽偏移（屏幕 px）：只移动 DOM，不写文档/不触发 React —— 60fps 跟手的关键 */
   const cardDragOffsetRef = useRef<{ id: string; dx: number; dy: number } | null>(null);
   const cardDragLastWorldRef = useRef<Vec3 | null>(null);
@@ -955,6 +1048,30 @@ export function SceneCanvas({
     return (w[0] - cam.position.x) * fwd.x + (w[1] - cam.position.y) * fwd.y + (w[2] - cam.position.z) * fwd.z;
   }, [viewerRef]);
 
+  /** 屏幕米偏移（右 / 下）→ 世界向量（当前相机基） */
+  const screenMetersToWorld = useCallback((dxM: number, dyM: number): Vec3 => {
+    const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+    if (!cam) return [0, 0, 0];
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const v = right.multiplyScalar(dxM).add(up.multiplyScalar(-dyM));
+    return [v.x, v.y, v.z];
+  }, [viewerRef]);
+
+  /**
+   * 卡片相对锚点的世界偏移（新卡走 offsetWorld；老卡 offsetPx 是屏幕米，按当前相机基折算一次）。
+   * 拖动/贴墙都以「卡片中心=锚点+本向量」为不变量，松手不再回弹，也不随镜头绕圆点摆。
+   */
+  const cardOffsetWorldOf = useCallback((card: SceneCard): Vec3 => {
+    if (card.offsetWorld) return [card.offsetWorld[0], card.offsetWorld[1], card.offsetWorld[2]];
+    const off = card.offsetPx;
+    if (!off || (!off[0] && !off[1])) return [0, 0, 0];
+    const el = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
+    const ppm = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, el?.clientHeight ?? 0, viewDepthOf(cardWorldAnchor(card, docRef.current.instances)));
+    if (!(ppm > 0)) return [0, 0, 0];
+    return screenMetersToWorld(off[0] / ppm, off[1] / ppm);
+  }, [viewerRef, viewDepthOf, screenMetersToWorld]);
+
   const cardDragCoreMove = useCallback((id: string, clientX: number, clientY: number, shiftKey: boolean) => {
     const drag = cardDragRef.current;
     if (!drag || drag.id !== id) return;
@@ -988,14 +1105,84 @@ export function SceneCanvas({
     cardDragLastWorldRef.current = [world.x, world.y, world.z];
     // ★ 只动 DOM：内核每帧读这个偏移 → 拖动跟手 60fps，文档等松手才写一次
     cardDragOffsetRef.current = { id, dx, dy };
-    // HUD 降频到 ~10Hz（逐帧 setState 会让整个 SceneCanvas 每帧重渲染）
+    // HUD 降频到 ~10Hz（直接写 DOM：逐帧 setState 会让整个 SceneCanvas 每帧重渲染）
     const nowHud = performance.now();
     if (nowHud - (cardHudAtRef.current || 0) > 100) {
       cardHudAtRef.current = nowHud;
-      setDragCardPos([world.x, world.y, world.z]);
+      const hud = dragHudRef.current;
+      if (hud) {
+        if (hud.style.display === 'none') hud.style.display = '';
+        if (dragHudValRef.current) {
+          dragHudValRef.current.textContent = `X ${world.x.toFixed(2)}  Y ${world.y.toFixed(2)}  Z ${world.z.toFixed(2)}`;
+        }
+      }
     }
-    viewerRef.current?.requestRender?.();
+    // ★ 2026-11-26 操控性能：卡片是 DOM 浮层，拖动只改内核的屏幕偏移，**3D 场景没有任何变化**
+    //   ⇒ 这里绝不能 requestRender。旧实现每帧置脏 → Spark 走排序链读回深度
+    //   （CPU profile：getBufferSubData 66~207ms + texSubImage2D），拖动期主线程被 GPU 回读吃掉。
   }, [viewerRef]);
+
+  /**
+   * ★ 2026-11-26 操控性能：松手后的「圆点吸表面」改为空闲执行。
+   *   点云射线拾取实测 19~36ms（大场景更贵），压在松手那一帧 = 一记可见长任务。
+   *   这里只改圆点/偏移（卡片中心 = 锚点+偏移 的不变量不变），silent 更新不进撤销栈
+   *   （本次拖拽的 undo 基线已经覆盖"移动+吸附"两件事）。
+   *   安全阀：只有锚点/偏移仍等于松手时写入的值才吸附 —— 之后的任何编辑都优先。
+   */
+  const cardSnapAfterDrop = useCallback((
+    id: string,
+    inst: (typeof doc)['instances'][number] | null,
+    job: { lc: { x: number; y: number }; centerTarget: Vec3; committedAnchor: Vec3; committedOffset: Vec3 },
+  ) => {
+    const same3 = (a: unknown, b: Vec3): boolean => Array.isArray(a) && a.length >= 3
+      && Math.abs(Number(a[0]) - b[0]) < 1e-6 && Math.abs(Number(a[1]) - b[1]) < 1e-6 && Math.abs(Number(a[2]) - b[2]) < 1e-6;
+    /** ★ 仅 DEV：探针据此判定「空闲吸附」停在哪一步（no-hit / 守卫拦截 / 已应用） */
+    const dbg = (stage: string, extra?: unknown) => {
+      if (import.meta.env.DEV) (window as unknown as { __cardSnapDbg?: unknown }).__cardSnapDbg = { stage, ...(extra ? { extra } : {}) };
+    };
+    dbg('scheduled', { lc: job.lc });
+    const run = () => {
+      dbg('enter');
+      if (cardDragRef.current) { dbg('skip-dragging'); return; }   // 已开始下一次拖拽：不抢
+      const d = docRef.current;
+      const cur = cardsOf(d.data).find((c) => c.id === id);
+      if (!cur) { dbg('skip-no-card'); return; }
+      if (!same3(cur.anchor, job.committedAnchor)) { dbg('skip-anchor-changed'); return; }
+      if (!same3(cur.offsetWorld, job.committedOffset)) { dbg('skip-offset-changed'); return; }
+      const pickers = surfacePickRef.current;
+      if (!pickers) { dbg('skip-no-pickers'); return; }
+      let hitWorld: Vec3 | null = null;
+      if (inst) hitWorld = pickers.inst(inst.instanceId, job.lc.x, job.lc.y);
+      else if (d.room?.model) hitWorld = pickers.scene(job.lc.x, job.lc.y);
+      if (hitWorld) {
+        // ★ 与松手路径同一条守卫：命中点离卡片中心太远 = 远处点云误命中，不吸
+        const dHit = Math.hypot(hitWorld[0] - job.centerTarget[0], hitWorld[1] - job.centerTarget[1], hitWorld[2] - job.centerTarget[2]);
+        if (dHit > 8) { dbg('skip-far-hit', { dHit, hitWorld }); hitWorld = null; }
+      }
+      if (!hitWorld) { dbg('no-hit'); return; }
+      dbg('apply', { hitWorld });
+      const newAnchor: Vec3 = inst ? worldToInstanceAnchor(hitWorld, inst) : hitWorld;
+      const off: Vec3 = [
+        Math.max(-40, Math.min(40, job.centerTarget[0] - newAnchor[0])),
+        Math.max(-40, Math.min(40, job.centerTarget[1] - newAnchor[1])),
+        Math.max(-40, Math.min(40, job.centerTarget[2] - newAnchor[2])),
+      ];
+      silent((dd) => ({
+        ...dd,
+        data: {
+          ...dd.data,
+          cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, anchor: newAnchor, offsetWorld: off, offsetPx: [0, 0] as [number, number] } : c)),
+        },
+      }));
+    };
+    // ★ rIC + setTimeout 双通道：后台标签页里 rIC 可能被无限期节流（吸附会丢），
+    //   400ms 兜底保证终态一定落地；once 幂等。
+    let done = false;
+    const once = () => { if (done) return; done = true; run(); };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (ric) ric(once, { timeout: 300 });
+    window.setTimeout(once, 400);
+  }, [silent, worldToInstanceAnchor]);
 
   const cardDragFinish = useCallback((id: string) => {
     const drag = cardDragRef.current;
@@ -1004,7 +1191,7 @@ export function SceneCanvas({
     const draggingWas = cardDraggingIdRef.current;
     cardDraggingIdRef.current = null;
     if (draggingWas) document.querySelector(`[data-ov-id="${draggingWas}"]`)?.removeAttribute('data-dragging');
-    setDragCardPos(null);
+    if (dragHudRef.current) dragHudRef.current.style.display = 'none';
     cardDragOffsetRef.current = null;
     if (cardDragListenersRef.current) { cardDragListenersRef.current(); cardDragListenersRef.current = null; }
     // ★ 松手才写文桳一次：位置换算 → 一次 commit（一步撤销）
@@ -1016,63 +1203,44 @@ export function SceneCanvas({
         ? (() => { const c = cardsOf(d.data).find((x) => x.id === id); return c?.instanceId ? d.instances.find((i) => i.instanceId === c.instanceId) : null; })()
         : (() => { const pn = (d.panels ?? []).find((x) => x.id === id); return pn?.instanceId ? d.instances.find((i) => i.instanceId === pn.instanceId) : null; })());
       // ★ 2026-11-13 用户：圆点必须"贴墙在模型上"——
-      //   指针下方有真实表面 → 圆点落到该表面；**没有 → 圆点原地不动**（绝不悬空），
-      //   这次拖动记到卡片的世界米偏移 offsetPx 上（卡跟手、点不跑，镜头拉远不漂移）。
+      //   指针下方有真实表面 → 圆点落到该表面；**没有 → 圆点原地不动**（绝不悬空）。
+      // ★ 2026-11-26：拾取挪到松手之后（cardSnapAfterDrop），松手帧只做记账。
       let anchor: Vec3 = inst ? worldToInstanceAnchor(p, inst) : p;
-      let nextOffset: [number, number] | null = null;
+      let nextOffsetWorld: Vec3 | null = null;
+      let deferred: { lc: { x: number; y: number }; centerTarget: Vec3; committedAnchor: Vec3; committedOffset: Vec3 } | null = null;
       const lc = drag.lastClient;
-      const pickers = surfacePickRef.current;
       if (drag.kind === 'card' && !drag.shiftOnly && lc) {
         const cur = cardsOf(d.data).find((c) => c.id === id);
-        let hitWorld: Vec3 | null = null;
-        if (pickers) {
-          // 命中点是世界坐标：必须经 worldToInstanceAnchor 折回**锚点域**
-          //（viewer 的 worldToLocal 与卡片锚点链含不同基准，直接拿局部坐标会错位 ≈1m，实测）
-          if (inst) hitWorld = pickers.inst(inst.instanceId, lc.x, lc.y);
-          else if (d.room?.model) hitWorld = pickers.scene(lc.x, lc.y);
-        }
-        // ★ 2026-11-14 守卫：射线管兜底会把远处点云当命中（实测拖到天空时圆点飞到 42m 外）。
-        //   命中点离「拖拽后位置」太远 = 误命中 ⇒ 视为无表面（保持锚点，绝不乱跑）。
-        if (hitWorld) {
-          const dHit = Math.hypot(hitWorld[0] - p[0], hitWorld[1] - p[1], hitWorld[2] - p[2]);
-          if (dHit > 8) hitWorld = null;
-        }
         if (cur) {
-          const off0 = cur.offsetPx ?? [0, 0];
-          // ★ offsetPx 已是世界米（2026-11-14）：像素位移/像素补偿都要 ÷ ppm 折成米，
-          //   与渲染端 metersToPx 同口径。ppm 用**视线深度**算（与渲染端 projectPoint.viewDepth 一致）。
-          const elNow = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
-          const aw0 = cardWorldAnchor(cur, d.instances);
-          const ppmNow = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elNow?.clientHeight ?? 0, viewDepthOf(aw0));
-          const dragM = ppmNow > 0 ? [(lc.x - drag.startX) / ppmNow, (lc.y - drag.startY) / ppmNow] : [0, 0];
-          if (hitWorld) {
-            const newAnchor = inst ? worldToInstanceAnchor(hitWorld, inst) : hitWorld;
-            // 锚点换位后卡片会跟锚点位移 → 用米补回，卡仍停在用户松手的位置
-            const a0 = projectWorldToStage(aw0);
-            const a1 = projectWorldToStage(cardWorldAnchor({ ...cur, anchor: newAnchor }, d.instances));
-            anchor = newAnchor;
-            // ★ 2026-11-14 修复「松手回弹」：补偿目标 = 旧位置 + 拖拽位移，之前只补 a0-a1、
-            //   丢掉了本次拖拽位移 ⇒ 卡片松手被拽回旧位置。
-            const compM = a0 && a1 && ppmNow > 0 ? [(a0[0] - a1[0]) / ppmNow, (a0[1] - a1[1]) / ppmNow] : [0, 0];
-            nextOffset = [off0[0] + compM[0] + dragM[0], off0[1] + compM[1] + dragM[1]];
-          } else {
-            anchor = cur.anchor;
-            nextOffset = [off0[0] + dragM[0], off0[1] + dragM[1]];
-          }
-          nextOffset = [
-            Math.max(-40, Math.min(40, nextOffset[0])),
-            Math.max(-40, Math.min(40, nextOffset[1])),
+          // ★ 2026-11-26 不变量：卡片中心 = 按下时的中心 + 本次世界位移；松手只改「锚点/偏移」，
+          //   中心固定在用户松手处 —— 不再用像素补偿拼凑（那套在镜头倾斜/深度变化时会回弹）。
+          const startOff = drag.startOffsetWorld ?? cardOffsetWorldOf(cur);
+          const startCenter = drag.startCenterWorld ?? [
+            drag.startWorld[0] + startOff[0], drag.startWorld[1] + startOff[1], drag.startWorld[2] + startOff[2],
+          ] as Vec3;
+          const centerTarget: Vec3 = [
+            startCenter[0] + (p[0] - drag.startWorld[0]),
+            startCenter[1] + (p[1] - drag.startWorld[1]),
+            startCenter[2] + (p[2] - drag.startWorld[2]),
           ];
+          // 先按“无表面命中”落库：圆点保持原处，卡片中心钉在松手点
+          anchor = cur.anchor;
+          nextOffsetWorld = [
+            Math.max(-40, Math.min(40, centerTarget[0] - anchor[0])),
+            Math.max(-40, Math.min(40, centerTarget[1] - anchor[1])),
+            Math.max(-40, Math.min(40, centerTarget[2] - anchor[2])),
+          ];
+          deferred = { lc, centerTarget, committedAnchor: [anchor[0], anchor[1], anchor[2]], committedOffset: [...nextOffsetWorld] as Vec3 };
         }
       }
       commit((dd) => (drag.kind === 'card'
-        ? { ...dd, data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, anchor, ...(nextOffset ? { offsetPx: nextOffset } : {}) } : c)) } }
+        ? { ...dd, data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, anchor, ...(nextOffsetWorld ? { offsetWorld: nextOffsetWorld, offsetPx: [0, 0] as [number, number] } : {}) } : c)) } }
         : { ...dd, panels: (dd.panels ?? []).map((x) => (x.id === id ? { ...x, anchor } : x)) }), drag.baseline);
+      if (deferred) cardSnapAfterDrop(id, inst ?? null, deferred);
     } else {
       commit((dd) => dd, drag.baseline);
     }
-    viewerRef.current?.requestRender?.();
-  }, [commit, viewerRef, projectWorldToStage, viewDepthOf]);
+  }, [commit, viewerRef, cardOffsetWorldOf, cardSnapAfterDrop]);
 
   const cardDragBegin = useCallback((id: string, ev: React.PointerEvent) => {
     if (tool !== 'select' || ev.button !== 0) return;
@@ -1081,9 +1249,23 @@ export function SceneCanvas({
     const panel = card ? undefined : (d.panels ?? []).find((x) => x.id === id);
     if (!card && !panel) return;
     const owner = card ?? panel!;
+    // ★ 2026-11-26 操控性能：卡片是 DOM 浮层，拖动本身不动 3D。
+    //   ⚠ 不能在这里 setSortFrozen(true)：Base3DViewer 的渲染门把「frozen」当作持续渲染理由
+    //   （reason='drag'），实测 paints=64/70 —— 冻排序反而把整棵 3D 按 60fps 画起来。
+    //   正确姿势：不请求渲染、不冻排序 ⇒ 渲染循环真空转自停（下方 finish 也不补渲染）。
+    const startWorld = card ? cardWorldAnchor(card, d.instances) : panelWorldAnchor(panel!, d.instances);
+    const startOffsetWorld = card ? cardOffsetWorldOf(card) : undefined;
     cardDragRef.current = {
       id, pointerId: ev.pointerId, startX: ev.clientX, startY: ev.clientY,
-      startWorld: card ? cardWorldAnchor(card, d.instances) : panelWorldAnchor(panel!, d.instances), moved: false,
+      startWorld, moved: false,
+      ...(startOffsetWorld ? {
+        startOffsetWorld,
+        startCenterWorld: [
+          startWorld[0] + startOffsetWorld[0],
+          startWorld[1] + startOffsetWorld[1],
+          startWorld[2] + startOffsetWorld[2],
+        ] as Vec3,
+      } : {}),
       instSnapshot: owner.instanceId ? (JSON.parse(JSON.stringify(d.instances.find((i) => i.instanceId === owner.instanceId))) as typeof d.instances[number] | undefined) : undefined,
       baseline: JSON.parse(JSON.stringify(d)) as typeof d,
       kind: card ? 'card' : 'panel',
@@ -1099,11 +1281,13 @@ export function SceneCanvas({
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
     };
-  }, [tool, cardDragCoreMove, cardDragFinish]);
+  }, [tool, cardDragCoreMove, cardDragFinish, cardOffsetWorldOf]);
 
   /* ── 卡片拖角改尺寸（2026-11-13）：卡是像素尺寸 ⇒ 屏幕位移 1:1 映射 sizePx；同款"静默+一次入栈" ── */
   const [resizingCardId, setResizingCardId] = useState<string | null>(null);
-  const [resizeCardSize, setResizeCardSize] = useState<{ w: number; h: number } | null>(null);
+  /** ★ 2026-11-26：改尺寸 HUD 同样直接写 DOM（不再 10Hz setState） */
+  const resizeHudRef = useRef<HTMLDivElement | null>(null);
+  const resizeHudValRef = useRef<HTMLSpanElement | null>(null);
   const cardResizeRef = useRef<null | {
     id: string; startX: number; startY: number; startW: number; startH: number;
     moved: boolean; baseline: typeof doc;
@@ -1111,6 +1295,7 @@ export function SceneCanvas({
   const cardResizeListenersRef = useRef<null | (() => void)>(null);
   const cardResizeRafRef = useRef(0);
   const cardResizePendingRef = useRef<{ w: number; h: number } | null>(null);
+  const cardResizeHudAtRef = useRef(0);
 
   const CARD_MIN_W = 120, CARD_MIN_H = 64, CARD_MAX_W = 720, CARD_MAX_H = 520;
 
@@ -1137,26 +1322,45 @@ export function SceneCanvas({
         cardResizeRafRef.current = 0;
         const p = cardResizePendingRef.current;
         if (!p) return;
-        silent((dd) => ({
-          ...dd,
-          data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, sizePx: { w: p.w, h: p.h } } : c)) },
-        }));
-        setResizeCardSize(p);
-        viewerRef.current?.requestRender?.();
+        const now = performance.now();
+        // ★ 2026-11-26 操控性能：手势期**只写 DOM 宽高**，文档等松手一次提交。
+        //   旧实现每 33ms silent 写一次文档 = 30 次/秒整编辑器重渲染；卡片尺寸真源仍是 DOM，
+        //   只要文档 sizePx 没变，React 的 style diff 不会把这几个内联宽高改回去。
+        const node = document.querySelector(`[data-ov-id="${id}"]`) as HTMLElement | null;
+        if (node) {
+          node.style.width = `${p.w}px`;
+          node.style.height = `${p.h}px`;
+        }
+        // HUD 读数 10Hz 足够（直接写 DOM，避免整树重渲染）
+        if (now - cardResizeHudAtRef.current > 100) {
+          cardResizeHudAtRef.current = now;
+          const hud = resizeHudRef.current;
+          if (hud) {
+            if (hud.style.display === 'none') hud.style.display = '';
+            if (resizeHudValRef.current) resizeHudValRef.current.textContent = `${p.w} × ${p.h} px`;
+          }
+        }
+        // ★ 不 requestRender：卡片是 DOM 浮层，改尺寸不动 3D 场景
       });
     }
-  }, [silent, viewerRef]);
+  }, []);
 
   const cardResizeFinish = useCallback((id: string) => {
     const drag = cardResizeRef.current;
     if (!drag || drag.id !== id) return;
     cardResizeRef.current = null;
     setResizingCardId(null);
-    setResizeCardSize(null);
+    if (resizeHudRef.current) resizeHudRef.current.style.display = 'none';
     if (cardResizeListenersRef.current) { cardResizeListenersRef.current(); cardResizeListenersRef.current = null; }
     if (cardResizeRafRef.current) { cancelAnimationFrame(cardResizeRafRef.current); cardResizeRafRef.current = 0; }
+    // ★ 2026-11-26：手势期零落库 ⇒ 松手一次提交（一步撤销）。pending 就是最终尺寸。
+    const pending = cardResizePendingRef.current;
     cardResizePendingRef.current = null;
-    if (drag.moved) commit((dd) => dd, drag.baseline);
+    if (drag.moved) {
+      commit((dd) => (pending
+        ? { ...dd, data: { ...dd.data, cards: cardsOf(dd.data).map((c) => (c.id === id ? { ...c, sizePx: { w: pending.w, h: pending.h } } : c)) } }
+        : dd), drag.baseline);
+    }
   }, [commit]);
 
   const cardResizeBegin = useCallback((id: string, ev: React.PointerEvent) => {
@@ -1164,6 +1368,7 @@ export function SceneCanvas({
     const d = docRef.current;
     const card = cardsOf(d.data).find((c) => c.id === id);
     if (!card) return;
+    // ★ 2026-11-26：改尺寸同样不动 3D —— 不请求渲染、不冻排序（frozen 会被渲染门当成持续渲染）
     cardResizeRef.current = {
       id, startX: ev.clientX, startY: ev.clientY,
       startW: card.sizePx?.w ?? 240, startH: card.sizePx?.h ?? 110,
@@ -1279,6 +1484,9 @@ export function SceneCanvas({
   const panelDragAltRef = useRef(false);
   const panelDragShiftRef = useRef(false);
   const panelDragStartZRef = useRef<number | null>(null);
+  /** ★ 2026-11-22 面板 Shift 吸附步长 = editor.step；拖拽 effect 依赖不含 editor，用 ref 取最新值防陈旧闭包 */
+  const panelSnapStepRef = useRef(parseFloat(editor.step) || 0.1);
+  panelSnapStepRef.current = parseFloat(editor.step) || 0.1;
   /** ★ 2026-11-10 落位分段计时（DEV 取证：pickPoint / 点云射线 / 法线拟合各耗多少） */
   const pickTimingRef = useRef({ pick: 0, ray: 0, nrm: 0 });
   /** ★ 2026-11-12 落位证据来源（mesh=三角面 / cloud=点云 / fallback=相机距离兜底） */
@@ -1457,10 +1665,17 @@ export function SceneCanvas({
     return doc.instances;
   }, [doc.instances]);
 
+  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  /** 可参与群组 Gizmo 的实例（排除锁定/隐藏）；排序保证选中顺序变化不重挂 */
+  const groupKey = useMemo(
+    () => selectedIds.filter((id) => !lockedIds.includes(id) && !hiddenIds.includes(id)).slice().sort().join('|'),
+    [selectedIds, lockedIds, hiddenIds],
+  );
   const { worldToLocal, getObject3D, getMatrix, getBasis } = useSceneInstances({
     viewerRef,
     hostReady,
     instances: stableInstances,
+    hiddenIds: hiddenSet,
     isTransformOwner,
     onModelMetrics: handleModelMetrics,
     onError: (id, msg) => setErrors((e) => ({ ...e, [id]: msg })),
@@ -1496,12 +1711,29 @@ export function SceneCanvas({
   // ★ 真 3D 数据面板（S1.5）：编辑器画布与展厅共用 panelSurfaceRenderer —— 所见即所得，
   //   顺带解决「编辑器画布看不到面板」的遗留；编辑态只渲染示意视图（字段占位，不取数）。
   //   引用稳定化同 stableInstances 范式：`?? []` 每次渲染都是新数组，会让同步 effect 空转。
-  const stablePanels = useMemo(() => doc.panels ?? [], [doc.panels]);
-  const surfacePanels = useMemo(
-    () => (twoDMode ? stablePanels.filter((p) => resolvePanelRenderMode(p.component, 'overlay', p.renderMode) === 'surface') : stablePanels),
-    [twoDMode, stablePanels],
-  );
-  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: surfacePanels, instances: stableInstances, cullM: doc.panelCullM, containerRef: stageRef, enableVideoScrub: true });
+  const stablePanels = useMemo(() => (doc.panels ?? []).filter((p) => !p.instanceId || !hiddenSet.has(p.instanceId)), [doc.panels, hiddenSet]);
+  /** 隐藏实例时，其挂载的浮层卡也一并从 overlay 数据里剔除（不渲染、不拾取） */
+  const overlayDoc = useMemo(() => {
+    if (!hiddenSet.size) return doc;
+    return {
+      ...doc,
+      panels: (doc.panels ?? []).filter((p) => !p.instanceId || !hiddenSet.has(p.instanceId)),
+      data: {
+        ...(doc.data ?? {}),
+        cards: cardsOf(doc.data).filter((c) => !c.instanceId || !hiddenSet.has(c.instanceId)),
+      },
+    };
+  }, [doc, hiddenSet]);
+  // ★ 2026-11-22 3D 模式同样按 renderMode 过滤：贴片层 owns「surface」、DOM 浮层 owns「overlay」，
+  //   判定必须与 useSceneOverlay/buildOverlaySpecs 同一把尺子，否则 renderMode=屏幕浮层 的面板
+  //   会被贴片 + 浮层画两遍（用户实测"切呈现方式后重叠两张卡"的根因）。
+  const surfacePanels = useMemo(() => {
+    const panelMode = twoDMode ? 'overlay' : (doc.data?.overlay?.panelMode ?? 'surface');
+    return stablePanels.filter((p) => resolvePanelRenderMode(p.component, panelMode, p.renderMode) === 'surface');
+  }, [twoDMode, stablePanels, doc.data?.overlay?.panelMode]);
+  /** ★ 2026-11-26：Gizmo 拖拽中的面板 id —— 贴片同步跳过它（文档预览已降频，滞后锚点不许回拽网格） */
+  const panelDragAnchorSkipRef = useRef<string | null>(null);
+  const { pickPanel, getPanelObject } = usePanelSurfaces({ viewerRef, ready, panels: surfacePanels, instances: stableInstances, cullM: doc.panelCullM, containerRef: stageRef, enableVideoScrub: true, skipAnchorIdRef: panelDragAnchorSkipRef });
 
   // ★ 屏幕空间 2D 悬浮层（2026-11-07 M1）：轻量卡片 + 切到 overlay 模式的面板。
   //   与上面的真 3D 贴片是**双轨**，同一面板只会有一条路激活（判定在 buildOverlaySpecs）。
@@ -1510,7 +1742,7 @@ export function SceneCanvas({
   //   届时行为退化为"永不淡化"——是可见性上的保守，不是错。
   // ★ 2D 内容模式：模型仍是 3D；可 DOM 化的面板（web/sign/kpi/table/status）改走 2D 浮层，
   //   图片/视频没有对应的 DOM 卡型，继续用贴片（能力边界，文档记录）。
-  const overlay = useSceneOverlay({ doc, viewerRef, containerRef: stageRef, panelModeOverride: twoDMode ? 'overlay' : undefined });
+  const overlay = useSceneOverlay({ doc: overlayDoc, viewerRef, containerRef: stageRef, panelModeOverride: twoDMode ? 'overlay' : undefined });
 
   // ★ 标注展签（2026-09-21 A+B 混合）：编辑器画布与展厅共用 noteSignRenderer ——
   //   徽章常显、点击展开立柱/引线卡片；开关沿用「设置 → 显示说明标注」（原先是死开关）。
@@ -1743,6 +1975,14 @@ export function SceneCanvas({
   const panelIdRef = useRef<string | null>(null);
   const panelDraggingRef = useRef(false);
   const panelMovedRef = useRef(false);
+  /**
+   * ★ 2026-11-26 拖拽代次：拖拽预览走 `startTransition`（低优先级），可能在**松手 commit 之后**
+   *   才落地；闭包里捕获的是拖动早期的 anchor ⇒ 面板被写回起点（用户实测"松手就弹回原位"）。
+   *   每次按下/松手都 +1，迟到的预览发现代次不匹配直接 no-op。
+   */
+  const panelDragGenRef = useRef(0);
+  /** ★ 2026-11-26：面板拖拽预览写库节流（150ms）。网格是视觉真源，HUD/2D 面板 6.7Hz 刷新足够 */
+  const panelPreviewAtRef = useRef(0);
   panelIdRef.current = selectedPanelId ?? null;   // 事件闭包读最新值（本 effect 空依赖）
   // ★ 2026-11-14 卡片 Gizmo（移动工具=translate 模式下，选中卡片挂 XYZ 手柄三维拖拽；select 2D 拖拽仍保留）
   const cardTcRef = useRef<TransformControls | null>(null);
@@ -1782,6 +2022,17 @@ export function SceneCanvas({
     stripGizmoPlaneHandles(helper);
     scene.add(helper);
     panelTcRef.current = tc;
+    // ★ 仅 DEV：把面板 Gizmo 暴露给探针（模拟拖拽 → 验证"松手不回弹"的时序）
+    if (import.meta.env.DEV) {
+      (window as unknown as { __spPanelTc?: TransformControls }).__spPanelTc = tc;
+      (window as unknown as { __spPanelDrag?: () => unknown }).__spPanelDrag = () => ({
+        dragging: panelDraggingRef.current,
+        moved: panelMovedRef.current,
+        id: panelIdRef.current,
+        objPos: panelDragObjRef.current?.position.toArray() ?? null,
+        tcObjPos: (tc.object as THREE.Object3D | null)?.position.toArray() ?? null,
+      });
+    }
     panelTcHelperRef.current = helper;
 
     // ★ 与实例 Gizmo 同款控制互斥（S3.6 补齐）：**轨道 + 飞行都要禁**——
@@ -1799,6 +2050,8 @@ export function SceneCanvas({
     //   那 300ms 豁免会把手柄覆盖范围内的贴片/徽章点选一并吃掉（展签正好压在商品中心时点不中）。
     tc.addEventListener('mouseDown', () => {
       panelDraggingRef.current = true;
+      panelDragAnchorSkipRef.current = panelIdRef.current;   // ★ 贴片同步跳过被拖面板
+      panelDragGenRef.current += 1;   // ★ 新拖拽代次：上一轮迟到的预览一律作废
       panelDragBaselineRef.current = docRef.current;   // ★ 撤销起点（松手 commit 入栈用，非当前态）
       if (!flyModeRef.current) setControls(false);
       setEngineSortFrozen(viewer, true);
@@ -2162,7 +2415,8 @@ export function SceneCanvas({
           anchor[2] = panelDragStartZRef.current;
         }
         if (panelDragShiftRef.current) {
-          anchor = anchor.map((v) => Math.round(v * 10) / 10) as [number, number, number];
+          const s = panelSnapStepRef.current || 0.1;
+          anchor = anchor.map((v) => Math.round(v / s) * s) as [number, number, number];
         }
       }
       // ★ S3.19 安全域：场景级面板直接钳世界坐标；挂实例的局部坐标钳在**世界域的 2 倍**（实例可能带位移）
@@ -2192,7 +2446,24 @@ export function SceneCanvas({
       } else {
         // ★ 拖拽预览走「可打断过渡」（2026-10-29，任务#5）：画面真源是 3D 对象本身，
         //   doc 只是旁路读数；紧急 setState 会让 Provider 全量重渲染抢占主线程出画。
-        startTransition(() => silent((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) })));
+        // ★ 2026-11-26 操控性能：预览再降频到 150ms（6.7Hz）——每次写库=一次全编辑重渲染，
+        //   30Hz→6.7Hz 砍掉约 4/5 的提交；被拖网格由贴片同步 skip 保护，不会被滞后锚点回拽。
+        const nowP = performance.now();
+        // ★ 2D 浮层/浮层模式面板：DOM 要靠文档跟手（33ms）；3D 贴片面板：网格是真源，150ms 足够。
+        //   DEV 覆盖仅供 A/B 取证。
+        const isOverlayDrag = twoDModeRef.current
+          || resolvePanelRenderMode(panel.component, docRef.current.data?.overlay?.panelMode ?? 'surface', panel.renderMode) === 'overlay';
+        const baseMs = isOverlayDrag ? 33 : 150;
+        const minMs = import.meta.env.DEV
+          ? ((window as unknown as { __panelPreviewMs?: number }).__panelPreviewMs ?? baseMs)
+          : baseMs;
+        if (nowP - panelPreviewAtRef.current < minMs) return;
+        panelPreviewAtRef.current = nowP;
+        // ★ 2026-11-26：代次守卫 —— 迟到的过渡更新不许覆盖松手时的最终 anchor（"松手弹回原位"）。
+        const gen = panelDragGenRef.current;
+        startTransition(() => silent((d) => (gen !== panelDragGenRef.current
+          ? d
+          : { ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, anchor } : p)) })));
       }
     };
 
@@ -2276,6 +2547,10 @@ export function SceneCanvas({
     tc.addEventListener('mouseUp', () => { if (panelMovedRef.current) gizmoHitAtRef.current = Date.now(); });
     const onUp = () => {
       panelDraggingRef.current = false;
+      panelDragAnchorSkipRef.current = null;   // ★ 松手：贴片同步恢复，按终态锚点对齐
+      // ★ 2026-11-26：作废本轮未落地的拖拽预览 —— 否则它们可能在下面的 commit 之后落地，
+      //   把面板 anchor 写回拖动早期位置（"松手弹回原位"）。
+      panelDragGenRef.current += 1;
       if (!flyModeRef.current) setControls(true);
       setEngineSortFrozen(viewer, false);
       guardRestore();   // ★ S3.8：松手兜底（dragging-changed(false) 可能因异常路径丢失）
@@ -2614,7 +2889,9 @@ export function SceneCanvas({
     proxy.position.set(w[0], w[1], w[2]);
     tc.enabled = true;
     if (tc.object !== proxy) { tc.detach(); tc.attach(proxy); }
-  }, [selectedCardId, tool, ready, transformMode]);
+    // ★ 2026-11-26：文档变化（2D 拖动落库 / 撤销 / 贴墙改锚点）后手柄必须回到新锚点。
+    //   拖拽 Gizmo 自身期间上面的 guard 会早退，不会打断拖拽会话。
+  }, [selectedCardId, tool, ready, transformMode, doc.data?.cards]);
 
   // ★ 海报 / 展签 / 视频 / 子标注的世界坐标回显（2026-10-29 用户要求「这些都应该可以点击选择
   //   位移世界坐标」）：选中即在画布底部 HUD 报「这个贴片/锚点现在在世界哪儿」，拖拽中随
@@ -4052,6 +4329,7 @@ export function SceneCanvas({
     tc.addEventListener('mouseUp', () => { if (movedRef.current) gizmoHitAtRef.current = Date.now(); });
     tc.addEventListener('mouseDown', () => {
       draggingRef.current = true;
+      instDragGenRef.current += 1;   // ★ 新拖拽代次：上一轮迟到的预览一律作废
       dragBaselineRef.current = docRef.current;   // ★ 撤销起点，非松手时的中途态
       setViewerControlsEnabled(false);
       setEngineSortFrozen(viewer, true);
@@ -4077,6 +4355,24 @@ export function SceneCanvas({
       lastWriteAt = now;
       dragRaf = requestAnimationFrame(() => {
         dragRaf = 0;
+        // ★ 2026-11-26 代次守卫：低优先级预览若在松手 commit 之后落地，不得覆盖终态
+        const gen = instDragGenRef.current;
+        // ★ 2026-11-26 操控性能（探针实测）：实例/底模拖拽的预览写库会被「文档变更级联」放大，
+        //   33ms 与 150ms 都是约 120 次整编辑器渲染；**完全不写**时是 0 次。
+        //   对象自身是唯一真源、isTransformOwner 已挡回灌 ⇒ 只有在「有浮层挂在该对象上」时
+        //   才需要 150ms 让标签跟手；否则松开前不写，松手一次精确 commit。
+        const nowP = performance.now();
+        const dNow = docRef.current;
+        const hasAttachedOverlay = id !== ROOM_SELECTION_ID
+          && ((dNow.panels ?? []).some((pn) => pn.instanceId === id)
+            || cardsOf(dNow.data).some((c) => c.instanceId === id)
+            || ((dNow.instances.find((it) => it.instanceId === id)?.notes?.length ?? 0) > 0));
+        const baseMs = hasAttachedOverlay ? 150 : Number.POSITIVE_INFINITY;
+        const minMs = import.meta.env.DEV
+          ? ((window as unknown as { __instPreviewMs?: number }).__instPreviewMs ?? baseMs)
+          : baseMs;
+        if (nowP - instPreviewAtRef.current < minMs) return;
+        instPreviewAtRef.current = nowP;
         // ★ 底模拖拽：wrapper = 纯摆放（无资产基准），全量回写 doc.room.transform。
         //   位置不做安全域钳制——底模是场景参照系本身，钳制会让它"拖不动"。
         if (id === ROOM_SELECTION_ID) {
@@ -4091,12 +4387,13 @@ export function SceneCanvas({
           //   画面真源是 TransformControls 直接改的 3D 对象；HUD 读数与 doc 属于旁路，
           //   标成过渡后输入/出画优先，读数渲染见缝插针。松手 commit 保持紧急（终态必须即刻入账）。
           startTransition(() => {
+            if (gen !== instDragGenRef.current) return;
             setLiveCoords({
               x: next.position[0], y: next.position[1], z: next.position[2],
               rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
               s: next.scale,
             });
-            silent((d) => (d.room ? { ...d, room: { ...d.room, transform: next } } : d));
+            silent((d) => (gen !== instDragGenRef.current ? d : (d.room ? { ...d, room: { ...d.room, transform: next } } : d)));
           });
           return;
         }
@@ -4118,15 +4415,16 @@ export function SceneCanvas({
           scale: mode === 'scale' ? t.s : cur.scale,
         };
         startTransition(() => {
+          if (gen !== instDragGenRef.current) return;
           setLiveCoords({
             x: next.position[0], y: next.position[1], z: next.position[2],
             rx: next.rotation[0], ry: next.rotation[1], rz: next.rotation[2],
             s: next.scale,
           });
-          silent((d) => ({
+          silent((d) => (gen !== instDragGenRef.current ? d : ({
             ...d,
             instances: d.instances.map((it) => (it.instanceId === id ? { ...it, transform: next } : it)),
-          }));
+          })));
         });
       });
     });
@@ -4135,6 +4433,7 @@ export function SceneCanvas({
     //   mouseup 时拖拽必然已结束 → 复位拖拽标记 + 恢复轨道控制器，杜绝「画布卡死不能转」。
     const handleMouseUp = () => {
       draggingRef.current = false;
+      instDragGenRef.current += 1;   // ★ 作废本轮未落地的拖拽预览（见鼠标抬起后的 commit）
       setViewerControlsEnabled(true);
       setEngineSortFrozen(viewer, false);
       // 只有真实发生过拖拽（objectChange 触发过）才 commit——普通点击不能污染 undo 栈
@@ -4219,6 +4518,13 @@ export function SceneCanvas({
     // ★ 加入 THREE.Scene（gizmo 可视 helper，见上方 getHelper 说明）
     scene.add(tcHelper);
     tcRef.current = tc;
+    // ★ 仅 DEV：实例/底模 Gizmo 暴露给探针（A/B：预览写库节流 33ms vs 150ms）
+    if (import.meta.env.DEV) {
+      (window as unknown as { __spInstTc?: TransformControls }).__spInstTc = tc;
+      (window as unknown as { __spInstDrag?: () => unknown }).__spInstDrag = () => ({
+        dragging: draggingRef.current, attached: tcAttachedRef.current, objPos: (tc.object as THREE.Object3D | null)?.position.toArray() ?? null,
+      });
+    }
 
     console.debug('[SceneCanvas] ✅ TransformControls 已创建', { mode: transformMode ?? 'translate' });
 
@@ -4237,6 +4543,193 @@ export function SceneCanvas({
       if (captureRef) captureRef.current = null;
     };
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── 群组 Gizmo：质心代理 + 第二把 TC ─────────────────────────────────────
+  //   多选时在选中质心放一个不可见代理，拖它得到增量矩阵；再把增量套到每个成员。
+  //   单选时本 TC detach、实例 TC 接管；两把 TC 共用同一套吸附/坐标系设置。
+  useEffect(() => {
+    if (!ready || !stageRef.current || !viewerRef.current) return;
+    const viewer = viewerRef.current;
+    const scene = viewer.getScene();
+    const camera = viewer.getCamera();
+    const canvas = stageRef.current.querySelector('canvas') as HTMLCanvasElement | undefined;
+    if (!scene || !camera || !canvas) return;
+
+    const proxy = new THREE.Group();
+    proxy.name = '__group_proxy__';
+    proxy.visible = false;
+    scene.add(proxy);
+    groupProxyRef.current = proxy;
+
+    const tc = new TransformControls(camera as THREE.Camera, canvas);
+    tc.setSize(1.0);
+    const helper = typeof (tc as any).getHelper === 'function'
+      ? ((tc as any).getHelper() as THREE.Object3D)
+      : (tc as unknown as THREE.Object3D);
+    stripGizmoPlaneHandles(helper);
+    helper.visible = false;
+    scene.add(helper);
+    groupTcRef.current = tc;
+    groupTcHelperRef.current = helper;
+    if (import.meta.env.DEV) {
+      (window as unknown as { __spGroupTc?: TransformControls }).__spGroupTc = tc;
+      (window as unknown as { __spGroupProxy?: THREE.Group }).__spGroupProxy = proxy;
+    }
+
+    let lastWriteAt = 0;
+    const readEntries = () => (groupStartRef.current?.members ?? []).map((m) => {
+      const t = readInstanceTransform(m.obj, getBasis(m.id));
+      const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+      return { id: m.id, transform: { position: pos, rotation: [t.rx, t.ry, t.rz] as [number, number, number], scale: +t.s.toFixed(4) } };
+    });
+
+    const endGroupDrag = () => {
+      if (!groupDraggingRef.current) return;
+      groupDraggingRef.current = false;
+      const oc = viewer.getOrbitControls?.();
+      if (oc) oc.enabled = true;
+      setEngineSortFrozen(viewer, false);
+      if (dragBadgeRef.current) dragBadgeRef.current.style.display = 'none';
+      const start = groupStartRef.current;
+      const baseline = groupBaselineRef.current;
+      groupStartRef.current = null;
+      groupBaselineRef.current = null;
+      const moved = groupMovedRef.current;
+      groupMovedRef.current = false;
+      if (!moved || !start) return;
+      gizmoHitAtRef.current = Date.now();
+      const entries = readEntries();
+      commit((d) => ({
+        ...d,
+        instances: d.instances.map((it) => {
+          const entry = entries.find((x) => x.id === it.instanceId);
+          return entry ? { ...it, transform: { ...it.transform, ...entry.transform } } : it;
+        }),
+      }), baseline);
+    };
+
+    const handleDown = () => {
+      if (groupMemberIdsRef.current.size < 2) return;
+      groupDraggingRef.current = true;
+      groupMovedRef.current = false;
+      groupBaselineRef.current = docRef.current;
+      proxy.updateMatrixWorld(true);
+      const members: Array<{ id: string; obj: THREE.Object3D; world: THREE.Matrix4 }> = [];
+      for (const id of groupMemberIdsRef.current) {
+        const obj = getObject3D(id);
+        if (!obj) continue;
+        obj.updateMatrixWorld(true);
+        members.push({ id, obj, world: obj.matrixWorld.clone() });
+      }
+      groupStartRef.current = { invStart: proxy.matrixWorld.clone().invert(), members };
+      const oc = viewer.getOrbitControls?.();
+      if (oc) oc.enabled = false;
+      setEngineSortFrozen(viewer, true);
+      if (dragBadgeRef.current) {
+        const mode = transformModeRef.current;
+        dragBadgeRef.current.style.display = 'block';
+        dragBadgeRef.current.textContent = mode === 'rotate' ? '⟳ 群组旋转' : mode === 'scale' ? '⤢ 群组缩放' : '✥ 群组移动';
+      }
+    };
+
+    const handleChange = () => {
+      if (!groupDraggingRef.current) return;
+      const start = groupStartRef.current;
+      if (!start || !start.members.length) return;
+      groupMovedRef.current = true;
+      if (transformModeRef.current === 'scale') {
+        // 实例只有统一缩放：把非均匀拖拽折成等比，避免 doc.scale 只取一轴导致比例失真
+        const s = Math.max(0.01, (proxy.scale.x + proxy.scale.y + proxy.scale.z) / 3);
+        proxy.scale.setScalar(s);
+      }
+      proxy.updateMatrixWorld(true);
+      const delta = proxy.matrixWorld.clone().multiply(start.invStart);
+      for (const m of start.members) {
+        const parent = m.obj.parent;
+        if (parent) parent.updateMatrixWorld(true);
+        const invParent = parent ? parent.matrixWorld.clone().invert() : new THREE.Matrix4();
+        const local = invParent.multiply(delta).multiply(m.world);
+        local.decompose(m.obj.position, m.obj.quaternion, m.obj.scale);
+      }
+      const now = performance.now();
+      if (now - lastWriteAt < 100) return;
+      lastWriteAt = now;
+      const entries = readEntries();
+      silent((d) => ({
+        ...d,
+        instances: d.instances.map((it) => {
+          const entry = entries.find((x) => x.id === it.instanceId);
+          return entry ? { ...it, transform: { ...it.transform, ...entry.transform } } : it;
+        }),
+      }));
+    };
+
+    tc.addEventListener('mouseDown', handleDown);
+    tc.addEventListener('objectChange', handleChange);
+    tc.addEventListener('mouseUp', endGroupDrag);
+    window.addEventListener('mouseup', endGroupDrag);
+    window.addEventListener('pointercancel', endGroupDrag);
+
+    return () => {
+      window.removeEventListener('mouseup', endGroupDrag);
+      window.removeEventListener('pointercancel', endGroupDrag);
+      try { tc.detach(); } catch { /* ignore */ }
+      try { tc.dispose(); } catch { /* ignore */ }
+      try { scene.remove(helper); } catch { /* ignore */ }
+      try { scene.remove(proxy); } catch { /* ignore */ }
+      groupTcRef.current = null;
+      groupTcHelperRef.current = null;
+      groupProxyRef.current = null;
+      groupStartRef.current = null;
+      groupMemberIdsRef.current = new Set();
+    };
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** 群组 TC：坐标系/吸附与实例 TC 同源 */
+  useEffect(() => {
+    const tc = groupTcRef.current;
+    if (!tc) return;
+    tc.setSpace(editor.coordSpace);
+    const step = parseFloat(editor.step);
+    const angle = editor.snapAngle !== 'off' ? THREE.MathUtils.degToRad(parseFloat(editor.snapAngle)) : null;
+    tc.setTranslationSnap(editor.snapEnabled ? step : null);
+    tc.setRotationSnap(editor.snapEnabled && angle !== null ? angle : null);
+    (tc as unknown as { setScaleSnap?: (v: number | null) => void }).setScaleSnap?.(editor.snapEnabled ? 0.05 : null);
+  }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step, ready]);
+
+  useEffect(() => {
+    groupTcRef.current?.setMode(transformMode ?? 'translate');
+  }, [transformMode, ready]);
+
+  /** 多选 → 代理放到质心并挂上；单选/无可动成员 → 摘下（实例 TC 接管） */
+  useEffect(() => {
+    const tc = groupTcRef.current;
+    const proxy = groupProxyRef.current;
+    const helper = groupTcHelperRef.current;
+    if (!tc || !proxy) return;
+    const ids = groupKey ? groupKey.split('|') : [];
+    const members = ids.map((id) => ({ id, obj: getObject3D(id) })).filter((m): m is { id: string; obj: THREE.Object3D } => !!m.obj);
+    if (members.length < 2) {
+      tc.detach();
+      if (helper) helper.visible = false;
+      groupMemberIdsRef.current = new Set();
+      return;
+    }
+    const center = new THREE.Vector3();
+    for (const m of members) center.add(m.obj.getWorldPosition(new THREE.Vector3()));
+    center.divideScalar(members.length);
+    proxy.position.copy(center);
+    proxy.quaternion.identity();
+    proxy.scale.set(1, 1, 1);
+    proxy.updateMatrixWorld(true);
+    groupMemberIdsRef.current = new Set(members.map((m) => m.id));
+    tc.attach(proxy);
+    if (helper) helper.visible = true;
+    // 群组 Gizmo 独占：其余三把先摘掉，避免同一指针被两把 TC 抢
+    try { tcRef.current?.detach(); } catch { /* ignore */ }
+    try { panelTcRef.current?.detach(); } catch { /* ignore */ }
+    try { noteTcRef.current?.detach(); } catch { /* ignore */ }
+  }, [groupKey, ready, getObject3D]);
 
   // ── 选中实例变化 → 挂载/卸载 TC ──
   //   画布点选（'canvas'）/ 左栏点选（'list'）都挂 Gizmo。
@@ -4298,6 +4791,22 @@ export function SceneCanvas({
       return;
     }
 
+    // ★ 2026-11-27 多选：不挂单选 Gizmo（否则拖动只动主选中，误导用户）；用方向键整体微调
+    if (selectedIds.length > 1) {
+      tc.detach();
+      tcAttachedRef.current = null;
+      setLiveCoords(null);
+      return;
+    }
+
+    // ★ 2026-11-27 锁定：不挂 Gizmo（数值/方向键另有闸门），锁只作用于编辑器、不进文档
+    if (selectedId && (lockedIds.includes(selectedId) || hiddenIds.includes(selectedId))) {
+      tc.detach();
+      tcAttachedRef.current = null;
+      setLiveCoords(null);
+      return;
+    }
+
     if (tcAttachedRef.current === selectedId) return;
 
     // ★ 底模（__room__）也纳入 Gizmo 可操作范围：挂到 wrapper（纯摆放），不再只服务商品实例
@@ -4353,7 +4862,7 @@ export function SceneCanvas({
   // ★ P1 闪烁修复：去掉 doc.instances 依赖——编辑运营信息等不涉及变换的字段不应触发
   //   TC 重挂载。选中实例的变换值已通过 selectedId 切换 + 内部 liveCoords 逻辑覆盖。
   //   ★ 2026-09-21 补 selectedPanelId 依赖：面板选中/取消必须即时夺回/交还 Gizmo（互斥根因修复）
-  }, [selectedId, tool, ready, selectSource, getObject3D, getRoomObject, transformMode, selectedPanelId, room, selectedNoteKey, editor.roomAsWorldAnchor]);
+  }, [selectedId, selectedIds, lockedIds, hiddenIds, tool, ready, selectSource, getObject3D, getRoomObject, transformMode, selectedPanelId, room, selectedNoteKey, editor.roomAsWorldAnchor]);
 
   // ── 变换模式切换 ──
   useEffect(() => {
@@ -4389,7 +4898,9 @@ export function SceneCanvas({
       const angle = editor.snapAngle !== 'off' ? THREE.MathUtils.degToRad(parseFloat(editor.snapAngle)) : null;
       tc.setTranslationSnap(editor.snapEnabled ? step : null);
       tc.setRotationSnap(editor.snapEnabled && angle !== null ? angle : null);
-      (tc as unknown as { setScaleSnap?: (v: number | null) => void }).setScaleSnap?.(editor.snapEnabled ? step : null);
+      // ★ 2026-11-22 量纲根修：缩放吸附是无量纲比例，不能复用平移步进（米）。
+      //   此前把 0.5m 平移步进当缩放步进 → 缩放一档 50%，等于没吸附。恢复原 0.05（5%）。
+      (tc as unknown as { setScaleSnap?: (v: number | null) => void }).setScaleSnap?.(editor.snapEnabled ? 0.05 : null);
     } catch { /* ignore */ }
   }, [editor.coordSpace, editor.snapEnabled, editor.snapAngle, editor.step]);
 
@@ -4509,16 +5020,35 @@ export function SceneCanvas({
       else if (e.key === 'r' || e.key === 'R') onTransformModeChange?.('scale');
       else if (e.key === 'g' || e.key === 'G') onTransformModeChange?.('translate');
       else if (e.key === 's' || e.key === 'S') onTransformModeChange?.('scale');
-      // ★ P1-1：F 聚焦选中实例（帧选到物体），大场景挂小模型时快速对准
+      // ★ P1-1：F 聚焦选中对象（实例/面板/卡片/航点），大场景下快速对准
       else if (e.key === 'f' || e.key === 'F') {
-        if (selectedId) { e.preventDefault(); focusInstance(selectedId); }
+        e.preventDefault();
+        const d = docRef.current;
+        if (selectedId) {
+          focusInstance(selectedId);
+        } else if (selectedPanelId) {
+          const pn = (d.panels ?? []).find((p) => p.id === selectedPanelId);
+          if (pn) {
+            const w = panelWorldAnchor(pn, d.instances);
+            focusCameraOn(new THREE.Vector3(w[0], w[1], w[2]), Math.max((pn.size?.w ?? 0.66) * 1.6, 0.8));
+          }
+        } else if (selectedCardId) {
+          const c = cardsOf(d.data).find((x) => x.id === selectedCardId);
+          if (c) {
+            const w = cardWorldAnchor(c, d.instances);
+            focusCameraOn(new THREE.Vector3(w[0], w[1], w[2]), 1.6);
+          }
+        } else if (selectedWaypointId) {
+          const wp = (d.cruise?.waypoints ?? []).find((x) => x.id === selectedWaypointId);
+          if (wp) focusCameraOn(new THREE.Vector3(wp.position[0], wp.position[1], wp.position[2]), currentCamDist());
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
     tool, select, onTransformModeChange, onToolChange, undo, redo, pendingDropPoint,
-    onClearPlacement, onSelectedPanelIdChange, selectedId, selectedPanelId,
+    onClearPlacement, onSelectedPanelIdChange, selectedId, selectedPanelId, selectedCardId, selectedWaypointId,
     duplicateInstance, removeInstance, removePanel, editor, onEditorChange,
   ]);
 
@@ -4602,6 +5132,7 @@ export function SceneCanvas({
   const buildCandidates = useCallback((): DropCandidate[] => {
     const cands: DropCandidate[] = [];
     for (const inst of doc.instances) {
+      if (hiddenSet.has(inst.instanceId)) continue;
       const obj = getObject3D(inst.instanceId);
       if (!obj) continue;
       let box: THREE.Box3 | null = null;
@@ -4627,7 +5158,7 @@ export function SceneCanvas({
       cands.push({ id: inst.instanceId, box, center, radius });
     }
     return cands;
-  }, [doc.instances, getObject3D]);
+  }, [doc.instances, getObject3D, hiddenSet]);
 
   /** 屏幕坐标 → 相机射线（统一构造，选择与落点复用） */
   const rayFromScreen = useCallback((clientX: number, clientY: number) => {
@@ -5394,6 +5925,24 @@ export function SceneCanvas({
   /** 航点拖拽：按下（仅「轨道编辑」态 + 命中航点球才生效） */
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      // ★ 2026-11-27 框选：select 工具 + Shift + 空白处起拖 → 拉框；起点命中对象时仍走 Shift+点击
+      if (tool === 'select' && e.shiftKey && e.button === 0) {
+        const ray = rayFromScreen(e.clientX, e.clientY);
+        const onPanel = ray ? pickPanel(ray.raycaster) : null;
+        const onInst = pickInstanceAt(e.clientX, e.clientY);
+        const onWp = pickWaypointAt(e.clientX, e.clientY);
+        if (!onPanel && !onInst && !onWp && Date.now() - gizmoHitAtRef.current > 300) {
+          const box = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY };
+          boxSelRef.current = box;
+          setBoxSel(box);
+          const oc = viewerRef.current?.getOrbitControls?.();
+          if (oc) { boxSelPrevEnabledRef.current = oc.enabled; oc.enabled = false; }
+          stageRef.current?.classList.add('is-boxsel');
+          try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+          e.stopPropagation();
+          return;
+        }
+      }
       // ★ P2-4 本体直拖的发起已迁到「捕获阶段 pointerdown 监听」（见下方 useEffect）：
       //   在 OrbitControls 之前抢先禁用控制器，彻底杜绝「拖拽前几像素先旋转相机」。
       //   此处不再处理 Alt 直拖，仅保留航点拖拽（轨道编辑态）。
@@ -5451,12 +6000,19 @@ export function SceneCanvas({
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       } catch { /* 个别浏览器不支持指针捕获 → 退化为普通拖拽 */ }
     },
-    [tool, pickWaypointAt, rayFromScreen, viewerRef],
+    [tool, pickWaypointAt, rayFromScreen, viewerRef, pickPanel, pickInstanceAt],
   );
 
   /** 航点拖拽：移动（实时移动标记 + 更新管道预览；不改文档） */
   const handleStagePointerMove = useCallback(
     (e: React.PointerEvent) => {
+      // ★ 框选：更新屏幕矩形（不触发相机/HUD 其它逻辑）
+      if (boxSelRef.current) {
+        const next = { ...boxSelRef.current, x1: e.clientX, y1: e.clientY };
+        boxSelRef.current = next;
+        setBoxSel(next);
+        return;
+      }
       // ★ P2-4 本体直拖：Alt + 拖商品本体 → 沿拖拽平面移动该实例
       const bd = bodyDragRef.current;
       if (bd) {
@@ -5473,11 +6029,14 @@ export function SceneCanvas({
         const ray = rayFromScreen(e.clientX, e.clientY);
         const hit = new THREE.Vector3();
         if (ray && ray.raycaster.ray.intersectPlane(bd.plane, hit) && Number.isFinite(hit.x)) {
-          // 世界位移 → 父级局部位移（以按下瞬间为基准，避免逐帧累加漂移）
-          const parent = bd.obj.parent;
-          const p0 = parent ? parent.worldToLocal(bd.startHit.clone()) : bd.startHit.clone();
-          const p1 = parent ? parent.worldToLocal(hit.clone()) : hit.clone();
-          bd.obj.position.copy(bd.startLocal).add(p1.sub(p0));
+          // 世界位移 → 每个成员按各自父级落到新世界坐标（以按下瞬间为基准，避免逐帧累加漂移）
+          const deltaWorld = hit.clone().sub(bd.startHit);
+          for (const g of bd.group) {
+            const world = g.startWorld.clone().add(deltaWorld);
+            const parent = g.obj.parent;
+            if (parent) g.obj.position.copy(parent.worldToLocal(world));
+            else g.obj.position.copy(world);
+          }
           // ★ 拖中预览写回 store（silent，不进撤销栈）。
           //   原实现在**每个 pointermove 事件**里 setState：鼠标可达 120Hz ⇒ 每秒上百次
           //   Provider 全页重渲染（实测 Alt 直拖 1.97s 里 15 次渲染 + 最大画面空洞 868ms）。
@@ -5491,16 +6050,18 @@ export function SceneCanvas({
               bd.writeRaf = 0;
               const live = bodyDragRef.current;
               if (!live) return;
-              const t = readInstanceTransform(live.obj, getBasis(live.id));
-              const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
-              startTransition(() => silent((d) => ({
+              const entries = live.group.map((g) => {
+                const t = readInstanceTransform(g.obj, getBasis(g.id));
+                const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+                return { id: g.id, pos };
+              });
+              startTransition(() => silent((d) => (bodyDragRef.current !== live ? d : ({
                 ...d,
-                instances: d.instances.map((it) =>
-                  it.instanceId === live.id
-                    ? { ...it, transform: { ...it.transform, position: pos } }
-                    : it,
-                ),
-              })));
+                instances: d.instances.map((it) => {
+                  const entry = entries.find((x) => x.id === it.instanceId);
+                  return entry ? { ...it, transform: { ...it.transform, position: entry.pos } } : it;
+                }),
+              }))));
             });
           }
         }
@@ -5569,15 +6130,17 @@ export function SceneCanvas({
     } catch { /* ignore */ }
     if (!bd.moved) return; // 没移动 = 点击，交给 click 去选中
     bodyDragEndAtRef.current = Date.now(); // 吞掉随后的 click
-    const t = readInstanceTransform(bd.obj, getBasis(bd.id));
-    const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+    const entries = bd.group.map((g) => {
+      const t = readInstanceTransform(g.obj, getBasis(g.id));
+      const pos = clampSceneAnchor([t.x, t.y, t.z], sceneBoundsRef.current);
+      return { id: g.id, pos };
+    });
     commit((d) => ({
       ...d,
-      instances: d.instances.map((it) =>
-        it.instanceId === bd.id
-          ? { ...it, transform: { ...it.transform, position: pos } }
-          : it,
-      ),
+      instances: d.instances.map((it) => {
+        const entry = entries.find((x) => x.id === it.instanceId);
+        return entry ? { ...it, transform: { ...it.transform, position: entry.pos } } : it;
+      }),
     }), bd.baseDoc);
   }, [commit, clampSceneAnchor, readInstanceTransform, getBasis, viewerRef, bodyDragEndAtRef, sceneBoundsRef, setEngineSortFrozen]);
 
@@ -5602,6 +6165,7 @@ export function SceneCanvas({
       if (!stageRef.current || !stageRef.current.contains(e.target as Node)) return; // 仅在画布内
       const hitId = pickInstanceAtRef.current(e.clientX, e.clientY);
       if (!hitId) return;
+      if (lockedIdsRef.current.includes(hitId)) return; // 锁定对象不允许 Alt 直拖
       const obj = getObject3D(hitId);
       if (!obj) return;
       const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
@@ -5617,9 +6181,21 @@ export function SceneCanvas({
       const startHit = new THREE.Vector3();
       const ok = !!ray0 && !!ray0.raycaster.ray.intersectPlane(plane, startHit) && Number.isFinite(startHit.x);
       if (!ok) startHit.copy(startWorld);
+      // ★ 2026-11-27 整组拖拽：按下对象属于多选集 → 整组一起动（同一位移）
+      const groupIds = (selectedIdsRef.current.includes(hitId) && selectedIdsRef.current.length > 1
+        ? selectedIdsRef.current
+        : [hitId]).filter((id) => !lockedIdsRef.current.includes(id) && !hiddenIdsRef.current.includes(id));
+      const group: Array<{ id: string; obj: THREE.Object3D; startWorld: THREE.Vector3; startLocal: THREE.Vector3 }> = [];
+      for (const gid of groupIds) {
+        const gObj = gid === hitId ? obj : getObject3D(gid);
+        if (!gObj) continue;
+        const sw = new THREE.Vector3();
+        gObj.getWorldPosition(sw);
+        group.push({ id: gid, obj: gObj, startWorld: sw, startLocal: gObj.position.clone() });
+      }
       bodyDragRef.current = {
         id: hitId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
-        plane, startHit, obj, startLocal: obj.position.clone(), moved: false, ground,
+        plane, startHit, obj, startLocal: obj.position.clone(), group, moved: false, ground,
         writeRaf: 0, lastWriteAt: 0,
         baseDoc: docRef.current,
       };
@@ -5630,7 +6206,9 @@ export function SceneCanvas({
       stageRef.current?.classList.add('is-alt-drag');
       if (dragBadgeRef.current) {
         dragBadgeRef.current.style.display = 'block';
-        dragBadgeRef.current.textContent = ground ? '✥ 沿地面移动' : '✥ 屏幕平面移动';
+        dragBadgeRef.current.textContent = group.length > 1
+          ? `✥ 整组移动（${group.length}）`
+          : ground ? '✥ 沿地面移动' : '✥ 屏幕平面移动';
       }
     };
     // ★ 捕获挂 window：保证早于 OrbitControls（canvas 上的原生监听），且不受 stage 挂载时序影响
@@ -5666,6 +6244,38 @@ export function SceneCanvas({
 
   const handleStagePointerUp = useCallback(
     (e: React.PointerEvent) => {
+      // ★ 框选收尾：按实例世界中心投影是否落在矩形内 → setSelection（一次选中，进 Gizmo 互斥闸）
+      if (boxSelRef.current) {
+        const b = boxSelRef.current;
+        boxSelRef.current = null;
+        setBoxSel(null);
+        stageRef.current?.classList.remove('is-boxsel');
+        const oc = viewerRef.current?.getOrbitControls?.();
+        if (oc) oc.enabled = boxSelPrevEnabledRef.current;
+        const rect = stageRef.current?.getBoundingClientRect();
+        const cam = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+        if (rect && cam) {
+          const minX = Math.min(b.x0, b.x1);
+          const maxX = Math.max(b.x0, b.x1);
+          const minY = Math.min(b.y0, b.y1);
+          const maxY = Math.max(b.y0, b.y1);
+          const v = new THREE.Vector3();
+          const ids: string[] = [];
+          for (const it of docRef.current.instances) {
+            if (hiddenIdsRef.current.includes(it.instanceId)) continue;
+            const obj = getObject3D(it.instanceId);
+            if (!obj) continue;
+            obj.getWorldPosition(v);
+            v.project(cam);
+            if (v.z > 1) continue;
+            const px = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+            const py = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+            if (px >= minX && px <= maxX && py >= minY && py <= maxY) ids.push(it.instanceId);
+          }
+          setSelection(ids);
+        }
+        return;
+      }
       // ★ P2-4 本体直拖收尾：交还视角控制权 + 落库（进撤销栈）——统一走 endBodyDrag 单一真源
       if (bodyDragRef.current) {
         endBodyDrag();
@@ -5694,7 +6304,7 @@ export function SceneCanvas({
         },
       }));
     },
-    [tool, viewerRef, commit],
+    [tool, viewerRef, commit, getObject3D, setSelection],
   );
 
   /** ★ 轨道预览：沿航点轨迹走一遍（编辑器「预览巡航」调用 RoomPanel.previewPathRef） */
@@ -6055,27 +6665,37 @@ export function SceneCanvas({
       return pickInstanceSplatWorld(instanceId, x, y);
     },
     scene: (x, y) => {
-      // ★ 2026-11-14：底模与实例（蝴蝶等高斯商品）都参与拾取，取**离相机最近**的真实表面命中。
-      //   这样卡片在蝴蝶旁时吸蝴蝶（近），在墙边时吸墙（近），不再"底模优先"把卡片拽到远处。
+      // ★ 2026-11-21 跑偏根修：命中排序从「离相机最近」改为「**离主射线垂距最小**」。
+      //   旧语义的缺陷（用户截图实测：点机器顶面却吸到正面下部）：俯视时 ±24px 邻域射线
+      //   穿过顶面缝隙命中正面点，该点欧氏距离可能比顶面命中更近 ⇒ 被选中 = 跑偏。
+      //   垂距最小的语义 = 最贴近「用户视线指向的那个表面」（主射线垂距 0 必然优先）。
+      const rayPick = rayFromScreen(x, y)?.raycaster.ray ?? null;
       let best: Vec3 | null = null;
-      let bestD = Infinity;
-      const camPick = viewerRef.current?.getCamera() as THREE.PerspectiveCamera | null;
+      let bestPerp = Infinity;
       const consider = (pt: Vec3 | null) => {
         if (!pt) return;
-        const d = camPick ? Math.hypot(pt[0] - camPick.position.x, pt[1] - camPick.position.y, pt[2] - camPick.position.z) : 0;
-        if (d < bestD) { bestD = d; best = pt; }
+        if (!rayPick) { if (!best) best = pt; return; }
+        const vx = pt[0] - rayPick.origin.x, vy = pt[1] - rayPick.origin.y, vz = pt[2] - rayPick.origin.z;
+        const t = vx * rayPick.direction.x + vy * rayPick.direction.y + vz * rayPick.direction.z;
+        if (t <= 0) return;   // 相机背后的命中直接丢弃
+        const perp = Math.sqrt(Math.max(0, vx * vx + vy * vy + vz * vz - t * t));
+        if (perp < bestPerp) { bestPerp = perp; best = pt; }
       };
       const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
       if (m && !isGaussianObject(m)) {
-        // 网格底模：pickPoint 单枪已含 ±24px 邻域，命中即最近表面
-        consider(computeDropWorld(x, y, true));
-        return best;
+        // 网格底模：pickPoint 单枪已含 ±24px 邻域，命中即用户指向的表面
+        return computeDropWorld(x, y, true);
       }
-      // 高斯底模：单枪常从缝隙穿过 ⇒ 近邻 8 枪容错
-      for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
+      // ★ 2026-11-26 操控性能：**主射线命中即返回**——它的垂距恒为 0，邻域 8 枪不可能更优。
+      //   旧实现固定打 9 枪；每条落空的枪在点云缝隙里还会走 tubeNearestPoint 全量兜底，
+      //   实测卡片松手一次 36ms、贴墙按钮 80+ 候选更久。缝隙场景仍由下面 8 枪兜底。
+      const centerHit = computeDropWorld(x, y, true);
+      if (centerHit) return centerHit;
+      // 高斯底模：单枪从缝隙穿过时，近邻 8 枪容错（垂距最小者胜）
+      for (const [dx, dy] of [[12, 0], [-12, 0], [0, 12], [0, -12], [24, 24], [-24, 24], [24, -24], [-24, -24]]) {
         consider(computeDropWorld(x + dx, y + dy, true));
       }
-      // ★ 底模点云索引不含实例（彩虹蝴蝶被显式排除以免误当底模）⇒ 场景级卡片贴墙也要能吸实例表面
+      // 底模点云索引不含实例（彩虹蝴蝶被显式排除以免误当底模）⇒ 场景级卡片贴墙也要能吸实例表面
       for (const inst of docRef.current.instances) {
         for (const [dx, dy] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12]]) {
           consider(pickInstanceSplatWorld(inst.instanceId, x + dx, y + dy));
@@ -6084,6 +6704,34 @@ export function SceneCanvas({
       return best;
     },
   };
+  // ★ 仅 DEV：探针直接量「屏幕点 → 表面命中」（诊断"圆点吸不住"用）
+  if (import.meta.env.DEV) {
+    (window as unknown as { __spPickScene?: (x: number, y: number) => Vec3 | null }).__spPickScene = (x, y) => surfacePickRef.current?.scene(x, y) ?? null;
+    (window as unknown as { __spSplatIdx?: () => unknown }).__spSplatIdx = () => {
+      const idx = roomSplatIndexRef.current;
+      const cam = viewerRef.current?.getCamera?.();
+      let wbox: unknown = null;
+      try {
+        const m = viewerRef.current?.getModel?.() as THREE.Object3D | null;
+        if (m) {
+          m.updateWorldMatrix(true, false);
+          const b = new THREE.Box3().setFromObject(m);
+          if (!b.isEmpty()) {
+            wbox = {
+              min: b.min.toArray().map((v) => +v.toFixed(2)),
+              max: b.max.toArray().map((v) => +v.toFixed(2)),
+            };
+          }
+        }
+      } catch { /* ignore */ }
+      return {
+        idx: idx ? { pts: Math.round(idx.pts.length / 3), cell: idx.cell, dims: idx.dims, total: idx.total, min: idx.min.toArray().map((v) => +v.toFixed(2)) } : null,
+        wbox,
+        cam: cam ? cam.position.toArray().map((v) => +v.toFixed(2)) : null,
+        roomT: room?.transform ?? null,
+      };
+    };
+  }
 
   /**
    * 一键贴墙：把卡的锚点吸到「卡盒中心」视线下的真实表面（近邻 13 枪容错），
@@ -6167,29 +6815,27 @@ export function SceneCanvas({
     }
     if (!hit) return false;
     const newAnchor = inst ? worldToInstanceAnchor(hit, inst) : hit;
-    const a0 = projectWorldToStage(anchorWorld0);
-    const a1 = projectWorldToStage(cardWorldAnchor({ ...card, anchor: newAnchor }, d.instances));
-    const off0 = card.offsetPx ?? [0, 0];
-    // ★ offsetPx 是世界米：像素补偿 ÷ ppm 折米（与渲染端同口径，ppm 用视线深度）
-    const elNow = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
-    const ppmNow = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elNow?.clientHeight ?? 0, viewDepthOf(anchorWorld0));
-    const compM = a0 && a1 && ppmNow > 0 ? [(a0[0] - a1[0]) / ppmNow, (a0[1] - a1[1]) / ppmNow] : [0, 0];
-    const off = [
-      Math.max(-40, Math.min(40, off0[0] + compM[0])),
-      Math.max(-40, Math.min(40, off0[1] + compM[1])),
+    // ★ 2026-11-26：卡片中心（锚点+世界偏移）保持不变；只把锚点吸到表面 ——
+    //   旧实现用「屏幕 ppm 补偿」，镜头倾斜/深度变化时会算错 ⇒ 松手回弹。
+    const offNow = cardOffsetWorldOf(card);
+    const center: Vec3 = [anchorWorld0[0] + offNow[0], anchorWorld0[1] + offNow[1], anchorWorld0[2] + offNow[2]];
+    const off: Vec3 = [
+      Math.max(-40, Math.min(40, center[0] - newAnchor[0])),
+      Math.max(-40, Math.min(40, center[1] - newAnchor[1])),
+      Math.max(-40, Math.min(40, center[2] - newAnchor[2])),
     ];
     commit((dd) => ({
       ...dd,
       data: {
         ...dd.data,
         cards: cardsOf(dd.data).map((c) => (c.id === id
-          ? { ...c, anchor: newAnchor, offsetPx: off as [number, number] }
+          ? { ...c, anchor: newAnchor, offsetWorld: off, offsetPx: [0, 0] as [number, number] }
           : c)),
       },
     }));
     viewerRef.current?.requestRender?.();
     return true;
-  }, [commit, viewerRef, projectWorldToStage, viewDepthOf]);
+  }, [commit, viewerRef, cardOffsetWorldOf]);
 
   useEffect(() => {
     if (!snapCardRef) return;
@@ -6337,7 +6983,9 @@ export function SceneCanvas({
         setSelectedNoteKey(null);   // ★ 点实例/空白 → 退出标注拖拽，恢复实例 Gizmo
         const pickedId = pickInstanceAt(e.clientX, e.clientY);
         if (pickedId) {
-          select(pickedId, 'canvas');
+          // ★ 2026-11-27 多选：Shift+点击加入/移出选中集；普通点击仍是单选
+          if (e.shiftKey) toggleSelected(pickedId, 'canvas');
+          else select(pickedId, 'canvas');
         } else {
           // ★ D7（2026-10-16）：点空白 → 回落到「空间底模」但用 'idle' 源（非 canvas）→
           //   既在右栏保留底模信息，又不挂 Gizmo（selectSource!=='canvas' 不挂）、不飞相机
@@ -6495,14 +7143,18 @@ export function SceneCanvas({
           priority: 50,
           placement: 'world',
           occlusion: 'dim',
-          // ★ 2026-11-09：默认把卡抬到锚点右上，留出 L 形引线（参考"地块标签卡"的指引效果）。
-          //   offsetPx 是世界米（2026-11-14 起）：把「右上 150px/-64px」按当前锚点视深折成米，
-          //   落位瞬间视觉不变，镜头拉远后卡片仍钉在锚点右上方（不随镜头漂）。
-          offsetPx: (() => {
+          // ★ 2026-11-26：默认放到锚点右上（**世界向量**，不是屏幕右上）——
+          //   落位瞬间视觉不变，之后镜头怎么转，卡片都钉在模型同一侧（不再绕圆点摆）。
+          offsetWorld: (() => {
+            const cam = viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null;
             const elDrop = (stageRef.current?.querySelector('.ov') as HTMLElement | null) ?? stageRef.current;
             const awDrop: Vec3 = attachedC ? [attachedC.anchorWorld.x, attachedC.anchorWorld.y, attachedC.anchorWorld.z] : placement!.anchor;
-            const ppmDrop = pxPerMeter((viewerRef.current?.getCamera?.() as THREE.PerspectiveCamera | null)?.fov ?? 60, elDrop?.clientHeight ?? 0, viewDepthOf(awDrop));
-            return ppmDrop > 0 ? [150 / ppmDrop, -64 / ppmDrop] as [number, number] : [0, 0] as [number, number];
+            const ppmDrop = pxPerMeter(cam?.fov ?? 60, elDrop?.clientHeight ?? 0, viewDepthOf(awDrop));
+            if (!cam || !(ppmDrop > 0)) return [0, 0, 0] as Vec3;
+            const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+            const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+            const v = right.multiplyScalar(150 / ppmDrop).add(up.multiplyScalar(64 / ppmDrop));
+            return [v.x, v.y, v.z] as Vec3;
           })(),
           binding: { datasourceId: '', fields: [], refreshMs: 5000 },
         };
@@ -6622,7 +7274,7 @@ export function SceneCanvas({
         if (!editor.noteChain) onToolChange('select');
       }
     },
-    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, onSelectedCardIdChange, onSignEdit, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey, viewDepthOf],
+    [tool, selectedId, viewerRef, worldToLocal, commit, pickPanel, pickNote, toggleNote, expandNote, getNoteObject3D, onSelectedPanelIdChange, onSelectedCardIdChange, onSignEdit, doc.panels, editor.noteStyle, editor.noteSize, editor.noteChain, editor.clickToOrient, orbitPickMode, doc.instances, doc.cruise.waypoints, onToolChange, select, toggleSelected, animateCameraTo, pickRaySurfacePoint, rayFromScreen, buildCandidates, pickWaypointAt, flyToWaypoint, computeDropWorld, computePanelPlacement, onPickPlacement, selectedNoteKey, setSelectedNoteKey, viewDepthOf],
   );
 
   // ── 当前选中的实例（供属性面板使用）──
@@ -6711,6 +7363,17 @@ export function SceneCanvas({
           if (!wpDragRef.current) stageRef.current?.classList.remove('is-wp-hover');
         }}
       >
+        {boxSel && (() => {
+          const r = stageRef.current?.getBoundingClientRect();
+          const left = Math.min(boxSel.x0, boxSel.x1) - (r?.left ?? 0);
+          const top = Math.min(boxSel.y0, boxSel.y1) - (r?.top ?? 0);
+          return (
+            <div
+              className="sc-boxsel"
+              style={{ left, top, width: Math.abs(boxSel.x1 - boxSel.x0), height: Math.abs(boxSel.y1 - boxSel.y0) }}
+            />
+          );
+        })()}
         <Base3DViewer
           key={room.model.url}
           ref={viewerRef}
@@ -6879,32 +7542,28 @@ export function SceneCanvas({
         {/* ★ 屏幕空间 2D 悬浮层（卡片 + overlay 模式面板）。
              只在真有规格时挂载：空规格也挂 = 白多一条 rAF 循环，
              而"循环数不升反降"是 M1 的硬验收项，不能自己先破。 */}
-        {renderPanelActions && selectedPanelId && panelActionsPos && !panelActionsInNode && (
+        {panelActionsMounted && (
           <div
+            ref={panelActionsElRef}
             className="sc-panelactions"
-            style={{ left: panelActionsPos.x, top: panelActionsPos.y }}
+            style={{ display: 'none' }}
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
-            {renderPanelActions(selectedPanelId)}
+            {renderPanelActions(selectedPanelId!)}
           </div>
         )}
-        {resizingCardId && resizeCardSize && (
-          <div className="sc-carddrag-hud" role="status">
-            <b>{tf('改尺寸')}</b>
-            <span>{resizeCardSize.w} × {resizeCardSize.h} px</span>
-            <em>{tf('Shift = 等比 · 松手即保存')}</em>
-          </div>
-        )}
-        {dragCardPos && (
-          <div className="sc-carddrag-hud" role="status">
-            <b>{tf('拖动中')}</b>
-            <span>X {dragCardPos[0].toFixed(2)}</span>
-            <span>Y {dragCardPos[1].toFixed(2)}</span>
-            <span>Z {dragCardPos[2].toFixed(2)}</span>
-            <em>{tf('Shift = 只改高度 · 松手即保存')}</em>
-          </div>
-        )}
+        {/* ★ 2026-11-26：HUD 常驻但默认隐藏，拖动时由函数直接写 textContent/display（零 setState） */}
+        <div ref={resizeHudRef} className="sc-carddrag-hud" role="status" style={{ display: 'none' }}>
+          <b>{tf('改尺寸')}</b>
+          <span ref={resizeHudValRef}>0 × 0 px</span>
+          <em>{tf('Shift = 等比 · 松手即保存')}</em>
+        </div>
+        <div ref={dragHudRef} className="sc-carddrag-hud" role="status" style={{ display: 'none' }}>
+          <b>{tf('拖动中')}</b>
+          <span ref={dragHudValRef}>X —  Y —  Z —</span>
+          <em>{tf('Shift = 只改高度 · 松手即保存')}</em>
+        </div>
 
         {overlay.specs.length > 0 && (
           <OverlayLayer

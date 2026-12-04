@@ -91,6 +91,8 @@ export class OverlayKernel {
   private readonly states = new Map<string, ProjectedState>();
   private readonly occluded = new Map<string, boolean>();
   private readonly samples: number[] = [];
+  /** ★ 本 tick 的容器尺寸（宿主缓存优先；write() 里贴边裁切复用，不再二次读 DOM） */
+  private lastRect: { width: number; height: number } | null = null;
   private readonly camPosV = new THREE.Vector3();
   private readonly targetV = new THREE.Vector3();
   readonly stats: OverlayKernelStats = {
@@ -172,7 +174,9 @@ export class OverlayKernel {
     const cam = this.host.getCamera();
     const el = this.host.getContainer();
     if (!cam || !el) return;
-    const rect = el.getBoundingClientRect();
+    // ★ 2026-11-26：优先用宿主缓存的尺寸（ResizeObserver 维护），没有才读 DOM
+    const rect = this.host.getContainerRect?.() ?? el.getBoundingClientRect();
+    this.lastRect = rect;
     if (rect.width === 0 || rect.height === 0) return;
 
     const specs = this.host.getSpecs();
@@ -216,9 +220,20 @@ export class OverlayKernel {
       // ★ offsetPx 是世界米偏移（2026-11-14 起）：随视深缩放，卡片相对锚点的世界距离恒定，
       //   镜头拉远才「钉在模型上」而不是跟着镜头飘（旧像素语义实测漂移 46%）。
       //   ppm 必须用**视线深度**（viewDepth），欧氏距离会让偏离画面中心的点 ppm 偏小 ⇒ 拖拽漂移。
+      // ★ 2026-11-26 offsetWorld：直接把「锚点 + 世界向量」投到屏幕 —— 卡片钉在模型的同一侧，
+      //   转镜头不再绕圆点摆；offsetPx 是屏幕轴偏移，保留给老数据（存在 offsetWorld 即忽略它）。
+      const ow = s.offsetWorld;
+      const hasOffsetWorld = !!ow && (ow[0] !== 0 || ow[1] !== 0 || ow[2] !== 0);
+      const vis = hasOffsetWorld
+        ? projectPoint(cam, s.anchor[0] + ow![0], s.anchor[1] + ow![1], s.anchor[2] + ow![2], rect)
+        : p;
       const vd = Math.max(0.05, p.viewDepth);
-      const bx = p.x + ox + metersToPx(camFov, rect.height, vd, s.offsetPx[0]);
-      const by = p.y + oy + metersToPx(camFov, rect.height, vd, s.offsetPx[1]);
+      const bx = hasOffsetWorld
+        ? vis.x + ox
+        : p.x + ox + metersToPx(camFov, rect.height, vd, s.offsetPx[0]);
+      const by = hasOffsetWorld
+        ? vis.y + oy
+        : p.y + oy + metersToPx(camFov, rect.height, vd, s.offsetPx[1]);
 
       const st: ProjectedState = {
         x: prev?.x ?? bx,
@@ -226,7 +241,7 @@ export class OverlayKernel {
         // 锚点原始投影：贴边/引线都从这里起（用盒角当锚点会在夹取后指不回设备）
         ax: p.x,
         ay: p.y,
-        inFront: p.inFront,
+        inFront: vis.inFront,
         inViewport: true,
         distM: p.distM,
         occluded: false,
@@ -245,7 +260,7 @@ export class OverlayKernel {
       }
 
       // ② 相机背后：不硬隐藏（见 BEHIND_OPACITY 注释），沿用上一帧位置，且不参与避让占位
-      if (!p.inFront || p.ndcZ < -1 || p.ndcZ > 1) {
+      if (!vis.inFront || vis.ndcZ < -1 || vis.ndcZ > 1) {
         this.states.set(s.id, st);
         this.write(s, st, 'expanded', false);
         projected += 1;
@@ -291,7 +306,7 @@ export class OverlayKernel {
         const s = byId.get(b.id);
         const st = this.states.get(b.id);
         if (!s || !st) continue;
-        if (s.occlusion === 'none') { st.occluded = false; this.occluded.set(s.id, false); continue; }
+        if (s.occlusion === 'none' || s.placement === 'billboard') { st.occluded = false; this.occluded.set(s.id, false); continue; }
         this.targetV.set(s.anchor[0], s.anchor[1], s.anchor[2]);
         const hit = isOccluded(this.camPosV, this.targetV, occluders, s.instanceId);
         this.stats.occlusionChecks += 1;
@@ -342,11 +357,15 @@ export class OverlayKernel {
   private write(s: OverlaySpec, st: ProjectedState, tier: OverlayTier2, inSet: boolean): void {
     const node = this.host.getElement(s.id);
     if (!node) return;
-    const occluded = st.occluded && s.occlusion !== 'none';
+    // ★ 2026-11-22 billboard（跟随镜头）真实差异：无视遮挡与背后淡显，永远跟随锚点可见。
+    //   此前 billboard 与 world 渲染完全一致（DOM 卡无朝向概念）⇒ 定位按钮「没逻辑」（用户实测）。
+    //   三态语义：固定贴墙=被模型挡住会淡显（空间感）；跟随镜头=永远可见；屏幕边缘=贴边+引线。
+    const isBillboard = s.placement === 'billboard';
+    const occluded = st.occluded && s.occlusion !== 'none' && !isBillboard;
 
     let opacity = 1;
     let show = inSet && st.show && st.inViewport;
-    if (!st.inFront) { opacity = BEHIND_OPACITY; show = true; }   // 背后：淡显 + 保留，不"凭空消失"
+    if (!st.inFront) { opacity = isBillboard ? 1 : BEHIND_OPACITY; show = true; }   // 背后：billboard 不淡显，其余淡显保留
     if (occluded) {
       if (s.occlusion === 'hide') show = false;
       else opacity = Math.min(opacity, OCCLUDED_OPACITY);
@@ -362,7 +381,7 @@ export class OverlayKernel {
     let x = st.x;
     let y = st.y;
     if (s.placement === 'screen-edge') {
-      const rect = this.host.getContainer()?.getBoundingClientRect();
+      const rect = this.lastRect ?? this.host.getContainerRect?.() ?? this.host.getContainer()?.getBoundingClientRect();
       if (rect) {
         // ★ 夹取用 st.x/st.y（盒角），引线锚点用 st.ax/st.ay（原始投影）—— 两者混用
         //   会导致"卡片贴边了、引线却指回自己"这类错位（project.test 已钉住该语义）

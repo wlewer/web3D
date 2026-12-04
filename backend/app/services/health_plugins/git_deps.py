@@ -102,7 +102,10 @@ def scan_references(root: Path, tracked: set, scan_roots=SCAN_ROOTS) -> list:
     return uniq
 
 
-@register_check("git_deps", scope="core", order=19, cache_ttl=300,
+# ★ 2026-11-23（用户实锤「文件已提交、面板还红几分钟」）：本项实测 ls-files 0.03s + AST 扫描 0.38s，
+#   原按 300s 缓存 ⇒ 提交后最多 5 分钟仍报高危，期间若有后台刷新还会把窗口继续往后推。
+#   取消缓存（cache_ttl=0）＝每次现算 0.4s，面板立刻如实；提交完就不用再重启后端。
+@register_check("git_deps", scope="core", order=19, cache_ttl=0,
                 title="仓库依赖完整性（被引用但未入库）", default_severity="high",
                 module="工程规范 / 提交完整性", route="/admin/settings/outputs",
                 entry="OutputsCleanupPage",

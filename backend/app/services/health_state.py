@@ -118,7 +118,9 @@ def reconcile(rep: dict) -> dict:
         # ★ 2026-11-14：本次**没跑**的检查项（如 full_scan/only_deep）不能一直算"未处理"。
         #   把它们的活跃记录置为 unverified（待复核）——仪表盘不再把"没复核"当成"仍未解决"；
         #   该检查下次真正跑过时：仍出现→ongoing，未出现→resolved。
-        if checks_run:
+        # ★ 2026-11-23：**定向巡检**（scope/kinds）不执行降级——否则一次定向复核会把全库
+        #   活跃问题翻成 unverified，用户看到状态乱跳。只有全量巡检才有资格判定"没跑到"。
+        if checks_run and not rep.get("targeted"):
             qmarks0 = ",".join("?" * len(checks_run))
             unv = c.execute(
                 f"UPDATE health_issue_states SET status='unverified'"
@@ -128,12 +130,14 @@ def reconcile(rep: dict) -> dict:
             if unv:
                 summary["unverified"] = unv
 
-        # 恢复判定：仅在本次确实跑过的检查项范围内，把"活跃(new/ongoing)却没再出现"的置 resolved
+        # 恢复判定：本次确实跑过的检查项里，"活跃(new/ongoing)或待复核(unverified)"却没再出现 → resolved
+        #   ★ 2026-11-23：把 unverified 也纳入恢复判定——否则检查补跑后问题确实消失了，
+        #     台账仍永远停在"未验证"（实测 route_shadow 高危 unverified 挂了 12 天无人闭环）。
         if checks_run:
             qmarks = ",".join("?" * len(checks_run))
             active = c.execute(
                 f"SELECT fingerprint, check_name FROM health_issue_states"
-                f" WHERE status IN ('new','ongoing') AND check_name IN ({qmarks})",
+                f" WHERE status IN ('new','ongoing','unverified') AND check_name IN ({qmarks})",
                 tuple(checks_run),
             ).fetchall()
             for r in active:
@@ -175,6 +179,32 @@ def list_states(status: Optional[str] = None, limit: int = 200) -> list:
         finally:
             c.close()
     except Exception:  # noqa: BLE001
+        return []
+
+
+def stale_unverified(age_sec: int = 86400) -> list:
+    """返回「unverified 且 last_seen 早于 age_sec」的检查项名（用于定向补跑闭环）。
+
+    ★ 2026-11-23（实测闭环缺口：route_shadow 的高危 unverified 挂了 12 天）：
+      full_scan / only_deep 检查在常规巡检里被跳过 ⇒ 它们的活跃问题每轮都被置成 unverified，
+      没有到期补跑机制就永远等不到 resolved（面板一直显示"未处理/未验证"）。
+      巡检每轮调用本函数拿名单，对超龄项做一次定向补跑即可自愈。
+    """
+    if not init():
+        return []
+    try:
+        from datetime import timedelta
+        cutoff = (datetime.now() - timedelta(seconds=int(age_sec))).strftime("%Y-%m-%d %H:%M:%S")
+        c = _conn()
+        try:
+            rows = c.execute(
+                "SELECT DISTINCT check_name FROM health_issue_states"
+                " WHERE status='unverified' AND last_seen < ?", (cutoff,)
+            ).fetchall()
+        finally:
+            c.close()
+        return [r[0] for r in rows if r[0]]
+    except Exception:
         return []
 
 

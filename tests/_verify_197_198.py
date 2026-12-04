@@ -1,14 +1,17 @@
 """
-_verify_197_198.py —— #197 auto_lod 忽略 / #198 批量上传 LOD 转换串行 的行为验证
+_verify_197_198.py —— #197 auto_lod 忽略 / #198 批量上传 LOD 转换串行 / #203 自动·手动 LOD 开关
 
 背景（用户实锤）：
   #197 批量上传时前端传 auto_lod=False，但曾一度被整个函数体忽略 ⇒ 每个 ≥30MB 模型
        各自触发分钟级 LOD ⇒ 内存打满 ⇒ admin/models 列表 500。
   #198 批量上传多个 ≥20MB 文件会在调度层同时派发多个 PLY→SOG 转换 ⇒ 抢内存/互相拖慢。
+  #203 「每个模型提交后都去自动转换，电脑没法用了」⇒ 新增后台「自动/手动 LOD」总开关
+       （auto_lod_on_upload，默认手动）：手动模式下入库绝不派发分级 LOD 重通道。
 
 验证策略（不真的跑分钟级转换，只验证【调度决策】与【闸门串行】）：
-  ① #197：monkeypatch 尺寸判定 + _spawn，捕获被派发的协程名（_lod_task/_convert_task/
-     _unpack_task），断言 auto_lod=False 时**绝不**派发重通道 _lod_task。
+  ① #197/#203：monkeypatch 尺寸判定 + _spawn + 开关，捕获被派发的协程名
+     （_lod_task/_convert_task/_unpack_task），断言「客户端 auto_lod 与后台开关都为真」
+     才派发重通道 _lod_task。
   ② #198：把 splat_client.convert_ply_to_sog 换成慢协程探针，并发跑 5 个 _convert_task，
      断言「同时在转换的并发峰值 == 1」（即闸门真的把它们串成一个一个来）。
 
@@ -39,23 +42,43 @@ def task_name(coro):
         return '?'
 
 
-def which_task(auto_lod, ext='.ply', unpack_sog=False, build_lod=True, auto_conv=True):
-    """调用 schedule_auto_convert，返回被派发的任务名列表（不真正执行，成功后立即 close）"""
+def which_task(auto_lod, ext='.ply', unpack_sog=False, build_lod=True, auto_conv=True,
+               policy_auto=True):
+    """调用 schedule_auto_convert，返回被派发的任务名列表（不真正执行，成功后立即 close）
+
+    ★ 2026-11-23：schedule_auto_convert 改 async（要读「自动/手动 LOD」开关），且新增
+      policy_auto 参数模拟后台开关：False=手动 ⇒ 即便 auto_lod=True 也不得派发 _lod_task。
+    """
     spawned = []
     orig_spawn = ac._spawn
     orig_build, orig_unpack, orig_conv = ac.should_build_lod, ac.should_unpack_sog, ac.should_auto_convert
+    orig_policy = ac.auto_lod_on_upload
+
+    async def fake_policy():
+        return policy_auto
+
     ac._spawn = lambda coro: spawned.append(coro)
     ac.should_build_lod = lambda p: build_lod
     ac.should_unpack_sog = lambda p: unpack_sog
     ac.should_auto_convert = lambda p: auto_conv
+    ac.auto_lod_on_upload = fake_policy
     try:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as f:
             f.write(b'0' * 1024)
             path = f.name
-        ac.schedule_auto_convert('verify-id', path, auto_lod=auto_lod)
+
+        async def run():
+            await ac.schedule_auto_convert('verify-id', path, auto_lod=auto_lod)
+
+        asyncio.run(run())
     finally:
         ac._spawn = orig_spawn
         ac.should_build_lod, ac.should_unpack_sog, ac.should_auto_convert = orig_build, orig_unpack, orig_conv
+        ac.auto_lod_on_upload = orig_policy
+        try:
+            os.unlink(path)
+        except Exception:
+            pass
     names = [task_name(c) for c in spawned]
     for c in spawned:          # 防止 "coroutine never awaited" 告警
         try:
@@ -127,6 +150,46 @@ def main():
     # 分支 3：<30MB 小文件不应触发 LOD（无论开关）
     n = which_task(auto_lod=True, ext='.ply', unpack_sog=False, build_lod=False)
     check('<30MB .ply ⇒ 不建 LOD（走 SOG 转换）', '_lod_task' not in n, str(n))
+
+    print()
+    print('=' * 68)
+    print('#203 —— 「自动/手动 LOD」开关：手动模式入库绝不派发分钟~小时级 LOD 建造')
+    print('=' * 68)
+
+    n = which_task(auto_lod=True, policy_auto=False, ext='.ply', build_lod=True)
+    check('开关=手动 + auto_lod=True / ≥30MB .ply ⇒ 不派发 LOD（退化为廉价 SOG 转换）',
+          '_lod_task' not in n and n == ['_convert_task'], str(n))
+
+    n = which_task(auto_lod=True, policy_auto=False, ext='.sog', unpack_sog=True, build_lod=True)
+    check('开关=手动 + auto_lod=True / ≥30MB .sog ⇒ 只廉价解包，不建 LOD',
+          '_lod_task' not in n and n == ['_unpack_task'], str(n))
+
+    n = which_task(auto_lod=True, policy_auto=True, ext='.ply', build_lod=True)
+    check('开关=自动 + auto_lod=True / ≥30MB .ply ⇒ 照旧自动建 LOD（历史行为不回退）',
+          n == ['_lod_task'], str(n))
+
+    n = which_task(auto_lod=False, policy_auto=True, ext='.ply', build_lod=True)
+    check('开关=自动 + 批量 auto_lod=False ⇒ 仍不建 LOD（两个条件都要为真）',
+          '_lod_task' not in n, str(n))
+
+    builtin_default = None
+    try:
+        from app.api.v1.settings import BUILTIN_LOD_CONVERT_DEFAULTS as _B
+        builtin_default = _B.get('auto_lod_on_upload')
+    except Exception as _ie:  # noqa: BLE001
+        print(f'  （读内置默认失败，跳过：{_ie}）')
+    if builtin_default is not None:
+        check('后台内置默认 = 手动（auto_lod_on_upload is False）',
+              builtin_default is False, repr(builtin_default))
+
+    sanitizer_out = None
+    try:
+        from app.api.v1.settings import _sanitize_lod_convert as _san
+        sanitizer_out = _san({'auto_lod_on_upload': 1})['auto_lod_on_upload']
+    except Exception as _se:  # noqa: BLE001
+        print(f'  （清洗函数不可用，跳过：{_se}）')
+    if sanitizer_out is not None:
+        check('脏值 1 会被清洗为 True（开关只认布尔）', sanitizer_out is True, repr(sanitizer_out))
 
     print()
     print('=' * 68)

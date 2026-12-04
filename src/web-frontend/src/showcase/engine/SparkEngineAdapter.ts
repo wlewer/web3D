@@ -11,6 +11,7 @@
  */
 
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SparkRenderer } from '@sparkjsdev/spark';
 import { loadSplatModel } from './sparkLoader';
@@ -83,11 +84,27 @@ export class SparkEngineAdapter implements EngineAdapter {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.toneMappingExposure = 0.7;
+    this.renderer.setClearColor(0x000000, 1);
 
     container.appendChild(this.renderer.domElement);
 
     // 场景
     this.scene = new THREE.Scene();
+    // ★★ 2026-11-25 「生成类 gltf/glb 满屏黑」根因之二：PBR 金属（metallic=1/rough=1）无环境贴图
+    //   ⇒ 只有点光源时几乎全黑（实测 厨具模型 centre luma 9.3）。给网格场景加中性环境（RoomEnvironment+PMREM）。
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer!);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      this.scene.environment = envRT.texture;
+      // ★ 与 Threepipe 对齐：环境贴图只补 PBR 金属，不把整模提亮/染暖。
+      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.35;
+      pmrem.dispose();
+      // eslint-disable-next-line no-console
+      console.log('[SparkEngineAdapter] ✅ 环境贴图已应用（PBR 金属不再发黑）');
+    } catch (eEnv) {
+      // eslint-disable-next-line no-console
+      console.warn('[SparkEngineAdapter] ⚠ 环境贴图创建失败：', eEnv);
+    }
 
     // 相机
     this.camera = new THREE.PerspectiveCamera(50, w / h, 0.01, 1000);
@@ -129,14 +146,14 @@ export class SparkEngineAdapter implements EngineAdapter {
     }
 
     // 灯光系统
-    const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambient = new THREE.AmbientLight(0xffffff, 0.42);
     this.scene.add(ambient);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(5, 10, 7);
     this.scene.add(dirLight);
 
-    const hemiLight = new THREE.HemisphereLight(0x87ceeb, 0x444444, 0.3);
+    const hemiLight = new THREE.HemisphereLight(0x87ceeb, 0x444444, 0.2);
     this.scene.add(hemiLight);
 
     // 后处理
@@ -168,7 +185,12 @@ export class SparkEngineAdapter implements EngineAdapter {
     //   暗场景点光源设计的；splat 全屏高亮像素全被 UnrealBloom 泛成红橙色光晕。
     //   demo（色调基准）无 bloom——高斯族一律关闭，传统网格保持 bloom 不变。
     //   composer 仍走 OutputPass+ACES，与 demo「同链路色调」铁律一致。
-    if (this.pipeline) this.pipeline.bloomPass.enabled = !!traditional;
+    // ★ 2026-11-28：传统网格也关闭 bloom。GLB 白羽在本机被 UnrealBloom(threshold 0.1)
+    //   晕成一圈光，与 Threepipe 的自然色调完全不一致；showcase 统一无 bloom。
+    //   splat 分支本来就是 false；这里两个分支都置 false。
+    if (this.pipeline) this.pipeline.bloomPass.enabled = false;
+    // ★ 与 Threepipe 的 tonemap 视觉对齐：GLB 降到 0.82；高斯仍用 1.0（原样）。
+    if (this.renderer) this.renderer.toneMappingExposure = traditional ? 0.82 : 1.0;
 
     try {
       if (traditional) {
@@ -176,8 +198,9 @@ export class SparkEngineAdapter implements EngineAdapter {
         if (signal?.aborted || !this.scene) return;
         this.scene.add(gltfGroup);
         this.applyModelTransform(gltfGroup, modelTransform);
-        if (this.camera) this.camera.position.set(2, 1.5, 3);
-        if (this.controls) this.controls.target.set(0, 0, 0);
+        // ★★ 2026-11-25 「生成类 glb/gltf/stl 只占屏幕 3%」根因：这里写死了相机 (2,1.5,3)→原点，
+        //   不管模型真实尺寸。改为按包围盒自适应取景（与高斯族同一套 fitToBox）。
+        this.fitCameraToObject(gltfGroup);
       } else if (progressive) {
         // ★ 渐进渲染稳定内核（progressiveSplat.ts）：防 floater 俯冲取景 + 骨架先行 + 薄膜闭环。
         //   legacy loadSplatModel 作为熔断回退（见下方 else）。

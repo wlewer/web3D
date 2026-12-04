@@ -151,7 +151,7 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   orbitSelected: true,
   sensLevel: 'mid',
   leftWidth: 250,
-  rightWidth: 280,
+  rightWidth: 320,
   leftCollapsed: false,
   rightCollapsed: false,
   viewportBgId: '',

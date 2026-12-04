@@ -906,6 +906,7 @@ async def create_component(
             icon=payload.icon,
             category=payload.category,
             prop_schema=payload.prop_schema,
+            tech_doc=payload.tech_doc or {},
             is_builtin=False,
             is_active=payload.is_active,
         )
@@ -940,13 +941,13 @@ async def update_component(
                                 detail="Component not found")
 
         update_dict = payload.model_dump(exclude_unset=True)
-        # 内置组件禁止修改元信息，仅允许开关激活状态
+        # 内置组件禁止修改元信息；允许开关激活状态 + 维护技术档案（档案是记录，不是实现）
         if component.is_builtin:
-            allowed = {k: v for k, v in update_dict.items() if k == "is_active"}
+            allowed = {k: v for k, v in update_dict.items() if k in ("is_active", "tech_doc")}
             if not allowed:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="内置组件仅允许修改激活状态",
+                    detail="内置组件仅允许修改激活状态与技术档案",
                 )
             update_dict = allowed
 

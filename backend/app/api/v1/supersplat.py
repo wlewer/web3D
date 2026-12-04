@@ -691,9 +691,24 @@ async def import_to_model_list(
     # ★ 双格式：标准流式(meta.json) 优先，LOD 八叉树流式(lod-meta.json) 兜底 —— 引擎 GSplatHandler 原生路由 lod-meta.json
     _std_meta = model_dir / "meta.json" if model_dir else None
     _lod_meta = model_dir / "lod-meta.json" if model_dir else None
-    has_streaming = bool(model_dir) and (_std_meta.exists() or _lod_meta.exists())
+
+    def _meta_ver(p) -> int:
+        try:
+            import json as _json
+            with open(p, "r", encoding="utf-8") as _f:
+                return int((_json.loads(_f.read(400000)) or {}).get("version") or 0)
+        except Exception:  # noqa: BLE001 —— 读不到就按旧格式处理
+            return 0
+
     _stream_meta = _std_meta if (_std_meta and _std_meta.exists()) else _lod_meta
-    if not has_streaming and not ply_path:
+    _sog_ver = _meta_ver(_stream_meta) if (_stream_meta and _stream_meta.exists()) else 0
+    # ★ 2026-12-01：SOG meta v3 已由 viewer26 原生支持（11-21 起版本判定 >=2 走 codebook）。
+    #   v3 的 meta.json + webp 体积通常只有 PLY 的 1/10（实测 236MB PLY → 22MB），
+    #   预览黑屏等待从 ~7.4s 降到 ~1.8s ⇒ 优先流式入库，PLY 仅作兜底（LOD/碰撞仍优先 PLY）。
+    #   仅在流式缺失且无 PLY 时才报错。
+    _v3 = _sog_ver >= 3
+    has_streaming = bool(model_dir) and (_stream_meta is not None and _stream_meta.exists())
+    if not has_streaming and not (ply_path and _Path(ply_path).exists()):
         raise HTTPException(status_code=404, detail="模型文件不存在，请先下载完成")
 
     # 检查是否已存在同名模型
@@ -766,7 +781,12 @@ async def import_to_model_list(
                 'original_format': 'ply',
                 'original_size': _Path(ply_path).stat().st_size,
             }
-        description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
+        if _v3:
+            description = f"从 SuperSplat 导入(SOG v3 流式): {task.model_id}"
+            metadata_json_value = dict(metadata_json_value or {})
+            metadata_json_value["sog_version"] = _sog_ver
+        else:
+            description = f"从 SuperSplat 导入(流式优先): {task.model_id}"
     else:
         ply_abs = _Path(ply_path).resolve()
         model_url = _to_static_url(ply_abs)
@@ -800,7 +820,7 @@ async def import_to_model_list(
     await db.commit()
 
     # ★ 提示用户本次用了流式 vs PLY
-    used_format_msg = "流式" if has_streaming else "PLY"
+    used_format_msg = "流式（SOG v3）" if (_v3 and has_streaming) else ("流式" if has_streaming else "PLY")
     return {
         "message": f"模型 {new_model.name} 已以【{used_format_msg}】格式导入模型管理，等待审核",
         "already_imported": False,

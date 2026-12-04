@@ -40,6 +40,8 @@ const GATES = [
   ['verify-cross-path-parity.mjs', '跨路径一致性（我们 ↔ 产品 viewer26，相关≥0.9）'],
   ['probe-webgl2-only.mjs', '无 WebGPU 大众浏览器可用（首帧≤2s·fps≥55·0错误）'],
   ['probe-product-viewer.mjs', '产品渲染路径（viewer26 真实出画）'],
+  ['verify-tiles-quality.mjs', '瓦片画质（同机位 SSIM/带宽比）'],
+  ['build-vrlab-fixtures.mjs', '瓦片夹具齐备（--verify）'],
   ['verify-shell-refs.mjs', '手机外壳引用完整性（相对引用/绝对路径/样式冲突）'],
   ['verify-l1l4-preserved.mjs', 'L1→L4 观赏模式保留（默认留 / 灰度隐）'],
   ['verify-asset-health.mjs', '资产体检（LOD 完整性：分块/纹理/点数吻合）'],

@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 REM =====================================================================
 REM Web3D backend-only image packaging (STANDALONE, does NOT touch build-offline.bat)
 REM ---------------------------------------------------------------------
@@ -24,7 +24,7 @@ set "BACKEND_DIR=%PROJECT_ROOT%backend"
 set "RELEASE_DIR=%PROJECT_ROOT%release-offline"
 set "REL_BACKEND=%RELEASE_DIR%\backend"
 set "REL_IMAGES=%REL_BACKEND%\images"
-set "BASE_IMAGES_SRC=E:\ËΩØ‰ª∂ÂºÄÂèë\Agent-project\docker-image\Web3D-images"
+set "BASE_IMAGES_SRC=E:\»Ìº˛ø™∑¢\Agent-project\docker-image\Web3D-images"
 
 REM must match how the full package was built (Dockerfile.train includes opensplat)
 set "BUILD_TRAINING=1"

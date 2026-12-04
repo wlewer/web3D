@@ -134,6 +134,28 @@ describe('readPath（与后端 resolve_json_path 同语义）', () => {
   });
 });
 
+describe('帧取值契约（data 键=label、raw 键=path）', () => {
+  // ★ 2026-11-22 钉死：SceneOverlayLayer/ScenePanelSurfaceLayer 两侧都按这个两步读，
+  //   修掉 overlay 侧「用 path 读 label 键 data → 恒 undefined → 浮层数据面板恒 —」的根因。
+  const payload = { data: { 温度: 22 }, raw: { temp: 22 }, fallback: false, error: null, updated_at: null };
+  const field = { label: '温度', path: '$.temp' };
+
+  it('label 优先读 data：命中即取（data 键=显示名）', () => {
+    const mapped = payload.data ? readPath(payload.data, field.label) : undefined;
+    expect(mapped).toBe(22);
+  });
+  it('反证旧实现：用 path 读 data（label 键的 map）→ undefined（就是浮层恒 — 的原因）', () => {
+    const old = readPath(payload.data, field.path); // 旧 SceneOverlayLayer.applyFrame 的读法
+    expect(old).toBeUndefined();
+  });
+  it('data 缺字段时回退 raw 按 path 读', () => {
+    const p2 = { ...payload, data: {} };
+    const mapped = p2.data ? readPath(p2.data, field.label) : undefined;
+    const v = mapped !== undefined && mapped !== null ? mapped : p2.raw ? readPath(p2.raw, field.path) : undefined;
+    expect(v).toBe(22);
+  });
+});
+
 describe('formatPanelValue / formatStaleClock', () => {
   it('空值统一为破折号（含空字符串与 null）', () => {
     expect(formatPanelValue(null)).toBe('—');

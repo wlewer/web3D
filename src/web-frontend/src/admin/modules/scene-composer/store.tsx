@@ -25,12 +25,20 @@ const HISTORY_LIMIT = 50;
 interface ComposerState {
   doc: SceneDocument;
   selectedId: string | null;
+  /** ★ 2026-11-27 多选：仅实例 id 集合；selectedId 仍是主选中（Gizmo/右栏），批量操作消费本集合 */
+  selectedIds: string[];
+  /** ★ 编辑器锁定集（仅实例，不进文档/不影响发布）：锁定后不挂 Gizmo、数值/方向键不动 */
+  lockedIds: string[];
+  /** ★ 编辑器隐藏集（仅实例，不进文档/不影响发布）：隐藏后模型/挂载面板/浮层卡不渲染、不可拾取 */
+  hiddenIds: string[];
   /** ★ 选择来源：canvas=画布点选（挂 Gizmo 编辑）；list=左栏点击（镜头定位，不挂 Gizmo） */
   selectSource: 'canvas' | 'list' | 'idle' | null;
   /** 每次选择自增——重复点击同一列表项也能再次触发镜头定位 */
   selectSeq: number;
-  past: SceneDocument[];
-  future: SceneDocument[];
+  /** ★ 2026-11-27 带标签历史：history[0]=初始；historyIndex 指向当前；labels 与快照一一对应 */
+  history: SceneDocument[];
+  historyLabels: string[];
+  historyIndex: number;
   /**
    * ★ T-16：模型库已知模型 id 集合（`syncModelRefs` 对账时写入）。
    *   `null` = **尚未对账**，此时体检**不得**报缺件（否则会在加载途中误报"模型已删"）。
@@ -43,6 +51,12 @@ interface ComposerApi {
   // —— 文档 ——
   doc: SceneDocument;
   selectedId: string | null;
+  /** 批量选择集（仅实例；主选中仍看 selectedId） */
+  selectedIds: string[];
+  /** 编辑器锁定集（仅实例；不进文档） */
+  lockedIds: string[];
+  /** 编辑器隐藏集（仅实例；不进文档） */
+  hiddenIds: string[];
   selectSource: 'canvas' | 'list' | 'idle' | null;
   /** 每次选择自增（供「重复点击同一项再次定位镜头」监听） */
   selectSeq: number;
@@ -51,13 +65,39 @@ interface ComposerApi {
   canRedo: boolean;
   /** 记一步撤销。`baseline`＝拖拽类编辑的起点快照：拖拽中 silent() 已把 live doc 改成中途态，
    *  松手若用当前态入栈＝撤销等于没撤（取证见 tests/_gizmo_undo_probe.mjs） */
-  commit: (updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null) => void;
+  commit: (updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null, label?: string) => void;
   /** 不做历史记录的静默变更（如渲染器回填模型原高） */
   silent: (updater: (doc: SceneDocument) => SceneDocument) => void;
   undo: () => void;
   redo: () => void;
   /** 选择实例/底模；source 区分画布点选（挂 Gizmo）与左栏点击（镜头定位） */
   select: (instanceId: string | null, source?: 'canvas' | 'list' | 'idle') => void;
+  /** 批量选择：把实例加入/移出 selectedIds（主选中跟随最后一次加入） */
+  toggleSelected: (instanceId: string, source?: 'canvas' | 'list') => void;
+  /** 全选当前场景的全部商品实例（Ctrl+A） */
+  selectAll: () => void;
+  /** 直接设置多选集（框选）：空数组=清空；主选中取最后一个 */
+  setSelection: (instanceIds: string[]) => void;
+  /** 锁定/解锁实例（编辑器态，不进文档、不影响发布） */
+  toggleLocked: (instanceId: string) => void;
+  /** 显示/隐藏实例（编辑器态；隐藏会同时取消该实例的选中） */
+  toggleHidden: (instanceId: string) => void;
+  /** 隐藏一组实例 */
+  hideInstances: (instanceIds: string[]) => void;
+  /** 只看这些实例（其余全部隐藏） */
+  isolateInstances: (instanceIds: string[]) => void;
+  /** 显示全部 */
+  showAllInstances: () => void;
+  /** 批量复制（一次 commit，选中共副本） */
+  duplicateInstances: (instanceIds: string[]) => void;
+  /** 批量删除（一次 commit） */
+  removeInstances: (instanceIds: string[]) => void;
+  /** 批量位移（一次 commit，方向键微调用） */
+  nudgeInstances: (instanceIds: string[], delta: [number, number, number]) => void;
+  /** 群组绕质心 Y 轴旋转（度，一次 commit） */
+  rotateInstances: (instanceIds: string[], deg: number) => void;
+  /** 群组绕质心等比缩放（一次 commit） */
+  scaleInstances: (instanceIds: string[], factor: number) => void;
   /** 清空实例/底模选中，但**不递增 selectSeq**（供面板选择使用，避免清掉 panel 选中） */
   clearSelection: () => void;
   setRoom: (room: RoomRef | null) => void;
@@ -194,10 +234,14 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
   const [state, setState] = useState<ComposerState>(() => ({
     doc: createEmptyScene(),
     selectedId: null,
+    selectedIds: [],
+    lockedIds: [],
+    hiddenIds: [],
     selectSource: null,
     selectSeq: 0,
-    past: [],
-    future: [],
+    history: [createEmptyScene()],
+    historyLabels: ['初始'],
+    historyIndex: 0,
     libraryModelIds: null,
   }));
   const [sceneId, setSceneId] = useState<string | null>(null);
@@ -250,26 +294,38 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       setState((prev) => ({
         doc: normalized,
         selectedId: normalized.room ? ROOM_SELECTION_ID : null,
+        selectedIds: [],
+        lockedIds: [],
+        hiddenIds: [],
         selectSource: null,
         selectSeq: 0,
-        past: [],
-        future: [],
+        history: [normalized],
+        historyLabels: ['载入'],
+        historyIndex: 0,
         libraryModelIds: prev.libraryModelIds,
       }));
     },
     [skipNext, setVersion],
   );
 
-  const commit = useCallback((updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null) => {
+  const commit = useCallback((updater: (doc: SceneDocument) => SceneDocument, baseline?: SceneDocument | null, label = '编辑') => {
     setState((s) => {
       const next = resequence(updater(s.doc));
-      const pastDoc = baseline ?? s.doc;   // 起点快照入栈；没有就沿用当前态（非拖拽编辑的原语义）
-      return {
-        ...s,
-        doc: next,
-        past: [...s.past.slice(-(HISTORY_LIMIT - 1)), pastDoc],
-        future: [],
-      };
+      const current = s.history[s.historyIndex] ?? s.doc;
+      const prevDoc = baseline ?? current;
+      let history = s.history.slice(0, s.historyIndex + 1);
+      let labels = s.historyLabels.slice(0, s.historyIndex + 1);
+      // 拖拽类编辑：中途 silent 已改 live doc，历史当前快照替换为「拖拽起点」
+      history[history.length - 1] = prevDoc;
+      history.push(next);
+      labels.push(label);
+      const max = HISTORY_LIMIT + 1;
+      if (history.length > max) {
+        const drop = history.length - max;
+        history = history.slice(drop);
+        labels = labels.slice(drop);
+      }
+      return { ...s, doc: next, history, historyLabels: labels, historyIndex: history.length - 1 };
     });
   }, []);
 
@@ -279,24 +335,20 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
 
   const undo = useCallback(() => {
     setState((s) => {
-      if (s.past.length === 0) return s;
-      const prev = s.past[s.past.length - 1];
-      return {
-        ...s,
-        doc: prev,
-        past: s.past.slice(0, -1),
-        future: [s.doc, ...s.future].slice(0, HISTORY_LIMIT),
-      };
+      if (s.historyIndex <= 0) return s;
+      const i = s.historyIndex - 1;
+      return { ...s, historyIndex: i, doc: s.history[i] };
     });
   }, []);
 
   const redo = useCallback(() => {
     setState((s) => {
-      if (s.future.length === 0) return s;
-      const [next, ...rest] = s.future;
-      return { ...s, doc: next, past: [...s.past, s.doc].slice(-HISTORY_LIMIT), future: rest };
+      if (s.historyIndex >= s.history.length - 1) return s;
+      const i = s.historyIndex + 1;
+      return { ...s, historyIndex: i, doc: s.history[i] };
     });
   }, []);
+
 
   /**
    * ★ URL 指定画板只读一次（首屏 preference）：
@@ -329,15 +381,18 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
   });
 
   const api = useMemo<ComposerApi>(() => {
-    const { doc, selectedId, selectSource, past, future } = state;
+    const { doc, selectedId, selectSource, history, historyIndex } = state;
     return {
       doc,
       selectedId,
+      selectedIds: state.selectedIds,
+      lockedIds: state.lockedIds,
+      hiddenIds: state.hiddenIds,
       selectSource,
       selectSeq: state.selectSeq,
       selected: doc.instances.find((it) => it.instanceId === selectedId) ?? null,
-      canUndo: past.length > 0,
-      canRedo: future.length > 0,
+      canUndo: historyIndex > 0,
+      canRedo: historyIndex < history.length - 1,
       libraryModelIds: state.libraryModelIds,
       commit,
       silent,
@@ -347,6 +402,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         setState((s) => ({
           ...s,
           selectedId: instanceId,
+          selectedIds: instanceId && instanceId !== ROOM_SELECTION_ID ? [instanceId] : [],
           selectSource: instanceId ? (source ?? 'canvas') : null,
           selectSeq: s.selectSeq + 1,
         })),
@@ -354,36 +410,228 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
         setState((s) => ({
           ...s,
           selectedId: null,
+          selectedIds: [],
           selectSource: null,
         })),
-      setRoom: (room) => commit((d) => ({ ...d, room })),
+      setRoom: (room) => commit((d) => ({ ...d, room }), undefined, '更换底模'),
       setRoomOverrideTransform: (override) =>
         commit((d) => {
           if (!d.room) return d;
           return { ...d, room: { ...d.room, overrideTransform: override } };
-        }),
+        }, undefined, '纠正朝向'),
       addInstance: (inst) => {
         // ★ 编号自动落（编号逻辑闭环，2026-10-23）：新建商品即挂默认热点，消除「未落热点」发布阻断弹框。
         //   已带 hotspot 的实例（测试/将来手动指定）原样保留；seq 由下方 commit→resequence 重写为列表序。
         const seeded = attachDefaultHotspot(inst);
-        commit((d) => ({ ...d, instances: [...d.instances, seeded] }));
+        commit((d) => ({ ...d, instances: [...d.instances, seeded] }), undefined, '添加实例');
         // ★ 新增商品视同「左栏选择」：镜头飞过去看位置（不直接挂 Gizmo，画布点选后再编辑）
-        setState((s) => ({ ...s, selectedId: inst.instanceId, selectSource: 'list', selectSeq: s.selectSeq + 1 }));
+        setState((s) => ({ ...s, selectedId: inst.instanceId, selectedIds: [inst.instanceId], selectSource: 'list', selectSeq: s.selectSeq + 1 }));
       },
       duplicateInstance: (instanceId) => {
         const source = state.doc.instances.find((it) => it.instanceId === instanceId);
         if (!source) return;
         const copy = copySceneInstance(source);
-        commit((d) => ({ ...d, instances: [...d.instances, copy] }));
+        commit((d) => ({ ...d, instances: [...d.instances, copy] }), undefined, '复制实例');
         setState((s) => ({
           ...s,
           selectedId: copy.instanceId,
+          selectedIds: [copy.instanceId],
           selectSource: 'list',
           selectSeq: s.selectSeq + 1,
         }));
       },
-      removeInstance: (instanceId) =>
-        commit((d) => ({ ...d, instances: d.instances.filter((it) => it.instanceId !== instanceId) })),
+      removeInstance: (instanceId) => {
+        commit((d) => ({ ...d, instances: d.instances.filter((it) => it.instanceId !== instanceId) }), undefined, '删除实例');
+        setState((s) => {
+          if (s.selectedId !== instanceId && !s.selectedIds.includes(instanceId)) {
+            if (!s.lockedIds.includes(instanceId)) return s;
+            return { ...s, lockedIds: s.lockedIds.filter((id) => id !== instanceId) };
+          }
+          const selectedIds = s.selectedIds.filter((id) => id !== instanceId);
+          const selectedId = s.selectedId === instanceId ? (selectedIds[selectedIds.length - 1] ?? null) : s.selectedId;
+          return {
+            ...s,
+            selectedIds,
+            selectedId,
+            lockedIds: s.lockedIds.filter((id) => id !== instanceId),
+            hiddenIds: s.hiddenIds.filter((id) => id !== instanceId),
+            selectSource: selectedId ? s.selectSource : null,
+          };
+        });
+      },
+      toggleSelected: (instanceId, source) => setState((s) => {
+        if (instanceId === ROOM_SELECTION_ID || !s.doc.instances.some((it) => it.instanceId === instanceId)) return s;
+        const has = s.selectedIds.includes(instanceId);
+        const selectedIds = has ? s.selectedIds.filter((id) => id !== instanceId) : [...s.selectedIds, instanceId];
+        const selectedId = has
+          ? (s.selectedId === instanceId ? (selectedIds[selectedIds.length - 1] ?? null) : s.selectedId)
+          : instanceId;
+        return {
+          ...s,
+          selectedIds,
+          selectedId,
+          selectSource: selectedId ? (has ? s.selectSource : (source ?? 'list')) : null,
+          selectSeq: s.selectSeq + (has ? 0 : 1),
+        };
+      }),
+      selectAll: () => setState((s) => {
+        const selectedIds = s.doc.instances.map((it) => it.instanceId);
+        if (!selectedIds.length) return s;
+        return {
+          ...s,
+          selectedIds,
+          selectedId: selectedIds[selectedIds.length - 1],
+          selectSource: 'list',
+          selectSeq: s.selectSeq + 1,
+        };
+      }),
+      setSelection: (instanceIds) => setState((s) => {
+        const valid = instanceIds.filter((id) => s.doc.instances.some((it) => it.instanceId === id));
+        if (!valid.length) return { ...s, selectedIds: [], selectedId: null, selectSource: null };
+        return {
+          ...s,
+          selectedIds: valid,
+          selectedId: valid[valid.length - 1],
+          selectSource: 'canvas',
+          selectSeq: s.selectSeq + 1,
+        };
+      }),
+      toggleLocked: (instanceId) => setState((s) => {
+        if (!s.doc.instances.some((it) => it.instanceId === instanceId)) return s;
+        return {
+          ...s,
+          lockedIds: s.lockedIds.includes(instanceId)
+            ? s.lockedIds.filter((id) => id !== instanceId)
+            : [...s.lockedIds, instanceId],
+        };
+      }),
+      toggleHidden: (instanceId) => setState((s) => {
+        if (!s.doc.instances.some((it) => it.instanceId === instanceId)) return s;
+        const hide = !s.hiddenIds.includes(instanceId);
+        const hiddenIds = hide ? [...s.hiddenIds, instanceId] : s.hiddenIds.filter((id) => id !== instanceId);
+        const selectedIds = hide ? s.selectedIds.filter((id) => id !== instanceId) : s.selectedIds;
+        const selectedId = hide && s.selectedId === instanceId ? (selectedIds[selectedIds.length - 1] ?? null) : s.selectedId;
+        return { ...s, hiddenIds, selectedIds, selectedId, selectSource: selectedId ? s.selectSource : null };
+      }),
+      hideInstances: (instanceIds) => setState((s) => {
+        const ids = new Set(instanceIds.filter((id) => s.doc.instances.some((it) => it.instanceId === id)));
+        if (!ids.size) return s;
+        const hiddenIds = Array.from(new Set([...s.hiddenIds, ...ids]));
+        const selectedIds = s.selectedIds.filter((id) => !ids.has(id));
+        const selectedId = s.selectedId && ids.has(s.selectedId) ? (selectedIds[selectedIds.length - 1] ?? null) : s.selectedId;
+        return { ...s, hiddenIds, selectedIds, selectedId, selectSource: selectedId ? s.selectSource : null };
+      }),
+      isolateInstances: (instanceIds) => setState((s) => {
+        const keep = new Set(instanceIds.filter((id) => s.doc.instances.some((it) => it.instanceId === id)));
+        if (!keep.size) return s;
+        const hiddenIds = s.doc.instances.filter((it) => !keep.has(it.instanceId)).map((it) => it.instanceId);
+        return { ...s, hiddenIds };
+      }),
+      showAllInstances: () => setState((s) => (s.hiddenIds.length ? { ...s, hiddenIds: [] } : s)),
+      duplicateInstances: (instanceIds) => {
+        const ids = new Set(instanceIds);
+        const sources = state.doc.instances.filter((it) => ids.has(it.instanceId));
+        if (!sources.length) return;
+        const copies = sources.map((it) => copySceneInstance(it));
+        commit((d) => ({ ...d, instances: [...d.instances, ...copies] }), undefined, '批量复制');
+        setState((s) => ({
+          ...s,
+          selectedId: copies[0]?.instanceId ?? null,
+          selectedIds: copies.map((c) => c.instanceId),
+          selectSource: 'list',
+          selectSeq: s.selectSeq + 1,
+        }));
+      },
+      removeInstances: (instanceIds) => {
+        const ids = new Set(instanceIds);
+        if (!ids.size) return;
+        commit((d) => ({ ...d, instances: d.instances.filter((it) => !ids.has(it.instanceId)) }), undefined, '批量删除');
+        setState((s) => {
+          const selectedIds = s.selectedIds.filter((id) => !ids.has(id));
+          const selectedId = s.selectedId && ids.has(s.selectedId) ? (selectedIds[selectedIds.length - 1] ?? null) : s.selectedId;
+          return {
+            ...s,
+            selectedIds,
+            selectedId,
+            lockedIds: s.lockedIds.filter((id) => !ids.has(id)),
+            hiddenIds: s.hiddenIds.filter((id) => !ids.has(id)),
+            selectSource: selectedId ? s.selectSource : null,
+          };
+        });
+      },
+      nudgeInstances: (instanceIds, delta) => {
+        const ids = new Set(instanceIds);
+        if (!ids.size) return;
+        commit((d) => ({
+          ...d,
+          instances: d.instances.map((it) => (ids.has(it.instanceId)
+            ? {
+              ...it,
+              transform: {
+                ...it.transform,
+                position: [
+                  it.transform.position[0] + delta[0],
+                  it.transform.position[1] + delta[1],
+                  it.transform.position[2] + delta[2],
+                ],
+              },
+            }
+            : it)),
+        }), undefined, '移动');
+      },
+      rotateInstances: (instanceIds, deg) => {
+        const ids = new Set(instanceIds);
+        if (!ids.size || !Number.isFinite(deg)) return;
+        commit((d) => {
+          const group = d.instances.filter((it) => ids.has(it.instanceId));
+          if (!group.length) return d;
+          const cx = group.reduce((s, it) => s + it.transform.position[0], 0) / group.length;
+          const cz = group.reduce((s, it) => s + it.transform.position[2], 0) / group.length;
+          const rad = (deg * Math.PI) / 180;
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          return {
+            ...d,
+            instances: d.instances.map((it) => {
+              if (!ids.has(it.instanceId)) return it;
+              const dx = it.transform.position[0] - cx;
+              const dz = it.transform.position[2] - cz;
+              return {
+                ...it,
+                transform: {
+                  ...it.transform,
+                  position: [cx + dx * cos + dz * sin, it.transform.position[1], cz - dx * sin + dz * cos],
+                  rotation: [it.transform.rotation[0], it.transform.rotation[1] + deg, it.transform.rotation[2]],
+                },
+              };
+            }),
+          };
+        }, undefined, '旋转');
+      },
+      scaleInstances: (instanceIds, factor) => {
+        const ids = new Set(instanceIds);
+        if (!ids.size || !Number.isFinite(factor) || factor <= 0) return;
+        commit((d) => {
+          const group = d.instances.filter((it) => ids.has(it.instanceId));
+          if (!group.length) return d;
+          const cx = group.reduce((s, it) => s + it.transform.position[0], 0) / group.length;
+          const cz = group.reduce((s, it) => s + it.transform.position[2], 0) / group.length;
+          return {
+            ...d,
+            instances: d.instances.map((it) => {
+              if (!ids.has(it.instanceId)) return it;
+              return {
+                ...it,
+                transform: {
+                  ...it.transform,
+                  position: [cx + (it.transform.position[0] - cx) * factor, it.transform.position[1], cz + (it.transform.position[2] - cz) * factor],
+                  scale: Number((it.transform.scale * factor).toFixed(4)),
+                },
+              };
+            }),
+          };
+        }, undefined, '缩放');
+      },
       /**
        * ★ 模型引用自愈（silent，不进撤销栈）：
        * 按 modelId 与模型库最新资产对账，URL/流式标记/格式/资产级朝向校正自动跟进。
@@ -490,7 +738,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
               : d; // 无底模（空新建场景）：无可重置对象，原样返回（commit 仍会记一次撤销——与实例 stale id 的旧行为一致，不另行扩散改动）
           }
           return mapInstance(d, instanceId, (it) => ({ ...it, transform: { ...it.transform, ...patch } }));
-        }),
+        }, undefined, '变换'),
       updateFit: (instanceId, patch) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, fit: { ...it.fit, ...patch } }))),
       updateInfo: (instanceId, patch) =>
@@ -507,20 +755,20 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
       setPoster: (instanceId, posterImage, shotCamera) =>
         commit((d) => mapInstance(d, instanceId, (it) => ({ ...it, posterImage, shotCamera }))),
       // ★ 数据面板 CRUD（S2）：数组一律**换新引用**（禁止 push 原地改），usePanelSurfaces 靠引用变化跟随
-      addPanel: (panel) => commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] })),
+      addPanel: (panel) => commit((d) => ({ ...d, panels: [...(d.panels ?? []), panel] }), undefined, '添加面板'),
       updatePanel: (id, patch) =>
-        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)) })),
-      removePanel: (id) => commit((d) => ({ ...d, panels: (d.panels ?? []).filter((p) => p.id !== id) })),
+        commit((d) => ({ ...d, panels: (d.panels ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)) }), undefined, '修改面板'),
+      removePanel: (id) => commit((d) => ({ ...d, panels: (d.panels ?? []).filter((p) => p.id !== id) }), undefined, '移除面板'),
       // ★ 轻量卡片 CRUD（2026-11-07 M0）：与面板同纪律 —— 数组一律**换新引用**，
       //   悬浮层靠引用变化跟随重建；原地 push 会让"加了卡但画布不动"。
-      addCard: (card) => commit((d) => ({ ...d, data: { ...d.data, cards: [...cardsOf(d.data), card] } })),
+      addCard: (card) => commit((d) => ({ ...d, data: { ...d.data, cards: [...cardsOf(d.data), card] } }), undefined, '添加卡片'),
       updateCard: (id, patch) =>
         commit((d) => ({
           ...d,
           data: { ...d.data, cards: cardsOf(d.data).map((c) => (c.id === id ? { ...c, ...patch } : c)) },
-        })),
+        }), undefined, '修改卡片'),
       removeCard: (id) =>
-        commit((d) => ({ ...d, data: { ...d.data, cards: cardsOf(d.data).filter((c) => c.id !== id) } })),
+        commit((d) => ({ ...d, data: { ...d.data, cards: cardsOf(d.data).filter((c) => c.id !== id) } }), undefined, '移除卡片'),
       setOverlay: (patch) =>
         commit((d) => ({ ...d, data: { ...d.data, overlay: { ...(d.data?.overlay ?? {}), ...patch } } })),
       // 传 null = 清空空间编排（清单随即**不下发 twin 键**）⇒ 前台回到无导航的历史形态
@@ -577,7 +825,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
             }),
           })),
         ),
-      renameScene: (name) => commit((d) => ({ ...d, name })),
+      renameScene: (name) => commit((d) => ({ ...d, name }), undefined, '重命名场景'),
       reorderInstance: (instanceId, delta) =>
         commit((d) => {
           const idx = d.instances.findIndex((it) => it.instanceId === instanceId);
@@ -588,7 +836,7 @@ export function SceneComposerProvider({ children }: { children: React.ReactNode 
           return { ...d, instances: list };
         }),
       // ★ 清空必须**保留 id/status**：换新 id 会让服务端 PUT 404（本地草稿模式除外）
-      resetScene: () => commit((d) => ({ ...createEmptyScene(d.name), id: d.id, status: d.status })),
+      resetScene: () => commit((d) => ({ ...createEmptyScene(d.name), id: d.id, status: d.status }), undefined, '重置场景'),
       // —— 场景存续 ——
       sceneId,
       scenes: session.scenes,

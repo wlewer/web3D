@@ -109,3 +109,19 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* ===== 海报"填满"背景（全局工具类）=====
+   场景：模型海报是截图时的固定画幅（常见 1:1 正方形），而卡片/全屏容器是宽幅（1.18~1.78）。
+   纯 contain 会留硬黑边（用户实锤"网格边留边不好看""全屏两边黑"），纯 cover 又会切掉主体。
+   做法：同一张图 cover 铺底 + 模糊压暗，前景仍 contain 完整显示 —— 满屏无黑边、主体不裁切。 */
+.poster-blurfill {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(22px) brightness(0.6) saturate(1.05);
+  transform: scale(1.15); /* 模糊后边缘会缩，放大 1.15 避免露出透明缝 */
+  pointer-events: none;
+}

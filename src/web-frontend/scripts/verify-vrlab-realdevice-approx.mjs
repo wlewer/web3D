@@ -13,14 +13,15 @@
  */
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import {fixtureUrl, fixtureDisk, fixtureCamera } from './lib/fixtures.mjs';
 import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const pw = require(process.env.PLAYWRIGHT_CORE
   || 'C:/Users/boston/AppData/Roaming/npm/node_modules/@playwright/cli/node_modules/playwright-core');
 const BASE = process.env.BASE_URL || 'http://localhost:5173';
-const MF = process.env.MF || '/vrlab-tiles/euro-living/webgpu-tiles.json';
-const CAM = process.env.CAM || '1.35,1.51,4.59,4.49,1.51,-1.72';
+const MF = process.env.MF || fixtureUrl('gpu');
+const CAM = process.env.CAM || fixtureCamera(MF);
 const DEVICE = process.env.DEVICE || 'iPhone 13';
 const CPU = Number(process.env.CPU || 6);         // CPU 节流倍率（6 ≈ 中端手机）
 const NET = process.env.NET || '4g';              // 4g | 3g

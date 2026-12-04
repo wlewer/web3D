@@ -1,10 +1,15 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { message } from 'antd'
 import './index.css'
 import App from './App.tsx'
 import { applyServerEndpoint } from './utils/apiConfig'
 import { installErrorReporter } from './core/errors/errorReporter'
 import { startGlRecovery } from './core/glRecovery'
+
+// ★ 2026-11-22 全局 message 下移：默认 top:8px 的提示条直接盖住顶栏操作区
+//  （用户实测"请点在模型表面上…"把发布/预览按钮挡住）。64px = 顶栏高度之下。
+message.config({ top: 64, maxCount: 3 })
 
 // 全局运行时异常采集：白屏/组件报错/未捕获 Promise → 后端 /system/errors/report
 // （失败静默，绝不影响页面；详见 core/errors/errorReporter.ts）

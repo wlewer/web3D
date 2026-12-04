@@ -116,6 +116,17 @@ describe('buildOverlaySpecs —— 世界锚点解析', () => {
     expect(s.anchor).toEqual([0, 1, 2]);
     expect((s.state as { text?: string }).text).toBe('说明');
   });
+
+  it('★ offsetWorld 两个宿主都要透传（编辑器 doc 与已发布 manifest 同口径）', () => {
+    const ow: [number, number, number] = [0.6, 0.3, -0.6];
+    const a = byId(buildOverlaySpecs({ cards: [card({ offsetWorld: ow })] }), 'c1')!;
+    expect(a.offsetWorld).toEqual(ow);
+    const b = byId(buildOverlaySpecs({ manifestCards: [manifestCard({ offsetWorld: ow })] } as never), 'mc1')!;
+    expect(b.offsetWorld).toEqual(ow);
+    // 没有该字段时保持 null（老数据零变化）
+    const c = byId(buildOverlaySpecs({ cards: [card()] }), 'c1')!;
+    expect(c.offsetWorld).toBeNull();
+  });
 });
 
 describe('buildOverlaySpecs —— surface 米 → overlay 像素', () => {
@@ -170,6 +181,21 @@ describe('buildOverlaySpecs —— 渲染模式与 active', () => {
     const on = byId(buildOverlaySpecs({ panels: [panel()], overlaySettings: { panelMode: 'overlay' } }), 'p1')!;
     const off = byId(buildOverlaySpecs({ panels: [panel()], overlaySettings: { panelMode: 'surface' } }), 'p1')!;
     expect([on.active, off.active]).toEqual([true, false]);
+  });
+
+  it('★ manifest 面板的逐面板 renderMode 必须透传（sign=屏幕浮层 发布后不消失）', () => {
+    // 全局 panelMode=surface（默认），但该展签逐面板 renderMode=overlay ⇒ 应走浮层 active=true
+    const s = byId(buildOverlaySpecs({
+      manifestPanels: [manifestPanel({ component: 'sign', renderMode: 'overlay' })] as never,
+      overlaySettings: { panelMode: 'surface' },
+    }), 'mp1')!;
+    expect(s.active).toBe(true);
+    // 对照：renderMode=surface 的展签在 surface 全局下应 inactive（贴片层 owns）
+    const off = byId(buildOverlaySpecs({
+      manifestPanels: [manifestPanel({ component: 'sign', renderMode: 'surface' })] as never,
+      overlaySettings: { panelMode: 'surface' },
+    }), 'mp1')!;
+    expect(off.active).toBe(false);
   });
 
   it('卡片只有 overlay 一条路 ⇒ 恒 active，且 kind/尺寸/避让参数从卡片与注册表落成', () => {

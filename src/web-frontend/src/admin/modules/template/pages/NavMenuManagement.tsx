@@ -85,6 +85,14 @@ export const NavMenuManagement: React.FC = () => {
   // 阶段 4：菜单级引擎版本绑定 —— 仅列 status=stable 的版本（§3.12.6）
   const [engines, setEngines] = useState<RenderEngineRecord[]>([]);
   const [engineKey, setEngineKey] = useState<string>('');
+  const [fxProfiles, setFxProfiles] = useState<{ key: string; name: string; version: number }[]>([]);
+  useEffect(() => {
+    let alive = true;
+    apiFetch('/system/effects/profiles')
+      .then((d: any) => { if (alive) setFxProfiles(d?.items || []); })
+      .catch(() => { /* 档案接口不可用不影响菜单编辑 */ });
+    return () => { alive = false; };
+  }, []);
   const [viewerParams, setViewerParams] = useState<ViewerParams>({});
   const [form] = Form.useForm();
   // 获取列表
@@ -160,6 +168,10 @@ export const NavMenuManagement: React.FC = () => {
         engine_key: re?.engine_key || undefined,
         engine_version: re?.version || undefined,
         engine_viewer_path: re?.viewer_path || '',
+        effects_profile:
+          ((menu?.config as any)?.effects?.profile)
+          || ((menu?.config as any)?.render_engine?.effects?.profile)
+          || undefined,
         // ★ 2026-08-06 修复：响应拦截器 transformKeys 递归把后端所有 snake_case 转 camelCase，
         //   所以 menu 的字段全用 camelCase（label_zh 也是 Form.Item 的 name，与 menu.label.zh 一致）
         label_zh: menu.label?.zh || '',
@@ -305,6 +317,9 @@ export const NavMenuManagement: React.FC = () => {
         // 显式置空：写入 null 占位，下面的「保留旧 config」循环才不会把老值又搬回来
         configDraft.render_engine = null;
       }
+      // L1-L4 特效档案（菜单级覆盖；留空=跟随引擎默认）
+      if (values.effects_profile) configDraft.effects = { profile: values.effects_profile };
+      else configDraft.effects = null;
 
       // 菜单级引擎属性覆盖（config.viewer_params）
       configDraft.viewer_params = viewerParams && Object.keys(viewerParams).length > 0 ? viewerParams : undefined;
@@ -320,6 +335,7 @@ export const NavMenuManagement: React.FC = () => {
       }
       // 清理占位 null（render_engine 解绑后不应留下空键）
       if (configDraft.render_engine === null) delete configDraft.render_engine;
+      if (configDraft.effects === null) delete configDraft.effects;
       if (configDraft.viewer_params === undefined) delete configDraft.viewer_params;
 
       if (Object.keys(configDraft).length > 0) {
@@ -1028,6 +1044,18 @@ export const NavMenuManagement: React.FC = () => {
                       ]}
                     >
                       <Input placeholder={tf('通常留空，由版本表自动解析（兜底场景：自定义外部引擎）')} />
+                    </Form.Item>
+
+                    <Form.Item
+                      name="effects_profile"
+                      label={tf('L1-L4 特效档案（菜单级）')}
+                      tooltip={tf('留空 = 跟随引擎默认；选择后覆盖该菜单下所有模型。解析顺序：模型 > 菜单 > 引擎 > 内置。')}
+                    >
+                      <Select
+                        allowClear
+                        placeholder={tf('留空 = 跟随引擎默认')}
+                        options={fxProfiles.map((p) => ({ value: p.key, label: `${p.name} (${p.key}@${p.version})` }))}
+                      />
                     </Form.Item>
 
                     <div style={{ marginTop: 16 }}>

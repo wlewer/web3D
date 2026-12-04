@@ -181,6 +181,8 @@ interface Params {
    */
   hostReady: boolean;
   instances: SceneInstance[];
+  /** ★ 编辑器隐藏集（只影响本机渲染/拾取，不进文档） */
+  hiddenIds?: ReadonlySet<string>;
   /**
    * ★ 拖拽归属（任务#5 配套，2026-10-29）：该实例正被手拖（Gizmo / Alt 本体直拖）时，
    *   本 hook 的 doc→对象变换回写必须跳过它——拖拽期对象是唯一真源，
@@ -247,8 +249,10 @@ export function useViewerHostReady(viewerRef: React.RefObject<Base3DViewerRef>):
   return ready;
 }
 
-export function useSceneInstances({ viewerRef, hostReady, instances, isTransformOwner, onModelMetrics, onError, onPivotFix }: Params): SceneInstancesApi {
+export function useSceneInstances({ viewerRef, hostReady, instances, hiddenIds, isTransformOwner, onModelMetrics, onError, onPivotFix }: Params): SceneInstancesApi {
   const entriesRef = useRef<Map<string, MountedEntry>>(new Map());
+  const hiddenRef = useRef<ReadonlySet<string>>(hiddenIds ?? new Set());
+  hiddenRef.current = hiddenIds ?? new Set();
   /** 在途加载的实例 id（防止 effect 重入导致同一实例被加载两次） */
   const inflightRef = useRef<Set<string>>(new Set());
   /**
@@ -266,6 +270,11 @@ export function useSceneInstances({ viewerRef, hostReady, instances, isTransform
   instancesRef.current = instances;
 
   const [status, setStatus] = useState<Record<string, 'loading' | 'ready' | 'error'>>({});
+  /** 隐藏集变化：已挂载对象逐个同步 visible（不卸载、不重建，取消隐藏立即可见） */
+  useEffect(() => {
+    const hidden = hiddenIds ?? new Set<string>();
+    for (const [id, entry] of entriesRef.current) entry.obj.visible = !hidden.has(id);
+  }, [hiddenIds]);
   // 回调存入 ref，避免因回调变化触发整轮重挂载
   const cbRef = useRef({ onModelMetrics, onError, onPivotFix });
   cbRef.current = { onModelMetrics, onError, onPivotFix };
@@ -439,6 +448,8 @@ export function useSceneInstances({ viewerRef, hostReady, instances, isTransform
           host.add(wrapper);
           entriesRef.current.set(instanceId, { obj: wrapper, content, family, inner, pivotApplied: false });
           mounted = entriesRef.current.get(instanceId) ?? null;
+          // ★ 隐藏集只影响本机渲染：挂载时立刻对齐（含「加载完成前就被隐藏」）
+          wrapper.visible = !hiddenRef.current.has(instanceId);
           // 摆放写到 wrapper（无基准复合——基准已在内层内容节点上）
           const placed = instancesRef.current.find((it) => it.instanceId === instanceId) ?? useInst;
           applyTransform(wrapper, placed.transform, null);

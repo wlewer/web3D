@@ -1,7 +1,11 @@
 import { adminFetch } from '@/admin/core/utils/adminFetch';
-import type { DevItem, FeatureStatus, FeatureSyncResult, Project, Stats, Tag } from './types';
+import type {
+  ChangeGateDetail, ChangeGateItem, ChangeGateSummary, DevItem, FeatureStatus,
+  FeatureSyncResult, Project, Stats, Tag,
+} from './types';
 
 const base = '/dev-knowledge';
+const gateBase = '/system/change-gate';
 
 export const devKnowledgeApi = {
   projects: () => adminFetch<{ projects: Project[] }>(`${base}/projects`),
@@ -39,4 +43,34 @@ export const devKnowledgeApi = {
     adminFetch<{ id: string }>(`${base}/items/${id}/comments`, { method: 'POST', body: JSON.stringify({ content }) }),
   deleteItem: (id: string) => adminFetch<{ ok: boolean }>(`${base}/items/${id}`, { method: 'DELETE' }),
   stats: (projectId: string) => adminFetch<Stats>(`${base}/stats?project_id=${encodeURIComponent(projectId)}`),
+};
+
+export interface ChangeGateQuery {
+  status?: string;
+  tier?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const changeGateApi = {
+  changes: (params: ChangeGateQuery = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== '' && value !== undefined) query.set(key, String(value));
+    });
+    return adminFetch<{ items: ChangeGateItem[]; total: number }>(
+      `${gateBase}/changes?${query.toString()}`,
+    );
+  },
+  change: (id: string) => adminFetch<ChangeGateDetail>(`${gateBase}/changes/${encodeURIComponent(id)}`),
+  summary: () => adminFetch<ChangeGateSummary>(`${gateBase}/summary`),
+  sync: (body: { dry_run?: boolean; limit?: number } = {}) =>
+    adminFetch<Record<string, unknown>>(`${gateBase}/sync`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  link: (id: string, devItemId: string) =>
+    adminFetch<{ ok: boolean }>(`${gateBase}/changes/${encodeURIComponent(id)}/link`, {
+      method: 'POST', body: JSON.stringify({ dev_item_id: devItemId }),
+    }),
 };

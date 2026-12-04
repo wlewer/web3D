@@ -22,13 +22,16 @@ from app.api.v1 import auth, users, models, templates, generation, experimental,
 from app.api.v1 import render_engines as render_engines_router
 from app.api.v1 import official_repos as official_repos_router
 from app.api.v1 import audit_logs as audit_logs_router
+from app.services import component_tech_docs as _component_tech_docs
 from sqlalchemy import text as sa_text
 from app.api.v1 import settings as settings_router
+from app.api.v1 import effects as effects_router
 from app.api.v1 import system as system_router
 from app.api.v1 import platform_health as platform_health_router
 from app.api.v1 import db_migrate as db_migrate_router
 from app.api.v1 import ops as ops_router
 from app.api.v1 import dev_knowledge as dev_knowledge_router
+from app.api.v1 import change_gate as change_gate_router
 from app.api.v1 import preview as preview_router
 from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
@@ -132,7 +135,9 @@ class SelectiveGZipMiddleware:
     另外：压缩后若反而更大（极小文件），则原样透传。
     """
 
-    _GZIP_PATH_PREFIXES = ('/app/',)
+    # ★ 2026-11-21：API JSON 也压缩（/api/v1/models/public 221KB → 实测约 30KB）；
+    #   非 JSON（SSE/二进制下载）在响应头阶段再放行，绝不压。
+    _GZIP_PATH_PREFIXES = ('/app/', '/api/')
     _GZIP_EXTS = {'.js', '.mjs', '.css', '.html', '.htm', '.json', '.svg', '.txt', '.xml', '.md'}
 
     def __init__(self, app, minimum_size: int = 1024, compresslevel: int = 6):
@@ -145,7 +150,8 @@ class SelectiveGZipMiddleware:
         path = scope.get('path') or ''
         if not any(path.startswith(p) for p in cls._GZIP_PATH_PREFIXES):
             return False
-        if os.path.splitext(path)[1].lower() not in cls._GZIP_EXTS:
+        # /app/ 静态仍按扩展名门禁；/api/ 的 JSON 无扩展名，改由响应 content-type 判定
+        if path.startswith('/app/') and os.path.splitext(path)[1].lower() not in cls._GZIP_EXTS:
             return False
         try:
             from starlette.datastructures import Headers as _H
@@ -165,6 +171,7 @@ class SelectiveGZipMiddleware:
         pending_start = {}
         chunks = []
         active = False
+        api_json_only = (scope.get('path') or '').startswith('/api/')
 
         async def wrapped_send(message):
             nonlocal active
@@ -177,6 +184,13 @@ class SelectiveGZipMiddleware:
                     and not hdrs.get('content-encoding')
                     and not hdrs.get('content-range')
                 ):
+                    if api_json_only:
+                        _ct = (hdrs.get('content-type') or '').lower()
+                        if not _ct.startswith('application/json'):
+                            # SSE / 文件下载 / 二进制：绝不压缩
+                            active = False
+                            await send(message)
+                            return
                     active = True
                     pending_start.clear()
                     pending_start.update(message)
@@ -450,6 +464,7 @@ def create_application() -> FastAPI:
     # 运维中心（任务管理 / 运维管理：定时任务 + 一键打包 + 迁移/数据库状态）
     application.include_router(ops_router.router, prefix="/api/v1", tags=["运维中心"])
     application.include_router(dev_knowledge_router.router, prefix="/api/v1", tags=["开发经验与规范"])
+    application.include_router(change_gate_router.router, prefix="/api/v1", tags=["变更闸门"])
 
     # 审计日志路由（仪表盘最近活动）
     application.include_router(audit_logs_router.router, prefix="/api/v1/audit-logs", tags=["审计日志"])
@@ -498,6 +513,8 @@ def create_application() -> FastAPI:
     # 开源技术雷达（GitHub 3D/4D 前沿仓库 + 依赖版本追踪）
     from app.api.v1 import tech_radar as tech_radar_router
     application.include_router(tech_radar_router.router, prefix="/api/v1", tags=["开源技术雷达"])
+    # L1-L4 视觉特效档案（只读解析；viewer m38 消费）
+    application.include_router(effects_router.router, prefix="/api/v1", tags=["视觉特效"])
 
     # 智能体自我成长（经验库 / 改进提案 / 知识缺口）
     from app.api.v1 import agent_growth as agent_growth_router
@@ -953,6 +970,22 @@ def create_application() -> FastAPI:
         except Exception as e:
             logger.warning(f"Failed to seed admin user: {e}")
 
+        # 4.1 自动灌入后台菜单种子（nav_menus 为空时）
+        #    新开发者拉仓库启动即拥有完整后台侧栏，无需手动执行 migrations/seed_*.py。
+        #    各脚本自带幂等检查（scope='admin' 已有数据则跳过），失败不致命。
+        #    backend/database 不是 Python 包，按文件路径加载。
+        try:
+            import importlib.util
+            from pathlib import Path as _P
+            _migrations = _P(__file__).resolve().parent.parent / "database" / "migrations"
+            for _seed_file in ("seed_admin_menus.py", "seed_ai_admin_menu.py"):
+                _spec = importlib.util.spec_from_file_location(_seed_file[:-3], _migrations / _seed_file)
+                _mod = importlib.util.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                await _mod.seed()
+        except Exception as e:
+            logger.warning(f"Failed to seed admin menus: {e}")
+
         # 5. 可选：开箱即用数据自同步（AUTO_MIGRATE_SEED）
         #    部署时若挂载了开发机导出的 seed SQLite（如 /app/seed/web3d.db），
         #    且本服务目标库为 PostgreSQL，则在后台自动把开发数据同步进客户库，
@@ -1042,6 +1075,14 @@ def create_application() -> FastAPI:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[llm_models] 补列失败（忽略）: {e}")
 
+    # 组件技术档案：幂等补列 + 内置种子（后台「组件」页展开行展示；只填空档案，不覆盖编辑）
+    @application.on_event("startup")
+    async def _ensure_component_tech_docs():
+        try:
+            await asyncio.to_thread(_component_tech_docs.ensure_schema)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[components] 技术档案初始化失败（忽略）: {e}")
+
     # 开源技术雷达：启动后补一次 + 每 6 小时自动刷新（失败只记日志，不影响启动/服务）
     _tech_radar_task = {"task": None}
 
@@ -1093,6 +1134,24 @@ def create_application() -> FastAPI:
         try:
             from app.services import ops_center as _ops
             _ops.stop_scheduler()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 开发库定时备份：每天 9/21 点各一次；启动时距上次备份超 12h 立即补备；保留 7 天
+    @application.on_event("startup")
+    async def _boot_db_backup():
+        try:
+            from app.services import db_backup as _bak
+            ok = _bak.start_scheduler()
+            logger.info("[db-backup] 调度器启动：%s", ok)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[db-backup] 调度器启动失败（忽略）: {e}")
+
+    @application.on_event("shutdown")
+    async def _stop_db_backup():
+        try:
+            from app.services import db_backup as _bak
+            _bak.stop_scheduler()
         except Exception:  # noqa: BLE001
             pass
 

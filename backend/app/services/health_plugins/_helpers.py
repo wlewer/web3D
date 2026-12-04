@@ -60,13 +60,21 @@ def asset_issue_for(name: str, field: str, path, severity: str = "high") -> list
     return []
 
 
-def collision_issue_for(name: str, url: str, col: dict) -> list:
+def collision_issue_for(name: str, url: str, col: dict, canonical_url: str = "") -> list:
     """★ 纯函数（可单测）：给定"标记有碰撞体"的 metadata.collision，判断产物是否**真的可用**。
       · has_collision=true 但 url 缺失/不可解析 → high（无法核对，绝不假绿）
-      · scene.voxel.json/bin 不在盘上 → high（前端 ?collision 404 / 走不动）
+      · scene.voxel.json/bin 不在盘上：
+          - 若模型目录（canonical_url）里有产物 → medium「地址过期」（可复审回填，不用重建）
+          - 若已人工决策「仅标注不可行走」(walk_disabled) → low（不影响标注，重建才恢复行走）
+          - 否则 → high（前端 ?collision 404 / 走不动）
       · 产物存在但为 0 字节 → high（半成品/写盘中断）
       · walk_ok=false → medium（生成了但行走自检不达标，需重建）
-    只读比对，不重建、不删产物。"""
+    只读比对，不重建、不删产物。
+
+    ★ 2026-11-23（用户实锤：一批「标记有碰撞体但产物缺失」的高危，实际产物在别的目录）：
+      旧版只按 metadata.url 找文件，而 LOD 升级搬家后 url 没回填 ⇒ 一律报 high。
+      现区分"地址过期"（medium，指到真实产物）与"真的没有"（high），避免长期红灯麻木。
+    """
     out = []
     p = static_rel(url)
     if p is None:
@@ -77,6 +85,21 @@ def collision_issue_for(name: str, url: str, col: dict) -> list:
     js, bn = d / "scene.voxel.json", d / "scene.voxel.bin"
     missing = [x.name for x in (js, bn) if not x.is_file()]
     if missing:
+        # ① 地址过期：metadata.url 指错目录，但模型自己的规范化目录里有产物
+        if canonical_url:
+            cp = static_rel(canonical_url)
+            cd = (cp.parent if cp and cp.suffix else cp)
+            if cd is not None and (cd / "scene.voxel.json").is_file() and (cd / "scene.voxel.bin").is_file():
+                return [{"kind": "collision_url_stale", "severity": "medium", "subject": name,
+                         "detail": f"metadata 里的碰撞体地址过期（{d.name} 无产物），实际产物在 {cd.name}"
+                                   f"⇒ 行走可用；复审回填地址即可，无需重建"}]
+        # ② 已决策「仅标注不可行走」：产物缺失不影响标注，不是故障
+        _wd = col.get("walk_disabled")
+        if isinstance(_wd, dict) and _wd.get("reason"):
+            return [{"kind": "collision_product_missing_annotation_only", "severity": "low",
+                     "subject": name,
+                     "detail": f"已决策仅标注不可行走（{str(_wd.get('reason'))[:60]}）；产物不在盘上"
+                               f"（{d.name}/{'、'.join(missing)}），不影响标注；如需行走再重建"}]
         return [{"kind": "collision_product_missing", "severity": "high", "subject": name,
                  "detail": f"标记有碰撞体但产物缺失（{d.name}/{'、'.join(missing)}）"
                            f"⇒ 前端 ?collision 会 404 / 进得去走不了，需重建"}]

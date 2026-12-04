@@ -11,6 +11,7 @@ SuperSplat 模型下载/转换服务（优化版）
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -309,24 +310,48 @@ def _infer_files_from_meta(meta: dict) -> list[str]:
 
 
 def _find_splat_transform() -> str:
-    """查找 splat-transform 的可执行文件路径（兼容 PATH 和 npm 全局路径）"""
-    # 1. 从 PATH 查找
+    """查找 splat-transform 的可执行文件路径（兼容 PATH 和 npm 全局路径）。
+
+    ★ 2026-11-08 修复：必须**优先 .CMD/.exe**。npm 同时会生成一个无扩展名的
+    POSIX 脚本（给 Git Bash 用），Windows 上 `shutil.which("splat-transform")`
+    有时会返回它，subprocess 直接执行会 FileNotFoundError ⇒ 界面误报“未安装”。
+    另外 npm 可能装在两个前缀（Roaming
+pm 与 npm config prefix），都要覆盖。
+    """
+    candidates = []
+    # 1. PATH 里优先可执行后缀
+    for name in ("splat-transform.cmd", "splat-transform.exe", "splat-transform.bat"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    # 2. 常见 npm 全局前缀（用户级 + 本项目机器上的 npm-global）
+    home = os.path.expanduser("~")
+    for base in (
+        os.path.join(home, "AppData", "Roaming", "npm"),
+        os.path.join(home, "AppData", "Local", "npm-global"),
+    ):
+        for name in ("splat-transform.cmd", "splat-transform.exe"):
+            p = os.path.join(base, name)
+            if os.path.isfile(p):
+                candidates.append(p)
+    # 3. 兜底：PATH 上的无后缀/POSIX 版本（非 Windows 或用户手工安装）
     found = shutil.which("splat-transform")
     if found:
-        return found
-    found = shutil.which("splat-transform.cmd")
-    if found:
-        return found
-    # 2. npm 全局安装路径
-    npm_cmd = os.path.join(os.path.expanduser("~"), "AppData", "Roaming", "npm", "splat-transform.cmd")
-    if os.path.exists(npm_cmd):
-        return npm_cmd
-    # 3. 最后尝试
-    return "splat-transform"
+        candidates.append(found)
+    for c in candidates:
+        # Windows 下只接受可被 subprocess 直接执行的形态
+        if os.name != "nt" or c.lower().endswith((".cmd", ".exe", ".bat")):
+            return c
+    return candidates[0] if candidates else "splat-transform"
 
 
 def check_splat_transform() -> tuple[bool, str]:
-    """检查 splat-transform 是否可用，返回 (可用, 版本/错误信息)"""
+    """检查 splat-transform 是否可用，返回 (可用, 版本/错误信息)。
+
+    ★ 2026-11-08：返回值改为**真实版本号**（如 "v3.12.0"），并在低于 3.11 时附提示 ——
+    SOG meta v3（SuperSplat 新导出格式）需要 ≥3.11；旧版只会在转换时报
+    "Unsupported SOG meta version: 3"，此前被 GBK 解码错误吞成 "exit code 1"。
+    """
     try:
         splat_bin = _find_splat_transform()
         result = subprocess.run(
@@ -334,7 +359,15 @@ def check_splat_transform() -> tuple[bool, str]:
             capture_output=True, text=True, timeout=15,
         )
         if result.returncode == 0:
-            return True, result.stdout.strip()
+            # 版本行既可能走 stdout 也可能走 stderr（splat-transform 不同版本不一致）
+            ver = ((result.stdout or "") + (result.stderr or "")).strip()
+            # 解析 "splat-transform v3.12.0 (...)" → (3,12,0)；低于 3.11 明确提示（SOG v3 需要）
+            m = re.search(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", ver)
+            if m:
+                major, minor = int(m.group(1)), int(m.group(2))
+                if (major, minor) < (3, 11):
+                    return True, f"{ver} ⚠ 旧版本（<3.11 不支持 SOG v3，请升级：npm i -g @playcanvas/splat-transform@latest）"
+            return True, ver
         else:
             return False, result.stderr.strip() or f"exit code {result.returncode}"
     except FileNotFoundError:
@@ -828,8 +861,10 @@ async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
         task = await session.get(SuperSplatTask, task_id)
         if not task:
             return {"success": False, "message": "任务不存在"}
-        if task.status != "downloaded":
-            return {"success": False, "message": f"任务状态为 {task.status}，无法转换"}
+        # ★ 2026-11-08：允许 partial 重试转换 —— partial 的语义是「分片已下载完、仅 PLY 这一步失败」
+        #   （例如旧工具不认 SOG v3）。此前只放行 downloaded ⇒ 后台没有“重新转换”入口，用户只能重下。
+        if task.status not in ("downloaded", "partial"):
+            return {"success": False, "message": f"任务状态为 {task.status}，无法转换（仅 downloaded/partial 可转）"}
 
         try:
             model_dir = Path(str(task.output_dir)) if task.output_dir else None
@@ -851,7 +886,7 @@ async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
             await _update(session, task, "converting", 10, "正在转换为 PLY 格式...")
 
             ply_path = model_dir / "output.ply"
-            converted = await _run_splat_transform(meta_path, ply_path)
+            converted, conv_err = await _run_splat_transform(meta_path, ply_path)
 
             # 文件记录
             file_record = [
@@ -869,6 +904,7 @@ async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
                 task.ply_path = str(ply_path)
                 task.status = "completed"
                 task.progress = 100
+                task.error_detail = None      # 成功即清掉上一次失败原因（避免界面仍显示旧错误）
                 task.message = (
                     f"完成: {gaussian_count:,} 高斯点 | "
                     f"分片 {downloaded_ok}/{downloaded_ok} | "
@@ -882,11 +918,19 @@ async def execute_conversion(db: AsyncSession, task_id: str) -> dict:
             else:
                 task.status = "partial"
                 task.progress = 100
-                task.message = f"完成: {gaussian_count:,} 高斯点 | PLY 转换失败，可重试"
+                _hint = ""
+                _elow = (conv_err or "").lower()
+                if "unsupported sog meta version" in _elow:
+                    _hint = "（当前 splat-transform 不支持该 SOG 版本，请升级工具后重试转换）"
+                elif "no such file" in _elow or "404" in _elow or "enoent" in _elow:
+                    _hint = "（下载的分片不完整，请先重试下载）"
+                task.message = (f"完成: {gaussian_count:,} 高斯点 | PLY 转换失败{_hint or '，可重试'}")
+                # ★ 如实留痕：把工具 stderr 落库，界面“查看错误详情”才能看到真因
+                task.error_detail = (conv_err or "")[:2000] or None
                 task.file_list = file_record
                 await session.commit()
-                logger.warning(f"PLY 转换失败: {task.model_id}")
-                return {"success": False, "message": "PLY 转换失败，请检查环境或重试"}
+                logger.warning(f"PLY 转换失败: {task.model_id} :: {(conv_err or '')[:300]}")
+                return {"success": False, "message": (conv_err or "PLY 转换失败，请检查环境或重试")[:200]}
 
         except Exception as e:
             logger.exception(f"转换异常: {task.model_id}")
@@ -907,30 +951,47 @@ async def _update(session, task, status: str, progress: int, message: str):
     await asyncio.sleep(0.01)
 
 
-async def _run_splat_transform(meta_path: Path, ply_path: Path) -> bool:
-    """运行 splat-transform 转换 meta.json → output.ply（同步调用，避免Windows asyncio子进程问题）"""
+async def _run_splat_transform(meta_path: Path, ply_path: Path) -> tuple[bool, str]:
+    """运行 splat-transform 转换 meta.json → output.ply。
+
+    返回 (成功, 错误原因)。错误原因用于落库/界面展示（此前只写日志 ⇒ 用户只能看到
+    “PLY 转换失败”四个字，无法判断是工具版本旧还是上游分片缺失）。
+    同步调用以避免 Windows asyncio 子进程问题。
+    两个流都收（部分版本的报错走 stdout：例如 "Unsupported SOG meta version"）。
+    """
     try:
         import subprocess
         splat_bin = _find_splat_transform()
         result = subprocess.run(
-            [splat_bin, str(meta_path), str(ply_path), "-w"],
-            capture_output=True, text=True, timeout=600,
+            # ★ 2026-12-01：必须加 --ply-logit-opacity。splat-transform 3.12 对 SOG v3
+            #   （含 opacity>1）默认写 opacity_linear，viewer26 的 PlayCanvas 2.20.6
+            #   只认 opacity ⇒ GSplatResource.updateColorData 读 undefined 崩掉 = 黑屏。
+            #   加该参数强制写标准 logit（>1 部分钳到 1），与引擎/其它工具兼容。
+            [splat_bin, str(meta_path), str(ply_path), "-w", "--ply-logit-opacity"],
+            # ★ 2026-11-08：必须显式 utf-8 —— Windows 默认按 GBK 解码子进程输出，
+            #   splat-transform 的进度/报错含 UTF-8 字符，会让读取线程抛 UnicodeDecodeError，
+            #   结果 stdout/stderr 全空 ⇒ 界面只剩“PLY 转换失败”，真实原因（如 SOG v3 不支持）丢失。
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
         )
         if result.returncode == 0 and ply_path.exists():
             size = ply_path.stat().st_size / (1024 * 1024)
             logger.info(f"PLY 转换成功: {ply_path} ({size:.1f}MB)")
-            return True
+            return True, ""
 
-        err = result.stderr[:200] if result.stderr else f"exit code {result.returncode}"
+        out = (result.stdout or "") + chr(10) + (result.stderr or "")
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        # 优先挑带 Error/✗ 的行，否则给尾部几行
+        picked = [ln for ln in lines if ("Error" in ln or "✗" in ln)] or lines[-4:]
+        err = " | ".join(picked)[:800] or f"exit code {result.returncode}"
         logger.error(f"PLY 转换失败: {err}")
-        return False
+        return False, err
 
     except subprocess.TimeoutExpired:
         logger.error("PLY 转换超时 (>10min)")
-        return False
+        return False, "转换超时（>10 分钟）"
     except Exception as e:
         logger.exception(f"PLY 转换异常: {e}")
-        return False
+        return False, f"{type(e).__name__}: {e}"
 
 
 async def delete_model_files(model_id: str, db: AsyncSession) -> bool:

@@ -46,6 +46,8 @@ export interface SplatModelInfo {
   downloaded_files?: number | null; imported?: boolean;
   /** 元数据格式：lod ⇒ lod-meta.json；sog ⇒ model.sog 单文件（引擎 SogBundleParser 原生支持）；splat ⇒ model.splat；缺省/standard ⇒ meta.json */
   format_kind?: 'standard' | 'lod' | 'sog' | 'splat' | null;
+  /** meta.json 的 version（后端落库读出）；>=3 为 SuperSplat 新 SOG，当前预览引擎不支持 */
+  meta_version?: number | null;
 }
 interface UnifiedSplatPreviewProps {
   visible: boolean; model: SplatModelInfo | null;
@@ -115,6 +117,9 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
 
   const plyUrl = useMemo(() => getPlyUrl(model?.ply_path, model?.output_dir), [model]);
   const hasPly = !!model?.ply_path;
+  // ★ 2026-12-01：SOG meta v3 已由 viewer26 支持（11-21 起版本判定 >=2 走 codebook）。
+  //   v3 的 meta.json + webp 通常只有 PLY 的 1/10（236MB→22MB），预览优先流式，黑屏等待数倍缩短。
+  const preferStream = Number(model?.meta_version || 0) >= 3;
 
   const viewerUrl = useMemo(() => {
     if (!plyUrl) return '';
@@ -126,10 +131,15 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
     //   ② LOD 流式还把 lodRangeMin=Max=lodLevels-1 锁单层（285万=190万L0+95万L1，
     //      只出 190万=67%）。两条路径都"半加载"。fullload=1 ⇒ 全层级 + splatBudget 生效；
     //   ③ budget=16 ⇒ 上限 1600万点，覆盖大模型。
-    //   ④ 已转换 output.ply 的任务直连 PLY（全量点数、与任务行"285.3万点"一致），
-    //     无 PLY（下载中/未转换）才回退 lod-meta/meta 流式渐进加载。
-    const q = 'ministats=true&fullload=1&budget=16';
-    if (hasPly) {
+    //   ④ 已转换 output.ply 的任务默认直连 PLY（全量点数、与任务行"285.3万点"一致）；
+    //      ★ v3 例外：优先 meta.json 流式（体积约 1/10），无 PLY 时也走流式。
+    // ★ 2026-12-01：不再传 ministats=true —— 左下角 Splats/Frame/GPU/VRAM 是调试统计，
+    //   不反映"是否真正出画"（解析失败时仍可能显示点数/显存），且会与页面自绘信息重叠。
+    //   预览健康度以首帧事件 + 画面像素为准（无 ministats 时引擎只在相机/数据变化时出帧）。
+    //   ★ 2026-12-01：带 noui=1 —— 弹框已有自己的复制/刷新/下载/全屏工具条；
+    //     隐藏 iframe 内重复的工具条与 v3 流式下出现的空时间轴（无动画也显示播放/进度 = 无效控件）。
+    const q = 'fullload=1&budget=16&noui=1';
+    if (hasPly && !preferStream) {
       return `${resolvedViewerBase}?content=${encodeURIComponent(plyUrl)}&${q}`;
     }
     // 流式加载：按任务格式选择入口文件
@@ -145,7 +155,7 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
       : '/meta.json';
     const streamUrl = plyUrl.replace('/output.ply', streamFile);
     return `${resolvedViewerBase}?content=${encodeURIComponent(streamUrl)}&${q}`;
-  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly]);
+  }, [plyUrl, resolvedViewerBase, model?.format_kind, hasPly, preferStream]);
 
   /** 发送 postMessage 到 iframe */
   const postMsg = useCallback((cmd: string) => {
@@ -441,17 +451,6 @@ export const UnifiedSplatPreview: React.FC<UnifiedSplatPreviewProps> = ({
               <Tooltip title={isFullscreen ? t.viewer.exitFullscreen : t.viewer.enterFullscreen}>
                 <Button type="text" size="small" icon={isFullscreen ? <CompressOutlined /> : <ExpandOutlined />} onClick={handleFullscreen} style={{ color: '#ccc' }} />
               </Tooltip>
-            </div>
-
-            {/* ===== 模型信息浮标 — 左下 ===== */}
-            <div style={{
-              position: 'absolute', bottom: 14, left: 10, padding: '5px 10px',
-              background: 'rgba(0,0,0,0.5)', borderRadius: 6, backdropFilter: 'blur(6px)',
-              zIndex: 100, fontSize: 11, color: '#aaa', lineHeight: 1.5, pointerEvents: 'none',
-            }}>
-              {model.gaussian_count && <div>{t.viewer.gaussianPoints}: {fmtNum(model.gaussian_count)}</div>}
-              {model.compressed_size && <div>{t.viewer.compressed}: {fmtSize(model.compressed_size)}</div>}
-              {model.ply_size && <div>PLY: {fmtSize(model.ply_size)}</div>}
             </div>
           </>
         ) : (

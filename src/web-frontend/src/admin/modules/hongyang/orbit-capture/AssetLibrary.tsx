@@ -285,7 +285,7 @@ function TrainPanel({ p, onLink, onUnlink, onEnrich }: { p: OcProfile; onLink?: 
     if (!tr?.modelUid || !onEnrich || !models.length) return;
     const patch = pickTrainEnrich(tr, models);
     if (Object.keys(patch).length) onEnrich(patch);
-  }, [models, tr?.modelUid, tr?.gauss, tr?.iters]);
+  }, [models, tr?.modelUid, tr?.gauss, tr?.iters, tr?.relOutliers]);
   const openLocal = () => {
     if (!tr?.modelUid) return;
     const content = buildApiUrl(`/static-models/opensplat/${tr.modelUid}.ply`);
@@ -329,7 +329,7 @@ function TrainPanel({ p, onLink, onUnlink, onEnrich }: { p: OcProfile; onLink?: 
             optionFilterProp="label"
             options={models.map((m) => ({
               value: m.uid,
-              label: `${m.name} · ${m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
+              label: `${m.name} · ${m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters ?? '—'}步 · ${Number(m.gaussian_count || 0).toLocaleString()}高斯`,
             }))}
             onChange={(uid) => { if (!uid) { onUnlink?.(); return; } const m = models.find((x) => x.uid === uid); if (m) onLink?.(m); }}
           />
@@ -393,7 +393,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
       modelUid: m.uid,
       importUid: m.meta?.import_package,
       frameTask: m.meta?.frame_source,
-      iters: m.meta?.train_iters ?? m.meta?.final_step ?? m.meta?.iters,
+      iters: m.meta?.final_step ?? m.meta?.train_iters ?? m.meta?.iters,
       gauss: m.gaussian_count,
       note: '手动从模型列表关联',
     });
@@ -409,7 +409,9 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const tr = selected.snapshot?.train;
     if (!tr) return;
     const next: OcProfileTrain = { ...tr, ...patch };
-    if (tr.gauss === next.gauss && tr.iters === next.iters) return;
+    const changed = Object.entries(patch)
+      .some(([k, v]) => (tr as unknown as Record<string, unknown>)[k] !== v);
+    if (!changed) return;
     const list = setProfileTrain(selected.id, next);
     setProfiles(list);
     const up = list.find((x) => x.id === selected.id);

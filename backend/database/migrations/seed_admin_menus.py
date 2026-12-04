@@ -110,12 +110,14 @@ async def seed():
                         id, parent_id, label, icon, route, page_title,
                         scope, menu_type, component_key, perms, terminal,
                         is_hidden, always_show, keep_alive, show_badge,
-                        route_params, sort_order, is_visible, auth_required, config
+                        route_params, sort_order, is_visible, auth_required, config,
+                        debug_enabled
                     ) VALUES (
                         :id, :parent_id, :label, :icon, :route, :page_title,
                         'admin', :menu_type, :component_key, :perms, 'web',
                         0, 0, 0, :show_badge,
-                        :route_params, :sort_order, 1, 0, '{}'
+                        :route_params, :sort_order, 1, 0, '{}',
+                        0
                     )
                 """), {
                     "id": id_map[route],

@@ -55,6 +55,12 @@ BUILTIN_MODEL_PROTECTION = {
 #                          只接受「索引|cpu」，'auto' 由本配置语义翻译为自适应探测，绝不直接传给
 #                          CLI（否则 CLI 报错）。★ 2026-10-11 实录：Iris Xe 核显 GPU(auto) 组装
 #                          13m13s 一次通过（TdrDelay=20 修正后），GPU 通道为本机稳定快车道。
+# ★ 2026-11-19：配置代际。v2 = keep_intermediates 默认关闭（成功即清理 _lod_tmp）
+# ★ 2026-11-20：v3 = 再次强制 keep_intermediates=False。
+#   v2 之后仍有库存在 true（面板开过/迁移前写入）⇒ 某厂车间转换后 _lod_tmp 残留 5.9GB。
+#   用户口径：中间件不是源文件，LOD 完整后必须自动清理；面板仍可显式再开。
+LOD_CFG_VERSION = 3
+
 BUILTIN_LOD_CONVERT_DEFAULTS = {
     "version": 1,
     "scale_split_enabled": False,
@@ -78,17 +84,22 @@ BUILTIN_LOD_CONVERT_DEFAULTS = {
     #                LOD 逐块 webp 栅格化为官方 GPU-only 特性；CPU/WARP 模式下调低可显著加速（代价略大体积）。
     "webp_effort": 4,
     # - keep_intermediates: 成功后是否保留 _lod_tmp 里的中间 PLY（归一化 + Morton 预排序 + 各粗档）。
-    #                默认 False = 现状（成功即整目录删除）。True 时下次重建直接跳过「SOG→PLY→Morton→抽稀」
-    #                这些 CPU 慢步（1449 万点实测约 35 分钟），只需重跑 GPU 组装那一步；
-    #                代价是磁盘占用按模型规模增长（丽水世界摄影量级约 8GB，中间产物是源点数的 float32 PLY）。
-    #                复用判定本就是按「文件存在 + 头部点数相符」走的（失败路径已在用），本开关只是让
-    #                成功路径也享受同一份复用，不改变任何产物内容。
-    "keep_intermediates": True,
+    #   ★ 2026-11-19（用户诉求：源文件已在、中间产物没必要占空间）：默认 **False** —— 成功即整目录删除。
+    #     置 True 仅用于排障/反复重建（代价：每模型数 GB~13GB；实测 8 个模型残留 60GB）。
+    "keep_intermediates": False,
+    "cfg_version": LOD_CFG_VERSION,
     # ★ 2026-11-04（用户诉求）：分块档位模板（面板页签二选一）
     #   safe   = 本机稳定/自动降档：64K/块、extent 2m、min 8K（本机 Intel 核显实测跑通；默认）
     #   official = 质量优先/官方：512K/块、extent 16m、min 8K（官方 --help 默认；块少、体积小，需好 GPU）
     #   自定义（面板直接改 chunk_count/extent/min）时置为 custom，后端不再套模板。
     "chunk_profile": "safe",
+    # ★ 2026-11-23（用户诉求「避免每个模型提交后都去自动转换，电脑扛不住几小时的 LOD 建造」）：
+    #   入库自动/手动 LOD 总开关。
+    #   True  = 自动：上传/替换/导入入库后，≥30MB 源照旧自动排分级 LOD 建造（历史行为）。
+    #   False = 手动（**新默认**）：入库只做廉价单级流式（SOG 转换/解包），
+    #           分钟~小时级的 LOD 建造一律等人工点「建造 LOD」（模型列表 / 上传向导第 3、4 步）。
+    #   客户端上传时传的 auto_lod 只表达「这一次要不要 LOD」，与本开关**都为真**才派发重通道。
+    "auto_lod_on_upload": False,
 }
 LOD_CONVERT_KEY = "lod_convert_defaults"
 
@@ -559,6 +570,15 @@ def _sanitize_lod_convert(value: Dict[str, Any]) -> Dict[str, Any]:
 
     out["scale_split_enabled"] = bool(out.get("scale_split_enabled", False))
     out["keep_intermediates"] = bool(out.get("keep_intermediates", False))
+    # ★ 2026-11-23：入库自动/手动 LOD 总开关（缺字段=内置默认 False=手动，脏值同样回退默认，
+    #   绝不因脏配置让上传悄悄走重通道——用户实锤「每个模型提交后都自动转换，电脑没法用了」）
+    out["auto_lod_on_upload"] = bool(out.get("auto_lod_on_upload", False))
+    # ★ 2026-11-20：cfg_version 也必须清洗——历史/手改配置若写成非数字，
+    #   下面 `int(value.get("cfg_version"))` 会直接 500，LOD 配置页整页打不开。
+    try:
+        out["cfg_version"] = int(out.get("cfg_version") or 1)
+    except (TypeError, ValueError):
+        out["cfg_version"] = 0      # 脏值按"最老代"处理 ⇒ 走一次迁移，落到当前版本
 
     for key, (lo, hi) in _LOD_INT_RANGES.items():
         try:
@@ -622,6 +642,12 @@ async def _load_lod_convert_defaults(db: AsyncSession) -> Dict[str, Any]:
         return dict(setting.value or BUILTIN_LOD_CONVERT_DEFAULTS)
 
     value = _sanitize_lod_convert(setting.value or {})
+    # ★ 2026-11-19 一次性迁移（用户实锤：8 个模型残留 60GB 中间产物）：
+    #   历史配置里 keep_intermediates=true 是"旧默认"，升级后第一次读取强制关一次；
+    #   迁移后写入 cfg_version，用户在面板显式开启仍会生效（不会反复覆盖）。
+    if int(value.get("cfg_version") or 1) < LOD_CFG_VERSION:
+        value["keep_intermediates"] = False
+        value["cfg_version"] = LOD_CFG_VERSION
     if (setting.value or {}) != value:
         setting.value = value
         setting.updated_at = datetime.utcnow()
@@ -666,7 +692,7 @@ async def update_lod_convert_defaults(
                      "chunk_count": int, "chunk_extent": float,
                      "lod_ratios": [float, ...], "iterations": int, "timeout_sec": int,
                      "lod_chunk_min": int, "webp_effort": int, "gpu_mode": "auto"|"cpu"|"<索引>",
-                     "keep_intermediates": bool}}
+                     "keep_intermediates": bool, "auto_lod_on_upload": bool}}
 
     非法值会被自动钳制 / 回退默认值，不会因脏配置导致转换任务失败。
     gpu_mode 仅接受 auto/cpu/数字索引，非法值回退 auto（绝不把非法串传给官方 CLI）。
@@ -693,6 +719,13 @@ async def update_lod_convert_defaults(
 
         await db.commit()
         await db.refresh(setting)
+        # ★ 2026-11-23：改了「自动/手动 LOD」开关必须立刻影响下一次入库——
+        #   auto_convert 有 30s TTL 缓存，这里显式失效，避免「面板已切手动，上传还在自动建 LOD」。
+        try:
+            from app.services.auto_convert import invalidate_auto_lod_policy
+            invalidate_auto_lod_policy()
+        except Exception as _pe:  # noqa: BLE001
+            logger.warning(f"LOD 开关缓存失效跳过（忽略）: {_pe}")
         logger.info(f"LOD convert defaults updated by {current_user.username}: {value}")
         return {"key": setting.key, "value": setting.value, "updated_at": str(setting.updated_at)}
     except HTTPException:

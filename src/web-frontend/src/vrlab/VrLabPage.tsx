@@ -1105,6 +1105,8 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           loadedRatio: number;
           /** 上次换档时刻（ms）：驻留时间内不重复换档，防来回跳 */
           lastSwitchAt?: number;
+          /** 该块 100% 档的高斯数（预算裁决用） */
+          count?: number;
           levelBytes?: Record<number, number>;
           loadedBytes: number;
         };
@@ -1128,7 +1130,7 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
             const b = (t.levels?.find((x) => Number(x.ratio) === l.ratio)?.bytes) ?? t.bytes ?? 0;
             if (b > 0) levelBytes[l.ratio] = b;
           }
-          return { url, name, box, worldBox, offset, loaded: false, levels, loadedRatio: 0, levelBytes, loadedBytes: 0 };
+          return { url, name, box, worldBox, offset, loaded: false, levels, loadedRatio: 0, levelBytes, loadedBytes: 0, count: Number((t as { count?: number }).count) || 0 };
         });
 
         // 遮挡剔除候选：只用"已加载且当前通过视锥"的块（少花 CPU）；由 HUD 间隙调用
@@ -1361,6 +1363,8 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
           const _v = new THREE.Vector3();
           const lastSeen = new Map<TileEntry, number>();
           let unloaded = 0;
+          /** 全局预算裁决统计（供 HUD/验证读取：window.__vrBudget） */
+          let budgetStats = { total: 0, budget: 0, demoted: 0, bind: false };
 
           /** 块的屏幕投影面积占比（0–1；未知盒返回 1 ⇒ 优先加载，fail-open） */
           const areaOf = (e: TileEntry): number => {
@@ -1468,6 +1472,50 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
               return Math.max(raw, down);
             };
 
+            /**
+             * ★ 全局 N 预算（2026-11-28 补）：瓦片是独立 SplatMesh，Spark 的 lodSplatCount 管不到它，
+             *   近景时所有驻留块都升到 100% ⇒ 参与高斯可达 4.8M（实测 1280×820 只有 14fps）。
+             *   这里按"总预算"裁决：超出就从**屏幕最小**的块开始逐级降档（100→50→25→12），
+             *   直到总量进入预算；升级尽量不吞掉近处细节（近处块屏幕大，最后才被降）。
+             */
+            const splatBudget = Math.max(
+              50_000,
+              Math.round((cfg.budget.lodSplatCount || 2_500_000) * (govLv?.lodSplatScale ?? 1)),
+            );
+            const countAt = (e: TileEntry, ratio: number) => Math.round((e.count ?? 0) * (ratio / 100));
+            const arbitrateRatios = (): Map<TileEntry, number> => {
+              const out = new Map<TileEntry, number>();
+              const vis = entries.filter((e) => e.loaded && e.mesh && visibleNow(e));
+              if (!vis.length || primeMode) { budgetStats = { total: 0, budget: splatBudget, demoted: 0, bind: false }; return out; }
+              let total = 0;
+              for (const e of vis) {
+                const r0 = Math.min(targetRatioOf(e), capRatio);
+                out.set(e, r0);
+                total += countAt(e, r0);
+              }
+              let demoted = 0;
+              const bind = total > splatBudget;
+              if (bind) {
+                const order = [...vis].sort((a, b) => screenPxOf(a) - screenPxOf(b));  // 屏幕最小的先降
+                for (const e of order) {
+                  if (total <= splatBudget) break;
+                  let r = out.get(e) ?? 100;
+                  const lower = e.levels.map((l) => l.ratio).filter((x) => x < r).sort((a, b) => b - a);
+                  for (const lv of lower) {
+                    if (total <= splatBudget) break;
+                    const before = countAt(e, r);
+                    const after = countAt(e, lv);
+                    total = total - before + after;
+                    out.set(e, lv);
+                    r = lv;
+                    demoted += 1;
+                  }
+                }
+              }
+              budgetStats = { total, budget: splatBudget, demoted, bind };
+              return out;
+            };
+
             const budget = Math.max(1, Math.round(knobsRef.current.streamMaxResident * residentScale));
             /**
              * 驻留预算有两种：**块数**（budget）与 **MB**（streamMaxResidentMB，>0 时优先）。
@@ -1482,6 +1530,8 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
               return s2;
             };
 
+            const arbitrated = arbitrateRatios();
+            try { (window as unknown as { __vrBudget?: unknown }).__vrBudget = budgetStats; } catch { /* ignore */ }
             // ① 已在场景里的块：屏幕像素跨档 → 换档（"远近清晰度"逐块生效的地方）
             //    ★ 两道防抖：滞回（降级要等块明显变小）+ 驻留（同块两次换档至少隔 lodDwellMs）
             //      否则相机轻微前后移动就会让档位反复跳，每次跳都要重新下载/解码 ⇒ 卡顿与闪烁。
@@ -1489,9 +1539,10 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
               if (!e.loaded || !e.mesh || queued.has(e)) continue;
               if (!visibleNow(e)) continue;
               // ★ Governor 降档时压低"允许的最高档"（降高斯数才是有效杠杆，见 governor.ts 注释）
-              const raw0 = targetRatioOf(e);
+              const raw0 = arbitrated.get(e) ?? targetRatioOf(e);
               const raw = Math.min(raw0, capRatio);
-              const want = applyLodHysteresis(e, raw);
+              // ★ 预算裁决的降档优先于屏幕滞回：否则滞回用 px 阈值把档位顶回 100%（实测：裁决降 83 级但画面仍 4.8M）
+              const want = raw < e.loadedRatio ? raw : applyLodHysteresis(e, raw);
               if (want === e.loadedRatio) continue;
               if (nowMs - (e.lastSwitchAt ?? 0) < knobsRef.current.lodDwellMs) continue;
               e.lastSwitchAt = nowMs;
@@ -1869,6 +1920,9 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
      *      - S4 的节流由 `minSortIntervalMs` 控制（含 Governor 合并规则）
      *   S5 混合：Spark 着色器内完成；可调项仅 maxStdDev/blur（来自 SPARK_QUALITY）
      */
+    /** 闭环调度用的帧时间窗口（自动模式） */
+    const frameWindow: number[] = [];
+    let lastGovAt = 0;
     const loop = () => {
       const now = performance.now();
       const dt = now - last;
@@ -1918,6 +1972,48 @@ export default function VrLabPage({ config }: LabPageProps = {}) {
         }
       }
       eng.probe?.tick(dt, { kept: tiles.kept, total: tiles.total });
+      /**
+       * ★ 2026-11-28：把 Governor 接到真实帧时间（此前只有 governorStep() 供脚本手动喂样本）
+       *   每 600ms 取最近 60 帧的 p90 → stepGovernor → 套用 pixelRatio/sortMs/lodSplatScale。
+       *   瓦片路径的预算与档位上限在 pump 里读 govStateRef，会自动跟着档位走。
+       */
+      if (cfg.auto) {
+        frameWindow.push(dt);
+        if (frameWindow.length > 60) frameWindow.shift();
+        if (now - lastGovAt > 600 && frameWindow.length >= 20) {
+          lastGovAt = now;
+          const sorted = [...frameWindow].sort((a, b) => a - b);
+          const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
+          const stepped = stepGovernor(
+            govStateRef.current,
+            { ...DEFAULT_GOV_CONFIG, targetFrameMs: cfg.targetFrameMs },
+            { p90Ms: p90 },
+            now,
+          );
+          // ★ 画质下限：不允许自动降到比 govMin 更差的档（默认 L2）
+          const floor = Math.max(0, Math.min(3, Math.round(knobsRef.current.govMin)));
+          if (stepped.state.level > floor) {
+            govStateRef.current = { ...stepped.state, level: floor };
+          } else {
+            govStateRef.current = stepped.state;
+          }
+          if (stepped.action !== 'none') {
+            const lv = GOV_LEVELS[stepped.state.level];
+            const sp = spark as unknown as { minSortIntervalMs?: number; lodSplatScale?: number };
+            if (lv) {
+              sp.minSortIntervalMs = mergeSortMs(cfg.budget.minSortIntervalMs, lv.sortMs);
+              if (cfg.enableLod) sp.lodSplatScale = lv.lodSplatScale;
+              // 像素比：档位越低分辨率越低（仅兜底；主杠杆是高斯数）
+              const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+              renderer.setPixelRatio(baseDpr * lv.pixelRatioScale);
+              if (rendererB) rendererB.setPixelRatio(baseDpr * lv.pixelRatioScale);
+            }
+            // 显示用**钳制后**的档位（实际生效的），而不是请求档位
+            setGov({ state: govStateRef.current, auto: cfg.auto, levelName: GOV_LEVELS[govStateRef.current.level]?.name ?? '', target: cfg.targetFrameMs });
+            try { (window as unknown as { __vrGov?: unknown }).__vrGov = { level: govStateRef.current.level, stepped: stepped.state.level, action: stepped.action, p90, floor }; } catch { /* ignore */ }
+          }
+        }
+      }
       eng.raf = requestAnimationFrame(loop);
     };
     eng.raf = requestAnimationFrame(loop);

@@ -1,0 +1,111 @@
+{
+  "schema": "web3d.official-integrations/v1",
+  "updatedAt": "2026-11-24",
+  "rules": [
+    "自研代码不写进官方源码树：子模块保持官方指针，自研放 mods/、外部页面或 npm 依赖层",
+    "每个官方集成点必须在此登记：官方来源/版本、自研扩展、守卫命令、文档、升级复核项",
+    "升级前先跑全部守卫建立基线；升级后跑同一守卫 + 该行的 upgradeCheck",
+    "版本单一真源：发布构建只认登记的版本（子模块旧副本仅作参考，禁止用于发布）",
+    "改动三处留档：代码注释 + 技术文档 + 守卫断言"
+  ],
+  "integrations": [
+    {
+      "id": "supersplat-editor",
+      "official": "playcanvas/supersplat",
+      "officialVersion": "3.7.0",
+      "path": "src/supersplat",
+      "deployed": "backend/static/supersplat",
+      "integration": "官方源码原样（子模块指针）；自研在外部页面",
+      "custom": [
+        "后台姿态校正工作台：ModelList「编辑」→ /admin/experimental/supersplat?model=&load= → 同源读 entity 姿态 → 回填 renderConfig.modelTransform",
+        "读取器依赖合并：@playcanvas/splat-transform 3.12.0（SOG meta v3 与 v2 同路径解码）"
+      ],
+      "guards": [
+        "guard:editor"
+      ],
+      "docs": [
+        "docs/03-技术文档/SuperSplat编辑器-姿态校正工作台与SOG-v3兼容-v1.0.md"
+      ],
+      "upgradeCheck": [
+        "?load=&filename= 导入仍可用，且 model 参数不透传给编辑器",
+        "window.scene.getElementsByType('splat') + entity.getLocalRotation().getEulerAngles() 契约仍在",
+        "构建依赖 @playcanvas/splat-transform >= 3.12.0（接受 meta version 2/3）"
+      ]
+    },
+    {
+      "id": "supersplat-viewer",
+      "official": "playcanvas/supersplat-viewer",
+      "officialVersion": "1.28.0 + web3d-custom",
+      "path": "src/supersplat-viewer",
+      "deployed": "backend/static/supersplat-viewer26",
+      "integration": "二开分支（mods 外挂）+ 部署目录",
+      "custom": [
+        "mods/m10–m38：四层揭幕、显形序/门控、姿态与标注、碰撞、后处理、冷启动等",
+        "index.html 的 mods 加载顺序与 _cb 缓存版本（VIEWER_VERSION 与 m15 _cb 同步）"
+      ],
+      "guards": [
+        "guard:showcase-ui",
+        "guard:effects-loop",
+        "guard:viewer-pick"
+      ],
+      "docs": [
+        "docs/04-开发文档/LOD路线微尘颗粒闭环设计-v1.0.md",
+        "docs/04-开发文档/全端统一viewer26四层渐进方案-v1.0.md"
+      ],
+      "upgradeCheck": [
+        "mods 脚本全部加载无 404，控制台零 ReferenceError",
+        "VIEWER_VERSION 与 index.html 的 m15 _cb 一致",
+        "四层链路：?wblodrad / ?wbglow / 海报揭幕 仍生效"
+      ]
+    },
+    {
+      "id": "splat-transform",
+      "official": "playcanvas/splat-transform",
+      "officialVersion": "npm 3.12.0（发布构建真源）",
+      "path": "src/splat-transform",
+      "deployed": "node_modules/@playcanvas/splat-transform",
+      "integration": "npm 依赖（子模块为参考源，禁止用于发布构建）",
+      "custom": [
+        "转换流水线与 LOD 输出参数（auto_convert / LOD 分块 / 碰撞源读取）",
+        "SOG meta 版本兼容：>=2（v3 已实测可读）"
+      ],
+      "guards": [
+        "guard:official"
+      ],
+      "docs": [
+        "docs/03-技术文档/资产转换流水线-SPZ到SOG与流式LOD.md"
+      ],
+      "upgradeCheck": [
+        "根 package.json 的 @playcanvas/splat-transform >= 3.12.0",
+        "转换后的 meta.json version 为 2 或 3，viewer 与编辑器均可读",
+        "LOD 输出仍为 lod-meta.json + 分块目录"
+      ],
+      "notes": "src/splat-transform 子模块停在上游 3.2.0，仅作对照；发布构建不得引用该目录"
+    },
+    {
+      "id": "playcanvas-engine",
+      "official": "playcanvas/engine",
+      "officialVersion": "2.23.3（随 viewer 包内联）",
+      "path": "backend/static/supersplat-viewer26/index.js",
+      "deployed": "backend/static/supersplat-viewer26/index.js",
+      "integration": "打包内联；自研通过 ShaderChunks 注入与 mods 扩展",
+      "custom": [
+        "m27：gsplatVS / gsplatHybridVS / gsplatPS 注入（径向门控、splat 缩小、硬颗粒、调色）",
+        "m14：SparkRenderer 材质注入（显形闸门/骨架色调）"
+      ],
+      "guards": [
+        "verify:v26-anchors",
+        "guard:effects-loop",
+        "guard:showcase-ui"
+      ],
+      "docs": [
+        "docs/04-开发文档/LOD路线微尘颗粒闭环设计-v1.0.md"
+      ],
+      "upgradeCheck": [
+        "GLSL 锚点：void main(void) { / clipCorner(corner, clr.w); / dot(gaussianUV, gaussianUV)",
+        "注入成功日志：glsl:gsplatVS / glsl:gsplatPS 均出现",
+        "L4 终态：filter=''、bloom 回到 settings.json 基线"
+      ]
+    }
+  ]
+}

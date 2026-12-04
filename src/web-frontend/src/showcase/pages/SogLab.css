@@ -1,0 +1,116 @@
+/*
+ * SOG 实验室卡片样式（仅 sg-grid-webp / sg-card-webp 一组）。
+ *
+ * ★ 2026-11-22 不能整包 import SuperSplatGalleryPage.css：
+ *   该文件同时定义了另一套 `.sg-modal-*`（position:relative / flex 布局），
+ *   会把 /showcase 的 ModelPreviewModal（fixed 全屏 iframe）覆盖成 0 高度、掉到页面下方，
+ *   表现为“打开模型不渲染 / 整页模糊”。
+ *   这里只复制卡片所需规则，模态框仍由 ShowcasePage.css 独占。
+ *
+ * 来源：pages/SuperSplat/SuperSplatGalleryPage.css（值保持逐字一致）。
+ */
+
+.sg-grid-webp {
+  display: grid;
+  grid-template-columns: repeat(var(--sg-columns, 4), 1fr);
+  gap: var(--sg-gap, 16px);
+  padding: 20px;
+}
+
+.sg-card-webp {
+  background: #12121a;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+  border: 1px solid rgba(255,255,255,0.06);
+  /* 必须 position:relative：overlay / detail-btn / 海报层都以它为定位锚点 */
+  position: relative;
+}
+.sg-card-webp:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 12px 32px rgba(0,0,0,0.5);
+  border-color: rgba(59,130,246,0.3);
+}
+.sg-card-webp:hover .sg-card-overlay {
+  background: linear-gradient(
+    to top,
+    rgba(0,0,0,0.98) 0%,
+    rgba(0,0,0,0.8) 30%,
+    rgba(0,0,0,0.4) 60%,
+    transparent 100%
+  );
+}
+
+.sg-card-iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  background: linear-gradient(135deg, #1a1a2e, #16213e);
+}
+
+/* 卡片底部叠层：标题 /「全屏预览」按钮都必须在海报(占位层 z=3)之上 */
+.sg-card-overlay {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  padding: 60px 12px 10px;
+  background: linear-gradient(
+    to top,
+    rgba(0,0,0,0.95) 0%,
+    rgba(0,0,0,0.7) 30%,
+    rgba(0,0,0,0.3) 60%,
+    transparent 100%
+  );
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+  transition: background 0.3s ease;
+}
+
+.sg-card-overlay-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+}
+
+.sg-card-detail-btn {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 24px 12px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  border: none;
+  color: #667eea;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: all 0.3s ease;
+  z-index: 5;
+  letter-spacing: 0.5px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+}
+.sg-card-webp:hover .sg-card-detail-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.sg-card-detail-btn:hover {
+  color: #8b9cf7;
+  background: linear-gradient(transparent, rgba(102, 126, 234, 0.4));
+}

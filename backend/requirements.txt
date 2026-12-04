@@ -12,7 +12,7 @@
 # ==================== 核心框架 ====================
 fastapi==0.109.0
 uvicorn[standard]==0.27.0
-python-multipart==0.0.6
+python-multipart==0.0.34
 python-dotenv==1.0.0
 
 # ==================== 数据库 ====================
@@ -50,7 +50,7 @@ redis[hiredis]>=5.0.0  # Redis客户端 + hiredis C解析器（TaskStore持久�
 # 状态：✅ 已安装 | Python 3.8+ | CPU/GPU通用
 trimesh[easy]==4.11.5          # 3D模型处理（统一版本）
 numpy>=1.26.0,<2.0.0           # 数值计算（Python 3.12兼容）
-Pillow==10.1.0                  # 图像处理
+Pillow==13.0.0               # 图像处理（2026-11-23 升：10.1 有 2 CRITICAL/13 HIGH，免登录海报上传解析不可信图片）
 opencv-python==4.9.0.80        # 计算机视觉
 rembg[gpu]>=2.0.55             # 背景移除（Python 3.12兼容）
 scikit-image>=0.22.0            # 图像处理算法（Python 3.12兼容）

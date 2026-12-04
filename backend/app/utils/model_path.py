@@ -189,6 +189,33 @@ def static_model_dir(stored_url: str) -> Optional[Path]:
     return get_models_root() / os.path.dirname(rel)
 
 
+def resolve_stream_base(model_url: str, stream_url: str):
+    """流式/LOD 产物的探盘基址：DB 已记录的流式入口优先，`model_url` 目录兜底。
+
+    ★ 为什么不能只看 model_url：部分模型的 model_url 指向**共享转换目录**
+      （如 converted/0fa2d803-.../meta.json），而自己的 lod-meta.json 在同名目录。
+      用共享目录探盘会把别人的产物当成自己的，public 接口据此改写 stream_url
+      ⇒ 打开看到的是另一个模型（实测丽水/刘祠堂/叁月陶艺/悟空 4 条黑屏）。
+    ★ 只在 stream_url 指向**真实存在的 meta.json / lod-meta.json** 时采用；
+      .ply 等旧值不参与，保持原"model_url 目录"语义，避免大面积改写。
+    ★ 返回的相对目录统一用百分号编码（与入库 URL 形态一致）：DB 里个别 row 存的是
+      未编码中文，直接拼进 URL 会被中间件/静态服务 404（实测 curl 未编码=404、编码=200）。
+    返回 (fs_dir, 编码相对目录 或 None, 来源 'stream'|'model'|None)。
+    """
+    s = (stream_url or "").strip()
+    if s.startswith("/static-models/") and s.rsplit("/", 1)[-1] in ("meta.json", "lod-meta.json"):
+        rel = urllib.parse.unquote(s[len("/static-models/"):]).replace("\\", "/").strip("/")
+        if rel and (get_models_root() / rel).is_file():
+            d = os.path.dirname(rel)
+            return get_models_root() / d, urllib.parse.quote(d, safe="/"), "stream"
+    m = (model_url or "").strip()
+    d = static_model_dir(m)
+    if d is None:
+        return None, None, None
+    rel = urllib.parse.unquote(m[len("/static-models/"):]).replace("\\", "/").strip("/")
+    return d, urllib.parse.quote(rel.rsplit("/", 1)[0] if "/" in rel else "", safe="/"), "model"
+
+
 def lod_bundle_bytes(model_dir) -> int:
     """分级流式（LOD）包的总字节数：lod-meta.json + 它自己声明的分块文件。
 

@@ -336,7 +336,10 @@ function GalleryHoverCard({
           onClick={() => onDetail(model)}
         >
           {model.thumbnail_url ? (
-            <img src={model.thumbnail_url} alt={model.name} loading="lazy" />
+            <>
+              <div className="poster-blurfill" style={{ backgroundImage: `url("${model.thumbnail_url}")` }} aria-hidden />
+              <img src={model.thumbnail_url} alt={model.name} loading="lazy" />
+            </>
           ) : (
             <div className="gallery-card-poster-fallback">
               <span className="gallery-card-poster-icon">📦</span>
@@ -684,12 +687,15 @@ function GalleryStreamCard({ model, autoPlay = false, readOnly = false, hideInte
       {/* 海报层：加载完成前盖在 iframe 上；镜头还原完成后再淡出露出 3D 内容 */}
       <div className={`gallery-stream-card__poster ${(isReady || hideInternalPoster) ? 'gallery-stream-card__poster--hidden' : ''}`}>
         {model.thumbnail_url ? (
-          <img
-            src={model.thumbnail_url}
-            alt={model.name}
-            className="gallery-stream-card__poster-img"
-            loading={autoPlay ? 'eager' : 'lazy'}
-          />
+          <>
+            <div className="poster-blurfill" style={{ backgroundImage: `url("${model.thumbnail_url}")` }} aria-hidden />
+            <img
+              src={model.thumbnail_url}
+              alt={model.name}
+              className="gallery-stream-card__poster-img"
+              loading={autoPlay ? 'eager' : 'lazy'}
+            />
+          </>
         ) : (
           <div className="gallery-stream-card__poster-icon">{posterIcon}</div>
         )}
@@ -1607,6 +1613,11 @@ export function GalleryPage({ pageConfig, menuEngine = null }: GalleryPageProps 
               {/* ★ 2026-09-23 无缝切换：src 用 posterUrl（预加载解码完成才切换），切换间隙由上一张撑住 */}
               {!detailError && (
                 <div className={`gallery-modal-poster ${isModalReady ? 'gallery-modal-poster--hidden' : ''}`}>
+                  <div
+                    className="poster-blurfill"
+                    style={{ backgroundImage: `url("${posterUrl || instantPosterUrl || modelScreenshotRef.current.get(detailModel.id) || detailModel.thumbnail_url || ''}")` }}
+                    aria-hidden
+                  />
                   {(posterUrl || instantPosterUrl || detailModel.thumbnail_url || modelScreenshotRef.current.get(detailModel.id)) && (
                     <img
                       // ★ loading="eager" + fetchpriority="high" 让缩略图第一时间加载

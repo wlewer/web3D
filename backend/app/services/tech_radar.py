@@ -63,6 +63,21 @@ CREATE TABLE IF NOT EXISTS tech_radar_meta (
   k TEXT PRIMARY KEY,
   v TEXT
 );
+-- ★ 2026-11-22 历史快照：每次抓取 append 一行（同一轮用同一个 fetched_at，
+--   多分类重复命中去重），最新视图仍读 tech_radar，历史可做趋势。
+CREATE TABLE IF NOT EXISTS tech_radar_history (
+  repo_full_name TEXT NOT NULL,
+  fetched_at     TEXT NOT NULL,
+  stars          INTEGER DEFAULT 0,
+  forks          INTEGER DEFAULT 0,
+  language       TEXT,
+  pushed_at      TEXT,
+  latest_release TEXT,
+  local_version  TEXT,
+  PRIMARY KEY (repo_full_name, fetched_at)
+);
+CREATE INDEX IF NOT EXISTS ix_trh_repo ON tech_radar_history(repo_full_name, fetched_at DESC);
+CREATE INDEX IF NOT EXISTS ix_trh_time ON tech_radar_history(fetched_at DESC);
 """
 
 # 分类（顺序即仪表盘页签顺序）
@@ -149,6 +164,18 @@ def init() -> bool:
             cols = {r["name"] for r in c.execute("PRAGMA table_info(tech_radar)").fetchall()}
             if "is_fork" not in cols:
                 c.execute("ALTER TABLE tech_radar ADD COLUMN is_fork INTEGER DEFAULT 0")
+            # ★ 历史表首次上线：用当前最新快照做第一个历史点（避免趋势从空开始）
+            try:
+                n_hist = c.execute("SELECT COUNT(*) AS n FROM tech_radar_history").fetchone()["n"]
+                if not n_hist:
+                    c.execute(
+                        "INSERT OR IGNORE INTO tech_radar_history"
+                        "(repo_full_name,fetched_at,stars,forks,language,pushed_at,latest_release,local_version)"
+                        " SELECT repo_full_name,fetched_at,stars,forks,language,pushed_at,latest_release,local_version"
+                        " FROM tech_radar WHERE fetched_at IS NOT NULL AND fetched_at <> ''"
+                    )
+            except Exception:  # noqa: BLE001
+                pass
             c.commit()
         finally:
             c.close()
@@ -221,6 +248,9 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
         return
     owner = (item.get("owner") or {})
     license_info = (item.get("license") or {}) or {}
+    fa = fetched_at or _now()          # 同一轮抓取共用时间戳（历史快照去重的键）
+    _stars = int(item.get("stargazers_count") or 0)
+    _forks = int(item.get("forks_count") or 0)
     c.execute(
         "INSERT INTO tech_radar(repo_full_name,owner,owner_avatar,description,stars,forks,language,topics,"
         "html_url,homepage,license,pushed_at,latest_release,release_url,is_dependency,is_fork,local_version,fetched_at)"
@@ -240,8 +270,8 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
             owner.get("login") or repo.split("/")[0],
             owner.get("avatar_url") or "",
             (item.get("description") or "")[:500],
-            int(item.get("stargazers_count") or 0),
-            int(item.get("forks_count") or 0),
+            _stars,
+            _forks,
             item.get("language") or "",
             json.dumps(item.get("topics") or [], ensure_ascii=False),
             item.get("html_url") or f"https://github.com/{repo}",
@@ -253,8 +283,15 @@ def _upsert_repo(c: sqlite3.Connection, item: dict, category: Optional[str] = No
             1 if is_dependency else 0,
             1 if item.get("fork") else 0,
             local_version,
-            fetched_at or _now(),
+            fa,
         ),
+    )
+    # ★ 历史快照（只增不改；同 repo+同一轮 fetched_at 幂等覆盖）
+    c.execute(
+        "INSERT OR REPLACE INTO tech_radar_history(repo_full_name,fetched_at,stars,forks,language,pushed_at,latest_release,local_version)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (repo, fa, _stars, _forks, item.get("language") or "", item.get("pushed_at") or "",
+         latest_release, local_version),
     )
     if category:
         c.execute("INSERT OR IGNORE INTO tech_radar_tags(repo_full_name,category) VALUES(?,?)", (repo, category))
@@ -420,7 +457,7 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
                         remaining = int(headers["X-RateLimit-Remaining"])
                     n = 0
                     for item in data.get("items") or []:
-                        _upsert_repo(c, item, category=category)
+                        _upsert_repo(c, item, category=category, fetched_at=started)
                         n += 1
                     detail[category]["ok"] += n
                     detail[category]["min_stars"] = threshold
@@ -471,7 +508,7 @@ def refresh(min_stars: int = DEFAULT_MIN_STARS, force: bool = False) -> dict:
                         pass
                     _upsert_repo(c, data, category="dependencies", is_dependency=True,
                                  local_version=dep["local"], latest_release=release_tag,
-                                 release_url=release_url)
+                                 release_url=release_url, fetched_at=started)
                     detail["dependencies"]["ok"] += 1
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{dep['repo']} → {str(e)[:160]}")
@@ -557,6 +594,43 @@ def list_repos(category: str = "", min_stars: int = 0, limit: int = 60) -> list:
                                        and d.get("local_version")
                                        and d["latest_release"].lstrip("v") != str(d["local_version"]).lstrip("v"))
                 rows.append(d)
+            # ★ 2026-11-22 历史趋势：一次 IN 查询把返回仓库的最近 12 个快照带上
+            #   （60 条 × 12 点，payload 很小；不足 2 次时前端只显示“历史 N 次”）
+            if rows:
+                names = [r["repo_full_name"] for r in rows]
+                marks = ",".join("?" * len(names))
+                hist: dict = {}
+                for h in c.execute(
+                    "SELECT repo_full_name, fetched_at, stars FROM tech_radar_history"
+                    f" WHERE repo_full_name IN ({marks}) ORDER BY fetched_at ASC",
+                    names,
+                ):
+                    hist.setdefault(h["repo_full_name"], []).append([h["fetched_at"], int(h["stars"] or 0)])
+                for r in rows:
+                    h2 = hist.get(r["repo_full_name"], [])
+                    r["stars_history"] = h2[-12:]
+                    r["history_count"] = len(h2)
+            return rows
+        finally:
+            c.close()
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def history(repo: str, limit: int = 120) -> list:
+    """某仓库的历史快照（旧→新，供趋势图/审计）。只读，不写 GitHub。"""
+    if not init() or not repo:
+        return []
+    limit = max(1, min(int(limit), 365))
+    try:
+        c = _conn(ro=True)
+        try:
+            rows = [dict(r) for r in c.execute(
+                "SELECT fetched_at, stars, forks, language, pushed_at, latest_release, local_version"
+                " FROM tech_radar_history WHERE repo_full_name=? ORDER BY fetched_at DESC LIMIT ?",
+                (repo, limit),
+            )]
+            rows.reverse()   # 旧 → 新
             return rows
         finally:
             c.close()

@@ -1818,6 +1818,27 @@ def _enforce_log_retention(max_logs: int = 50):
         logger.warning(f"[EXPERIMENTAL] 日志保留策略执行失败: {e}")
 
 
+def _is_opensplat_checkpoint(f: Path, opensplat_dir: Path) -> bool:
+    """判断 <base>_<step>.ply 是否为中间检查点；最终产物即使以步数结尾也不能误藏。"""
+    import re
+
+    match = re.match(r'(.+)_(\d{3,})$', f.stem)
+    if not match:
+        return False
+    base, step = match.group(1), int(match.group(2))
+    if (opensplat_dir / f'{base}.ply').exists():
+        return True
+    meta_file = opensplat_dir / f'{f.stem}.meta.json'
+    if not meta_file.exists():
+        return True
+    try:
+        meta = json.loads(meta_file.read_text(encoding='utf-8'))
+        planned = int(meta.get('train_iters') or 0)
+        return planned > step and not meta.get('early_stopped')
+    except Exception:
+        return True
+
+
 @router.get("/opensplat/models")
 async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoints: bool = False):
     """列出所有已生成的 OpenSplat 模型（扫描 models/opensplat/*.ply）。
@@ -1849,30 +1870,7 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 if abs(size - 987088) / 987088 < 0.05:
                     continue
 
-                # ★ 默认过滤精修中间检查点（文件名模式：xxx_NNNN，NNNN 为纯数字步数）
-                #   例如：opensplat_1ca090cd_700.ply, opensplat_1ca090cd_1400.ply 等
-                #   这些是训练过程的中间产物，不应污染主列表
-                # 检查点判据：<base>_<step>.ply 且同目录存在最终 <base>.ply。
-                # 不能只用“末尾是数字”：verify48_800 / long_video_2fps_1500 这类最终产物也以步数结尾；
-                # 也不能只看 meta：训练管线会给每个 save-every 产物写 sidecar meta。
-                _ckpt_match = re.match(r'(.+)_(\d{3,})$', f.stem)
-                is_checkpoint = bool(_ckpt_match and (opensplat_dir / f'{_ckpt_match.group(1)}.ply').exists())
-                # 孤儿检查点（训练中断，基座最终 PLY 不存在）：meta 里 train_iters > 当前步数且非 early_stopped
-                if not is_checkpoint and _ckpt_match:
-                    _cm_file = opensplat_dir / f'{f.stem}.meta.json'
-                    if _cm_file.exists():
-                        try:
-                            _cm = json.loads(_cm_file.read_text(encoding='utf-8'))
-                            _planned = int(_cm.get('train_iters') or 0)
-                            _step = int(_ckpt_match.group(2))
-                            # 有 meta：计划步数 > 当前步且非 early_stopped → 检查点；否则是最终产物
-                            if _planned > _step and not _cm.get('early_stopped'):
-                                is_checkpoint = True
-                        except Exception:
-                            is_checkpoint = True
-                    else:
-                        # 无 meta 且无基座：默认按检查点处理（如 stop 后残留的 _500），可用开关查看
-                        is_checkpoint = True
+                is_checkpoint = _is_opensplat_checkpoint(f, opensplat_dir)
                 if is_checkpoint and not show_checkpoints:
                     continue
 
@@ -2176,8 +2174,8 @@ async def import_opensplat_model(
     if db_model_id:
         try:
             from app.services.auto_convert import schedule_auto_convert as _sac
-            _sac(db_model_id, str(target_path), auto_lod=True,
-                 expect_url=f"/static-models/opensplat/{target_name}")
+            await _sac(db_model_id, str(target_path), auto_lod=True,
+                       expect_url=f"/static-models/opensplat/{target_name}")
         except Exception as _e:  # noqa: BLE001
             logger.debug(f"[EXPERIMENTAL] 自动转码调度跳过: {_e}")
         try:

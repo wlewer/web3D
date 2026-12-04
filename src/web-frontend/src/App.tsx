@@ -1,14 +1,7 @@
 // 应用入口
 import { useState, useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { HomePage, GalleryPage, UploadPage, BookViewerPage, SuperSplatGalleryPage } from './pages';
-import { Week2ComponentsTest, AnnotationEditorDemo } from './pages/Test';
-import { SparkEditor } from './pages/Editor/SparkEditor';
-import { AnnotationEditorApp } from './components/3d/annotations/editor/AnnotationEditorApp';
-import ParkOverviewStudioPage from './pages/ParkOverviewStudioPage';
-import { PublishedViewerPage } from './pages/PublishedViewerPage';
 import { I18nProvider, useLanguage, useTranslation } from './i18n';
-import { AdminEntry } from './admin';
 import { App as AntdApp } from 'antd';
 import { fetchNavMenus } from './services/templateService';
 import type { NavMenuItem, PageContext } from './types/template';
@@ -17,9 +10,21 @@ import { readMenuEngine } from './core/template/resolveViewer';
 import { TemplateRenderer } from './core/template/TemplateRenderer';
 import { findLabPage } from './labs/registry';
 import './App.css';
-import { tf } from '@/i18n/dict';
 
 // 搭建器编辑器 - 懒加载（代码量大，独立路由入口）
+const LazyHomePage = lazy(() => import('./pages/Home').then((m) => ({ default: m.HomePage })));
+const LazyGalleryPage = lazy(() => import('./pages/Gallery').then((m) => ({ default: m.GalleryPage })));
+const LazyUploadPage = lazy(() => import('./pages/Upload').then((m) => ({ default: m.UploadPage })));
+const LazyAdminEntry = lazy(() => import('./admin').then((m) => ({ default: m.AdminEntry })));
+const LazySparkEditor = lazy(() => import('./pages/Editor/SparkEditor').then((m) => ({ default: m.SparkEditor })));
+const LazyAnnotationEditorApp = lazy(() => import('./components/3d/annotations/editor/AnnotationEditorApp').then((m) => ({ default: m.AnnotationEditorApp })));
+const LazyParkOverviewStudioPage = lazy(() => import('./pages/ParkOverviewStudioPage'));
+const LazyPublishedViewerPage = lazy(() => import('./pages/PublishedViewerPage').then((m) => ({ default: m.PublishedViewerPage })));
+const LazyWeek2ComponentsTest = lazy(() => import('./pages/Test').then((m) => ({ default: m.Week2ComponentsTest })));
+const LazyAnnotationEditorDemo = lazy(() => import('./pages/Test').then((m) => ({ default: m.AnnotationEditorDemo })));
+const LazyBookViewerPage = lazy(() => import('./pages/BookViewer').then((m) => ({ default: m.BookViewerPage })));
+const LazySuperSplatGalleryPage = lazy(() => import('./pages/SuperSplat').then((m) => ({ default: m.SuperSplatGalleryPage })));
+
 const LazyEditorApp = lazy(() =>
   import('./editor/EditorApp').then((mod) => ({ default: mod.EditorApp })),
 );
@@ -62,11 +67,11 @@ const LazySplatEditorPage = lazy(() =>
 function LanguageSwitcher() {
   const { language, setLanguage, languages } = useLanguage();
   return (
-    <label className="language-switcher" title={tf('切换语言 / Switch language')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+    <label className="language-switcher" title={'切换语言 / Switch language'} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
       <span aria-hidden="true">🌐</span>
       <select
         value={language}
-        aria-label={tf('切换语言 / Switch language')}
+        aria-label={'切换语言 / Switch language'}
         onChange={(e) => setLanguage(e.target.value as keyof typeof languages)}
         style={{ background: 'transparent', border: 'none', color: 'inherit', font: 'inherit', cursor: 'pointer', outline: 'none' }}
       >
@@ -385,9 +390,11 @@ function AppContent() {
      */
     if (currentPage === 'annotation-editor' || currentNavMenuItem?.page_component === 'annotation-editor') {
       return (
-        <AnnotationEditorApp
-          pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
-        />
+        <Suspense fallback={<div className="showcase-loading">Loading Annotation Editor...</div>}>
+          <LazyAnnotationEditorApp
+            pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
+          />
+        </Suspense>
       );
     }
 
@@ -395,7 +402,11 @@ function AppContent() {
     if (currentPage === 'supersplat-gallery') {
       // ★ 从当前 navItem 提取 gallery_layout 传给页面
       const galleryLayoutKey = (currentNavMenuItem?.config as Record<string, unknown> | undefined)?.gallery_layout as string | undefined;
-      return <SuperSplatGalleryPage layoutKey={galleryLayoutKey} />;
+      return (
+        <Suspense fallback={<div className="showcase-loading">Loading SuperSplat Gallery...</div>}>
+          <LazySuperSplatGalleryPage layoutKey={galleryLayoutKey} />
+        </Suspense>
+      );
     }
 
     // ★ 3D-SOG 实验模式：内嵌 ShowcasePage 的 SOG 实验视图（不再跳转独立窗口）
@@ -411,7 +422,7 @@ function AppContent() {
       return (
         <Suspense fallback={<div className="showcase-loading">Loading 3D-SOG Lab...</div>}>
           {/* ★ 修复：透传菜单绑定引擎（readMenuEngine），否则后台在「3D-SOG 实验室」菜单绑定引擎版本不生效 */}
-          <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} menuEngine={readMenuEngine(sogConfig)} />
+          <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} menuEngine={readMenuEngine(sogConfig)} menuId={currentNavMenuItem?.id} />
         </Suspense>
       );
     }
@@ -488,40 +499,85 @@ function AppContent() {
 
     // 兜底安全网：仅当 navItems API 不可用时使用硬编码组件回退
     return (<>
-      {currentPage === 'home' && <HomePage onNavigate={handlePageChange} />}
+      {currentPage === 'home' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyHomePage onNavigate={handlePageChange} />
+        </Suspense>
+      )}
       {currentPage === 'showcase' && (
         <Suspense fallback={<div className="showcase-loading">Loading Showcase...</div>}>
           {/* ★ 透传菜单绑定引擎（readMenuEngine），使 3D 展厅也能被后台引擎绑定控制 */}
           <LazyShowcasePage
             menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, unknown>) || {})}
+            menuId={currentNavMenuItem?.id}
             pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
           />
         </Suspense>
       )}
-      {currentPage === 'spark-editor' && <SparkEditor />}
+      {currentPage === 'spark-editor' && (
+        <Suspense fallback={<div className="showcase-loading">Loading Spark Editor...</div>}>
+          <LazySparkEditor />
+        </Suspense>
+      )}
       {currentPage === 'splat-editor' && (
         <Suspense fallback={<div className="showcase-loading">Loading SuperSplat Editor...</div>}>
           <LazySplatEditorPage />
         </Suspense>
       )}
-      {currentPage === 'gallery' && <GalleryPage
-        pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
-        menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, unknown>) || {})}
-      />}
-      {currentPage === 'supersplat-gallery' && <SuperSplatGalleryPage />}
-      {currentPage === 'week2-components-test' && <Week2ComponentsTest />}
-      {currentPage === 'annotation-editor-demo' && <AnnotationEditorDemo />}
+      {currentPage === 'gallery' && (
+        <Suspense fallback={<div className="showcase-loading">Loading Gallery...</div>}>
+          <LazyGalleryPage
+            pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}}
+            menuEngine={readMenuEngine((currentNavMenuItem?.config as Record<string, unknown>) || {})}
+          />
+        </Suspense>
+      )}
+      {currentPage === 'supersplat-gallery' && (
+        <Suspense fallback={<div className="showcase-loading">Loading SuperSplat Gallery...</div>}>
+          <LazySuperSplatGalleryPage />
+        </Suspense>
+      )}
+      {currentPage === 'week2-components-test' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyWeek2ComponentsTest />
+        </Suspense>
+      )}
+      {currentPage === 'annotation-editor-demo' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyAnnotationEditorDemo />
+        </Suspense>
+      )}
       {/* ★ Spark 2.x LoD 验证 Demo：独立分包，验证「先轮廓后清晰」真实效果 */}
       {currentPage === 'spark-lod-demo' && (
         <Suspense fallback={<div style={{ padding: '4rem', textAlign: 'center' }}>LoD Demo 加载中…</div>}>
           <LazySparkLodDemo />
         </Suspense>
       )}
-      {currentPage === 'annotation-editor' && <AnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}} />}
-      {currentPage === 'park-overview-studio' && <ParkOverviewStudioPage />}
-      {currentPage === 'view-model' && <PublishedViewerPage />}
-      {currentPage === 'upload' && <UploadPage />}
-      {currentPage === 'book' && <BookViewerPage onNavigate={() => handlePageChange('home')} />}
+      {currentPage === 'annotation-editor' && (
+        <Suspense fallback={<div className="showcase-loading">Loading Annotation Editor...</div>}>
+          <LazyAnnotationEditorApp pageConfig={(currentNavMenuItem?.config as Record<string, unknown>) || {}} />
+        </Suspense>
+      )}
+      {currentPage === 'park-overview-studio' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyParkOverviewStudioPage />
+        </Suspense>
+      )}
+      {currentPage === 'view-model' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyPublishedViewerPage />
+        </Suspense>
+      )}
+      {currentPage === 'upload' && (
+        <Suspense fallback={<div className="showcase-loading">Loading...</div>}>
+          <LazyUploadPage />
+        </Suspense>
+      )}
+      {currentPage === 'book' && (
+        <Suspense fallback={<div className="showcase-loading">Loading Book Viewer...</div>}>
+          <LazyBookViewerPage onNavigate={() => handlePageChange('home')} />
+        </Suspense>
+      )}
     </>);
   };
 
@@ -547,15 +603,23 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           {/* Admin 后台管理系统 */}
-          <Route path="/admin/*" element={<AdminEntry />} />
+          <Route path="/admin/*" element={
+            <Suspense fallback={<div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>{'加载后台… / Loading admin…'}</div>}>
+              <LazyAdminEntry />
+            </Suspense>
+          } />
           {/* 处理/admin 根路径 */}
-          <Route path="/admin" element={<AdminEntry />} />
+          <Route path="/admin" element={
+            <Suspense fallback={<div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>{'加载后台… / Loading admin…'}</div>}>
+              <LazyAdminEntry />
+            </Suspense>
+          } />
           
           {/* 搭建器编辑器 */}
           <Route
             path="/editor/:pageId"
             element={
-              <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>{tf('加载编辑器...')}</div>}>
+              <Suspense fallback={<div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh' }}>{'加载编辑器… / Loading editor…'}</div>}>
                 <LazyEditorApp />
               </Suspense>
             }
@@ -565,7 +629,7 @@ export default function App() {
           <Route
             path="/spatial-editor"
             element={
-              <Suspense fallback={<div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>{tf('编辑器加载中…')}</div>}>
+              <Suspense fallback={<div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}>{'编辑器加载中… / Loading editor…'}</div>}>
                 <AntdApp>
                   <LazySpatialComposer />
                 </AntdApp>
