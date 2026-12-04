@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-TSVPE2",
+  "title": "审计同家族对比同时输出SSIM",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "78d6f38d698e094c0c7d690fca890655d494ea94",
+  "startedAt": "2026-12-04T09:41:59.040Z",
+  "closedAt": "2026-12-04T09:43:54.299Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"s=open('scripts/audit_training_provenance.py',encoding='utf-8').read(); print('within-family SSIM' in s)\"",
+    "expected": "审计只有PSNR within-family，没有SSIM对照输出",
+    "note": "",
+    "capturedAt": "2026-12-04T09:42:06.732Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "同一固定条件下同时给出PSNR与SSIM，防止单指标宣称全面提升",
+    "nonGoals": [],
+    "acceptance": "审计输出within-family SSIM cells与delta；5家族组合SSIM中位与范围"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:43:54.301Z",
+  "verifiedAt": "2026-12-04T09:43:46.904Z",
+  "headCommit": "78d6f38d698e094c0c7d690fca890655d494ea94"
+}

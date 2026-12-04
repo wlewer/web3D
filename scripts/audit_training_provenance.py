@@ -92,12 +92,12 @@ def _sessions(db_path: str) -> dict:
     return out
 
 
-def within_family_cells(metas: list[dict]) -> list[tuple]:
+def within_family_cells(metas: list[dict], metric: str = "holdout_psnr") -> list[tuple]:
     """同一家族、固定 seed/densify/res 下，按机位×迭代分组，分离混杂因素。"""
     grouped = defaultdict(lambda: defaultdict(list))
     for m in metas:
         fam = m.get("family")
-        if not fam or m.get("holdout_psnr") is None:
+        if not fam or m.get(metric) is None:
             continue
         if m.get("views") in (None, "") or m.get("iters") in (None, ""):
             continue
@@ -112,7 +112,7 @@ def within_family_cells(metas: list[dict]) -> list[tuple]:
             continue
         cells = defaultdict(list)
         for m in runs:
-            cells[(int(m["views"]), int(m["iters"]))].append(float(m["holdout_psnr"]))
+            cells[(int(m["views"]), int(m["iters"]))].append(float(m[metric]))
         out.append((fam, combo, cells))
     return sorted(out)
 
@@ -123,6 +123,38 @@ def _cell_delta(cells, a, b):
     na, nb = len(cells[a]), len(cells[b])
     delta = statistics.median(cells[b]) - statistics.median(cells[a])
     return delta, na, nb
+
+
+def family_section(metas: list[dict], metric: str, title: str, digits: int) -> None:
+    pairs = [
+        ("48v-24v @1500", (24, 1500), (48, 1500)),
+        ("48v-24v @1000", (24, 1000), (48, 1000)),
+        ("1500-1000 @24v", (24, 1000), (24, 1500)),
+        ("1500-1000 @48v", (48, 1000), (48, 1500)),
+        ("2000-1500 @48v", (48, 1500), (48, 2000)),
+        ("48v/1500-24v/1000 (combined default)", (24, 1000), (48, 1500)),
+    ]
+    combined = []
+    print(f"\n[within-family fixed-condition {title}]")
+    for fam, combo, cells in within_family_cells(metas, metric):
+        if len(cells) < 2:
+            continue
+        parts = [f"{v}v/{i} n={len(x)} med={statistics.median(x):.{digits}f}"
+                 for (v, i), x in sorted(cells.items())]
+        print(f"  {fam} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
+        for name, a, b in pairs:
+            d = _cell_delta(cells, a, b)
+            if not d:
+                continue
+            delta, na, nb = d
+            low = " low-n" if min(na, nb) < 2 else ""
+            print(f"    {name}: {delta:+.{digits}f} (n={na},{nb}){low}")
+            if name.startswith("48v/1500-24v/1000"):
+                combined.append(delta)
+    if combined:
+        print(f"  combined default 24v/1000 -> 48v/1500 {title}: n={len(combined)} "
+              f"med={statistics.median(combined):+.{digits}f} "
+              f"range={min(combined):+.{digits}f}..{max(combined):+.{digits}f}")
 
 
 def main() -> int:
@@ -179,35 +211,8 @@ def main() -> int:
     group(lambda m: m["seed"], "seed")
     group(lambda m: m["densify_until"], "densify_until")
 
-    pairs = [
-        ("48v-24v @1500", (24, 1500), (48, 1500)),
-        ("48v-24v @1000", (24, 1000), (48, 1000)),
-        ("1500-1000 @24v", (24, 1000), (24, 1500)),
-        ("1500-1000 @48v", (48, 1000), (48, 1500)),
-        ("2000-1500 @48v", (48, 1500), (48, 2000)),
-        ("48v/1500-24v/1000 (combined default)", (24, 1000), (48, 1500)),
-    ]
-    family_rows = within_family_cells(metas)
-    combined_deltas = []
-    print("\n[within-family fixed-condition]")
-    for fam, combo, cells in family_rows:
-        if len(cells) < 2:
-            continue
-        parts = [f"{v}v/{i} n={len(x)} med={statistics.median(x):.2f}"
-                 for (v, i), x in sorted(cells.items())]
-        print(f"  {fam} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
-        for label, a, b in pairs:
-            d = _cell_delta(cells, a, b)
-            if d:
-                delta, na, nb = d
-                low = " low-n" if min(na, nb) < 2 else ""
-                print(f"    {label}: {delta:+.2f} (n={na},{nb}){low}")
-                if label.startswith("48v/1500-24v/1000"):
-                    combined_deltas.append(delta)
-    if combined_deltas:
-        print(f"  combined default 24v/1000 -> 48v/1500: n={len(combined_deltas)} "
-              f"med={statistics.median(combined_deltas):+.2f} "
-              f"range={min(combined_deltas):+.2f}..{max(combined_deltas):+.2f}")
+    family_section(metas, "holdout_psnr", "PSNR", 2)
+    family_section(metas, "holdout_ssim", "SSIM", 3)
 
     mismatch = [m for m in metas if m["render_scale"] and abs(m["render_scale"] - 1.0) > 0.01]
     mask_bad = [m for m in metas if m["mask_count"] is not None and m["views"] and m["mask_count"] != m["views"]]
