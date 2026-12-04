@@ -5,6 +5,7 @@ import type { AspectRatio, CaptureOptions, TrajectoryConfig } from './types';
 import type { MotionSettings, MotionSource } from './motion';
 import type { RigCamera, RigLayout, RigSettings } from './rig';
 import { buildRigCameras } from './rig';
+import { normalizeCaptureHeight } from './resolution';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -70,11 +71,12 @@ export function sanitizeOptions(raw: unknown): CaptureOptions | null {
     color: oneOf(lightingRaw.color, ['neutral', 'filmic'] as const, 'neutral'),
     groundRefl: oneOf(lightingRaw.groundRefl, ['none', 'shadow', 'reflect'] as const, 'none'),
   } : undefined;
+  const aspect = oneOf(raw.aspect, ['16:9', '1:1', '9:16'] as const, '16:9');
   return {
     background: str(raw.background, 48) ?? '#000000',
     hideGridOnCapture: bool(raw.hideGridOnCapture, true),
-    aspect: oneOf(raw.aspect, ['16:9', '1:1', '9:16'] as const, '16:9'),
-    captureHeight: int(raw.captureHeight, 256, 4096, 1080),
+    aspect,
+    captureHeight: normalizeCaptureHeight(aspect, int(raw.captureHeight, 256, 4096, 1080)),
     format: oneOf(raw.format, ['png', 'jpeg'] as const, 'png'),
     fps: int(raw.fps, 1, 120, 30),
     fovDeg: num(raw.fovDeg, 1, 179, 50),
@@ -168,11 +170,12 @@ export function sanitizeRecLike(raw: unknown): PersistedRecSettings | null {
   const motion = sanitizeMotion(raw.motion);
   if (!rig || !motion) return null;
   const mode = oneOf(raw.mode, ['3dgs', '4dgs'] as const, '3dgs');
+  const aspect = oneOf(raw.aspect, ['16:9', '1:1', '9:16'] as const, '16:9');
   return {
     mode,
     output: oneOf(raw.output, ['frames', 'dataset'] as const, 'frames'),
-    height: int(raw.height, 256, 4096, 1080),
-    aspect: oneOf(raw.aspect, ['16:9', '1:1', '9:16'] as const, '16:9'),
+    height: normalizeCaptureHeight(aspect, int(raw.height, 256, 4096, 1080)),
+    aspect,
     format: oneOf(raw.format, ['png', 'jpeg'] as const, 'png'),
     fps: int(raw.fps, 1, 120, 30),
     video: bool(raw.video, false),

@@ -159,12 +159,14 @@ export function BottomBar(props: {
   az: number;
   /** 4D 录制中的「时刻 m/n」：让主画布上模型姿态的逐时刻变化有明确解释 */
   momentText?: string;
+  /** 自动取景预检等前置阶段提示，避免 0/total 被误判为卡死 */
+  statusText?: string;
   onOpenFrames: () => void;
   t: (k: string) => string;
 }) {
   const {
     capMode, onWayChange, showLayered, previewing, onPreviewToggle, recording, onRecordToggle, onOpenSettings,
-    paused, onPauseToggle, done, total, etaSec, el, az, momentText, onOpenFrames, t,
+    paused, onPauseToggle, done, total, etaSec, el, az, momentText, statusText, onOpenFrames, t,
   } = props;
   const pct = total > 0 ? Math.min(100, (done / total) * 100) : 0;
   const etaText = etaSec >= 60 ? `${Math.floor(etaSec / 60)}m${etaSec % 60}s` : `${etaSec}s`;
@@ -243,7 +245,7 @@ export function BottomBar(props: {
       <span className="oc-bb-count">{done}/{total}</span>
       {recording && (
         <span className="oc-bb-meta">
-          {momentText ? `${momentText} · ` : ''}{t('bar.eta')} {etaText} · EL {el.toFixed(0)}° · AZ {az.toFixed(0)}°{paused ? ` · ${t('bar.paused')}` : ''}
+          {statusText ? `${statusText} · ` : ''}{momentText ? `${momentText} · ` : ''}{t('bar.eta')} {etaText} · EL {el.toFixed(0)}° · AZ {az.toFixed(0)}°{paused ? ` · ${t('bar.paused')}` : ''}
         </span>
       )}
       {/* ⑤ 抽帧列表：列表图标（不用 ExpandOutlined 那种放大窗口的观感） */}

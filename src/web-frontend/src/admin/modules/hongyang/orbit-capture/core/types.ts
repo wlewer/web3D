@@ -120,7 +120,7 @@ export interface CaptureOptions {
   };
   /** 输出画幅 */
   aspect: AspectRatio;
-  /** 每帧像素高度（宽度由画幅推导） */
+  /** 每帧像素高度（宽度由画幅推导）；正式训练素材短边硬下限 1080px，竖屏最低 1920 高 */
   captureHeight: number;
   /** 帧图格式：png（无损）/ jpeg（体积小，背景必须不透明） */
   format?: 'png' | 'jpeg';
