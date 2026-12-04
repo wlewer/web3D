@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-AF8UXN",
+  "title": "同家族对比按源片段与留出机位分组",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "503a15ddc0fc5e1e54ec0d9cabca4ea722c861e2",
+  "startedAt": "2026-12-04T09:44:48.737Z",
+  "closedAt": "2026-12-04T09:47:33.840Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"s=open('scripts/audit_training_provenance.py',encoding='utf-8').read(); print('source_zip' in s[s.find('def within_family_cells'):s.find('def within_family_cells')+500])\"",
+    "expected": "within_family_cells 分组不含 source_zip/holdout，S02 24v 与 S03 48v 被误当同条件",
+    "note": "",
+    "capturedAt": "2026-12-04T09:44:57.972Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "禁止把不同segment或不同holdout相机的run当同条件参数对比",
+    "nonGoals": [],
+    "acceptance": "BrainStem 24v(S02,cam12)与48v(S03,cam24)不再同组；跨视图delta消失；同源迭代对比保留"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:47:33.841Z",
+  "verifiedAt": "2026-12-04T09:47:26.508Z",
+  "headCommit": "503a15ddc0fc5e1e54ec0d9cabca4ea722c861e2"
+}

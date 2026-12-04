@@ -68,6 +68,7 @@ def _meta_record(path: Path) -> dict:
         "resolution": data.get("resolution"),
         "holdout_psnr": hold.get("psnr"),
         "holdout_ssim": hold.get("ssim"),
+        "holdout_image": hold.get("holdout_image"),
         "render_resolution": [hold.get("render_width"), hold.get("render_height")],
         "gt_resolution": [hold.get("gt_width"), hold.get("gt_height")],
         "render_scale": (hold.get("render_width") or 0) / (hold.get("gt_width") or 1),
@@ -104,16 +105,16 @@ def within_family_cells(metas: list[dict], metric: str = "holdout_psnr") -> list
         if m.get("seed") in (None, "") or m.get("densify_until") in (None, ""):
             continue
         combo = (str(m["seed"]), str(m["densify_until"]), str(m.get("resolution")))
-        grouped[fam][combo].append(m)
+        grouped[(fam, m.get("source_zip") or "", m.get("holdout_image") or "")][combo].append(m)
     out = []
-    for fam, combos in grouped.items():
+    for key, combos in grouped.items():
         combo, runs = max(combos.items(), key=lambda kv: len(kv[1]))
         if len(runs) < 2:
             continue
         cells = defaultdict(list)
         for m in runs:
             cells[(int(m["views"]), int(m["iters"]))].append(float(m[metric]))
-        out.append((fam, combo, cells))
+        out.append((key, combo, cells))
     return sorted(out)
 
 
@@ -123,6 +124,17 @@ def _cell_delta(cells, a, b):
     na, nb = len(cells[a]), len(cells[b])
     delta = statistics.median(cells[b]) - statistics.median(cells[a])
     return delta, na, nb
+
+
+def import_source(meta_dir: str, import_uid: str | None) -> tuple[str, object]:
+    path = Path(meta_dir) / "_imports" / str(import_uid or "") / "meta.json"
+    if not path.is_file():
+        return "", None
+    try:
+        meta = (json.loads(path.read_text(encoding="utf-8")).get("meta") or {})
+    except Exception:
+        return "", None
+    return meta.get("source_zip") or "", meta.get("segment_index")
 
 
 def family_section(metas: list[dict], metric: str, title: str, digits: int) -> None:
@@ -136,12 +148,13 @@ def family_section(metas: list[dict], metric: str, title: str, digits: int) -> N
     ]
     combined = []
     print(f"\n[within-family fixed-condition {title}]")
-    for fam, combo, cells in within_family_cells(metas, metric):
+    for group, combo, cells in within_family_cells(metas, metric):
         if len(cells) < 2:
             continue
+        label = f"{group[0]} | {os.path.basename(group[1]) or '(no source)'} | holdout={group[2] or '?'}"
         parts = [f"{v}v/{i} n={len(x)} med={statistics.median(x):.{digits}f}"
                  for (v, i), x in sorted(cells.items())]
-        print(f"  {fam} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
+        print(f"  {label} [{combo[0]}/densify{combo[1]}/{combo[2]}]: " + "; ".join(parts))
         for name, a, b in pairs:
             d = _cell_delta(cells, a, b)
             if not d:
@@ -165,6 +178,8 @@ def main() -> int:
     args = ap.parse_args()
 
     metas = [_meta_record(Path(p)) for p in glob.glob(os.path.join(args.meta_dir, "*.meta.json"))]
+    for m in metas:
+        m["source_zip"], m["segment"] = import_source(args.meta_dir, m.get("import_uid"))
     sessions = _sessions(args.db)
     for m in metas:
         s = sessions.get(m["import_uid"] or "") or {}
