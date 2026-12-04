@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-KHL5WS",
+  "tier": "L1",
+  "baseCommit": "11f34b9baea1500ee7afc7822ebf1289b3443ed3",
+  "headCommit": "11f34b9baea1500ee7afc7822ebf1289b3443ed3",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T10:03:32.362Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 97856,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-KHL5WS/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "97856ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/seed_hull.py": "sha256:1ea1c6eb9736f24652f310279ec339df6f58fae2ad0bcb8bd7576d8a45646895",
+    "scripts/train_cpu_from_import.py": "sha256:0723f0e7445e81cc8b484ed5f2348eadcadd2a82d0653b2e78309d19d5313d03",
+    "backend/tests/test_seed_hull_exclude.py": "sha256:8abcfde1c6163bdfe442a117998369991fa9803673367341f4872fbc9dad3056",
+    "docs/09-规范标准/录制训练参数与提升映射-v1.0.md": "sha256:9989657d169068c6b12f33bd6e6fafb92491163ffacfb22317e8346e8d2c2aa8"
+  },
+  "review": null
+}

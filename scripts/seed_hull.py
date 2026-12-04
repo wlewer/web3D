@@ -24,7 +24,8 @@ def _basis(pos, target, up):
 
 def build_hull_points(images_dir: Path, masks_dir: Path, images: list[dict],
                       width: int = 1920, height: int = 1080, fov_deg: float = 50.0,
-                      per_cam: int = 800, depth_jitter: float = 0.6, seed: int = 7) -> dict:
+                      per_cam: int = 800, depth_jitter: float = 0.6, seed: int = 7,
+                      exclude: str | None = None) -> dict:
     """返回 {'xyz': [...], 'rgb': [...], 'source': 'mask-hull', 'per_cam': n}。"""
     rng = np.random.default_rng(seed)
     fx = fy = (height / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
@@ -34,6 +35,8 @@ def build_hull_points(images_dir: Path, masks_dir: Path, images: list[dict],
     used = 0
     for im in images:
         name = im.get("name")
+        if exclude and name == exclude:
+            continue
         img_p = images_dir / name
         msk_p = masks_dir / name
         if not img_p.is_file() or not msk_p.is_file():

@@ -217,6 +217,20 @@ def main() -> int:
             _, copied = build_known_pose_project(project, images, scaffold, width=width, height=height, fov_deg=fov_deg)
             seed_info = None
         print(f"project: {project} ({copied} images)")
+        images_sorted = sorted(
+            (p.name for p in (project / "images").iterdir() if p.is_file()),
+            key=lambda n: (len(n), n),
+        )
+        if not images_sorted:
+            print(f"项目没有图像: {project / 'images'}", file=sys.stderr)
+            return 3
+        val_name = args.val_image if (args.val_image and (project / "images" / args.val_image).is_file()) else (
+            "cam_24.png" if (project / "images" / "cam_24.png").is_file() else images_sorted[len(images_sorted) // 2]
+        )
+        holdout_pose = None
+        hit = next((x for x in (spec.get("images") or []) if x.get("name") == val_name), None)
+        if hit:
+            holdout_pose = {k: hit.get(k) for k in ("position", "target", "up")}
 
         stage = "auto_masks"
         mask_dir = project / "masks"
@@ -229,31 +243,15 @@ def main() -> int:
             stage = "seed_hull"
             sys.path.insert(0, str(ROOT / "scripts"))
             from seed_hull import build_hull_points
-            hull = build_hull_points(project / "images", mask_dir, spec.get("images") or [], width=width, height=height, fov_deg=fov_deg)
+            hull = build_hull_points(project / "images", mask_dir, spec.get("images") or [], width=width, height=height, fov_deg=fov_deg, exclude=val_name)
             if not hull.get("xyz"):
                 print("mask-hull seed generation produced no points", file=sys.stderr)
                 return 5
             spec["points"] = {"xyz": hull["xyz"], "rgb": hull["rgb"]}
             build_known_pose_project(project, images, spec, width=width, height=height, fov_deg=fov_deg)
-            seed_info = {"source": "mask-hull", "points": len(hull["xyz"]) // 3, "cameras_used": hull.get("cameras_used")}
+            seed_info = {"source": "mask-hull", "points": len(hull["xyz"]) // 3,
+                         "cameras_used": hull.get("cameras_used"), "holdout_excluded": val_name}
             print(f"seed: mask-hull {seed_info['points']} points")
-        images_sorted = sorted(
-            (p.name for p in (project / "images").iterdir() if p.is_file()),
-            key=lambda n: (len(n), n),
-        )
-        if not images_sorted:
-            print(f"项目没有图像: {project / 'images'}", file=sys.stderr)
-            return 2
-        val_name = None
-        if args.val_image and (project / "images" / args.val_image).is_file():
-            val_name = args.val_image
-        else:
-            val_name = "cam_24.png" if (project / "images" / "cam_24.png").is_file() else images_sorted[len(images_sorted) // 2]
-        holdout_pose = None
-        hit = next((x for x in (spec.get("images") or []) if x.get("name") == val_name), None)
-        if hit:
-            holdout_pose = {k: hit.get(k) for k in ("position", "target", "up")}
-
         out = Path(args.out).resolve() if args.out else OPENSPLAT / f"{args.import_uid}_cpu{args.res}.ply"
         out.parent.mkdir(parents=True, exist_ok=True)
         work.mkdir(parents=True, exist_ok=True)
