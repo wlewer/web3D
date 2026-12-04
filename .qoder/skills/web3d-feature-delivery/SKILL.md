@@ -51,6 +51,7 @@ agent_created: true
 8. **没有真实证据不写“通过”**：clean clone、类型、测试、构建、浏览器/数据库/远端至少覆盖本次改动面。
 9. **L2+ 必须独立复核**，复核人不能是 owner；复核失败先修再重跑。
 10. **完成后写知识库**：任务、背景、决策、试错、证据、预防规则、关联；达到 `reuse` 才能说可复用。
+11. **三界面官方同步只取三个 UI 目录**（`orbit-capture/**`、`opensplat/**`、`dev-knowledge/**`），优先 cherry-pick 作者纯 UI 提交或按路径取文件；禁止整分支 merge `dev-one`/`dev-hongyang-three-ui`，后端/迁移/脚本/文档独立 PR。
 
 ## 端到端流程
 
@@ -153,6 +154,7 @@ L2+ 用独立 Agent 只读复核：
 - 先 `git fetch origin`，基于最新 `dev` 做 merge-base 三点 diff。
 - 普通 merge/PR；已发布分支不 force push。
 - 外部开发者只改三界面；必要时维护者预解冲突分支，作者 `merge --ff-only`。
+- 官方同步只更新三个 UI 目录的当前版本；先 cherry-pick 作者纯 UI 提交，再把剩余共享文件按路径补齐，不整分支 merge `dev-one`。
 - 同步分支/PR 合并后重新验证目标分支。
 
 ### 8. 知识归档
