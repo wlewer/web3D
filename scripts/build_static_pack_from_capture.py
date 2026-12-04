@@ -24,46 +24,42 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+# 复用 glb_to_training_pack 的节点/场景变换；不能直接拿 GLB 原始顶点当世界种子点。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from glb_to_training_pack import world_vertices
+sys.path.insert(0, str(ROOT / "vendors" / "openSplat"))
+from known_poses import world_to_camera_matrix
+
 IMPORTS = ROOT / "models" / "opensplat" / "_imports"
 
 
+def view_coverage(seeds, images, width: int, height: int, fov_deg: float) -> dict:
+    """Project seeds with the training cameras; a misaligned frame shows up here."""
+    pts = np.asarray(seeds, dtype=np.float64)
+    fy = (height / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
+    ratios = []
+    for im in images:
+        R, t = world_to_camera_matrix(im["position"], im["target"], im.get("up") or [0, 1, 0])
+        cam = pts @ np.asarray(R, dtype=np.float64).T + np.asarray(t, dtype=np.float64)
+        z = cam[:, 2]
+        u = fy * cam[:, 0] / np.maximum(z, 1e-9) + width / 2.0
+        v = fy * cam[:, 1] / np.maximum(z, 1e-9) + height / 2.0
+        inside = (z > 0.001) & (u >= 0) & (u < width) & (v >= 0) & (v < height)
+        ratios.append(float(inside.mean()))
+    arr = np.asarray(ratios)
+    return {
+        "seed_in_view_mean": round(float(arr.mean()), 3),
+        "seed_in_view_min": round(float(arr.min()), 3),
+        "views_below_half": int((arr < 0.5).sum()),
+    }
+
+
 def read_glb_positions(path: Path) -> np.ndarray:
-    data = path.read_bytes()
-    magic, version, length = struct.unpack("<III", data[:12])
-    if magic != 0x46546C67:
-        raise SystemExit("不是 GLB 文件")
-    off = 12
-    doc = None
-    bin_chunk = None
-    while off < length:
-        clen, ctype = struct.unpack("<II", data[off:off + 8])
-        chunk = data[off + 8:off + 8 + clen]
-        if ctype == 0x4E4F534A:
-            doc = json.loads(chunk.decode("utf-8"))
-        elif ctype == 0x004E4942:
-            bin_chunk = chunk
-        off += 8 + clen
-    if doc is None or bin_chunk is None:
-        raise SystemExit("GLB 缺少 JSON/BIN chunk")
-    accessors = doc.get("accessors") or []
-    views = doc.get("bufferViews") or []
-    chunks = []
-    for mesh in doc.get("meshes") or []:
-        for prim in mesh.get("primitives") or []:
-            ai = (prim.get("attributes") or {}).get("POSITION")
-            if ai is None:
-                continue
-            acc = accessors[ai]
-            if acc.get("type") != "VEC3" or acc.get("componentType") != 5126:
-                continue
-            bv = views[acc["bufferView"]]
-            start = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
-            count = acc["count"]
-            raw = bin_chunk[start:start + count * 12]
-            chunks.append(np.frombuffer(raw, dtype="<f4").reshape(-1, 3))
-    if not chunks:
+    # 录制机位是世界坐标；GLB 里的 POSITION 是本地坐标，必须经过节点/场景变换。
+    verts = world_vertices(str(path))
+    if not verts:
         raise SystemExit("GLB 未找到 POSITION 顶点")
-    return np.concatenate(chunks, axis=0).astype(np.float64)
+    return np.asarray(verts, dtype=np.float64)
 
 
 def prepare_seeds(vertices: np.ndarray, max_seeds: int) -> np.ndarray:
@@ -174,6 +170,7 @@ def main() -> int:
         "fov_deg": fov_deg,
         "glb_vertices": int(len(verts)),
         "seeds": int(len(seeds)),
+        "coverage": view_coverage(seeds, spec_images, width, height, fov_deg),
         "dir": str(dest),
     }
     print(json.dumps(summary, ensure_ascii=False))

@@ -118,3 +118,11 @@ def test_scan_reports_targets_and_protected(root):
     assert keys["outputs"]["bytes"] >= 1 and keys["outputs"]["reclaimable_files"] == 1
     assert any(p["key"] == "models" for p in s["protected"])
     assert s["total_bytes"] >= 1
+
+
+def test_scan_can_skip_protected_for_health(root):
+    """健康巡检不需要红线库体积；跳过可避免大模型库把默认巡检拖到分钟级。"""
+    _mk(root, "models/m.bin", 1)
+    s = tc.scan(force=True, include_protected=False)
+    assert s["protected"] == []
+    assert s["targets"]

@@ -228,13 +228,20 @@ def test_asset_issue_ok(tmp_path):
 
 
 # ---------------------------------------------------------------- 扫描分级（默认不全量）
-def test_default_run_excludes_full_scan_checks():
+def test_default_run_excludes_full_scan_checks(monkeypatch):
     """默认巡检不得跑源码全量扫描；必须由 full_scan=True 显式开启。"""
     import asyncio
     from app.services import platform_health as ph
 
     full = {c["name"] for c in ph._CHECKS.values() if c.get("full_scan")}
     assert {"route_shadow", "api_contract", "unawaited_coroutine"} <= full
+
+    # 只验证巡检项选择逻辑：真实 checker 含全盘 IO（outputs_storage 扫描大目录会拖死单测）
+    for name in list(ph._CHECKS):
+        patched = dict(ph._CHECKS[name])
+        patched["fn"] = lambda ctx: []
+        monkeypatch.setitem(ph._CHECKS, name, patched)
+    monkeypatch.setattr(ph, "_CHECK_CACHE", {})   # 隔离 TTL 缓存，防 no-op 结果泄漏到后续测试
 
     rep = asyncio.run(ph.run_checks(deep=False, persist=False))
     assert rep["full_scan"] is False

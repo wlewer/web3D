@@ -4,8 +4,8 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import (
-    Column, DateTime, Date, ForeignKey, Integer, JSON, String, Text,
-    UniqueConstraint, Table, func,
+    Boolean, Column, DateTime, Date, ForeignKey, Integer, JSON, String, Text,
+    UniqueConstraint, Table, func, text,
 )
 from sqlalchemy.orm import relationship
 
@@ -158,6 +158,55 @@ class DevActivity(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
 
     item = relationship("DevItem", back_populates="activities")
+
+
+class DevModelRun(Base):
+    """A durable, model-centered training record.
+
+    ``snapshot_json`` is synchronized from artifacts and is immutable from the
+    UI. Notes and verdicts are editable so future agents can trace why a model
+    changed without losing what was actually measured.
+    """
+
+    __tablename__ = "dev_model_runs"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    uid = Column(String(120), nullable=False, unique=True, index=True)
+    family_key = Column(String(120), nullable=False, default="", index=True)
+    version_label = Column(String(80), nullable=False, default="")
+    capture_session_id = Column(String(36), nullable=True, index=True)
+    import_uid = Column(String(40), nullable=True, index=True)
+    parent_run_uid = Column(String(120), nullable=True, index=True)
+    engine = Column(String(30), nullable=False, default="opensplat", index=True)
+    task_type = Column(String(20), nullable=False, default="train", index=True)
+    status = Column(String(20), nullable=False, default="unknown", index=True)
+    source_method = Column(String(30), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    duration_sec = Column(Integer, nullable=True)
+    gaussians = Column(Integer, nullable=True)
+    config_hash = Column(String(64), nullable=False, default="", server_default=text("''"))
+    artifact_sha256 = Column(String(64), nullable=False, default="", server_default=text("''"))
+    model_sha256 = Column(String(64), nullable=False, default="", server_default=text("''"))
+    gate_status = Column(String(20), nullable=False, default="not_evaluated", server_default=text("'not_evaluated'"), index=True)
+    gate_json = Column(JSON, nullable=False, default=dict, server_default=text("'{}'"))
+    promotion_stage = Column(String(20), nullable=False, default="experimental", server_default=text("'experimental'"), index=True)
+    is_baseline = Column(Boolean, nullable=True, default=False)
+    promoted_by = Column(String(100), nullable=False, default="", server_default=text("''"))
+    promoted_at = Column(DateTime(timezone=True), nullable=True)
+    model_id = Column(String(36), nullable=True, index=True)
+    snapshot_json = Column(JSON, nullable=False, default=dict)
+    memory = Column(Text, nullable=False, default="")
+    defects = Column(Text, nullable=False, default="")
+    correction = Column(Text, nullable=False, default="")
+    next_step = Column(Text, nullable=False, default="")
+    verdict = Column(String(20), nullable=False, default="unrated", index=True)
+    evidence_uri = Column(String(1000), nullable=False, default="")
+    version = Column(Integer, nullable=False, default=1)
+    created_by = Column(String(100), nullable=False, default="")
+    updated_by = Column(String(100), nullable=False, default="")
+    recorded_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
 
 dev_item_tags = Table(

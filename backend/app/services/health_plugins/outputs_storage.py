@@ -12,14 +12,14 @@ from app.services.platform_health import register_check, Ctx
 from app.services import temp_cleanup as tc
 
 
-@register_check("outputs_storage", scope="infra", order=13, cache_ttl=300, title="临时产物体积（多目录）",
+@register_check("outputs_storage", scope="infra", order=13, title="临时产物体积（多目录）",
                 default_severity="medium", module="健康巡检 / 存储",
                 route="/admin/settings/outputs",
                 description="统计临时产物（outputs/.work/测试数据/VR Lab 缓存/探针日志等）总体积与可清理量；超阈值告警。",
                 boundary="只读扫描，不删除；清理仅在「临时产物清理」页手动/按保留期执行，代码与模型目录永不触碰。")
 def check_outputs_storage(ctx: Ctx) -> list:
     try:
-        data = tc.scan()
+        data = tc.scan(include_protected=False)
         st = tc.get_settings()
     except Exception:  # noqa: BLE001
         return []
