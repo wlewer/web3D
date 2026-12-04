@@ -26,10 +26,6 @@ import { StageMultiViewport, type StageMultiHandle, type StageRuntimeInfo } from
 import { type StageActorSlot } from './core/stagePlan';
 import { defaultRig } from './core/rig';
 import { boxSurfacePoints, buildTrainingRig, recommendTrainingPlan, viewsPerPoint, TRAIN_PRESETS, type TrainPresetKey } from './core/trainingCapture';
-
-// ★ 2026-11-26：vendors/openSplat 仍是 0af473d，不含 --poses_json（known_poses）实现，
-//   "导入训练"提交后必然失败；镜像重建并升级引擎后改为 true。
-const KNOWN_POSES_ENGINE_READY = false;
 import { buildStagePoses, loadStageScene, stageCoverageFor } from './StageCaptureAdapter';
 import { stageGroupBounds } from './core/stageGroup';
 import { applyStageMotion, loadStageMotion, saveStageActorMotion } from './core/stageMotionStore';
@@ -129,6 +125,7 @@ export function ModelHubModal(props: ModelHubProps) {
   const [importTrainBusy, setImportTrainBusy] = useState(false);
   const [trainIters, setTrainIters] = useState(800);
   const [trainPreset, setTrainPreset] = useState<TrainPresetKey>('cpu48');
+  const [gpuCaps, setGpuCaps] = useState<{ available: boolean; vramMb: number; commercial96: boolean } | null>(null);
   const [autoTrain, setAutoTrain] = useState(true);
   const [trainTarget, setTrainTarget] = useState<string>('all');
   const [loadedIds, setLoadedIds] = useState<string[] | null>(null);
@@ -154,6 +151,23 @@ export function ModelHubModal(props: ModelHubProps) {
 
   // ★ §43：每次打开回到上传页（避免停留在上次页签）；录制中也强制 upload 页只浏览
   useEffect(() => { if (open) setTab('upload'); }, [open]);
+  // 高清 96/2K 需要 ≥12GB GPU；能力由后端统一检测，避免一键导入在 CPU 上跑 96 机位
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch(buildApiUrl('/api/v1/generation/opensplat/gpu'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d) return;
+        setGpuCaps({
+          available: !!d.gpu_available,
+          vramMb: Number(d.gpu_vram_mb) || 0,
+          commercial96: !!d.commercial_96_supported,
+        });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [open]);
   // 弹窗关闭时复位 busy（destroyOnClose 下组件会重建，此处兜底）
   useEffect(() => {
     if (!open) {
@@ -273,7 +287,7 @@ export function ModelHubModal(props: ModelHubProps) {
     ? coverageActors
     : coverageActors.filter((a) => a.instanceId === trainTarget);
   const trainBounds = stageGroupBounds(trainTargets) ?? multiBounds;
-  const autoPlan = recommendTrainingPlan({ radiusM: trainBounds?.radius ?? 1, device: 'cpu' });
+  const autoPlan = recommendTrainingPlan({ radiusM: trainBounds?.radius ?? 1, device: gpuCaps?.commercial96 ? 'gpu' : 'cpu' });
   const trainPlan = autoTrain
     ? autoPlan
     : { ...autoPlan, preset: trainPreset, iters: trainIters, cams: TRAIN_PRESETS[trainPreset].cams, tiers: TRAIN_PRESETS[trainPreset].tiers };
@@ -332,11 +346,18 @@ export function ModelHubModal(props: ModelHubProps) {
     }
   };
 
-  const importToTraining = async () => {
+  const importToTraining = async (nativeCpu = false) => {
     if (importTrainBusy || !actorsReady) return;
     setImportTrainBusy(true);
     setMultiErr('');
     try {
+      const isHd96 = trainPlan.preset === 'hd96';
+      if (isHd96 && !gpuCaps?.commercial96) {
+        throw new Error('高清 96 机位需要 ≥12GB 显存的 GPU；当前设备不满足，请选择「CPU 标准 48」');
+      }
+      const trainDevice = isHd96 ? 'gpu' : 'cpu';
+      const trainThreads = isHd96 ? 8 : 4;
+      const trainMaxImageSize = isHd96 ? 2560 : trainPlan.maxImageSize;
       // 已知位姿直训不依赖 COLMAP 特征点，取景必须保证主体完整入镜；
       // 该参数是距离系数（×安全距离），传 0.35 会把相机拉到 35%，只剩躯干特写。
       // 多演员同框会把包围盒拉大（各演员分散），因此默认只取「训练对象」的包围盒。
@@ -345,10 +366,23 @@ export function ModelHubModal(props: ModelHubProps) {
       const actorIds = targets.map((a) => a.instanceId);
       const poses = buildStagePoses(targets, trainBounds, rig, 1.0);
       if (!poses.length) throw new Error('没有可用机位');
-      const frames = await multiRef.current?.captureCameras(poses, 1920, 1080, actorIds);
+      const capW = isHd96 ? 2560 : 1920;
+      const capH = isHd96 ? 1440 : 1080;
+      const frames = await multiRef.current?.captureCameras(poses, capW, capH, actorIds);
       if (!frames?.length) throw new Error('没有导出帧');
-      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: trainPlan.maxPoints, width: 1920, height: 1080, actorIds });
+      const rigData = multiRef.current?.exportRigData(poses.map((p) => ({ camId: p.camId, position: p.position, target: p.target })), { maxPoints: trainPlan.maxPoints, width: capW, height: capH, actorIds });
+      const profiles = loadProfiles();
+      const matchedProfile = targets
+        .map((a) => profiles.find((p) => (p.name || '').toLowerCase().includes((a.name || '').toLowerCase())))
+        .find(Boolean);
+      const captureFamily = matchedProfile?.modelKey
+        || (targets.length === 1 ? targets[0].name : '')
+        || loadedSceneId
+        || '';
       const fd = new FormData();
+      fd.append('profile_id', matchedProfile?.remoteId || '');
+      fd.append('model_key', captureFamily);
+      fd.append('family_key', captureFamily);
       frames.forEach((f) => {
         const bin = atob(f.dataURL.split(',')[1]);
         const arr = new Uint8Array(bin.length);
@@ -363,16 +397,18 @@ export function ModelHubModal(props: ModelHubProps) {
         trainPreset: trainPlan.preset,
         trainIters: trainPlan.iters,
         trainMaxPoints: trainPlan.maxPoints,
-        trainMaxImageSize: trainPlan.maxImageSize,
-        trainDevice: 'cpu',
-        trainThreads: 4,
+        trainMaxImageSize: trainMaxImageSize,
+        trainDevice: trainDevice,
+        trainThreads: trainThreads,
         minPointViews: trainVisibility?.min ?? null,
         trainTarget,
         actors: targets.map((a) => ({ id: a.instanceId, name: a.name })),
         cams: poses.length,
-        resolution: '1920x1080',
+        resolution: isHd96 ? '2560x1440' : '1920x1080',
         framingMargin: 1.0,
         animatedFraming: multiAnimFraming,
+        clientGrade: rigRun?.grade || '',
+        clientBlockers: rigRun?.blockers || [],
       }));
       const token = localStorage.getItem('access_token') || '';
       const resp = await fetch(buildApiUrl('/api/v1/generation/opensplat/import-frames'), {
@@ -383,13 +419,34 @@ export function ModelHubModal(props: ModelHubProps) {
       if (!resp.ok) throw new Error(`HTTP ${resp.status} ${(await resp.text()).slice(0, 160)}`);
       const payload = await resp.json();
       const uid = payload?.data?.uid;
+      const captureSessionId = payload?.data?.captureSessionId || '';
       if (!uid) throw new Error('导入接口未返回 uid');
+      if (!captureSessionId) throw new Error('导入未创建录制护照，已阻止训练');
       // 一键触发训练：已知位姿直训（不经过生成页提交，保持官方页面行为不变）
+      let taskUid = '';
+      if (nativeCpu) {
+        const cpuFd = new FormData();
+        cpuFd.append('import_uid', uid);
+        // 默认上限 1500：48v 交付档 27.5+；24v 计划 1000 不受影响；2000 步需 12GB WSL（10GB 已硬拦）
+        cpuFd.append('iters', String(Math.min(trainPlan.iters, 1500)));
+        // 录制素材均为 1920/2560 宽，960 渲染（0.5×）是已验证的 CPU 最佳配方；
+        // 仅当素材本身低于 1600 宽时才退到 480。
+        cpuFd.append('res', trainMaxImageSize >= 1600 ? '960' : '480');
+        const cpuResp = await fetch(buildApiUrl('/api/v1/generation/opensplat/cpu-native'), {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: cpuFd,
+        });
+        if (!cpuResp.ok) throw new Error(`CPU 训练提交失败 HTTP ${cpuResp.status} ${(await cpuResp.text()).slice(0, 160)}`);
+        const cpuJson = await cpuResp.json();
+        taskUid = cpuJson?.uid || cpuJson?.task_id || '';
+        if (!taskUid) throw new Error('CPU 训练接口未返回任务 ID');
+      } else {
       const trainFd = new FormData();
       trainFd.append('import_uid', uid);
-      trainFd.append('device', 'cpu');
-      trainFd.append('num_threads', '4');
-      trainFd.append('max_image_size', String(trainPlan.maxImageSize));
+      trainFd.append('device', trainDevice);
+      trainFd.append('num_threads', String(trainThreads));
+      trainFd.append('max_image_size', String(trainMaxImageSize));
       trainFd.append('iters', String(trainPlan.iters));
       trainFd.append('ai_enabled', '0');
       trainFd.append('ai_early_stop', '0');
@@ -397,6 +454,14 @@ export function ModelHubModal(props: ModelHubProps) {
       trainFd.append('ai_param_advisor', '0');
       trainFd.append('sh_degree_interval', '1000');
       trainFd.append('downscale_factor', '1.0');
+      // P3：固定留出一视角，训练后用 best-PSNR 模型渲染该视角做客观评测。
+      trainFd.append('holdout_auto', '1');
+      // 高清日程：后半程全分辨率。CPU 48 也必须显式，否则引擎默认
+      // num-downscales=2 / schedule=3000 会让 2000 步仍停在 2× 降采样。
+      if (isHd96 || trainPlan.preset === 'cpu48') {
+        trainFd.append('num_downscales', '1');
+        trainFd.append('resolution_schedule', String(Math.max(100, Math.floor(trainPlan.iters / 2))));
+      }
       const trainResp = await fetch(buildApiUrl('/api/v1/generation/opensplat'), {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -404,12 +469,12 @@ export function ModelHubModal(props: ModelHubProps) {
       });
       if (!trainResp.ok) throw new Error(`训练提交失败 HTTP ${trainResp.status} ${(await trainResp.text()).slice(0, 160)}`);
       const trainJson = await trainResp.json();
-      const taskUid = trainJson?.uid || trainJson?.task_id;
+      taskUid = trainJson?.uid || trainJson?.task_id;
       if (!taskUid) throw new Error('训练接口未返回任务 ID');
+      }
       // 自动把「录制档案 ↔ 本地模型」关联起来（模型完成后可再补高斯/清晰度）
       try {
         // 每个训练对象各自匹配档案；同名档案可能错配，详情页可手动改。
-        const profiles = loadProfiles();
         const linked = new Set<string>();
         for (const a of targets) {
           const n = (a.name || '').toLowerCase();
@@ -421,6 +486,7 @@ export function ModelHubModal(props: ModelHubProps) {
             platform: 'local',
             modelUid: taskUid,
             importUid: uid,
+            captureSessionId,
             iters: trainPlan.iters,
             seeds: trainPlan.maxPoints,
             note: '多演员导入自动关联；模型完成后可在模型列表查看高斯/清晰度',
@@ -429,7 +495,13 @@ export function ModelHubModal(props: ModelHubProps) {
           if (updated) void pushRemoteProfile(updated);
         }
       } catch { /* 关联失败不阻塞训练 */ }
-      window.open(`/admin/opensplat/generation?frames=${uid}&type=raw&task=${taskUid}`, '_blank');
+      const progressUrl = `/admin/opensplat/generation?frames=${uid}&type=raw&task=${taskUid}${captureSessionId ? `&cap=${encodeURIComponent(captureSessionId)}` : ''}`;
+      const opened = window.open(progressUrl, '_blank');
+      if (!opened) {
+        // 弹窗被拦截时切到当前页，确保用户看得到主训练进度，而不是只留下模型日志
+        window.location.assign(progressUrl);
+        return;
+      }
       setSceneNote(t('hub.multiTrainingStarted', { uid: taskUid, n: payload?.data?.count ?? frames.length }));
     } catch (e) {
       setMultiErr((e as Error)?.message || String(e));
@@ -452,7 +524,7 @@ export function ModelHubModal(props: ModelHubProps) {
       open={open}
       onCancel={onClose}
       footer={null}
-      width={560}
+      width={tab === 'multi' ? 980 : 560}
       centered
       getContainer={ocPopupContainer}
       className="oc-hub-modal"
@@ -730,7 +802,8 @@ export function ModelHubModal(props: ModelHubProps) {
               </div>
               <div className="oc-multi-actions-primary">
                 <Button loading={writingScene} disabled={!actorsReady || !multiRuntimes.length} title={t('hub.multiSceneWriteTip')} onClick={() => { void writeMotionToScene(); }}>{t('hub.multiSceneWrite')}</Button>
-                <Button loading={importTrainBusy} disabled={!KNOWN_POSES_ENGINE_READY || !actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={KNOWN_POSES_ENGINE_READY ? t('hub.multiImportTip') : t('hub.multiImportDisabled')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
+                <Button loading={importTrainBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title={t('hub.multiImportTip')} onClick={() => { void importToTraining(); }}>{t('hub.multiImport')}</Button>
+                <Button loading={importTrainBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} title="免 Docker：WSL 原生 CPU 960p（24v 1000 / 48v 1500），上限 1500 步" onClick={() => { void importToTraining(true); }}>CPU 原生（免 Docker）</Button>
                 <Button type="primary" loading={rigRunBusy} disabled={!actorsReady || someActorFailed || (!!demoCov && !demoCov.complete)} onClick={() => {
                   setMultiErr(''); setRigRunBusy(true);
                   const poses = demoPoses();

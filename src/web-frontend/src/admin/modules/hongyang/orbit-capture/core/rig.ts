@@ -86,8 +86,8 @@ export interface RigSettings {
 /** 高覆盖档位：默认 24；手动输入仍可降到 12（更低只作稀疏研究，不再作为快捷档） */
 export const RIG_COUNT_OPTIONS = [12, 16, 24, 32, 48] as const;
 export const RIG_DURATION_OPTIONS = [2, 4, 8] as const;
-/** 时间轴帧率：4D 数据集常见 10~15fps（30fps 只在短时长时用，否则帧数炸内存） */
-export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 30] as const;
+/** 时间轴帧率：10/15 为旧 T1 档；24/30 为 4D 交付契约档（端点采样） */
+export const RIG_TIMELINE_FPS_OPTIONS = [10, 15, 24, 30] as const;
 /**
  * 4D 默认/推荐机位数：24 台 × 4 层 = 每层 6 台，层内约 24% 重叠。
  * 开源常规 4DGS 数据集：N3DV 18~21 台、ENeRF-Outdoor 18 台、MobileStage 24 台；
@@ -108,6 +108,12 @@ export const RIG_TOP_ELEV_OPTIONS = [45, 60, 75] as const;
  * 并在界面明确提示「已按上限截断」，避免用户以为拍了完整的 4 秒。
  */
 export const RIG_MAX_FRAMES = 480;
+/**
+ * 4D 录制独立帧预算：P0 目标 24 台 × 49 时刻 = 1176 帧（2s@24）。
+ * 3D/旧 10fps 仍走 RIG_MAX_FRAMES=480，避免改变既有行为。
+ * 8s@24 的 4632 帧属于后续分卷/流式阶段，不在本轮预算内。
+ */
+export const RIG_FRAME_BUDGET_4D = 1280;
 
 /**
  * ★ P3 时刻数联合求解：默认高覆盖机位，480 帧放不下时截短周期。
@@ -143,7 +149,8 @@ export function recommendRigTiming(  baseCameras: number,
 ): RigTimingPlan {
   const base = Math.max(minCameras, Math.round(baseCameras) || RIG_RECOMMENDED_CAMERAS);
   const period = isFinite(periodSec) && periodSec > 0 ? periodSec : 0;
-  const wanted = Math.max(8, Math.min(120, Math.round(period * timelineFps)));
+  const endpoint = timelineFps >= 24;
+  const wanted = Math.max(8, Math.min(endpoint ? 240 : 120, Math.round(period * timelineFps) + (endpoint ? 1 : 0)));
   const candidates = [...new Set([24, 16, 12, base].filter((c) => c >= minCameras && c <= base))]
     .sort((a, b) => b - a);
   for (const c of candidates) {
@@ -323,9 +330,19 @@ export function nextRigCamera(cameras: RigCamera[], fallbackElevation: number): 
   };
 }
 
-/** 时刻数：4D 素材按「时刻 × 机位」出帧，时刻由时长 × 帧率决定 */
+/** 4D 实际采集秒数：24/30fps 为端点采样，(N-1)/fps；旧 10/15fps 保持 N/fps。 */
+export function rigCapturedSec(moments: number, fps: number): number {
+  const m = Math.max(1, Math.round(moments) || 1);
+  const f = fps > 0 ? fps : 15;
+  return (f >= 24 ? Math.max(1, m - 1) : m) / f;
+}
+
+/** 时刻数：4D 素材按「时刻 × 机位」出帧，时刻由时长 × 帧率决定。
+ *  24/30fps 使用交付契约的端点采样（2s@24=49、8s@24=193）；
+ *  10/15fps 保留旧 interval 口径，避免改变既有 T1 素材。 */
 export function rigMomentCount(rig: RigSettings): number {
-  return Math.max(1, Math.round(rig.durationSec * rig.timelineFps));
+  const base = Math.max(1, Math.round(rig.durationSec * rig.timelineFps));
+  return base + (rig.timelineFps >= 24 ? 1 : 0);
 }
 
 /** 参与采集的机位（enabled） */
@@ -337,12 +354,12 @@ export function rigEnabledCameras(rig: RigSettings): RigCamera[] {
  * 实际采集计划：机位数 × 时刻数，并在超过 RIG_MAX_FRAMES 时截断时刻。
  * 返回的 truncated=true 时界面必须提示，否则用户会以为拍满了整段时长。
  */
-export function rigMomentPlan(rig: RigSettings): {
+export function rigMomentPlan(rig: RigSettings, maxFrames = RIG_MAX_FRAMES): {
   cams: number; moments: number; frames: number; truncated: boolean;
 } {
   const cams = Math.max(1, rigEnabledCameras(rig).length);
   const want = rigMomentCount(rig);
-  const maxMoments = Math.max(1, Math.floor(RIG_MAX_FRAMES / cams));
+  const maxMoments = Math.max(1, Math.floor(maxFrames / cams));
   const moments = Math.min(want, maxMoments);
   return { cams, moments, frames: cams * moments, truncated: moments < want };
 }
@@ -428,8 +445,9 @@ export function applyFullDomePreset(rig: RigSettings): RigSettings {
   const elevationDeg = FULL_DOME_PRESET.elevationDeg;
   const elevationMaxDeg = FULL_DOME_PRESET.elevationMaxDeg;
   const fps = Math.max(1, Math.round(Number(rig.timelineFps) || 10));
-  const maxMoments = Math.max(1, Math.floor(RIG_MAX_FRAMES / cameraCount));
-  const wantedMoments = Math.max(1, Math.round((Number(rig.durationSec) || 2) * fps));
+  const maxMoments = Math.max(1, Math.floor(RIG_FRAME_BUDGET_4D / cameraCount));
+  const endpoint = fps >= 24;
+  const wantedMoments = Math.max(1, Math.round((Number(rig.durationSec) || 2) * fps) + (endpoint ? 1 : 0));
   const moments = Math.min(wantedMoments, maxMoments);
   return {
     ...rig,
@@ -439,7 +457,7 @@ export function applyFullDomePreset(rig: RigSettings): RigSettings {
     elevationDeg,
     elevationMaxDeg,
     // 预设同时收紧时长，避免“切全包裹后立刻显示超 480 帧截断”
-    durationSec: +(moments / fps).toFixed(2),
+    durationSec: +((endpoint ? moments - 1 : moments) / fps).toFixed(2),
     cameras: buildRigCameras(
       'dome', cameraCount, elevationDeg, rig.bandGapDeg, tierCount, elevationMaxDeg,
     ),
@@ -481,7 +499,7 @@ export function defaultRig(): RigSettings {
 
 /** 单行摘要：给输出面板/弹框底部显示「几台 × 几时刻 = 多少帧」 */
 export function rigSummary(rig: RigSettings, t: (k: string, v?: Record<string, string | number>) => string): string {
-  const plan = rigMomentPlan(rig);
+  const plan = rigMomentPlan(rig, RIG_FRAME_BUDGET_4D);
   return t('rig.summary', {
     cams: plan.cams,
     moments: plan.moments,

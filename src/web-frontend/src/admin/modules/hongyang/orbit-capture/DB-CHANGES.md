@@ -223,7 +223,7 @@ curl -H "Authorization: Bearer $TOKEN" http://<host>/api/v1/orbit-capture/profil
 
 ### 9.1 数据表与字段
 
-新增 **9 张表**，不改既有业务表/列；由现有 `schema_sync` 的 `Base.metadata.create_all` 自动创建。ORM 真源：`backend/app/models/dev_knowledge.py`；已在 `backend/app/models/__init__.py` 注册。
+当前共 **10 张物理表**（9 张实体表 + 1 张标签关联表），不改既有业务表/列；由现有 `schema_sync` 的 `Base.metadata.create_all` 自动创建。ORM 真源：`backend/app/models/dev_knowledge.py`；已在 `backend/app/models/__init__.py` 注册。
 
 | 表 | 主键/唯一键 | 关键字段 | 用途 |
 |:--|:--|:--|:--|
@@ -236,13 +236,14 @@ curl -H "Authorization: Bearer $TOKEN" http://<host>/api/v1/orbit-capture/profil
 | `dev_relations` | `id` | `item_id/target_item_id/relation_type/target_type/title/url/metadata/created_at` | 代码/仓库/插件/文档/测试/Issue/经验互链 |
 | `dev_comments` | `id` | `item_id/content/created_by/created_at` | 补充说明 |
 | `dev_activities` | `id` | `item_id/event_type/from_stage/to_stage/detail/actor/created_at` | 阶段与操作轨迹 |
+| `dev_model_runs` | `id`；`uid` unique | `family_key/capture_session_id/import_uid/parent_run_uid/config_hash/artifact_sha256/gate_status/gate_json/promotion_stage/is_baseline/snapshot_json/memory/defects/correction/next_step/verdict/evidence_uri/version` | 训练版本履历、质量门禁、晋级与模型卡 |
 
 - `dev_items.id` 是稳定 UUID 外键，**主键是自增 `number`**；UUID 查询用 `DevItem.id`，`KB-0025` 查询用 `DevItem.number == 25`。
 - `dev_items.feature_key VARCHAR(80) NULL` 与唯一索引 `ix_dev_items_feature_key` 用于自动功能闭环；人工经验保持 NULL，多条 NULL 在 PostgreSQL/SQLite 均合法。旧库启动 `schema_sync` 只补列、不补索引，必须执行 §9.3 的索引迁移。
 - `dev_relations.metadata` 是数据库 JSON 列，ORM 属性为 `metadata_json`；代码路径、行号、分支/版本存这里。
 - 子表外键级联删除；`version` 为乐观锁版本，`expected_version` 冲突返回 409。
 
-### 9.2 接口（14 个 OpenAPI 路径）
+### 9.2 接口（25 个 OpenAPI 路径模板 / 31 个操作）
 
 | 方法 | 路径 | 权限/说明 |
 |:--|:--|:--|
@@ -261,16 +262,32 @@ curl -H "Authorization: Bearer $TOKEN" http://<host>/api/v1/orbit-capture/profil
 | POST | `/api/v1/dev-knowledge/items/{item_id}/comments` | admin |
 | GET | `/api/v1/dev-knowledge/stats` | 登录；汇总统计 |
 
+模型训练履历新增 11 个路径模板/12 个操作：
+
+| 方法 | 路径 | 权限/说明 |
+|:--|:--|:--|
+| GET | `/api/v1/dev-knowledge/model-runs` | 登录；版本列表/家族汇总/搜索 |
+| POST | `/api/v1/dev-knowledge/model-runs/sync` | admin；从真实产物同步 |
+| GET | `/api/v1/dev-knowledge/model-runs/compare` | 登录；版本对比 |
+| GET/PATCH | `/api/v1/dev-knowledge/model-runs/{run_id}` | 登录可读；admin 补记人工结论 |
+| GET | `/api/v1/dev-knowledge/model-runs/{run_id}/model-card` | 登录；模型卡 bundle/markdown/json |
+| GET | `/api/v1/dev-knowledge/model-runs/{run_id}/provenance` | 登录；溯源 JSON-LD |
+| GET | `/api/v1/dev-knowledge/model-runs/{run_id}/manifest` | 登录；版本 manifest |
+| POST | `/api/v1/dev-knowledge/model-runs/{run_id}/export/gltf` | 登录；导出并校验 GLB |
+| POST | `/api/v1/dev-knowledge/model-runs/{run_id}/baseline` | admin；家族基线 |
+| POST | `/api/v1/dev-knowledge/model-runs/{run_id}/evaluate` | admin；质量门禁 |
+| POST | `/api/v1/dev-knowledge/model-runs/{run_id}/promotion` | admin；晋级/拒绝/发布，override 留痕 |
+
 写操作与 `AuditLog` 同事务；未登录 401，非 admin 写操作拒绝。`scope→decision→verify→reuse` 由 `stage_errors()` 检查；回退必须填 note。功能任务离开 `scope` 前，六类必需资产（frontend/backend_api/data_model/test/doc/repo）必须全部关联；`verify/reuse` 阶段修改已填写的 `decision` 必须同时提交 `change_note`，服务端保留 `decision_revised` 前后决策审计。
 
 ### 9.3 菜单、种子与部署
 
 1. 更新前后端并重启，确认 `Database schema synced`。
 2. 执行 `backend/database/migrations/seed_ops_menus.py`：`/admin/dev-knowledge` 与 `/admin/tasks` 同属 `/admin/tasks-group`，按 `route + scope='admin'` 幂等。
-3. 执行 `backend/database/migrations/seed_dev_knowledge_gaussian.py`：要求 `key=orbit-gaussian` 项目已存在；41 条历史使用 UUID5，复跑不重复。
-4. 执行 `backend/database/migrations/seed_dev_knowledge_module.py`：首次创建 `key=dev-knowledge-module` 项目并写 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；UUID5 复跑不重复。已有记录**只追加缺失试错/证据，不覆盖历史字段**，确定性 ID 去重，追加时写 `module_history_supplemented` 活动并递增版本。
-5. **功能闭环自动接入**：先执行 `backend/database/migrations/add_dev_item_feature_key.py`（旧库补 `feature_key` 唯一索引），再执行 `backend/database/migrations/seed_dev_knowledge_features.py`。首次为 `orbit-capture` 与 `gaussian-generation` 创建 1 个项目、5 个标签、2 条 scope 任务和 22 条资产关联；复跑必须 `created=0/relations_added=0`。也可在后台「功能闭环接入」中由 admin 手动同步，GET 不会隐式写库。
-6. 核对 `/health`、运行中 `/openapi.json` 的 14 个路径、`nav_menus` 同级关系和 `dev_*` 九表。`feature_key` 列/索引就绪后，两个业务页徽章与 `/admin/dev-knowledge?feature=...&item=...` 深链才可用；功能详情中的「查看项目全部历史经验」使用 `/admin/dev-knowledge?project=<project_uuid>`，清除功能过滤但保留项目归属。
+3. **功能闭环自动接入**：先执行 `backend/database/migrations/add_dev_item_feature_key.py`（旧库补 `feature_key` 唯一索引），再执行 `backend/database/migrations/seed_dev_knowledge_features.py`。首次为 `orbit-capture` 与 `gaussian-generation` 创建 1 个项目、5 个标签、2 条 scope 任务和 22 条资产关联；复跑必须 `created=0/relations_added=0`。也可在后台「功能闭环接入」中由 admin 手动同步，GET 不会隐式写库。
+4. 执行 `backend/database/migrations/seed_dev_knowledge_gaussian.py`：要求上一步已创建 `key=orbit-gaussian` 项目和 `orbit-capture` 功能任务；44 条历史使用 UUID5，复跑不重复。脚本还会把已核验录制历史汇总到 KB-0047，仅对未人工修订的 scope 任务推进到 verify，4D 真机项保持 inconclusive。
+5. 执行 `backend/database/migrations/seed_dev_knowledge_module.py`：首次创建 `key=dev-knowledge-module` 项目并写 4 条模块自身留档（架构、交付回滚、最终验收与重复犯错、自动功能闭环接入）；UUID5 复跑不重复。已有记录**只追加缺失试错/证据，不覆盖历史字段**，确定性 ID 去重，追加时写 `module_history_supplemented` 活动并递增版本。
+6. 核对 `/health`、运行中 `/openapi.json` 的 25 个路径/31 个操作、`nav_menus` 同级关系和 `dev_*` 十张物理表。`feature_key` 列/索引就绪后，两个业务页徽章与 `/admin/dev-knowledge?feature=...&item=...` 深链才可用；功能详情中的「查看项目全部历史经验」使用 `/admin/dev-knowledge?project=<project_uuid>`，清除功能过滤但保留项目归属。
 
 ### 9.4 回滚
 
@@ -310,3 +327,93 @@ DROP TABLE IF EXISTS dev_projects;
 | 模块自身史册追加 | 备份 integrity=ok；首轮 synced=1、次轮 synced=0；试错/证据无重复 | `.workbuddy/dev-knowledge-module-history-seed-idempotency-20261126.json` |
 
 自动化测试不等同于真实功能验收，未覆盖项不得标记 passed。长验收脚本必须落盘并保留原始输出，不能把命令发出当成实际执行。此前全量前端仍有 1 个既有双射测试超时，全量后端收集仍有 known_poses 与 _rank_provider 两个既有错误，不宣称全量通过。完整规范见 [开发经验与功能闭环管控规范](../../../../../../../docs/04-开发文档/官方规范/开发经验与功能闭环管控规范-v1.0.md)。
+
+## 10. 2026-11-29 录制反馈与 1080p 硬下限（零数据库变更）
+
+- **不新增表、字段、索引、迁移、接口或环境变量**。
+- 1080p 下限在前端统一执行：`core/resolution.ts` 为唯一真源；横屏最低 1920×1080、方图 1080×1080、竖屏 1080×1920。
+- 旧 `orbit_capture_user_state.session` 中的 `captureHeight/height` 在读取时自动钳制，不写回破坏原记录；旧档案套用与正式出帧同样执行下限，不需要数据清洗。
+- 回滚仅回退前端；数据库无需回滚。若回退前端，低分辨率输入能力会恢复，因此正式训练环境不建议回退到旧版本。
+
+## 11. 2026-11-29 录制质量复审与经验史册增量（业务零 schema 变更）
+
+- **业务数据库**：不新增表、字段、索引、迁移、接口或环境变量；`orbit_capture_profiles` / `orbit_capture_user_state` 结构不变。
+- **经验库数据**：`seed_dev_knowledge_gaussian.py` 新增三条确定性 UUID 历史记录，不修改既有 41 条录制/高斯经验：
+  - `capture-preflight-1080p`：预检 320px/SSAA 关闭/采样硬上限与正式帧 1080p 下限；3 次试错、4 条证据。
+  - `capture-quality-audit-five-fixes`：首轮 Fibonacci 采样、4D 距离真源、跨机位自校、暂停取消、输出参数同步五项复盘；5 次试错、4 条证据。该记录保留历史，不被后续复审覆写。
+  - `capture-quality-audit-lifecycle`：第二/三轮在途取消、generation token、RT 延迟释放、真实半径、输出 ref、同步锁、极小尺度、4D 距离、缩略图编码取消及历史种子增量保护；14 次试错、8 条证据、8 类关联。
+- **阶段口径**：三条均为 `verify`；核心测试/类型检查/构建记 passed，本轮 4D 浏览器复验因视口不可用记 inconclusive，不提前进入 reuse。
+- **本地导入证据**：导入前 SQLite backup `integrity_check=ok`；前两条首次 `records=43, created=2, skipped=41`、复跑 `created=0, skipped=43`；第三条首次 `records=44, created=1, skipped=43`、复跑 `created=0, skipped=44`。后续增量只追加缺失子记录：首次 `created=0, updated=1, skipped=43`、复跑 `created=0, updated=0, skipped=44`；导入后 `integrity_check=ok`，三条记录、22 次试错、16 条证据、18 条关联已逐项核对，人工标题/摘要/背景/验收/决策/失败事实/根因/阶段均保持不变。
+- **自动功能任务补闭环**：`orbit-capture` KB-0047 新增 5 次试错、5 条证据（4 passed/1 inconclusive）和 3 条质量历史关联，阶段由 `scope` 进入 `verify`。真实库备份对比确认除该任务 `decision/consequences/stage` 外所有人工字段零变化；首轮 `feature_closure_updated=true`、复跑 false，`integrity_check=ok`。该增量只写经验库，不修改 orbit_capture 业务表。
+- **模块自身纠错留档**：KB-0049「内置功能通过版本化 manifest 自动接入闭环」追加 4 次试错和 4 条证据，记录“有资产但无决策/证据”、幂等汇总、`replace_all` 通用锚点误插入、全新库部署顺序与浏览器未覆盖边界；首轮 `synced=1`、复跑 `synced=0`，原有人工字段与阶段不变，`integrity_check=ok`。证据见 `.workbuddy/dev-knowledge-module-closure-history-state-20261129.json`。
+- **回滚**：业务库无需回滚。经验记录如需移除，按种子稳定 UUID 单条备份并删除其 `dev_attempts/dev_evidence/dev_relations/dev_comments/dev_activities/dev_item_tags` 后再删 `dev_items`；禁止删除整个项目或既有历史。
+
+## 12. 2026-12-04 训练治理与录制→训练闭环（schema v1）
+
+- 迁移脚本：`backend/database/migrations/add_training_governance_v1.py`（幂等；SQLite / PostgreSQL 均可执行）。
+- 执行：`cd backend && python -m database.migrations.add_training_governance_v1`。
+- 设计口径：全部为**增量列/新增表**，旧行使用列默认值，回退旧代码不会读坏；不删列、不改既有列类型。
+
+### 12.1 新增表 `orbit_capture_sessions`（录制→训练不可变护照）
+
+| 字段 | 类型 | 注解 |
+|---|---|---|
+| `id` | VARCHAR(36) PK | 会话主键 |
+| `capture_token` | VARCHAR(80) | 客户端幂等令牌；唯一索引 |
+| `import_uid` | VARCHAR(40) | `orbit_<8hex>`；唯一索引，训练 run 以它回关联 |
+| `profile_id` | VARCHAR(36) | 录制档案；不设级联删除 |
+| `created_by` | VARCHAR(36) | 归属用户 |
+| `family_key` | VARCHAR(120) | 动作族（如 `brainstem-animation_0`） |
+| `model_key` | VARCHAR(512) | 跨设备稳定模型身份 |
+| `work_ref` / `scene_ref` | VARCHAR(160) | 作品/场景引用 |
+| `status` | VARCHAR(24) | imported/training/... |
+| `grade` / `grade_reason` | VARCHAR(8) / JSON | 训练素材等级与原因 |
+| `frame_count` | INTEGER | 出帧数 |
+| `manifest_json` | JSON | 机位、时刻、fps、分辨率、mask 等清单 |
+| `artifact_uri` / `artifact_sha256` | TEXT / VARCHAR(64) | 素材包位置与哈希 |
+| `manifest_sha256` | VARCHAR(64) | 清单哈希 |
+| `created_at` / `finished_at` / `updated_at` | TIMESTAMP | 时间轴 |
+
+### 12.2 `dev_model_runs` 新增治理字段
+
+| 字段 | 类型 | 注解 |
+|---|---|---|
+| `capture_session_id` | VARCHAR(36) | 关联 `orbit_capture_sessions.id` |
+| `import_uid` | VARCHAR(40) | 关联录制导入 UID |
+| `parent_run_uid` | VARCHAR(120) | 重训/派生父 run |
+| `config_hash` | VARCHAR(64) | 训练配置指纹，默认 `''` |
+| `artifact_sha256` | VARCHAR(64) | 输入素材包哈希，默认 `''` |
+| `model_sha256` | VARCHAR(64) | 产物模型哈希，默认 `''` |
+| `gate_status` | VARCHAR(20) | 门禁状态；默认 `not_evaluated` |
+| `gate_json` | JSON | 门禁明细（PSNR/SSIM/holdout/检查项） |
+| `promotion_stage` | VARCHAR(20) | 晋级阶段；默认 `experimental` |
+| `is_baseline` | BOOLEAN | 固定基线标记 |
+| `promoted_by` / `promoted_at` | VARCHAR(100) / TIMESTAMP | 晋级人与时间 |
+| `model_id` | VARCHAR(36) | 发布后的 `models.id` |
+
+- 既有 `duration_sec`、`version_label`、`verdict`、`next_step` 本轮**不改结构**；`verdict` 由 API 按状态/机位/PSNR/门禁实时计算，库内 `unrated` 不是最终结论。
+
+### 12.3 `opensplat_tasks` 新增血缘字段
+
+| 字段 | 类型 | 注解 |
+|---|---|---|
+| `capture_session_id` | VARCHAR(36) | 录制会话 ID |
+| `import_uid` | VARCHAR(40) | 录制导入 UID |
+| `input_kind` | VARCHAR(24) | known_poses / colmap 等 |
+
+### 12.4 新增索引
+
+- `orbit_capture_sessions`：`capture_token`（唯一）、`import_uid`（唯一）、`(created_by, created_at)`、`(profile_id, created_at)`
+- `dev_model_runs`：`capture_session_id`、`import_uid`、`gate_status`、`promotion_stage`、`model_id`
+- `opensplat_tasks`：`capture_session_id`、`import_uid`
+
+### 12.5 注解与数据
+
+- ORM 侧：`orbit_capture.py` 主要字段带 `comment=`；`dev_knowledge.py::DevModelRun` 与迁移脚本头部逐项说明用途。SQLite 不支持列注释，以本表和迁移脚本为准。
+- 数据回填：`scripts/backfill_training_duration.py` 从 `snapshot_json.telemetry` 回填 `duration_sec`，本地 129 条（`--apply` 已执行）；该脚本只补空值，不覆盖已有值。
+- 闭环快照：`data/closedloop/2026-12-04/`（profiles 12 / sessions 111 / runs 126 / tasks 137）随分支提交，包含上述字段的真实数据。
+
+### 12.6 回滚
+
+- 推荐只回退代码，保留增量列/表；旧代码忽略未知列。
+- 若必须清理：先备份并确认无引用，再删索引/新表；**禁止**在仍有训练数据时直接 `DROP TABLE orbit_capture_sessions`。

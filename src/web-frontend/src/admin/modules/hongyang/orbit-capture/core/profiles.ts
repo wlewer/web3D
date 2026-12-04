@@ -37,6 +37,7 @@ export interface OcProfileTrain {
   modelUid?: string;
   /** 录制导入包 uid（orbit_xxx）或视频帧任务 id */
   importUid?: string;
+  captureSessionId?: string;
   frameTask?: string;
   iters?: number;
   seeds?: number;

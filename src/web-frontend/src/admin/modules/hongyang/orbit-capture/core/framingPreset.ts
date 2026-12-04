@@ -2,7 +2,7 @@
 // 施工规格：`.workbuddy/docs/orbit-capture-自动参数填充-社区对标与落地设计-2026-11-18.md` §4
 // 定位：前馈初值。只给建议、只填未锁定字段；出帧后的 autoFrame 闭环纠偏仍是兜底（规格 §2.2）。
 import type { ModelBounds, TrajectoryConfig } from './types';
-import { RIG_MAX_FRAMES, RIG_RECOMMENDED_CAMERAS, recommendRigTiming } from './rig';
+import { RIG_FRAME_BUDGET_4D, RIG_RECOMMENDED_CAMERAS, recommendRigTiming } from './rig';
 
 const EPS = 1e-6;
 /** 4D 推荐时刻数的基准帧率（与 defaultRig 的 10fps 同口径） */
@@ -163,7 +163,7 @@ export function suggestFraming(
   // 时刻数：只有拿到动作周期才推导（不臆测）；在 480 帧内保证覆盖完整周期，必要时降机位
   if (typeof motionPeriodSec === 'number' && isFinite(motionPeriodSec) && motionPeriodSec > 0) {
     const timing = recommendRigTiming(
-      cameraCount, motionPeriodSec, DEFAULT_TIMELINE_FPS, RIG_MAX_FRAMES, RIG_RECOMMENDED_CAMERAS,
+      cameraCount, motionPeriodSec, DEFAULT_TIMELINE_FPS, RIG_FRAME_BUDGET_4D, RIG_RECOMMENDED_CAMERAS,
     );
     rig.cameraCount = timing.cameraCount;
     rig.moments = timing.moments;

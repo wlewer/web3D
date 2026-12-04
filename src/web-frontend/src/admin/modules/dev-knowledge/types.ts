@@ -77,7 +77,8 @@ export interface DevItem {
   title: string;
   summary: string;
   kind: Kind;
-  priority: Priority;  stage: Stage;
+  priority: Priority;
+  stage: Stage;
   owner: string;
   due_date?: string | null;
   context: string;
@@ -148,6 +149,82 @@ export interface Stats {
   by_stage: Record<Stage, number>;
   evidence: number;
   passed_evidence: number;
+}
+
+export type ModelVerdict = 'unrated' | 'baseline' | 'improved' | 'mixed' | 'regressed' | 'failed';
+
+export interface ModelRunSnapshot {
+  data?: Record<string, unknown>;
+  params?: Record<string, unknown>;
+  quality?: Record<string, unknown>;
+  refine_metrics?: Record<string, unknown>;
+  holdout_eval?: Record<string, unknown>;
+  task?: Record<string, unknown>;
+  artifacts?: Record<string, unknown>;
+}
+
+export interface ModelRun {
+  id: string;
+  uid: string;
+  family_key: string;
+  version_label: string;
+  capture_session_id?: string | null;
+  import_uid?: string | null;
+  lineage_status?: 'linked' | 'legacy';
+  parent_run_uid?: string | null;
+  capture?: Record<string, unknown>;
+  config_hash?: string;
+  artifact_sha256?: string;
+  model_sha256?: string;
+  gate_status?: string;
+  gate?: Record<string, unknown>;
+  promotion_stage?: string;
+  is_baseline?: boolean;
+  promoted_by?: string;
+  promoted_at?: string | null;
+  model_id?: string | null;
+  engine: string;
+  task_type: string;
+  status: string;
+  source_method: string;
+  created_at?: string | null;
+  finished_at?: string | null;
+  duration_sec?: number | null;
+  gaussians?: number | null;
+  snapshot: ModelRunSnapshot;
+  memory: string;
+  defects: string;
+  correction: string;
+  next_step: string;
+  verdict: ModelVerdict;
+  evidence_uri: string;
+  version: number;
+  created_by: string;
+  updated_by: string;
+  recorded_at: string;
+  updated_at: string;
+}
+
+export interface ModelFamily {
+  family_key: string;
+  count: number;
+  latest_uid: string;
+}
+
+export interface ModelComparisonChange {
+  group: string;
+  group_label: string;
+  key: string;
+  label: string;
+  before: unknown;
+  after: unknown;
+  delta: number | null;
+}
+
+export interface ModelComparison {
+  left: ModelRun;
+  right: ModelRun;
+  changes: ModelComparisonChange[];
 }
 
 export interface ChangeGateEvent {
