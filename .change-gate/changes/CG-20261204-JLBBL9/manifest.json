@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-JLBBL9",
+  "title": "修正4D provenance时长语义与一致性校验",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "2733eda7abc3238bc6052775b3cf998849889f11",
+  "startedAt": "2026-12-04T08:57:44.321Z",
+  "closedAt": "2026-12-04T09:04:45.715Z",
+  "scope": {
+    "files": [
+      "scripts/provenance_contract.py",
+      "scripts/audit_training_provenance.py",
+      "backend/tests/test_provenance_contract.py"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "probe",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"import zipfile,json,sys; sys.path.insert(0,'.'); from scripts.provenance_contract import zip_capture_provenance; z=zipfile.ZipFile(r'D:/APP-WEB/web3D/tests/out/orbit/4d-BrainStem-animation_0-S02of18-20261204-021929.zip'); m=json.loads(z.read('metadata.json')); mo=m.get('motion') or {}; p=zip_capture_provenance(m,mo,m.get('width'),m.get('height'),int((m.get('rig') or {}).get('moment_count') or 1)); print('window=', mo.get('clip_end_sec')-mo.get('clip_start_sec'), 'duration_sec=',p['duration_sec'],'temporal=',p['temporal_sequence'])\"",
+    "expected": "duration_sec 应等于录制窗口2s，实际为整段clip 34.88s；单时刻包不应标 temporal=true",
+    "note": "",
+    "capturedAt": "2026-12-04T08:57:56.604Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "duration_sec记录实际录制窗口，单时刻包不标temporal，审计校验时长与时刻数一致",
+    "nonGoals": [],
+    "acceptance": "4项以上单测通过；真实导入窗口2s而非34.88s；审计输出duration不一致计数"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:04:45.716Z",
+  "verifiedAt": "2026-12-04T09:04:38.045Z",
+  "headCommit": "2733eda7abc3238bc6052775b3cf998849889f11"
+}
