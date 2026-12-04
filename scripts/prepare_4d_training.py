@@ -29,6 +29,17 @@ except ImportError:  # imported as scripts.prepare_4d_training
     from scripts.provenance_contract import has_alpha_mask
 
 
+def training_grade_summary(meta: dict) -> dict:
+    grade_info = meta.get("training_grade") or {}
+    grade = str(grade_info.get("grade") or "")
+    return {
+        "training_grade": grade or None,
+        "training_grade_ok": grade in ("T1", "T2"),
+        "training_grade_warnings": grade_info.get("warnings") or [],
+        "quality_pass_rate_pct": (grade_info.get("metrics") or {}).get("qualityPassRatePct"),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("zip_path")
@@ -108,6 +119,7 @@ def main() -> int:
         "coordinate_system": (meta.get("capture") or {}).get("coordinate_system"),
         "layout": "images/cam_XX + masks/cam_XX + sparse/0 + times.txt",
         "training_note": "Use one canonical 4D model; never train each moment as an independent 3DGS.",
+        **training_grade_summary(meta),
     }
     (out / "dataset_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "frame_timestamps.json").write_text(json.dumps({

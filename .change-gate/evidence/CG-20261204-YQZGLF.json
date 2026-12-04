@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-YQZGLF",
+  "tier": "L1",
+  "baseCommit": "4752e5ba7d48395d75459c84872285296701a401",
+  "headCommit": "4752e5ba7d48395d75459c84872285296701a401",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:37:53.276Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 49381,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-YQZGLF/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "49381ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/prepare_4d_training.py": "sha256:0b37615625286b310e7b62cfbfa735bb2c667f153007a53814e5fbb1bb1f7800",
+    "backend/tests/test_4d_prepare_grade.py": "sha256:c091d9aeaf38008fd0237e76ce3ce87f05a2deb89a0de223a98f4af443caf945"
+  },
+  "review": null
+}
