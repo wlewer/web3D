@@ -4,6 +4,13 @@
 > 目标：一个动作 = 同一机位/世界坐标下的 N 个完整静态 3DGS，播放器按时间轴切换，形成 4D 观感。
 > 边界：这不是 canonical 4DGS；不要求跨帧同一 canonical 点身份/点序/SH 一致。
 
+## 0. 我们做什么 / 不做什么
+
+- **做**：同一动作、同一虚拟机位/世界坐标下，逐时刻训练完整静态 3DGS；播放器按 24fps 切换模型，形成 4D 观感。
+- **不做**：不训练 canonical 4DGS，不要求跨帧同 N/点序/SH，不把 24GB GPU 作为本路线门槛。
+- **当前第一阻塞**：序列播放器与序列包契约未实现；不是训练算法，也不是 GPU。
+- **当前阶段**：先用现有 4 个时刻做 5 帧小样，验证切帧观感，再扩到 49 帧。
+
 ## 1. 与旧 canonical 方案的区别
 
 | 项 | 旧 canonical 4DGS 方案 | 本方案 |
@@ -35,6 +42,23 @@
 
 1. 需要一个按时间轴加载模型的播放器（单场景内切换/预加载，24fps）。
 2. 需要一个序列包契约：`time_00000.ply … time_00048.ply` 或等价索引 + `sequence.json`（fps、帧数、时长、相机、版本）。
+
+最小 `sequence.json` 草案：
+
+```json
+{
+  "schema": "web3d-3dgs-sequence/v1",
+  "action": "BrainStem-S03-m00",
+  "fps": 24,
+  "frames": ["time_00000.ply", "time_00001.ply"],
+  "duration_sec": 2.0,
+  "camera_rig": "fixed-24",
+  "model_version": "v1",
+  "coordinate_system": "three.js right-handed Y-up"
+}
+```
+
+播放器候选：自研 Spark/SuperSplat 序列加载器；PlayCanvas 的 4D page-flip 示例可参考，但需先核许可证与源码，不能当作已接通。
 3. 首帧/切帧不能重置相机；所有帧共用同一相机轨迹。
 4. 切换策略：直接换模型或交叉淡入；必须实测闪烁/跳变。
 5. 上传/发布：模型资产从单 URL 扩展为序列索引；不要求 canonical 点序。
