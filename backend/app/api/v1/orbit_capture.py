@@ -6,12 +6,17 @@
 - 全部 get_current_user；归属隔离，越权 404
 - 乐观锁：请求带 version 且与服务端不一致 → 409
 """
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.dependencies import get_current_user
+from app.models.dev_knowledge import DevModelRun
+from app.models.opensplat_task import OpenSplatTask
+from app.models.orbit_capture import OrbitCaptureSession
 from app.models.user import User
+from app.services.capture_session import session_to_dict
 from app.schemas.orbit_capture import (
     OrbitProfileOut, OrbitProfileSave, OrbitStarIn, OrbitStateOut, OrbitStateSave,
     OrbitTombstoneOut,
@@ -68,6 +73,85 @@ async def star_profile(
 ):
     row = await svc.set_starred(db, user, profile_id, payload.starred)
     return svc.profile_to_out(row)
+
+
+def _owned_session(session: OrbitCaptureSession | None, user: User) -> OrbitCaptureSession:
+    if session is None or (
+        session.created_by != str(user.id) and getattr(user, "role", "") != "admin"
+    ):
+        raise HTTPException(status_code=404, detail="录制会话不存在")
+    return session
+
+
+@router.get("/sessions", summary="我的录制护照列表")
+async def list_capture_sessions(
+    model_key: str = "",
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    stmt = select(OrbitCaptureSession).where(OrbitCaptureSession.created_by == str(user.id))
+    if model_key:
+        stmt = stmt.where(OrbitCaptureSession.model_key == model_key)
+    rows = (await db.execute(
+        stmt.order_by(desc(OrbitCaptureSession.created_at)).offset(offset).limit(limit)
+    )).scalars().all()
+    return {"sessions": [session_to_dict(row) for row in rows]}
+
+
+@router.get("/sessions/{session_id}", summary="录制护照详情")
+async def get_capture_session(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    session = _owned_session(await db.get(OrbitCaptureSession, session_id), user)
+    return session_to_dict(session)
+
+
+@router.get("/sessions/{session_id}/lineage", summary="录制护照到模型版本的血缘")
+async def get_capture_lineage(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    session = _owned_session(await db.get(OrbitCaptureSession, session_id), user)
+    tasks = (await db.execute(
+        select(OpenSplatTask).where(OpenSplatTask.capture_session_id == session.id)
+        .order_by(desc(OpenSplatTask.created_at))
+    )).scalars().all()
+    runs = (await db.execute(
+        select(DevModelRun).where(DevModelRun.capture_session_id == session.id)
+        .order_by(desc(DevModelRun.created_at))
+    )).scalars().all()
+    return {
+        "session": session_to_dict(session),
+        "tasks": [
+            {
+                "uid": row.uid,
+                "status": row.status,
+                "task_type": row.task_type,
+                "import_uid": row.import_uid,
+                "created_at": row.created_at,
+                "finished_at": row.finished_at,
+            }
+            for row in tasks
+        ],
+        "models": [
+            {
+                "uid": row.uid,
+                "family_key": row.family_key,
+                "version_label": row.version_label,
+                "status": row.status,
+                "gate_status": row.gate_status,
+                "promotion_stage": row.promotion_stage,
+                "artifact_sha256": row.artifact_sha256,
+                "created_at": row.created_at,
+            }
+            for row in runs
+        ],
+    }
 
 
 @router.get("/state", response_model=OrbitStateOut, summary="读取我的录制会话参数")

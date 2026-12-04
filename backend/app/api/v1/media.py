@@ -416,7 +416,6 @@ def _extract_core(
         logger.info(f"[抠图] 完成 {len(matted)} 张透明 PNG")
 
     # 写入最终结果到 _tasks
-    _tasks[task_id]['status'] = 'done'
     _tasks[task_id]['phase'] = 'done'
     _tasks[task_id]['percent'] = 100
     _tasks[task_id]['current_frame'] = total_saved
@@ -436,24 +435,29 @@ def _extract_core(
 
     kept_set = set(str(p) for p in kept)
     matted_map = {p.stem: p for p in matted} if auto_matting else {}
-    _tasks[task_id]['frames'] = [
-        {
+    frame_items = []
+    for i, p in enumerate(saved):
+        sift = _sift_score(p)
+        frame_items.append({
             "name": p.name,
             "url": f"/api/v1/media/frames/{task_id}/{p.name}",
             "sharpest": (p == saved[best_idx] if best_idx >= 0 else False),
             "angle_deg": (saved_angles[i] if i < len(saved_angles) else -1.0),
             "sharpness": round(float(_sharpness_score(p)), 1),
+            "sift": sift,
+            "low_feature": 0 < sift < 600,
             "dropped": str(p) not in kept_set,
             "matted_url": (
                 f"/api/v1/media/frames/{task_id}/matted/{matted_map[p.stem].name}"
                 if (auto_matting and p.stem in matted_map) else None
             ),
-        }
-        for i, p in enumerate(saved)
-    ]
+        })
+    _tasks[task_id]['frames'] = frame_items
+    _tasks[task_id]['low_feature_count'] = sum(1 for f in frame_items if f["low_feature"])
     _tasks[task_id]['zip_url'] = f"/api/v1/media/frames/{task_id}/archive.zip"
     if auto_matting:
         _tasks[task_id]['zip_matted'] = f"/api/v1/media/frames/{task_id}/matted/archive.zip"
+    _tasks[task_id]['status'] = 'done'
 
     # ── 不保存视频到本地：抽帧完成后删除视频文件以释放空间 ──
     if not keep_video_local and video_path.exists():
@@ -504,6 +508,20 @@ def _sharpness_score(p: Path) -> float:
         return float(cv2.Laplacian(img, int(_cv('CV_64F'))).var())
     except Exception:
         return 0.0
+
+
+def _sift_score(p: Path) -> int:
+    """Count SIFT keypoints; 0 means unreadable or SIFT unavailable."""
+    cv2 = _cv2()
+    try:
+        img = cv2.imread(str(p), int(_cv('IMREAD_GRAYSCALE')))
+        if img is None:
+            return 0
+        sift = cv2.SIFT_create()
+        keypoints = sift.detect(img, None)
+        return int(len(keypoints))
+    except Exception:
+        return 0
 
 
 def _phash(img) -> str:
