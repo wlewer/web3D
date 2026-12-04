@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-FKPNJS",
+  "title": "序列封装按opacity清理浮点",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "659d8c99dc2c05b94c4dd918416f24a24894defc",
+  "startedAt": "2026-12-04T11:30:23.970Z",
+  "closedAt": "2026-12-04T11:37:38.284Z",
+  "scope": {
+    "files": [
+      "scripts/package_3dgs_sequence.py",
+      "backend/tests/test_package_3dgs_sequence.py",
+      "docs/09-规范标准/逐帧3DGS-4D序列-实施方案-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"s=open('scripts/package_3dgs_sequence.py',encoding='utf-8').read(); print('min_opacity' in s)\"",
+    "expected": "封装器无opacity过滤，浮点全部保留",
+    "note": "",
+    "capturedAt": "2026-12-04T11:30:34.205Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "封装时过滤低不透明度浮点，保留主体点并写manifest统计",
+    "nonGoals": [],
+    "acceptance": "单测过滤有效；S06主体bbox约2m、N约70k"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T11:37:38.285Z",
+  "verifiedAt": "2026-12-04T11:37:02.369Z",
+  "headCommit": "659d8c99dc2c05b94c4dd918416f24a24894defc"
+}

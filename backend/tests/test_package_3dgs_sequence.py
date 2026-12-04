@@ -2,11 +2,12 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.package_3dgs_sequence import package_sequence
+from scripts.package_3dgs_sequence import filter_ply_by_opacity, package_sequence
 
 
 def test_keyframe_sequence_manifest_and_names(tmp_path):
@@ -36,3 +37,25 @@ def test_duplicate_or_missing_frames_are_rejected(tmp_path):
         package_sequence(tmp_path / "seq", [(0, source), (0, source)], fps=10)
     with pytest.raises(FileNotFoundError):
         package_sequence(tmp_path / "seq", [(0, tmp_path / "missing.ply")], fps=10)
+
+
+def _write_binary_ply(path, rows):
+    header = (
+        "ply\nformat binary_little_endian 1.0\n"
+        f"element vertex {len(rows)}\n"
+        "property float x\nproperty float y\nproperty float z\nproperty float opacity\n"
+        "end_header\n"
+    ).encode("ascii")
+    path.write_bytes(header)
+    with open(path, "ab") as handle:
+        handle.write(np.asarray(rows, dtype="<f4").tobytes())
+
+
+def test_opacity_filter_rewrites_vertex_count(tmp_path):
+    source = tmp_path / "in.ply"
+    destination = tmp_path / "out.ply"
+    _write_binary_ply(source, [[0, 0, 0, 0.9], [1, 1, 1, 0.01], [2, 2, 2, 0.5]])
+    original, kept = filter_ply_by_opacity(source, destination, 0.1)
+    assert (original, kept) == (3, 2)
+    header = destination.read_bytes().split(b"end_header\n", 1)[0].decode("ascii")
+    assert "element vertex 2" in header
