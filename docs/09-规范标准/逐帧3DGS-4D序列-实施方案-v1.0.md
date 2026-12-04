@@ -81,6 +81,8 @@
 - S06 导出只有 `m00/m03/m06/m09` 四个时刻（源包 1s/10 时刻），约 0.3s 一个关键帧；**不是 2s@24fps 的 49 帧序列**，直接切只能得到约 3.3 帧/秒的幻灯片感。
 - 4D ZIP 中只有 1 个片段完整通过 24fps/49 时刻/alpha 检查（且录制等级 T0 96.6%）；要做 49 帧序列，先得补录合格片段或接受关键帧插值。
 - 现有模型资产 API/播放器只接收单个 `model_url/stream_url`；没有 `time_*.ply` 序列索引。
+- 序列封装器已落地（2026-12-04）：`scripts/package_3dgs_sequence.py` 把逐时刻 PLY 封成 `time_*.ply + sequence.json`（支持 moment→time_sec 关键帧）；单测 2 项通过。
+- S06 小样已生成：4 帧、`times_sec=0/0.3/0.6/0.9`、149MB，路径 `.workbuddy/evidence/s06-seq-pilot/seq/`；仍是 4 关键帧，只能做切帧烟测。
 - 因此：
   - 4 个静态 PLY ≠ 可播放 4D 序列；
   - 当前最多做“切帧烟测”，验证切换/相机不重置；
