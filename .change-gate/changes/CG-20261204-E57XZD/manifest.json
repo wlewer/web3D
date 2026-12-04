@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-E57XZD",
+  "title": "通用帧切换序列校验器",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "6749bdc31e18e693641604b8bdfe775b7c695ff2",
+  "startedAt": "2026-12-04T12:25:04.402Z",
+  "closedAt": "2026-12-04T12:28:21.725Z",
+  "scope": {
+    "files": [
+      "scripts/check_frame_swap_sequence.py",
+      "backend/tests/test_check_frame_swap_sequence.py",
+      "docs/09-规范标准/逐帧3DGS-4D序列-实施方案-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/check_frame_swap_sequence.py --help",
+    "expected": "缺少帧切换校验器",
+    "note": "",
+    "capturedAt": "2026-12-04T12:25:47.396Z",
+    "exit": 2,
+    "tail": "C:\\Users\\admin\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can't open file 'D:\\\\APP-WEB\\\\web3D\\\\.workbuddy\\\\tmp-gitee\\\\integration-runtime\\\\scripts\\\\check_frame_swap_sequence.py': [Errno 2] No such file or directory\r\n"
+  },
+  "spec": {
+    "goal": "按通用帧切换契约校验time_*.ply+sequence.json，不要求fixed_identity，允许N可变但报告",
+    "nonGoals": [],
+    "acceptance": "S06 seq-fixed通过；缺帧/SH不一致/时间倒序报错；单测覆盖"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T12:28:21.726Z",
+  "verifiedAt": "2026-12-04T12:28:10.504Z",
+  "headCommit": "6749bdc31e18e693641604b8bdfe775b7c695ff2"
+}
