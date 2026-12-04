@@ -112,4 +112,5 @@
 - 配置：24v / 1000 步 / 960 / densify800 / mask-hull；预计 ~16 分钟/帧、**~3.2 小时**总；输出 `models/opensplat/s02_12fps/m000.ply…m024.ply`。
 - 交付口径按供应商单：原始帧约 150k 点/帧（建议 100–160k），不做 fixed identity/同点序；opacity 清理版约 70k，仅作诊断，不建议作为正式交付（低于建议）。
 - 注意：T0 取景 96.6%<99%，每帧仍要跑 `check_frame_swap_sequence.py` + 原始单帧质检；3.2 小时 CPU 队列需确认后再启动。
+- 完整性审计（2026-12-04）：13/13 包均 24 图、无缺图、1920×1080、alpha=true、同一源 ZIP，队列可执行；报告 `.workbuddy/evidence/s02-12fps-readiness.json`。
 
