@@ -185,8 +185,10 @@ def main() -> int:
         ("1500-1000 @24v", (24, 1000), (24, 1500)),
         ("1500-1000 @48v", (48, 1000), (48, 1500)),
         ("2000-1500 @48v", (48, 1500), (48, 2000)),
+        ("48v/1500-24v/1000 (combined default)", (24, 1000), (48, 1500)),
     ]
     family_rows = within_family_cells(metas)
+    combined_deltas = []
     print("\n[within-family fixed-condition]")
     for fam, combo, cells in family_rows:
         if len(cells) < 2:
@@ -200,6 +202,12 @@ def main() -> int:
                 delta, na, nb = d
                 low = " low-n" if min(na, nb) < 2 else ""
                 print(f"    {label}: {delta:+.2f} (n={na},{nb}){low}")
+                if label.startswith("48v/1500-24v/1000"):
+                    combined_deltas.append(delta)
+    if combined_deltas:
+        print(f"  combined default 24v/1000 -> 48v/1500: n={len(combined_deltas)} "
+              f"med={statistics.median(combined_deltas):+.2f} "
+              f"range={min(combined_deltas):+.2f}..{max(combined_deltas):+.2f}")
 
     mismatch = [m for m in metas if m["render_scale"] and abs(m["render_scale"] - 1.0) > 0.01]
     mask_bad = [m for m in metas if m["mask_count"] is not None and m["views"] and m["mask_count"] != m["views"]]

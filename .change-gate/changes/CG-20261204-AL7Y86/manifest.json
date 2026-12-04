@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-AL7Y86",
+  "title": "审计输出默认组合升级的同家族增益",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "024be9703f45b7111ea618f67c22c9da10da9777",
+  "startedAt": "2026-12-04T09:19:28.207Z",
+  "closedAt": "2026-12-04T09:21:09.465Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "probe",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/audit_training_provenance.py --meta-dir ../densify_probe --db backend/web3d.db",
+    "expected": "同家族输出只有单参数 delta，没有 24v/1000→48v/1500 的组合增益",
+    "note": "",
+    "capturedAt": "2026-12-04T09:19:36.618Z",
+    "exit": 0,
+    "tail": "meta files: 3; with PSNR: 3\r\nsessions in DB: 1\r\n\r\n[missing training-meta fields]\r\n  capture_session_id: missing 3/3\r\n  import_uid: missing 3/3\r\n  image_count: missing 3/3\r\n  views: missing 0/3\r\n  mask_count: missing 3/3\r\n  seed: missing 0/3\r\n  iters: missing 0/3\r\n  densify_until: missing 0/3\r\n  resolution: missing 0/3\r\n  holdout_psnr: missing 0/3\r\n  holdout_ssim: missing 0/3\r\n  render_resolution: missing 0/3\r\n  gt_resolution: missing 0/3\r\n\r\n[missing capture-session fields (joined by import_uid)]\r\n  cams: missing 3/3\r\n  fps: missing 3/3\r\n  duration_sec: missing 3/3\r\n  moments: missing 3/3\r\n  resolution: missing 3/3\r\n  has_alpha_mask: missing 3/3\r\n  segment_index: missing 3/3\r\n\r\n[views]\r\n  24: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[iters]\r\n  1000: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[seed]\r\n  mask-hull: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[densify_until]\r\n  1000: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[within-family fixed-condition]\r\n\r\n[flags]\r\n  holdout render/GT resolution mismatch: 3/3\r\n  capture duration != moments/fps: 0/0 joined sessions\r\n  temporal_sequence on single/unknown moment: 0/3\r\n  mask_count != views: 0/3\r\n  PSNR < 25: 0/3\r\n  provenance_complete: 0/3\r\n  temporal_sequence: 0/3\r\n  true 4D canonical/time fields: 0 (current runs are static 3DGS slices)\r\n"
+  },
+  "spec": {
+    "goal": "量化 24v/1000 到 48v/1500 生产默认组合在五个家族的同家族增益",
+    "nonGoals": [],
+    "acceptance": "审计对5个家族输出 combined delta；文档记录中位与范围"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:21:09.467Z",
+  "verifiedAt": "2026-12-04T09:21:02.750Z",
+  "headCommit": "024be9703f45b7111ea618f67c22c9da10da9777"
+}
