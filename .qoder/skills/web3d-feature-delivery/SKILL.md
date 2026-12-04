@@ -154,7 +154,7 @@ L2+ 用独立 Agent 只读复核：
 
 - 先 `git fetch origin`，基于最新 `dev` 做 merge-base 三点 diff。
 - 普通 merge/PR；已发布分支不 force push。
-- 外部开发者只改三界面；必要时维护者预解冲突分支，作者 `merge --ff-only`。
+- 作者负责三界面及对应前后端；功能分支先合最新 `dev`，再合入 `dev-one`，必要时维护者预解冲突分支。
 - 作者先把最新 `dev`、UI 分支、后端分支合入 `dev-one`；官方从 `dev-one` 接收前后端功能，不整分支覆盖。
 - 合并前用 `git merge-tree --write-tree` 只读试算；除 `DB-CHANGES.md` 外的冲突退回作者在 `dev-one` 解决。
 - 普通 merge/PR 合入 `dev`，保留作者提交；合并后复验并让作者把 `dev` 合回 `dev-one`。
