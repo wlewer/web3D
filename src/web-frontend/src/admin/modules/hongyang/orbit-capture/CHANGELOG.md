@@ -2,6 +2,14 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-12-05 · 配置审计增加 CPU/GPU 镜像页签
+
+- 审计弹框拆为「硬件配置」「CPU / GPU 镜像」两页签。
+- 后端 `hardware-audit` 新增 `toolchain`：Docker 服务/运行时、`colmap:cpu` / `opensplat:cpu` / `colmap:cuda` / `opensplat:cuda` 本地镜像、原生 CPU 训练器、GPU 就绪原因。
+- 镜像缺失显示红色警示并附官方源码/驱动/工具链下载链接；CPU 原生训练器显示绿色可用。
+- 明确镜像标签需按 `vendors/openSplat/Dockerfile*` 本地构建，不是 Docker Hub 现成镜像。
+- 审计请求提前打开弹框并显示加载态；UI 实测两页签、红绿状态和 10 个官方链接可用。
+
 ## 2026-12-05 · 4D 交付包与动态模型入库
 
 - 动态模型开源案例改为两列海报网格，15 张截图随前端发布；缺图回落类型图标，点击链路不变。

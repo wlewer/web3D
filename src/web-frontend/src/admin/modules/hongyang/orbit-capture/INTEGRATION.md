@@ -145,3 +145,16 @@
 - **前端**：动作区只保留「4D包」按钮；内部训练包不再出现在 UI。
 - **数据库**：无新增表/列、无迁移；使用既有 `orbit_capture_sessions`、`dev_model_runs`、`opensplat_tasks`。
 - **边界**：Mode C 上传未接通；S07 点数 66k–72k 低于官方建议 100k–160k；点数为建议项，不伪造门禁通过。
+
+## 十四、训练环境审计与 CPU/GPU 镜像引导（2026-12-05）
+
+- 入口：录制棚左栏「配置审计」图标；弹框两个页签：**硬件配置** / **CPU / GPU 镜像**。
+- 后端：`GET /api/v1/generation/opensplat/hardware-audit` 的 `toolchain` 字段：
+  - `docker`：是否安装、服务是否运行、runtime 列表；
+  - `images`：`colmap:cpu`、`opensplat:cpu`、`colmap:cuda`、`opensplat:cuda` 是否本地存在；
+  - `native_cpu`：`scripts/train_cpu_from_import.py` 是否内置；
+  - `gpu`：NVIDIA 驱动/runtime/显存/未就绪原因；
+  - `links`：官方 Docker、WSL、NVIDIA 驱动、CUDA WSL、Container Toolkit、OpenSplat、COLMAP、LibTorch 下载页。
+- 镜像标签是**本地构建标签**，不是 Docker Hub 现成镜像；构建文件在 `vendors/openSplat/Dockerfile.cpu`、`Dockerfile.cuda-local`、`Dockerfile.base`、`validation/Dockerfile.colmap.cpu`。
+- 红绿口径：原生 CPU 训练器存在即绿；Docker/GPU 镜像缺失、Docker 未运行、NVIDIA runtime 未配置均为红并给下载/构建链接。
+- **无数据库变更**；接口只读本机状态，不写训练记录。

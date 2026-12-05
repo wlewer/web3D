@@ -83,6 +83,13 @@
 - 已验证 `RobotExpressive-S07/RobotExpressive-S07_Dance_12fps` 25 文件 ZIP（429MB，无 meta）；本机 1s/13 帧样片另存于交付目录。
 - 边界：web4D Mode C 上传未接通，当前只本地备货；S07 点数 66k–72k 低于建议 100k–160k；其余动作多数仍只有 3–4 帧原型。
 
+## 0.7 2026-12-05 · 配置审计 CPU/GPU 镜像引导
+
+- 审计弹框新增「CPU / GPU 镜像」页签：Docker、NVIDIA 驱动、NVIDIA runtime、本地训练镜像逐项红绿状态。
+- 后端 `GET /generation/opensplat/hardware-audit` 增加 `toolchain`：原生 CPU 训练器、四类镜像 `colmap:cpu|opensplat:cpu|colmap:cuda|opensplat:cuda`、GPU 未就绪原因、官方下载/构建链接。
+- 缺镜像时直接给官方 OpenSplat/COLMAP、NVIDIA 驱动/CUDA WSL/Container Toolkit、Docker Desktop、LibTorch 链接；镜像需按仓库 Dockerfile 本地构建。
+- 无数据库/接口 schema 变更；现有 audit 字段保持兼容。
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。
