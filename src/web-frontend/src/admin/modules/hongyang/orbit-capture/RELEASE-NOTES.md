@@ -75,6 +75,14 @@
 - **新增 1 张表**，由 schema_sync 自动建；不改既有表/列；DDL/回滚见 DB-CHANGES §0.4
 - GPU 训练 Worker 未接入（本机无 ≥16GB 显存）；任务表先作为状态与失败码真源
 
+## 0.6 2026-12-05 · 4D 交付包导出（前后端）
+
+- 按官方 4DGS 执行单 v1.1：供应商只交 `ModelName/ModelName_Action_12fps/time_00000.ply…`，固定 12fps，1s=13 / 2s=25 / 4s=49 / 8s=97 帧，动作文件夹内不写 meta、海报、清单。
+- 后端 `GET /api/v1/generation/opensplat/models/export?official=1&version=<版本>`：按档案模型名 + 版本 + 动作生成官方目录；拒绝 4 帧原型和非单版本/单动作；不新增表/列/迁移。
+- 前端只保留「4D包」入口；档案模型与动作时刻、采样外标记、动态案例海报网格一并更新。
+- 已验证 `RobotExpressive-S07/RobotExpressive-S07_Dance_12fps` 25 文件 ZIP（429MB，无 meta）；本机 1s/13 帧样片另存于交付目录。
+- 边界：web4D Mode C 上传未接通，当前只本地备货；S07 点数 66k–72k 低于建议 100k–160k；其余动作多数仍只有 3–4 帧原型。
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

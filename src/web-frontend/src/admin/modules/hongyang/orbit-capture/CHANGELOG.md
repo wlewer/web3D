@@ -2,6 +2,14 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-12-05 · 4D 交付包与动态模型入库
+
+- 动态模型开源案例改为两列海报网格，15 张截图随前端发布；缺图回落类型图标，点击链路不变。
+- 本地 glTF/GLB 导入成功后自动上传模型库并回传视口海报；GLTF/OBJ 的外部 .bin/贴图/.mtl 不自动打包，界面提示改用自包含 GLB。
+- 档案动作卡显示 mNN；24fps 奇数切片标记「采样外」，不再误报为漏训。
+- 导出入口收敛为「4D包」：`GET /generation/opensplat/models/export?official=1`，输出 `ModelName/ModelName_Action_12fps/time_*.ply`，无 meta/海报；仅接受 13/25/49/97 帧，4 帧原型拒绝。
+- 验证：官方 ZIP 25 文件/429MB、无 meta；`tsc -b` 0；UI 实测海报 15/15、导出请求带 `official=1`。
+
 ## 2026-11-30 · 4D 数据集粒度改为“一个动作一个包”
 
 - 文件名带动作片段标识：合并包 `模型-动作名-SxxofN-时间戳.zip`；每机位包 `模型-动作名-SxxofN-cam_XX-时间戳.zip`（长动作按 2s 分段时 Sxx/N 可辨）

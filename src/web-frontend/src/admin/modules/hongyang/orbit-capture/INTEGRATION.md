@@ -135,3 +135,13 @@
 - **经验史册**：保留首轮 `capture-quality-audit-five-fixes` 历史不覆写，`capture-quality-audit-lifecycle` 记录第二/三轮及种子增量修复共 14 次试错、8 条证据与 8 类关联；三条质量记录合计 22 次试错、16 条证据、18 条关联。种子只按稳定 UUID 追加缺失子记录，真实库人工字段核对不变、首次 `updated=1/skipped=43`、复跑 `updated=0/skipped=44`、`integrity_check=ok`；三条阶段均为 `verify`，真实浏览器项明确为 inconclusive。
 - **自动功能任务补闭环**：KB-0047 汇总 5 次试错、5 条证据（4 passed/1 inconclusive）与 3 条质量历史关联，进入 `verify`；仅原本未人工修订的 `scope` 任务自动推进，真实库除该任务 decision/consequences/stage 外零人工字段变化。首轮 `feature_closure_updated=true`、复跑 false；证据见 `.workbuddy/dev-knowledge-orbit-feature-closure-state-20261129.json`。
 - **回滚**：回退上述前端文件与种子脚本即可；业务数据库无 schema 变更。若要移除本地新增经验记录，先按稳定 UUID 备份对应 `dev_items` 及子表，不得直接删除整项目或既有历史。
+
+## 十三、4D 交付包导出（2026-12-05）
+
+- **目标**：训练完成后直接产出官方可接收的逐帧静态 3DGS 包，不再把内部训练包当交付。
+- **接口**：`GET /api/v1/generation/opensplat/models/export?official=1&version=S07&profile_id=…`；返回 ZIP，目录固定 `ModelName/ModelName_Action_12fps/time_00000.ply…`。
+- **命名**：ModelName 含版本（如 `RobotExpressive-S07`），Action 来自录制 manifest（如 `Dance`）；只保留字母/数字/`_`/`-`；版本后缀 `-12fps` 自动归一。
+- **校验**：仅接受 13/25/49/97 帧；4 帧原型直接 400；单版本、单动作；动作文件夹无 meta/海报/清单。
+- **前端**：动作区只保留「4D包」按钮；内部训练包不再出现在 UI。
+- **数据库**：无新增表/列、无迁移；使用既有 `orbit_capture_sessions`、`dev_model_runs`、`opensplat_tasks`。
+- **边界**：Mode C 上传未接通；S07 点数 66k–72k 低于官方建议 100k–160k；点数为建议项，不伪造门禁通过。

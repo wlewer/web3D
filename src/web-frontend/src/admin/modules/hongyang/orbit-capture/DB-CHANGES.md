@@ -347,3 +347,10 @@ DROP TABLE IF EXISTS dev_projects;
 - **自动功能任务补闭环**：`orbit-capture` KB-0047 新增 5 次试错、5 条证据（4 passed/1 inconclusive）和 3 条质量历史关联，阶段由 `scope` 进入 `verify`。真实库备份对比确认除该任务 `decision/consequences/stage` 外所有人工字段零变化；首轮 `feature_closure_updated=true`、复跑 false，`integrity_check=ok`。该增量只写经验库，不修改 orbit_capture 业务表。
 - **模块自身纠错留档**：KB-0049「内置功能通过版本化 manifest 自动接入闭环」追加 4 次试错和 4 条证据，记录“有资产但无决策/证据”、幂等汇总、`replace_all` 通用锚点误插入、全新库部署顺序与浏览器未覆盖边界；首轮 `synced=1`、复跑 `synced=0`，原有人工字段与阶段不变，`integrity_check=ok`。证据见 `.workbuddy/dev-knowledge-module-closure-history-state-20261129.json`。
 - **回滚**：业务库无需回滚。经验记录如需移除，按种子稳定 UUID 单条备份并删除其 `dev_attempts/dev_evidence/dev_relations/dev_comments/dev_activities/dev_item_tags` 后再删 `dev_items`；禁止删除整个项目或既有历史。
+
+## 13. 2026-12-05 4D 交付包导出（零 schema 变更）
+
+- 新增 `export?official=1` 行为，只改后端生成 ZIP 的组织方式；**无新表、无新列、无 Alembic/迁移**。
+- 读取既有 `orbit_capture_profiles` / `orbit_capture_sessions` / `dev_model_runs` / `opensplat_tasks`；动作/版本/模型时刻映射不入库，避免形成第二套真源。
+- 交付目录与收据属于本地文件，不提交 `web3d.db`、PLY、海报或交付 ZIP 到 Git。
+- 回滚：回退后端 `generation.py` 与前端导出按钮即可；数据库无需回滚。
