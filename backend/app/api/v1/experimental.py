@@ -1435,7 +1435,7 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     def _sort_key(t: dict):
         is_active = (t.get('status') == 'processing') or t.get('_is_live', False)
         rank = 0 if is_active else 1
-        ts_str = t.get('created_at') or t.get('_log_mtime') or ''
+        ts_str = str(t.get('created_at') or t.get('_log_mtime') or '').replace('T', ' ').split('.')[0]
         # 把时间字符串转为负数 epoch，让 reverse=True 后仍是"新的在前"
         try:
             ts_val = -_t.mktime(_t.strptime(ts_str, '%Y-%m-%d %H:%M:%S'))
