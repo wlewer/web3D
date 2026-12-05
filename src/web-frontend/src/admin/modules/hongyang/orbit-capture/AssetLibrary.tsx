@@ -565,6 +565,11 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     return [...CLIP_ORDER, ...extra, '未记录动作（旧包）'].filter((c) => map.has(c)).map((c) => ({ clip: c, items: map.get(c)! }));
   }, [visibleItems]);
   const clipCount = clipGroups.filter((g) => g.clip !== '未记录动作（旧包）').length;
+  /** 已训练时刻是否按固定步长采样（如 12fps 每 2 个 24fps 时刻取 1 帧） */
+  const trainedParity = useMemo(() => {
+    const ms = visibleItems.filter((im: any) => im.model).map((im: any) => Number(im.moment)).filter(Number.isFinite);
+    return ms.length >= 3 && ms.every((m) => m % 2 === ms[0] % 2) ? ms[0] % 2 : null;
+  }, [visibleItems]);
 
   const downloadBlob = async (url: string, filename: string, kind: '' | 'models' | 'profile' = '') => {
     if (kind) setDownloadState({ kind, pct: 0 });
@@ -601,13 +606,15 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
     const qs = `profile_id=${encodeURIComponent(selected.remoteId || '')}&model_key=${encodeURIComponent(selected.modelKey || '')}`;
     void downloadBlob(`/generation/opensplat/imports/export?${qs}`, `动作包_${selected.name || 'export'}.zip`, 'profile');
   };
-  const downloadTrainedModelsZip = () => {
+  const downloadOfficialModelsZip = () => {
     if (!selected) return;
     const ver = effectiveVersion || '全部';
-    const verQs = ver && ver !== '全部' ? `&version=${encodeURIComponent(ver)}` : '';
-    const qs = `profile_id=${encodeURIComponent(selected.remoteId || '')}&model_key=${encodeURIComponent(selected.modelKey || '')}${verQs}`;
-    const suffix = ver && ver !== '全部' ? `_${ver}` : '_全部版本';
-    void downloadBlob(`/generation/opensplat/models/export?${qs}`, `训练成品_${selected.name || 'models'}${suffix}_PLY参数海报.zip`, 'models');
+    if (!ver || ver === '全部') {
+      message.warning('请先选择一个录制版本，再导出官方 4D 交付包');
+      return;
+    }
+    const qs = `profile_id=${encodeURIComponent(selected.remoteId || '')}&model_key=${encodeURIComponent(selected.modelKey || '')}&version=${encodeURIComponent(ver)}&official=1`;
+    void downloadBlob(`/generation/opensplat/models/export?${qs}`, `4DGS_${selected.name || 'model'}_${ver}_12fps.zip`, 'models');
   };
   const openPoster = (im: any) => {
     const cached = posterUrlsRef.current[im.import_uid];
@@ -982,9 +989,9 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
               </button>
             </Tooltip>
             <span className="oc-spacer" />
-            <Tooltip title="训练包：按当前时间轴版本导出 PLY + 参数 meta + 海报；选“全部”才导出所有版本">
-              <button type="button" className="oc-work-preview-btn" disabled={downloadState.kind !== ''} onClick={() => downloadTrainedModelsZip()}>
-                <DownloadOutlined /> {downloadState.kind === 'models' ? `训练包 ${downloadState.pct ? `${downloadState.pct}%` : '打包中…'}` : '训练包'}
+            <Tooltip title="4D 包：ModelName/ModelName_Action_12fps/time_*.ply，无 meta/海报；需先选中单个录制版本">
+              <button type="button" className="oc-work-preview-btn is-primary" disabled={downloadState.kind !== ''} onClick={() => downloadOfficialModelsZip()}>
+                <DownloadOutlined /> {downloadState.kind === 'models' ? `4D包 ${downloadState.pct ? `${downloadState.pct}%` : '打包中…'}` : '4D包'}
               </button>
             </Tooltip>
             <Tooltip title="录制包：录制帧 + 位姿（训练输入），不是训练成品">
@@ -993,7 +1000,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
               </button>
             </Tooltip>
             <span className="oc-actions-count">动作切片 {visibleItems.length}（{clipCount} 个动作 × 时刻）· 成品 {visibleItems.filter((x) => x.model).length}</span>
-            <Tooltip title="一个源动作 ZIP = 一个动画片段（含多个时刻）；训练包=PLY+参数+海报；录制包=帧+位姿（训练输入）">
+            <Tooltip title="4D包=按交付目录导出的逐帧PLY；录制包=帧+位姿（训练输入）">
               <InfoCircleOutlined className="oc-actions-info" />
             </Tooltip>
           </div>
@@ -1047,7 +1054,7 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                   <div key={im.import_uid} className={'oc-action-card' + (im.model ? ' is-trained' : '') + (isCurrent ? ' is-current' : '')}>
                     <button type="button" className="oc-action-poster" title="查看原图（高清）" onClick={() => openPoster(im)}>
                       {poster ? <img src={poster} alt="" loading="lazy" /> : <span className="oc-action-poster-empty">无海报</span>}
-                      <span className="oc-action-no">{i + 1}</span>
+                      <span className="oc-action-no">{Number.isFinite(Number(im.moment)) ? `m${Number(im.moment)}` : i + 1}</span>
                     </button>
                     <div className="oc-action-body">
                       <div className="oc-action-name" title={im.display_name || im.import_uid}>
@@ -1062,7 +1069,12 @@ export function AssetLibrary({ t, activeModelKey, refreshToken, onApply, onToggl
                       </div>
                       <div className="oc-action-tags">
                         <span className="oc-tag">{im.version || '旧版'}</span>
-                        {im.model ? <span className="oc-tag ok">已训练</span> : <span className="oc-tag none">未训练</span>}
+                        {Number.isFinite(Number(im.moment)) ? <span className="oc-tag">m{Number(im.moment)}</span> : null}
+                        {im.model ? <span className="oc-tag ok">已训练</span> : (
+                          trainedParity !== null && Number(im.moment) % 2 !== trainedParity
+                            ? <span className="oc-tag none" title="本轮 12fps 交付每 2 个 24fps 时刻取 1 帧，此切片未纳入训练">采样外</span>
+                            : <span className="oc-tag none">未训练</span>
+                        )}
                         {isCurrent ? <span className="oc-tag cur">当前</span> : null}
                       </div>
                       <div className="oc-action-ops">
