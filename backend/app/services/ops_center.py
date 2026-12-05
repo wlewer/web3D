@@ -199,6 +199,44 @@ def _h_temp_cleanup(params: dict) -> dict:
     return r or {"ran": False, "why": "未达阈值或已关闭自动清理"}
 
 
+def _h_training_log_index(params: dict) -> dict:
+    """把 backend/logs/opensplat 的日志索引回填到 opensplat_tasks，保证列表 DB-only。"""
+    logs_dir = ROOT / "backend" / "logs" / "opensplat"
+    if not logs_dir.is_dir():
+        return {"updated": 0, "inserted": 0, "reason": "no log dir"}
+    updated = inserted = 0
+    c = sqlite3.connect(DB, timeout=30)
+    try:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(opensplat_tasks)").fetchall()}
+        if not {"log_path", "log_size", "log_mtime"}.issubset(cols):
+            return {"updated": 0, "inserted": 0, "reason": "log index columns missing"}
+        for log in logs_dir.glob("*.log"):
+            uid = log.stem
+            st = log.stat()
+            rel = f"logs/opensplat/{log.name}"
+            mt = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            row = c.execute("SELECT 1 FROM opensplat_tasks WHERE uid=?", (uid,)).fetchone()
+            if row:
+                c.execute(
+                    "UPDATE opensplat_tasks SET log_path=?, log_size=?, log_mtime=? WHERE uid=?",
+                    (rel, st.st_size, mt, uid),
+                )
+                updated += 1
+            else:
+                c.execute(
+                    """INSERT INTO opensplat_tasks
+                    (uid,status,progress,message,task_type,engine,device,started_at,finished_at,created_at,updated_at,log_path,log_size,log_mtime)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (uid, "unknown", 0, "历史日志索引（无任务元数据）", "train", "opensplat", "CPU",
+                     mt, mt, mt, mt, rel, st.st_size, mt),
+                )
+                inserted += 1
+        c.commit()
+    finally:
+        c.close()
+    return {"updated": updated, "inserted": inserted}
+
+
 def _h_health_check(params: dict) -> dict:
     from app.services import platform_health as ph
     rep = asyncio.run(ph.run_checks(deep=False, persist=bool(params.get("persist", True))))
