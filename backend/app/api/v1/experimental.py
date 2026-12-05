@@ -1396,7 +1396,7 @@ def _load_history_tasks() -> list:
 
 
 @router.get("/tasks")
-async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
+async def list_tasks(limit: int = 100, offset: int = 0, engine: str = '', fast: bool = False):
     """列出所有任务（按创建时间倒序），可按 engine 过滤。
 
     合并三类来源（优先级从高到低，后者补充前者）：
@@ -1409,11 +1409,19 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     """
     # ★ v3.0 带 3s 缓存的构建（磁盘扫描 + 日志进度解析约 4.6s/次，高频轮询必须缓存，否则前端 fetch 超时 → 列表为空）
     # ★ 修复 (2026-08-17)：构建失败时兜底返回空列表，避免接口 500 导致前端「加载不出数据」
-    try:
-        live_tasks = await _build_live_tasks_cached(engine)
-    except Exception as _e:
-        logger.error(f"[EXPERIMENTAL] 构建任务列表失败（兜底返回空）: {_e}")
-        live_tasks = []
+    if fast:
+        try:
+            from app.services.opensplat_db import list_tasks as db_list_tasks
+            live_tasks = await db_list_tasks(limit=500)
+        except Exception as _e:
+            logger.warning(f"[EXPERIMENTAL] 快路径读取任务失败，回退全量: {_e}")
+            live_tasks = await _build_live_tasks_cached(engine)
+    else:
+        try:
+            live_tasks = await _build_live_tasks_cached(engine)
+        except Exception as _e:
+            logger.error(f"[EXPERIMENTAL] 构建任务列表失败（兜底返回空）: {_e}")
+            live_tasks = []
 
     if engine:
         live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
