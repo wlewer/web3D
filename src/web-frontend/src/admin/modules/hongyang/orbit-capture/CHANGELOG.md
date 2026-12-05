@@ -2,6 +2,14 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-12-05 · 训练日志索引与列表快路径
+
+- 模型日志列表改走 `facts?fast=1` 的 DB-only 快路径，不再每次切页扫描/解析全部日志
+- `opensplat_tasks` 增加 `log_path / log_size / log_mtime / metrics_json`，原始日志仍留在文件
+- 新增运维定时任务 `training_log_index`（每小时）：补齐日志索引、历史元数据、最终 metrics
+- 日志页首次加载显示加载态，StrictMode 防抖，空结果不覆盖缓存
+- 实测：全量扫描约 9s → DB 快路径 0.16s；日志页首次约 1.6s、二次约 0.4s
+
 ## 2026-12-05 · 配置审计增加 CPU/GPU 镜像页签
 
 - 审计弹框拆为「硬件配置」「CPU / GPU 镜像」两页签。

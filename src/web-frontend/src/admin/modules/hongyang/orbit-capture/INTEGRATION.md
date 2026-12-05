@@ -158,3 +158,12 @@
 - 镜像标签是**本地构建标签**，不是 Docker Hub 现成镜像；构建文件在 `vendors/openSplat/Dockerfile.cpu`、`Dockerfile.cuda-local`、`Dockerfile.base`、`validation/Dockerfile.colmap.cpu`。
 - 红绿口径：原生 CPU 训练器存在即绿；Docker/GPU 镜像缺失、Docker 未运行、NVIDIA runtime 未配置均为红并给下载/构建链接。
 - **无数据库变更**；接口只读本机状态，不写训练记录。
+
+## 十五、训练日志索引与列表快路径（2026-12-05）
+
+- **数据边界**：`opensplat_tasks` 存状态/进度/结果/日志指针/最终 metrics；原始日志留在 `backend/logs/opensplat/*.log`。
+- **列表接口**：`GET /api/v1/experimental/tasks?engine=opensplat&fast=1&limit=&offset=` 只读 DB；`fast=0` 保留全量磁盘兜底，不属于前台热路径。
+- **新增列**：`log_path`、`log_size`、`log_mtime`、`metrics_json`；`schema_sync` 启动自动补列，无新表。
+- **运维任务**：任务管理中的 `training_log_index`（每小时）；只白名单扫描日志并回填 DB，不删日志、不执行自定义代码。
+- **效果**：291 条任务 fast 查询约 0.16s；日志页首次约 1.6s、二次会话缓存约 0.4s；S07 25 条日志已入索引。
+- **回滚**：前端改回非 fast、后端回退快路径/列/任务；原始日志不受影响。

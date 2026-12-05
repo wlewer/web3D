@@ -354,3 +354,17 @@ DROP TABLE IF EXISTS dev_projects;
 - 读取既有 `orbit_capture_profiles` / `orbit_capture_sessions` / `dev_model_runs` / `opensplat_tasks`；动作/版本/模型时刻映射不入库，避免形成第二套真源。
 - 交付目录与收据属于本地文件，不提交 `web3d.db`、PLY、海报或交付 ZIP 到 Git。
 - 回滚：回退后端 `generation.py` 与前端导出按钮即可；数据库无需回滚。
+
+## 14. 2026-12-05 训练日志索引（opensplat_tasks 增量列）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `log_path` | VARCHAR(512) | 相对 backend 的原始日志路径 |
+| `log_size` | INTEGER | 日志字节数 |
+| `log_mtime` | TIMESTAMP | 日志最后写入时间 |
+| `metrics_json` | TEXT | 解析后的最终训练指标摘要 |
+
+- 无新表、无 Alembic；`schema_sync` 启动自动 `ALTER TABLE ADD COLUMN`。
+- 新增运维种子任务 `training_log_index`（`ops_tasks`），每小时回填；只读日志文件并更新任务表。
+- 原始日志仍是文件；`log_cleanup` 9 天后清理文件，但任务摘要/`metrics_json` 留在 DB。
+- 回滚：回退代码/任务即可；列可保留，旧代码忽略未知列；不删除日志文件。

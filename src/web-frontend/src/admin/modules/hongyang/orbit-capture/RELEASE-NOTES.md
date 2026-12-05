@@ -90,6 +90,15 @@
 - 缺镜像时直接给官方 OpenSplat/COLMAP、NVIDIA 驱动/CUDA WSL/Container Toolkit、Docker Desktop、LibTorch 链接；镜像需按仓库 Dockerfile 本地构建。
 - 无数据库/接口 schema 变更；现有 audit 字段保持兼容。
 
+## 0.8 2026-12-05 · 训练日志索引与列表性能
+
+- 日志列表不再依赖磁盘扫描：`GET /experimental/tasks?fast=1` 只读 `opensplat_tasks`；全量扫描保留为回退/修复路径。
+- `opensplat_tasks` 增量列：`log_path`、`log_size`、`log_mtime`、`metrics_json`（启动 `schema_sync` 自动补列，无需迁移）。
+- 新增运维任务 `training_log_index`：每小时扫描 `backend/logs/opensplat`，补 DB 索引、历史任务与最终 metrics；手动可在任务管理执行。
+- 原始日志仍是文件，日志抽屉按需读取；列表、详情、清理互不阻塞。
+- 实测 fast 列表 0.16s；任务单次 21–830ms，幂等；已回填 291 条任务。
+- 回滚：回退前端 fast 参数、后端快路径和该定时任务即可；日志文件无需动。
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。
