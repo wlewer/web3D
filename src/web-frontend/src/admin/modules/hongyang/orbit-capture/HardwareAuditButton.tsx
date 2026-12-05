@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Descriptions, Modal, Tag, Tooltip, message, Tabs, Spin } from 'antd';
 import {
   SafetyCertificateOutlined, CheckCircleFilled, CloseCircleFilled,
@@ -317,5 +317,47 @@ export function HardwareAuditButton({ size = 'small', compact = false }: { size?
         ) : null}
       </Modal>
     </>
+  );
+}
+
+/** 训练设置 Drawer 内嵌版：不弹模态，直接显示硬件与镜像两页签 */
+export function HardwareAuditInline() {
+  const [data, setData] = useState<Audit | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [tab, setTab] = useState('hardware');
+  const load = async (force = false) => {
+    setLoading(true);
+    try {
+      const res = await axiosInstance.get('/generation/opensplat/hardware-audit', {
+        timeout: 90000,
+        params: force ? { force: 'true' } : undefined,
+      });
+      setData(res.data as Audit);
+    } catch (e) {
+      message.error(`配置审计失败：${String((e as Error)?.message || e).slice(0, 120)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+  return (
+    <div className="os-settings" style={{ paddingBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+        <span style={{ fontSize: 12, color: '#64748b' }}>本机硬件与训练镜像；不修改训练参数</span>
+        <Button size="small" loading={loading} onClick={() => void load(true)}>重新探测</Button>
+      </div>
+      {loading && !data ? (
+        <div style={{ padding: 32, textAlign: 'center' }}><Spin /><div style={{ marginTop: 8, color: '#8fa3b8' }}>正在探测硬件与镜像…</div></div>
+      ) : data ? (
+        <Tabs
+          activeKey={tab}
+          onChange={setTab}
+          items={[
+            { key: 'hardware', label: '硬件配置', children: <AuditContent data={data} /> },
+            { key: 'images', label: 'CPU / GPU 镜像', children: <ToolchainContent data={data} /> },
+          ]}
+        />
+      ) : null}
+    </div>
   );
 }

@@ -23,7 +23,7 @@ import type { NavEngineConfig } from '../../../types/template';
 import TrainingPhaseBar from './TrainingPhaseBar';
 import { resolveTrainIters } from './trainParams';
 import { RecentTrainingPanel } from './RecentTrainingPanel';
-import { HardwareAuditButton } from '../hongyang/orbit-capture/HardwareAuditButton';
+import { HardwareAuditInline } from '../hongyang/orbit-capture/HardwareAuditButton';
 import { planSiftFilter } from './frameSift';
 import { FeatureClosureBadge } from '../dev-knowledge/FeatureClosure';
 import { tf } from '@/i18n/dict';
@@ -103,6 +103,8 @@ const injectCSS = () => {
 .os-command-meta .ant-badge { margin-left: 2px; }
 .os-grid { flex: 1 1 auto; display: grid; grid-template-columns: minmax(320px, .82fr) minmax(0, 1.55fr); gap: 14px; align-items: stretch; min-height: 0; }
 .os-grid > .ant-card { min-width: 0; height: 100%; display: flex; flex-direction: column; }
+.os-grid > .os-input-card { height: auto; align-self: start; }
+.os-input-card .ant-card-body { min-height: 0; }
 .os-card {
   border-radius: 12px !important; border: 1px solid #e3e8f0 !important;
   box-shadow: 0 3px 14px rgba(15,23,42,.04) !important; overflow: hidden;
@@ -115,7 +117,7 @@ const injectCSS = () => {
 .os-input-card .ant-card-body { padding: 12px; display: flex; flex-direction: column; }
 .os-preview-card .ant-card-body { padding: 10px; display: flex; flex-direction: column; min-height: 0; }
 .os-drop {
-  flex: 1 1 auto; min-height: 180px; display: flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; min-height: 140px; display: flex; align-items: center; justify-content: center;
   border: 1px dashed #cbd5e1; border-radius: 10px; padding: 12px; text-align: center;
   background: #fafbff; transition: border-color .2s ease, background .2s ease; cursor: pointer;
 }
@@ -301,17 +303,17 @@ const injectCSS = () => {
 .os-running-status { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px; border-radius: 8px; background: linear-gradient(135deg,#eef2ff,#faf5ff); border: 1px solid #c7d2fe; font-size: 12px; font-weight: 600; color: #6366f1; }
 .os-refine-note { font-size: 11.5px; color: #94a3b8; margin-top: 10px; text-align: center; }
 .os-config-strip {
-  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 0;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 0;
   margin-bottom: 12px; border: 1px solid #e8edf4; border-radius: 9px; background: #f8fafc;
 }
 .os-config-device { padding: 8px 10px; border-right: 1px solid #e5eaf2; }
 .os-config-label { display: block; margin-bottom: 4px; color: #94a3b8; font-size: 10px; line-height: 1; }
-.os-config-stat { padding: 7px 12px; }
+.os-config-stat { padding: 7px 10px; min-width: 0; }
 .os-config-stat + .os-config-stat { border-left: 1px solid #e5eaf2; }
 .os-config-value { color: #273449; font-size: 14px; font-weight: 700; line-height: 1.25; }
 .os-config-value small { margin-left: 3px; color: #94a3b8; font-size: 10px; font-weight: 500; }
 .os-gpu-warning { margin: -4px 0 10px; color: #b45309; font-size: 11px; }
-.os-primary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.os-primary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: sticky; bottom: 0; z-index: 3; margin-top: auto; padding: 8px 0 2px; background: #fff; border-top: 1px solid #f1f5f9; }
 .os-primary-actions .os-start-button { flex: 1 1 150px; height: 38px; font-weight: 700; }
 .os-primary-actions .ant-btn { height: 38px; }
 .os-action-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 9px; color: #94a3b8; font-size: 10.5px; }
@@ -791,7 +793,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // ★ v2.5 训练设置 Drawer 的活动 Tab（训练设置 / 精修参数）
   //   解决"精修参数抽屉布局"问题：之前精修参数堆在 Drawer 底部，要拉到底才看到。
   //   现在顶部就有 Tabs 切换，避免拉到底部遮挡。
-  const [settingsTab, setSettingsTab] = useState<'train' | 'refine'>('train');
+  const [settingsTab, setSettingsTab] = useState<'train' | 'refine' | 'env'>('train');
   const [numThreads, setNumThreads] = useState(cached.current?.numThreads ?? VERIFIED_THREADS);
   const [maxImageSize, setMaxImageSize] = useState(cached.current?.maxImageSize ?? VERIFIED_MAX_IMAGE);
   // 默认采用本机验证档（24v 1000 步）；48v 在提交时按 1500 步，精修仍按 1.5×源步数动态计算
@@ -1965,7 +1967,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   };
   // 训练中以后端真实 total_iters 为准；空闲时显示待提交配置
   const liveTrainIters = status === 'processing' && totalIters > 0 ? totalIters : trainIters;
-  const liveCams = Number(importInfo?.meta?.trainCams) || 0;
   const dockerCpuCap = hwRec?.runtimes?.docker_cpu;
   const nativeWslCap = hwRec?.runtimes?.native_wsl;
   const nativeSelectable = !!nativeWslCap?.available && importInfo?.source === 'orbit' && !!importInfo?.importUid;
@@ -2018,11 +2019,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         </div>
         <div className="os-command-meta">
           <span><PictureOutlined /> {files.length ? `${files.length} 个素材` : '待上传素材'}</span>
-          <span><CloudServerOutlined /> {device.toUpperCase()}</span>
-          <span>{liveTrainIters.toLocaleString()} 步</span>
           <FeatureClosureBadge featureKey="gaussian-generation" />
           <RecentTrainingPanel />
-          <HardwareAuditButton size="small" />
+          <Button size="small" icon={<SettingOutlined />} onClick={() => { setSettingsTab('train'); setSettingsVisible(true); }}>训练设置</Button>
         </div>
       </div>
 
@@ -2297,27 +2296,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 {tf('素材与训练')}
               </span>
             }
-            extra={
-              <Button
-                type="text"
-                size="small"
-                icon={<SettingOutlined />}
-                onClick={() => { setSettingsTab('train'); setSettingsVisible(true); }}
-              >
-                参数
-              </Button>
-            }
           >
             <div className="os-config-strip">
-              <div className="os-config-device">
+              <div className="os-config-stat">
                 <span className="os-config-label">运行设备</span>
-                <Segmented
-                  options={DEVICE_OPTIONS}
-                  value={device}
-                  onChange={(v) => setDevice(v as 'cpu' | 'gpu')}
-                  size="small"
-                  className="os-devseg"
-                />
+                <span className="os-config-value">{device.toUpperCase()}</span>
               </div>
               <div className="os-config-stat">
                 <span className="os-config-label">训练迭代</span>
@@ -2326,6 +2309,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <div className="os-config-stat">
                 <span className="os-config-label">最大边长</span>
                 <span className="os-config-value">{maxImageSize.toLocaleString()}<small>px</small></span>
+              </div>
+              <div className="os-config-stat">
+                <span className="os-config-label">CPU 线程</span>
+                <span className="os-config-value">{numThreads}</span>
               </div>
             </div>
             {device === 'cpu' && (
@@ -2365,13 +2352,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 )}
               </div>
             )}
-            {hwRec ? (
-              <div className="os-hw-rec">
-                <SafetyCertificateOutlined />
-                <span>本机推荐：{hwRec.threads} 线程 · 24v {hwRec.iters_24v} 步 / 48v {hwRec.iters_48v} 步 · {hwRec.res}p</span>
-                <Button type="link" size="small" onClick={applyHwRec}>应用</Button>
-              </div>
-            ) : null}
             {device === 'gpu' && gpuSupported === false && (
               <div className="os-gpu-warning"><WarningOutlined /> 未检测到 NVIDIA CUDA，提交后将自动使用 CPU</div>
             )}
@@ -2429,7 +2409,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               className="os-drop"
               style={{
                 marginBottom: 14,
-                maxHeight: 360,
+                maxHeight: 220,
                 overflowY: 'auto',
                 overflowX: 'hidden',
               }}
@@ -2540,10 +2520,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               <Tag color={previewStatus === '已完成' ? 'success' : previewStatus === '训练中' ? 'processing' : previewStatus === '失败' ? 'error' : 'default'}>
                 {previewStatus}
               </Tag>
-              <span className="os-preview-context">
-                <strong>{device.toUpperCase()}</strong> · {liveTrainIters.toLocaleString()} 步 · {maxImageSize.toLocaleString()}px · {numThreads}线程
-                {previewingLast ? ` · ${previewLastLabel}` : ''}
-              </span>
+              {previewingLast ? <span className="os-preview-context">{previewLastLabel}</span> : null}
             </span>
           }
           extra={
@@ -2600,19 +2577,6 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           }
         >
           <div className="os-preview-stage">
-          {status === 'processing' && (
-            <div className="os-live-params">
-              <Tag color="processing">训练中</Tag>
-              <span>{device.toUpperCase()}</span>
-              <span>{device === 'gpu' ? 'Docker GPU' : (effectiveCpuRuntime === 'native' ? 'WSL 原生' : 'Docker CPU')}</span>
-              {liveCams > 0 && <span>{liveCams} 机位</span>}
-              <span>{numThreads} 线程</span>
-              <span>{liveTrainIters} 步</span>
-              <span>输入 ≤{maxImageSize}px</span>
-              <span>AI {aiEnabled ? '开' : '关'}</span>
-              <span className="os-live-progress">{Math.round(progress)}% · {stepInfo || phaseText}</span>
-            </div>
-          )}
           {status === 'processing' && (
             <TrainingPhaseBar
               phase={phase}
@@ -2883,10 +2847,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
         {/* 训练设置抽屉：顶部 Tabs 切换「训练设置 / 精修参数」，避免拉到底部遮挡 */}
         <Drawer
-          title={tf('训练设置与精修参数')}
+          title={tf('训练设置')}
           className="os-settings-drawer"
           placement="right"
-          width="min(520px, 94vw)"
+          width="min(560px, 96vw)"
           open={settingsVisible}
           onClose={() => setSettingsVisible(false)}
         >
@@ -2898,7 +2862,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           <div style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff', margin: '0 -24px 12px', padding: '0 24px 8px', borderBottom: '1px solid #f0f0f0' }}>
             <Tabs
               activeKey={settingsTab}
-              onChange={(k) => setSettingsTab(k as 'train' | 'refine')}
+              onChange={(k) => setSettingsTab(k as 'train' | 'refine' | 'env')}
               items={[
                 {
                   key: 'train',
@@ -2953,6 +2917,13 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               </div>
             </div>
 
+            {hwRec ? (
+              <div className="os-hw-rec">
+                <SafetyCertificateOutlined />
+                <span>本机推荐：{hwRec.threads} 线程 · 24v {hwRec.iters_24v} 步 / 48v {hwRec.iters_48v} 步 · {hwRec.res}p</span>
+                <Button type="link" size="small" onClick={applyHwRec}>应用推荐</Button>
+              </div>
+            ) : null}
             <div className="os-set-card">
               <div className="os-set-card-title">
                 📐 重建质量
@@ -3205,6 +3176,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                     <Button type="primary" onClick={() => setSettingsVisible(false)}>{tf('完成')}</Button>
                   </div>
                 </div>,
+              },
+              {
+                key: 'env',
+                label: tf('🖥 环境与镜像'),
+                children: <HardwareAuditInline />,
               },
             ]}
           />
