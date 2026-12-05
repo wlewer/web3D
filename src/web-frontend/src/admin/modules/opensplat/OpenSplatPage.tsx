@@ -929,7 +929,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        const resp = await fetch(buildApiUrl('/api/v1/experimental/tasks?engine=opensplat&limit=20'));
+        const resp = await fetch(buildApiUrl('/api/v1/experimental/tasks?engine=opensplat&fast=1&limit=20'));
         if (!resp.ok || cancelled) return;
         const data = await resp.json();
         const active = (data?.tasks || []).find((t: any) =>
