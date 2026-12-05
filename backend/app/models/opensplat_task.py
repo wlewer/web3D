@@ -46,6 +46,7 @@ class OpenSplatTask(Base):
     log_path = Column(String(512), nullable=True, comment="原始训练日志相对路径")
     log_size = Column(Integer, nullable=True, comment="日志字节数")
     log_mtime = Column(DateTime(timezone=True), nullable=True, comment="日志最后写入时间")
+    metrics_json = Column(Text, nullable=True, comment="日志解析后的最终训练指标摘要 JSON")
     started_at = Column(DateTime(timezone=True), nullable=True, comment="开始时间")
     finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
