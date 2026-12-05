@@ -421,41 +421,6 @@ def _detect_gpu() -> dict:
     return {'available': False, 'backend': 'cpu', 'info': '未检测到 NVIDIA CUDA GPU（将使用 CPU 训练）'}
 
 
-async def _save_uploaded_masks(masks: List[UploadFile], image_paths: List[Path], masks_dir: Path) -> int:
-    """上传掩码按图片名配对，禁止用裸序号导致视频/解析失败后错位。失败即整单拒绝。"""
-    if not masks:
-        return 0
-    if not image_paths:
-        raise HTTPException(status_code=400, detail="导入包或纯视频模式不支持上传主体掩码")
-    if len(masks) != len(image_paths):
-        raise HTTPException(
-            status_code=400,
-            detail=f"主体掩码数量({len(masks)})与图片数量({len(image_paths)})不一致，请按图片顺序逐一提供",
-        )
-    from PIL import Image as _PILImage
-    import io as _io
-
-    masks_dir.mkdir(parents=True, exist_ok=True)
-    for idx, (mf, image_path) in enumerate(zip(masks, image_paths)):
-        try:
-            raw = await mf.read()
-            if not raw:
-                raise ValueError("空文件")
-            with _PILImage.open(_io.BytesIO(raw)) as im:
-                if im.mode in ("RGBA", "LA"):
-                    alpha = im.split()[-1]
-                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
-                else:
-                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
-                bw.save(masks_dir / f"{image_path.stem}.png")
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400,
-                detail=f"主体掩码 {mf.filename or f'#{idx}'} 解析失败：{exc}",
-            ) from exc
-    return len(image_paths)
-
-
 @router.get("/opensplat/gpu")
 async def opensplat_gpu_capabilities():
     """GPU 能力：一键高清 96 机位/2K 需要 ≥12GB 显存，否则只能走 CPU 48。"""
@@ -1028,7 +993,7 @@ async def list_opensplat_imports(
             "version": mj.get("version"),
             "cams": mj.get("cams") or mj.get("trainCams"),
             "display_name": (model or {}).get("display_name") or build_display_name(s.import_uid, {}, s, _override),
-            "poster_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/frames/{(mj.get('frames') or [{}])[0].get('name') or 'cam_00.png'}",
+            "poster_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/frames/{'poster.jpg' if (OPENSLAT_DIR / '_imports' / s.import_uid / 'images' / 'poster.jpg').is_file() else ((mj.get('frames') or [{}])[0].get('name') or 'cam_00.png')}",
             "download_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/download",
             "model": model,
         })
@@ -1148,16 +1113,30 @@ async def opensplat_generate(
             image_count += 1
     if import_pkg is None:
         input_kind = "video_frames" if video_count else "upload_images"
-    image_paths = [Path(p) for p in saved if Path(p).suffix.lower() in ('.jpg', '.jpeg', '.png', '.bmp', '.webp')]
-    # 主体掩码按图片名配对；数量不一致/解析失败整单拒绝，避免掩码错位
+    # ---- 主体掩码：优先使用上传的 masks（按上传顺序与 files 一一对应）----
     masks_dir = upload_dir / "masks"
-    try:
-        mask_saved = await _save_uploaded_masks(masks, image_paths, masks_dir)
-    except HTTPException:
-        shutil.rmtree(upload_dir, ignore_errors=True)
-        raise
-    if mask_saved:
-        logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码（按图片名配对）")
+    mask_saved = 0
+    if masks:
+        masks_dir.mkdir(parents=True, exist_ok=True)
+        from PIL import Image as _PILImage
+        import io as _io
+        for idx, mf in enumerate(masks):
+            try:
+                raw = await mf.read()
+                if not raw:
+                    continue
+                im = _PILImage.open(_io.BytesIO(raw))
+                if im.mode in ("RGBA", "LA"):
+                    alpha = im.split()[-1]
+                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
+                else:
+                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
+                bw.save(masks_dir / f"{idx}.png")
+                mask_saved += 1
+            except Exception as _me:
+                logger.warning(f"[OpenSplat] 掩码 #{idx} 解析失败: {_me}")
+        if mask_saved:
+            logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码")
     auto_segment_on = str(auto_segment or "0") in ("1", "true", "True")
     logger.info(f"[OpenSplat] 收到 {len(saved)} 个输入文件 (图片={image_count}, 视频={video_count}), device={device}")
 
@@ -2757,10 +2736,11 @@ async def opensplat_models_export(
     profile_id: str = "",
     model_key: str = "",
     version: str = "",
+    official: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """一键下载已训练成品；version 非空时只导出该录制版本（如 S06/V2）。"""
+    """一键下载已训练成品；official=true 时按 web4D 4DGS 交付规范输出。"""
     import csv as _csv
     import io as _io
     from sqlalchemy import select as _sel
@@ -2820,9 +2800,18 @@ async def opensplat_models_export(
                 meta = {}
         hold = meta.get("holdout_eval") or {}
         poster = OPENSLAT_DIR / "_imports" / s.import_uid / "images" / "cam_00.png"
+        mj = getattr(s, "manifest_json", None) or {}
+        if isinstance(mj, str):
+            try:
+                mj = json.loads(mj)
+            except Exception:
+                mj = {}
         rows.append({
             "uid": r.uid,
             "import_uid": s.import_uid,
+            "moment": int(mj.get("moment") or 0),
+            "clip": str(mj.get("clip") or mj.get("action") or ""),
+            "version": _manifest_version(s),
             "display_name": build_display_name(r.uid, meta, s, _override),
             "final_step": meta.get("final_step"),
             "psnr": hold.get("psnr"),
@@ -2834,6 +2823,30 @@ async def opensplat_models_export(
         })
     if not rows:
         raise HTTPException(status_code=404, detail="没有可下载的已训练成品")
+    rows.sort(key=lambda r: int(r.get("moment") or 0))
+    if official:
+        versions = {str(r.get("version") or "") for r in rows}
+        clips = {str(r.get("clip") or "") for r in rows if str(r.get("clip") or "")}
+        if len(versions) != 1 or len(clips) != 1:
+            raise HTTPException(status_code=400, detail="4D 交付包要求单个版本、单个动作；请先选中具体版本")
+        ver = re.sub(r"[-_]?12fps$", "", re.sub(r"[^0-9A-Za-z_-]", "", next(iter(versions))), flags=re.I) or "V0"
+        action = re.sub(r"[^0-9A-Za-z_-]", "", next(iter(clips))) or "Action"
+        base = (prof.model_name if prof is not None and prof.model_name else "") or model_key.split("/")[-1]
+        base = re.sub(r"\.(glb|gltf)$", "", base, flags=re.I)
+        base = re.sub(r"[^0-9A-Za-z_-]", "", base) or "Model"
+        model_name = base if ver and re.search(rf"(^|-){re.escape(ver)}$", base, re.I) else f"{base}-{ver}"
+        count = len(rows)
+        if count not in (13, 25, 49, 97):
+            raise HTTPException(status_code=400, detail=f"{count} 帧不是正式交付帧数；仅 13/25/49/97 可交付，4 帧仅原型")
+        _EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+        zp = _EXPORT_DIR / f"4dgs_{model_name}_{action}_12fps.zip"
+        tmp = zp.with_suffix(".tmp")
+        folder = f"{model_name}_{action}_12fps"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            for index, r in enumerate(rows):
+                z.write(r["ply"], arcname=f"{model_name}/{folder}/time_{index:05d}.ply")
+        tmp.replace(zp)
+        return FileResponse(zp, filename=zp.name, media_type="application/zip")
     # 固定顺序：按显示名（模型·动作/版本·时刻…），并写序号前缀，保证每个动作/切片一一对应
     rows.sort(key=lambda r: str(r.get("display_name") or r.get("uid")))
 
