@@ -380,6 +380,8 @@ const injectCSS = () => {
   .os-grid { grid-template-columns: 1fr; }
   .os-grid > .ant-card { height: auto; }
   .os-commandbar { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .os-flow { max-width: 100%; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+  .os-flow-step { flex: 0 0 auto; }
   .os-command-meta { width: 100%; justify-content: space-between; }
   .os-command-meta > span:nth-child(3) { display: inline-flex; }
   .os-drop { flex: 0 0 auto; }
@@ -2315,43 +2317,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <span className="os-config-value">{numThreads}</span>
               </div>
             </div>
-            {device === 'cpu' && (
-              <div className="os-runtime-row">
-                <span className="os-config-label">CPU 运行方式</span>
-                <Segmented
-                  size="small"
-                  value={effectiveCpuRuntime}
-                  onChange={(v) => setCpuRuntime(v as 'docker' | 'native')}
-                  options={[
-                    {
-                      value: 'docker',
-                      disabled: !!dockerCpuCap && !dockerCpuCap.available,
-                      label: <span>Docker {runtimeCapIcon(dockerCpuCap)}</span>,
-                    },
-                    {
-                      value: 'native',
-                      disabled: !nativeSelectable,
-                      label: <span>WSL 原生 {runtimeCapIcon(nativeWslCap)}</span>,
-                    },
-                  ]}
-                />
-                <span className="os-runtime-caps">
-                  <Tooltip title={dockerCpuCap?.reason || 'Docker CPU 已就绪'}>
-                    <Tag color={dockerCpuCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(dockerCpuCap)}>
-                      Docker CPU
-                    </Tag>
-                  </Tooltip>
-                  <Tooltip title={nativeWslCap?.reason || (nativeSelectable ? 'WSL 原生已就绪' : '仅录制棚 known-pose 导入包可用')}>
-                    <Tag color={nativeWslCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(nativeWslCap)}>
-                      WSL 原生
-                    </Tag>
-                  </Tooltip>
-                </span>
-                {cpuRuntime === 'native' && !nativeSelectable && (
-                  <span style={{ color: '#ad6800' }}>当前输入不支持 WSL 原生，提交时会改用 Docker CPU</span>
-                )}
-              </div>
-            )}
+
             {device === 'gpu' && gpuSupported === false && (
               <div className="os-gpu-warning"><WarningOutlined /> 未检测到 NVIDIA CUDA，提交后将自动使用 CPU</div>
             )}
@@ -2924,6 +2890,44 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <Button type="link" size="small" onClick={applyHwRec}>应用推荐</Button>
               </div>
             ) : null}
+            {device === 'cpu' && (
+              <div className="os-runtime-row">
+                <span className="os-config-label">CPU 运行方式</span>
+                <Segmented
+                  size="small"
+                  value={effectiveCpuRuntime}
+                  onChange={(v) => setCpuRuntime(v as 'docker' | 'native')}
+                  options={[
+                    {
+                      value: 'docker',
+                      disabled: !!dockerCpuCap && !dockerCpuCap.available,
+                      label: <span>Docker {runtimeCapIcon(dockerCpuCap)}</span>,
+                    },
+                    {
+                      value: 'native',
+                      disabled: !nativeSelectable,
+                      label: <span>WSL 原生 {runtimeCapIcon(nativeWslCap)}</span>,
+                    },
+                  ]}
+                />
+                <span className="os-runtime-caps">
+                  <Tooltip title={dockerCpuCap?.reason || 'Docker CPU 已就绪'}>
+                    <Tag color={dockerCpuCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(dockerCpuCap)}>
+                      Docker CPU
+                    </Tag>
+                  </Tooltip>
+                  <Tooltip title={nativeWslCap?.reason || (nativeSelectable ? 'WSL 原生已就绪' : '仅录制棚 known-pose 导入包可用')}>
+                    <Tag color={nativeWslCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(nativeWslCap)}>
+                      WSL 原生
+                    </Tag>
+                  </Tooltip>
+                </span>
+                {cpuRuntime === 'native' && !nativeSelectable && (
+                  <span style={{ color: '#ad6800' }}>当前输入不支持 WSL 原生，提交时会改用 Docker CPU</span>
+                )}
+              </div>
+            )}
+
             <div className="os-set-card">
               <div className="os-set-card-title">
                 📐 重建质量
