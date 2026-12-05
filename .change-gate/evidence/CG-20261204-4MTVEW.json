@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-4MTVEW",
+  "tier": "L1",
+  "baseCommit": "902002e8decad1f09599414bc0cd7d3d0648bb85",
+  "headCommit": "902002e8decad1f09599414bc0cd7d3d0648bb85",
+  "branch": "integration-20261204b",
+  "createdAt": "2026-12-04T11:16:27.799Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 78130,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-4MTVEW/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "78130ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/package_3dgs_sequence.py": "sha256:05eefc3a381dd70145c4fbc6d2d8e7212942b274364366c5596d1f1d9a417b15",
+    "backend/tests/test_package_3dgs_sequence.py": "sha256:3a6b57e8239d68a34201d454b18cc85b51b56dffd9802f08f4bd5e3fc1c123be",
+    "docs/09-规范标准/逐帧3DGS-4D序列-实施方案-v1.0.md": "sha256:1e02963a0c5bc85f5eaf17a70a1913d6d8626dadd1737d9f712ea46d4e64b39d"
+  },
+  "review": null
+}

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-4HYGJ8",
+  "title": "台账支持多工作区训练meta",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "12f63eee4cc193bab788f6b2444c13de09274421",
+  "startedAt": "2026-12-04T13:56:35.646Z",
+  "closedAt": "2026-12-04T13:59:54.831Z",
+  "scope": {
+    "files": [
+      "scripts/param_ledger.py",
+      "backend/tests/test_param_ledger.py",
+      "docs/04-开发文档/录制训练参数台账-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/param_ledger.py --help",
+    "expected": "扫描器只能扫单root，缺devone-v12实验meta",
+    "note": "",
+    "capturedAt": "2026-12-04T13:56:49.112Z",
+    "exit": 0,
+    "tail": "usage: param_ledger.py [-h] [--root ROOT] [--out-dir OUT_DIR] [--md MD]\r\n\r\noptions:\r\n  -h, --help         show this help message and exit\r\n  --root ROOT\r\n  --out-dir OUT_DIR\r\n  --md MD\r\n"
+  },
+  "spec": {
+    "goal": "扫描主库+devone-v12实验meta，把clean/seedmatch/densify每一遍都入册",
+    "nonGoals": [],
+    "acceptance": "extra-root合并；新实验行出现在台账；单测通过"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T13:59:54.833Z",
+  "verifiedAt": "2026-12-04T13:59:52.997Z",
+  "headCommit": "12f63eee4cc193bab788f6b2444c13de09274421"
+}

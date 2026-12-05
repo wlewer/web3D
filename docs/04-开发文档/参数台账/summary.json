@@ -1,0 +1,13 @@
+{
+  "recordings": 31,
+  "trainings": 342,
+  "with_psnr": 159,
+  "models": [
+    "BrainStem",
+    "RobotExpressive"
+  ],
+  "roots": [
+    "D:\\APP-WEB\\web3D",
+    "D:\\APP-WEB\\web3D\\.workbuddy\\tmp-gitee\\devone-v12"
+  ]
+}

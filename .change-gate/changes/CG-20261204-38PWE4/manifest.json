@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-38PWE4",
+  "title": "序列包固定点数与delivery.json",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "f0ee0d1daa23d1f415ca0780efd5ad58a931501e",
+  "startedAt": "2026-12-04T12:04:53.791Z",
+  "closedAt": "2026-12-04T12:10:22.634Z",
+  "scope": {
+    "files": [
+      "scripts/package_3dgs_sequence.py",
+      "backend/tests/test_package_3dgs_sequence.py",
+      "docs/09-规范标准/逐帧3DGS-4D序列-实施方案-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:\\APP-WEB\\web3D\\.venv312\\Scripts\\python.exe scripts\\check_4d_delivery.py D;D:\\Program Files\\Git\\APP-WEB\\web3D\\.workbuddy\\evidence\\s06-seq-pilot\\seq-clean --min-frames 4",
+    "expected": "N不一致且缺delivery.json，现有4D交付契约失败",
+    "note": "",
+    "capturedAt": "2026-12-04T12:05:05.049Z",
+    "exit": 2,
+    "tail": "usage: check_4d_delivery.py [-h] [--min-frames MIN_FRAMES]\r\n                            [--require-delivery] [--deep]\r\n                            action_dir\r\ncheck_4d_delivery.py: error: unrecognized arguments: Files\\Git\\APP-WEB\\web3D\\.workbuddy\\evidence\\s06-seq-pilot\\seq-clean\r\n"
+  },
+  "spec": {
+    "goal": "输出同N的time_*.ply并写delivery.json，满足现有4D交付校验的N/SH契约",
+    "nonGoals": [],
+    "acceptance": "S06清理包固定至70k并生成delivery.json；check_4d_delivery在--min-frames 4下无N/SH问题"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T12:10:22.635Z",
+  "verifiedAt": "2026-12-04T12:10:10.187Z",
+  "headCommit": "f0ee0d1daa23d1f415ca0780efd5ad58a931501e"
+}
