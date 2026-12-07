@@ -13,24 +13,25 @@
 
 ---
 
-## 📸 后台界面预览（每个菜单一张真实截图）
+## 📸 后台界面预览（每个可见菜单一张真实截图）
 
-> 31 个菜单页 / 11 个分组，1440×900 实拍（admin 登录），每页配一句作用说明，方便直接在 Gitee 上浏览功能。
-> **完整目录：[后台菜单界面预览 v1.0](docs/04-开发文档/后台菜单界面预览-v1.0.md)**
+> **35 个菜单页 / 11 个分组**，1440×900 实拍（admin 登录），每页配中文 + 英文功能说明，方便直接在 Gitee 上浏览功能。
+> **完整目录：[后台菜单界面预览 v1.0](docs/04-开发文档/后台菜单界面预览-v1.0.md)** ｜ [English Preview](docs/04-开发文档/Admin-Menu-Preview-v1.0.md)
+> 最后刷新：2026-12-08（新增 4D 模型 / 模型环绕录制 / 骨骼动态体系 / 开发经验与规范，重截全部 35 页）
 
 | 分组 | 菜单（截图见上方文档） |
 |:--|:--|
-| 总览 / 模型管理 | 仪表盘、模型列表、官网模型属性、展厅场景编排、标注编辑器、3D空间编辑 |
+| 总览 / 模型管理 | 仪表盘、3D模型、4D模型、官网模型属性、展厅场景编排、标注编辑器、3D空间编辑 |
 | 引擎 / 生成 | 引擎中心、模板库、3D生成、3D官方模型、ThreepipeEdit、SuperSplatEdit、img2threejs |
-| 高斯 / 模型工具 | 本地高斯生成、视频抽帧图、SuperSplat 抓取、模型转换格式、流式加载测试 |
+| 高斯 / 模型工具 | 本地高斯生成、视频抽帧图、模型环绕录制、骨骼动态体系、SuperSplat 抓取、模型转换格式、流式加载测试 |
 | 手机端 / AI | 手机端管理、AI智能助手、API模型、执行日志、会话记忆、AI 工具 |
-| 任务 / 运维 / 系统 | 定时任务、一键打包、数据库字典、平台健康、临时产物清理、导航菜单、API 密钥 |
+| 任务 / 运维 / 系统 | 定时任务、开发经验与规范、一键打包、数据库字典、平台健康、临时产物清理、导航菜单、API 密钥 |
 
-<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="仪表盘" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="模型列表" width="49%" />
-<img src="docs/04-开发文档/assets/menu-preview/26-ops.png" alt="运维管理" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/28-settings-platform-health.png" alt="平台健康" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="仪表盘" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="3D 模型" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/03-web4d-assets.png" alt="4D 模型" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/30-ops.png" alt="运维管理" width="49%" />
 
 > 界面改动后刷新截图：`node scripts/capture-menu-preview.mjs && node scripts/build-menu-preview-md.mjs`
-> （脚本会逐页检查"加载失败/404/空白"并标异常；隐藏菜单不收录）
+> （逐页检查"Vite 覆盖层 / 404 / 空白 / 错误 Toast / pageerror"并标异常；表格里的业务状态文字不算故障；隐藏菜单不收录）
 
 ---
 

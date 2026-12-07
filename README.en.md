@@ -7,6 +7,28 @@
 
 ---
 
+## 📸 Admin UI Preview (one real screenshot per visible menu)
+
+> **35 pages / 11 groups**, 1440×900 captures from the local environment (admin login), each with a Chinese + English function description.
+> **Full index: [Admin Menu Preview](docs/04-开发文档/Admin-Menu-Preview-v1.0.md)** ｜ [中文预览](docs/04-开发文档/后台菜单界面预览-v1.0.md)
+> Last refreshed: 2026-12-08 (added 4D Assets / Orbit Capture / Skeleton Motion / Dev Knowledge; all 35 pages recaptured).
+
+| Group | Menus (screenshots in the full index) |
+|:--|:--|
+| Overview / Models | Dashboard, 3D Models, 4D Assets, Model Attributes, Scene Composer, Annotation Editor, 3D Space Editor |
+| Engine / Generation | Asset Center, Dashboard Templates, 3D Generation, Official 3D Models, Threepipe Editor, SuperSplat Editor, img2threejs |
+| Gaussian / Model Tools | Local Gaussian, VideoToImgs, Orbit Capture, Skeleton Motion, Supersplat Fetch, Model Convert, Streaming Test |
+| Mobile / AI | Mobile Management, AI Assistant, Model Config, Exec Logs, Conversation Memory, AI Tools |
+| Tasks / Ops / System | Task Center, Development Knowledge, Ops Center, Schema Dict, Platform Health, Outputs Cleanup, Nav Menus, API Keys |
+
+<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="Dashboard" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="3D Models" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/03-web4d-assets.png" alt="4D Assets" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/30-ops.png" alt="Ops Center" width="49%" />
+
+> Refresh after UI changes: `node scripts/capture-menu-preview.mjs && node scripts/build-menu-preview-md.mjs`
+> (Flags page-level faults only — Vite overlay / 404 / blank / error toast / pageerror; business status text in tables is not a fault. Hidden menus are excluded.)
+
+---
+
 ## 1. Core Concept: Dev DB ≠ Prod DB — it is "sync", not "migrate & replace"
 
 | Environment | Database | Location | Purpose |
