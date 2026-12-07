@@ -342,6 +342,12 @@ oldfile/
 backend/static/_vrlab-assets/
 backend/static/_vrlab-verify/
 backend/static/web4d/
+# 4D 部署产物：资产目录与回滚备份（2026-12-06，由 4D 接入方案引入）
+backend/static/web4d-models/
+backend/static/web4d.prev/
+# 4D 插件包（部署产物，由 4D 发版复制；源码在 web4D 仓库）
+backend/web4d_plugin/
+
 backend/web3d.db.bak-*
 backend/web3d.db.tenant-*
 backend/static/supersplat/*.map

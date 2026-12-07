@@ -237,6 +237,9 @@ def _scan_dir(root: Path, target: dict, cutoff: float) -> dict:
         return data
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        # 备份目录混放无关归档（CRM 等），前缀约束目标只看顶层，避免递归无关大目录
+        if target.get("allowed_name_prefix"):
+            dirnames[:] = []
         for fn in filenames:
             p = os.path.join(dirpath, fn)
             try:
@@ -257,7 +260,7 @@ def _scan_dir(root: Path, target: dict, cutoff: float) -> dict:
     return data
 
 
-def scan(force: bool = False) -> dict:
+def scan(force: bool = False, include_protected: bool = True) -> dict:
     now = time.time()
     if not force and _cache["data"] and now - _cache["ts"] < CACHE_SEC:
         return _cache["data"]
@@ -285,18 +288,22 @@ def scan(force: bool = False) -> dict:
                 total_files += d["files"]
                 reclaim_bytes += d["reclaimable_bytes"]
         protected = []
-        for p in PROTECTED:
-            root = _root_of(p["rel"])
-            d = _scan_dir(root, {"include_ext": None}, 0)  # cutoff=0：不统计可清理
-            protected.append({"key": p["key"], "label": p["label"], "path": str(root),
-                              "exists": d["exists"], "bytes": d["bytes"], "files": d["files"]})
+        # 红线模型库可能有数十万文件；健康巡检不需要其体积时跳过，避免默认巡检被拖数分钟
+        if include_protected:
+            for p in PROTECTED:
+                root = _root_of(p["rel"])
+                d = _scan_dir(root, {"include_ext": None}, 0)  # cutoff=0：不统计可清理
+                protected.append({"key": p["key"], "label": p["label"], "path": str(root),
+                                  "exists": d["exists"], "bytes": d["bytes"], "files": d["files"]})
         out = {
             "scanned_at": _now(), "root": str(PROJECT_ROOT),
             "total_bytes": total_bytes, "total_files": total_files,
             "reclaimable_bytes": reclaim_bytes,
             "targets": targets, "protected": protected, "settings": st,
         }
-        _cache.update(ts=now, data=out)
+        # 只缓存完整结果；部分扫描（巡检）不污染清理页的 protected 体积
+        if include_protected:
+            _cache.update(ts=now, data=out)
         return out
 
 
@@ -307,7 +314,9 @@ def _cleanup_target(t: dict, root: Path, cutoff: float, dry_run: bool, max_files
     candidates = []
     if not root.is_dir():
         return {"deleted_files": 0, "deleted_dirs": 0, "freed_bytes": 0, "errors": [], "samples": []}
-    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        if t.get("allowed_name_prefix"):
+            dirnames[:] = []   # 备份只处理顶层匹配文件，同级可能有无关归档
         for fn in filenames:
             p = os.path.join(dirpath, fn)
             try:
@@ -326,7 +335,9 @@ def _cleanup_target(t: dict, root: Path, cutoff: float, dry_run: bool, max_files
         # 保留"最新的 N 份"（按全部候选文件排序，而不是只按过期候选）：
         # 例如 backups 里最新的 .bak 仍在保留期内，也应占一个保留名额。
         all_eligible = []
-        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+            if t.get("allowed_name_prefix"):
+                dirnames[:] = []
             for fn in filenames:
                 p2 = os.path.join(dirpath, fn)
                 try:
@@ -350,7 +361,7 @@ def _cleanup_target(t: dict, root: Path, cutoff: float, dry_run: bool, max_files
         except OSError as e:
             if len(errors) < 20:
                 errors.append(f"{os.path.relpath(p, root)}: {e}")
-    if not dry_run:
+    if not dry_run and not t.get("allowed_name_prefix"):
         for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
             if dirpath == str(root):
                 continue

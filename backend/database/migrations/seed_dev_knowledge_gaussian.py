@@ -646,7 +646,160 @@ RECORDS = [
         relations=[relation("视频编码实现", "code", path="src/web-frontend/src/admin/modules/hongyang/orbit-capture/core/video.ts", lines="8-14,78-191", relation_type="implements"), relation("视频设计验收口径", "doc", path="src/web-frontend/src/admin/modules/hongyang/orbit-capture/DESIGN.md", lines="1941-1962", relation_type="verified_by")],
         provenance="当前实现可核对；跨浏览器和真实解码未重跑，阶段保持 verify。",
     ),
+    record(
+        "capture-preflight-1080p", "录制预检必须有性能上限，训练帧必须守住 1080p 下限", "把自动取景从全分辨率 SSAA 改为有界低分辨率预检，同时让所有出帧入口统一执行 1080p 短边硬门槛。",
+        ["环绕录制", "3DGS 生成", "4DGS 训练", "工程规范"], kind="standard", priority="P0", stage="verify",
+        context="3DGS 开拍后自动取景使用全分辨率 SSAA，用户看到相机十余秒不动；另一方面低分辨率旧会话和直接调用又可能绕过画质门槛。预检速度与正式训练画质被混在同一参数链路。",
+        acceptance="预检长边不超过 320px、关闭 SSAA、采样数量严格受限并覆盖高低俯仰层；正式帧保持目标分辨率；横屏/方图/竖屏短边均不低于 1080px；暂停/取消在预检和正式阶段都立即生效。",
+        decision="core/resolution.ts 作为分辨率唯一真源；预检与正式 shoot 分离；Fibonacci 按俯仰分位数选层并 slice 到 maxProbes；所有预检/正式帧循环共用 waitForCaptureResume。",
+        consequences="预检更快且反馈可见，但预检只用于构图，不作为训练帧；4D 多机位必须取最坏机位决策，不能只相信首台相机。",
+        failure="曾出现 3DGS 开拍后相机十余秒不动；Fibonacci 200 点时名义 maxProbes=12 仍可能遍历约 200 个独立俯仰层。",
+        root_cause="预检错误复用正式出帧分辨率与 SSAA；采样函数在层数大于上限时没有先裁剪层集合，导致上限形同虚设。",
+        verification="运行 trajectory/resolution/extractor 核心测试；真实浏览器核对 3DGS 预检反馈和 138/138 正式帧；4D 侧视触边、暂停取消和 metadata 实际半径仍需按钮级复验。",
+        prevention="预检参数必须与正式出帧参数分离；任何采样函数都要对层数和总调用数做硬上限；分辨率只能在统一出口钳制，禁止各入口各写一套。",
+        check="断言 probeDims、pickProbeIndices.length、正式帧尺寸、暂停后 captureFrame 不再增长；横竖屏旧会话恢复后重新读取有效值。",
+        attempts=[
+            attempt("自动取景直接使用全分辨率 SSAA", "failed", "预检成本高，开拍后长时间无可见推进。"),
+            attempt("按实际俯仰层分组后每层取 1 个", "failed", "Fibonacci 200 点几乎每点一层，maxProbes 没有约束总层数。"),
+            attempt("320px 低分辨率预检 + 分位数选层 + 1080p 统一钳制", "succeeded", "核心 201 项测试、TypeScript 与生产构建通过；3DGS 真实浏览器历史轮次完成 138/138。"),
+        ],
+        evidence_rows=[
+            evidence("录制核心回归", "test", "passed", "2026-11-29 orbit-capture core 29 files / 201 tests passed，覆盖预检上限、1080p、4D 多机位和暂停取消。", f"{FRONT}/core/trajectory.test.ts"),
+            evidence("类型、Lint 与生产构建", "test", "passed", "tsc -b 通过；本次修改文件 ESLint 0 error；Vite production build 通过。", f"{FRONT}/OrbitCapturePage.tsx"),
+            evidence("3DGS 真实浏览器推进", "test", "passed", "2026-11-29 前轮实测约 1 秒显示预检、约 9 秒进入正式帧，最终 138/138。", f"{FRONT}/INTEGRATION.md"),
+            evidence("本轮 4D 按钮级浏览器复验", "test", "inconclusive", "当前会话 Browser 面板不可交互视口，未执行 4D 预检/暂停取消/侧视触边按钮级复验；不得以单测替代。", f"{FRONT}/INTEGRATION.md"),
+        ],
+        relations=[
+            relation("预检与正式出帧实现", "code", path=f"{FRONT}/core/extractor.ts", relation_type="implements"),
+            relation("1080p 分辨率真源", "code", path=f"{FRONT}/core/resolution.ts", relation_type="implements"),
+            relation("录制参数与档案汇合点", "code", path=f"{FRONT}/OrbitCapturePage.tsx", relation_type="implements"),
+            relation("核心回归测试", "test", path=f"{FRONT}/core/trajectory.test.ts", relation_type="verified_by"),
+            relation("官方录制交接", "doc", path=f"{FRONT}/INTEGRATION.md", relation_type="verified_by"),
+        ],
+        provenance="依据 2026-11-29 当前源码、核心测试、类型检查、Lint、生产构建及前轮 3DGS 浏览器证据；本轮 4D 浏览器证据保持 inconclusive。",
+    ),
+    record(
+        "capture-quality-audit-five-fixes", "录制核心质量复审：五项真源与生命周期缺陷闭环", "同一轮修复 Fibonacci 预检失控、4D 继承 3D 距离、4D 只看首机位、自校绕过暂停取消、输出面板与正式参数不同源，并同步 metadata/档案实际半径。",
+        ["环绕录制", "3DGS 生成", "4DGS 训练", "工程规范"], kind="postmortem", priority="P0", stage="verify",
+        context="用户要求分析代码质量与逻辑并修复 bug/语法错误。审查不能只跑构建，要沿开拍、预检、正式出帧、取消、导出、档案写入核对参数真源和异步生命周期。",
+        acceptance="五项问题均有失败事实、根因、最终决策、回归测试和证据；正式帧与 metadata/档案使用同一实际半径；输出面板修改进入正式开拍；未完成浏览器验证明确标 inconclusive。",
+        decision="新增 rigBaseDistance 隔离 3D/4D 距离；4D 自动取景改为跨机位低分辨率预检并采用最坏触边/覆盖率；withOutputOptions 在开拍前统一输出参数；onRetarget 同步 captureConfigRef 的实际半径；所有等待点统一暂停/取消语义。",
+        consequences="4D 不再继承 3D radiusScale，也不会因只看首台相机而误判构图；修复只涉及前端，无数据库/API 变更；真实浏览器复验未完成前阶段保持 verify。",
+        failure="1) Fibonacci 层数大于 12 时仍遍历全部层；2) 4D 使用 orbitDistance 继承 3D 半径系数；3) 4D 自校只测 m=0/c=0；4) 自校重拍不检查 paused/cancelled；5) 输出面板 options 与 recSettingsRef 快照不同步。",
+        root_cause="参数真源分散在 UI 状态、冻结快照和出帧配置；自动取景缺少总采样上限、跨机位聚合和统一取消闸门；metadata/档案仍引用旧半径变量。",
+        verification="补 3 项回归测试并运行核心 201 项；TypeScript、修改文件 ESLint、生产构建通过；完整前端 1355 passed/1 timeout（并发负载），App 单独重跑通过；真实 4D 浏览器复验受视口阻塞。",
+        prevention="新增开拍参数必须追到冻结快照、正式出帧、metadata、档案四处；自动取景必须覆盖最坏样本并限制总调用数；所有异步循环统一取消/暂停；改半径必须同步实际值而非配置值。",
+        check="搜索 orbitDistance/traj.radiusScale 在 4D 的误用；断言 onRetarget 后 captureConfigRef 与 frames/metadata 一致；输出面板改值后正式 captureFrame 收到新尺寸。",
+        attempts=[
+            attempt("仅做静态审查和构建", "abandoned", "无法发现参数真源和运行时生命周期问题，必须沿调用链核对并补回归测试。"),
+            attempt("4D 自校保留 3D 距离公式", "failed", "3D radiusScale 会意外改变 4D 阵列距离并关闭自校。"),
+            attempt("4D 只重拍首台相机", "failed", "侧视机位触边仍可能提示成功。"),
+            attempt("跨机位低分辨率预检 + 最坏样本决策", "succeeded", "新增侧视触边回归测试，正式帧使用验证后的距离。"),
+            attempt("统一输出参数与实际半径写回", "succeeded", "类型检查及 201 项核心测试通过；浏览器复验尚未完成。"),
+        ],
+        evidence_rows=[
+            evidence("五项修复核心回归", "test", "passed", "29 files / 201 tests passed；新增 Fibonacci 上限、4D 侧视触边、4D 预检暂停取消测试。", f"{FRONT}/core/trajectory.test.ts"),
+            evidence("完整前端测试", "test", "inconclusive", "1355 passed、11 skipped、1 failed；唯一失败为并发负载下 App 导入超过 120s，单独重跑 44.6s 通过，不改测试阈值掩盖。", "src/web-frontend/src/__tests__/App.test.tsx"),
+            evidence("全量 Lint", "test", "inconclusive", "2 个既有错误位于 _patch-scenejson.mjs 与 answerCache.ts；本次修改文件 0 error、14 条既有 Hook warning。", "src/web-frontend/_patch-scenejson.mjs"),
+            evidence("真实 4D 浏览器复验", "test", "inconclusive", "当前会话 Browser 面板未提供可交互视口，未执行按钮级验证；不能标 passed。", f"{FRONT}/INTEGRATION.md"),
+        ],
+        relations=[
+            relation("录制核心实现", "code", path=f"{FRONT}/core/extractor.ts", relation_type="implements"),
+            relation("开拍与档案汇合点", "code", path=f"{FRONT}/OrbitCapturePage.tsx", relation_type="implements"),
+            relation("质量回归测试", "test", path=f"{FRONT}/core/trajectory.test.ts", relation_type="verified_by"),
+            relation("官方交接与验证边界", "doc", path=f"{FRONT}/INTEGRATION.md", relation_type="verified_by"),
+            relation("数据库零变更说明", "doc", path=f"{FRONT}/DB-CHANGES.md", relation_type="implements"),
+        ],
+        provenance="依据 2026-11-29 代码审查、实际测试输出与浏览器工具返回；未把意图、代码存在或并发超时后的单测通过冒充真实 UI 验收。",
+    ),
+    record(
+        "capture-quality-audit-lifecycle", "录制质量复审：在途取消、真实半径与并发生命周期闭环", "第一轮五项修复后继续两轮独立复审，修复高瘦资产预检信息丢失、在途帧无法取消、3D/4D 实际半径回写、输出快照与重录竞态，并堵住永不返回的 GPU/编码等待。",
+        ["环绕录制", "3DGS 生成", "4DGS 训练", "工程规范"], kind="postmortem", priority="P0", stage="verify",
+        context="用户要求分析代码质量逻辑并修复 bug/语法错误。首轮修复通过核心门禁后，仍须沿真实异步调用链复审，不能把静态检查和纯函数通过当作 WebGL 生命周期正确。",
+        acceptance="十一类缺陷/史册增量风险均有失败事实、根因、决策和回归；取消永不返回的等待能立即释放；迟到 GPU/编码任务不能污染下一帧；极小模型实际位姿与档案半径一致；4D 不继承 3D radiusScale；输出参数和重录锁写入冻结快照；种子只追加缺失历史且不覆写人工字段；未完成的真实 4D UI 验证保持 inconclusive。",
+        decision="预检保留完整质量样本并按高瘦资产选最坏样本；captureFrame 全链路接收 signal；新增 waitForCaptureTask 可取消竞速与 viewport generation token；每帧克隆出帧相机，迟到 Spark 渲染/观察重绘失效；尺寸变化的 RT 等串行队列空闲后释放；正式帧后的缩略图 toBlob 也接入同一可取消等待；retargetPoses 按真实距离缩放；rigBaseDistance 提取为共享纯函数；开拍使用 captureBusyRef 同步锁，setOptions 同步 recSettingsRef，onRetarget 同步冻结实际半径；历史种子对既有记录只按稳定 ID 追加缺失子记录并复验门禁，不覆写人工字段。",
+        consequences="取消不再被无法强制中止的 Spark/canvas.toBlob 永久阻塞，但迟到任务仍占用既有 GPU/编码资源，不能假称物理中止；共享场景与 RT 仍须由串行队列和 token 共同保护；业务数据库/API 零变更，真实浏览器复验未完成前保持 verify。",
+        failure="1) 3D 预检把完整质量压成 cover/edge 两个值，高瘦资产豁免失效；2) 仅在循环前检查 cancelled，无法中断在途 captureFrame；3) 3D onRetarget 未同步 captureTrajRef/config/档案半径；4) 4D 回写使用 orbitDistance 且引用旧 rig 闭包；5) setOptions 未同步 recSettingsRef；6) React state 锁与延迟重录存在竞态；7) Spark/toBlob 永不返回时布尔取消仍永久等待；8) retargetPoses 的 0.02m 下限截断极小模型；9) 4D 距离测试无法捕获旧公式和低覆盖缩放；10) 正式帧后的缩略图 toBlob 仍在不可取消等待中；11) 历史种子对既有记录直接跳过，后续试错与证据无法补入史册。",
+        root_cause="状态真源分散于 UI state、ref、冻结快照和异步闭包；取消只覆盖循环边界而未覆盖不可强制中止的异步任务；WebGL 共享 RT/场景缺少代际隔离；距离配置值与实际机位值混用；测试没有覆盖永不返回 Promise、极小尺度和 4D 距离纯函数；史册种子把幂等误解为整条跳过，没有区分人工字段保护与新增历史追加。",
+        verification="运行 orbit-capture 全模块测试，包含永不返回等待取消、正常 void 完成、极小半径、4D 距离真源、低覆盖平方根缩放、3D/4D 在途取消、缩略图编码永不返回取消；重跑 tsc -b、修改文件 ESLint、Vite production build；种子契约覆盖人工字段保护、稳定 ID 追加、序号和幂等；完整前端结果单独留档；真实 4D 按钮级复验因 Browser 视口不可用未执行。",
+        prevention="不可强制中止的异步任务必须提供可取消等待和代际 token；取消检查要覆盖 GPU 队列、读回、编码、缩略图编码和观察重绘，不能只在循环外；配置值、实际位姿值、metadata/档案值必须同源；所有开拍入口共用同步锁；距离与缩放逻辑抽纯函数并覆盖极小值和负向路径；共享 RT 必须在队列空闲后释放；历史种子必须区分人工字段与稳定 ID 子记录，只追加缺失历史并复跑门禁。",
+        check="断言 waitForCaptureTask(never, signal) 取消后返回 null 且 Promise.resolve(void) 返回 undefined；在途 captureFrame 取消后不解码不写帧；比较 frames.pose 与 captureConfigRef/metadata 半径；4D 手动半径优先且不读 3D radiusScale；改输出面板后重开录制弹框与正式出帧一致；连续双击开拍只产生一轮任务。",
+        attempts=[
+            attempt("首轮五项修复后直接认为生命周期已闭环", "abandoned", "独立复审仍发现六类状态真源与在途取消问题，构建通过不能证明运行时不变量。"),
+            attempt("3D 预检只传 coverMin/edgeWorst", "failed", "高瘦人物 bbox 比例和 heightFill 丢失，低面积覆盖时被错误拉近。"),
+            attempt("只在 captureFrame 循环外检查 cancelled", "failed", "GPU 队列或 canvas.toBlob 在途时取消仍要等待原任务结束。"),
+            attempt("3D 自动取景只改 UI 轨迹", "failed", "正式出帧、captureTrajRef 与档案可能使用不同半径。"),
+            attempt("4D 自动取景继续用 orbitDistance 和实时 rig 闭包", "failed", "继承 3D radiusScale，异步档案写入还可能读取用户后来修改的配置。"),
+            attempt("仅同步 options state，不同步 recSettingsRef", "failed", "重开录制弹框或保存后回退旧输出参数。"),
+            attempt("仅用 recording state 防重复开拍", "failed", "React 提交前连续点击与延迟重录可能并发启动两轮。"),
+            attempt("仅用 cancelled boolean 等待 Spark/toBlob", "failed", "底层 Promise 永不返回时外层仍永久挂起。"),
+            attempt("自动取景距离统一钳到 0.02m", "failed", "极小模型 0.01m 缩放后仍变 0.02m，位姿与档案 base×factor 不一致。"),
+            attempt("可取消竞速 + generation token + 实际半径真源 + 同步锁", "succeeded", "30 files / 213 tests、TypeScript、修改文件 ESLint 0 error、生产构建通过；真实 4D UI 仍待复验。"),
+            attempt("正式帧 captureFrame 已可取消便认为整帧异步链已闭环", "failed", "第三轮继续发现正式帧后的缩略图 canvas.toBlob 也可能永不返回，取消后仍卡在 shoot。"),
+            attempt("缩略图编码接入 waitForCaptureTask 并在返回后复查 signal", "succeeded", "新增永不返回 toBlob 的负向回归，取消后立即返回空帧、关闭 bitmap 且不创建半成品 objectURL；focused 18 tests passed。"),
+            attempt("历史种子对既有记录直接 skipped 并 continue", "failed", "后续复审新增的缩略图试错与证据无法补入已存在记录，史册会静默丢失新事实。"),
+            attempt("稳定 UUID 只追加缺失子记录并复跑真实阶段门禁", "succeeded", "隔离测试证明人工字段不变、序号不冲突、重复执行 added=0；真实库增量导入与复跑幂等均通过。"),
+        ],
+        evidence_rows=[
+            evidence("录制模块全量回归", "test", "passed", "2026-11-29 orbit-capture 30 files / 213 tests passed，覆盖预检、1080p、4D、取消竞态、真实距离和既有录制链路。", f"{FRONT}/core/trajectory.test.ts"),
+            evidence("类型、Lint 与生产构建", "test", "passed", "tsc -b 通过；5 个修改文件 ESLint 0 error、15 条既有 warning；Vite production build 通过。", f"{FRONT}/CaptureViewport.tsx"),
+            evidence("完整前端测试", "test", "passed", "2026-11-29 完整前端 145 files passed / 2 skipped，1363 tests passed / 11 skipped，耗时 158.16s；原始日志留存，未调整测试阈值。", "src/web-frontend/src/__tests__/App.test.tsx"),
+            evidence("真实 4D 按钮级浏览器复验", "test", "inconclusive", "当前会话 Browser 面板未提供可交互视口，未执行 4D 预检/侧视触边/暂停取消/实际出帧按钮级复验。", f"{FRONT}/INTEGRATION.md"),
+            evidence("数据库零变更与回滚边界", "document", "passed", "本轮仅前端与经验种子变更，无业务表、字段、接口或迁移；回滚范围和手工历史保护已记录。", f"{FRONT}/DB-CHANGES.md"),
+            evidence("缩略图永不返回取消负向回归", "test", "passed", "2026-11-29 新增 toBlob 永不回调场景；取消立即释放、bitmap close 一次且 createObjectURL 未调用；focused trajectory 18 tests passed。", f"{FRONT}/core/trajectory.test.ts"),
+            evidence("历史种子增量保护与真实库幂等", "test", "passed", "5 项种子测试通过，覆盖人工字段不变、缺失子记录追加、序号与重复执行；真实库首次 updated=2、复跑 updated=0/skipped=44，integrity_check=ok。", "backend/tests/test_dev_knowledge_seed.py"),
+            evidence("最终前端全量复跑与构建", "test", "passed", "2026-11-29 无并发负载复跑 145 files passed / 2 skipped、1364 tests passed / 11 skipped，112.64s；tsc -b、修改文件 ESLint 0 error、Vite build 46.30s 均通过。", ".workbuddy/capture-quality-full-vitest-thumbnail-final-20261129.log"),
+        ],
+        relations=[
+            relation("首轮五项质量修复", "item", item="capture-quality-audit-five-fixes", relation_type="related"),
+            relation("预检性能与 1080p 标准", "item", item="capture-preflight-1080p", relation_type="related"),
+            relation("可取消等待与采集实现", "code", path=f"{FRONT}/core/extractor.ts", relation_type="implements"),
+            relation("WebGL 出帧与代际隔离", "code", path=f"{FRONT}/CaptureViewport.tsx", relation_type="implements"),
+            relation("4D 距离纯函数", "code", path=f"{FRONT}/core/trajectory.ts", relation_type="implements"),
+            relation("开拍快照与实际半径汇合点", "code", path=f"{FRONT}/OrbitCapturePage.tsx", relation_type="implements"),
+            relation("质量回归测试", "test", path=f"{FRONT}/core/trajectory.test.ts", relation_type="verified_by"),
+            relation("官方交接与验证边界", "doc", path=f"{FRONT}/INTEGRATION.md", relation_type="verified_by"),
+        ],
+        provenance="依据 2026-11-29 第二轮/第三轮独立复审、当前源码与实际门禁输出；保留首轮记录不覆写，未完成的浏览器验证明确记 inconclusive。",
+    ),
 ]
+
+ORBIT_FEATURE_CLOSURE = {
+    "key": "feature:orbit-capture",
+    "title": "3D/4D 环绕录制棚 · 功能开发闭环",
+    "decision": (
+        "录制能力采用 3D 静物环绕与 4D 固定多机位时间采样双模式：轨迹、层数与帧数共用纯函数真源；"
+        "自动取景使用有界低分辨率预检并与正式出帧分离；正式帧统一执行 1080p 短边硬门槛；"
+        "GPU 队列、读回、编码与缩略图等待全部接入可取消竞速和 generation token；"
+        "开拍参数冻结为单一快照，实际相机半径同步写入 metadata 与档案；"
+        "功能清单自动关联前端、API、数据模型、测试、文档和官方仓库，业务页徽标深链回本任务。"
+    ),
+    "consequences": (
+        "3DGS 自动取景、1080p 正式帧、取消与真实半径已有自动化和真实浏览器证据；"
+        "4D 表示固定多机位动态素材采集，不等于端到端 4DGS 训练验收；"
+        "真实 4D 预检、侧视触边、暂停取消和实际出帧按钮级复验仍未完成，因此阶段保持 verify。"
+    ),
+    "attempts": [
+        attempt("自动取景直接复用正式全分辨率 SSAA", "failed", "3DGS 开拍后相机十余秒不动，预检成本与正式训练画质被混在同一链路。"),
+        attempt("仅统一页面层数与导出估算", "failed", "仍存在 4D 继承 3D 半径、自校只看首机位和异步取消不完整等真源问题。"),
+        attempt("有界低分辨率预检 + 1080p 统一出口 + 跨机位最坏样本", "succeeded", "预检性能、正式帧分辨率和 4D 构图决策形成独立且可回归的边界。"),
+        attempt("可取消等待 + generation token + 同步开拍锁 + 实际半径真源", "succeeded", "在途 GPU/编码/缩略图等待可释放，迟到任务不污染下一帧，metadata 与档案使用实际位姿。"),
+        attempt("真实 4D 浏览器按钮级复验", "inconclusive", "当前内置浏览器缺少可交互视口，未执行 4D 预检、侧视触边、暂停取消和实际出帧复验。"),
+    ],
+    "evidence": [
+        evidence("录制模块全量回归", "test", "passed", "2026-11-29 orbit-capture 30 files / 214 tests passed，覆盖预检上限、1080p、4D 距离、在途取消和缩略图永不返回负向回归。", ".workbuddy/capture-quality-module-thumbnail-20261129.log"),
+        evidence("完整前端测试、类型检查与生产构建", "test", "passed", "2026-11-29 无并发负载复跑 145 files passed / 2 skipped、1364 tests passed / 11 skipped；tsc -b 与 Vite build 通过。", ".workbuddy/capture-quality-full-vitest-thumbnail-final-20261129.log"),
+        evidence("3DGS 真实浏览器 138/138", "test", "passed", "前轮真实浏览器确认预检反馈、约 9 秒进入正式帧并完成 138/138；本轮结构快照再次确认闭环徽标与开始录制控件存在。", f"{FRONT}/INTEGRATION.md"),
+        evidence("真实 4D 按钮级浏览器复验", "test", "inconclusive", "当前会话 Browser 面板未提供可交互视口，未执行按钮级验证，不能以单测替代。", f"{FRONT}/INTEGRATION.md"),
+        evidence("真实库菜单、资产与完整性审计", "document", "passed", "两个菜单为同级可见项；录制/高斯功能任务和六类资产存在；SQLite integrity_check=ok。", ".workbuddy/dev-knowledge-final-state-audit-20261129.json"),
+    ],
+    "relations": [
+        relation("预检性能与 1080p 标准", "item", item="capture-preflight-1080p", relation_type="related"),
+        relation("录制核心质量复审", "item", item="capture-quality-audit-five-fixes", relation_type="related"),
+        relation("录制生命周期与史册增量复审", "item", item="capture-quality-audit-lifecycle", relation_type="related"),
+    ],
+    "provenance": "依据 2026-11-29 当前源码、真实测试日志、3DGS 前轮浏览器证据和真实库审计；4D 真机边界保持未验证。",
+}
 
 OFFICIAL_REPOS = [
     ("spark", "Spark", "https://github.com/sparkjsdev/spark", "前端高斯渲染；当前锁定 2.2.0。", "spark-calibration"),
@@ -680,8 +833,112 @@ for repo_key, name, url, usage, linked in OFFICIAL_REPOS:
 async def load_item(db, item_id: str) -> DevItem:
     result = await db.execute(select(DevItem).where(DevItem.id == item_id).options(
         selectinload(DevItem.attempts), selectinload(DevItem.evidence),
+        selectinload(DevItem.relations), selectinload(DevItem.comments),
     ))
     return result.scalar_one()
+
+
+async def append_missing_history(db, item_id: str, data: dict) -> int:
+    """只追加种子新增且稳定 ID 唯一的子记录，绝不覆写人工修订字段。"""
+    row = await load_item(db, item_id)
+    attempt_ids = {child.id for child in row.attempts}
+    evidence_ids = {child.id for child in row.evidence}
+    relation_ids = {child.id for child in row.relations}
+    comment_ids = {child.id for child in row.comments}
+    added = 0
+    next_sequence = max((child.sequence for child in row.attempts), default=0) + 1
+    for index, source in enumerate(data["attempts"], 1):
+        child_id = stable(f"{data['key']}:attempt:{index}")
+        if child_id in attempt_ids:
+            continue
+        row.attempts.append(DevAttempt(
+            id=child_id, item_id=item_id, sequence=next_sequence,
+            approach=source["approach"], outcome=source["outcome"],
+            observation=source["observation"], evidence_uri=source["source"], created_by=ACTOR,
+        ))
+        next_sequence += 1
+        added += 1
+    for index, source in enumerate(data["evidence"], 1):
+        child_id = stable(f"{data['key']}:evidence:{index}")
+        if child_id in evidence_ids:
+            continue
+        row.evidence.append(DevEvidence(
+            id=child_id, item_id=item_id,
+            title=source["title"], kind=source["kind"], location=source["source"],
+            summary=source["summary"], result=source["result"], created_by=ACTOR,
+        ))
+        added += 1
+    for index, source in enumerate(data["relations"], 1):
+        child_id = stable(f"{data['key']}:relation:{index}")
+        if child_id in relation_ids:
+            continue
+        target_item_id = stable(f"item:{source['item']}") if source["item"] else None
+        row.relations.append(DevRelation(
+            id=child_id, item_id=item_id,
+            target_item_id=target_item_id, relation_type=source["relation_type"],
+            target_type=source["target_type"], title=source["title"], url=source["url"],
+            metadata_json={"path": source.get("path", ""), "lines": source.get("lines", "")},
+        ))
+        added += 1
+    comment_id = stable(f"{data['key']}:provenance")
+    if comment_id not in comment_ids:
+        row.comments.append(DevComment(
+            id=comment_id, item_id=item_id, created_by=ACTOR,
+            content=f"历史导入来源：{data['provenance']}\n证据判定口径：只有明确覆盖验收项的测试/日志/报告才记 passed；未运行、环境阻塞或证据不足记 inconclusive/failed。",
+        ))
+        added += 1
+    await db.flush()
+    errors = stage_errors(row, row.stage)
+    if errors:
+        raise ValueError(f"增量导入后 {row.title} 阶段 {row.stage} 门禁失败: {errors}")
+    if added:
+        row.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+    return added
+
+
+async def seed_orbit_feature_closure(db, project: DevProject) -> bool:
+    """把已核验的录制历史汇总到自动功能任务；仅对未人工修订的 scope 任务推进到 verify。"""
+    row = (await db.execute(select(DevItem).where(
+        DevItem.feature_key == "orbit-capture"
+    ).options(
+        selectinload(DevItem.attempts), selectinload(DevItem.evidence),
+        selectinload(DevItem.relations), selectinload(DevItem.comments),
+    ))).scalar_one_or_none()
+    if row is None:
+        raise RuntimeError("请先执行 seed_dev_knowledge_features.py 创建 orbit-capture 功能任务")
+    if row.project_id != project.id:
+        raise ValueError("orbit-capture 功能任务不属于 orbit-gaussian 项目")
+
+    pristine_scope = row.stage == "scope" and not row.decision.strip() and not row.attempts and not row.evidence
+    added = await append_missing_history(db, row.id, ORBIT_FEATURE_CLOSURE)
+    changed = added > 0
+    if pristine_scope:
+        if not row.decision.strip():
+            row.decision = ORBIT_FEATURE_CLOSURE["decision"]
+            row.consequences = ORBIT_FEATURE_CLOSURE["consequences"]
+            changed = True
+        errors = stage_errors(row, "verify")
+        if errors:
+            raise ValueError(f"orbit-capture 功能闭环进入 verify 门禁失败: {errors}")
+        row.stage = "verify"
+        row.version += 1
+        db.add(DevActivity(
+            id=stable("feature:orbit-capture:activity:closure"),
+            item_id=row.id, event_type="feature_closure_seeded",
+            from_stage="scope", to_stage="verify", actor=ACTOR,
+            detail={
+                "seed_version": 2,
+                "attempt_count": len(ORBIT_FEATURE_CLOSURE["attempts"]),
+                "evidence_count": len(ORBIT_FEATURE_CLOSURE["evidence"]),
+                "unverified": "真实 4D 浏览器按钮级复验",
+            },
+        ))
+        changed = True
+    if changed:
+        row.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+    return changed
 
 
 async def seed() -> dict:
@@ -689,6 +946,8 @@ async def seed() -> dict:
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     created = 0
     skipped = 0
+    updated = 0
+    feature_closure_updated = False
     try:
         async with sessions() as db:
             project = (await db.execute(select(DevProject).where(DevProject.key == "orbit-gaussian"))).scalar_one_or_none()
@@ -711,7 +970,12 @@ async def seed() -> dict:
                 item_id = stable(f"item:{data['key']}")
                 existing = (await db.execute(select(DevItem).where(DevItem.id == item_id))).scalar_one_or_none()
                 if existing is not None:
-                    skipped += 1
+                    # 历史记录只做加法：不覆写人工修订过的标题/决策/失败事实，只补种子新增且稳定 ID 唯一的试错、证据与关联。
+                    added = await append_missing_history(db, item_id, data)
+                    if added:
+                        updated += 1
+                    else:
+                        skipped += 1
                     continue
                 missing_tags = [name for name in data["tags"] if name not in by_name]
                 if missing_tags:
@@ -772,15 +1036,17 @@ async def seed() -> dict:
                 if errors:
                     raise ValueError(f"导入后 {row.title} 门禁失败: {errors}")
 
-            if created:
+            feature_closure_updated = await seed_orbit_feature_closure(db, project)
+
+            if created or updated or feature_closure_updated:
                 project.updated_at = datetime.now(timezone.utc)
                 db.add(AuditLog(
                     user_id=None, username=ACTOR, action="history_import",
                     target_type="dev_knowledge", target_id=str(project.id), target_name=project.name,
-                    status="success", detail=json.dumps({"created": created, "skipped": skipped, "records": len(RECORDS)}, ensure_ascii=False),
+                    status="success", detail=json.dumps({"created": created, "updated": updated, "skipped": skipped, "records": len(RECORDS), "feature_closure_updated": feature_closure_updated}, ensure_ascii=False),
                 ))
             await db.commit()
-            summary = {"project": project.name, "records": len(RECORDS), "created": created, "skipped": skipped}
+            summary = {"project": project.name, "records": len(RECORDS), "created": created, "updated": updated, "skipped": skipped, "feature_closure_updated": feature_closure_updated}
             log.info("历史经验导入完成: %s", summary)
             return summary
     finally:

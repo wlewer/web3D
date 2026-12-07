@@ -86,11 +86,14 @@ def one(uid):
         "uid": uid,
         "source": meta.get("source") or "—",
         "frames": meta.get("image_count") or "—",
+        "reg": meta.get("colmap_registered") or "—",
         "points": meta.get("points") or meta.get("colmap_points") or "—",
-        "iters": meta.get("train_iters") or meta.get("iters") or "—",
+        "matcher": meta.get("matcher") or "—",
+        "iters": f"{meta.get('train_iters') or meta.get('iters') or '—'}→{meta.get('final_step') or '—'}",
         "densify": f"{meta.get('densify_from')}->{meta.get('densify_until')}" if meta.get("densify_from") is not None else "engine",
         "mask": meta.get("mask_count", "—"),
         "image": meta.get("image") or "—",
+        "dur_s": meta.get("duration_sec") or "—",
         "created": meta.get("created_at") or "—",
         "size_mb": round(ply_path.stat().st_size / 1048576, 2),
         "shot": str(shot.relative_to(ROOT)) if shot.exists() else "",
@@ -110,7 +113,7 @@ def main():
         uids = sorted(p.name[:-10] for p in MODELS.glob("*.meta.json"))
     rows = [r for r in (one(u) for u in uids) if r]
     rows.sort(key=lambda r: r["created"])
-    cols = ["uid", "source", "frames", "points", "iters", "densify", "mask", "gauss", "rel", "d50", "sharp", "size_mb", "image", "created", "shot"]
+    cols = ["uid", "source", "frames", "reg", "points", "matcher", "iters", "densify", "mask", "gauss", "rel", "d50", "sharp", "size_mb", "dur_s", "image", "created", "shot"]
     print("| " + " | ".join(cols) + " |")
     print("|" + "|".join(["---"] * len(cols)) + "|")
     for r in rows:

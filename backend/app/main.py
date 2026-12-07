@@ -36,6 +36,9 @@ from app.api.v1 import preview as preview_router
 from app.api.v1 import model_categories as model_categories_router
 # ★ 模板库 · 成套模板包（海报/视频/展签/大屏）—— JSON 存储，零新表
 from app.api.v1 import template_packs as template_packs_router
+# ★ 面板模板（2D 规范面板 / 3D 世界展签共用内核）：后台「面板管理」唯一数据源。
+#   这个 router 曾经写好却没挂到应用上 —— 前端页签再在，GET /panel-templates 也是 404。
+from app.api.v1 import panel_templates as panel_templates_router
 from app.api.v1 import orbit_capture as orbit_capture_router
 from app.api.v1 import stage_jobs as stage_jobs_router
 from app.core.redis_client import get_redis_manager
@@ -423,6 +426,8 @@ def create_application() -> FastAPI:
     application.include_router(templates.router, prefix="/api/v1/templates", tags=["模板"])
     # 模板库 · 成套模板包（海报/视频/展签/大屏）—— 后台维护、编辑器动态调用
     application.include_router(template_packs_router.router, prefix="/api/v1", tags=["模板库"])
+    # 面板模板（router 自带 /panel-templates 前缀）
+    application.include_router(panel_templates_router.router, prefix="/api/v1", tags=["面板模板"])
     application.include_router(generation.router, prefix="/api/v1", tags=["3D生成"])
     application.include_router(experimental.router, prefix="/api/v1", tags=["实验性功能"])
     application.include_router(quota.router, prefix="/api/v1", tags=["额度管理"])
@@ -551,6 +556,15 @@ def create_application() -> FastAPI:
     # 3DGS 空间展厅：场景编排（scenes / 实例 / 标注索引；含匿名可读的已发布清单）
     from app.api.v1 import scenes as scenes_router
     application.include_router(scenes_router.router, prefix="/api/v1", tags=["展厅场景"])
+
+    # ★ S3：4D 插件（web4d_plugin，独立 pip 包）—— 只挂 /api/v1/web4d/*，失败隔离。
+    #   位置：全部宿主 router 之后、静态挂载之前。
+    #   插件任何异常由 web4d_adapter.mount() 内部 try/except 兜住，绝不影响主站启动。
+    try:
+        from app.plugins import web4d_adapter
+        web4d_adapter.mount(application)
+    except Exception as _web4d_err:  # noqa: BLE001
+        logger.exception("[web4d] 适配层导入失败（已忽略）: %s", _web4d_err)
 
     # 健康检查端点
     @application.get("/health")
@@ -829,8 +843,25 @@ def create_application() -> FastAPI:
     # 启动事件
     @application.on_event("startup")
     async def startup_event():
+        # 单实例守护（Windows 命名互斥量）：双后端会各自拉起训练、互踩 staging。
+        # 2026-12-01 实测出现过两个 uvicorn + 两个 wrapper 同时跑同一导入包。
+        if os.name == "nt":
+            import ctypes
+            app.state._instance_mutex = ctypes.windll.kernel32.CreateMutexW(
+                None, False, r"Global\Web3DBackendSingleton")
+            if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+                logger.error("[Startup] 已有后端实例在运行，本实例退出（防止双实例重复训练）")
+                os._exit(1)
         logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION}")
         logger.info(f"Environment: {settings.ENVIRONMENT}")
+        # CPU 排队训练恢复：把落盘的 queued/running 项重新串起来（服务重启不丢队列）
+        try:
+            from app.api.v1.generation import resume_cpu_queue, cpu_queue_supervisor
+            await resume_cpu_queue()
+            import asyncio as _asyncio
+            _asyncio.create_task(cpu_queue_supervisor())
+        except Exception as _e:
+            logger.warning(f"[Startup] CPU 训练队列恢复失败: {_e}")
 
         # ★ 进程自证：记录启动次数/时间，并判断上次是否"非正常退出"
         try:

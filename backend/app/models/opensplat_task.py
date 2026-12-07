@@ -38,6 +38,9 @@ class OpenSplatTask(Base):
     engine = Column(String(32), default="opensplat", comment="引擎标识")
     device = Column(String(32), default="cpu", comment="运行设备")
     result_url = Column(String(512), nullable=True, comment="产物 URL（PLY/模型）")
+    capture_session_id = Column(String(36), nullable=True, index=True, comment="录制会话 ID（运行态关联）")
+    import_uid = Column(String(40), nullable=True, index=True, comment="orbit 导入包 ID")
+    input_kind = Column(String(24), nullable=True, comment="known_poses/colmap/video_frames/upload")
     error_detail = Column(Text, nullable=True, comment="失败详情")
     ai_json = Column(Text, nullable=True, comment="AI 决策信息 JSON（早停/图片筛选统计）")
     started_at = Column(DateTime(timezone=True), nullable=True, comment="开始时间")
@@ -60,6 +63,9 @@ class OpenSplatTask(Base):
             "engine": self.engine or "opensplat",
             "device": self.device or "cpu",
             "result_url": self.result_url or "",
+            "capture_session_id": self.capture_session_id,
+            "import_uid": self.import_uid,
+            "input_kind": self.input_kind,
             "error_detail": self.error_detail,
             "ai": self.ai_json,
             "started_at": self.started_at.isoformat() if self.started_at else None,

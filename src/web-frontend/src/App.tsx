@@ -22,6 +22,8 @@ const LazyParkOverviewStudioPage = lazy(() => import('./pages/ParkOverviewStudio
 const LazyPublishedViewerPage = lazy(() => import('./pages/PublishedViewerPage').then((m) => ({ default: m.PublishedViewerPage })));
 const LazyWeek2ComponentsTest = lazy(() => import('./pages/Test').then((m) => ({ default: m.Week2ComponentsTest })));
 const LazyAnnotationEditorDemo = lazy(() => import('./pages/Test').then((m) => ({ default: m.AnnotationEditorDemo })));
+// 4D 作品网格（复刻 SogLab 的卡片体系，内核是 4D 引擎 iframe）
+const LazyWeb4DPage = lazy(() => import('./showcase/pages/Web4D'));
 const LazyBookViewerPage = lazy(() => import('./pages/BookViewer').then((m) => ({ default: m.BookViewerPage })));
 const LazySuperSplatGalleryPage = lazy(() => import('./pages/SuperSplat').then((m) => ({ default: m.SuperSplatGalleryPage })));
 
@@ -144,6 +146,7 @@ function NavBar({ currentPage, setCurrentPage, navItems }: {
           'annotation-editor': '/annotation-editor',
           'park-overview-studio': '/studio/park-overview',
           'streamed-sog-lab': '/app/streamed-sog/',
+          'web4d-gallery': '/app/web4d-gallery/',
         };
         return normRoute(item.route) === normRoute(pageRouteMap[currentPage]);
       })
@@ -258,6 +261,7 @@ function AppContent() {
     if (path === '/spaces' || path === '/space-halls') return 'space-halls';
     if (path === '/showroom' || path.startsWith('/showroom')) return 'showroom';
     if (path === '/app/streamed-sog/' || path === '/app/streamed-sog') return 'streamed-sog-lab';
+    if (path === '/app/web4d-gallery/' || path === '/app/web4d-gallery') return 'web4d-gallery';
     // ★ Phase 4：发布展示页 /view/:modelId（只读复现编辑器标注）
     if (path.startsWith('/view/')) return 'view-model';
     // 尝试从路径提取页面名
@@ -349,6 +353,7 @@ function AppContent() {
       'splat-editor': '/app/supersplat',
       'book': '/book',
       'streamed-sog-lab': '/app/streamed-sog/',
+      'web4d-gallery': '/app/web4d-gallery/',
     };
     window.history.pushState({}, '', pathMap[actualPage] || (actualPage.startsWith('/') ? actualPage : '/'));
   };
@@ -373,6 +378,7 @@ function AppContent() {
       'annotation-editor': '/annotation-editor',
       'park-overview-studio': '/studio/park-overview',
       'streamed-sog-lab': '/app/streamed-sog/',
+      'web4d-gallery': '/app/web4d-gallery/',
     };
     return item.route === routeMap[currentPage];
   });
@@ -423,6 +429,22 @@ function AppContent() {
         <Suspense fallback={<div className="showcase-loading">Loading 3D-SOG Lab...</div>}>
           {/* ★ 修复：透传菜单绑定引擎（readMenuEngine），否则后台在「3D-SOG 实验室」菜单绑定引擎版本不生效 */}
           <LazyShowcasePage mode="sog-lab" labConfig={sogConfig} menuEngine={readMenuEngine(sogConfig)} menuId={currentNavMenuItem?.id} />
+        </Suspense>
+      );
+    }
+
+    // ★ 4D 作品网格（web4d-gallery）：与 streamed-sog-lab 同款优先拦截。
+    //   数据来自 /api/v1/web4d/asset-catalog；渲染走独立部署的 4D 引擎 /app/web4d/。
+    const isWeb4DByPage = currentPage === 'web4d-gallery' || currentPage === '/app/web4d-gallery/';
+    const isWeb4DByComp = currentNavMenuItem?.page_component === 'web4d-gallery';
+    if (isWeb4DByPage || isWeb4DByComp) {
+      const w4dCfg = (currentNavMenuItem?.config as Record<string, unknown>) || {};
+      return (
+        <Suspense fallback={<div className="showcase-loading">Loading 4D Gallery...</div>}>
+          <LazyWeb4DPage
+            apiBase={typeof w4dCfg.api_base === 'string' ? w4dCfg.api_base : ''}
+            title={typeof w4dCfg.gallery_title === 'string' ? w4dCfg.gallery_title : undefined}
+          />
         </Suspense>
       );
     }
@@ -581,6 +603,14 @@ function AppContent() {
     </>);
   };
 
+  // ★ 4D 展厅是"沉浸式"页面，但**导航栏必须保留**：
+  //   它是唯一返回入口，隐藏后用户出不去（实测反馈）。
+  //   只做两件事：主区不要滚动条、页面自己去填满 app-main（高度用 100%，不能用 100vh，
+  //   否则会比 .app-main 多出导航栏那 56px，底部被裁）。
+  // 4D 展厅是「列表 → 点击进渲染」两级结构：
+  //   列表页需要纵向滚动 → 沿用 .app-main 默认的 overflow: hidden auto，不加任何内联样式；
+  //   渲染是全屏 modal（position: fixed），不受父级滚动影响。
+  //   导航栏必须保留 —— 它是唯一返回入口。
   return (
     <div className="app">
       <NavBar
@@ -588,7 +618,7 @@ function AppContent() {
         setCurrentPage={handlePageChange}
         navItems={navItems}
       />
-      
+
       <main className="app-main">
         {renderPage()}
       </main>

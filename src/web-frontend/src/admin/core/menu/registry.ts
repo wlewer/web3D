@@ -23,6 +23,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/professional/img2threejs': React.lazy(() => import('../../modules/professional').then(m => ({ default: m.Img2ThreeJSShowcase }))),
   '/admin/ai/tools': React.lazy(() => import('../../modules/experimental/pages/AiToolsPage').then(m => ({ default: m.default }))),
   '/admin/templates/nav-menus': React.lazy(() => import('../../modules/template/AdminMenuManagement')),
+  // 4D 作品管理（4D 插件提供数据，页面只做列表 + 上传）
+  '/admin/web4d-assets': React.lazy(() => import('../../modules/web4d/pages/Web4DAssetList')),
   '/admin/templates': React.lazy(() => import('../../modules/template').then(m => ({ default: m.AssetCenter }))),
   '/admin/templates/official': React.lazy(() => import('../../modules/template').then(m => ({ default: m.OfficialTemplateManagement }))),
   '/admin/account/settings': React.lazy(() => import('../../modules/account').then(m => ({ default: m.AccountSettingsPage }))),

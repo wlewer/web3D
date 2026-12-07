@@ -129,6 +129,11 @@ export default defineConfig({
           if (url.startsWith('/app/streamed-sog')) {
             return '/';
           }
+          // ★ 4D 作品网格（web4d）：与 streamed-sog 同款——交给 React SPA 渲染 Web4DPage，
+          //   刷新时不能被代理到后端（后端没有这个静态目录）。
+          if (url.startsWith('/app/web4d-gallery')) {
+            return '/';
+          }
           if (url === '/app/supersplat' || url === '/app/supersplat/' ||
               url.startsWith('/app/supersplat?')) {
             return '/';

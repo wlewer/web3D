@@ -72,6 +72,38 @@ class OrbitCaptureProfile(Base):
     )
 
 
+class OrbitCaptureSession(Base):
+    """一次可训练录制导出的不可变护照。"""
+
+    __tablename__ = "orbit_capture_sessions"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    capture_token = Column(String(80), nullable=True, unique=True, index=True, comment="客户端幂等令牌")
+    import_uid = Column(String(40), nullable=False, unique=True, index=True, comment="orbit_<8hex>")
+    profile_id = Column(String(36), nullable=True, index=True, comment="录制档案；不设级联删除")
+    created_by = Column(String(36), nullable=False, index=True)
+    family_key = Column(String(120), nullable=False, default="", index=True)
+    model_key = Column(String(512), nullable=False, default="")
+    work_ref = Column(String(160), nullable=False, default="")
+    scene_ref = Column(String(160), nullable=False, default="")
+    status = Column(String(24), nullable=False, default="imported", index=True)
+    grade = Column(String(8), nullable=False, default="unknown")
+    grade_reason = Column(JSON, nullable=False, default=dict)
+    frame_count = Column(Integer, nullable=False, default=0)
+    manifest_json = Column(JSON, nullable=False, default=dict)
+    artifact_uri = Column(Text, nullable=False, default="")
+    artifact_sha256 = Column(String(64), nullable=False, default="")
+    manifest_sha256 = Column(String(64), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    __table_args__ = (
+        Index("ix_orbit_capture_session_owner_created", "created_by", "created_at"),
+        Index("ix_orbit_capture_session_profile", "profile_id", "created_at"),
+    )
+
+
 class OrbitCaptureUserState(Base):
     """用户级录制会话参数（每用户一条，跨设备恢复最近参数与字段锁）"""
 

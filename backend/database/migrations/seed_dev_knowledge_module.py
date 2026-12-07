@@ -220,6 +220,10 @@ RECORDS = [
             attempt("将长审计落盘为独立 Python 脚本后执行并保留 JSON", "succeeded", "2026-11-26：22项需求逐项核对 committed HEAD、FETCH_HEAD、真实库、OpenAPI、浏览器证据、测试与官方文档，全部通过；长命令不得内联，必须落盘、可复跑、保留原始输出。", ".workbuddy/dev-knowledge-prompt-artifact-audit-20261126.py"),
             attempt("未先确认测试解释器、工作目录与日志编码", "failed", "根目录默认 Python 缺 pytest_asyncio、backend/venv 缺 pytest、从 backend 使用相对 .workbuddy 路径不存在；种子虽已成功追加，但默认 GBK 回读日志触发 UnicodeEncodeError。失败发生在验证器，不得误判为产品缺陷或种子未执行。", ".workbuddy/dev-knowledge-module-history-seed-first-20261126.log"),
             attempt("按既往日志锁定 .venv312 并用独立 UTF-8 脚本核对种子", "succeeded", "先备份且 integrity=ok；独立脚本按 UTF-8/GBK 回退读取原始输出，首轮 synced=1、次轮 synced=0，最终 attempts/evidence 无重复、feature_key 人工历史保留、数据库 integrity=ok。验证前必须核对解释器、cwd、路径和编码。", ".workbuddy/verify-dev-knowledge-history-seed-20261126.py"),
+            attempt("补记：仅以资产数量判断自动功能任务已闭环", "failed", "2026-11-29 审计发现 KB-0047 已有 11 条资产却仍是 scope，且无决策、试错和证据；自动 provision 只解决关联，不自动承接历史结论。", ".workbuddy/dev-knowledge-final-state-audit-20261129.json"),
+            attempt("补记：把真实录制历史幂等汇总到功能任务", "succeeded", "按稳定 UUID 只追加缺失试错/证据/历史关联；仅未人工修订的 scope 任务可补决策并进入 verify，服务端 stage_errors 复核，4D 真机未验保持 inconclusive。", "backend/database/migrations/seed_dev_knowledge_gaussian.py"),
+            attempt("补记：用 replace_all 替换通用 dispose 尾锚点", "failed", "新增部署测试时通用锚点命中三处，拆断旧迁移测试并重复插入新测试；按交付基线恢复原测试，再只在文件末尾追加一次。批量替换必须使用唯一完整块并核对命中数。", "backend/tests/test_dev_knowledge_feature_delivery.py"),
+            attempt("补记：补全新库部署顺序与人工字段保护回归", "succeeded", "feature seed→gaussian history seed 后 KB-0047 进入 verify，二次 feature_closure_updated=false；人工决策/标题/owner/阶段不覆盖；组合回归 27 passed，真实库 integrity=ok。", ".workbuddy/dev-knowledge-orbit-closure-final2-pytest-20261129.log"),
         ],
         "evidence": [
             evidence("自动功能闭环后端回归", "test", "passed", "2026-11-25：manifest/幂等/六类资产负对照/权限/决策修订11项，与迁移、种子、API组合共22 passed。", "backend/tests/test_dev_knowledge_features.py"),
@@ -230,6 +234,10 @@ RECORDS = [
             evidence("推送后需求逐项审计", "reproduction", "passed", "2026-11-26：c83ab58 已推送且 HEAD=FETCH_HEAD；22项需求逐项审计 ok=true、unmet_requirements=[]。", ".workbuddy/dev-knowledge-prompt-artifact-audit-20261126.json"),
             evidence("推送后组合回归与构建", "test", "passed", "2026-11-26：后端聚焦22 passed；前端16 passed；tsc -b exit 0；vite build 13.53s exit 0。", ".workbuddy/dev-knowledge-postpush-build-20261126.log"),
             evidence("真实库模块史册追加与幂等", "reproduction", "passed", "2026-11-26：备份 integrity=ok；首轮 synced=1、次轮 synced=0；最终试错/证据无重复，2条自动功能任务与46条人工历史保留，数据库 integrity=ok。", ".workbuddy/dev-knowledge-module-history-seed-idempotency-20261126.json"),
+            evidence("自动功能任务真实库闭环", "reproduction", "passed", "2026-11-29：KB-0047=verify，5 次试错、5 条证据（4 passed/1 inconclusive）、14 条关联；除 decision/consequences/stage 外人工字段零变化，integrity=ok。", ".workbuddy/dev-knowledge-orbit-feature-closure-state-20261129.json"),
+            evidence("新库部署顺序与组合回归", "test", "passed", "2026-11-29：隔离后端 27 passed，覆盖 feature seed→history seed、二次幂等、人工决策保护、六类资产门禁和阶段门禁。", ".workbuddy/dev-knowledge-orbit-closure-final2-pytest-20261129.log"),
+            evidence("开发经验界面与录制质量最终回归", "test", "passed", "2026-11-29：DevKnowledgePage 16 passed；orbit-capture 214 passed；完整前端 1364 passed/11 skipped；tsc -b 与 Vite production build 通过。", ".workbuddy/dev-knowledge-orbit-closure-final-vitest-20261129.log"),
+            evidence("当前完成审计与浏览器边界", "reproduction", "inconclusive", "2026-11-29：21 项需求中 20 项取得证据；最新 4D 按钮级复验因内置 Browser 无可见交互视口未执行，未使用脚本点击绕过。", ".workbuddy/dev-knowledge-prompt-artifact-audit-20261129.json"),
         ],
         "relations": [
             relation("版本化功能资产真源", "code", path="backend/app/services/dev_knowledge_catalog.py", relation_type="implements"),
