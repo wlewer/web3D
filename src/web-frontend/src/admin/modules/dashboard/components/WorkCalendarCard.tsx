@@ -11,8 +11,16 @@ import { Button, Card, DatePicker, Input, Modal, Radio, Space, Tag, Tooltip, mes
 import { CalendarOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { tf } from '@/i18n/dict';
+import { STATUS_META, usePlanTasks, type PlanTask } from './workPlan';
+import PlanTaskDrawer from './PlanTaskDrawer';
 
 const STORE_KEY = 'admin_work_calendar_v1';
+
+const PLAN_CHIP: Record<PlanTask['status'], { bg: string; fg: string }> = {
+  red: { bg: '#fdecec', fg: '#b91c1c' },
+  yellow: { bg: '#fff3e6', fg: '#c2410c' },
+  green: { bg: '#e7f8ee', fg: '#15803d' },
+};
 
 type EventColor = 'basic' | 'success' | 'warning' | 'danger';
 interface CalEvent {
@@ -41,7 +49,9 @@ function loadEvents(): CalEvent[] {
 }
 
 const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => {
+  const { tasks: planTasks, update: updatePlan, remove: removePlan } = usePlanTasks();
   const [events, setEvents] = useState<CalEvent[]>(loadEvents);
+  const [editingTask, setEditingTask] = useState<PlanTask | null>(null);
   const [month, setMonth] = useState<Dayjs>(dayjs().startOf('month'));
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<CalEvent | null>(null);
@@ -106,9 +116,10 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
         const eEnd = e.end || e.start;
         return key >= e.start && key <= eEnd;
       });
-      return { d, key, inMonth: d.month() === month.month(), dayEvents };
+      const dayTasks = planTasks.filter((t) => t.date === key);
+      return { d, key, inMonth: d.month() === month.month(), dayEvents, dayTasks };
     });
-  }, [month, events]);
+  }, [month, events, planTasks]);
 
   const todayKey = dayjs().format('YYYY-MM-DD');
 
@@ -136,6 +147,16 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
         </Space>
       </div>
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6, fontSize: 10.5, color: '#999', flex: 'none' }}>
+        {(['red', 'yellow', 'green'] as const).map((s) => (
+          <span key={s} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ width: 7, height: 7, borderRadius: '50%', background: STATUS_META[s].dot }} />
+            {tf(STATUS_META[s].label)}
+          </span>
+        ))}
+        <span style={{ marginLeft: 'auto' }}>{tf('点击计划色块查看详情/验收')}</span>
+      </div>
+
       <div className="slim-scroll" style={{ overflow: 'auto', flex: '1 1 auto', minHeight: 200 }}>
         <div style={{ border: '1px solid #ebeef5', borderRadius: 6, overflow: 'hidden' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', background: '#fafafa', borderBottom: '1px solid #ebeef5' }}>
@@ -144,8 +165,11 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
             ))}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)' }}>
-            {grid.map(({ d, key, inMonth, dayEvents }, i) => {
+            {grid.map(({ d, key, inMonth, dayEvents, dayTasks }, i) => {
               const isToday = key === todayKey;
+              const shownTasks = dayTasks.slice(0, 2);
+              const shownEvents = dayEvents.slice(0, Math.max(0, 2 - shownTasks.length));
+              const extra = dayTasks.length + dayEvents.length - shownTasks.length - shownEvents.length;
               return (
                 <div
                   key={key}
@@ -166,7 +190,22 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
                   }}>
                     {String(d.date()).padStart(2, '0')}
                   </div>
-                  {dayEvents.slice(0, 2).map((e) => (
+                  {shownTasks.map((t) => (
+                    <div
+                      key={t.id}
+                      data-plan-task-id={t.id}
+                      onClick={(ev) => { ev.stopPropagation(); setEditingTask(t); }}
+                      title={`${t.phase} · ${t.title}${t.gate ? ` · ${t.gate}` : ''}`}
+                      style={{
+                        marginTop: 2, fontSize: 10.5, lineHeight: '16px', height: 16, borderRadius: 3, padding: '0 4px',
+                        color: PLAN_CHIP[t.status].fg, background: PLAN_CHIP[t.status].bg,
+                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {t.title}
+                    </div>
+                  ))}
+                  {shownEvents.map((e) => (
                     <div
                       key={e.id}
                       data-event-id={e.id}
@@ -181,8 +220,8 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
                       {e.title}
                     </div>
                   ))}
-                  {dayEvents.length > 2 && (
-                    <div style={{ fontSize: 10, color: '#909399', lineHeight: '14px', paddingLeft: 2 }}>+{dayEvents.length - 2}</div>
+                  {extra > 0 && (
+                    <div style={{ fontSize: 10, color: '#909399', lineHeight: '14px', paddingLeft: 2 }}>+{extra}</div>
                   )}
                 </div>
               );
@@ -231,6 +270,13 @@ const WorkCalendarCard: React.FC<{ cardHeight?: number }> = ({ cardHeight }) => 
           </div>
         </div>
       </Modal>
+
+      <PlanTaskDrawer
+        task={editingTask}
+        onClose={() => setEditingTask(null)}
+        onSave={(t) => { updatePlan(t.id, t); setEditingTask(null); }}
+        onDelete={(id) => { removePlan(id); setEditingTask(null); }}
+      />
     </Card>
   );
 };

@@ -313,7 +313,7 @@ export class ModelLoader {
         case 'obj':
           return await this.loadOBJ(url, onProgress);
         case 'fbx':
-          throw new Error(getT().viewer.fbxUnsupported);
+          return await this.loadFBX(url, onProgress);
         default:
           throw new Error(getT().viewer.formatUnsupported.replace('{{format}}', detectedFormat));
       }
@@ -1102,6 +1102,42 @@ export class ModelLoader {
         },
         (error) => {
           console.error('❌ OBJ加载失败:', error);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  /**
+   * 加载 FBX（2026-12-01 起支持；此前直接抛 fbxUnsupported）
+   * 动态 import：仅在真正打开 FBX 时加载 loader，不影响主包体积。
+   */
+  private static async loadFBX(
+    url: string,
+    onProgress?: (progress: LoadProgress) => void
+  ): Promise<LoadResult> {
+    onProgress?.({ progress: 0, stage: 'initializing' });
+    const { FBXLoader } = await import('three/examples/jsm/loaders/FBXLoader.js');
+
+    return new Promise((resolve, reject) => {
+      const loader = new FBXLoader();
+      const baseUrl = url.substring(0, url.lastIndexOf('/') + 1);
+      if (baseUrl) loader.setResourcePath(baseUrl);
+      onProgress?.({ progress: 20, stage: 'loading' });
+      loader.load(
+        url,
+        (object) => {
+          onProgress?.({ progress: 100, stage: 'rendering' });
+          console.log('✅ FBX模型加载成功');
+          resolve(markKind({ model: object, format: 'fbx' }, 'mesh'));
+        },
+        (xhr) => {
+          if (xhr.total > 0) {
+            onProgress?.({ progress: (xhr.loaded / xhr.total) * 100, stage: 'loading' });
+          }
+        },
+        (error) => {
+          console.error('❌ FBX加载失败:', error);
           reject(error);
         }
       );

@@ -155,7 +155,7 @@ const TrainingPhaseBar: React.FC<TrainingPhaseBarProps> = ({ phase, status, step
         <div className="os-overall-percent">
           {currentKey === 'training' ? (
             <>
-              <span className="os-percent-label">{tf('训练进度')}</span>
+              <span className="os-percent-label">{tf('总进度')}</span>
               <span className="os-percent-value">{Math.round(displayPct)}%</span>
             </>
           ) : colmapStageLabel ? (

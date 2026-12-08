@@ -115,6 +115,9 @@ export interface UnifiedTableProps<T> extends Omit<TableProps<T>, 'columns'> {
   toolbar?: React.ReactNode;
   /** 工具条右侧主操作区（⚙设置列左侧），语义化主操作按钮，与筛选分离 */
   actions?: React.ReactNode;
+  /** 工具条卡片化（白底/细边框/圆角/内边距）。页面把原自建工具条并入 toolbar 时开启，
+   *  可避免「自建卡片 + 表格空标题行」叠成两条、第二条只剩设置列 */
+  toolbarCard?: boolean;
   /** 行选择配置（antd rowSelection 透传）。传入即启用行选择功能 */
   rowSelection?: TableProps<T>['rowSelection'];
   /** 选中行浮出批量操作条渲染函数：接收已选中 rowKey 数组，返回批量操作 UI。
@@ -269,7 +272,7 @@ function mergeColumnSettings(
 
 function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
   const {
-    storageKey, columns, pagination, title: userTitle, toolbar, actions,
+    storageKey, columns, pagination, title: userTitle, toolbar, actions, toolbarCard = false,
     rowSelection, batchRender, emptyText, rowKey,
     resizableColumns = true,
     sortable = true,
@@ -670,7 +673,11 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
   return (
     <>
       {toolbar && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div style={{
+          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8,
+          marginBottom: toolbarCard ? 8 : 12, flexWrap: 'wrap',
+          ...(toolbarCard ? { padding: '6px 12px', background: '#fff', borderRadius: 8, border: '1px solid #f0f0f0' } : {}),
+        }}>
           <div style={{ flex: 1, minWidth: 0 }}>{toolbar}</div>
           <Space size={8} style={{ flexShrink: 0 }}>
             {actions}
@@ -681,7 +688,7 @@ function UnifiedTable<T extends object>(props: UnifiedTableProps<T>) {
       <Table<T>
         columns={processedColumns}
         pagination={mergedPagination}
-        title={titleRender}
+        title={toolbar && !userTitle ? undefined : titleRender}
         rowSelection={mergedRowSelection}
         locale={{ emptyText: unifiedEmpty }}
         onChange={handleTableChange}

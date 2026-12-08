@@ -58,6 +58,21 @@ class SuperSplatTask(Base):
         #     旧逻辑判 None ⇒ 前端拼 meta.json 404 ⇒ 预览黑屏。落盘探测 model.sog 存在 ⇒ 'sog'，
         #     前端据此直连 model.sog（引擎 SogBundleParser 原生支持）。
         from pathlib import Path as _Path
+        # ★ 2026-11-21：把 SOG meta 版本一并下发。新版 SuperSplat 导出的是 meta version=3，
+        #   当前预览引擎（vendor-engine SogParser）只认 ≤2 ⇒ 直接喂 meta.json 会在 iframe 内
+        #   抛 "Cannot read properties of undefined (reading '0')" 并退回“打开文件”落地页
+        #   （用户观感＝点了路径却出现文件夹）。前端据此提前给出明确提示，不再盲目加载。
+        meta_version = None
+        try:
+            import json as _json
+            for _name in ("meta.json", "lod-meta.json"):
+                _p = _Path(self.output_dir or "") / _name
+                if _p.is_file():
+                    with open(_p, "r", encoding="utf-8") as _f:
+                        meta_version = (_json.loads(_f.read(400000)) or {}).get("version")
+                    break
+        except Exception:  # noqa: BLE001 —— 读不到就不判版本，前端按旧行为走
+            meta_version = None
         if isinstance(self.meta_json, dict) and "filenames" in self.meta_json:
             format_kind = "lod"
         elif self.meta_json:
@@ -76,6 +91,7 @@ class SuperSplatTask(Base):
             "progress": self.progress,
             "message": self.message,
             "format_kind": format_kind,
+            "meta_version": meta_version,
             "gaussian_count": self.gaussian_count,
             "compressed_size": self.compressed_size,
             "ply_size": self.ply_size,

@@ -1434,6 +1434,17 @@ class WalkController {
     _jumping = false;
     _jumpHeld = false;
     onEnter(camera) {
+        // ★★ 2026-11-20（用户实锤：进步行后点地面不走/光圈乱跑）：
+        //   老模型没有保存机位时，进入前的 orbit 可能**仰视**（实测 angles.x=+16.5°），
+        //   walk 直接继承该俯仰 ⇒ 点画面下方时射线仍朝上，碰撞打空 → 无 navigateTo。
+        //   进入步行时把俯仰钳到 [-45°, +5°]：允许低头看地面，禁止仰视天花板。
+        try {
+            const _MAX_UP = 5, _MAX_DOWN = -45;
+            if (camera && camera.angles) {
+                if (camera.angles.x > _MAX_UP) camera.angles.x = _MAX_UP;
+                else if (camera.angles.x < _MAX_DOWN) camera.angles.x = _MAX_DOWN;
+            }
+        } catch (_e) { /* 角度钳制失败不影响进入 */ }
         this.goto(camera);
         if (this.collision) {
             // Spawn is scoped to this walk-mode entry; reset so a stale spawn
@@ -1911,6 +1922,30 @@ class WalkSource {
             const wp = this._path[Math.min(this._pathIndex, this._path.length - 1)];
             dx = wp.x - cameraPosition.x;
             dz = wp.z - cameraPosition.z;
+            // ★★ 2026-11-20（走起来左右摆根因）：稠密格路径（0.3m/点）如果只盯"下一格"，
+            //   朝向会在对角阶梯上逐格 ±20° 抖动。改纯追踪：沿剩余折线找 ~1.2m 处瞄准点，
+            //   即使上游给出稠密路点，朝向也是沿整段方向的平滑值。
+            const LOOKAHEAD_M = 1.2;
+            {
+                let px = cameraPosition.x;
+                let pz = cameraPosition.z;
+                let left = LOOKAHEAD_M;
+                for (let k = this._pathIndex; k < this._path.length; k++) {
+                    const q = this._path[k];
+                    const seg = Math.hypot(q.x - px, q.z - pz);
+                    if (seg >= left) {
+                        const t = left / Math.max(1e-3, seg);
+                        dx = px + (q.x - px) * t - cameraPosition.x;
+                        dz = pz + (q.z - pz) * t - cameraPosition.z;
+                        break;
+                    }
+                    left -= seg;
+                    px = q.x;
+                    pz = q.z;
+                    dx = q.x - cameraPosition.x;
+                    dz = q.z - cameraPosition.z;
+                }
+            }
             // ★ 部分路径（目标完全封死）：走到最近可达处就停，不再朝墙里顶
             if (this._pathPartial && this._pathIndex >= this._path.length - 1 && Math.hypot(dx, dz) < 0.8) {
                 this.cancel();

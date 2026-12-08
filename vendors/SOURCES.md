@@ -7,6 +7,19 @@
 
 ---
 
+## 新增（2026-11-15，可交互 3D 资产专项）
+
+| 库 | 用途 | 官方仓库 | 克隆命令 |
+|----|------|----------|----------|
+| **PhysAg3D** | 单图 → 带物理交互的 3D 资产（铰链/滑块/软垫）：VLM 智能体 + TRELLIS.2 生成器 + 几何/仿真工具 + 渲染观测修订闭环 | https://github.com/Supra-3D/PhysAg3D | `git clone --depth 1 https://github.com/Supra-3D/PhysAg3D.git PhysAg3D` |
+
+> 状态：**✅ 已于 2026-11-15 克隆完成**（约 30MB，MIT License，commit 3b0dab9）。
+> 论文：arXiv:2610.39924（北大/华为/武大，2026-10-29）｜项目页：https://supra-3d.github.io/PhysAg3D/
+> 学习重点：`method/WORKER_PROMPT.md`（智能体工作协议）、`method/trellis2-native-refine/`（TRELLIS.2 精修客户端——咱们已有同款底座）、分层交互表示与修订预算机制。
+> 硬件门槛：生成主机需 ≥28GiB 显存 Linux NVIDIA GPU（TRELLIS.2 原生要求，权重不含在仓库内）；控制器需 Blender 5.2.1 + Codex CLI（其 gpt-6-astra 依赖需替换为自有智能体体系）。
+
+---
+
 ## 新增（2026-08-14，预处理流水线提质专项）
 
 | 库 | 用途 | 官方仓库 | 克隆命令 |

@@ -13,15 +13,20 @@
  *      签名与原生 `fetch(url, options)` 保持一致，直接替换旧 apiFetch 即可。
  */
 import { message } from '@/shared/message';
+import { getApiBase } from '@/utils/apiConfig';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
+function apiBase(): string {
+  const base = getApiBase().replace(/\/+$/, '');
+  if (!base) return '/api/v1';
+  return base.endsWith('/api/v1') ? base : `${base}/api/v1`;
+}
 
 let refreshing: Promise<string> | null = null;
 
 async function refreshAccessToken(): Promise<string> {
   const rt = localStorage.getItem('refresh_token');
   if (!rt) throw new Error('no refresh token');
-  const res = await fetch(`${API_BASE}/auth/refresh`, {
+  const res = await fetch(`${apiBase()}/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: rt }),
@@ -56,7 +61,7 @@ function buildHeaders(options: RequestInit, token?: string): Record<string, stri
 }
 
 export async function adminFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const target = /^https?:\/\//.test(url) ? url : `${API_BASE}${url}`;
+  const target = /^https?:\/\//.test(url) ? url : `${apiBase()}${url}`;
   const send = (token?: string) => fetch(target, { ...options, headers: buildHeaders(options, token) });
 
   let res = await send(localStorage.getItem('access_token') || undefined);
@@ -78,7 +83,15 @@ export async function adminFetch<T>(url: string, options: RequestInit = {}): Pro
     let detail = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      if (body?.detail?.errors?.length) {
+        detail = `${body.detail.message || '请求未通过'}: ${body.detail.errors.join('；')}`;
+      } else if (typeof body?.detail === 'string') {
+        detail = body.detail;
+      } else if (body?.detail) {
+        detail = JSON.stringify(body.detail);
+      } else if (typeof body?.message === 'string') {
+        detail = body.message;
+      }
     } catch {
       /* ignore */
     }

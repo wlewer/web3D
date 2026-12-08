@@ -13,12 +13,19 @@ import {
   ExperimentOutlined, ThunderboltOutlined, CloudServerOutlined, LoadingOutlined,
   SettingOutlined, RedoOutlined,
   StopOutlined, QuestionCircleOutlined, ExclamationCircleOutlined,
+  CheckCircleFilled, FullscreenOutlined, PictureOutlined, DatabaseOutlined,
+  SaveOutlined, UploadOutlined, WarningOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import { getApiBase, getEngineBase, buildApiUrl } from '../../../utils/apiConfig';
 import { UniversalGaussianCardV3, PlaycanvasViewer } from '../../../components/3d';
 import { readMenuEngine, resolveViewer, type ViewerResolution } from '../../../core/template/resolveViewer';
 import type { NavEngineConfig } from '../../../types/template';
 import TrainingPhaseBar from './TrainingPhaseBar';
+import { resolveTrainIters } from './trainParams';
+import { RecentTrainingPanel } from './RecentTrainingPanel';
+import { HardwareAuditButton } from '../hongyang/orbit-capture/HardwareAuditButton';
+import { planSiftFilter } from './frameSift';
+import { FeatureClosureBadge } from '../dev-knowledge/FeatureClosure';
 import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
@@ -63,49 +70,96 @@ const injectCSS = () => {
   const style = document.createElement('style');
   style.id = '__opensplat_page';
   style.textContent = `
-.os-page { max-width: 1200px; margin: 0 auto; padding: 0 0 16px; }
-.os-hero {
-  position: relative; overflow: hidden;
-  border-radius: 14px; padding: 18px 24px; margin-bottom: 14px;
-  background: linear-gradient(120deg, #0f172a 0%, #1e293b 45%, #312e81 100%);
-  border: 1px solid rgba(99,102,241,0.25);
-  box-shadow: 0 8px 28px -10px rgba(79,70,229,0.40);
+.os-page {
+  width: 100%; max-width: 1600px; min-height: calc(100vh - 140px); margin: 0 auto; padding: 0 0 8px;
+  color: #172033; display: flex; flex-direction: column;
 }
-.os-hero::before {
-  content: ''; position: absolute; right: -60px; top: -60px; width: 220px; height: 220px;
-  background: radial-gradient(circle, rgba(99,102,241,0.35), transparent 70%); filter: blur(8px);
+.os-commandbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  min-height: 38px; margin-bottom: 8px; padding: 4px 10px 4px 14px;
+  border: 1px solid #e5eaf2; border-radius: 9px; background: rgba(255,255,255,.88);
+  box-shadow: 0 2px 8px rgba(15,23,42,.03); flex: 0 0 auto;
 }
-.os-hero-title { color: #f8fafc; margin: 0 !important; letter-spacing: .5px; }
-.os-hero-sub { color: #cbd5e1; margin-top: 8px !important; max-width: 720px; }
-.os-tags { margin-top: 14px; }
-.os-tag-soft { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.18); color: #e2e8f0; }
-.os-grid { display: grid; grid-template-columns: 1fr 1.7fr; gap: 16px; }
-@media (max-width: 920px) { .os-grid { grid-template-columns: 1fr; } }
+.os-flow { display: flex; align-items: center; min-width: 0; }
+.os-flow-step {
+  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  font-size: 12px; font-weight: 500; color: #8a94a6;
+}
+.os-flow-step + .os-flow-step::before {
+  content: ''; width: 22px; height: 1px; margin: 0 10px; background: #dfe5ee;
+}
+.os-flow-index {
+  width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid #dce3ed; border-radius: 50%; background: #f8fafc; font-size: 10px; font-weight: 700;
+}
+.os-flow-step.active { color: #4f46e5; font-weight: 700; }
+.os-flow-step.active .os-flow-index { color: #fff; border-color: #6366f1; background: #6366f1; box-shadow: 0 0 0 3px #eef2ff; }
+.os-flow-step.done { color: #15803d; }
+.os-flow-step.done .os-flow-index { color: #fff; border-color: #22c55e; background: #22c55e; }
+.os-flow-step.refine { color: #7c3aed; }
+.os-flow-step.refine .os-flow-index { border-color: #a78bfa; background: #f5f3ff; }
+.os-command-meta { display: flex; align-items: center; gap: 12px; color: #64748b; font-size: 11.5px; white-space: nowrap; }
+.os-command-meta > span { display: inline-flex; align-items: center; gap: 5px; }
+.os-command-meta .ant-badge { margin-left: 2px; }
+.os-grid { flex: 1 1 auto; display: grid; grid-template-columns: minmax(320px, .82fr) minmax(0, 1.55fr); gap: 14px; align-items: stretch; min-height: 0; }
+.os-grid > .ant-card { min-width: 0; height: 100%; display: flex; flex-direction: column; }
 .os-card {
-  border-radius: 14px !important; border: 1px solid #e5e7eb !important;
-  box-shadow: 0 4px 18px -12px rgba(15,23,42,0.20) !important; overflow: hidden;
+  border-radius: 12px !important; border: 1px solid #e3e8f0 !important;
+  box-shadow: 0 3px 14px rgba(15,23,42,.04) !important; overflow: hidden;
 }
-.os-card .ant-card-head { border-bottom: 1px solid #f1f5f9; font-weight: 600; padding: 0 16px; min-height: 40px; }
-.os-card .ant-card-head-title { padding: 8px 0; font-size: 13.5px; }
-.os-card .ant-card-body { padding: 14px 16px; }
+.os-card .ant-card-head { min-height: 42px; border-bottom: 1px solid #edf1f6; padding: 0 14px; background: #fff; flex: 0 0 auto; }
+.os-card .ant-card-head-title { padding: 8px 0; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.os-card .ant-card-head-wrapper { align-items: center; }
+.os-card .ant-card-extra { margin-left: 8px; }
+.os-card .ant-card-body { flex: 1 1 auto; min-height: 0; padding: 12px; }
+.os-input-card .ant-card-body { padding: 12px; display: flex; flex-direction: column; }
+.os-preview-card .ant-card-body { padding: 10px; display: flex; flex-direction: column; min-height: 0; }
 .os-drop {
-  border: 1.5px dashed #c7d2fe; border-radius: 14px; padding: 26px 18px; text-align: center;
-  background: linear-gradient(180deg, #fafaff, #f5f3ff); transition: all .2s ease;
-  cursor: pointer;
+  flex: 1 1 auto; min-height: 180px; display: flex; align-items: center; justify-content: center;
+  border: 1px dashed #cbd5e1; border-radius: 10px; padding: 12px; text-align: center;
+  background: #fafbff; transition: border-color .2s ease, background .2s ease; cursor: pointer;
 }
-.os-drop:hover { border-color: #818cf8; background: linear-gradient(180deg, #f5f3ff, #eef2ff); }
+.os-drop:hover { border-color: #818cf8; background: #f5f7ff; }
+.os-upload-tip {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 5px 10px;
+  border-radius: 6px; background: #f1f5f9; color: #64748b; font-size: 11.5px;
+}
 .os-filetag { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; font-weight: 500; }
 .os-devseg .ant-segmented-item { font-weight: 600; }
-.os-preview-wrap { width: 100%; height: 640px; margin: 0; padding: 0; border-radius: 10px; overflow: hidden; background: #ffffff; }
-.os-steps { display: flex; gap: 6px; margin: 0 0 10px; }
-.os-step {
-  flex: 1; padding: 7px 8px; border-radius: 8px; background: #f8fafc; border: 1px solid #eef2f7;
-  font-size: 11.5px; color: #64748b; text-align: center;
+.os-preview-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.os-preview-wrap {
+  position: relative; flex: 1 1 auto; width: 100%; height: auto; min-height: 420px;
+  margin: 0; padding: 0; border-radius: 10px; overflow: hidden; background: #0b1220;
 }
-.os-step.active { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; font-weight: 600; }
-.os-step.done { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
-.os-step.refine { background: linear-gradient(135deg, #eef2ff, #ede9fe); border-color: #818cf8; color: #4338ca; font-weight: 700; animation: os-pulse-border 2s ease-in-out infinite; }
-@keyframes os-pulse-border { 0%,100% { box-shadow: 0 0 0 0 rgba(99,102,241,.35); } 50% { box-shadow: 0 0 0 5px rgba(99,102,241,0); } }
+.os-preview-wrap:fullscreen { width: 100vw; height: 100vh; border-radius: 0; }
+.os-preview-exit {
+  display: none; position: absolute; z-index: 30; top: 14px; right: 14px; height: 30px; padding: 0 12px;
+  border: 1px solid rgba(255,255,255,.2); border-radius: 7px; background: rgba(15,23,42,.82); color: #e2e8f0;
+}
+.os-preview-wrap:fullscreen .os-preview-exit { display: block; }
+.os-live-params {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px;
+  padding: 6px 8px; border-radius: 8px; background: #f0f7ff; border: 1px solid #bae0ff;
+  font-size: 11px; color: #40607f;
+}
+.os-live-params .os-live-progress { margin-left: auto; color: #2563eb; font-weight: 600; }
+.os-preview-last-tag {
+  position: absolute; z-index: 20; top: 10px; left: 10px; padding: 3px 8px; border-radius: 6px;
+  background: rgba(15, 23, 42, .8); color: #fbbf24; font-size: 11px; border: 1px solid rgba(251, 191, 36, .35);
+}
+.os-hw-rec {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px;
+  padding: 6px 8px; border-radius: 7px; background: #f6ffed; border: 1px solid #b7eb8f;
+  color: #3f6600; font-size: 11.5px;
+}
+.os-hw-rec .ant-btn { height: 20px; padding: 0 4px; font-size: 11.5px; }
+.os-runtime-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px;
+  padding: 6px 8px; border-radius: 7px; background: #f8fafc; border: 1px solid #e8eef7;
+  font-size: 12px;
+}
+.os-runtime-row .os-config-label { margin: 0; }
+.os-runtime-caps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .os-file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 10px; }
 .os-file-card {
   position: relative; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;
@@ -246,6 +300,133 @@ const injectCSS = () => {
 /* ★ v2.62 时间线下方的"精修训练中..."状态条 */
 .os-running-status { margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px; border-radius: 8px; background: linear-gradient(135deg,#eef2ff,#faf5ff); border: 1px solid #c7d2fe; font-size: 12px; font-weight: 600; color: #6366f1; }
 .os-refine-note { font-size: 11.5px; color: #94a3b8; margin-top: 10px; text-align: center; }
+.os-config-strip {
+  display: grid; grid-template-columns: auto 1fr 1fr; align-items: center; gap: 0;
+  margin-bottom: 12px; border: 1px solid #e8edf4; border-radius: 9px; background: #f8fafc;
+}
+.os-config-device { padding: 8px 10px; border-right: 1px solid #e5eaf2; }
+.os-config-label { display: block; margin-bottom: 4px; color: #94a3b8; font-size: 10px; line-height: 1; }
+.os-config-stat { padding: 7px 12px; }
+.os-config-stat + .os-config-stat { border-left: 1px solid #e5eaf2; }
+.os-config-value { color: #273449; font-size: 14px; font-weight: 700; line-height: 1.25; }
+.os-config-value small { margin-left: 3px; color: #94a3b8; font-size: 10px; font-weight: 500; }
+.os-gpu-warning { margin: -4px 0 10px; color: #b45309; font-size: 11px; }
+.os-primary-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.os-primary-actions .os-start-button { flex: 1 1 150px; height: 38px; font-weight: 700; }
+.os-primary-actions .ant-btn { height: 38px; }
+.os-action-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 9px; color: #94a3b8; font-size: 10.5px; }
+.os-action-meta span { display: inline-flex; align-items: center; gap: 5px; }
+.os-action-meta i { width: 5px; height: 5px; border-radius: 50%; background: #22c55e; }
+.os-preview-title { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.os-preview-title .ant-tag { margin: 0; font-size: 10px; line-height: 18px; }
+.os-preview-context { min-width: 0; color: #94a3b8; font-size: 10.5px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.os-preview-context strong { color: #475569; font-weight: 700; }
+.os-preview-tools { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; flex-wrap: nowrap; }
+.os-preview-tools .ant-btn { height: 26px; padding: 0 7px; font-size: 11px; }
+.os-preview-stage { min-width: 0; }
+.os-preview-empty {
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 28px; color: #e2e8f0; text-align: center;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(99,102,241,.17), transparent 36%),
+    linear-gradient(rgba(148,163,184,.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148,163,184,.045) 1px, transparent 1px), #0b1220;
+  background-size: auto, 28px 28px, 28px 28px, auto;
+}
+.os-empty-orb {
+  position: relative; width: 76px; height: 76px; display: flex; align-items: center; justify-content: center;
+  margin-bottom: 18px; border: 1px solid rgba(129,140,248,.45); border-radius: 50%;
+  color: #a5b4fc; background: rgba(99,102,241,.1); font-size: 30px;
+  box-shadow: 0 0 0 12px rgba(99,102,241,.05), 0 0 0 25px rgba(99,102,241,.025);
+}
+.os-empty-title { margin: 0 0 7px !important; color: #f1f5f9 !important; font-size: 16px !important; }
+.os-empty-desc { max-width: 360px; color: #94a3b8 !important; font-size: 12px !important; line-height: 1.65 !important; }
+.os-empty-flow { display: flex; align-items: center; gap: 9px; margin-top: 22px; color: #cbd5e1; font-size: 11px; }
+.os-empty-flow span { display: inline-flex; align-items: center; gap: 5px; }
+.os-empty-flow i { width: 18px; height: 1px; background: #334155; }
+.os-empty-features { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 18px; }
+.os-empty-features .ant-tag { margin: 0; color: #94a3b8; border-color: #293548; background: rgba(30,41,59,.65); font-size: 10px; }
+.os-training-placeholder {
+  height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 30px; color: #e2e8f0; text-align: center;
+  background: radial-gradient(circle at 50% 45%, rgba(99,102,241,.16), transparent 38%), #0b1220;
+}
+.os-training-placeholder .anticon { margin-bottom: 15px; color: #a5b4fc; font-size: 34px; }
+.os-training-placeholder h4 { margin: 0 0 8px; color: #f8fafc; font-size: 16px; }
+.os-training-placeholder p { margin: 0; color: #94a3b8; font-size: 12px; }
+.os-training-progress { width: min(360px, 82%); margin-top: 22px; }
+.os-training-progress .ant-progress-text { color: #c7d2fe !important; }
+.os-result-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.os-result-meta { color: #94a3b8; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.os-refine-bar { padding: 12px; }
+.os-refine-head { margin-bottom: 10px; }
+.os-refine-params { gap: 10px; padding: 9px 10px; }
+.os-refine-actions .ant-btn { height: 40px; font-size: 14px; }
+.os-timeline { margin-top: 14px !important; }
+.os-tl-track { overflow-x: auto; padding-bottom: 5px; }
+.os-settings-drawer .ant-drawer-body { background: #f8fafc; }
+.os-settings-drawer .os-settings { padding-top: 0; }
+.os-settings-drawer .os-set-card { background: #fff; }
+.os-gallery-drawer .ant-drawer-body { background: #f8fafc; }
+@media (max-width: 1180px) {
+  .os-command-meta > span:nth-child(3) { display: none; }
+  .os-grid { grid-template-columns: minmax(300px, .9fr) minmax(0, 1.3fr); }
+  .os-preview-context { display: none; }
+}
+@media (max-width: 920px) {
+  .os-page { min-height: 0; }
+  .os-grid { grid-template-columns: 1fr; }
+  .os-grid > .ant-card { height: auto; }
+  .os-commandbar { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .os-command-meta { width: 100%; justify-content: space-between; }
+  .os-command-meta > span:nth-child(3) { display: inline-flex; }
+  .os-drop { flex: 0 0 auto; }
+  .os-preview-wrap { flex: 0 0 auto; height: 500px; }
+}
+@media (max-width: 640px) {
+  .os-commandbar { padding: 9px 10px; }
+  .os-flow { width: 100%; justify-content: space-between; gap: 4px; }
+  .os-flow-step { gap: 4px; font-size: 10.5px; }
+  .os-flow-step + .os-flow-step::before { width: 8px; margin: 0 4px; }
+  .os-flow-index { width: 18px; height: 18px; font-size: 9px; }
+  .os-command-meta { gap: 6px; font-size: 10.5px; }
+  .os-card .ant-card-head { padding: 0 12px; }
+  .os-card .ant-card-body { padding: 11px; }
+  .os-config-strip { grid-template-columns: 1fr 1fr; }
+  .os-config-device { grid-column: 1 / -1; padding: 7px 9px; border-right: 0; border-bottom: 1px solid #e5eaf2; }
+  .os-config-device .os-config-label { display: inline-block; margin: 0 10px 0 0; }
+  .os-config-stat { padding: 7px 9px; }
+  .os-config-stat + .os-config-stat { border-left: 1px solid #e5eaf2; }
+  .os-config-value { font-size: 13px; }
+  .os-file-grid { grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
+  .os-primary-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .os-primary-actions .os-start-button { grid-column: 1 / -1; }
+  .os-action-meta { flex-direction: column; gap: 4px; }
+  .os-preview-card .ant-card-head-wrapper { flex-wrap: wrap; row-gap: 3px; padding: 5px 0; }
+  .os-preview-card .ant-card-head-title { flex: 1 0 100%; padding: 1px 0; }
+  .os-preview-card .ant-card-extra { width: 100%; margin: 0; }
+  .os-preview-tools { width: 100%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+  .os-preview-tools .ant-btn { width: 100%; padding: 0 4px; }
+  .os-preview-tools .ant-btn > span:last-child { display: none; }
+  .os-preview-wrap { height: 430px; }
+  .os-empty-flow { gap: 6px; }
+  .os-empty-flow i { width: 10px; }
+  .os-refine-params { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .os-refine-divider { display: none; }
+  .os-refine-pval { font-size: 13px !important; }
+}
+@media (max-width: 520px) {
+  .os-flow-step > span:last-child { display: none; }
+  .os-flow-step + .os-flow-step::before { width: 14px; margin: 0 6px; }
+  .os-command-meta { flex-wrap: wrap; justify-content: flex-start; }
+  .os-command-meta > span:nth-child(2) { display: none; }
+  .os-empty-flow span { font-size: 0; }
+  .os-empty-flow span .anticon { font-size: 12px; }
+  .os-preview-context { white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .os-flow-step.active .os-flow-index, .os-tl-node.current { animation: none !important; }
+}
 `;
   document.head.appendChild(style);
 };
@@ -259,6 +440,8 @@ import type { ImportedRefineModel } from './OpenSplatTabs';
 
 /** OpenSplatGeneration 组件 props */
 interface OpenSplatGenerationProps {
+  /** 生成页是否当前可见；隐藏时降低任务轮询频率，避免后台抢主线程 */
+  active?: boolean;
   /** 从模型列表导入的精修模型（非 null 时自动进入精修模式） */
   importedModel?: ImportedRefineModel | null;
   /** 生成页消费完 importedModel 后通知 Tabs 清空 */
@@ -273,6 +456,20 @@ interface OpenSplatGenerationProps {
 
 // ====== localStorage 持久化 key ======
 const OS_STATE_KEY = 'opensplat_generation_state';
+// 本机已验证档：24v 1000 步 / 960p / 6 线程；48v 在提交时按 1500 步
+const VERIFIED_TRAIN_ITERS = 1000;
+const VERIFIED_MAX_IMAGE = 960;
+const VERIFIED_THREADS = 6;
+const PARAMS_VERSION = 2;
+
+function authHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem('access_token') || '';
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
 
 /** 需要跨路由持久化的状态快照（不含 files/File 对象，不可序列化） */
 interface PersistedState {
@@ -283,6 +480,7 @@ interface PersistedState {
   resultUrl: string | null;
   errorMsg: string | null;
   device: 'cpu' | 'gpu';
+  cpuRuntime?: 'docker' | 'native';
   phaseTimings?: Record<string, number>; // ★ v2.21 阶段开始时间戳
   ckptCount?: number; // ★ v2.23 磁盘已落盘周期检查点数量（各阶段可恢复资源）
   phase?: string; // ★ v2.56 后端真实阶段字段（colmap:xxx / opensplat:xxx）
@@ -296,6 +494,7 @@ interface PersistedState {
   numThreads: number;
   maxImageSize: number;
   trainIters: number;
+  paramsVersion?: number;
   keepCheckpoints: number;
   aiEnabled: boolean;
   aiEarlyStop: boolean;
@@ -311,12 +510,47 @@ interface PersistedState {
   downscaleFactor: number;
 }
 
+interface RuntimeCapability {
+  available: boolean;
+  mode?: string;
+  device?: string;
+  reason?: string;
+  images?: string[];
+  distro?: string;
+  scope?: string;
+  docker_version?: string;
+}
+
+/** 硬件审计推荐（/generation/opensplat/hardware-audit） */
+interface HwRecommendation {
+  threads: number;
+  res: number;
+  iters_24v: number;
+  iters_48v: number;
+  runtimes?: {
+    docker_cpu?: RuntimeCapability;
+    docker_gpu?: RuntimeCapability;
+    native_wsl?: RuntimeCapability;
+    default?: string;
+  };
+}
+
 /** 从 localStorage 恢复状态（返回 null 表示无缓存） */
 function loadPersistedState(): PersistedState | null {
   try {
     const raw = localStorage.getItem(OS_STATE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw) as PersistedState;
+    // v1 旧默认 7000 步 / 2000px / 4 线程 → 本机验证档；只迁移仍为旧默认的快照
+    if (!parsed.paramsVersion || parsed.paramsVersion < PARAMS_VERSION) {
+      if (parsed.trainIters === 7000 && parsed.maxImageSize === 2000) {
+        parsed.trainIters = VERIFIED_TRAIN_ITERS;
+        parsed.maxImageSize = VERIFIED_MAX_IMAGE;
+        if (parsed.numThreads === 4) parsed.numThreads = VERIFIED_THREADS;
+      }
+      parsed.paramsVersion = PARAMS_VERSION;
+    }
+    return parsed;
   } catch { return null; }
 }
 
@@ -331,6 +565,7 @@ function clearPersistedState(): void {
 }
 
 export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
+  active = true,
   importedModel,
   onImportConsumed,
   onTrainingComplete,
@@ -402,6 +637,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
   // ★ 从 localStorage 恢复状态（跨路由切换后保持）
   const cached = useRef<PersistedState | null>(loadPersistedState());
+  // 缓存里有进行中任务时由下方恢复 effect 接管，自动关联逻辑不能重复绑定
+  const hadPersistedActiveTask = useRef<boolean>(
+    !!cached.current?.taskId &&
+    ['processing', 'uploading', 'refining'].includes(String(cached.current?.status))
+  );
 
   // ★ v2.53 追踪当前实际运行中的任务 uid（用于 early-stop/cancel 发送正确的 task_id）
   //   精修时 taskId state 是源 uid（如 e4f2440c），但后端注册的进程是 refine_{uid}，
@@ -413,7 +653,19 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   const lastKnownUidRef = useRef<string | null>(null);
 
   const [files, setFiles] = useState<File[]>([]);
+  // 一键导入来源与参数摘要（录制棚导入包 / 视频抽帧），用于页面顶部展示"本次到底用什么参数"
+  const [importInfo, setImportInfo] = useState<{
+    source: 'video' | 'orbit';
+    taskId?: string;
+    importUid?: string;
+    count: number;
+    captureSessionId?: string;
+    meta?: any;
+  } | null>(null);
   const [device, setDevice] = useState<'cpu' | 'gpu'>(cached.current?.device ?? 'cpu');
+  const [cpuRuntime, setCpuRuntime] = useState<'docker' | 'native'>(
+    cached.current?.cpuRuntime === 'native' ? 'native' : 'docker',
+  );
   const [taskId, setTaskId] = useState<string | null>(cached.current?.taskId ?? null);
   const [status, setStatus] = useState<'idle' | 'uploading' | 'processing' | 'completed' | 'refining' | 'refined' | 'error' | 'lost' | 'cancelled'>(
     (cached.current?.status as any) ?? 'idle'
@@ -437,8 +689,70 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // ★ v2.23 磁盘周期检查点数量（各阶段可恢复资源）
   const [ckptCount, setCkptCount] = useState<number>(cached.current?.ckptCount ?? 0);
   const [resultUrl, setResultUrl] = useState<string | null>(cached.current?.resultUrl ?? null);
+  // 训练中/重置后仍保留最后一次可用成品，避免预览区空白
+  const [lastResultUrl, setLastResultUrl] = useState<string | null>(cached.current?.resultUrl ?? null);
+  const [hwRec, setHwRec] = useState<HwRecommendation | null>(null);
+  const hwAutoRef = useRef(false);
+  useEffect(() => { if (resultUrl) setLastResultUrl(resultUrl); }, [resultUrl]);
+  useEffect(() => {
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 90000);
+    fetch(buildApiUrl('/api/v1/generation/opensplat/hardware-audit'), { signal: ctrl.signal, cache: 'no-store', headers: authHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const rec = d?.recommended;
+        if (!cancelled && rec) setHwRec({
+          threads: Number(rec.threads) || 6,
+          res: Number(rec.res) || 960,
+          iters_24v: Number(rec.iters_24v) || 1000,
+          iters_48v: Number(rec.iters_48v) || 1500,
+          runtimes: d?.runtimes,
+        });
+      })
+      .catch(() => { /* 审计失败不阻塞生成页 */ })
+      .finally(() => window.clearTimeout(timer));
+    return () => { cancelled = true; ctrl.abort(); window.clearTimeout(timer); };
+  }, []);
+  useEffect(() => {
+    if (!hwRec || hwAutoRef.current || cached.current) return;
+    hwAutoRef.current = true;
+    // 导入包自带本次训练参数时以包为准，硬件推荐不得覆盖 24v/48v 的交付步数
+    if (importInfo?.meta?.trainIters || importInfo?.meta?.trainMaxImageSize) return;
+    setNumThreads(hwRec.threads);
+    setMaxImageSize(hwRec.res);
+    setTrainIters(hwRec.iters_24v);
+  }, [hwRec, importInfo]);
+  useEffect(() => {
+    if (cached.current?.resultUrl) return;
+    let cancelled = false;
+    fetch(buildApiUrl('/api/v1/experimental/opensplat/recent-runs?limit=6'), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const url = (d?.items || []).find((it: any) => it?.model_url)?.model_url;
+        if (!cancelled && url) setLastResultUrl(buildApiUrl(url));
+      })
+      .catch(() => { /* 没有历史成品时保持空态 */ });
+    return () => { cancelled = true; };
+  }, []);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(cached.current?.errorMsg ?? null);
   const [galleryVisible, setGalleryVisible] = useState(false);
+  const previewRef = useRef<HTMLDivElement>(null);
+
+  const togglePreviewFullscreen = async () => {
+    const element = previewRef.current;
+    if (!element) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await element.requestFullscreen();
+      }
+    } catch {
+      message.warning(tf('当前浏览器不支持全屏预览'));
+    }
+  };
 
   // 迭代精修状态
   const [refineEnabled, setRefineEnabled] = useState(
@@ -465,6 +779,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
   const galleryLoaded = useRef<Set<string>>(new Set());
   const pollRef = useRef<number | null>(null);
+  const activeRef = useRef(active);
+  const hiddenPollAtRef = useRef(0);
+  useEffect(() => { activeRef.current = active; }, [active]);
   // ★ v1.4：后端重启探测——连续轮询失败累计，超过阈值判定"任务丢失"（后端已重启）
   const failCountRef = useRef<number>(0);
   const TASK_LOST_THRESHOLD = 3;  // v1.4.1：降低阈值，更快检测后端重启（原5→3） // 约 10s（2s 间隔）内持续 404/失败 → 判定丢失
@@ -475,10 +792,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   //   解决"精修参数抽屉布局"问题：之前精修参数堆在 Drawer 底部，要拉到底才看到。
   //   现在顶部就有 Tabs 切换，避免拉到底部遮挡。
   const [settingsTab, setSettingsTab] = useState<'train' | 'refine'>('train');
-  const [numThreads, setNumThreads] = useState(cached.current?.numThreads ?? 4);
-  const [maxImageSize, setMaxImageSize] = useState(cached.current?.maxImageSize ?? 2000);
-  // ★ v1.7 默认初训步数 7000（用户明确要求），精修仍按 1.5×源步数动态计算
-  const [trainIters, setTrainIters] = useState(cached.current?.trainIters ?? 7000);
+  const [numThreads, setNumThreads] = useState(cached.current?.numThreads ?? VERIFIED_THREADS);
+  const [maxImageSize, setMaxImageSize] = useState(cached.current?.maxImageSize ?? VERIFIED_MAX_IMAGE);
+  // 默认采用本机验证档（24v 1000 步）；48v 在提交时按 1500 步，精修仍按 1.5×源步数动态计算
+  const [trainIters, setTrainIters] = useState(cached.current?.trainIters ?? VERIFIED_TRAIN_ITERS);
 
   // 设备说明
   const [gpuSupported, setGpuSupported] = useState<boolean | null>(cached.current?.gpuSupported ?? null);
@@ -569,9 +886,9 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   useEffect(() => {
     if (!persistEnabled) return; // ★ 持久缓存关闭时不写入
     savePersistedState({
-      status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
+      status, taskId, progress, stepInfo, resultUrl, errorMsg, device, cpuRuntime,
       refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
-      numThreads, maxImageSize, trainIters,
+      numThreads, maxImageSize, trainIters, paramsVersion: PARAMS_VERSION,
       aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
       gpuSupported, gpuInfo, keepCheckpoints,
       resetAlphaEvery, splitScreenSize, stopScreenSizeAt, shDegreeInterval, downscaleFactor,
@@ -579,7 +896,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       phase, mode: taskMode, totalIters,
     });
   }, [
-    status, taskId, progress, stepInfo, resultUrl, errorMsg, device,
+    status, taskId, progress, stepInfo, resultUrl, errorMsg, device, cpuRuntime,
     refineEnabled, refineHistory, refineIters, refineSsim, refineFreq,
     numThreads, maxImageSize, trainIters, keepCheckpoints,
     aiEnabled, aiEarlyStop, aiImageFilter, aiParamAdvisor,
@@ -599,6 +916,63 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     }
     cached.current = null; // 只恢复一次
   }, [persistEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ★ 自动关联后端正在运行的真实训练：直接打开生成页（无 ?frames/?task、无缓存）也能看到进度
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('frames') || params.get('task')) return;
+    if (hadPersistedActiveTask.current) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(buildApiUrl('/api/v1/experimental/tasks?engine=opensplat&limit=20'));
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json();
+        const active = (data?.tasks || []).find((t: any) =>
+          t?.task_type === 'train' &&
+          ['processing', 'uploading', 'queued', 'pending'].includes(String(t?.status))
+        );
+        const uid = active?.task_id || active?.uid;
+        if (!active || !uid || cancelled || runningTaskUidRef.current) return;
+        stopPolling();
+        setTaskId(uid);
+        setStatus('processing');
+        setProgress(Math.max(0, Math.min(100, Math.round(Number(active.progress) || 0))));
+        setStepInfo(active.step_info || '');
+        setPhase(active.phase || '');
+        setTotalIters(Number(active.total_iters || active.iters || 0) || 0);
+        setTaskMode(active.mode || 'train');
+        if (String(active.device || '').toLowerCase().includes('gpu')) setDevice('gpu');
+        if (String(active.device || '').toLowerCase().includes('cpu-native')) setCpuRuntime('native');
+        if (Number(active.total_iters) > 0) setTrainIters(Number(active.total_iters));
+        setErrorMsg(null);
+        startPolling(uid);
+        // 录制棚导入任务：补左侧参数摘要（帧数/机位/步数），不下载图片
+        const importUid = active.import_uid;
+        if (importUid) {
+          try {
+            const ir = await fetch(buildApiUrl(`/api/v1/generation/opensplat/imports/${importUid}`), { headers: authHeaders() });
+            if (ir.ok && !cancelled) {
+              const payload = await ir.json();
+              const meta = payload?.data?.meta || null;
+              setImportInfo({
+                source: 'orbit',
+                taskId: uid,
+                importUid,
+                count: Number(payload?.data?.count) || (payload?.data?.frames || []).length,
+                captureSessionId: payload?.data?.captureSessionId || '',
+                meta: meta ? { ...meta, trainIters: meta.trainIters || Number(active.total_iters) || 0 } : null,
+              });
+              if (meta?.trainIters) setTrainIters(Number(meta.trainIters) || Number(active.total_iters) || 0);
+              if (meta?.trainMaxImageSize) setMaxImageSize(Number(meta.trainMaxImageSize) || maxImageSize);
+              if (meta?.trainThreads) setNumThreads(Number(meta.trainThreads) || numThreads);
+            }
+          } catch { /* 摘要失败不影响进度 */ }
+        }
+      } catch { /* 自动关联失败不阻塞手动训练 */ }
+    })();
+    return () => { cancelled = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 动态拉取示例图片列表（后端 /api/v1/generation/examples 读真实目录）
   useEffect(() => {
@@ -650,15 +1024,15 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const realSourceStep = importedModel?.meta?.source_step
           || importedModel?.source_step
           || importedModel?.final_step
+          || importedModel?.meta?.final_step
+          || importedModel?.meta?.train_iters
           || null;
         if (realSourceStep && realSourceStep > 0) {
           setTrainIters(realSourceStep);
-          // 2) 本轮步数兜底：基于真实源步数 1.5 倍（保证 densify 窗口非空）
+          // 2) 本轮步数按源步数 1.5× 设置（不是只升不降；600 步模型不应默认跑 3000/6000）
           const suggestedRefine = Math.ceil(realSourceStep * 1.5);
-          if (refineIters < suggestedRefine) {
-            setRefineIters(suggestedRefine);
-            message.info(`导入精修：源模型 ${realSourceStep} 步，已把本轮步数设为 ${suggestedRefine}（1.5×源步数）`);
-          }
+          setRefineIters(suggestedRefine);
+          message.info(`导入精修：源模型 ${realSourceStep} 步，本轮步数已设为 ${suggestedRefine}（1.5×源步数，保证 densify 窗口非空）`);
         } else {
           // source_step 未知：按 6000 兜底（> 1.5×多数场景 3000~4000）
           if (refineIters < 6000) {
@@ -707,6 +1081,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     const params = new URLSearchParams(window.location.search);
     const tid = params.get('frames');
     if (!tid) return;
+    // 一键导入进入页面时先停掉可能由本地缓存恢复的旧任务轮询，避免旧任务完成回调把页签切走
+    stopPolling();
+    // 录制棚一键导入：后端已自动提交训练，这里把 task 绑回页面，显示真实进度
+    const taskUid = params.get('task');
     // 抽帧页传入的偏好：type=matted 用抠图图，type=raw 用原图
     let wantMatted = (params.get('type') || '') === 'matted';
     // 用户手动排除的帧集合（抽帧页 excludedIds），回退路径也尊重
@@ -719,6 +1097,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         const base = getApiBase();
         // 优先从 localStorage 读取（前端缓存，避免后端重启 task 丢失，且含 dropped/excluded 信息）
         let fr: any[] = [];
+        let orbitMeta: any = null;
+        let orbitCaptureSessionId = '';
         try {
           const cached = localStorage.getItem('vti_to_opensplat');
           if (cached) {
@@ -732,6 +1112,20 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             }
           }
         } catch { /* 忽略，回退到后端接口 */ }
+        // 录制棚导入包：orbit_xxx 走 generation 的导入接口（非视频抽帧任务）
+        if (fr.length === 0 && tid.startsWith('orbit_')) {
+          const resp = await fetch(buildApiUrl(`/api/v1/generation/opensplat/imports/${tid}`), { headers: authHeaders() });
+          if (!resp.ok) {
+            message.error(`录制导入包不存在或已清理（HTTP ${resp.status}），请在录制棚重新点「导入训练」`);
+            return;
+          }
+          const payload = await resp.json();
+          orbitMeta = payload?.data?.meta || null;
+          orbitCaptureSessionId = payload?.data?.captureSessionId || params.get('cap') || '';
+          fr = ((payload?.data?.frames || []) as any[]).map((f: any) => ({
+            name: f.name, url: f.url, matted_url: null, dropped: false, angle_deg: f.angle_deg, sift: f.sift,
+          }));
+        }
         // 回退：从后端接口拉取（后端帧无 dropped 字段，需按 excludedIds 过滤）
         if (fr.length === 0) {
           const resp = await fetch(buildApiUrl(`/api/v1/media/tasks/${tid}`));
@@ -747,11 +1141,16 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             matted_url: f.matted_url || null,
             dropped: !!f.dropped || excludedSet.has(f.name),
             angle_deg: f.angle_deg,
+            sift: f.sift,
           }));
         }
-        // 按偏好选取原图或抠图图；尊重 excludedIds / dropped
-        const urls: { url: string; name: string }[] = fr
-          .filter((f: any) => !f.dropped && !excludedSet.has(f.name))
+        // 按偏好选取原图或抠图图；尊重 excludedIds / dropped。
+        // 视频帧额外剔除 SIFT<600 的低特征帧：这批帧是 COLMAP 未注册的主要来源。
+        const siftPlan = planSiftFilter(fr, excludedSet, tid.startsWith('orbit_'));
+        const lowFeature = siftPlan.low;
+        const excludeLowFeature = siftPlan.excludeLow;
+        const urls: { url: string; name: string }[] = siftPlan.usable
+          .filter((f: any) => !siftPlan.droppedNames.has(f.name))
           .map((f: any) => {
             const u = wantMatted && f.matted_url ? f.matted_url : f.url;
             if (!u) return null;
@@ -759,14 +1158,16 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           })
           .filter(Boolean) as { url: string; name: string }[];
         if (urls.length === 0) {
-          message.error(tf('该抽帧任务没有可用图片'));
+          message.error(lowFeature.length > 0
+            ? `该任务 ${lowFeature.length} 帧 SIFT<600，已全部排除；请重新拍摄/抽帧（提高纹理、光照与重叠）`
+            : tf('该抽帧任务没有可用图片'));
           return;
         }
         // 将 URL 转为 File 对象，复用现有上传链路
         const loaded: File[] = [];
         for (const it of urls) {
           try {
-            const r = await fetch(it.url);
+            const r = await fetch(it.url, { headers: authHeaders() });
             const blob = await r.blob();
             const fn = it.name || `frame_${loaded.length}.png`;
             loaded.push(new File([blob], fn, { type: blob.type || 'image/png' }));
@@ -774,13 +1175,64 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
             /* 单张失败跳过 */
           }
         }
-        if (loaded.length > 0) {
-          setFiles(loaded);
-          if (loaded.length < 8) {
-            message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
-          } else {
-            message.success(`已从抽帧任务导入 ${loaded.length} 张（来自 video-imgs）`);
-          }
+        const failed = urls.length - loaded.length;
+        if (loaded.length === 0) {
+          message.error(`导入失败：${urls.length} 张图片均无法读取（任务可能已过期或接口不可达），请从抽帧页重新送入`);
+          return;
+        }
+        setFiles(loaded);
+        if (tid.startsWith('orbit_')) {
+          setImportInfo({ source: 'orbit', taskId: taskUid || undefined, importUid: tid, count: loaded.length, captureSessionId: orbitCaptureSessionId, meta: orbitMeta });
+          // 页面参数与本次自动训练保持一致，避免抽屉里仍显示上次的旧值
+          const orbitIters = resolveTrainIters({
+            cams: Number(orbitMeta?.trainCams) || 0,
+            metaIters: Number(orbitMeta?.trainIters) || 0,
+            hw48: hwRec?.iters_48v,
+            fallback: 0,
+          });
+          if (orbitIters) setTrainIters(orbitIters);
+          if (orbitMeta?.trainMaxImageSize) setMaxImageSize(Number(orbitMeta.trainMaxImageSize) || maxImageSize);
+          if (orbitMeta?.trainThreads) setNumThreads(Number(orbitMeta.trainThreads) || numThreads);
+          // 录制/合成导入包按标准关闭 AI 图片过滤（渲染帧会被质检全拒）
+          setAiEnabled(false);
+          setAiImageFilter(false);
+          setAiEarlyStop(false);
+        } else {
+          // 用户选择：自动填参 + 点一次开始。视频帧同样使用本机验证档，避免缓存里的 7000 步
+          setImportInfo({ source: 'video', count: loaded.length });
+          setTrainIters(hwRec?.iters_24v ?? VERIFIED_TRAIN_ITERS);
+          setMaxImageSize(hwRec?.res ?? VERIFIED_MAX_IMAGE);
+          if (hwRec?.threads) setNumThreads(hwRec.threads);
+          // 真实视频保持 AI 图片过滤开启（本次龙视频 60→43 帧通过）
+          setAiEnabled(true);
+          setAiImageFilter(true);
+          setAiEarlyStop(true);
+        }
+        if (failed > 0) {
+          message.warning(`已导入 ${loaded.length} 张，${failed} 张读取失败已跳过`);
+        }
+        if (excludeLowFeature) {
+          message.warning(`已排除 ${lowFeature.length} 帧 SIFT<600 低特征帧（COLMAP 易注册失败），剩余 ${loaded.length} 帧`);
+        } else if (lowFeature.length > 0) {
+          message.warning(`${lowFeature.length} 帧全部 SIFT<600（可能是合成/低纹理素材），未自动排除；COLMAP 注册可能失败`);
+        }
+        if (loaded.length < 8) {
+          message.warning(`导入 ${loaded.length} 张，不足 8 张。高斯生成需 ≥8 张，建议回抽帧页调低模糊阈值或增大角度范围`);
+        } else if (tid.startsWith('orbit_')) {
+          message.success(`已从录制棚导入包载入 ${loaded.length} 帧`);
+        } else {
+          message.success(`已从抽帧任务导入 ${loaded.length} 张（来自 video-imgs）`);
+        }
+        // 录制棚一键导入：训练已在后端启动，这里绑回任务并开始轮询，页面直接显示真实进度
+        if (taskUid) {
+          // 先停掉缓存任务可能已恢复的轮询：两个 interval 共享 pollRef，
+          // 后启动会覆盖前一个句柄，导致旧 interval 无法清除并反复触发完成回调。
+          stopPolling();
+          setTaskId(taskUid);
+          setStatus('processing');
+          setProgress((p) => (p > 0 ? p : 5));
+          setErrorMsg(null);
+          startPolling(taskUid);
         }
       } catch (e: any) {
         message.error(tf('导入抽帧结果失败：') + (e?.message || '未知错误'));
@@ -914,6 +1366,63 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       );
       return;
     }
+    // 48v 录制包按 1500 步交付；包内显式步数优先，其次按机位数选档，最后用当前参数
+    const submitIters = resolveTrainIters({
+      cams: Number(importInfo?.meta?.trainCams) || 0,
+      metaIters: Number(importInfo?.meta?.trainIters) || 0,
+      hw48: hwRec?.iters_48v,
+      fallback: trainIters,
+    });
+    const nativeCap = hwRec?.runtimes?.native_wsl;
+    const nativeEligible = device === 'cpu' && cpuRuntime === 'native'
+      && importInfo?.source === 'orbit' && !!importInfo.importUid && !!nativeCap?.available;
+    if (device === 'cpu' && cpuRuntime === 'native' && !nativeEligible) {
+      message.warning(nativeCap?.available
+        ? 'WSL 原生仅支持录制棚 known-pose 导入包，已改用 Docker CPU'
+        : `WSL 原生不可用：${nativeCap?.reason || '未检测到环境'}，已改用 Docker CPU`);
+      setCpuRuntime('docker');
+    }
+    if (nativeEligible) {
+      setStatus('processing');
+      setErrorMsg(null);
+      setResultUrl(null);
+      setProgress(2);
+      const fd = new FormData();
+      fd.append('import_uid', importInfo!.importUid!);
+      fd.append('iters', String(submitIters));
+      const allowedRes = [480, 960, 1440, 1920];
+      const nativeRes = allowedRes.includes(maxImageSize)
+        ? maxImageSize
+        : maxImageSize >= 1440 ? 1440 : 960;
+      fd.append('res', String(nativeRes));
+      fd.append('densify_until', '800');
+      fd.append('seed', 'auto');
+      try {
+        const resp = await fetch(buildApiUrl('/api/v1/generation/opensplat/cpu-native'), {
+          method: 'POST', body: fd, headers: authHeaders(),
+        });
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(txt || `HTTP ${resp.status}`);
+        }
+        const data = await resp.json();
+        const uid = data.uid || data.task_id || null;
+        setTaskId(uid);
+        setStatus('processing');
+        setProgress(0);
+        setStepInfo('');
+        setTotalIters(Number(data.total_iters) || submitIters);
+        onTrainingStart?.();
+        if (uid) startPolling(uid);
+        return;
+      } catch (err: any) {
+        setStatus('error');
+        setErrorMsg(err?.message || 'WSL 原生训练提交失败');
+        message.error(err?.message || 'WSL 原生训练提交失败');
+        return;
+      }
+    }
+
     setStatus('uploading');
     setErrorMsg(null);
     setResultUrl(null);
@@ -921,10 +1430,11 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
     const form = new FormData();
     files.forEach((f) => form.append('files', f));
+    if (submitIters !== trainIters) setTrainIters(submitIters);
     form.append('device', device);
     form.append('num_threads', String(numThreads));
     form.append('max_image_size', String(maxImageSize));
-    form.append('iters', String(trainIters));
+    form.append('iters', String(submitIters));
     // AI 智能层开关（引擎无关）
     form.append('ai_enabled', String(aiEnabled));
     form.append('ai_early_stop', String(aiEarlyStop));
@@ -933,13 +1443,20 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     // v1.3 原生精进参数（初训）
     form.append('sh_degree_interval', String(shDegreeInterval));
     form.append('downscale_factor', String(downscaleFactor));
+    // 标准/高清步数显式给全分辨率日程：否则引擎默认 4× 降采样，2000 步仍是低清。
+    if (submitIters >= 1500) {
+      form.append('num_downscales', '1');
+      form.append('resolution_schedule', String(Math.max(100, Math.floor(submitIters / 2))));
+    }
+    // 视频抽帧序列有先后顺序：用顺序匹配 + 回环，比 exhaustive 更稳更省时
+    if (importInfo?.source === 'video') form.append('matcher', 'sequential');
     // ★ 清空上一次的 AI 筛选提示 + 清理自动隐藏定时器
     if (aiInfoTimerRef.current) clearTimeout(aiInfoTimerRef.current);
     setAiInfo(null);
 
     const url = buildApiUrl('/api/v1/generation/opensplat');
     try {
-      const resp = await fetch(url, { method: 'POST', body: form });
+      const resp = await fetch(url, { method: 'POST', body: form, headers: authHeaders() });
       if (!resp.ok) {
         const txt = await resp.text();
         throw new Error(txt || `HTTP ${resp.status}`);
@@ -949,7 +1466,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
       // 记录后端 GPU 检测结果，供设置面板展示
       if (typeof data.gpu_available === 'boolean') setGpuSupported(data.gpu_available);
       if (data.gpu_info) setGpuInfo(data.gpu_info);
-      if (data.device) setDevice(data.device);
+      if (data.device) setDevice(String(data.device).toLowerCase().includes('gpu') ? 'gpu' : 'cpu');
+      if (String(data.device || '').toLowerCase().includes('cpu-native')) setCpuRuntime('native');
       setStatus('processing');
       setProgress(5);
       setStepInfo('');   // ★ 重置步数信息（新训练从零开始）
@@ -970,9 +1488,18 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   // 不再依赖调用方手动传入 isRefine 布尔，避免两类任务逻辑错位。
   const startPolling = (uid?: string) => {
     if (!uid) return;
+    // 入口幂等清理：调用方可能忘记 stopPolling（新训练/续训/精修三处），
+    // 直接覆盖 pollRef 会让旧 interval 失联并重复回调。
+    if (pollRef.current) window.clearInterval(pollRef.current);
     runningTaskUidRef.current = uid; // ★ v2.53 记录实际运行 uid
     lastKnownUidRef.current = uid;   // ★ v2.60 兜底：保留最后已知运行 uid
     pollRef.current = window.setInterval(async () => {
+      // 生成页隐藏时降频到 10s，避免与模型/日志页签抢主线程；切回时 1s 内自动接上
+      if (!activeRef.current) {
+        const now = Date.now();
+        if (now - hiddenPollAtRef.current < 10_000) return;
+        hiddenPollAtRef.current = now;
+      }
       try {
         const resp = await fetch(buildApiUrl(`/api/v1/experimental/task/${uid}`));
         // ★ v1.4：404 / 非 2xx → 累计失败次数（后端可能已重启，内存任务丢失）
@@ -1030,8 +1557,8 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         }
         // ★ v2.60 精修模式：用本轮相对进度（而非累积总步数）
         //   后端 step_info 返回的是绝对步数（含初训+续训），精修需转为"本轮跑了多少"
-        // ★ v3.1：进度取「step_info 的 floor 比率」为单一真源，与列表/日志抽屉严格对齐。
-        //   原先的 max(numP, stepPct) 会在跨过半步时让后端 round 与前端 floor 各显示 1%，出现「列表 42% / 抽屉 41%」。
+        // 初训：后端进度已做单调化（COLMAP 20% 后训练 3/20 不会退回 15%），
+        // 取 backend 与 step floor 的较大值，保证主界面/列表/日志同一时刻不倒退。
         let authoritativePct: number;
         let displayStepInfo: string = stepInfoStr;
         if (isRefine && stepMatch && rawStepTot > 0 && refineIters > 0) {
@@ -1047,9 +1574,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           // 显示格式："4667/7000"（本轮相对）而非 "4667/11666"（累积）
           displayStepInfo = `${relativeCur.toLocaleString()}/${relativeTot.toLocaleString()}`;
         } else {
-          // 初训：单一真源 = step_info 比率（floor），与日志抽屉完全一致；
-        //   不再与后端 numP 取 max，避免后端 round 与前端 floor 出现 1% 漂移。
-          authoritativePct = stepPct;
+          authoritativePct = Math.max(stepPct, Math.max(0, Math.round(Number(backendRawProgress) || 0)));
         }
         // ★ v1.7 进度条直接用权威值覆盖（不再用 Math.max(prev, ...) 防止 cached 旧值卡住）
         //   之前用 Math.max 会导致前端从缓存恢复 5% 后卡死，真实进度 17% 显示不出来
@@ -1061,6 +1586,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         if (data?.mode) setTaskMode(data.mode);
         // ★ 同步总步数（后端 _tail_opensplat_progress 返回 total_iters）
         if (data?.total_iters) setTotalIters(Number(data.total_iters));
+        // 初训以真实运行步数为准，避免 48v 实际 1500 步而页面仍显示 1000
+        if (!isRefine && Number(data?.total_iters) > 0) {
+          setTrainIters((prev) => (Number(data.total_iters) === prev ? prev : Number(data.total_iters)));
+        }
         // ★ v2.23 同步磁盘已落盘周期检查点数量（各阶段可恢复资源）
         if (typeof data?.ckpt_count === 'number') setCkptCount(data.ckpt_count);
         if (data?.ai) setAiInfoAutoHide(data.ai);   // ★ AI 筛选信息自动隐藏（8s后淡出）
@@ -1182,7 +1711,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
     if (pollRef.current) window.clearInterval(pollRef.current);
     runningTaskUidRef.current = null; // ★ v2.53 重置运行 uid
     setFiles([]); setTaskId(null); setStatus('idle'); setProgress(0);
-    setResultUrl(null); setErrorMsg(null);
+    setResultUrl(null); setLastResultUrl(null); setErrorMsg(null);
     setStepInfo(''); setTotalIters(0);   // ★ 重置步数和总步数
     setRefineEnabled(false);
     setRefineHistory([]);
@@ -1407,27 +1936,94 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   };
 
   const stepClass = (s: number) => {
-    if (s === 1 && (status === 'idle')) return 'os-step';
-    if (s === 1 && (status !== 'idle')) return 'os-step done';
-    // 步骤②：训练中=active(蓝)，训练完成/精修中/精修完成=done(绿)
-    if (s === 2 && status === 'processing') return 'os-step active';
-    if (s === 2 && (status === 'completed' || status === 'refining' || status === 'refined')) return 'os-step done';
-    // 步骤③：有结果预览时=done
-    if (s === 3 && (status === 'completed' || status === 'refining' || status === 'refined') && resultUrl) return 'os-step done';
-    // 第④步：训练完成并已（或正在）精修时高亮（紫色脉冲）
-    // refineEnabled=true 表示已进入精修模式（含导入精修），立即高亮
-    if (s === 4 && refineEnabled && (status === 'completed' || status === 'refining' || status === 'refined')) return 'os-step active refine';
-    if (s === 4 && status === 'refined') return 'os-step done refine';
-    return 'os-step';
+    if (s === 1) return status === 'idle' ? 'os-flow-step active' : 'os-flow-step done';
+    if (s === 2) {
+      if (status === 'processing') return 'os-flow-step active';
+      if (status === 'completed' || status === 'refining' || status === 'refined') return 'os-flow-step done';
+    }
+    if (s === 3 && (status === 'completed' || status === 'refining' || status === 'refined') && resultUrl) return 'os-flow-step done';
+    if (s === 4 && status === 'refined') return 'os-flow-step done refine';
+    if (s === 4 && refineEnabled && (status === 'completed' || status === 'refining')) return 'os-flow-step active refine';
+    return 'os-flow-step';
   };
+
+  const workflowSteps = [
+    { step: 1, label: '上传素材' },
+    { step: 2, label: '高斯训练' },
+    { step: 3, label: '预览结果' },
+    { step: 4, label: '迭代精修' },
+  ];
+  const applyHwRec = () => {
+    if (!hwRec) return;
+    // 录制包按机位数选档；视频才退回按帧数（48 帧不等于 48 机位）
+    const cams = Number(importInfo?.meta?.trainCams) || 0;
+    const n = cams || files.filter((f) => f.type.startsWith('image')).length;
+    const iters = n >= 48 ? hwRec.iters_48v : hwRec.iters_24v;
+    setNumThreads(hwRec.threads);
+    setTrainIters(iters);
+    message.success(`已应用硬件推荐：${hwRec.threads} 线程 · ${iters} 步 · ${hwRec.res}p`);
+  };
+  // 训练中以后端真实 total_iters 为准；空闲时显示待提交配置
+  const liveTrainIters = status === 'processing' && totalIters > 0 ? totalIters : trainIters;
+  const liveCams = Number(importInfo?.meta?.trainCams) || 0;
+  const dockerCpuCap = hwRec?.runtimes?.docker_cpu;
+  const nativeWslCap = hwRec?.runtimes?.native_wsl;
+  const nativeSelectable = !!nativeWslCap?.available && importInfo?.source === 'orbit' && !!importInfo?.importUid;
+  const effectiveCpuRuntime = cpuRuntime === 'native' && nativeSelectable ? 'native' : 'docker';
+  const runtimeCapIcon = (cap?: RuntimeCapability) => {
+    if (!cap) return <LoadingOutlined style={{ color: '#94a3b8' }} />;
+    return cap.available
+      ? <CheckCircleFilled style={{ color: '#52c41a' }} />
+      : <WarningOutlined style={{ color: '#faad14' }} />;
+  };
+  const previewUrl = resultUrl || lastResultUrl;
+  const previewingLast = !!previewUrl && !resultUrl;
+  const previewLastLabel = (status === 'processing' || status === 'refining') ? '上一成品' : '最近成品';
+  const previewStatus = status === 'uploading'
+    ? '上传中'
+    : status === 'processing'
+      ? '训练中'
+      : status === 'refining'
+        ? '精修中'
+        : status === 'completed' || status === 'refined'
+          ? '已完成'
+          : status === 'error'
+            ? '失败'
+            : status === 'cancelled'
+              ? '已取消'
+              : status === 'lost'
+                ? '连接中断'
+                : '待训练';
+  const phaseText = phase.startsWith('opensplat')
+    ? 'OpenSplat 正在优化高斯细节'
+    : phase.includes('mapper') || phase.includes('sparse')
+      ? 'COLMAP 正在完成稀疏重建'
+      : phase.includes('match')
+        ? 'COLMAP 正在匹配特征点'
+        : 'COLMAP 正在提取图像特征';
 
   return (
     <div className="os-page">
-      <div className="os-steps">
-        <div className={stepClass(1)}>① 上传输入</div>
-        <div className={stepClass(2)}>② 高斯训练 {device.toUpperCase()}</div>
-        <div className={stepClass(3)}>③ 预览结果</div>
-        <div className={stepClass(4)}>④ 迭代精修</div>
+      <div className="os-commandbar">
+        <div className="os-flow" aria-label="训练流程">
+          {workflowSteps.map(({ step, label }) => {
+            const className = stepClass(step);
+            return (
+              <div className={className} key={step} title={label}>
+                <span className="os-flow-index">{className.includes('done') ? <CheckCircleFilled /> : step}</span>
+                <span>{label}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="os-command-meta">
+          <span><PictureOutlined /> {files.length ? `${files.length} 个素材` : '待上传素材'}</span>
+          <span><CloudServerOutlined /> {device.toUpperCase()}</span>
+          <span>{liveTrainIters.toLocaleString()} 步</span>
+          <FeatureClosureBadge featureKey="gaussian-generation" />
+          <RecentTrainingPanel />
+          <HardwareAuditButton size="small" />
+        </div>
       </div>
 
       <div className="os-grid">
@@ -1435,20 +2031,21 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         {refineEnabled && (status === 'completed' || status === 'refining' || status === 'refined' || status === 'error') ? (
           /* ========== 精修模式：左侧显示精修控制面板 ========== */
           <Card
-            className="os-card"
+            className="os-card os-input-card"
             title={
-              <span>
-                <ThunderboltOutlined style={{ color: '#6366f1', marginRight: 8 }} />
-                迭代精修控制
+              <span className="os-preview-title">
+                <ThunderboltOutlined style={{ color: '#6366f1' }} />
+                迭代精修
               </span>
             }
             extra={
               <Button
+                type="text"
                 size="small"
                 icon={<SettingOutlined />}
-                onClick={() => setSettingsVisible(true)}
+                onClick={() => { setSettingsTab('refine'); setSettingsVisible(true); }}
               >
-                精修参数
+                参数
               </Button>
             }
           >
@@ -1580,7 +2177,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <div className="os-tl-node-wrap">
                   <div className="os-tl-node done">✓</div>
                   <div className="os-tl-label">{importedModel ? '源模型' : '初训'}</div>
-                  <div className="os-tl-stats">{trainIters.toLocaleString()}步</div>
+                  <div className="os-tl-stats">{liveTrainIters.toLocaleString()}步</div>
                 </div>
 
                 {refineHistory.length === 0 && (
@@ -1693,12 +2290,27 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
         ) : (
           /* ========== 正常模式：左侧显示上传输入与配置（紧凑布局）========== */
           <Card
-            className="os-card"
-            title={tf('输入与配置')}
+            className="os-card os-input-card"
+            title={
+              <span className="os-preview-title">
+                <UploadOutlined style={{ color: '#6366f1' }} />
+                {tf('素材与训练')}
+              </span>
+            }
             extra={
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {/* ★ v2.28 设备切换迁移到标题栏右侧，释放下方按钮空间 */}
-                <Text style={{ whiteSpace: 'nowrap', fontSize: 12, color: '#666' }}>{tf('运行设备:')}</Text>
+              <Button
+                type="text"
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => { setSettingsTab('train'); setSettingsVisible(true); }}
+              >
+                参数
+              </Button>
+            }
+          >
+            <div className="os-config-strip">
+              <div className="os-config-device">
+                <span className="os-config-label">运行设备</span>
                 <Segmented
                   options={DEVICE_OPTIONS}
                   value={device}
@@ -1706,20 +2318,112 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                   size="small"
                   className="os-devseg"
                 />
-                {device === 'gpu' && gpuSupported === false && (
-                  <Tag color="orange" style={{ marginLeft: 0, fontSize: 11 }}>{tf('无NVIDIA，降级CPU')}</Tag>
-                )}
-                <Divider type="vertical" style={{ height: 16 }} />
-                <Button
-                  size="small"
-                  icon={<SettingOutlined />}
-                  onClick={() => setSettingsVisible(true)}
-                >
-                  训练设置
-                </Button>
               </div>
-            }
-          >
+              <div className="os-config-stat">
+                <span className="os-config-label">训练迭代</span>
+                <span className="os-config-value">{liveTrainIters.toLocaleString()}<small>步</small></span>
+              </div>
+              <div className="os-config-stat">
+                <span className="os-config-label">最大边长</span>
+                <span className="os-config-value">{maxImageSize.toLocaleString()}<small>px</small></span>
+              </div>
+            </div>
+            {device === 'cpu' && (
+              <div className="os-runtime-row">
+                <span className="os-config-label">CPU 运行方式</span>
+                <Segmented
+                  size="small"
+                  value={effectiveCpuRuntime}
+                  onChange={(v) => setCpuRuntime(v as 'docker' | 'native')}
+                  options={[
+                    {
+                      value: 'docker',
+                      disabled: !!dockerCpuCap && !dockerCpuCap.available,
+                      label: <span>Docker {runtimeCapIcon(dockerCpuCap)}</span>,
+                    },
+                    {
+                      value: 'native',
+                      disabled: !nativeSelectable,
+                      label: <span>WSL 原生 {runtimeCapIcon(nativeWslCap)}</span>,
+                    },
+                  ]}
+                />
+                <span className="os-runtime-caps">
+                  <Tooltip title={dockerCpuCap?.reason || 'Docker CPU 已就绪'}>
+                    <Tag color={dockerCpuCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(dockerCpuCap)}>
+                      Docker CPU
+                    </Tag>
+                  </Tooltip>
+                  <Tooltip title={nativeWslCap?.reason || (nativeSelectable ? 'WSL 原生已就绪' : '仅录制棚 known-pose 导入包可用')}>
+                    <Tag color={nativeWslCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(nativeWslCap)}>
+                      WSL 原生
+                    </Tag>
+                  </Tooltip>
+                </span>
+                {cpuRuntime === 'native' && !nativeSelectable && (
+                  <span style={{ color: '#ad6800' }}>当前输入不支持 WSL 原生，提交时会改用 Docker CPU</span>
+                )}
+              </div>
+            )}
+            {hwRec ? (
+              <div className="os-hw-rec">
+                <SafetyCertificateOutlined />
+                <span>本机推荐：{hwRec.threads} 线程 · 24v {hwRec.iters_24v} 步 / 48v {hwRec.iters_48v} 步 · {hwRec.res}p</span>
+                <Button type="link" size="small" onClick={applyHwRec}>应用</Button>
+              </div>
+            ) : null}
+            {device === 'gpu' && gpuSupported === false && (
+              <div className="os-gpu-warning"><WarningOutlined /> 未检测到 NVIDIA CUDA，提交后将自动使用 CPU</div>
+            )}
+            {/* 一键导入摘要：来源/帧数/本次实际参数。避免"点了导入却看不到用了什么参数" */}
+            {importInfo && (
+              <div style={{
+                marginBottom: 10, padding: '8px 10px', borderRadius: 6,
+                background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 12,
+              }}>
+                <Space size={6} wrap>
+                  <Tag color={importInfo.source === 'orbit' ? 'purple' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                    {importInfo.source === 'orbit' ? '录制棚导入包' : '视频抽帧'}
+                  </Tag>
+                  <span><strong>{importInfo.count}</strong> 帧</span>
+                  {importInfo.meta?.trainCams ? (
+                    <span>
+                      机位 {importInfo.meta.trainCams} · {importInfo.meta.trainTiers} 层 · 预设 {importInfo.meta.trainPreset}
+                    </span>
+                  ) : null}
+                  {importInfo.meta?.resolution ? <span>分辨率 {importInfo.meta.resolution}</span> : null}
+                  {importInfo.source === 'orbit' ? (
+                    <span>
+                      本次训练：
+                      {importInfo.meta?.trainIters ? `${importInfo.meta.trainIters} 步` : '旧包未记录步数'}
+                      {' · '}{importInfo.meta?.trainMaxImageSize ?? '—'}px
+                      {' · '}{importInfo.meta?.trainThreads ?? '—'} 线程
+                    </span>
+                  ) : (
+                    <span>
+                      当前参数：{device.toUpperCase()} · {trainIters} 步 · {maxImageSize}px · {numThreads} 线程
+                    </span>
+                  )}
+                  {importInfo.source === 'orbit' && importInfo.taskId ? (
+                    <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                      已自动启动 {importInfo.taskId.slice(0, 14)}
+                    </Tag>
+                  ) : null}
+                  {importInfo.source === 'orbit' && importInfo.captureSessionId ? (
+                    <Tooltip title={`录制护照 ${importInfo.captureSessionId}`}>
+                      <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                        会话 {importInfo.captureSessionId.slice(0, 8)}
+                      </Tag>
+                    </Tooltip>
+                  ) : null}
+                  {importInfo.source === 'video' ? (
+                    <Tooltip title="视频帧走 COLMAP：已按待验证建议填入 1500 步 / 2000px。前提是主体不透明、有纹理、2–4fps、≥30 帧、相邻重叠 ≥70%；透明/反光/低分辨率素材会在 COLMAP 阶段失败，加步数也救不了。">
+                      <Tag color="orange" style={{ marginInlineEnd: 0 }}>已自动填入建议参数（待 A/B 验证）</Tag>
+                    </Tooltip>
+                  ) : null}
+                </Space>
+              </div>
+            )}
             {/* 上传区域：跨行大卡片，超出时内部滚动 */}
             <div
               className="os-drop"
@@ -1738,26 +2442,16 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 style={{ width: '100%' }}
               >
                 {files.length === 0 ? (
-                  <div style={{ padding: '28px 12px' }}>
-                    <CloudServerOutlined style={{ fontSize: 32, color: '#818cf8' }} />
-                    <div style={{ marginTop: 10, fontWeight: 600, color: '#4338ca', fontSize: 14 }}>
+                  <div style={{ padding: '20px 12px' }}>
+                    <UploadOutlined style={{ fontSize: 30, color: '#818cf8' }} />
+                    <div style={{ marginTop: 9, fontWeight: 700, color: '#3730a3', fontSize: 14 }}>
                       点击选择图片 / 视频
                     </div>
-                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-                      支持多张图片（同物体不同角度）或一段视频
+                    <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 4 }}>
+                      支持多张同物体不同角度图片，或一段环绕视频
                     </div>
-                    <div style={{
-                      marginTop: 10,
-                      padding: '6px 14px',
-                      borderRadius: 6,
-                      background: 'linear-gradient(135deg, #fef3c7, #fde68a)',
-                      border: '1px solid #f59e0b',
-                      fontSize: 12,
-                      color: '#92400e',
-                      fontWeight: 500,
-                      textAlign: 'center',
-                    }}>
-                      建议上传 8~30 张图片（同一物体环绕拍摄），效果最佳
+                    <div className="os-upload-tip">
+                      <PictureOutlined /> 建议 8–30 张环绕素材，细节更完整
                     </div>
                   </div>
                 ) : (
@@ -1799,27 +2493,23 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               </Upload>
             </div>
 
-            {/* ★ v2.28 底部操作栏：只保留按钮（设备切换已迁移到标题栏右侧） */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div className="os-primary-actions">
               <Button
                 type="primary"
+                className="os-start-button"
                 icon={status === 'processing' ? <LoadingOutlined /> : <ExperimentOutlined />}
                 loading={status === 'uploading' || status === 'processing'}
                 onClick={startGeneration}
-                style={{ fontWeight: 600 }}
               >
-                {status === 'processing' ? tf('训练中…') : '开始生成'}
+                {status === 'processing' ? tf('训练中…') : '开始训练'}
               </Button>
-              {/* ★「断点续训」按钮始终显示：idle 状态用于续训历史任务，非 idle 状态续训当前任务 */}
               <Button
                 type={status !== 'idle' ? 'primary' : 'default'}
                 icon={<RedoOutlined />}
                 onClick={() => {
                   if (status !== 'idle' && taskId) {
-                    // 有当前任务 → 直接续训
                     resumeTraining(taskId);
                   } else {
-                    // idle 状态 → 弹出选择框让用户选要续训的历史任务
                     showResumeSelector();
                   }
                 }}
@@ -1834,68 +2524,102 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <Button onClick={resetAll}>{tf('重置')}</Button>
               )}
             </div>
+            <div className="os-action-meta">
+              <span><i /> 参数自动保存，刷新后可继续</span>
+              <span>{numThreads} 线程 · {aiEnabled ? 'AI 辅助已开启' : 'AI 辅助已关闭'}</span>
+            </div>
           </Card>
         ) /* end 正常模式左侧面板 */}
 
         {/* 右：预览（始终显示） */}
         <Card
-          className="os-card"
-          title={tf('📦 高斯模型预览')}
+          className="os-card os-preview-card"
+          title={
+            <span className="os-preview-title">
+              {tf('模型预览')}
+              <Tag color={previewStatus === '已完成' ? 'success' : previewStatus === '训练中' ? 'processing' : previewStatus === '失败' ? 'error' : 'default'}>
+                {previewStatus}
+              </Tag>
+              <span className="os-preview-context">
+                <strong>{device.toUpperCase()}</strong> · {liveTrainIters.toLocaleString()} 步 · {maxImageSize.toLocaleString()}px · {numThreads}线程
+                {previewingLast ? ` · ${previewLastLabel}` : ''}
+              </span>
+            </span>
+          }
           extra={
-            <Space size={8} wrap>
-              {/* ★ 四个按钮统一一栏：缓存 / 图片库 / 早停保存 / 取消（无图标，名称精简） */}
+            <div className="os-preview-tools">
               <Tooltip title={persistEnabled ? '持久缓存已开启：刷新/切换菜单后任务进度自动恢复' : '持久缓存已关闭：刷新后回到初始状态'}>
                 <Button
                   size="small"
                   type={persistEnabled ? 'primary' : 'default'}
+                  icon={<DatabaseOutlined />}
+                  aria-label="切换持久缓存"
                   onClick={() => togglePersist(!persistEnabled)}
                 >
                   缓存
                 </Button>
               </Tooltip>
-              <Button
-                size="small"
-                onClick={() => setGalleryVisible(true)}
-                style={{
-                  background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                  border: 'none',
-                  color: 'white',
-                }}
-              >
-                图片库
-              </Button>
-              {/* ★ v2.4 早停保存：优雅收尾，产出 PLY + meta.json（可直接精修） */}
-              {/* ★ v2.63 仅在训练中（processing/refining）可用，避免 completed/failed 后误点 */}
-              <Button
-                size="small"
-                type="primary"
-                loading={earlyStopping}
-                disabled={!(status === 'processing' || status === 'refining')}
-                onClick={earlyStopTraining}
-                title={tf('立即停止训练，保存当前进度为 PLY 模型并生成 meta.json（可用于后续精修）')}
-              >
-                早停保存
-              </Button>
-              {/* ★ v1.7 取消训练按钮：终止后端子进程，释放 CPU/GPU 资源（不生成 meta.json） */}
-              <Button
-                size="small"
-                danger
-                disabled={!(status === 'processing' || status === 'refining')}
-                onClick={cancelCurrentTraining}
-                title={tf('终止训练并释放资源（仅复制检查点，不生成 meta.json）')}
-              >
-                取消
-              </Button>
-            </Space>
+              <Tooltip title="从示例图片快速开始">
+                <Button size="small" icon={<PictureOutlined />} aria-label="打开图片库" onClick={() => setGalleryVisible(true)}>图片库</Button>
+              </Tooltip>
+              <Tooltip title={tf('立即停止训练，保存当前进度为 PLY 模型并生成 meta.json（可用于后续精修）')}>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<SaveOutlined />}
+                  aria-label="早停保存"
+                  loading={earlyStopping}
+                  disabled={!(status === 'processing' || status === 'refining')}
+                  onClick={earlyStopTraining}
+                >
+                  早停
+                </Button>
+              </Tooltip>
+              <Tooltip title={tf('终止训练并释放资源（仅复制检查点，不生成 meta.json）')}>
+                <Button
+                  size="small"
+                  danger
+                  icon={<StopOutlined />}
+                  aria-label="取消训练"
+                  disabled={!(status === 'processing' || status === 'refining')}
+                  onClick={cancelCurrentTraining}
+                >
+                  取消
+                </Button>
+              </Tooltip>
+              <Tooltip title={previewUrl ? '全屏预览（Esc 退出）' : '训练完成后可全屏预览'}>
+                <Button
+                  size="small"
+                  icon={<FullscreenOutlined />}
+                  aria-label="全屏预览"
+                  disabled={!previewUrl}
+                  onClick={togglePreviewFullscreen}
+                />
+              </Tooltip>
+            </div>
           }
         >
+          <div className="os-preview-stage">
+          {status === 'processing' && (
+            <div className="os-live-params">
+              <Tag color="processing">训练中</Tag>
+              <span>{device.toUpperCase()}</span>
+              <span>{device === 'gpu' ? 'Docker GPU' : (effectiveCpuRuntime === 'native' ? 'WSL 原生' : 'Docker CPU')}</span>
+              {liveCams > 0 && <span>{liveCams} 机位</span>}
+              <span>{numThreads} 线程</span>
+              <span>{liveTrainIters} 步</span>
+              <span>输入 ≤{maxImageSize}px</span>
+              <span>AI {aiEnabled ? '开' : '关'}</span>
+              <span className="os-live-progress">{Math.round(progress)}% · {stepInfo || phaseText}</span>
+            </div>
+          )}
           {status === 'processing' && (
             <TrainingPhaseBar
               phase={phase}
               progress={progress}
               stepInfo={stepInfo}
               totalIters={totalIters}
-              trainIters={trainIters}
+              trainIters={liveTrainIters}
               status={status}
             />
           )}
@@ -2028,84 +2752,107 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
               {(status === 'completed' || status === 'idle' || status === 'error' || status === 'cancelled') && (
                 <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #d9d9d9' }}>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    ✅ AI 筛选已完成，可点击「开始生成」继续训练 / 或「迭代精修」优化模型
+                    AI 筛选已完成，可继续训练或进入迭代精修优化模型
                   </Text>
                 </div>
               )}
             </div>
           )}
-          {resultUrl ? (
-            <div className="os-preview-wrap">
+          {previewUrl ? (
+            <div className="os-preview-wrap" ref={previewRef}>
+              <button className="os-preview-exit" onClick={togglePreviewFullscreen}>退出全屏 · Esc</button>
+              {previewingLast ? <div className="os-preview-last-tag">{previewLastLabel}{status === 'processing' || status === 'refining' ? ' · 新模型训练中' : ''}</div> : null}
               {resolvedEngine.usePlaycanvas ? (
-                // ★ 2026-08-11 打通：菜单选 viewer26/supersplat26/playcanvas → 用 PlaycanvasViewer（操控与官网一致）
-                <div style={{ height: 420 }}>
+                <div style={{ height: '100%' }}>
                   <PlaycanvasViewer
-                    modelUrl={resultUrl}
+                    modelUrl={previewUrl}
                     className="h-full w-full"
-                    // ★ 2026-08-11 打通：把后台绑定引擎解析出的真实 viewer 路径传给组件，浏览器实际加载该引擎
                     viewerBase={resolvedEngine.resolved.viewerPath || undefined}
                     brand={resolvedEngine.resolved.displayName || undefined}
                   />
                 </div>
               ) : (
                 <UniversalGaussianCardV3
-                  modelUrl={resultUrl}
+                  modelUrl={previewUrl}
                   modelFormat="ply"
                   autoRotate
                   showStats
-                  backgroundColor="#ffffff"
-                  title={tf('OpenSplat 生成结果')}
+                  showTitle={false}
+                  backgroundColor="#0b1220"
                 />
               )}
             </div>
+              ) : status === 'processing' ? (
+                <div className="os-preview-wrap os-training-placeholder">
+                  <LoadingOutlined spin />
+                  <h4>{phaseText}</h4>
+                  <p>{stepInfo || '阶段切换后自动继续，无需重复操作'}</p>
+                  <div className="os-training-progress">
+                    <Progress
+                      percent={Math.max(0, Math.min(100, Math.round(progress)))}
+                      strokeColor={{ from: '#6366f1', to: '#a78bfa' }}
+                      trailColor="#1e293b"
+                      size="small"
+                    />
+                  </div>
+                </div>
+              ) : status === 'completed' ? (
+                <div className="os-preview-wrap os-preview-empty">
+                  <div className="os-empty-orb"><ExclamationCircleOutlined /></div>
+                  <h4 className="os-empty-title">训练已完成，但模型文件暂不可用</h4>
+                  <div className="os-empty-desc">请到模型日志检查产物路径，或从检查点重新续训。</div>
+                </div>
               ) : (
-                <div className="os-preview-wrap" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, textAlign: 'center' }}>
-                  {status === 'completed' ? (
-                    <Text type="warning">{tf('生成完成，但暂无可用占位产物（mock 模式）。接入真实 openSplat 后将显示实际高斯模型。')}</Text>
-                  ) : status === 'processing' ? (
-                    <Text type="secondary">{tf('训练中，完成后自动加载…')}</Text>
-                  ) : (
-                    <Text type="secondary">{tf('上传图片并点击「开始生成」后，此处加载 3D 高斯泼溅模型。')}</Text>
-                  )}
+                <div className="os-preview-wrap os-preview-empty">
+                  <div className="os-empty-orb"><ExperimentOutlined /></div>
+                  <h4 className="os-empty-title">模型将在这里呈现</h4>
+                  <div className="os-empty-desc">上传环绕素材并开始训练，完成后自动加载可交互的 3D 高斯预览。</div>
+                  <div className="os-empty-flow">
+                    <span><CheckCircleFilled /> COLMAP 重建</span><i />
+                    <span><CheckCircleFilled /> OpenSplat 训练</span><i />
+                    <span><CheckCircleFilled /> 3D 预览</span>
+                  </div>
+                  <div className="os-empty-features">
+                    <Tag>PLY / SOG</Tag><Tag>断点续训</Tag><Tag>迭代精修</Tag>
+                  </div>
                 </div>
               )}
 
-              {/* 精修入口：训练完成后显示，点击切换左侧面板到精修模式 */}
-              {status === 'completed' && !refineEnabled && (
-                <div style={{ textAlign: 'center', marginTop: 16 }}>
-                  <Button
-                    type="primary"
-                    size="large"
-                    icon={<ThunderboltOutlined />}
-                    onClick={() => {
-                      // v1.3 P1-② 迭代节奏：进入精修时自动把本轮步数抬到 ≥ 1.5×source_step
-                      //   - source_step 来源：上一轮 metrics.EFFECTIVE_N（精修后） 或 当前 trainIters（首轮）
-                      //   - densify 窗口 = (refine_iters - source_step)/2，必须 > 0 才有新细节
-                      //   - 上限 20000 对齐滑块 max，避免深链越界
-                      setImportedRefineBlock(null); // 正常训练后进入精修，清除历史导入拦截
-                      const lastRound = refineHistory[refineHistory.length - 1];
-                      const lastEffectiveN = (lastRound && lastRound.metrics && lastRound.metrics.EFFECTIVE_N) || 0;
-                      const sourceStep = lastEffectiveN || trainIters;
-                      const recommended = Math.min(Math.ceil(sourceStep * 1.5), 20000);
-                      if (refineIters < recommended) {
-                        setRefineIters(recommended);
-                        message.info(`已把本轮精修步数自动抬到 ${recommended.toLocaleString()}（建议 ≥ 1.5×源步数 ${sourceStep}），确保 densify 分裂窗口非空、每轮真实加细节`);
-                      }
-                      setRefineEnabled(true);
-                    }}
-                    style={{ borderRadius: 8, height: 44, fontSize: 14 }}
-                  >
-                    ⚡ 进入迭代精修模式
-                  </Button>
+              {resultUrl && (
+                <div className="os-result-bar">
+                  <span className="os-result-meta" title={resultUrl}>{resultUrl.replace(/^https?:\/\/[^/]+/, '')}</span>
+                  {status === 'completed' && !refineEnabled && (
+                    <Button
+                      type="primary"
+                      ghost
+                      icon={<ThunderboltOutlined />}
+                      onClick={() => {
+                        setImportedRefineBlock(null);
+                        const lastRound = refineHistory[refineHistory.length - 1];
+                        const lastEffectiveN = (lastRound && lastRound.metrics && lastRound.metrics.EFFECTIVE_N) || 0;
+                        const sourceStep = lastEffectiveN || trainIters;
+                        const recommended = Math.min(Math.ceil(sourceStep * 1.5), 20000);
+                        if (refineIters < recommended) {
+                          setRefineIters(recommended);
+                          message.info(`已把本轮精修步数自动抬到 ${recommended.toLocaleString()}（建议 ≥ 1.5×源步数 ${sourceStep}），确保 densify 分裂窗口非空、每轮真实加细节`);
+                        }
+                        setRefineEnabled(true);
+                      }}
+                    >
+                      继续精修
+                    </Button>
+                  )}
                 </div>
               )}
+          </div>
           </Card>
 
         {/* 示例图片库抽屉 */}
         <Drawer
-          title={tf('🖼️ 示例图片库')}
+          title={tf('示例图片库')}
+          className="os-gallery-drawer"
           placement="right"
-          width={800}
+          width="min(880px, 94vw)"
           open={galleryVisible}
           onClose={() => setGalleryVisible(false)}
           styles={{ body: { padding: 0 } }}
@@ -2136,9 +2883,10 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
 
         {/* 训练设置抽屉：顶部 Tabs 切换「训练设置 / 精修参数」，避免拉到底部遮挡 */}
         <Drawer
-          title={tf('⚙️ 训练设置与精修参数')}
+          title={tf('训练设置与精修参数')}
+          className="os-settings-drawer"
           placement="right"
-          width={520}
+          width="min(520px, 94vw)"
           open={settingsVisible}
           onClose={() => setSettingsVisible(false)}
         >
@@ -2475,7 +3223,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           open={resumeModalVisible}
           onCancel={() => setResumeModalVisible(false)}
           footer={null}
-          width={720}
+          width="min(720px, 94vw)"
           destroyOnHidden
         >
           <div style={{ fontSize: 12, color: '#666', marginBottom: 12, background: '#f6f8fa', padding: '8px 12px', borderRadius: 6 }}>

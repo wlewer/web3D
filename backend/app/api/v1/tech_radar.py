@@ -30,6 +30,16 @@ async def list_radar(
     return {"items": items, "count": len(items), "stats": tech_radar.stats()}
 
 
+@router.get("/system/tech-radar/history", summary="技术雷达：单仓库历史快照（旧→新）")
+async def radar_history(
+    repo: str = Query(..., description="owner/name"),
+    limit: int = Query(120, ge=1, le=365),
+    current_user: User = Depends(get_current_user),
+):
+    items = tech_radar.history(repo, limit)
+    return {"repo": repo, "items": items, "count": len(items)}
+
+
 @router.get("/system/tech-radar/stats", summary="技术雷达：统计")
 async def radar_stats(current_user: User = Depends(get_current_user)):
     return tech_radar.stats()

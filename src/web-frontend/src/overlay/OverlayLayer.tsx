@@ -95,6 +95,24 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
   const leadsRef = useRef(new Map<string, SVGPathElement>());
   const dotsRef = useRef(new Map<string, SVGCircleElement>());
   const kernelRef = useRef<OverlayKernel | null>(null);
+  /**
+   * ★ 2026-11-26 操控性能：容器尺寸缓存（ResizeObserver 维护）。
+   *   内核每 tick 都要宽高；直接 getBoundingClientRect 会在拖拽期反复触发样式/布局计算。
+   *   容器本身是坐标原点，只有尺寸参与投影，所以缓存宽高即可。
+   */
+  const sizeRef = useRef<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      sizeRef.current = { width: r.width, height: r.height };
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   /**
    * 最新 props 快照：内核宿主每帧只从这里读。
@@ -118,7 +136,8 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
   const paintLeads = useCallback((kernel: OverlayKernel) => {
     const el = containerRef.current;
     if (!el || leadsRef.current.size === 0) return;
-    const rect = el.getBoundingClientRect();
+    // ★ 2026-11-26：引线与卡同帧重绘，尺寸取同一份 RO 缓存（此处曾每帧读 DOM，实测 10~23ms/段）
+    const rect = sizeRef.current ?? el.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
     for (const s of liveRef.current.specs) {
       const path = leadsRef.current.get(s.id);
@@ -163,6 +182,7 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
     const host: OverlayHost = {
       getCamera: () => liveRef.current.getCamera(),
       getContainer: () => containerRef.current,
+      getContainerRect: () => sizeRef.current,
       getSpecs: () => liveRef.current.specs,
       getElement: (id) => nodesRef.current.get(id) ?? null,
       getOccluders: () => liveRef.current.getOccluders?.() ?? [],
@@ -213,6 +233,26 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
     );
   }
 
+  /**
+   * ★ 2026-11-26 操控逻辑：滚轮落在卡片上时要能缩放相机。
+   *   卡片是 pointer-events:auto 的兄弟层，滚轮不会命中画布 ⇒ OrbitControls 收不到；
+   *   旧实现只叫醒渲染循环（相机实际不动，探针实测 wheelDelta=0）。这里把滚轮转发给 canvas。
+   */
+  const onWheelForward = (e: React.WheelEvent) => {
+    onGesture?.();
+    const canvas = containerRef.current?.parentElement?.querySelector('canvas') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    canvas.dispatchEvent(new WheelEvent('wheel', {
+      deltaX: e.deltaX,
+      deltaY: e.deltaY,
+      deltaMode: e.deltaMode,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      bubbles: true,
+      cancelable: true,
+    }));
+  };
+
   return (
     <div
       className="ov"
@@ -224,8 +264,10 @@ export function OverlayLayer({ specs, getCamera, getOccluders, maxExpanded, decl
         ['--ov-lead-dash' as string]: `${leaderStyle?.dash ?? 5} ${leaderStyle?.gap ?? 4}`,
       }}
       ref={containerRef}
-      onWheel={onGesture}
-      onPointerDown={onGesture}
+      onWheel={onWheelForward}
+      /* ★ 2026-11-26 操控性能：只保留滚轮唤醒。卡片按下不再叫醒按需渲染 ——
+         卡片拖动只是 DOM 位移，3D 没有任何变化；旧写法每次按下都会持续渲染 300ms，
+         实测卡片拖动期 17 帧「anim」把 Spark 排序深度回读（121ms）带进主线程。 */
     >
       <svg className="ov-leads" aria-hidden="true" focusable="false">
         {leads}

@@ -151,6 +151,9 @@
   bottom: 0;
   left: 0;
   right: 0;
+  /* ★ 2026-11-22：海报占位层（z=3）在卡片内会盖住 overlay，导致标题看海报时消失。
+     叠层必须始终在画布/海报之上，仅底部标题与按钮恢复可点（pointerEvents 由内联控制）。 */
+  z-index: 6;
   padding: 60px 12px 10px;
   background: linear-gradient(
     to top, 

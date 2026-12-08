@@ -296,6 +296,8 @@ export const jaJP = {
     catStreaming: 'ストリーミング',
     catStatic: '静的',
     loadingList: 'モデルリストを読み込み中...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'モデルなし',
     loading: '読み込み中...',
     loadingPercent: '読み込み中... {{progress}}%',

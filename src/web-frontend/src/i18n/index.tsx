@@ -122,10 +122,33 @@ export function I18nProvider({ children, defaultLanguage: _defaultLanguage = 'zh
 }
 
 // Hook: 使用翻译
+/** 双实例警告只打一次（用户实测"提示老是刷屏"，warn 也别反复出） */
+let warnedCtxMiss = false;
+
 export function useTranslation() {
   const context = useContext(I18nContext);
+  // ★ 2026-11-22 双实例兜底：Vite HMR 更新本模块会分裂出两个模块实例
+  //   （URL ?t= 时间戳不同 ⇒ 两份 createContext），跨实例读 context 为 null。
+  //   旧行为直接 throw ⇒ 整个后台渲染崩溃白屏（用户实测"老黑屏崩溃"的直接原因）。
+  //   降级到 localStorage 全局语言态（getLanguage，天然免疫双实例）：
+  //   生产构建单实例永远命中 context，兜底分支不触发、行为零变化。
   if (!context) {
-    throw new Error('useTranslation must be used within I18nProvider');
+    if (!warnedCtxMiss) {
+      console.warn('[i18n] useTranslation 脱离 Provider（HMR 双实例），已降级到全局语言态；硬刷新（Ctrl+F5）可恢复完整切换');
+      warnedCtxMiss = true;
+    }
+    const language = getLanguage();
+    return {
+      language,
+      t: translationsMap[language],
+      setLanguage: (lang: Language) => { localStorage.setItem('language', lang); },
+      toggleLanguage: () => {
+        const codes = Object.keys(LANGUAGES) as Language[];
+        const next = codes[(codes.indexOf(getLanguage()) + 1) % codes.length];
+        localStorage.setItem('language', next);
+        window.location.reload();   // 脱离 React 状态，切换靠刷新生效
+      },
+    } satisfies I18nContextType;
   }
   return context;
 }

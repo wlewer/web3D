@@ -35886,7 +35886,7 @@ class GSplatSogIterator {
 				}
 			}
 			if (s) {
-				if (meta.version === 2) {
+				if (meta.version >= 2) {
 					const sx = scales.codebook[scales_data[i * 4 + 0]];
 					const sy = scales.codebook[scales_data[i * 4 + 1]];
 					const sz = scales.codebook[scales_data[i * 4 + 2]];
@@ -35899,7 +35899,7 @@ class GSplatSogIterator {
 				}
 			}
 			if (c) {
-				if (meta.version === 2) {
+				if (meta.version >= 2) {
 					const r2 = sh0.codebook[sh0_data[i * 4 + 0]];
 					const g = sh0.codebook[sh0_data[i * 4 + 1]];
 					const b = sh0.codebook[sh0_data[i * 4 + 2]];
@@ -35927,7 +35927,7 @@ class GSplatSogIterator {
 				const n = sh_labels_data[i * 4 + 0] + (sh_labels_data[i * 4 + 1] << 8);
 				const u = n % 64 * coeffs;
 				const v = Math.floor(n / 64);
-				if (meta.version === 2) {
+				if (meta.version >= 2) {
 					for (let j = 0; j < 3; ++j) {
 						for (let k = 0; k < coeffs; ++k) {
 							sh[j * 15 + k] = shN.codebook[sh_centroids_data[(u + k) * 4 + j + v * data.sh_centroids.width * 4]];
@@ -36224,7 +36224,7 @@ class GSplatSogData {
 		const device = this.means_l?.device;
 		if (this.destroyed || !device || device._destroyed) return;
 		this._patchCodebooks();
-		if (this.meta.version === 2) {
+		if (this.meta.version >= 2) {
 			this._createCodebookTexture();
 		}
 	}
@@ -36239,7 +36239,7 @@ class GSplatSogResource extends GSplatResourceBase {
 	constructor(device, gsplatData, options = {}) {
 		super(device, gsplatData, options);
 		const { meta, means_l } = gsplatData;
-		const isV2 = meta.version === 2;
+		const isV2 = meta.version >= 2;
 		const hasSH = gsplatData.shBands > 0;
 		if (means_l) {
 			this.streams.textureDimensions.set(means_l.width, means_l.height);
@@ -36304,7 +36304,7 @@ class GSplatSogResource extends GSplatResourceBase {
 			this.parameters.set("means_mins", meta.means.mins);
 			this.parameters.set("means_maxs", meta.means.maxs);
 		}
-		if (meta.version !== 2) {
+		if (!(meta.version >= 2)) {
 			if (meta.scales) {
 				this.parameters.set("scales_mins", meta.scales.mins);
 				this.parameters.set("scales_maxs", meta.scales.maxs);
@@ -36322,7 +36322,7 @@ class GSplatSogResource extends GSplatResourceBase {
 	configureMaterialDefines(defines) {
 		const gsplatData = this.gsplatData;
 		defines.set("SH_BANDS", gsplatData.shBands);
-		if (gsplatData.meta.version === 2) {
+		if (gsplatData.meta.version >= 2) {
 			defines.set("SOG_V2", "");
 		}
 	}
@@ -68956,7 +68956,7 @@ class SogParser {
 	}
 	async loadTextures(url, callback, asset, meta) {
 		const gsplatCentersEnabledAtLoad = this.app.scene?.gsplatCentersEnabled !== false;
-		if (meta.version !== 2) {
+		if (!(meta.version >= 2)) {
 			meta = upgradeMeta(meta);
 		}
 		const { assets } = this.app;
@@ -69210,17 +69210,25 @@ class SogBundleParser {
 					}
 				});
 			});
+			// ★ 2026-11-22 冷启动分段计时（?wbsogt=1 才打印，零行为影响）
+			const _sogT = [performance.now()];
+			const _sogMark = () => _sogT.push(performance.now());
 			const arrayBuffer = await downloadArrayBuffer(url, asset);
+			_sogMark();
 			if (this._shouldAbort(asset, unloaded)) {
 				callback(null, null);
 				return;
 			}
 			const files = parseZipArchive(arrayBuffer);
-			for (const file of files) {
+			// ★ 2026-11-22 并行解压：SOG 包内 means/quats/scales/sh0/shN 是彼此独立的
+			//   deflate 成员，逐个 await 会把 198MB 大包的解压墙钟串起来（车八岭实测
+			//   下载仅 2.9s，点击→首帧却 18s）。并行只改墙钟，产物字节与顺序不变。
+			await Promise.all(files.map(async (file) => {
 				if (file.compression === "deflate") {
 					file.data = await inflate(file.data);
 				}
-			}
+			}));
+			_sogMark();
 			const metaFile = files.find((f) => f.filename === "meta.json");
 			if (!metaFile) {
 				callback("Error: meta.json not found");
@@ -69269,6 +69277,7 @@ class SogBundleParser {
 			}
 			Object.values(textures).forEach((t) => this.app.assets.load(t));
 			await Promise.allSettled(promises);
+			_sogMark();
 			if (this._shouldAbort(asset, unloaded)) {
 				Object.values(textures).forEach((t) => {
 					assets.remove(t);
@@ -69306,6 +69315,7 @@ class SogBundleParser {
 					await data.prepareGpuData();
 				}
 			}
+			_sogMark();
 			if (this._shouldAbort(asset, unloaded)) {
 				data.destroy();
 				callback(null, null);
@@ -69318,6 +69328,11 @@ class SogBundleParser {
 				resource.destroy();
 				callback(null, null);
 				return;
+			}
+			_sogMark();
+			if (typeof location !== 'undefined' && /[?&]wbsogt=1/.test(location.search)) {
+				const d = (i) => Math.round(_sogT[i] - _sogT[0]);
+				console.log(`[sog-timing] download=${d(1)}ms inflate=${d(2) - d(1)}ms textures=${d(3) - d(2)}ms centers=${d(4) - d(3)}ms resource=${d(5) - d(4)}ms total=${d(5)}ms`);
 			}
 			callback(null, resource);
 		} catch (err) {

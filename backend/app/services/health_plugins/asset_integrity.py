@@ -15,6 +15,45 @@ from app.services.platform_health import register_check, Ctx, ROOT, _db
 from ._helpers import asset_rel, asset_issue_for
 
 
+_MESH_SUFFIX = ('.glb', '.gltf', '.obj')
+
+
+def _mesh_magic_issue(name: str, url: str) -> list:
+    """★ 2026-11-25 目录真假校验：文件在不代表能渲染。
+    实例：17MB 的 ZIP（obj+mtl+png）被存成 .glb ⇒ 引擎全黑，但 stat 一切正常。
+    只读前 4 字节（零成本）：.glb 必须是 glTF；.gltf 是 JSON；.obj 不得是 ZIP。"""
+    u = (url or '').strip().split('?')[0]
+    low = u.lower()
+    if not low.endswith(_MESH_SUFFIX):
+        return []
+    from ._helpers import asset_rel  # noqa: WPS433
+    rel = asset_rel(url)
+    if not rel:
+        return []
+    path = ROOT / rel
+    if not path.is_file():
+        return []   # 丢失已由 asset_issue_for 报告
+    try:
+        size = path.stat().st_size
+        with open(path, 'rb') as f:
+            head = f.read(4)
+    except Exception:  # noqa: BLE001
+        return []
+    if size < 1024:
+        return [{"kind": "asset_too_small", "severity": "high", "subject": name,
+                 "detail": f"{rel} 仅 {size} 字节（疑占位/截断文件）"}]
+    if head[:2] == b'PK':
+        return [{"kind": "asset_zip_disguised", "severity": "high", "subject": name,
+                 "detail": f"{rel} 实为 ZIP 包（文件头 PK），装成网格模型后渲染器无法加载 ⇒ 全黑；建议解包后转 GLB/OBJ"}]
+    if low.endswith('.glb') and head != b'glTF':
+        return [{"kind": "asset_bad_magic", "severity": "high", "subject": name,
+                 "detail": f"{rel} 文件头不是 glTF（{head!r}）⇒ 引擎必黑"}]
+    if low.endswith('.gltf') and head[:1] != b'{':
+        return [{"kind": "asset_bad_magic", "severity": "high", "subject": name,
+                 "detail": f"{rel} 文件头不是 JSON（{head!r}）⇒ .gltf 无法解析"}]
+    return []
+
+
 def _is_fine(url: str, skip_suffixes: tuple) -> bool:
     """需要本项核对（非空、非被 lod 覆盖的索引类后缀）。"""
     u = (url or "").strip().lower()
@@ -51,6 +90,7 @@ def check_asset_integrity(ctx: Ctx) -> list:
         # 主资产：.json/.sog 交给 lod_integrity；这里核 .spz/.ply 等
         if _is_fine(r["model_url"], (".json",)):
             out += asset_issue_for(name, "model_url", asset_rel(r["model_url"]), "high")
+            out += _mesh_magic_issue(name, r["model_url"])   # ★ 目录真假（ZIP冒充/截断）
         # stream_url：.json/.sog 交给 lod_integrity
         if _is_fine(r["stream_url"], (".json", ".sog")):
             out += asset_issue_for(name, "stream_url", asset_rel(r["stream_url"]), "high")

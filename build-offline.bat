@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 REM =====================================================================
 REM Web3D offline delivery package build script (run by packager, NOT by customer)
 REM Output: release-offline\ that can be sent to customer (no source, with image tars + frontend dist)
@@ -44,14 +44,14 @@ set "REL_BACKEND=%RELEASE_DIR%\backend"
 set "REL_IMAGES=%REL_BACKEND%\images"
 
 REM -- base image tar source (offline base images you already pulled) --
-set "BASE_IMAGES_SRC=E:\è½¯ä»¶å¼€å‘\Agent-project\docker-image\Web3D-images"
+set "BASE_IMAGES_SRC=E:\Èí¼þ¿ª·¢\Agent-project\docker-image\Web3D-images"
 REM optional: build training backend (requires web3d-opensplat:cpu loaded)
 set "BUILD_TRAINING=1"
 REM optional: skip frontend build (set 1 for backend-only iteration, uses existing dist)
 set "SKIP_FRONTEND_BUILD=0"
-REM optional: åˆå§‹åŒ–æ•°æ®æ¥æºï¼ˆå›ºå®šç”¨ 34 ç²¾é€‰ç§å­ï¼Œç”± scripts/build_seed_dataset.py ç”Ÿæˆï¼‰ã€‚
-REM   ç§å­åº“å”¯ä¸€å¯ä¿¡æº = backend/seed/web3d.dbï¼ˆä»… 34 ä¸ªç²¾é€‰æ¨¡åž‹ + å¯¹åº”æµ·æŠ¥ï¼‰ã€‚
-REM   å·²ç§»é™¤ã€Œæ•´åº“å¼€å‘æ•°æ®å›žå¡«ã€é€‰é¡¹â€”â€”é¿å…æŠŠå…¨éƒ¨ 134 ä¸ªæ¨¡åž‹å¸¦ç»™å®¢æˆ·ï¼ˆè§ Step 5b å®ˆå«ï¼‰ã€‚
+REM optional: ³õÊ¼»¯Êý¾ÝÀ´Ô´£¨¹Ì¶¨ÓÃ 34 ¾«Ñ¡ÖÖ×Ó£¬ÓÉ scripts/build_seed_dataset.py Éú³É£©¡£
+REM   ÖÖ×Ó¿âÎ¨Ò»¿ÉÐÅÔ´ = backend/seed/web3d.db£¨½ö 34 ¸ö¾«Ñ¡Ä£ÐÍ + ¶ÔÓ¦º£±¨£©¡£
+REM   ÒÑÒÆ³ý¡¸Õû¿â¿ª·¢Êý¾Ý»ØÌî¡¹Ñ¡Ïî¡ª¡ª±ÜÃâ°ÑÈ«²¿ 134 ¸öÄ£ÐÍ´ø¸ø¿Í»§£¨¼û Step 5b ÊØÎÀ£©¡£
 set "SEED_DEV_DATA=0"
 
 REM -- precheck --
@@ -180,31 +180,31 @@ copy /Y "%BACKEND_DIR%\docker-compose.offline.yml" "%REL_BACKEND%\" >nul
 if exist "%BACKEND_DIR%\database" xcopy /E /I /Y "%BACKEND_DIR%\database" "%REL_BACKEND%\database" >nul
 if exist "%BACKEND_DIR%\nginx" xcopy /E /I /Y "%BACKEND_DIR%\nginx" "%REL_BACKEND%\nginx" >nul
 if not exist "%REL_BACKEND%\nginx\ssl" mkdir "%REL_BACKEND%\nginx\ssl"
-REM 3D å¼•æ“Žé™æ€èµ„æºï¼ˆsupersplat-viewer26 / supersplat-sog / twin-viewer ç­‰ï¼‰â€”â€”ç¼ºå¤±ä¼šå¯¼è‡´ showcase æ¨¡åž‹é»‘å±(404)
+REM 3D ÒýÇæ¾²Ì¬×ÊÔ´£¨supersplat-viewer26 / supersplat-sog / twin-viewer µÈ£©¡ª¡ªÈ±Ê§»áµ¼ÖÂ showcase Ä£ÐÍºÚÆÁ(404)
 if exist "%BACKEND_DIR%\static" xcopy /E /I /Y "%BACKEND_DIR%\static" "%REL_BACKEND%\static" >nul
 REM runtime mount dirs (empty)
 if not exist "%REL_BACKEND%\uploads" mkdir "%REL_BACKEND%\uploads"
 if not exist "%REL_BACKEND%\models"  mkdir "%REL_BACKEND%\models"
 if not exist "%REL_BACKEND%\logs"    mkdir "%REL_BACKEND%\logs"
-REM -- 5b. å¼€ç®±å³ç”¨ç§å­æ•°æ®ï¼ˆAUTO_MIGRATE_SEEDï¼‰--
-REM   â˜… å”¯ä¸€å¯ä¿¡æºï¼šscripts/build_seed_dataset.py ç”Ÿæˆçš„ backend/seed/web3d.dbï¼ˆä»… 34 ç²¾é€‰ï¼‰â˜…
-REM   â˜… è¡¨ç»“æž„ç”±å¼€å‘æ€ SQLAlchemy/Alembic è¿ç§»ç”Ÿæˆï¼›åˆå§‹åŒ–æ•°æ®ä»…æ¥è‡ª 34 ç²¾é€‰ç§å­ï¼Œ
-REM     ç»ä¸ä½¿ç”¨æ•´åº“å¼€å‘æ•°æ®ï¼ˆ>50 æ¡å³è§†ä¸ºå¼‚å¸¸å¹¶ä¸­æ­¢æ‰“åŒ…ï¼‰â˜…
+REM -- 5b. ¿ªÏä¼´ÓÃÖÖ×ÓÊý¾Ý£¨AUTO_MIGRATE_SEED£©--
+REM   ¡ï Î¨Ò»¿ÉÐÅÔ´£ºscripts/build_seed_dataset.py Éú³ÉµÄ backend/seed/web3d.db£¨½ö 34 ¾«Ñ¡£©¡ï
+REM   ¡ï ±í½á¹¹ÓÉ¿ª·¢Ì¬ SQLAlchemy/Alembic Ç¨ÒÆÉú³É£»³õÊ¼»¯Êý¾Ý½öÀ´×Ô 34 ¾«Ñ¡ÖÖ×Ó£¬
+REM     ¾ø²»Ê¹ÓÃÕû¿â¿ª·¢Êý¾Ý£¨>50 Ìõ¼´ÊÓÎªÒì³£²¢ÖÐÖ¹´ò°ü£©¡ï
 set "SEED_COUNT=0"
 if exist "%BACKEND_DIR%\seed\web3d.db" (
   for /f "tokens=*" %%c in ('python -c "import sqlite3;print(sqlite3.connect(r'%BACKEND_DIR%\seed\web3d.db').execute('SELECT COUNT(*) FROM models_3d').fetchone()[0])" 2^>nul') do set "SEED_COUNT=%%c"
 )
 if %SEED_COUNT% GTR 50 (
-  echo [ERROR] ç§å­åº“ %BACKEND_DIR%\seed\web3d.db å« %SEED_COUNT% æ¡æ¨¡åž‹ï¼Œç–‘ä¼¼æ•´åº“å¼€å‘æ•°æ®ï¼ˆåº”ä»… 34 ç²¾é€‰ï¼‰ã€‚
-  echo [ERROR] è¯·å…ˆè¿è¡Œï¼š python scripts/build_seed_dataset.py
+  echo [ERROR] ÖÖ×Ó¿â %BACKEND_DIR%\seed\web3d.db º¬ %SEED_COUNT% ÌõÄ£ÐÍ£¬ÒÉËÆÕû¿â¿ª·¢Êý¾Ý£¨Ó¦½ö 34 ¾«Ñ¡£©¡£
+  echo [ERROR] ÇëÏÈÔËÐÐ£º python scripts/build_seed_dataset.py
   pause & exit /b 1
 )
 if %SEED_COUNT% GTR 0 (
   if not exist "%REL_BACKEND%\seed" mkdir "%REL_BACKEND%\seed"
   copy /Y "%BACKEND_DIR%\seed\web3d.db" "%REL_BACKEND%\seed\web3d.db" >nul
-  echo [INFO] å·²æ‰“åŒ…ç²¾é€‰ç§å­ backend/seed/web3d.db ^(%SEED_COUNT% ä¸ªç²¾é€‰æ¨¡åž‹ï¼Œå®¢æˆ·å¯åŠ¨å³è‡ªåŠ¨åŒæ­¥^)
+  echo [INFO] ÒÑ´ò°ü¾«Ñ¡ÖÖ×Ó backend/seed/web3d.db ^(%SEED_COUNT% ¸ö¾«Ñ¡Ä£ÐÍ£¬¿Í»§Æô¶¯¼´×Ô¶¯Í¬²½^)
 ) else (
-  echo [ERROR] æœªæ‰¾åˆ°ç²¾é€‰ç§å­ %BACKEND_DIR%\seed\web3d.dbï¼Œè¯·å…ˆè¿è¡Œ build_seed_dataset.py ç”Ÿæˆ 34 ç²¾é€‰ã€‚
+  echo [ERROR] Î´ÕÒµ½¾«Ñ¡ÖÖ×Ó %BACKEND_DIR%\seed\web3d.db£¬ÇëÏÈÔËÐÐ build_seed_dataset.py Éú³É 34 ¾«Ñ¡¡£
   pause & exit /b 1
 )
 REM copy frontend dist
@@ -212,6 +212,7 @@ if not exist "%RELEASE_DIR%\src\web-frontend" mkdir "%RELEASE_DIR%\src\web-front
 xcopy /E /I /Y "%DIST_DIR%" "%RELEASE_DIR%\src\web-frontend\dist" >nul
 REM copy deploy scripts (customer uses)
 copy /Y "%PROJECT_ROOT%\deploy.bat" "%RELEASE_DIR%\" >nul
+copy /Y "%PROJECT_ROOT%\½â³ýËø¶¨.bat" "%RELEASE_DIR%\" >nul
 copy /Y "%PROJECT_ROOT%\deploy.sh" "%RELEASE_DIR%\" >nul
 
 echo.

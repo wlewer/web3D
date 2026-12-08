@@ -808,7 +808,16 @@ export const Base3DViewer = forwardRef<Base3DViewerRef, Base3DViewerProps>(({
       //   （父组件内联箭头）⇒ 父组件任意重渲染都会清掉用户的轨道目标，
       //   单击改方位/双击聚焦/平移视角全部 ~200ms 内被打回原点（运行时栈取证 served:398）。
       //   首挂 prev='orbit' 不归零：新 controls 的 target 本就是原点，行为不变。
-      if (prevMode !== 'orbit') oc.target.set(0, 0, 0);
+      // ★ 2026-11-28：切回环绕不得改机位/朝向。旧实现 target 砸回原点
+      //   ⇒ fly 的当前视线被强行拉向模型中心，用户看到“只是切模式，镜头动了”。
+      //   这里沿当前视线取枢轴（距离沿用相机到旧 target 的半径），位置/朝向保持。
+      if (prevMode !== 'orbit' && cameraRef.current) {
+        const cam = cameraRef.current;
+        const radius = Math.max(0.001, cam.position.distanceTo(oc.target));
+        const dir = new THREE.Vector3();
+        cam.getWorldDirection(dir);
+        oc.target.copy(cam.position).addScaledVector(dir, radius);
+      }
       oc.update();
     } else if (cameraModeProp === 'fly') {
       // 飞行模式：点击即飞 + 轻量 WASD

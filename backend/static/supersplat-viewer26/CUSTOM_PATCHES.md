@@ -565,3 +565,354 @@ hit = 相机 + 射线 * t;                 // ⇒ 命中点 == 相机自身 ⇒ 
 
 **铁律**：闸门阈值 `0.35 / 0.4 / 2.5` 是被两条实测数据夹出来的（1.116 必须不动、4.0 必须动），
 调整前必须同时复核这两端，禁止只调一头。
+
+---
+
+### 改动 14：单击对焦回归官方语义「碰撞 → splat 表面 → AABB 兜底」，并修法线类型崩溃（★ 2026-11-15）
+
+**文件**：`mods/m12-entry.js`（doPick 拾取链 + `normalToVec3`）；`index.html`（`m12-entry.js?_cb=20261115c`）；父页 `ShowcasePage.tsx`（`VIEWER_VERSION=20261115c`）
+
+**症状（用户实锤，园博园花园系列）**：后台上传向导第 2 步预览里，白色"光圈"一直悬在空中，怎么点都进不到房子里面，
+没法围绕室内中心环绕；重拍/换机位都无效。
+
+**官方语义（来自纯官方 `backend/static/supersplat-viewer/index.js` 同段代码）**：
+单击对焦 = `collision.queryRay`（有碰撞体）→ `picker.pickSurface`（splat 表面）→ 命中点即轨道枢纽；
+**没有 AABB 兜底**（没命中就什么都不动）。
+
+**我们的偏差（共 3 处，叠加成"永远悬空"）**：
+1. `doPick(fast)` 里 `if (!fast && picker…)` ⇒ 导航型单击**直接跳过 splat 拾取**，只剩 AABB；
+2. AABB slab 兜底取"盒**入射面**"（相机在盒外时 `t=tmin`）⇒ 目标点落在场景外层空气里，每次点击都停在同一张隐形墙上；
+3. `worldNormalToLocal()` 返回**数组**，`m09.setTarget` 却调 `normal.clone()` ⇒ 一旦走到精准拾取就抛
+   `TypeError: normal.clone is not a function`，`orbitTarget:set` 整条中断（光圈纹丝不动）。
+
+**修复**：
+- 顺序对齐官方：`collision.queryRay` → `pickSurface`（fast 450ms / 精确 1200ms 竞速）→ AABB；
+  无碰撞体时在射线计算前先做 splat 拾取（省一次射线）；
+- AABB 兜底深度由"入射面"改为"射线与**内容中心**最近点（夹在盒内）"——即使兜底也落进场景内部；
+- `normalToVec3()`：内部事件消费的法线统一转 `Vec3`（`postMessage` 仍发数组，父页协议不变）；
+- 冷建树保护：首调 >2500ms 记 `window.__wbPickSlow`，本会话导航改走 AABB 内容中心，避免每次点击卡死。
+
+**实测（同一模型 园博园加拿大月亮花园，1000 万点，同一屏幕点）**：
+```
+旧 fast（AABB） : pos(3.22, 1.58, 3.57)  normal(0.67,0.33,0.67) ← 轴向=盒面
+新 fast（splat）: pos(4.25, 2.09, 4.59)  normal(0.49,0.09,0.87) ← 真实表面
+单击日志        : [m08] 已 fire orbitTarget:set + pick ⇒ 4.21 3.31 4.55（无 pageerror）
+首点延迟        : 1699ms（冷建树）→ 413ms（树热）
+```
+
+**已知未验**：碰撞体模型（本项目仅 3 个）的 `collision → pickSurface` 先后顺序未逐一实点；
+碰撞分支代码与原官方一致，属于"顺序还原"而非新逻辑。
+
+**铁律**：
+- 拾取链顺序不可再改回 `!fast` 跳过 splat（这就是"光圈悬空"的复发点）；
+- 内部事件（`orbitTarget:set`/`navTarget:set`）传递的法线**必须是 Vec3**，数组只允许出现在 `postMessage` 里；
+- 若将来恢复"预热拾取树"，必须按点数阈值限流（`__wbPickWarm` 曾因超大模型卡死被移除）；
+- 改完 m12 必须同时 bump `index.html` 的 `_cb` 与父页 `VIEWER_VERSION`，否则浏览器吃旧缓存，看起来"没修好"。
+
+**回归闸门**：`npm run guard:viewer-pick`（静态断言：表面优先 / 法线 Vec3 / AABB 内容中心 / 版本戳一致）
++ `node scripts/smoke-viewer-pick.mjs`（运行期：`/showcase` 点击必须出现 `已 fire orbitTarget:set` 且无 clone 崩溃）。
+改 m12 后两个都跑一遍再提交。
+
+---
+
+### 改动 15：单击对焦 = 对准 + 自动推进一档（★ 2026-11-19，用户选定）
+
+**文件**：`mods/m06-camera-mgr.js`（`events.on('pick')` 的 280ms 缓动）；`mods/m08-navigation.js`（双击传 `noDolly`）；
+`index.html`（m06/m12 `_cb=20261119a`）；父页 `ShowcasePage.tsx`（`VIEWER_VERSION=20261119a`）。
+
+**背景**：官方语义单击只把环绕中心落到点击点，**相机不动** ⇒ 用户反馈"光圈到了但镜头还在原处，
+根本进不到房子深处"。用户拍板改为：**单击沿视线自动推进 40%（最少留 0.2m），枢轴仍落在点击点**。
+
+**实现**：pick 缓动里把相机位置也插值——`p2 = target − u·dist2`（`u` = 相机→目标的单位向量，
+`dist2 = max(0.2, dist×0.6)`，且不超过 dist），`distance` 同步到 `dist2`。
+
+**双击语义（2026-11-19 二次核对官方源码后修正）**：官方 `_onInputEvent` 是
+「fly ⇒ 转 orbit 对准；**orbit/walk ⇒ 切 fly + navigateTo 飞过去**」。此前我们写成"orbit/fly 都只对准"
+与官方相反（遗漏），已按官方还原；同时单击改为延迟 230ms 执行、dblclick 时 `clearTimeout`，
+避免双击先触发两次"单击推进"再飞。
+
+**实测（园博园文莱花园，GPU 浏览器，读 `__wbGlobal().camera.position`）**：
+```
+before (85.46,41.03,94.57)  target (11.53,9.97,20.75)  d=108.997
+after  (55.89,28.61,65.04)                             d=65.399   ratio=0.600
+三连点：65.34 → 39.14 → 23.56（每档 0.60×）
+双击位移 = 0.000（noDolly 生效）
+（三点与 target 共线：各轴 0.400 插值 ⇒ 枢轴始终在点击点）
+```
+
+**铁律**：单击才有推进；双击必须保持 0 位移；`dist2` 的下限 0.2m 不得取消（近距离防贴脸）；
+改 m06/m08/m12 后 `_cb` 与 `VIEWER_VERSION` 三处必须同版本（`npm run guard:viewer-pick` 会拦）。
+
+### 改动 15 补记：双击 = 官方「切 fly 飞近」，单击延迟规避双推进（2026-11-19）
+
+**文件**：`mods/m08-navigation.js`；`index.html`（m06/m08/m12 `_cb=20261119b`）；父页 `VIEWER_VERSION=20261119b`
+
+**官方对照（backend/static/supersplat-viewer/index.js `_onInputEvent`）**：
+```
+fly          → fire pick + orbitTarget:set（pick 把模式切回 orbit）
+orbit / walk → state.cameraMode='fly' + fire navigateTo(...)   ← 这才是官方"进到深处"的手势
+```
+**实测（园博园文莱花园，GPU 浏览器）**：
+```
+单击：orbit，ratio=0.600（85.5,41,94.6 → 55.9,28.6,65.1）
+双击：orbit → fly → fly；0.6s 位移 0.74m、2.2s 位移 7.02m（持续飞行，未发生 0.6 倍推进）
+```
+**铁律**：双击必须切 fly 并 navigateTo；单击对焦必须延迟 ≥200ms 且 dblclick 取消；`noDolly` 只用于
+fly→orbit 与双击路径，**不能**影响单击的推进。
+
+---
+
+### 改动 16：截图前等待「对焦/推进」落定——修「海报正常、重进却是萎缩一团」（★ 2026-11-19）
+
+**症状（用户实锤）**：海报看着正常、DB 里 `camera_params` 也有值，重新打开模型却是糊成一团。
+
+**根因（实测复现，园博园文莱花园）**：用户"点一下调好视角、马上按保存"时，单击对焦是**异步**的：
+延迟 230ms → 拾取（最长 1.2s）→ 280ms 缓动。截图流程 `handleCapture()` 在这之前就同步读了
+`captureCameraState()`，随后 `captureFrame()` 渲染的却是**落定后**的相机 ⇒
+**海报与 camera_params 不同源**，重开自然对不上（实测旧机位 d=125.58 vs 落定 d=55.30）。
+叠加 restore 侧把 d=1.58 的坏机位当成合法值使用，就出现"萎缩一团"。
+
+**修复**：
+1. m08 增加 `window.__wbFocusPending`（覆盖"延迟 + 拾取"整段，`finally` 清除）；双击取消时同步清除；
+2. m06 在缓动期间置 `window.__wbFocusAnimating`（`finish`/取消时清除）；
+3. m12 `handleCapture()` 在读取快照前等待二者落定（上限 2600ms），保证**快照 = 渲染帧**。
+
+**实测（真机 5173 + 真保存接口拦截，不写库）**：
+```
+修前：POSTed (85.54,39.65,84.82) d=125.58 ｜ 引擎 (60.86,27.30,60.38) ｜ Δ=36.863m  ← 不同源
+修后：POSTed (60.86,27.30,60.38) d=55.30   ｜ 引擎 (60.86,27.30,60.38) ｜ Δ=0.000m   ← 同源
+```
+
+**铁律**：任何"截图 + 机位"落库必须等 `__wbFocusPending/__wbFocusAnimating` 归零；
+新增异步相机改动（缓动/飞行/对齐）都要登记这两个标志，否则会再次出现海报与机位不同源。
+
+---
+
+### 改动 17：回滚「单击自动推进」——无碰撞必然穿模（★ 2026-11-19）
+
+**结论先行**：官方单击 = **只对准，相机位置不动**；要"走进去"只有两条官方通道：
+① 滚轮朝枢轴 dolly；② 双击（orbit/walk → 切 fly + navigateTo，飞行器自带到达停距；
+walk 模式还有碰撞体，不会穿墙）。
+
+**为什么回滚**：改动 15 的"单击推进 40%"没有碰撞信息，只是沿视线插值相机位置。
+实测用户连点几次后镜头会**穿过模型跑到外面/底部**（无碰撞的 spline 场景尤其明显），
+这正是"点击直接击穿模型"的来源。
+
+**改动**：`m06-camera-mgr.js` pick 处理恢复官方语义（只写 angles/distance，不写 position）；
+`m08-navigation.js` 移除 `noDolly` 传参；保留 `__wbFocusPending/__wbFocusAnimating`（截图同源仍需要）；
+版本戳 m06/m08/m12 + `VIEWER_VERSION = 20261119e`。
+
+**实测（真机 5173，园博园文莱花园）**：
+```
+连点 5 次：moved = 0.000 / 0.000 / 0.000 / 0.000 / 0.000（相机位置不变，无击穿）
+单击后立刻保存：POSTed == 引擎，Δ=0.000m（海报/机位仍同源）
+双击：mode orbit → fly，2.5s 内位移 5.5m（官方飞近生效）
+```
+
+**铁律**：单击禁止改相机位置（guard 已加断言：m06 出现 DIST_STEP / p2x 即失败）。
+"进入场景深处"只能走滚轮 / 双击飞近 / 步行模式，不得再自研"点击位移"。
+
+### 改动 18：LOD「撤海报即黑屏」真因修复 + 环绕双击保持环绕 + 拾取真值验收（★ 2026-11-19）
+
+**用户现象**：拍照保存后重进模型，海报撤掉后画布**黑一段**（截图里 L1~L4 徽章下全黑）；
+另：环绕模式下双击应仍是环绕工具（只有飞行模式双击才切回环绕）。
+
+**黑屏真因（探针实锤，园博园文莱花园 390MB / 1284 节点）**：
+```
+t=8.5s  粗层早揭闩锁（真完成 1 瓦片）→ 撤海报
+t=8.5s  画布采样 lit=0.000 → 暂缓
+t=9.3s  通过闸门撤海报，lit=0.22（画布已有完整内容）
+t=10.1  lit 立刻掉回 0，持续到 t≈16s（截图 luma 0.1）
+t≈27s   才回到 luma 95
+```
+- ① `revealNow()` 里的 `replay()` 把 `STATE.progress` 归零 ⇒ 四层从 L1 微尘重建，
+  **演出自己把已经出好的画面清空了**；
+- ② `STATE.coarseReady = true` 与 `fast-reveal` 内联淡出都发生在闸门之前 ⇒ 父页
+  `startOctreeReadyPoll` 一读到 coarseReady 就直接揭海报，绕过了任何内容判据；
+- ③ 父页 LOD 兜底 `POSTER_SETTLE_MAX_MS=12s` 无「下载活跃顺延」，会在 1 瓦片时强揭。
+
+**修复（m27-wb-octree-fx.js）**：
+1. 新增**画布像素闸门** `sampleLitNow()`：rAF 内读回画布中心 128×64，统计非黑占比；
+   WebGL 用 `gl.readPixels`，WebGPU（本仓默认）用 `copyTextureToBuffer + mapAsync`
+   （bgra8unorm，实测与截图亮度同步：0 / 0.168 / 0.25）。<1% ⇒ 暂缓，300ms 重试。
+   ⚠️ 不能用 `app.once('frameend')` 采样：那时 swapchain 已 present，
+   `getCurrentTexture()` 拿到新纹理 ⇒ 恒读回 0。
+2. `revealNow()` 通过闸门后才：`STATE.coarseReady = true` → 内联淡出父页海报 →
+   `replay()`。三处闩锁（早揭 / 直接闩锁 / 20s 钩子兜底）统一收敛到 revealNow。
+3. showcase 首次揭幕**不跑 `replay()`**（`_hasPoster && _isLodContent`）：消费者是"看模型"，
+   不需要"从尘到实"的演出；`STATE.progress` 初值=1 ⇒ 满态直出。图案面板切换/手动重播不变。
+4. 不可测（读回异常）25s 后放行、60s 硬上限必揭——不会把旧行为改成永久挡海报。
+
+**ShowcasePage.tsx**：LOD 分支兜底 12s → `armLodSettle(45000)`，且 `loadAlive()` 时
+每 15s 顺延（与 hard-max 同口径）。
+
+**m08-navigation.js**：双击按产品口径调整——`orbit` 双击 = 只把枢轴放到点位（`orbitTarget:set`
++ `pick`，不换工具）；`fly` 双击 = 切回环绕并对准；`walk` 双击保留官方「切 fly 走过去」。
+
+**实测（真机 5173 + GPU，版本 20261119f）**：
+```
+撤海报后：luma 立即 72~126（此前 0.1 持续 8s+）
+orbit 单击：mode orbit→orbit，位置 ∞0.00，angles -27.99→-29.87，d 12.46→12.00
+orbit 双击：mode orbit→orbit，位置位移 0.00，d 12.0→10.4（以点位为环绕中心）
+拾取真值（5 个采样点）：pickSurface == doPick 落点，delta 全 0.000，13~127ms
+```
+
+**铁律**：`coarseReady` / 父页海报淡出 / `replay()` 必须全部晚于内容闸门；
+禁止用「N 个瓦片完成」当「画面已出」的判据。
+
+### 改动 19：跳过四层演出的「灰屏 + 彩色硬颗粒」（★ 2026-11-19，用户实锤）
+
+**现象**：加载后画面整体发灰、满屏大块彩色硬颗粒（截图红框内绿/红/蓝块），
+同时模型本体像蒙了一层灰膜。
+
+**根因**：改动 18 让 showcase 首次揭幕跳过 `replay()` 后，`TL.tone / TL.colorMix /
+TL.skelScale` 仍是 `undefined`。主 uniform 推送通道直接
+`clamp01(TL.tone)` / `clamp01(TL.colorMix)` 得 0（`wbColorMix=0` ⇒ 全灰），
+`wbSmooth(undefined, …)` 得 NaN ⇒ `wbDustHard` 全开（彩色硬圆盘）；
+只有 GLSL 回落分支写了 `running` 安全阀，WGSL 主通道没有。
+
+**修复（m27-wb-octree-fx.js）**：
+1. 主通道按 `_runningU` 统一取中性值（未起播 ⇒ p/tone/colorMix/skelScale 全 1）。
+2. 跳过 replay 的分支显式钉终态：`TL.tone=1 / skelScale=1 / colorMix=1`、
+   `STATE.progress=1 / phase='L4'`。
+3. guard 新增断言：m27 出现裸 `m.setParameter('wbTone', clamp01(TL.tone))` 即失败。
+
+**实测**：园博园文莱花园撤海报后 luma 稳定 96（此前灰屏期 luma 在 24~126 抖动），
+截图色彩正常、无硬颗粒。版本戳 20261119g。
+
+**铁律**：「不跑演出」不等于「不初始化」——任何跳过 replay 的路径都必须显式给出终态，
+或依赖 pushUniforms 的中性安全阀；两条至少留一条。
+
+### 改动 20：光圈停留 2s / 尺寸口径 / 官方升级对账（★ 2026-11-19）
+
+**背景**：用户实测官方光圈「点击后约 2 秒消失、贴表面、以点位为中心环绕」，
+并追问拆分 mods 后还能否升级官方代码。
+
+**版本现状（2026-11-19 核对）**：
+- 本地拆分来源：@playcanvas/supersplat-viewer **1.29.0**（npm 本地包 1.29.0）
+- npm 最新：**1.43.3**；引擎 2.20.6 → 2.24.1
+- 结论：官方确有更新，我们**未**盲目跟进（1.29→1.43 期间已有大量产品级补丁）
+
+**改动**：
+1. `m09-pick.js` 新增 `RING_HOLD_MS`（默认 2000ms，可用 `window.__wbRingHoldMs` 覆盖）：
+   `setTarget` 起算 2s 后 `clearTarget`；导航中不抢，`navigateComplete` 仍立即收。
+   ⚠️ 官方 1.29/1.43 的 NavCursor **没有**这个定时器（依赖 clearTarget），属本项目补充。
+2. 光圈尺寸口径**保持官方**：`screenPixelsForRing()` = `walkAllowed ? null : 48px`，
+   即「大场景/可走场景用 0.2m 世界环，小场景用 48px 屏幕环」，不按相机模式区分。
+3. 滚轮速度**已与官方一致**：`wheelSpeed=0.06`、`zoomDamping=0.95`（默认）；
+   额外的 `dampingFactor` 来自后台配置（m06 第 85 行），升级时**不得丢**。
+   缩放范围官方 (0.01,∞)，本地运行期按场景设 `_lo=0.1 / _hi=max(20, 6×half)` 防塌防丢。
+4. `m27-wb-octree-fx.js` 揭幕采样改为「镜头中心辐射」：只读视口正中 256×160
+   （约 17%×19%），**不采四边四角**——周边偶发点不代表用户正看着的画面，
+   用它判定会在中心仍黑时提前揭幕。
+5. 新增 `UPSTREAM_SYNC.md` + `scripts/ops/viewer26-upstream-diff.mjs`：
+   升级四步（对账 → 人工合并 → 回归 → 改版本戳），自动并排 8 个锚点。
+6. guard 新增断言：缺 `RING_HOLD_MS`、按模式判光圈尺寸、采样非 256×160，任一即失败。
+7. `NavCursor.destroy()` 补 `clearTimeout(_ringTimer)`，避免切模型后残留计时回调。
+8. 版本戳升至 **20261119i**。
+
+**实测**：
+```
+光圈：点击后 +1.8s 目标环可见（path inline），+3.0s 已收回（path none）
+揭幕：中心采样在 t=7.0s 读到 lit=0.000 → 暂缓；t=8.8s lit=1 → 揭，撤海报后 luma 96
+对账：8 项锚点中 5 项一致；差异 3 项均为「有意差异」（2s 收回 / orbit 双击 / 运行期 zoomRange）
+```
+
+### 改动 21：四层观感一致性校正 + 观赏性设计入库（★ 2026-11-19）
+
+**本次不做观感优化**（用户要求先理解再评估），只做两件事：
+
+1. **修正真实分叉**：`m15 SKEL_HANDOVER_P=0.60` 与 `m27=0.30` 不一致——
+   两处注释明确要求「同值同改」，否则 quad 与 LOD 的「尘埃→写实」凝结节奏不同
+   （LOD 提前 30% 就开始变实）。m27 统一为 0.60。
+   guard 新增第 10 条断言：两文件数值不等即失败。
+2. **把四层观感拆解入库**：后台新增 `viewer26-l1-l4-visual` 档案——
+   相位/时长/点径/色调/掺色/透明度/密度硬顶/预算台阶 8 项参数，
+   以及 10 条「优化候选（未实施）」分级清单（高/中/低/高成本）。
+
+**四层参数速查（与代码同源）**：
+```
+L1 水位钳 0.35；最短 3s + 数据沉降 800ms；hold 上限 12s；点径 0.05；灰基掺色 35%
+L2 水位 0.35→1（ease=k^0.9）；span=clamp(9s,34s,5s+count/18)
+L3 tone=0.4+0.6·p^1.5；colorMix=0.35+0.65·toneP
+交接 0.60 前纯尘埃，后 40% 用 smoothstep(0.60,0.95) 凝结
+L4 全 1；LOD 相机停稳 700ms 抬预算（核显 4M / 独显 16M，20% 迟滞）
+```
+
+**实测**：SOG 仍走 L1 → L2 → L4（skelScale 0.05→1 / colorMix 0.47→1 / done=true）；
+后台展开行已显示「优化候选」。版本戳 **20261119j**。
+
+### 改动 22：raw SOG 大模型冷启动 + 世界网格自适应（★ 2026-11-22）
+
+**背景**：车八岭 198MB/1500 万点 raw SOG 点击→首帧 18s、海报 27~31s 才撤；
+后端 LOD 仍在转换，前端只能吃单级 SOG。另有上传第二步大场景网格只盖住模型一小块，
+且模型加载完成后网格不重建。
+
+**改动**：
+1. vendor `SogBundleParser`：zip 内成员改 `Promise.all` 并行解压（原先逐个 await）；
+   新增 `?wbsogt=1` 分段日志（download/inflate/textures/centers/resource）。
+2. `m23` denseBox 分位：3×全量 `Float32Array.sort()`（15M×3 约 10s，发生在 poster-lifted
+   之后，把父页 300ms 摘海报计时器饿死）→ 两级直方图（4096+16384、窗口外扩 2 粗桶、O(n)）；
+   含 0.1% 1e6 离群点时相对误差 ≤4e-5。
+3. `m12` 世界网格：半径按世界 AABB 水平半对角线自适应（unit=max(1, foot/160)）；
+   局部盒缓存 + 当前姿态重算（拖动/旋转跟随）；sceneBound 晚到（向导先发 wb:grid）
+   时 400ms 观察后自动重建；淡出起点 ≥0.9×foot。
+4. `UploadWizard` 解码期遮罩：viewer:progress 真实百分比 + 首帧即撤；
+   消息丢失时同源直读 contentFrame/liveSplats 双保险。
+
+**实测**（车八岭 198MB/1500 万点，无 LOD）：
+```
+冷盘：firstCount 15.2→12.1~13.3s，firstFrame 18.0→13.9~16.4s，posterLift 24.9~31→15.6~20.4s
+热缓存分段：download 2.2s / textures 2.0s / centers 1.6s / firstFrame 9.4~9.7s
+?wfbo=0 对照：海报=首帧即揭（证明多出的 ~10s 来自序纹理前段）
+向导：遮罩 0%→…、首帧撤；网格 footprint 0→459m、extent=517m
+```
+版本戳 **20261122q**；guard 新增第 26 条（并行解压/无排序分位/网格姿态重算/自适应）。
+
+### 改动 23：LOD 清晰度——Iris Xe 预算 4M→8M + 拖动回落（★ 2026-11-22）
+
+**现象**：车八岭吊桥清涧（19M 点 / 434MB LOD）画面碎叶颗粒明显、远景糊。
+**实测根因**：不是 LOD 编码；是泼溅预算闸门。Intel Iris Xe 原档 2M 出厂 / 4M 上限，
+可见区只驻留 3.71M 点（源 19%），59% 节点停在最粗档；同镜头 8M 后 live 7.7M、
+可见细层 1743 节点，画面显著清晰；10M 在本次 Iris Xe 上出现 Frame detached（疑似渲染进程回收）。
+
+**改动**：
+1. `m10`：Intel 细分 —— Iris/Arc 上限 8M；UHD/HD/软渲染保持 4M。
+2. `m27`：高预算只在停稳时保留 —— 持续拖动 >600ms 回落到出厂 2M，停稳 700ms 再抬；
+   细层文件已缓存，重抬不产生二次下载尖刺。新增诊断口 `?wblodcap=8/10` 覆盖上限。
+3. 视锥再分配（m27 FQ）保持：屏外节点最粗、屏内按预算升级；本次实测屏内 1620 节点、
+   inSplats 3.71M（4M 档）/ 4.21M（8M 档），屏外仅 0.29M。
+
+**实测**（SCENE=车八岭吊桥清涧，scripts/_probe-lod-fq.mjs）：
+```
+4M（旧）：live 3.90M；levels {L0:1134, L1:371, L2:115, 最粗:2317}
+8M（新）：live 7.80M；levels {L0:1743, L1:2194}；画面明显清晰
+拖动 >600ms：budget 8M → 2M；停稳 2.6s：→ 8M
+10M：Frame was detached（本次 Iris Xe 上不可用）
+```
+版本戳 **20261122u**；guard 第 27 条锁死「Iris/Arc=8M」与「持续拖动回落」。
+**官方对照**：splat-transform 3.12.0 默认 LOD 分块 512K/16m/8K；本模型为 64K/2m/8K（TDR 安全档）⇒ 2297 文件/3937 节点，8M 档收敛约 55s。版本无关：raw=v2、chunk=v3、SH 均 3 带。
+
+### 改动 24：L4 恢复源文件原色——移除后加调色/暗角/颗粒（★ 2026-11-22）
+
+**现象**：北京十三陵水库纪念碑（raw .sog，无 LOD）我方成片比官方 viewer 明显更暗
+（整幅均亮 63.7 vs 122.1）、绿植过饱和（sat 0.379 vs 0.173），天空/水面发灰。
+**根因**：与转换无关（该模型无 LOD）；是 L4 叠加了三层自定义观感：
+1. `m33` inline filter `contrast(1.18) brightness(0.97) saturate(1.10)`；
+2. `index.css` `body.wb-l4::after` 暗角（边缘 rgba(0,0,0,0.26)）+ `::before` 颗粒（overlay 0.06）；
+3. `m34` 覆盖官方 CameraFrame：Bloom0.35/锐化1.0/暗角0.2 + colorEnhance
+   dehaze0.35/vibrance0.35/highlights-0.1（dehaze 把远景雾气压暗）。
+**改动**：
+1. `m33`：`PRESETS.L4 = ''`（清空 inline filter，回落到 CSS none）；L1-L3 揭幕样式保留。
+2. `index.css`：L4 画布 `filter: none`；删除 `body.wb-l4::after` / `::before`，L4 不再有暗角/颗粒覆盖。
+3. `m34`：默认关闭（仅 `?wbpostfx=1` 时启用），保留排障/调档能力；默认严格等于 settings.json 官方档。
+4. `effects_profile.BUILTIN_PROFILE`：L4 `grade=''`、移除 `postfx`；`ensure_default` 自动刷新未改动的
+   version=1 种子（接口已复核返回 `grade='' / postfx=None`）。
+**实测**（1280×720，DB camera `vfov=38.72` 同机位；scripts/_probe-tone-final.mjs / _probe-tone-official.mjs）：
+```
+修复前：用户我方 63.7 / sat 0.379   vs 官方源文件 122.1 / sat 0.173
+修复后：我方 L4 113.2 / 0.226       vs 官方 viewer 115.3 / 0.224（亮度比 0.985、饱和差 0.9%）
+L4 DOM：filter=none、grade=''、postfx default-off、::after content=""、::before none
+LOD 真入口（车八岭吊桥清涧）：L4 同上，live 302,377；揭幕 L1-L3 逻辑未改
+```
+版本戳 **20261122v**；guard 通过（m12 `_cb`=父页 `VIEWER_VERSION`=v）。

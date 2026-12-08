@@ -296,6 +296,8 @@ export const deDE = {
     catStreaming: 'Streaming',
     catStatic: 'Statisch',
     loadingList: 'Modellliste wird geladen...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'Noch keine Modelle',
     loading: 'Wird geladen...',
     loadingPercent: '{{progress}}% wird geladen',

@@ -230,6 +230,8 @@ export interface ManifestCard {
   placement: 'world' | 'billboard' | 'screen-edge';
   occlusion: 'none' | 'dim' | 'hide';
   offsetPx?: [number, number];
+  /** ★ 2026-11-26 世界轴偏移（卡片中心 = worldAnchor + 本向量；存在即优先于 offsetPx） */
+  offsetWorld?: [number, number, number];
   /** 距离显隐区间（米），照 Cesium distanceDisplayCondition 语义 */
   distanceDisplay?: [number, number];
   allowOverlap?: boolean;

@@ -15,7 +15,8 @@
  * 复用 NavMenuManagement 的 apiFetch（原生 fetch，避免 axios camelCase 转换打乱后端字段）。
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert, Switch, Tabs } from 'antd';
+import { Button, Space, Tag, Input, Select, InputNumber, Modal, Popconfirm, Tooltip, Alert, Switch, Tabs, Divider } from 'antd';
+import { EffectsProfileDrawer } from '../components/EffectsProfileDrawer';
 import { message } from '@/shared/message';
 import {
   PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
@@ -124,6 +125,23 @@ export default function EngineVersionManagement() {
   const [editing, setEditing] = useState<RenderEngineRecord | null>(null);
   const [form, setForm] = useState<Record<string, any>>({});
   const [entryParams, setEntryParams] = useState<ViewerParams>({});
+  const [fxProfiles, setFxProfiles] = useState<{key:string;name:string;version:number}[]>([]);
+  const [fxDrawerOpen, setFxDrawerOpen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    apiFetch('/system/effects/profiles')
+      .then((d) => { if (alive) setFxProfiles(d?.items || []); })
+      .catch(() => { /* 档案接口不可用不影响引擎管理 */ });
+    return () => { alive = false; };
+  }, []);
+  const fxKey = ((entryParams as any)?.effects?.profile) || 'default';
+  const setFxKey = (k: string) => {
+    setEntryParams({
+      ...(entryParams as any),
+      effects: { ...(((entryParams as any)?.effects) || {}), profile: k },
+    } as ViewerParams);
+  };
+
   const [editTab, setEditTab] = useState('basic');
 
   // 阶段 6：配置快照 / 一键回滚
@@ -739,6 +757,33 @@ export default function EngineVersionManagement() {
                   设置该引擎版本的默认 viewer 参数，可被菜单/模型的局部配置覆盖。
                 </div>
                 <ViewerParamsForm value={entryParams} onChange={setEntryParams} />
+                <Divider orientation="left" style={{ margin: '16px 0 10px', fontSize: 12 }}>L1-L4 视觉特效</Divider>
+                {/* ★ 2026-11-23（用户问「是不是每个引擎都要打开才有效果」）：四层特效只有 viewer26 系
+                    内置 m38/m14/m15/m33 消费；其它引擎（viewer30/sog/spark/threepipe/官方 supersplat）
+                    没有消费端，绑了也不生效。此处按 viewer_path 如实分流，避免"摆了没用的控件"。 */}
+                {/supersplat-viewer26/i.test(String((editing as any)?.viewer_path || '')) ? (
+                  <>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <Select
+                        style={{ flex: 1 }}
+                        value={fxKey}
+                        onChange={setFxKey}
+                        options={(fxProfiles.length ? fxProfiles : [{ key: 'default', name: '内置默认', version: 1 }]).map((p) => ({
+                          value: p.key,
+                          label: `${p.name} (${p.key}@${p.version})`,
+                        }))}
+                      />
+                      <Button icon={<EditOutlined />} onClick={() => setFxDrawerOpen(true)}>{tf('编辑档案')}</Button>
+                    </div>
+                    <div style={{ fontSize: 12, color: '#999', marginTop: 6 }}>
+                      该引擎版本的默认特效档案；可被菜单/模型的局部配置覆盖。未发布时使用内置默认（与现状一致）。
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12, color: '#999' }}>
+                    {tf('该引擎未接入四层特效（仅 viewer26 内置 m38 消费），此处没有可生效的特效配置；菜单/模型的绑定同样只对 viewer26 生效。')}
+                  </div>
+                )}
               </div>
             ),
           },
@@ -857,6 +902,14 @@ export default function EngineVersionManagement() {
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
         record={detailRecord}
+      />
+      <EffectsProfileDrawer
+        open={fxDrawerOpen}
+        profileKey={fxKey}
+        onClose={() => setFxDrawerOpen(false)}
+        onSaved={() => {
+          apiFetch('/system/effects/profiles').then((d) => setFxProfiles(d?.items || [])).catch(() => { /* ignore */ });
+        }}
       />
     </div>
   );

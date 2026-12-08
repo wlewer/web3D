@@ -753,3 +753,19 @@ button {
 /*# sourceMappingURL=index.css.map */
 /* 隐藏嵌入模式顶部三个按钮（annotationNav 分页导航） */
 #annotationNav { display: none !important; }
+
+/* L3 分层观感（2026-11-20）：增强饱和度/亮度让彩色颗粒层跳出来。
+   ★ 2026-11-22：L4 是最终写实帧，不再加任何 filter/暗角/颗粒覆盖，
+   保证成片与官方源文件同色调（旧 L4 的 contrast/brightness 暗角已移除）。 */
+#application-canvas { transition: filter 700ms ease; }
+body.wb-l3 #application-canvas { filter: saturate(1.45) brightness(1.55) contrast(1.0); }
+body.wb-l4 #application-canvas { filter: none; }
+
+/* L1-L4 四层独立视觉签名（2026-11-20）：
+   L1 冷灰稀疏膜 / L2 中性提亮填充+暗角 / L3 高饱和彩层 / L4 自然色+细颗粒+柔光暗角 */
+body.wb-l1 #application-canvas { filter: grayscale(0.55) brightness(0.95) contrast(1.02); }
+body.wb-l2 #application-canvas { filter: brightness(1.16) contrast(1.06); }
+body.wb-l2::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2;
+  background: radial-gradient(ellipse at 50% 48%, rgba(0,0,0,0) 46%, rgba(0,0,0,0.18) 100%);
+}

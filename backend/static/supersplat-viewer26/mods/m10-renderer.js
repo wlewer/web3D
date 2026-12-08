@@ -638,7 +638,12 @@ class Viewer {
                 } catch (e) { /* 探测失败按 unknown */ }
                 const n = String(name).toLowerCase();
                 if (/intel|iris|uhd graphics|hd graphics|llvmpipe|swiftshader|software/.test(n)) {
-                    info.cls = 'intel'; info.budgetM = 2; info.capM = 4;
+                    info.cls = 'intel'; info.budgetM = 2;
+                    // ★ 2026-11-22 用户实锤「LOD 噪点/不清」：Iris Xe 上 4M 上限只给到源 19M 的 21%
+                    //   （可见区 3.7M），碎叶场景颗粒明显。Iris Xe / Arc 抬到 8M（实测可见区 7.7M，
+                    //   画面显著清晰且无崩溃）；UHD/HD/软渲染维持 4M。m27 仅在停稳后抬升，
+                    //   持续拖动 600ms 会回落到出厂 2M，操作手感不受影响。
+                    info.capM = /iris|arc/i.test(n) ? 8 : 4;
                 } else if (/nvidia|geforce|rtx|gtx|quadro|amd|radeon|apple m\d/.test(n)) {
                     info.cls = 'discrete'; info.budgetM = 4; info.capM = 16;
                 }
@@ -815,9 +820,10 @@ class Viewer {
                                     mode: config.camera.cm ?? 'orbit'
                                 });
                                 console.log('[engine] ✅ restoreCameraState 完成 (简写 snapshot)');
-                                if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
-                                    alignOrbitPivotToScene(this.cameraManager, sceneBound);
-                                }
+                                // ★ 2026-11-28：显式保存镜头不再 alignOrbitPivotToScene。
+                                //   该对齐会在视轴偏离 sceneBound 中心时 cam.look(中心)，
+                                //   把海报镜头直接换朝向（塔山公园实测海报特写→模型跳远）。
+                                //   保存镜头的 position/angles/distance 必须原样尊重。
                             }
                             else if (config.camera.position && config.camera.angles && config.camera.distance) {
                                 // b) 完整 captureCameraState 输出（DB 实际存储格式！）
@@ -827,12 +833,16 @@ class Viewer {
                                     angles: config.camera.angles,
                                     distance: config.camera.distance,
                                     fov: config.camera.fov ?? 60,
+                                    // ★★ 2026-11-21 修复「保存镜头纵向 FOV 丢失」：DB/savedCam 的
+                                    //   `fov` 是**水平**值（hfov:true），真正的纵向 FOV 在 `vfov`
+                                    //   （雅鹿 45.51 vs fov 75）。此前这里只传 fov ⇒
+                                    //   restoreCameraState 的 `vfov ?? fov` 回退成 75°，
+                                    //   构图比海报更广（实测日志 [wb:fov] vfov=75）。
+                                    vfov: (typeof config.camera.vfov === 'number') ? config.camera.vfov : undefined,
                                     mode: config.camera.mode ?? 'orbit'
                                 });
                                 console.log('[engine] ✅ restoreCameraState 完成 (captureCameraState 完整格式)');
-                                if (state.cameraMode === 'orbit' || state.cameraMode === 'fly') {
-                                    alignOrbitPivotToScene(this.cameraManager, sceneBound);
-                                }
+                                // ★ 2026-11-28：同上，显式镜头不做 pivot 对齐（禁止改朝向/机位）。
                             }
                             else if (config.camera.position && config.camera.target) {
                                 // c) 前端 CameraConfig：{position, target, zoom}

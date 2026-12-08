@@ -8,12 +8,12 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert, App as AntApp, Badge, Button, Card, Col, Drawer, Empty, Form, Input, Modal, Popconfirm,
-  Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+  Alert, App as AntApp, Badge, Button, Card, Col, Descriptions, Divider, Drawer, Empty, Form,
+  Input, Modal, Popconfirm, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import {
-  CaretRightOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, PlusOutlined,
-  ReloadOutlined, ThunderboltOutlined,
+  CaretRightOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, InfoCircleOutlined,
+  PlusOutlined, ReloadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { tf } from '@/i18n/dict';
 import { opsApi, type OpsTask, type TaskRun } from './api';
@@ -35,6 +35,72 @@ const CRON_PRESETS = [
   { value: '0 9 * * 1', label: '每周一 09:00' },
 ];
 
+const TASK_HINTS: Record<string, string> = {
+  change_gate_sync: '把本地 .change-gate 变更单/证据同步到后台投影；手动=立即刷新列表；无目录时自动跳过',
+  change_gate_audit: '审计过期证据、必跑失败、范围漂移与提交覆盖；手动=立即重算；只读，不跑代码验证',
+  log_cleanup: '清理 backend/logs 与 outputs 下的旧日志，不碰模型和产物',
+  temp_cleanup: '清理超阈值的临时产物；未达阈值时自动跳过',
+  health_check: '跑平台健康巡检，结果进入「平台健康」；失败由 ops_jobs 监督',
+  tech_radar: '抓取开源技术雷达；按自身 3 天节奏控制，通常仅手动或低频触发',
+};
+
+function cronText(expr?: string): string {
+  const value = String(expr || '').trim();
+  if (!value) return '仅手动';
+  const known: Record<string, string> = {
+    '*/30 * * * *': '每 30 分钟', '0 * * * *': '每小时',
+    '0 3 * * *': '每天 03:00', '0 4 * * *': '每天 04:00',
+    '50 8 * * *': '每天 08:50', '0 9 * * *': '每天 09:00',
+    '0 9 * * 1': '每周一 09:00',
+  };
+  if (known[value]) return known[value];
+  const [mi, hh, dd, mo, wd] = value.split(/\s+/);
+  if (mi?.startsWith('*/')) return `每 ${mi.slice(2)} 分钟`;
+  if (hh === '*' && mi === '0') return '每小时';
+  if (mi === '0' && hh !== '*' && dd === '*' && mo === '*' && (!wd || wd === '*')) {
+    return `每天 ${String(hh).padStart(2, '0')}:00`;
+  }
+  if (dd === '*' && mo === '*' && wd && wd !== '*') {
+    const days: Record<string, string> = { '0': '周日', '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五', '6': '周六' };
+    return `每${days[wd] || `周${wd}`} ${String(hh).padStart(2, '0')}:00`;
+  }
+  return value;
+}
+
+function paramsText(raw?: string): string {
+  if (!raw || raw === '{}') return '默认';
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    const entries = Object.entries(value);
+    if (!entries.length) return '默认';
+    return entries.map(([key, item]) => {
+      if (Array.isArray(item)) return `${key}=${item.join('|')}`;
+      if (item && typeof item === 'object') return `${key}=${JSON.stringify(item)}`;
+      return `${key}=${String(item)}`;
+    }).join(' · ');
+  } catch {
+    return raw;
+  }
+}
+
+function resultText(run?: TaskRun): string {
+  if (!run) return '—';
+  const result = (run.result || null) as Record<string, unknown> | null;
+  if (!result) return run.duration_ms ? `${run.duration_ms}ms` : '—';
+  if (result.skipped) return `跳过：${String(result.reason || '条件未满足')}`;
+  const parts: string[] = [];
+  if (result.checked != null) parts.push(`检查 ${result.checked}`);
+  if (result.inserted != null) parts.push(`新增 ${result.inserted}`);
+  if (result.updated != null) parts.push(`更新 ${result.updated}`);
+  if (result.unchanged != null) parts.push(`未变 ${result.unchanged}`);
+  if (result.clean != null) parts.push(result.clean ? '干净' : '有问题');
+  if (result.removed != null) parts.push(`删除 ${result.removed}`);
+  const coverage = result.coverage as Record<string, unknown> | undefined;
+  if (coverage) parts.push(`覆盖 ${coverage.with_gate}/${coverage.checked}`);
+  if (!parts.length) parts.push(JSON.stringify(result).slice(0, 80));
+  return parts.join(' · ');
+}
+
 export const TaskCenterPage: React.FC = () => {
   const { message, modal } = AntApp.useApp();
   const [loading, setLoading] = useState(false);
@@ -43,6 +109,8 @@ export const TaskCenterPage: React.FC = () => {
   const [sched, setSched] = useState<{ running: boolean; last_tick?: string | null; last_error?: string | null }>({ running: false });
   const [kw, setKw] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [handlerFilter, setHandlerFilter] = useState<string>('');
+  const [recentRuns, setRecentRuns] = useState<TaskRun[]>([]);
 
   // 新增/编辑
   const [editing, setEditing] = useState<OpsTask | null>(null);
@@ -70,6 +138,7 @@ export const TaskCenterPage: React.FC = () => {
       setTasks(t.items || []);
       setHandlers(t.handlers || []);
       setSched(s.scheduler || { running: false });
+      setRecentRuns(s.recent_runs || []);
     } catch { /* 拦截器已提示 */ } finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -170,49 +239,47 @@ export const TaskCenterPage: React.FC = () => {
     if (statusFilter === 'enabled' && !t.enabled) return false;
     if (statusFilter === 'disabled' && t.enabled) return false;
     if (statusFilter === 'failed' && t.last_status !== 'failed') return false;
+    if (handlerFilter && t.handler !== handlerFilter) return false;
     return true;
-  }), [tasks, kw, statusFilter]);
+  }), [tasks, kw, statusFilter, handlerFilter]);
+
+  const latestRuns = useMemo(() => {
+    const map = new Map<string, TaskRun>();
+    for (const run of recentRuns) {
+      if (run.code && !map.has(run.code)) map.set(run.code, run);
+    }
+    return map;
+  }, [recentRuns]);
+
+  const nextRun = useMemo(() => tasks
+    .filter((t) => t.enabled && t.next_run_at)
+    .map((t) => t.next_run_at as string)
+    .sort()[0] || '', [tasks]);
+
+  const failedCount = tasks.filter((t) => t.last_status === 'failed').length;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>{tf('任务管理')}</Typography.Title>
-        <Text type="secondary" style={{ fontSize: 12 }}>
-          {tf('本项目真实的周期任务：日志清理 / 技术雷达 / 临时产物清理 / 平台健康巡检；执行结果由「平台健康」监督')}
-        </Text>
-      </div>
-
-      <Card size="small" styles={{ body: { padding: '10px 12px' } }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Space size={6}>
-            <Badge status={sched.running ? 'processing' : 'default'} />
-            <Text strong>{tf('调度器')}</Text>
-            <Tag color={sched.running ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
-              {sched.running ? tf('运行中') : tf('已停止')}
-            </Tag>
-          </Space>
+      <Card size="small" styles={{ body: { padding: '8px 12px' } }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Tooltip title={sched.last_tick ? `${tf('上次检查')} ${sched.last_tick}` : ''}>
+            <Space size={6}>
+              <Badge status={sched.running ? 'processing' : 'default'} />
+              <Text strong>{tf('任务调度')}</Text>
+              <Tag color={sched.running ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                {sched.running ? tf('运行中') : tf('已停止')}
+              </Tag>
+            </Space>
+          </Tooltip>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {tf('任务')} {tasks.length} · {tf('启用')} {tasks.filter((t) => t.enabled).length}
-            {sched.last_tick ? ` · ${tf('上次检查')} ${sched.last_tick.slice(11, 19)}` : ''}
+            {failedCount > 0 ? ` · ${tf('失败')} ${failedCount}` : ''}
+            {nextRun ? ` · ${tf('下次')} ${nextRun.slice(5, 16)}` : ''}
           </Text>
-          <div style={{ flex: 1 }} />
-          <Button size="small" icon={<ThunderboltOutlined />} disabled={!sched.running} onClick={() => void schedulerToggle(true)}>
-            {tf('启动调度')}
-          </Button>
-          <Button size="small" disabled={sched.running} onClick={() => void schedulerToggle(false)}>
-            {tf('停止调度')}
-          </Button>
-          <Button size="small" icon={<HistoryOutlined />} onClick={() => void openRuns('')}>{tf('执行记录')}</Button>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openForm()}>{tf('新增任务')}</Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>
-        </div>
-      </Card>
-
-      <Card size="small" styles={{ body: { padding: '10px 12px' } }}>
-        <Space wrap size={8}>
-          <Input allowClear placeholder={tf('任务名称 / 编码')} style={{ width: 200 }} value={kw} onChange={(e) => setKw(e.target.value)} />
+          <Divider type="vertical" style={{ margin: 0 }} />
+          <Input allowClear placeholder={tf('任务名称 / 编码')} style={{ width: 160 }} value={kw} onChange={(e) => setKw(e.target.value)} />
           <Select
-            style={{ width: 150 }} placeholder={tf('状态')} allowClear value={statusFilter || undefined}
+            style={{ width: 115 }} placeholder={tf('状态')} allowClear value={statusFilter || undefined}
             onChange={(v) => setStatusFilter(v || '')}
             options={[
               { value: 'enabled', label: tf('启用中') },
@@ -220,8 +287,26 @@ export const TaskCenterPage: React.FC = () => {
               { value: 'failed', label: tf('上次失败') },
             ]}
           />
-          <Button onClick={() => { setKw(''); setStatusFilter(''); }}>{tf('重置')}</Button>
-        </Space>
+          <Select
+            style={{ width: 145 }} placeholder={tf('处理器')} allowClear value={handlerFilter || undefined}
+            onChange={(v) => setHandlerFilter(v || '')}
+            options={handlers.map((h) => ({ value: h.code, label: h.title }))}
+          />
+          <Button onClick={() => { setKw(''); setStatusFilter(''); setHandlerFilter(''); }}>{tf('重置')}</Button>
+          <div style={{ flex: 1 }} />
+          <Space size={6}>
+            {sched.running ? (
+              <Button size="small" onClick={() => void schedulerToggle(false)}>{tf('停止调度')}</Button>
+            ) : (
+              <Button size="small" icon={<ThunderboltOutlined />} onClick={() => void schedulerToggle(true)}>
+                {tf('启动调度')}
+              </Button>
+            )}
+            <Button size="small" icon={<HistoryOutlined />} onClick={() => void openRuns('')}>{tf('执行记录')}</Button>
+            <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openForm()}>{tf('新增任务')}</Button>
+            <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>{tf('刷新')}</Button>
+          </Space>
+        </div>
       </Card>
 
       {!sched.running && (
@@ -232,14 +317,18 @@ export const TaskCenterPage: React.FC = () => {
         {filtered.length === 0 && <Col span={24}><Card size="small"><Empty description={tf('没有匹配的任务')} /></Card></Col>}
         {filtered.map((t) => {
           const st = STATUS_UI[t.last_status || ''] || null;
+          const hint = TASK_HINTS[t.code];
+          const latest = latestRuns.get(t.code);
+          const handlerTitle = handlers.find((h) => h.code === t.handler)?.title || t.handler || '—';
           return (
-            <Col xs={24} sm={12} lg={8} xxl={6} key={t.id}>
+            <Col xs={24} sm={12} lg={8} xxl={8} key={t.id}>
               <Card
                 size="small"
+                style={{ height: '100%' }}
                 title={(
                   <Space size={6}>
                     <Badge status={t.enabled ? 'success' : 'default'} />
-                    <Text strong ellipsis style={{ maxWidth: 150 }}>{t.name}</Text>
+                    <Text strong ellipsis style={{ maxWidth: 170 }}>{t.name}</Text>
                     <Tag color={t.enabled ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
                       {t.enabled ? tf('启用') : tf('已暂停')}
                     </Tag>
@@ -247,20 +336,66 @@ export const TaskCenterPage: React.FC = () => {
                 )}
                 extra={<Text type="secondary" style={{ fontSize: 11 }}>{t.code}</Text>}
               >
-                <div style={{ fontSize: 12, color: '#595959', lineHeight: 2 }}>
-                  <div>{tf('执行计划')}：<Text code style={{ fontSize: 11 }}>{t.cron || tf('仅手动')}</Text></div>
-                  <div>{tf('下次运行')}：{t.next_run_at || '—'}</div>
-                  <div>
-                    {tf('上次')}：{t.last_run_at || '—'} {st && <Tag color={st.color} style={{ marginInlineEnd: 0 }}>{tf(st.text)}</Tag>}
+                {hint && (
+                  <div style={{ display: 'flex', gap: 5, fontSize: 12, color: '#8c8c8c', lineHeight: 1.55, marginBottom: 7 }}>
+                    <InfoCircleOutlined style={{ marginTop: 3, flex: '0 0 auto' }} />
+                    <span>{tf(hint)}</span>
                   </div>
+                )}
+                <Descriptions
+                  size="small"
+                  column={2}
+                  colon={false}
+                  items={[
+                    {
+                      key: 'cron', label: tf('计划'),
+                      children: (
+                        <Space size={4}>
+                          <Tag style={{ margin: 0 }}>{tf(cronText(t.cron))}</Tag>
+                          <Text code style={{ fontSize: 11 }}>{t.cron || tf('手动')}</Text>
+                        </Space>
+                      ),
+                    },
+                    { key: 'handler', label: tf('处理器'), children: <Text style={{ fontSize: 12 }}>{handlerTitle}</Text> },
+                    { key: 'next', label: tf('下次'), children: <Text style={{ fontSize: 12 }}>{t.next_run_at || '—'}</Text> },
+                    {
+                      key: 'last', label: tf('上次'),
+                      children: (
+                        <Space size={4}>
+                          <Text style={{ fontSize: 12 }}>{t.last_run_at || '—'}</Text>
+                          {st && <Tag color={st.color} style={{ marginInlineEnd: 0 }}>{tf(st.text)}</Tag>}
+                        </Space>
+                      ),
+                    },
+                    {
+                      key: 'params', label: tf('参数'), span: 2,
+                      children: (
+                        <Tooltip title={paramsText(t.params)}>
+                          <div style={{ fontSize: 12, color: '#595959', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {paramsText(t.params)}
+                          </div>
+                        </Tooltip>
+                      ),
+                    },
+                    {
+                      key: 'result', label: tf('最近结果'), span: 2,
+                      children: (
+                        <Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: true }}>
+                          {resultText(latest)}
+                        </Text>
+                      ),
+                    },
+                  ]}
+                />
+                <Space size={4} wrap style={{ marginTop: 6 }}>
+                  {!!t.skip_if_running && <Tag color="blue" style={{ margin: 0 }}>{tf('并发跳过')}</Tag>}
+                  <Tag style={{ margin: 0 }}>{tf('最多')} {t.max_instances || 1} {tf('实例')}</Tag>
                   {t.last_error && (
                     <Tooltip title={t.last_error}>
-                      <div style={{ color: '#cf1322', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {t.last_error}
-                      </div>
+                      <Tag color="red" style={{ margin: 0 }}>{tf('有错误')}</Tag>
                     </Tooltip>
                   )}
-                </div>
+                </Space>
                 <Space size={4} style={{ marginTop: 8 }} wrap>
                   <Button size="small" type="link" style={{ padding: 0 }} loading={runningId === t.id}
                     icon={<CaretRightOutlined />} onClick={() => void runNow(t)}>{tf('执行')}</Button>

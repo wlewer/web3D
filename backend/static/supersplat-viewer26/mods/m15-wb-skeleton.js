@@ -59,6 +59,7 @@
             },
             reset: function () { return false; },
             setSkelRatio: function () { return false; },
+            setTierStyle: function () { return null; },
             disable: function () { }
         };
         console.log(TAG + ' ⏸ 未启用（core/reveal 开关未开，桌面端不受影响）');
@@ -144,8 +145,18 @@
                 return hv;
             }
         } catch (e) { /* noop */ }
-        return 0.60;                 // ★ 2026-10-21 定稿（原 0.85）
+        return 0.85;                 // ★ 2026-11-19 四段定稿：0.60 → 0.85（L2/L3 全程保持颗粒，L4 前才凝结）
     })();
+    /** ★★ 2026-11-19 四段语义：L3「上色」起点（填充进度 p）。
+     *  L2（p<0.60）只微增底色，L3（p≥0.60）才把颜色推到全彩；与 SKEL_HANDOVER_P=0.85
+     *  配合，形成「形→量→色→实」四段：L2 填充仍颗粒、L3 上色仍颗粒、L4 才凝结写实。 */
+    var L3_START_P = 0.60;
+    /** L3 起点处的掺色比例（L2 末的“低饱和底色”，不是纯灰）。 */
+    var L3_COLOR_TINT = 1.0;
+    /** ★★ 2026-11-19 四段语义：L3「上色」最短停留（墙钟毫秒，不受 _speed 压缩影响）。
+     *  实测 m18 会把总时长压到 5s，L3 只剩 0.7s ⇒ 用户看不到「彩色」这一步。
+     *  到满水位后若 L3 未待够，停在 L3 尾（仍颗粒 + 全彩）再进 L4。 */
+    var L3_MIN_MS = 1500;
     var _speed = 1;               // ★ 节奏压缩因子（>1 = 快进）。附加 API：不改 demo 曲线，只缩放时间轴
     var _durLocked = false;       // ★ 用户显式定过时长（setDuration）⇒ m18 自动压缩让位
     var _fillSpeed = 0;           // ★★ 2026-10-05：切图案用的**一次性**回填压缩（0=不压缩）。
@@ -203,6 +214,56 @@
         return toneOverride;
     }
 
+    /**
+     * ★★ 2026-11-22 档案驱动：分层观感锚点（m38 从特效档案下发）。
+     *   未提供 = 走内置常量（与历史行为 100% 一致）；提供则只覆盖该字段。
+     *   语义（后台编辑器的提示文字与此同口径）：
+     *     L1.tone      骨架期亮度              默认 1.0
+     *     L1.colorMix  微尘暖调掺色            默认 DUST_COLOR_TINT=0.35
+     *     L2.tone      填充起始暗度            默认 core.FILL_TONE_MIN=0.55
+     *     L2.colorMix  填充起始掺色            默认 0.35
+     *     L3.colorMix  上色终点锚（之后补到 1） 默认 1.0
+     *     L4.tone/colorMix                      默认 1.0 / 1.0
+     *     L4.skelScale 终态点径                默认 0.93（1=完全原尺寸）
+     *   ★ 红线：不给值时不得改变任何数值（默认=现值）。
+     */
+    var tierStyle = { L1: {}, L2: {}, L3: {}, L4: {} };
+
+    function _clampNum(v) {
+        var n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+    }
+    function _sty(key, field, dflt) {
+        var v = tierStyle[key] && tierStyle[key][field];
+        return (typeof v === 'number') ? v : dflt;
+    }
+    function tierStyleSnap() {
+        return {
+            L1: Object.assign({}, tierStyle.L1), L2: Object.assign({}, tierStyle.L2),
+            L3: Object.assign({}, tierStyle.L3), L4: Object.assign({}, tierStyle.L4)
+        };
+    }
+    /** 下发分层锚点；null = 全部恢复内置默认 */
+    function setTierStyle(styles) {
+        if (styles === null) {
+            tierStyle = { L1: {}, L2: {}, L3: {}, L4: {} };
+        } else if (styles && typeof styles === 'object') {
+            ['L1', 'L2', 'L3', 'L4'].forEach(function (k) {
+                var src = styles[k];
+                if (!src || typeof src !== 'object') return;
+                ['tone', 'colorMix', 'skelScale'].forEach(function (f) {
+                    if (!(f in src)) return;
+                    var n = _clampNum(src[f]);
+                    if (n === null) return;
+                    tierStyle[k][f] = n;
+                });
+            });
+        }
+        var snap = tierStyleSnap();
+        console.log(TAG + ' 🎛 分层观感锚点: ' + JSON.stringify(snap));
+        return snap;
+    }
+
     /** 骨架槽位边界：`min(count*ratio, SKEL_MAX)`。与桌面「抽样点数取 min」同口径 */
     function recalcSkelK() {
         if (!st.count) { st.skelK = 0; return; }
@@ -254,6 +315,17 @@
      */
     // ★★ 引擎四层阶段回传父页面（→ chips）：phase 变化时才广播，避免每帧刷消息。
     var _lastWbStage = null;
+    function wbSyncPhaseClass(ph) {
+        try {
+            var b = document.body;
+            if (!b || !b.classList) return;
+            b.classList.toggle('wb-l1', ph === 'L1');
+            b.classList.toggle('wb-l2', ph === 'L2');
+            b.classList.toggle('wb-l3', ph === 'L3');
+            b.classList.toggle('wb-l4', ph === 'L4');
+        } catch (e) { /* ignore */ }
+    }
+
     function postStage() {
         if (st.phase !== _lastWbStage) {
             // ★ postStageRaw 被闸门拦下时【不推进】_lastWbStage——否则 phase 未变，
@@ -336,7 +408,14 @@
      *   真机实测「海报→L1」与「L1→L2」的墙钟，并按2026-10-04 同款截图法
      *   （`_capture-l1l4-full.mjs`）确认 8 帧里 L1 阶段仍可辨认。
      */
-    var L1_MIN_WATCH_MS = 3000;
+    /** ★★ 2026-11-24 用户口径：模型出来就立刻开始显形，不要 3s 空等。
+     *   L1 平台期从 3000ms 压到 600ms（auto 档）；`?wbhold=<ms>` 可调（200~5000）。
+     *   平台期仍是必需的：等首帧内容提交 + 数据沉降，否则会在「数据就绪但未渲染」时提前进 L2。 */
+    var L1_MIN_WATCH_MS = (function () {
+        var m = /[?&]wbhold=(\d+)/.exec(location.search);
+        var v = m ? parseInt(m[1], 10) : 600;
+        return Math.max(200, Math.min(5000, v));
+    })();
     /**
      * ★★ 2026-10-20 面板档位联动（8s/15s/30s）：**只收窄已定档时的 L1 平台**，auto 档恒 3s。
      *   【为什么必须有】旧 setDuration 只压 L2（_speed = base/v），而 L1 平台用的是墙钟
@@ -348,8 +427,11 @@
      */
     var _durTotalMs = 0;          // 0 = auto（未定档，走 m18 自动节奏 + 3s 平台）
     function l1WatchCapMs() {
+        // ★ 2026-11-21 与 m27 同一公式（core.wbL1CapMs）：定档 25%、≤3s、≥800ms
+        var k = (typeof window !== 'undefined') ? window.__wbCore : null;
+        if (k && typeof k.wbL1CapMs === 'function') return k.wbL1CapMs(_durTotalMs);
         return (_durTotalMs > 0)
-            ? Math.max(800, Math.min(L1_MIN_WATCH_MS, _durTotalMs * 0.3))
+            ? Math.max(800, Math.min(L1_MIN_WATCH_MS, _durTotalMs * 0.25))
             : L1_MIN_WATCH_MS;
     }
     function holdCapMs() {
@@ -415,9 +497,80 @@
         }
     }
 
+    // ★ 2026-11-20：首次进入满态直出开关（null=未探测；见 driver() 顶部裁决）。
+    //   手动 replay() 会置 false ⇒ 演出照常从 L1 起跑。
+    var _entryFull = null;
+    var _pendingReplayOpts = null;   // ★ 2026-11-21 非 LOD 正常逻辑：加载中点重播 ⇒ 排队到首帧内容后开演
+    // ★ 2026-11-25 海报期冻结时间轴（用户实锤「进来海报撤掉后整个 L1-L4 没体现」）：
+    //   L1 在内容就绪后立刻起跑，而海报要到首帧 settle 才淡出（车八岭实测 13.5s 起 L1、
+    //   16.8s 才撤海报）⇒ L1 全程被海报盖住，用户只看到 L2 尾巴。
+    //   修法：带海报 + 演出入口时把 t0 每帧推到 now（冻在 L1 起点），收到父页
+    //   `wb:poster-lifted` 再从头起跑；8s 看门狗自动放行，绝不永久冻结。
+    var _posterGateUntil = 0;
+    var _posterGateArmed = null;     // null=未探测（首帧内容时探测一次）
+    /** ?wbentry=1 逃生阀：iframe 自身或父页 URL 都可（同源；父页参数不会被传进 iframe）。 */
+    function _wbEntryForced() {
+        try { if (/[?&]wbentry=1/.test(location.search)) return true; } catch (e) { /* ignore */ }
+        try { if (window.parent !== window && /[?&]wbentry=1/.test(window.parent.location.search)) return true; } catch (e) { /* 跨域忽略 */ }
+        return false;
+    }
+
     function driver() {
         if (!st.count) return 0;
         if (!st.t0) st.t0 = performance.now();
+        // ★ 2026-11-25 海报期冻结（见 _posterGateUntil 注释）：只在「带海报 + 演出入口」生效
+        if (_posterGateArmed === null) {
+            _posterGateArmed = false;
+            try {
+                if (_wbEntryForced()) {
+                    var _hpDom = false;
+                    try { _hpDom = window.parent !== window && !!window.parent.document.querySelector('.sg-modal-poster'); } catch (_e1) { /* 跨域忽略 */ }
+                    if (_hpDom) {
+                        _posterGateUntil = performance.now() + 8000;
+                        console.log(TAG + ' ⏸ 海报期冻结时间轴（等待 wb:poster-lifted）');
+                    }
+                }
+            } catch (_e2) { /* ignore */ }
+        }
+        if (_posterGateUntil) {
+            if (performance.now() < _posterGateUntil) {
+                st.t0 = performance.now();   // 冻在 L1 起点（画面仍是 L1 尘态，海报盖着看不到）
+            } else {
+                _posterGateUntil = 0;
+                console.warn(TAG + ' ⏱ 海报 8s 内未揭除，四层时间轴自动放行');
+            }
+        }
+        // ★★ 2026-11-20 用户裁决（海报→模型必须无缝）：带海报（showcase）首次进入**不再自动演**
+        //   L1→L4。实锤：7M 点 SOG 实测进入后 L1/L2 微尘期 meanLuma 0.4~1.6、持续 12~20s，
+        //   用户看到的就是「海报撤掉即黑屏」；大模型揭幕的观感代价远超观赏收益。
+        //   ⇒ 首帧直接给 L4 中性满态（与引擎原生全量点云几乎同观感），海报撤掉时画布已是完整模型。
+        //   「从尘到实」的演出保留给**手动 replay()**（图案面板 / L1→L4 重播）——那才是用户主动要看的。
+        //   `?wbentry=1` 可强制恢复旧行为（进入即演出），供对照/排障。
+        // ★ 2026-11-23 复测反证：showcase 已在父页显式传 wbentry=1 恢复「进入即演」——
+        //   1.64GB LOD 大模型实测：海报揭掉后 L1 亮度 51.9/覆盖 77%，约 14s 到 L4，**暗窗 0s**
+        //   （旧「12~20s 灰暗」已被首帧闸门+海报首亮交接修掉）。本闸继续保护其它带海报入口，
+        //   父页 `?wbplay=0` 可退回直接 L4。
+        if (_entryFull === null) {
+            try {
+                var _hasPosterCfg = !!(window.sse && window.sse.config && window.sse.config.poster);
+                // 兜底：config 没带 poster 但父页正挂着海报（同源 showcase 弹窗）⇒ 同样按「有海报」处理
+                var _hasPosterDom = false;
+                try { _hasPosterDom = window.parent !== window && !!window.parent.document.querySelector('.sg-modal-poster'); } catch (_e0) { /* 跨域忽略 */ }
+                _entryFull = !_wbEntryForced() && (_hasPosterCfg || _hasPosterDom);
+            } catch (e) { _entryFull = false; }
+        }
+        if (_entryFull) {
+            var _et = _sty('L4', 'tone', 1);
+            var _es = _sty('L4', 'skelScale', 0.93);
+            var _ec = _sty('L4', 'colorMix', 1);
+            st.phase = 'L4';
+            st.tone = _et; st.skelScale = _es; st.colorMix = _ec;
+            st.done = true;
+            wbSyncPhaseClass('L4');   // ★ L4 的 CSS 调色/后处理档（m33/m34）同样要挂上
+            postStage();
+            window.__wbPhase = { revealK: 1, tone: _et, skelScale: _es, colorMix: _ec, phase: 'L4' };
+            return 1;
+        }
         var _now0 = performance.now();
         compensateStall(_now0);
         // ★★ 2026-10-18 #199 修复：切图案「冻结帧写实闪烁」保底。
@@ -431,19 +584,22 @@
             var _hp = st.l1Ms > 0 ? clamp01(_hef / st.spanMs) : 0;
             if (_hel < st.l1Ms) {
                 st.phase = 'L1';
-                st.toneP = 0; st.tone = (toneOverride === null) ? 1 : toneOverride;
-                st.skelScale = SKEL_DUST_SCALE; st.colorMix = DUST_COLOR_TINT;
+                st.toneP = 0; st.tone = (toneOverride === null) ? _sty('L1', 'tone', 1) : toneOverride;
+                st.skelScale = SKEL_DUST_SCALE; st.colorMix = _sty('L1', 'colorMix', DUST_COLOR_TINT);
             } else {
                 st.phase = 'L2';
+                var _hTMin = _sty('L2', 'tone', TONE_MIN);
                 if (toneOverride === null) {
                     st.toneP = Math.pow(_hp, TONE_GAMMA);
-                    st.tone = TONE_MIN + (1 - TONE_MIN) * st.toneP;
+                    st.tone = _hTMin + (1 - _hTMin) * st.toneP;
                 } else {
-                    st.toneP = clamp01((toneOverride - TONE_MIN) / (1 - TONE_MIN));
+                    st.toneP = clamp01((toneOverride - _hTMin) / (1 - _hTMin));
                     st.tone = toneOverride;
                 }
                 st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(_hp);
-                st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * st.toneP;
+                var _hCm0 = _sty('L2', 'colorMix', DUST_COLOR_TINT);
+                var _hCm1 = _sty('L3', 'colorMix', L3_COLOR_TINT);
+                st.colorMix = _hCm0 + (_hCm1 - _hCm0) * st.toneP;
             }
             var _hrk = (_hel < st.l1Ms)
                 ? core.revealEase(1) * st.skelFrac
@@ -463,14 +619,19 @@
         // ★ 注意：dataSettled 带副作用（更新 _lastCount/_lastCountAt）⇒ 放在短路条件里
         //   是**有意的**：只要 hold 条件已由第一个子句成立（heldMs>=3s 就走 else），
         //   就不需要更新沉降状态。放在 if 之前会让它每帧都写模块级变量，无谓且难推理。
+        // ★ 2026-11-24 用户口径：模型出来就立刻开始显形。
+        //   旧条件会一直等到「数据沉降（count 不再增长）」⇒ 流式/大 SOG 实测多等 3s+，
+        //   用户体感就是「模型出来了却停住不动」。现在只等**首帧内容已提交**（contentFrame），
+        //   之后立即进 L2；晚到的数据由 updateCount 继续加密（L4 前补齐）。
         if (!_released && (heldMs < l1WatchCapMs()
-            || (!dataSettled(st.count) && heldMs < holdCapMs()))) {
+            || (!st.contentFrame && heldMs < holdCapMs()))) {
             st.phase = 'L1';
             st.phases.L1 += 1;
+            wbSyncPhaseClass('L1');   // ★ 2026-11-21：L1/L2 也必须挂相位类（此前只有 L3/L4 挂 ⇒ 四层 CSS 永远是 L4）
             st.toneP = 0;
-            st.tone = toneOverride === null ? 1 : toneOverride;
+            st.tone = toneOverride === null ? _sty('L1', 'tone', 1) : toneOverride;
             st.skelScale = SKEL_DUST_SCALE;
-            st.colorMix = DUST_COLOR_TINT;
+            st.colorMix = _sty('L1', 'colorMix', DUST_COLOR_TINT);
             postStage();
             var rh = core.revealEase(1) * st.skelFrac;   // 骨架边界（plateau，cap 后占比）
             window.__wbPhase = { revealK: rh, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
@@ -489,27 +650,31 @@
             //    ★ 微尘剪影：该期高斯收细成尘埃（skelScale=尘埃系数），复用 demo 微尘点云观感
             st.phase = 'L1';
             st.phases.L1 += 1;
+            wbSyncPhaseClass('L1');   // ★ 2026-11-21：L1/L2 也必须挂相位类（此前只有 L3/L4 挂 ⇒ 四层 CSS 永远是 L4）
             st.toneP = 0;
-            st.tone = toneOverride === null ? 1 : toneOverride;
+            st.tone = toneOverride === null ? _sty('L1', 'tone', 1) : toneOverride;
             st.skelScale = SKEL_DUST_SCALE;
-            st.colorMix = DUST_COLOR_TINT;   // ★ 暖调掺色（纯灰 sat2.3 与 demo 31.6 差距大，见常量注释）
+            st.colorMix = _sty('L1', 'colorMix', DUST_COLOR_TINT);   // ★ 暖调掺色（默认 0.35，见常量注释）
             postStage();
             var r1 = core.revealEase(el / st.l1Ms) * st.skelFrac;
             window.__wbPhase = { revealK: r1, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
             return r1;
         }
-        // ── L2 填充期 + L3 色调窗：填充段继续显形，骨架段色调由暗转亮
-        st.phase = 'L2';
-        st.phases.L2 += 1;
+        // ── L2 填充期 / L3 上色期：同一段水位，相位按 L3_START_P 切开
         var ef = el - st.l1Ms;
         var p = clamp01(ef / st.spanMs);
+        st.phase = p >= L3_START_P ? 'L3' : 'L2';
+        wbSyncPhaseClass(st.phase);
+        if (st.phase === 'L3' && !st._l3At) st._l3At = performance.now();
+        st.phases.L2 += 1;
         // ★ 曲线 pow(p, 1.5)：后段发力。线性会把变化均匀摊开 ⇒ 后段每窗口增量不足，
         //   实测被 PSS 阈值卡死（桌面同式，见 pointCloudSkeleton.ts:1443-1447 注释）
+        var _tMin = _sty('L2', 'tone', TONE_MIN);
         if (toneOverride === null) {
             st.toneP = Math.pow(p, TONE_GAMMA);
-            st.tone = TONE_MIN + (1 - TONE_MIN) * st.toneP;
+            st.tone = _tMin + (1 - _tMin) * st.toneP;
         } else {
-            st.toneP = clamp01((toneOverride - TONE_MIN) / (1 - TONE_MIN));
+            st.toneP = clamp01((toneOverride - _tMin) / (1 - _tMin));
             st.tone = toneOverride;
         }
         // ★ 微尘→写实：交接时刻重排（2026-10-19 #颗粒膜，常量 SKEL_HANDOVER_P 处有完整病灶
@@ -517,9 +682,26 @@
         //   末段 15% 快速交接，消除「半大不小团块」的长窗口（旧曲线要穿 ~35% 填充时长）。
         var skp = p < SKEL_HANDOVER_P ? 0 : (p - SKEL_HANDOVER_P) / (1 - SKEL_HANDOVER_P);
         st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * core.revealEase(skp);
-        // ★ 微尘暖调→真实色：colorMix 从 TINT(0.35) 随 toneP 回升 1（L1 已带 35% 真实色相，
-        //   对应 demo 填充期把薄膜基色逐点改写成真实色 liftColor(c)）
-        st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * st.toneP;
+        st.skelScale = Math.min(0.93, st.skelScale);   // L4 保留细颗粒
+        // ★★ 2026-11-19 四段语义：颜色分两段走——
+        //   L2（p<0.60）：0.35→0.45 只微增（保持“单色颗粒”的量感）
+        //   L3（p≥0.60）：0.45→1 真正“上色”（此时点径仍是颗粒，尚未凝结）
+        var _cm0 = _sty('L2', 'colorMix', DUST_COLOR_TINT);
+        var _cm1 = _sty('L3', 'colorMix', L3_COLOR_TINT);
+        st.colorMix = p < L3_START_P
+            ? _cm0 + (_cm1 - _cm0) * (p / L3_START_P)
+            : _cm1 + (1 - _cm1) * ((p - L3_START_P) / (1 - L3_START_P));
+        var _l3Held = st._l3At ? (performance.now() - st._l3At) : L3_MIN_MS;
+        if (p >= 1 && _l3Held < L3_MIN_MS) {
+            // ★ 2026-11-19：水位已满但 L3 未待够 ⇒ 停在 L3 尾（全彩 + 仍颗粒），让「上色」可感知
+            st.phase = 'L3';
+            wbSyncPhaseClass('L3');
+            st.skelScale = SKEL_DUST_SCALE;
+            st.colorMix = _sty('L4', 'colorMix', 1);
+            postStage();
+            window.__wbPhase = { revealK: 1, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: 'L3' };
+            return 1;
+        }
         if (p < 1) {
             postStage();
             var r2 = st.skelFrac + (1 - st.skelFrac) * core.revealEase(p);
@@ -528,10 +710,11 @@
         }
         // ── L4 接管期：显形已满，色调补满（等价于桌面 finishTone() 的收口）
         st.phase = 'L4';
+        wbSyncPhaseClass('L4');
         _fillSpeed = 0;              // ★★ 一次性回填压缩到此为止：终态与未压缩完全等价（红线）
-        st.tone = 1;
-        st.skelScale = 1;
-        st.colorMix = 1;
+        st.tone = _sty('L4', 'tone', 1);
+        st.skelScale = _sty('L4', 'skelScale', 0.93);   // L4 默认保留细颗粒层
+        st.colorMix = _sty('L4', 'colorMix', 1);
         st.done = true;
         postStage();
         window.__wbPhase = { revealK: 1, tone: st.tone, skelScale: st.skelScale, colorMix: st.colorMix, phase: st.phase };
@@ -609,6 +792,11 @@
         _revealPending = false;
         _revealWaitFrame = false;
         st.contentFrame = true;   // 父页同源直查轮询的闸门字段（见 state()）
+        // ★ 2026-11-21：加载期排队的重播 ⇒ 首帧内容已上屏，立刻补演（海报仍在淡出窗口内）
+        if (_pendingReplayOpts) {
+            var _po = _pendingReplayOpts; _pendingReplayOpts = null;
+            try { window.__wbSkeleton.replay(_po); } catch (e) { /* ignore */ }
+        }
         _fastRevealPoster();
     }
     function _fastRevealPoster() {
@@ -771,6 +959,7 @@
             state: function () { return { installed: false, reason: herr }; },
             reset: function () { return false; },
             setSkelRatio: function () { return false; },
+            setTierStyle: function () { return null; },
             disable: function () { }
         };
         return;
@@ -798,11 +987,14 @@
                 //   （不依赖渲染帧）⇒ 验收可以断言「点击瞬间是不是又变回尘埃」，
                 //   而不必去读只在渲染帧里回写的 __wbPhase（软渲染 ≈0.2FPS 下那是个假绿陷阱）。
                 skelScale: st.skelScale, colorMix: st.colorMix,
+                // ★ 2026-11-21 时长真源一并暴露（探针/面板可核账：0=auto；与 m27 durTotalMs 同口径）
+                durTotalMs: _durTotalMs, durLocked: !!_durLocked,
                 el: Math.round(st.el), l1Ms: Math.round(st.l1Ms), spanMs: Math.round(st.spanMs),
                 frames: st.frames, phases: { L1: st.phases.L1, L2: st.phases.L2 },
                 // ★ 2026-10-07 卡顿补偿观测（验收「演出是否被主线程卡顿吃掉」）
                 stalls: st.stalls || 0, stalledMs: st.stalledMs || 0,
-                fillSpeed: +(_fillSpeed > 0 ? _fillSpeed : 0).toFixed(3)   // ★ 验收用：进 L4 必须归 0
+                fillSpeed: +(_fillSpeed > 0 ? _fillSpeed : 0).toFixed(3),   // ★ 验收用：进 L4 必须归 0
+                tierStyle: tierStyleSnap()                                  // ★ 档案下发回读
             };
         },
 
@@ -819,12 +1011,13 @@
         reset: function () {
             st.ready = false; st.done = false; st.t0 = 0;
             st.hold = false; st.holdEl = 0;
-            st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1;
+            st.phase = 'idle'; st.tone = 1; st.toneP = 0; st.colorMix = 1; st._l3At = 0;
             st.count = 0; st.skelK = 0; st.skelScale = 1;
             st.skelFrac = SKEL_RATIO;   // ★ #200：骨架占比边界一并复位（下个模型 recalcSkelK 重算）
             // ★ 2026-10-18：待揭标志与 contentFrame 一并复位——否则切模型时父页轮询
             //   的闸门残留 true，下一个模型会在「数据就绪但未渲染」时被提前揭（黑屏空隙）
             st.contentFrame = false;
+            _pendingReplayOpts = null;   // 换模型不得把上一台的排队重播带过来
             _revealPending = false;
             _revealWaitFrame = false;
             // ★★ 2026-10-06 审计修复（**与本轮撤回的 hold 改动无关，是既有隐患**）：
@@ -843,6 +1036,9 @@
 
         /** 验收/调试：把色调钉在固定值（null = 交还时间轴）。详见 toneOverride 的注释 */
         setToneOverride: function (v) { return setToneOverride(v); },
+        /** ★ 2026-11-22 档案下发：分层观感锚点（null = 全部恢复内置默认） */
+        setTierStyle: function (styles) { return setTierStyle(styles); },
+        tierStyle: function () { return tierStyleSnap(); },
         setSpeed: function (s) { _speed = Math.max(0.1, Math.min(50, Number(s) || 1)); return _speed; },   // ★ m18 节奏压缩
         /**
          * ★★ 2026-10-04 新增：观赏时长（用户需求「四层要有动态观赏价值，别两三秒演完」）。
@@ -957,7 +1153,15 @@
         /** #199 保底：重建失败时解除 hold 钉，使相位回到切图案前的状态（fail-soft）。 */
         endHold: function () { st.hold = false; st.holdEl = 0; st.holdPainted = false; return true; },
         replay: function (opts) {
-            if (!st.count) return false;
+            if (!st.count || !st.contentFrame) {
+                // ★★ 2026-11-21 非 LOD 正常逻辑：模型还没出画面时点重播/选档位不丢请求，
+                //   排队到「首帧内容上屏」后立刻开演（旧实现直接 return false ⇒ 点了没反应）。
+                _pendingReplayOpts = opts || {};
+                console.log(TAG + ' ⏳ 重播排队（count=' + st.count + ' contentFrame=' + (!!st.contentFrame) + '）');
+                return true;
+            }
+            // ★ 2026-11-20：手动重播 = 用户主动要看演出 ⇒ 退出「首进入满态直出」。
+            _entryFull = false;
             // ★★ 2026-10-18 #199：清掉切图案 hold 钉（若有），恢复时间轴推进
             st.hold = false; st.holdEl = 0; st.holdPainted = false;
             // ★ 2026-10-20（审查 P2）：重播会把 t0 重设 ⇒ 此刻按最新 span 重解 _speed
@@ -1030,9 +1234,12 @@
                 var pf = st.spanMs > 0 ? clamp01((startEl - st.l1Ms) / st.spanMs) : 0;
                 var eased = core.revealEase(pf);
                 var toneP = Math.pow(pf, TONE_GAMMA);
+                var _rTMin = _sty('L2', 'tone', TONE_MIN);
+                var _rCm0 = _sty('L2', 'colorMix', DUST_COLOR_TINT);
+                var _rCm1 = _sty('L3', 'colorMix', L3_COLOR_TINT);
                 st.skelScale = SKEL_DUST_SCALE + (1 - SKEL_DUST_SCALE) * eased;
-                st.colorMix = DUST_COLOR_TINT + (1 - DUST_COLOR_TINT) * toneP;
-                st.tone = TONE_MIN + (1 - TONE_MIN) * toneP;
+                st.colorMix = _rCm0 + (_rCm1 - _rCm0) * toneP;
+                st.tone = _rTMin + (1 - _rTMin) * toneP;
                 var rk = startEl < st.l1Ms
                     ? core.revealEase(clamp01(startEl / (st.l1Ms || 1))) * st.skelFrac
                     : st.skelFrac + (1 - st.skelFrac) * eased;
@@ -1106,6 +1313,34 @@
 
         disable: function () { reveal.clearDriver(); st.ready = false; st.done = true; st.tone = 1; }
     };
+
+    // ★ 2026-11-23（用户实锤「/showcase 看不到 L1-L4」）：showcase 全屏是 noui（无图案面板），
+    //   四层演出原本只有面板「时长圆钮」入口 ⇒ 用户够不着。这里开放最小消息通道：
+    //   {type:'wb:replay'} 或 {type:'wb:replay', content:{durationSec:8}} ⇒ setDuration + replay。
+    //   replay() 自带「尚未出画面先排队」语义，父页按钮无需等首帧。只加监听，不改既有行为。
+    try {
+        window.addEventListener('message', function (e) {
+            var d = e && e.data;
+            if (!d || d.type !== 'wb:replay') return;
+            var c = (d.content && typeof d.content === 'object') ? d.content : {};
+            try {
+                var _sec = Number(c.durationSec);
+                if (Number.isFinite(_sec) && _sec > 0) window.__wbSkeleton.setDuration(_sec);
+                window.__wbSkeleton.replay(c);
+            } catch (err) { /* 消息通道失败不影响既有演出 */ }
+        });
+    } catch (err) { /* ignore */ }
+
+    // ★ 2026-11-25 海报揭除 → 四层时间轴从头起跑（与 m14/m27 的擦拭重起表同源）
+    try {
+        window.addEventListener('message', function (e) {
+            if (e && e.data === 'wb:poster-lifted' && _posterGateUntil) {
+                _posterGateUntil = 0;
+                st.t0 = performance.now();
+                console.log(TAG + ' 🎬 海报已揭：L1→L4 时间轴从头起跑');
+            }
+        });
+    } catch (err) { /* ignore */ }
 
     console.log(TAG + ' ✅ 已激活（L1 骨架 ' + (SKEL_RATIO * 100).toFixed(0)
         + '% → L2 填充 + L3 色调「' + TONE_MIN + '→1.0」→ L4 接管）');

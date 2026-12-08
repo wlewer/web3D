@@ -87,7 +87,8 @@ env_path = project_root / '.env'
 if not env_path.exists():
     env_path = Path(__file__).parent.parent.parent / '.env'  # 备用：backend/.env
 
-load_dotenv(env_path, override=True)
+# 不覆盖进程已有的显式环境变量（如 HUNYUAN3D_MODE=cloud）与 backend/.env
+load_dotenv(env_path, override=False)
 logger.info(f"[EXPERIMENTAL] Loaded .env from: {env_path}")
 logger.info(f"[EXPERIMENTAL] HUNYUAN3D_MODE={os.getenv('HUNYUAN3D_MODE', 'NOT SET')}")
 
@@ -1011,13 +1012,16 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
                     else:
                         phase = 'colmap'
 
+        _prev_progress = int(task_data.get('progress') or 0)
         if latest_step <= 0 or total_iters <= 0:
             # ★ COLMAP SfM 阶段：有 PROGRESS 但无 step=，返回 processing + 阶段信息（不返回 None）
             if latest_progress >= 0:
                 enriched = {**task_data}
                 enriched['status'] = 'processing'
                 enriched['phase'] = phase
-                enriched['progress'] = latest_progress
+                # COLMAP 20% → 训练 3/500=0% 不能回退；日志是阶段内百分比，
+                # 任务总进度必须取已到达最大值。
+                enriched['progress'] = max(_prev_progress, min(20, latest_progress))
                 enriched['step_info'] = ''
                 enriched['message'] = f'COLMAP 重建中（{phase}）…'
                 return enriched
@@ -1026,6 +1030,9 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
         # 计算百分比进度 (0~100)
         # ★ 单一真源口径：统一 floor（与前端抽屉/列表一致），避免 round 造成 1% 漂移
         pct = min(100, int(latest_step / total_iters * 100))
+        # 有 step= 就一定是 OpenSplat 训练段；此前 phase 默认被设成 colmap，
+        # 导致主界面/日志把训练阶段误显示为 COLMAP。
+        phase = 'opensplat:train'
 
         # ★ 统计磁盘上该任务已落盘的周期检查点数量（<uid>_<step>.ply），
         #   供前端阶段进度条显示「各阶段已存 N 个可恢复资源」，用户据此判断是否回退、避免重训损失。
@@ -1045,7 +1052,9 @@ def _tail_opensplat_progress(uid: str, task_data: dict) -> dict | None:
         # 返回 enriched 副本（不修改原内存数据）
         enriched = {**task_data}
         enriched['step_info'] = f'{latest_step}/{total_iters}'
-        enriched['progress'] = pct
+        # 与 _pump 的全局进度对齐：COLMAP 前 20% + 训练段 80%，单调不回退。
+        global_pct = 20 + round(pct * 0.8)
+        enriched['progress'] = max(_prev_progress, global_pct)
         enriched['total_iters'] = total_iters
         enriched['current_step'] = latest_step
         enriched['ckpt_count'] = _ckpt_count
@@ -1817,6 +1826,257 @@ def _enforce_log_retention(max_logs: int = 50):
         logger.warning(f"[EXPERIMENTAL] 日志保留策略执行失败: {e}")
 
 
+@router.get("/opensplat/recent-runs")
+def list_recent_training_runs(limit: int = 8):
+    """最近训练成品参数（直读 dev_model_runs + meta，不扫 PLY）。
+
+    给「3D 高斯生成」首页的最近训练面板用：CPU 队列/生成页跑完都在这里，
+    不再只依赖模型日志页签。
+    """
+    import sqlite3 as _sq
+    from types import SimpleNamespace
+    from app.services.training_label import build_display_name
+    from app.services.training_verdict import assess_training_result
+    root = Path(__file__).resolve().parents[4]
+    models_dir = root / 'models' / 'opensplat'
+    db_path = root / 'backend' / 'web3d.db'
+    limit = max(1, min(50, int(limit or 8)))
+    items = []
+    if not db_path.exists():
+        return {"items": items}
+    con = _sq.connect(str(db_path))
+    con.row_factory = _sq.Row
+    try:
+        rows = con.execute(
+            "select uid,import_uid,status,gaussians,gate_status,gate_json,created_at,finished_at "
+            "from dev_model_runs order by created_at desc limit ?", (limit,)
+        ).fetchall()
+        for r in rows:
+            uid = r['uid']
+            meta = {}
+            mp = models_dir / f'{uid}.meta.json'
+            if mp.exists():
+                try:
+                    meta = json.loads(mp.read_text(encoding='utf-8'))
+                except Exception:
+                    meta = {}
+            he = meta.get('holdout_eval') or {}
+            q = meta.get('quality') or {}
+            tel = meta.get('telemetry') or {}
+            sess = con.execute(
+                "select s.model_key,s.family_key,s.manifest_json,s.profile_id,p.model_name "
+                "from orbit_capture_sessions s left join orbit_capture_profiles p on p.id=s.profile_id "
+                "where s.import_uid=? limit 1", (r['import_uid'],)
+            ).fetchone() if r['import_uid'] else None
+            stub = SimpleNamespace(
+                model_key=(sess['model_key'] if sess else '') or '',
+                family_key=(sess['family_key'] if sess else '') or '',
+                manifest_json=(sess['manifest_json'] if sess else None),
+            )
+            override = (sess['model_name'] if sess and sess['model_name'] else '')
+            try:
+                display = build_display_name(uid, meta, stub, override)
+            except Exception:
+                display = uid
+            seed = ((tel.get('data') or {}).get('seed') or {}).get('source') or ''
+            elapsed = (tel.get('timing') or {}).get('elapsed_sec')
+            script = meta.get('script_args') or {}
+            try:
+                gate_doc = json.loads(r['gate_json'] or '{}')
+            except Exception:
+                gate_doc = {}
+            try:
+                manifest = json.loads((sess['manifest_json'] if sess else '') or '{}')
+            except Exception:
+                manifest = {}
+            cams = int((meta.get('data') or {}).get('image_count') or manifest.get('cams') or 0)
+            iters = meta.get('final_step') or meta.get('iters') or meta.get('train_iters') or script.get('iters')
+            verdict = assess_training_result(
+                status=str(r['status'] or ''),
+                cams=cams,
+                iters=int(iters or 0),
+                psnr=he.get('psnr'),
+                ssim=he.get('ssim'),
+                has_ply=(models_dir / f'{uid}.ply').exists(),
+                has_meta=mp.exists(),
+                has_duration=elapsed is not None,
+                has_seed=bool(seed),
+                gate=gate_doc,
+            )
+            items.append({
+                'uid': uid,
+                'display_name': display or uid,
+                'import_uid': r['import_uid'],
+                'status': r['status'],
+                'gate': r['gate_status'],
+                'iters': meta.get('iters') or meta.get('train_iters') or script.get('iters'),
+                'final_step': meta.get('final_step'),
+                'res': script.get('res') or he.get('render_width'),
+                'psnr': he.get('psnr'),
+                'ssim': he.get('ssim'),
+                'gauss': q.get('vertices') or r['gaussians'],
+                'seed': seed,
+                'elapsed_sec': elapsed,
+                'created_at': str(r['created_at'] or ''),
+                'finished_at': str(r['finished_at'] or ''),
+                'model_url': f'/static-models/opensplat/{uid}.ply' if (models_dir / f'{uid}.ply').exists() else '',
+                'cams': cams,
+                'duration_sec': elapsed,
+                'verdict': verdict['verdict'],
+                'verdict_label': verdict['label'],
+                'verdict_reasons': verdict['reasons'],
+                'next_actions': verdict['next_actions'],
+                'missing_fields': verdict['missing'],
+            })
+    finally:
+        con.close()
+    return {"items": items}
+
+
+@router.get("/opensplat/models/{uid}/inspect")
+def inspect_opensplat_model(uid: str):
+    """模型完整性分析：PLY 包围盒/透明度 + 训练指标 + 标准判定。"""
+    import re
+    import sqlite3 as _sq
+    import numpy as _np
+    from app.services.training_label import build_display_name
+    from types import SimpleNamespace
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,120}", uid or ""):
+        raise HTTPException(status_code=400, detail="非法模型 uid")
+    root = Path(__file__).resolve().parents[4]
+    ply = root / "models" / "opensplat" / f"{uid}.ply"
+    meta_path = root / "models" / "opensplat" / f"{uid}.meta.json"
+    db_path = root / "backend" / "web3d.db"
+    if not ply.is_file():
+        raise HTTPException(status_code=404, detail="PLY 不存在")
+    meta = {}
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    run = session = None
+    con = _sq.connect(str(db_path))
+    con.row_factory = _sq.Row
+    try:
+        run = con.execute(
+            "select uid,import_uid,status,gaussians,snapshot_json from dev_model_runs where uid=? limit 1",
+            (uid,),
+        ).fetchone()
+        if run and run["import_uid"]:
+            session = con.execute(
+                "select model_key,family_key,frame_count,manifest_json,profile_id "
+                "from orbit_capture_sessions where import_uid=? limit 1",
+                (run["import_uid"],),
+            ).fetchone()
+    finally:
+        con.close()
+    manifest = {}
+    if session:
+        try:
+            manifest = json.loads(session["manifest_json"] or "{}")
+        except Exception:
+            manifest = {}
+    hold = meta.get("holdout_eval") or {}
+    params = meta.get("params") or {}
+    data = meta.get("data") or {}
+    psnr = hold.get("psnr")
+    ssim = hold.get("ssim")
+    cams = int(data.get("image_count") or manifest.get("cams") or (session["frame_count"] if session else 0) or 0)
+    iters = int(params.get("final_step") or params.get("train_iters") or params.get("iters") or 0)
+    if not iters:
+        try:
+            snap = json.loads(run["snapshot_json"] or "{}") if run else {}
+            iters = int(((snap.get("params") or {}).get("final_step")) or 0)
+        except Exception:
+            iters = 0
+
+    header = b""
+    with ply.open("rb") as f:
+        while b"end_header" + bytes([10]) not in header:
+            line = f.readline()
+            if not line:
+                break
+            header += line
+        body = f.read()
+    text = header.decode("ascii", "replace")
+    fmt = next((ln.split()[1] for ln in text.splitlines() if ln.startswith("format ")), "")
+    props = [ln.split()[-1] for ln in text.splitlines() if ln.startswith("property ")]
+    bbox = None
+    center = None
+    visible_ratio = None
+    strong_ratio = None
+    gaussians = int(run["gaussians"] or 0) if run else 0
+    if fmt == "binary_little_endian" and props and "x" in props and "opacity" in props:
+        arr = _np.frombuffer(body, dtype=_np.float32).reshape(-1, len(props))
+        gaussians = int(arr.shape[0])
+        xi, yi, zi = props.index("x"), props.index("y"), props.index("z")
+        xyz = arr[:, [xi, yi, zi]]
+        lo, hi = xyz.min(0), xyz.max(0)
+        bbox = [round(float(v), 4) for v in (hi - lo)]
+        center = [round(float(v), 4) for v in ((lo + hi) / 2)]
+        op = 1.0 / (1.0 + _np.exp(-arr[:, props.index("opacity")]))
+        visible_ratio = round(float((op > 0.05).mean()), 4)
+        strong_ratio = round(float((op > 0.5).mean()), 4)
+    bbox_ok = bool(bbox and all(0.2 <= v <= 10.0 for v in bbox) and max(bbox) / max(1e-6, min(bbox)) <= 5)
+    delivery_ok = cams >= 48 and iters >= 1500 and (psnr is None or psnr >= 25) and bbox_ok
+    preview_ok = cams >= 24 and iters >= 1000 and (psnr is None or psnr >= 20) and bbox_ok
+    grade = "delivery" if delivery_ok else ("preview" if preview_ok else "incomplete")
+    reasons = []
+    if cams < 48:
+        reasons.append(f"机位 {cams}v < 48v（预览档）")
+    if iters < 1500:
+        reasons.append(f"训练 {iters} 步 < 1500 步")
+    if psnr is not None and psnr < 25:
+        reasons.append(f"PSNR {psnr:.2f} < 25（交付线）")
+    if not bbox_ok:
+        reasons.append("包围盒异常（尺度/范围不符合 0.2–10m）")
+    if visible_ratio is not None and visible_ratio < 0.2:
+        reasons.append(f"可见高斯比例 {visible_ratio:.0%} 偏低（点云稀疏）")
+    if grade != "delivery":
+        reasons.append("编辑器近距离雾感通常来自预览档或尺度未调；交付请用 48v/1500 成品")
+    model_name = ""
+    if session:
+        try:
+            stub = SimpleNamespace(model_key=session["model_key"] or "", family_key=session["family_key"] or "", manifest_json=session["manifest_json"])
+            model_name = build_display_name(uid, meta, stub)
+        except Exception:
+            model_name = uid
+    return {
+        "uid": uid,
+        "display_name": model_name or uid,
+        "grade": grade,
+        "score": 100 if grade == "delivery" else (60 if grade == "preview" else 20),
+        "checks": [
+            {"key": "ply", "label": "PLY 文件", "value": f"{round(ply.stat().st_size / 1048576, 1)} MB", "expected": "存在", "ok": True},
+            {"key": "cams", "label": "机位数", "value": f"{cams}v", "expected": "≥48v 交付 / ≥24v 预览", "ok": cams >= 48, "warn_ok": cams >= 24},
+            {"key": "iters", "label": "训练步数", "value": str(iters), "expected": "≥1500 交付 / ≥1000 预览", "ok": iters >= 1500, "warn_ok": iters >= 1000},
+            {"key": "psnr", "label": "PSNR", "value": "—" if psnr is None else f"{psnr:.2f}", "expected": "≥25 交付 / ≥20 预览", "ok": psnr is not None and psnr >= 25, "warn_ok": psnr is None or psnr >= 20},
+            {"key": "bbox", "label": "包围盒(m)", "value": " × ".join(str(v) for v in bbox) if bbox else "—", "expected": "0.2–10m 且比例≤5", "ok": bbox_ok},
+            {"key": "visible", "label": "可见高斯", "value": "—" if visible_ratio is None else f"{visible_ratio:.0%}", "expected": "≥20%", "ok": visible_ratio is None or visible_ratio >= 0.2},
+        ],
+        "metrics": {
+            "gaussians": gaussians,
+            "bbox": bbox,
+            "center": center,
+            "visible_ratio": visible_ratio,
+            "strong_ratio": strong_ratio,
+            "psnr": psnr,
+            "ssim": ssim,
+            "cams": cams,
+            "iters": iters,
+            "size_mb": round(ply.stat().st_size / 1048576, 1),
+        },
+        "reasons": reasons,
+        "suggestion": (
+            "可直接作为交付模型" if grade == "delivery"
+            else "预览可用；交付请用 48v/1500 标准档" if grade == "preview"
+            else "不建议使用：先补录/补训到 48v/1500 再验收"
+        ),
+    }
+
+
 @router.get("/opensplat/models")
 async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoints: bool = False):
     """列出所有已生成的 OpenSplat 模型（扫描 models/opensplat/*.ply）。
@@ -1851,7 +2111,27 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 # ★ 默认过滤精修中间检查点（文件名模式：xxx_NNNN，NNNN 为纯数字步数）
                 #   例如：opensplat_1ca090cd_700.ply, opensplat_1ca090cd_1400.ply 等
                 #   这些是训练过程的中间产物，不应污染主列表
-                is_checkpoint = bool(re.match(r'.+_\d{3,}$', f.stem))
+                # 检查点判据：<base>_<step>.ply 且同目录存在最终 <base>.ply。
+                # 不能只用“末尾是数字”：verify48_800 / long_video_2fps_1500 这类最终产物也以步数结尾；
+                # 也不能只看 meta：训练管线会给每个 save-every 产物写 sidecar meta。
+                _ckpt_match = re.match(r'(.+)_(\d{3,})$', f.stem)
+                is_checkpoint = bool(_ckpt_match and (opensplat_dir / f'{_ckpt_match.group(1)}.ply').exists())
+                # 孤儿检查点（训练中断，基座最终 PLY 不存在）：meta 里 train_iters > 当前步数且非 early_stopped
+                if not is_checkpoint and _ckpt_match:
+                    _cm_file = opensplat_dir / f'{f.stem}.meta.json'
+                    if _cm_file.exists():
+                        try:
+                            _cm = json.loads(_cm_file.read_text(encoding='utf-8'))
+                            _planned = int(_cm.get('train_iters') or 0)
+                            _step = int(_ckpt_match.group(2))
+                            # 有 meta：计划步数 > 当前步且非 early_stopped → 检查点；否则是最终产物
+                            if _planned > _step and not _cm.get('early_stopped'):
+                                is_checkpoint = True
+                        except Exception:
+                            is_checkpoint = True
+                    else:
+                        # 无 meta 且无基座：默认按检查点处理（如 stop 后残留的 _500），可用开关查看
+                        is_checkpoint = True
                 if is_checkpoint and not show_checkpoints:
                     continue
 
@@ -1865,6 +2145,17 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'result_url': f'/static-models/opensplat/{f.name}',
                     'is_checkpoint': is_checkpoint,  # ★ 标记是否为中间检查点
                 }
+                # 读 PLY 头部真实高斯数（列表"高斯"列不再只有精修任务才有数）
+                _gaussian_count = None
+                try:
+                    with open(f, 'rb') as _pf:
+                        _head = _pf.read(4096).decode('ascii', 'ignore')
+                    _gm = re.search(r'element\s+vertex\s+(\d+)', _head)
+                    if _gm:
+                        _gaussian_count = int(_gm.group(1))
+                except Exception:
+                    _gaussian_count = None
+                item['gaussian_count'] = _gaussian_count
                 # ★ v1.3：检测该模型是否具备精修条件（meta.json 指向原图/COLMAP，且 work_dir 仍存）
                 #   条件：meta.json 存在 且 meta.source_work_dir 指向的 _work_<...>/nerf_project/sparse/0/cameras.bin 存在
                 meta_json_path = opensplat_dir / f'{uid}.meta.json'
@@ -1948,6 +2239,33 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'refine_iters': _meta.get('refine_iters'),
                     'final_step': _meta.get('final_step'),
                     'train_iters': _meta.get('train_iters'),
+                    # 训练参数溯源（新流水线写入）
+                    'source': _meta.get('source'),
+                    'image': _meta.get('image'),
+                    'mask_count': _meta.get('mask_count'),
+                    'densify_from': _meta.get('densify_from'),
+                    'densify_until': _meta.get('densify_until'),
+                    'points': _meta.get('points'),
+                    'colmap_registered': _meta.get('colmap_registered'),
+                    'colmap_points': _meta.get('colmap_points'),
+                    'colmap_warning': _meta.get('colmap_warning'),
+                    'max_image_size': _meta.get('max_image_size'),
+                    'num_threads': _meta.get('num_threads'),
+                    'device': _meta.get('device'),
+                    'duration_sec': _meta.get('duration_sec'),
+                    'image_count': _meta.get('image_count'),
+                    'import_package': _meta.get('import_package'),
+                    'capture_session_id': _meta.get('capture_session_id'),
+                    'import_uid': _meta.get('import_uid'),
+                    'capture_family_key': _meta.get('capture_family_key'),
+                    'capture_manifest_sha256': _meta.get('capture_manifest_sha256'),
+                    'import_artifact_sha256': _meta.get('import_artifact_sha256'),
+                    'input_kind': _meta.get('input_kind'),
+                    'frame_source': _meta.get('frame_source'),
+                    # 产物几何体检（训练结束由流水线写入：vertices/rel_outliers/d50/p99/abs3m）
+                    'quality': _meta.get('quality'),
+                    # 留出评测（档案卡片展示 PSNR/SSIM）
+                    'holdout_eval': _meta.get('holdout_eval'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")
@@ -1960,12 +2278,18 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     item['task'] = {
                         'status': task.get('status'),
                         'task_type': task.get('task_type') or ('refine' if task.get('refine') else 'train'),
+                        'task_id': task.get('task_id') or uid,
                         'created_at': task.get('created_at'),
                         'started_at': task.get('started_at'),
                         'finished_at': task.get('finished_at'),
                         'message': task.get('message'),
                         'device': task.get('device'),
                         'iters': task.get('iters') or task.get('refine_iters'),
+                        # 与生成页/日志页共用同一任务进度字段，避免三处各自计算
+                        'progress': task.get('progress'),
+                        'step_info': task.get('step_info'),
+                        'total_iters': task.get('total_iters'),
+                        'phase': task.get('phase'),
                         'ai': task.get('ai'),
                         'source_ply': task.get('source_ply'),
                         # v1.3：精修质量门禁指标（SSIM/高斯 before→after / effective），供列表/历程展示
@@ -1975,10 +2299,10 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     # ★ 无关联任务时，按文件名模式推断类型（精修中间产物/检查点）
                     _fname = f.stem.lower()
                     _inferred = 'train'
-                    if _fname.startswith('refine') or _fname.startswith('refined'):
-                        _inferred = 'refine'
-                    elif '_' in _fname and any(c.isdigit() for c in _fname.rsplit('_', 1)[-1]):
-                        # opensplat_xxx_7000 / opensplat_xxx_6650 等带步数后缀 → 精修检查点
+                    # 只按“精修元数据/命名前缀”判精修；不能用“末尾含数字”推断，
+                    # 否则 robot3000_150k、long_video_2fps_1500 这类最终产物会被误标精修。
+                    _is_refine_meta = bool(_meta.get('refine_source_ply') or _meta.get('refine_iters') or _meta.get('source_step'))
+                    if _fname.startswith(('refine', 'refined')) or _is_refine_meta:
                         _inferred = 'refine'
                     item['task'] = {
                         'status': None,
@@ -1990,6 +2314,38 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                 models.append(item)
             except Exception as e:
                 logger.warning(f"[EXPERIMENTAL] 读取模型 {f.name} 失败: {e}")
+    # ★ 2026-12-01 显示名规范：<模型>·<动作/时刻>·<机位>v·<步数>步（技术 uid 不变）
+    try:
+        from app.database import async_session_maker
+        from app.models.orbit_capture import OrbitCaptureSession, OrbitCaptureProfile
+        from sqlalchemy import select as _sel
+        from app.services.training_label import build_display_name
+        _imps = sorted({str((m.get('meta') or {}).get('import_uid')) for m in models
+                        if (m.get('meta') or {}).get('import_uid')})
+        _smap = {}
+        _pmap = []
+        _norm = lambda s: re.sub(r'[^a-z0-9]', '', (s or '').lower())
+        if _imps:
+            async with async_session_maker() as _ldb:
+                _rows = (await _ldb.execute(
+                    _sel(OrbitCaptureSession).where(OrbitCaptureSession.import_uid.in_(_imps))
+                )).scalars().all()
+                _smap = {s.import_uid: s for s in _rows}
+                _profs = (await _ldb.execute(_sel(OrbitCaptureProfile))).scalars().all()
+                for _p in _profs:
+                    _pk = _norm(_p.model_key.split('/')[-1].rsplit('.', 1)[0]) or _norm(_p.model_key)
+                    if _pk:
+                        _pmap.append((_pk, _p.model_name or _p.model_key))
+        for _m in models:
+            _mm = _m.get('meta') or {}
+            _s = _smap.get(str(_mm.get('import_uid') or ''))
+            _override = ''
+            if _s is not None:
+                _sk = _norm(getattr(_s, 'model_key', '') or '') or _norm(getattr(_s, 'family_key', '') or '')
+                _override = next((nm for pk, nm in _pmap if len(pk) >= 4 and (pk in _sk or _sk in pk)), '')
+            _m['display_name'] = build_display_name(_m.get('name') or _m.get('uid') or '', _mm, _s, _override)
+    except Exception as _e:
+        logger.warning(f"[EXPERIMENTAL] display_name 生成失败: {_e}")
     models.sort(key=lambda m: m.get('modified_ts', 0), reverse=True)
     return {"total": len(models), "models": models[offset: offset + limit]}
 
@@ -2194,14 +2550,19 @@ async def delete_opensplat_model(uid: str):
     if not safe_uid or safe_uid != uid or '/' in uid or '\\' in uid:
         raise HTTPException(status_code=400, detail="无效的模型标识")
     # ★ v2.58 规范统一：磁盘文件（.ply / work_dir / meta.json）用带前缀 uid。
-    #   若传入纯 uid（如 e4f2440c），自动补 opensplat_ 前缀匹配磁盘实际命名。
-    _norm_uid = safe_uid if safe_uid.startswith('opensplat_') else f'opensplat_{safe_uid}'
+    #   但新训练/快速验证可能是无前缀命名（watch_quick / car_quick），必须精确名优先、再试前缀，
+    #   否则列表里的删除按钮会对这类模型报“文件不存在”。
+    _candidates = {safe_uid}
+    if safe_uid.startswith('opensplat_'):
+        _candidates.add(safe_uid[len('opensplat_'):])
+    else:
+        _candidates.add(f'opensplat_{safe_uid}')
 
     # 查找匹配的 .ply 文件（精确匹配 stem 或完整文件名）
     target_file = None
     if opensplat_dir.exists():
         for f in opensplat_dir.glob('*.ply'):
-            if f.stem == _norm_uid or f.name == uid:
+            if f.stem in _candidates or f.name == uid:
                 target_file = f
                 break
 
@@ -2211,6 +2572,13 @@ async def delete_opensplat_model(uid: str):
     try:
         size_mb = round(target_file.stat().st_size / 1048576, 2)
         target_file.unlink()
+        # 连同 sidecar meta 清理（两种命名都兼容；工作目录保留用于抢救/精修）
+        for _m in (opensplat_dir / f"{target_file.stem}.meta.json",
+                   opensplat_dir / f"{target_file.name}.meta.json"):
+            try:
+                _m.unlink(missing_ok=True)
+            except Exception:
+                pass
         logger.info(f"[EXPERIMENTAL] 删除模型: {target_file.name} ({size_mb} MB)")
         return {"success": True, "deleted": target_file.name, "size_mb": size_mb}
     except Exception as e:
@@ -3700,10 +4068,17 @@ async def opensplat_open_dir(request: Request):
     if not _is_allowed:
         raise HTTPException(status_code=403, detail=f"不允许访问此目录: {rel_path}")
 
-    # ★ v2.29 不再强制要求目录存在——explorer 可以处理不存在的路径
-    # （Windows 会打开最近的父目录或显示友好提示）
-    # if not target.exists():
-    #     raise HTTPException(status_code=404, detail=f"目录不存在: {rel_path}")
+    # 目录不存在时先尝试 _work_<uid>（模型列表传的是 uid，真实工作目录带 _work_ 前缀）；
+    # 仍不存在则明确失败，避免前端误报“已打开目录”。
+    if not target.exists():
+        _alt = target.parent / f"_work_{target.name}"
+        if _alt.exists():
+            target = _alt
+        else:
+            return {
+                'success': False, 'exists': False, 'opened': str(target),
+                'detail': f'目录不存在: {rel_path}（也未找到 _work_{target.name}）',
+            }
 
     try:
         abs_target = str(target.resolve())

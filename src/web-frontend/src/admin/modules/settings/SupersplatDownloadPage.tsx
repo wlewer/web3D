@@ -540,7 +540,7 @@ const SupersplatDownloadPage: React.FC = () => {
         if (record.status === 'downloaded' && relDir) {
           return (
             <Space direction="vertical" size={2}>
-              <Tooltip title={record.output_dir || ''}>
+              <Tooltip title={<span>{record.output_dir || ''}<br /><span style={{ opacity: 0.75 }}>点击预览 3D</span></span>}>
                 {/* ★ 点击路径 = 打开 3D 预览（与操作列眼睛同功能；Web 沙箱无法打开服务器本地目录，
                     直接进预览才是可用入口；复制用 Text.copyable 已提供） */}
                 <a
@@ -570,7 +570,7 @@ const SupersplatDownloadPage: React.FC = () => {
         if (relDir) {
           return (
             <Space direction="vertical" size={0}>
-              <Tooltip title={record.output_dir || ''}>
+              <Tooltip title={<span>{record.output_dir || ''}<br /><span style={{ opacity: 0.75 }}>点击预览 3D</span></span>}>
                 <a
                   onClick={() => handle3DPreview(record)}
                   style={{ fontSize: 11, fontFamily: 'Consolas, monospace', color: '#1677ff', cursor: 'pointer', textDecoration: 'none' }}
@@ -580,9 +580,20 @@ const SupersplatDownloadPage: React.FC = () => {
                   {relDir}
                 </a>
               </Tooltip>
-              <Text type="secondary" style={{ fontSize: 11 }}>
-                {record.status === 'partial' ? '⚠ 转换失败，可重试' : '分片已下载'}
-              </Text>
+              {record.status === 'partial' ? (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<CheckCircleOutlined />}
+                  onClick={() => handleConvert(record.id)}
+                  loading={convertingId === record.id}
+                  style={{ fontSize: 11, height: 24 }}
+                >
+                  重试转换 PLY
+                </Button>
+              ) : (
+                <Text type="secondary" style={{ fontSize: 11 }}>分片已下载</Text>
+              )}
             </Space>
           );
         }
@@ -638,7 +649,7 @@ const SupersplatDownloadPage: React.FC = () => {
               </Tooltip>
             </>
           )}
-          {record.status === 'failed' && (
+          {(record.status === 'failed' || record.status === 'partial') && (
             <Tooltip title={tf('查看错误详情')}>
               <Button
                 type="link"

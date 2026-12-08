@@ -23,6 +23,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/professional/img2threejs': React.lazy(() => import('../../modules/professional').then(m => ({ default: m.Img2ThreeJSShowcase }))),
   '/admin/ai/tools': React.lazy(() => import('../../modules/experimental/pages/AiToolsPage').then(m => ({ default: m.default }))),
   '/admin/templates/nav-menus': React.lazy(() => import('../../modules/template/AdminMenuManagement')),
+  // 4D 作品管理（4D 插件提供数据，页面只做列表 + 上传）
+  '/admin/web4d-assets': React.lazy(() => import('../../modules/web4d/pages/Web4DAssetList')),
   '/admin/templates': React.lazy(() => import('../../modules/template').then(m => ({ default: m.AssetCenter }))),
   '/admin/templates/official': React.lazy(() => import('../../modules/template').then(m => ({ default: m.OfficialTemplateManagement }))),
   '/admin/account/settings': React.lazy(() => import('../../modules/account').then(m => ({ default: m.AccountSettingsPage }))),
@@ -34,9 +36,14 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/settings/streaming-test': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.StreamingTestPage }))),
   '/admin/settings/schema-dict': React.lazy(() => import('../../modules/settings').then(m => ({ default: m.SchemaDictPage }))),
   '/admin/media/video-imgs': React.lazy(() => import('../../modules/media/VideoToImgsPage')),
+  // [HONGYANG] 宏阳独立模块：模型环绕录制抽帧（与 video-imgs 同级，零官方耦合）
+  '/admin/media/orbit-capture': React.lazy(() => import('../../modules/hongyang/orbit-capture/OrbitCapturePage').then(m => ({ default: m.OrbitCapturePage }))),
+  // 骨骼动态体系：绑骨人体 GLB + 动作库，点击即播（与 orbit-capture 同级）
+  '/admin/media/skeleton-motion': React.lazy(() => import('../../modules/media/skeleton-motion/SkeletonMotionPage').then(m => ({ default: m.default }))),
   '/admin/mobile': React.lazy(() => import('../../modules/mobile/MobileManagementPage')),
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
+  '/admin/dev-knowledge': React.lazy(() => import('../../modules/dev-knowledge/DevKnowledgePage').then(m => ({ default: m.DevKnowledgePage }))),
   '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // ★ UI 架构库（与模板库同级）：技术栈 / 分层 / 设计 Token / Table·Tag·组件规范样板，
@@ -85,10 +92,14 @@ export const componentKeyToRoute: Record<string, string> = {
   PlatformHealthPage: '/admin/settings/platform-health',
   OutputsCleanupPage: '/admin/settings/outputs',
   TaskCenterPage: '/admin/tasks',
+  DevKnowledgePage: '/admin/dev-knowledge',
   OpsCenterPage: '/admin/ops',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
   VideoToImgsPage: '/admin/media/video-imgs',
+  // [HONGYANG] 宏阳模块入口 key（后端 nav_menus 可挂此 component_key）
+  OrbitCapture: '/admin/media/orbit-capture',
+  SkeletonMotion: '/admin/media/skeleton-motion',
   MobileManagement: '/admin/mobile',
   DashboardTemplates: '/admin/dashboard-templates',
   UIArchitecture: '/admin/ui-architecture',

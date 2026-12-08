@@ -1,0 +1,417 @@
+{
+  "stage": "P1b",
+  "kind": "progress-evidence",
+  "date": "2026-11-23",
+  "status": "in-progress",
+  "note": "P1b 链路已实证：3 演员/动作/全身覆盖/1080p QC/ZIP/T1 + 入库 E2E 冒烟；Gate 仍为 Owner 单签条件通过（frontend/backend/qa 待签），故不视为 Gate 通过。",
+  "implemented": [
+    {
+      "item": "SceneDocument 驱动演员",
+      "files": [
+        "src/admin/modules/hongyang/orbit-capture/ModelHubModal.tsx",
+        "src/admin/modules/hongyang/orbit-capture/core/stagePlan.ts"
+      ],
+      "design": "粘贴专用测试场景 ID，读取 scenes 文档，按 stageActor 过滤演员；支持跳过统计"
+    },
+    {
+      "item": "多演员离屏 1080p 采集",
+      "files": [
+        "src/admin/modules/hongyang/orbit-capture/StageMultiViewport.tsx"
+      ],
+      "design": "WebGLRenderTarget + readPixels + 2D 合成 PNG；逐帧 analyzeBitmap 质检；渲染器内动画时间轴"
+    },
+    {
+      "item": "真实包围盒取景",
+      "design": "加载后按网格几何回传 center/radius，阵列距离 0.9 系数；解决按预估身高导致的裁头"
+    },
+    {
+      "item": "QC/ZIP/T1 复用",
+      "design": "复用 core/quality、core/zip、core/trainingGrade；24 机位/4 层/20 时刻/2s/10fps"
+    },
+    {
+      "item": "最小 studio 地面/灯光组",
+      "files": [
+        "StageMultiViewport.tsx",
+        "core/stageEnvironment.ts"
+      ],
+      "design": "环境 preset 映射（studio/stage/outdoor/none + training/showcase/dramatic）；预览可见地面，出帧时隐藏以免污染训练 QC 口径"
+    },
+    {
+      "item": "StageCaptureAdapter 归位",
+      "files": [
+        "StageCaptureAdapter.tsx",
+        "StageCaptureAdapter.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "场景读取、演员槽、环境、阵列位姿、覆盖校验收进独立适配器；模型中心只调 loadStageScene/buildStagePoses/stageCoverageFor；渲染仍由 StageMultiViewport 承担"
+    },
+    {
+      "item": "资产 modelTransform 生效",
+      "files": [
+        "StageMultiViewport.tsx",
+        "core/stageTransform.ts",
+        "core/stageTransform.test.ts"
+      ],
+      "design": "模型库的 position/rotation/scale 校正包裹在演员容器内，避免倒立/侧躺资产原样入采集；缺省恒等不变"
+    },
+    {
+      "item": "坏演员容错",
+      "files": [
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "单个资产加载失败只跳过该演员并给出可读原因；其余演员照常取景/出帧；覆盖与采集按钮只按已加载演员判定"
+    },
+    {
+      "item": "每演员动作选择（clip/startSec/speed）",
+      "files": [
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx",
+        "core/stagePlan.ts",
+        "scene-composer/types.ts"
+      ],
+      "design": "AnimationMixer 运行时按演员保存 clip/起始/倍速；UI 可切换 clip 与时间参数；当前为预览本地态，未写回场景"
+    },
+    {
+      "item": "代码质量收口（逻辑修复）",
+      "files": [
+        "core/stageGroup.ts",
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "包围盒改为脚底=position、向上取身高；采集异常 finally 释放 RT/恢复相机/地面；演员未全部加载前禁用采集；ZIP 记录全部已加载演员"
+    },
+    {
+      "item": "质量收口二：用户隔离与异常恢复",
+      "files": [
+        "core/stageMotionStore.ts",
+        "StageMultiViewport.tsx",
+        "backend/tests/test_stage_jobs.py"
+      ],
+      "design": "动作覆盖按 user_info.id 分作用域（兼容旧键）；captureCameras/captureSequence 补 finally；stage_jobs 增 running/succeeded 取消测试"
+    },
+    {
+      "item": "全身覆盖校验",
+      "files": [
+        "core/stageCoverage.ts",
+        "core/stageCoverage.test.ts"
+      ],
+      "design": "同一机位必须同时看到脚底/中心/头顶才算覆盖；采集按钮按全身覆盖拦截"
+    },
+    {
+      "item": "动作范围包围盒",
+      "files": [
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx",
+        "core/animBounds.ts",
+        "core/animBounds.test.ts"
+      ],
+      "design": "动作取景为显式开关（默认关=静态包围盒，保持既有等级）；开启后按当前 clip 采样骨骼范围并在切动作时重算，防倒地/挥手裁切"
+    },
+    {
+      "item": "多机位遮挡判定",
+      "files": [
+        "core/stageCoverage.ts",
+        "core/stageCoverage.test.ts",
+        "core/zip.ts",
+        "core/trainingGradeZip.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "按身高估直立盒，对“机位→演员采样点”线段做 AABB 相交；入镜但被其他演员挡住的不计入该机位覆盖。UI 显示遮挡对数与最少有效机位；ZIP metadata 写 occlusion 与逐帧 occluded_actors"
+    },
+    {
+      "item": "异单位资产一键校正",
+      "files": [
+        "core/actorPreflight.ts",
+        "core/actorPreflight.test.ts",
+        "core/stageMotionStore.ts",
+        "StageMultiViewport.tsx",
+        "ModelHubModal.tsx"
+      ],
+      "design": "预检告警附实测/声明身高；“按声明身高校正”写入本机动作存储的相对缩放倍数，载入场景时应用；不改场景文档、不跨设备"
+    },
+    {
+      "item": "动作写回场景（跨设备）",
+      "files": [
+        "core/stageSceneWrite.ts",
+        "core/stageSceneWrite.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "“写入场景”把当前 clip/startSec/speed 与尺度校正（transform.scale 绝对值）写回实例（复用场景 CAS）；成功后清本机倍数防二次叠加；不动其他字段与场景级数据"
+    },
+    {
+      "item": "覆盖建议（可执行提示）",
+      "files": [
+        "core/stageCoverage.ts",
+        "core/stageCoverage.test.ts",
+        "ModelHubModal.tsx"
+      ],
+      "design": "coverageAdvice 把“有演员未被任何机位覆盖 / 有效机位偏少 / 存在遮挡”转成 UI 提示；只提示不改门禁"
+    },
+    {
+      "item": "多演员面板布局重排",
+      "files": [
+        "ModelHubModal.tsx",
+        "OrbitCapturePage.css",
+        "i18n.ts"
+      ],
+      "design": "标题显示真实演员数；演员表改四列（演员/动作/起点/倍速）带表头；覆盖状态独立成一条；操作按钮分“预览采集”与“主操作（写入场景/1080p打包）”；窄屏降列宽"
+    }
+  ],
+  "verified": {
+    "scene": {
+      "id": "16906c1e-19c8-41cd-b8e5-e4fa499bcfe9",
+      "name": "P1b-专用测试-2026-11-23",
+      "actors": 3,
+      "note": "新建专用测试场景；2×RobotExpressive + 展品。曾试 Fox，资产单位异常导致包围盒失真，未采用（需显式尺度校正）"
+    },
+    "ui": {
+      "summary": "3 演员 · 480 帧 · 159.7s · 时间维度 24/24 · 合格 100% · 覆盖 4.0~6.5% · T1 · ZIP 51MB",
+      "pageErrors": 0,
+      "evidence": "p1b-rig-480-1080.png"
+    },
+    "zip": {
+      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-rig-3actor-480-1080.zip",
+      "sha256": "ceff71eabbacc027ee36b3ad8764e90c27cd85e6443a38c9b2add260aca6ec91",
+      "sizeBytes": 53966092,
+      "frames": 480,
+      "cameras": 24,
+      "moments": 20,
+      "resolution": "1920x1080",
+      "fps": 10,
+      "qualityPassRatePct": 100,
+      "coveragePct": "4.0~6.5",
+      "minOverlapPct": 24.4,
+      "grade": "T1",
+      "blockers": [],
+      "audit": "verify-p1a-zip.mjs 16/16 PASS",
+      "reproducibility": "指标可复现（480/24/20/1080p/T1/QC100）；字节哈希每次会因动画采样浮点与 PNG 编码有 1–2 字节差异，哈希仅标识本次归档样本"
+    },
+    "environment": {
+      "preview": "地面可见（p1b-multi-preview.png）",
+      "capture": "两路出帧均隐藏地面；480 帧 T1 结果与改动前完全一致（ZIP 字节相同）"
+    },
+    "badActor": {
+      "result": "临时加入 404 资产：显示「1 位演员加载失败：Broken …404」，覆盖 3/4，其余演员正常取景；采集按钮禁用",
+      "note": "测试后已移除坏演员，场景恢复 3 演员"
+    },
+    "clipControl": {
+      "result": "2 位骨骼演员分别显示 clip 列表（Dance 3.3s 等）；首演员切换 Dance→Death、start=0.5、speed=1.5 后 480 预览正常，时间维度 24/24",
+      "evidence": "p1b-clip-controls.png",
+      "note": "不写场景文档、不进数据库；跨设备不同步",
+      "persistence": "按 sceneId+instanceId 写入 localStorage（oc.stageActorMotion.v1）；刷新后重新载入同一场景恢复 Death/start 0.5/speed 1.5"
+    },
+    "actionT1": {
+      "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-3actor.zip",
+      "sha256": "5597f2c2c6bf50f38b75f1e6e51c703549e9ffb33f76f08782a5c9d4dd6a451b",
+      "sizeBytes": 49526140,
+      "frames": 480,
+      "resolution": "1920x1080",
+      "grade": "T1",
+      "qualityPassRatePct": 100,
+      "actors": [
+        {
+          "name": "RobotExpressive",
+          "clip": "Dance"
+        },
+        {
+          "name": "Robot2",
+          "clip": "Walking"
+        }
+      ],
+      "note": "两组动作对均 480 帧/1080p/QC100/T1，verifier 16/16；metadata.actors 记录逐演员 clip",
+      "audit": "verify-p1a-zip.mjs 16/16 PASS",
+      "packs": [
+        {
+          "name": "Dance + Walking",
+          "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-3actor.zip",
+          "sha256": "5597f2c2c6bf50f38b75f1e6e51c703549e9ffb33f76f08782a5c9d4dd6a451b",
+          "sizeBytes": 49526140,
+          "grade": "T1",
+          "pass": 100
+        },
+        {
+          "name": "Wave + Idle",
+          "artifact": ".workbuddy/tmp-probe/opensplat-sample/p1b-action-wave-idle.zip",
+          "sha256": "2f32c2d200f31081a640b3f27055d9002556c818d10cc95c362bfd61232f3faf",
+          "sizeBytes": 49408343,
+          "grade": "T1",
+          "pass": 100
+        }
+      ]
+    },
+    "presetClips": {
+      "result": "点「Walking」批量动作：两个骨骼演员同时切换为 Walking，并写入 oc.stageActorMotion.v1",
+      "evidence": "p1b-preset-clips.png",
+      "note": "仅对含该 clip 的演员生效；静态展品不受影响"
+    },
+    "actorPreflight": {
+      "result": "预检抓到 RobotExpressive 实际 5.18m vs 声明 1.80m（2.88×）；修正专用场景声明后告警消失",
+      "evidence": "p1b-height-warning.png",
+      "note": "只告警不改变换；阈值 0.5–2.0×"
+    },
+    "gltfNative": {
+      "tool": "scripts/inspect-rigged-glb.py",
+      "positive": {
+        "file": "RobotExpressive.glb",
+        "meshes": 14,
+        "skins": 2,
+        "animations": 14,
+        "result": "OK"
+      },
+      "negative": {
+        "file": "hunyuan-01.glb",
+        "result": "FAIL: no skin",
+        "exit": 1
+      },
+      "note": "外部动作优先 GLB/VRMA，不依赖 Blender"
+    },
+    "qaRegression": {
+      "tests": 174,
+      "buildSec": 12.26,
+      "qc": "1920x1080 覆盖3% 触边0 通过",
+      "backend": "stage_jobs 4/4（.venv312，1.69s）",
+      "e2eSmoke": {
+        "script": "scripts/e2e/p1b-smoke.mjs",
+        "date": "2026-11-23",
+        "result": "PASS",
+        "checks": [
+          "场景载入",
+          "全身覆盖 3/3",
+          "clip 切换",
+          "1080p 质检通过",
+          "480 帧 T1",
+          "ZIP metadata 遮挡字段"
+        ]
+      },
+      "fullSuite": {
+        "tests": 1311,
+        "failed": 0,
+        "date": "2026-11-23",
+        "note": "收官最终全量（含覆盖建议 2 条）",
+        "typecheck": "tsc -b 0 错"
+      },
+      "build": {
+        "ok": true,
+        "seconds": 14.27,
+        "tool": "vite build",
+        "date": "2026-11-23"
+      }
+    },
+    "fullBodyCoverage": {
+      "tests": 6,
+      "ui": "场景载入 3 演员；480 预览 24/24；构建 14.54s"
+    },
+    "animatedBounds": {
+      "result": "默认关：Dance 480 帧 100%/覆盖 3.2–5.3%/T1；开启后切 Death：1080p 质检通过（覆盖 3%、触边 0）",
+      "evidence": "shots/p1b-smoke.png",
+      "tests": 5
+    },
+    "envFix": {
+      "dependency": "@testing-library/dom@10.4.2",
+      "scope": "仅补齐 devDependency（无源码改动）",
+      "result": "6 个此前加载失败的文件 / 49 用例转绿"
+    },
+    "rootMotionHonesty": {
+      "observation": "大幅动作（倒地/大跨步）按真实动作范围取景会把 480 帧覆盖压到 2.3–4.5%、94%、T0",
+      "decision": "不缩小取景遮掩；动作取景改为显式 opt-in，默认行为与改动前一致（Dance 480 帧 T1/100%）",
+      "oldBehavior": "默认静态包围盒口径未变"
+    },
+    "occlusion": {
+      "result": "3 演员/24 机位：全身覆盖 3/3、遮挡 16 对、最少有效机位 16；采集与 1080p QC 正常通过",
+      "evidence": "shots/p1b-smoke.png",
+      "tests": 5,
+      "metadata": "metadata.occlusion[{camId,actors}] + frames[].occluded_actors；README 说明按演员过滤这些帧",
+      "realPack": {
+        "frames": 480,
+        "actors": 3,
+        "occlusionCams": 15,
+        "occlusionFrames": 300,
+        "zipBytes": 50503294,
+        "grade": "T1",
+        "pass": 100,
+        "seconds": 123.4,
+        "note": "端到端：UI 打包 → 下载 ZIP → 解析 metadata.json；临时下载未保留，故无字节哈希"
+      }
+    },
+    "scaleFix": {
+      "result": "0.5m 声明/5.18m 实测 → 告警 → 校正（倍数 0.0965 落本机）→ 告警消失；刷新并重新载入场景后仍无告警；探针清理本地覆盖并恢复场景 5.18",
+      "evidence": [
+        "shots/p1b-scale-warning.png",
+        "shots/p1b-scale-fixed.png"
+      ],
+      "tests": 4,
+      "note": "本机持久化（localStorage，按用户+场景），跨设备不同步；探针结束后已还原本地键与场景 heightM",
+      "scenePersist": {
+        "result": "声明 0.5m/实测 5.18m → 校正（0.0965×）→ 写入场景 → transform.scale=0.09650；全新上下文（本地键=0）无告警；场景恢复 scale=1/heightM=5.18",
+        "evidence": "shots/p1b-scale-scene-crossdevice.png",
+        "date": "2026-11-23"
+      }
+    },
+    "assetsRegression": {
+      "result": "只读回归：GET /orbit-capture/profiles 200，7 个档案、其中 2 个保留 snapshot.work 作品绑定；profiles 作品绑订单测 5/5 通过",
+      "date": "2026-11-23",
+      "write": "未写入任何档案数据"
+    },
+    "sceneWrite": {
+      "result": "写入 Wave（非默认 clip）→ 后端 stageActor.motion 落库；全新浏览器上下文（本地动作键=0）载入同场景仍显示 Wave；探针已恢复原 motion 并复核",
+      "evidence": [
+        "shots/p1b-scene-write.png",
+        "shots/p1b-scene-write-crossdevice.png"
+      ],
+      "tests": 3,
+      "limit": "仅动画演员有 runtime；静态演员不写；本机覆盖仍优先于场景值",
+      "script": "scripts/e2e/p1b-scene-write.mjs",
+      "e2e": {
+        "result": "PASS",
+        "clipActors": 2,
+        "freshClips": [
+          "Wave (1.8s)",
+          "Wave (1.8s)"
+        ],
+        "localMotionKeys": 0,
+        "restore": "remaining clip motions 0",
+        "date": "2026-11-23"
+      }
+    },
+    "finalAudit": {
+      "date": "2026-11-23",
+      "results": {
+        "vitest": {
+          "tests": 1311,
+          "failed": 0
+        },
+        "tsc": "0 错",
+        "viteBuild": "ok 14.27s",
+        "backendStageJobs": "4/4",
+        "e2eSmoke": "PASS（3/3 覆盖、1080p QC、触边 0；覆盖建议改动后复跑）",
+        "e2eSceneWrite": "PASS（Wave ×2、新上下文 localKeys=0、RESTORE 200）"
+      },
+      "notCoveredExternally": [
+        "G1b 三方签核",
+        "真实 Fox 异单位资产",
+        "P2 GPU 推理",
+        "遮挡阈值拦截（当前仅提示/记录）"
+      ]
+    },
+    "coverageAdvice": {
+      "result": "未覆盖时显示“建议错开站位或调整机位”，最少机位<4 标红；当前场景无该提示（3/3、16 机位），冒烟 PASS",
+      "tests": 2
+    },
+    "uiLayout": {
+      "result": "截图核对：四列表头对齐、状态条单行带分隔、主次按钮分组右对齐；冒烟 PASS、174 用例、tsc 0 错",
+      "evidence": "shots/p1b-smoke.png",
+      "date": "2026-11-23"
+    }
+  },
+  "notVerified": [
+    {
+      "item": "异单位外部动画资产",
+      "reason": "已提供“按声明身高校正 + 场景内预览”；真实 Fox 类资产尚未实测（本次用 RobotExpressive 制造失配验证按钮路径）"
+    }
+  ],
+  "rollback": {
+    "scope": "仅前端与专用测试场景；回退新增 UI/采集方法即可",
+    "db": "无表/列/迁移变更；专用测试场景可单独删除"
+  }
+}

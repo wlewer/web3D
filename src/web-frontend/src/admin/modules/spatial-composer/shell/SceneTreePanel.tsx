@@ -7,6 +7,7 @@
  *   点实例 = 选中并定位；只有命中画布绝对空白才取消选中（判定在画布内核里）。
  */
 import { useState } from 'react';
+import { message } from 'antd';
 import { useComposer } from '../../scene-composer/store';
 import { ROOM_SELECTION_ID } from '../../scene-composer/types';
 import { IconBtn, Ic } from './icons';
@@ -49,7 +50,7 @@ function fileName(url?: string | null) {
 }
 
 export function SceneTreePanel({ selectedPanelId, onSelectPanel, selectedCardId, onSelectCard, onFocusInstance, roomLocked, onToggleRoomLock, onPickRoom, part = 'all', onAddInstance }: Props) {
-  const { doc, selectedId, select, removeInstance, removePanel, removeCard, loading } = useComposer();
+  const { doc, selectedId, select, removeInstance, removePanel, removeCard, loading, selectedIds, toggleSelected, duplicateInstances, removeInstances, clearSelection, lockedIds, toggleLocked, hiddenIds, toggleHidden, hideInstances, isolateInstances, showAllInstances } = useComposer();
   const [openList, setOpenList] = useState(true);
   const [openRefs, setOpenRefs] = useState(true);
 
@@ -139,6 +140,15 @@ export function SceneTreePanel({ selectedPanelId, onSelectPanel, selectedCardId,
             <Ic name="target" size={12} />
             模型实例
             <span className="sp-subhd__n">{doc.instances.length}</span>
+            {hiddenIds.length > 0 && (
+              <button
+                type="button"
+                className="sp-chipbtn"
+                style={{ height: 22, padding: '0 7px', fontSize: 11 }}
+                title={tf('恢复显示全部实例')}
+                onClick={(e) => { e.stopPropagation(); showAllInstances(); }}
+              >{tf('显示全部')} {hiddenIds.length}</button>
+            )}
             <button
               type="button"
               className="sp-subhd__plus"
@@ -146,19 +156,57 @@ export function SceneTreePanel({ selectedPanelId, onSelectPanel, selectedCardId,
               onClick={(e) => { e.stopPropagation(); onAddInstance?.(); }}
             >+</button>
           </div>
+          {selectedIds.length > 1 && (
+            <div className="sp-batch">
+              <span title={tf('方向键移动 · [ ] 旋转 · - = 缩放')}>{tf('已选')} <b>{selectedIds.length}</b></span>
+              <button type="button" className="sp-chipbtn" onClick={() => {
+                duplicateInstances(selectedIds);
+                message.success(`${tf('已复制')} ${selectedIds.length} ${tf('个实例')}`);
+              }}>{tf('复制')}</button>
+              <button
+                type="button" className="sp-chipbtn"
+                style={{ color: 'var(--sp-danger, #ef4444)' }}
+                onClick={() => {
+                  removeInstances(selectedIds);
+                  message.success(`${tf('已删除')} ${selectedIds.length} ${tf('个实例')}（Ctrl+Z 可撤销）`);
+                }}
+              >{tf('删除')}</button>
+              <button type="button" className="sp-chipbtn" onClick={clearSelection}>{tf('取消')}</button>
+              <button type="button" className="sp-chipbtn" onClick={() => hideInstances(selectedIds)}>{tf('隐藏')}</button>
+              <button type="button" className="sp-chipbtn" onClick={() => isolateInstances(selectedIds)}>{tf('只看')}</button>
+            </div>
+          )}
           {doc.instances.map((inst) => (
             <div
               key={inst.instanceId}
-              className="sp-row"
+              className={`sp-row${selectedIds.includes(inst.instanceId) ? ' is-batch' : ''}${lockedIds.includes(inst.instanceId) ? ' is-locked' : ''}${hiddenIds.includes(inst.instanceId) ? ' is-hidden' : ''}`}
               aria-selected={selectedId === inst.instanceId}
-              onClick={() => { onSelectPanel(null); select(inst.instanceId, 'list'); }}
-              title={`${inst.alias}\n位置 ${inst.transform.position.map((v) => v.toFixed(2)).join(', ')}\n距世界原点 ${Math.hypot(...inst.transform.position).toFixed(1)} m（F 聚焦 / 双击行）`}
+              onClick={() => { onSelectPanel(null); select(inst.instanceId, 'list'); onFocusInstance(inst.instanceId); }}
+              title={`${inst.alias}${lockedIds.includes(inst.instanceId) ? '（已锁定）' : ''}${hiddenIds.includes(inst.instanceId) ? '（已隐藏）' : ''}\n位置 ${inst.transform.position.map((v) => v.toFixed(2)).join(', ')}\n距世界原点 ${Math.hypot(...inst.transform.position).toFixed(1)} m（F 聚焦 / 双击行）`}
               onDoubleClick={() => onFocusInstance(inst.instanceId)}
             >
+              <button
+                type="button"
+                className={`sp-row__check${selectedIds.includes(inst.instanceId) ? ' is-on' : ''}`}
+                aria-pressed={selectedIds.includes(inst.instanceId)}
+                aria-label={tf('加入批量选择')}
+                title={tf('批量选择（勾选后可批量复制/删除，方向键整体微调）')}
+                onClick={(e) => { e.stopPropagation(); onSelectPanel(null); onSelectCard(null); toggleSelected(inst.instanceId); }}
+              />
               <span className="sp-row__ico"><Ic name="box" size={13} /></span>
               <span className="sp-row__name">{inst.alias || '未命名实例'}</span>
               <span className="sp-row__tag">{inst.model.format || 'model'}</span>
               <span className="sp-row__acts">
+                <IconBtn
+                  name="eye"
+                  label={hiddenIds.includes(inst.instanceId) ? tf('显示该实例') : tf('隐藏该实例（仅编辑器）')}
+                  onClick={(e) => { e.stopPropagation(); toggleHidden(inst.instanceId); }}
+                />
+                <IconBtn
+                  name={lockedIds.includes(inst.instanceId) ? 'lock' : 'key'}
+                  label={lockedIds.includes(inst.instanceId) ? tf('解锁（允许移动）') : tf('锁定（防误拖，不进文档）')}
+                  onClick={(e) => { e.stopPropagation(); toggleLocked(inst.instanceId); }}
+                />
                 <IconBtn
                   name="target"
                   label={tf('聚焦到它（F）')}

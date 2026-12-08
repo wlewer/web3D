@@ -1,0 +1,14 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ headless: false, args: ['--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist'] });
+const p = await (await b.newContext({ viewport:{width:1440,height:860} })).newPage();
+await p.goto('http://localhost:5173/app/streamed-sog/', { waitUntil:'domcontentloaded' });
+await p.waitForTimeout(6000);
+const t = p.getByText('北京十三陵水库纪念碑', { exact:true }).first();
+console.log('text count', await t.count());
+const box = await t.boundingBox(); console.log('box', JSON.stringify(box));
+if (box) await p.mouse.click(box.x + box.width/2, box.y - 120);
+await p.waitForTimeout(12000);
+console.log('FRAMES', p.frames().map(f => f.url()).slice(0,10));
+console.log('IFRAMES', await p.locator('iframe').count(), await p.locator('iframe').evaluateAll(els => els.map(e => e.src)).catch(()=>[]));
+await p.screenshot({ path:'scripts/_tone-soglab-click.png' });
+await b.close();

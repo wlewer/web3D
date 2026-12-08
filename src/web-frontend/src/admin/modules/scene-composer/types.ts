@@ -128,6 +128,73 @@ export function normalizeTransform(raw: unknown): InstanceTransform {
   };
 }
 
+/** 数字舞台演员元数据归一：只保留合法来源/动作/可见性 */
+export function sanitizeStageActor(raw: unknown): StageActorMeta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const source = o.source === 'ai_generated' || o.source === 'video_avatar' || o.source === 'url_import'
+    ? o.source : 'model_library';
+  const motionRaw = o.motion && typeof o.motion === 'object' ? o.motion as Record<string, unknown> : null;
+  const kind = motionRaw?.kind === 'clip' || motionRaw?.kind === 'procedural' || motionRaw?.kind === 'none' ? motionRaw.kind : undefined;
+  return {
+    source,
+    visible: o.visible !== false,
+    ...(kind ? {
+      motion: {
+        kind,
+        ...(typeof motionRaw?.clip === 'string' ? { clip: motionRaw.clip } : {}),
+        ...(typeof motionRaw?.spin === 'number' && Number.isFinite(motionRaw.spin) ? { spin: motionRaw.spin } : {}),
+        ...(typeof motionRaw?.startSec === 'number' && Number.isFinite(motionRaw.startSec) && motionRaw.startSec >= 0
+          ? { startSec: motionRaw.startSec } : {}),
+        ...(typeof motionRaw?.speed === 'number' && Number.isFinite(motionRaw.speed) && motionRaw.speed > 0
+          ? { speed: motionRaw.speed } : {}),
+      },
+    } : {}),
+  };
+}
+
+/** 数字舞台配置归一：非法/缺省值回退，旧场景不会因此被改写 */
+export function sanitizeStageConfig(raw: unknown): StageConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const env = o.environment && typeof o.environment === 'object' ? o.environment as Record<string, unknown> : {};
+  const tl = o.timeline && typeof o.timeline === 'object' ? o.timeline as Record<string, unknown> : {};
+  const floor = env.floor === 'none' || env.floor === 'studio' || env.floor === 'stage' || env.floor === 'outdoor' ? env.floor : 'studio';
+  const lighting = env.lightingPreset === 'showcase' || env.lightingPreset === 'dramatic' ? env.lightingPreset : 'training';
+  const takes = Array.isArray(tl.takes) ? tl.takes.map((t) => {
+    if (!t || typeof t !== 'object') return null;
+    const r = t as Record<string, unknown>;
+    if (typeof r.instanceId !== 'string' || !r.instanceId) return null;
+    return {
+      id: typeof r.id === 'string' && r.id ? r.id : `take-${r.instanceId}`,
+      instanceId: r.instanceId,
+      startSec: Number.isFinite(Number(r.startSec)) ? Math.max(0, Number(r.startSec)) : 0,
+      durationSec: Number.isFinite(Number(r.durationSec)) ? Math.max(0, Number(r.durationSec)) : 0,
+      ...(r.motion && typeof r.motion === 'object' ? { motion: sanitizeStageActor({ ...r, source: 'model_library' })?.motion } : {}),
+    } as StageTake;
+  }).filter((x): x is StageTake => !!x) : [];
+  const cameraPresets = Array.isArray(o.cameraPresets) ? o.cameraPresets.filter((c): c is StageCameraPreset => {
+    if (!c || typeof c !== 'object') return false;
+    const r = c as Record<string, unknown>;
+    return typeof r.id === 'string' && !!r.id && !!r.pose && typeof r.pose === 'object';
+  }).map((c) => ({ ...c, name: typeof c.name === 'string' && c.name ? c.name : c.id })) : [];
+  return {
+    version: 1,
+    environment: {
+      presetId: typeof env.presetId === 'string' && env.presetId ? env.presetId : 'studio',
+      floor,
+      background: typeof env.background === 'string' && env.background ? env.background : '#000000',
+      lightingPreset: lighting,
+    },
+    timeline: {
+      durationSec: Number.isFinite(Number(tl.durationSec)) && Number(tl.durationSec) > 0 ? Number(tl.durationSec) : 2,
+      fps: Number.isFinite(Number(tl.fps)) && Number(tl.fps) > 0 ? Number(tl.fps) : 10,
+      takes,
+    },
+    cameraPresets,
+  };
+}
+
 /**
  * 文档级归一：hydrate 前把所有实例与空间底模的 transform 统一成 v2 形状；
  * 实例 info 做价格/尺寸结构化归一（旧 string → ScenePrice/SceneDimension，
@@ -159,6 +226,8 @@ export function normalizeSceneDocument<
         transform: normalizeTransform(it.transform),
         // ★ 动效归一（2026-09-24）：非法/越域参数回退缺省；无配置时**不下发键**（旧文档零负担）
         motion: sanitizeMotion((it as { motion?: unknown }).motion),
+        // ★ 数字舞台演员：旧文档缺省；非法元数据丢弃，不影响普通展厅实例
+        stageActor: sanitizeStageActor((it as { stageActor?: unknown }).stageActor),
         // ★ B3：价格/尺寸结构化归一（旧数据 price:'¥4,680' → 对象；specs 价格/尺寸行上收）
         info: normalizeInfo(it.info),
         notes: Array.isArray(rawNotes)
@@ -471,6 +540,22 @@ export function spinAngleDeg(spin: InstanceSpin | undefined, elapsedMs: number):
   return phase + (speed * active) / 1000;
 }
 
+/** 数字舞台演员元数据：演员仍是 SceneInstance，舞台语义只挂这个可选字段 */
+export interface StageActorMeta {
+  source: 'model_library' | 'ai_generated' | 'video_avatar' | 'url_import';
+  /** 采集时动态来源；不要和 SceneInstance.motion（展示自转）混用 */
+  motion?: {
+    kind: 'clip' | 'procedural' | 'none';
+    clip?: string;
+    spin?: number;
+    /** 动作起始秒（P1b 多演员） */
+    startSec?: number;
+    /** 动作播放倍速（P1b 多演员），1 = 原速 */
+    speed?: number;
+  };
+  visible: boolean;
+}
+
 export interface SceneInstance {
   /** 场景内唯一 id */
   instanceId: string;
@@ -497,6 +582,11 @@ export interface SceneInstance {
    * 未拍照时为 null，前台回退到 model.thumbnail。
    */
   posterImage: string | null;
+  /**
+   * 数字舞台演员元数据；旧文档缺省 = 普通展厅实例。
+   * 后端随整条 SceneInstance JSON 落 scene_instances.data，不需要新列。
+   */
+  stageActor?: StageActorMeta;
   /**
    * ★ 拍照时的镜头坐标（用于预览：点击左栏海报卡片 → 相机 flyTo 到此位置）。
    * 与 posterImage 配对生成，每次拍照同时更新。
@@ -1251,8 +1341,15 @@ export interface SceneCard {
   priority: number;
   placement: OverlayPlacement;
   occlusion: OverlayOcclusion;
-  /** 卡片盒相对锚点的**世界米**偏移（★ 2026-11-14 起；渲染端随视深缩放，镜头拉远不漂移） */
+  /** 屏幕空间偏移（引线末端） */
   offsetPx?: [number, number];
+  /**
+   * ★ 2026-11-26 世界偏移（米·世界轴）：卡片中心 = 锚点 + 本向量。
+   *   为什么要有它：`offsetPx` 是**屏幕轴**偏移（右/下），镜头一转偏移方向跟着镜头转，
+   *   卡片就像绕着圆点摆（用户实测"固定贴墙怎么镜头转它也跟着转"）。
+   *   本字段一旦存在即优先于 offsetPx；新卡落位/拖动/贴墙都写它，老卡首次拖动时迁移。
+   */
+  offsetWorld?: Vec3;
   /** 距离显隐区间（米），照 Cesium `distanceDisplayCondition` 语义 */
   distanceDisplay?: [number, number];
   /** 允许与已占位卡片重叠（照 Mapbox `*-allow-overlap`） */
@@ -1383,17 +1480,13 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
 
     const sizePx = (c.sizePx ?? {}) as Record<string, unknown>;
     const off = c.offsetPx;
-    // ★ 2026-11-14 offsetPx 语义从「屏幕像素」改为「世界米」。老数据是像素（|值|可达 1600+，
-    //   median 170），新数据是米（|值|<40）。阈值 50 分界：老像素 ÷60 → 米（1600→26.7m<50），
-    //   迁移后恒 <50 ⇒ 幂等（同一份老数据读两次不会再除）。
-    const offM = Array.isArray(off) && off.length >= 2 && Number.isFinite(off[0]) && Number.isFinite(off[1])
-      ? (Math.abs(off[0]) > 50 || Math.abs(off[1]) > 50
-        ? [off[0] / 60, off[1] / 60]
-        : [off[0], off[1]])
-      : null;
     const dd = c.distanceDisplay;
     const near = Array.isArray(dd) ? clampCardNum(dd[0], 0, 5000, Number.NaN) : Number.NaN;
     const far = Array.isArray(dd) ? clampCardNum(dd[1], 0, 5000, 30) : Number.NaN;
+    const offW = Array.isArray(c.offsetWorld) && c.offsetWorld.length >= 3
+      && c.offsetWorld.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ? (c.offsetWorld as [number, number, number]).map((v) => clampCardNum(v, -40, 40, 0)) as Vec3
+      : null;
     out.push({
       id,
       kind: c.kind as SceneCardKind,
@@ -1419,9 +1512,10 @@ export function sanitizeCards(raw: unknown): SceneCard[] {
       ...(text ? { text } : {}),
       ...(content ? { content } : {}),
       ...(cardCellText(c.unit) ? { unit: cardCellText(c.unit).slice(0, 16) } : {}),
-      ...(offM
-        ? { offsetPx: [clampCardNum(offM[0], -40, 40, 0), clampCardNum(offM[1], -40, 40, 0)] as [number, number] }
+      ...(Array.isArray(off) && off.length >= 2
+        ? { offsetPx: [clampCardNum(off[0], -2000, 2000, 0), clampCardNum(off[1], -2000, 2000, 0)] as [number, number] }
         : {}),
+      ...(offW ? { offsetWorld: offW } : {}),
       ...(Number.isFinite(near) && Number.isFinite(far)
         ? { distanceDisplay: [near, far > near ? far : 5000] as [number, number] }
         : {}),
@@ -1565,6 +1659,42 @@ export interface OrbitBound {
   show?: boolean;
 }
 
+/** 数字舞台环境预设（P1 最小 studio；不改变展厅默认行为） */
+export interface StageEnvironment {
+  presetId: string;
+  floor: 'none' | 'studio' | 'stage' | 'outdoor';
+  background: string;
+  lightingPreset: 'training' | 'showcase' | 'dramatic';
+}
+
+/** 数字舞台时间线片段：引用 SceneInstance.instanceId，不复制演员 */
+export interface StageTake {
+  id: string;
+  instanceId: string;
+  motion?: StageActorMeta['motion'];
+  startSec: number;
+  durationSec: number;
+}
+
+/** 数字舞台机位预设（P1 先 1 个，P1b/P2 再扩展） */
+export interface StageCameraPreset {
+  id: string;
+  name: string;
+  pose: CameraPose;
+}
+
+/** 数字舞台配置：存 SceneDocument.data.stage，零迁移 */
+export interface StageConfig {
+  version: 1;
+  environment: StageEnvironment;
+  timeline: {
+    durationSec: number;
+    fps: number;
+    takes: StageTake[];
+  };
+  cameraPresets: StageCameraPreset[];
+}
+
 export interface SceneDataShape {
   /**
    * ★ 语音导览总开关（P1，2026-10-17）：语义与后端 `audio_guide.audio_guide_enabled` 严格同口径 ——
@@ -1581,6 +1711,8 @@ export interface SceneDataShape {
   fences?: SceneFence[];
   /** ★ 环绕范围：缺省 = 不限制（旧场景零变化） */
   orbitBound?: OrbitBound;
+  /** ★ 数字舞台：缺省 = 普通展厅，旧场景零变化 */
+  stage?: StageConfig;
 }
 
 /** 剔除阈值 → 真源写入（换新引用：JSON 列原地改键不会被脏标记捕获，症状是"保存 200 但库里没变"） */
@@ -1663,8 +1795,11 @@ export function normalizeSceneData(raw: unknown, legacyCullM?: unknown): SceneDa
   out.panel = { ...(src.panel ?? {}), cullM: sanitizePanelCullM(src.panel?.cullM ?? legacyCullM) };
   const ob = sanitizeOrbitBound(src.orbitBound);
   if (ob) out.orbitBound = ob; else delete out.orbitBound;
+  const stage = sanitizeStageConfig(src.stage);
+  if (stage) out.stage = stage; else delete out.stage;
   return out;
 }
+
 
 /** 环绕范围归一：非法/缺圆心/半径≤0 ⇒ null（不落键） */
 export function sanitizeOrbitBound(raw: unknown): OrbitBound | null {
@@ -1911,14 +2046,14 @@ export function copySceneInstance(
       ],
     },
     hotspot: inst.hotspot ? { ...inst.hotspot, seq: 0 } : null,
-    notes: inst.notes.map((n, i) => ({
+    notes: (inst.notes ?? []).map((n, i) => ({
       ...n,
       id: `note-${stamp}-${i}-${Math.floor(Math.random() * 1e4).toString(36)}`,
     })),
-    fit: { ...inst.fit },
+    fit: { ...(inst.fit ?? {}) },
     info: {
-      ...inst.info,
-      specs: inst.info.specs.map(([k, v]) => [k, v]),
+      ...(inst.info ?? {}),
+      specs: (inst.info?.specs ?? []).map(([k, v]) => [k, v]),
     },
   };
   if (inst.motion) {
@@ -2031,16 +2166,16 @@ export function checkSceneHealth(
         });
       }
     }
-    if (!inst.fit.realHeightMm) {
+    if (!inst.fit?.realHeightMm) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」未录入实体真实高度，尺度只能靠目测` });
     }
-    if (!inst.info.tagline) {
+    if (!inst.info?.tagline) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」缺左栏副标题（简称 · 位置 · 材质）` });
     }
-    if (!inst.info.summary) {
+    if (!inst.info?.summary) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」缺商品介绍正文` });
     }
-    if (inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
+    if (!Array.isArray(inst.info?.specs) || inst.info.specs.length === 0 || inst.info.specs.every(([, v]) => !v)) {
       issues.push({ level: 'warn', instanceId: inst.instanceId, message: `「${inst.alias}」规格未填写，右栏信息网格会空着` });
     }
     // ★ 标注体检（2026-10-02 补齐）：此前 checkSceneHealth 完全不查 notes，

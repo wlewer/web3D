@@ -9,7 +9,7 @@
  *   - 与 render-defaults 共用 HomepageSettings 存储，但独立 key，两者互不影响
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { App, Button, Card, ConfigProvider, Input, InputNumber, Select, Switch, Tabs, Tag, Tooltip } from 'antd';
+import { App, Button, Card, ConfigProvider, Input, InputNumber, Select, Space, Switch, Tabs, Tag, Tooltip } from 'antd';
 import { ReloadOutlined, SaveOutlined, InfoCircleOutlined } from '@ant-design/icons';
 import { adminFetch as apiFetch } from '@/admin/core/utils/adminFetch';
 import { tf } from '@/i18n/dict';
@@ -18,6 +18,12 @@ import { tf } from '@/i18n/dict';
 
 interface LodConvertDefaults {
   scale_split_enabled: boolean;
+  /**
+   * ★ 2026-11-23（用户诉求）入库自动/手动 LOD 总开关。
+   * false 手动（默认）= 上传/替换/导入只做廉价单级流式，分级 LOD 等人工点「建造 LOD」；
+   * true 自动 = ≥30MB 源入库即排分钟~小时级 LOD 建造（历史行为，全机同一时间只跑一个）。
+   */
+  auto_lod_on_upload: boolean;
   min_lod_splats: number;
   chunk_count: number;
   chunk_extent: number;
@@ -44,6 +50,7 @@ interface LodConvertDefaults {
 /** 与后端 BUILTIN_LOD_CONVERT_DEFAULTS 保持一致的前端兜底（★ 2026-10-11 与 GPU 稳定实录对齐） */
 const DEFAULTS: LodConvertDefaults = {
   scale_split_enabled: false,
+  auto_lod_on_upload: false,  // ★ 2026-11-23：默认手动，避免每个提交的模型都自动烧几小时转换
   min_lod_splats: 1_000_000,
   chunk_count: 512,
   chunk_extent: 8,
@@ -53,7 +60,7 @@ const DEFAULTS: LodConvertDefaults = {
   lod_chunk_min: 8,
   chunk_profile: 'safe',
   gpu_mode: 'auto',
-  keep_intermediates: true,
+  keep_intermediates: false,  // ★ 2026-11-19：默认关闭，转换成功即清理 _lod_tmp（源文件已在上传目录）
 };
 
 /** 设备模式下拉选项（★ 2026-10-11 实录：本机 Iris Xe 核显 GPU(auto) 组装 13m13s 一次通过） */
@@ -77,6 +84,7 @@ const LodConvertPanel: React.FC = () => {
       const v = data?.value || {};
       const merged: LodConvertDefaults = {
         scale_split_enabled: v.scale_split_enabled === true,
+        auto_lod_on_upload: v.auto_lod_on_upload === true,
         min_lod_splats: Number(v.min_lod_splats ?? DEFAULTS.min_lod_splats),
         chunk_count: Number(v.chunk_count ?? DEFAULTS.chunk_count),
         chunk_extent: Number(v.chunk_extent ?? DEFAULTS.chunk_extent),
@@ -230,6 +238,25 @@ const LodConvertPanel: React.FC = () => {
           padding: '4px 0 0',
         }}
       >
+        {/* 0. 入库自动/手动 LOD 总开关（★ 2026-11-23 用户诉求）*/}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
+          <FieldLabel
+            title={tf('入库自动转换 LOD')}
+            desc="关（默认，手动）：上传/替换/导入只做廉价单级流式（SOG 转换/解包），不再给每个模型自动排分钟~小时级的分级 LOD 建造；需要时随时在模型列表或上传向导点「建造 LOD」。开（自动）：≥30MB 的源入库即自动排队建造分级 LOD（历史行为，全机同一时间只跑一个，批量提交会排到天级）。保存后对下一次入库立即生效。"
+          />
+          <Space size={6}>
+            <Switch
+              checked={value.auto_lod_on_upload}
+              onChange={(c) => setValue((v) => ({ ...v, auto_lod_on_upload: c }))}
+              checkedChildren={tf('自动')}
+              unCheckedChildren={tf('手动')}
+            />
+            <Tag color={value.auto_lod_on_upload ? 'green' : 'gold'} style={{ marginInlineEnd: 0 }}>
+              {value.auto_lod_on_upload ? tf('入库即排 LOD 建造') : tf('LOD 全部手动触发')}
+            </Tag>
+          </Space>
+        </div>
+
         {/* 1. 启用规模分流（分流开关）*/}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', minWidth: 0 }}>
           <FieldLabel
@@ -381,7 +408,7 @@ const LodConvertPanel: React.FC = () => {
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <FieldLabel
-            title={tf('保留中间 PLY keep_intermediates（下次重建只重跑组装）')}
+            title={tf('保留中间 PLY keep_intermediates（占空间，排障/反复重建才开）')}
             desc="建造链路 = 解码 PLY → Morton 预排序 → 抽稀各粗档 → GPU 组装。前三步是 CPU 慢步（1449 万点实测约 35 分钟），只有第四步产出 lod-meta.json。开启后组装成功不再清 _lod_tmp，下次重导直接复用中间 PLY、只重组装；不改任何产物画质，代价是磁盘按源规模占用（1449 万点量级约 8GB：PLY 3.2GB + 三档粗 PLY）。"
           />
           <Switch

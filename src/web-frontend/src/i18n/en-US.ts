@@ -295,6 +295,8 @@ export const enUS = {
     catAll: 'All',
     catStreaming: 'Streaming',
     catStatic: 'Static',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     loadingList: 'Loading model list...',
     emptyModels: 'No models yet',
     loading: 'Loading...',

@@ -20,6 +20,7 @@ import {
   ApartmentOutlined, NodeIndexOutlined, ClusterOutlined, ThunderboltOutlined, CheckOutlined,
 } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
+import { readSessionCache, writeSessionCache } from './sessionListCache';
 import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
@@ -35,10 +36,27 @@ const FAST_REFRESH_MS = 1000;
 const SLOW_REFRESH_MS = 5000;
 /** 高频刷新持续时间（ms）→ 之后自动转为低频 */
 const FAST_REFRESH_DURATION = 45_000;
+const LOGS_CACHE_KEY = 'opensplat_logs_cache_v1';
+const LOGS_CACHE_TTL = 10 * 60 * 1000;
 
-export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActivatedTick?: number }> = ({ trainingStartedTick = 0, logTabActivatedTick = 0 }) => {
+interface LogsCache {
+  tasks: any[];
+  total: number;
+  current: number;
+  pageSize: number;
+}
+
+export const OpenSplatLogs: React.FC<{
+  active?: boolean;
+  trainingStartedTick?: number;
+  logTabActivatedTick?: number;
+}> = ({ active = true, trainingStartedTick = 0, logTabActivatedTick = 0 }) => {
+  const activeRef = useRef(active);
+  useEffect(() => { activeRef.current = active; }, [active]);
+  const logsCacheRef = useRef<LogsCache | null>(readSessionCache<LogsCache>(LOGS_CACHE_KEY, LOGS_CACHE_TTL));
+  const cachedLogs = logsCacheRef.current;
   const [loading, setLoading] = useState(false);
-  const [tasks, setTasks] = useState<any[]>([]);
+  const [tasks, setTasks] = useState<any[]>(cachedLogs?.tasks || []);
   const [logLoading, setLogLoading] = useState(false);
   const [currentTask, setCurrentTask] = useState<any | null>(null);
   const [logContent, setLogContent] = useState('');
@@ -54,11 +72,13 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   // ★ v2.29 停止训练（按任务）
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
   // 2026-08-13：后端分页状态，日志翻页只加载当前页数据，避免任务多卡死
-  const [pagination, setPagination] = useState({ current: 1, pageSize: 8, total: 0 });
+  const [pagination, setPagination] = useState({ current: cachedLogs?.current || 1, pageSize: cachedLogs?.pageSize || 8, total: cachedLogs?.total || 0 });
   // ★ 2026-08-13 质量修复：ensureAutoRefresh 用 useCallback([]) 缓存，setInterval 闭包会捕获首帧
   //   pagination，导致自动刷新永远拉第 1 页。用 ref 持有最新分页，消除陈旧闭包。
   const paginationRef = useRef(pagination);
   paginationRef.current = pagination;
+  const tasksRef = useRef<any[]>([]);
+  tasksRef.current = tasks;
   const retryCountRef = useRef(0);
 
   /** ★ v2.28 批量删除选中任务的日志文件 */
@@ -145,6 +165,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
   const autoRefreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 高频刷新停止定时器（FAST_REFRESH_DURATION 后触发） */
   const fastStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const processingRef = useRef(false);
   /** ★ 修复 (2026-08-12)：请求进行中标志，去抖防止后端 9.5s 响应期间被多次 abort */
   const fetchingRef = useRef(false);
 
@@ -190,7 +211,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
     }
   }, [pagination.current, pagination.pageSize]);
 
-  const fetchTasks = async (page?: number, pageSize?: number, force = false) => {
+  const fetchTasks = async (page?: number, pageSize?: number, force = false, silent = false) => {
     // ★ 修复 (2026-08-12)：请求去抖 —— 如果上一次还在飞，直接放弃本次（避免 9.5s 响应期间被 abort 链覆盖，永远拿不到数据）
     // ★ 但页签切换触发的强制刷新，应先 abort 旧请求再重新拉取
     if (fetchingRef.current) {
@@ -204,14 +225,17 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
       }
     }
     fetchingRef.current = true;
-    setLoading(true);
+    if (!silent) setLoading(true);
     retryCountRef.current = 0;
     const targetPage = page ?? pagination.current;
     const targetSize = pageSize ?? pagination.pageSize;
     try {
       const data = await fetchTasksWithFallback(0, targetPage, targetSize);
-      setTasks(data?.tasks || []);
-      setPagination(prev => ({ current: targetPage, pageSize: targetSize, total: data?.total ?? prev.total }));
+      const nextTasks = data?.tasks || [];
+      const nextTotal = data?.total ?? paginationRef.current.total;
+      setTasks(nextTasks);
+      setPagination({ current: targetPage, pageSize: targetSize, total: nextTotal });
+      writeSessionCache(LOGS_CACHE_KEY, { tasks: nextTasks, total: nextTotal, current: targetPage, pageSize: targetSize });
     } catch (e: any) {
       // ★ 修复 (2026-08-12)：AbortError 是组件卸载/重新挂载触发的主动取消，不是真错误，不弹 message.error（避免"切换Tab弹3条错误"）
       // 必须用标志位而不是 early-return，否则会跳过 finally 导致 setLoading(false) 不执行 → loading 永远卡死 → 页面空白
@@ -222,20 +246,46 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         message.error(tf('加载任务列表失败：') + (e?.message || '请检查网络或刷新页面'));
       }
     } finally {
-      setLoading(false);  // ★ 无论如何都解除 loading（防止页面卡白）
+      if (!silent) setLoading(false);  // ★ 无论如何都解除 loading（防止页面卡白）
       fetchingRef.current = false;  // ★ 释放请求锁
     }
   };
 
+  /** 自动刷新只拉“当前页活跃任务”的详情并局部替换，避免整表 loading/重拉 */
+  const refreshActiveTasks = useCallback(async () => {
+    const activeStatus = new Set(['processing', 'uploading', 'refining', 'running', 'queued']);
+    const active = tasksRef.current.filter((t) => activeStatus.has(String(t?.status || '')));
+    if (!active.length) return;
+    const updates = await Promise.all(active.map(async (t) => {
+      const tid = t.task_id || t.uid;
+      if (!tid) return null;
+      try {
+        const resp = await fetch(buildApiUrl(`/api/v1/experimental/task/${encodeURIComponent(tid)}`), { cache: 'no-store' });
+        if (!resp.ok) return null;
+        return [String(tid), await resp.json()] as const;
+      } catch {
+        return null;
+      }
+    }));
+    const patch = new Map(updates.filter(Boolean) as Array<readonly [string, any]>);
+    if (!patch.size) return;
+    setTasks((prev) => prev.map((t) => {
+      const tid = String(t.task_id || t.uid || '');
+      const next = patch.get(tid);
+      return next ? { ...t, ...next, task_id: t.task_id || tid } : t;
+    }));
+  }, []);
+
   /** 启动/停止自动刷新：有 processing 任务时按给定间隔持续轮询 */
   const ensureAutoRefresh = useCallback((fast: boolean = false) => {
+    if (!activeRef.current) { stopAutoRefresh(); return; }
     stopAutoRefresh();
     setFastRefreshing(fast);
     autoRefreshTimerRef.current = setInterval(() => {
-      fetchTasks(paginationRef.current.current, paginationRef.current.pageSize);
+      void refreshActiveTasks();
     }, fast ? FAST_REFRESH_MS : SLOW_REFRESH_MS);
     console.log(`[Logs] 启动自动刷新（${fast ? '1s 高频' : '5s 低频'}）`);
-  }, []);
+  }, [refreshActiveTasks]);
 
   const stopAutoRefresh = useCallback(() => {
     if (autoRefreshTimerRef.current) {
@@ -258,17 +308,36 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
     ensureAutoRefresh(true);
     if (fastStopTimerRef.current) clearTimeout(fastStopTimerRef.current);
     fastStopTimerRef.current = setTimeout(() => {
-      // ★ v2.50 无论是否有 processing 任务，高频后一律停止自动刷新
-      stopAutoRefresh();
-      console.log(`[Logs] 高频刷新结束（${FAST_REFRESH_DURATION / 1000}s），已停止自动刷新。训练中任务由生成页面轮询驱动。`);
+      // 高频结束后若日志页签仍在前台且有进行中任务，降到 5s 持续刷新；
+      // 否则停止，避免隐藏页签/空闲时后台轮询。
+      if (processingRef.current) ensureAutoRefresh(false);
+      else stopAutoRefresh();
+      console.log(`[Logs] 高频刷新结束（${FAST_REFRESH_DURATION / 1000}s）`);
     }, FAST_REFRESH_DURATION);
   }, [ensureAutoRefresh, stopAutoRefresh]);
+
+  const hasProcessing = tasks.some((task) =>
+    ['processing', 'uploading', 'refining', 'running', 'queued'].includes(String(task?.status || '')),
+  );
+  processingRef.current = hasProcessing;
+
+  /** 只有日志页签可见且存在进行中任务时才轮询；隐藏页签不抢主线程 */
+  useEffect(() => {
+    if (active && hasProcessing) ensureAutoRefresh(false);
+    else stopAutoRefresh();
+    return () => stopAutoRefresh();
+  }, [active, hasProcessing, ensureAutoRefresh, stopAutoRefresh]);
 
   /** ★ v2.50 首次加载：只 fetch 一次任务列表，不再因有 processing 任务而启动自动刷新。
    *   训练中进度由生成页面轮询负责；日志列表只需用户手动刷新或切页时更新。
    */
   useEffect(() => {
-    fetchTasks(1, pagination.pageSize);
+    if (!active) return;
+    // force=true：StrictMode 双挂载/初次进入时，前一个请求的 abort 不应把第二次
+    // fetch 以“上一请求在飞”为由跳过，否则日志页会稳定显示“暂无任务”。
+    // 有首屏缓存时静默刷新，避免冷启动 4~9s 磁盘扫描把列表卡成空白
+    const hasCache = !!logsCacheRef.current?.tasks?.length;
+    fetchTasks(paginationRef.current.current, paginationRef.current.pageSize, true, hasCache);
     // ★ 修复 (2026-08-12)：组件卸载时取消未完成的请求和重试链
     return () => {
       if (abortRef.current) {
@@ -280,33 +349,49 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** ★ 2026-12-01 稳定性：tick 类信号只响应“变化”，避免挂载时与首载 fetch 重复触发导致列表闪跳 */
+  const lastTrainingTickRef = useRef(trainingStartedTick);
+  const lastLogTickRef = useRef(logTabActivatedTick);
+
   /** ★ v2.26 外部注入刷新信号（由 OpenSplatTabs 在切换到 logs tab 时触发）：
    *    每次切换到模型日志页签时强制刷新一次任务列表，确保当前训练任务立即可见。
    *    ★ v2.50 不再因有 processing 任务而启动低频刷新——只刷新一次。
    */
   useEffect(() => {
-    if (trainingStartedTick <= 0) return;
+    if (!active || trainingStartedTick <= 0 || trainingStartedTick === lastTrainingTickRef.current) return;
+    lastTrainingTickRef.current = trainingStartedTick;
     console.log('[Logs] 接收到训练启动/切页信号，立即刷新任务列表（单次）');
-    fetchTasks(pagination.current, pagination.pageSize);
+    fetchTasks(paginationRef.current.current, paginationRef.current.pageSize, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trainingStartedTick]);
+  }, [active, trainingStartedTick]);
 
   /** ★ v2.26 切换到日志页签时的刷新信号：强制刷新任务列表（仅单次，不启动自动刷新） */
   useEffect(() => {
-    if (logTabActivatedTick <= 0) return;
+    if (!active || logTabActivatedTick <= 0 || logTabActivatedTick === lastLogTickRef.current) return;
+    lastLogTickRef.current = logTabActivatedTick;
     console.log('[Logs] 日志页签被激活，强制刷新任务列表（单次）');
-    fetchTasks(pagination.current, pagination.pageSize, true);
+    fetchTasks(paginationRef.current.current, paginationRef.current.pageSize, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [logTabActivatedTick]);
+  }, [active, logTabActivatedTick]);
 
   /** ★ v2.22 训练启动信号：每次 tick 变化 → 立即以 1s 高频刷新接上 */
+  const lastFastTickRef = useRef(trainingStartedTick);
   useEffect(() => {
-    if (trainingStartedTick <= 0) return; // 初始值不触发
+    if (!active || trainingStartedTick <= 0 || trainingStartedTick === lastFastTickRef.current) return;
+    lastFastTickRef.current = trainingStartedTick;
     console.log('[Logs] 接收到训练启动信号，立即 1s 高频刷新');
     startFastRefresh();
     return () => { /* 不在此清理，让高频自然结束 */ };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trainingStartedTick]);
+  }, [active, trainingStartedTick]);
+
+  /** ★ 2026-12-01 稳定性：总数为 0 或变少时把页码收敛到有效页，避免空白页/跳页 */
+  useEffect(() => {
+    const maxPage = Math.max(1, Math.ceil((pagination.total || 0) / pagination.pageSize));
+    if (pagination.current > maxPage) {
+      setPagination((prev) => ({ ...prev, current: maxPage }));
+    }
+  }, [pagination.total, pagination.current, pagination.pageSize]);
 
   const openLog = async (task: any) => {
     setCurrentTask(task);
@@ -438,7 +523,7 @@ export const OpenSplatLogs: React.FC<{ trainingStartedTick?: number; logTabActiv
         if (sm) {
           const cur = Number(sm[1]);
           const tot = Number(sm[2]);
-          if (tot > 0) progress = Math.floor((cur * 100) / tot);
+          if (tot > 0) progress = Math.max(progress, Math.floor((cur * 100) / tot));
         }
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>

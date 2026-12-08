@@ -28,6 +28,7 @@ import {
 import { useComposer } from '../store';
 import { CanvasTabs } from './CanvasTabs';
 import { SettingsDrawer } from './toolbar/SettingsDrawer';
+import StagePlannerDrawer, { StageToolbarButton } from './StagePlannerDrawer';
 import { TOOL_DEFINITIONS, toolDefinitionOf, type CanvasTool, type TransformMode, type ViewPresetName } from './toolbar/toolRegistry';
 import type { Base3DViewerRef } from '@/components/3d/Base3DViewer';
 import type { EditorPrefs } from '../editorPrefs';
@@ -47,6 +48,8 @@ interface Props {
   publishing?: boolean;
   onPreview?: () => void;
   onCreateCanvas?: () => void;
+  /** 数字舞台：从模型库添加演员 */
+  onAddStageActor?: () => void;
   /** ★ 俯瞰（顶视）锁定态：提升到页面层，选项栏同步控制（单一真源） */
   topView: boolean;
   onToggleTopView: () => void;
@@ -95,6 +98,7 @@ export function CanvasToolbar({
   publishing,
   onPreview,
   onCreateCanvas,
+  onAddStageActor,
   topView,
   onToggleTopView,
   waypointCount,
@@ -144,6 +148,7 @@ export function CanvasToolbar({
   const conflict = saveState === 'conflict';
   const room = doc.room;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(false);
 
   /** 机位预设：把当前视角冻结为场景默认机位 */
   const handleSaveCamera = () => {
@@ -312,6 +317,9 @@ export function CanvasToolbar({
           </Tooltip>
         </Space>
 
+        {/* ── 数字舞台 ── */}
+        <StageToolbarButton onClick={() => setStageOpen(true)} />
+
         {/* ── 设置 ── */}
         {/* ★ 2026-09-23 用户定稿：删除「选项」收起按钮——选项栏恒定展示（行高恒定已有保障），
             该开关只占空间。optionsOpen 仍由注册表默认值驱动，不再提供手动收起。 */}
@@ -329,6 +337,8 @@ export function CanvasToolbar({
       </div>
 
       {/* ★ ⚙️ 设置抽屉：低频收纳（能力只留一处） */}
+      <StagePlannerDrawer open={stageOpen} onClose={() => setStageOpen(false)} onAddActor={onAddStageActor} />
+
       <SettingsDrawer
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

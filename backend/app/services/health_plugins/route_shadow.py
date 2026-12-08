@@ -76,6 +76,10 @@ def scan_helper_endpoints(routes) -> list:
     try:
         for r in routes:
             name = getattr(r.endpoint, "__name__", "")
+            # ★ 2026-11-23：`/system/errors/__selftest` 是**故意**的内部自测入口（异常上报链路演练），
+            #   端点名 `_selftest_raise` 以下划线开头属设计，不是"装饰器绑错"⇒ 白名单，避免长期假红。
+            if "__selftest" in (r.path or ""):
+                continue
             if name.startswith("_"):
                 res.append((",".join(sorted(r.methods or set())), r.path, name))
     except Exception:  # noqa: BLE001

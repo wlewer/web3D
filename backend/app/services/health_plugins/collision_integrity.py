@@ -40,8 +40,18 @@ def check_collision_integrity(ctx: Ctx) -> list:
         col = meta.get("collision") if isinstance(meta.get("collision"), dict) else None
         if not col or not col.get("has_collision"):
             continue
+        # ★ 2026-11-23：把"模型自己目录里的产物地址"一并交给判定，用来区分
+        #   「metadata.url 过期但产物就在模型目录」（中等，复审回填即可）与「真缺失」（高）。
+        _canon = ""
+        try:
+            from app.utils.model_path import detect_collision_url, resolve_collision_dir
+            _rel = resolve_collision_dir(r["id"], r["model_url"] or "")
+            _canon = (detect_collision_url(_rel) or "") if _rel else ""
+        except Exception:  # noqa: BLE001 —— 解析失败就按原样判，绝不假绿
+            _canon = ""
         out += collision_issue_for((r["name"] or r["id"])[:40],
-                                   col.get("url") or r["model_url"] or "", col)
+                                   col.get("url") or r["model_url"] or "", col,
+                                   canonical_url=_canon)
         if len(out) >= 25:
             break
 

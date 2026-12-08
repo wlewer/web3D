@@ -21,16 +21,27 @@ def test_default_sqlite_path_points_to_backend_db():
     assert os.path.exists(M.DEFAULT_SQLITE_PATH)
 
 
-def test_preview_lists_orm_tables_with_rows():
+def test_preview_lists_orm_tables_with_rows(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine, text
+
+    db = tmp_path / "source.db"
+    eng = create_engine(f"sqlite:///{db}")
+    M.Base.metadata.create_all(eng)
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO dev_item_tags (item_id, tag_id) VALUES ('i1', 't1')"))
+    eng.dispose()
+    monkeypatch.setattr(M, "DEFAULT_SQLITE_PATH", str(db))
+
     r = asyncio.run(M.preview_migration(pg_url="postgresql+asyncpg://u:p@127.0.0.1:5432/x"))
     assert r["source_exists"] is True
     assert not r.get("error")
     tabs = r["tables"]
     assert len(tabs) == len(M.Base.metadata.sorted_tables) > 10
-    # 至少有一张表有数据（审计日志/模型等），且行数是真数
+    # 至少有一张表有数据（临时库里 dev_item_tags 有一行），且行数是真数
     with_rows = [t for t in tabs if (t.get("source_rows") or 0) > 0]
     assert with_rows, "源库应有数据表"
-    assert all(t["in_source"] for t in tabs), "所有 ORM 表都应存在于源库"
+    missing = [t["table"] for t in tabs if not t["in_source"]]
+    assert not missing, f"源库缺少 ORM 表（需先执行 schema 迁移）: {missing}"
 
 
 def test_preview_rejects_sqlite_target():

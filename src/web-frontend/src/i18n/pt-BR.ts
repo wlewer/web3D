@@ -296,6 +296,8 @@ export const ptBR = {
     catStreaming: 'por',
     catStatic: 'estática',
     loadingList: 'Cargando lista de modelos...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'Ainda no hai modelos',
     loading: 'Cargando...',
     loadingPercent: 'Cargando... {{progress}}%',

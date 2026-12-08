@@ -9,15 +9,18 @@
  *   - 解决 "Failed to fetch" 因 localStorage 存储不可达旧地址导致的问题
  */
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Switch, Modal, InputNumber, Popconfirm, Divider } from 'antd';
+import { Card, Table, Tag, Button, Space, Typography, Empty, Spin, Alert, Drawer, Tooltip, Switch, Modal, InputNumber, Popconfirm, Segmented, Progress } from 'antd';
 import { message } from '@/shared/message';
 import {
   EyeOutlined, DeleteOutlined, ExperimentOutlined, ClockCircleOutlined, ReloadOutlined,
   ThunderboltOutlined, FolderOpenOutlined, CheckCircleOutlined, WarningOutlined,
-  ClearOutlined,
+  ClearOutlined, HistoryOutlined,
 } from '@ant-design/icons';
 import { buildApiUrl } from '../../../utils/apiConfig';
-import { UniversalGaussianCardV3 } from '../../../components/3d';
+import { UniversalGaussianCardV3, PlaycanvasViewer } from '../../../components/3d';
+import { readSessionCache, writeSessionCache } from './sessionListCache';
+import { resolveViewer, readMenuEngine, type ViewerResolution } from '../../../core/template/resolveViewer';
+import type { NavEngineConfig } from '../../../types/template';
 import { tf } from '@/i18n/dict';
 
 const { Text } = Typography;
@@ -27,18 +30,41 @@ const MAX_RETRIES = 3;
 /** 重试延迟基数(ms) */
 const RETRY_BASE_DELAY = 800;
 
-export interface OpenSplatModelsProps {
-  /** 点击「导入精修」时回调，传入模型行数据 */
-  onImportRefine?: (model: any) => void;
+/** 后台菜单绑定的渲染引擎（保存后前端已写 localStorage），与生成页同一来源 */
+function readStoredMenuEngine(): NavEngineConfig | null {
+  try {
+    const path = window.location.pathname;
+    const raw = localStorage.getItem('navmenu:engine:' + path) || localStorage.getItem('navmenu:engine');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
-export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine }) => {
+export interface OpenSplatModelsProps {
+  /** 当前页签是否可见；隐藏时停止轮询/刷新，避免后台抢主线程 */
+  active?: boolean;
+  /** 点击「导入精修」时回调，传入模型行数据 */
+  onImportRefine?: (model: any) => void;
+  /** 打开一级「版本履历」页签，可带模型 uid 聚焦 */
+  onOpenHistory?: (uid?: string) => void;
+  /** 训练完成后刷新隐藏中的模型列表 */
+  refreshTick?: number;
+}
+
+const MODELS_CACHE_KEY = 'opensplat_models_cache_v1';
+const MODELS_CACHE_TTL = 10 * 60 * 1000;
+
+export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ active = true, onImportRefine, onOpenHistory, refreshTick = 0 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [models, setModels] = useState<any[]>([]);
+  const [models, setModels] = useState<any[]>(() => readSessionCache<{ models?: any[] }>(MODELS_CACHE_KEY, MODELS_CACHE_TTL)?.models || []);
   const [previewModel, setPreviewModel] = useState<any | null>(null);
   const [previewVisible, setPreviewVisible] = useState(false);
+  const [inspect, setInspect] = useState<any | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
   const retryCountRef = useRef(0);
+  const cacheSavedAtRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   // ★ 是否显示精修中间检查点（默认关闭，避免列表被大量中间产物污染）
   const [showCheckpoints, setShowCheckpoints] = useState(false);
@@ -56,6 +82,46 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
   const [resumeLoading, setResumeLoading] = useState(false);
   const [includeBlocked, setIncludeBlocked] = useState(true); // 默认显示不可续训（含可抢救）
   const [rescuingUid, setRescuingUid] = useState<string | null>(null);
+
+  // ★ 预览统一：与生成页同一套 resolveViewer → PlaycanvasViewer（后台切换引擎时两处同步生效）
+  const [resolvedViewer, setResolvedViewer] = useState<{
+    usePlaycanvas: boolean;
+    resolved: ViewerResolution;
+  }>({
+    usePlaycanvas: false,
+    resolved: { engineType: '', version: 'builtin', fromBackend: false, viewerPath: '' },
+  });
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        let eng = readStoredMenuEngine();
+        if (!eng) {
+          // 与生成页一致：独立路由直达时从后台菜单接口取 admin 菜单绑定的引擎
+          try {
+            const resp = await fetch(buildApiUrl('/api/v1/nav-menus?scope=admin&include_hidden=true'), { cache: 'no-store' });
+            if (resp.ok) {
+              const data = await resp.json();
+              const list = data?.data || [];
+              const path = window.location.pathname;
+              const item = list.find((m: any) => m.route === path)
+                || list.find((m: any) => path.startsWith((m.route || '').replace(/\/$/, '')) && (m.route || '').startsWith('/admin/opensplat'));
+              if (item?.config) eng = readMenuEngine(item.config);
+            }
+          } catch { /* 沿用全局 stable */ }
+        }
+        const r = await resolveViewer({ menuEngine: eng });
+        if (cancelled) return;
+        setResolvedViewer({
+          usePlaycanvas: !!r.viewerPath && r.engineType !== 'spark' && r.engineType !== 'threepipe',
+          resolved: r,
+        });
+      } catch (e) {
+        console.warn('[Models] resolveViewer 失败，预览回退内置渲染器:', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   /** ★ v2.28 批量删除选中模型（含关联资源：work_dir、log、meta） */
   const handleBatchDelete = async () => {
@@ -167,18 +233,19 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (resp.ok && (data.ok || data.id)) {
+      // 后端成功返回 { success: true, model_id, status: 'pending', message }
+      const importedOk = resp.ok && (data.success === true || data.ok === true || data.id || data.model_id);
+      if (importedOk) {
         message.success({
-          content: `已导入官网展示库：${model.name}`,
+          content: data.message || `已导入模型库（待审核）：${model.name}`,
           duration: 5,
         });
-        // 可选：跳转到 /admin/templates/official
         Modal.confirm({
-          title: tf('导入成功'),
-          content: `模型「${model.name}」已加入官网展示库。是否前往「模板管理」页面进行审核和配置？`,
-          okText: tf('前往管理'),
+          title: tf('导入模型库成功'),
+          content: `模型「${model.name}」已写入模型库，当前状态为「待审核」。是否前往模型库查看？`,
+          okText: tf('前往模型库'),
           cancelText: tf('稍后再说'),
-          onOk: () => { window.location.href = '/admin/templates/official'; },
+          onOk: () => { window.location.href = '/admin/models'; },
         });
       } else {
         message.error(data.detail || data.error || '导入失败');
@@ -218,6 +285,17 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     } finally {
       setCleaningUp(false);
     }
+  };
+
+  // ★ 2026-12-01 稳定性：轮询/刷新时按 uid 合并、保持已有行顺序，避免行在光标下重排导致“点错”
+  const mergeModels = (prev: any[], next: any[]) => {
+    const byUid = new Map(next.map((m: any) => [String(m.uid), m]));
+    const prevUids = new Set(prev.map((m: any) => String(m.uid)));
+    const kept = prev
+      .filter((m: any) => byUid.has(String(m.uid)))
+      .map((m: any) => ({ ...m, ...(byUid.get(String(m.uid)) as any) }));
+    const added = next.filter((m: any) => !prevUids.has(String(m.uid)));
+    return [...added, ...kept];
   };
 
   /** 带重试+降级的 fetch 封装 */
@@ -260,13 +338,19 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     }
   }, [showCheckpoints]); // ★ 2026-08-08 修复：必须依赖 showCheckpoints，否则 stale closure 导致切换开关后 URL 参数不更新
 
-  const fetchModels = async () => {
-    setLoading(true);
+  const fetchModels = async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     retryCountRef.current = 0;
     try {
       const data = await fetchWithFallback(0);
-      setModels(data?.models || []);
+      // ★ 2026-12-01 稳定性：静默轮询不再整表替换，按 uid 合并保持行顺序（新增置顶，删除移除）
+      setModels((prev) => mergeModels(prev, data?.models || []));
+      // 轮询每 4s 一次，缓存最多每分钟落一次，避免大列表反复 JSON 序列化拖慢主线程
+      if (Date.now() - cacheSavedAtRef.current > 60_000) {
+        cacheSavedAtRef.current = Date.now();
+        writeSessionCache(MODELS_CACHE_KEY, { models: data?.models || [] });
+      }
     } catch (e: any) {
       // ★ 修复 (2026-08-17)：AbortError 是组件卸载 / 切页 / StrictMode 双挂载触发的主动取消，
       //   不是真错误，不应显示到页面（否则误报「加载失败 signal is aborted without reason」）
@@ -277,12 +361,26 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       console.error('[Models] all retries exhausted:', e);
       setError(e?.message || '加载模型列表失败（请检查网络或刷新页面）');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
     };
 
+  /** 只在有活跃训练任务时静默轮询，避免模型列表的进度/状态停在打开页面那一刻 */
+  const liveTaskKey = models
+    .filter((m) => ['processing', 'uploading', 'refining', 'running', 'queued'].includes(String(m.task?.status || '')))
+    .map((m) => `${m.uid}:${m.task?.status}`)
+    .join('|');
   useEffect(() => {
-    fetchModels();
+    if (!active || !liveTaskKey) return;
+    const timer = window.setInterval(() => { void fetchModels(true); }, 10_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, liveTaskKey, showCheckpoints]);
+
+  useEffect(() => {
+    if (!active) return;
+    // 有缓存先秒开，再静默刷新；无缓存才显示 loading
+    void fetchModels(models.length > 0);
     // ★ 修复 (2026-08-12)：组件卸载/切换时取消未完成的请求和重试链，避免"面板已关还在跑"
     return () => {
       if (abortRef.current) {
@@ -290,7 +388,8 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         abortRef.current = null;
       }
     };
-  }, [showCheckpoints]); // ★ 切换检查点开关时重新加载
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, showCheckpoints, refreshTick]); // 页签激活/切换检查点/训练完成时刷新
 
   // ★ v2.32：拉取续训资源（含不可续训/可抢救的任务）
   const fetchResumeResources = useCallback(async () => {
@@ -353,15 +452,22 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     if (url && url.startsWith('/')) url = buildApiUrl(url);
     setPreviewModel({ ...m, previewUrl: url });
     setPreviewVisible(true);
+    setInspect(null);
+    setInspectLoading(true);
+    fetch(buildApiUrl(`/api/v1/experimental/opensplat/models/${encodeURIComponent(m.uid)}/inspect`), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setInspect(d))
+      .catch(() => setInspect(null))
+      .finally(() => setInspectLoading(false));
   };
 
   const columns: any[] = [
     {
       title: tf('名称'), dataIndex: 'uid', key: 'name', width: 160, ellipsis: true,
       render: (uid: string, r: any) => (
-        <Tooltip title={`${r.name || uid}${r.task?.display_name ? ` (${r.task.display_name})` : ''}`}>
-          <Text strong style={{ fontFamily: 'monospace', fontSize: 12 }}>
-            {r.task?.display_name || (uid ? uid.replace(/^opensplat_/, '') : '—')}
+        <Tooltip title={`${r.display_name ? r.display_name + ' · ' : ''}${r.name || uid}`}>
+          <Text strong style={{ fontSize: 12 }}>
+            {r.display_name || r.task?.display_name || (uid ? uid.replace(/^opensplat_(cpu_)?/, '') : '—')}
           </Text>
         </Tooltip>
       ),
@@ -378,16 +484,19 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
         const t = r.task || {};
         let type: string = t.task_type || (t.refine ? 'refine' : 'train');
         if (!t.task_type && !t.refine) {
-          // 后端无类型信息时，按文件名推断
+          // 后端无类型信息时：仅按精修命名/精修元数据判断，不能按“末尾含数字”推断
           const fn = (r.name || '').toLowerCase();
-          if (fn.startsWith('refine') || fn.startsWith('refined')) type = 'refine';
-          else if (/_\d+$/.test(fn) && /\d/.test(fn.split('_').pop() || '')) type = 'refine';
+          const meta = r.meta || {};
+          if (fn.startsWith('refine') || fn.startsWith('refined')
+            || meta.refine_source_ply || meta.refine_iters != null || meta.source_step != null) {
+            type = 'refine';
+          }
+        }
+        // 检查点优先标“检查点”（初训/精修都可能有中间检查点）
+        if (r.is_checkpoint) {
+          return <Tag color="orange" style={{ margin: 0 }}>📋 检查点</Tag>;
         }
         if (type === 'refine') {
-          // ★ 区分「精修最终模型」和「精修中间检查点」
-          if (r.is_checkpoint) {
-            return <Tag color="orange" style={{ margin: 0 }}>📋 检查点</Tag>;
-          }
           return <Tag color="purple" style={{ margin: 0 }}>⚡ 精修</Tag>;
         }
         return <Tag color="geekblue" style={{ margin: 0 }}>🎯 初训</Tag>;
@@ -423,7 +532,14 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
           const m = totalMin % 60;
           return <Text style={{ fontSize: 12 }}>{h > 0 ? `${h}h${m}m` : `${m}m`}</Text>;
         }
-        // 无精确时间：从迭代步数粗估（假设 ~0.5s/步 CPU）
+        // 无任务起止时间：优先用训练管线写入的真实耗时（duration_sec），最后才估算
+        const durSec = Number(r.meta?.duration_sec || 0);
+        if (durSec > 0) {
+          const totalMin = Math.floor(durSec / 60);
+          const h = Math.floor(totalMin / 60);
+          const m = totalMin % 60;
+          return <Text style={{ fontSize: 12 }}>{h > 0 ? `${h}h${m}m` : `${m}m`}</Text>;
+        }
         const iters = t.iters || r.meta?.final_step || r.meta?.train_iters;
         if (iters) {
           const estMin = Math.round(Number(iters) * 0.5 / 60);
@@ -435,7 +551,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     {
       title: tf('设备'), key: 'device', width: 70,
       render: (_: any, r: any) => {
-        const dev = r.task?.device;
+        const dev = r.task?.device || r.meta?.device;
         return dev ? <Tag style={{ margin: 0 }}>{String(dev).toUpperCase()}</Tag> : <Text type="secondary">—</Text>;
       },
     },
@@ -451,12 +567,30 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
-      title: tf('状态'), dataIndex: 'status', key: 'status', width: 80,
+      title: tf('状态'), dataIndex: 'status', key: 'status', width: 150,
       render: (_: any, r: any) => {
-        const s = r.task?.status;
+        const s = r.task?.status || (!r.is_checkpoint && (r.result_url || r.gaussian_count) ? 'completed' : null);
         if (!s) return <Text type="secondary">—</Text>;
         const color = s === 'completed' ? 'green' : s === 'failed' ? 'red' : 'blue';
-        return <Tag color={color}>{s === 'completed' ? '完成' : s}</Tag>;
+        const live = ['processing', 'uploading', 'refining', 'running', 'queued'].includes(String(s));
+        const stepInfo = String(r.task?.step_info || '');
+        const m = stepInfo.match(/(\d+)\s*\/\s*(\d+)/);
+        const backendPct = Math.max(0, Math.min(99, Math.round(Number(r.task?.progress) || 0)));
+        const stepPct = m && Number(m[2]) > 0
+          ? Math.floor((Number(m[1]) * 100) / Number(m[2]))
+          : 0;
+        const pct = Math.max(backendPct, stepPct);
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <Tag color={color} style={{ width: 'fit-content' }}>{s === 'completed' ? '完成' : s}</Tag>
+            {live && (
+              <>
+                <Progress percent={Math.min(pct, 99)} size="small" showInfo={false} style={{ margin: 0 }} />
+                <Text type="secondary" style={{ fontSize: 10 }}>{stepInfo || `${pct}%`}</Text>
+              </>
+            )}
+          </div>
+        );
       },
     },
     {
@@ -511,6 +645,15 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </Tooltip>
           );
         }
+        if (r.gaussian_count) {
+          const meta = r.meta || {};
+          const densify = meta.densify_from != null ? `${meta.densify_from}→${meta.densify_until}` : '—';
+          return (
+            <Tooltip title={`PLY 实际高斯数。参数：${meta.source || '—'} · 掩码 ${meta.mask_count ?? '—'} · 致密化 ${densify}`}>
+              <span style={{ fontSize: 12 }}>{Number(r.gaussian_count).toLocaleString()}</span>
+            </Tooltip>
+          );
+        }
         return <Text type="secondary">—</Text>;
       },
     },
@@ -534,11 +677,14 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       },
     },
     {
-      title: tf('操作'), key: 'action', width: 180, fixed: 'right',
+      title: tf('操作'), key: 'action', width: 220, fixed: 'right',
       render: (_: any, r: any) => (
         <Space size={4}>
           <Tooltip title={tf('预览模型')}>
             <Button size="small" icon={<EyeOutlined />} onClick={() => openPreview(r)} />
+          </Tooltip>
+          <Tooltip title="版本履历与参数对比">
+            <Button size="small" aria-label="版本履历与参数对比" icon={<HistoryOutlined />} onClick={() => onOpenHistory?.(r.uid)} />
           </Tooltip>
           {onImportRefine ? (
             <Tooltip title={r.can_refine ? '精修' : `不可精修：${r.refine_reason || '原图/COLMAP 不可用'}`}>
@@ -551,7 +697,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               />
             </Tooltip>
           ) : null}
-          <Tooltip title={tf('导入模库')}>
+          <Tooltip title={tf('导入模型库')}>
             <Button
               size="small"
               icon={<ExperimentOutlined />}
@@ -571,48 +717,85 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             </Popconfirm>
           </Tooltip>
           <Tooltip title={r.can_refine ? `打开「${r.name || r.uid}」的目录` : '工作目录不存在，无法打开'}>
-            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => openDirectory(r.uid)} disabled={!r.can_refine} />
+            <Button size="small" icon={<FolderOpenOutlined />} onClick={() => openDirectory(r.meta?.source_work_dir || r.uid)} disabled={!r.can_refine} />
           </Tooltip>
         </Space>
       ),
     },
   ];
 
+  const hasAiData = models.some((row) => row.task?.ai);
+  const hasSsimData = models.some((row) => row.task?.metrics?.SSIM_AFTER != null);
+  // ★ 2026-12-01 稳定性：列显隐只增不减，避免刷新瞬间整行（含操作按钮）横向跳动
+  const [extraCols, setExtraCols] = useState<{ ai: boolean; ssim: boolean }>({ ai: false, ssim: false });
+  useEffect(() => {
+    if (!hasAiData && !hasSsimData) return;
+    setExtraCols((prev) => ({
+      ai: prev.ai || hasAiData,
+      ssim: prev.ssim || hasSsimData,
+    }));
+  }, [hasAiData, hasSsimData]);
+  const visibleColumns = columns.filter((column) => (
+    (column.key !== 'ai' || extraCols.ai) && (column.key !== 'ssim' || extraCols.ssim)
+  ));
+  const tableScrollX = 1160 - (extraCols.ai ? 0 : 110) - (extraCols.ssim ? 0 : 110);
+  // ★ 2026-12-01 稳定性：分页受控，数据变少时收敛到末页而不是跳回第一页
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    const maxPage = Math.max(1, Math.ceil(models.length / 10));
+    if (page > maxPage) setPage(maxPage);
+  }, [models.length, page]);
+
   return (
     <Card
-      title={<Space><ExperimentOutlined style={{ color: '#764ba2' }} /> {tf('已生成的 OpenSplat 模型')}</Space>}
+      className="os-model-card"
+      title={
+        <div className="os-model-head">
+          <span className="os-model-head-title"><ExperimentOutlined style={{ color: '#764ba2' }} /> {tf('模型资产')}</span>
+          <Segmented
+            size="small"
+            value={activeTab}
+            onChange={(value) => setActiveTab(value as 'models' | 'resume')}
+            options={[
+              { value: 'models', label: '模型' },
+              { value: 'resume', label: '续训' },
+            ]}
+          />
+        </div>
+      }
       extra={
-        <Space>
-          {/* ★ v2.28 批量删除选中模型 */}
-          <Popconfirm
-            title={selectedRowKeys.length > 0 ? `确认批量删除 ${selectedRowKeys.length} 个模型？` : '请先勾选要删除的模型'}
-            description={tf('将同时删除关联资源（work_dir、log、meta），不可撤销')}
-            onConfirm={handleBatchDelete}
-            okText="确认删除"
-            cancelText="取消"
-            okButtonProps={{ danger: true, disabled: selectedRowKeys.length === 0 }}
-          >
-            <Button
-              size="small" danger icon={<ClearOutlined />}
-              loading={batchDeleting}
-              disabled={selectedRowKeys.length === 0}
+        activeTab === 'resume' ? (
+          <Button size="small" icon={<ReloadOutlined />} loading={resumeLoading} onClick={fetchResumeResources}>
+            刷新资源
+          </Button>
+        ) : (
+        <Space size={8}>
+          {selectedRowKeys.length > 0 && (
+            <Popconfirm
+              title={`确认批量删除 ${selectedRowKeys.length} 个模型？`}
+              description={tf('将同时删除关联资源（work_dir、log、meta），不可撤销')}
+              onConfirm={handleBatchDelete}
+              okText="确认删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
             >
-              批量删除{selectedRowKeys.length > 0 ? `(${selectedRowKeys.length})` : ''}
-            </Button>
-          </Popconfirm>
-          <Divider type="vertical" style={{ height: 16 }} />
+              <Button className="os-model-batch" size="small" danger aria-label="批量删除" icon={<ClearOutlined />} loading={batchDeleting}>
+                批量删除({selectedRowKeys.length})
+              </Button>
+            </Popconfirm>
+          )}
           <Tooltip title={tf('开启后显示精修训练过程中的中间检查点（默认只显示最终模型）')}>
-            <Space size={4}>
+            <Space size={4} className="os-model-checkpoints">
               <Switch
                 size="small"
                 checked={showCheckpoints}
                 onChange={(v) => setShowCheckpoints(v)}
               />
-              <Text type="secondary" style={{ fontSize: 12 }}>{tf('中间检查点')}</Text>
+              <Text className="os-model-checkpoint-label" type="secondary" style={{ fontSize: 12 }}>{tf('中间检查点')}</Text>
             </Space>
           </Tooltip>
-          <Button size="small" icon={<ReloadOutlined />} onClick={fetchModels}>{tf('刷新')}</Button>
-          <Button size="small" icon={<DeleteOutlined />} danger loading={cleaningUp}
+          <Button size="small" icon={<ReloadOutlined />} onClick={() => { void fetchModels(); }}>{tf('刷新')}</Button>
+          <Button className="os-model-cleanup" size="small" aria-label="清理旧检查点" icon={<DeleteOutlined />} danger loading={cleaningUp}
             onClick={() => {
               Modal.confirm({
                 title: tf('清理旧检查点'),
@@ -647,21 +830,28 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             }}
           >{tf('清理旧检查点')}</Button>
         </Space>
+        )
       }
     >
-      {error && <Alert type="error" message="加载失败" description={error} showIcon style={{ marginBottom: 14 }} />}
-
-      {/* ★ v2.32 续训资源 / 模型列表 页签切换 */}
-      <div style={{ marginBottom: 14, borderBottom: '1px solid #f0f0f0', display: 'flex', gap: 4 }}>
-        <button
-          onClick={() => setActiveTab('models')}
-          style={tabBtn(activeTab === 'models')}
-        >📦 模型列表</button>
-        <button
-          onClick={() => setActiveTab('resume')}
-          style={tabBtn(activeTab === 'resume')}
-        >🔄 续训资源</button>
-      </div>
+      <style>{`
+        .os-model-card .ant-card-head { min-height: 48px; padding: 0 16px; }
+        .os-model-card .ant-card-body { padding: 12px; }
+        .os-model-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+        .os-model-head-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        @media (max-width: 700px) {
+          .os-model-head { gap: 8px; }
+          .os-model-head-title { display: none; }
+          .os-model-card .ant-card-head { padding: 0 10px; }
+          .os-model-card .ant-card-body { padding: 8px; }
+          .os-model-checkpoint-label { display: none; }
+          .os-model-cleanup > span:last-child, .os-model-batch > span:last-child { display: none; }
+          .os-model-cleanup, .os-model-batch { padding-inline: 7px !important; }
+          .os-model-card .ant-table-cell-fix-right { position: static !important; }
+          .os-model-card .ant-table-cell-fix-right-first::after,
+          .os-model-card .ant-table-cell-fix-right-last::after { display: none !important; }
+        }
+      `}</style>
+      {error && <Alert type="error" message="加载失败" description={error} showIcon style={{ marginBottom: 10 }} />}
 
       {activeTab === 'models' ? (
       <Spin spinning={loading}>
@@ -672,11 +862,11 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
             onChange: (keys) => setSelectedRowKeys(keys),
             getCheckboxProps: () => ({ style: { marginLeft: 0 } }),
           }}
-          columns={columns}
+          columns={visibleColumns}
           dataSource={models}
-          pagination={{ pageSize: 8, showTotal: (t) => `共 ${t} 个模型` }}
-          locale={{ emptyText: <Empty description={tf('暂无已生成的模型，去「生成」页签创建')} /> }}
-          scroll={{ x: 1080 }}
+          pagination={{ current: page, pageSize: 10, onChange: (p) => setPage(p), showTotal: (t) => `共 ${t} 个模型` }}
+          locale={{ emptyText: loading ? <span style={{ color: '#94a3b8' }}>加载中…</span> : <Empty description={tf('暂无已生成的模型，去「生成」页签创建')} /> }}
+          scroll={{ x: tableScrollX }}
         />
       </Spin>
       ) : (
@@ -695,7 +885,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
       <Drawer
         title={previewModel?.name || '模型预览'}
         placement="right"
-        width={620}
+        width={760}
         open={previewVisible}
         onClose={() => setPreviewVisible(false)}
       >
@@ -707,7 +897,7 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
                 {/* ★ 类型标识：初训 / 精修（双重保险：后端字段 + 文件名推断） */}
                 {(previewModel.task?.task_type === 'refine' || previewModel.task?.refine ||
                   (previewModel.name || '').toLowerCase().startsWith('refine') ||
-                  /_\d+$/.test(previewModel.name || '')) ? (
+                  !!previewModel.meta?.refine_source_ply) ? (
                   <Tag color="purple">⚡ 精修模型</Tag>
                 ) : (
                   <Tag color="geekblue">🎯 初训模型</Tag>
@@ -754,15 +944,56 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
               );
             })()}
 
-            <div style={{ height: 420, borderRadius: 12, overflow: 'hidden', border: '1px solid #e5e7eb' }}>
-              <UniversalGaussianCardV3
-                modelUrl={previewModel.previewUrl}
-                modelFormat="ply"
-                autoRotate
-                showStats
-                backgroundColor="#ffffff"
-                title={previewModel.name}
-              />
+            <div style={{ marginBottom: 12, padding: '10px 12px', background: inspect?.grade === 'delivery' ? '#f0fdf4' : inspect?.grade === 'preview' ? '#fffbeb' : '#fef2f2', border: `1px solid ${inspect?.grade === 'delivery' ? '#bbf7d0' : inspect?.grade === 'preview' ? '#fde68a' : '#fecaca'}`, borderRadius: 8 }}>
+              {inspectLoading ? (
+                <span style={{ fontSize: 12, color: '#64748b' }}><Spin size="small" /> 正在分析模型完整性…</span>
+              ) : inspect ? (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                    <Tag color={inspect.grade === 'delivery' ? 'green' : inspect.grade === 'preview' ? 'orange' : 'red'} style={{ margin: 0 }}>
+                      {inspect.grade === 'delivery' ? '交付级' : inspect.grade === 'preview' ? '预览级' : '不完整'}
+                    </Tag>
+                    <strong style={{ fontSize: 12 }}>{inspect.display_name}</strong>
+                    <span style={{ fontSize: 11.5, color: '#475569' }}>{inspect.suggestion}</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))', gap: 4 }}>
+                    {(inspect.checks || []).map((c: any) => (
+                      <div key={c.key} style={{ fontSize: 11, color: c.ok ? '#166534' : (c.warn_ok ? '#92400e' : '#b91c1c') }}>
+                        {c.ok ? '✓' : (c.warn_ok ? '!' : '✕')} {c.label}：{c.value}
+                        <div style={{ color: '#94a3b8', fontSize: 9.5 }}>期望 {c.expected}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {(inspect.reasons || []).length ? (
+                    <div style={{ marginTop: 6, fontSize: 11, color: '#7c2d12' }}>
+                      {inspect.reasons.map((r: string, i: number) => <div key={i}>· {r}</div>)}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <span style={{ fontSize: 12, color: '#b91c1c' }}>完整性分析暂不可用（模型文件或指标缺失）</span>
+              )}
+            </div>
+
+            <div style={{ height: 520, borderRadius: 12, overflow: 'hidden', border: '1px solid #e5e7eb' }}>
+              {resolvedViewer.usePlaycanvas ? (
+                <PlaycanvasViewer
+                  key={previewModel.uid}
+                  modelUrl={previewModel.previewUrl}
+                  className="h-full w-full"
+                  viewerBase={resolvedViewer.resolved.viewerPath || undefined}
+                  brand={resolvedViewer.resolved.displayName || undefined}
+                />
+              ) : (
+                <UniversalGaussianCardV3
+                  modelUrl={previewModel.previewUrl}
+                  modelFormat="ply"
+                  autoRotate
+                  showStats
+                  backgroundColor="#ffffff"
+                  title={previewModel.name}
+                />
+              )}
             </div>
           </>
         ) : (
@@ -772,18 +1003,6 @@ export const OpenSplatModels: React.FC<OpenSplatModelsProps> = ({ onImportRefine
     </Card>
   );
 };
-
-// ★ v2.32 续训资源页签样式辅助
-const tabBtn = (active: boolean): React.CSSProperties => ({
-  padding: '8px 16px',
-  border: 'none',
-  borderBottom: active ? '2px solid #1677ff' : '2px solid transparent',
-  background: 'transparent',
-  color: active ? '#1677ff' : '#6b7280',
-  fontWeight: active ? 600 : 400,
-  cursor: 'pointer',
-  fontSize: 14,
-});
 
 // ★ v2.32 阶段保全徽章：sfm→sparse→ckpt→done 四级
 const STAGE_ORDER = ['sfm', 'sparse', 'ckpt', 'done'];

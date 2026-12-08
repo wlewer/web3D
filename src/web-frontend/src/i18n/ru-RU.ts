@@ -296,6 +296,8 @@ export const ruRU = {
     catStreaming: 'Стремление',
     catStatic: 'Статический',
     loadingList: 'Загрузка списка моделей...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'Пока никаких моделей.',
     loading: 'Загрузка...',
     loadingPercent: 'Загрузка...%',

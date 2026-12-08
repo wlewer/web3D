@@ -296,6 +296,8 @@ export const esES = {
     catStreaming: 'Streaming',
     catStatic: 'Estático',
     loadingList: 'Cargando lista de modelos...',
+    loadFailed: 'Failed to load model list',
+    retry: 'Retry',
     emptyModels: 'No hay modelos todavía',
     loading: 'Cargando...',
     loadingPercent: 'Cargando... â € ¢progressâ € %',

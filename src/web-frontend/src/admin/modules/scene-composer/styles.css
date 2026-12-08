@@ -1956,3 +1956,12 @@ body.is-resizing-panel * { cursor: col-resize !important; }
   border: 1px solid #d9d9d9; background: #fff; color: #434343; font-size: 12px;
 }
 .sc-canvas-suspended__btn:hover { border-color: #6366f1; color: #4f46e5; }
+
+/* 框选（Shift+空白拖拽）：矩形浮层 + 十字光标 */
+.sc-boxsel {
+  position: absolute; z-index: 6; pointer-events: none;
+  border: 1px solid #3b82f6; border-radius: 2px;
+  background: rgba(59, 130, 246, .14);
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, .25) inset;
+}
+.sc-stage__viewport.is-boxsel { cursor: crosshair; }

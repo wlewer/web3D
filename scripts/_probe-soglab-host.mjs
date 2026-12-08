@@ -1,0 +1,20 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ headless: false, args: ['--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist'] });
+const p = await (await b.newContext({ viewport:{width:1920,height:1080} })).newPage();
+await p.goto('http://localhost:5173/app/streamed-sog/', { waitUntil:'domcontentloaded' });
+await p.waitForTimeout(6000);
+const t = p.getByText('北京十三陵水库纪念碑', { exact:true }).first();
+const box = await t.boundingBox();
+await p.mouse.move(box.x + box.width/2, box.y - 130);
+await p.waitForTimeout(700);
+await p.getByText('全屏预览').first().click();
+await p.waitForTimeout(7000);
+const info = await p.evaluate(() => {
+  const h = document.querySelector('.sg-rail-host'); const r = h && h.getBoundingClientRect();
+  const rail = document.querySelector('.gallery-modal-rail'); const rr = rail && rail.getBoundingClientRect();
+  const ifr = document.querySelector('iframe'); const ir = ifr && ifr.getBoundingClientRect();
+  return { hostStyle: h && h.getAttribute('style'), hostRect: r && [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)], railRect: rr && [Math.round(rr.x),Math.round(rr.y),Math.round(rr.width),Math.round(rr.height)], iframeRect: ir && [Math.round(ir.x),Math.round(ir.y),Math.round(ir.width),Math.round(ir.height)], railCss: rail && { pos:getComputedStyle(rail).position, w:getComputedStyle(rail).width, h:getComputedStyle(rail).height } };
+});
+console.log(JSON.stringify(info, null, 1));
+await p.screenshot({ path:'scripts/_ui-soglab-full-1920.png' });
+await b.close();

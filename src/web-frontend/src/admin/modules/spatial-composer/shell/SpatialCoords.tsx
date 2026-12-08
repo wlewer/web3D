@@ -56,9 +56,9 @@ function NumCell({
   );
 }
 
-export function SpatialCoords({ panelId, cardId, roomLocked = true }: { panelId?: string | null; cardId?: string | null; roomLocked?: boolean }) {
-  const { selected, selectedId, updateTransform, doc, updatePanel, updateCard, commit } = useComposer();
-  const [open, setOpen] = useState(true);
+export function SpatialCoords({ panelId, cardId, roomLocked = true, locked = false, defaultOpen = false }: { panelId?: string | null; cardId?: string | null; roomLocked?: boolean; locked?: boolean; defaultOpen?: boolean }) {
+  const { selected, selectedId, selectedIds = [], updateTransform, doc, updatePanel, updateCard, commit } = useComposer();
+  const [open, setOpen] = useState(defaultOpen);
 
   const panel = panelId ? doc.panels.find((p) => p.id === panelId) ?? null : null;
   /** ★ 2026-11-10（用户：移动卡片后左栏坐标显示 0 像"回到原点"）：卡片也要有坐标面板 */
@@ -76,8 +76,8 @@ export function SpatialCoords({ panelId, cardId, roomLocked = true }: { panelId?
       : selected
         ? { kind: 'instance' as const, pos: selected.transform.position, rot: selected.transform.rotation, scale: selected.transform.scale }
         : null;
-  // 底模锁定 = 世界基准不可动：数值格也一起禁掉（与画布 Gizmo 同一把闸）
-  const disabled = !target || (target?.kind === 'room' && roomLocked);
+  // 底模锁定 = 世界基准不可动；实例锁定 = 编辑器防误改（不进文档）
+  const disabled = !target || (target?.kind === 'room' && roomLocked) || (locked && target?.kind === 'instance');
 
   const patchRoom = (patch: { position?: Vec3; rotation?: Vec3; scale?: number }) =>
     commit((d) => (d.room ? { ...d, room: { ...d.room, transform: { ...d.room.transform, ...patch } } } : d));
@@ -110,7 +110,11 @@ export function SpatialCoords({ panelId, cardId, roomLocked = true }: { panelId?
 
   const hint = !target
     ? ''
-    : target.kind === 'panel'
+    : target.kind === 'instance' && selectedIds.length > 1
+      ? `已选 ${selectedIds.length} 个实例：这里的数值只改主选中「${selected?.alias || '商品实例'}」；整组请用画布 Gizmo 或方向键/[ ]/-=（[ ] 旋转 · - = 缩放，均一次撤销）。`
+      : locked && target.kind === 'instance'
+      ? '该实例已锁定：先在左栏点锁解锁，才能移动/旋转/缩放（锁定不进文档、不影响发布）。'
+      : target.kind === 'panel'
       ? (panel?.instanceId
         ? '这块模板挂在设备上：锚点是**实例局部坐标**（移动/旋转设备，标签跟着走）；朝向是相对世界（仅 Y）。'
         : '改的是这块模板引用的锚点（世界坐标）与朝向（仅 Y）；拖箭头同样回写这里。')
@@ -138,7 +142,11 @@ export function SpatialCoords({ panelId, cardId, roomLocked = true }: { panelId?
       >
         <span className="sp-sec__ico"><Ic name="move" size={13} /></span>
         空间坐标
-        {targetName && <span className="sp-sec__n" title={targetName}>{targetName}</span>}
+        {targetName && (
+          <span className="sp-sec__n" title={targetName}>
+            {target?.kind === 'instance' && selectedIds.length > 1 ? `多选 ${selectedIds.length} · ${targetName}` : targetName}
+          </span>
+        )}
         <span className="sp-sec__arr">▼</span>
       </div>
 

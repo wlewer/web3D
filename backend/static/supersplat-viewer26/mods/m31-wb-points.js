@@ -317,6 +317,14 @@
                     + ' ⇒ 本层停用，回退 m27 现有 WGSL 尘埃通道（LOD/WebGPU 路线）');
                 return false;
             }
+            // ★★ 2026-11-24（五莲山实锤「整屏白点噪点」）：引擎路线已由 m27 的 GLSL 径向门控
+            //   负责显形（中心扩散 + 颗粒缩小 + L3 渐隐）；本层再做接管 ⇒ 稀疏白点铺满全屏。
+            //   m27 注入成功才会置 __wbGateGLSL（缺锚/关闭时不置 ⇒ 本层照旧可接管）。
+            if (typeof window !== 'undefined' && window.__wbGateGLSL) {
+                _layer.reason = 'engine-gate-active';
+                console.log(TAG + ' ⓘ 引擎已有 GLSL 径向门控 ⇒ 微尘层让位（避免整屏白点）');
+                return false;
+            }
             // ★★ 2026-10-20 P0-5 防御：centers 必须真是 Float32 三通道且容量足够。
             //   compressed(SogBundle/atlas) 路线的 centers 可能是其它类型或量化布局，
             //   直接灌进 VertexBuffer 会画出"错位鬼影"而非报错 ⇒ 必须先验形状，验不过就停用。
@@ -332,11 +340,36 @@
             //   坐标 (0,0,0) = 原点一团鬼影，而日志照样打 ✅（假绿）。⇒ 裁剪到严格等长。
             if (raw.length > count * 3) raw = raw.subarray(0, count * 3);
             // ★★ 2026-10-20 灰度护栏：超点数上限直接不建（详见 MAX_POINTS 注释）
+            // ★★ 2026-11-23（用户实锤「L1-L4 观赏价值体现不出来」）：旧逻辑超 4M 点**直接不建层**
+            //   ⇒ 6.99M 的雅鹿展台 reason=too-large ⇒ 回退“软高斯四刀”=灰糊，只剩调色。
+            //   现改为**抽样构建**：微尘是随机云，取显形序前 MAX_POINTS 个点视觉几乎无差，
+            //   显存仍封顶 MAX_POINTS（4M=64MB，保留原 context-lost 安全线）。
+            // ★★ 2026-11-23 规模预检（车八岭自然保护区实锤）：世界范围 ~9899×4829 的超大场景里，
+            //   微尘点在世界系大坐标下不可靠（实测只剩 ~10 个点贴画面上沿，其余被裁/精度丢失），
+            //   而 splat 层同机位正常。⇒ 超大范围**不接管**，直接走 splat 揭幕（观感更好、也不黑）。
+            try {
+                var _mn = [1e18, 1e18, 1e18], _mx = [-1e18, -1e18, -1e18];
+                var _strideN = Math.max(1, Math.floor(count / 8000));
+                for (var _bi = 0; _bi < count; _bi += _strideN) {
+                    var _b3 = _bi * 3;
+                    var _bx = raw[_b3], _by = raw[_b3 + 1], _bz = raw[_b3 + 2];
+                    if (_bx < _mn[0]) _mn[0] = _bx; if (_by < _mn[1]) _mn[1] = _by; if (_bz < _mn[2]) _mn[2] = _bz;
+                    if (_bx > _mx[0]) _mx[0] = _bx; if (_by > _mx[1]) _mx[1] = _by; if (_bz > _mx[2]) _mx[2] = _bz;
+                }
+                var _ext = Math.max(_mx[0] - _mn[0], _mx[1] - _mn[1], _mx[2] - _mn[2]);
+                if (Number.isFinite(_ext) && _ext > 2000) {
+                    _layer.reason = 'huge-extent(' + Math.round(_ext) + ')';
+                    console.warn(TAG + ' ⚠️ 场景世界范围 ' + Math.round(_ext) + ' 单位（>2000）⇒ 微尘点不可靠，不接管，走 splat 揭幕');
+                    return false;
+                }
+            } catch (eExt) { /* 预检失败不拦构建 */ }
+            var useCount = count;
+            var _sampled = false;
             if (count > MAX_POINTS) {
-                _layer.reason = 'too-large(' + count + '>' + MAX_POINTS + ')';
-                console.warn(TAG + ' ⚠️ 构建中止：' + _layer.reason
-                    + ' ⇒ 本模型约需 ' + Math.round(count * 16 / 1048576) + 'MB 显存，超预算；回退四刀观感');
-                return false;
+                useCount = MAX_POINTS;
+                _sampled = true;
+                console.warn(TAG + ' ⚠️ 点数超预算，抽样构建微尘：' + count + ' -> ' + useCount
+                    + '（显存封顶 ' + Math.round(MAX_POINTS * 16 / 1048576) + 'MB；不再回退四刀）');
             }
             // ★ 引擎类可见性探测（iframe 经典脚本全局作用域；缺失即 fail-soft，不硬依赖）
             if (typeof ShaderMaterial !== 'function') {
@@ -383,14 +416,19 @@
             //   ★ 生长顺序 = 顶点序 ⇒ 洗牌必须在此完成（旧方案靠 IndexBuffer，现在改非索引 draw）；
             //     aIndex 保存**原始 splat 索引** ⇒ sh0 纹理按行序布局取色（vendor:63056）。
             //   显存 16B/点（12 pos + 4 index），与旧 pos12+IndexBuffer4 相同 ⇒ 总量不变。
-            var _shuf = orderedIndices(count);   // ★ 图案序优先（m22 rank 取逆），否则固定种子洗牌
-            var data = new Float32Array(count * 4);
-            for (var i = 0; i < count; i += 1) {
-                var si = _shuf[i] * 3;
+            var _shufFull = orderedIndices(count);   // ★ 图案序优先（m22 rank 取逆），否则固定种子洗牌
+            // ★★ 2026-11-23 根因修复（车八岭 1499 万点微尘画不出）：旧抽样取「显形序前 useCount 个」，
+            //   而该序是**空间序**（spatial-hash）⇒ 前缀只覆盖一块区域，可能整块在镜头外（实测只剩~10点贴画面上沿）。
+            //   改为**按整序等步长抽样**：任何揭示比例下都空间均匀覆盖。
+            var _step = useCount < count ? (count / useCount) : 1;
+            var data = new Float32Array(useCount * 4);
+            for (var i = 0; i < useCount; i += 1) {
+                var _oi = _shufFull[Math.min(count - 1, Math.floor(i * _step))];
+                var si = _oi * 3;
                 data[i * 4] = raw[si];
                 data[i * 4 + 1] = raw[si + 1];
                 data[i * 4 + 2] = raw[si + 2];
-                data[i * 4 + 3] = _shuf[i];      // aIndex = 原始索引（非洗牌后位置）
+                data[i * 4 + 3] = _oi;           // aIndex = 原始索引（非洗牌后位置）
             }
             // ★ 记住本次用的序来源与 centers 引用：
             //   orderRef 用于「图案切换检测」（m22 重建 ⇒ 新数组引用），
@@ -401,12 +439,12 @@
                 { semantic: SEMANTIC_POSITION, components: 3, type: TYPE_FLOAT32 },
                 { semantic: SEMANTIC_ATTR1, components: 1, type: TYPE_FLOAT32 }
             ]);
-            vb = new VertexBuffer(device, fmt, count, { data: data });
+            vb = new VertexBuffer(device, fmt, useCount, { data: data });
             // ★ 审查 P0-1 后半：上传结果必验（storage 为空 = GPU buffer 未建 = 数据没进去）
             if (!vb || !vb.storage) {
                 try { if (vb) vb.destroy(); } catch (eVb) { /* 静默 */ }
                 vb = null;
-                _layer.reason = 'vb-upload-failed(byteLen=' + data.byteLength + ',need=' + (count * 16) + ')';
+                _layer.reason = 'vb-upload-failed(byteLen=' + data.byteLength + ',need=' + (useCount * 16) + ')';
                 console.warn(TAG + ' ⚠️ 构建中止：' + _layer.reason);
                 return false;
             }
@@ -475,7 +513,9 @@
             _layer.entity = ent; _layer.mi = mi;
             _layer.mesh = geom; _layer.material = mat;
             _layer.vb = vb; _layer.ib = ib;
-            _layer.count = count;
+            _layer.count = useCount;
+            _layer.srcCount = count;
+            _layer.sampled = _sampled;
             _layer.built = true; _layer.ready = true;
             var _cost = (_tb && (typeof performance !== 'undefined') && performance.now)
                 ? Math.round(performance.now() - _tb) : -1;
@@ -611,6 +651,55 @@
         return { vs: vs.join('\n'), fs: fs.join('\n') };
     }
 
+    // ★★ 2026-11-23（观赏价值评测发现：车八岭自然保护区 微尘 active/绘制 372k~3.4M 但画布全黑，
+    //   而 wbpts=0 时 splat 层正常）⇒ 违反文件头契约④「绝不黑屏」。这里加**看门狗兜底**：
+    //   接管期（L1/L2）每 600ms 读回画布中心 128×80；连续 4 次 lit<0.5%（≈2.4s） 且已揭示>10 万点
+    //   ⇒ 判定『让位了但没画出来』，立即 dispose 本层（恢复 splat 揭幕），并留 reason 证据。
+    var _wd = { t: 0, lit: null, bad: 0, done: false, busy: false };
+    function _wdSample() {
+        var cv = (typeof document !== 'undefined') ? document.querySelector('canvas') : null;
+        if (!cv) return null;
+        var gl = cv.getContext('webgl2') || cv.getContext('webgl');
+        if (!gl || typeof gl.readPixels !== 'function') return null;
+        var w = 128, h = 80;
+        var x0 = Math.max(0, (gl.drawingBufferWidth >> 1) - (w >> 1));
+        var y0 = Math.max(0, (gl.drawingBufferHeight >> 1) - (h >> 1));
+        var buf = new Uint8Array(w * h * 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        var lit = 0;
+        for (var i = 0; i < buf.length; i += 4) if (buf[i] + buf[i + 1] + buf[i + 2] > 24) lit++;
+        return lit / (w * h);
+    }
+    function watchdog(ph) {
+        var _phName = (ph && ph.phase) ? ph.phase : ph;   // sync 收到的是对象
+        if (_wd.done || !(MODE === 1) || !_layer.active) return;
+        if (!(_phName === 'L1' || _phName === 'L2')) return;
+        if (_wd.busy) return;
+        var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (now - _wd.t < 600) return;
+        _wd.t = now; _wd.busy = true;
+        // ★★ 必须用 rAF（排在引擎渲染之后）回读：在 sync 里直接 readPixels 读到的是清空缓冲 ⇒ 恒 0，
+        //   实测会把正常模型误杀（雅鹿被误判）。此写法与 m27 scheduleLitSample 同源。
+        try {
+            requestAnimationFrame(function () {
+                try {
+                    _wd.lit = _wdSample();
+                } catch (e) { _wd.lit = null; }
+                _wd.busy = false;
+                if (_wd.lit == null) return;
+                if (_wd.lit < 0.005 && _layer.revealed > 100000) _wd.bad += 1; else _wd.bad = 0;
+                if (_wd.bad >= 4) {
+                    _wd.done = true;
+                    _layer.reason = 'blank-watchdog(lit=' + _wd.lit.toFixed(4) + ',rev=' + _layer.revealed + ')';
+                    console.warn(TAG + ' ⚠️ 看门狗：已揭示 ' + _layer.revealed + ' 点但中心持续不可见 ⇒ 停用微尘层，恢复 splat 揭幕');
+                    disposeLayer();
+                    _layer.dead = true;
+                }
+            });
+        } catch (e) { _wd.busy = false; }
+    }
+
     function syncFromPhase(ph) {
         try {
             if (!_dbgSync) {
@@ -619,6 +708,15 @@
                     + ' ph=' + (ph ? ('{count:' + ph.count + ',revealK:' + ph.revealK + ',skelScale:' + ph.skelScale + '}') : String(ph)));
             }
             if (!(MODE > 0) || !ph) return;
+            // ★ 2026-11-24：引擎 GLSL 门控就绪 ⇒ 本层立即让位（含「先建层后注入」的竞态）
+            if (_layer.active && typeof window !== 'undefined' && window.__wbGateGLSL) {
+                disposeLayer();
+                _layer.dead = true;
+                _layer.reason = 'engine-gate-active';
+                console.log(TAG + ' ↺ 引擎已有 GLSL 径向门控 ⇒ 释放微尘层，交还 splat');
+                return;
+            }
+            watchdog(ph);
             // ★★ 2026-10-20 P0-15 + 审查 P1-2：**换模型检测（不依赖 _layer.ready）**。
             //   旧实现把检测放在 `if (_layer.ready && _layer.entity)` 里 ⇒ 先开 LOD 模型
             //   （no-centers(giveup) ⇒ dead=true、ready=false）再切非 LOD 模型时，检测分支
@@ -898,6 +996,7 @@
         state: function () {
             return {
                 mode: MODE,
+                wd: { lit: _wd.lit, bad: _wd.bad, done: _wd.done },
                 built: _layer.built,
                 ready: _layer.ready,
                 active: _layer.active,

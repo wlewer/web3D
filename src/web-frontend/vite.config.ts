@@ -28,16 +28,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         // ★ manualChunks 用函数形式（兼容 Vite 6 + rolldown）
-        manualChunks(id: string): string {
-          if (id.includes('/showcase/')) return 'showcase';
-          if (id.includes('/sparkjsdev/spark')) return 'spark-engine';
-          if (id.includes('/manycore/aholo-viewer')) return 'aholo-engine';
-          // ★ 实验台独立分包（2026-10-30）：labs/registry + vrlab/* 都是 `lazy()` 入口，
-          //   但默认 manualChunks 返回 '' 会把它们并进 index 主包（实测 13MB 主包里就含 VRLab 代码）。
-          //   单独切出后：实验台代码**不下载、不进首屏**，且后续新增实验台自动共享该分包。
-          if (id.includes('/src/labs/') || id.includes('/src/vrlab/')) return 'labs';
-          return '';
-        },
+        // ★ 2026-11-22：取消“按目录手工并块”——它会把静态注册表与懒加载页面捆在一起，
+        //   导致 index.html preload 5.7MB labs + 3.0MB showcase。交给 Rollup 按动态 import 自动拆。
+        manualChunks(_id: string): string | undefined { return undefined; }
       },
     },
   },
@@ -134,6 +127,11 @@ export default defineConfig({
           // 顶层编辑器容器路由（不带后缀子路径）：交给 React SPA 渲染 SplatEditorPage
           // 例如 /app/supersplat、/app/supersplat/、?load=... 等查询参数
           if (url.startsWith('/app/streamed-sog')) {
+            return '/';
+          }
+          // ★ 4D 作品网格（web4d）：与 streamed-sog 同款——交给 React SPA 渲染 Web4DPage，
+          //   刷新时不能被代理到后端（后端没有这个静态目录）。
+          if (url.startsWith('/app/web4d-gallery')) {
             return '/';
           }
           if (url === '/app/supersplat' || url === '/app/supersplat/' ||
