@@ -1,9 +1,18 @@
-# Web3D Offline Deployment & Database Convention Guide
+# Web3D Platform - 3D Model Generation & Management Platform (Offline Deployment & DB Convention Guide)
 
-> Version: v0.3+ ｜ Last updated: 2026-08-27
-> This document explains the relationship between the **dev database / production database**,
-> the meaning of "sync" (not "migrate & replace"), data-integrity guarantees, the one-click
-> deployment loop, and the **database conventions** that prevent "wrong DB / missing table / lost data" issues.
+> English | [中文](README.md)
+>
+> Version: v0.3+ ｜ Last updated: 2026-11-15
+> This document contains the project introduction (public part) plus the relationship between
+> the **dev database / production database**, the meaning of "sync" (not "migrate & replace"),
+> data-integrity guarantees, the one-click deployment loop, and the **database conventions**
+> that prevent "wrong DB / missing table / lost data" issues.
+
+---
+
+## 📋 Introduction
+
+Web3D is a full-stack 3D model generation and management platform that integrates multiple AI 3D generation engines, providing an all-in-one solution from model generation, display, management to a website template engine. It supports **image-to-3D model generation**, **3D model gallery display**, **unified admin control**, and more.
 
 ---
 
@@ -26,6 +35,7 @@
 
 > Refresh after UI changes: `node scripts/capture-menu-preview.mjs && node scripts/build-menu-preview-md.mjs`
 > (Flags page-level faults only — Vite overlay / 404 / blank / error toast / pageerror; business status text in tables is not a fault. Hidden menus are excluded.)
+
 
 ---
 
@@ -240,3 +250,33 @@ deploy.bat                        # 2) load new tar (auto-reload on fingerprint 
 - Offline image tar filenames are fixed; `docker save -o` overwrites as a whole, it never creates numbered copies (e.g. `web3d-backend (1).tar`).
 - After changing backend code: **verify locally with `build-backend-only` + `deploy` first, then ship to the customer** (customer is zero-config: just overwrite the tar + `deploy.bat`).
 - After upgrading the backend image, the production data volume is preserved and never overwritten (`docker compose down` keeps volumes).
+
+---
+
+## 🤝 Community & Support
+
+We don't have a public GitHub Discussions community yet, but you're welcome to reach out through the channels below for help, feedback, or the latest project updates.
+
+### Feedback & Issues
+
+- Found a bug or have a feature request? Please submit it via [GitHub Issues](https://github.com/wlewer/web3D/issues) with reproduction steps and environment details.
+- For business cooperation or private deployment inquiries, please contact us via Enterprise WeChat assistant.
+
+### Contact Us
+
+| Enterprise WeChat Assistant | WeChat Official Account |
+|:---|:---|
+| Scan to add the assistant and join the tech exchange group | Scan to follow for product updates and tutorials |
+| ![Enterprise WeChat Assistant](docs/mobile-ui-designs/企业微信.png) | ![WeChat Official Account](docs/mobile-ui-designs/企业公众号.jpg) |
+
+> 💡 **Tip**: The Enterprise WeChat assistant processes group join requests during working hours. Please include "Web3D Tech Exchange" in your request note.
+
+---
+
+## 📜 License
+
+MIT License
+
+---
+
+*Last updated: 2026-11-15*
