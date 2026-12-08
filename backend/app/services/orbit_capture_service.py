@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from urllib.parse import unquote
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -24,6 +25,23 @@ def _owner(user: User) -> str:
     if not uid:
         raise HTTPException(status_code=401, detail="未登录")
     return str(uid)
+
+
+def _pct_decode(s: str | None) -> str | None:
+    """档案名/键归一：URL 百分号编码解码。
+
+    中文模型名的 model_key 会被某些路径编码成 %XX 形式，导致同一模型
+    建出两个档案（如 心脏.glb 与编码名各一行）。入口统一解码，
+    编码/解码两种形态收敛到同一行（2026-12-08 修复，用户确认影响小可执行）。
+    unquote 对无编码字符串与非法转义（如 "50%off"）原样返回，安全。
+    """
+    if not s:
+        return s
+    try:
+        d = unquote(str(s))
+    except Exception:
+        return s
+    return d if d and d != s else s
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -102,25 +120,35 @@ async def list_tombstones(db: AsyncSession, user: User) -> list[OrbitCaptureProf
 
 async def upsert_profile(db: AsyncSession, user: User, payload: OrbitProfileSave) -> OrbitCaptureProfile:
     owner = _owner(user)
+    mk = _pct_decode(payload.model_key) or payload.model_key
     row = (await db.execute(
         select(OrbitCaptureProfile).where(
             OrbitCaptureProfile.created_by == owner,
-            OrbitCaptureProfile.model_key == payload.model_key,
+            OrbitCaptureProfile.model_key == mk,
         )
     )).scalar_one_or_none()
+    if row is None and mk != payload.model_key:
+        # 兼容历史编码行：同一模型以编码键存过 → 收编到解码键下
+        row = (await db.execute(
+            select(OrbitCaptureProfile).where(
+                OrbitCaptureProfile.created_by == owner,
+                OrbitCaptureProfile.model_key == payload.model_key,
+            )
+        )).scalar_one_or_none()
 
     now = datetime.now(timezone.utc)
     if row is None:
         row = OrbitCaptureProfile(
             tenant_id=getattr(user, "tenant_id", None),
             created_by=owner,
-            model_key=payload.model_key,
+            model_key=mk,
             version=1,
             starred=bool(payload.starred),
             starred_at=now if payload.starred else None,
         )
         db.add(row)
     else:
+        row.model_key = mk  # 收编/自愈：历史编码键统一为解码键
         if payload.version is not None and int(payload.version) != int(row.version or 1):
             raise HTTPException(
                 status_code=409,
@@ -132,7 +160,7 @@ async def upsert_profile(db: AsyncSession, user: User, payload: OrbitProfileSave
         row.version = int(row.version or 1) + 1
 
     row.deleted_at = None  # 软删过的行在 upsert 时复活，避免唯一约束冲突与“删了又回来”
-    row.model_name = payload.model_name
+    row.model_name = _pct_decode(payload.model_name) or payload.model_name
     row.kind = payload.kind
     row.hint = payload.hint
     row.url = payload.url

@@ -49,6 +49,17 @@ export interface OcProfileTrain {
   grade?: 'ok' | 'warn' | 'fail';
   previewUrl?: string;
   note?: string;
+  /** ── 训练配方溯源（2026-12-08，用户"最有利参数可溯源"）：只补空不覆盖已有实测 ── */
+  /** 留出评测 PSNR（holdout_eval） */
+  psnr?: number;
+  /** 留出评测 SSIM */
+  ssim?: number;
+  /** 训练监督分辨率（l3_train.res，清晰度档位主杠杆） */
+  res?: number;
+  /** densify_until（高斯密度/近距离不掉点主杠杆） */
+  densify?: number;
+  /** 种子模式（l3_train.seed_mode） */
+  seedMode?: string;
 }
 
 /** 参数快照：字段名与导出 metadata.json 对齐，详情页可直接核对 */
@@ -101,6 +112,8 @@ export interface OcProfileSummary {
   passRate: number;
   /** 最近一次采集帧数 */
   frames: number;
+  /** 3D 采集方案分（4D 用 training_grade）；训练结果回填后用于校准评分 */
+  planScore?: number;
 }
 
 export interface OcProfileRun {
@@ -436,6 +449,30 @@ export function sortProfiles(list: OcProfile[]): OcProfile[] {
   return [...list].sort((a, b) => {
     if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
     if (a.starred && b.starred) return (b.starredAt ?? 0) - (a.starredAt ?? 0);
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/** 卡内最佳训练 PSNR（留出评测；无训练/无评测 → null）。顶栏达标徽标与高分排序的数据源 */
+export function bestTrainPsnr(p: OcProfile): number | null {
+  const psnr = p.snapshot?.train?.psnr;
+  return typeof psnr === 'number' && isFinite(psnr) ? psnr : null;
+}
+
+/** 海报网格排序（2026-12-08 用户"最好的高分的优先体现"）：
+ *  标星置顶 → 训练过的高分优先（PSNR 降序）→ 未训练按录制合格率 → 更新时间 */
+export function sortProfilesByQuality(list: OcProfile[]): OcProfile[] {
+  return [...list].sort((a, b) => {
+    if (!!a.starred !== !!b.starred) return a.starred ? -1 : 1;
+    if (a.starred && b.starred) return (b.starredAt ?? 0) - (a.starredAt ?? 0);
+    const pa = bestTrainPsnr(a);
+    const pb = bestTrainPsnr(b);
+    if (pa !== null && pb !== null) return pb - pa;
+    if (pa !== null) return -1;
+    if (pb !== null) return 1;
+    if ((b.summary.passRate || 0) !== (a.summary.passRate || 0)) {
+      return (b.summary.passRate || 0) - (a.summary.passRate || 0);
+    }
     return b.updatedAt - a.updatedAt;
   });
 }

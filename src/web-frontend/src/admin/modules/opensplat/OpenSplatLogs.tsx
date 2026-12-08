@@ -512,10 +512,21 @@ export const OpenSplatLogs: React.FC<{
 
   const columns: any[] = [
     {
-      title: tf('任务 ID'), key: 'id', width: 170, ellipsis: true,
+      title: tf('任务'), key: 'id', width: 210, ellipsis: true,
       render: (_: any, r: any) => (
-        <Tooltip title={r.task_id || r.uid}>
-          <Text strong style={{ fontSize: 12 }}>{r.task_id || r.uid}</Text>
+        // ★ 规范命名：label = {模型名}_{res}d{densify}i{iters}_{时间}（后端 _resolve_task_label）；
+        //   历史任务无 label 时回退裸 uid，tooltip 永远显示真实 uid 便于排查
+        <Tooltip title={`${r.task_id || r.uid}${r.label ? ` · ${r.label}` : ''}`}>
+          <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.25, minWidth: 0 }}>
+            <Text strong style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {r.label || r.task_id || r.uid}
+            </Text>
+            {r.label ? (
+              <Text type="secondary" style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {r.task_id || r.uid}
+              </Text>
+            ) : null}
+          </div>
         </Tooltip>
       ),
     },
@@ -566,7 +577,11 @@ export const OpenSplatLogs: React.FC<{
     },
     {
       title: tf('迭代'), key: 'iters', width: 70,
-      render: (_: any, r: any) => r.iters ? <Text style={{ fontSize: 12 }}>{r.iters}</Text> : <Text type="secondary">—</Text>,
+      render: (_: any, r: any) => {
+        // CPU-native 行只落 total_iters/step_info，旧实现只读 iters 导致整列显示「—」
+        const total = Number(r.iters ?? r.total_iters ?? (typeof r.step_info === 'string' ? r.step_info.split('/')[1] : 0));
+        return total > 0 ? <Text style={{ fontSize: 12 }}>{total.toLocaleString()}</Text> : <Text type="secondary">—</Text>;
+      },
     },
     {
       title: tf('开始时间'), key: 'started_at', width: 155,
@@ -675,7 +690,7 @@ export const OpenSplatLogs: React.FC<{
 
       {/* 日志查看抽屉 */}
       <Drawer
-        title={currentTask ? `训练日志：${currentTask.task_id || currentTask.uid}` : '训练日志'}
+        title={currentTask ? `训练日志：${(currentTask as any).label || currentTask.task_id || currentTask.uid}` : '训练日志'}
         placement="right"
         width={760}
         open={drawerOpen}
@@ -751,7 +766,7 @@ export const OpenSplatLogs: React.FC<{
                 <Space wrap size={[4, 4]}>
                   {currentTask && statusTag(currentTask.status)}
                   {currentTask?.device && <Tag style={{ fontSize: 11, margin: 0 }}>{String(currentTask.device).toUpperCase()}</Tag>}
-                  {currentTask?.iters && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters}</Tag>}
+                  {(currentTask?.iters || currentTask?.total_iters) && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters || currentTask.total_iters}</Tag>}
                   {currentTask?.result_url && <Tag color="blue" style={{ fontSize: 11, margin: 0 }}>{tf('已出结果')}</Tag>}
                 </Space>
                 {stepInfo && (
