@@ -201,3 +201,10 @@ python database/migrations/apply_schema_additive.py --db web3d.db   # 你的库�
 - 幂等加法：缺表建表（85 张）/ 缺列补列 / 执行前自动备份到 backups/ / integrity_check
 - 一手表结构真源：`backend/database/migrations/schema_snapshot.sql`（随 dev 代码同步更新）
 - 详细机制见《作者全栈协作与合并规范-v1.2》§6.0
+
+### 附加（2026-12-09 21:00 · 数据库备份收编进定时任务管控）
+
+`db_backup.py`（每日 9/21 点在线备份、保留 7 天）原跑在独立 daemon 线程，后台不可见不可控。
+已收编：ops 定时任务 `db_backup`（cron `0 9,21 * * *`，后台任务管理可见可控可手动执行）；
+main.py 启动改为「超 12h 补偿一次」——daemon 不再启动避免双跑。备份后自动清 7 天过期。
+你合并 dev 重启后端后即生效。

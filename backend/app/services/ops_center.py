@@ -205,6 +205,15 @@ def _h_health_check(params: dict) -> dict:
     return {"status": rep.get("status"), "issues": (rep.get("counts") or {}).get("total")}
 
 
+def _h_db_backup(params: dict) -> dict:
+    """开发库在线备份一次（SQLite backup API，WAL 安全）；备份后自动清理 7 天过期。"""
+    from app.services import db_backup
+    dst = db_backup.do_backup("ops-scheduled")
+    if dst is None:
+        raise RuntimeError("db_backup 失败（源库不存在或备份异常，见日志）")
+    return {"ok": True, "file": str(dst), "state": db_backup.get_state()}
+
+
 def _h_backup_cleanup(params: dict) -> dict:
     """backups/ 目录只保留最近 keep_days 天；超出按 mtime 删除，空目录顺带移除。
     安全边界：只动 backups/ 内部，绝不出界；只删文件+空目录，不递归删非空目录。"""
@@ -276,6 +285,7 @@ HANDLERS: dict[str, tuple[str, Callable[[dict], dict]]] = {
     "tech_radar": ("技术雷达抓取", _h_tech_radar),
     "temp_cleanup": ("临时产物清理", _h_temp_cleanup),
     "health_check": ("平台健康巡检", _h_health_check),
+    "db_backup": ("开发库定时备份 · 每日 9/21 点", _h_db_backup),
     "backup_cleanup": ("备份清理 · 保留最近 7 天", _h_backup_cleanup),
     "change_gate_sync": ("变更闸门 · 投影同步", _h_change_gate_sync),   # 数据来源：.change-gate/ 本地文件 → /admin/change-gate 只读投影
     "change_gate_audit": ("变更闸门 · 审计校验", _h_change_gate_audit),  # 审计证据过期/必须失败/范围漂移，供合并门禁参考
@@ -287,6 +297,7 @@ _SEED_TASKS = [
     ("tech_radar", "技术雷达抓取", None, "tech_radar", {}, 1),          # 由 tech_radar 自己的 3 天节奏控制
     ("temp_cleanup", "临时产物清理", "0 4 * * *", "temp_cleanup", {}, 1),
     ("health_check", "平台健康巡检", "*/30 * * * *", "health_check", {"persist": True}, 1),
+    ("db_backup", "开发库定时备份 · 每日 9/21 点", "0 9,21 * * *", "db_backup", {}, 1),
     ("backup_cleanup", "备份清理 · 保留最近 7 天", "30 4 * * *", "backup_cleanup", {"keep_days": 7}, 1),
     ("change_gate_sync", "变更闸门 · 投影同步", "50 8 * * *", "change_gate_sync",
      {"limit": 500}, 1),

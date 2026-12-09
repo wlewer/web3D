@@ -1168,15 +1168,22 @@ def create_application() -> FastAPI:
         except Exception:  # noqa: BLE001
             pass
 
-    # 开发库定时备份：每天 9/21 点各一次；启动时距上次备份超 12h 立即补备；保留 7 天
+    # 开发库定时备份（2026-12-09 收编）：备份触发已由 ops 定时任务 db_backup 管控
+    #   （后台任务管理可见可控，cron 0 9,21 * * *）；此处只保留「启动补偿」——
+    #   距上次备份超 12h（凌晨未开机等）立即补一次。daemon 线程不再启动，避免双跑。
     @application.on_event("startup")
     async def _boot_db_backup():
         try:
+            from datetime import datetime as _dt, timedelta as _td
             from app.services import db_backup as _bak
-            ok = _bak.start_scheduler()
-            logger.info("[db-backup] 调度器启动：%s", ok)
+            last = _bak._last_backup_time()
+            if last is None or _dt.now() - last > _td(hours=_bak.CATCHUP_THRESHOLD_H):
+                dst = _bak.do_backup("catchup")
+                logger.info("[db-backup] 启动补偿：%s", dst or "失败")
+            else:
+                logger.info("[db-backup] 上次备份 %s，无需补偿（触发由 ops 任务管控）", last)
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"[db-backup] 调度器启动失败（忽略）: {e}")
+            logger.warning(f"[db-backup] 启动补偿失败（忽略）: {e}")
 
     @application.on_event("shutdown")
     async def _stop_db_backup():
