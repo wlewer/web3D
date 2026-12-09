@@ -91,6 +91,12 @@ def main() -> None:
     conn.close()
 
 
+async def seed():
+    """后端启动自动接线入口（main.py 启动清单约定 await _mod.seed()）。
+    脚本幂等（二次运行走 UPDATE 校正分支），启动时重复执行安全。"""
+    main()
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     main()
