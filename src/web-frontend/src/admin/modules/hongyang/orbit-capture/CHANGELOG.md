@@ -2,6 +2,30 @@
 
 > 官方总变更说明（数据库/接口/升级/回滚/验证）见 [RELEASE-NOTES.md](./RELEASE-NOTES.md)。
 
+## 2026-12-05 · 训练日志索引与列表快路径
+
+- 模型日志列表改走 `facts?fast=1` 的 DB-only 快路径，不再每次切页扫描/解析全部日志
+- `opensplat_tasks` 增加 `log_path / log_size / log_mtime / metrics_json`，原始日志仍留在文件
+- 新增运维定时任务 `training_log_index`（每小时）：补齐日志索引、历史元数据、最终 metrics
+- 日志页首次加载显示加载态，StrictMode 防抖，空结果不覆盖缓存
+- 实测：全量扫描约 9s → DB 快路径 0.16s；日志页首次约 1.6s、二次约 0.4s
+
+## 2026-12-05 · 配置审计增加 CPU/GPU 镜像页签
+
+- 审计弹框拆为「硬件配置」「CPU / GPU 镜像」两页签。
+- 后端 `hardware-audit` 新增 `toolchain`：Docker 服务/运行时、`colmap:cpu` / `opensplat:cpu` / `colmap:cuda` / `opensplat:cuda` 本地镜像、原生 CPU 训练器、GPU 就绪原因。
+- 镜像缺失显示红色警示并附官方源码/驱动/工具链下载链接；CPU 原生训练器显示绿色可用。
+- 明确镜像标签需按 `vendors/openSplat/Dockerfile*` 本地构建，不是 Docker Hub 现成镜像。
+- 审计请求提前打开弹框并显示加载态；UI 实测两页签、红绿状态和 10 个官方链接可用。
+
+## 2026-12-05 · 4D 交付包与动态模型入库
+
+- 动态模型开源案例改为两列海报网格，15 张截图随前端发布；缺图回落类型图标，点击链路不变。
+- 本地 glTF/GLB 导入成功后自动上传模型库并回传视口海报；GLTF/OBJ 的外部 .bin/贴图/.mtl 不自动打包，界面提示改用自包含 GLB。
+- 档案动作卡显示 mNN；24fps 奇数切片标记「采样外」，不再误报为漏训。
+- 导出入口收敛为「4D包」：`GET /generation/opensplat/models/export?official=1`，输出 `ModelName/ModelName_Action_12fps/time_*.ply`，无 meta/海报；仅接受 13/25/49/97 帧，4 帧原型拒绝。
+- 验证：官方 ZIP 25 文件/429MB、无 meta；`tsc -b` 0；UI 实测海报 15/15、导出请求带 `official=1`。
+
 ## 2026-11-30 · 4D 数据集粒度改为“一个动作一个包”
 
 - 文件名带动作片段标识：合并包 `模型-动作名-SxxofN-时间戳.zip`；每机位包 `模型-动作名-SxxofN-cam_XX-时间戳.zip`（长动作按 2s 分段时 Sxx/N 可辨）

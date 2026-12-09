@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "id": "CG-20261204-7ESFB7",
+  "title": "审计为旧run回算留出位姿指纹",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "e4e5b0f4aeafb54161fe15032def307848a10c01",
+  "startedAt": "2026-12-04T09:54:09.506Z",
+  "closedAt": "2026-12-04T09:56:36.528Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"s=open('scripts/audit_training_provenance.py',encoding='utf-8').read(); a=s.find('def import_source'); b=s.find('def family_section'); print('poses.json' in s[a:b])\"",
+    "expected": "旧run无位姿指纹，import_source只读meta.json，无法与新run同组",
+    "note": "",
+    "capturedAt": "2026-12-04T09:54:17.513Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "旧run缺少holdout_pose_sha时从导入包poses.json回算，保证与新手持指纹的run同组",
+    "nonGoals": [],
+    "acceptance": "S03 48v旧run与新24v子集按cam_24 pose sha同组；输出views/delta"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:56:36.530Z",
+  "verifiedAt": "2026-12-04T09:56:26.186Z",
+  "headCommit": "e4e5b0f4aeafb54161fe15032def307848a10c01"
+}

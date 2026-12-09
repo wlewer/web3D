@@ -44,6 +44,7 @@ import { pushRemoteProfile, starRemoteProfile, syncRemoteProfiles } from './core
 import { fetchRemoteState, pushRemoteState, type RemoteState } from './core/remoteState';
 import { useOrbitT } from './i18n';
 import { ocFail, ocSoft } from './core/diagnostics';
+import { buildApiUrl } from '@/utils/apiConfig';
 import { loadLocks, saveLocks } from './core/locks';
 import { normalizeCaptureHeight } from './core/resolution';
 import './OrbitCapturePage.css';
@@ -519,6 +520,10 @@ export function OrbitCapturePage() {
     // 会话恢复是后台行为：失败就静默回到空状态，不弹「模型加载失败」吓用户
     if (lastErrorRef.current.msg === msg && now - lastErrorRef.current.at < 4000) return;
     lastErrorRef.current = { msg, at: now };
+    if (/Failed to load buffer/i.test(msg)) {
+      message.error(t('msg.gltfExternalMissing'));
+      return;
+    }
     message.error(`${t('msg.modelLoadFail')}: ${msg}`);
   }, [t]);
 
@@ -557,6 +562,67 @@ export function OrbitCapturePage() {
     }
   }, [modelUrl, modelKind, detectKind, t, recording]);
 
+  /** 本地导入落盘：同内容只传一次；服务端已有同名同大小同格式则复用，并回传视口海报 */
+  const persistedModelIdsRef = useRef<Map<string, string>>(new Map());
+  const persistLocalModel = useCallback(async (file: File, fileKey: string, clips: number) => {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!['glb', 'gltf', 'obj', 'ply', 'spz', 'splat'].includes(ext)) return;
+    if (persistedModelIdsRef.current.has(fileKey)) return;
+    const token = localStorage.getItem('access_token') || '';
+    if (!token) return;
+    persistedModelIdsRef.current.set(fileKey, 'pending');
+    const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const base = file.name.replace(/\.[^.]+$/, '');
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const q = new URLSearchParams({ page: '1', page_size: '50', name: base });
+      const listed = await fetch(buildApiUrl(`/api/v1/models/?${q}`), { headers })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      let id = '';
+      let created = false;
+      const normBase = norm(base);
+      const hit = normBase.length >= 3
+        ? (listed?.data || []).find((m: any) =>
+          norm(String(m.name || '')) === normBase
+          && Number(m.file_size) === file.size
+          && String(m.format || '').toLowerCase() === ext)
+        : null;
+      if (hit) {
+        id = hit.id;
+      } else {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('display_name', base);
+        fd.append('category', clips > 0 ? 'animation' : 'other');
+        fd.append('metadata_json', JSON.stringify({
+          source: 'orbit-capture-local-import', animated: clips > 0, animation_clips: clips,
+        }));
+        const resp = await fetch(buildApiUrl('/api/v1/models/upload'), {
+          method: 'POST', headers, body: fd,
+        });
+        if (!resp.ok) throw new Error(`upload HTTP ${resp.status}`);
+        const model = await resp.json();
+        id = model.id;
+        created = true;
+      }
+      if (!id) throw new Error('upload returned no id');
+      const shot = viewportRef.current?.captureThumbnail(640) || '';
+      if (shot) {
+        await fetch(buildApiUrl(`/api/v1/models/${id}/thumbnail`), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data_url: shot }),
+        }).catch(() => {});
+      }
+      persistedModelIdsRef.current.set(fileKey, id);
+      if (created) message.success(t('msg.savedToLibrary', { name: file.name }));
+      if (ext === 'gltf' || ext === 'obj') message.info(t('msg.externalAssetsHint'));
+    } catch (e) {
+      persistedModelIdsRef.current.delete(fileKey);
+      ocSoft('session', 'persistModel', e);
+      message.warning(t('msg.saveToLibraryFail'));
+    }
+  }, [t]);
+
   const loadByFile = useCallback(async (file: File): Promise<boolean> => {
     if (recording) { message.warning(t('msg.locked')); return false; }
     const url = URL.createObjectURL(file);
@@ -580,9 +646,13 @@ export function OrbitCapturePage() {
         try { await cacheModelBytes(fileKey, file.name, buf); } catch (e) { ocSoft('session', 'cacheModelBytes(file)', e); /* noop */ }
         persistSession();
       })();
+      // 让动画先落到首帧再截海报，避免上传空白/加载中的画面
+      setTimeout(() => {
+        void persistLocalModel(file, fileKey, viewportRef.current?.getMotionDebug().clips ?? 0);
+      }, 350);
     }
     return ok; // §43：告知弹窗加载结果（成功→自动关弹窗）
-  }, [modelKind, detectKind, t, recording]);
+  }, [modelKind, detectKind, t, recording, persistLocalModel]);
 
   // ★ 画布拖拽导入：模型文件直接拖到中央舞台即加载（空画布最省事——不用点菜单选页签再上传）。
   //   与「上传本地文件」完全同一链路：类型识别 / 会话缓存 / 异常上报全复用，录制中沿用锁定提示。

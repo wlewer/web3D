@@ -51,5 +51,15 @@ export function pickTrainEnrich(tr: OcProfileTrain, models: TrainedModelItem[]):
     // meta 存百分数（12.5），档案存小数（0.125）；展示端统一 ×100
     if (rel != null && Number.isFinite(rel)) patch.relOutliers = rel / 100;
   }
+  // ── 训练配方溯源（2026-12-08）：PSNR/SSIM（结果）+ res/densify/seedMode（配方），
+  //    只补空不覆盖——用户"最有利数据参数可溯源"的档案侧落点。
+  const he = (m.meta?.holdout_eval ?? {}) as Record<string, unknown>;
+  if (tr.psnr == null && Number.isFinite(Number(he.psnr))) patch.psnr = Number(he.psnr);
+  if (tr.ssim == null && Number.isFinite(Number(he.ssim))) patch.ssim = Number(he.ssim);
+  const l3 = (m.meta?.l3_train ?? {}) as Record<string, unknown>;
+  if (tr.res == null && l3.res != null && Number.isFinite(Number(l3.res))) patch.res = Number(l3.res);
+  const dens = l3.densify_until ?? m.meta?.densify_until; // 老流水线写在顶层
+  if (tr.densify == null && dens != null && Number.isFinite(Number(dens))) patch.densify = Number(dens);
+  if (tr.seedMode == null && l3.seed_mode) patch.seedMode = String(l3.seed_mode);
   return patch;
 }

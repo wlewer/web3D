@@ -245,6 +245,172 @@ def _vhdx_info() -> dict:
     return info
 
 
+TOOLCHAIN_LINKS = {
+    "docker": {
+        "label": "Docker Desktop（官方下载）",
+        "url": "https://www.docker.com/products/docker-desktop/",
+        "note": "CPU/GPU 镜像运行与构建都依赖 Docker Desktop",
+    },
+    "wsl": {
+        "label": "WSL2 安装（微软官方）",
+        "url": "https://learn.microsoft.com/windows/wsl/install",
+        "note": "Windows 上跑 Linux 镜像需要 WSL2",
+    },
+    "nvidia_driver": {
+        "label": "NVIDIA 驱动（官方）",
+        "url": "https://www.nvidia.com/en-us/drivers/",
+        "note": "GPU 训练先安装匹配显卡的 NVIDIA 驱动",
+    },
+    "cuda_wsl": {
+        "label": "CUDA on WSL（官方指南）",
+        "url": "https://docs.nvidia.com/cuda/wsl-user-guide/index.html",
+        "note": "WSL 直通 GPU / CUDA 的官方配置说明",
+    },
+    "nvidia_toolkit": {
+        "label": "NVIDIA Container Toolkit（官方）",
+        "url": "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html",
+        "note": "让 docker run --gpus all 可用的官方安装指南",
+    },
+    "opensplat": {
+        "label": "OpenSplat 官方源码",
+        "url": "https://github.com/pierotofy/OpenSplat",
+        "note": "官方 Docker 构建章节见 README；本仓库镜像基于此源码",
+    },
+    "opensplat_docker": {
+        "label": "OpenSplat Docker 构建说明",
+        "url": "https://github.com/pierotofy/OpenSplat#docker-build",
+        "note": "官方 docker build 参数与 CUDA/libtorch 说明",
+    },
+    "colmap": {
+        "label": "COLMAP 官方安装/源码",
+        "url": "https://colmap.github.io/install.html",
+        "note": "colmap:cpu / colmap:cuda 镜像按官方源码与依赖构建",
+    },
+    "colmap_releases": {
+        "label": "COLMAP Releases",
+        "url": "https://github.com/colmap/colmap/releases",
+        "note": "官方发布页；容器内也可用 apt 的 colmap",
+    },
+    "libtorch": {
+        "label": "LibTorch 官方下载",
+        "url": "https://pytorch.org/get-started/locally/",
+        "note": "GPU 镜像需要与 CUDA 匹配的 LibTorch；CPU 镜像选 CPU 版",
+    },
+    "cuda_archive": {
+        "label": "CUDA Toolkit 归档（官方）",
+        "url": "https://developer.nvidia.com/cuda-toolkit-archive",
+        "note": "按 Dockerfile.base 的 CUDA 版本下载本地安装包",
+    },
+}
+
+
+def _docker_status() -> dict:
+    exe = shutil.which("docker")
+    if not exe:
+        return {"available": False, "server": False, "version": "", "runtimes": [], "error": "未安装 Docker"}
+    try:
+        ver = subprocess.run(
+            [exe, "version", "--format", "{{.Server.Version}}"],
+            capture_output=True, text=True, timeout=6,
+        )
+        server = ver.returncode == 0 and bool((ver.stdout or "").strip())
+        runtimes: list[str] = []
+        if server:
+            info = subprocess.run(
+                [exe, "info", "--format", "{{json .Runtimes}}"],
+                capture_output=True, text=True, timeout=6,
+            )
+            raw = (info.stdout or "").strip()
+            if info.returncode == 0 and raw:
+                try:
+                    runtimes = sorted(json.loads(raw).keys())
+                except Exception:
+                    runtimes = []
+        return {
+            "available": True,
+            "server": server,
+            "version": (ver.stdout or "").strip(),
+            "runtimes": runtimes,
+            "error": "" if server else "Docker 已安装但服务未启动",
+        }
+    except Exception as exc:
+        return {"available": True, "server": False, "version": "", "runtimes": [], "error": str(exc)[:160]}
+
+
+def _docker_images(docker: dict, names: list[str]) -> dict:
+    out = {name: {"present": False, "size": ""} for name in names}
+    if not docker.get("server"):
+        for item in out.values():
+            item["error"] = docker.get("error") or "Docker 未运行"
+        return out
+    try:
+        proc = subprocess.run(
+            ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}|{{.Size}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+        rows = {}
+        for line in (proc.stdout or "").splitlines():
+            if "|" in line:
+                name, size = line.split("|", 1)
+                rows[name.strip()] = size.strip()
+        for name in names:
+            if name in rows:
+                out[name] = {"present": True, "size": rows[name]}
+    except Exception as exc:
+        for item in out.values():
+            item["error"] = str(exc)[:160]
+    return out
+
+
+def _toolchain(hw: dict) -> dict:
+    root = Path(__file__).resolve().parents[3]
+    docker = _docker_status()
+    cpu_images = ["colmap:cpu", "opensplat:cpu"]
+    gpu_images = ["colmap:cuda", "opensplat:cuda"]
+    images = _docker_images(docker, cpu_images + gpu_images)
+    native = (root / "scripts" / "train_cpu_from_import.py").is_file()
+    native_wsl = (hw.get("runtimes") or {}).get("native_wsl") or {}
+    nvidia = [g for g in (hw.get("gpus") or []) if g.get("vendor") == "nvidia"]
+    vram = max([int(g.get("vram_mb") or 0) for g in nvidia] or [0])
+    gpu_runtime = "nvidia" in (docker.get("runtimes") or [])
+    missing_cpu = [n for n in cpu_images if not images[n]["present"]]
+    missing_gpu = [n for n in gpu_images if not images[n]["present"]]
+    reasons = []
+    if not nvidia:
+        reasons.append("未检测到 NVIDIA 显卡/驱动")
+    if not docker.get("server"):
+        reasons.append(docker.get("error") or "Docker 未运行")
+    if nvidia and docker.get("server") and not gpu_runtime:
+        reasons.append("Docker 未配置 NVIDIA runtime（需 NVIDIA Container Toolkit）")
+    if missing_gpu:
+        reasons.append("缺少 GPU 镜像：" + ", ".join(missing_gpu))
+    gpu_ready = bool(nvidia and docker.get("server") and gpu_runtime and not missing_gpu)
+    cpu_docker_ready = bool(docker.get("server") and not missing_cpu)
+    return {
+        "docker": docker,
+        "images": images,
+        "native_cpu": {"present": native, "path": "scripts/train_cpu_from_import.py"},
+        "native_wsl": native_wsl,
+        "cpu_docker": {"ready": cpu_docker_ready, "missing": missing_cpu},
+        "gpu": {
+            "ready": gpu_ready,
+            "high_res": gpu_ready and vram >= 12000,
+            "nvidia": bool(nvidia),
+            "runtime": gpu_runtime,
+            "vram_mb": vram,
+            "reasons": reasons,
+        },
+        "cpu_ready": bool(native or native_wsl.get("available") or cpu_docker_ready),
+        "links": TOOLCHAIN_LINKS,
+        "build_files": [
+            "vendors/openSplat/Dockerfile.cpu",
+            "vendors/openSplat/Dockerfile.cuda-local",
+            "vendors/openSplat/Dockerfile.base",
+            "vendors/openSplat/validation/Dockerfile.colmap.cpu",
+        ],
+    }
+
+
 def recommend_config(hw: dict) -> dict:
     cpu = hw.get("cpu") or {}
     wsl = hw.get("wsl") or {}
@@ -311,6 +477,7 @@ def get_hardware_audit(force: bool = False) -> dict:
     runtimes.update(_native_runtime(hw.get("wsl") or {}))
     runtimes["default"] = "docker_cpu"
     hw["runtimes"] = runtimes
+    hw["toolchain"] = _toolchain(hw)
     hw["recommended"] = recommend_config(hw)
     if hw.get("wsl", {}).get("probe_ok"):
         _CACHE.update({"t": now, "data": hw})

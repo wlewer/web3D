@@ -18,6 +18,9 @@ SPEC = importlib.util.spec_from_file_location(
 seed = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(seed)
 
+# orbit-capture 闭环 relation 数 = catalog 资产 relation + 闭环记录自身 relations（勿硬编码，挂载新资产自动适配）
+EXPECTED_ORBIT_RELATIONS = len(FEATURE_MANIFESTS["orbit-capture"].assets) + len(seed.ORBIT_FEATURE_CLOSURE["relations"])
+
 MODULE_SPEC = importlib.util.spec_from_file_location(
     "seed_dev_knowledge_module",
     Path(__file__).resolve().parents[1] / "database" / "migrations" / "seed_dev_knowledge_module.py",
@@ -157,13 +160,13 @@ async def test_orbit_feature_closure_imports_real_history_once(db_session):
     assert len(loaded.evidence) == 5
     assert sum(item.result == "passed" for item in loaded.evidence) == 4
     assert any(item.result == "inconclusive" and "4D" in item.title for item in loaded.evidence)
-    assert len(loaded.relations) == 14
+    assert len(loaded.relations) == EXPECTED_ORBIT_RELATIONS  # 动态推导（orbit-capture 资产数，挂载新资产自动适配）
     assert stage_errors(loaded, "verify") == []
     assert await seed.seed_orbit_feature_closure(db_session, project) is False
     await db_session.refresh(loaded, ["attempts", "evidence", "relations"])
     assert len(loaded.attempts) == 5
     assert len(loaded.evidence) == 5
-    assert len(loaded.relations) == 14
+    assert len(loaded.relations) == EXPECTED_ORBIT_RELATIONS
 
 
 @pytest.mark.asyncio

@@ -135,3 +135,35 @@
 - **经验史册**：保留首轮 `capture-quality-audit-five-fixes` 历史不覆写，`capture-quality-audit-lifecycle` 记录第二/三轮及种子增量修复共 14 次试错、8 条证据与 8 类关联；三条质量记录合计 22 次试错、16 条证据、18 条关联。种子只按稳定 UUID 追加缺失子记录，真实库人工字段核对不变、首次 `updated=1/skipped=43`、复跑 `updated=0/skipped=44`、`integrity_check=ok`；三条阶段均为 `verify`，真实浏览器项明确为 inconclusive。
 - **自动功能任务补闭环**：KB-0047 汇总 5 次试错、5 条证据（4 passed/1 inconclusive）与 3 条质量历史关联，进入 `verify`；仅原本未人工修订的 `scope` 任务自动推进，真实库除该任务 decision/consequences/stage 外零人工字段变化。首轮 `feature_closure_updated=true`、复跑 false；证据见 `.workbuddy/dev-knowledge-orbit-feature-closure-state-20261129.json`。
 - **回滚**：回退上述前端文件与种子脚本即可；业务数据库无 schema 变更。若要移除本地新增经验记录，先按稳定 UUID 备份对应 `dev_items` 及子表，不得直接删除整项目或既有历史。
+
+## 十三、4D 交付包导出（2026-12-05）
+
+- **目标**：训练完成后直接产出官方可接收的逐帧静态 3DGS 包，不再把内部训练包当交付。
+- **接口**：`GET /api/v1/generation/opensplat/models/export?official=1&version=S07&profile_id=…`；返回 ZIP，目录固定 `ModelName/ModelName_Action_12fps/time_00000.ply…`。
+- **命名**：ModelName 含版本（如 `RobotExpressive-S07`），Action 来自录制 manifest（如 `Dance`）；只保留字母/数字/`_`/`-`；版本后缀 `-12fps` 自动归一。
+- **校验**：仅接受 13/25/49/97 帧；4 帧原型直接 400；单版本、单动作；动作文件夹无 meta/海报/清单。
+- **前端**：动作区只保留「4D包」按钮；内部训练包不再出现在 UI。
+- **数据库**：无新增表/列、无迁移；使用既有 `orbit_capture_sessions`、`dev_model_runs`、`opensplat_tasks`。
+- **边界**：Mode C 上传未接通；S07 点数 66k–72k 低于官方建议 100k–160k；点数为建议项，不伪造门禁通过。
+
+## 十四、训练环境审计与 CPU/GPU 镜像引导（2026-12-05）
+
+- 入口：录制棚左栏「配置审计」图标；弹框两个页签：**硬件配置** / **CPU / GPU 镜像**。
+- 后端：`GET /api/v1/generation/opensplat/hardware-audit` 的 `toolchain` 字段：
+  - `docker`：是否安装、服务是否运行、runtime 列表；
+  - `images`：`colmap:cpu`、`opensplat:cpu`、`colmap:cuda`、`opensplat:cuda` 是否本地存在；
+  - `native_cpu`：`scripts/train_cpu_from_import.py` 是否内置；
+  - `gpu`：NVIDIA 驱动/runtime/显存/未就绪原因；
+  - `links`：官方 Docker、WSL、NVIDIA 驱动、CUDA WSL、Container Toolkit、OpenSplat、COLMAP、LibTorch 下载页。
+- 镜像标签是**本地构建标签**，不是 Docker Hub 现成镜像；构建文件在 `vendors/openSplat/Dockerfile.cpu`、`Dockerfile.cuda-local`、`Dockerfile.base`、`validation/Dockerfile.colmap.cpu`。
+- 红绿口径：原生 CPU 训练器存在即绿；Docker/GPU 镜像缺失、Docker 未运行、NVIDIA runtime 未配置均为红并给下载/构建链接。
+- **无数据库变更**；接口只读本机状态，不写训练记录。
+
+## 十五、训练日志索引与列表快路径（2026-12-05）
+
+- **数据边界**：`opensplat_tasks` 存状态/进度/结果/日志指针/最终 metrics；原始日志留在 `backend/logs/opensplat/*.log`。
+- **列表接口**：`GET /api/v1/experimental/tasks?engine=opensplat&fast=1&limit=&offset=` 只读 DB；`fast=0` 保留全量磁盘兜底，不属于前台热路径。
+- **新增列**：`log_path`、`log_size`、`log_mtime`、`metrics_json`；`schema_sync` 启动自动补列，无新表。
+- **运维任务**：任务管理中的 `training_log_index`（每小时）；只白名单扫描日志并回填 DB，不删日志、不执行自定义代码。
+- **效果**：291 条任务 fast 查询约 0.16s；日志页首次约 1.6s、二次会话缓存约 0.4s；S07 25 条日志已入索引。
+- **回滚**：前端改回非 fast、后端回退快路径/列/任务；原始日志不受影响。

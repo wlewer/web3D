@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-K3Q2LD",
+  "title": "整晚逐时刻门禁训练队列",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "63519449dc024d8213336843350f156249e11f17",
+  "startedAt": "2026-12-04T14:04:32.490Z",
+  "closedAt": "2026-12-04T14:08:47.010Z",
+  "scope": {
+    "files": [
+      "scripts/train_sequence_gated.py",
+      "backend/tests/test_train_sequence_gated.py"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/train_sequence_gated.py --help",
+    "expected": "缺少逐时刻门禁训练驱动",
+    "note": "",
+    "capturedAt": "2026-12-04T14:04:45.600Z",
+    "exit": 2,
+    "tail": "C:\\Users\\admin\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can't open file 'D:\\\\APP-WEB\\\\web3D\\\\.workbuddy\\\\tmp-gitee\\\\integration-runtime\\\\scripts\\\\train_sequence_gated.py': [Errno 2] No such file or directory\r\n"
+  },
+  "spec": {
+    "goal": "串行训练49时刻，每个完成后验证PSNR/SSIM/provenance，不达标立即停止",
+    "nonGoals": [],
+    "acceptance": "单测验证门禁；dry-run列出49；pilot m000可被校验/跳过"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T14:08:47.013Z",
+  "verifiedAt": "2026-12-04T14:08:43.575Z",
+  "headCommit": "63519449dc024d8213336843350f156249e11f17"
+}

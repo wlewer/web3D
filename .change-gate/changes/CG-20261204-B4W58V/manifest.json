@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "id": "CG-20261204-B4W58V",
+  "title": "densify 记录实际生效停止步",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "72b1a1390cc0ebeab4ea370974b01bf670b91e0f",
+  "startedAt": "2026-12-04T09:14:34.352Z",
+  "closedAt": "2026-12-04T09:18:54.651Z",
+  "scope": {
+    "files": [
+      "scripts/training_schedule.py",
+      "scripts/train_cpu_from_import.py",
+      "scripts/audit_training_provenance.py",
+      "backend/tests/test_training_schedule.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "probe",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/audit_training_provenance.py --meta-dir ../densify_probe --db backend/web3d.db",
+    "expected": "iters=1000 时请求 densify 1200 实际只跑到1000，审计仍标为1200",
+    "note": "",
+    "capturedAt": "2026-12-04T09:14:54.077Z",
+    "exit": 0,
+    "tail": "meta files: 3; with PSNR: 3\r\nsessions in DB: 1\r\n\r\n[missing training-meta fields]\r\n  capture_session_id: missing 3/3\r\n  import_uid: missing 3/3\r\n  image_count: missing 3/3\r\n  views: missing 0/3\r\n  mask_count: missing 3/3\r\n  seed: missing 0/3\r\n  iters: missing 0/3\r\n  densify_until: missing 0/3\r\n  resolution: missing 0/3\r\n  holdout_psnr: missing 0/3\r\n  holdout_ssim: missing 0/3\r\n  render_resolution: missing 0/3\r\n  gt_resolution: missing 0/3\r\n\r\n[missing capture-session fields (joined by import_uid)]\r\n  cams: missing 3/3\r\n  fps: missing 3/3\r\n  duration_sec: missing 3/3\r\n  moments: missing 3/3\r\n  resolution: missing 3/3\r\n  has_alpha_mask: missing 3/3\r\n  segment_index: missing 3/3\r\n\r\n[views]\r\n  24: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[iters]\r\n  1000: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[seed]\r\n  mask-hull: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[densify_until]\r\n  1200: n=3 med=30.00 min=30.00 max=30.50\r\n\r\n[within-family fixed-condition]\r\n\r\n[flags]\r\n  holdout render/GT resolution mismatch: 3/3\r\n  capture duration != moments/fps: 0/0 joined sessions\r\n  temporal_sequence on single/unknown moment: 0/3\r\n  mask_count != views: 0/3\r\n  PSNR < 25: 0/3\r\n  provenance_complete: 0/3\r\n  temporal_sequence: 0/3\r\n  true 4D canonical/time fields: 0 (current runs are static 3DGS slices)\r\n"
+  },
+  "spec": {
+    "goal": "requested densify_until 与实际生效值分离，默认0按90%iters解释，超过iters按iters截断",
+    "nonGoals": [],
+    "acceptance": "单测覆盖默认/截断/显式；1200请求配1000步在审计中归为1000；新meta写effective字段"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:18:54.653Z",
+  "verifiedAt": "2026-12-04T09:18:48.427Z",
+  "headCommit": "72b1a1390cc0ebeab4ea370974b01bf670b91e0f"
+}

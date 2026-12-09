@@ -43,6 +43,10 @@ class OpenSplatTask(Base):
     input_kind = Column(String(24), nullable=True, comment="known_poses/colmap/video_frames/upload")
     error_detail = Column(Text, nullable=True, comment="失败详情")
     ai_json = Column(Text, nullable=True, comment="AI 决策信息 JSON（早停/图片筛选统计）")
+    log_path = Column(String(512), nullable=True, comment="原始训练日志相对路径")
+    log_size = Column(Integer, nullable=True, comment="日志字节数")
+    log_mtime = Column(DateTime(timezone=True), nullable=True, comment="日志最后写入时间")
+    metrics_json = Column(Text, nullable=True, comment="日志解析后的最终训练指标摘要 JSON")
     started_at = Column(DateTime(timezone=True), nullable=True, comment="开始时间")
     finished_at = Column(DateTime(timezone=True), nullable=True, comment="结束时间")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -68,6 +72,10 @@ class OpenSplatTask(Base):
             "input_kind": self.input_kind,
             "error_detail": self.error_detail,
             "ai": self.ai_json,
+            "log_path": self.log_path,
+            "log_size": self.log_size,
+            "log_mtime": self.log_mtime.isoformat() if self.log_mtime else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "finished_at": self.finished_at.isoformat() if self.finished_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,

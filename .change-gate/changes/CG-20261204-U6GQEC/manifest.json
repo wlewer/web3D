@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-U6GQEC",
+  "title": "审计增加同家族固定条件参数对比",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "85b7e5c757348b71ab703e6d966bd3305a21ad6a",
+  "startedAt": "2026-12-04T09:05:59.599Z",
+  "closedAt": "2026-12-04T09:07:48.564Z",
+  "scope": {
+    "files": [
+      "scripts/audit_training_provenance.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "probe",
+    "command": "D:\\APP-WEB\\web3D\\.venv312\\Scripts\\python.exe scripts\\audit_training_provenance.py --meta-dir D;D:\\Program Files\\Git\\APP-WEB\\web3D\\models\\opensplat --db D;D:\\Program Files\\Git\\APP-WEB\\web3D\\backend\\web3d.db",
+    "expected": "输出中无同家族固定条件 cells/delta，无法区分 48v 与 1500 步的贡献",
+    "note": "",
+    "capturedAt": "2026-12-04T09:06:06.112Z",
+    "exit": 2,
+    "tail": "usage: audit_training_provenance.py [-h] [--meta-dir META_DIR] [--db DB]\r\n                                    [--json JSON]\r\naudit_training_provenance.py: error: unrecognized arguments: Files\\Git\\APP-WEB\\web3D\\models\\opensplat Files\\Git\\APP-WEB\\web3D\\backend\\web3d.db\r\n"
+  },
+  "spec": {
+    "goal": "区分48机位与1500步的贡献，避免把混杂增量归因给迭代",
+    "nonGoals": [],
+    "acceptance": "审计输出BrainStem固定条件cells与delta；文档记录+3.48dB(机位) vs +0.20dB(迭代)"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:07:48.565Z",
+  "verifiedAt": "2026-12-04T09:07:41.244Z",
+  "headCommit": "85b7e5c757348b71ab703e6d966bd3305a21ad6a"
+}

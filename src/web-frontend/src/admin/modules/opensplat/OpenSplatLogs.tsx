@@ -55,7 +55,7 @@ export const OpenSplatLogs: React.FC<{
   useEffect(() => { activeRef.current = active; }, [active]);
   const logsCacheRef = useRef<LogsCache | null>(readSessionCache<LogsCache>(LOGS_CACHE_KEY, LOGS_CACHE_TTL));
   const cachedLogs = logsCacheRef.current;
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!cachedLogs?.tasks?.length);
   const [tasks, setTasks] = useState<any[]>(cachedLogs?.tasks || []);
   const [logLoading, setLogLoading] = useState(false);
   const [currentTask, setCurrentTask] = useState<any | null>(null);
@@ -181,6 +181,7 @@ export const OpenSplatLogs: React.FC<{
     // 使用 buildApiUrl 统一相对路径：getApiBase() 为空时走同域代理
     const params = new URLSearchParams();
     params.set('engine', 'opensplat');
+    params.set('fast', '1');
     params.set('limit', String(pageSize));
     params.set('offset', String((page - 1) * pageSize));
     const url = buildApiUrl(`/api/v1/experimental/tasks?${params.toString()}`);
@@ -225,7 +226,7 @@ export const OpenSplatLogs: React.FC<{
       }
     }
     fetchingRef.current = true;
-    if (!silent) setLoading(true);
+    if (!silent || tasksRef.current.length === 0) setLoading(true);
     retryCountRef.current = 0;
     const targetPage = page ?? pagination.current;
     const targetSize = pageSize ?? pagination.pageSize;
@@ -235,7 +236,9 @@ export const OpenSplatLogs: React.FC<{
       const nextTotal = data?.total ?? paginationRef.current.total;
       setTasks(nextTasks);
       setPagination({ current: targetPage, pageSize: targetSize, total: nextTotal });
-      writeSessionCache(LOGS_CACHE_KEY, { tasks: nextTasks, total: nextTotal, current: targetPage, pageSize: targetSize });
+      if (nextTasks.length || nextTotal > 0) {
+        writeSessionCache(LOGS_CACHE_KEY, { tasks: nextTasks, total: nextTotal, current: targetPage, pageSize: targetSize });
+      }
     } catch (e: any) {
       // ★ 修复 (2026-08-12)：AbortError 是组件卸载/重新挂载触发的主动取消，不是真错误，不弹 message.error（避免"切换Tab弹3条错误"）
       // 必须用标志位而不是 early-return，否则会跳过 finally 导致 setLoading(false) 不执行 → loading 永远卡死 → 页面空白
@@ -337,9 +340,14 @@ export const OpenSplatLogs: React.FC<{
     // fetch 以“上一请求在飞”为由跳过，否则日志页会稳定显示“暂无任务”。
     // 有首屏缓存时静默刷新，避免冷启动 4~9s 磁盘扫描把列表卡成空白
     const hasCache = !!logsCacheRef.current?.tasks?.length;
-    fetchTasks(paginationRef.current.current, paginationRef.current.pageSize, true, hasCache);
+    // StrictMode 会 mount → cleanup → mount；延迟 50ms 让第一次 cleanup 取消定时器，
+    // 只让最终挂载发一次请求，避免两个 fetch 互相 abort 后停在“暂无”。
+    const loadTimer = window.setTimeout(() => {
+      fetchTasks(paginationRef.current.current, paginationRef.current.pageSize, true, hasCache);
+    }, 50);
     // ★ 修复 (2026-08-12)：组件卸载时取消未完成的请求和重试链
     return () => {
+      window.clearTimeout(loadTimer);
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
@@ -504,10 +512,21 @@ export const OpenSplatLogs: React.FC<{
 
   const columns: any[] = [
     {
-      title: tf('任务 ID'), key: 'id', width: 170, ellipsis: true,
+      title: tf('任务'), key: 'id', width: 210, ellipsis: true,
       render: (_: any, r: any) => (
-        <Tooltip title={r.task_id || r.uid}>
-          <Text strong style={{ fontSize: 12 }}>{r.task_id || r.uid}</Text>
+        // ★ 规范命名：label = {模型名}_{res}d{densify}i{iters}_{时间}（后端 _resolve_task_label）；
+        //   历史任务无 label 时回退裸 uid，tooltip 永远显示真实 uid 便于排查
+        <Tooltip title={`${r.task_id || r.uid}${r.label ? ` · ${r.label}` : ''}`}>
+          <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.25, minWidth: 0 }}>
+            <Text strong style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {r.label || r.task_id || r.uid}
+            </Text>
+            {r.label ? (
+              <Text type="secondary" style={{ fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {r.task_id || r.uid}
+              </Text>
+            ) : null}
+          </div>
         </Tooltip>
       ),
     },
@@ -558,7 +577,11 @@ export const OpenSplatLogs: React.FC<{
     },
     {
       title: tf('迭代'), key: 'iters', width: 70,
-      render: (_: any, r: any) => r.iters ? <Text style={{ fontSize: 12 }}>{r.iters}</Text> : <Text type="secondary">—</Text>,
+      render: (_: any, r: any) => {
+        // CPU-native 行只落 total_iters/step_info，旧实现只读 iters 导致整列显示「—」
+        const total = Number(r.iters ?? r.total_iters ?? (typeof r.step_info === 'string' ? r.step_info.split('/')[1] : 0));
+        return total > 0 ? <Text style={{ fontSize: 12 }}>{total.toLocaleString()}</Text> : <Text type="secondary">—</Text>;
+      },
     },
     {
       title: tf('开始时间'), key: 'started_at', width: 155,
@@ -660,14 +683,14 @@ export const OpenSplatLogs: React.FC<{
             showTotal: (t) => `共 ${t} 个任务`,
           }}
           onChange={(p) => fetchTasks(p.current, p.pageSize)}
-          locale={{ emptyText: <Empty description={tf('暂无训练任务记录')} /> }}
+          locale={{ emptyText: loading ? <div style={{ padding: 24, color: '#94a3b8' }}><Spin size="small" /> {tf('正在读取训练任务…')}</div> : <Empty description={tf('暂无训练任务记录')} /> }}
           scroll={{ x: 800 }}
         />
       </Spin>
 
       {/* 日志查看抽屉 */}
       <Drawer
-        title={currentTask ? `训练日志：${currentTask.task_id || currentTask.uid}` : '训练日志'}
+        title={currentTask ? `训练日志：${(currentTask as any).label || currentTask.task_id || currentTask.uid}` : '训练日志'}
         placement="right"
         width={760}
         open={drawerOpen}
@@ -743,7 +766,7 @@ export const OpenSplatLogs: React.FC<{
                 <Space wrap size={[4, 4]}>
                   {currentTask && statusTag(currentTask.status)}
                   {currentTask?.device && <Tag style={{ fontSize: 11, margin: 0 }}>{String(currentTask.device).toUpperCase()}</Tag>}
-                  {currentTask?.iters && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters}</Tag>}
+                  {(currentTask?.iters || currentTask?.total_iters) && <Tag style={{ fontSize: 11, margin: 0 }}>迭代 {currentTask.iters || currentTask.total_iters}</Tag>}
                   {currentTask?.result_url && <Tag color="blue" style={{ fontSize: 11, margin: 0 }}>{tf('已出结果')}</Tag>}
                 </Space>
                 {stepInfo && (

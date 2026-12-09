@@ -6,9 +6,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.dev_knowledge import DevItem, DevProject, DevRelation, DevTag
+from app.services.dev_knowledge_catalog import FEATURE_MANIFESTS
 from database.migrations import seed_dev_knowledge_gaussian as history_seed
 from database.migrations.add_dev_item_feature_key import INDEX_NAME, migrate
 from database.migrations.seed_dev_knowledge_features import seed
+
+# 预期 relation 数 = 功能清单全部资产数（每个资产落 1 条 relation；勿硬编码，挂载新资产自动适配）
+EXPECTED_CATALOG_RELATIONS = sum(len(m.assets) for m in FEATURE_MANIFESTS.values())
 
 
 @pytest.mark.asyncio
@@ -42,7 +46,7 @@ async def test_feature_seed_creates_catalog_once_without_duplicates(tmp_path):
     first = await seed(url)
     second = await seed(url)
     assert first["created"] == 2
-    assert first["relations_added"] == 22
+    assert first["relations_added"] == EXPECTED_CATALOG_RELATIONS  # 动态推导，勿硬编码（挂载新资产自动适配）
     assert all(row["assets_linked"] for row in first["features"])
     assert second["created"] == 0
     assert second["updated"] == 0
@@ -55,7 +59,7 @@ async def test_feature_seed_creates_catalog_once_without_duplicates(tmp_path):
         assert (await db.execute(select(func.count(DevProject.id)))).scalar_one() == 1
         assert (await db.execute(select(func.count(DevTag.id)))).scalar_one() == 5
         assert (await db.execute(select(func.count(DevItem.id)))).scalar_one() == 2
-        assert (await db.execute(select(func.count(DevRelation.id)))).scalar_one() == 22
+        assert (await db.execute(select(func.count(DevRelation.id)))).scalar_one() == EXPECTED_CATALOG_RELATIONS
         rows = (await db.execute(select(DevItem).where(DevItem.feature_key.is_not(None)))).scalars().all()
         assert {row.feature_key for row in rows} == {"orbit-capture", "gaussian-generation"}
         assert all(row.stage == "scope" for row in rows)
@@ -67,7 +71,7 @@ async def test_fresh_feature_then_history_seed_closes_orbit_once(tmp_path, monke
     url = f"sqlite+aiosqlite:///{(tmp_path / 'fresh-closure.db').as_posix()}"
     features = await seed(url)
     assert features["created"] == 2
-    assert features["relations_added"] == 22
+    assert features["relations_added"] == EXPECTED_CATALOG_RELATIONS
 
     monkeypatch.setattr(history_seed.settings, "DATABASE_URL", url)
     first = await history_seed.seed()

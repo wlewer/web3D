@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "id": "CG-20261204-YQZGLF",
+  "title": "4D训练集manifest携带录制等级",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "4752e5ba7d48395d75459c84872285296701a401",
+  "startedAt": "2026-12-04T09:34:03.768Z",
+  "closedAt": "2026-12-04T09:38:01.776Z",
+  "scope": {
+    "files": [
+      "scripts/prepare_4d_training.py",
+      "backend/tests/test_4d_prepare_grade.py"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"import json; d=json.load(open('../../evidence/4d-prep-20261204/dataset_manifest.json',encoding='utf-8')); print('training_grade' in d)\"",
+    "expected": "dataset_manifest 不含 training_grade，T0 等级在训练输入侧丢失",
+    "note": "",
+    "capturedAt": "2026-12-04T09:34:11.646Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "prepare 产出 dataset_manifest 写明 training_grade/ok/warnings，T0不得被下游误当训练级",
+    "nonGoals": [],
+    "acceptance": "manifest含grade、ok=false(T0)、warnings；对021929实测输出"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T09:38:01.778Z",
+  "verifiedAt": "2026-12-04T09:37:53.276Z",
+  "headCommit": "4752e5ba7d48395d75459c84872285296701a401"
+}

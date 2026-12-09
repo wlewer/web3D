@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-4HYGJ8",
+  "tier": "L1",
+  "baseCommit": "12f63eee4cc193bab788f6b2444c13de09274421",
+  "headCommit": "12f63eee4cc193bab788f6b2444c13de09274421",
+  "branch": "integration-20261204b",
+  "createdAt": "2026-12-04T13:59:52.997Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 48350,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-4HYGJ8/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "48350ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/param_ledger.py": "sha256:0a3354451e928de7ff33f62d7fd726fddb1cab20637779e7761308727f9b8947",
+    "backend/tests/test_param_ledger.py": "sha256:884ac8e03ab819da7bd3803df31c126c99cdafa3a19b74b7ca5fd36bd73862c1",
+    "docs/04-开发文档/录制训练参数台账-v1.0.md": "sha256:9f9473d1037de117734af51baf9e975eb884dd20e0228fb46af8d95da28cba62"
+  },
+  "review": null
+}

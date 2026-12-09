@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-JLBBL9",
+  "tier": "L1",
+  "baseCommit": "2733eda7abc3238bc6052775b3cf998849889f11",
+  "headCommit": "2733eda7abc3238bc6052775b3cf998849889f11",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:04:38.045Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 48299,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-JLBBL9/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "48299ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/provenance_contract.py": "sha256:a90885d90052d5ccf3d78dc9fa4ebc4477a43f829b6142734c5c780329145314",
+    "scripts/audit_training_provenance.py": "sha256:440690d6e99d89e20696e9c03ee10d4b895d7996a04383b0de709778aae03cdf",
+    "backend/tests/test_provenance_contract.py": "sha256:91b2ffa3dac02dc684012aceff2ed7622ce0f070efcab3435e886d7a1eb5f82c"
+  },
+  "review": null
+}

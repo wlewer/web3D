@@ -10,6 +10,7 @@ import os
 import json
 import zipfile
 import re
+from urllib.parse import unquote
 import sys
 import asyncio
 import shutil
@@ -34,6 +35,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/generation", tags=["generation"])
+
+# [HONGYANG] 一键自动化流水线路由（独立模块 backend/app/modules/hongyang/pipeline.py，
+# 2026-12-08 方案 v2 §8.4；pipeline 对本模块仅函数内延迟导入，无模块级循环依赖）
+from app.modules.hongyang.pipeline import pipeline_router as _hy_pipeline_router  # noqa: E402
+router.include_router(_hy_pipeline_router)
+
+
+def _norm_model_key(s: str) -> str:
+    """模型标识归一化：URL 解码后只留「字母/数字/下划线/Unicode 文字」。
+
+    历史 bug：旧口径 `[^a-z0-9]` 会清空纯中文名（心脏.glb -> ''），
+    而从完整 URL 清洗时又只残留扩展名 'glb' —— 于是 pkeys=['glb']，
+    任何 .glb 模型（RobotExpressive 等）都被误判成该档案的动作包。
+    用 Unicode-aware 的 `\\w` 保留中文，杜绝空串与「只剩扩展名」两种误匹配。
+    """
+    return re.sub(r"[^\w]", "", unquote(s or "").lower(), flags=re.UNICODE)
 
 async def _resolve_creator_id(db: AsyncSession, user_id: str | None = None) -> str:
     """优先用当前登录用户；未登录的旧调用回退第一个管理员（没有则第一个用户）"""
@@ -421,41 +438,6 @@ def _detect_gpu() -> dict:
     return {'available': False, 'backend': 'cpu', 'info': '未检测到 NVIDIA CUDA GPU（将使用 CPU 训练）'}
 
 
-async def _save_uploaded_masks(masks: List[UploadFile], image_paths: List[Path], masks_dir: Path) -> int:
-    """上传掩码按图片名配对，禁止用裸序号导致视频/解析失败后错位。失败即整单拒绝。"""
-    if not masks:
-        return 0
-    if not image_paths:
-        raise HTTPException(status_code=400, detail="导入包或纯视频模式不支持上传主体掩码")
-    if len(masks) != len(image_paths):
-        raise HTTPException(
-            status_code=400,
-            detail=f"主体掩码数量({len(masks)})与图片数量({len(image_paths)})不一致，请按图片顺序逐一提供",
-        )
-    from PIL import Image as _PILImage
-    import io as _io
-
-    masks_dir.mkdir(parents=True, exist_ok=True)
-    for idx, (mf, image_path) in enumerate(zip(masks, image_paths)):
-        try:
-            raw = await mf.read()
-            if not raw:
-                raise ValueError("空文件")
-            with _PILImage.open(_io.BytesIO(raw)) as im:
-                if im.mode in ("RGBA", "LA"):
-                    alpha = im.split()[-1]
-                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
-                else:
-                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
-                bw.save(masks_dir / f"{image_path.stem}.png")
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(
-                status_code=400,
-                detail=f"主体掩码 {mf.filename or f'#{idx}'} 解析失败：{exc}",
-            ) from exc
-    return len(image_paths)
-
-
 @router.get("/opensplat/gpu")
 async def opensplat_gpu_capabilities():
     """GPU 能力：一键高清 96 机位/2K 需要 ≥12GB 显存，否则只能走 CPU 48。"""
@@ -477,6 +459,37 @@ async def opensplat_gpu_capabilities():
 _CPU_NATIVE_LOCK = asyncio.Lock()
 
 
+async def _resolve_task_label(import_uid: str, res: int, densify_until: int, iters: int) -> str:
+    """规范任务名：{模型名}_{res}d{densify}i{iters}_{MMDD-HHMM}（如 心脏_960d1200i1500_1208-2118）。
+
+    uid 仍是随机唯一键（opensplat_cpu_<hex8>，路径/日志/档案键安全，历史 435 条兼容）；
+    label 只是给人看的规范命名——模型名来自 DB 档案（import→session→profile），
+    查不到时回退 import_uid 尾段，不伪造。展示层主用 label，uid 作 tooltip/主键。
+    """
+    slug = ""
+    try:
+        from urllib.parse import unquote as _unq
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker
+        from app.models.orbit_capture import OrbitCaptureProfile, OrbitCaptureSession
+        async with async_session_maker() as _db:
+            row = (await _db.execute(
+                _sel(OrbitCaptureProfile)
+                .join(OrbitCaptureSession, OrbitCaptureSession.profile_id == OrbitCaptureProfile.id)
+                .where(OrbitCaptureSession.import_uid == import_uid)
+            )).scalars().first()
+            if row is not None and row.model_name:
+                slug = _unq(str(row.model_name))
+    except Exception as _e:
+        logger.warning(f"[OpenSplat/CPU] 任务名模型解析回退（{import_uid}）: {_e}")
+    if not slug:
+        slug = import_uid.rsplit("_", 1)[-1] if import_uid else "task"
+    slug = re.sub(r"\.(glb|gltf|obj|stl|ply|spz|splat|fbx)$", "", slug, flags=re.IGNORECASE)
+    slug = re.sub(r'[\\/:*?"<>|\s]+', "_", slug)[:24] or "task"
+    _ts = __import__("time").strftime("%m%d-%H%M")
+    return f"{slug}_{res}d{densify_until}i{iters}_{_ts}"
+
+
 @router.post("/opensplat/cpu-native")
 async def opensplat_cpu_native(
     import_uid: str = Form(...),
@@ -494,7 +507,35 @@ async def opensplat_cpu_native(
         raise HTTPException(status_code=400, detail="seed 仅支持 auto/hull/import")
     iters = max(10, min(20000, int(iters)))
     densify_until = max(0, min(int(densify_until or 0), iters))
-    await _owned_import_record(import_uid, current_user, db)
+    _imp_record, _imp_session, _imp_dir = await _owned_import_record(import_uid, current_user, db)
+
+    # ── M3 内存预检（2026-12-08）──────────────────────────────────────────
+    # 提交前拦住「必爆」组合，而不是跑到一半卡死（历史：140帧×1500步 在 83 步即顶满 10GB）。
+    # 标定见 app/services/train_memory.py（113帧/960/800 预估 9034MB，实测 9032.6MB）。
+    try:
+        from app.services.train_memory import check_memory_budget, format_reject_message
+        _frames = int((getattr(_imp_session, "frame_count", 0) if _imp_session else 0)
+                      or (_imp_record or {}).get("frame_count") or 0)
+        _limit = 9948
+        try:
+            from app.services.hardware_audit import get_hardware_audit
+            _hw = await asyncio.to_thread(get_hardware_audit)  # 模块级 import asyncio（非 _asyncio）
+            _mb = int((_hw.get("wsl") or {}).get("memory_mb") or 0)
+            if _mb > 0:
+                _limit = _mb
+        except Exception:
+            pass
+        _chk = check_memory_budget(_frames, res, densify_until, _limit, iters=iters)
+        if not _chk["ok"]:
+            raise HTTPException(status_code=422, detail=format_reject_message(_chk))
+        if _chk.get("warn_only"):
+            logger.warning(f"[OpenSplat/CPU] {uid} 内存预警（放行）: "
+                           f"{_chk['est_upper_mb']:.0f}MB > 预警线 {_chk['budget_mb']:.0f}MB（M7c 口径）")
+    except HTTPException:
+        raise  # ★ 必须在 except Exception 之前，否则 422 被吞
+    except Exception as _me:
+        logger.warning(f"[OpenSplat/CPU] 内存预检跳过（不影响提交）: {_me}")
+
     # Check and acquire back-to-back: any await in between would let two
     # concurrent requests both pass the 409 check and queue duplicate runs.
     if _CPU_NATIVE_LOCK.locked():
@@ -502,6 +543,7 @@ async def opensplat_cpu_native(
     await _CPU_NATIVE_LOCK.acquire()
 
     uid = f"opensplat_cpu_{uuid.uuid4().hex[:8]}"
+    _label = await _resolve_task_label(import_uid, res, densify_until, iters)
     total_iters = iters
     store = get_task_store()
     started = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
@@ -511,6 +553,7 @@ async def opensplat_cpu_native(
             'message': f'[OpenSplat/CPU] 原生训练中（{res}p / {iters} 步）…',
             'engine': 'opensplat', 'device': 'cpu-native',
             'total_iters': total_iters, 'import_uid': import_uid,
+            'label': _label,
             'created_at': started,
         })
         try:
@@ -533,16 +576,134 @@ async def opensplat_cpu_native(
             _CPU_NATIVE_LOCK.release()
 
     asyncio.create_task(_run())
-    return {"uid": uid, "status": "processing", "device": "cpu-native",
+    return {"uid": uid, "status": "processing", "device": "cpu-native", "label": _label,
             "total_iters": total_iters, "res": res, "densify_until": densify_until}
 
 
+async def _import_frame_count(import_uid: str) -> int:
+    """导入包帧数（M3 预检用）；查不到返回 0（预检跳过，宁放过不误拦）。"""
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker
+        from app.models.orbit_capture import OrbitCaptureSession
+        async with async_session_maker() as _db:
+            row = (await _db.execute(
+                _sel(OrbitCaptureSession.frame_count)
+                .where(OrbitCaptureSession.import_uid == import_uid)
+            )).first()
+            return int(row[0] or 0) if row else 0
+    except Exception as _e:
+        logger.warning(f"[OpenSplat/CPU] 帧数解析失败（{import_uid}）: {_e}")
+        return 0
+
+
 async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
-                              densify_until: int, seed: str) -> None:
-    """Run one CPU-native training. Caller must hold _CPU_NATIVE_LOCK. Never raises."""
+                              densify_until: int, seed: str,
+                              max_frames: int = 0,
+                              val_image: str = "") -> None:
+    """Run one CPU-native training. Caller must hold _CPU_NATIVE_LOCK. Never raises.
+
+    max_frames>0：帧子采样上限（内存预算降档）。预检与 wrapper 均按该值评估——
+    抽样后实际训练帧数 = min(实际, max_frames)，预检必须用同一口径否则误拦。
+    """
     store = get_task_store()
+    # ── M3 内存预检·队列路径补齐（2026-12-08 R1 审查 F1）──────────────────
+    # 直启端点在提交前有预检，但队列 worker 此前裸跑：pipeline 自动加码等内部队列
+    # 提交必爆组合时，要到 WSL runner 才 exit 4，用户只看到笼统失败。在此统一拦截。
+    try:
+        _frames = await _import_frame_count(import_uid)
+        if max_frames and max_frames > 0:
+            _frames = min(_frames, int(max_frames)) if _frames > 0 else int(max_frames)
+        if _frames > 0:
+            from app.services.train_memory import check_memory_budget, format_reject_message
+            _limit = 9948
+            try:
+                from app.services.hardware_audit import get_hardware_audit
+                _hw = await asyncio.to_thread(get_hardware_audit)
+                _mb = int((_hw.get("wsl") or {}).get("memory_mb") or 0)
+                if _mb > 0:
+                    _limit = _mb
+            except Exception:
+                pass
+            _chk = check_memory_budget(_frames, res, densify_until, _limit, iters=iters)
+            if not _chk["ok"]:
+                _msg = format_reject_message(_chk)
+                logger.warning(f"[OpenSplat/CPU] {uid} 队列内存预检拦截: {_msg}")
+                # 预检在日志句柄初始化之前 → 手动补写一行，否则前端日志弹窗
+                # 读 OPENSLAT_LOGS_DIR/<uid>.log 会 Failed to fetch（历史僵尸任务同因）。
+                # 注意 started 定义在预检之后，此处必须当场取时间，否则 NameError 会被
+                # 外层 except 吞掉导致预检拦截失效。
+                try:
+                    OPENSLAT_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+                    _now_ts = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
+                    (OPENSLAT_LOGS_DIR / f"{uid}.log").write_text(
+                        f"[{_now_ts}] [OpenSplat/CPU] 队列内存预检拦截: {_msg}\n",
+                        encoding="utf-8")
+                except Exception as _lwe:
+                    logger.warning(f"[OpenSplat/CPU] {uid} 预检日志落盘失败: {_lwe}")
+                await store.update_task(uid, {
+                    'status': 'failed', 'progress': 0,
+                    'message': f'[队列内存预检] {_msg}',
+                })
+                # ★ 僵尸 processing 修复（2026-12-09 实证）：此分支此前只写内存
+                #   TaskStore，不写 opensplat DB → f8619eb4/8b9142b4 在 DB 永远
+                #   停留 processing（队列文件已 failed）。预检拦截也必须落库。
+                try:
+                    from app.services.opensplat_db import upsert_task
+                    await upsert_task(uid, {
+                        'status': 'failed', 'progress': 0, 'task_type': 'train',
+                        'engine': 'opensplat', 'device': 'cpu-native',
+                        'import_uid': import_uid, 'error_detail': f'[队列内存预检] {_msg}',
+                        'started_at': __import__("time").strftime(
+                            "%Y-%m-%d %H:%M:%S", __import__("time").localtime()),
+                        'finished_at': __import__("time").strftime(
+                            "%Y-%m-%d %H:%M:%S", __import__("time").localtime()),
+                    })
+                except Exception as _dbe:
+                    logger.warning(f"[OpenSplat/CPU] {uid} 预检拦截落库失败: {_dbe}")
+                return  # never raises 契约：预检失败按正常失败收尾，worker 会标 failed
+            if _chk.get("warn_only"):
+                from app.services.train_memory import format_warn_message
+                logger.warning(f"[OpenSplat/CPU] {uid} 内存预警（放行）: {format_warn_message(_chk)}")
+    except Exception as _pe:
+        logger.warning(f"[OpenSplat/CPU] 队列内存预检跳过（不影响执行）: {_pe}")
     started = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
     out = OPENSLAT_DIR / f"{uid}.ply"
+    # ★ 日志落盘（真 bug 修复）：CPU-native 先前只把 stdout 喂 task store，从不写 <uid>.log，
+    #   而前端日志弹窗读的是 OPENSLAT_LOGS_DIR/<uid>.log → 必然 "Failed to fetch"，
+    #   事后也无法排查（僵尸任务无日志就是这个原因）。这里把同一份 stdout 同步落盘。
+    log_path = OPENSLAT_LOGS_DIR / f"{uid}.log"
+    _log_fh = None
+    try:
+        OPENSLAT_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+        _log_fh = open(log_path, "w", encoding="utf-8", buffering=1)
+        _log_fh.write(
+            f"[{started}] [OpenSplat/CPU] start import={import_uid} iters={iters} "
+            f"res={res} densify_until={densify_until} seed={seed}\n"
+        )
+    except Exception as _le:
+        logger.warning(f"[OpenSplat/CPU] 日志落盘初始化失败: {_le}")
+        _log_fh = None
+    def _close_log(reason: str) -> None:
+        """幂等关闭日志句柄并写收尾行。
+
+        必须由 finally 调用：后端重启/取消训练时抛的是 asyncio.CancelledError，
+        它继承 BaseException，`except Exception` 捕不到 —— 只靠 except 兜底会漏关句柄。
+        """
+        nonlocal _log_fh
+        if _log_fh is None:
+            return
+        try:
+            _log_fh.write(f"[{__import__('time').strftime('%Y-%m-%d %H:%M:%S')}] "
+                          f"[OpenSplat/CPU] {reason}\n")
+        except Exception:
+            pass
+        try:
+            _log_fh.close()
+        except Exception:
+            pass
+        _log_fh = None
+
     script = Path(__file__).resolve().parents[4] / "scripts" / "train_cpu_from_import.py"
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -550,6 +711,8 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
             "--iters", str(iters), "--res", str(res),
             *(["--densify-until", str(densify_until)] if densify_until else []),
             *(["--seed", seed] if seed and seed != "auto" else []),
+            *(["--max-frames", str(int(max_frames))] if max_frames and max_frames > 0 else []),
+            *(["--val-image", str(val_image)] if val_image else []),
             "--out", str(out),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             cwd=str(script.parents[1]),
@@ -558,6 +721,11 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
         async for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip()
             tail = (tail + [line])[-20:]
+            if _log_fh is not None:
+                try:
+                    _log_fh.write(line + "\n")
+                except Exception:
+                    pass
             m = re.search(r"Step\s+(\d+):.*?\[(\d+)%\]", line)
             if m:
                 await store.update_task(uid, {
@@ -565,13 +733,15 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                     'step_info': f"{m.group(1)}/{iters}",
                 })
         rc = await proc.wait()
+        _close_log(f"exit rc={rc}")
         if rc != 0:
             raise RuntimeError("\n".join(tail[-6:]) or f"exit {rc}")
         result_url = f"{OPENSLAT_STATIC_PREFIX}/{uid}.ply"
         finished_at = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
         await store.update_task(uid, {
             'status': 'completed', 'progress': 100, 'result_url': result_url,
-            'message': f'[OpenSplat/CPU] 完成：{res}p / {iters} 步',
+            'message': f'[OpenSplat/CPU] 完成：{res}p / {iters} 步'
+                       + (f'（帧子采样≤{int(max_frames)}）' if max_frames and max_frames > 0 else ''),
             'started_at': started, 'finished_at': finished_at,
         })
         try:
@@ -580,6 +750,7 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                 'status': 'completed', 'progress': 100, 'result_url': result_url,
                 'task_type': 'train', 'engine': 'opensplat', 'device': 'cpu-native',
                 'import_uid': import_uid, 'started_at': started, 'finished_at': finished_at,
+                'log_path': str(log_path),
             })
         except Exception:
             pass
@@ -606,6 +777,7 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
         except Exception as _e:
             logger.warning(f"[OpenSplat/CPU] 门禁自动评估失败: {_e}")
     except Exception as e:
+        _close_log(f"FAILED: {e}")
         await store.update_task(uid, {
             'status': 'failed', 'progress': 0,
             'message': f'[OpenSplat/CPU] 失败: {e}',
@@ -616,6 +788,7 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                 'status': 'failed', 'progress': 0, 'task_type': 'train',
                 'engine': 'opensplat', 'device': 'cpu-native',
                 'import_uid': import_uid, 'error_detail': str(e),
+                'log_path': str(log_path),
             })
         except Exception:
             pass
@@ -624,6 +797,9 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
             await mark_status_external(import_uid, "failed", finish=True)
         except Exception as _e:
             logger.warning(f"[OpenSplat/CPU] 采集会话失败态回写失败: {_e}")
+    finally:
+        # 兜底：正常/异常/CancelledError（后端重启）三条路径都保证日志句柄关闭且留收尾行
+        _close_log("aborted (cancelled or shutdown)")
 
 
 # ── 排队训练：多动作包一键串行（并发会争抢 WSL 内存，必须单飞）──
@@ -669,6 +845,28 @@ def _ensure_queue_worker() -> None:
 
 async def resume_cpu_queue() -> None:
     """启动恢复：running→queued（崩溃残留），重新入队并拉起串行 worker。"""
+    # ★ 孤儿训练进程清场（2026-12-09 雪中送炭）：resume 仅后端启动时调用一次，
+    #   此刻不可能有合法训练在跑。若上一实例训练中途死亡，WSL VM 里的 openSplat
+    #   会继续存活占 ~10GB 内存，新训练再入 VM = 双 openSplat = OOM 双杀。
+    #   （proc_guard 模块缺失、孤儿清理未启用是已知缺口，此处补 WSL 侧兜底。）
+    #   注意：Windows 侧 wrapper 会因 wsl 退出码非零自然退出，无需额外杀进程。
+    #   [HONGYANG] 环境开关：WEB3D_DISABLE_WSL_CLEANUP=1 或标记文件 backend/.wsl-cleanup-off
+    #   存在时跳过（沙箱/安全中心拦截 wsl.exe 会连带杀死整个后端进程树，此时必须跳过）。
+    _wsl_cleanup_off = (
+        os.environ.get("WEB3D_DISABLE_WSL_CLEANUP") == "1"
+        or (Path(__file__).resolve().parents[2] / ".wsl-cleanup-off").exists()
+    )
+    if _wsl_cleanup_off:
+        logger.info("[OpenSplat/CPU/队列] 孤儿 WSL 清理已按开关跳过")
+    else:
+        try:
+            import subprocess as _sp
+            _sp.run(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc",
+                     "pkill -f -i opensplat 2>/dev/null; pkill -f native_cpu_train 2>/dev/null; true"],
+                    capture_output=True, timeout=30)
+            logger.info("[OpenSplat/CPU/队列] 启动清场：孤儿 WSL 训练进程已回收（若有）")
+        except Exception as _e:
+            logger.warning(f"[OpenSplat/CPU/队列] 孤儿 WSL 清理跳过: {_e}")
     _load_queue()
     q = _cpu_queue()
     pending = []
@@ -681,9 +879,81 @@ async def resume_cpu_queue() -> None:
     if pending:
         _save_queue()
         for st in pending:
-            await q.put({k: st[k] for k in ("uid", "import_uid", "iters", "res", "densify_until", "seed")})
+            await q.put({k: st[k] for k in ("uid", "import_uid", "iters", "res",
+                                            "densify_until", "seed", "label",
+                                            "max_frames", "val_image")
+                         if k in st})
         _ensure_queue_worker()
         logger.info(f"[OpenSplat/CPU/队列] 启动恢复 {len(pending)} 个待训练动作包")
+
+
+
+async def _auto_retry_if_needed(uid: str, import_uid: str, iters: int, res: int,
+                                densify_until: int, seed: str) -> None:
+    """单时刻 QA 不达标时自动补一次 1500/1200（只一次，已有高步数成品则不再排）。"""
+    try:
+        from sqlalchemy import select as _sel
+        from app.database import async_session_maker
+        from app.models.dev_knowledge import DevModelRun
+        from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta, should_auto_retry
+        import statistics as _st
+        async with async_session_maker() as db:
+            runs = (await db.execute(
+                _sel(DevModelRun).where(
+                    DevModelRun.import_uid == import_uid,
+                    DevModelRun.status == "completed",
+                )
+            )).scalars().all()
+            best = None
+            higher = False
+            for r in runs:
+                snap = r.snapshot_json or {}
+                if isinstance(snap, str):
+                    try:
+                        snap = json.loads(snap)
+                    except Exception:
+                        snap = {}
+                step = int(((snap or {}).get("params") or {}).get("final_step") or 0)
+                if step >= 1500 and (OPENSLAT_DIR / f"{r.uid}.ply").is_file():
+                    higher = True
+                key = (step, str(r.finished_at or r.created_at or ""))
+                if best is None or key > best[0]:
+                    best = (key, r)
+            if best is None:
+                return
+            # 必须评估“刚完成的这个 uid”，不能拿历史更高步数的最佳 run 代替
+            r = next((x for x in runs if x.uid == uid), best[1])
+            meta = {}
+            mp = OPENSLAT_DIR / f"{r.uid}.meta.json"
+            if mp.is_file():
+                try:
+                    meta = json.loads(mp.read_text(encoding="utf-8"))
+                except Exception:
+                    meta = {}
+            hold = meta.get("holdout_eval") or {}
+            quality = meta.get("quality") or {}
+            family = r.family_key or ""
+            fam_runs = (await db.execute(
+                _sel(DevModelRun).where(
+                    DevModelRun.family_key == family,
+                    DevModelRun.status == "completed",
+                )
+            )).scalars().all()
+            pts = [int(x.gaussians) for x in fam_runs if x.gaussians]
+            fam_median = float(_st.median(pts)) if len(pts) >= 3 else None
+            qa = assess_moment_quality(
+                psnr=hold.get("psnr"), ssim=hold.get("ssim"),
+                gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
+                family_median_points=fam_median,
+                rig_cams=rig_cams_from_meta(meta),
+            )
+            if not should_auto_retry(qa.get("verdict"), iters, densify_until, higher):
+                return
+            created = await _enqueue_cpu_imports([import_uid], max(1500, iters), res, max(1200, densify_until), seed or "auto")
+            if created:
+                logger.info(f"[OpenSplat/CPU/队列] QA {qa.get('verdict')}，自动重训 {import_uid} → 1500/1200")
+    except Exception as e:
+        logger.warning(f"[OpenSplat/CPU/队列] 自动重训检查失败 {uid}: {e}")
 
 
 async def _cpu_queue_worker() -> None:
@@ -712,6 +982,7 @@ async def _cpu_queue_worker() -> None:
                     'message': _msg,
                     'engine': 'opensplat', 'device': 'cpu-native',
                     'total_iters': item["iters"], 'import_uid': item["import_uid"],
+                    **({'label': item['label']} if item.get('label') else {}),
                 })
                 try:
                     await upsert_task(uid, {
@@ -723,12 +994,17 @@ async def _cpu_queue_worker() -> None:
                 except Exception:
                     pass
                 await _cpu_native_execute(uid, item["import_uid"], item["iters"],
-                                          item["res"], item["densify_until"], item["seed"])
+                                          item["res"], item["densify_until"], item["seed"],
+                                          max_frames=int(item.get("max_frames") or 0),
+                                          val_image=str(item.get("val_image") or ""))
             finally:
                 _CPU_NATIVE_LOCK.release()
             cur = await get_task_store().get_task(uid) or {}
             st["state"] = "completed" if cur.get("status") == "completed" else "failed"
             st["message"] = cur.get("message")
+            if st["state"] == "completed":
+                await _auto_retry_if_needed(uid, item["import_uid"], item["iters"], item["res"],
+                                            item["densify_until"], item.get("seed", "auto"))
         except Exception as e:
             st["state"] = "failed"
             st["message"] = str(e)[:300]
@@ -752,22 +1028,33 @@ async def cpu_queue_supervisor(interval: int = 300) -> None:
 
 
 async def _enqueue_cpu_imports(imports: list[str], iters: int, res: int,
-                               densify_until: int, seed: str) -> list[dict]:
+                               densify_until: int, seed: str,
+                               max_frames: int = 0,
+                               val_image: str = "") -> list[dict]:
     q = _cpu_queue()
     created = []
     now = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
     busy = {str(x.get("import_uid")) for x in _CPU_QUEUE_STATE.values()
             if x.get("state") in ("queued", "waiting", "running")}
     for imp in imports:
-        if imp in busy:
-            continue  # 同一动作包已在队列/训练中，防重复排队
+        # ★ 二次防线（同步原子）：首次 busy 检查后 label 解析有 await 窗口，并发请求
+        #   可能在窗口内双双通过检查。此检查与占位写入之间无 await，事件循环内原子。
+        if any(str(x.get("import_uid")) == imp and x.get("state") in ("queued", "waiting", "running")
+               for x in _CPU_QUEUE_STATE.values()):
+            continue
         uid = f"opensplat_cpu_{uuid.uuid4().hex[:8]}"
         _CPU_QUEUE_STATE[uid] = {
             "uid": uid, "import_uid": imp, "state": "queued", "created_at": now,
             "iters": iters, "res": res, "densify_until": densify_until, "seed": seed,
+            **({"max_frames": int(max_frames)} if max_frames and max_frames > 0 else {}),
+            **({"val_image": str(val_image)} if val_image else {}),
         }
+        _label = await _resolve_task_label(imp, res, densify_until, iters)
+        _CPU_QUEUE_STATE[uid]["label"] = _label
         await q.put({"uid": uid, "import_uid": imp, "iters": iters, "res": res,
-                     "densify_until": densify_until, "seed": seed})
+                     "densify_until": densify_until, "seed": seed, "label": _label,
+                     "max_frames": int(max_frames or 0),
+                     "val_image": str(val_image or "")})
         created.append(dict(_CPU_QUEUE_STATE[uid]))
     _save_queue()
     _ensure_queue_worker()
@@ -781,6 +1068,8 @@ async def opensplat_cpu_native_queue(
     res: int = Form(960),
     densify_until: int = Form(800),
     seed: str = Form("auto"),
+    val_image: str = Form(""),
+    max_frames: int = Form(0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -791,6 +1080,10 @@ async def opensplat_cpu_native_queue(
         raise HTTPException(status_code=400, detail="seed 仅支持 auto/hull/import")
     iters = max(10, min(20000, int(iters)))
     densify_until = max(0, min(int(densify_until or 0), iters))
+    # val_image：仅接受安全文件名（A/B 评估实验用）；空 = wrapper 默认选帧逻辑
+    val_image = (val_image or "").strip()
+    if val_image and (not re.fullmatch(r"[\w\-.]+", val_image) or "/" in val_image or "\\" in val_image):
+        raise HTTPException(status_code=400, detail="val_image 仅支持纯文件名")
     raw = [s.strip() for s in re.split(r"[,\s]+", import_uids or "") if s.strip()]
     uniq = list(dict.fromkeys(raw))
     if not uniq:
@@ -799,7 +1092,9 @@ async def opensplat_cpu_native_queue(
         raise HTTPException(status_code=400, detail=f"单次最多排队 {_MAX_QUEUE} 个动作包")
     for imp in uniq:
         await _owned_import_record(imp, current_user, db)
-    created = await _enqueue_cpu_imports(uniq, iters, res, densify_until, seed)
+    created = await _enqueue_cpu_imports(uniq, iters, res, densify_until, seed,
+                                         max_frames=max(0, int(max_frames or 0)),
+                                         val_image=val_image)
     return {"count": len(created), "items": created}
 
 
@@ -812,10 +1107,11 @@ async def opensplat_cpu_native_queue_by_profile(
     densify_until: int = Form(800),
     seed: str = Form("auto"),
     only_missing: bool = Form(True),
+    version: str = Form(""),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """按录制档案一键排队：自动找出该模型全部已归档动作包并串行训练。"""
+    """按录制档案一键排队：未训练补齐 + 质检不达标重训，已达标跳过。"""
     from app.models.orbit_capture import OrbitCaptureProfile, OrbitCaptureSession
     from sqlalchemy import select as _select
     if res not in (480, 960, 1440, 1920):
@@ -833,9 +1129,7 @@ async def opensplat_cpu_native_queue_by_profile(
     if prof is not None and prof.created_by != str(current_user.id) and getattr(current_user, "role", "") != "admin":
         raise HTTPException(status_code=404, detail="录制档案不存在")
 
-    def _norm(s: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", (s or "").lower())
-
+    _norm = _norm_model_key
     pkeys = []
     if prof is not None:
         pkeys = [
@@ -851,10 +1145,16 @@ async def opensplat_cpu_native_queue_by_profile(
     rows = (await db.execute(
         _select(OrbitCaptureSession).where(OrbitCaptureSession.status.in_(("imported", "archived")))
     )).scalars().all()
-    targets: list[tuple[str, int]] = []
+    from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta
+    import statistics as _stats2
+    _fam_median_cache: dict[str, float | None] = {}
+    targets: list[tuple[str, int, int]] = []
     skipped = 0
+    queued_untrained = 0
+    queued_retrain = 0
+    version_filter = (version or "").strip()
     for s in rows:
-        if s.profile_id and profile_id and s.profile_id != profile_id:
+        if getattr(current_user, "role", "") != "admin" and str(getattr(s, "created_by", "") or "") != str(current_user.id):
             continue
         matched = bool(profile_id and s.profile_id == profile_id)
         if not matched:
@@ -862,40 +1162,89 @@ async def opensplat_cpu_native_queue_by_profile(
             matched = bool(sk and any(k in sk or sk in k for k in pkeys))
         if not matched:
             continue
+        _mj = getattr(s, "manifest_json", None) or {}
+        if isinstance(_mj, str):
+            try:
+                _mj = json.loads(_mj)
+            except Exception:
+                _mj = {}
+        if version_filter and version_filter != "全部" and str((_mj or {}).get("version") or "未标注") != version_filter:
+            continue
         per_iters = iters if not auto_iters else (1500 if int(s.frame_count or 0) >= 48 else 1000)
-        if only_missing:
-            from app.models.dev_knowledge import DevModelRun
-            done = (await db.execute(
+        from app.models.dev_knowledge import DevModelRun
+        done = (await db.execute(
+            _select(DevModelRun).where(
+                DevModelRun.import_uid == s.import_uid,
+                DevModelRun.status == "completed",
+            )
+        )).scalars().all()
+        best = None
+        for r in done:
+            snap = r.snapshot_json or {}
+            step = int((snap.get("params") or {}).get("final_step") or 0)
+            key = (step, str(r.finished_at or r.created_at or ""))
+            if best is None or key > best[0]:
+                best = (key, r)
+        if best is None or not (OPENSLAT_DIR / f"{best[1].uid}.ply").is_file():
+            if only_missing:
+                targets.append((s.import_uid, per_iters, densify_until))
+                queued_untrained += 1
+            continue
+        if not only_missing:
+            targets.append((s.import_uid, per_iters, densify_until))
+            continue
+        r = best[1]
+        meta = {}
+        mp = OPENSLAT_DIR / f"{r.uid}.meta.json"
+        if mp.is_file():
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+        hold = meta.get("holdout_eval") or {}
+        quality = meta.get("quality") or {}
+        _fam = s.family_key or ""
+        if _fam not in _fam_median_cache:
+            _fam_runs = (await db.execute(
                 _select(DevModelRun).where(
-                    DevModelRun.import_uid == s.import_uid,
+                    DevModelRun.family_key == _fam,
                     DevModelRun.status == "completed",
                 )
             )).scalars().all()
-            best_step = 0
-            for r in done:
-                snap = r.snapshot_json or {}
-                best_step = max(best_step, int((snap.get("params") or {}).get("final_step") or 0))
-            if best_step >= per_iters and any((OPENSLAT_DIR / f"{r.uid}.ply").is_file() for r in done):
-                skipped += 1
-                continue
-        targets.append((s.import_uid, per_iters))
-    uniq: list[tuple[str, int]] = []
+            _pts = [int(x.gaussians) for x in _fam_runs if x.gaussians]
+            _fam_median_cache[_fam] = float(_stats2.median(_pts)) if len(_pts) >= 3 else None
+        qa = assess_moment_quality(
+            psnr=hold.get("psnr"), ssim=hold.get("ssim"),
+            gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
+            family_median_points=_fam_median_cache.get(_fam),
+            rig_cams=rig_cams_from_meta(meta),
+        )
+        if qa.get("verdict") == "pass":
+            skipped += 1
+            continue
+        # 未达标/需重训：用更足的步数与 densify 重训
+        retrain_iters = max(1500, per_iters)
+        targets.append((s.import_uid, retrain_iters, max(1200, densify_until)))
+        queued_retrain += 1
+    uniq: list[tuple[str, int, int]] = []
     seen: set[str] = set()
-    for uid, it in targets:
+    for uid, it, dens in targets:
         if uid and uid not in seen:
             seen.add(uid)
-            uniq.append((uid, it))
+            uniq.append((uid, it, dens))
     targets = uniq
     if not targets:
-        raise HTTPException(status_code=404, detail="该档案下没有待训练的动作包（已全部训练完成）")
+        return {"count": 0, "skipped_trained": skipped, "all_pass": skipped > 0,
+                "queued_untrained": 0, "queued_retrain": 0, "import_uids": [], "items": []}
     if len(targets) > _MAX_QUEUE:
         raise HTTPException(status_code=400, detail=f"单次最多排队 {_MAX_QUEUE} 个动作包")
-    for imp, _ in targets:
+    for imp, _, _ in targets:
         await _owned_import_record(imp, current_user, db)
     created = []
-    for imp, per_iters in targets:
-        created.extend(await _enqueue_cpu_imports([imp], per_iters, res, densify_until, seed))
+    for imp, per_iters, dens in targets:
+        created.extend(await _enqueue_cpu_imports([imp], per_iters, res, dens, seed))
     return {"count": len(created), "skipped_trained": skipped,
+            "queued_untrained": queued_untrained, "queued_retrain": queued_retrain,
             "import_uids": [t[0] for t in targets], "items": created}
 
 
@@ -922,6 +1271,327 @@ async def opensplat_cpu_native_queue_status(current_user: User = Depends(get_cur
     }
 
 
+@router.post("/opensplat/cpu-native/queue/remove")
+async def opensplat_cpu_native_queue_remove(
+    uids: str = Form(...),
+    keep_uids: str = Form(""),
+    current_user: User = Depends(get_current_user),
+):
+    """从队列移除未开始的任务（queued 才可删；running 保护不删）。
+
+    动机：full-auto 按档案全量排队，重复录制的同族包一次排队几十个无法逐个取消。
+    uids=要删的逗号分隔列表；或 keep_uids=反向白名单（删其余全部 queued）。
+    """
+    if not _CPU_QUEUE_STATE:
+        _load_queue()
+    drop = {s.strip() for s in re.split(r"[,\s]+", uids or "") if s.strip()}
+    keep = {s.strip() for s in re.split(r"[,\s]+", keep_uids or "") if s.strip()}
+    removed = []
+    for uid, st in list(_CPU_QUEUE_STATE.items()):
+        if st.get("state") not in ("queued", "waiting"):
+            continue  # running/终态保护
+        if (drop and uid in drop) or (keep and uid not in keep):
+            _CPU_QUEUE_STATE.pop(uid, None)
+            removed.append(uid)
+    _save_queue()
+    return {"removed": removed, "count": len(removed)}
+
+
+@router.get("/opensplat/calibration")
+async def opensplat_calibration(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """历史校准：把训练/采集记录汇总成可复用系数（视角、点数、距离、4D 阵列）。
+
+    只返回统计值；样本不足时给 null，前端回退公式默认值。
+    """
+    from sqlalchemy import select as _select
+    from app.models.dev_knowledge import DevModelRun
+    from app.models.orbit_capture import OrbitCaptureSession, OrbitCaptureProfile
+    from app.services.capture_calibration import (
+        POINT_BUCKETS, VIEW_BUCKETS, four_d_sample_of, median_radius_scale, recommend_min_views, summarize_complexity, summarize_qa_profile, summarize_runs,
+    )
+
+    runs = (await db.execute(
+        _select(DevModelRun).where(
+            DevModelRun.status == "completed",
+            DevModelRun.created_by.in_((str(current_user.id), "")),
+        )
+    )).scalars().all()
+    view_rows: list[dict] = []
+    point_rows: list[dict] = []
+    for r in runs:
+        snap = r.snapshot_json or {}
+        if isinstance(snap, str):
+            try:
+                snap = json.loads(snap)
+            except Exception:
+                snap = {}
+        hold = (snap or {}).get("holdout_eval") or {}
+        if hold.get("psnr") is None:
+            continue
+        imgs = int(((snap or {}).get("data") or {}).get("image_count") or 0)
+        q = (snap or {}).get("quality") or {}
+        row = {"imgs": imgs, "psnr": hold.get("psnr"), "ssim": hold.get("ssim"),
+               "ms_ssim": hold.get("ms_ssim"),
+               "points": q.get("vertices"), "import_uid": r.import_uid,
+               "family": r.family_key,
+               "iters": int(((snap or {}).get("params") or {}).get("final_step") or 0) or None,
+               "dur": r.duration_sec}
+        view_rows.append(row)
+        if imgs == 24 and q.get("vertices"):
+            point_rows.append(row)
+
+    sessions = (await db.execute(
+        _select(OrbitCaptureSession).where(
+            OrbitCaptureSession.created_by == str(current_user.id)
+        )
+    )).scalars().all()
+    scales: list[float] = []
+    four_d: list[dict] = []
+    qa_frames_all: list[dict] = []
+    qa_sessions = 0
+    # 4D 档案快照：高合格率（>=90%）的虚拍配置同样可提炼机位/层数
+    profiles = (await db.execute(
+        _select(OrbitCaptureProfile).where(
+            OrbitCaptureProfile.deleted_at.is_(None),
+            OrbitCaptureProfile.created_by == str(current_user.id),
+        )
+    )).scalars().all()
+    for p in profiles:
+        if float(p.pass_rate or 0) < 0.9:
+            continue
+        try:
+            snap = json.loads(p.snapshot or "{}") if isinstance(p.snapshot, str) else (p.snapshot or {})
+            summ = json.loads(p.summary or "{}") if isinstance(p.summary, str) else (p.summary or {})
+        except Exception:
+            continue
+        rec = (snap or {}).get("rec") or {}
+        rig = rec.get("rig") or (snap or {}).get("rig") or {}
+        mode = (snap or {}).get("recMode") or (summ or {}).get("mode")
+        if mode == "4dgs" and rig.get("cameraCount") and rig.get("tierCount"):
+            four_d.append({"cams": rig.get("cameraCount"), "tiers": rig.get("tierCount"),
+                           "fps": rig.get("timelineFps")})
+    for s in sessions:
+        mj = s.manifest_json or {}
+        if isinstance(mj, str):
+            try:
+                mj = json.loads(mj)
+            except Exception:
+                mj = {}
+        if not isinstance(mj, dict):
+            continue
+        cap = mj.get("capture") or {}
+        is4d = str(mj.get("dataset_type")) == "4dgs_multicam"
+        cover_min = 0.03 if is4d else 0.015
+        qa_frames = [x for x in (cap.get("qa_frames") or []) if isinstance(x, dict)]
+        for x in qa_frames:
+            x.setdefault("cover_min", cover_min)
+        qa_frames_all.extend(qa_frames)
+        if qa_frames:
+            qa_sessions += 1
+        tr = cap.get("trajectory") or {}
+        if tr.get("radiusScale"):
+            scales.append(float(tr["radiusScale"]))
+        sample4d = four_d_sample_of(mj)
+        if sample4d:
+            four_d.append(sample4d)
+    views = summarize_runs(view_rows, "imgs", VIEW_BUCKETS)
+    points = summarize_runs(point_rows, "points", POINT_BUCKETS)
+    radius = median_radius_scale(scales)
+    # CPU 配方：按 视角×步数 分组，展示中位质量/耗时；不把难例重训样本当因果
+    cpu_groups = []
+    import statistics as _st
+    for imgs in (24, 48):
+        for it in (1000, 1500, 2000):
+            vals = [x for x in view_rows if x.get("imgs") == imgs and x.get("iters") == it]
+            if len(vals) < 3:
+                continue
+            ps = [x["psnr"] for x in vals if isinstance(x.get("psnr"), (int, float))]
+            ss = [x["ssim"] for x in vals if isinstance(x.get("ssim"), (int, float))]
+            ms = [x["ms_ssim"] for x in vals if isinstance(x.get("ms_ssim"), (int, float))]
+            ds = [x["dur"] for x in vals if isinstance(x.get("dur"), (int, float))]
+            gp = [x["points"] for x in vals if isinstance(x.get("points"), (int, float))]
+            cpu_groups.append({
+                "imgs": imgs, "iters": it, "n": len(vals),
+                "psnr_median": round(float(_st.median(ps)), 2) if ps else None,
+                "ssim_median": round(float(_st.median(ss)), 4) if ss else None,
+                "ms_ssim_median": round(float(_st.median(ms)), 4) if ms else None,
+                "dur_sec_median": round(float(_st.median(ds)), 0) if ds else None,
+                "points_median": round(float(_st.median(gp)), 0) if gp else None,
+            })
+    f4_cams = [x["cams"] for x in four_d if isinstance(x.get("cams"), (int, float))]
+    f4_tiers = [x["tiers"] for x in four_d if isinstance(x.get("tiers"), (int, float))]
+    f4_fps = [x["fps"] for x in four_d if isinstance(x.get("fps"), (int, float))]
+    shapes: dict[str, dict] = {}
+    for _s in sessions:
+        _mj = _s.manifest_json or {}
+        if isinstance(_mj, str):
+            try:
+                _mj = json.loads(_mj)
+            except Exception:
+                _mj = {}
+        _cap = (_mj or {}).get("capture") or {}
+        _kind = str(_cap.get("shape_kind") or "")
+        if _kind:
+            it = shapes.setdefault(_kind, {"kind": _kind, "n": 0, "radius_scales": []})
+            it["n"] += 1
+            _rs = ((_cap.get("trajectory") or {}).get("radiusScale"))
+            if isinstance(_rs, (int, float)):
+                it["radius_scales"].append(float(_rs))
+    # 复杂度分组：只用带 model_stats 的采集会话并联该 import 的最佳 PSNR
+    best_by_import: dict[str, dict] = {}
+    for _x in view_rows:
+        _imp = _x.get("import_uid")
+        if _imp and (_imp not in best_by_import or (_x.get("psnr") or 0) > (best_by_import[_imp].get("psnr") or 0)):
+            best_by_import[_imp] = _x
+    comp_rows: list[dict] = []
+    for _s in sessions:
+        _mj = _s.manifest_json or {}
+        if isinstance(_mj, str):
+            try:
+                _mj = json.loads(_mj)
+            except Exception:
+                _mj = {}
+        _stats = ((_mj or {}).get("capture") or {}).get("model_stats") or {}
+        _run = best_by_import.get(_s.import_uid)
+        if isinstance(_stats.get("triangles"), (int, float)) and _run and _run.get("psnr") is not None:
+            comp_rows.append({"triangles": _stats["triangles"], "psnr": _run["psnr"], "points": _run.get("points")})
+    complexity = summarize_complexity(comp_rows)
+    qa_profile = summarize_qa_profile(qa_frames_all)
+    qa_profile["sessions"] = qa_sessions
+    shape_rows = [{
+        "kind": v["kind"], "n": v["n"],
+        "radius_scale_median": round(float(__import__("statistics").median(v["radius_scales"])), 2) if v["radius_scales"] else None,
+        "sufficient": v["n"] >= 3,
+    } for v in shapes.values()]
+    return {
+        "generated_at": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+        "sufficiency": {
+            "views": {"observed": len(view_rows), "sufficient": len(view_rows) >= 20},
+            "radius": {"observed": len(scales), "sufficient": len(scales) >= 3},
+            "four_d": {"observed": len(four_d), "sufficient": len(four_d) >= 3},
+            "complexity": complexity,
+            "qa_profile": {"observed": qa_profile["frames"], "sufficient": qa_profile["sufficient"]},
+            "shapes": shape_rows,
+        },
+        "samples": {"runs_with_holdout": len(view_rows), "point_samples": len(point_rows),
+                    "radius_samples": len(scales), "four_d_t1": len(four_d)},
+        "views": views,
+        "points": points,
+        "radius_scale": radius,
+        "four_d": {
+            "cams": round(float(__import__("statistics").median(f4_cams)), 0) if f4_cams else None,
+            "tiers": round(float(__import__("statistics").median(f4_tiers)), 0) if f4_tiers else None,
+            "fps": round(float(__import__("statistics").median(f4_fps)), 0) if f4_fps else None,
+            "samples": len(four_d),
+        },
+        "cpu": cpu_groups,
+        "complexity": complexity,
+        "qa_profile": qa_profile,
+        "recommended": {
+            "min_views": recommend_min_views(views),
+            "min_points": None,
+            "min_points_ratio": 0.75,
+            "radius_scale": radius,
+        },
+        "recommended_cpu": {
+            "default_iters_24": 1000, "default_iters_48": 1500,
+            "retry_iters": 1500, "retry_densify": 1200,
+            "res": 960, "densify": 800,
+            "note": "24v/1000 中位 29.9dB/9min；48v/1000 33.1dB/11min；48v/1500 32.1dB/18min（多为难例重训，存在选择偏差）。",
+        },
+        "note": "只有视角数有强对照（BrainStem 同家族同步数 43 组/42 组正向，中位 +2.97dB；另 5 家族 24→48 全部正向但步数不同）；距离 1.22× 的 6 次会话均为同一模型、无 1.0× 对照，仅作构图默认；点数与 PSNR 负相关（24v ρ=-0.37、48v/1500 ρ=-0.87），只用于欠密检测；复杂度/形状样本不足 3 只展示不采用；MS-SSIM 仅记录，阈值未验证。",
+    }
+
+
+@router.get("/opensplat/calibration/export")
+async def opensplat_calibration_export(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """校准原始数据导出：逐条 run/session/profile，便于离线复算与审计。"""
+    from sqlalchemy import select as _select
+    from app.models.dev_knowledge import DevModelRun
+    from app.models.orbit_capture import OrbitCaptureSession, OrbitCaptureProfile
+
+    runs = (await db.execute(
+        _select(DevModelRun).where(
+            DevModelRun.status == "completed",
+            DevModelRun.created_by.in_((str(current_user.id), "")),
+        )
+    )).scalars().all()
+    run_rows = []
+    for r in runs:
+        snap = r.snapshot_json or {}
+        if isinstance(snap, str):
+            try:
+                snap = json.loads(snap)
+            except Exception:
+                snap = {}
+        hold = (snap or {}).get("holdout_eval") or {}
+        if hold.get("psnr") is None:
+            continue
+        q = (snap or {}).get("quality") or {}
+        p = (snap or {}).get("params") or {}
+        d = (snap or {}).get("data") or {}
+        run_rows.append({
+            "uid": r.uid, "family_key": r.family_key,
+            "image_count": d.get("image_count"), "iters": p.get("final_step") or p.get("iters"),
+            "res": p.get("res"), "device": p.get("device"),
+            "psnr": hold.get("psnr"), "ssim": hold.get("ssim"),
+            "ms_ssim": hold.get("ms_ssim"),
+            "points": q.get("vertices"), "knn": q.get("knn_outlier_pct"),
+            "rel": q.get("rel_outliers"), "duration_sec": r.duration_sec,
+        })
+    sessions = (await db.execute(
+        _select(OrbitCaptureSession).where(
+            OrbitCaptureSession.created_by == str(current_user.id)
+        )
+    )).scalars().all()
+    session_rows = []
+    for s in sessions:
+        mj = s.manifest_json or {}
+        if isinstance(mj, str):
+            try:
+                mj = json.loads(mj)
+            except Exception:
+                mj = {}
+        cap = (mj or {}).get("capture") or {}
+        session_rows.append({
+            "import_uid": s.import_uid, "family_key": s.family_key,
+            "frame_count": s.frame_count, "grade": s.grade,
+            "plan_score": cap.get("plan_score"), "shape_kind": cap.get("shape_kind"),
+            "radius_scale": (cap.get("trajectory") or {}).get("radiusScale"),
+            "qa_pass_rate": cap.get("qa_pass_rate"),
+            "qa_frames": len(cap.get("qa_frames") or []),
+            "model_stats": cap.get("model_stats"),
+        })
+    profiles = (await db.execute(
+        _select(OrbitCaptureProfile).where(
+            OrbitCaptureProfile.deleted_at.is_(None),
+            OrbitCaptureProfile.created_by == str(current_user.id),
+        )
+    )).scalars().all()
+    profile_rows = []
+    for p in profiles:
+        try:
+            snap = json.loads(p.snapshot or "{}") if isinstance(p.snapshot, str) else (p.snapshot or {})
+            summ = json.loads(p.summary or "{}") if isinstance(p.summary, str) else (p.summary or {})
+        except Exception:
+            continue
+        rig = ((snap or {}).get("rec") or {}).get("rig") or {}
+        profile_rows.append({
+            "model_name": p.model_name, "mode": (snap or {}).get("recMode") or (summ or {}).get("mode"),
+            "cams": rig.get("cameraCount"), "tiers": rig.get("tierCount"),
+            "fps": rig.get("timelineFps"), "pass_rate": p.pass_rate, "frames": p.frames,
+        })
+    return {"schema": "web3d-calibration-export/v1", "runs": run_rows,
+            "sessions": session_rows, "profiles": profile_rows,
+            "note": "原始记录；分组/中位由校准端点计算，可离线复算。"}
+
+
 @router.get("/opensplat/imports")
 async def list_opensplat_imports(
     profile_id: str = "",
@@ -935,7 +1605,9 @@ async def list_opensplat_imports(
     from app.models.dev_knowledge import DevModelRun
     from sqlalchemy import select as _select
     from app.services.training_label import build_display_name
+    from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta
     import json as _json
+    import statistics as _stats
 
     prof = await db.get(OrbitCaptureProfile, profile_id) if profile_id else None
     if profile_id and prof is None:
@@ -943,9 +1615,7 @@ async def list_opensplat_imports(
     if prof is not None and prof.created_by != str(current_user.id) and getattr(current_user, "role", "") != "admin":
         raise HTTPException(status_code=404, detail="录制档案不存在")
 
-    def _norm(s: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", (s or "").lower())
-
+    _norm = _norm_model_key
     pkeys = []
     if prof is not None:
         pkeys = [_norm(prof.model_key.split("/")[-1].rsplit(".", 1)[0]), _norm(prof.model_name or "")]
@@ -959,6 +1629,7 @@ async def list_opensplat_imports(
     out = []
     _seen_imports = set()
     _run_map: dict[str, list] = {}
+    _family_median: dict[str, float] = {}
     _import_uids = [r.import_uid for r in rows if r.status != "failed"]
     if _import_uids:
         _all_runs = (await db.execute(
@@ -969,12 +1640,20 @@ async def list_opensplat_imports(
         )).scalars().all()
         for _r in _all_runs:
             _run_map.setdefault(_r.import_uid, []).append(_r)
+        _import_family = {x.import_uid: x.family_key for x in rows}
+        _family_points: dict[str, list[int]] = {}
+        for _imp, _runs in _run_map.items():
+            _fam = _import_family.get(_imp) or ""
+            for _r in _runs:
+                if _r.gaussians:
+                    _family_points.setdefault(_fam, []).append(int(_r.gaussians))
+        _family_median = {k: _stats.median(v) for k, v in _family_points.items() if len(v) >= 3}
     for s in rows:
         if s.status == "failed" or s.import_uid in _seen_imports:
             continue
         _seen_imports.add(s.import_uid)
-        if s.profile_id and profile_id and s.profile_id != profile_id:
-            continue  # 已归属其它档案：不做名称兜底，避免跨档案/跨用户误配
+        if getattr(current_user, "role", "") != "admin" and str(getattr(s, "created_by", "") or "") != str(current_user.id):
+            continue
         matched = bool(profile_id and s.profile_id == profile_id)
         if not matched:
             sk = _norm(s.model_key) or _norm(s.family_key)
@@ -1009,6 +1688,13 @@ async def list_opensplat_imports(
                     except Exception:
                         meta = {}
                 hold = meta.get("holdout_eval") or {}
+                quality = meta.get("quality") or {}
+                qa = assess_moment_quality(
+                    psnr=hold.get("psnr"), ssim=hold.get("ssim"),
+                    gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
+                    family_median_points=_family_median.get(s.family_key),
+                    rig_cams=rig_cams_from_meta(meta),
+                )
                 model = {
                     "uid": r.uid,
                     "display_name": build_display_name(r.uid, meta, s, _override),
@@ -1016,6 +1702,9 @@ async def list_opensplat_imports(
                     "psnr": hold.get("psnr"),
                     "ssim": hold.get("ssim"),
                     "gauss": r.gaussians,
+                    "rel_outliers": quality.get("rel_outliers"),
+                    "knn_outlier_pct": quality.get("knn_outlier_pct"),
+                    "qa": qa,
                 }
         out.append({
             "import_uid": s.import_uid,
@@ -1028,7 +1717,7 @@ async def list_opensplat_imports(
             "version": mj.get("version"),
             "cams": mj.get("cams") or mj.get("trainCams"),
             "display_name": (model or {}).get("display_name") or build_display_name(s.import_uid, {}, s, _override),
-            "poster_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/frames/{(mj.get('frames') or [{}])[0].get('name') or 'cam_00.png'}",
+            "poster_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/frames/{'poster.jpg' if (OPENSLAT_DIR / '_imports' / s.import_uid / 'images' / 'poster.jpg').is_file() else ((mj.get('frames') or [{}])[0].get('name') or 'cam_00.png')}",
             "download_url": f"/api/v1/generation/opensplat/imports/{s.import_uid}/download",
             "model": model,
         })
@@ -1148,16 +1837,30 @@ async def opensplat_generate(
             image_count += 1
     if import_pkg is None:
         input_kind = "video_frames" if video_count else "upload_images"
-    image_paths = [Path(p) for p in saved if Path(p).suffix.lower() in ('.jpg', '.jpeg', '.png', '.bmp', '.webp')]
-    # 主体掩码按图片名配对；数量不一致/解析失败整单拒绝，避免掩码错位
+    # ---- 主体掩码：优先使用上传的 masks（按上传顺序与 files 一一对应）----
     masks_dir = upload_dir / "masks"
-    try:
-        mask_saved = await _save_uploaded_masks(masks, image_paths, masks_dir)
-    except HTTPException:
-        shutil.rmtree(upload_dir, ignore_errors=True)
-        raise
-    if mask_saved:
-        logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码（按图片名配对）")
+    mask_saved = 0
+    if masks:
+        masks_dir.mkdir(parents=True, exist_ok=True)
+        from PIL import Image as _PILImage
+        import io as _io
+        for idx, mf in enumerate(masks):
+            try:
+                raw = await mf.read()
+                if not raw:
+                    continue
+                im = _PILImage.open(_io.BytesIO(raw))
+                if im.mode in ("RGBA", "LA"):
+                    alpha = im.split()[-1]
+                    bw = alpha.point(lambda v: 255 if v > 128 else 0)
+                else:
+                    bw = im.convert("L").point(lambda v: 255 if v > 128 else 0)
+                bw.save(masks_dir / f"{idx}.png")
+                mask_saved += 1
+            except Exception as _me:
+                logger.warning(f"[OpenSplat] 掩码 #{idx} 解析失败: {_me}")
+        if mask_saved:
+            logger.info(f"[OpenSplat] 已接收 {mask_saved} 张主体掩码")
     auto_segment_on = str(auto_segment or "0") in ("1", "true", "True")
     logger.info(f"[OpenSplat] 收到 {len(saved)} 个输入文件 (图片={image_count}, 视频={video_count}), device={device}")
 
@@ -2428,6 +3131,87 @@ def _import_dir(uid: str) -> Path:
     return IMPORTS_DIR / uid
 
 
+def _validate_poses_obj(poses_obj, rig_radius_m=None):
+    """导入位姿护栏（M2，2026-12-08）。
+
+    背景：`import-frames` 原先只判「是 dict 且有 images」，不校验数值，
+    导致 target 距离被写成 1.0（真值 2.7033）也能通过；而 `seed_hull.py` 把
+    |target-position| 当反投影深度 → 点云缩 2.7 倍 → 渲染成噪点、PSNR 10.25。
+
+    分级策略（避免误伤有意调整）：
+      · 硬拦（issues）：结构非法 / 帧间距离离散>50% / 与录制半径偏离>50% / fov>90
+      · 仅告警（warnings）：偏离 5%~50%、fov 帧间不一致
+
+    返回 (ok, issues, warnings, stats)。
+    """
+    issues: list[str] = []
+    warnings: list[str] = []
+    stats: dict = {}
+    imgs = poses_obj.get("images") if isinstance(poses_obj, dict) else None
+    if not isinstance(imgs, list) or len(imgs) < 2:
+        return False, ["poses.images 至少需要 2 帧"], warnings, stats
+
+    dists: list[float] = []
+    bad = 0
+    for im in imgs:
+        if not isinstance(im, dict):
+            bad += 1
+            continue
+        p, t = im.get("position"), im.get("target")
+        try:
+            if not (isinstance(p, (list, tuple)) and len(p) == 3
+                    and isinstance(t, (list, tuple)) and len(t) == 3):
+                bad += 1
+                continue
+            pv = [float(x) for x in p]
+            tv = [float(x) for x in t]
+            d = ((pv[0] - tv[0]) ** 2 + (pv[1] - tv[1]) ** 2 + (pv[2] - tv[2]) ** 2) ** 0.5
+            if d != d or d <= 1e-6:  # NaN / 退化
+                bad += 1
+                continue
+            dists.append(d)
+        except Exception:
+            bad += 1
+    if bad:
+        issues.append(f"{bad}/{len(imgs)} 帧的 position/target 非法（需 3 个有限数值）")
+
+    if len(dists) >= 2:
+        dmin, dmax = min(dists), max(dists)
+        med = sorted(dists)[len(dists) // 2]
+        spread = (dmax - dmin) / max(dmin, 1e-9)
+        stats.update({
+            "distance_min": round(dmin, 4),
+            "distance_max": round(dmax, 4),
+            "distance_median": round(med, 4),
+            "spread_pct": round(spread * 100, 2),
+        })
+        if spread > 0.5:
+            issues.append(f"帧间 target 距离离散 {spread * 100:.1f}%（>50%），疑似位姿错配")
+        if rig_radius_m and rig_radius_m > 0:
+            ratio = med / float(rig_radius_m)
+            dev = abs(ratio - 1.0)
+            stats["rig_radius_m"] = round(float(rig_radius_m), 4)
+            stats["ratio_vs_rig"] = round(ratio, 3)
+            if dev > 0.5:
+                issues.append(
+                    f"target 距离中位 {med:.3f} 与录制半径 {float(rig_radius_m):.3f} "
+                    f"偏离 {dev * 100:.0f}%（>50%）：点云会被缩放、渲染整体错位（历史实测 PSNR 掉到 10）"
+                )
+            elif dev > 0.05:
+                warnings.append(f"target 距离与录制半径偏离 {dev * 100:.0f}%（5%~50%，已记录未拦截）")
+
+    fovs = [im.get("fovDeg") for im in imgs if isinstance(im, dict) and im.get("fovDeg") is not None]
+    if fovs:
+        fmin, fmax = min(fovs), max(fovs)
+        stats["fov_deg"] = fmax
+        if fmax > 90:
+            issues.append(f"fovDeg={fmax} 超出合理范围（>90°），疑似水平/垂直 FOV 混用")
+        if fmax - fmin > 0.5:
+            warnings.append(f"帧间 fovDeg 不一致（{fmin}~{fmax}）")
+
+    return (not issues), issues, warnings, stats
+
+
 def _import_response(uid: str, record: dict, session=None) -> dict:
     base = f"/api/v1/generation/opensplat/imports/{uid}/frames"
     data = {
@@ -2479,6 +3263,7 @@ async def opensplat_import_frames(
         raise HTTPException(status_code=400, detail="至少需要 2 张帧图")
     user_id = str(current_user.id)
 
+    _rig_radius = None
     if profile_id:
         profile = await db.get(OrbitCaptureProfile, profile_id)
         if profile is None:
@@ -2488,6 +3273,12 @@ async def opensplat_import_frames(
         else:
             model_key = model_key or profile.model_key
             family_key = family_key or profile.model_key
+            # 录制半径是位姿契约的天然基准（target 距离应≈rigRadiusM），用于 M2 护栏
+            try:
+                _snap0 = _json.loads(profile.snapshot) if isinstance(profile.snapshot, str) else (profile.snapshot or {})
+                _rig_radius = float(_snap0.get("rigRadiusM") or 0) or None
+            except Exception:
+                _rig_radius = None
 
     uid = f"orbit_{uuid.uuid4().hex[:8]}"
     dest = _import_dir(uid)
@@ -2535,9 +3326,25 @@ async def opensplat_import_frames(
         try:
             poses_obj = _json.loads(poses)
             if isinstance(poses_obj, dict) and poses_obj.get("images"):
+                # M2 护栏：结构/数值/距离一致性校验（不通过则 422 并清理落盘目录）
+                _ok, _issues, _warns, _pstats = _validate_poses_obj(poses_obj, _rig_radius)
+                record["pose_validation"] = {
+                    "ok": bool(_ok), "issues": _issues, "warnings": _warns, **(_pstats or {}),
+                }
+                if not _ok:
+                    shutil.rmtree(dest, ignore_errors=True)
+                    raise HTTPException(
+                        status_code=422,
+                        detail="位姿校验未通过：" + "；".join(_issues),
+                    )
                 (dest / "poses.json").write_text(_json.dumps(poses_obj, ensure_ascii=False), encoding="utf-8")
                 has_poses = True
-        except Exception:
+                record["pose_source"] = "poses_json"
+                record["target_distance"] = (_pstats or {}).get("distance_median")
+        except HTTPException:
+            raise  # ★ 必须放前面：否则被下面的 except Exception 吞掉，护栏失效
+        except Exception as _pe:
+            print(f"[WARN] poses 解析失败，按无位姿处理: {_pe}")
             has_poses = False
     record["has_poses"] = has_poses
     (dest / "meta.json").write_text(_json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -2629,8 +3436,7 @@ async def opensplat_imports_export(
     if prof is not None and prof.created_by != str(current_user.id) and getattr(current_user, "role", "") != "admin":
         raise HTTPException(status_code=404, detail="录制档案不存在")
 
-    def _n(x: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+    _n = _norm_model_key
 
     pkeys = []
     if prof is not None:
@@ -2646,9 +3452,9 @@ async def opensplat_imports_export(
     )).scalars().all()
     dests = []
     for s in rows:
-        if s.status == "failed":
+        if getattr(current_user, "role", "") != "admin" and str(getattr(s, "created_by", "") or "") != str(current_user.id):
             continue
-        if s.profile_id and profile_id and s.profile_id != profile_id:
+        if s.status == "failed":
             continue
         matched = bool(profile_id and s.profile_id == profile_id)
         if not matched:
@@ -2705,8 +3511,7 @@ async def _profile_sessions(db, profile_id: str, model_key: str, current_user) -
     if prof is not None and prof.created_by != str(current_user.id) and getattr(current_user, "role", "") != "admin":
         raise HTTPException(status_code=404, detail="录制档案不存在")
 
-    def _n(x: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+    _n = _norm_model_key
 
     pkeys = []
     if prof is not None:
@@ -2730,8 +3535,6 @@ async def _profile_sessions(db, profile_id: str, model_key: str, current_user) -
             )).scalars().first()
             if _done is None:
                 continue
-        if s.profile_id and profile_id and s.profile_id != profile_id:
-            continue
         matched = bool(profile_id and s.profile_id == profile_id)
         if not matched:
             sk = _n(s.model_key) or _n(s.family_key)
@@ -2757,18 +3560,19 @@ async def opensplat_models_export(
     profile_id: str = "",
     model_key: str = "",
     version: str = "",
+    official: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """一键下载已训练成品；version 非空时只导出该录制版本（如 S06/V2）。"""
+    """一键下载已训练成品；official=true 时按 web4D 4DGS 交付规范输出。"""
     import csv as _csv
     import io as _io
     from sqlalchemy import select as _sel
     from app.models.dev_knowledge import DevModelRun
     from app.services.training_label import build_display_name
+    from app.services.delivery_resample import official_target_count, resample_indices
 
-    def _norm(x: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+    _norm = _norm_model_key
 
     sessions = await _profile_sessions(db, profile_id, model_key, current_user)
     if not sessions:
@@ -2820,9 +3624,18 @@ async def opensplat_models_export(
                 meta = {}
         hold = meta.get("holdout_eval") or {}
         poster = OPENSLAT_DIR / "_imports" / s.import_uid / "images" / "cam_00.png"
+        mj = getattr(s, "manifest_json", None) or {}
+        if isinstance(mj, str):
+            try:
+                mj = json.loads(mj)
+            except Exception:
+                mj = {}
         rows.append({
             "uid": r.uid,
             "import_uid": s.import_uid,
+            "moment": int(mj.get("moment") or 0),
+            "clip": str(mj.get("clip") or mj.get("action") or ""),
+            "version": _manifest_version(s),
             "display_name": build_display_name(r.uid, meta, s, _override),
             "final_step": meta.get("final_step"),
             "psnr": hold.get("psnr"),
@@ -2834,8 +3647,75 @@ async def opensplat_models_export(
         })
     if not rows:
         raise HTTPException(status_code=404, detail="没有可下载的已训练成品")
+    rows.sort(key=lambda r: int(r.get("moment") or 0))
+    if official:
+        # ★ 3D/4D 版本区分护栏（2026-12-08）：4D 交付包只属于 4DGS 时序录制。
+        #   静态模型没有 4D 包——防止把单帧 3D 成品伪装成 time_* 时序包污染交付。
+        _sum = (prof.summary or {}) if (prof is not None and isinstance(prof.summary, dict)) else {}
+        _mode = str(_sum.get("mode") or "")
+        if _mode == "3dgs" or (
+            _mode != "4dgs"
+            and all(not str(r.get("clip") or "") and int(r.get("moment") or 0) == 0 for r in rows)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="该档案是 3D 静态录制，没有 4D 交付包（4D 包仅用于 4DGS 时序录制）；请用普通成品导出",
+            )
+        versions = {str(r.get("version") or "") for r in rows}
+        clips = {str(r.get("clip") or "") for r in rows if str(r.get("clip") or "")}
+        if len(versions) != 1 or len(clips) != 1:
+            raise HTTPException(status_code=400, detail="4D 交付包要求单个版本、单个动作；请先选中具体版本")
+        ver = re.sub(r"[-_]?12fps$", "", re.sub(r"[^0-9A-Za-z_-]", "", next(iter(versions))), flags=re.I) or "V0"
+        action = re.sub(r"[^0-9A-Za-z_-]", "", next(iter(clips))) or "Action"
+        base = (prof.model_name if prof is not None and prof.model_name else "") or model_key.split("/")[-1]
+        base = re.sub(r"\.(glb|gltf)$", "", base, flags=re.I)
+        base = re.sub(r"[^0-9A-Za-z_-]", "", base) or "Model"
+        model_name = base if ver and re.search(rf"(^|-){re.escape(ver)}$", base, re.I) else f"{base}-{ver}"
+        count = len(rows)
+        if count not in (13, 25, 49, 97):
+            # 12fps 交付只接受 13/25/49/97；1s 采 15 时刻等非标准帧数按时间等间隔降采样
+            dur = None
+            for _s in sessions:
+                _mj = getattr(_s, "manifest_json", None) or {}
+                if isinstance(_mj, str):
+                    try:
+                        _mj = json.loads(_mj)
+                    except Exception:
+                        _mj = {}
+                _rig = (_mj or {}).get("rig") or {}
+                _mot = (_mj or {}).get("motion") or {}
+                for _v in (_rig.get("duration_sec"), _mot.get("clip_duration_sec"), (_mj or {}).get("duration_sec")):
+                    if isinstance(_v, (int, float)) and _v > 0:
+                        dur = float(_v)
+                        break
+                if dur is not None:
+                    break
+            target = official_target_count(dur)
+            if target and count > target:
+                idx = resample_indices(count, target)
+                if idx:
+                    rows = [rows[i] for i in idx]
+                    count = target
+            if count not in (13, 25, 49, 97):
+                raise HTTPException(status_code=400, detail=f"{count} 帧无法无损降到 12fps 交付帧数（13/25/49/97）；请按 12fps 或 24fps 补采")
+        _EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+        zp = _EXPORT_DIR / f"4dgs_{model_name}_{action}_12fps.zip"
+        tmp = zp.with_suffix(".tmp")
+        folder = f"{model_name}_{action}_12fps"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            for index, r in enumerate(rows):
+                z.write(r["ply"], arcname=f"{model_name}/{folder}/time_{index:05d}.ply")
+        tmp.replace(zp)
+        return FileResponse(zp, filename=zp.name, media_type="application/zip")
     # 固定顺序：按显示名（模型·动作/版本·时刻…），并写序号前缀，保证每个动作/切片一一对应
     rows.sort(key=lambda r: str(r.get("display_name") or r.get("uid")))
+
+    # 3D/4D 标识：档案声明优先，缺失时按切片语义推断（有 clip/moment = 时序）
+    _sum = (prof.summary or {}) if (prof is not None and isinstance(prof.summary, dict)) else {}
+    _mode = str(_sum.get("mode") or "")
+    if not _mode:
+        _mode = "4dgs" if any(str(r.get("clip") or "") or int(r.get("moment") or 0) for r in rows) else "3dgs"
+    _mode_label = {"4dgs": "4DGS 时序", "3dgs": "3DGS 静态"}.get(_mode, _mode)
 
     label = (prof.model_name if prof is not None and prof.model_name else model_key) or "models"
     key = re.sub(r"[^0-9A-Za-z_.-]", "_", label)
@@ -2851,7 +3731,7 @@ async def opensplat_models_export(
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
             manifest = _io.StringIO()
             w = _csv.writer(manifest)
-            w.writerow(["version", "display_name", "run_uid", "import_uid", "final_step", "psnr", "ssim", "gaussians", "file", "poster"])
+            w.writerow(["mode", "version", "display_name", "run_uid", "import_uid", "final_step", "psnr", "ssim", "gaussians", "file", "poster"])
             for idx, r in enumerate(rows, 1):
                 safe = re.sub(r'[\\/:*?"<>|]', "_", r["display_name"])[:80]
                 base = f"{idx:02d}_{safe}__{r['uid']}"
@@ -2862,17 +3742,18 @@ async def opensplat_models_export(
                 if r["poster"] is not None:
                     poster_arc = f"posters/{base}.png"
                     z.write(r["poster"], arcname=f"{key}/{poster_arc}")
-                w.writerow([selected_version or "全部", r["display_name"], r["uid"], r["import_uid"], r["final_step"],
+                w.writerow([_mode_label, selected_version or "全部", r["display_name"], r["uid"], r["import_uid"], r["final_step"],
                             r["psnr"], r["ssim"], r["gauss"], f"{base}.ply", poster_arc])
             z.writestr(f"{key}/manifest.csv", manifest.getvalue())
             readme = chr(10).join([
                 f"模型: {label}",
+                f"录制模式: {_mode_label}（{_mode}）",
                 f"版本: {selected_version or '全部版本'}",
                 f"切片数: {len(rows)}",
                 "",
                 "每个 PLY = 该版本的一个时刻切片（一个版本通常 4 片）。",
                 "文件名 01_...__<run_uid>.ply 中的 run_uid 与页面卡片预览的模型 uid 一致；",
-                "manifest.csv 列出 version / display_name / run_uid / import_uid / PSNR。",
+                "manifest.csv 列出 mode / version / display_name / run_uid / import_uid / PSNR。",
                 "选择某个版本下载时，本包只包含该版本的切片。",
                 "",
             ])
@@ -2943,3 +3824,236 @@ async def opensplat_import_frame(
     if not fp.exists() or not fp.is_file():
         raise HTTPException(status_code=404, detail="帧不存在")
     return FileResponse(fp)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# M5 训练参数档案查询（2026-12-08）
+# 目的：后台能直接回答「这类模型历史上怎么训的 / 这个成品为什么达标 / 换脚本影响面 /
+#       哪组参数最适合这类素材」，而不必人工翻 meta.json。
+# 数据源：models/opensplat/<uid>.meta.json 的 L1~L5 分组（M1 写入），
+#        以 mtime 失效的内存缓存降低扫描成本（约 220 个文件 / 60s）。
+# ══════════════════════════════════════════════════════════════════════════
+_TRAIN_ROWS_CACHE: dict = {"t": 0.0, "rows": []}
+_TRAIN_ROWS_TTL = 60.0
+
+
+def _load_training_rows(force: bool = False) -> list[dict]:
+    """扫描训练 meta，返回精简行（列表用）。缓存 60s。"""
+    now = __import__("time").time()
+    if not force and _TRAIN_ROWS_CACHE["rows"] and now - _TRAIN_ROWS_CACHE["t"] < _TRAIN_ROWS_TTL:
+        return _TRAIN_ROWS_CACHE["rows"]
+    rows: list[dict] = []
+    try:
+        for p in sorted(OPENSLAT_DIR.glob("*.meta.json")):
+            uid = p.name[: -len(".meta.json")]
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))  # 模块级 import json（_json 是函数内局部别名）
+            except Exception:
+                continue
+            l1 = d.get("l1_capture") or {}
+            l2 = d.get("l2_import") or {}
+            l3 = d.get("l3_train") or {}
+            l4 = d.get("l4_result") or {}
+            l5 = d.get("l5_env") or {}
+            hold = d.get("holdout_eval") or {}
+            scripts = l3.get("scripts") or {}
+            gate = None
+            if hold.get("psnr") is not None:
+                gate = "pass" if (float(hold.get("psnr") or 0) >= 27 and float(hold.get("ssim") or 0) >= 0.93) else "block"
+            rows.append({
+                "uid": uid,
+                "status": d.get("status") or ("completed" if d.get("final_step") else "unknown"),
+                "frame_count": l2.get("frame_count") or d.get("image_count"),
+                "pose_source": l2.get("pose_source"),
+                "target_distance": l2.get("target_distance_min"),
+                "fov_vertical_deg": l2.get("fov_vertical_deg"),
+                "has_points_seed": l2.get("has_points_seed"),
+                "seed_points": l2.get("seed_points"),
+                "iters": l3.get("iters") or d.get("iters"),
+                "res": l3.get("res"),
+                "densify_until": l3.get("densify_until"),
+                "seed_mode": l3.get("seed_mode"),
+                "driver_sha8": ((scripts.get("driver") or {}).get("sha256") or "")[:8] or None,
+                "shape_kind": l1.get("shape_kind"),
+                # 3D/4D 录制模式区分（用户铁律：一眼区分 3D 静态 / 4D 时序）
+                "rec_mode": l1.get("rec_mode"),
+                "rig_camera_count": l1.get("rig_camera_count"),
+                "rig_radius_m": l1.get("rig_radius_m"),
+                # 提升维度主轴：录制版本（每次录制 +1）+ 模型标识
+                "profile_version": l1.get("profile_version"),
+                "model_key": l1.get("model_key"),
+                "psnr": hold.get("psnr"),
+                "ssim": hold.get("ssim"),
+                "psnr_full": hold.get("psnr_full"),
+                "vertices": (d.get("quality") or {}).get("vertices"),
+                "gate": gate,
+                "provenance_complete": d.get("provenance_complete"),
+                "peak_rss_mb": l5.get("peak_rss_mb"),
+                # 时效可信度：回填记录的 mtime 是回填时刻而非训练时刻（评分 D5 需区分）
+                "backfilled": bool(l5.get("backfilled")),
+                "densify_peak": l4.get("densify_peak"),
+            })
+    except Exception as e:
+        logger.warning(f"[TrainingRecords] 扫描 meta 失败: {e}")
+    _TRAIN_ROWS_CACHE.update({"t": now, "rows": rows})
+    return rows
+
+
+@router.get("/training/records")
+async def training_records(
+    limit: int = 50,
+    offset: int = 0,
+    shape: str = "",
+    rec_mode: str = "",
+    frames_min: int = 0,
+    frames_max: int = 0,
+    pose_source: str = "",
+    driver_sha: str = "",
+    gate: str = "",
+    complete_only: bool = False,
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+):
+    """训练参数档案列表（可按形状/3D4D/帧数/位姿来源/脚本版本/门禁筛选）。"""
+    rows = _load_training_rows(force=refresh)
+    out = [r for r in rows
+           if (not shape or (r.get("shape_kind") or "") == shape)
+           and (not rec_mode or (r.get("rec_mode") or "") == rec_mode)
+           and (not frames_min or (r.get("frame_count") or 0) >= frames_min)
+           and (not frames_max or (r.get("frame_count") or 0) <= frames_max)
+           and (not pose_source or (r.get("pose_source") or "") == pose_source)
+           and (not driver_sha or (r.get("driver_sha8") or "") == driver_sha)
+           and (not gate or (r.get("gate") or "") == gate)
+           and (not complete_only or bool(r.get("provenance_complete")))]
+    out.sort(key=lambda x: (x.get("gate") == "pass", x.get("psnr") or 0), reverse=True)
+    return {"total": len(out), "items": out[offset: offset + max(1, limit)]}
+
+
+@router.get("/training/records/{uid}/provenance")
+async def training_record_provenance(uid: str, current_user: User = Depends(get_current_user)):
+    """单个成品的全链路档案（L1~L5 + 脚本指纹 + 曲线位置）。"""
+    import re as _re2
+    if not _re2.fullmatch(r"[0-9A-Za-z_.-]{3,80}", uid or ""):
+        raise HTTPException(status_code=400, detail="非法 uid")
+    p = OPENSLAT_DIR / f"{uid}.meta.json"
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="训练记录不存在")
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))  # 模块级 json
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"记录解析失败: {e}") from e
+    return {
+        "uid": uid,
+        "provenance_complete": d.get("provenance_complete"),
+        "l1_capture": d.get("l1_capture") or {},
+        "l2_import": d.get("l2_import") or {},
+        "l3_train": d.get("l3_train") or {},
+        "l4_result": d.get("l4_result") or {},
+        "l5_env": d.get("l5_env") or {},
+        "provenance": d.get("provenance") or {},
+        "holdout_eval": d.get("holdout_eval") or {},
+        "quality": d.get("quality") or {},
+        "telemetry": d.get("telemetry") or {},
+        "missing_hint": [
+            k for k in ("l1_capture", "l2_import", "l3_train", "l4_result", "l5_env")
+            if not d.get(k)
+        ],
+    }
+
+
+@router.get("/training/scripts")
+async def training_scripts(current_user: User = Depends(get_current_user)):
+    """脚本版本清单：每个 driver sha 产出多少模型、平均 PSNR、达标率。"""
+    rows = _load_training_rows()
+    agg: dict[str, dict] = {}
+    for r in rows:
+        sha = r.get("driver_sha8") or "(未记录)"
+        a = agg.setdefault(sha, {"driver_sha8": sha, "count": 0, "psnr_sum": 0.0, "psnr_n": 0,
+                                 "pass": 0, "fail": 0, "frames_max": 0})
+        a["count"] += 1
+        if isinstance(r.get("psnr"), (int, float)):
+            a["psnr_sum"] += float(r["psnr"])
+            a["psnr_n"] += 1
+        if r.get("gate") == "pass":
+            a["pass"] += 1
+        elif r.get("gate") == "block":
+            a["fail"] += 1
+        a["frames_max"] = max(a["frames_max"], int(r.get("frame_count") or 0))
+    items = []
+    for a in agg.values():
+        items.append({
+            "driver_sha8": a["driver_sha8"],
+            "count": a["count"],
+            "psnr_avg": round(a["psnr_sum"] / a["psnr_n"], 2) if a["psnr_n"] else None,
+            "gate_pass": a["pass"],
+            "gate_block": a["fail"],
+            "frames_max": a["frames_max"],
+        })
+    items.sort(key=lambda x: x["count"], reverse=True)
+    return {"total": len(items), "items": items}
+
+
+@router.get("/training/params-matrix")
+async def training_params_matrix(
+    group: str = "frames",
+    current_user: User = Depends(get_current_user),
+):
+    """参数分组统计：哪组参数最适合这类素材（PSNR 中位 / 达标率）。"""
+    rows = [r for r in _load_training_rows() if isinstance(r.get("psnr"), (int, float))]
+    def key_of(r: dict) -> str:
+        if group == "res":
+            return f"res={r.get('res') or '?'}"
+        if group == "densify":
+            return f"densify={r.get('densify_until') or '?'}"
+        if group == "iters":
+            return f"iters={r.get('iters') or '?'}"
+        if group == "pose_source":
+            return f"pose={r.get('pose_source') or '?'}"
+        if group == "shape":
+            return f"shape={r.get('shape_kind') or '?'}"
+        if group == "mode":
+            m = str(r.get("rec_mode") or "?")
+            return f"{'4D时序' if m == '4dgs' else ('3D静态' if m == '3dgs' else m)}"
+        if group == "version":
+            v = r.get("profile_version")
+            return f"v{v}" if v is not None else "v未记录"
+        if group == "combo":
+            # 提升维度核心：位姿 × densify × 步数 × 帧数 的组合效果
+            f = int(r.get("frame_count") or 0)
+            fb = "≤24" if f <= 24 else ("25-48" if f <= 48 else ("49-113" if f <= 113 else ">113"))
+            return (f"pose={r.get('pose_source') or '?'} · dens={r.get('densify_until') or '?'} "
+                    f"· iters={r.get('iters') or '?'} · frames{fb}")
+        # 默认按帧数分档
+        f = int(r.get("frame_count") or 0)
+        if f <= 24:
+            return "frames≤24"
+        if f <= 48:
+            return "frames 25-48"
+        if f <= 96:
+            return "frames 49-96"
+        if f <= 113:
+            return "frames 97-113"
+        return "frames>113"
+    buckets: dict[str, list] = {}
+    for r in rows:
+        buckets.setdefault(key_of(r), []).append(r)
+    items = []
+    for k, arr in buckets.items():
+        ps = sorted(float(x["psnr"]) for x in arr)
+        ss = sorted(float(x["ssim"]) for x in arr if isinstance(x.get("ssim"), (int, float)))
+        n = len(ps)
+        items.append({
+            "group": k,
+            "count": n,
+            "psnr_median": round(ps[n // 2], 2) if n else None,
+            "psnr_max": round(ps[-1], 2) if n else None,
+            "ssim_median": round(ss[len(ss) // 2], 4) if ss else None,
+            "gate_pass_rate": round(sum(1 for x in arr if x.get("gate") == "pass") / n, 3) if n else None,
+            "sample_uid": (max(arr, key=lambda x: float(x["psnr"])) or {}).get("uid"),
+        })
+    if group == "combo":
+        # 组合维度按「效果优先」排序（中位 PSNR desc，样本≥2 优先），直接回答"该用什么参数"
+        items.sort(key=lambda x: ((x["count"] >= 2), x["psnr_median"] or 0), reverse=True)
+    else:
+        items.sort(key=lambda x: x["count"], reverse=True)
+    return {"group_by": group, "total": len(rows), "items": items}

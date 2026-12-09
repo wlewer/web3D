@@ -348,72 +348,23 @@ DROP TABLE IF EXISTS dev_projects;
 - **模块自身纠错留档**：KB-0049「内置功能通过版本化 manifest 自动接入闭环」追加 4 次试错和 4 条证据，记录“有资产但无决策/证据”、幂等汇总、`replace_all` 通用锚点误插入、全新库部署顺序与浏览器未覆盖边界；首轮 `synced=1`、复跑 `synced=0`，原有人工字段与阶段不变，`integrity_check=ok`。证据见 `.workbuddy/dev-knowledge-module-closure-history-state-20261129.json`。
 - **回滚**：业务库无需回滚。经验记录如需移除，按种子稳定 UUID 单条备份并删除其 `dev_attempts/dev_evidence/dev_relations/dev_comments/dev_activities/dev_item_tags` 后再删 `dev_items`；禁止删除整个项目或既有历史。
 
-## 12. 2026-12-04 训练治理与录制→训练闭环（schema v1）
+## 13. 2026-12-05 4D 交付包导出（零 schema 变更）
 
-- 迁移脚本：`backend/database/migrations/add_training_governance_v1.py`（幂等；SQLite / PostgreSQL 均可执行）。
-- 执行：`cd backend && python -m database.migrations.add_training_governance_v1`。
-- 设计口径：全部为**增量列/新增表**，旧行使用列默认值，回退旧代码不会读坏；不删列、不改既有列类型。
+- 新增 `export?official=1` 行为，只改后端生成 ZIP 的组织方式；**无新表、无新列、无 Alembic/迁移**。
+- 读取既有 `orbit_capture_profiles` / `orbit_capture_sessions` / `dev_model_runs` / `opensplat_tasks`；动作/版本/模型时刻映射不入库，避免形成第二套真源。
+- 交付目录与收据属于本地文件，不提交 `web3d.db`、PLY、海报或交付 ZIP 到 Git。
+- 回滚：回退后端 `generation.py` 与前端导出按钮即可；数据库无需回滚。
 
-### 12.1 新增表 `orbit_capture_sessions`（录制→训练不可变护照）
+## 14. 2026-12-05 训练日志索引（opensplat_tasks 增量列）
 
-| 字段 | 类型 | 注解 |
+| 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` | VARCHAR(36) PK | 会话主键 |
-| `capture_token` | VARCHAR(80) | 客户端幂等令牌；唯一索引 |
-| `import_uid` | VARCHAR(40) | `orbit_<8hex>`；唯一索引，训练 run 以它回关联 |
-| `profile_id` | VARCHAR(36) | 录制档案；不设级联删除 |
-| `created_by` | VARCHAR(36) | 归属用户 |
-| `family_key` | VARCHAR(120) | 动作族（如 `brainstem-animation_0`） |
-| `model_key` | VARCHAR(512) | 跨设备稳定模型身份 |
-| `work_ref` / `scene_ref` | VARCHAR(160) | 作品/场景引用 |
-| `status` | VARCHAR(24) | imported/training/... |
-| `grade` / `grade_reason` | VARCHAR(8) / JSON | 训练素材等级与原因 |
-| `frame_count` | INTEGER | 出帧数 |
-| `manifest_json` | JSON | 机位、时刻、fps、分辨率、mask 等清单 |
-| `artifact_uri` / `artifact_sha256` | TEXT / VARCHAR(64) | 素材包位置与哈希 |
-| `manifest_sha256` | VARCHAR(64) | 清单哈希 |
-| `created_at` / `finished_at` / `updated_at` | TIMESTAMP | 时间轴 |
+| `log_path` | VARCHAR(512) | 相对 backend 的原始日志路径 |
+| `log_size` | INTEGER | 日志字节数 |
+| `log_mtime` | TIMESTAMP | 日志最后写入时间 |
+| `metrics_json` | TEXT | 解析后的最终训练指标摘要 |
 
-### 12.2 `dev_model_runs` 新增治理字段
-
-| 字段 | 类型 | 注解 |
-|---|---|---|
-| `capture_session_id` | VARCHAR(36) | 关联 `orbit_capture_sessions.id` |
-| `import_uid` | VARCHAR(40) | 关联录制导入 UID |
-| `parent_run_uid` | VARCHAR(120) | 重训/派生父 run |
-| `config_hash` | VARCHAR(64) | 训练配置指纹，默认 `''` |
-| `artifact_sha256` | VARCHAR(64) | 输入素材包哈希，默认 `''` |
-| `model_sha256` | VARCHAR(64) | 产物模型哈希，默认 `''` |
-| `gate_status` | VARCHAR(20) | 门禁状态；默认 `not_evaluated` |
-| `gate_json` | JSON | 门禁明细（PSNR/SSIM/holdout/检查项） |
-| `promotion_stage` | VARCHAR(20) | 晋级阶段；默认 `experimental` |
-| `is_baseline` | BOOLEAN | 固定基线标记 |
-| `promoted_by` / `promoted_at` | VARCHAR(100) / TIMESTAMP | 晋级人与时间 |
-| `model_id` | VARCHAR(36) | 发布后的 `models.id` |
-
-- 既有 `duration_sec`、`version_label`、`verdict`、`next_step` 本轮**不改结构**；`verdict` 由 API 按状态/机位/PSNR/门禁实时计算，库内 `unrated` 不是最终结论。
-
-### 12.3 `opensplat_tasks` 新增血缘字段
-
-| 字段 | 类型 | 注解 |
-|---|---|---|
-| `capture_session_id` | VARCHAR(36) | 录制会话 ID |
-| `import_uid` | VARCHAR(40) | 录制导入 UID |
-| `input_kind` | VARCHAR(24) | known_poses / colmap 等 |
-
-### 12.4 新增索引
-
-- `orbit_capture_sessions`：`capture_token`（唯一）、`import_uid`（唯一）、`(created_by, created_at)`、`(profile_id, created_at)`
-- `dev_model_runs`：`capture_session_id`、`import_uid`、`gate_status`、`promotion_stage`、`model_id`
-- `opensplat_tasks`：`capture_session_id`、`import_uid`
-
-### 12.5 注解与数据
-
-- ORM 侧：`orbit_capture.py` 主要字段带 `comment=`；`dev_knowledge.py::DevModelRun` 与迁移脚本头部逐项说明用途。SQLite 不支持列注释，以本表和迁移脚本为准。
-- 数据回填：`scripts/backfill_training_duration.py` 从 `snapshot_json.telemetry` 回填 `duration_sec`，本地 129 条（`--apply` 已执行）；该脚本只补空值，不覆盖已有值。
-- 闭环快照：`data/closedloop/2026-12-04/`（profiles 12 / sessions 111 / runs 126 / tasks 137）随分支提交，包含上述字段的真实数据。
-
-### 12.6 回滚
-
-- 推荐只回退代码，保留增量列/表；旧代码忽略未知列。
-- 若必须清理：先备份并确认无引用，再删索引/新表；**禁止**在仍有训练数据时直接 `DROP TABLE orbit_capture_sessions`。
+- 无新表、无 Alembic；`schema_sync` 启动自动 `ALTER TABLE ADD COLUMN`。
+- 新增运维种子任务 `training_log_index`（`ops_tasks`），每小时回填；只读日志文件并更新任务表。
+- 原始日志仍是文件；`log_cleanup` 9 天后清理文件，但任务摘要/`metrics_json` 留在 DB。
+- 回滚：回退代码/任务即可；列可保留，旧代码忽略未知列；不删除日志文件。

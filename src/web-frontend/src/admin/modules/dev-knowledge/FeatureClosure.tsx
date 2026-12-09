@@ -85,14 +85,17 @@ export function FeatureCatalogModal({ open, initialFeatureKey, onClose, onSynced
     },
     {
       title: '资产关联', dataIndex: 'assets', width: 210,
-      render: (_: unknown, row) => (
-        <Space direction="vertical" size={4}>
-          <Progress percent={Math.round(row.assets.filter((asset) => asset.linked).length / row.assets.length * 100)} size="small" />
-          <Text type={row.missing_assets.length ? 'warning' : 'success'} style={{ fontSize: 11 }}>
-            {row.missing_assets.length ? `缺 ${row.missing_assets.join('、')}` : '六类资产齐全'}
-          </Text>
-        </Space>
-      ),
+      render: (_: unknown, row) => {
+        const linked = row.assets.filter((asset) => asset.linked).length;
+        return (
+          <Space direction="vertical" size={4}>
+            <Progress percent={Math.round(linked / row.assets.length * 100)} size="small" />
+            <Text type={row.missing_assets.length ? 'warning' : 'success'} style={{ fontSize: 11 }}>
+              {row.missing_assets.length ? `缺 ${row.missing_assets.join('、')}` : `资产 ${linked}/${row.assets.length}（展开行看明细）`}
+            </Text>
+          </Space>
+        );
+      },
     },
     {
       title: '闭环任务', dataIndex: 'item_id', width: 160,
@@ -139,6 +142,23 @@ export function FeatureCatalogModal({ open, initialFeatureKey, onClose, onSynced
         rowSelection={{ selectedRowKeys: selected, onChange: (keys) => setSelected(keys.map(String)) }}
         pagination={false}
         scroll={{ y: 420 }}
+        // ★ 2026-12-09：展开行显示资产明细（页面/API/数据表/测试/文档/仓库/脚本），
+        //   统一入口脚本（script 资产）在此可查，纯展示零逻辑改动 [HONGYANG]
+        expandable={{
+          expandedRowRender: (row) => (
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              {row.assets.map((asset) => (
+                <Space key={asset.key} size={6} wrap>
+                  <Tag style={{ margin: 0 }} color={asset.asset_kind === 'script' ? 'geekblue' : asset.linked ? 'default' : 'warning'}>{asset.asset_kind}</Tag>
+                  <Text strong style={{ fontSize: 12 }}>{asset.title}</Text>
+                  {asset.path && <Text code style={{ fontSize: 11 }}>{asset.path}</Text>}
+                  {asset.url && <a href={asset.url} target="_blank" rel="noreferrer" style={{ fontSize: 11 }}>{asset.url}</a>}
+                  {!asset.linked && <Tag style={{ margin: 0 }} color="warning">未关联</Tag>}
+                </Space>
+              ))}
+            </Space>
+          ),
+        }}
       />
       <style>{`.devkb-feature-badge{display:inline-flex;margin-left:8px}.devkb-feature-badge .ant-tag{vertical-align:middle}`}</style>
     </Modal>

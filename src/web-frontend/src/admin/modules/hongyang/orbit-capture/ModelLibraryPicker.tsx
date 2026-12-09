@@ -66,6 +66,9 @@ function assetToModel(a: GltfAsset): LibModel {
   return { id: `asset-${a.key}`, name: a.name, modelUrl: a.url, format: 'glb', fileSize: 0 };
 }
 
+/** 开源案例海报（随前端发布，离线/内网可用；缺图时回落到类型图标） */
+const POSTER_BASE = `${import.meta.env.BASE_URL}model-posters/`;
+
 export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImport }: Props) {
   const [keyword, setKeyword] = useState('');
   const [items, setItems] = useState<LibModel[]>([]);
@@ -147,19 +150,28 @@ export function ModelLibraryPicker({ onPick, activeName, t, mode = 'all', onImpo
           {groups.map((g) => (
             <div className="oc-lib-group" key={g.kind}>
               <div className="oc-lib-group-head">{t(`model.kind.${g.kind}`)}</div>
-              <div className="oc-lib-chips">
+              <div className="oc-lib-assets-grid">
                 {g.items.map((a) => (
                   <button
                     key={a.key}
                     type="button"
-                    className={`oc-lib-chip is-${a.kind}${activeName && activeName === a.name ? ' is-active' : ''}`}
+                    className={`oc-lib-asset-card is-${a.kind}${activeName && activeName === a.name ? ' is-active' : ''}`}
                     title={`${a.name} · ${a.note}\n${a.license}\n${a.url}`}
                     onClick={() => onPick(assetToModel(a))}
                   >
-                    <span className={`oc-lib-chip-icon is-${a.kind}`}>{KIND_ICON[a.kind]}</span>
-                    <span className="oc-lib-chip-body">
-                      <span className="oc-lib-chip-name">{a.name}</span>
-                      <span className="oc-lib-chip-note">{a.note}</span>
+                    <span className="oc-lib-asset-media">
+                      <span className={`oc-lib-asset-fallback is-${a.kind}`}>{KIND_ICON[a.kind]}</span>
+                      <img
+                        src={`${POSTER_BASE}${a.key}.jpg`}
+                        alt=""
+                        loading="lazy"
+                        onError={(e) => { e.currentTarget.style.opacity = '0'; }}
+                      />
+                      <span className={`oc-lib-asset-kind is-${a.kind}`}>{t(`model.kind.${a.kind}`)}</span>
+                      <span className="oc-lib-asset-body">
+                        <span className="oc-lib-asset-name">{a.name}</span>
+                        <span className="oc-lib-asset-note">{a.note}</span>
+                      </span>
                     </span>
                   </button>
                 ))}

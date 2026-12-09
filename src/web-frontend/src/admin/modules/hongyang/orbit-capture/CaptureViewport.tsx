@@ -69,6 +69,8 @@ export interface CaptureViewportHandle {
   getMotionDebug: () => {
     source: string; clips: number; mixerTime: number; actionTime: number; running: boolean;
   };
+  /** 截取当前视口为 JPEG dataURL（上传模型库海报；无模型/渲染器时返回 null） */
+  captureThumbnail: (maxEdge?: number) => string | null;
   /** ★ §52：主光角度（仰角/方位）——训练/展示都可调，固定后全流程锁定不漂移 */
   setLightPose: (elevation: number, direction: number) => void;
   /**
@@ -1843,6 +1845,29 @@ export const CaptureViewport = forwardRef<CaptureViewportHandle, Props>(function
         actionTime: +(action?.time ?? 0).toFixed(3),
         running: action?.isRunning() ?? false,
       };
+    },
+    captureThumbnail(maxEdge = 640) {
+      const r = rendererRef.current;
+      const sc = sceneRef.current;
+      const cam = cameraRef.current;
+      if (!r || !sc || !cam) return null;
+      const helpers = [gridRef.current, axisXRef.current, axisZRef.current, vizRef.current, tcHelperRef.current, irGroupRef.current];
+      const restore = helpers.map((o) => o?.visible);
+      try {
+        helpers.forEach((o) => { if (o) o.visible = false; });
+        r.render(sc, cam);
+        const src = r.domElement;
+        const scale = Math.min(1, maxEdge / Math.max(1, src.width, src.height));
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(src.width * scale));
+        cv.height = Math.max(1, Math.round(src.height * scale));
+        const ctx = cv.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(src, 0, 0, cv.width, cv.height);
+        return cv.toDataURL('image/jpeg', 0.85);
+      } finally {
+        helpers.forEach((o, i) => { if (o) o.visible = restore[i] ?? false; });
+      }
     },
     async captureFrame(pose: CameraPose, opts): Promise<Blob | null> {
       const generation = ++captureGenerationRef.current;

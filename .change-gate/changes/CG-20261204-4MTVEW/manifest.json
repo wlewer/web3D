@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-4MTVEW",
+  "title": "逐帧3DGS序列封装器与S06小样",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "902002e8decad1f09599414bc0cd7d3d0648bb85",
+  "startedAt": "2026-12-04T11:13:36.666Z",
+  "closedAt": "2026-12-04T11:16:39.107Z",
+  "scope": {
+    "files": [
+      "scripts/package_3dgs_sequence.py",
+      "backend/tests/test_package_3dgs_sequence.py",
+      "docs/09-规范标准/逐帧3DGS-4D序列-实施方案-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/package_3dgs_sequence.py --help",
+    "expected": "缺少序列封装器，无法生成time_*.ply+sequence.json",
+    "note": "",
+    "capturedAt": "2026-12-04T11:13:45.411Z",
+    "exit": 2,
+    "tail": "C:\\Users\\admin\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can't open file 'D:\\\\APP-WEB\\\\web3D\\\\.workbuddy\\\\tmp-gitee\\\\integration-runtime\\\\scripts\\\\package_3dgs_sequence.py': [Errno 2] No such file or directory\r\n"
+  },
+  "spec": {
+    "goal": "把逐时刻PLY封装为time_*.ply+sequence.json，支持关键帧times_sec",
+    "nonGoals": [],
+    "acceptance": "单测通过；S06四关键帧生成4帧包与manifest"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T11:16:39.109Z",
+  "verifiedAt": "2026-12-04T11:16:27.799Z",
+  "headCommit": "902002e8decad1f09599414bc0cd7d3d0648bb85"
+}

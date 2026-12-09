@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "changeId": "CG-20261204-B4W58V",
+  "tier": "L1",
+  "baseCommit": "72b1a1390cc0ebeab4ea370974b01bf670b91e0f",
+  "headCommit": "72b1a1390cc0ebeab4ea370974b01bf670b91e0f",
+  "branch": "dev-one",
+  "createdAt": "2026-12-04T09:18:48.427Z",
+  "env": {
+    "os": "win32",
+    "arch": "x64",
+    "node": "v24.12.0"
+  },
+  "commands": [
+    {
+      "id": "typecheck",
+      "cmd": "npm run typecheck",
+      "cwd": "src/web-frontend",
+      "exit": 0,
+      "ms": 53966,
+      "tail": "\n> web-frontend@0.0.0 typecheck\n> tsc -b\n\n",
+      "logSha256": "sha256:aab70804e56aaa8fdc2743170e1fe62da22d4fefec4e0c75103e3134792116b4",
+      "logPath": ".change-gate/logs/CG-20261204-B4W58V/typecheck.log"
+    }
+  ],
+  "checks": [
+    {
+      "id": "typecheck",
+      "required": true,
+      "status": "pass",
+      "detail": "53966ms"
+    }
+  ],
+  "filesHash": {
+    "scripts/training_schedule.py": "sha256:599ab5912d1237f551a1e55b17ba888819e7d4239f4098e9c1d69747e1fe1e70",
+    "scripts/train_cpu_from_import.py": "sha256:4fa5c874f28215686aa891ffaa413c7e57242fbf50d4898975fd0ec3825a92f8",
+    "scripts/audit_training_provenance.py": "sha256:563478136fe9c5f6a00bae4195aae54e0c0baef0bdfbb27481d719620041e286",
+    "backend/tests/test_training_schedule.py": "sha256:e9df84568eb0bfcee347f4a278634792c17d48ecc9388e838dc3f68d94ba64b8",
+    "docs/09-规范标准/录制训练参数与提升映射-v1.0.md": "sha256:e64ca11a2f063cb3b7bc5dd003a43ea1f25d3dbe2a52718e81d9c715b58f92ae"
+  },
+  "review": null
+}

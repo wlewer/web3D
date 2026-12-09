@@ -11,6 +11,10 @@ export interface TrainCard {
   gauss?: number;
   psnr?: number | null;
   ssim?: number | null;
+  /** 训练配方溯源（l3_train，档案 train 回填用） */
+  res?: number;
+  densify?: number;
+  seedMode?: string;
   importUid?: string;
   /** 采集族键（无 import_uid 时用于同一动作去重） */
   family?: string;
@@ -30,6 +34,7 @@ export function modelToCard(m: any, fallbackLabel?: string): TrainCard {
   const meta = m?.meta || {};
   const label = m?.display_name || fallbackLabel || m?.name || m?.uid || '';
   const hold = meta.holdout_eval || {};
+  const l3 = meta.l3_train || {};
   return {
     uid: String(m?.uid || ''),
     label,
@@ -38,6 +43,9 @@ export function modelToCard(m: any, fallbackLabel?: string): TrainCard {
     gauss: m?.gaussian_count ?? meta?.quality?.vertices ?? undefined,
     psnr: hold.psnr ?? null,
     ssim: hold.ssim ?? null,
+    res: l3.res != null && Number.isFinite(Number(l3.res)) ? Number(l3.res) : undefined,
+    densify: (() => { const d = l3.densify_until ?? meta.densify_until; return d != null && Number.isFinite(Number(d)) ? Number(d) : undefined; })(),
+    seedMode: l3.seed_mode ? String(l3.seed_mode) : undefined,
     importUid: meta.import_uid || meta.import_package || undefined,
     family: meta.capture_family_key || undefined,
     moment: momentOf(label),

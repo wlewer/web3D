@@ -1396,7 +1396,7 @@ def _load_history_tasks() -> list:
 
 
 @router.get("/tasks")
-async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
+async def list_tasks(limit: int = 100, offset: int = 0, engine: str = '', fast: bool = False):
     """列出所有任务（按创建时间倒序），可按 engine 过滤。
 
     合并三类来源（优先级从高到低，后者补充前者）：
@@ -1409,11 +1409,20 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     """
     # ★ v3.0 带 3s 缓存的构建（磁盘扫描 + 日志进度解析约 4.6s/次，高频轮询必须缓存，否则前端 fetch 超时 → 列表为空）
     # ★ 修复 (2026-08-17)：构建失败时兜底返回空列表，避免接口 500 导致前端「加载不出数据」
-    try:
-        live_tasks = await _build_live_tasks_cached(engine)
-    except Exception as _e:
-        logger.error(f"[EXPERIMENTAL] 构建任务列表失败（兜底返回空）: {_e}")
-        live_tasks = []
+    if fast:
+        # 日志页首屏快路径：只读 DB 任务表，跳过 291 个磁盘日志的扫描与解析。
+        try:
+            from app.services.opensplat_db import list_tasks as db_list_tasks
+            live_tasks = await db_list_tasks(limit=500)
+        except Exception as _e:
+            logger.warning(f"[EXPERIMENTAL] 快路径读取任务失败，回退全量: {_e}")
+            live_tasks = await _build_live_tasks_cached(engine)
+    else:
+        try:
+            live_tasks = await _build_live_tasks_cached(engine)
+        except Exception as _e:
+            logger.error(f"[EXPERIMENTAL] 构建任务列表失败（兜底返回空）: {_e}")
+            live_tasks = []
 
     if engine:
         live_tasks = [t for t in live_tasks if str(t.get('engine', '')) == engine]
@@ -1435,7 +1444,7 @@ async def list_tasks(limit: int = 100, offset: int = 0, engine: str = ''):
     def _sort_key(t: dict):
         is_active = (t.get('status') == 'processing') or t.get('_is_live', False)
         rank = 0 if is_active else 1
-        ts_str = t.get('created_at') or t.get('_log_mtime') or ''
+        ts_str = str(t.get('created_at') or t.get('_log_mtime') or '').replace('T', ' ').split('.')[0]
         # 把时间字符串转为负数 epoch，让 reverse=True 后仍是"新的在前"
         try:
             ts_val = -_t.mktime(_t.strptime(ts_str, '%Y-%m-%d %H:%M:%S'))
@@ -2023,6 +2032,54 @@ def inspect_opensplat_model(uid: str):
     delivery_ok = cams >= 48 and iters >= 1500 and (psnr is None or psnr >= 25) and bbox_ok
     preview_ok = cams >= 24 and iters >= 1000 and (psnr is None or psnr >= 20) and bbox_ok
     grade = "delivery" if delivery_ok else ("preview" if preview_ok else "incomplete")
+
+    # ── 留出视角视觉质检（成熟指标：PSNR/SSIM/MS-SSIM + 轮廓 IoU/覆盖 + 游离块；锐度仅参考）──
+    visual = None
+    visual_urls = {}
+    eval_dir = root / "models" / "opensplat" / f"{uid}_eval"
+    holdout_name = Path(str(hold.get("holdout_image") or "")).name
+    import_uid = str(run["import_uid"] or "") if run else ""
+    if eval_dir.is_dir() and holdout_name and import_uid:
+        renders = sorted(
+            (p for p in eval_dir.glob("*.png") if p.stem.isdigit()),
+            key=lambda p: int(p.stem),
+        )
+        gt_path = root / "models" / "opensplat" / "_imports" / import_uid / "images" / holdout_name
+        if renders and gt_path.is_file():
+            compare_path = eval_dir / "compare_holdout.png"
+            try:
+                from app.services.model_visual_qa import analyze as analyze_visual
+                visual = analyze_visual(
+                    renders[-1], gt_path, compare_out=compare_path,
+                    psnr=psnr, ssim=ssim, ms_ssim=hold.get("ms_ssim"),
+                )
+                visual_urls = {
+                    "render": f"/api/v1/experimental/opensplat/models/{uid}/visual?kind=render",
+                    "gt": f"/api/v1/experimental/opensplat/models/{uid}/visual?kind=gt",
+                    "compare": f"/api/v1/experimental/opensplat/models/{uid}/visual?kind=compare",
+                }
+                visual["render_url"] = visual_urls["render"]
+                visual["gt_url"] = visual_urls["gt"]
+                visual["compare_url"] = visual_urls["compare"]
+                visual["checked_at"] = __import__("datetime").datetime.now().isoformat(timespec="seconds")
+                try:
+                    (root / "models" / "opensplat" / f"{uid}.visual.json").write_text(
+                        json.dumps(visual, ensure_ascii=False, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
+            except Exception as exc:
+                visual = {"available": False, "error": str(exc)[:160]}
+    visual_grade = (visual or {}).get("visual_grade") or "unknown"
+    if grade == "delivery":
+        verdict_label = "交付级"
+    elif grade == "preview":
+        verdict_label = "预览级"
+    elif visual_grade in ("missing", "fragmented"):
+        verdict_label = "视觉异常"
+    elif visual_grade in ("good", "partial") and not bbox_ok:
+        verdict_label = "尺度待归一"
+    else:
+        verdict_label = "未达交付档"
     reasons = []
     if cams < 48:
         reasons.append(f"机位 {cams}v < 48v（预览档）")
@@ -2031,9 +2088,22 @@ def inspect_opensplat_model(uid: str):
     if psnr is not None and psnr < 25:
         reasons.append(f"PSNR {psnr:.2f} < 25（交付线）")
     if not bbox_ok:
-        reasons.append("包围盒异常（尺度/范围不符合 0.2–10m）")
+        reasons.append(
+            "尺度未归一（包围盒 " + (" × ".join(str(v) for v in bbox) if bbox else "—") +
+            "，模型单位非 0.2–10m；预览需归一化）"
+        )
     if visible_ratio is not None and visible_ratio < 0.2:
         reasons.append(f"可见高斯比例 {visible_ratio:.0%} 偏低（点云稀疏）")
+    if visual and visual.get("available"):
+        vg = visual.get("visual_grade")
+        if vg == "missing":
+            reasons.append(f"视觉：轮廓 IoU {visual.get('silhouette_iou')}、覆盖比 {visual.get('coverage_ratio')}×，有明显缺块")
+        elif vg == "fragmented":
+            reasons.append(f"视觉：留出视角检出 {visual.get('floaters')} 个游离连通块")
+        elif vg == "partial":
+            reasons.append(f"视觉：轮廓部分缺失（IoU {visual.get('silhouette_iou')}、覆盖比 {visual.get('coverage_ratio')}×）")
+        if visual.get("clarity_grade") == "low":
+            reasons.append(f"清晰度偏低（PSNR {psnr} / SSIM {ssim}）")
     if grade != "delivery":
         reasons.append("编辑器近距离雾感通常来自预览档或尺度未调；交付请用 48v/1500 成品")
     model_name = ""
@@ -2043,19 +2113,52 @@ def inspect_opensplat_model(uid: str):
             model_name = build_display_name(uid, meta, stub)
         except Exception:
             model_name = uid
+    checks = [
+        {"key": "ply", "label": "PLY 文件", "value": f"{round(ply.stat().st_size / 1048576, 1)} MB", "expected": "存在", "ok": True},
+        {"key": "cams", "label": "机位数", "value": f"{cams}v", "expected": "≥48v 交付 / ≥24v 预览", "ok": cams >= 48, "warn_ok": cams >= 24},
+        {"key": "iters", "label": "训练步数", "value": str(iters), "expected": "≥1500 交付 / ≥1000 预览", "ok": iters >= 1500, "warn_ok": iters >= 1000},
+        {"key": "psnr", "label": "PSNR", "value": "—" if psnr is None else f"{psnr:.2f}", "expected": "≥25 交付 / ≥20 预览", "ok": psnr is not None and psnr >= 25, "warn_ok": psnr is None or psnr >= 20},
+        {"key": "ssim", "label": "SSIM", "value": "—" if ssim is None else f"{ssim:.4f}", "expected": "≥0.93 达标", "ok": ssim is not None and ssim >= 0.93, "warn_ok": ssim is None or ssim >= 0.90},
+        {"key": "ms_ssim", "label": "MS-SSIM", "value": "—" if hold.get("ms_ssim") is None else f"{hold.get('ms_ssim'):.4f}", "expected": "≥0.95 达标", "ok": hold.get("ms_ssim") is not None and hold.get("ms_ssim") >= 0.95, "warn_ok": hold.get("ms_ssim") is None or hold.get("ms_ssim") >= 0.90},
+        {"key": "bbox", "label": "包围盒(m)", "value": " × ".join(str(v) for v in bbox) if bbox else "—", "expected": "0.2–10m 且比例≤5", "ok": bbox_ok},
+        {"key": "visible", "label": "可见高斯", "value": "—" if visible_ratio is None else f"{visible_ratio:.0%}", "expected": "≥20%", "ok": visible_ratio is None or visible_ratio >= 0.2},
+    ]
+    if visual and visual.get("available"):
+        checks.extend([
+            {"key": "silhouette", "label": "轮廓 IoU", "value": "—" if visual.get("silhouette_iou") is None else f"{visual['silhouette_iou']:.3f}", "expected": "≥0.70", "ok": (visual.get("silhouette_iou") or 0) >= 0.7, "warn_ok": (visual.get("silhouette_iou") or 0) >= 0.45},
+            {"key": "coverage", "label": "覆盖比", "value": "—" if visual.get("coverage_ratio") is None else f"{visual['coverage_ratio']}×", "expected": "0.75–1.35×", "ok": visual.get("coverage_ratio") is not None and 0.75 <= visual["coverage_ratio"] <= 1.35, "warn_ok": visual.get("coverage_ratio") is not None and 0.5 <= visual["coverage_ratio"] <= 1.6},
+            {"key": "floaters", "label": "游离块", "value": "—" if visual.get("floaters") is None else str(visual["floaters"]), "expected": "0", "ok": visual.get("floaters") == 0},
+            {"key": "sharpness", "label": "锐度(参考)", "value": "—" if visual.get("sharpness_render") is None else str(visual["sharpness_render"]), "expected": "仅跟踪，不作门槛", "ok": True, "warn_ok": True},
+        ])
+    else:
+        checks.append({"key": "visual", "label": "留出视觉", "value": "无证据", "expected": "需 holdout 渲染 + GT", "ok": False, "warn_ok": True})
+    visual_summary = None
+    if visual and visual.get("available"):
+        iou = visual.get("silhouette_iou")
+        ratio = visual.get("coverage_ratio")
+        visual_summary = (
+            f"{visual.get('visual_label')}"
+            + (f"（IoU {iou:.3f}，覆盖 {ratio}×）" if iou is not None and ratio is not None else "")
+            + f"；{visual.get('clarity_label')}"
+            + (f"（PSNR {psnr:.2f} / SSIM {ssim:.4f}）" if psnr is not None and ssim is not None else "")
+        )
+    if visual_grade in ("missing", "fragmented"):
+        suggestion = "留出视角出现缺块或游离碎片：先重训/补采，再验收"
+    elif grade == "delivery":
+        suggestion = "可直接作为交付模型"
+    elif visual_grade in ("good", "partial") and not bbox_ok:
+        suggestion = "视觉轮廓完整；预览需尺度归一（PLY 单位非米），交付请用 48v/1500"
+    elif grade == "preview":
+        suggestion = "预览可用；交付请用 48v/1500 标准档"
+    else:
+        suggestion = "不建议直接交付：先补录/补训到 48v/1500 再验收"
     return {
         "uid": uid,
         "display_name": model_name or uid,
         "grade": grade,
+        "verdict_label": verdict_label,
         "score": 100 if grade == "delivery" else (60 if grade == "preview" else 20),
-        "checks": [
-            {"key": "ply", "label": "PLY 文件", "value": f"{round(ply.stat().st_size / 1048576, 1)} MB", "expected": "存在", "ok": True},
-            {"key": "cams", "label": "机位数", "value": f"{cams}v", "expected": "≥48v 交付 / ≥24v 预览", "ok": cams >= 48, "warn_ok": cams >= 24},
-            {"key": "iters", "label": "训练步数", "value": str(iters), "expected": "≥1500 交付 / ≥1000 预览", "ok": iters >= 1500, "warn_ok": iters >= 1000},
-            {"key": "psnr", "label": "PSNR", "value": "—" if psnr is None else f"{psnr:.2f}", "expected": "≥25 交付 / ≥20 预览", "ok": psnr is not None and psnr >= 25, "warn_ok": psnr is None or psnr >= 20},
-            {"key": "bbox", "label": "包围盒(m)", "value": " × ".join(str(v) for v in bbox) if bbox else "—", "expected": "0.2–10m 且比例≤5", "ok": bbox_ok},
-            {"key": "visible", "label": "可见高斯", "value": "—" if visible_ratio is None else f"{visible_ratio:.0%}", "expected": "≥20%", "ok": visible_ratio is None or visible_ratio >= 0.2},
-        ],
+        "checks": checks,
         "metrics": {
             "gaussians": gaussians,
             "bbox": bbox,
@@ -2064,17 +2167,60 @@ def inspect_opensplat_model(uid: str):
             "strong_ratio": strong_ratio,
             "psnr": psnr,
             "ssim": ssim,
+            "ms_ssim": hold.get("ms_ssim"),
             "cams": cams,
             "iters": iters,
             "size_mb": round(ply.stat().st_size / 1048576, 1),
         },
+        "visual": visual,
+        "visual_urls": visual_urls,
+        "visual_summary": visual_summary,
         "reasons": reasons,
-        "suggestion": (
-            "可直接作为交付模型" if grade == "delivery"
-            else "预览可用；交付请用 48v/1500 标准档" if grade == "preview"
-            else "不建议使用：先补录/补训到 48v/1500 再验收"
-        ),
+        "suggestion": suggestion,
     }
+
+
+@router.get("/opensplat/models/{uid}/visual")
+def opensplat_model_visual(uid: str, kind: str = "compare"):
+    """留出视角视觉证据：render / gt / compare。
+
+    只允许由 uid 推导出的固定文件，不接受任意路径；静态挂载出于安全只放行 3D 格式，
+    因此 PNG 证据必须走这里。
+    """
+    import re
+    import sqlite3 as _sq
+    from pathlib import Path as _Path
+    if not re.fullmatch(r"[A-Za-z0-9_-]{3,120}", uid or ""):
+        raise HTTPException(status_code=400, detail="非法模型 uid")
+    if kind not in ("render", "gt", "compare"):
+        raise HTTPException(status_code=400, detail="kind 仅支持 render/gt/compare")
+    root = _Path(__file__).resolve().parents[4]
+    eval_dir = root / "models" / "opensplat" / f"{uid}_eval"
+    meta_path = root / "models" / "opensplat" / f"{uid}.meta.json"
+    if kind == "compare":
+        p = eval_dir / "compare_holdout.png"
+    elif kind == "render":
+        renders = sorted((x for x in eval_dir.glob("*.png") if x.stem.isdigit()), key=lambda x: int(x.stem))
+        p = renders[-1] if renders else None
+    else:
+        meta = {}
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+        holdout = _Path(str((meta.get("holdout_eval") or {}).get("holdout_image") or "")).name
+        con = _sq.connect(str(root / "backend" / "web3d.db"))
+        con.row_factory = _sq.Row
+        try:
+            row = con.execute("select import_uid from dev_model_runs where uid=? limit 1", (uid,)).fetchone()
+        finally:
+            con.close()
+        import_uid = str(row["import_uid"] or "") if row else ""
+        p = root / "models" / "opensplat" / "_imports" / import_uid / "images" / holdout if holdout and import_uid else None
+    if p is None or not p.is_file():
+        raise HTTPException(status_code=404, detail="视觉证据不存在")
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.get("/opensplat/models")
@@ -2229,7 +2375,14 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                             logger.warning(f"[EXPERIMENTAL] 兜底写 meta.json 失败: {_werr}")
                     else:
                         _refine_reason = 'meta.json 缺失且未找到 _work_<uid>/cameras.bin，原图/COLMAP 不可定位'
+                _import_uid = str(_meta.get('import_uid') or '')
+                _images_preserved = bool(
+                    _import_uid and (opensplat_dir / '_imports' / _import_uid / 'images').is_dir()
+                )
+                if _images_preserved and not _can_refine:
+                    _refine_reason = '原图保留在导入包；该 4D 时刻暂不支持精修'
                 item['can_refine'] = _can_refine
+                item['images_preserved'] = _images_preserved
                 item['refine_reason'] = _refine_reason
                 # v1.3：附带 meta 历程信息（来源/步数），供前端展示"模型整个历程"
                 item['meta'] = {
@@ -2266,6 +2419,8 @@ async def list_opensplat_models(limit: int = 100, offset: int = 0, show_checkpoi
                     'quality': _meta.get('quality'),
                     # 留出评测（档案卡片展示 PSNR/SSIM）
                     'holdout_eval': _meta.get('holdout_eval'),
+                    # 训练配方溯源（M1 L3：达标成品怎么训的——res/densify/seed/脚本指纹）
+                    'l3_train': _meta.get('l3_train'),
                 }
                 # 关联任务元数据：优先历史持久化，其次 task_store 实时
                 task = history_tasks.get(uid) or history_tasks.get(f"opensplat_{uid}")

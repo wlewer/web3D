@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "id": "CG-20261204-9TF7HQ",
+  "title": "录制与训练参数台账扫描归档",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "integration-20261204b",
+  "baseCommit": "24fc5e188e2f762c4754da5ae34e6ddebb6343ff",
+  "startedAt": "2026-12-04T13:50:05.043Z",
+  "closedAt": "2026-12-04T13:55:58.213Z",
+  "scope": {
+    "files": [
+      "scripts/param_ledger.py",
+      "backend/tests/test_param_ledger.py",
+      "docs/04-开发文档/录制训练参数台账-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "D:/APP-WEB/web3D/.venv312/Scripts/python.exe scripts/param_ledger.py --help",
+    "expected": "缺少参数台账扫描器",
+    "note": "",
+    "capturedAt": "2026-12-04T13:50:16.916Z",
+    "exit": 2,
+    "tail": "C:\\Users\\admin\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can't open file 'D:\\\\APP-WEB\\\\web3D\\\\.workbuddy\\\\tmp-gitee\\\\integration-runtime\\\\scripts\\\\param_ledger.py': [Errno 2] No such file or directory\r\n"
+  },
+  "spec": {
+    "goal": "扫描所有4D ZIP与训练meta，输出JSONL和Markdown台账，支持按模型/动作/版本查标准值",
+    "nonGoals": [],
+    "acceptance": "S07 7.2m/100%入册；334训练行可查；单测通过"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T13:55:58.215Z",
+  "verifiedAt": "2026-12-04T13:55:44.376Z",
+  "headCommit": "24fc5e188e2f762c4754da5ae34e6ddebb6343ff"
+}

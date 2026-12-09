@@ -75,6 +75,30 @@
 - **新增 1 张表**，由 schema_sync 自动建；不改既有表/列；DDL/回滚见 DB-CHANGES §0.4
 - GPU 训练 Worker 未接入（本机无 ≥16GB 显存）；任务表先作为状态与失败码真源
 
+## 0.6 2026-12-05 · 4D 交付包导出（前后端）
+
+- 按官方 4DGS 执行单 v1.1：供应商只交 `ModelName/ModelName_Action_12fps/time_00000.ply…`，固定 12fps，1s=13 / 2s=25 / 4s=49 / 8s=97 帧，动作文件夹内不写 meta、海报、清单。
+- 后端 `GET /api/v1/generation/opensplat/models/export?official=1&version=<版本>`：按档案模型名 + 版本 + 动作生成官方目录；拒绝 4 帧原型和非单版本/单动作；不新增表/列/迁移。
+- 前端只保留「4D包」入口；档案模型与动作时刻、采样外标记、动态案例海报网格一并更新。
+- 已验证 `RobotExpressive-S07/RobotExpressive-S07_Dance_12fps` 25 文件 ZIP（429MB，无 meta）；本机 1s/13 帧样片另存于交付目录。
+- 边界：web4D Mode C 上传未接通，当前只本地备货；S07 点数 66k–72k 低于建议 100k–160k；其余动作多数仍只有 3–4 帧原型。
+
+## 0.7 2026-12-05 · 配置审计 CPU/GPU 镜像引导
+
+- 审计弹框新增「CPU / GPU 镜像」页签：Docker、NVIDIA 驱动、NVIDIA runtime、本地训练镜像逐项红绿状态。
+- 后端 `GET /generation/opensplat/hardware-audit` 增加 `toolchain`：原生 CPU 训练器、四类镜像 `colmap:cpu|opensplat:cpu|colmap:cuda|opensplat:cuda`、GPU 未就绪原因、官方下载/构建链接。
+- 缺镜像时直接给官方 OpenSplat/COLMAP、NVIDIA 驱动/CUDA WSL/Container Toolkit、Docker Desktop、LibTorch 链接；镜像需按仓库 Dockerfile 本地构建。
+- 无数据库/接口 schema 变更；现有 audit 字段保持兼容。
+
+## 0.8 2026-12-05 · 训练日志索引与列表性能
+
+- 日志列表不再依赖磁盘扫描：`GET /experimental/tasks?fast=1` 只读 `opensplat_tasks`；全量扫描保留为回退/修复路径。
+- `opensplat_tasks` 增量列：`log_path`、`log_size`、`log_mtime`、`metrics_json`（启动 `schema_sync` 自动补列，无需迁移）。
+- 新增运维任务 `training_log_index`：每小时扫描 `backend/logs/opensplat`，补 DB 索引、历史任务与最终 metrics；手动可在任务管理执行。
+- 原始日志仍是文件，日志抽屉按需读取；列表、详情、清理互不阻塞。
+- 实测 fast 列表 0.16s；任务单次 21–830ms，幂等；已回填 291 条任务。
+- 回滚：回退前端 fast 参数、后端快路径和该定时任务即可；日志文件无需动。
+
 ## 1. 官方升级操作清单
 
 1. 拉取 `dev-one`（或 cherry-pick `8d3e6d1..HEAD`）。

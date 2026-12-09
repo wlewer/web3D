@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "id": "CG-20261204-KHL5WS",
+  "title": "mask-hull种子排除留出机位",
+  "tier": "L1",
+  "status": "closed",
+  "intent": "change",
+  "owner": "CRM Developer",
+  "branch": "dev-one",
+  "baseCommit": "11f34b9baea1500ee7afc7822ebf1289b3443ed3",
+  "startedAt": "2026-12-04T09:59:53.059Z",
+  "closedAt": "2026-12-04T10:03:55.226Z",
+  "scope": {
+    "files": [
+      "scripts/seed_hull.py",
+      "scripts/train_cpu_from_import.py",
+      "backend/tests/test_seed_hull_exclude.py",
+      "docs/09-规范标准/录制训练参数与提升映射-v1.0.md"
+    ],
+    "outOfScope": []
+  },
+  "baseline": {
+    "kind": "test",
+    "command": "/d/APP-WEB/web3D/.venv312/Scripts/python.exe -c \"import sys; sys.path.insert(0,'.'); from scripts.seed_hull import build_hull_points; import inspect; print('exclude' in inspect.signature(build_hull_points).parameters)\"",
+    "expected": "build_hull_points 无 exclude，留出 mask 参与种子",
+    "note": "",
+    "capturedAt": "2026-12-04T10:00:01.904Z",
+    "exit": 1,
+    "tail": "ϵͳ�Ҳ���ָ����·����\r\n"
+  },
+  "spec": {
+    "goal": "holdout相机不参与视觉外壳种子，消除评估几何泄漏",
+    "nonGoals": [],
+    "acceptance": "单测证明exclude后cameras_used减1；2步run meta cameras_used=24而非25"
+  },
+  "plan": null,
+  "gates": [
+    "typecheck"
+  ],
+  "review": null,
+  "rollback": "",
+  "notes": "",
+  "updatedAt": "2026-12-04T10:03:55.228Z",
+  "verifiedAt": "2026-12-04T10:03:32.362Z",
+  "headCommit": "11f34b9baea1500ee7afc7822ebf1289b3443ed3"
+}
