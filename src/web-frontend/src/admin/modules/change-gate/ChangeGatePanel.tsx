@@ -6,8 +6,8 @@ import {
 } from 'antd';
 import type { TableProps } from 'antd';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
-import { changeGateApi } from './api';
-import type { ChangeGateDetail, ChangeGateItem, ChangeGateSummary } from './types';
+import { changeGateApi } from '../dev-knowledge/api';
+import type { ChangeGateDetail, ChangeGateItem, ChangeGateSummary } from '../dev-knowledge/types';
 
 const { Text, Paragraph } = Typography;
 

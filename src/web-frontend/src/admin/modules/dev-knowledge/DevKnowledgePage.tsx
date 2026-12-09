@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   App as AntApp, Button, Card, Empty, Form, Input, Modal, Progress, Radio,
   Segmented, Select, Space, Table, Tag, Tooltip, Typography,
@@ -15,7 +15,6 @@ import {
 } from '@dnd-kit/core';
 import type { DragEndEvent } from '@dnd-kit/core';
 import { devKnowledgeApi } from './api';
-import { ChangeGatePanel } from './ChangeGatePanel';
 import { formatDate, KIND_LABELS, PRIORITY_LABELS, STAGES } from './constants';
 import { ItemDetailDrawer } from './ItemDetailDrawer';
 import { FeatureCatalogModal } from './FeatureClosure';
@@ -229,6 +228,7 @@ function KanbanColumn({ stage, items, onOpen }: {
 export function DevKnowledgePage() {
   const { message, modal } = AntApp.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const viewMode = searchParams.get('view') === 'gate' ? 'gate' : 'knowledge';
   const featureKey = searchParams.get('feature') || '';
   const requestedProjectId = searchParams.get('project') || '';
@@ -309,19 +309,9 @@ export function DevKnowledgePage() {
     if (featureKey && !requestedItemId) setSearchParams({});
   };
 
-  const switchView = (next: 'knowledge' | 'gate') => {
-    const params = new URLSearchParams(searchParams);
-    if (next === 'gate') {
-      params.set('view', 'gate');
-      params.delete('feature');
-      params.delete('item');
-    } else {
-      params.delete('view');
-      setWorkspace('knowledge');
-    }
-    setSearchParams(params);
-  };
-
+  // ★ 2026-12-09 拆分：变更闸门已迁出为独立菜单 /admin/change-gate
+  //   （维护者域文件 change-gate/ChangeGatePage.tsx + ChangeGatePanel.tsx）。
+  //   本页只保留作者维护的经验闭环/模型履历两视图；旧 view=gate 深链在下方 useEffect 重定向。
   const onFeaturesSynced = async (result: FeatureSyncResult) => {
     await loadProjects();
     const target = result.features.find((row) => row.key === featureKey) || result.features[0];
@@ -389,28 +379,18 @@ export function DevKnowledgePage() {
     { title: '更新', dataIndex: 'updated_at', width: 120, render: (value: string) => formatDate(value) },
   ];
 
-  if (viewMode === 'gate') {
-    return (
-      <div className="devkb-page">
-        <style>{`
-          .devkb-page{display:flex;flex-direction:column;gap:10px;min-width:0}
-          .devkb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;background:#fff;border:1px solid #edf0f5;border-radius:10px}
-          .devkb-search{width:260px}
-          .devkb-empty{background:#fff;border:1px solid #edf0f5;border-radius:10px;padding:56px 20px}
-          @media(max-width:1100px){.devkb-search{width:220px}}
-        `}</style>
-        <div className="devkb-toolbar">
-          <Radio.Group value="gate" onChange={(event) => switchView(event.target.value as 'knowledge' | 'gate')}>
-            <Radio.Button value="knowledge">经验闭环</Radio.Button>
-            <Radio.Button value="gate">变更闸门</Radio.Button>
-          </Radio.Group>
-          <span style={{ flex: 1 }} />
-          <Text type="secondary">本地文件为真源；后台只读投影，关闭/复核仍由 CLI 完成</Text>
-        </div>
-        <ChangeGatePanel />
-      </div>
-    );
-  }
+  // ★ 2026-12-09 拆分：旧 ?view=gate 深链重定向到独立菜单，避免书签/外部链接 404 感
+  useEffect(() => {
+    if (viewMode === 'gate') {
+      setSearchParams((prev) => {
+        const params = new URLSearchParams(prev);
+        params.delete('view');
+        return params;
+      }, { replace: true });
+      void navigate('/admin/change-gate', { replace: true });
+    }
+  }, [viewMode, navigate, setSearchParams]);
+
 
   return (
     <div className="devkb-page">
@@ -440,19 +420,15 @@ export function DevKnowledgePage() {
         @media(max-width:1100px){.devkb-search{width:220px}}
       `}</style>
 
-      <div className="devkb-toolbar">
-        <Segmented
-          value={workspace}
-          onChange={(value) => {
-            if (value === 'gate') { switchView('gate'); return; }
-            setWorkspace(value as 'knowledge' | 'models');
-          }}
-          options={[
-            { value: 'knowledge', label: <span><ClusterOutlined /> 经验闭环</span> },
-            { value: 'models', label: <span><HistoryOutlined /> 模型履历</span> },
-            { value: 'gate', label: '变更闸门' },
-          ]}
-        />
+        <div className="devkb-toolbar">
+          <Segmented
+            value={workspace}
+            onChange={(value) => setWorkspace(value as 'knowledge' | 'models')}
+            options={[
+              { value: 'knowledge', label: <span><ClusterOutlined /> 经验闭环</span> },
+              { value: 'models', label: <span><HistoryOutlined /> 模型履历</span> },
+            ]}
+          />
         {workspace === 'knowledge' ? (
         <>
         <Select

@@ -164,3 +164,21 @@ git merge-tree --write-tree origin/dev origin/dev-one   # 0 冲突 = 合并前�
 
 - **功能验收**：录制 → 训练一键闭环（含 `--max-frames` 子采样、auto_masks、L1~L5 分层记录）+ dev 侧链路（`provenance_contract` / `effective_densify_until` / `holdout_image`）**同时可用**。
 - 推送 `dev-one` 后通知维护者；维护者按规范 §4 做正式 merge 到 `dev` 并复验。
+
+---
+
+## 附加通知（2026-12-09 13:45 · 变更闸门拆分为独立菜单，涉及 DevKnowledgePage.tsx）
+
+按《规范 v1.2》§5「维护者需要改作者文件时提 patch，由作者合入」执行，**请作者在 dev-one 合并 dev 时按本节合并**：
+
+1. `src/web-frontend/src/admin/modules/dev-knowledge/DevKnowledgePage.tsx`（作者维护文件，维护者动了它，逐项列明）：
+   - 删除 `viewMode==='gate'` 提前 return 分支与 gate 视图内 Radio.Group（闸门不再借宿本页）
+   - 删除主 Segmented 的 `{ value:'gate', label:'变更闸门' }` 项与 onChange 的 gate 分支
+   - 删除 `switchView` 函数与 `import { ChangeGatePanel }`
+   - 新增：旧 `?view=gate` 深链 useEffect 重定向到 `/admin/change-gate`
+   - **经验闭环/模型履历的全部逻辑未动**
+2. `ChangeGatePanel.tsx` 由维护者 `git mv` 至新模块 `src/web-frontend/src/admin/modules/change-gate/`（import 改指 `../dev-knowledge/api|types` 真源）
+3. 新增 `change-gate/ChangeGatePage.tsx`（独立壳页）+ registry 路由 + 菜单 seed（`seed_change_gate_menu.py`，幂等）
+
+**动机**：变更闸门数据真源（.change-gate/ + CLI）属维护者工作流，拆分后 `DevKnowledgePage.tsx` 归作者、
+`ChangeGatePage/Panel.tsx` 归维护者，消除该文件的双向共改冲突热区；同时解决「点击页签整条页签栏变形」的体验问题。

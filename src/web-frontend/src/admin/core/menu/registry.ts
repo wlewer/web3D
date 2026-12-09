@@ -44,6 +44,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
   '/admin/dev-knowledge': React.lazy(() => import('../../modules/dev-knowledge/DevKnowledgePage').then(m => ({ default: m.DevKnowledgePage }))),
+  // ★ 2026-12-09 拆分：变更闸门独立菜单（维护者域，与 dev-knowledge 解耦消除冲突热区）
+  '/admin/change-gate': React.lazy(() => import('../../modules/change-gate/ChangeGatePage').then(m => ({ default: m.ChangeGatePage }))),
   '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // ★ UI 架构库（与模板库同级）：技术栈 / 分层 / 设计 Token / Table·Tag·组件规范样板，
@@ -93,6 +95,7 @@ export const componentKeyToRoute: Record<string, string> = {
   OutputsCleanupPage: '/admin/settings/outputs',
   TaskCenterPage: '/admin/tasks',
   DevKnowledgePage: '/admin/dev-knowledge',
+  ChangeGatePage: '/admin/change-gate',
   OpsCenterPage: '/admin/ops',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',
