@@ -290,8 +290,8 @@ HANDLERS: dict[str, tuple[str, Callable[[dict], dict]]] = {
     "tech_radar": ("技术雷达抓取", _h_tech_radar),
     "temp_cleanup": ("临时产物清理", _h_temp_cleanup),
     "health_check": ("平台健康巡检", _h_health_check),
-    "change_gate_sync": ("Agent 变更闸门同步", _h_change_gate_sync),
-    "change_gate_audit": ("Agent 变更闸门审计", _h_change_gate_audit),
+    "change_gate_sync": ("变更闸门 · 投影同步", _h_change_gate_sync),   # 数据来源：.change-gate/ 本地文件 → /admin/change-gate 只读投影
+    "change_gate_audit": ("变更闸门 · 审计校验", _h_change_gate_audit),  # 审计证据过期/必须失败/范围漂移，供合并门禁参考
 }
 
 # 首启幂等种子：这就是"咱们真实的定时任务"，不是示例
@@ -300,9 +300,9 @@ _SEED_TASKS = [
     ("tech_radar", "技术雷达抓取", None, "tech_radar", {}, 1),          # 由 tech_radar 自己的 3 天节奏控制
     ("temp_cleanup", "临时产物清理", "0 4 * * *", "temp_cleanup", {}, 1),
     ("health_check", "平台健康巡检", "*/30 * * * *", "health_check", {"persist": True}, 1),
-    ("change_gate_sync", "Agent 变更闸门同步", "50 8 * * *", "change_gate_sync",
+    ("change_gate_sync", "变更闸门 · 投影同步", "50 8 * * *", "change_gate_sync",
      {"limit": 500}, 1),
-    ("change_gate_audit", "Agent 变更闸门审计", "0 9 * * *", "change_gate_audit",
+    ("change_gate_audit", "变更闸门 · 审计校验", "0 9 * * *", "change_gate_audit",
      {"limit": 200, "max_age_hours": 48}, 1),
 ]
 

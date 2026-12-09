@@ -557,6 +557,15 @@ def create_application() -> FastAPI:
     from app.api.v1 import scenes as scenes_router
     application.include_router(scenes_router.router, prefix="/api/v1", tags=["展厅场景"])
 
+    # ★ S3：4D 插件（web4d_plugin，独立 pip 包）—— 只挂 /api/v1/web4d/*，失败隔离。
+    #   位置：全部宿主 router 之后、静态挂载之前。
+    #   插件任何异常由 web4d_adapter.mount() 内部 try/except 兜住，绝不影响主站启动。
+    try:
+        from app.plugins import web4d_adapter
+        web4d_adapter.mount(application)
+    except Exception as _web4d_err:  # noqa: BLE001
+        logger.exception("[web4d] 适配层导入失败（已忽略）: %s", _web4d_err)
+
     # 健康检查端点
     @application.get("/health")
     async def health_check():

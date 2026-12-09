@@ -23,6 +23,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   '/admin/professional/img2threejs': React.lazy(() => import('../../modules/professional').then(m => ({ default: m.Img2ThreeJSShowcase }))),
   '/admin/ai/tools': React.lazy(() => import('../../modules/experimental/pages/AiToolsPage').then(m => ({ default: m.default }))),
   '/admin/templates/nav-menus': React.lazy(() => import('../../modules/template/AdminMenuManagement')),
+  // 4D 作品管理（4D 插件提供数据，页面只做列表 + 上传）
+  '/admin/web4d-assets': React.lazy(() => import('../../modules/web4d/pages/Web4DAssetList')),
   '/admin/templates': React.lazy(() => import('../../modules/template').then(m => ({ default: m.AssetCenter }))),
   '/admin/templates/official': React.lazy(() => import('../../modules/template').then(m => ({ default: m.OfficialTemplateManagement }))),
   '/admin/account/settings': React.lazy(() => import('../../modules/account').then(m => ({ default: m.AccountSettingsPage }))),
@@ -42,6 +44,8 @@ export const componentRegistry: Record<string, React.LazyExoticComponent<React.F
   // 运维中心（任务管理 / 运维管理）
   '/admin/tasks': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.TaskCenterPage }))),
   '/admin/dev-knowledge': React.lazy(() => import('../../modules/dev-knowledge/DevKnowledgePage').then(m => ({ default: m.DevKnowledgePage }))),
+  // ★ 2026-12-09 拆分：变更闸门独立菜单（维护者域，与 dev-knowledge 解耦消除冲突热区）
+  '/admin/change-gate': React.lazy(() => import('../../modules/change-gate/ChangeGatePage').then(m => ({ default: m.ChangeGatePage }))),
   '/admin/ops': React.lazy(() => import('../../modules/ops').then(m => ({ default: m.OpsCenterPage }))),
   '/admin/dashboard-templates': React.lazy(() => import('../../modules/dashboard-templates/DashboardTemplatesPage').then(m => ({ default: m.default }))),
   // ★ UI 架构库（与模板库同级）：技术栈 / 分层 / 设计 Token / Table·Tag·组件规范样板，
@@ -91,6 +95,7 @@ export const componentKeyToRoute: Record<string, string> = {
   OutputsCleanupPage: '/admin/settings/outputs',
   TaskCenterPage: '/admin/tasks',
   DevKnowledgePage: '/admin/dev-knowledge',
+  ChangeGatePage: '/admin/change-gate',
   OpsCenterPage: '/admin/ops',
   StreamingTestPage: '/admin/settings/streaming-test',
   SchemaDictPage: '/admin/settings/schema-dict',

@@ -20,6 +20,13 @@ import sys
 import time
 from pathlib import Path
 
+try:
+    from provenance_contract import import_meta_provenance
+    from training_schedule import effective_densify_until
+except ImportError:  # imported as scripts.train_cpu_from_import
+    from scripts.provenance_contract import import_meta_provenance
+    from scripts.training_schedule import effective_densify_until
+
 ROOT = Path(__file__).resolve().parents[1]
 OPENSPLAT = ROOT / "models" / "opensplat"
 WSL = ["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc"]
@@ -184,6 +191,7 @@ def main() -> int:
                         help="帧子采样上限：>0 时对 spec.images 均匀抽帧（保首尾），内存预算降档用")
         ap.add_argument("--out", default="")
         args = ap.parse_args()
+        densify_effective = effective_densify_until(args.densify_until, args.iters)
 
         import_dir = OPENSPLAT / "_imports" / args.import_uid
         poses = import_dir / "poses.json"
@@ -232,6 +240,20 @@ def main() -> int:
             _, copied = build_known_pose_project(project, images, scaffold, width=width, height=height, fov_deg=fov_deg)
             seed_info = None
         print(f"project: {project} ({copied} images)")
+        images_sorted = sorted(
+            (p.name for p in (project / "images").iterdir() if p.is_file()),
+            key=lambda n: (len(n), n),
+        )
+        if not images_sorted:
+            print(f"项目没有图像: {project / 'images'}", file=sys.stderr)
+            return 3
+        val_name = args.val_image if (args.val_image and (project / "images" / args.val_image).is_file()) else (
+            "cam_24.png" if (project / "images" / "cam_24.png").is_file() else images_sorted[len(images_sorted) // 2]
+        )
+        holdout_pose = None
+        hit = next((x for x in (spec.get("images") or []) if x.get("name") == val_name), None)
+        if hit:
+            holdout_pose = {k: hit.get(k) for k in ("position", "target", "up")}
 
         stage = "auto_masks"
         mask_dir = project / "masks"
@@ -244,27 +266,15 @@ def main() -> int:
             stage = "seed_hull"
             sys.path.insert(0, str(ROOT / "scripts"))
             from seed_hull import build_hull_points
-            hull = build_hull_points(project / "images", mask_dir, spec.get("images") or [], width=width, height=height, fov_deg=fov_deg)
+            hull = build_hull_points(project / "images", mask_dir, spec.get("images") or [], width=width, height=height, fov_deg=fov_deg, exclude=val_name)
             if not hull.get("xyz"):
                 print("mask-hull seed generation produced no points", file=sys.stderr)
                 return 5
             spec["points"] = {"xyz": hull["xyz"], "rgb": hull["rgb"]}
             build_known_pose_project(project, images, spec, width=width, height=height, fov_deg=fov_deg)
-            seed_info = {"source": "mask-hull", "points": len(hull["xyz"]) // 3, "cameras_used": hull.get("cameras_used")}
+            seed_info = {"source": "mask-hull", "points": len(hull["xyz"]) // 3,
+                         "cameras_used": hull.get("cameras_used"), "holdout_excluded": val_name}
             print(f"seed: mask-hull {seed_info['points']} points")
-        images_sorted = sorted(
-            (p.name for p in (project / "images").iterdir() if p.is_file()),
-            key=lambda n: (len(n), n),
-        )
-        if not images_sorted:
-            print(f"项目没有图像: {project / 'images'}", file=sys.stderr)
-            return 2
-        val_name = None
-        if args.val_image and (project / "images" / args.val_image).is_file():
-            val_name = args.val_image
-        else:
-            val_name = "cam_24.png" if (project / "images" / "cam_24.png").is_file() else images_sorted[len(images_sorted) // 2]
-
         out = Path(args.out).resolve() if args.out else OPENSPLAT / f"{args.import_uid}_cpu{args.res}.ply"
         out.parent.mkdir(parents=True, exist_ok=True)
         work.mkdir(parents=True, exist_ok=True)
@@ -366,6 +376,7 @@ def main() -> int:
                 "seed_sha256": sha256_opt(ROOT / "scripts" / "seed_hull.py"),
                 "pose_sha256": sha256_opt(ROOT / "vendors" / "openSplat" / "known_poses.py"),
                 "script_args": {"iters": args.iters, "res": args.res, "val_image": val_name, "densify_until": int(args.densify_until or 0),
+                                "densify_until_effective": densify_effective,
                                 "seed": args.seed,
                                 },
             },
@@ -399,10 +410,18 @@ def main() -> int:
             "import_uid": args.import_uid,
             "iters": args.iters,
             "train_iters": args.iters,
+            "densify_until": int(args.densify_until or 0),
+            "densify_until_effective": densify_effective,
             "final_step": (log_info.get("timing") or {}).get("last_step") or args.iters,
             "image_count": copied,
             "num_downscales": 2 if args.res == 480 else (0 if args.res in (1440, 1920) else 1),
             "resolution_schedule": 100000,
+            "holdout_image": val_name,
+            "holdout_pose": holdout_pose,
+            "holdout_pose_sha256": (
+                hashlib.sha256(json.dumps(holdout_pose, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+                if holdout_pose else None
+            ),
             "device": "cpu-native",
             "engine": "opensplat 1.2.2 p0-replay",
             "holdout_eval": result,
@@ -430,30 +449,24 @@ def main() -> int:
             meta["capture_session_id"] = import_meta.get("captureSessionId") or import_meta.get("capture_session_id")
             meta["capture_family_key"] = import_meta.get("family_key") or import_meta.get("familyKey")
             meta["import_artifact_sha256"] = import_meta.get("artifact_sha256")
-            cm = import_meta.get("meta") or {}
-            prov = {
-                "source": cm.get("source") or import_meta.get("source"),
-                "cams": cm.get("cams"),
-                "fps": cm.get("fps") or cm.get("timeline_fps"),
-                "moments": cm.get("moments"),
-                "duration_sec": cm.get("duration_sec"),
-                "resolution": cm.get("resolution"),
-                "has_alpha_mask": cm.get("has_alpha_mask"),
-                "segment_index": cm.get("segment_index"),
-                "segment_count": cm.get("segment_count"),
-                "moment": cm.get("moment"),
-                "clip": cm.get("clip"),
-            }
-            meta["provenance"] = {k: v for k, v in prov.items() if v not in (None, "")}
-            # ★ Q1 修复（2026-12-08）：原判定含 fps/moments/duration_sec（4D 视频专属），
-            #   导致 3D 静态录制永远 provenance_complete=False（成功案例 31.23dB 也是 false）。
-            #   改为按「该类型真正必填」判定：3D 只要求 cams/resolution/has_alpha_mask；4D 才追加时间维度。
+            prov, complete, temporal = import_meta_provenance(import_meta)
+            # Q1 增强：dev 的 complete 按 CAPTURE_KEYS(含 4D 时间字段)判定，3D 静态录制恒 false；
+            # 叠加作者的 3D/4D 分层规则重算，保留 3D 静态成功案例的完整性标记。
             _is_4d = bool(prov.get("fps") and int(prov.get("moments") or 0) > 1)
             _req = ["cams", "resolution", "has_alpha_mask"] + (["fps", "moments", "duration_sec"] if _is_4d else [])
-            meta["provenance_complete"] = all(prov.get(k) not in (None, "") for k in _req)
-            meta["temporal_sequence"] = _is_4d
+            complete = all(prov.get(k) not in (None, "") for k in _req)
+            meta["provenance"] = prov
+            meta["provenance_complete"] = complete
+            meta["temporal_sequence"] = temporal
         except Exception as _pe:
-            print(f"[WARN] provenance 组装失败（按不完整记录处理）: {_pe}", file=sys.stderr)
+            print(f"[WARN] provenance 结构化组装失败（按不完整记录处理）: {_pe}", file=sys.stderr)
+            meta["provenance"] = {}
+            meta["provenance_complete"] = False
+            meta["temporal_sequence"] = False
+        if import_meta:
+            im = import_meta.get("meta") or {}
+            meta["source_zip"] = im.get("source_zip")
+            meta["segment_index"] = im.get("segment_index")
         # 采集护照血缘：import-frames 会创建 session；关联后门禁不再误报 capture_missing，
         # 同导入包的多次运行共享 family_key，可用于基线与稳定性比较。
         try:

@@ -435,7 +435,13 @@ export function ItemDetailDrawer({ itemId, open, onClose, onChanged, onDeleted }
                     {!item.attempts.length && !item.evidence.length && <Text type="secondary">还没有试错或证据；当前无法通过验证阶段门禁。</Text>}
                     {item.attempts.map((attempt) => (
                       <div className="devkb-record" key={attempt.id}>
-                        <div className="devkb-record-head"><Tag color={OUTCOME_LABELS[attempt.outcome].color}>{OUTCOME_LABELS[attempt.outcome].text}</Tag><Text strong>尝试 #{attempt.sequence}</Text><Text type="secondary">{formatDate(attempt.created_at)}</Text></div>
+                        {/* ★ 防御：非法 outcome（如历史数据自造枚举）不得崩整页详情——fallback 到 default 样式 */}
+                        {(() => {
+                          const label = OUTCOME_LABELS[attempt.outcome] ?? { text: attempt.outcome || '未知', color: 'default' };
+                          return (
+                            <div className="devkb-record-head"><Tag color={label.color}>{label.text}</Tag><Text strong>尝试 #{attempt.sequence}</Text><Text type="secondary">{formatDate(attempt.created_at)}</Text></div>
+                          );
+                        })()}
                         <Paragraph>{attempt.approach}</Paragraph>
                         {attempt.observation && <Paragraph>观察：{attempt.observation}</Paragraph>}
                         {safeHref(attempt.evidence_uri) && <a href={safeHref(attempt.evidence_uri)} target="_blank" rel="noreferrer">{attempt.evidence_uri}</a>}

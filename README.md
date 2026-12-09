@@ -1,8 +1,10 @@
-# Web3D 离线部署与数据库规范手册
+# Web3D 平台 - 3D 模型生成与管理平台（含离线部署与数据库规范手册）
 
-> 适用版本：v0.3+ ｜ 最后更新：2026-08-27
-> 本文档说明**开发库 / 生产库的关系、"同步"语义、数据完整性保障、一键部署闭环**，
-> 以及**数据库规范**，避免以后再出现"找错库 / 表遗漏 / 数据缺失"的问题。
+> [English](README.en.md) | 中文
+>
+> 适用版本：v0.3+ ｜ 最后更新：2026-11-15
+> 本文档含：项目简介与商业概览（对外部分）+ **开发库 / 生产库的关系、"同步"语义、数据完整性保障、一键部署闭环、数据库规范**（对内部分），
+> 避免以后再出现"找错库 / 表遗漏 / 数据缺失"的问题。
 
 > ## 🏆 里程碑（2026-10-11）：LOD 转换 GPU 通道稳定化闭环打通
 > 房子结构图（264MB/117万高斯）GPU 组装 4 连挂（DEVICE_HUNG）后一次通过：
@@ -13,24 +15,61 @@
 
 ---
 
-## 📸 后台界面预览（每个菜单一张真实截图）
+## 📋 项目简介
 
-> 31 个菜单页 / 11 个分组，1440×900 实拍（admin 登录），每页配一句作用说明，方便直接在 Gitee 上浏览功能。
-> **完整目录：[后台菜单界面预览 v1.0](docs/04-开发文档/后台菜单界面预览-v1.0.md)**
+Web3D 是一个全栈 3D 模型生成与管理平台，集成多种 AI 3D 生成引擎，提供从模型生成、展示、管理到官网模板引擎的一站式解决方案。支持 **图生 3D 模型**、**3D 模型画廊展示**、**后台统一管控** 等核心功能。
+
+---
+
+## 🎯 商业概览（价值主张）
+
+**一句话定位**：让「任何一张图片 → 一个可交互的 3D 模型 → 一个企业 3D 官网」全链路零代码落地。
+
+### 我们解决什么问题
+
+| 痛点 | Web3D 方案 |
+|:---|:---|
+| 企业想上 3D 展示但不懂建模 | 图生 3D 一键生成，多引擎自动路由 |
+| 3D 模型格式混乱无法兼容 | 多格式互转 + 流式格式渐进加载，一次上传处处可用 |
+| 3D 官网开发成本高、周期长 | 官网模板引擎 + 导航菜单管理，后台拖拽配置即发布 |
+| C 端用户想要沉浸式浏览 | 自适应相机 + 多种环绕模式 + 全屏预览，打开即用 |
+
+### 目标用户（B2B2C 双轮驱动）
+
+- **B 端**：电商平台（商品 3D 展示）、家居建材、汽车、文旅展馆、教育机构、3D 打印服务商 —— 需要「3D 内容生产 + 3D 官网搭建」的企业
+- **C 端**：设计师、建模爱好者、3D 内容创作者 —— 需要「图生 3D + 在线编辑」的个人用户
+
+### 商业价值主张
+
+- **降本**：图生 3D 替代人工建模，成本降低 90%+
+- **增效**：一键流式导出 + 自动化流水线，交付周期从天级 → 分钟级
+- **差异化**：原生支持 3DGS / SOG / SPZ 等下一代格式，超前于传统 3D 平台
+- **可规模化**：零代码模板引擎让「每个企业都能有自己的 3D 官网」
+
+> 📌 完整商业路线（C 端 / B 端分阶段规划）见文末「🚀 商业路线」章节。
+
+---
+
+## 📸 后台界面预览（每个可见菜单一张真实截图）
+
+> **35 个菜单页 / 11 个分组**，1440×900 实拍（admin 登录），每页配中文 + 英文功能说明，方便直接在 Gitee 上浏览功能。
+> **完整目录：[后台菜单界面预览 v1.0](docs/04-开发文档/后台菜单界面预览-v1.0.md)** ｜ [English Preview](docs/04-开发文档/Admin-Menu-Preview-v1.0.md)
+> 最后刷新：2026-12-08（新增 4D 模型 / 模型环绕录制 / 骨骼动态体系 / 开发经验与规范，重截全部 35 页）
 
 | 分组 | 菜单（截图见上方文档） |
 |:--|:--|
-| 总览 / 模型管理 | 仪表盘、模型列表、官网模型属性、展厅场景编排、标注编辑器、3D空间编辑 |
+| 总览 / 模型管理 | 仪表盘、3D模型、4D模型、官网模型属性、展厅场景编排、标注编辑器、3D空间编辑 |
 | 引擎 / 生成 | 引擎中心、模板库、3D生成、3D官方模型、ThreepipeEdit、SuperSplatEdit、img2threejs |
-| 高斯 / 模型工具 | 本地高斯生成、视频抽帧图、SuperSplat 抓取、模型转换格式、流式加载测试 |
+| 高斯 / 模型工具 | 本地高斯生成、视频抽帧图、模型环绕录制、骨骼动态体系、SuperSplat 抓取、模型转换格式、流式加载测试 |
 | 手机端 / AI | 手机端管理、AI智能助手、API模型、执行日志、会话记忆、AI 工具 |
-| 任务 / 运维 / 系统 | 定时任务、一键打包、数据库字典、平台健康、临时产物清理、导航菜单、API 密钥 |
+| 任务 / 运维 / 系统 | 定时任务、开发经验与规范、一键打包、数据库字典、平台健康、临时产物清理、导航菜单、API 密钥 |
 
-<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="仪表盘" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="模型列表" width="49%" />
-<img src="docs/04-开发文档/assets/menu-preview/26-ops.png" alt="运维管理" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/28-settings-platform-health.png" alt="平台健康" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/01-dashboard.png" alt="仪表盘" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/02-models.png" alt="3D 模型" width="49%" />
+<img src="docs/04-开发文档/assets/menu-preview/03-web4d-assets.png" alt="4D 模型" width="49%" /> <img src="docs/04-开发文档/assets/menu-preview/30-ops.png" alt="运维管理" width="49%" />
 
 > 界面改动后刷新截图：`node scripts/capture-menu-preview.mjs && node scripts/build-menu-preview-md.mjs`
-> （脚本会逐页检查"加载失败/404/空白"并标异常；隐藏菜单不收录）
+> （逐页检查"Vite 覆盖层 / 404 / 空白 / 错误 Toast / pageerror"并标异常；表格里的业务状态文字不算故障；隐藏菜单不收录）
+
 
 ---
 
@@ -92,6 +131,111 @@ ORM 模型的 `SQLEnum` 列若新增取值（如 `models_3d.format` 新增 `stre
 | 编译期 | `models/__init__.py` 全量导入 | ORM 表注册 |
 | 启动期 | `schema_sync`（create_all + 加列 + 自动发现非 ORM 表 + 约束对齐） | 表/列/约束结构 |
 | 启动期 | `AutoSeed`（后台同步 `seed/web3d.db` 种子数据） | 初始数据行 |
+
+---
+
+## 📁 项目结构
+
+```
+web3D/
+├── backend/                          # Python 后端
+│   ├── app/
+│   │   ├── api/v1/                   # API 路由
+│   │   │   ├── auth.py               # 认证接口
+│   │   │   ├── users.py              # 用户管理
+│   │   │   ├── models.py             # 3D 模型 CRUD + 导入
+│   │   │   ├── model_convert.py      # 模型格式转换 + 流式导出
+│   │   │   ├── website.py            # 官网模板系统
+│   │   │   ├── generation.py         # AI 3D 生成（多引擎）
+│   │   │   ├── templates.py          # 渲染模板
+│   │   │   ├── experimental.py       # 实验性功能
+│   │   │   ├── settings.py           # 系统设置 + 端点配置
+│   │   │   └── quota.py              # 额度管理
+│   │   ├── models/                   # SQLAlchemy 模型
+│   │   │   ├── model.py              # Model3D（含流式格式字段）
+│   │   │   ├── convert_task.py       # 转换任务模型
+│   │   │   └── template.py           # 模板模型
+│   │   ├── schemas/                  # Pydantic 数据模式
+│   │   ├── services/                 # 业务逻辑层
+│   │   │   ├── generation/           # AI 生成服务
+│   │   │   │   ├── hunyuan3d_service.py     # 腾讯混元 3D
+│   │   │   │   ├── trellis2_service.py      # TRELLIS.2
+│   │   │   │   ├── gamba_service.py         # Gamba
+│   │   │   │   ├── tongyi3d_cloud_service.py # 阿里通义 3D
+│   │   │   │   └── triposr_service.py       # TripoSR
+│   │   │   └── model_convert/        # 格式转换服务
+│   │   ├── core/                     # 核心工具
+│   │   │   └── security.py           # JWT + 密码
+│   │   ├── config.py                 # 双厂商配置管理
+│   │   ├── database.py               # 数据库连接
+│   │   ├── dependencies.py           # 依赖注入
+│   │   └── main.py                   # 应用入口
+│   ├── database/                     # 数据库迁移
+│   ├── uploads/                      # 上传文件
+│   ├── static/                       # 静态页面
+│   ├── .env                          # 环境配置
+│   └── requirements.txt              # Python 依赖
+│
+├── services/
+│   └── splat-convert-service/           # Node.js 高斯 Splat 格式转换微服务（独立服务，非后端）
+│       └── src/services/
+│           └── splat-service.js          # 3DGS PLY→SPZ/SOG/GLB/LOD 格式处理
+│
+├── src/
+│   ├── supersplat/                   # SuperSplat 编辑器 (submodule)
+│   ├── supersplat-viewer/            # SuperSplat 查看器 (submodule)
+│   └── web-frontend/                 # React 前端
+│       ├── src/
+│       │   ├── admin/                # 后台管理系统
+│       │   │   ├── modules/
+│       │   │   │   ├── dashboard/    # 仪表盘
+│       │   │   │   ├── model/        # 模型管理（含预览弹窗）
+│       │   │   │   ├── professional/ # AI 专业生成页面
+│       │   │   │   ├── settings/     # 系统设置
+│       │   │   │   │   ├── SettingsPage           # 运行模式配置
+│       │   │   │   │   ├── EndpointSettingsPage   # 生成端点配置
+│       │   │   │   │   ├── ModelConvertPage       # 模型格式转换
+│       │   │   │   │   └── StreamingTestPage      # 流式格式测试
+│       │   │   │   ├── template/     # 模板管理
+│       │   │   │   ├── auth/         # 登录
+│       │   │   │   └── experimental/ # 实验功能
+│       │   │   ├── components/       # 通用组件
+│       │   │   ├── layout/           # 布局
+│       │   │   └── core/             # 后台核心
+│       │   ├── core/template/        # 模板引擎
+│       │   │   ├── ComponentRegistry # 组件注册表
+│       │   │   ├── TemplateRenderer  # 模板渲染器
+│       │   │   ├── TemplateProvider  # 模板上下文
+│       │   │   └── builtin/          # 内置组件
+│       │   ├── components/3d/        # 3D 组件
+│       │   │   ├── UniversalGaussianCardV2  # 高斯泼溅卡片（自适应相机）
+│       │   │   ├── UnifiedSplatPreview       # 统一 3DGS 预览
+│       │   │   ├── ModelLoader              # 模型加载器
+│       │   │   └── Base3DViewer            # 基础 3D 查看器
+│       │   ├── pages/                # 前台页面
+│       │   │   ├── Home/             # 首页
+│       │   │   ├── Gallery/          # 模型画廊
+│       │   │   ├── Workshop3D/       # 3D 车间
+│       │   │   ├── Upload/           # 模型上传
+│       │   │   ├── Auth/             # 登录
+│       │   │   ├── BookViewer/       # 图书查看器
+│       │   │   ├── BookGallery/      # 图书画廊
+│       │   │   ├── Editor/           # 3D 编辑器
+│       │   │   └── SuperSplat/       # SuperSplat
+│       │   ├── types/               # TypeScript 类型
+│       │   ├── i18n/                 # 国际化
+│       │   ├── stores/               # 状态管理
+│       │   └── utils/                # 工具函数（API配置等）
+│       ├── vite.config.ts
+│       ├── tsconfig.json
+│       └── package.json
+│
+├── miniprogram/                      # 微信小程序
+├── scripts/                          # 脚本工具
+├── previews/                         # 预览缩略图
+├── docs/                             # 项目文档
+└── artifacts/                        # 构建产物
+```
 
 ---
 
@@ -196,6 +340,53 @@ docker tag 8801dc348400 web3d-backend:offline   # 把 <镜像ID> 换成实际 Im
 
 ---
 
+## 🚀 商业路线（B2B2C 分阶段）
+
+### 阶段一：B 端工具化（0 → 1，当前）
+**目标**：把「图生 3D + 3D 官网」打磨成可交付的 B 端产品。
+
+| 里程碑 | 说明 |
+|:---|:---|
+| 企业级模型库 | 私有模型库 + 审核流 + 权限控制 |
+| 3D 商品展示 | 电商 SKU 3D 化，替换传统图片 |
+| 3D 官网模板 | 预置行业模板（家具/汽车/珠宝/文旅），客户拖拽即上线 |
+| 交付闭环 | 模型生成 → 审核 → 部署 → 官网发布 全流程管理 |
+
+**商业验证**：3-5 家种子客户（电商 + 展馆），验证「3D 商品展示 + 官网」付费意愿。
+
+### 阶段二：C 端创作者经济（0 → N）
+**目标**：向 C 端开放「图生 3D + 在线编辑」，形成 UGC 内容生态。
+
+| 里程碑 | 说明 |
+|:---|:---|
+| C 端自助服务 | 免费额度 + 订阅制（月/年），按生成次数计费 |
+| 3D 内容交易 | 用户生成的 3D 模型上架市场，平台抽佣 |
+| 社区沉淀 | 模型分享 + 收藏 + 二次创作，形成内容飞轮 |
+| 移动端 | 微信小程序 / App，图生 3D 随手可用 |
+
+**商业验证**：订阅转化率 + 模型交易 GMV + 社区 DAU。
+
+### 阶段三：平台化生态（规模化）
+**目标**：从「工具」升级为「3D 内容平台」。
+
+| 里程碑 | 说明 |
+|:---|:---|
+| 开放 API / SDK | 第三方集成图生 3D 能力 |
+| 企业解决方案 | 行业定制（教育/医疗/工业数字孪生） |
+| AI 深化 | 文生 3D、3D 场景自动布置、AI 标注辅助 |
+| 国际化 | 多语言 + 多币种 + 海外云部署 |
+
+### 商业模式概览
+
+| 模式 | 对象 | 计费 |
+|:---|:---|:---|
+| SaaS 订阅 | B 端企业 | 按席位/模型数/存储 |
+| 生成额度包 | B/C 通用 | 按生成次数/格式导出 |
+| 模板/市场分成 | C 端创作者 | 上架抽佣 |
+| 私有化部署 | 大企业/政企 | 一次性 + 年维护 |
+
+---
+
 ## 六、给开发的 checklist（每次改表/加表后）
 
 - [ ] 新模型在 `models/__init__.py` 已导入
@@ -242,3 +433,33 @@ deploy.bat                        # 2) load 新 tar（指纹变化自动 reload�
 - 离线镜像 tar 文件名固定，`docker save -o` 整体覆盖，不会生成带序号的副本（如 `web3d-backend (1).tar`）。
 - 改后端代码后：**本地先 `build-backend-only` + `deploy` 验证跑通，再发给客户**（客户零配置，只需覆盖 tar + `deploy.bat`）。
 - 升级后端镜像后生产数据卷保留，不会被覆盖（`docker compose down` 不删卷）。
+
+---
+
+## 🤝 社区与支持
+
+我们暂时没有公开的 GitHub Discussions 社区，但仍欢迎你通过以下渠道获取帮助、反馈问题或了解项目最新进展。
+
+### 反馈问题
+
+- 遇到 bug 或功能建议？请通过 [GitHub Issues](https://github.com/wlewer/web3D/issues) 提交，附上复现步骤和环境信息。
+- 商务合作或私有化部署咨询，请通过企业微信小助手联系。
+
+### 联系我们
+
+| 企业微信小助手 | 微信公众号 |
+|:---|:---|
+| 扫码添加小助手，加入技术交流群 | 扫码关注公众号，获取产品动态与教程 |
+| ![企业微信小助手](docs/mobile-ui-designs/企业微信.png) | ![微信公众号](docs/mobile-ui-designs/企业公众号.jpg) |
+
+> 💡 **提示**：企业微信小助手工作时间会定期处理入群申请，请备注“Web3D 技术交流”。
+
+---
+
+## 📜 License
+
+MIT License
+
+---
+
+*最后更新：2026-11-15*

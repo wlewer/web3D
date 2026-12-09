@@ -1969,6 +1969,7 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
   };
   // 训练中以后端真实 total_iters 为准；空闲时显示待提交配置
   const liveTrainIters = status === 'processing' && totalIters > 0 ? totalIters : trainIters;
+  const liveCams = Number(importInfo?.meta?.trainCams) || 0;
   const dockerCpuCap = hwRec?.runtimes?.docker_cpu;
   const nativeWslCap = hwRec?.runtimes?.native_wsl;
   const nativeSelectable = !!nativeWslCap?.available && importInfo?.source === 'orbit' && !!importInfo?.importUid;
@@ -2317,6 +2318,50 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
                 <span className="os-config-value">{numThreads}</span>
               </div>
             </div>
+            {device === 'cpu' && (
+              <div className="os-runtime-row">
+                <span className="os-config-label">CPU 运行方式</span>
+                <Segmented
+                  size="small"
+                  value={effectiveCpuRuntime}
+                  onChange={(v) => setCpuRuntime(v as 'docker' | 'native')}
+                  options={[
+                    {
+                      value: 'docker',
+                      disabled: !!dockerCpuCap && !dockerCpuCap.available,
+                      label: <span>Docker {runtimeCapIcon(dockerCpuCap)}</span>,
+                    },
+                    {
+                      value: 'native',
+                      disabled: !nativeSelectable,
+                      label: <span>WSL 原生 {runtimeCapIcon(nativeWslCap)}</span>,
+                    },
+                  ]}
+                />
+                <span className="os-runtime-caps">
+                  <Tooltip title={dockerCpuCap?.reason || 'Docker CPU 已就绪'}>
+                    <Tag color={dockerCpuCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(dockerCpuCap)}>
+                      Docker CPU
+                    </Tag>
+                  </Tooltip>
+                  <Tooltip title={nativeWslCap?.reason || (nativeSelectable ? 'WSL 原生已就绪' : '仅录制棚 known-pose 导入包可用')}>
+                    <Tag color={nativeWslCap?.available ? 'success' : 'default'} icon={runtimeCapIcon(nativeWslCap)}>
+                      WSL 原生
+                    </Tag>
+                  </Tooltip>
+                </span>
+                {cpuRuntime === 'native' && !nativeSelectable && (
+                  <span style={{ color: '#ad6800' }}>当前输入不支持 WSL 原生，提交时会改用 Docker CPU</span>
+                )}
+              </div>
+            )}
+            {hwRec ? (
+              <div className="os-hw-rec">
+                <SafetyCertificateOutlined />
+                <span>本机推荐：{hwRec.threads} 线程 · 24v {hwRec.iters_24v} 步 / 48v {hwRec.iters_48v} 步 · {hwRec.res}p</span>
+                <Button type="link" size="small" onClick={applyHwRec}>应用</Button>
+              </div>
+            ) : null}
 
             {device === 'gpu' && gpuSupported === false && (
               <div className="os-gpu-warning"><WarningOutlined /> 未检测到 NVIDIA CUDA，提交后将自动使用 CPU</div>
@@ -2543,6 +2588,19 @@ export const OpenSplatGeneration: React.FC<OpenSplatGenerationProps> = ({
           }
         >
           <div className="os-preview-stage">
+          {status === 'processing' && (
+            <div className="os-live-params">
+              <Tag color="processing">训练中</Tag>
+              <span>{device.toUpperCase()}</span>
+              <span>{device === 'gpu' ? 'Docker GPU' : (effectiveCpuRuntime === 'native' ? 'WSL 原生' : 'Docker CPU')}</span>
+              {liveCams > 0 && <span>{liveCams} 机位</span>}
+              <span>{numThreads} 线程</span>
+              <span>{liveTrainIters} 步</span>
+              <span>输入 ≤{maxImageSize}px</span>
+              <span>AI {aiEnabled ? '开' : '关'}</span>
+              <span className="os-live-progress">{Math.round(progress)}% · {stepInfo || phaseText}</span>
+            </div>
+          )}
           {status === 'processing' && (
             <TrainingPhaseBar
               phase={phase}
