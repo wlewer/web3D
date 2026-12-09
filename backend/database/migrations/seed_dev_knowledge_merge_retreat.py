@@ -44,7 +44,7 @@ ITEM_ID = stable(f"item:{ITEM_KEY}")
 ATTEMPTS = [
     ("只凭目录文件名找合并规范", "failed",
      "find 出 20 份含『规范』的文档，无法确定合并流程真源；按用户提示改从冲突文件名与分支命名（dev-hongyang-*）定位到《作者全栈协作与合并规范-v1.2》。"),
-    ("未验证退修清单 P0 就开始合并", "blocked",
+    ("未验证退修清单 P0 就开始合并", "abandoned",
      "合并前按 2026-11-24 退修清单复核：11 个插件文件已入库、--poses_json 已由 real_train_blocking 接线，P0 清零才允许合并。"),
     ("直接手工解决 7 文件冲突", "abandoned",
      "解决 3 个简单文件后意识到《规范-v1.2》§4.2 白纸黑字『维护者不自行覆盖』——git merge --abort 中止，改为出退修清单退回作者。"),
@@ -61,20 +61,20 @@ ATTEMPTS = [
 ]
 
 EVIDENCE = [
-    ("退修清单唯一入口文档（v1.1 自足版）", "doc",
+    ("退修清单唯一入口文档（v1.1 自足版）", "document",
      "docs/09-规范标准/dev-one退修清单.md",
-     "7 冲突文件逐块解法：3 文件已定案（hardware_audit 取作者超集 / 协作规范语义合并 / seed_hull 取 dev 超集），4 文件 18 差异区逐区解法；含方向对照与完成门禁。", "ok"),
-    ("协作规范 §4.2 退修唯一入口条款", "doc",
+     "7 冲突文件逐块解法：3 文件已定案（hardware_audit 取作者超集 / 协作规范语义合并 / seed_hull 取 dev 超集），4 文件 18 差异区逐区解法；含方向对照与完成门禁。", "passed"),
+    ("协作规范 §4.2 退修唯一入口条款", "document",
      "docs/09-规范标准/作者全栈协作与合并规范-v1.2.md",
-     "维护者退修一律写固定文档推 dev 后通知；作者只以此文档为修复依据；门禁全绿推 dev-one 后重新试算 0 冲突才正式合并。", "ok"),
+     "维护者退修一律写固定文档推 dev 后通知；作者只以此文档为修复依据；门禁全绿推 dev-one 后重新试算 0 冲突才正式合并。", "passed"),
     ("试合并冲突快照", "log",
      "commit 95d762ab（初版清单）/ 86b3e335（v1.1）/ d9cbfd6c（固化）",
-     "试合并基线 dev a6d20a1f ← origin/dev-one 265d988e：7 文件冲突（experimental/generation 整文件级、train_cpu 13 块、OpenSplatPage 3 块、hardware_audit/seed_hull/规范文档）。", "ok"),
+     "试合并基线 dev a6d20a1f ← origin/dev-one 265d988e：7 文件冲突（experimental/generation 整文件级、train_cpu 13 块、OpenSplatPage 3 块、hardware_audit/seed_hull/规范文档）。", "passed"),
 ]
 
 RELATIONS = [
-    ("关联《作者全栈协作与合并规范-v1.2》条目", "relates_to", "doc"),
-    ("关联上次合并复盘（2026-11-26 会话）", "relates_to", "doc"),
+    ("关联《作者全栈协作与合并规范-v1.2》条目", "relates_to", "document"),
+    ("关联上次合并复盘（2026-11-26 会话）", "relates_to", "document"),
 ]
 
 CONTEXT = ("用户要求合并 dev-one 的录制/训练界面更新。规范真源：《双机协作Git规范》+《作者全栈协作与合并规范-v1.2》"
