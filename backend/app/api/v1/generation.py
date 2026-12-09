@@ -525,9 +525,12 @@ async def opensplat_cpu_native(
                 _limit = _mb
         except Exception:
             pass
-        _chk = check_memory_budget(_frames, res, densify_until, _limit)
+        _chk = check_memory_budget(_frames, res, densify_until, _limit, iters=iters)
         if not _chk["ok"]:
             raise HTTPException(status_code=422, detail=format_reject_message(_chk))
+        if _chk.get("warn_only"):
+            logger.warning(f"[OpenSplat/CPU] {uid} 内存预警（放行）: "
+                           f"{_chk['est_upper_mb']:.0f}MB > 预警线 {_chk['budget_mb']:.0f}MB（M7c 口径）")
     except HTTPException:
         raise  # ★ 必须在 except Exception 之前，否则 422 被吞
     except Exception as _me:
@@ -596,7 +599,8 @@ async def _import_frame_count(import_uid: str) -> int:
 
 async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                               densify_until: int, seed: str,
-                              max_frames: int = 0) -> None:
+                              max_frames: int = 0,
+                              val_image: str = "") -> None:
     """Run one CPU-native training. Caller must hold _CPU_NATIVE_LOCK. Never raises.
 
     max_frames>0：帧子采样上限（内存预算降档）。预检与 wrapper 均按该值评估——
@@ -621,7 +625,7 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                     _limit = _mb
             except Exception:
                 pass
-            _chk = check_memory_budget(_frames, res, densify_until, _limit)
+            _chk = check_memory_budget(_frames, res, densify_until, _limit, iters=iters)
             if not _chk["ok"]:
                 _msg = format_reject_message(_chk)
                 logger.warning(f"[OpenSplat/CPU] {uid} 队列内存预检拦截: {_msg}")
@@ -641,7 +645,26 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
                     'status': 'failed', 'progress': 0,
                     'message': f'[队列内存预检] {_msg}',
                 })
+                # ★ 僵尸 processing 修复（2026-12-09 实证）：此分支此前只写内存
+                #   TaskStore，不写 opensplat DB → f8619eb4/8b9142b4 在 DB 永远
+                #   停留 processing（队列文件已 failed）。预检拦截也必须落库。
+                try:
+                    from app.services.opensplat_db import upsert_task
+                    await upsert_task(uid, {
+                        'status': 'failed', 'progress': 0, 'task_type': 'train',
+                        'engine': 'opensplat', 'device': 'cpu-native',
+                        'import_uid': import_uid, 'error_detail': f'[队列内存预检] {_msg}',
+                        'started_at': __import__("time").strftime(
+                            "%Y-%m-%d %H:%M:%S", __import__("time").localtime()),
+                        'finished_at': __import__("time").strftime(
+                            "%Y-%m-%d %H:%M:%S", __import__("time").localtime()),
+                    })
+                except Exception as _dbe:
+                    logger.warning(f"[OpenSplat/CPU] {uid} 预检拦截落库失败: {_dbe}")
                 return  # never raises 契约：预检失败按正常失败收尾，worker 会标 failed
+            if _chk.get("warn_only"):
+                from app.services.train_memory import format_warn_message
+                logger.warning(f"[OpenSplat/CPU] {uid} 内存预警（放行）: {format_warn_message(_chk)}")
     except Exception as _pe:
         logger.warning(f"[OpenSplat/CPU] 队列内存预检跳过（不影响执行）: {_pe}")
     started = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
@@ -689,6 +712,7 @@ async def _cpu_native_execute(uid: str, import_uid: str, iters: int, res: int,
             *(["--densify-until", str(densify_until)] if densify_until else []),
             *(["--seed", seed] if seed and seed != "auto" else []),
             *(["--max-frames", str(int(max_frames))] if max_frames and max_frames > 0 else []),
+            *(["--val-image", str(val_image)] if val_image else []),
             "--out", str(out),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             cwd=str(script.parents[1]),
@@ -821,6 +845,28 @@ def _ensure_queue_worker() -> None:
 
 async def resume_cpu_queue() -> None:
     """启动恢复：running→queued（崩溃残留），重新入队并拉起串行 worker。"""
+    # ★ 孤儿训练进程清场（2026-12-09 雪中送炭）：resume 仅后端启动时调用一次，
+    #   此刻不可能有合法训练在跑。若上一实例训练中途死亡，WSL VM 里的 openSplat
+    #   会继续存活占 ~10GB 内存，新训练再入 VM = 双 openSplat = OOM 双杀。
+    #   （proc_guard 模块缺失、孤儿清理未启用是已知缺口，此处补 WSL 侧兜底。）
+    #   注意：Windows 侧 wrapper 会因 wsl 退出码非零自然退出，无需额外杀进程。
+    #   [HONGYANG] 环境开关：WEB3D_DISABLE_WSL_CLEANUP=1 或标记文件 backend/.wsl-cleanup-off
+    #   存在时跳过（沙箱/安全中心拦截 wsl.exe 会连带杀死整个后端进程树，此时必须跳过）。
+    _wsl_cleanup_off = (
+        os.environ.get("WEB3D_DISABLE_WSL_CLEANUP") == "1"
+        or (Path(__file__).resolve().parents[2] / ".wsl-cleanup-off").exists()
+    )
+    if _wsl_cleanup_off:
+        logger.info("[OpenSplat/CPU/队列] 孤儿 WSL 清理已按开关跳过")
+    else:
+        try:
+            import subprocess as _sp
+            _sp.run(["wsl.exe", "-d", "Ubuntu-24.04", "-e", "bash", "-lc",
+                     "pkill -f -i opensplat 2>/dev/null; pkill -f native_cpu_train 2>/dev/null; true"],
+                    capture_output=True, timeout=30)
+            logger.info("[OpenSplat/CPU/队列] 启动清场：孤儿 WSL 训练进程已回收（若有）")
+        except Exception as _e:
+            logger.warning(f"[OpenSplat/CPU/队列] 孤儿 WSL 清理跳过: {_e}")
     _load_queue()
     q = _cpu_queue()
     pending = []
@@ -834,7 +880,8 @@ async def resume_cpu_queue() -> None:
         _save_queue()
         for st in pending:
             await q.put({k: st[k] for k in ("uid", "import_uid", "iters", "res",
-                                            "densify_until", "seed", "label", "max_frames")
+                                            "densify_until", "seed", "label",
+                                            "max_frames", "val_image")
                          if k in st})
         _ensure_queue_worker()
         logger.info(f"[OpenSplat/CPU/队列] 启动恢复 {len(pending)} 个待训练动作包")
@@ -848,7 +895,7 @@ async def _auto_retry_if_needed(uid: str, import_uid: str, iters: int, res: int,
         from sqlalchemy import select as _sel
         from app.database import async_session_maker
         from app.models.dev_knowledge import DevModelRun
-        from app.services.moment_quality import assess_moment_quality, should_auto_retry
+        from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta, should_auto_retry
         import statistics as _st
         async with async_session_maker() as db:
             runs = (await db.execute(
@@ -898,6 +945,7 @@ async def _auto_retry_if_needed(uid: str, import_uid: str, iters: int, res: int,
                 psnr=hold.get("psnr"), ssim=hold.get("ssim"),
                 gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
                 family_median_points=fam_median,
+                rig_cams=rig_cams_from_meta(meta),
             )
             if not should_auto_retry(qa.get("verdict"), iters, densify_until, higher):
                 return
@@ -947,7 +995,8 @@ async def _cpu_queue_worker() -> None:
                     pass
                 await _cpu_native_execute(uid, item["import_uid"], item["iters"],
                                           item["res"], item["densify_until"], item["seed"],
-                                          max_frames=int(item.get("max_frames") or 0))
+                                          max_frames=int(item.get("max_frames") or 0),
+                                          val_image=str(item.get("val_image") or ""))
             finally:
                 _CPU_NATIVE_LOCK.release()
             cur = await get_task_store().get_task(uid) or {}
@@ -980,7 +1029,8 @@ async def cpu_queue_supervisor(interval: int = 300) -> None:
 
 async def _enqueue_cpu_imports(imports: list[str], iters: int, res: int,
                                densify_until: int, seed: str,
-                               max_frames: int = 0) -> list[dict]:
+                               max_frames: int = 0,
+                               val_image: str = "") -> list[dict]:
     q = _cpu_queue()
     created = []
     now = __import__("time").strftime("%Y-%m-%d %H:%M:%S", __import__("time").localtime())
@@ -997,12 +1047,14 @@ async def _enqueue_cpu_imports(imports: list[str], iters: int, res: int,
             "uid": uid, "import_uid": imp, "state": "queued", "created_at": now,
             "iters": iters, "res": res, "densify_until": densify_until, "seed": seed,
             **({"max_frames": int(max_frames)} if max_frames and max_frames > 0 else {}),
+            **({"val_image": str(val_image)} if val_image else {}),
         }
         _label = await _resolve_task_label(imp, res, densify_until, iters)
         _CPU_QUEUE_STATE[uid]["label"] = _label
         await q.put({"uid": uid, "import_uid": imp, "iters": iters, "res": res,
                      "densify_until": densify_until, "seed": seed, "label": _label,
-                     "max_frames": int(max_frames or 0)})
+                     "max_frames": int(max_frames or 0),
+                     "val_image": str(val_image or "")})
         created.append(dict(_CPU_QUEUE_STATE[uid]))
     _save_queue()
     _ensure_queue_worker()
@@ -1016,6 +1068,8 @@ async def opensplat_cpu_native_queue(
     res: int = Form(960),
     densify_until: int = Form(800),
     seed: str = Form("auto"),
+    val_image: str = Form(""),
+    max_frames: int = Form(0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1026,6 +1080,10 @@ async def opensplat_cpu_native_queue(
         raise HTTPException(status_code=400, detail="seed 仅支持 auto/hull/import")
     iters = max(10, min(20000, int(iters)))
     densify_until = max(0, min(int(densify_until or 0), iters))
+    # val_image：仅接受安全文件名（A/B 评估实验用）；空 = wrapper 默认选帧逻辑
+    val_image = (val_image or "").strip()
+    if val_image and (not re.fullmatch(r"[\w\-.]+", val_image) or "/" in val_image or "\\" in val_image):
+        raise HTTPException(status_code=400, detail="val_image 仅支持纯文件名")
     raw = [s.strip() for s in re.split(r"[,\s]+", import_uids or "") if s.strip()]
     uniq = list(dict.fromkeys(raw))
     if not uniq:
@@ -1034,7 +1092,9 @@ async def opensplat_cpu_native_queue(
         raise HTTPException(status_code=400, detail=f"单次最多排队 {_MAX_QUEUE} 个动作包")
     for imp in uniq:
         await _owned_import_record(imp, current_user, db)
-    created = await _enqueue_cpu_imports(uniq, iters, res, densify_until, seed)
+    created = await _enqueue_cpu_imports(uniq, iters, res, densify_until, seed,
+                                         max_frames=max(0, int(max_frames or 0)),
+                                         val_image=val_image)
     return {"count": len(created), "items": created}
 
 
@@ -1085,7 +1145,7 @@ async def opensplat_cpu_native_queue_by_profile(
     rows = (await db.execute(
         _select(OrbitCaptureSession).where(OrbitCaptureSession.status.in_(("imported", "archived")))
     )).scalars().all()
-    from app.services.moment_quality import assess_moment_quality
+    from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta
     import statistics as _stats2
     _fam_median_cache: dict[str, float | None] = {}
     targets: list[tuple[str, int, int]] = []
@@ -1157,6 +1217,7 @@ async def opensplat_cpu_native_queue_by_profile(
             psnr=hold.get("psnr"), ssim=hold.get("ssim"),
             gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
             family_median_points=_fam_median_cache.get(_fam),
+            rig_cams=rig_cams_from_meta(meta),
         )
         if qa.get("verdict") == "pass":
             skipped += 1
@@ -1544,7 +1605,7 @@ async def list_opensplat_imports(
     from app.models.dev_knowledge import DevModelRun
     from sqlalchemy import select as _select
     from app.services.training_label import build_display_name
-    from app.services.moment_quality import assess_moment_quality
+    from app.services.moment_quality import assess_moment_quality, rig_cams_from_meta
     import json as _json
     import statistics as _stats
 
@@ -1632,6 +1693,7 @@ async def list_opensplat_imports(
                     psnr=hold.get("psnr"), ssim=hold.get("ssim"),
                     gaussians=r.gaussians, rel_outliers=quality.get("rel_outliers"),
                     family_median_points=_family_median.get(s.family_key),
+                    rig_cams=rig_cams_from_meta(meta),
                 )
                 model = {
                     "uid": r.uid,
