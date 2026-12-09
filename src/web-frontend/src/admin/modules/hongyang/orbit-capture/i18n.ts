@@ -678,6 +678,7 @@ const en: Dict = {
   'light.dimHint': 'Dimmed lighting: for emissive/dark subjects, avoids highlight clipping', 'light.stdHint': 'Default standard lighting: ambient/key at 1 each — works for most scenes', 'light.brightHint': 'Bright lighting: for light-colored subjects or longer distances',
   'light.ambient': 'Ambient', 'light.key': 'Key light', 'light.rim': 'Rim',
   'quality.hideGrid': 'Hide grid on capture', 'quality.help': 'Gaussian training needs clean bg and full-sphere coverage; lights only affect mesh models.',
+  'quality.gaussianUnlit': 'Gaussian models ignore lights; adjust them via Model color.',
   'output.title': 'Output', 'output.aspect': 'Aspect', 'output.resolution': 'Output resolution', 'output.height': 'Frame height (px)',
   'output.resHint': 'Width derived from aspect; training frames require a short edge of at least 1080px (1080×1920 portrait)', 'output.zip': 'Download ZIP (frames + poses + COLMAP)',
   'output.done': 'Done',
