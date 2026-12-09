@@ -10,22 +10,13 @@
  * 真源约定不变：本地 .change-gate/ 文件为准，后台只读投影。
  */
 import { ChangeGatePanel } from './ChangeGatePanel';
-import { Typography } from 'antd';
-
-const { Text } = Typography;
 
 export function ChangeGatePage() {
   return (
     <div className="devkb-page">
-      <style>{`
-        .devkb-page{display:flex;flex-direction:column;gap:10px;min-width:0}
-        .devkb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;background:#fff;border:1px solid #edf0f5;border-radius:10px}
-      `}</style>
-      <div className="devkb-toolbar">
-        <Typography.Title level={4} style={{ margin: 0, fontSize: 16, lineHeight: '22px' }}>变更闸门</Typography.Title>
-        <span style={{ flex: 1 }} />
-        <Text type="secondary">本地文件为真源；后台只读投影，关闭/复核仍由 CLI 完成</Text>
-      </div>
+      {/* ★ 2026-12-09：移除页头标题栏（左侧菜单已有「变更闸门」标题，重复占一整行）；
+          真源说明由 UnifiedTable toolbar 内联。样式兜底：面板用到的 devkb-page 间距规则。 */}
+      <style>{`.devkb-page{display:flex;flex-direction:column;gap:10px;min-width:0}`}</style>
       <ChangeGatePanel />
     </div>
   );

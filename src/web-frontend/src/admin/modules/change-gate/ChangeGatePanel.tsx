@@ -6,6 +6,7 @@ import {
 } from 'antd';
 import type { TableProps } from 'antd';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
+import UnifiedTable from '../../components/UnifiedTable';
 import { changeGateApi } from '../dev-knowledge/api';
 import type { ChangeGateDetail, ChangeGateItem, ChangeGateSummary } from '../dev-knowledge/types';
 
@@ -119,7 +120,7 @@ export const ChangeGatePanel: React.FC = () => {
 
   const columns: TableProps<ChangeGateItem>['columns'] = [
     {
-      title: '变更单', dataIndex: 'change_id', width: 195,
+      title: '变更单', dataIndex: 'change_id', key: 'change_id', width: 195,
       render: (value: string, row) => (
         <Space size={4}>
           <Text code style={{ fontSize: 12 }}>{value}</Text>
@@ -128,7 +129,7 @@ export const ChangeGatePanel: React.FC = () => {
       ),
     },
     {
-      title: '标题', dataIndex: 'title', ellipsis: true,
+      title: '标题', dataIndex: 'title', key: 'title', ellipsis: true,
       render: (value: string, row) => (
         <div>
           <Text strong>{value}</Text>
@@ -139,28 +140,28 @@ export const ChangeGatePanel: React.FC = () => {
         </div>
       ),
     },
-    { title: '分级', dataIndex: 'tier', width: 70, render: (value: string) => <Tag color={TIER[value]}>{value}</Tag> },
+    { title: '分级', dataIndex: 'tier', key: 'tier', width: 70, render: (value: string) => <Tag color={TIER[value]}>{value}</Tag> },
     {
-      title: '状态', dataIndex: 'status', width: 95,
+      title: '状态', dataIndex: 'status', key: 'status', width: 95,
       render: (value: string) => <Tag color={STATUS[value]?.color}>{STATUS[value]?.text || value}</Tag>,
     },
     {
-      title: '证据', dataIndex: 'evidence_status', width: 80,
+      title: '证据', dataIndex: 'evidence_status', key: 'evidence_status', width: 80,
       render: (value: string) => <Tag color={EVIDENCE[value]?.color}>{EVIDENCE[value]?.text || value}</Tag>,
     },
     {
-      title: '复核', dataIndex: 'review_verdict', width: 85,
+      title: '复核', dataIndex: 'review_verdict', key: 'review_verdict', width: 85,
       render: (value: string, row) => row.tier === 'L1' || row.tier === 'L0'
         ? <Text type="secondary">-</Text>
         : <Tag color={value === 'pass' ? 'green' : 'default'}>{value === 'pass' ? '已通过' : '待复核'}</Tag>,
     },
     {
-      title: '审计', dataIndex: 'audit_status', width: 80,
+      title: '审计', dataIndex: 'audit_status', key: 'audit_status', width: 80,
       render: (value: string) => value
         ? <Tag color={AUDIT[value]?.color}>{AUDIT[value]?.text || value}</Tag>
         : <Text type="secondary">未审计</Text>,
     },
-    { title: '同步', dataIndex: 'last_synced_at', width: 145, render: (value: string) => <Text type="secondary">{fmt(value)}</Text> },
+    { title: '同步', dataIndex: 'last_synced_at', key: 'last_synced_at', width: 145, render: (value: string) => <Text type="secondary">{fmt(value)}</Text> },
   ];
 
   const summaryNode = useMemo(() => summary && (
@@ -186,36 +187,51 @@ export const ChangeGatePanel: React.FC = () => {
   return (
     <div className="devkb-page">
       {summaryNode}
-      <div className="devkb-toolbar">
-        <Select
-          value={status || undefined}
-          placeholder="全部状态"
-          allowClear
-          style={{ width: 135 }}
-          onChange={(value) => setStatus(value || '')}
-          options={Object.entries(STATUS).map(([value, item]) => ({ value, label: item.text }))}
-        />
-        <Select
-          value={tier || undefined}
-          placeholder="全部分级"
-          allowClear
-          style={{ width: 110 }}
-          onChange={(value) => setTier(value || '')}
-          options={['L0', 'L1', 'L2', 'L3'].map((value) => ({ value }))}
-        />
-        <Input
-          className="devkb-search"
-          placeholder="搜索 ID / 标题 / 负责人"
-          value={q}
-          allowClear
-          onChange={(event) => setQ(event.target.value)}
-        />
-        <span style={{ flex: 1 }} />
-        <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>刷新</Button>
-        <Button type="primary" icon={<SyncOutlined />} loading={syncing} onClick={() => void doSync()}>重新同步</Button>
-      </div>
+      {/* ★ 2026-12-09 体验优化：筛选/搜索/操作并入 UnifiedTable.toolbar 单行卡片，
+          修复「两个下拉一行、搜索框独占一行、按钮再一行」的三行散排；页头标题栏同步移除（左侧菜单已有标题）。 */}
+      <UnifiedTable<ChangeGateItem>
+        storageKey="change-gate"
+        rowKey="change_id"
+        loading={loading}
+        columns={columns}
+        dataSource={items}
+        pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: [20, 50, 100] }}
+        scroll={{ x: 1050 }}
+        onRow={(row) => ({ onClick: () => void openDetail(row.change_id), style: { cursor: 'pointer' } })}
+        toolbarCard
+        toolbar={(
+          <>
+            <Select
+              value={status || undefined}
+              placeholder="全部状态"
+              allowClear
+              style={{ width: 135 }}
+              onChange={(value) => setStatus(value || '')}
+              options={Object.entries(STATUS).map(([value, item]) => ({ value, label: item.text }))}
+            />
+            <Select
+              value={tier || undefined}
+              placeholder="全部分级"
+              allowClear
+              style={{ width: 110 }}
+              onChange={(value) => setTier(value || '')}
+              options={['L0', 'L1', 'L2', 'L3'].map((value) => ({ value }))}
+            />
+            <Input
+              placeholder="搜索 ID / 标题 / 负责人"
+              value={q}
+              allowClear
+              style={{ width: 220 }}
+              onChange={(event) => setQ(event.target.value)}
+            />
+            <span style={{ flex: 1 }} />
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>刷新</Button>
+            <Button type="primary" icon={<SyncOutlined />} loading={syncing} onClick={() => void doSync()}>重新同步</Button>
+          </>
+        )}
+      />
 
-      {!items.length && !loading ? (
+      {!items.length && !loading && (
         <Card className="devkb-empty" styles={{ body: { padding: '30px 24px' } }}>
           <Empty description="当前没有变更单（0 不是故障）" image={Empty.PRESENTED_IMAGE_SIMPLE} />
           <div style={{ maxWidth: 760, margin: '0 auto' }}>
@@ -254,18 +270,6 @@ export const ChangeGatePanel: React.FC = () => {
               <Button onClick={() => navigate('/admin/tasks')}>去任务中心看同步/审计</Button>
             </Space>
           </div>
-        </Card>
-      ) : (
-        <Card size="small">
-          <Table<ChangeGateItem>
-            rowKey="change_id"
-            loading={loading}
-            columns={columns}
-            dataSource={items}
-            pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOptions: [20, 50, 100] }}
-            scroll={{ x: 1050 }}
-            onRow={(row) => ({ onClick: () => void openDetail(row.change_id), style: { cursor: 'pointer' } })}
-          />
         </Card>
       )}
 
