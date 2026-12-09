@@ -272,11 +272,12 @@ export const TaskCenterPage: React.FC = () => {
             </Space>
           </Tooltip>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            {tf('任务')} {tasks.length} · {tf('启用')} {tasks.filter((t) => t.enabled).length}
-            {failedCount > 0 ? ` · ${tf('失败')} ${failedCount}` : ''}
-            {nextRun ? ` · ${tf('下次')} ${nextRun.slice(5, 16)}` : ''}
+            {tf('任务')} <Text strong style={{ fontSize: 12 }}>{tasks.length}</Text>
+            {' · '}{tf('启用')} <Text strong style={{ fontSize: 12, color: '#389e0d' }}>{tasks.filter((t) => t.enabled).length}</Text>
+            {failedCount > 0 && <> {' · '}{tf('失败')} <Text strong type="danger" style={{ fontSize: 12 }}>{failedCount}</Text></>}
+            {nextRun && <> {' · '}{tf('下次')} <Text strong style={{ fontSize: 12 }}>{nextRun.slice(5, 16)}</Text></>}
           </Text>
-          <Divider type="vertical" style={{ margin: 0 }} />
+          <Divider type="vertical" style={{ margin: 0, height: 18 }} />
           <Input allowClear placeholder={tf('任务名称 / 编码')} style={{ width: 160 }} value={kw} onChange={(e) => setKw(e.target.value)} />
           <Select
             style={{ width: 115 }} placeholder={tf('状态')} allowClear value={statusFilter || undefined}
@@ -319,7 +320,6 @@ export const TaskCenterPage: React.FC = () => {
           const st = STATUS_UI[t.last_status || ''] || null;
           const hint = TASK_HINTS[t.code];
           const latest = latestRuns.get(t.code);
-          const handlerTitle = handlers.find((h) => h.code === t.handler)?.title || t.handler || '—';
           return (
             <Col xs={24} sm={12} lg={8} xxl={8} key={t.id}>
               <Card
@@ -342,6 +342,8 @@ export const TaskCenterPage: React.FC = () => {
                     <span>{tf(hint)}</span>
                   </div>
                 )}
+                {/* ★ 2026-12-09 布局规范化：空值行不渲染（下次/上次/参数/结果为占位符时隐藏）、
+                    去掉「仅手动 手动」重复、删与卡片标题重复的处理器行——信息密度提升、卡片高度减半。 */}
                 <Descriptions
                   size="small"
                   column={2}
@@ -349,25 +351,29 @@ export const TaskCenterPage: React.FC = () => {
                   items={[
                     {
                       key: 'cron', label: tf('计划'),
-                      children: (
+                      children: t.cron ? (
                         <Space size={4}>
-                          <Tag style={{ margin: 0 }}>{tf(cronText(t.cron))}</Tag>
-                          <Text code style={{ fontSize: 11 }}>{t.cron || tf('手动')}</Text>
+                          <Tag color="geekblue" style={{ margin: 0 }}>{tf(cronText(t.cron))}</Tag>
+                          <Text code style={{ fontSize: 11 }}>{t.cron}</Text>
                         </Space>
+                      ) : (
+                        <Tag color="default" style={{ margin: 0 }}>{tf('仅手动')}</Tag>
                       ),
                     },
-                    { key: 'handler', label: tf('处理器'), children: <Text style={{ fontSize: 12 }}>{handlerTitle}</Text> },
-                    { key: 'next', label: tf('下次'), children: <Text style={{ fontSize: 12 }}>{t.next_run_at || '—'}</Text> },
-                    {
+                    ...(t.next_run_at ? [{
+                      key: 'next', label: tf('下次'),
+                      children: <Text style={{ fontSize: 12 }}>{t.next_run_at.slice(5, 16)}</Text>,
+                    }] : []),
+                    ...((t.last_run_at || st) ? [{
                       key: 'last', label: tf('上次'),
                       children: (
                         <Space size={4}>
-                          <Text style={{ fontSize: 12 }}>{t.last_run_at || '—'}</Text>
+                          <Text style={{ fontSize: 12 }}>{t.last_run_at ? t.last_run_at.slice(5, 16) : '—'}</Text>
                           {st && <Tag color={st.color} style={{ marginInlineEnd: 0 }}>{tf(st.text)}</Tag>}
                         </Space>
                       ),
-                    },
-                    {
+                    }] : []),
+                    ...(paramsText(t.params) !== tf('默认') ? [{
                       key: 'params', label: tf('参数'), span: 2,
                       children: (
                         <Tooltip title={paramsText(t.params)}>
@@ -376,15 +382,15 @@ export const TaskCenterPage: React.FC = () => {
                           </div>
                         </Tooltip>
                       ),
-                    },
-                    {
+                    }] : []),
+                    ...((latest && resultText(latest) && resultText(latest) !== '—') ? [{
                       key: 'result', label: tf('最近结果'), span: 2,
                       children: (
                         <Text type="secondary" style={{ fontSize: 12 }} ellipsis={{ tooltip: true }}>
                           {resultText(latest)}
                         </Text>
                       ),
-                    },
+                    }] : []),
                   ]}
                 />
                 <Space size={4} wrap style={{ marginTop: 6 }}>
