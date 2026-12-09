@@ -68,6 +68,8 @@ export interface PlaycanvasViewerProps {
    *   通过 ?brand= URL 参数传给 viewer26，viewer26 初始化完成后替换 #viewerBranding span 文字。
    */
   brand?: string;
+  /** 模型自身坐标系校正（弧度，规则同 viewer26 modelTransform） */
+  modelTransform?: { rotation: [number, number, number]; position?: number[]; scale?: number | number[] };
 }
 
 export interface PlaycanvasViewerRef {
@@ -108,6 +110,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
   onThumbnailCaptured,
   viewerBase,
   brand,
+  modelTransform,
 }, ref) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const srcRef = useRef('');
@@ -151,6 +154,7 @@ export const PlaycanvasViewer = forwardRef<PlaycanvasViewerRef, PlaycanvasViewer
     if (forceWebGL) p.set('webgl', '1');
     // ★ 2026-08-11：传入 brand 参数覆盖 viewer26 左上角 SuperSplat 文字
     if (brand) p.set('brand', brand);
+    if (modelTransform) p.set('modelTransform', JSON.stringify(modelTransform));
     if (initialCamera) {
       p.set('camera', initialCamera);
     } else if (cameraMode) {

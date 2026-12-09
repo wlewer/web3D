@@ -57,6 +57,8 @@ interface Props {
   onToggleStar: (id: string, starred: boolean) => void;
   /** 关闭抽屉 */
   onClose?: () => void;
+  /** 跳到「帧」页签（FramesDrawer 传入；当前版本预留，未接线不报错） */
+  onShowFrames?: () => void;
 }
 
 function fmt(v: unknown): string {
