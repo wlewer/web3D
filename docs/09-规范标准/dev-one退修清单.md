@@ -188,3 +188,16 @@ git merge-tree --write-tree origin/dev origin/dev-one   # 0 冲突 = 合并前�
 菜单是**数据不入 Git**（规范 §6.1）——你合并 dev 后本地 `web3d.db` 不会自动有「变更闸门」菜单。
 已把 `seed_change_gate_menu.py` 接入后端启动清单（`main.py:1012`），**合并后重启后端一次即自动落库**，无需手动跑。
 若想立即看菜单不等重启：`cd backend && ../.venv312/Scripts/python.exe database/migrations/seed_change_gate_menu.py`。
+
+### 附加（2026-12-09 19:50 · 表结构快照同步指引）
+
+菜单之外你的库可能还缺 dev 侧新增的表/列（4D、训练治理等）。同步方式：
+
+```bash
+cd backend
+python database/migrations/apply_schema_additive.py --db web3d.db   # 你的库路径
+```
+
+- 幂等加法：缺表建表（85 张）/ 缺列补列 / 执行前自动备份到 backups/ / integrity_check
+- 一手表结构真源：`backend/database/migrations/schema_snapshot.sql`（随 dev 代码同步更新）
+- 详细机制见《作者全栈协作与合并规范-v1.2》§6.0
