@@ -1009,7 +1009,7 @@ def create_application() -> FastAPI:
             import importlib.util
             from pathlib import Path as _P
             _migrations = _P(__file__).resolve().parent.parent / "database" / "migrations"
-            for _seed_file in ("seed_admin_menus.py", "seed_ai_admin_menu.py"):
+            for _seed_file in ("seed_admin_menus.py", "seed_ai_admin_menu.py", "seed_change_gate_menu.py"):
                 _spec = importlib.util.spec_from_file_location(_seed_file[:-3], _migrations / _seed_file)
                 _mod = importlib.util.module_from_spec(_spec)
                 _spec.loader.exec_module(_mod)

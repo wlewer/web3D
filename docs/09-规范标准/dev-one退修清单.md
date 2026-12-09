@@ -182,3 +182,9 @@ git merge-tree --write-tree origin/dev origin/dev-one   # 0 冲突 = 合并前�
 
 **动机**：变更闸门数据真源（.change-gate/ + CLI）属维护者工作流，拆分后 `DevKnowledgePage.tsx` 归作者、
 `ChangeGatePage/Panel.tsx` 归维护者，消除该文件的双向共改冲突热区；同时解决「点击页签整条页签栏变形」的体验问题。
+
+### 附加（2026-12-09 19:35 · 变更闸门菜单数据接线说明）
+
+菜单是**数据不入 Git**（规范 §6.1）——你合并 dev 后本地 `web3d.db` 不会自动有「变更闸门」菜单。
+已把 `seed_change_gate_menu.py` 接入后端启动清单（`main.py:1012`），**合并后重启后端一次即自动落库**，无需手动跑。
+若想立即看菜单不等重启：`cd backend && ../.venv312/Scripts/python.exe database/migrations/seed_change_gate_menu.py`。
