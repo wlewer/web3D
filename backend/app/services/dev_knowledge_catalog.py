@@ -28,6 +28,8 @@ FEATURE_MANIFESTS: dict[str, FeatureManifest] = {
             FeatureAsset("db-doc", "录制棚数据表变更说明", "doc", "doc", path=f"{ORBIT}/DB-CHANGES.md"),
             FeatureAsset("spark", "Spark 高斯渲染官方仓库", "repo", "repo", url="https://github.com/sparkjsdev/spark", relation_type="uses_plugin"),
             FeatureAsset("4dgs", "4DGaussians 官方仓库", "repo", "repo", url="https://github.com/hustvl/4DGaussians", relation_type="uses_plugin"),
+            FeatureAsset("4d-prepare-script", "4D 训练数据准备脚本（统一入口：逐帧交付预处理）", "script", "script", path="scripts/prepare_4d_training.py"),
+            FeatureAsset("4d-bundle-script", "4D 交付打包脚本（统一入口：官方交付命名打包）", "script", "script", path="scripts/bundle_4d_training.py"),
         ),
         acceptance=(
             "录制路由可访问，页面显示功能闭环徽章并可深链回对应经验项。",
@@ -66,6 +68,8 @@ FEATURE_MANIFESTS: dict[str, FeatureManifest] = {
             FeatureAsset("opensplat", "OpenSplat 官方仓库", "repo", "repo", url="https://github.com/pierotofy/OpenSplat", relation_type="uses_plugin"),
             FeatureAsset("colmap", "COLMAP 官方仓库", "repo", "repo", url="https://github.com/colmap/colmap", relation_type="uses_plugin"),
             FeatureAsset("4dgs", "4DGaussians 官方仓库", "repo", "repo", url="https://github.com/hustvl/4DGaussians", relation_type="uses_plugin"),
+            FeatureAsset("train-driver-script", "训练总驱动脚本（统一入口：CPU/WSL 训练全流程，录制训练闭环 R1~R7 溯源配方）", "script", "script", path="scripts/train_cpu_from_import.py"),
+            FeatureAsset("train-enqueue-script", "训练批量入队脚本（统一入口：A-B 实验多包串行队列）", "script", "script", path="scripts/enqueue_5packs.py"),
         ),
         acceptance=(
             "生成路由可访问，页面显示功能闭环徽章并可深链回对应经验项。",
